@@ -202,11 +202,9 @@ if ($opt['recording_threads'] -ne 'default') { $env:VICIOUS_SUBRENDER_WORKERS = 
 # Intel Core Ultra freezes for seconds with the default 8 recording threads: 5 there, unless set.
 if ($opt['recording_threads'] -eq 'default' -and -not $env:VICIOUS_SUBRENDER_WORKERS -and
     (Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name) -match 'Core\(TM\) Ultra') { $env:VICIOUS_SUBRENDER_WORKERS = '5' }
-# A package carries its bindings as bindings-default.ini, so it never replaces a player's own: it
-# becomes bindings.ini where there is none.
+# The keys: made where there are none; older default keys go onto the standard layout (picks.ps1).
 $bindFile = Join-Path $here 'bindings.ini'
-$bindDefault = Join-Path $here 'bindings-default.ini'
-if (-not (Test-Path -LiteralPath $bindFile) -and (Test-Path -LiteralPath $bindDefault)) { Copy-Item -LiteralPath $bindDefault -Destination $bindFile }
+Update-BindFile $bindFile
 if ($opt['keyboard'] -eq 'on') { $env:VICIOUS_MNK_BINDINGS = $bindFile }
 if ($opt['ray_tracing'] -in 'reduced', 'off') { $env:VICIOUS_RAY_TRACING = $opt['ray_tracing'] }
 if ($opt['graphics'] -eq 'ultra') { $env:VICIOUS_GRAPHICS = 'ultra' }

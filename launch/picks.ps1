@@ -176,3 +176,54 @@ function Set-GameOption([string]$k, [string]$v) {
 function Write-Picks($p) {
     Set-Content -LiteralPath $lastFile -Encoding ascii -Value @(foreach ($k in 'build', 'console', 'resolution', 'upscaler', 'upscaler_mode', 'depth_of_field', 'ambient_occlusion', 'video_memory', 'read_ahead', 'ray_tracing', 'frame_cap', 'reflex', 'perf_panel', 'crash_report', 'skip_logo', 'vsync', 'dlss_model', 'dlss5', 'fg_camera') { "$k = $($p[$k])" })
 }
+
+# ------------------------------------------------------------------ keys (bindings.ini)
+# The keys press a pad's buttons, and what a button does depends on the button layout the game is set to
+# (its Settings > Controls). Each layout's own keys; bindings.ini's Layout line says which a file is for.
+# A file without the line is from before there were two: classic.
+$bindLayouts = @{
+    standard = [ordered]@{ MoveUp = 'W'; MoveLeft = 'A'; MoveDown = 'S'; MoveRight = 'D'; RT = 'Mouse1'; LT = 'Mouse2'; Sprint = 'Shift'
+        A = 'Space, Enter'; B = 'Ctrl, C, Backspace'; X = 'R'; Y = 'F'; RB = 'Q'; LB = 'Tab, WheelUp, WheelDown'; RS = 'Mouse3'
+        DpadRight = 'E'; DpadLeft = 'G, Left'; DpadUp = 'Up'; DpadDown = 'Down'; View = 'V, M'; Menu = 'Esc'; Handbrake = 'Space'; Horn = 'E' }
+    classic  = [ordered]@{ MoveUp = 'W'; MoveLeft = 'A'; MoveDown = 'S'; MoveRight = 'D'; RT = 'Mouse1'; LT = 'Mouse2'; Sprint = 'Shift'
+        X = 'Space'; Y = 'F'; B = 'R, Backspace'; RB = 'Q'; LB = 'Tab, WheelUp, WheelDown'; LS = 'Ctrl, C'; RS = 'Mouse3'
+        DpadRight = 'E'; DpadLeft = 'G, Left'; DpadUp = 'Up'; DpadDown = 'Down'; View = 'V'; Menu = 'Esc'; A = 'Enter'; Handbrake = 'Space' }
+}
+$bindSprint = @{ standard = 'tapls'; classic = 'tap' }
+$bindSettings = [ordered]@{ Sensitivity = '0.045'; NativeAim = '1'; InvertY = '0'; MenuMouse = '1' }
+$bindSettingNames = @('Layout', 'SprintMode', 'Sensitivity', 'AimSensitivity', 'NativeAim', 'InvertY', 'MenuMouse', 'KeyboardDriving')
+$bindHead = @(
+    '# Mouse and keyboard as a pad (read when keyboard = on in options.ini); the launcher''s Controls tab writes it. One line each:',
+    '#   Output = Key, Key      (a letter, a digit, Mouse1..Mouse5, WheelUp, WheelDown, Space, Shift, Ctrl, Alt,',
+    '#                           Tab, Enter, Esc, Backspace, Left/Right/Up/Down, or 0x and a virtual key in hex)',
+    '# Outputs: A B X Y LB RB LS RS Menu View DpadUp DpadDown DpadLeft DpadRight LT RT',
+    '#          MoveLeft MoveRight MoveDown MoveUp LookLeft LookRight LookDown LookUp Sprint Handbrake Horn',
+    '# Layout: the button layout the game is set to, standard or classic.')
+# A whole bindings.ini's lines: a layout's own keys, with `$set`'s settings over the usual ones.
+function Get-BindFileLines([string]$layout, $set = $null) {
+    $all = [ordered]@{ Layout = $layout; SprintMode = $bindSprint[$layout] }
+    foreach ($k in $bindSettings.Keys) { $all[$k] = $bindSettings[$k] }
+    if ($set) { foreach ($k in $set.Keys) { if ($k -notin 'Layout', 'SprintMode') { $all[$k] = $set[$k] } } }
+    $keys = $bindLayouts[$layout]
+    $bindHead + @($keys.Keys | ForEach-Object { "$_ = $($keys[$_])" }) + @($all.Keys | ForEach-Object { "$_ = $($all[$_])" })
+}
+# Makes bindings.ini where there is none, and puts a file that still has the older default keys (no Layout
+# line, nothing changed) onto the standard layout, its mouse settings kept. Changed keys stay as they are.
+function Update-BindFile([string]$file) {
+    if (-not (Test-Path -LiteralPath $file)) { Set-Content -LiteralPath $file -Encoding ascii -Value (Get-BindFileLines 'standard'); return }
+    $keys = @{}
+    $set = [ordered]@{}
+    foreach ($ln in Get-Content -LiteralPath $file) {
+        $t = ($ln -replace '#.*$', '').Trim()
+        if ($t -notmatch '^([^=]+?)\s*=\s*(.*)$') { continue }
+        $k = $Matches[1]
+        $v = $Matches[2].Trim()
+        if ($k -eq 'Layout') { return }
+        if ($k -in $bindSettingNames) { $set[$k] = $v } else { $keys[$k] = @($keys[$k] | Where-Object { $_ }) + @($v -split '\s*,\s*') }
+    }
+    $old = $bindLayouts.classic
+    if (-not $keys['Handbrake']) { $keys['Handbrake'] = @('Space') }
+    if ($keys.Count -ne $old.Count -or ($set['SprintMode'] -and $set['SprintMode'] -ne 'tap')) { return }
+    foreach ($k in $old.Keys) { if ((@($keys[$k] | Sort-Object) -join ',') -ne (@($old[$k] -split '\s*,\s*' | Sort-Object) -join ',')) { return } }
+    Set-Content -LiteralPath $file -Encoding ascii -Value (Get-BindFileLines 'standard' $set)
+}

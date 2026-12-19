@@ -516,6 +516,7 @@ $progressFile = Join-Path $root 'logs\prepare-progress.txt'
               <TabItem Header="Controls">
                 <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanControls">
                   <CheckBox x:Name="ChkKeyboard" Style="{StaticResource Switch}" Content="Keyboard &amp; mouse" Margin="0,4,0,0"/>
+                  <DockPanel x:Name="RowLayout" Style="{StaticResource Row}"><ComboBox x:Name="CmbLayout" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Button layout" Style="{StaticResource Label}"/><Border x:Name="QLayout" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <DockPanel x:Name="RowLook" Style="{StaticResource Row}"><ComboBox x:Name="CmbLook" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Mouse sensitivity" Style="{StaticResource Label}"/><Border x:Name="QLook" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <CheckBox x:Name="ChkInvert" Style="{StaticResource Switch}" Content="Invert Y-axis" Margin="0,6,0,6"/>
                   <TextBlock Style="{StaticResource Heading}" Text="Keys"/>
@@ -607,7 +608,7 @@ foreach ($n in 'Root', 'TitleBar', 'BtnMin', 'BtnClose', 'Main', 'TxtVersion', '
     'CmbUp', 'CmbMode', 'TxtRender', 'CmbRt', 'CmbDof', 'CmbAo', 'CmbCap', 'CmbVsync', 'CmbReflex', 'CmbFgCam', 'CmbVram', 'CmbRead', 'CmbPanel', 'ChkCrash', 'ChkLogo', 'ChkMinimize', 'TxtStatus', 'TxtWarn', 'BtnPrepare',
     'RowPreset', 'CmbPreset', 'ChkCustom', 'TxtCustom', 'TabRt', 'TabFx', 'TabAdv', 'RowModel', 'CmbModel', 'QModel', 'CmbDlss5', 'QDlss5', 'RowVram', 'RowRead', 'Tabs', 'QPreset', 'QRes', 'QUp', 'QMode', 'QRt', 'QDof', 'QAo', 'QCap', 'QVsync', 'QReflex', 'QFgCam',
     'QVram', 'QRead', 'QPanel', 'PanDisplay', 'PanDlss', 'PanGraphics', 'PanRaytracing', 'PanEffects', 'PanPerformance', 'PanAdvanced',
-    'PanControls', 'PanKeys', 'ChkKeyboard', 'CmbLook', 'QLook', 'ChkInvert',
+    'PanControls', 'PanKeys', 'ChkKeyboard', 'CmbLayout', 'QLayout', 'CmbLook', 'QLook', 'ChkInvert',
     'BtnPath', 'BtnSaves', 'BtnLogs', 'BtnReport', 'BtnDefender', 'BtnNvidia', 'BtnWipe', 'BtnSetup', 'Setup', 'TxtStep', 'TxtSetupHead', 'TxtSetupBody', 'SetupAlt', 'SetupNext', 'Splash', 'SplashWrap',
     'SplashName', 'SplashSub', 'Backdrop', 'IntroWrap', 'Intro', 'LogoSoft', 'Land', 'SceneSea', 'SceneWaves', 'Glitter', 'SceneFar', 'Loading', 'RoadClip',
     'RoadLayer', 'SceneRoad', 'Leaf', 'SigA', 'SigB', 'Cop1', 'Cop2', 'Bike', 'HeadWell', 'Head', 'TxtLoad', 'LoadFill', 'FxRipples', 'FxDrops',
@@ -712,6 +713,7 @@ Fill-Pick $ui.CmbRead $readList { param($v) if ($v -eq 'off') { 'Off' } elseif (
 Fill-Pick $ui.CmbPanel $panelList { param($v) @{ 'off' = 'Off'; 'fps' = 'FPS'; 'gpu' = 'GPU'; 'cpu' = 'CPU'; 'full' = 'Full' }[$v] }
 # The Controls tab's mouse look speeds (AimSensitivity as a part of the default) and sprint modes.
 $lookList = @('50', '75', '100', '125', '150', '200', '300')
+Fill-Pick $ui.CmbLayout @('standard', 'classic') { param($v) @{ standard = 'Standard'; classic = 'Classic' }[$v] }
 Fill-Pick $ui.CmbLook $lookList { param($v) "$v%" }
 # The build pick shows only when more than one is built (players have the release build alone).
 if ($builds.Count -le 1) { $ui.RowBuild.Visibility = 'Collapsed' }
@@ -951,12 +953,13 @@ Resolution and DLSS stay as you set them. Tick Custom to set every graphics sett
     QModel    = 'Which DLSS model rebuilds the picture. K: the lighter one. M: newer, made for Performance mode. L: newer, made for Ultra Performance mode. Only used with DLSS on.'
     QDlss5    = 'NVIDIA''s neural rendering. It reworks light, surfaces and skin on the picture DLSS made. Needs DLSS on, an RTX 50 card and your own nvngx_dlssnr.dll in build\release\dlss5. Applies at the next start.'
     ChkCustom = 'Unlocks every graphics setting and the Ray tracing, Effects and Advanced tabs so you can set each one yourself. Untick it to go back to High.'
+    QLayout   = 'The button layout the game itself is set to, in its Settings > Controls. If keys do the wrong thing, pick the other one; your keys move with it.'
     QLook     = 'How fast the mouse turns the camera, as a share of the game''s own speed.'
 }
 $helpMeta = @{
     QPreset = 'High'; QRes = '1920x1080'; QCap = 'Unlimited'; QVsync = 'Off'; ChkLogo = 'On'; QUp = 'On'; QMode = 'Quality'
     QModel = 'K'; QFgCam = 'On'; QReflex = 'On'; QDlss5 = 'Off'; QRt = 'On'; QDof = 'Off'; QAo = 'Screen-space'; QPanel = 'Off'
-    QVram = "Windows' figure"; ChkCrash = 'On'; ChkKeyboard = 'On'; ChkCustom = 'Off'; QLook = '100%'
+    QVram = "Windows' figure"; ChkCrash = 'On'; ChkKeyboard = 'On'; ChkCustom = 'Off'; QLook = '100%'; QLayout = 'Standard'
     QRead = [string](@($ui.CmbRead.Items | Where-Object { $_.Tag -eq $readDefault })[0].Content)
 }
 foreach ($k in $help.Keys) { $ui[$k].ToolTip = New-Tip $help[$k] $(if ($helpMeta[$k]) { "Default: $($helpMeta[$k])" }) }
@@ -964,24 +967,30 @@ foreach ($k in $help.Keys) { $ui[$k].ToolTip = New-Tip $help[$k] $(if ($helpMeta
 # The Controls tab: options.ini's keyboard switch, and the keys and mouse settings of bindings.ini, which
 # the game reads when it starts (launch.ps1 points it at the file). Each change rewrites the file.
 $bindFile = Join-Path $here 'bindings.ini'
-# The controls a key can press, in the tab's order: the file's name and what it does in the game.
-$controlRows = @(
-    @('MoveUp', 'Move forward'), @('MoveDown', 'Move back'), @('MoveLeft', 'Move left'), @('MoveRight', 'Move right'),
-    @('Sprint', 'Sprint'), @('X', 'Jump (X)'), @('LS', 'Crouch, stealth (LS)'), @('RB', 'Cover (RB)'),
-    @('LT', 'Aim, lock on (LT)'), @('RT', 'Fire, melee (RT)'), @('B', 'Reload, melee, back (B)'), @('DpadLeft', 'Grenade (d-pad left)'),
-    @('LB', 'Weapon wheel (LB)'), @('Y', 'Enter, exit vehicle (Y)'), @('DpadRight', 'Interact, horn (d-pad right)'),
-    @('Handbrake', 'Handbrake (driving)'), @('RS', 'Look behind (RS)'), @('View', 'Camera view (View)'),
-    @('DpadUp', 'D-pad up'), @('DpadDown', 'D-pad down'), @('Menu', 'Pause (Menu)'), @('A', 'Menu OK (A)'),
-    @('LookLeft', 'Look left'), @('LookRight', 'Look right'), @('LookUp', 'Look up'), @('LookDown', 'Look down'))
-# The keys of a first start and of Default settings (the usual PC layout), and the settings beside them.
-$bindDefaults = [ordered]@{ MoveUp = 'W'; MoveLeft = 'A'; MoveDown = 'S'; MoveRight = 'D'; RT = 'Mouse1'; LT = 'Mouse2'; Sprint = 'Shift'
-    X = 'Space'; Y = 'F'; B = 'R, Backspace'; RB = 'Q'; LB = 'Tab, WheelUp, WheelDown'; LS = 'Ctrl, C'; RS = 'Mouse3'; DpadRight = 'E'
-    DpadLeft = 'G, Left'; DpadUp = 'Up'; DpadDown = 'Down'; View = 'V'; Menu = 'Esc'; A = 'Enter'; Handbrake = 'Space' }
-$bindSettingNames = @('SprintMode', 'Sensitivity', 'AimSensitivity', 'NativeAim', 'InvertY', 'MenuMouse', 'KeyboardDriving')
-$bindSetDefaults = [ordered]@{ SprintMode = 'tap'; Sensitivity = '0.045'; NativeAim = '1'; InvertY = '0'; MenuMouse = '1' }
+# The controls a key can press, in the tab's order: the file's name and what it does in the game, by the
+# button layout the game is set to (the layouts' keys: picks.ps1).
+$controlRowsOf = @{
+    standard = @(
+        @('MoveUp', 'Move forward'), @('MoveDown', 'Move back'), @('MoveLeft', 'Move left'), @('MoveRight', 'Move right'),
+        @('Sprint', 'Run, sprint'), @('A', 'Jump, menu OK (A)'), @('B', 'Crouch, back (B)'), @('X', 'Punch (X)'),
+        @('LT', 'Aim, lock on (LT)'), @('RT', 'Fire, grapple (RT)'), @('LB', 'Weapon wheel (LB)'), @('RB', 'Wheel pages (RB)'),
+        @('Y', 'Enter, exit vehicle (Y)'), @('DpadRight', 'Interact (d-pad right)'), @('Handbrake', 'Handbrake (driving)'), @('Horn', 'Horn (driving)'),
+        @('RS', 'Look behind (RS)'), @('LS', 'Left stick click (LS)'), @('View', 'Map (View)'), @('DpadUp', 'Phone (d-pad up)'),
+        @('DpadLeft', 'D-pad left'), @('DpadDown', 'D-pad down'), @('Menu', 'Pause (Menu)'),
+        @('LookLeft', 'Look left'), @('LookRight', 'Look right'), @('LookUp', 'Look up'), @('LookDown', 'Look down'))
+    classic  = @(
+        @('MoveUp', 'Move forward'), @('MoveDown', 'Move back'), @('MoveLeft', 'Move left'), @('MoveRight', 'Move right'),
+        @('Sprint', 'Sprint'), @('X', 'Jump (X)'), @('LS', 'Crouch, stealth (LS)'), @('RB', 'Cover (RB)'),
+        @('LT', 'Aim, lock on (LT)'), @('RT', 'Fire, melee (RT)'), @('B', 'Reload, melee, back (B)'), @('DpadLeft', 'Grenade (d-pad left)'),
+        @('LB', 'Weapon wheel (LB)'), @('Y', 'Enter, exit vehicle (Y)'), @('DpadRight', 'Interact, horn (d-pad right)'),
+        @('Handbrake', 'Handbrake (driving)'), @('RS', 'Look behind (RS)'), @('View', 'Camera view (View)'),
+        @('DpadUp', 'D-pad up'), @('DpadDown', 'D-pad down'), @('Menu', 'Pause (Menu)'), @('A', 'Menu OK (A)'),
+        @('LookLeft', 'Look left'), @('LookRight', 'Look right'), @('LookUp', 'Look up'), @('LookDown', 'Look down'))
+}
+$controlRows = $controlRowsOf.standard
 # The game's mouse look: 0.0015 radians a count at 100%.
 $lookBase = 0.0015
-$binds = @{ keys = @{}; set = [ordered]@{}; other = @(); slots = New-Object Collections.Generic.List[object] }
+$binds = @{ layout = ''; keys = @{}; set = [ordered]@{}; other = @(); slots = New-Object Collections.Generic.List[object] }
 $capture = @{ slot = $null; timer = $null; swallowUp = $false }
 
 # A virtual key as the file names it.
@@ -1018,11 +1027,52 @@ function Get-KeyText([string]$name, [bool]$long) {
 # The keys bound to control `$out` (none: an empty list).
 function Get-Keys([string]$out) { @($binds.keys[$out] | Where-Object { $_ }) }
 
+# The tab's rows for a button layout, made anew when it changed.
+function Set-ControlRows([string]$layout) {
+    if ($binds.layout -eq $layout) { return }
+    $binds.layout = $layout
+    $script:controlRows = $controlRowsOf[$layout]
+    $binds.slots.Clear()
+}
+# A layout's own keys and settings in place of what was there.
+function Set-LayoutKeys([string]$layout) {
+    $binds.keys = @{}
+    foreach ($o in $bindLayouts[$layout].Keys) { $binds.keys[$o] = @($bindLayouts[$layout][$o] -split ',\s*') }
+    $binds.set = [ordered]@{ Layout = $layout; SprintMode = $bindSprint[$layout] }
+    foreach ($s in $bindSettings.Keys) { $binds.set[$s] = $bindSettings[$s] }
+}
+# The player's own keys taken to the other layout: each action keeps its keys and presses that layout's button.
+function Convert-Layout([string]$layout) {
+    if ($binds.layout -eq $layout) { return }
+    $ok = { param($k) $k -eq 'Enter' }
+    $back = { param($k) $k -eq 'Backspace' }
+    $a = @(Get-Keys 'A'); $b = @(Get-Keys 'B'); $x = @(Get-Keys 'X'); $ls = @(Get-Keys 'LS')
+    if ($layout -eq 'standard') {
+        $binds.keys['A'] = @(@($x) + @($a) | Select-Object -Unique)
+        $binds.keys['B'] = @(@($ls) + @($b | Where-Object { & $back $_ }) | Select-Object -Unique)
+        $binds.keys['X'] = @($b | Where-Object { -not (& $back $_) })
+        $binds.keys['LS'] = @()
+        $binds.keys['Horn'] = @(Get-Keys 'DpadRight' | Select-Object -First 1)
+    } else {
+        $binds.keys['X'] = @($a | Where-Object { -not (& $ok $_) })
+        $binds.keys['A'] = @($a | Where-Object { & $ok $_ })
+        $binds.keys['LS'] = @($b | Where-Object { -not (& $back $_) })
+        $binds.keys['B'] = @(@($x) + @($b | Where-Object { & $back $_ }) | Select-Object -Unique)
+        $binds.keys.Remove('Horn')
+    }
+    $binds.set['Layout'] = $layout
+    $binds.set['SprintMode'] = $bindSprint[$layout]
+    Set-ControlRows $layout
+    if (Write-Bindings) { Load-Controls }
+}
 # bindings.ini read: the keys by control, the settings, and lines this tab does not show (kept as they are).
 function Read-Bindings {
     $binds.keys = @{}
     $binds.set = [ordered]@{}
     $binds.other = @()
+    Update-BindFile $bindFile
+    $layout = if (Test-Path -LiteralPath $bindFile) { Get-Content -LiteralPath $bindFile | Where-Object { $_ -match '^\s*Layout\s*=\s*(\w+)' } | ForEach-Object { $Matches[1].ToLowerInvariant() } | Select-Object -First 1 } else { 'standard' }
+    Set-ControlRows $(if ($layout -eq 'standard') { 'standard' } else { 'classic' })
     if (Test-Path -LiteralPath $bindFile) {
         foreach ($ln in Get-Content -LiteralPath $bindFile) {
             $t = ($ln -replace '#.*$', '').Trim()
@@ -1039,19 +1089,13 @@ function Read-Bindings {
             if ($s) { $binds.set[$s] = $v } else { $binds.other += $ln }
         }
     } else {
-        foreach ($o in $bindDefaults.Keys) { $binds.keys[$o] = @($bindDefaults[$o] -split ',\s*') }
-        foreach ($s in $bindSetDefaults.Keys) { $binds.set[$s] = $bindSetDefaults[$s] }
+        Set-LayoutKeys 'standard'
     }
     # The game's handbrake is Space when the file names none.
     if (-not (Get-Keys 'Handbrake')) { $binds.keys['Handbrake'] = @('Space') }
 }
 function Write-Bindings {
-    $lines = @(
-        '# Mouse and keyboard as a pad (read when keyboard = on in options.ini); the launcher''s Controls tab writes it. One line each:',
-        '#   Output = Key, Key      (a letter, a digit, Mouse1..Mouse5, WheelUp, WheelDown, Space, Shift, Ctrl, Alt,',
-        '#                           Tab, Enter, Esc, Backspace, Left/Right/Up/Down, or 0x and a virtual key in hex)',
-        '# Outputs: A B X Y LB RB LS RS Menu View DpadUp DpadDown DpadLeft DpadRight LT RT',
-        '#          MoveLeft MoveRight MoveDown MoveUp LookLeft LookRight LookDown LookUp Sprint Handbrake')
+    $lines = @($bindHead)
     foreach ($r in $controlRows) {
         $k = @(Get-Keys $r[0])
         if ($k.Count) { $lines += "$($r[0]) = $($k -join ', ')" }
@@ -1198,6 +1242,7 @@ function Load-Controls {
     $state.loading = $true
     Read-Bindings
     if (-not $binds.slots.Count) { Add-KeyRows }
+    Select-Pick $ui.CmbLayout $binds.layout
     $ui.ChkKeyboard.IsChecked = ((Get-GameOption 'keyboard' 'on') -ne 'off')
     $aim = $lookBase
     if ($binds.set['AimSensitivity']) {
@@ -1215,16 +1260,19 @@ function Set-BindSetting([string]$k, $v) {
     [void](Write-Bindings)
 }
 function Reset-Controls {
-    $binds.keys = @{}
-    foreach ($o in $bindDefaults.Keys) { $binds.keys[$o] = @($bindDefaults[$o] -split ',\s*') }
-    $binds.set = [ordered]@{}
-    foreach ($s in $bindSetDefaults.Keys) { $binds.set[$s] = $bindSetDefaults[$s] }
+    Set-ControlRows 'standard'
+    Set-LayoutKeys 'standard'
     $binds.other = @()
     Set-GameOption 'keyboard' 'on'
     [void](Write-Bindings)
     Load-Controls
 }
 $ui.ChkKeyboard.Add_Click({ if (-not $state.loading) { Set-GameOption 'keyboard' $(if ($ui.ChkKeyboard.IsChecked) { 'on' } else { 'off' }) } })
+$ui.CmbLayout.Add_SelectionChanged({
+    if ($state.loading) { return }
+    $v = Get-Pick $ui.CmbLayout
+    if ($v) { Convert-Layout $v }
+})
 $ui.CmbLook.Add_SelectionChanged({
     if ($state.loading) { return }
     $v = Get-Pick $ui.CmbLook

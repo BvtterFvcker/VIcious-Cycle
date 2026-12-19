@@ -25,6 +25,10 @@ VIcious Cycle is released under the GNU General Public License, version 3 (see `
 
 Thank you all: without that start there would be nothing here. After 1.0, everything was rewritten from scratch.
 
+## Keyboard and mouse
+
+**OBERON-gg**, for the keyboard and mouse controls (GPL-3.0).
+
 ## Ideas from
 
 - vodka

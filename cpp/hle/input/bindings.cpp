@@ -14,7 +14,9 @@
 // boat or bike (look::seat) the move up and down keys are also the right
 // and left triggers (gas and brake), the left stick only steers, and the
 // Handbrake keys (Space unless the file names them) press A, the title's
-// handbrake, in place of what they press on foot.
+// handbrake, in place of what they press on foot. The Horn keys (none unless
+// the file names them) click the left stick there, the horn of the title's
+// standard button layout.
 #include <windows.h>
 
 #include <algorithm>
@@ -184,6 +186,8 @@ enum class SprintMode {
     TapA,
     // A held while moving.
     HoldA,
+    // The left stick clicked over and over while moving.
+    TapLs,
 };
 
 const char* debug_name(SprintMode m) {
@@ -192,6 +196,7 @@ const char* debug_name(SprintMode m) {
         case SprintMode::HoldLs: return "HoldLs";
         case SprintMode::TapA: return "TapA";
         case SprintMode::HoldA: return "HoldA";
+        case SprintMode::TapLs: return "TapLs";
     }
     return "";
 }
@@ -202,6 +207,7 @@ std::optional<SprintMode> sprint_mode(std::string_view s) {
     if (v == "hold" || v == "holdls") return SprintMode::HoldLs;
     if (v == "tap" || v == "tapa") return SprintMode::TapA;
     if (v == "holda") return SprintMode::HoldA;
+    if (v == "tapls") return SprintMode::TapLs;
     return std::nullopt;
 }
 
@@ -221,6 +227,9 @@ struct Bindings {
     // foot; Space when the file names none.
     std::vector<uint8_t> handbrake;
     bool handbrake_named = false;
+    // Horn: at the wheel these keys click the left stick, not what they
+    // press on foot; none when the file names none.
+    std::vector<uint8_t> horn;
 };
 
 std::optional<uint8_t> key(std::string_view text) {
@@ -297,6 +306,13 @@ bool parse(const std::string& file, Bindings& b, std::string& error) {
             b.sprint_mode = *v;
             continue;
         }
+        // The title's button layout the file's keys are for: the launcher's
+        // note, nothing here follows it.
+        if (is("Layout")) {
+            const std::string v = ascii_lower(trimmed(input));
+            if (v != "standard" && v != "classic") return err();
+            continue;
+        }
         if (is("KeyboardDriving")) {
             const auto v = flag(input);
             if (!v) return err();
@@ -320,6 +336,10 @@ bool parse(const std::string& file, Bindings& b, std::string& error) {
         if (is("Handbrake")) {
             b.handbrake.insert(b.handbrake.end(), keys.begin(), keys.end());
             b.handbrake_named = true;
+            continue;
+        }
+        if (is("Horn")) {
+            b.horn.insert(b.horn.end(), keys.begin(), keys.end());
             continue;
         }
         bool done = false;
@@ -372,12 +392,14 @@ bool read_text(const std::wstring& path, std::string& text, std::string& error) 
 }
 
 // At the wheel: the move up and down keys over the triggers (gas and brake),
-// the left stick steering only, and the handbrake as A.
-PadState at_the_wheel(PadState pad, float gas, float brake, bool handbrake) {
+// the left stick steering only, the handbrake as A and the horn as the left
+// stick's click.
+PadState at_the_wheel(PadState pad, float gas, float brake, bool handbrake, bool horn) {
     pad.right_trigger = std::max(pad.right_trigger, gas);
     pad.left_trigger = std::max(pad.left_trigger, brake);
     pad.left_y = 0.0f;
     if (handbrake) pad.buttons |= A;
+    if (horn) pad.buttons |= LEFT_STICK;
     return pad;
 }
 
@@ -492,7 +514,8 @@ bool key_held(const Keys& keys, uint8_t vk) {
 // already pushed when the game sees it in), and holds this long.
 constexpr auto kSprintDelay = std::chrono::milliseconds(60);
 constexpr auto kSprintClick = std::chrono::milliseconds(120);
-// tap: A pressed this long, then let go this long, over and over.
+// tap and tapls: the button pressed this long, then let go this long, over
+// and over.
 constexpr auto kSprintTapOn = std::chrono::milliseconds(70);
 constexpr auto kSprintTapOff = std::chrono::milliseconds(90);
 
@@ -514,10 +537,15 @@ struct Sprint {
             case SprintMode::Click: return t >= kSprintDelay && t < kSprintDelay + kSprintClick ? LEFT_STICK : 0;
             case SprintMode::HoldLs: return LEFT_STICK;
             case SprintMode::HoldA: return A;
+            case SprintMode::TapLs:
+                if (t < kSprintDelay) return 0;
+                [[fallthrough]];
             case SprintMode::TapA: {
                 const auto us = std::chrono::duration_cast<std::chrono::microseconds>(t).count();
                 const auto period = std::chrono::duration_cast<std::chrono::microseconds>(kSprintTapOn + kSprintTapOff).count();
-                return us % period < std::chrono::duration_cast<std::chrono::microseconds>(kSprintTapOn).count() ? A : 0;
+                return us % period < std::chrono::duration_cast<std::chrono::microseconds>(kSprintTapOn).count()
+                           ? mode == SprintMode::TapLs ? LEFT_STICK : A
+                           : 0;
             }
         }
         return 0;
@@ -590,6 +618,8 @@ int32_t bound_keys(uint32_t control, uint8_t* keys, size_t cap) {
     if (control < 14) {
         for (const auto& [k, bit] : b->buttons)
             if (bit == kBits[control]) add(k);
+        if (kBits[control] == LEFT_STICK && b->sprint_mode == SprintMode::TapLs)
+            for (const uint8_t k : b->sprint) add(k);
     } else if (control < 24) {
         for (const uint8_t k : b->axes[kAxisOf[control - 14]]) add(k);
     }
@@ -703,11 +733,12 @@ std::optional<PadState> sample(const Keys& keys) {
     }
     PadState p;
     p.buttons = ui_pad.buttons;
-    const auto handbrake_key = [&](uint8_t vk) {
-        return std::find(b->handbrake.begin(), b->handbrake.end(), vk) != b->handbrake.end();
+    const auto seat_key = [&](uint8_t vk) {
+        return std::find(b->handbrake.begin(), b->handbrake.end(), vk) != b->handbrake.end() ||
+               std::find(b->horn.begin(), b->horn.end(), vk) != b->horn.end();
     };
     for (const auto& [vk, bit] : b->buttons)
-        if (held(vk) && !(driving && handbrake_key(vk))) p.buttons |= bit;
+        if (held(vk) && !(driving && seat_key(vk))) p.buttons |= bit;
     p.buttons |= sprint_buttons;
     p.left_trigger = std::max(axes[0], ui_pad.left_trigger);
     p.right_trigger = std::max(axes[1], ui_pad.right_trigger);
@@ -716,7 +747,8 @@ std::optional<PadState> sample(const Keys& keys) {
     // The look keys over the mouse while one is held.
     p.right_x = axes[7] - axes[6] != 0.0f ? axes[7] - axes[6] : m.stick[0];
     p.right_y = axes[9] - axes[8] != 0.0f ? axes[9] - axes[8] : m.stick[1];
-    if (driving) return at_the_wheel(p, axes[5], axes[4], std::any_of(b->handbrake.begin(), b->handbrake.end(), held));
+    if (driving) return at_the_wheel(p, axes[5], axes[4], std::any_of(b->handbrake.begin(), b->handbrake.end(), held),
+                            std::any_of(b->horn.begin(), b->horn.end(), held));
     return p;
 }
 
@@ -799,12 +831,13 @@ std::string test_at_the_wheel() {
     on_foot.left_y = 1.0f;
     on_foot.left_x = -1.0f;
     on_foot.left_trigger = 1.0f;
-    const PadState pad = at_the_wheel(on_foot, 1.0f, 0.0f, true);
+    const PadState pad = at_the_wheel(on_foot, 1.0f, 0.0f, true, false);
     if (pad.right_trigger != 1.0f || pad.left_trigger != 1.0f || pad.left_x != -1.0f || pad.left_y != 0.0f)
         fail("gas over the triggers, steering only");
     if (pad.buttons != A) fail("handbrake as A");
-    const PadState brake = at_the_wheel(PadState{}, 0.0f, 1.0f, false);
-    if (brake.left_trigger != 1.0f || brake.right_trigger != 0.0f || brake.buttons != 0) fail("brake");
+    const PadState brake = at_the_wheel(PadState{}, 0.0f, 1.0f, false, true);
+    if (brake.left_trigger != 1.0f || brake.right_trigger != 0.0f || brake.buttons != LEFT_STICK)
+        fail("brake, horn as the left stick's click");
     Bindings b;
     std::string error;
     if (!parse("X = Space\n", b, error) || b.handbrake != std::vector<uint8_t>{0x20} || !b.driving)
@@ -813,6 +846,17 @@ std::string test_at_the_wheel() {
     if (!parse("Handbrake = Ctrl\nKeyboardDriving = 0\n", c, error) || c.handbrake != std::vector<uint8_t>{0x11} ||
         c.driving)
         fail("handbrake named, driving off");
+    Bindings d;
+    if (!parse("Layout = standard\nSprint = Shift\nSprintMode = tapls\nHorn = E\n", d, error) ||
+        d.sprint_mode != SprintMode::TapLs || d.horn != std::vector<uint8_t>{'E'})
+        fail("the standard layout's lines");
+    Bindings e;
+    if (parse("Layout = other\n", e, error)) fail("a layout that is neither");
+    Sprint run;
+    const Clock::time_point t0{};
+    const auto at = [&](int ms) { return run.step(true, t0 + std::chrono::milliseconds(ms), SprintMode::TapLs); };
+    if (at(0) != 0 || at(165) != LEFT_STICK || at(245) != 0 || at(325) != LEFT_STICK)
+        fail("the left stick clicked over and over");
     return out;
 }
 
