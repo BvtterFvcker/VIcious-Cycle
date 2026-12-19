@@ -58,3 +58,5 @@ It stays off until you do this. Only list add-ons you have bought.
 ## License
 
 GNU General Public License, version 3: see `LICENSE`. Credits and outside code: see `CREDITS.md`.
+
+The language bar counts only the program's own code. The outside libraries (`third_party`) and the shader files (`shaders`) are in this repository too, but the bar leaves them out.
