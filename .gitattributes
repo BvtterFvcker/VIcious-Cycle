@@ -1,3 +1,4 @@
 # What the sites count for the language bar: our own code, not the outside libraries or the shader texts.
 third_party/** linguist-vendored
+third_party/** linguist-detectable=false
 shaders/** linguist-detectable=false
