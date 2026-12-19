@@ -1,0 +1,1 @@
+avx avx2 fma bmi1 bmi2 popcnt erms

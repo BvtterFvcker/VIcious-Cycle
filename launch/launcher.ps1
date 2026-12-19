@@ -1,0 +1,2946 @@
+# VIcious Cycle's launcher window (WPF, nothing to install), started by "VIcious Cycle.exe" (launch\starter): splash,
+# first-time setup, the Series S / Series X switch and the play button, every launch pick as a drop-down with what it
+# does under it, the logo behind a sunset
+# landscape, and a ride across it while the game gets ready. Playing and Prepare run launch.ps1 -Window (-PrepareOnly), which reads the picks this
+# window writes to last-run.ini (shared with the test launcher, "VIcious Cycle Test.cmd").
+#   powershell -STA -NoProfile -ExecutionPolicy Bypass -File launch\launcher.ps1 (no console window)
+# Beside this script: launcher.ini (setup done, minimize while playing), game-dir.txt (the game's
+# folder), last-run.ini (the picks), profiles.ini (the picks and game settings of the Xbox not in use).
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
+# A taskbar group of the launcher's own, not PowerShell's: its button shows the window's icon (our logo) and
+# PowerShell's tasks are not listed on it. Set before any window is made; the launcher runs the same without it.
+try {
+    $shell = [AppDomain]::CurrentDomain.DefineDynamicAssembly((New-Object Reflection.AssemblyName 'ViciousShell'), 'Run')
+    $shellType = $shell.DefineDynamicModule('ViciousShell').DefineType('ViciousShell', 'Public, Class')
+    $setId = $shellType.DefinePInvokeMethod('SetCurrentProcessExplicitAppUserModelID', 'shell32.dll',
+        [Reflection.MethodAttributes]'Public, Static, PinvokeImpl', [Reflection.CallingConventions]::Standard, [int], [Type[]]@([string]),
+        [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $setId.SetImplementationFlags([Reflection.MethodImplAttributes]::PreserveSig)
+    $shellType = $shellType.CreateType()
+    [void]$shellType::SetCurrentProcessExplicitAppUserModelID('VIcious.Cycle.Launcher')
+} catch { }
+$here = $PSScriptRoot
+$root = Split-Path -Parent $here
+. (Join-Path $here 'picks.ps1')
+$iniFile = Join-Path $here 'launcher.ini'
+$gameFile = Join-Path $here 'game-dir.txt'
+$launchPs = Join-Path $here 'launch.ps1'
+$logoFile = Join-Path $root 'loading\logo.png'
+$iconFile = Join-Path $root 'icon\vicious.ico'
+$errFile = Join-Path $root 'logs\launcher-error.txt'
+$progressFile = Join-Path $root 'logs\prepare-progress.txt'
+
+[xml]$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="VICIOUS CYCLE | by BvtterFvcker" Width="1268" Height="911" WindowStyle="None" AllowsTransparency="True"
+        Background="Transparent" ResizeMode="NoResize" WindowStartupLocation="CenterScreen" FontFamily="Segoe UI">
+  <Window.Resources>
+    <LinearGradientBrush x:Key="Neon" StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#9D4EDD" Offset="0"/><GradientStop Color="#FF2E97" Offset="1"/>
+    </LinearGradientBrush>
+    <SolidColorBrush x:Key="Cyan" Color="#00E5FF"/>
+    <Style x:Key="Play" TargetType="Button">
+      <Setter Property="Foreground" Value="White"/><Setter Property="FontSize" Value="20"/><Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Height" Value="64"/><Setter Property="Margin" Value="0,0,0,14"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="b" CornerRadius="14" Background="{StaticResource Neon}" BorderBrush="#40FFFFFF" BorderThickness="1">
+            <Border.Effect><DropShadowEffect x:Name="g" Color="#B026FF" BlurRadius="18" ShadowDepth="0" Opacity="0.6"/></Border.Effect>
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.92"/>
+              <Setter TargetName="b" Property="BorderBrush" Value="#AAFFFFFF"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.35"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Small" TargetType="Button">
+      <Setter Property="Foreground" Value="#E6E6EE"/><Setter Property="FontSize" Value="13"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="0,0,10,0"/><Setter Property="Padding" Value="14,7"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="b" CornerRadius="9" Background="#22FFFFFF" BorderBrush="#559D4EDD" BorderThickness="1" Padding="{TemplateBinding Padding}">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#409D4EDD"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.4"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="KeySlot" TargetType="Button">
+      <Setter Property="Foreground" Value="#F0F0F5"/><Setter Property="FontSize" Value="11.5"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Width" Value="58"/><Setter Property="Height" Value="26"/><Setter Property="Margin" Value="4,0,0,0"/>
+      <Setter Property="Background" Value="#1FFFFFFF"/><Setter Property="BorderBrush" Value="#559D4EDD"/>
+      <Setter Property="ToolTipService.InitialShowDelay" Value="300"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="b" CornerRadius="7" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Padding="3,0">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#409D4EDD"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Danger" TargetType="Button" BasedOn="{StaticResource Small}">
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="b" CornerRadius="9" Background="#B3C62828" BorderBrush="#FFFF5252" BorderThickness="1" Padding="{TemplateBinding Padding}">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#E6E53935"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.4"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Switch" TargetType="CheckBox">
+      <Setter Property="Foreground" Value="#F0F0F5"/><Setter Property="FontSize" Value="14"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="0,8,0,0"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <DockPanel LastChildFill="True">
+            <Border x:Name="track" DockPanel.Dock="Right" Width="46" Height="24" CornerRadius="12" Background="#33FFFFFF">
+              <Ellipse x:Name="knob" Width="18" Height="18" Fill="White" HorizontalAlignment="Left" Margin="3,0"/></Border>
+            <ContentPresenter VerticalAlignment="Center"/>
+          </DockPanel>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True"><Setter TargetName="track" Property="Background" Value="{StaticResource Neon}"/>
+              <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <!-- Series S / Series X: the knob on the side in use, that side's name lit -->
+    <Style x:Key="ConsoleSwitch" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,16,0,0"/><Setter Property="HorizontalAlignment" Value="Left"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <StackPanel Orientation="Horizontal" Background="Transparent">
+            <TextBlock x:Name="s" Text="Series S" FontSize="17" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+            <Border x:Name="track" Width="54" Height="28" CornerRadius="14" Margin="12,0" Background="{StaticResource Neon}" BorderBrush="#40FFFFFF" BorderThickness="1">
+              <Border.Effect><DropShadowEffect Color="#B026FF" BlurRadius="12" ShadowDepth="0" Opacity="0.6"/></Border.Effect>
+              <Ellipse x:Name="knob" Width="20" Height="20" Fill="White" HorizontalAlignment="Left" Margin="3,0"/></Border>
+            <TextBlock x:Name="x" Text="Series X" FontSize="17" FontWeight="Bold" Foreground="#66667A" VerticalAlignment="Center"/>
+          </StackPanel>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True"><Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
+              <Setter TargetName="s" Property="Foreground" Value="#66667A"/><Setter TargetName="x" Property="Foreground" Value="White"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Row" TargetType="DockPanel"><Setter Property="Margin" Value="0,4"/></Style>
+    <Style x:Key="Hint" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#A4A4B8"/><Setter Property="FontSize" Value="12"/><Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="Margin" Value="0,0,0,9"/>
+    </Style>
+    <Style x:Key="Heading" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource Cyan}"/><Setter Property="FontSize" Value="12"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Margin" Value="0,10,0,2"/>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Style.Triggers>
+        <Trigger Property="Orientation" Value="Vertical">
+          <Setter Property="Width" Value="6"/><Setter Property="MinWidth" Value="6"/>
+          <Setter Property="Template"><Setter.Value>
+            <ControlTemplate TargetType="ScrollBar">
+              <Border CornerRadius="3" Background="#14FFFFFF">
+                <Track x:Name="PART_Track" IsDirectionReversed="True">
+                  <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+                    <Border CornerRadius="3" Background="#999D4EDD"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+                </Track></Border>
+            </ControlTemplate></Setter.Value></Setter>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="Tabs" TargetType="TabControl">
+      <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="TabControl">
+          <DockPanel>
+            <Border DockPanel.Dock="Top" BorderBrush="#5900E5FF" BorderThickness="0,0,0,1" Padding="0,0,0,3" Margin="0,0,0,6">
+              <WrapPanel IsItemsHost="True"/></Border>
+            <ContentPresenter ContentSource="SelectedContent" MinHeight="196"/>
+          </DockPanel>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="TabItem">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="TabItem">
+          <Border x:Name="b" CornerRadius="9" Background="#12FFFFFF" BorderBrush="#339D4EDD" BorderThickness="1" Padding="9,5" Margin="0,0,5,6">
+            <ContentPresenter x:Name="h" ContentSource="Header" HorizontalAlignment="Center" VerticalAlignment="Center"
+                              TextElement.Foreground="#B8B8CC" TextElement.FontSize="12.5" TextElement.FontWeight="SemiBold"/></Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#339D4EDD"/></Trigger>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource Neon}"/>
+              <Setter TargetName="b" Property="BorderBrush" Value="Transparent"/><Setter TargetName="h" Property="TextElement.Foreground" Value="White"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Q" TargetType="Border">
+      <Setter Property="Width" Value="16"/><Setter Property="Height" Value="16"/><Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="Margin" Value="7,0,0,0"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Cursor" Value="Help"/>
+      <Setter Property="Background" Value="#1A00E5FF"/><Setter Property="BorderBrush" Value="#8000E5FF"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="ToolTipService.InitialShowDelay" Value="150"/><Setter Property="ToolTipService.ShowDuration" Value="30000"/>
+    </Style>
+    <Style x:Key="QMark" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="10.5"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="Foreground" Value="#00E5FF"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/><Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style TargetType="ToolTip">
+      <Setter Property="Foreground" Value="#E8E8F0"/><Setter Property="FontSize" Value="12"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ToolTip">
+          <Border CornerRadius="8" Background="#F2160B2A" BorderBrush="#AA9D4EDD" BorderThickness="1" Padding="10,7"><ContentPresenter/></Border>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Label" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#F0F0F5"/><Setter Property="FontSize" Value="14"/><Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="#E6E6EE"/><Setter Property="Padding" Value="10,5"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ComboBoxItem">
+          <Border x:Name="b" CornerRadius="6" Background="Transparent" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="#559D4EDD"/>
+              <Setter Property="Foreground" Value="White"/></Trigger>
+            <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="b" Property="Background" Value="#80FF2E97"/>
+              <Setter Property="Foreground" Value="White"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Pick" TargetType="ComboBox">
+      <Setter Property="DockPanel.Dock" Value="Right"/><Setter Property="Width" Value="178"/><Setter Property="Height" Value="28"/>
+      <Setter Property="FontSize" Value="13"/><Setter Property="Foreground" Value="#F0F0F5"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ComboBox">
+          <Grid>
+            <ToggleButton Focusable="False" ClickMode="Press"
+                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+              <ToggleButton.Template>
+                <ControlTemplate TargetType="ToggleButton">
+                  <Border x:Name="bd" CornerRadius="8" Background="#1FFFFFFF" BorderBrush="#559D4EDD" BorderThickness="1">
+                    <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,1,11,0" Data="M0,0 L4.5,4.5 L9,0"
+                          Stroke="#00E5FF" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#339D4EDD"/>
+                      <Setter TargetName="bd" Property="BorderBrush" Value="#AA9D4EDD"/></Trigger>
+                    <Trigger Property="IsChecked" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="#FF2E97"/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </ToggleButton.Template>
+            </ToggleButton>
+            <ContentPresenter IsHitTestVisible="False" Margin="12,0,30,0" VerticalAlignment="Center" HorizontalAlignment="Left"
+                              Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+            <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True"
+                   Focusable="False" PopupAnimation="Fade">
+              <Border Margin="0,4,0,0" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                      MaxHeight="{TemplateBinding MaxDropDownHeight}" CornerRadius="10" Background="#F5170B2E"
+                      BorderBrush="#889D4EDD" BorderThickness="1" Padding="4">
+                <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer>
+              </Border>
+            </Popup>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <!-- a police car: black and white, its light bar flashing red and blue, facing right -->
+    <ControlTemplate x:Key="Police" TargetType="ContentControl">
+      <Canvas Width="58" Height="26">
+        <Path Fill="#15151C" Stroke="#C8C8D6" StrokeThickness="0.8"
+              Data="M1,19 L1,13 C1,11.5 2.5,10.5 5,10.2 L14,9.6 L19.5,4 C20.6,2.9 22,2.4 23.5,2.4 L37,2.4 C38.6,2.4 40,3 41,4 L46.5,9.6 L53,10.4 C55.6,10.8 57,12 57,14 L57,19 Z"/>
+        <Rectangle Canvas.Left="15" Canvas.Top="10.6" Width="30" Height="6.6" Fill="#EDEDF5"/>
+        <Path Fill="#2A2F45" Data="M20.8,9.6 L24.4,4.4 L30,4.4 L30,9.6 Z M31.8,4.4 L37,4.4 C38,4.4 38.6,4.7 39.2,5.3 L43.6,9.6 L31.8,9.6 Z"/>
+        <Rectangle Canvas.Left="25.5" Canvas.Top="0.2" Width="4.6" Height="2.2" Fill="#FF2E4D">
+          <Rectangle.Effect><DropShadowEffect Color="#FF2E4D" BlurRadius="14" ShadowDepth="0" Opacity="1"/></Rectangle.Effect>
+          <Rectangle.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard RepeatBehavior="Forever"><DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="Opacity" Duration="0:0:0.6"><DiscreteDoubleKeyFrame KeyTime="0:0:0" Value="1"/><DiscreteDoubleKeyFrame KeyTime="0:0:0.3" Value="0.15"/></DoubleAnimationUsingKeyFrames></Storyboard></BeginStoryboard></EventTrigger></Rectangle.Triggers></Rectangle>
+        <Rectangle Canvas.Left="30.6" Canvas.Top="0.2" Width="4.6" Height="2.2" Fill="#2E7BFF">
+          <Rectangle.Effect><DropShadowEffect Color="#2E7BFF" BlurRadius="14" ShadowDepth="0" Opacity="1"/></Rectangle.Effect>
+          <Rectangle.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard RepeatBehavior="Forever"><DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="Opacity" Duration="0:0:0.6"><DiscreteDoubleKeyFrame KeyTime="0:0:0" Value="0.15"/><DiscreteDoubleKeyFrame KeyTime="0:0:0.3" Value="1"/></DoubleAnimationUsingKeyFrames></Storyboard></BeginStoryboard></EventTrigger></Rectangle.Triggers></Rectangle>
+        <Rectangle Canvas.Left="54.4" Canvas.Top="11.4" Width="2.8" Height="2" Fill="#FFF6D0"/>
+        <Rectangle Canvas.Left="0.8" Canvas.Top="11.8" Width="2.4" Height="2" Fill="#FF2E4D"/>
+        <Ellipse Canvas.Left="7" Canvas.Top="15" Width="10" Height="10" Fill="#0B0618" Stroke="#9A9AAE" StrokeThickness="2"/>
+        <Ellipse Canvas.Left="41" Canvas.Top="15" Width="10" Height="10" Fill="#0B0618" Stroke="#9A9AAE" StrokeThickness="2"/>
+      </Canvas>
+    </ControlTemplate>
+  </Window.Resources>
+
+  <Border CornerRadius="22" ClipToBounds="True" BorderBrush="#889D4EDD" BorderThickness="1">
+    <!-- laid out at 1152 x 828 and drawn 1.1 times larger -->
+    <Border.LayoutTransform><ScaleTransform ScaleX="1.1" ScaleY="1.1"/></Border.LayoutTransform>
+    <Border.Background>
+      <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#0B0618" Offset="0"/><GradientStop Color="#170B2E" Offset="0.55"/><GradientStop Color="#2A0A33" Offset="1"/>
+      </LinearGradientBrush>
+    </Border.Background>
+    <Grid x:Name="Root">
+      <!-- decals -->
+      <Ellipse Width="560" Height="560" Fill="#9D4EDD" Opacity="0.30" Margin="-180,-220,0,0" HorizontalAlignment="Left" VerticalAlignment="Top">
+        <Ellipse.Effect><BlurEffect Radius="140"/></Ellipse.Effect></Ellipse>
+      <Ellipse Width="480" Height="480" Fill="#00E5FF" Opacity="0.12" Margin="0,0,-160,-200" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+        <Ellipse.Effect><BlurEffect Radius="140"/></Ellipse.Effect></Ellipse>
+      <Canvas Opacity="0.07" IsHitTestVisible="False">
+        <Rectangle Canvas.Left="520" Canvas.Top="-120" Width="18" Height="900" Fill="{StaticResource Neon}"><Rectangle.RenderTransform><RotateTransform Angle="28"/></Rectangle.RenderTransform></Rectangle>
+        <Rectangle Canvas.Left="590" Canvas.Top="-120" Width="6" Height="900" Fill="{StaticResource Neon}"><Rectangle.RenderTransform><RotateTransform Angle="28"/></Rectangle.RenderTransform></Rectangle>
+        <Rectangle Canvas.Left="640" Canvas.Top="-120" Width="2" Height="900" Fill="{StaticResource Cyan}"><Rectangle.RenderTransform><RotateTransform Angle="28"/></Rectangle.RenderTransform></Rectangle>
+      </Canvas>
+
+      <!-- the backdrop: the logo, sitting behind the landscape (the sea in front of its lower part, its boulder
+           the setting sun on the horizon), the far shore, the sea's ripples drifting -->
+      <!-- the scenes are drawn at 958 x 688 and scaled to the window -->
+      <Viewbox Stretch="Fill" Width="1149.6" Height="825.6" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" Panel.ZIndex="10">
+      <Canvas x:Name="Backdrop" Width="958" Height="688" IsHitTestVisible="False">
+        <Grid x:Name="IntroWrap" Canvas.Left="319" Canvas.Top="184" Width="320" Height="320" Opacity="0">
+          <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
+          <Grid.Effect><DropShadowEffect Color="#B026FF" BlurRadius="70" ShadowDepth="0" Opacity="0.7"/></Grid.Effect>
+          <Image x:Name="LogoSoft" Width="320" Height="320" Opacity="0"/>
+          <Grid x:Name="SnakeSpin" Width="320" Height="320" RenderTransformOrigin="0.5,0.5">
+            <Image x:Name="LogoSnake" Width="320" Height="320" Opacity="0"><Image.RenderTransform><TranslateTransform/></Image.RenderTransform></Image>
+            <Rectangle x:Name="SnakeTint" Width="320" Height="320" Opacity="0" IsHitTestVisible="False"/>
+          </Grid>
+          <Image x:Name="LogoSun" Width="320" Height="320" Opacity="0"/>
+          <Image x:Name="Intro" Width="320" Height="320"><Image.Clip><EllipseGeometry Center="160,160" RadiusX="159.5" RadiusY="159.5"/></Image.Clip></Image>
+        </Grid>
+        <Canvas x:Name="Land" Width="958" Height="688" Opacity="0">
+          <Image x:Name="SceneSea" Width="958" Height="688" Stretch="Fill"/>
+          <Canvas Canvas.Top="429.6" Width="958" Height="259" ClipToBounds="True">
+            <Image x:Name="SceneWaves" Width="1440" Height="259" Stretch="Fill">
+              <Image.RenderTransform><TransformGroup><TranslateTransform/><TranslateTransform/></TransformGroup></Image.RenderTransform>
+              <Image.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.X)" From="0" To="-60" Duration="0:0:9">
+                  <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+              </Storyboard></BeginStoryboard></EventTrigger></Image.Triggers></Image>
+          </Canvas>
+          <!-- the sun's glints on the water, inside its cone (placed and played by the sun's glitter below) -->
+          <Canvas x:Name="Glitter" Canvas.Top="429.6" Width="958" Height="259" ClipToBounds="True">
+            <Canvas.Effect><DropShadowEffect Color="#FFD27A" BlurRadius="5" ShadowDepth="0" Opacity="0.85"/></Canvas.Effect>
+          </Canvas>
+          <Canvas Width="958" Height="431" ClipToBounds="True">
+            <Image x:Name="SceneFar" Width="958" Height="431" Stretch="Fill"><Image.RenderTransform><TranslateTransform/></Image.RenderTransform></Image>
+          </Canvas>
+        </Canvas>
+      </Canvas></Viewbox>
+
+      <!-- the rings splashes leave on the water (below the horizon, behind the road) -->
+      <Viewbox Stretch="Fill" Width="1149.6" Height="825.6" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
+      <Canvas x:Name="FxRipples" Width="958" Height="688" IsHitTestVisible="False">
+        <Canvas.Clip><RectangleGeometry Rect="0,430.6,958,258"/></Canvas.Clip></Canvas></Viewbox>
+      <!-- the logo's scene: figures coming up out of the water (above the rings, behind the launcher) -->
+      <Viewbox Stretch="Fill" Width="1149.6" Height="825.6" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
+      <Canvas x:Name="FxBadgers" Width="958" Height="688" IsHitTestVisible="False" Visibility="Collapsed">
+        <Canvas.Effect><DropShadowEffect Color="#B026FF" BlurRadius="8" ShadowDepth="0" Opacity="0.55"/></Canvas.Effect></Canvas></Viewbox>
+      <!-- the ride while the game gets ready: the road going by, the riders, the police, the drawbridge, the snake -->
+      <Viewbox Stretch="Fill" Width="1149.6" Height="825.6" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
+      <Canvas x:Name="Loading" Width="958" Height="688" IsHitTestVisible="False" Visibility="Collapsed">
+        <Canvas x:Name="RoadClip" Canvas.Top="540" Width="958" Height="148" ClipToBounds="True">
+          <Canvas.RenderTransform><TranslateTransform Y="160"/></Canvas.RenderTransform>
+          <Canvas x:Name="RoadLayer">
+            <Canvas.RenderTransform><TranslateTransform/></Canvas.RenderTransform>
+            <Image x:Name="SceneRoad" Width="2910" Height="148" Stretch="Fill"/>
+            <Rectangle x:Name="Leaf" Canvas.Left="2420" Canvas.Top="88" Width="64" Height="7" Fill="#3A2C5C" Stroke="#9FF5FF" StrokeThickness="0.8">
+              <Rectangle.RenderTransform><RotateTransform Angle="-40"/></Rectangle.RenderTransform></Rectangle>
+            <Ellipse x:Name="SigA" Canvas.Left="2373.5" Canvas.Top="35.5" Width="5" Height="5" Fill="#FF2E4D" Opacity="0.25">
+              <Ellipse.Effect><DropShadowEffect Color="#FF2E4D" BlurRadius="10" ShadowDepth="0" Opacity="1"/></Ellipse.Effect></Ellipse>
+            <Ellipse x:Name="SigB" Canvas.Left="2382" Canvas.Top="35.5" Width="5" Height="5" Fill="#FF2E4D" Opacity="0.25">
+              <Ellipse.Effect><DropShadowEffect Color="#FF2E4D" BlurRadius="10" ShadowDepth="0" Opacity="1"/></Ellipse.Effect></Ellipse>
+          </Canvas>
+        </Canvas>
+        <ContentControl x:Name="Cop2" Template="{StaticResource Police}" Canvas.Left="-260" Canvas.Top="603">
+          <ContentControl.RenderTransform><RotateTransform CenterX="29" CenterY="25"/></ContentControl.RenderTransform></ContentControl>
+        <ContentControl x:Name="Cop1" Template="{StaticResource Police}" Canvas.Left="-170" Canvas.Top="603">
+          <ContentControl.RenderTransform><RotateTransform CenterX="29" CenterY="25"/></ContentControl.RenderTransform></ContentControl>
+        <!-- the riders on a sport bike, facing right: in front, short dark hair, a dark bandana over his face, a grey
+             graphic tee, olive trousers; behind, holding on, a dark ponytail, a red bandana, a light crop top, denim shorts -->
+        <Canvas x:Name="Bike" Width="58" Height="38" Canvas.Left="-90" Canvas.Top="590">
+          <Canvas.RenderTransform><TransformGroup><ScaleTransform CenterX="29" CenterY="19"/><RotateTransform CenterX="29" CenterY="38"/></TransformGroup></Canvas.RenderTransform>
+          <Canvas.Effect><DropShadowEffect Color="#B026FF" BlurRadius="12" ShadowDepth="0" Opacity="0.7"/></Canvas.Effect>
+          <Canvas>
+            <Canvas.RenderTransform><ScaleTransform ScaleX="1.2" ScaleY="1.2"/></Canvas.RenderTransform>
+            <Polygon Points="42,15 78,7 78,25 42,18.5">
+              <Polygon.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#889FF5FF" Offset="0"/><GradientStop Color="#009FF5FF" Offset="1"/></LinearGradientBrush></Polygon.Fill></Polygon>
+            <Rectangle Canvas.Left="-18" Canvas.Top="12" Width="16" Height="1.2"><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#00FFFFFF" Offset="0"/><GradientStop Color="#AAFFFFFF" Offset="1"/></LinearGradientBrush></Rectangle.Fill></Rectangle>
+            <Rectangle Canvas.Left="-24" Canvas.Top="18" Width="20" Height="1.2"><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#00FFFFFF" Offset="0"/><GradientStop Color="#88FFFFFF" Offset="1"/></LinearGradientBrush></Rectangle.Fill></Rectangle>
+            <Rectangle Canvas.Left="-14" Canvas.Top="24" Width="12" Height="1.2"><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#00FFFFFF" Offset="0"/><GradientStop Color="#88FFFFFF" Offset="1"/></LinearGradientBrush></Rectangle.Fill></Rectangle>
+            <Rectangle Canvas.Left="3" Canvas.Top="23" Width="9" Height="2.2" Fill="#B8B8CC"/>
+            <Line X1="39.5" Y1="25.5" X2="35" Y2="13" Stroke="#C8C8D6" StrokeThickness="2"/>
+            <Line X1="7.5" Y1="25.5" X2="16" Y2="20" Stroke="#C8C8D6" StrokeThickness="2"/>
+            <Path Fill="#9D4EDD" Stroke="#E0AAFF" StrokeThickness="0.8" Data="M8,23 C9,19.5 12,18 17,18 L29,17 C31,15 33,14 36,14 L37,17 L31,22 L21,24 Z"/>
+            <Path Fill="#FF2E97" Data="M33,14 L38.5,12 L41.5,16 L38.5,20 L34,19 Z"/>
+            <Rectangle Canvas.Left="40.6" Canvas.Top="15" Width="2.6" Height="2" Fill="#FFF6D0"/>
+            <Rectangle Canvas.Left="6" Canvas.Top="19.4" Width="2.6" Height="2" Fill="#FF2E4D"/>
+            <!-- behind -->
+            <Path Stroke="#2B1A12" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M19.8,3.4 C17.6,2.4 15.6,4 12.4,3">
+              <Path.RenderTransform><RotateTransform CenterX="19.8" CenterY="3.4"/></Path.RenderTransform>
+              <Path.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)" From="-7" To="7" Duration="0:0:0.22"/>
+              </Storyboard></BeginStoryboard></EventTrigger></Path.Triggers></Path>
+            <Polyline Points="16.6,17.2 21.6,19.6 19.2,24.4" Stroke="#B97857" StrokeThickness="2.1" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            <Path Fill="#7EA2D0" Data="M17.8,15.2 C15.4,14.8 13.6,16.2 13.6,18.1 C13.6,19.8 15.3,20.6 17.3,20.3 L20.4,19.8 L19.6,16.4 Z"/>
+            <Path Stroke="#5F86B8" StrokeThickness="0.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M14.3,17.0 C14.0,18.4 14.8,19.6 16.4,19.8"/>
+            <Line X1="16.4" Y1="17" X2="19.4" Y2="18.5" Stroke="#7EA2D0" StrokeThickness="3.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            <Rectangle Canvas.Left="17.6" Canvas.Top="23.8" Width="3.2" Height="1.6" RadiusX="0.6" RadiusY="0.6" Fill="#EDEDF4"/>
+            <Line X1="16.8" Y1="16.4" X2="17.8" Y2="13.6" Stroke="#B97857" StrokeThickness="3.4" StrokeStartLineCap="Round"/>
+            <Line X1="17.6" Y1="14" X2="20.2" Y2="9.4" Stroke="#C9CCD6" StrokeThickness="4.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            <Polyline Points="20.2,10 23.2,12.4 25.6,13.6" Stroke="#B97857" StrokeThickness="1.7" StrokeLineJoin="Round" StrokeEndLineCap="Round"/>
+            <Ellipse Canvas.Left="18.8" Canvas.Top="2.4" Width="5.4" Height="5.6" Fill="#B97857"/>
+            <Path Fill="#2B1A12" Data="M18.7,5.6 C18.3,3.2 19.8,2 21.6,2 C23.3,2 24.4,2.8 24.4,3.9 L22.2,3.7 C21.2,4.1 20.4,4.6 20,6.2 Z"/>
+            <Path Fill="#D42A44" Data="M21.4,5.7 L24.4,5.3 L24.2,7.2 C23.4,8 21.9,8 21,7.4 Z"/>
+            <Rectangle Canvas.Left="22.7" Canvas.Top="4.3" Width="0.9" Height="0.8" Fill="#1A1020"/>
+            <!-- in front -->
+            <Polyline Points="24,16.6 29.6,19.2 27.6,24.6" Stroke="#8B7A55" StrokeThickness="2.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            <Rectangle Canvas.Left="26.4" Canvas.Top="24" Width="3.4" Height="1.7" RadiusX="0.6" RadiusY="0.6" Fill="#2A2630"/>
+            <Line X1="23.8" Y1="16" X2="28.6" Y2="8.6" Stroke="#8E929C" StrokeThickness="5.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            <Rectangle Canvas.Left="26.2" Canvas.Top="10.6" Width="1.8" Height="1.8" Fill="#7FD1E6" Opacity="0.85"/>
+            <Line X1="28.4" Y1="9.2" X2="30.4" Y2="10.9" Stroke="#8E929C" StrokeThickness="2.6" StrokeStartLineCap="Round"/>
+            <Line X1="30.2" Y1="10.8" X2="35.6" Y2="13.4" Stroke="#C68863" StrokeThickness="1.9" StrokeEndLineCap="Round"/>
+            <Ellipse Canvas.Left="28.4" Canvas.Top="0.4" Width="6.2" Height="6.4" Fill="#C68863"/>
+            <Path Fill="#241812" Data="M28.3,3.8 C28,1.2 29.9,-0.2 32,0 C33.8,0.2 34.8,1.2 34.7,2.4 L32.6,2.2 C31.5,2.6 30.6,3 30,4.8 Z"/>
+            <Path Fill="#1E2B4E" Data="M31.2,4.4 L34.7,4 L34.5,6.4 C33.6,7.3 31.8,7.3 30.5,6.6 Z"/>
+            <Rectangle Canvas.Left="32.9" Canvas.Top="2.7" Width="0.9" Height="0.8" Fill="#1A1020"/>
+            <Ellipse Canvas.Left="1" Canvas.Top="19" Width="13" Height="13" Fill="#0B0618" Stroke="#00E5FF" StrokeThickness="2"/>
+            <Ellipse Canvas.Left="33" Canvas.Top="19" Width="13" Height="13" Fill="#0B0618" Stroke="#00E5FF" StrokeThickness="2"/>
+          </Canvas>
+        </Canvas>
+        <!-- the snake's head, waiting past the road's end with its mouth open; below the water line it is hidden -->
+        <Canvas x:Name="HeadWell" Width="958" Height="660.5" ClipToBounds="True" Visibility="Collapsed">
+          <Image x:Name="Head" Stretch="Fill">
+            <Image.RenderTransform><TranslateTransform/></Image.RenderTransform>
+            <Image.Effect><DropShadowEffect Color="#B026FF" BlurRadius="30" ShadowDepth="0" Opacity="0.55"/></Image.Effect></Image>
+        </Canvas>
+        <StackPanel Width="958" Canvas.Top="58">
+          <TextBlock x:Name="TxtLoad" HorizontalAlignment="Center" Foreground="#E8E8F0" FontSize="15">
+            <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="8" ShadowDepth="0" Opacity="0.9"/></TextBlock.Effect></TextBlock>
+          <Border Width="260" Height="3" Margin="0,10,0,0" CornerRadius="1.5" Background="#33FFFFFF" HorizontalAlignment="Center">
+            <Border x:Name="LoadFill" HorizontalAlignment="Left" Width="0" CornerRadius="1.5" Background="{StaticResource Neon}">
+              <Border.Effect><DropShadowEffect Color="#FF2E97" BlurRadius="10" ShadowDepth="0" Opacity="0.9"/></Border.Effect></Border>
+          </Border>
+        </StackPanel>
+      </Canvas></Viewbox>
+
+      <!-- the splashes' drops, in front of everything but the launcher -->
+      <Viewbox Stretch="Fill" Width="1149.6" Height="825.6" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
+      <Canvas x:Name="FxDrops" Width="958" Height="688" IsHitTestVisible="False"/></Viewbox>
+
+      <!-- title bar -->
+      <Grid x:Name="TitleBar" Height="40" VerticalAlignment="Top" Background="#01000000">
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,12,0">
+          <Button x:Name="BtnMin" Content="&#x2013;" Style="{StaticResource Small}" Padding="12,2" Margin="0,0,6,0"/>
+          <Button x:Name="BtnClose" Content="&#x2715;" Style="{StaticResource Small}" Padding="12,2" Margin="0"/>
+        </StackPanel>
+      </Grid>
+
+      <!-- main -->
+      <Grid x:Name="Main" Margin="40,44,40,26" Opacity="0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="0.8*"/><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <StackPanel Orientation="Horizontal">
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="VICIOUS" FontSize="66" FontWeight="Black" Foreground="{StaticResource Neon}" Margin="-3,0,0,-12">
+              <TextBlock.Effect><DropShadowEffect Color="#B026FF" BlurRadius="32" ShadowDepth="0" Opacity="0.95"/></TextBlock.Effect></TextBlock>
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="C  Y  C  L  E" FontSize="22" FontWeight="SemiBold" Foreground="#E8E8F0"/>
+              <Border CornerRadius="8" Background="#409D4EDD" Margin="16,2,0,0" Padding="8,1" VerticalAlignment="Center">
+                <TextBlock x:Name="TxtVersion" Foreground="#E0AAFF" FontSize="12"/></Border>
+            </StackPanel>
+            <TextBlock x:Name="TxtBy" Text="by BvtterFvcker" Foreground="#9A9AAE" FontSize="13" Margin="2,4,0,0"/>
+            <Rectangle Height="2" Margin="0,12,0,0" Fill="{StaticResource Cyan}" Opacity="0.75" HorizontalAlignment="Left" Width="300"/>
+            <CheckBox x:Name="ChkConsole" Style="{StaticResource ConsoleSwitch}"/>
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel Grid.Row="1" VerticalAlignment="Center">
+          <Button x:Name="BtnPlay" Style="{StaticResource Play}"><StackPanel Orientation="Horizontal">
+            <TextBlock Text="&#x25B6;  PLAY  " /><TextBlock x:Name="TxtPlayConsole" Text="Series S" FontWeight="Normal" Opacity="0.9"/></StackPanel></Button>
+          <TextBlock Foreground="#B8B8CC" FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap">
+            <Run Text="In game:" Foreground="{StaticResource Cyan}"/><Run Text="  F1 Stats &#183; F2 Cursor &#183; F3 Settings &#183; Alt+Enter Fullscreen"/></TextBlock>
+        </StackPanel>
+
+        <Border x:Name="SettingsCard" Grid.RowSpan="2" Grid.Column="2" CornerRadius="16" Background="#14FFFFFF" BorderBrush="#26FFFFFF" BorderThickness="1" Padding="18,14" VerticalAlignment="Center">
+          <StackPanel>
+            <DockPanel x:Name="RowBuild" Style="{StaticResource Row}" Margin="0,0,0,10"><ComboBox x:Name="CmbBuild" Style="{StaticResource Pick}"/><TextBlock Text="Build" Style="{StaticResource Label}"/></DockPanel>
+            <TabControl x:Name="Tabs" Style="{StaticResource Tabs}">
+              <TabItem Header="Display">
+                <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanDisplay">
+                  <DockPanel x:Name="RowRes" Style="{StaticResource Row}"><ComboBox x:Name="CmbRes" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Resolution" Style="{StaticResource Label}"/><Border x:Name="QRes" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel x:Name="RowCap" Style="{StaticResource Row}"><ComboBox x:Name="CmbCap" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Frame rate limit" Style="{StaticResource Label}"/><Border x:Name="QCap" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel x:Name="RowVsync" Style="{StaticResource Row}"><ComboBox x:Name="CmbVsync" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="V-sync" Style="{StaticResource Label}"/><Border x:Name="QVsync" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <CheckBox x:Name="ChkLogo" Style="{StaticResource Switch}" Content="Skip intro logo" Margin="0,4,0,0"/>
+                </StackPanel></ScrollViewer>
+              </TabItem>
+              <TabItem Header="DLSS &amp; Frames">
+                <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanDlss">
+                  <DockPanel x:Name="RowUp" Style="{StaticResource Row}"><ComboBox x:Name="CmbUp" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="DLSS" Style="{StaticResource Label}"/><Border x:Name="QUp" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel x:Name="RowMode" Style="{StaticResource Row}"><ComboBox x:Name="CmbMode" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="DLSS mode" Style="{StaticResource Label}"/><Border x:Name="QMode" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel x:Name="RowModel" Style="{StaticResource Row}"><ComboBox x:Name="CmbModel" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="DLSS model" Style="{StaticResource Label}"/><Border x:Name="QModel" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <TextBlock x:Name="TxtRender" Style="{StaticResource Hint}" Text="" Foreground="#9FF5FF"/>
+                  <DockPanel x:Name="RowDlss5" Style="{StaticResource Row}"><ComboBox x:Name="CmbDlss5" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="DLSS 5 (opt-in)" Style="{StaticResource Label}"/><Border x:Name="QDlss5" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel x:Name="RowReflex" Style="{StaticResource Row}"><ComboBox x:Name="CmbReflex" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="NVIDIA Reflex" Style="{StaticResource Label}"/><Border x:Name="QReflex" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel x:Name="RowFgCam" Style="{StaticResource Row}"><ComboBox x:Name="CmbFgCam" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Frame generation camera data" Style="{StaticResource Label}"/><Border x:Name="QFgCam" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                </StackPanel></ScrollViewer>
+              </TabItem>
+              <TabItem Header="Graphics">
+                <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanGraphics">
+                  <DockPanel x:Name="RowPreset" Style="{StaticResource Row}"><ComboBox x:Name="CmbPreset" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Quality" Style="{StaticResource Label}"/><Border x:Name="QPreset" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel x:Name="RowRt" Style="{StaticResource Row}"><ComboBox x:Name="CmbRt" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Ray tracing" Style="{StaticResource Label}"/><Border x:Name="QRt" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <CheckBox x:Name="ChkCustom" Style="{StaticResource Switch}" Content="Custom (experimental)" Margin="0,4,0,0"/>
+                  <TextBlock x:Name="TxtCustom" Style="{StaticResource Hint}" Text="Experimental: every graphics setting (Reflections, sun shadows and the rest) and the Ray tracing, Effects and Advanced tabs, to tweak yourself, starting from the console default of each. Untick to go back to High."/>
+                  <DockPanel x:Name="RowDof" Style="{StaticResource Row}"><ComboBox x:Name="CmbDof" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Depth of field" Style="{StaticResource Label}"/><Border x:Name="QDof" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel x:Name="RowAo" Style="{StaticResource Row}"><ComboBox x:Name="CmbAo" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Ambient occlusion" Style="{StaticResource Label}"/><Border x:Name="QAo" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                </StackPanel></ScrollViewer>
+              </TabItem>
+              <TabItem x:Name="TabRt" Header="Ray tracing" Visibility="Collapsed">
+                <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanRaytracing"/></ScrollViewer>
+              </TabItem>
+              <TabItem x:Name="TabFx" Header="Effects" Visibility="Collapsed">
+                <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanEffects"/></ScrollViewer>
+              </TabItem>
+              <TabItem Header="Performance">
+                <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanPerformance">
+                  <DockPanel x:Name="RowPanel" Style="{StaticResource Row}"><ComboBox x:Name="CmbPanel" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Performance overlay" Style="{StaticResource Label}"/><Border x:Name="QPanel" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel x:Name="RowVram" Style="{StaticResource Row}"><ComboBox x:Name="CmbVram" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="VRAM limit" Style="{StaticResource Label}"/><Border x:Name="QVram" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel x:Name="RowRead" Style="{StaticResource Row}"><ComboBox x:Name="CmbRead" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="RAM preload limit" Style="{StaticResource Label}"/><Border x:Name="QRead" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <CheckBox x:Name="ChkCrash" Style="{StaticResource Switch}" Content="GPU crash reporting" Margin="0,4,0,0"/>
+                </StackPanel></ScrollViewer>
+              </TabItem>
+              <TabItem x:Name="TabAdv" Header="Advanced" Visibility="Collapsed">
+                <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanAdvanced"/></ScrollViewer>
+              </TabItem>
+              <TabItem Header="Controls">
+                <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanControls">
+                  <CheckBox x:Name="ChkKeyboard" Style="{StaticResource Switch}" Content="Keyboard &amp; mouse" Margin="0,4,0,0"/>
+                  <DockPanel x:Name="RowLook" Style="{StaticResource Row}"><ComboBox x:Name="CmbLook" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Mouse sensitivity" Style="{StaticResource Label}"/><Border x:Name="QLook" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <CheckBox x:Name="ChkInvert" Style="{StaticResource Switch}" Content="Invert Y-axis" Margin="0,6,0,6"/>
+                  <TextBlock Style="{StaticResource Heading}" Text="Keys"/>
+                  <TextBlock Style="{StaticResource Hint}" Text="Click to bind (key, mouse button, or wheel). Right-click to clear."/>
+                  <StackPanel x:Name="PanKeys"/>
+                </StackPanel></ScrollViewer>
+              </TabItem>
+            </TabControl>
+            <CheckBox x:Name="ChkMinimize" Style="{StaticResource Switch}" Content="Minimize launcher while playing" Margin="0,10,0,0"/>
+          </StackPanel>
+        </Border>
+
+        <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Margin="0,12,0,0">
+          <TextBlock x:Name="TxtWarn" Foreground="#F2C14E" FontSize="12" Margin="0,0,0,4" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
+          <TextBlock x:Name="TxtStatus" Foreground="#C8C8D6" FontSize="13" Margin="0,0,0,10" TextWrapping="Wrap"/>
+          <DockPanel LastChildFill="False">
+            <Button x:Name="BtnWipe" Style="{StaticResource Danger}" DockPanel.Dock="Right" Margin="0"
+                    ToolTip="Deletes all prepared shaders and pipelines. The next Play or Prewarm makes them again.">
+              <StackPanel Orientation="Horizontal"><TextBlock Text="&#x26A0;" FontFamily="Segoe UI Symbol" FontSize="14" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                <TextBlock Text="Wipe cache" VerticalAlignment="Center"/></StackPanel>
+            </Button>
+            <Button x:Name="BtnPrepare" Content="Prewarm only" Style="{StaticResource Small}"
+                    ToolTip="Prepares all shaders and pipelines for your current picks without starting the game, so the next Play starts right away."/>
+            <Button x:Name="BtnPath" Content="Game folder" Style="{StaticResource Small}"/>
+            <Button x:Name="BtnSaves" Content="Saves" Style="{StaticResource Small}"/>
+            <Button x:Name="BtnLogs" Content="Logs" Style="{StaticResource Small}"/>
+            <Button x:Name="BtnReport" Content="Copy report" Style="{StaticResource Small}"
+                    ToolTip="Copies your PC's specs, your picks and the last run's errors, ready to paste. Names and folders are left out."/>
+            <Button x:Name="BtnDefender" Content="Defender exclusion" Style="{StaticResource Small}"
+                    ToolTip="Stops Windows Defender from scanning the shader cache folders, so preparing shaders goes faster. Needs admin rights."/>
+            <Button x:Name="BtnNvidia" Content="NVIDIA profile" Style="{StaticResource Small}"
+                    ToolTip="Gives this game more room for shaders in the NVIDIA driver and an unlimited shader cache. Needs admin rights."/>
+            <Button x:Name="BtnSetup" Content="Run setup" Style="{StaticResource Small}"/>
+          </DockPanel>
+        </StackPanel>
+      </Grid>
+
+      <!-- the logo's scene: its close button, shown while it runs -->
+      <Button x:Name="BtnEggX" Content="&#x2715;" Style="{StaticResource Small}" Padding="10,3" HorizontalAlignment="Left"
+              VerticalAlignment="Top" Margin="716,232,0,0" Visibility="Collapsed"/>
+
+      <!-- first-time setup -->
+      <Border x:Name="Setup" Visibility="Collapsed" Background="#F20B0618" CornerRadius="22">
+        <Grid Margin="60,56,60,40">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <StackPanel>
+            <TextBlock Text="FIRST-TIME SETUP" Foreground="{StaticResource Neon}" FontSize="30" FontWeight="Black"/>
+            <TextBlock x:Name="TxtStep" Foreground="#9A9AAE" FontSize="13" Margin="0,4,0,0"/>
+            <Rectangle Height="2" Margin="0,12,0,0" Fill="{StaticResource Cyan}" Opacity="0.6"/>
+          </StackPanel>
+          <StackPanel Grid.Row="1" VerticalAlignment="Center">
+            <TextBlock x:Name="TxtSetupHead" Foreground="White" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock x:Name="TxtSetupBody" Foreground="#C8C8D6" FontSize="14" TextWrapping="Wrap" Margin="0,10,0,0"/>
+          </StackPanel>
+          <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="SetupAlt" Style="{StaticResource Small}" Visibility="Collapsed"/>
+            <Button x:Name="SetupNext" Style="{StaticResource Small}" Padding="22,9" FontWeight="Bold"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- splash -->
+      <Grid x:Name="Splash" IsHitTestVisible="False">
+        <Grid.Background>
+          <RadialGradientBrush GradientOrigin="0.5,0.45" Center="0.5,0.45" RadiusX="0.75" RadiusY="0.8">
+            <GradientStop Color="#1E0B36" Offset="0"/><GradientStop Color="#0B0618" Offset="1"/>
+          </RadialGradientBrush>
+        </Grid.Background>
+        <Grid x:Name="SplashWrap" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-30,0,0" Opacity="0" RenderTransformOrigin="0.5,0.5">
+          <Grid.RenderTransform><ScaleTransform ScaleX="1.15" ScaleY="1.15"/></Grid.RenderTransform>
+          <Grid.Effect><BlurEffect Radius="40"/></Grid.Effect>
+          <TextBlock x:Name="SplashName" Text="BvtterFvcker" FontSize="104" FontWeight="Black">
+            <TextBlock.Foreground><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+              <GradientStop Color="#C77DFF" Offset="0"/><GradientStop Color="#9D4EDD" Offset="0.5"/><GradientStop Color="#FF2E97" Offset="1"/>
+            </LinearGradientBrush></TextBlock.Foreground>
+            <TextBlock.Effect><DropShadowEffect Color="#B026FF" BlurRadius="0" ShadowDepth="0" Opacity="1"/></TextBlock.Effect>
+          </TextBlock>
+        </Grid>
+        <TextBlock x:Name="SplashSub" Text="P R E S E N T S" Foreground="#9FF5FF" FontSize="16" HorizontalAlignment="Center"
+                   VerticalAlignment="Center" Margin="0,190,0,0" Opacity="0"/>
+      </Grid>
+    </Grid>
+  </Border>
+</Window>
+'@
+$win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+$ui = @{}
+foreach ($n in 'Root', 'TitleBar', 'BtnMin', 'BtnClose', 'Main', 'TxtVersion', 'BtnPlay', 'TxtPlayConsole', 'ChkConsole', 'RowBuild', 'CmbBuild', 'CmbRes',
+    'CmbUp', 'CmbMode', 'TxtRender', 'CmbRt', 'CmbDof', 'CmbAo', 'CmbCap', 'CmbVsync', 'CmbReflex', 'CmbFgCam', 'CmbVram', 'CmbRead', 'CmbPanel', 'ChkCrash', 'ChkLogo', 'ChkMinimize', 'TxtStatus', 'TxtWarn', 'BtnPrepare',
+    'RowPreset', 'CmbPreset', 'ChkCustom', 'TxtCustom', 'TabRt', 'TabFx', 'TabAdv', 'RowModel', 'CmbModel', 'QModel', 'CmbDlss5', 'QDlss5', 'RowVram', 'RowRead', 'Tabs', 'QPreset', 'QRes', 'QUp', 'QMode', 'QRt', 'QDof', 'QAo', 'QCap', 'QVsync', 'QReflex', 'QFgCam',
+    'QVram', 'QRead', 'QPanel', 'PanDisplay', 'PanDlss', 'PanGraphics', 'PanRaytracing', 'PanEffects', 'PanPerformance', 'PanAdvanced',
+    'PanControls', 'PanKeys', 'ChkKeyboard', 'CmbLook', 'QLook', 'ChkInvert',
+    'BtnPath', 'BtnSaves', 'BtnLogs', 'BtnReport', 'BtnDefender', 'BtnNvidia', 'BtnWipe', 'BtnSetup', 'Setup', 'TxtStep', 'TxtSetupHead', 'TxtSetupBody', 'SetupAlt', 'SetupNext', 'Splash', 'SplashWrap',
+    'SplashName', 'SplashSub', 'Backdrop', 'IntroWrap', 'Intro', 'LogoSoft', 'Land', 'SceneSea', 'SceneWaves', 'Glitter', 'SceneFar', 'Loading', 'RoadClip',
+    'RoadLayer', 'SceneRoad', 'Leaf', 'SigA', 'SigB', 'Cop1', 'Cop2', 'Bike', 'HeadWell', 'Head', 'TxtLoad', 'LoadFill', 'FxRipples', 'FxDrops',
+    'LogoSnake', 'LogoSun', 'SnakeSpin', 'SnakeTint', 'TxtBy', 'SettingsCard', 'FxBadgers', 'BtnEggX') {
+    $ui[$n] = $win.FindName($n)
+}
+if (Test-Path -LiteralPath $iconFile) { $win.Icon = [Windows.Media.Imaging.BitmapFrame]::Create((New-Object Uri $iconFile)) }
+# While the game runs ("Minimize launcher while playing"), the window leaves the screen and the taskbar and our logo
+# waits in the taskbar's corner (the notification area); a click on it brings the launcher back. The game is not
+# touched either way, and the launcher comes back by itself when the game ends.
+$tray = New-Object Windows.Forms.NotifyIcon
+$tray.Icon = if (Test-Path -LiteralPath $iconFile) { New-Object Drawing.Icon $iconFile, ([Windows.Forms.SystemInformation]::SmallIconSize) } else { [Drawing.SystemIcons]::Application }
+$tray.Text = 'VIcious Cycle: the game is running (click for the launcher)'
+function Hide-ToTray {
+    $win.WindowState = 'Minimized'
+    $win.Hide()
+    $tray.Visible = $true
+}
+function Show-FromTray {
+    $tray.Visible = $false
+    $win.Show()
+    $win.WindowState = 'Normal'
+    [void]$win.Activate()
+}
+$tray.Add_MouseClick({ Show-FromTray })
+
+# ------------------------------------------------------------------ launcher.ini, the game's folder
+function Get-LauncherSetting([string]$k) {
+    if (Test-Path -LiteralPath $iniFile) { foreach ($l in Get-Content -LiteralPath $iniFile) { if ($l -match "^\s*$k\s*=\s*(\S+)") { return $Matches[1] } } }
+    $null
+}
+function Set-LauncherSetting([string]$k, [string]$v) {
+    $lines = @(); if (Test-Path -LiteralPath $iniFile) { $lines = @(Get-Content -LiteralPath $iniFile | Where-Object { $_ -notmatch "^\s*$k\s*=" }) }
+    Set-Content -LiteralPath $iniFile -Encoding ascii -Value ($lines + "$k = $v")
+}
+# A path as the window shows it: the user's own folder as %USERPROFILE%, so a screenshot or a stream of
+# the launcher shows no account name.
+function Hide-Home([string]$p) {
+    if (-not $p -or -not $env:USERPROFILE) { return $p }
+    [Regex]::Replace($p, [Regex]::Escape($env:USERPROFILE), '%USERPROFILE%', 'IgnoreCase')
+}
+function Get-GameDir {
+    if (-not (Test-Path -LiteralPath $gameFile)) { return $null }
+    $g = [Environment]::ExpandEnvironmentVariables("$(Get-Content -LiteralPath $gameFile -TotalCount 1)".Trim())
+    if ($g -and (Test-Path -LiteralPath (Join-Path $g 'game_scarlett_master.exe'))) { return $g }
+    $null
+}
+function Save-GameDir([string]$g) {
+    if ($g -match '\.exe$') { $g = Split-Path -Parent $g }
+    # Kept with the user's own folder as %USERPROFILE%: no account name in the file.
+    Set-Content -LiteralPath $gameFile -Value (Hide-Home $g) -Encoding utf8
+}
+function Browse-Game {
+    $d = New-Object Microsoft.Win32.OpenFileDialog
+    $d.Title = 'Find game_scarlett_master.exe in your game folder'
+    $d.Filter = 'Game (game_scarlett_master.exe)|game_scarlett_master.exe|All programs|*.exe'
+    if ($d.ShowDialog($win)) {
+        # Only the game's own program is taken: the folder saved stays the one that holds it.
+        if ((Split-Path -Leaf $d.FileName) -ne 'game_scarlett_master.exe') {
+            [void][Windows.MessageBox]::Show($win, "That is not game_scarlett_master.exe.`n`nPick game_scarlett_master.exe in the folder of your own game dump.", 'VIcious Cycle', 'OK', 'Warning')
+            return $null
+        }
+        Save-GameDir $d.FileName; return (Split-Path -Parent $d.FileName)
+    }
+    $null
+}
+
+# ------------------------------------------------------------------ the picks <-> the drop-downs
+$state = @{ loading = $true; console = 'Series S' }
+function Fill-Pick($cmb, [object[]]$values, [scriptblock]$textOf) {
+    $cmb.Items.Clear()
+    foreach ($v in $values) {
+        $it = New-Object Windows.Controls.ComboBoxItem
+        $it.Content = & $textOf $v
+        $it.Tag = [string]$v
+        [void]$cmb.Items.Add($it)
+    }
+}
+function Select-Pick($cmb, [string]$v) {
+    for ($i = 0; $i -lt $cmb.Items.Count; $i++) { if ($cmb.Items[$i].Tag -eq $v) { $cmb.SelectedIndex = $i; return } }
+    if ($cmb.Items.Count) { $cmb.SelectedIndex = 0 }
+}
+function Get-Pick($cmb) { if ($cmb.SelectedItem) { [string]$cmb.SelectedItem.Tag } else { '' } }
+function Get-GbText([string]$mb) { ([double]$mb / 1024).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) + ' GB' }
+
+Fill-Pick $ui.CmbBuild $builds { param($v) $v }
+Fill-Pick $ui.CmbPreset ($presetList + 'custom') { param($v) @{ 'custom' = 'Custom (experimental)'; 'lowest' = 'Lowest'; 'low' = 'Low'; 'medium' = 'Medium'; 'high' = 'High (recommended)'; 'higher' = 'Higher (experimental)'; 'ultra' = 'Ultra (experimental)' }[$v] }
+Fill-Pick $ui.CmbRes $sizes { param($v) $v }
+Fill-Pick $ui.CmbUp $upscalers { param($v) @{ 'dlss' = 'On'; 'off' = 'Off (native)' }[$v] }
+Fill-Pick $ui.CmbMode $modeList { param($v) $modeNames[$v] }
+Fill-Pick $ui.CmbModel $modelList { param($v) @{ 'k' = 'K (default)'; 'l' = 'L'; 'm' = 'M' }[$v] }
+Fill-Pick $ui.CmbDlss5 @('off', 'on') { param($v) @{ 'off' = 'Off'; 'on' = 'On' }[$v] }
+Fill-Pick $ui.CmbRt $rtList { param($v) @{ 'full' = 'High (console)'; 'reduced' = 'Medium'; 'off' = 'Off' }[$v] }
+Fill-Pick $ui.CmbDof @('on', 'off') { param($v) @{ 'on' = 'On (console)'; 'off' = 'Off (+2 fps)' }[$v] }
+Fill-Pick $ui.CmbAo @('game', 'rt') { param($v) @{ 'game' = 'Screen-space (console)'; 'rt' = 'Ray-traced' }[$v] }
+Fill-Pick $ui.CmbCap $capList { param($v) if ($v -eq 'off') { 'Unlimited' } elseif ($v -like '*shown') { "$($v -replace 'shown', '') fps" } else { "$v fps" } }
+Fill-Pick $ui.CmbVsync @('off', 'on') { param($v) @{ 'off' = 'Off'; 'on' = 'On' }[$v] }
+Fill-Pick $ui.CmbFgCam @('on', 'off') { param($v) @{ 'on' = 'On'; 'off' = 'Off' }[$v] }
+Fill-Pick $ui.CmbReflex $reflexList { param($v) @{ 'on' = 'On'; 'boost' = 'On + Boost'; 'off' = 'Off' }[$v] }
+Fill-Pick $ui.CmbVram $vramList { param($v) if ($v -eq 'windows') { 'No cap' } elseif ($v -eq 'auto') { "Windows' figure" } else { Get-GbText $v } }
+Fill-Pick $ui.CmbRead $readList { param($v) if ($v -eq 'off') { 'Off' } elseif ($v -eq 'nocap') { 'No cap' } else { Get-GbText $v } }
+Fill-Pick $ui.CmbPanel $panelList { param($v) @{ 'off' = 'Off'; 'fps' = 'FPS'; 'gpu' = 'GPU'; 'cpu' = 'CPU'; 'full' = 'Full' }[$v] }
+# The Controls tab's mouse look speeds (AimSensitivity as a part of the default) and sprint modes.
+$lookList = @('50', '75', '100', '125', '150', '200', '300')
+Fill-Pick $ui.CmbLook $lookList { param($v) "$v%" }
+# The build pick shows only when more than one is built (players have the release build alone).
+if ($builds.Count -le 1) { $ui.RowBuild.Visibility = 'Collapsed' }
+
+# Plug-ins the player brings, not part of VIcious Cycle: each row is greyed out until its file is in the
+# picked build's folder. One more plug-in is one more line here.
+$pluginFiles = @{ mfg_unlocker = 'mfg\MFGUnlocker.dll'; dlss5 = 'dlss5\nvngx_dlssnr.dll' }
+function Test-Plugin([string]$key) { Test-Path -LiteralPath (Join-Path $root "build\$(Get-Pick $ui.CmbBuild)\$($pluginFiles[$key])") }
+# A plug-in's row as its file has it: with the file its value, else 'Needs your file' (the value is kept).
+function Set-PluginRow($cmb, [bool]$there, [string]$value) {
+    $was = $state.loading
+    $state.loading = $true
+    $none = @($cmb.Items | Where-Object { $_.Tag -eq '' })
+    if ($there) {
+        foreach ($it in $none) { [void]$cmb.Items.Remove($it) }
+        Select-Pick $cmb $value
+    } else {
+        if (-not $none.Count) {
+            $it = New-Object Windows.Controls.ComboBoxItem
+            $it.Content = 'Needs your file'
+            $it.Tag = ''
+            [void]$cmb.Items.Add($it)
+        }
+        Select-Pick $cmb ''
+    }
+    $cmb.IsEnabled = $there
+    $state.loading = $was
+}
+function Show-Plugins {
+    Set-PluginRow $ui.CmbDlss5 (Test-Plugin 'dlss5') $state.dlss5
+    # (It works on DLSS's picture.)
+    if ((Get-Pick $ui.CmbUp) -eq 'off') { $ui.CmbDlss5.IsEnabled = $false }
+    foreach ($c in $gameSettings.combos) {
+        if ($pluginFiles.ContainsKey([string]$c.Tag.key)) { Set-PluginRow $c (Test-Plugin $c.Tag.key) $c.Tag.now }
+    }
+}
+function Show-Render {
+    $size = Get-Pick $ui.CmbRes
+    $up = Get-Pick $ui.CmbUp
+    $ui.CmbMode.IsEnabled = ($up -ne 'off')
+    $ui.CmbModel.IsEnabled = ($up -ne 'off')
+    Show-Plugins
+    $ui.TxtRender.Text = if ($up -eq 'off') { "Render resolution $size (native)" } else { "Render resolution $(Get-RenderSize $size $modes[(Get-Pick $ui.CmbMode)])" }
+    $exe = Join-Path $root "build\$(Get-Pick $ui.CmbBuild)\vicious.exe"
+    $ui.TxtVersion.Text = if (Test-Path -LiteralPath $exe) { 'build ' + (Get-Item -LiteralPath $exe).LastWriteTime.ToString('MM-dd HH:mm') } else { 'not built' }
+}
+function Load-Picks {
+    $state.loading = $true
+    $p = Get-Picks
+    $state.console = $p.console
+    Show-Console
+    Select-Pick $ui.CmbBuild $p.build
+    Select-Pick $ui.CmbRes $p.resolution
+    Select-Pick $ui.CmbUp $p.upscaler
+    Select-Pick $ui.CmbMode $p.upscaler_mode
+    Select-Pick $ui.CmbModel $p.dlss_model
+    $state.dlss5 = $p.dlss5
+    Select-Pick $ui.CmbRt $p.ray_tracing
+    Select-Pick $ui.CmbDof $p.depth_of_field
+    Select-Pick $ui.CmbAo $p.ambient_occlusion
+    Select-Pick $ui.CmbCap $p.frame_cap
+    Select-Pick $ui.CmbVsync $p.vsync
+    Select-Pick $ui.CmbReflex $p.reflex
+    Select-Pick $ui.CmbFgCam $p.fg_camera
+    Select-Pick $ui.CmbVram $p.video_memory
+    Select-Pick $ui.CmbRead $p.read_ahead
+    Select-Pick $ui.CmbPanel $p.perf_panel
+    $ui.ChkCrash.IsChecked = ($p.crash_report -ne 'off')
+    $ui.ChkLogo.IsChecked = ($p.skip_logo -ne 'off')
+    $ui.ChkMinimize.IsChecked = ((Get-LauncherSetting 'minimize') -ne 'off')
+    Set-QualityRows
+    $t = Get-LauncherSetting 'tab'
+    if ($t -match '^\d+$' -and [int]$t -lt $ui.Tabs.Items.Count -and $ui.Tabs.Items[[int]$t].Visibility -eq 'Visible') { $ui.Tabs.SelectedIndex = [int]$t } else { $ui.Tabs.SelectedIndex = 0 }
+    Show-Render
+    Show-Preset
+    $state.loading = $false
+}
+function Save-Picks {
+    if ($state.loading) { return }
+    $p = [ordered]@{
+        build = Get-Pick $ui.CmbBuild; console = $state.console; resolution = Get-Pick $ui.CmbRes; upscaler = Get-Pick $ui.CmbUp
+        upscaler_mode = Get-Pick $ui.CmbMode; depth_of_field = Get-Pick $ui.CmbDof; ambient_occlusion = Get-Pick $ui.CmbAo; video_memory = Get-Pick $ui.CmbVram
+        read_ahead = Get-Pick $ui.CmbRead; ray_tracing = Get-Pick $ui.CmbRt; frame_cap = Get-Pick $ui.CmbCap; reflex = Get-Pick $ui.CmbReflex; fg_camera = Get-Pick $ui.CmbFgCam
+        perf_panel = Get-Pick $ui.CmbPanel; crash_report = $(if ($ui.ChkCrash.IsChecked) { 'on' } else { 'off' })
+        skip_logo = $(if ($ui.ChkLogo.IsChecked) { 'on' } else { 'off' }); vsync = Get-Pick $ui.CmbVsync; dlss_model = Get-Pick $ui.CmbModel; dlss5 = $state.dlss5
+    }
+    Write-Picks $p
+}
+foreach ($c in 'CmbBuild', 'CmbRes', 'CmbUp', 'CmbMode', 'CmbModel', 'CmbRt', 'CmbDof', 'CmbAo', 'CmbCap', 'CmbVsync', 'CmbReflex', 'CmbFgCam', 'CmbVram', 'CmbRead', 'CmbPanel') {
+    $ui[$c].Add_SelectionChanged({ if (-not $state.loading) { Show-Render; Save-Picks; Show-Preset } })
+}
+$ui.CmbDlss5.Add_SelectionChanged({ if (-not $state.loading) { $state.dlss5 = Get-Pick $ui.CmbDlss5; Save-Picks } })
+# A file put in while the launcher is open wakes its row as the window comes back to the front.
+$win.Add_Activated({ Show-Plugins })
+# The Quality drop-down (launcher.ini's quality; Custom when none is kept): a preset sets ray tracing,
+# options.ini's graphics and the game's quality settings, and locks them; Custom puts in the High
+# preset's values (the console's own) and unlocks them. Resolution, DLSS and frame generation are never
+# a preset's.
+function Get-Quality {
+    $q = Get-LauncherSetting 'quality'
+    # (A preset, or Custom: the experimental choice that shows every quality row; anything else is High.)
+    if ($q -eq 'custom') { return 'custom' }
+    if ($q -and $presets.ContainsKey($q)) { $q } else { 'high' }
+}
+# The Ray tracing row: with a preset, On (the preset's own level; Medium's where the preset has none) or
+# Off, every ray-traced effect drawn the game's rasterized way; with Custom, each level. The pick stays.
+function Get-RtLevel([string]$n) { $l = $presets[$n].ray_tracing; if ($l -eq 'off') { 'reduced' } else { $l } }
+function Set-RtRow([string]$n) {
+    $was = $state.loading
+    $state.loading = $true
+    $now = Get-Pick $ui.CmbRt
+    if ($presets.ContainsKey($n)) {
+        $level = Get-RtLevel $n
+        Fill-Pick $ui.CmbRt @($level, 'off') { param($v) if ($v -eq 'off') { 'Off (rasterization)' } else { 'On' } }
+        Select-Pick $ui.CmbRt $(if ($now -eq 'off') { 'off' } else { $level })
+    } else {
+        Fill-Pick $ui.CmbRt $rtList { param($v) @{ 'full' = 'High (console)'; 'reduced' = 'Medium'; 'off' = 'Off (rasterization)' }[$v] }
+        Select-Pick $ui.CmbRt $now
+    }
+    $state.loading = $was
+}
+function Show-Preset {
+    $was = $state.loading
+    $state.loading = $true
+    $q = Get-Quality
+    Select-Pick $ui.CmbPreset $q
+    $ui.CmbRt.IsEnabled = $true
+    Set-RtRow $q
+    $ui.ChkCustom.IsChecked = ($q -eq 'custom')
+    $ui.CmbPreset.IsEnabled = ($q -ne 'custom')
+    $state.loading = $was
+}
+# A preset: the Graphics tab shows the Quality pick, Ray tracing and the Custom box alone (the preset sets every
+# quality row: kept, not shown). Custom (experimental): every row and the Ray tracing, Effects and
+# Advanced tabs show.
+function Set-QualityRows {
+    $vis = if ((Get-Quality) -eq 'custom') { 'Visible' } else { 'Collapsed' }
+    foreach ($c in @($ui.PanGraphics.Children)) { if ($c -ne $ui.RowPreset -and $c -ne $ui.RowRt -and $c -ne $ui.ChkCustom -and $c -ne $ui.TxtCustom) { $c.Visibility = $vis } }
+    foreach ($n in 'TabRt', 'TabFx', 'TabAdv') { $ui[$n].Visibility = $vis }
+}
+function Use-Preset([string]$n) {
+    Set-LauncherSetting 'quality' $n
+    # Custom starts from High, the console's own value of every quality setting, whichever preset was
+    # picked before it.
+    $from = if ($presets.ContainsKey($n)) { $n } else { 'high' }
+    $q = $presets[$from]
+    $wasLoading = $state.loading
+    $state.loading = $true
+    Set-RtRow 'custom'
+    Select-Pick $ui.CmbRt $q.ray_tracing
+    $state.loading = $wasLoading
+    if ((Get-GameOption 'graphics' 'default') -ne $q.graphics) { Set-GameOption 'graphics' $q.graphics }
+    [void](Reset-CustomPicks)
+    Set-PresetRows $from
+    if ($n -ne $from) { Set-PresetRows $n }
+    Show-Render
+    Save-Picks
+    Show-Preset
+    Set-QualityRows
+}
+$ui.ChkCustom.Add_Checked({ if (-not $state.loading) { Use-Preset 'custom' } })
+$ui.ChkCustom.Add_Unchecked({ if (-not $state.loading) { Use-Preset 'high' } })
+$ui.CmbPreset.Add_SelectionChanged({
+    if ($state.loading) { return }
+    Use-Preset (Get-Pick $ui.CmbPreset)
+})
+# The tab shown, kept in launcher.ini for the next start. The drop-downs' own selection changes reach
+# the tabs too (a routed event): only the tabs' own count.
+$ui.Tabs.Add_SelectionChanged({
+    param($src, $e)
+    if ($e.OriginalSource -ne $ui.Tabs -or $state.loading) { return }
+    Set-LauncherSetting 'tab' ([string]$ui.Tabs.SelectedIndex)
+    # The DualSense triggers row comes and goes with the pad: looked at again when its tab is opened.
+    if ($ui.Tabs.SelectedItem.Content.Content -eq $ui.PanDisplay -and $gameSettings.combos.Count -and $ui.BtnPlay.IsEnabled) {
+        $shown = @($gameSettings.combos | Where-Object { $_.Tag.key -eq 'dualsense_triggers' }).Count -gt 0
+        $out = Get-SettingsList
+        if ($out -and ($out -match "`tdualsense_triggers`t") -ne $shown) { Load-GameSettings }
+    }
+})
+# A tooltip: what an option does, then its default in a dimmer line.
+function New-Tip([string]$about, [string]$meta) {
+    $tip = New-Object Windows.Controls.TextBlock
+    $tip.TextWrapping = 'Wrap'
+    $tip.MaxWidth = 300
+    [void]$tip.Inlines.Add((New-Object Windows.Documents.Run -ArgumentList $about))
+    if ($meta) {
+        [void]$tip.Inlines.Add((New-Object Windows.Documents.LineBreak))
+        $d = New-Object Windows.Documents.Run -ArgumentList $meta
+        $d.Foreground = New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString('#9A9AB2'))
+        $d.FontSize = 11
+        [void]$tip.Inlines.Add($d)
+    }
+    $tip
+}
+# What each of the launcher's own options does, in its "?" tooltip (a switch: its own tooltip).
+$help = @{
+    QPreset   = @'
+Sets every graphics quality setting at once.
+Lowest: every setting at its minimum.
+Low: no ray tracing, half the draw distance, and lighter textures, lighting, shadows and effects.
+Medium: console textures and surfaces, with a shorter draw distance and lighter shadows, bounced light, fog, water and mirrors.
+High: matches the console, with slightly clearer reflections.
+Higher (experimental): about halfway between High and Ultra.
+Ultra (experimental): every setting at its maximum.
+Resolution and DLSS stay as you set them. Tick Custom to set every graphics setting yourself.
+'@
+    QRes      = 'The size of the final picture on your screen. With DLSS on, the game renders smaller and DLSS builds the picture up to this size.'
+    QCap      = 'The most frames shown each second, evenly spaced. Frames made by frame generation count too.'
+    QVsync    = 'Shows each new frame only when your screen refreshes, which stops tearing.'
+    ChkLogo   = 'Skips the opening logo movie and goes straight into the game.'
+    QUp       = 'NVIDIA''s AI upscaler. The game renders smaller and DLSS rebuilds a sharp, smooth picture at your resolution. Off: the game renders at full size with its own edge smoothing.'
+    QMode     = 'How big the game renders before DLSS builds the picture up to your resolution. DLAA 100%, Ultra Quality 77%, Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33%.'
+    QFgCam    = 'Tells frame generation how the camera moved. Off: it goes only by how each pixel moved. Only used with frame generation on.'
+    QReflex   = 'Cuts the delay between your input and the screen. On + Boost also keeps the graphics card''s speed up for a little less delay. Frame generation needs it.'
+    QRt       = 'Traces real light paths for lighting, reflections and shadows, at the level of the quality you picked. Off: the game draws them the normal way. Picking a quality sets this again: on for Medium and up, off for Low and Lowest.'
+    QDof      = 'Blurs the background in cutscenes, while aiming and in the distance.'
+    QAo       = 'Darkens corners and places where surfaces meet, like under cars. Screen-space works from the picture on screen. Ray-traced traces real rays and needs ray tracing on. Applies at the next start.'
+    QPanel    = 'Shows the stats panel (fps, frame times, memory) in the top left corner at the start. F1 shows and hides it in game.'
+    QVram     = 'The most graphics card memory the game can use. Past it, the game drops textures it isn''t using. Windows'' figure: what Windows gives the game. No cap: the whole card less 256 MB.'
+    QRead     = 'Loads what you played last time into RAM at the start, so going back there reads from RAM and not your drive. The number is the most RAM it fills. Windows takes it back whenever it is needed. No cap: up to all your RAM.'
+    ChkCrash  = 'Records what the graphics card was doing, so the log can say what caused a crash.'
+    ChkKeyboard = 'Lets you play with keyboard and mouse alongside a controller. Applies at the next start.'
+    QModel    = 'Which DLSS model rebuilds the picture. K: the lighter one. M: newer, made for Performance mode. L: newer, made for Ultra Performance mode. Only used with DLSS on.'
+    QDlss5    = 'NVIDIA''s neural rendering. It reworks light, surfaces and skin on the picture DLSS made. Needs DLSS on, an RTX 50 card and your own nvngx_dlssnr.dll in build\release\dlss5. Applies at the next start.'
+    ChkCustom = 'Unlocks every graphics setting and the Ray tracing, Effects and Advanced tabs so you can set each one yourself. Untick it to go back to High.'
+    QLook     = 'How fast the mouse turns the camera, as a share of the game''s own speed.'
+}
+$helpMeta = @{
+    QPreset = 'High'; QRes = '1920x1080'; QCap = 'Unlimited'; QVsync = 'Off'; ChkLogo = 'On'; QUp = 'On'; QMode = 'Quality'
+    QModel = 'K'; QFgCam = 'On'; QReflex = 'On'; QDlss5 = 'Off'; QRt = 'On'; QDof = 'On'; QAo = 'Screen-space'; QPanel = 'Off'
+    QVram = "Windows' figure"; ChkCrash = 'On'; ChkKeyboard = 'On'; ChkCustom = 'Off'; QLook = '100%'
+    QRead = [string](@($ui.CmbRead.Items | Where-Object { $_.Tag -eq $readDefault })[0].Content)
+}
+foreach ($k in $help.Keys) { $ui[$k].ToolTip = New-Tip $help[$k] $(if ($helpMeta[$k]) { "Default: $($helpMeta[$k])" }) }
+# ------------------------------------------------------------------ keyboard and mouse (bindings.ini)
+# The Controls tab: options.ini's keyboard switch, and the keys and mouse settings of bindings.ini, which
+# the game reads when it starts (launch.ps1 points it at the file). Each change rewrites the file.
+$bindFile = Join-Path $here 'bindings.ini'
+# The controls a key can press, in the tab's order: the file's name and what it does in the game.
+$controlRows = @(
+    @('MoveUp', 'Move forward'), @('MoveDown', 'Move back'), @('MoveLeft', 'Move left'), @('MoveRight', 'Move right'),
+    @('Sprint', 'Sprint'), @('X', 'Jump (X)'), @('LS', 'Crouch, stealth (LS)'), @('RB', 'Cover (RB)'),
+    @('LT', 'Aim, lock on (LT)'), @('RT', 'Fire, melee (RT)'), @('B', 'Reload, melee, back (B)'), @('DpadLeft', 'Grenade (d-pad left)'),
+    @('LB', 'Weapon wheel (LB)'), @('Y', 'Enter, exit vehicle (Y)'), @('DpadRight', 'Interact, horn (d-pad right)'),
+    @('Handbrake', 'Handbrake (driving)'), @('RS', 'Look behind (RS)'), @('View', 'Camera view (View)'),
+    @('DpadUp', 'D-pad up'), @('DpadDown', 'D-pad down'), @('Menu', 'Pause (Menu)'), @('A', 'Menu OK (A)'),
+    @('LookLeft', 'Look left'), @('LookRight', 'Look right'), @('LookUp', 'Look up'), @('LookDown', 'Look down'))
+# The keys of a first start and of Default settings (the usual PC layout), and the settings beside them.
+$bindDefaults = [ordered]@{ MoveUp = 'W'; MoveLeft = 'A'; MoveDown = 'S'; MoveRight = 'D'; RT = 'Mouse1'; LT = 'Mouse2'; Sprint = 'Shift'
+    X = 'Space'; Y = 'F'; B = 'R, Backspace'; RB = 'Q'; LB = 'Tab, WheelUp, WheelDown'; LS = 'Ctrl, C'; RS = 'Mouse3'; DpadRight = 'E'
+    DpadLeft = 'G, Left'; DpadUp = 'Up'; DpadDown = 'Down'; View = 'V'; Menu = 'Esc'; A = 'Enter'; Handbrake = 'Space' }
+$bindSettingNames = @('SprintMode', 'Sensitivity', 'AimSensitivity', 'NativeAim', 'InvertY', 'MenuMouse', 'KeyboardDriving')
+$bindSetDefaults = [ordered]@{ SprintMode = 'tap'; Sensitivity = '0.045'; NativeAim = '1'; InvertY = '0'; MenuMouse = '1' }
+# The game's mouse look: 0.0015 radians a count at 100%.
+$lookBase = 0.0015
+$binds = @{ keys = @{}; set = [ordered]@{}; other = @(); slots = New-Object Collections.Generic.List[object] }
+$capture = @{ slot = $null; timer = $null; swallowUp = $false }
+
+# A virtual key as the file names it.
+$keyFileNames = @{ 1 = 'Mouse1'; 2 = 'Mouse2'; 4 = 'Mouse3'; 5 = 'Mouse4'; 6 = 'Mouse5'; 14 = 'WheelUp'; 15 = 'WheelDown'; 8 = 'Backspace'
+    9 = 'Tab'; 13 = 'Enter'; 16 = 'Shift'; 17 = 'Ctrl'; 18 = 'Alt'; 27 = 'Esc'; 32 = 'Space'; 37 = 'Left'; 38 = 'Up'; 39 = 'Right'; 40 = 'Down' }
+function Get-KeyFileName([int]$vk) {
+    if (($vk -ge 0x30 -and $vk -le 0x39) -or ($vk -ge 0x41 -and $vk -le 0x5A)) { return [string][char]$vk }
+    if ($keyFileNames.ContainsKey($vk)) { return $keyFileNames[$vk] }
+    '0x{0:X2}' -f $vk
+}
+# A file's key name as shown: short in its box, in full in its tip.
+$keyShort = @{ Mouse1 = 'L click'; Mouse2 = 'R click'; Mouse3 = 'M click'; Mouse4 = 'Mouse 4'; Mouse5 = 'Mouse 5'; Backspace = 'Bksp'
+    WheelUp = "Wheel $([char]0x2191)"; WheelDown = "Wheel $([char]0x2193)"; Left = [string][char]0x2190; Up = [string][char]0x2191
+    Right = [string][char]0x2192; Down = [string][char]0x2193 }
+$keyLong = @{ Mouse1 = 'Left mouse button'; Mouse2 = 'Right mouse button'; Mouse3 = 'Middle mouse button (wheel click)'; Mouse4 = 'Mouse button 4'
+    Mouse5 = 'Mouse button 5'; WheelUp = 'Mouse wheel up'; WheelDown = 'Mouse wheel down'; Left = 'Left arrow'; Up = 'Up arrow'
+    Right = 'Right arrow'; Down = 'Down arrow' }
+$keyOem = @{ OemTilde = '`'; Oem3 = '`'; OemMinus = '-'; OemPlus = '='; OemOpenBrackets = '['; Oem4 = '['; OemCloseBrackets = ']'; Oem6 = ']'
+    OemPipe = '\'; Oem5 = '\'; OemSemicolon = ';'; Oem1 = ';'; OemQuotes = "'"; Oem7 = "'"; OemComma = ','; OemPeriod = '.'; OemQuestion = '/'
+    Oem2 = '/'; OemBackslash = '\'; Oem102 = '\'; Capital = 'Caps Lock'; CapsLock = 'Caps Lock'; Insert = 'Insert'; Delete = 'Delete'
+    PageUp = 'Page Up'; Prior = 'Page Up'; Next = 'Page Down'; PageDown = 'Page Down'; LWin = 'Windows'; RWin = 'Windows'; Apps = 'Menu key' }
+function Get-KeyText([string]$name, [bool]$long) {
+    if ($name -match '^0x([0-9A-Fa-f]{1,2})$') {
+        $s = [string][Windows.Input.KeyInterop]::KeyFromVirtualKey([Convert]::ToInt32($Matches[1], 16))
+        if ($keyOem.ContainsKey($s)) { return $keyOem[$s] }
+        if ($s -match '^NumPad(\d)$') { return "Num $($Matches[1])" }
+        if ($s -eq 'None') { return $name }
+        return $s
+    }
+    if ($long -and $keyLong.ContainsKey($name)) { return $keyLong[$name] }
+    if (-not $long -and $keyShort.ContainsKey($name)) { return $keyShort[$name] }
+    $name
+}
+# The keys bound to control `$out` (none: an empty list).
+function Get-Keys([string]$out) { @($binds.keys[$out] | Where-Object { $_ }) }
+
+# bindings.ini read: the keys by control, the settings, and lines this tab does not show (kept as they are).
+function Read-Bindings {
+    $binds.keys = @{}
+    $binds.set = [ordered]@{}
+    $binds.other = @()
+    if (Test-Path -LiteralPath $bindFile) {
+        foreach ($ln in Get-Content -LiteralPath $bindFile) {
+            $t = ($ln -replace '#.*$', '').Trim()
+            if (-not $t) { continue }
+            if ($t -notmatch '^([^=]+?)\s*=\s*(.*)$') { $binds.other += $ln; continue }
+            $k = $Matches[1]
+            $v = $Matches[2].Trim()
+            $row = $controlRows | Where-Object { $_[0] -eq $k } | Select-Object -First 1
+            if ($row) {
+                $binds.keys[$row[0]] = @(Get-Keys $row[0]) + @($v -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                continue
+            }
+            $s = $bindSettingNames | Where-Object { $_ -eq $k } | Select-Object -First 1
+            if ($s) { $binds.set[$s] = $v } else { $binds.other += $ln }
+        }
+    } else {
+        foreach ($o in $bindDefaults.Keys) { $binds.keys[$o] = @($bindDefaults[$o] -split ',\s*') }
+        foreach ($s in $bindSetDefaults.Keys) { $binds.set[$s] = $bindSetDefaults[$s] }
+    }
+    # The game's handbrake is Space when the file names none.
+    if (-not (Get-Keys 'Handbrake')) { $binds.keys['Handbrake'] = @('Space') }
+}
+function Write-Bindings {
+    $lines = @(
+        '# Mouse and keyboard as a pad (read when keyboard = on in options.ini); the launcher''s Controls tab writes it. One line each:',
+        '#   Output = Key, Key      (a letter, a digit, Mouse1..Mouse5, WheelUp, WheelDown, Space, Shift, Ctrl, Alt,',
+        '#                           Tab, Enter, Esc, Backspace, Left/Right/Up/Down, or 0x and a virtual key in hex)',
+        '# Outputs: A B X Y LB RB LS RS Menu View DpadUp DpadDown DpadLeft DpadRight LT RT',
+        '#          MoveLeft MoveRight MoveDown MoveUp LookLeft LookRight LookDown LookUp Sprint Handbrake')
+    foreach ($r in $controlRows) {
+        $k = @(Get-Keys $r[0])
+        if ($k.Count) { $lines += "$($r[0]) = $($k -join ', ')" }
+    }
+    foreach ($s in $binds.set.Keys) { $lines += "$s = $($binds.set[$s])" }
+    $lines += $binds.other
+    try { Set-Content -LiteralPath $bindFile -Encoding ascii -Value $lines -ErrorAction Stop; $true }
+    catch { $ui.TxtStatus.Text = 'Controls not saved: bindings.ini could not be written.'; $false }
+}
+
+# A row of three key boxes per control.
+function Add-KeyRows {
+    $ui.PanKeys.Children.Clear()
+    $binds.slots.Clear()
+    foreach ($r in $controlRows) {
+        $row = New-Object Windows.Controls.DockPanel
+        $row.Style = $win.FindResource('Row')
+        $right = New-Object Windows.Controls.StackPanel
+        $right.Orientation = 'Horizontal'
+        [Windows.Controls.DockPanel]::SetDock($right, 'Right')
+        for ($i = 0; $i -lt 3; $i++) {
+            $b = New-Object Windows.Controls.Button
+            $b.Style = $win.FindResource('KeySlot')
+            $b.Tag = @{ out = $r[0]; i = $i; label = $r[1] }
+            $b.Add_Click({ param($s) Start-Capture $s })
+            $b.Add_MouseRightButtonUp({ param($s, $e) $e.Handled = $true; Clear-Key $s })
+            [void]$right.Children.Add($b)
+            $binds.slots.Add($b)
+        }
+        [void]$row.Children.Add($right)
+        $lbl = New-Object Windows.Controls.TextBlock
+        $lbl.Style = $win.FindResource('Label')
+        $lbl.FontSize = 13
+        $lbl.TextWrapping = 'Wrap'
+        $lbl.Text = $r[1]
+        [void]$row.Children.Add($lbl)
+        [void]$ui.PanKeys.Children.Add($row)
+    }
+}
+# Each box: its key, "Press a key" while it waits for one, the next free box a faint +, the rest empty.
+function Show-Keys {
+    foreach ($b in $binds.slots) {
+        $t = $b.Tag
+        $k = @(Get-Keys $t.out)
+        $tb = New-Object Windows.Controls.TextBlock
+        $tb.TextTrimming = 'CharacterEllipsis'
+        $b.ToolTip = $null
+        $b.Opacity = 1.0
+        if ($capture.slot -eq $b) {
+            $tb.Text = 'Press...'
+            $b.BorderBrush = Get-Brush '#FF2E97'
+        } elseif ($t.i -lt $k.Count) {
+            $tb.Text = Get-KeyText $k[$t.i] $false
+            $b.ToolTip = Get-KeyText $k[$t.i] $true
+            $b.BorderBrush = Get-Brush '#559D4EDD'
+        } else {
+            $tb.Text = if ($t.i -eq $k.Count) { '+' } else { '' }
+            $b.BorderBrush = Get-Brush '#269D4EDD'
+            $b.Opacity = 0.6
+        }
+        $b.Content = $tb
+    }
+}
+function Start-Capture($b) {
+    $capture.slot = $b
+    if (-not $capture.timer) {
+        $capture.timer = New-Object Windows.Threading.DispatcherTimer
+        $capture.timer.Interval = [TimeSpan]::FromSeconds(6)
+        $capture.timer.Add_Tick({ End-Capture '' })
+    }
+    $capture.timer.Stop()
+    $capture.timer.Start()
+    $ui.TxtStatus.Text = "$($b.Tag.label): press a key, a mouse button or the wheel."
+    Show-Keys
+}
+function End-Capture([string]$name) {
+    $b = $capture.slot
+    $capture.slot = $null
+    if ($capture.timer) { $capture.timer.Stop() }
+    if ($b -and $name) { Set-Key $b $name } elseif ($b) { $ui.TxtStatus.Text = "$($b.Tag.label): unchanged." }
+    Show-Keys
+}
+# Key `$name` into box `$b` (past the last key: after it); a key once per control.
+function Set-Key($b, [string]$name) {
+    $t = $b.Tag
+    $k = @(Get-Keys $t.out)
+    $new = New-Object Collections.Generic.List[string]
+    for ($j = 0; $j -lt [Math]::Max($k.Count, $t.i + 1); $j++) {
+        $v = if ($j -eq $t.i) { $name } elseif ($j -lt $k.Count) { $k[$j] } else { '' }
+        if ($v -and -not ($new -contains $v)) { $new.Add($v) }
+    }
+    $binds.keys[$t.out] = @($new)
+    if (-not (Write-Bindings)) { return }
+    $also = @(foreach ($r in $controlRows) { if ($r[0] -ne $t.out -and ((Get-Keys $r[0]) -contains $name)) { $r[1] } })
+    $ui.TxtStatus.Text = "$($t.label): $(Get-KeyText $name $true)." + $(if ($also) { " Also on: $($also -join ', ')." } else { '' })
+}
+function Clear-Key($b) {
+    if ($capture.slot) { return }
+    $t = $b.Tag
+    $k = @(Get-Keys $t.out)
+    if ($t.i -ge $k.Count) { return }
+    $k = @(for ($j = 0; $j -lt $k.Count; $j++) { if ($j -ne $t.i) { $k[$j] } })
+    if ($t.out -eq 'Handbrake' -and -not $k.Count) {
+        $k = @('Space')
+        $ui.TxtStatus.Text = 'The handbrake needs a key: Space when none is set.'
+    } else {
+        $ui.TxtStatus.Text = "$($t.label): $(if ($k.Count) { ($k | ForEach-Object { Get-KeyText $_ $true }) -join ', ' } else { 'no key' })."
+    }
+    $binds.keys[$t.out] = $k
+    [void](Write-Bindings)
+    Show-Keys
+}
+# While a box waits: the next key (Alt and the left or right Shift, Ctrl and Alt as one), mouse button
+# or wheel notch is its key, and does nothing else in the launcher. F1 to F3 are the game's own.
+$win.Add_PreviewKeyDown({
+    param($s, $e)
+    if (-not $capture.slot) { return }
+    $e.Handled = $true
+    $key = if ($e.Key -eq [Windows.Input.Key]::System) { $e.SystemKey } else { $e.Key }
+    $vk = [Windows.Input.KeyInterop]::VirtualKeyFromKey($key)
+    if ($vk -in 160, 161) { $vk = 16 } elseif ($vk -in 162, 163) { $vk = 17 } elseif ($vk -in 164, 165) { $vk = 18 }
+    if ($vk -ge 112 -and $vk -le 114) { $ui.TxtStatus.Text = 'F1, F2 and F3 are the game''s own keys (the panel, the pointer and the settings).'; return }
+    if ($vk -le 0 -or $vk -ge 255) { return }
+    End-Capture (Get-KeyFileName $vk)
+})
+$win.Add_PreviewMouseDown({
+    param($s, $e)
+    if (-not $capture.slot) { return }
+    $e.Handled = $true
+    $vk = switch ([string]$e.ChangedButton) { 'Left' { 1 } 'Right' { 2 } 'Middle' { 4 } 'XButton1' { 5 } 'XButton2' { 6 } default { 0 } }
+    if ($vk) { $capture.swallowUp = $true; End-Capture (Get-KeyFileName $vk) }
+})
+$win.Add_PreviewMouseUp({ param($s, $e) if ($capture.swallowUp) { $capture.swallowUp = $false; $e.Handled = $true } })
+$win.Add_PreviewMouseWheel({
+    param($s, $e)
+    if (-not $capture.slot) { return }
+    $e.Handled = $true
+    End-Capture $(if ($e.Delta -gt 0) { 'WheelUp' } else { 'WheelDown' })
+})
+
+# The tab's switches and picks from options.ini and bindings.ini.
+function Load-Controls {
+    $was = $state.loading
+    $state.loading = $true
+    Read-Bindings
+    if (-not $binds.slots.Count) { Add-KeyRows }
+    $ui.ChkKeyboard.IsChecked = ((Get-GameOption 'keyboard' 'on') -ne 'off')
+    $aim = $lookBase
+    if ($binds.set['AimSensitivity']) {
+        $v = 0.0
+        if ([double]::TryParse([string]$binds.set['AimSensitivity'], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$v) -and $v -gt 0) { $aim = $v }
+    }
+    $pct = $aim / $lookBase * 100
+    Select-Pick $ui.CmbLook ($lookList | Sort-Object { [Math]::Abs([double]$_ - $pct) } | Select-Object -First 1)
+    $ui.ChkInvert.IsChecked = ([string]$binds.set['InvertY']).ToLowerInvariant() -in '1', 'on', 'true', 'yes'
+    Show-Keys
+    $state.loading = $was
+}
+function Set-BindSetting([string]$k, $v) {
+    if ($null -eq $v) { $binds.set.Remove($k) } else { $binds.set[$k] = [string]$v }
+    [void](Write-Bindings)
+}
+function Reset-Controls {
+    $binds.keys = @{}
+    foreach ($o in $bindDefaults.Keys) { $binds.keys[$o] = @($bindDefaults[$o] -split ',\s*') }
+    $binds.set = [ordered]@{}
+    foreach ($s in $bindSetDefaults.Keys) { $binds.set[$s] = $bindSetDefaults[$s] }
+    $binds.other = @()
+    Set-GameOption 'keyboard' 'on'
+    [void](Write-Bindings)
+    Load-Controls
+}
+$ui.ChkKeyboard.Add_Click({ if (-not $state.loading) { Set-GameOption 'keyboard' $(if ($ui.ChkKeyboard.IsChecked) { 'on' } else { 'off' }) } })
+$ui.CmbLook.Add_SelectionChanged({
+    if ($state.loading) { return }
+    $v = Get-Pick $ui.CmbLook
+    Set-BindSetting 'AimSensitivity' $(if ($v -eq '100') { $null } else { ($lookBase * [double]$v / 100).ToString('0.########', [Globalization.CultureInfo]::InvariantCulture) })
+})
+$ui.ChkInvert.Add_Click({ if (-not $state.loading) { Set-BindSetting 'InvertY' $(if ($ui.ChkInvert.IsChecked) { '1' } else { '0' }) } })
+# ------------------------------------------------------------------ the game's settings (settings.ini)
+# Every setting of the game beside the picks above: `vicious.exe settings <game>` lists them (its tab, heading,
+# key, section, name, what it does, cost, memory, the value now, the default and the values), and each pick
+# goes straight into the game's settings.ini beside the saves. The game reads the file when it starts.
+$gameSettings = @{ file = $null; rows = New-Object Collections.Generic.List[object]; combos = New-Object Collections.Generic.List[object]
+    buttons = @{} }
+$settingPanels = @{ display = 'PanDisplay'; dlss = 'PanDlss'; graphics = 'PanGraphics'; raytracing = 'PanRaytracing'
+    effects = 'PanEffects'; performance = 'PanPerformance'; advanced = 'PanAdvanced'; controls = 'PanControls' }
+# The rows show the console in use's own values as their defaults (a build from before the switch
+# takes no console: then the last run's).
+function Get-SettingsList([bool]$console = $true) {
+    $exe = Join-Path $root "build\$(Get-Pick $ui.CmbBuild)\vicious.exe"
+    $g = Get-GameDir
+    if (-not $g -or -not (Test-Path -LiteralPath $exe)) { return $null }
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = 'settings "' + (Join-Path $g 'game_scarlett_master.exe') + '"'
+    if ($console) { $psi.Arguments += $(if ($state.console -eq 'Series S') { ' --console series-s' } else { ' --console series-x' }) }
+    $psi.WorkingDirectory = Split-Path -Parent $exe
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = New-Object Text.UTF8Encoding $false
+    # The same switches a launch has: none from the shell, extra-env.txt's (its folders among them).
+    foreach ($k in @($psi.EnvironmentVariables.Keys)) { if ($k -like 'VICIOUS_*') { $psi.EnvironmentVariables.Remove($k) } }
+    $extra = Join-Path $here 'extra-env.txt'
+    if (Test-Path -LiteralPath $extra) {
+        foreach ($l in Get-Content -LiteralPath $extra) {
+            if ($l -match '^\s*(VICIOUS_\w+)\s*=\s*(.*?)\s*$') { $psi.EnvironmentVariables[$Matches[1]] = [Environment]::ExpandEnvironmentVariables($Matches[2]) }
+        }
+    }
+    try {
+        $p = [Diagnostics.Process]::Start($psi)
+        $o = $p.StandardOutput.ReadToEndAsync()
+        $null = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit(15000)) { try { $p.Kill() } catch { }; return $null }
+        if ($p.ExitCode -ne 0) { if ($console) { return Get-SettingsList $false }; return $null }
+        $o.Result
+    } catch { $null }
+}
+# `key = value` in place of the key's line; a key the file lacks goes after its section's last setting (the
+# section added at the end when the file has none). Comments and the rest stay; UTF-8 with no byte-order mark.
+# `$pairs`: key -> @(value, section), all written at once.
+function Set-GameSettings($pairs) {
+    $path = $gameSettings.file
+    if (-not $path) { return $false }
+    $lines = New-Object Collections.Generic.List[string]
+    if (Test-Path -LiteralPath $path) { foreach ($l in ([IO.File]::ReadAllText($path) -split "`r?`n")) { $lines.Add($l) } }
+    while ($lines.Count -and $lines[$lines.Count - 1] -eq '') { $lines.RemoveAt($lines.Count - 1) }
+    foreach ($key in @($pairs.Keys)) {
+        $value = $pairs[$key][0]
+        $section = $pairs[$key][1]
+        $fresh = "$key = $value"
+        $keyAt = "^\s*$([Regex]::Escape($key))\s*="
+        $at = -1
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ($lines[$i] -match $keyAt) { $at = $i; break } }
+        if ($at -ge 0) { $lines[$at] = $fresh; continue }
+        $head = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].Trim() -eq "[$section]") { $head = $i; break } }
+        if ($head -lt 0) { $lines.Add(''); $lines.Add("[$section]"); $lines.Add($fresh); continue }
+        $end = $lines.Count
+        for ($i = $head + 1; $i -lt $lines.Count; $i++) { if ($lines[$i].Trim().StartsWith('[')) { $end = $i; break } }
+        $after = $head
+        for ($i = $end - 1; $i -gt $head; $i--) { if ($lines[$i] -match '^\s*[^;#\[\s][^=]*=') { $after = $i; break } }
+        $lines.Insert($after + 1, $fresh)
+    }
+    try {
+        [IO.File]::WriteAllText($path, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+        $true
+    } catch { $false }
+}
+function Set-GameSetting([string]$key, [string]$value, [string]$section) { Set-GameSettings @{ $key = @($value, $section) } }
+# Whether a preset holds the setting of row `$r`, and the value preset `$preset` gives it (the
+# setting's default where the preset names none; a value the row lacks reads as its default).
+# The rows a preset sets and locks: the ones the game's list gives preset values.
+function Test-PresetRow($r) { $null -ne $r.presets -and $r.presets.Count -gt 0 }
+function Get-PresetValue([string]$preset, $r) {
+    if ($r.presets -and $r.presets.ContainsKey($preset)) { $r.presets[$preset] } else { $r.dflt }
+}
+# A row only Custom shows: the presets' own, and the rest of the Graphics, Ray tracing, Effects and
+# Advanced tabs (the frame generator is no picture setting). A preset gives the ones it has no value
+# for their default, so none of Custom's values stays on out of sight.
+function Test-CustomRow($r) {
+    (Test-PresetRow $r) -or ($r.tab -in 'graphics', 'raytracing', 'effects', 'advanced' -and $r.key -ne 'frame_generator')
+}
+# The same for the launcher's own two picks on the Graphics tab. True when one changed.
+function Reset-CustomPicks {
+    $changed = $false
+    $was = $state.loading
+    $state.loading = $true
+    foreach ($pair in @($ui.CmbDof, 'on'), @($ui.CmbAo, 'game')) {
+        $v = Get-Pick $pair[0]
+        if ($v -and $v -ne $pair[1]) { Select-Pick $pair[0] $pair[1]; $changed = $true }
+    }
+    $state.loading = $was
+    $changed
+}
+# A preset's values put in its rows and settings.ini (one write) and the rows locked; Custom unlocks
+# them as they are.
+function Set-PresetRows([string]$preset) {
+    $locked = $presets.ContainsKey($preset)
+    $write = [ordered]@{}
+    $was = $state.loading
+    $state.loading = $true
+    foreach ($c in $gameSettings.combos) {
+        $r = $c.Tag
+        if (-not (Test-CustomRow $r)) { continue }
+        if ($locked) {
+            $v = Get-PresetValue $preset $r
+            if ((Get-Pick $c) -ne $v) { Select-Pick $c $v }
+            $write[$r.key] = @($v, $r.section)
+            $r.now = $v
+        }
+        $c.IsEnabled = -not $locked
+    }
+    # The Ultra lock is in settings.ini too (the game's F3 Ultra writes it there, and the game reads it
+    # there): a preset sets it with its rows, or it holds every quality setting at ultra.
+    if ($locked -and $gameSettings.file) { $write['graphics'] = @($presets[$preset].graphics, 'picture') }
+    foreach ($n in 'PanRaytracing', 'PanAdvanced') { if ($gameSettings.buttons[$n]) { $gameSettings.buttons[$n].IsEnabled = -not $locked } }
+    $state.loading = $was
+    if ($write.Count -and -not (Set-GameSettings $write)) { $ui.TxtStatus.Text = 'Quality not saved: settings.ini could not be written.' }
+}
+function Add-SettingRow($panel, $r) {
+    if ($r.heading) {
+        $h = New-Object Windows.Controls.TextBlock
+        $h.Text = $r.heading
+        $h.Style = $win.FindResource('Heading')
+        [void]$panel.Children.Add($h)
+        $gameSettings.rows.Add(@($panel, $h))
+    }
+    $row = New-Object Windows.Controls.DockPanel
+    $row.Style = $win.FindResource('Row')
+    $cmb = New-Object Windows.Controls.ComboBox
+    $cmb.Style = $win.FindResource('Pick')
+    $cmb.MaxDropDownHeight = 260
+    $dflt = ''
+    foreach ($v in $r.values) {
+        $it = New-Object Windows.Controls.ComboBoxItem
+        $it.Content = $v[1]
+        $it.Tag = $v[0]
+        [void]$cmb.Items.Add($it)
+        if ($v[0] -eq $r.dflt) { $dflt = $v[1] }
+    }
+    Select-Pick $cmb $r.now
+    $cmb.Tag = $r
+    $cmb.Add_SelectionChanged({
+        param($s, $e)
+        if ($state.loading) { return }
+        $x = $s.Tag
+        $v = Get-Pick $s
+        $x.now = $v
+        if (-not (Set-GameSetting $x.key $v $x.section)) { $ui.TxtStatus.Text = "$($x.label) not saved: settings.ini could not be written." }
+    })
+    [void]$row.Children.Add($cmb)
+    $gameSettings.combos.Add($cmb)
+    # One line: the label (cut short with an ellipsis if too long) and its "?", whose tooltip says what
+    # the setting does, then its default.
+    $left = New-Object Windows.Controls.StackPanel
+    $left.Orientation = 'Horizontal'
+    $lbl = New-Object Windows.Controls.TextBlock
+    $lbl.Style = $win.FindResource('Label')
+    $lbl.TextTrimming = 'CharacterEllipsis'
+    $lbl.MaxWidth = 290
+    [void]$lbl.Inlines.Add((New-Object Windows.Documents.Run -ArgumentList $r.label))
+    [void]$left.Children.Add($lbl)
+    $q = New-Object Windows.Controls.Border
+    $q.Style = $win.FindResource('Q')
+    $qm = New-Object Windows.Controls.TextBlock
+    $qm.Text = '?'
+    $qm.Style = $win.FindResource('QMark')
+    $q.Child = $qm
+    $q.ToolTip = New-Tip $r.about $(if ($dflt) { "Default: $dflt" })
+    [void]$left.Children.Add($q)
+    [void]$row.Children.Add($left)
+    [void]$panel.Children.Add($row)
+    $gameSettings.rows.Add(@($panel, $row))
+}
+# The rows made again from the list (at the start, and once the game's folder is known).
+function Load-GameSettings {
+    foreach ($pair in $gameSettings.rows) { [void]$pair[0].Children.Remove($pair[1]) }
+    $gameSettings.rows.Clear()
+    $gameSettings.combos.Clear()
+    $gameSettings.file = $null
+    $out = Get-SettingsList
+    $list = @()
+    if ($out) {
+        foreach ($l in ($out -split "`r?`n")) {
+            $f = $l -split "`t"
+            if ($f[0] -eq 'file' -and $f.Count -ge 2) { $gameSettings.file = $f[1]; continue }
+            if ($f[0] -ne 'row' -or $f.Count -lt 13) { continue }
+            $vals = @(foreach ($pair in ($f[12] -split '\|')) { $kv = $pair -split '=', 2; if ($kv.Count -eq 2) { , @($kv[0], $kv[1]) } })
+            $held = $null
+            if ($f.Count -ge 14 -and $f[13]) {
+                $held = @{}
+                foreach ($pair in ($f[13] -split '\|')) { $kv = $pair -split '=', 2; if ($kv.Count -eq 2) { $held[$kv[0]] = $kv[1] } }
+            }
+            $list += [pscustomobject]@{ tab = $f[1]; heading = $f[2]; key = $f[3]; section = $f[4]; label = $f[5]; about = $f[6]
+                impact = $f[7]; memory = $f[8]; checked = $f[9]; now = $f[10]; dflt = $f[11]; values = $vals; presets = $held }
+        }
+    }
+    # Async compute starts off here (the Xbox has it on): its default is off, written once, so a player who
+    # turns it on keeps it.
+    foreach ($a in $list) { if ($a.key -eq 'async_compute_enabled') { $a.dflt = 'off' } }
+    if ($gameSettings.file -and (Get-LauncherSetting 'async_off') -ne 'done') {
+        $a = @($list | Where-Object { $_.key -eq 'async_compute_enabled' })
+        if ($a.Count -and (Set-GameSettings @{ async_compute_enabled = @('off', $a[0].section) })) { $a[0].now = 'off'; Set-LauncherSetting 'async_off' 'done' }
+    }
+    $was = $state.loading
+    $state.loading = $true
+    $gameSettings.buttons = @{}
+    if (-not $gameSettings.file -or -not $list) {
+        foreach ($n in 'PanRaytracing', 'PanEffects', 'PanAdvanced') {
+            $h = New-Object Windows.Controls.TextBlock
+            $h.Style = $win.FindResource('Hint')
+            $h.Margin = '0,8,0,0'
+            $h.Text = 'The game settings show here once the game folder is set and VIcious Cycle is built.'
+            [void]$ui[$n].Children.Add($h)
+            $gameSettings.rows.Add(@($ui[$n], $h))
+        }
+    } else {
+        foreach ($r in $list) {
+            $panel = $ui[$settingPanels[$r.tab]]
+            if ($panel) { Add-SettingRow $panel $r }
+        }
+    }
+    foreach ($n in $settingPanels.Values) { Add-DefaultButton $n }
+    Show-Plugins
+    $state.loading = $was
+    if (-not $gameSettings.combos.Count) { return }
+    # The kept preset, if the file still holds its values (a change in the game's F3 menu makes it
+    # Custom); else the preset the file's values make, or Custom. Then its locks.
+    $q = Get-LauncherSetting 'quality'
+    Set-QualityRows
+    # Custom (experimental): the rows keep their values, unlocked.
+    if ($q -eq 'custom') { Set-PresetRows 'custom'; Show-Preset; return }
+    if (-not ($q -and $presets.ContainsKey($q) -and (Test-PresetHeld $q))) {
+        $q = $null
+        foreach ($n in 'high', 'higher', 'medium', 'low', 'lowest', 'ultra') { if (Test-PresetHeld $n) { $q = $n; break } }
+        # Values no preset holds (an older Custom): High, set whole.
+        if (-not $q) { Use-Preset 'high'; return }
+        Set-LauncherSetting 'quality' $q
+    }
+    $changed = Reset-CustomPicks
+    Set-PresetRows $q
+    if ($changed) { Save-Picks }
+    Show-Preset
+}
+# Whether ray tracing, options.ini's graphics and every row preset `$n` holds have its values.
+function Test-PresetHeld([string]$n) {
+    $p = $presets[$n]
+    # (the Ray tracing row turned off, or on where the preset has none, is still the preset)
+    if ((Get-Pick $ui.CmbRt) -notin 'off', (Get-RtLevel $n) -or (Get-GameOption 'graphics' 'default') -ne $p.graphics) { return $false }
+    foreach ($c in $gameSettings.combos) {
+        $r = $c.Tag
+        if ((Test-PresetRow $r) -and $r.now -ne (Get-PresetValue $n $r)) { return $false }
+    }
+    $true
+}
+# A tab's Default settings button: its picks and its settings back to their defaults (the Graphics
+# tab: the High preset). A tab whose settings a preset locks keeps them.
+function Add-DefaultButton([string]$panelName) {
+    $b = New-Object Windows.Controls.Button
+    $b.Content = 'Default settings'
+    $b.Style = $win.FindResource('Small')
+    $b.HorizontalAlignment = 'Right'
+    $b.Margin = '0,14,0,4'
+    $b.Tag = $panelName
+    $b.Add_Click({ param($s) Reset-Tab $s.Tag })
+    [void]$ui[$panelName].Children.Add($b)
+    $gameSettings.rows.Add(@($ui[$panelName], $b))
+    $gameSettings.buttons[$panelName] = $b
+}
+function Reset-Tab([string]$panelName) {
+    $tab = ($settingPanels.GetEnumerator() | Where-Object { $_.Value -eq $panelName } | Select-Object -First 1).Key
+    # The game's list read again if it was not (the game folder set later, the game being built).
+    if (-not $gameSettings.file -or -not $gameSettings.combos.Count) { Load-GameSettings }
+    $state.loading = $true
+    switch ($panelName) {
+        'PanDisplay' { Select-Pick $ui.CmbRes '1920x1080'; Select-Pick $ui.CmbCap 'off'; Select-Pick $ui.CmbVsync 'off'; $ui.ChkLogo.IsChecked = $true }
+        'PanDlss' { Select-Pick $ui.CmbUp 'dlss'; Select-Pick $ui.CmbMode 'quality'; Select-Pick $ui.CmbReflex 'on'; Select-Pick $ui.CmbFgCam 'on'; $state.dlss5 = 'off' }
+        'PanGraphics' { Select-Pick $ui.CmbDof 'on'; Select-Pick $ui.CmbAo 'game'; if ((Get-GameOption 'graphics' 'default') -ne 'default') { Set-GameOption 'graphics' 'default' } }
+        'PanControls' { Reset-Controls }
+        'PanPerformance' { $ui.ChkCrash.IsChecked = $true; Select-Pick $ui.CmbPanel 'off'; Select-Pick $ui.CmbVram $vramList[0]; Select-Pick $ui.CmbRead $readDefault }
+    }
+    $write = [ordered]@{}
+    foreach ($c in $gameSettings.combos) {
+        $r = $c.Tag
+        if ($r.tab -ne $tab -or -not $c.IsEnabled) { continue }
+        if ((Get-Pick $c) -ne $r.dflt) { Select-Pick $c $r.dflt }
+        $write[$r.key] = @($r.dflt, $r.section)
+        $r.now = $r.dflt
+    }
+    # The Graphics tab: the Ultra lock off too (the High preset's).
+    if ($panelName -eq 'PanGraphics' -and $gameSettings.file) { $write['graphics'] = @('default', 'picture') }
+    $state.loading = $false
+    $saved = (-not $write.Count) -or (Set-GameSettings $write)
+    Show-Render
+    Save-Picks
+    if ($panelName -eq 'PanGraphics') { Select-Pick $ui.CmbPreset 'high' } else { Show-Preset }
+    $ui.TxtStatus.Text = if (-not $saved) { 'Defaults not saved: settings.ini could not be written.' }
+        elseif (-not $gameSettings.file) { "This tab's picks are back to their defaults; the game's settings could not be read (is the game folder set?)." }
+        elseif ($panelName -eq 'PanGraphics') { "Defaults: the High preset, every quality setting at the game's own ($($write.Count) on this tab)." }
+        else { "Defaults: this tab's picks and its $($write.Count) settings back to their defaults." }
+}
+# After a run: what the game's F3 menu changed of the picks (it writes last-run.ini) shown in the
+# drop-downs, so the next pick here does not write the old values back. A value a list lacks is left.
+function Sync-Picks {
+    if (-not (Test-Path -LiteralPath $lastFile)) { return }
+    $f = @{}
+    foreach ($ln in Get-Content -LiteralPath $lastFile) { if ($ln -match '^\s*(\w+)\s*=\s*(.*?)\s*$') { $f[$Matches[1]] = $Matches[2] } }
+    $state.loading = $true
+    foreach ($pair in @(@('resolution', 'CmbRes'), @('upscaler', 'CmbUp'), @('upscaler_mode', 'CmbMode'), @('ray_tracing', 'CmbRt'),
+            @('depth_of_field', 'CmbDof'), @('ambient_occlusion', 'CmbAo'), @('frame_cap', 'CmbCap'), @('vsync', 'CmbVsync'), @('reflex', 'CmbReflex'), @('fg_camera', 'CmbFgCam'), @('video_memory', 'CmbVram'), @('read_ahead', 'CmbRead'),
+            @('perf_panel', 'CmbPanel'))) {
+        $v = $f[$pair[0]]
+        if (-not $v) { continue }
+        $cmb = $ui[$pair[1]]
+        for ($i = 0; $i -lt $cmb.Items.Count; $i++) { if ($cmb.Items[$i].Tag -eq $v) { $cmb.SelectedIndex = $i; break } }
+    }
+    $state.loading = $false
+    Show-Render
+    Show-Preset
+}
+# ------------------------------------------------------------------ Series S / Series X
+# The switch under the name picks the Xbox the game runs as. Each keeps its own picture settings: the
+# Quality, ray tracing, DLSS and its mode, the frame rate limit, depth of field, ambient occlusion and the
+# game's settings (settings.ini's picture and untested sections). The Xbox in use has them where the
+# game reads them (last-run.ini, launcher.ini's quality, options.ini's graphics, settings.ini);
+# profiles.ini keeps the other's. What is the PC's own is shared: the resolution, Reflex, the VRAM and
+# RAM limits, the panel, the crash report, the logo, the display mode, button icons, memory saver, the
+# frame generation unlocks and maker, the brightness, the controls and the build.
+$profileFile = Join-Path $here 'profiles.ini'
+$profilePicks = @(@('upscaler', 'CmbUp'), @('upscaler_mode', 'CmbMode'), @('ray_tracing', 'CmbRt'), @('depth_of_field', 'CmbDof'),
+    @('ambient_occlusion', 'CmbAo'), @('frame_cap', 'CmbCap'))
+$sharedSettings = @('fullscreen', 'key_icons', 'dualsense_triggers', 'memory_saver', 'mfg_unlocker', 'dlss_mfg_unlock', 'frame_generator', 'reflex', 'fg_camera', 'gamma',
+    'desired_fps', 'graphics_quality_preset', 'texture_quality', 'sharpen_intensity', 'hdr', 'hdr_peak', 'hdr_black', 'hdr_menu', 'field_of_view')
+function Show-Console {
+    $was = $state.loading
+    $state.loading = $true
+    $ui.ChkConsole.IsChecked = ($state.console -eq 'Series X')
+    $state.loading = $was
+    $ui.TxtPlayConsole.Text = $state.console
+}
+# An Xbox's section of profiles.ini (key -> value), or $null if it has none yet.
+function Read-Profile([string]$c) {
+    if (-not (Test-Path -LiteralPath $profileFile)) { return $null }
+    $in = $false
+    $p = $null
+    foreach ($l in Get-Content -LiteralPath $profileFile) {
+        $s = $l.Trim()
+        if ($s -match '^\[(.+)\]$') { $in = ($Matches[1] -eq $c); if ($in) { $p = [ordered]@{} }; continue }
+        if ($in -and $s -match '^([\w.]+)\s*=\s*(.*?)$') { $p[$Matches[1]] = $Matches[2] }
+    }
+    $p
+}
+# An Xbox's section written anew; the other's stays.
+function Write-Profile([string]$c, $p) {
+    $keep = New-Object Collections.Generic.List[string]
+    $skip = $false
+    if (Test-Path -LiteralPath $profileFile) {
+        foreach ($l in Get-Content -LiteralPath $profileFile) {
+            if ($l.Trim() -match '^\[(.+)\]$') { $skip = ($Matches[1] -eq $c) }
+            if (-not $skip) { $keep.Add($l) }
+        }
+    } else {
+        $keep.Add("; Each Xbox's own picks and game settings, for the launcher's Series S / Series X switch. The Xbox in")
+        $keep.Add("; use has its own in last-run.ini, launcher.ini, options.ini and the game's settings.ini; this keeps the other's.")
+    }
+    while ($keep.Count -and $keep[$keep.Count - 1].Trim() -eq '') { $keep.RemoveAt($keep.Count - 1) }
+    $keep.Add('')
+    $keep.Add("[$c]")
+    foreach ($k in $p.Keys) { $keep.Add("$k = $($p[$k])") }
+    Set-Content -LiteralPath $profileFile -Encoding ascii -Value $keep
+}
+# The settings of settings.ini an Xbox keeps its own of: section, key, value.
+function Get-ProfileSettings {
+    $path = $gameSettings.file
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { return @() }
+    $section = ''
+    $out = @()
+    foreach ($l in ([IO.File]::ReadAllText($path) -split "`r?`n")) {
+        $s = $l.Trim()
+        if ($s -match '^\[(\w+)\]$') { $section = $Matches[1]; continue }
+        if ($section -notin 'picture', 'untested') { continue }
+        if ($s -match '^([A-Za-z0-9_]+)\s*=\s*(.*?)$' -and $Matches[1] -notin $sharedSettings) { $out += , @($section, $Matches[1], $Matches[2]) }
+    }
+    $out
+}
+function Save-Profile([string]$c) {
+    $p = [ordered]@{}
+    foreach ($pair in $profilePicks) { $p["pick.$($pair[0])"] = Get-Pick $ui[$pair[1]] }
+    $p['quality'] = Get-Quality
+    $p['graphics'] = Get-GameOption 'graphics' 'default'
+    foreach ($kv in (Get-ProfileSettings)) { $p["setting.$($kv[0]).$($kv[1])"] = $kv[2] }
+    Write-Profile $c $p
+}
+# An Xbox's own picks and settings put where the game reads them. The first switch to an Xbox gives it its
+# own graphics: every setting it keeps at the console's own, the High preset, ray tracing High, depth of
+# field on and the game's own ambient occlusion; DLSS, its mode and the frame rate limit stay as they are.
+function Restore-Profile([string]$c) {
+    $p = Read-Profile $c
+    $write = [ordered]@{}
+    $state.loading = $true
+    Set-RtRow 'custom'
+    if ($p) {
+        foreach ($pair in $profilePicks) { $v = $p["pick.$($pair[0])"]; if ($v) { Select-Pick $ui[$pair[1]] $v } }
+        $quality = if ($p['quality']) { $p['quality'] } else { 'custom' }
+        $graphics = if ($p['graphics'] -eq 'ultra') { 'ultra' } else { 'default' }
+        foreach ($k in @($p.Keys)) { if ($k -match '^setting\.(\w+)\.(\w+)$') { $write[$Matches[2]] = @($p[$k], $Matches[1]) } }
+    } else {
+        Select-Pick $ui.CmbRt 'full'
+        Select-Pick $ui.CmbDof 'on'
+        Select-Pick $ui.CmbAo 'game'
+        $quality = 'high'
+        $graphics = 'default'
+        foreach ($kv in (Get-ProfileSettings)) { $write[$kv[1]] = @('default', $kv[0]) }
+    }
+    $state.loading = $false
+    Set-LauncherSetting 'quality' $quality
+    if ((Get-GameOption 'graphics' 'default') -ne $graphics) { Set-GameOption 'graphics' $graphics }
+    if ($write.Count -and $gameSettings.file -and -not (Set-GameSettings $write)) { $ui.TxtStatus.Text = 'Settings not switched: settings.ini could not be written.' }
+}
+# The switch: the Xbox in use's picks and settings kept in profiles.ini, the other's put in place, and
+# the rows shown again with that Xbox's own values as their defaults. Nothing restarts.
+function Switch-Console([string]$to) {
+    if ($to -eq $state.console) { Show-Console; return }
+    Save-Profile $state.console
+    $state.console = $to
+    Restore-Profile $to
+    Show-Render
+    Save-Picks
+    Show-Console
+    Load-GameSettings
+    Show-Preset
+    $ui.TxtStatus.Text = "$to, with its own settings."
+}
+$ui.ChkConsole.Add_Click({ if (-not $state.loading) { Switch-Console $(if ($ui.ChkConsole.IsChecked) { 'Series X' } else { 'Series S' }) } })
+$ui.ChkCrash.Add_Click({ if (-not $state.loading) { Save-Picks } })
+$ui.ChkLogo.Add_Click({ if (-not $state.loading) { Save-Picks } })
+$ui.ChkMinimize.Add_Click({ Set-LauncherSetting 'minimize' $(if ($ui.ChkMinimize.IsChecked) { 'on' } else { 'off' }) })
+
+# ------------------------------------------------------------------ running launch.ps1
+function Set-Busy([bool]$b, [string]$text) {
+    if ($b -and $egg) { Stop-Egg }
+    foreach ($n in 'BtnPlay', 'ChkConsole', 'BtnPrepare', 'BtnPath', 'BtnSetup', 'BtnWipe', 'BtnDefender', 'BtnNvidia') { $ui[$n].IsEnabled = -not $b }
+    foreach ($n in 'CmbBuild', 'CmbPreset', 'CmbRes', 'CmbUp', 'CmbMode', 'CmbRt', 'CmbDof', 'CmbAo', 'CmbCap', 'CmbVsync', 'CmbReflex', 'CmbFgCam', 'CmbVram', 'CmbRead', 'CmbPanel', 'ChkCrash', 'ChkLogo') { $ui[$n].IsEnabled = -not $b }
+    # While the game runs, the settings rows wait: the game read settings.ini when it started, so a
+    # change made here would only show at the next start.
+    if ($b) {
+        foreach ($c in $gameSettings.combos) { $c.IsEnabled = $false }
+        foreach ($k in @($gameSettings.buttons.Keys)) { $gameSettings.buttons[$k].IsEnabled = $false }
+    } else { Set-RowLocks }
+    if (-not $b) { Show-Render; Show-Preset }
+    if ($text) { $ui.TxtStatus.Text = Hide-Home $text }
+}
+# The setting rows and Default buttons open, but those the preset in force locks.
+function Set-RowLocks {
+    $locked = $presets.ContainsKey((Get-Quality))
+    foreach ($c in $gameSettings.combos) { $c.IsEnabled = -not ($locked -and (Test-CustomRow $c.Tag)) }
+    foreach ($k in @($gameSettings.buttons.Keys)) { $gameSettings.buttons[$k].IsEnabled = -not ($locked -and $k -in 'PanRaytracing', 'PanAdvanced') }
+}
+# The launcher above normal priority while its ride starts a run: the ride is drawn before the compile work
+# (Prepare runs below normal). Back to normal once the game starts for itself or the run ends.
+function Set-RidePriority([bool]$up) {
+    try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = $(if ($up) { 'AboveNormal' } else { 'Normal' }) } catch { }
+}
+
+# Runs launch.ps1 -Window (and -PrepareOnly for $kind 'prepare') with the ride on screen, then $done with its
+# exit code and the error it wrote, if any. While Prepare runs, its progress lines (logs\prepare-progress.txt)
+# give the count, the time left and the bar over the ride. A timer's tick sees script-level variables only, so the run is kept there.
+function Start-Launch([string]$kind, [scriptblock]$done) {
+    Remove-Item -LiteralPath $progressFile, $errFile -ErrorAction SilentlyContinue
+    $a = @('-STA', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$launchPs`"", '-Window')
+    if ($kind -eq 'prepare') { $a += '-PrepareOnly' }
+    # No console window: launch.ps1 and the game it starts share a console that is never shown.
+    $si = New-Object Diagnostics.ProcessStartInfo (Join-Path $PSHOME 'powershell.exe'), ($a -join ' ')
+    $si.UseShellExecute = $false; $si.CreateNoWindow = $true; $si.WorkingDirectory = $root
+    $script:run = @{ proc = [Diagnostics.Process]::Start($si); kind = $kind; done = $done
+        minimized = $false; t0 = Get-Date; first = $null; firstDone = 0; prepared = $false; long = '' }
+    $null = $script:run.proc.Handle
+    Set-RidePriority $true
+    Show-Ride $kind
+    $t = New-Object Windows.Threading.DispatcherTimer
+    $t.Interval = [TimeSpan]::FromMilliseconds(250)
+    $t.Add_Tick({
+        $r = $script:run
+        if ($r.proc.HasExited) {
+            $this.Stop()
+            Set-RidePriority $false
+            if ($r.minimized) { Show-FromTray }
+            $msg = if (Test-Path -LiteralPath $errFile) { "$(Get-Content -LiteralPath $errFile -Raw)".Trim() } else { '' }
+            $ride.failed = [bool]$msg -or $r.proc.ExitCode -ne 0
+            if (-not $ride.failed) { $ride.prepared = $true }
+            $ride.ending = $true
+            if ($r.kind -ne 'prepare') { Sync-Picks; Load-GameSettings }
+            & $r.done $r.proc.ExitCode $msg
+            return
+        }
+        if (-not $r.prepared) { Show-Progress $r }
+    })
+    $t.Start()
+}
+# Every process that process $id started, and those that they started: the ones begun since $since, as a number
+# is used again once its process is gone.
+function Get-RunTree([int]$id, [datetime]$since) {
+    foreach ($c in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$id" -ErrorAction SilentlyContinue)) {
+        if ($c.ProcessId -eq $id -or ($c.CreationDate -and $c.CreationDate -lt $since)) { continue }
+        [int]$c.ProcessId
+        Get-RunTree ([int]$c.ProcessId) $since
+    }
+}
+# The launcher is closing: what it started and that is still loading ends with it, the shaders' compile and the
+# start of the game alike, so nothing opens afterwards. A game whose window is open is left running.
+function Stop-Loading {
+    $r = $script:run
+    if (-not $r -or $r.proc.HasExited) { return }
+    $since = $r.t0.AddSeconds(-5)
+    if ($r.kind -eq 'game') {
+        foreach ($id in @(Get-RunTree $r.proc.Id $since)) {
+            $g = Get-Process -Id $id -ErrorAction SilentlyContinue
+            if ($g -and $g.MainWindowHandle -ne [IntPtr]::Zero) { return }
+        }
+    }
+    # launch.ps1 first, so that it starts nothing more; then whatever it had started.
+    try { $r.proc.Kill(); [void]$r.proc.WaitForExit(3000) } catch { }
+    foreach ($id in @(Get-RunTree $r.proc.Id $since)) {
+        $g = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if ($g) { try { $g.Kill(); [void]$g.WaitForExit(5000) } catch { } }
+    }
+}
+# The last progress line of Prepare's file (its tail only: a line is written per pipeline).
+function Show-Progress($r) {
+    if (-not (Test-Path -LiteralPath $progressFile)) { return }
+    $text = ''
+    try {
+        $fs = [IO.File]::Open($progressFile, 'Open', 'Read', 'ReadWrite')
+        $start = [Math]::Max(0L, $fs.Length - 4096)
+        [void]$fs.Seek($start, 'Begin')
+        $buf = New-Object byte[] ($fs.Length - $start)
+        [void]$fs.Read($buf, 0, $buf.Length)
+        $fs.Close()
+        $text = [Text.Encoding]::ASCII.GetString($buf)
+    } catch { return }
+    # A long one (first start, a new graphics driver or translator): said once, at the start, and
+    # kept beside the count from then on.
+    if (-not $r.long -and $text -match 'Prepare: note: ([^\r\n]+)') {
+        $r.long = '  -  ' + $Matches[1].Trim()
+    }
+    if ($text -match 'Prepare: done') {
+        $r.prepared = $true; $ride.prepared = $true
+        $ui.TxtLoad.Text = 'Shaders ready.'
+        return
+    }
+    $m = [regex]::Matches($text, '(\d+) / (\d+) pipelines')
+    if (-not $m.Count) { return }
+    $done = [int]$m[$m.Count - 1].Groups[1].Value; $total = [int]$m[$m.Count - 1].Groups[2].Value
+    if ($total -le 0) { return }
+    if (-not $r.first) { $r.first = Get-Date; $r.firstDone = $done }
+    $frac = [Math]::Min(1.0, $done / $total)
+    $ride.frac = $frac
+    $secs = ((Get-Date) - $r.first).TotalSeconds
+    $made = $done - $r.firstDone
+    $eta = if ($made -gt 0 -and $frac -lt 1 -and $secs -gt 5) { ' - about {0} min left' -f [Math]::Ceiling($secs / $made * ($total - $done) / 60) } else { '' }
+    $work = ((Get-Date) - $r.t0).TotalSeconds -gt 15
+    $verb = if ($work) { 'Preparing shaders' } else { 'Checking shaders' }
+    $ui.TxtLoad.Text = ('{0}: {1:N1}%  ({2:N0} of {3:N0}){4}{5}' -f $verb, (100 * $frac), $done, $total, $eta, $r.long)
+}
+function Start-Game {
+    Stop-Egg
+    if (-not (Get-GameDir)) { if (-not (Browse-Game)) { return } }
+    if (-not $builds) { $ui.TxtStatus.Text = 'VIcious Cycle is not built yet (Build.cmd).'; return }
+    if (Get-Process vicious, game_scarlett_master -ErrorAction SilentlyContinue) { $ui.TxtStatus.Text = 'The game is already running.'; return }
+    $console = $state.console
+    Save-Picks
+    Set-Busy $true "Starting ($console)..."
+    Start-Launch 'game' {
+        param($code, $msg)
+        if ($msg) { Set-Busy $false "Could not start: $msg" }
+        elseif ($code -ne 0) { Set-Busy $false "The game ended with exit $code (see logs\last-run.log)." }
+        else { Set-Busy $false 'Game closed. Ready to play again.' }
+    }
+}
+$ui.BtnPlay.Add_Click({ Start-Game })
+$ui.BtnPrepare.Add_Click({
+    if (-not (Get-GameDir)) { if (-not (Browse-Game)) { return } }
+    Save-Picks
+    Set-Busy $true 'Prewarming shaders, the game stays closed...'
+    Start-Launch 'prepare' { param($code, $msg) Set-Busy $false $(if ($msg) { "Prewarm failed: $msg" } elseif ($code -ne 0) { "Prewarm failed (exit $code, see logs\prepare.log)." } else { 'Shaders ready. Play starts the game.' }) }
+})
+$ui.BtnPath.Add_Click({ $g = Browse-Game; if ($g) { Load-GameSettings; $ui.TxtStatus.Text = "Game: $(Hide-Home $g)" } })
+$ui.BtnLogs.Add_Click({ $l = Join-Path $root 'logs'; New-Item -ItemType Directory -Force $l | Out-Null; Start-Process explorer.exe $l })
+# Text without what names the person or the PC: every full path as its last part, then the account's and
+# the PC's names, where they stand as words.
+function Hide-Names([string]$t) {
+    $t = [Regex]::Replace($t, '(?i)(?<![a-z])[a-z]:[\\/](?:[^\\/:*?"<>|\r\n]+[\\/]+)*([^\\/:*?"<>|\r\n]*)', '...\$1')
+    $t = [Regex]::Replace($t, '\\\\[^\\/:*?"<>|\s]+\\(?:[^\\/:*?"<>|\r\n]+\\)*', '...\')
+    foreach ($n in @($env:USERNAME, $env:COMPUTERNAME, $(if ($env:USERPROFILE) { Split-Path -Leaf $env:USERPROFILE }))) {
+        if ($n) { $t = [Regex]::Replace($t, "(?<![\w])$([Regex]::Escape($n))(?![\w])", '(name)', 'IgnoreCase') }
+    }
+    $t
+}
+# The lines of the last run's log that tell of a fault, each kind once, the newest last. The file is read
+# while the game may still write it.
+function Get-LogFaults([string]$file, [int]$most) {
+    if (-not (Test-Path -LiteralPath $file)) { return @() }
+    $seen = @{}; $found = New-Object Collections.Generic.List[string]
+    $f = New-Object IO.FileStream($file, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        $r = New-Object IO.StreamReader($f, [Text.Encoding]::UTF8)
+        while ($null -ne ($l = $r.ReadLine())) {
+            if (-not ($l.Contains(' ERROR ') -or $l.Contains(' WARN ') -or $l.StartsWith('crash') -or $l.StartsWith('panic'))) { continue }
+            $l = $l -replace '^\S+Z\s+', '' -replace 'ThreadId\(\d+\)\s*', ''
+            $kind = $l.Substring(0, [Math]::Min(110, $l.Length)) -replace '[0-9]+', '#'
+            if ($seen.ContainsKey($kind)) { $seen[$kind]++; continue }
+            $seen[$kind] = 1
+            $found.Add($l.Substring(0, [Math]::Min(320, $l.Length)))
+        }
+    } finally { $f.Dispose() }
+    @($found | Select-Object -Last $most)
+}
+function Get-Report {
+    $out = New-Object Collections.Generic.List[string]
+    $build = Get-Pick $ui.CmbBuild
+    $exe = Join-Path $root "build\$build\vicious.exe"
+    $made = if (Test-Path -LiteralPath $exe) { (Get-Item -LiteralPath $exe).LastWriteTime.ToString('yyyy-MM-dd HH:mm') } else { 'not found' }
+    $out.Add("VIcious Cycle report"); $out.Add("Build: $build, $made")
+    $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+    if ($os) { $out.Add("Windows: $($os.Caption) $($os.Version), $([Math]::Round($os.TotalVisibleMemorySize / 1MB)) GB of memory") }
+    foreach ($c in @(Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue)) { $out.Add("Processor: $($c.Name.Trim()), $($c.NumberOfCores) cores") }
+    foreach ($g in @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue)) { $out.Add("Graphics: $($g.Name), driver $($g.DriverVersion)") }
+    foreach ($n in 'last-run.ini', 'options.ini') {
+        $f = Join-Path $PSScriptRoot $n
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        $out.Add(''); $out.Add("[$n]")
+        Get-Content -LiteralPath $f | Where-Object { $_.Trim() -and $_ -notmatch '^\s*[;#]' } | ForEach-Object { $out.Add($_) }
+    }
+    $logs = Join-Path $root 'logs'
+    $out.Add(''); $out.Add('[the last run: warnings and errors, each kind once]')
+    # (The .err file holds the lines of a run that has not ended, or that ended without joining the two.)
+    $faults = @('last-run.log', 'last-run.log.err' | ForEach-Object { Get-LogFaults (Join-Path $logs $_) 40 })
+    if ($faults.Count -eq 0) { $out.Add('none') } else { $faults | ForEach-Object { $out.Add($_) } }
+    Hide-Names ($out -join "`r`n")
+}
+$ui.BtnReport.Add_Click({
+    try {
+        [Windows.Clipboard]::SetText((Get-Report))
+        $ui.TxtStatus.Text = 'Report copied. Paste it where you want to send it.'
+    } catch { $ui.TxtStatus.Text = "The report could not be copied: $($_.Exception.Message)" }
+})
+# The game's own folders, by the game's rule: the variable if set (here or in extra-env.txt), else beside the
+# project's marker (.vicious-root), else under %LOCALAPPDATA%\VIcious.
+function Get-GameUserDir([string]$var, [string]$projectSub, [string]$localSub) {
+    $v = [Environment]::GetEnvironmentVariable($var)
+    $extra = Join-Path $here 'extra-env.txt'
+    if (-not $v -and (Test-Path -LiteralPath $extra)) {
+        foreach ($l in Get-Content -LiteralPath $extra) { if ($l -match "^\s*$var\s*=\s*(.+?)\s*$") { $v = [Environment]::ExpandEnvironmentVariables($Matches[1]) } }
+    }
+    if ($v) { return $v }
+    if (Test-Path -LiteralPath (Join-Path $root '.vicious-root')) { return (Join-Path $root $projectSub) }
+    Join-Path $env:LOCALAPPDATA "VIcious\$localSub"
+}
+# --- PC checks: what on this PC costs the game speed or ends it, one line over the status (each in full in its
+# tooltip). Run off the window's thread at start; launcher.ini `pc_checks = off` turns them off.
+$pcChecks = {
+    param([string]$cacheDir, [string]$logFile)
+    $say = New-Object Collections.Generic.List[object]
+    function Add-Warn([string]$short, [string]$long) { $say.Add(@($short, $long)) }
+    try {
+        $h = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name HwSchMode -ErrorAction Stop).HwSchMode
+        if ($h -eq 1) { Add-Warn 'GPU scheduling off' 'Hardware-accelerated GPU scheduling is off: DLSS frame generation needs it (Settings, System, Display, Graphics).' }
+    } catch {}
+    try {
+        Add-Type -Namespace VIciousCheck -Name Cpu -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint feature);'
+        # 40: PF_AVX2_INSTRUCTIONS_AVAILABLE.
+        if (-not [VIciousCheck.Cpu]::IsProcessorFeaturePresent(40)) { Add-Warn 'no AVX2' 'This CPU has no AVX2: the game is built for it and closes at start.' }
+    } catch {}
+    try {
+        if (Test-Path -LiteralPath $logFile) {
+            $m = Select-String -LiteralPath $logFile -Pattern 'GPU upload heaps \(Resizable BAR.*supported=(true|false)' | Select-Object -First 1
+            if ($m -and $m.Matches[0].Groups[1].Value -eq 'false') { Add-Warn 'Resizable BAR off' 'Resizable BAR is off (the last run found no GPU upload heaps): turned on in the BIOS, the card takes the game''s uploads directly.' }
+        }
+    } catch {}
+    try {
+        $drive = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($cacheDir))
+        $free = [Math]::Floor((New-Object IO.DriveInfo $drive).AvailableFreeSpace / 1GB)
+        $name = $drive.TrimEnd('\')
+        if ($free -lt 20) { Add-Warn "$name nearly full" "The cache drive ($name) has $free GB free: the translated shaders, the built pipelines and the decoded store need room." }
+        $disk = Get-Partition -DriveLetter $drive.Substring(0, 1) -ErrorAction Stop | Get-Disk -ErrorAction Stop
+        $media = (Get-PhysicalDisk -ErrorAction Stop | Where-Object { $_.DeviceId -eq [string]$disk.Number } | Select-Object -First 1).MediaType
+        if ($media -eq 'HDD') { Add-Warn "$name is a hard drive" "The cache drive ($name) is a hard drive: loads and first sights stall on it; an SSD is far faster." }
+    } catch {}
+    try {
+        $dev = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -ErrorAction Stop).AllowDevelopmentWithoutDevLicense
+    } catch { $dev = 0 }
+    if ($dev -ne 1) { Add-Warn 'Developer Mode off' 'Developer Mode is off: the graphics driver keeps its background shader work running beside the game (Settings, System, For developers).' }
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        # TotalVirtualMemorySize: the commit limit (RAM + page file), in KB.
+        $limit = [Math]::Floor($os.TotalVirtualMemorySize / 1MB)
+        if (-not $cs.AutomaticManagedPagefile -and $limit -lt 48) { Add-Warn "memory limit $limit GB" "Windows' memory limit (RAM + page file) is $limit GB: the game can need over 40 GB at the world's load and closes when it runs out. A page file of 32768-65536 MB fixes it (System, Advanced system settings, Performance, Virtual memory)." }
+    } catch {}
+    , $say.ToArray()
+}
+function Start-PcChecks {
+    if ((Get-LauncherSetting 'pc_checks') -eq 'off') { return }
+    $ps = [PowerShell]::Create()
+    [void]$ps.AddScript($pcChecks).AddArgument((Get-GameUserDir 'VICIOUS_CACHE_DIR' 'cache' 'cache')).AddArgument((Join-Path $root 'logs\last-run.log'))
+    $script:pcc = @{ ps = $ps; job = $ps.BeginInvoke() }
+    $t = New-Object Windows.Threading.DispatcherTimer
+    $t.Interval = [TimeSpan]::FromMilliseconds(300)
+    $t.Add_Tick({
+        $c = $script:pcc
+        if (-not $c.job.IsCompleted) { return }
+        $this.Stop()
+        $found = @()
+        try { $found = @($c.ps.EndInvoke($c.job) | ForEach-Object { $_ }) } catch {}
+        $c.ps.Dispose()
+        $found = @($found | Where-Object { $_ -is [object[]] -and $_.Count -eq 2 })
+        if (-not $found.Count) { return }
+        $ui.TxtWarn.Text = "$([char]0x26A0) PC check: " + (($found | ForEach-Object { $_[0] }) -join " $([char]0x00B7) ")
+        $ui.TxtWarn.ToolTip = ($found | ForEach-Object { $_[1] }) -join "`n`n"
+        $ui.TxtWarn.Visibility = 'Visible'
+    })
+    $t.Start()
+}
+
+$ui.BtnSaves.Add_Click({ $s = Get-GameUserDir 'VICIOUS_DATA_DIR' 'saves' 'data'; New-Item -ItemType Directory -Force $s | Out-Null; Start-Process explorer.exe "`"$s`"" })
+# Wipe: the translated shaders (cache\shaders) and the built pipelines (cache\pipelines\blobs) are renamed at
+# once, then deleted by a background process with no window; the pipeline lists, saves and settings stay.
+$ui.BtnWipe.Add_Click({
+    $cache = Get-GameUserDir 'VICIOUS_CACHE_DIR' 'cache' 'cache'
+    $parts = @((Join-Path $cache 'shaders'), (Join-Path $cache 'pipelines\blobs')) | Where-Object { Test-Path -LiteralPath $_ }
+    $old = @(Get-ChildItem -LiteralPath $cache, (Join-Path $cache 'pipelines') -Directory -Filter '*.wiped-*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    if (-not $parts -and -not $old) { [void][Windows.MessageBox]::Show($win, 'The shader cache is already empty.', 'VIcious Cycle'); return }
+    $ask = "Wipe the shader cache?`n`nThis deletes every translated shader and built pipeline in`n$cache`n`nThe next Play or Prewarm makes them all again, which takes a long time. Your saves, settings and the game's pipeline lists stay."
+    if ([Windows.MessageBox]::Show($win, (Hide-Home $ask), 'Wipe shader cache', 'YesNo', 'Warning', 'No') -ne 'Yes') { return }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $gone = @($old)
+    try { foreach ($p in $parts) { Rename-Item -LiteralPath $p -NewName "$(Split-Path -Leaf $p).wiped-$stamp"; $gone += "$p.wiped-$stamp" } }
+    catch { [void][Windows.MessageBox]::Show($win, "Could not wipe it: $(Hide-Home $_.Exception.Message)`n`nClose the game and try again.", 'VIcious Cycle', 'OK', 'Error') }
+    foreach ($g in $gone) {
+        $si = New-Object Diagnostics.ProcessStartInfo (Join-Path $env:WINDIR 'System32\cmd.exe'), "/d /c rd /s /q `"$g`""
+        $si.UseShellExecute = $false; $si.CreateNoWindow = $true; [void][Diagnostics.Process]::Start($si)
+    }
+    if ($gone.Count -gt $old.Count) { $ui.TxtStatus.Text = 'Shader cache wiped. The next Play or Prewarm makes it again.' }
+})
+# Antivirus exclusion: Windows Defender scans each file a Prepare writes into the cache, which slows the
+# Prepare down. The cache's data folders (no programs in them) can be left out of its scans; Windows asks for
+# administrator rights to add or to remove that. The launcher remembers what it added (setting 'defender').
+function Get-ExclusionFolders {
+    $cache = Get-GameUserDir 'VICIOUS_CACHE_DIR' 'cache' 'cache'
+    foreach ($sub in 'shaders', 'pipelines', 'dstorage', 'images') {
+        $p = [IO.Path]::GetFullPath((Join-Path $cache $sub))
+        New-Item -ItemType Directory -Force -Path $p -ErrorAction SilentlyContinue | Out-Null
+        $p
+    }
+}
+# Whether Windows Defender is the antivirus at work here: true, false, or $null when Windows does not say.
+function Test-DefenderActive {
+    try { $s = Get-MpComputerStatus -ErrorAction Stop; return [bool]($s.AMServiceEnabled -and $s.RealTimeProtectionEnabled) }
+    catch { return $null }
+}
+function Show-DefenderButton {
+    if ((Get-LauncherSetting 'defender') -eq 'on') { $ui.BtnDefender.Content = 'Remove Defender exclusion' }
+    else { $ui.BtnDefender.Content = 'Defender exclusion' }
+}
+$ui.BtnDefender.Add_Click({
+    $on = (Get-LauncherSetting 'defender') -eq 'on'
+    if (-not $on -and (Test-DefenderActive) -eq $false) {
+        [void][Windows.MessageBox]::Show($win, 'Windows Defender is not the antivirus at work on this PC: there is nothing to exclude in it.', 'VIcious Cycle'); return
+    }
+    $folders = @(Get-ExclusionFolders)
+    # A path passed to the elevated PowerShell in single quotes: one holding a quote or a shell character is not passed.
+    if (@($folders | Where-Object { $_ -match '[''"`$;&|<>%^*?\[\]\u2018-\u201F]' -or $_.StartsWith('\\') }).Count) {
+        [void][Windows.MessageBox]::Show($win, (Hide-Home "The cache folder's path has characters that cannot be passed safely:`n$($folders[0])"), 'VIcious Cycle', 'OK', 'Error'); return
+    }
+    $verb = if ($on) { 'Remove-MpPreference' } else { 'Add-MpPreference' }
+    $script = "`$ErrorActionPreference='Stop';try{" + (($folders | ForEach-Object { "$verb -ExclusionPath '$_'" }) -join ';') + "}catch{exit 1};exit 0"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+    $shell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    try {
+        $p = Start-Process -FilePath $shell -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded" `
+            -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+    } catch { $ui.TxtStatus.Text = 'Antivirus exclusion not changed: administrator rights were not given.'; return }
+    if ($p.ExitCode -ne 0) { $ui.TxtStatus.Text = 'Antivirus exclusion not changed: Windows refused it.'; return }
+    Set-LauncherSetting 'defender' $(if ($on) { 'off' } else { 'on' })
+    Show-DefenderButton
+    $ui.TxtStatus.Text = if ($on) { 'Antivirus exclusion removed: Windows Defender scans the shader cache again.' }
+                         else { 'Antivirus exclusion active: Windows Defender leaves the shader cache alone, so Prepare runs faster.' }
+})
+Show-DefenderButton
+# NVIDIA driver settings: `vicious nvprofile` puts two settings into this game's own NVIDIA driver profile, a
+# larger shader heap and an unlimited shader cache; writing them needs administrator rights. The launcher asks
+# once, the first time it opens on an NVIDIA card, and remembers the answer (setting 'nvidia': on, no, none);
+# the NVIDIA settings button does it any time.
+function Test-NvidiaCard {
+    try { return [bool]@(Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { $_.Name -match 'NVIDIA' }).Count }
+    catch { return $false }
+}
+function Invoke-NvidiaSettings {
+    $exe = Join-Path $root "build\$(Get-Pick $ui.CmbBuild)\vicious.exe"
+    if (-not (Test-Path -LiteralPath $exe)) { $ui.TxtStatus.Text = 'NVIDIA settings: VIcious Cycle is not built yet.'; return }
+    try {
+        $p = Start-Process -FilePath $exe -ArgumentList 'nvprofile' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+    } catch { Set-LauncherSetting 'nvidia' 'no'; $ui.TxtStatus.Text = 'NVIDIA settings not set: administrator rights were not given.'; return }
+    switch ($p.ExitCode) {
+        0 { Set-LauncherSetting 'nvidia' 'on'; $ui.TxtStatus.Text = 'NVIDIA settings set for this game: a larger shader heap and an unlimited shader cache.' }
+        3 { Set-LauncherSetting 'nvidia' 'none'; $ui.TxtStatus.Text = 'NVIDIA settings: no NVIDIA driver here, nothing to set.' }
+        default { Set-LauncherSetting 'nvidia' 'no'; $ui.TxtStatus.Text = "NVIDIA settings not set (exit $($p.ExitCode))." }
+    }
+}
+function Request-NvidiaOnce {
+    if ((Get-LauncherSetting 'nvidia') -or -not $script:nvidiaCard) { return }
+    $ask = "Set two NVIDIA driver settings for VIcious Cycle?`n`n" +
+           "They go into this game's own NVIDIA profile. No other game changes.`n`n" +
+           "- A larger shader heap. Without it the card can be lost after a while in play, and the game closes.`n" +
+           "- An unlimited shader cache. Compiled shaders stay on disk, so they are not built again.`n`n" +
+           "Windows asks for administrator rights once. This question is not asked again: the NVIDIA settings button at the bottom sets them any time."
+    if ([Windows.MessageBox]::Show($win, $ask, 'NVIDIA settings', 'YesNo', 'Question', 'Yes') -eq 'Yes') { Invoke-NvidiaSettings }
+    else { Set-LauncherSetting 'nvidia' 'no'; $ui.TxtStatus.Text = 'NVIDIA settings skipped. The NVIDIA settings button at the bottom sets them any time.' }
+}
+$script:nvidiaCard = Test-NvidiaCard
+if (-not $script:nvidiaCard) { $ui.BtnNvidia.Visibility = 'Collapsed' }
+$ui.BtnNvidia.Add_Click({ Invoke-NvidiaSettings })
+$ui.BtnClose.Add_Click({ $win.Close() })
+$ui.BtnMin.Add_Click({ $win.WindowState = 'Minimized' })
+$ui.TitleBar.Add_MouseLeftButtonDown({ $win.DragMove() })
+
+# ------------------------------------------------------------------ first-time setup
+$setup = @{ step = 0 }
+function Show-Step {
+    $ui.SetupAlt.Visibility = 'Collapsed'
+    $ui.SetupNext.IsEnabled = $true
+    switch ($setup.step) {
+        0 {
+            $ui.TxtStep.Text = 'Step 1 of 4: your game'
+            $g = Get-GameDir
+            if ($g) {
+                $ui.TxtSetupHead.Text = 'Your game:'
+                $ui.TxtSetupBody.Text = "$(Hide-Home $g)`n`nIf that is not the one, pick another."
+                $ui.SetupAlt.Content = 'Pick another'; $ui.SetupAlt.Visibility = 'Visible'; $ui.SetupNext.Content = 'Next'
+            } else {
+                $ui.TxtSetupHead.Text = 'Where is your game?'
+                $ui.TxtSetupBody.Text = 'Pick game_scarlett_master.exe in the folder of your own game dump.'
+                $ui.SetupNext.Content = 'Browse...'
+            }
+        }
+        1 {
+            $ui.TxtStep.Text = 'Step 2 of 4: VIcious Cycle itself'
+            if ($builds) {
+                $ui.TxtSetupHead.Text = 'VIcious Cycle is ready.'
+                $ui.TxtSetupBody.Text = ''
+                $ui.SetupNext.Content = 'Next'
+            } else {
+                $ui.TxtSetupHead.Text = 'VIcious Cycle is not built yet.'
+                $ui.TxtSetupBody.Text = 'Build it once (Build.cmd), then press Check again.'
+                $ui.SetupNext.Content = 'Check again'
+            }
+        }
+        2 {
+            $ui.TxtStep.Text = 'Step 3 of 4: settings'
+            $ui.TxtSetupHead.Text = 'Choose your settings on the right of the main screen. You can change them any time.'
+            $ui.TxtSetupBody.Text = ''
+            $ui.SetupNext.Content = 'Use these'
+        }
+        3 {
+            $ui.TxtStep.Text = 'Step 4 of 4: shaders'
+            $ui.TxtSetupHead.Text = 'Prepare the shaders now? (recommended)'
+            $ui.TxtSetupBody.Text = 'Your graphics card builds them once, so the game runs smooth from the start. The first time takes a while; a short chase keeps you company on the way.'
+            $ui.SetupAlt.Content = 'Later'; $ui.SetupAlt.Visibility = 'Visible'; $ui.SetupNext.Content = 'Prepare now'
+        }
+        4 {
+            $ui.TxtStep.Text = 'Done'
+            $ui.TxtSetupHead.Text = "You're set. Press PLAY to start."
+            $ui.TxtSetupBody.Text = 'Each start passes through a short loading screen first.'
+            $ui.SetupNext.Content = 'Go to the launcher'
+        }
+    }
+}
+$ui.SetupAlt.Add_Click({
+    if ($setup.step -eq 0) { if (Browse-Game) { Show-Step } }
+    elseif ($setup.step -eq 3) { $setup.step = 4; Show-Step }
+})
+$ui.SetupNext.Add_Click({
+    switch ($setup.step) {
+        0 { if (-not (Get-GameDir)) { if (Browse-Game) { Show-Step }; return }; $setup.step = 1; Show-Step }
+        1 { if ($builds) { $setup.step = 2 }; Show-Step }
+        2 { Save-Picks; $setup.step = 3; Show-Step }
+        3 {
+            $ui.SetupNext.IsEnabled = $false; $ui.SetupAlt.Visibility = 'Collapsed'
+            Save-Picks
+            Start-Launch 'prepare' { param($code, $msg) $setup.step = 4; Show-Step; if ($msg -or $code -ne 0) { $ui.TxtSetupBody.Text = "Prepare stopped: $(if ($msg) { Hide-Home $msg } else { "exit $code, see logs\prepare.log" }). It runs again before the game starts." } }
+        }
+        4 { Set-LauncherSetting 'setup' 'done'; $ui.Setup.Visibility = 'Collapsed'; Load-GameSettings; $ui.TxtStatus.Text = "Game: $(Hide-Home (Get-GameDir))"; Request-NvidiaOnce }
+    }
+})
+$ui.BtnSetup.Add_Click({ $setup.step = 0; $ui.Setup.Visibility = 'Visible'; Show-Step })
+
+# ------------------------------------------------------------------ the landscape, the splashes, the ride
+# The landscape's measures (the same as in loading\make\scene.ps1): the horizon, the stretch the ripples repeat
+# after, the road's length, the stretch it repeats while the game gets ready and its drawbridge's hinge, where it
+# ends. Once the road has stopped, the hinge is at hingeAt on screen. The snake's head is shown headScale of the
+# window's units to one of the drawing's pixels. The backdrop is dimmed under the launcher.
+$land = @{ horizon = 429.6; wavesSlide = 420.0; roadLength = 2910.0; period = 1152.0; hinge = 2420.0; hingeAt = 470.0
+    headScale = 1.1; dim = 0.5 }
+$land.scrollEnd = $land.hinge - $land.hingeAt
+function Get-Bitmap([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $b = New-Object Windows.Media.Imaging.BitmapImage
+    $b.BeginInit(); $b.CacheOption = 'OnLoad'; $b.UriSource = New-Object Uri $path; $b.EndInit(); $b.Freeze()
+    $b
+}
+$logoBmp = Get-Bitmap $logoFile
+$softBmp = Get-Bitmap (Join-Path $root 'loading\logo-soft.png')
+if (-not $softBmp) { $softBmp = $logoBmp }
+$ui.LogoSoft.Source = $softBmp
+$sceneDir = Join-Path $root 'loading\scene'
+$ui.SceneSea.Source = Get-Bitmap (Join-Path $sceneDir 'sea.png')
+$ui.SceneWaves.Source = Get-Bitmap (Join-Path $sceneDir 'waves.png')
+$ui.SceneFar.Source = Get-Bitmap (Join-Path $sceneDir 'far.png')
+$ui.SceneRoad.Source = Get-Bitmap (Join-Path $sceneDir 'road.png')
+# The logo apart (its snake sinks at the end of the ride, its boulder stays as the sun), and the snake's head at the
+# road's end, its size and its mouth's middle from head.txt (picture pixels, and those to one of the drawing's).
+$ui.LogoSnake.Source = Get-Bitmap (Join-Path $root 'loading\logo-snake.png')
+$ui.LogoSun.Source = Get-Bitmap (Join-Path $root 'loading\logo-sun.png')
+$land.split = [bool]($ui.LogoSnake.Source -and $ui.LogoSun.Source)
+$headBmp = Get-Bitmap (Join-Path $sceneDir 'head.png')
+$ui.Head.Source = $headBmp
+$land.mouth = @(0.0, 0.0)
+if ($headBmp) {
+    $hd = @("$(Get-Content -LiteralPath (Join-Path $sceneDir 'head.txt') -TotalCount 1 -ErrorAction SilentlyContinue)".Trim() -split '\s+')
+    $per = if ($hd.Count -ge 3) { [double]$hd[2] } else { 2.0 }
+    $k = $land.headScale / $per
+    $ui.Head.Width = $headBmp.PixelWidth * $k; $ui.Head.Height = $headBmp.PixelHeight * $k
+    if ($hd.Count -ge 2) { $land.mouth = @(([double]$hd[0] * $k), ([double]$hd[1] * $k)) }
+}
+
+function Get-Tween([double]$from, [double]$to, [int]$ms, [int]$delay = 0, [string]$mode = 'EaseInOut') {
+    $a = New-Object Windows.Media.Animation.DoubleAnimation($from, $to, [Windows.Duration][TimeSpan]::FromMilliseconds($ms))
+    $e = New-Object Windows.Media.Animation.CubicEase; $e.EasingMode = $mode; $a.EasingFunction = $e
+    if ($delay -gt 0) { $a.BeginTime = [TimeSpan]::FromMilliseconds($delay) }
+    $a
+}
+$opacityProp = [Windows.UIElement]::OpacityProperty
+$xProp = [Windows.Media.TranslateTransform]::XProperty
+$yProp = [Windows.Media.TranslateTransform]::YProperty
+function Set-At($el, [double]$x, [double]$y) { [Windows.Controls.Canvas]::SetLeft($el, $x); [Windows.Controls.Canvas]::SetTop($el, $y) }
+function Get-Clamp([double]$v) { [Math]::Max(0.0, [Math]::Min(1.0, $v)) }
+function Get-Smooth([double]$v) { $v = Get-Clamp $v; $v * $v * (3 - 2 * $v) }
+
+# One frame clock for everything that moves frame by frame (the landing, the ride, the drops and rings); it
+# stops when nothing does. Drops fly and fall (into the water they leave a small ring); rings spread on the
+# water and fade.
+$fx = @{ timer = $null; clock = [Diagnostics.Stopwatch]::StartNew(); last = 0.0; drops = @(); rings = @(); rnd = New-Object Random; brushes = @{} }
+foreach ($i in 1..90) { $e = New-Object Windows.Shapes.Ellipse; $e.Visibility = 'Collapsed'; [void]$ui.FxDrops.Children.Add($e); $fx.drops += @{ el = $e; on = $false } }
+foreach ($i in 1..28) { $e = New-Object Windows.Shapes.Ellipse; $e.Visibility = 'Collapsed'; [void]$ui.FxRipples.Children.Add($e); $fx.rings += @{ el = $e; on = $false } }
+function Get-Brush([string]$hex) {
+    if (-not $fx.brushes[$hex]) { $b = New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($hex)); $b.Freeze(); $fx.brushes[$hex] = $b }
+    $fx.brushes[$hex]
+}
+function Add-Drop([double]$x, [double]$y, [double]$vx, [double]$vy, [double]$size, [string]$color, [double]$gravity, [double]$life, [double]$water, [bool]$ring) {
+    foreach ($d in $fx.drops) {
+        if ($d.on) { continue }
+        $d.on = $true; $d.x = $x; $d.y = $y; $d.vx = $vx; $d.vy = $vy; $d.g = $gravity; $d.age = 0.0; $d.life = $life; $d.water = $water; $d.ring = $ring
+        $d.size = $size; $d.el.Width = $size; $d.el.Height = $size; $d.el.Fill = Get-Brush $color; $d.el.Opacity = 1; $d.el.Visibility = 'Visible'
+        Set-At $d.el ($x - $size / 2) ($y - $size / 2)
+        Start-Fx; return
+    }
+}
+function Add-Ring([double]$cx, [double]$cy, [double]$r0, [double]$speed, [double]$flat, [double]$life, [double]$delay, [double]$alpha) {
+    foreach ($r in $fx.rings) {
+        if ($r.on) { continue }
+        $r.on = $true; $r.cx = $cx; $r.cy = $cy; $r.r = $r0; $r.v = $speed; $r.flat = $flat; $r.life = $life; $r.age = -$delay; $r.alpha = $alpha
+        $r.el.Stroke = Get-Brush '#BFF4FF'; $r.el.Visibility = 'Collapsed'
+        Start-Fx; return
+    }
+}
+function Start-Fx {
+    if (-not $fx.timer) {
+        $t = New-Object Windows.Threading.DispatcherTimer
+        $t.Interval = [TimeSpan]::FromMilliseconds(15)
+        $t.Add_Tick({ Step-Fx })
+        $fx.timer = $t
+    }
+    if (-not $fx.timer.IsEnabled) { $fx.last = $fx.clock.Elapsed.TotalSeconds; $fx.timer.Start() }
+}
+function Step-Fx {
+    $now = $fx.clock.Elapsed.TotalSeconds
+    $dt = [Math]::Min(0.05, $now - $fx.last); $fx.last = $now
+    $busy = $false
+    if ($landing.on) { Step-Landing $now; $busy = $true }
+    if ($ride.on) { Step-Ride $now $dt; $busy = $true }
+    if ($egg.on) { Step-Egg $now $dt; $busy = $true }
+    foreach ($d in $fx.drops) {
+        if (-not $d.on) { continue }
+        $busy = $true
+        $d.age += $dt; $d.vy += $d.g * $dt; $d.x += $d.vx * $dt; $d.y += $d.vy * $dt
+        $wet = $d.vy -gt 0 -and $d.y -ge $d.water
+        if ($wet -or $d.age -ge $d.life) {
+            if ($wet -and $d.ring) { Add-Ring $d.x ($d.water + 1) 1 24 0.3 0.8 0 0.55 }
+            $d.on = $false; $d.el.Visibility = 'Collapsed'; continue
+        }
+        Set-At $d.el ($d.x - $d.size / 2) ($d.y - $d.size / 2)
+        $d.el.Opacity = 1 - $d.age / $d.life
+    }
+    foreach ($r in $fx.rings) {
+        if (-not $r.on) { continue }
+        $busy = $true
+        $r.age += $dt
+        if ($r.age -lt 0) { continue }
+        if ($r.age -ge $r.life) { $r.on = $false; $r.el.Visibility = 'Collapsed'; continue }
+        $r.r += $r.v * $dt
+        $e = $r.el; $e.Visibility = 'Visible'
+        $e.Width = 2 * $r.r; $e.Height = [Math]::Max(1, 2 * $r.r * $r.flat)
+        Set-At $e ($r.cx - $r.r) ($r.cy - $r.r * $r.flat)
+        $k = $r.age / $r.life
+        $e.Opacity = $r.alpha * (1 - $k) * [Math]::Min(1, $r.age / 0.15)
+        $e.StrokeThickness = 0.6 + 2 * (1 - $k)
+    }
+    if (-not $busy) { $fx.timer.Stop() }
+}
+# A splash where something big meets the water at ($cx, $wy), $half wide: white and pink drops thrown up and
+# out (each leaving a small ring where it falls back), then rings spreading away and dissipating.
+function Add-Splash([double]$cx, [double]$wy, [double]$half, [int]$drops, [double]$power, [double]$ringFrom, [double]$ringSpeed, [double]$flat, [int]$rings, [double]$ringLife) {
+    $rnd = $fx.rnd
+    for ($i = 0; $i -lt $drops; $i++) {
+        $x = $cx + ($rnd.NextDouble() * 2 - 1) * $half
+        $edge = [Math]::Abs($x - $cx) / $half
+        $vy = -(0.35 + 0.65 * $rnd.NextDouble()) * $power * (0.55 + 0.6 * $edge)
+        $vx = ($x - $cx) / $half * $power * (0.25 + 0.5 * $rnd.NextDouble())
+        $col = if ($rnd.Next(5) -eq 0) { '#FF8FC8' } elseif ($rnd.Next(3) -eq 0) { '#9FF5FF' } else { '#EAFBFF' }
+        Add-Drop $x ($wy - 1) $vx $vy (1.8 + 3 * $rnd.NextDouble()) $col 760 3 $wy ($rnd.Next(2) -eq 0)
+    }
+    for ($i = 0; $i -lt $rings; $i++) { Add-Ring $cx ($wy + 1) $ringFrom ($ringSpeed * (1 + 0.12 * $i)) $flat $ringLife (0.3 * $i) 0.85 }
+}
+
+# ------------------------------------------------------------------ the sun's glitter
+# Glints on the water inside the sun's cone (the sea picture keeps only a faint trace of them, loading\make\Road.cs):
+# each flashes up for under a second at a random place in the cone, stretching a little and drifting with the
+# water's ripples, then shows up somewhere else. Its rows are spaced as the sea's (closer toward the horizon), the
+# cone widens toward the viewer, gold near the horizon, then coral, then pink. WPF plays each glint's animations;
+# the timer only places new ones, and rests while the window is minimized, the landscape is not up or the game runs.
+$glint = @{ sunX = 958 / 2 + 96 * (320 / 454.0); rows = @(); pool = @(); rnd = New-Object Random; timer = $null
+    clock = [Diagnostics.Stopwatch]::StartNew(); last = 0.0; owed = 0.0; wx = 0.0; rate = 150.0
+    brushes = @(); lives = @(); stretches = @() }
+# The rows (the sea picture's, at twice the size): y below the horizon, depth d (0 at the horizon, 1 at the
+# bottom), the cone's half width there, the glints' thickness and colour band. Made in a block of its own, so its
+# names stay out of the script's.
+& {
+    $yh2 = $land.horizon * 2; $h2 = 688 * 2
+    for ($y = $yh2 + 3; $y -lt $h2; $y += 5 + ($y - $yh2) * 0.025) {
+        $d = ($y - $yh2) / ($h2 - $yh2)
+        $glint.rows += @{ y = ($y - $yh2) / 2; d = $d; half = 5 + 60 * $d; thick = [Math]::Max(1.0, 0.8 + 1.2 * $d)
+            band = [int][Math]::Min(7, [Math]::Floor($d * 8)) }
+    }
+    for ($b = 0; $b -lt 8; $b++) {
+        $d = ($b + 0.5) / 8
+        $rgb = if ($d -lt 0.35) { 242, 182, 72 } elseif ($d -lt 0.7) { 236, 112, 84 } else { 214, 52, 132 }
+        $c = [Windows.Media.Color]::FromArgb([byte](235 * (1 - $d * 0.7)), [byte]$rgb[0], [byte]$rgb[1], [byte]$rgb[2])
+        $br = New-Object Windows.Media.SolidColorBrush $c; $br.Freeze(); $glint.brushes += $br
+    }
+    # A glint's life: up fast, a moment bright, then gone; it widens as it goes.
+    foreach ($life in 0.3, 0.4, 0.5, 0.65, 0.8, 1.0) {
+        $span = New-Object Windows.Duration ([TimeSpan]::FromSeconds($life))
+        $a = New-Object Windows.Media.Animation.DoubleAnimationUsingKeyFrames
+        $a.Duration = $span
+        foreach ($k in @(@(0.0, 0.0), @(0.22, 1.0), @(0.6, 0.8), @(1.0, 0.0))) {
+            $at = [Windows.Media.Animation.KeyTime]::FromPercent($k[0])
+            [void]$a.KeyFrames.Add((New-Object Windows.Media.Animation.LinearDoubleKeyFrame ([double]$k[1]), $at))
+        }
+        $a.Freeze(); $glint.lives += $a
+        $w = New-Object Windows.Media.Animation.DoubleAnimation (0.55, 1.1, $span); $w.Freeze(); $glint.stretches += $w
+    }
+    foreach ($i in 1..140) {
+        $e = New-Object Windows.Shapes.Rectangle
+        $e.Opacity = 0; $e.IsHitTestVisible = $false; $e.RenderTransformOrigin = New-Object Windows.Point (0.5, 0.5)
+        $size = New-Object Windows.Media.ScaleTransform; $move = New-Object Windows.Media.TranslateTransform
+        $tg = New-Object Windows.Media.TransformGroup; $tg.Children.Add($size); $tg.Children.Add($move); $e.RenderTransform = $tg
+        [void]$ui.Glitter.Children.Add($e)
+        $glint.pool += @{ el = $e; size = $size; move = $move; until = 0.0 }
+    }
+}
+# $n new glints, wherever one has ended; $v is how fast the ripples drift now (window units a second).
+function Add-Glints([int]$n, [double]$now, [double]$v) {
+    $r = $glint.rnd
+    foreach ($g in $glint.pool) {
+        if ($n -le 0) { return }
+        if ($g.until -gt $now) { continue }
+        $row = $glint.rows[$r.Next($glint.rows.Count)]
+        $len = $row.half * (0.15 + 0.35 * $r.NextDouble())
+        $x = $glint.sunX + ($r.NextDouble() * 2 - 1) * $row.half
+        $li = $r.Next($glint.lives.Count)
+        $life = $glint.lives[$li].Duration.TimeSpan.TotalSeconds
+        $e = $g.el
+        $e.Width = $len; $e.Height = $row.thick; $e.RadiusX = $row.thick / 2; $e.RadiusY = $row.thick / 2
+        $e.Fill = $glint.brushes[$row.band]
+        [Windows.Controls.Canvas]::SetLeft($e, $x - $len / 2); [Windows.Controls.Canvas]::SetTop($e, $row.y - $row.thick / 2)
+        $dx = ($v + ($r.NextDouble() * 2 - 1) * 3) * $life
+        $drift = New-Object Windows.Media.Animation.DoubleAnimation (0.0, $dx, (New-Object Windows.Duration ([TimeSpan]::FromSeconds($life))))
+        $drift.Freeze()
+        $g.move.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $drift)
+        $g.size.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, $glint.stretches[$li])
+        $e.BeginAnimation([Windows.UIElement]::OpacityProperty, $glint.lives[$li])
+        $g.until = $now + $life
+        $n--
+    }
+}
+function Step-Glints {
+    $now = $glint.clock.Elapsed.TotalSeconds
+    $dt = [Math]::Min(0.2, $now - $glint.last); $glint.last = $now
+    $playing = $script:run -and $script:run.kind -eq 'game' -and -not $script:run.proc.HasExited -and $ride.over
+    if ($win.WindowState -eq 'Minimized' -or $ui.Land.Opacity -le 0 -or $playing) { $glint.owed = 0.0; return }
+    $wx = $ui.SceneWaves.RenderTransform.Children[1].X
+    $v = if ($dt -gt 0) { ($wx - $glint.wx) / $dt } else { 0.0 }
+    $glint.wx = $wx
+    $glint.owed += $glint.rate * $dt
+    $n = [int][Math]::Floor($glint.owed); $glint.owed -= $n
+    if ($n -gt 0) { Add-Glints $n $now ([Math]::Max(-15.0, [Math]::Min(15.0, $v))) }
+}
+function Start-Glints {
+    if ($glint.timer -or $glint.rows.Count -eq 0) { return }
+    $t = New-Object Windows.Threading.DispatcherTimer
+    $t.Interval = [TimeSpan]::FromMilliseconds(50)
+    $t.Add_Tick({ Step-Glints })
+    $glint.timer = $t
+    $glint.last = $glint.clock.Elapsed.TotalSeconds
+    $t.Start()
+}
+
+# ------------------------------------------------------------------ the opening: the name, the logo's intro, the landing
+# The name materializes and fades (about 5 s); the logo's intro plays in the middle (loading\intro, 30 frames a
+# second: a neon 6 coils into the ouroboros biting its tail, a sunset sun sinks into the boulder, Sisyphus comes in);
+# then the logo lifts a little, its disc fading into the window, the landscape comes up round it, and it drops
+# into the sea with a splash whose rings spread away; it stays there, behind the landscape, the boulder the
+# setting sun, and the launcher fades in over it. A click or a key skips to the end.
+$introDir = Join-Path $root 'loading\intro'
+$intro = @{ running = $true; frames = @(); timer = $null; sb = $null; clock = $null; shown = -1 }
+$landing = @{ on = $false; t0 = 0.0; splashed = $false; behind = $false; menu = $false }
+function Finish-Opening {
+    if (-not $intro.running) { return }
+    $intro.running = $false; $landing.on = $false
+    if ($intro.timer) { $intro.timer.Stop() }
+    if ($intro.sb) { $intro.sb.Stop() }
+    foreach ($el in $ui.Main, $ui.Splash, $ui.Backdrop, $ui.IntroWrap) { $el.BeginAnimation($opacityProp, $null) }
+    $ui.Splash.Visibility = 'Collapsed'
+    [Windows.Controls.Panel]::SetZIndex($ui.Backdrop.Parent, 0)
+    $ui.Backdrop.Opacity = $land.dim
+    $ui.IntroWrap.Opacity = 1; $ui.IntroWrap.RenderTransform.Y = 0; $ui.IntroWrap.Effect.Opacity = 0.12
+    $ui.Intro.Opacity = 0; $ui.LogoSoft.Opacity = 1
+    $ui.Land.Opacity = 1; $ui.SceneFar.RenderTransform.Y = 0
+    $ui.Main.Opacity = 1; $ui.Main.IsHitTestVisible = $true
+    # Setup on a first start: no setup done here, and no game folder or no picks yet.
+    if ((Get-LauncherSetting 'setup') -ne 'done' -and (-not (Get-GameDir) -or -not (Test-Path -LiteralPath $lastFile))) {
+        $setup.step = 0; $ui.Setup.Visibility = 'Visible'; Show-Step
+    } else {
+        # The NVIDIA settings question, once (after the setup, when there is one).
+        Request-NvidiaOnce
+    }
+}
+function Get-IntroFrame([int]$i) {
+    $b = New-Object Windows.Media.Imaging.BitmapImage
+    $b.BeginInit(); $b.CacheOption = 'OnLoad'; $b.UriSource = New-Object Uri $intro.frames[$i]; $b.EndInit(); $b.Freeze()
+    $b
+}
+function Step-Landing([double]$now) {
+    $t = $now - $landing.t0
+    $lift = 90.0
+    # Up out of the intro's spot, a breath at the top, then down into the sea, a bob after it.
+    if ($t -lt 0.6) { $p = $t / 0.6; $off = -$lift * (1 - (1 - $p) * (1 - $p)) }
+    elseif ($t -lt 1.0) { $off = -$lift }
+    elseif ($t -lt 1.35) { $p = ($t - 1.0) / 0.35; $off = -$lift * (1 - $p * $p) }
+    elseif ($t -lt 1.9) { $p = ($t - 1.35) / 0.55; $off = 9 * [Math]::Sin([Math]::PI * $p) * (1 - 0.5 * $p) }
+    else { $off = 0.0 }
+    $ui.IntroWrap.RenderTransform.Y = $off
+    # The intro's last frame (the logo on its disc) gives way to the logo whose disc fades into the window.
+    $cf = Get-Clamp ($t / 0.6)
+    $ui.Intro.Opacity = 1 - $cf; $ui.LogoSoft.Opacity = $cf
+    $ui.IntroWrap.Effect.Opacity = 0.7 - 0.58 * $cf
+    $ui.Splash.Opacity = 1 - $cf
+    if ($t -ge 0.6 -and -not $landing.behind) { $landing.behind = $true; $ui.Splash.Visibility = 'Collapsed'; [Windows.Controls.Panel]::SetZIndex($ui.Backdrop.Parent, 0) }
+    # The landscape comes up round it while it hangs: the sea fades in, the far shore rises.
+    $lp = Get-Clamp (($t - 0.35) / 0.6)
+    $ui.Land.Opacity = $lp
+    $ui.SceneFar.RenderTransform.Y = 120 * (1 - $lp) * (1 - $lp)
+    # The ring's foot reaches the water.
+    if (-not $landing.splashed -and $t -ge 1.0 -and $off -ge -63) { $landing.splashed = $true; Add-Splash 479 ($land.horizon + 0.5) 150 70 560 150 125 0.2 5 3.4 }
+    if ($t -ge 1.9 -and -not $landing.menu) {
+        $landing.menu = $true
+        $ui.Backdrop.BeginAnimation($opacityProp, (Get-Tween 1 $land.dim 900))
+        $a = Get-Tween 0 1 900
+        $a.Add_Completed({ Finish-Opening })
+        $ui.Main.BeginAnimation($opacityProp, $a)
+    }
+    if ($t -ge 2.0) { $landing.on = $false }
+}
+function Start-Landing {
+    if (-not $intro.running) { return }
+    $ui.IntroWrap.BeginAnimation($opacityProp, $null); $ui.IntroWrap.Opacity = 1
+    $landing.on = $true; $landing.t0 = $fx.clock.Elapsed.TotalSeconds; $landing.splashed = $false; $landing.behind = $false; $landing.menu = $false
+    Start-Fx
+}
+# The intro's frames, each at its time (a slow tick skips frames rather than slowing down); without frames, the
+# logo itself.
+function Start-Intro {
+    if (-not $intro.running) { return }
+    $intro.frames = @(Get-ChildItem -LiteralPath $introDir -Filter '*.jpg' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.FullName })
+    if (-not $intro.frames.Count) {
+        $ui.Intro.Source = $logoBmp
+        $ui.IntroWrap.BeginAnimation($opacityProp, (Get-Tween 0 1 500))
+        $t = New-Object Windows.Threading.DispatcherTimer
+        $t.Interval = [TimeSpan]::FromMilliseconds(1200)
+        $t.Add_Tick({ $this.Stop(); Start-Landing })
+        $intro.timer = $t; $t.Start()
+        return
+    }
+    $ui.Intro.Source = Get-IntroFrame 0
+    $intro.shown = 0
+    $ui.IntroWrap.BeginAnimation($opacityProp, (Get-Tween 0 1 400))
+    $intro.clock = [Diagnostics.Stopwatch]::StartNew()
+    $t = New-Object Windows.Threading.DispatcherTimer
+    $t.Interval = [TimeSpan]::FromMilliseconds(15)
+    $t.Add_Tick({
+        $i = [int][Math]::Floor($intro.clock.Elapsed.TotalSeconds * 30)
+        if ($i -ge $intro.frames.Count) { $this.Stop(); Start-Landing; return }
+        if ($i -ne $intro.shown) { $intro.shown = $i; $ui.Intro.Source = Get-IntroFrame $i }
+    })
+    $intro.timer = $t; $t.Start()
+}
+
+# ------------------------------------------------------------------ the ride while the game gets ready
+# The launcher fades out and the landscape comes up to full; the road slides in at the bottom and two riders on a
+# sport bike come in with two police cars on their tail. The road rolls by under them, the same stretch over and
+# over while the game gets ready (the count, the time left and a bar at the top), the sea's ripples sliding by
+# slower. Once it is ready the logo's snake sinks into the sea, its boulder staying as the sun, and the road runs on
+# to its end: a drawbridge's leaf standing open over the water, the snake's head waiting past it with its mouth open.
+# The riders ride up the leaf and jump into the mouth, the police brake and swerve to a stop, and the head sinks with
+# a splash; the game starts (the launcher minimizes, if it is set to). When the run ends, the launcher comes back and
+# the snake rises again behind the sun.
+$ride = @{ on = $false }
+$leafTipX = $land.hingeAt + 64 * [Math]::Cos(40 * [Math]::PI / 180); $leafTipY = 628 - 64 * [Math]::Sin(40 * [Math]::PI / 180)
+# The jump off the leaf's tip (window units a second, and its fall), and the moment of it at which the bike is in
+# the middle of the mouth: the head stands there.
+$jump = @{ vx = 377.0; vy = -316.0; fall = 450.0; inMouth = 0.24 }
+$jump.mouthX = $leafTipX + $jump.vx * $jump.inMouth
+$jump.mouthY = $leafTipY + $jump.vy * $jump.inMouth + $jump.fall * $jump.inMouth * $jump.inMouth - 19
+$land.headLeft = $jump.mouthX - $land.mouth[0]; $land.headTop = $jump.mouthY - $land.mouth[1]
+function Set-Cop($cop, [double]$x, [double]$rot, [double]$t) {
+    Set-At $cop $x (603 + 0.5 * [Math]::Sin($t * 14))
+    $cop.RenderTransform.Angle = $rot
+}
+# The logo whole, or apart: its snake (with Sisyphus) and its boulder laid over each other.
+function Set-LogoSplit([bool]$split) {
+    $tr = $ui.LogoSnake.RenderTransform
+    $tr.BeginAnimation($yProp, $null); $tr.Y = 0
+    $ui.LogoSnake.Opacity = [int]$split; $ui.LogoSun.Opacity = [int]$split; $ui.LogoSoft.Opacity = [int](-not $split)
+}
+# After the ride the snake rises again behind the sun, rings spreading where it comes out of the sea.
+function Start-Rise {
+    if ($ui.LogoSnake.Opacity -eq 0) { return }
+    $tr = $ui.LogoSnake.RenderTransform
+    if ($tr.Y -le 0.5) { Set-LogoSplit $false; return }
+    $a = Get-Tween $tr.Y 0 1800 300 'EaseOut'
+    $a.Add_Completed({ if (-not $ride.on) { Set-LogoSplit $false } })
+    $tr.BeginAnimation($yProp, $a)
+    for ($i = 0; $i -lt 3; $i++) { Add-Ring 479 ($land.horizon + 1) 130 26 0.1 2.6 (0.4 + 0.5 * $i) 0.6 }
+}
+function Show-Ride([string]$kind) {
+    $r = $ride
+    $r.kind = $kind; $r.frac = 0.0; $r.prepared = $false; $r.t0 = $fx.clock.Elapsed.TotalSeconds
+    $r.scroll = 0.0; $r.travel = 0.0; $r.v = 0.0; $r.final = $false; $r.sinkAt = $null
+    $r.bx = -90.0; $r.c1 = -170.0; $r.c2 = -260.0; $r.finale = $null; $r.over = $false; $r.overAt = 0.0
+    $r.ending = $false; $r.failed = $false; $r.closing = $false; $r.sank = $false; $r.puff = 0
+    $r.setup = $ui.Setup.Visibility -eq 'Visible'
+    if ($r.setup) { $ui.Setup.Visibility = 'Collapsed' }
+    $ui.Main.IsHitTestVisible = $false
+    $ui.Main.BeginAnimation($opacityProp, (Get-Tween $ui.Main.Opacity 0 350))
+    $ui.Backdrop.BeginAnimation($opacityProp, (Get-Tween $ui.Backdrop.Opacity 1 600))
+    Set-LogoSplit $false
+    $tr = $ui.SceneWaves.RenderTransform.Children[0]; $tr.BeginAnimation($xProp, $null)
+    $ui.RoadLayer.RenderTransform.X = 0
+    $ui.Leaf.RenderTransform.Angle = -40
+    $ui.SigA.Opacity = 0.15; $ui.SigB.Opacity = 0.15
+    $ui.HeadWell.Visibility = 'Collapsed'; $ui.Head.RenderTransform.Y = 0; Set-At $ui.Head 2000 $land.headTop
+    $ui.Bike.Opacity = 1; $ui.Bike.RenderTransform.Children[0].ScaleX = 1; $ui.Bike.RenderTransform.Children[0].ScaleY = 1; $ui.Bike.RenderTransform.Children[1].Angle = 0
+    Set-At $ui.Bike -119 590; Set-Cop $ui.Cop1 -170 0 0; Set-Cop $ui.Cop2 -260 0 0
+    $ui.Loading.BeginAnimation($opacityProp, $null); $ui.Loading.Opacity = 1; $ui.Loading.Visibility = 'Visible'
+    $ui.RoadClip.RenderTransform.BeginAnimation($yProp, (Get-Tween 160 0 800 200 'EaseOut'))
+    $ui.TxtLoad.Text = 'Starting...'; $ui.LoadFill.Width = 0
+    $r.on = $true
+    Start-Fx
+}
+function Hide-Ride {
+    $r = $ride
+    $r.closing = $true
+    $a = Get-Tween 1 0 500
+    $a.Add_Completed({ if ($ride.closing) { $ride.on = $false; $ui.Loading.Visibility = 'Collapsed' } })
+    $ui.Loading.BeginAnimation($opacityProp, $a)
+    $ui.Backdrop.BeginAnimation($opacityProp, (Get-Tween 1 $land.dim 700))
+    $ui.Main.BeginAnimation($opacityProp, (Get-Tween 0 1 500)); $ui.Main.IsHitTestVisible = $true
+    if ($r.setup) { $ui.Setup.Visibility = 'Visible' }
+    Start-Rise
+}
+function Step-Ride([double]$now, [double]$dt) {
+    $r = $ride
+    $t = $now - $r.t0
+    $end = $land.scrollEnd; $h1 = $land.hingeAt
+    $by = 628.0; $rot = 0.0
+    # Ready: the logo's snake goes down into the sea behind the sun, and the road runs on to its end.
+    if ($r.prepared -and -not $r.failed -and $null -eq $r.sinkAt) {
+        $r.sinkAt = $t; $r.final = $true
+        $ui.HeadWell.Visibility = 'Visible'
+        if ($land.split) { Set-LogoSplit $true; Add-Splash 479 ($land.horizon + 0.5) 140 18 170 140 28 0.1 4 3.0 }
+    }
+    if ($null -ne $r.sinkAt -and $land.split) {
+        $p = Get-Clamp (($t - $r.sinkAt) / 1.6)
+        $ui.LogoSnake.RenderTransform.Y = 280 * $p * $p * (3 - 2 * $p)
+    }
+    if ($null -eq $r.finale) {
+        # In from the left, then about a third of the way across, the road rolling by under them: the same stretch
+        # over and over, then faster on to its end, easing into the stop.
+        $spot = 300 + 12 * [Math]::Sin($t * 1.3)
+        if ($t -gt 0.6) { if ($r.bx -lt $spot - 2) { $r.bx += 420 * $dt } else { $r.bx = $spot } }
+        $want = if ($t -lt 0.7) { 0.0 } elseif ($r.final) { 520.0 } else { 300.0 }
+        $r.v += [Math]::Max(-900 * $dt, [Math]::Min(500 * $dt, $want - $r.v))
+        $v = $r.v
+        if ($r.final) {
+            $v = [Math]::Min($v, 40 + [Math]::Sqrt(2800 * [Math]::Max(0.0, $end - $r.scroll)))
+            $r.scroll = [Math]::Min($end, $r.scroll + $v * $dt)
+            if ($r.scroll -ge $end - 0.5 -and $r.bx -ge 280 -and ($t - $r.sinkAt) -ge 1.6) { $r.finale = $t; $r.fb = $r.bx }
+        } else {
+            # Back by one stretch once past it and 8 more: the road's first few units differ from the repeat.
+            $r.scroll += $v * $dt
+            if ($r.scroll -ge $land.period + 8) { $r.scroll -= $land.period }
+        }
+        $r.travel += $v * $dt
+        $g1 = $r.bx - 100 + 8 * [Math]::Sin($t * 2.1); $g2 = $r.bx - 190 + 10 * [Math]::Sin($t * 1.7 + 1)
+        $k = [Math]::Min(1.0, $dt * 3); $r.c1 += ($g1 - $r.c1) * $k; $r.c2 += ($g2 - $r.c2) * $k
+        Set-Cop $ui.Cop1 $r.c1 0 $t; Set-Cop $ui.Cop2 $r.c2 0 ($t + 1)
+        $bx = $r.bx; $by = 628 + 0.7 * [Math]::Sin($t * 19)
+    } else {
+        $tc = $t - $r.finale
+        # On to the leaf, up it, off its tip and into the mouth: gone behind the head as they go in.
+        if ($tc -lt 0.7) { $p = $tc / 0.7; $bx = $r.fb + ($h1 - $r.fb) * [Math]::Pow($p, 1.3) }
+        elseif ($tc -lt 0.83) { $p = ($tc - 0.7) / 0.13; $bx = $h1 + ($leafTipX - $h1) * $p; $by = 628 + ($leafTipY - 628) * $p; $rot = -40 * [Math]::Min(1, $p * 3) }
+        else { $f = $tc - 0.83; $bx = $leafTipX + $jump.vx * $f; $by = $leafTipY + $jump.vy * $f + $jump.fall * $f * $f; $rot = -40 + 120 * $f }
+        $gone = Get-Clamp (($tc - 0.83 - $jump.inMouth + 0.06) / 0.1)
+        $ui.Bike.Opacity = 1 - $gone
+        $ui.Bike.RenderTransform.Children[0].ScaleX = 1 - 0.35 * $gone; $ui.Bike.RenderTransform.Children[0].ScaleY = 1 - 0.35 * $gone
+        # A beat, then the head goes down into the sea with a splash.
+        $sink = Get-Clamp (($tc - 1.45) / 0.8)
+        $ui.Head.RenderTransform.Y = 330 * $sink * $sink
+        if ($tc -ge 1.95 -and -not $r.sank) {
+            $r.sank = $true
+            Add-Splash ($jump.mouthX + 40) 661 85 45 420 40 95 0.25 4 2.4
+            Add-Splash ($land.headLeft + $ui.Head.Width * 0.9) 661 30 12 220 20 60 0.25 2 1.6
+        }
+        # The police brake hard and swerve to a stop before the open bridge, the tyres smoking.
+        $k = [Math]::Min(1.0, $dt * 3.2)
+        $r.c1 += ($h1 - 92 - $r.c1) * $k; $r.c2 += ($h1 - 178 - $r.c2) * $k
+        Set-Cop $ui.Cop1 $r.c1 (12 * [Math]::Sin($tc * 11) * [Math]::Exp(-$tc * 2.2)) $t
+        Set-Cop $ui.Cop2 $r.c2 (-10 * [Math]::Sin($tc * 10 + 0.5) * [Math]::Exp(-$tc * 2.0)) $t
+        if ($tc -lt 0.9) {
+            $r.puff++
+            if ($r.puff % 3 -eq 0) {
+                foreach ($c in $r.c1, $r.c2) { Add-Drop ($c + 4 + 6 * $fx.rnd.NextDouble()) 626 (-30 - 30 * $fx.rnd.NextDouble()) (-18 - 14 * $fx.rnd.NextDouble()) (6 + 6 * $fx.rnd.NextDouble()) '#9A9AAE' -20 0.8 10000 $false }
+            }
+        }
+        # The game opens its window only once its pipelines are made (about a minute): the text says so,
+        # held a few seconds longer than the ride before the launcher leaves the screen.
+        if ($tc -ge 1.1 -and $r.kind -eq 'game') { $ui.TxtLoad.Text = 'Starting game (~60s)...' }
+        if ($tc -ge $(if ($r.kind -eq 'game') { 5.1 } else { 2.6 }) -and -not $r.over) {
+            $r.over = $true; $r.overAt = $t
+            if ($r.kind -eq 'game') { Set-RidePriority $false }
+            if ($r.kind -eq 'game' -and $ui.ChkMinimize.IsChecked -and $script:run -and -not $script:run.proc.HasExited) {
+                Hide-ToTray; $script:run.minimized = $true
+            }
+        }
+    }
+    Set-At $ui.Bike ($bx - 29) ($by - 38)
+    $ui.Bike.RenderTransform.Children[1].Angle = $rot
+    # The signal at the road's end flashes red.
+    $on = [Math]::Floor($t * 3) % 2 -eq 0
+    $ui.SigA.Opacity = if ($on) { 1 } else { 0.15 }; $ui.SigB.Opacity = if ($on) { 0.15 } else { 1 }
+    $ui.RoadLayer.RenderTransform.X = -$r.scroll
+    if ($r.final) { [Windows.Controls.Canvas]::SetLeft($ui.Head, $land.headLeft + $end - $r.scroll) }
+    $ui.SceneWaves.RenderTransform.Children[0].X = -(($r.travel * 0.27) % $land.wavesSlide)
+    $ui.LoadFill.Width = 260 * $(if ($r.prepared) { 1.0 } else { $r.frac })
+    # The run has ended: back to the launcher once the ride is over (at once if it failed).
+    if ($r.ending -and -not $r.closing) {
+        if ($r.failed) { Hide-Ride }
+        elseif ($r.over -and ($t - $r.overAt) -ge $(if ($r.kind -eq 'game') { 0 } else { 1.2 })) { Hide-Ride }
+    }
+}
+
+function Start-Splash {
+    # The name materializes: from a soft blur, slightly large and invisible, to sharp and full size while its purple
+    # glow builds, settles, holds; then the subtitle; then both fade and the logo's intro begins.
+    $sb = New-Object Windows.Media.Animation.Storyboard
+    function Add-Key($target, [string]$path, [object[]]$keys, [string]$kind = 'Spline') {
+        $a = New-Object Windows.Media.Animation.DoubleAnimationUsingKeyFrames
+        foreach ($k in $keys) {
+            $kf = if ($kind -eq 'Linear') { New-Object Windows.Media.Animation.LinearDoubleKeyFrame }
+                  else { $s = New-Object Windows.Media.Animation.SplineDoubleKeyFrame; $s.KeySpline = New-Object Windows.Media.Animation.KeySpline(0.25, 0.1, 0.25, 1); $s }
+            $kf.Value = $k[1]; $kf.KeyTime = [TimeSpan]::FromMilliseconds($k[0])
+            [void]$a.KeyFrames.Add($kf)
+        }
+        [Windows.Media.Animation.Storyboard]::SetTarget($a, $target)
+        [Windows.Media.Animation.Storyboard]::SetTargetProperty($a, (New-Object Windows.PropertyPath($path)))
+        $sb.Children.Add($a)
+    }
+    $wrap = $ui.SplashWrap
+    Add-Key $wrap 'Opacity' @(@(0, 0), @(300, 0), @(2100, 1), @(4300, 1), @(4800, 0))
+    Add-Key $wrap '(UIElement.Effect).(BlurEffect.Radius)' @(@(0, 40), @(300, 40), @(2300, 0))
+    Add-Key $wrap '(UIElement.RenderTransform).(ScaleTransform.ScaleX)' @(@(0, 1.15), @(300, 1.15), @(2400, 1.0))
+    Add-Key $wrap '(UIElement.RenderTransform).(ScaleTransform.ScaleY)' @(@(0, 1.15), @(300, 1.15), @(2400, 1.0))
+    Add-Key $ui.SplashName '(UIElement.Effect).(DropShadowEffect.BlurRadius)' @(@(0, 0), @(900, 0), @(2600, 60), @(3400, 34))
+    Add-Key $ui.SplashSub 'Opacity' @(@(0, 0), @(2700, 0), @(3400, 1), @(4300, 1), @(4800, 0)) 'Linear'
+    $sb.Add_Completed({ Start-Intro })
+    $intro.sb = $sb
+    $sb.Begin()
+}
+$win.Add_PreviewMouseLeftButtonDown({ if ($intro.running) { Finish-Opening; $_.Handled = $true } })
+$win.Add_PreviewKeyDown({ if ($intro.running) { Finish-Opening; $_.Handled = $true } })
+
+# ------------------------------------------------------------------ the logo's scene
+# The snake in the logo is a quiet button: a click on it (not on a control) throws a splash and a ring over the
+# water below it, and seven quick clicks start the scene (its track and beat map from loading\ when present, else a
+# steady silent beat). Esc, the X, seven quick clicks again, Play, anything that makes the launcher busy, or the
+# track's end stop it and put everything back.
+$egg = @{ on = $false; clicks = New-Object Collections.Generic.List[double]; clock = [Diagnostics.Stopwatch]::StartNew()
+    player = $null; opened = $false; startAt = 0.0; first = 0.5; period = 0.5; count = 0; length = 0.0; sections = @()
+    spins = @(); beatNo = -1; spinNo = 0; hopAt = -9.0; badgers = @(); frames = @(); built = $false; split = $false
+    angle = 0.0; vel = 0.0; swell = 0.0; glow = 0.0; hue = 0.0; word = ''; saved = @{}
+    scale = $null; turn = $null; lift = $null; group = $null; tint = $null }
+# The badger, 18 x 16 pixels, two frames: arms up, arms down. B fur, L belly, W white, S black stripes, E eyes,
+# N nose, P paws.
+$eggUp = @(
+    'PP..BB......BB..PP', 'PP.BWWB....BWWB.PP', 'B..BSSWWWWWWSSB..B', 'B.BWSSSWWWWSSSWB.B',
+    'B.BWSSSWWWWSSSWB.B', 'B.BWSESSWWSSESWB.B', 'B.BWWSSSWWSSSWWB.B', '.B.BWWSSWWSSWWB.B.',
+    '..B.BWWSWWSWWB.B..', '...B.BWWNNWWB.B...', '....BBBWNNWBBB....', '....BBBBBBBBBB....',
+    '....BBBBBBBBBB....', '...BBBBLLLLBBBB...', '..BBBBLLLLLLBBBB..', '..BBBBLLLLLLBBBB..')
+$eggDown = @(
+    '....BB......BB....', '...BWWB....BWWB...', '...BSSWWWWWWSSB...', '..BWSSSWWWWSSSWB..',
+    '..BWSSSWWWWSSSWB..', '..BWSESSWWSSESWB..', '..BWWSSSWWSSSWWB..', '...BWWSSWWSSWWB...',
+    '....BWWSWWSWWB....', '.....BWWNNWWB.....', '......BWNNWB......', '.......BBBB.......',
+    '..BBBBBBBBBBBBBB..', '.BBBBBBLLLLBBBBBB.', 'PBB.BBLLLLLLBB.BBP', 'PP..BBLLLLLLBB..PP')
+# Where the badgers come up: x and water line on the backdrop, and size (smaller toward the horizon), far to near.
+$eggSpots = @(@(380, 452, 0.55), @(500, 449, 0.5), @(640, 451, 0.55), @(760, 453, 0.55),
+    @(170, 488, 0.75), @(360, 492, 0.75), @(610, 490, 0.75), @(800, 486, 0.75),
+    @(110, 548, 1.0), @(470, 556, 1.0), @(860, 545, 1.0))
+# The glow's colours, gone through in turn: purple, pink, cyan.
+$eggHues = @([Windows.Media.Color]::FromRgb(0xB0, 0x26, 0xFF), [Windows.Media.Color]::FromRgb(0xFF, 0x2E, 0x97),
+    [Windows.Media.Color]::FromRgb(0x00, 0xE5, 0xFF))
+function Get-EggColor([double]$u) {
+    $u = $u % 3; if ($u -lt 0) { $u += 3 }
+    $i = [int][Math]::Floor($u); $k = $u - $i
+    $a = $eggHues[$i % 3]; $b = $eggHues[($i + 1) % 3]
+    [Windows.Media.Color]::FromRgb([byte]($a.R + ($b.R - $a.R) * $k), [byte]($a.G + ($b.G - $a.G) * $k), [byte]($a.B + ($b.B - $a.B) * $k))
+}
+# The badgers' pictures, their wells (each clipped at its water line, so a badger comes up out of the water), the
+# snake's turn, swell and hop, and its tint (a colour in the snake's own shape).
+function Build-Egg {
+    $egg.built = $true
+    $pal = @{ B = 0xFF6B5B95; L = 0xFF4A3B6E; W = 0xFFEEEEF6; S = 0xFF0B0618; E = 0xFF00E5FF; N = 0xFFFF2E97; P = 0xFFB9A8E6 }
+    $egg.frames = @()
+    foreach ($f in $eggUp, $eggDown) {
+        $px = New-Object int[] (18 * 16)
+        for ($y = 0; $y -lt 16; $y++) {
+            for ($x = 0; $x -lt 18; $x++) { $c = [string]$f[$y][$x]; if ($pal.ContainsKey($c)) { $px[$y * 18 + $x] = [int]$pal[$c] } }
+        }
+        $bmp = [Windows.Media.Imaging.BitmapSource]::Create(18, 16, 96, 96, [Windows.Media.PixelFormats]::Bgra32, $null, $px, 18 * 4)
+        $bmp.Freeze(); $egg.frames += $bmp
+    }
+    $egg.badgers = @()
+    $i = 0
+    foreach ($s in $eggSpots) {
+        $k = [double]$s[2]; $w = 18 * 3.2 * $k; $h = 16 * 3.2 * $k; $room = $h * 1.8
+        $well = New-Object Windows.Controls.Canvas
+        $well.Width = $w + 12; $well.Height = $room; $well.ClipToBounds = $true
+        Set-At $well ($s[0] - $w / 2 - 6) ($s[1] - $room)
+        $img = New-Object Windows.Controls.Image
+        $img.Width = $w; $img.Height = $h; $img.Stretch = 'Fill'; $img.Source = $egg.frames[0]
+        [Windows.Media.RenderOptions]::SetBitmapScalingMode($img, [Windows.Media.BitmapScalingMode]::NearestNeighbor)
+        $img.RenderTransformOrigin = New-Object Windows.Point (0.5, 1)
+        $size = New-Object Windows.Media.ScaleTransform; $move = New-Object Windows.Media.TranslateTransform
+        $tg = New-Object Windows.Media.TransformGroup; $tg.Children.Add($size); $tg.Children.Add($move); $img.RenderTransform = $tg
+        Set-At $img 6 ($room - $h)
+        [void]$well.Children.Add($img)
+        [void]$ui.FxBadgers.Children.Add($well)
+        $depth = ($s[1] - $land.horizon) / (688 - $land.horizon)
+        $egg.badgers += @{ img = $img; size = $size; move = $move; x = [double]$s[0]; wy = [double]$s[1]; k = $k; w = $w; h = $h
+            flat = 0.12 + 0.3 * $depth; side = $i % 2; delay = 0.2 + 0.12 * ((5 * $i) % 11); e = 0.0; up = $false; at = 0.0; beatAt = -9.0 }
+        $i++
+    }
+    $egg.scale = New-Object Windows.Media.ScaleTransform; $egg.turn = New-Object Windows.Media.RotateTransform
+    $egg.lift = New-Object Windows.Media.TranslateTransform
+    $egg.group = New-Object Windows.Media.TransformGroup
+    $egg.group.Children.Add($egg.scale); $egg.group.Children.Add($egg.turn); $egg.group.Children.Add($egg.lift)
+    $egg.tint = New-Object Windows.Media.SolidColorBrush $eggHues[0]
+    $ui.SnakeTint.Fill = $egg.tint
+    if ($ui.LogoSnake.Source) { $ui.SnakeTint.OpacityMask = New-Object Windows.Media.ImageBrush $ui.LogoSnake.Source }
+}
+# The beat map: "beats <first> <length> <count>", "<word> <from> <to>" for its named parts, "spin <at>" for the
+# snake's big turns.
+function Read-EggBeats {
+    $file = Join-Path $root 'loading\badger-beats.txt'
+    if (-not (Test-Path -LiteralPath $file)) { return $false }
+    $egg.count = 0; $egg.sections = @(); $egg.spins = @()
+    foreach ($line in Get-Content -LiteralPath $file) {
+        $f = @("$line".Trim() -split '\s+')
+        if ($f.Count -lt 2 -or $f[0].StartsWith('#')) { continue }
+        switch ($f[0]) {
+            'beats' { $egg.first = [double]$f[1]; $egg.period = [double]$f[2]; $egg.count = [int]$f[3] }
+            'mushroom' { $egg.sections += @{ word = 'MUSHROOM!'; from = [double]$f[1]; to = [double]$f[2] } }
+            'snake' { $egg.sections += @{ word = 'SNAAAAKE!'; from = [double]$f[1]; to = [double]$f[2] } }
+            'spin' { $egg.spins += [double]$f[1] }
+        }
+    }
+    $egg.count -gt 0 -and $egg.period -gt 0.05
+}
+# Without the beat map: a steady beat (120 a minute), three rounds of badgers each ending in mushrooms, then a
+# snake part.
+function Set-EggSteady {
+    $egg.first = 0.5; $egg.period = 0.5; $egg.count = 64; $egg.sections = @(); $egg.spins = @()
+    foreach ($p in 0, 1, 2) { $a = 0.5 + (16 * $p + 12) * 0.5; $egg.sections += @{ word = 'MUSHROOM!'; from = $a; to = $a + 2.0 } }
+    $egg.sections += @{ word = 'SNAAAAKE!'; from = 24.5; to = 32.5 }
+    foreach ($k in 48, 52, 56, 60) { $egg.spins += 0.5 + $k * 0.5 }
+}
+# The scene's time: the player's place in the track once it is open, else the clock since the start.
+function Get-EggTime {
+    $now = $egg.clock.Elapsed.TotalSeconds
+    if ($egg.player) {
+        if ($egg.opened) { return $egg.player.Position.TotalSeconds }
+        # A track that does not open in 3 s: on without it.
+        if ($now - $egg.startAt -lt 3) { return 0.0 }
+        try { $egg.player.Close() } catch {}
+        $egg.player = $null; $egg.startAt = $now
+    }
+    $now - $egg.startAt
+}
+function Start-Egg {
+    if ($egg.on -or $intro.running -or $landing.on -or $ride.on -or -not $ui.BtnPrepare.IsEnabled -or $ui.Setup.Visibility -eq 'Visible') { return }
+    if (-not $egg.built) { Build-Egg }
+    $song = Join-Path $root 'loading\badger.wav'
+    $beats = $false
+    try { $beats = Read-EggBeats } catch { $beats = $false }
+    if (-not $beats) { Set-EggSteady }
+    $egg.length = $egg.first + $egg.count * $egg.period + 0.4
+    $egg.on = $true; $egg.beatNo = -1; $egg.spinNo = 0; $egg.hopAt = -9.0; $egg.angle = 0.0; $egg.vel = 0.0
+    $egg.swell = 0.0; $egg.glow = 0.0; $egg.hue = 0.0; $egg.word = ''
+    $egg.player = $null; $egg.opened = $false; $egg.startAt = $egg.clock.Elapsed.TotalSeconds
+    if ($beats -and (Test-Path -LiteralPath $song)) {
+        try {
+            $p = New-Object Windows.Media.MediaPlayer
+            $p.Add_MediaOpened({ $egg.opened = $true })
+            $p.Add_MediaEnded({ Stop-Egg })
+            $p.Add_MediaFailed({ $egg.player = $null; $egg.startAt = $egg.clock.Elapsed.TotalSeconds })
+            $p.Volume = 0.2
+            $p.Open((New-Object Uri $song))
+            $p.Play()
+            $egg.player = $p
+        } catch { $egg.player = $null }
+    }
+    $glow = $ui.IntroWrap.Effect
+    $egg.saved = @{ byText = $ui.TxtBy.Text; byBrush = $ui.TxtBy.Foreground; color = $glow.Color; opacity = $glow.Opacity; blur = $glow.BlurRadius }
+    # The snake apart from its boulder (the boulder stays still), or the whole logo when it has no parts.
+    $egg.split = [bool]$land.split
+    if ($egg.split) { Set-LogoSplit $true; $ui.SnakeSpin.RenderTransform = $egg.group }
+    else { $ui.LogoSoft.RenderTransformOrigin = New-Object Windows.Point (0.5, 0.5); $ui.LogoSoft.RenderTransform = $egg.group }
+    $ui.SettingsCard.BeginAnimation($opacityProp, (Get-Tween $ui.SettingsCard.Opacity 0.22 450))
+    $ui.FxBadgers.Visibility = 'Visible'
+    $now = $egg.clock.Elapsed.TotalSeconds
+    foreach ($b in $egg.badgers) { $b.e = 0.0; $b.up = $false; $b.at = $now + $b.delay; $b.beatAt = -9.0; Set-EggBadger $b $now }
+    $ui.BtnEggX.Visibility = 'Visible'
+    Start-Fx
+}
+function Stop-Egg {
+    if (-not $egg.on) { return }
+    $egg.on = $false
+    $p = $egg.player; $egg.player = $null
+    if ($p) { try { $p.Stop(); $p.Close() } catch {} }
+    $ui.BtnEggX.Visibility = 'Collapsed'
+    $ui.FxBadgers.Visibility = 'Collapsed'
+    foreach ($b in $egg.badgers) { $b.e = 0.0; $b.up = $false }
+    $ui.SettingsCard.BeginAnimation($opacityProp, (Get-Tween $ui.SettingsCard.Opacity 1 350))
+    $ui.TxtBy.Text = $egg.saved.byText; $ui.TxtBy.Foreground = $egg.saved.byBrush; $ui.TxtBy.Opacity = 1
+    $egg.scale.ScaleX = 1; $egg.scale.ScaleY = 1; $egg.turn.Angle = 0; $egg.lift.Y = 0
+    $ui.SnakeTint.Opacity = 0
+    $glow = $ui.IntroWrap.Effect
+    $glow.Color = $egg.saved.color; $glow.Opacity = $egg.saved.opacity; $glow.BlurRadius = $egg.saved.blur
+    if ($egg.split -and -not $ride.on) { Set-LogoSplit $false }
+}
+# A badger's place: under the water, up to its belly, or hopping on a beat (squashed a little as it goes up).
+function Set-EggBadger($b, [double]$now) {
+    $u = $now - $b.beatAt
+    $bump = if ($u -ge 0 -and $u -lt 0.3) { [Math]::Sin([Math]::PI * $u / 0.3) } else { 0.0 }
+    $e = Get-Smooth $b.e
+    $b.move.Y = (1 - $e) * ($b.h + 2) + $e * $b.h * 0.12 - $b.h * 0.22 * $bump * $e
+    $b.size.ScaleY = 1 + 0.08 * $bump; $b.size.ScaleX = 1 - 0.05 * $bump
+}
+# A beat: the badgers that are up switch arms and hop, each with a ring at its feet, and the snake hops with a ring
+# where it meets the water.
+function Step-EggBeat([int]$n, [double]$now) {
+    foreach ($b in $egg.badgers) {
+        if (-not $b.up) { continue }
+        $b.beatAt = $now; $b.img.Source = $egg.frames[($n + $b.side) % 2]
+        if ($b.e -gt 0.8) { Add-Ring $b.x ($b.wy + 1) ($b.w * 0.42) (16 * $b.k) $b.flat 0.55 0 0.5 }
+    }
+    $egg.hopAt = $now
+    Add-Ring 479 ($land.horizon + 1) 128 34 0.1 1.0 0 0.55
+}
+function Step-Egg([double]$now, [double]$dt) {
+    $t = Get-EggTime
+    if (-not $egg.player -and $t -gt $egg.length) { Stop-Egg; return }
+    # The beat just reached (one missed by more than 0.12 s is let go).
+    if ($t -ge $egg.first) {
+        $n = [int][Math]::Floor(($t - $egg.first) / $egg.period)
+        if ($n -gt $egg.beatNo -and $n -lt $egg.count) {
+            $egg.beatNo = $n
+            if ($t - $egg.first - $n * $egg.period -lt 0.12) { Step-EggBeat $n $now }
+        }
+    }
+    # The part playing: its word, or the default one.
+    $word = if ($t -ge $egg.first -and $t -lt $egg.first + $egg.count * $egg.period) { 'BADGER!' } else { '' }
+    foreach ($s in $egg.sections) { if ($t -ge $s.from -and $t -lt $s.to) { $word = $s.word } }
+    $snake = $word -eq 'SNAAAAKE!'
+    if ($word -ne $egg.word) {
+        $egg.word = $word
+        if ($word) {
+            $ui.TxtBy.Text = $word
+            $ui.TxtBy.Foreground = Get-Brush $(if ($snake) { '#FF2E97' } elseif ($word -eq 'MUSHROOM!') { '#E0AAFF' } else { '#9FF5FF' })
+        } else { $ui.TxtBy.Text = $egg.saved.byText; $ui.TxtBy.Foreground = $egg.saved.byBrush }
+    }
+    $hop = $now - $egg.hopAt
+    $bump = if ($hop -ge 0 -and $hop -lt 0.3) { [Math]::Sin([Math]::PI * $hop / 0.3) } else { 0.0 }
+    $ui.TxtBy.Opacity = if ($egg.word) { 0.6 + 0.4 * [Math]::Exp(-6 * [Math]::Max(0, $hop)) } else { 1 }
+    # The snake's big calls: a harder spin, a swell and a flash.
+    while ($egg.spinNo -lt $egg.spins.Count -and $egg.spins[$egg.spinNo] -le $t) {
+        if ($t - $egg.spins[$egg.spinNo] -lt 0.2) { $egg.vel += 420; $egg.swell = 1.0; $egg.glow = 1.0 }
+        $egg.spinNo++
+    }
+    # Through a snake part the snake spins; after it, it turns on to upright and stops.
+    if ($snake) {
+        $egg.vel += (220 - $egg.vel) * [Math]::Min(1.0, $dt * 1.5)
+        $egg.angle += $egg.vel * $dt
+    } else {
+        $goal = [Math]::Ceiling(($egg.angle - 0.01) / 360) * 360
+        $egg.vel = [Math]::Min($egg.vel, [Math]::Max(40.0, 3 * ($goal - $egg.angle)))
+        $egg.angle = [Math]::Min($goal, $egg.angle + $egg.vel * $dt)
+        if ($goal - $egg.angle -le 0.01) { $egg.angle = 0.0; $egg.vel = 0.0 }
+    }
+    $egg.swell *= [Math]::Exp(-3 * $dt); $egg.glow *= [Math]::Exp(-1.2 * $dt)
+    $size = 1 + 0.03 * $bump + 0.18 * $egg.swell
+    $egg.scale.ScaleX = $size; $egg.scale.ScaleY = $size
+    $egg.turn.Angle = $egg.angle % 360
+    $egg.lift.Y = -7 * $bump
+    $g = [Math]::Max($egg.glow, $(if ($snake) { 0.55 } else { 0.0 }))
+    $egg.hue += $dt * $(if ($snake) { 1.2 } else { 0.25 })
+    $c = Get-EggColor $egg.hue
+    $glow = $ui.IntroWrap.Effect
+    $glow.Color = $c; $glow.Opacity = 0.3 + 0.65 * $g; $glow.BlurRadius = 70 + 50 * $g
+    $egg.tint.Color = $c; $ui.SnakeTint.Opacity = 0.5 * $g
+    # The badgers: each comes up at its time with a splash, then rises to its belly.
+    foreach ($b in $egg.badgers) {
+        if (-not $b.up) {
+            if ($now -lt $b.at) { continue }
+            $b.up = $true
+            Add-Splash $b.x ($b.wy + 0.5) ($b.w * 0.35) 6 (130 * $b.k) ($b.w * 0.3) (24 * $b.k) $b.flat 2 1.4
+        }
+        if ($b.e -lt 1) { $b.e = [Math]::Min(1.0, $b.e + $dt / 0.3) }
+        Set-EggBadger $b $now
+    }
+}
+# Whether a click landed on one of the launcher's controls (those keep their clicks to themselves).
+function Test-EggControl($el) {
+    while ($el) {
+        if ($el -is [Windows.Controls.Primitives.ButtonBase] -or $el -is [Windows.Controls.ComboBox] -or $el -is [Windows.Controls.ComboBoxItem] -or
+            $el -is [Windows.Controls.Primitives.TextBoxBase] -or $el -is [Windows.Controls.Primitives.ScrollBar] -or $el -is [Windows.Controls.TabItem]) { return $true }
+        $el = if ($el -is [Windows.Media.Visual]) { [Windows.Media.VisualTreeHelper]::GetParent($el) } elseif ($el -is [Windows.FrameworkContentElement]) { $el.Parent } else { $null }
+    }
+    $false
+}
+# A click on the snake (above the water, inside the logo, not on a control): a splash where it meets the water and
+# a ring round it; seven, each within 0.7 s of the last, start or stop the scene. The click goes on as usual.
+$win.Add_PreviewMouseLeftButtonDown({
+    param($s, $e)
+    if ($capture.slot -or $capture.swallowUp -or $intro.running -or $landing.on -or $ride.on) { return }
+    $p = $e.GetPosition($ui.Backdrop)
+    $dx = $p.X - 479; $dy = $p.Y - 344
+    if ($p.Y -gt $land.horizon -or $dx * $dx + $dy * $dy -gt 160 * 160) { return }
+    if (Test-EggControl $e.OriginalSource) { return }
+    Add-Splash ([Math]::Max(350.0, [Math]::Min(608.0, $p.X))) ($land.horizon + 0.5) 18 6 110 14 30 0.1 1 1.8
+    Add-Ring 479 ($land.horizon + 1) 132 28 0.1 2.2 0.05 0.6
+    $now = $egg.clock.Elapsed.TotalSeconds
+    if ($egg.clicks.Count -and $now - $egg.clicks[$egg.clicks.Count - 1] -gt 0.7) { $egg.clicks.Clear() }
+    $egg.clicks.Add($now)
+    if ($egg.clicks.Count -ge 7) { $egg.clicks.Clear(); if ($egg.on) { Stop-Egg } else { Start-Egg } }
+})
+$win.Add_PreviewKeyDown({ param($s, $e) if ($egg.on -and -not $capture.slot -and $e.Key -eq [Windows.Input.Key]::Escape) { Stop-Egg } })
+$ui.BtnEggX.Add_Click({ Stop-Egg })
+
+# Everything inside is clipped to the window's rounded corners (a plain clip is rectangular: square corners showed).
+function Set-RoundClip { $r = $ui.Root; $r.Clip = New-Object Windows.Media.RectangleGeometry((New-Object Windows.Rect(0, 0, $r.ActualWidth, $r.ActualHeight)), 21, 21) }
+$ui.Root.Add_SizeChanged({ Set-RoundClip })
+$win.Add_Loaded({
+    Set-RoundClip
+    Load-Picks
+    Load-Controls
+    Load-GameSettings
+    # The launcher shows under the opening: hidden and not clickable until it ends.
+    $ui.Main.IsHitTestVisible = $false
+    $g = Get-GameDir
+    $ui.TxtStatus.Text = if ($g) { "Game: $(Hide-Home $g)" } else { 'Game not set yet.' }
+    if (-not $builds) { $ui.TxtStatus.Text = 'VIcious Cycle is not built yet (Build.cmd).'; $ui.BtnPlay.IsEnabled = $false }
+    Start-Glints
+    Start-Splash
+    Start-PcChecks
+})
+# Shown, then the window's own message loop (not ShowDialog: hiding a dialog would end it, and the launcher with it).
+$win.Add_Closed({
+    $tray.Visible = $false; $tray.Dispose()
+    try { Stop-Loading } finally { $win.Dispatcher.InvokeShutdown() }
+})
+$win.Show()
+[Windows.Threading.Dispatcher]::Run()

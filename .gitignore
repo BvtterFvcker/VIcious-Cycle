@@ -1,0 +1,22 @@
+# Local data: builds, runs, saves, caches and staging stay on this machine.
+/build/
+/saves/
+/logs/
+# Of cache\, only the shader record of the translator's test is kept here.
+/cache/*
+!/cache/tests/
+/cache/tests/*
+!/cache/tests/shader/
+/cache/tests/shader/*
+!/cache/tests/shader/record.txt
+# Per-machine launcher files.
+/launch/game-dir.txt
+/launch/runtime-dir.txt
+/launch/extra-env.txt
+/launch/last-run.ini
+/launch/window.ini
+/launch/launcher.ini
+/launch/profiles.ini
+/launch/Microsoft/
+# The old double-click build of staged items (builds are made with the CMake presets).
+/Build.cmd

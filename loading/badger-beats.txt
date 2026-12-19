@@ -1,0 +1,25 @@
+# Beat times (seconds), read by the launcher.
+# beats <first beat> <beat length> <count>
+beats 0.310 0.37470 192
+# the parts: <word> <from> <to>
+mushroom 4.806 6.305
+mushroom 10.802 12.300
+mushroom 16.797 18.296
+mushroom 34.782 36.281
+mushroom 40.778 42.276
+mushroom 46.773 48.272
+mushroom 52.768 54.267
+mushroom 70.754 72.252
+snake 22.792 30.286
+snake 58.763 66.257
+# the snake's big calls: the snake spins harder
+spin 22.792
+spin 25.040
+spin 26.164
+spin 27.288
+spin 28.787
+spin 58.763
+spin 61.011
+spin 62.135
+spin 63.260
+spin 64.758

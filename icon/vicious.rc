@@ -1,0 +1,3 @@
+// vicious.exe's icon: the ouroboros with Sisyphus in sunset colours (vicious.ico, made from loading\logo.png's drawing, loading\ouroboros.jpg).
+// Resource 1: the title's window takes it too (cpp\hle\lifecycle.cpp our_icon).
+1 ICON "vicious.ico"

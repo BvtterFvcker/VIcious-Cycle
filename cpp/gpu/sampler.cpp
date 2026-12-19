@@ -1,0 +1,160 @@
+// Samplers as the host describes them, from the console's sampler
+// description (`CreateSamplerX`), which names the hardware's sampler
+// fields. (Immediate samplers in shader code come decoded with the
+// translation.)
+#include "gpu/common.h"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <optional>
+#include <string>
+
+namespace {
+
+using vicious::gpu::env;
+using vicious::gpu::Level;
+using vicious::gpu::logf;
+
+constexpr const char* TARGET = "vicious_gpu::sampler";
+
+// Whether the description's second LOD bias is added to the first. The game
+// puts its upscaler's bias there (about -1.58 at two thirds of the output's
+// size, -2 at half); without it textures are softer under an upscaler.
+bool second_bias_on() {
+    static const bool on = [] {
+        const bool v = env("VICIOUS_SAMPLER_SECOND_BIAS") != "0";
+        logf(Level::Info, TARGET, "samplers: the second LOD bias added to the first (VICIOUS_SAMPLER_SECOND_BIAS) on={}", v);
+        return v;
+    }();
+    return on;
+}
+
+// The host's LOD bias for the description's two: the second held to the
+// console field's range (-2 to 1.9375), the sum to the host's (-16 to
+// 15.99). A second that is not a number adds nothing.
+float level_bias(float first, float second) {
+    if (!second_bias_on()) return first;
+    if (std::isnan(second)) second = 0.0f;
+    second = std::clamp(second, -2.0f, 1.9375f);
+    if (second == 0.0f) return first;
+    return std::clamp(first + second, -16.0f, 15.99f);
+}
+
+// VICIOUS_ANISOTROPY=<2..16> (off unless set; a trailing x is allowed):
+// samplers the title made anisotropic filter at this level at least (the
+// title asks for 2x to 8x). Sharper ground and road textures at flat angles;
+// samplers that are not anisotropic stay as they are. Said once.
+std::optional<uint32_t> anisotropy_floor() {
+    static const std::optional<uint32_t> floor = [] {
+        std::string v = env("VICIOUS_ANISOTROPY");
+        size_t a = 0, b = v.size();
+        while (a < b && (v[a] == ' ' || v[a] == '\t')) a++;
+        while (b > a && (v[b - 1] == ' ' || v[b - 1] == '\t')) b--;
+        while (b > a && (v[b - 1] == 'x' || v[b - 1] == 'X')) b--;
+        v = v.substr(a, b - a);
+        std::optional<uint32_t> n;
+        if (!v.empty() && v.size() <= 2 && std::all_of(v.begin(), v.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+            const uint32_t k = uint32_t(std::stoul(v));
+            if (k >= 2 && k <= 16) n = k;
+        }
+        if (n)
+            logf(Level::Info, TARGET, "samplers: anisotropic ones filter at {}x at least (VICIOUS_ANISOTROPY)", *n);
+        else
+            logf(Level::Info, TARGET,
+                 "samplers: anisotropic ones filter at the title's level (VICIOUS_ANISOTROPY unset, or not 2 to 16)");
+        return n;
+    }();
+    return floor;
+}
+
+// The level a sampler filters at on the host: the title's `level`, raised to
+// the floor when the sampler is anisotropic (its filter says so and its level
+// is over 1).
+uint32_t raised(uint32_t level, bool anisotropic) {
+    const auto floor = anisotropy_floor();
+    if (!floor || !anisotropic || level <= 1) return level;
+    return std::min<uint32_t>(std::max(level, *floor), 16);
+}
+
+// The fields both forms share.
+struct Fields {
+    // Point 0, bilinear 1, anisotropic point 2, anisotropic bilinear 3.
+    uint32_t mag, min;
+    // None 0, point 1, linear 2.
+    uint32_t mip;
+    // Plain 0, minimum 1, maximum 2.
+    uint32_t mode;
+    // Host address modes.
+    uint32_t address[3];
+    uint32_t anisotropy;
+    // Host comparison function.
+    uint32_t compare;
+    float min_lod, max_lod, bias;
+    float border[4];
+
+    vicious_gpu_sampler_desc host() const {
+        auto linear = [](uint32_t f) { return uint32_t(f == 1 || f == 3); };
+        bool aniso = mag >= 2 || min >= 2;
+        // The console compares when the instruction says so, with the
+        // sampler's function; the host needs a comparison sampler for that.
+        // A sampler given a real test (less ... greater-or-equal) is one;
+        // never, always and none are plain samplers.
+        constexpr uint32_t LESS = 2, GREATER_EQUAL = 7;
+        bool compares = compare >= LESS && compare <= GREATER_EQUAL;
+        uint32_t reduction = mode == 1 ? 2 : mode == 2 ? 3 : uint32_t(compares);
+        uint32_t filter = aniso ? 0x55 : (linear(min) << 4 | linear(mag) << 2 | uint32_t(mip == 2));
+        vicious_gpu_sampler_desc d{};
+        d.filter = int32_t(reduction << 7 | filter);
+        for (int i = 0; i < 3; i++) d.address[i] = int32_t(address[i]);
+        d.bias = bias;
+        d.anisotropy = aniso ? raised(std::clamp<uint32_t>(anisotropy, 1, 16), true) : 1;
+        d.compare = int32_t(std::max<uint32_t>(compare, 1));
+        for (int i = 0; i < 4; i++) d.border[i] = border[i];
+        d.min_lod = min_lod;
+        // Without a mip filter the console samples mip 0 only.
+        d.max_lod = mip == 0 ? min_lod : max_lod;
+        return d;
+    }
+};
+
+}  // namespace
+
+namespace vicious::gpu {
+
+// The level a static sampler of a root signature filters at on the host
+// (pipeline/host.cpp): VICIOUS_ANISOTROPY raises the anisotropic ones (the
+// filter D3D12_FILTER_ANISOTROPIC, 0x55, and its comparison, minimum and
+// maximum forms). The root signature is part of a blob's name, so a pipeline
+// the switch changes is saved as another blob, and the blobs saved without it
+// stay good for a start without it.
+uint32_t sampler_host_anisotropy(uint32_t filter, uint32_t level) { return raised(level, (filter & 0x7f) == 0x55); }
+
+}  // namespace vicious::gpu
+
+extern "C" {
+
+// The console's sampler description (27 words): flags, magnification,
+// minification, mip and depth filters, filter mode, three address modes,
+// minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias
+// and threshold, comparison, border color, then tuning words.
+void vicious_gpu_sampler_console(const uint32_t* words, vicious_gpu_sampler_desc* out) {
+    auto f = [&](int i) { return std::bit_cast<float>(words[i]); };
+    Fields fields{};
+    fields.mag = words[1];
+    fields.min = words[2];
+    fields.mip = words[3];
+    fields.mode = words[5];
+    fields.address[0] = words[6];
+    fields.address[1] = words[7];
+    fields.address[2] = words[8];
+    fields.min_lod = f(9);
+    fields.max_lod = f(10);
+    fields.bias = level_bias(f(11), f(12));
+    fields.anisotropy = words[13];
+    fields.compare = words[16];
+    for (int i = 0; i < 4; i++) fields.border[i] = f(17 + i);
+    *out = fields.host();
+}
+
+}  // extern "C"

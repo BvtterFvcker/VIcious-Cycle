@@ -1,0 +1,2 @@
+# <computed key> <key to use>: see translator-key.cmake
+f272e38af9d2eedb89cde5be4f062e6738e3786451f0116319f76517d04c41a3 e8933fad09807afab8ce0ab7cc03fc945f45df20630979e8ad0ceaf483598d88

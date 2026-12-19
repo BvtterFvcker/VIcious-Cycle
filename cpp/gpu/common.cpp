@@ -1,0 +1,60 @@
+// The shared helpers of the graphics layer's C++ modules.
+#include "gpu/common.h"
+
+#include <cstdlib>
+
+namespace vicious::gpu {
+
+// The switches as the process has them now: the exe and the launcher set
+// theirs with SetEnvironmentVariableW once running, and getenv reads the C
+// runtime's copy made at startup, which never sees them.
+std::string env(const char* name) {
+    const std::wstring wide(name, name + std::strlen(name));
+    std::wstring value(64, L'\0');
+    for (;;) {
+        const DWORD got = GetEnvironmentVariableW(wide.c_str(), value.data(), DWORD(value.size()));
+        if (got == 0) return std::string();  // unset, or set to nothing
+        if (got < value.size()) {
+            value.resize(got);
+            break;
+        }
+        value.resize(got);  // (got counts the terminating zero)
+    }
+    const int n = WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(size_t(n > 0 ? n : 0), '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+bool env_set(const char* name) {
+    const std::wstring wide(name, name + std::strlen(name));
+    wchar_t probe[2];
+    SetLastError(ERROR_SUCCESS);
+    return GetEnvironmentVariableW(wide.c_str(), probe, 2) != 0 || GetLastError() != ERROR_ENVVAR_NOT_FOUND;
+}
+
+void precise_sleep(uint64_t ns) {
+    // One timer a thread, made the first time (Windows 10 1803 and later).
+    thread_local HANDLE timer =
+        CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (ns > 0 && timer) {
+        LARGE_INTEGER due;
+        // Relative, in 100 ns units, rounded up.
+        due.QuadPart = -int64_t((ns + 99) / 100);
+        if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) &&
+            WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0)
+            return;
+    }
+    // Milliseconds, rounded up, as the standard library's fallback.
+    uint64_t ms = ns / 1000000 + (ns % 1000000 != 0 ? 1 : 0);
+    Sleep(DWORD(ms >= 0xFFFFFFFEull ? 0xFFFFFFFEull : ms));
+}
+
+#ifdef VICIOUS_TRACY
+bool tracy_fine() {
+    static const bool on = env("VICIOUS_TRACY_FINE") == "1";
+    return on;
+}
+#endif
+
+}  // namespace vicious::gpu

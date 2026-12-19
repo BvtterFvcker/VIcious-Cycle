@@ -1,0 +1,528 @@
+// The lowering's analyses of group memory and lane halves, the per-thread
+// switches, and the packing of 16-bit interpolants (see lower.h).
+#include <algorithm>
+
+#include "core/steps.h"
+#include "shader/emit/by_hash.h"
+#include "shader/emit/env.h"
+#include "shader/emit/lower.h"
+#include "shader/emit/wave.h"
+#include "shader/resource/resource.h"
+
+namespace vicious::shader::emit {
+
+namespace {
+
+using ir::Operand;
+
+std::atomic<uint32_t> HOST_MAX_WAVE{0};
+std::atomic<uint32_t> HOST_VENDOR{0};
+
+std::vector<size_t> succ_of(const Structured& st, size_t b) {
+    const LaneExit& e = st.exits[b];
+    switch (e.kind) {
+    case ir::ExitKind::Jump: return {e.taken};
+    case ir::ExitKind::Branch: return {e.taken, e.not_taken};
+    default: return {};
+    }
+}
+
+size_t find_root(std::vector<size_t>& region, size_t b) {
+    while (region[b] != b) {
+        region[b] = region[region[b]];
+        b = region[b];
+    }
+    return b;
+}
+
+struct BoolAtomHash {
+    size_t operator()(const std::pair<Bool, Atom>& k) const {
+        return structure::AtomHash{}(k.second) ^ (size_t(k.first) * 0x9E3779B97F4A7C15ull);
+    }
+};
+using HoldsMemo = std::unordered_map<std::pair<Bool, Atom>, bool, BoolAtomHash>;
+
+bool holds_only_with(const Structured& st, Bool b, const Atom& a, HoldsMemo& memo) {
+    if (b == structure::kFalse) return true;
+    if (const auto it = memo.find({b, a}); it != memo.end()) return it->second;
+    bool r;
+    Atom x;
+    Bool lo, hi;
+    if (!st.bools.node(b, x, lo, hi)) r = false;
+    else if (x == a) r = lo == structure::kFalse;
+    else r = holds_only_with(st, lo, a, memo) && holds_only_with(st, hi, a, memo);
+    memo[{b, a}] = r;
+    return r;
+}
+
+}  // namespace
+
+std::optional<std::vector<Meetings>> lds_meetings(const Program& p, const Structured& st, const std::vector<bool>& all,
+                                                  std::optional<Value> lane) {
+    const size_t n = st.exits.size();
+    std::vector<size_t> region(n);
+    for (size_t b = 0; b < n; ++b) region[b] = b;
+    for (size_t b = 0; b < n; ++b)
+        for (size_t t : succ_of(st, b))
+            if (!all[b] && !all[t]) {
+                const size_t x = find_root(region, b), y = find_root(region, t);
+                region[x] = y;
+            }
+    std::vector<bool> reads(n, false), writes(n, false);
+    for (size_t b = 0; b < std::min(n, p.blocks.size()); ++b) {
+        if (all[b]) continue;
+        const size_t r = find_root(region, b);
+        for (const auto& i : p.blocks[b].insts) {
+            const std::string_view name = i.name;
+            if (i.fields.form != VICIOUS_GFX10_F_DS || ir::starts(name, "ds_swizzle") || ir::has(name, "permute")) continue;
+            if (ir::starts(name, "ds_read")) reads[r] = true;
+            else writes[r] = true;
+        }
+    }
+    std::optional<std::pair<std::vector<Atom>, std::vector<Atom>>> halves;
+    if (lane) halves = half_atoms(p, *lane);
+    HoldsMemo memo;
+    for (size_t r = 0; r < n; ++r) {
+        if (!(reads[r] && writes[r])) continue;
+        std::vector<size_t> blocks;
+        for (size_t b = 0; b < n; ++b)
+            if (!all[b] && find_root(region, b) == r) blocks.push_back(b);
+        bool one_half = false;
+        if (blocks.size() == 1 && halves) {
+            const size_t b = blocks[0];
+            bool skipped = false;
+            if (p.blocks[b].preds.size() == 1 && st.exits[b].kind == ir::ExitKind::Jump) {
+                const size_t d = p.blocks[b].preds[0], j = st.exits[b].taken;
+                const auto sd = succ_of(st, d);
+                skipped = all[d] && all[j] && std::find(sd.begin(), sd.end(), j) != sd.end();
+            }
+            auto only = [&](const std::vector<Atom>& atoms) {
+                for (const Atom& a : atoms)
+                    if (holds_only_with(st, st.reach[b], a, memo)) return true;
+                return false;
+            };
+            one_half = skipped && (only(halves->first) || only(halves->second));
+        }
+        if (!one_half) return std::nullopt;
+    }
+    std::vector<Meetings> meet(n);
+    for (size_t b = 0; b < n; ++b)
+        for (size_t t : succ_of(st, b)) {
+            if (all[b] && !all[t]) {
+                const size_t r = find_root(region, t);
+                meet[b].exit |= reads[r] || writes[r];
+                meet[b].exit_writes |= writes[r];
+            } else if (!all[b] && all[t]) {
+                const size_t r = find_root(region, b);
+                meet[t].start |= reads[r] || writes[r];
+            }
+        }
+    return meet;
+}
+
+LdsUse lds_use(const ir::Inst& inst) {
+    const std::string_view name = inst.name;
+    const auto& f = inst.fields;
+    if (f.form == VICIOUS_GFX10_F_DS) {
+        if (ir::starts(name, "ds_swizzle") || ir::has(name, "permute")) return LdsUse::None;
+        if (ir::starts(name, "ds_read")) return LdsUse::Read;
+        return LdsUse::Write;
+    }
+    if ((f.form == VICIOUS_GFX10_F_BUFFER || f.form == VICIOUS_GFX10_F_FLAT) && f.lds) return LdsUse::Write;
+    if (f.form == VICIOUS_GFX10_F_SOPP && name == "s_barrier") return LdsUse::Barrier;
+    return LdsUse::None;
+}
+
+LdsLeft lds_left_out(const Program& p, const Structured& st, const std::vector<bool>& all,
+                     const std::vector<Meetings>* meet) {
+    const size_t n = std::min({p.blocks.size(), st.exits.size(), all.size()});
+    auto meet_at = [&](size_t b) { return meet && b < meet->size() ? (*meet)[b] : Meetings{}; };
+    auto own = [&](size_t b) { return !meet || all[b]; };
+    std::vector<std::unordered_set<size_t>> inside(n);
+    for (size_t b = 0; b < n; ++b)
+        for (const auto& [start, sec] : wave::sections(p, b))
+            for (size_t i = start + 1; i < sec.end; ++i) inside[b].insert(i);
+    auto walk = [&](size_t b, bool dirty, LdsLeft* left) {
+        const Meetings m = meet_at(b);
+        if (m.start) {
+            if (!dirty && left) left->start[b] = true;
+            dirty = false;
+        }
+        const auto& insts = p.blocks[b].insts;
+        for (size_t i = 0; i < insts.size(); ++i) {
+            const bool lowered = !inside[b].contains(i);
+            switch (lds_use(insts[i])) {
+            case LdsUse::Write: dirty = true; break;
+            case LdsUse::Read:
+                if (lowered && own(b)) {
+                    if (!dirty && left) left->reads.insert({b, i});
+                    dirty = false;
+                }
+                break;
+            case LdsUse::Barrier:
+                if (lowered && all[b]) dirty = false;
+                break;
+            default: break;
+            }
+        }
+        if (m.exit) {
+            if (!dirty && !m.exit_writes && left) left->exit[b] = true;
+            dirty = false;
+        }
+        return dirty;
+    };
+    std::vector<bool> dirty_in(n, false);
+    while (true) {
+        bool changed = false;
+        for (size_t b = 0; b < n; ++b) {
+            if (!walk(b, dirty_in[b], nullptr)) continue;
+            for (size_t t : succ_of(st, b))
+                if (t < n && !dirty_in[t]) {
+                    dirty_in[t] = true;
+                    changed = true;
+                }
+        }
+        if (!changed) break;
+    }
+    LdsLeft left;
+    left.start.assign(n, false);
+    left.exit.assign(n, false);
+    for (size_t b = 0; b < n; ++b) walk(b, dirty_in[b], &left);
+    return left;
+}
+
+std::optional<Value> half_lane(const Program& p, const native::NativeProgram& nat) {
+    const auto* cs = std::get_if<native::ComputeIo>(&nat.io);
+    if (!cs) return std::nullopt;
+    if (!by_hash::current_lowering().halves || !nat.wave64 || cs->threads != std::array<uint32_t, 3>{64, 1, 1})
+        return std::nullopt;
+    for (const auto& [r, v] : p.inputs)
+        if (r == ir::V(0)) return v;
+    return std::nullopt;
+}
+
+std::pair<std::vector<Atom>, std::vector<Atom>> half_atoms(const Program& p, Value lane) {
+    std::vector<Atom> lower, upper;
+    for (const auto& block : p.blocks)
+        for (const auto& inst : block.insts) {
+            const auto& f = inst.fields;
+            if (f.form != VICIOUS_GFX10_F_VALU) continue;
+            std::string_view rest = inst.name;
+            if (ir::starts(rest, "v_cmpx_")) rest.remove_prefix(7);
+            else if (ir::starts(rest, "v_cmp_")) rest.remove_prefix(6);
+            else continue;
+            std::string_view test;
+            if (ir::ends(rest, "_u32") || ir::ends(rest, "_i32")) test = rest.substr(0, rest.size() - 4);
+            else continue;
+            if (f.dpp != VICIOUS_GFX10_DPP_NONE || f.has_sdwa) continue;
+            auto k_of = [](const Operand& o) -> std::optional<uint32_t> {
+                if (is_const(o)) {
+                    const auto c = resource::inline_constant(o.a);
+                    if (c && *c < 64) return c;
+                    return std::nullopt;
+                }
+                if (is_literal(o) && o.value < 64) return o.value;
+                return std::nullopt;
+            };
+            auto is_lane = [&](const Operand& o) { return is_vector(o) && inst.read(ir::V(o.a)) == lane; };
+            if (f.list_len != 2) continue;
+            const Operand &a = f.list[0], &b = f.list[1];
+            uint32_t k;
+            if (is_lane(b)) {
+                const auto ka = k_of(a);
+                if (!ka) continue;
+                k = *ka;
+                if (test == "gt") test = "lt";
+                else if (test == "lt") test = "gt";
+                else if (test == "ge") test = "le";
+                else if (test == "le") test = "ge";
+                else if (test == "eq") test = "eq";
+                else continue;
+            } else if (is_lane(a)) {
+                const auto kb = k_of(b);
+                if (!kb) continue;
+                k = *kb;
+            } else {
+                continue;
+            }
+            bool low;
+            if (test == "lt" && k <= 32) low = true;
+            else if (test == "le" && k <= 31) low = true;
+            else if (test == "eq") low = k <= 31;
+            else if (test == "gt" && k >= 31) low = false;
+            else if (test == "ge" && k >= 32) low = false;
+            else continue;
+            for (const auto& [r, w] : inst.writes)
+                if (is_s_reg(r)) (low ? lower : upper).push_back(Atom{AtomKind::Lane, w});
+        }
+    return {lower, upper};
+}
+
+bool lane_constant_masks(const Structured& st) {
+    std::vector<Bool> work;
+    for (const auto& row : st.guards)
+        for (Bool g : row)
+            if (g != structure::kNoBool) work.push_back(g);
+    for (const LaneExit& e : st.exits)
+        if (e.kind == ir::ExitKind::Branch) work.push_back(e.when);
+    std::unordered_set<Bool> seen;
+    std::unordered_set<Value> joins;
+    while (!work.empty()) {
+        const Bool g = work.back();
+        work.pop_back();
+        if (!seen.insert(g).second) continue;
+        for (const Atom& a : st.bools.support(g)) {
+            if (a.kind == AtomKind::Opaque || a.kind == AtomKind::Constant) return true;
+            if (a.kind == AtomKind::Phi && joins.insert(a.a).second)
+                for (const auto& [id, edges] : st.phi_masks)
+                    if (id == a.a) {
+                        work.insert(work.end(), edges.begin(), edges.end());
+                        break;
+                    }
+        }
+    }
+    return false;
+}
+
+void set_host_max_wave(uint32_t lanes) { HOST_MAX_WAVE.store(lanes, std::memory_order_relaxed); }
+
+void set_host_vendor(uint32_t vendor) { HOST_VENDOR.store(vendor, std::memory_order_relaxed); }
+
+bool host_pixel_waves_wider() { return HOST_MAX_WAVE.load(std::memory_order_relaxed) > 32; }
+
+bool pixel_lane_mask_on() {
+    static const bool on = core::step_on("8.7r", "VICIOUS_PIXEL_LANE_MASK",
+                                         "console wave32 pixel programs count their lanes within their own console "
+                                         "wave on cards with wider waves");
+    return on;
+}
+
+bool nv_user_zero() {
+    static const bool off = [] {
+        const auto v = env_var("VICIOUS_NV_USER_ZERO");
+        if (!v) return false;
+        const size_t a = v->find_first_not_of(" \t\r\n");
+        if (a == std::string::npos) return false;
+        const std::string t = v->substr(a, v->find_last_not_of(" \t\r\n") - a + 1);
+        return t == "0" || t == "off";
+    }();
+    return !off && HOST_VENDOR.load(std::memory_order_relaxed) == 0x10DE;
+}
+
+bool implicit_derivatives(std::string_view name) {
+    return name == "image_sample" || name == "image_sample_o" || name == "image_sample_cl" || name == "image_sample_b" ||
+           name == "image_sample_b_cl";
+}
+
+bool quad_swizzle(uint32_t offset) {
+    return (offset & 0x8000) != 0 || ((offset & 0x1C) == 0x1C && (offset & 0x380) == 0 && (offset >> 10 & 0x1F) < 4);
+}
+
+std::array<size_t, 3> lane_reads(const Program& p, native::HwStage stage, bool wave64) {
+    std::array<size_t, 3> n{};
+    for (const auto& block : p.blocks)
+        for (const auto& inst : block.insts) {
+            const std::string_view name = inst.name;
+            const auto& f = inst.fields;
+            if (stage == native::HwStage::Ps && f.form == VICIOUS_GFX10_F_DS && name == "ds_swizzle_b32") {
+                n[0] += quad_swizzle(uint32_t(f.offset0) | uint32_t(f.offset1) << 8);
+            } else if (stage == native::HwStage::Ps && f.form == VICIOUS_GFX10_F_VALU) {
+                n[0] += f.dpp == VICIOUS_GFX10_DPP_ROW && f.dpp_ctrl <= 0xFF;
+            } else if (stage == native::HwStage::Cs && implicit_derivatives(name)) {
+                n[1] += 1;
+            } else if (stage == native::HwStage::Cs && wave64 && name == "ds_bpermute_b32") {
+                n[2] += 1;
+            }
+        }
+    return n;
+}
+
+bool host_uses_wave32() {
+    if (switches().lane_pairs) return false;
+    return HOST_MAX_WAVE.load(std::memory_order_relaxed) == 32;
+}
+
+bool reads_mask_as_data(const StIndex& ix, const ir::Inst& i) {
+    const auto& f = i.fields;
+    const std::string_view name = i.name;
+    if (f.form == VICIOUS_GFX10_F_SOP) {
+        for (const auto& [r, w] : i.writes)
+            if (is_s_reg(r) && ix.is_mask(w)) return false;
+    } else if (!(f.form == VICIOUS_GFX10_F_VALU && name != "v_cndmask_b32" && !ir::has(name, "_co_ci_"))) {
+        return false;
+    }
+    for (uint32_t k = 0; k < f.list_len; ++k) {
+        const Operand& op = f.list[k];
+        if (is_scalar(op) && op.a != NULL_) {
+            const auto v = read_of(i, ir::S(op.a));
+            if (v && ix.is_mask(*v)) return true;
+        }
+    }
+    return false;
+}
+
+PackedLayout packed_layout(const std::vector<SigElement>& elements, std::vector<std::pair<uint8_t, std::optional<uint8_t>>> packs) {
+    auto of_row = [&](uint8_t r) {
+        std::vector<const SigElement*> of;
+        for (const auto& e : elements)
+            if (e.row == uint32_t(r)) of.push_back(&e);
+        std::stable_sort(of.begin(), of.end(), [](const SigElement* x, const SigElement* y) { return x->col < y->col; });
+        return of;
+    };
+    std::sort(packs.begin(), packs.end());
+    packs.erase(std::unique(packs.begin(), packs.end(), [](const auto& x, const auto& y) { return x.first == y.first; }),
+                packs.end());
+    struct Row {
+        uint8_t a, at;
+        std::vector<std::tuple<uint8_t, uint8_t, uint8_t, uint8_t>> placed;
+    };
+    std::vector<Row> layout;
+    std::vector<std::tuple<uint8_t, uint8_t, uint8_t>> behind;
+    for (const auto& [a, b] : packs) {
+        std::vector<std::tuple<uint8_t, uint8_t, uint8_t, uint8_t>> placed;
+        uint8_t at = 0;
+        if (!of_row(a).empty()) {
+            std::vector<uint8_t> rows{a};
+            if (b) rows.push_back(*b);
+            for (uint8_t r : rows) {
+                const auto of = of_row(r);
+                if (of.empty()) continue;
+                const SigElement* lead = of[0];
+                placed.emplace_back(at, r, lead->col, lead->cols);
+                at = uint8_t(at + (lead->cols + 1) / 2);
+                for (size_t k = 1; k < of.size(); ++k) behind.emplace_back(r, of[k]->col, of[k]->cols);
+            }
+        }
+        layout.push_back({a, at, std::move(placed)});
+    }
+    std::sort(behind.begin(), behind.end());
+    for (const auto& [r, col, cols] : behind) {
+        const uint8_t need_ = uint8_t((cols + 1) / 2);
+        for (Row& row : layout)
+            if (row.at + need_ <= 4) {
+                row.placed.emplace_back(row.at, r, col, cols);
+                row.at = uint8_t(row.at + need_);
+                break;
+            }
+    }
+    PackedLayout out;
+    for (auto& row : layout) out.emplace_back(row.a, std::move(row.placed));
+    return out;
+}
+
+std::optional<std::pair<uint8_t, uint8_t>> packed_half(const std::vector<SigElement>& elements,
+                                                       const std::vector<std::pair<uint8_t, std::optional<uint8_t>>>& packs,
+                                                       uint8_t a, uint8_t h) {
+    const PackedLayout layout = packed_layout(elements, packs);
+    for (const auto& [row_a, of] : layout) {
+        if (row_a != a) continue;
+        for (const auto& [dword, row, col, cols] : of) {
+            if (h < 2 * dword) continue;
+            const uint8_t k = uint8_t(h - 2 * dword);
+            if (k < cols) return std::pair{row, uint8_t(col + k)};
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+std::unordered_map<uint8_t, uint8_t> half_input_partners(const native::StageIo& io, const std::vector<SigElement>& inputs) {
+    const auto* ps = std::get_if<native::PsIo>(&io);
+    if (!ps) return {};
+    const auto& entries = ps->inputs;
+    std::vector<uint8_t> free;
+    for (const auto& e : inputs) {
+        if (!(e.half && e.kind == 0) || !e.row || *e.row > 0xFF) continue;
+        const uint8_t r = uint8_t(*e.row);
+        bool named = false, second = false;
+        for (const auto& i : entries) {
+            named |= i.row == r;
+            second |= i.fp16 && i.pack2 && i.row2 != i.row && i.row2 == r;
+        }
+        if (!named && !second) free.push_back(r);
+    }
+    std::sort(free.begin(), free.end());
+    free.erase(std::unique(free.begin(), free.end()), free.end());
+    std::vector<const native::PsInput*> missing;
+    for (const auto& i : entries)
+        if (i.fp16 && i.pack2 && i.row2 == i.row) missing.push_back(&i);
+    std::stable_sort(missing.begin(), missing.end(), [](const auto* x, const auto* y) { return x->row < y->row; });
+    std::unordered_map<uint8_t, uint8_t> partners;
+    for (const auto* i : missing) {
+        const auto it = std::find_if(free.begin(), free.end(), [&](uint8_t r) { return r > i->row; });
+        if (it != free.end()) {
+            partners[i->row] = *it;
+            free.erase(it);
+        }
+    }
+    return partners;
+}
+
+std::vector<std::pair<uint8_t, std::optional<uint8_t>>> input_packs(const native::StageIo& io,
+                                                                    const std::vector<SigElement>& inputs) {
+    const auto* ps = std::get_if<native::PsIo>(&io);
+    if (!ps) return {};
+    const auto partners = half_input_partners(io, inputs);
+    std::vector<std::pair<uint8_t, std::optional<uint8_t>>> out;
+    for (const auto& i : ps->inputs) {
+        if (!(i.fp16 && i.pack2)) continue;
+        std::optional<uint8_t> b;
+        if (i.row2 != i.row) b = i.row2;
+        else if (const auto it = partners.find(i.row); it != partners.end()) b = it->second;
+        out.emplace_back(i.row, b);
+    }
+    return out;
+}
+
+std::unordered_map<uint8_t, std::pair<bool, std::optional<uint8_t>>> half_outputs(const native::StageIo& io,
+                                                                                  const std::vector<SigElement>& outputs) {
+    const std::vector<native::VsOutput>* entries;
+    if (const auto* vs = std::get_if<native::VsIo>(&io)) entries = &vs->outputs;
+    else if (const auto* ms = std::get_if<native::MeshIo>(&io)) entries = &ms->outputs;
+    else return {};
+    std::vector<const native::VsOutput*> per_vertex;
+    for (const auto& o : *entries)
+        if ((o.param & 0x80) == 0) per_vertex.push_back(&o);
+    std::vector<uint8_t> free;
+    for (const auto& e : outputs) {
+        if (!(e.half && e.kind == 0) || !e.row || *e.row > 0xFF) continue;
+        const uint8_t r = uint8_t(*e.row);
+        bool named = false;
+        for (const auto* o : per_vertex) named |= o->row == r;
+        if (!named) free.push_back(r);
+    }
+    std::sort(free.begin(), free.end());
+    free.erase(std::unique(free.begin(), free.end()), free.end());
+    std::vector<const native::VsOutput*> halves;
+    for (const auto* o : per_vertex)
+        if (o->fp16) halves.push_back(o);
+    std::stable_sort(halves.begin(), halves.end(), [](const auto* x, const auto* y) { return x->row < y->row; });
+    std::unordered_map<uint8_t, std::pair<bool, std::optional<uint8_t>>> out;
+    for (const auto* o : halves) {
+        std::optional<uint8_t> b;
+        if (o->pack2) {
+            const auto it = std::find_if(free.begin(), free.end(), [&](uint8_t r) { return r > o->row; });
+            if (it != free.end()) {
+                b = *it;
+                free.erase(it);
+            }
+        }
+        out[o->row] = {o->pack2, b};
+    }
+    return out;
+}
+
+Stop unsupported(size_t offset, Why what) { return Stop::fail(ir::unsupported(offset, what)); }
+
+bool early_depth(const native::StageIo& io, const std::vector<SigElement>& outputs) {
+    constexpr uint32_t DEPTH_BEFORE_SHADER = 1u << 12;
+    constexpr uint32_t EXPORTS = 0b111 | 1u << 8;
+    const auto* ps = std::get_if<native::PsIo>(&io);
+    if (!ps) return false;
+    if ((ps->db_shader_control & DEPTH_BEFORE_SHADER) == 0 || (ps->db_shader_control & EXPORTS) != 0) return false;
+    for (const auto& o : outputs)
+        if (o.kind == 14 || o.kind == 17 || o.kind == 18 || o.kind == 19 || o.kind == 20) return false;
+    return true;
+}
+
+}  // namespace vicious::shader::emit

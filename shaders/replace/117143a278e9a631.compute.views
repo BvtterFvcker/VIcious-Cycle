@@ -1,0 +1,8 @@
+# The structure views 117143a278e9a631.compute.hlsl traces (README "Ray tracing"): the title's screen-space bent
+# cones pass traces none on the console, so both are taken from the ray-traced visibility pass, which runs
+# before it each frame.
+# k  from  program  its view
+0 from 6d7fe7745ab9c6d8 0
+1 from 6d7fe7745ab9c6d8 1
+# Used only with the launcher's ambient occlusion choice "ray-traced".
+when VICIOUS_AO rt

@@ -1,0 +1,600 @@
+// The shader under construction (see shader.h).
+#include "shader/emit/shader.h"
+
+#include <algorithm>
+#include <string>
+
+namespace vicious::shader::emit {
+
+namespace {
+
+std::atomic<uint32_t> VIEW_LIMIT{0};
+std::atomic<uint32_t> TITLE_LIMIT{0};
+constexpr uint32_t LOOP_REPORT_MARK = 0x4c4f'4f50;
+
+}  // namespace
+
+void set_view_heap_limit(uint32_t null_slot) { VIEW_LIMIT.store(null_slot, std::memory_order_relaxed); }
+uint32_t view_heap_limit() { return VIEW_LIMIT.load(std::memory_order_relaxed); }
+void set_view_title_limit(uint32_t null_slot) { TITLE_LIMIT.store(null_slot, std::memory_order_relaxed); }
+uint32_t view_title_limit() { return TITLE_LIMIT.load(std::memory_order_relaxed); }
+
+std::pair<uint32_t, std::array<uint32_t, 4>> loop_report_entry(uint64_t hash, uint32_t offset) {
+    const uint32_t hi = uint32_t(hash >> 32), lo = uint32_t(hash);
+    const uint32_t entry = (lo ^ (offset * 0x9e37'79b1u)) & (LOOP_REPORT_ENTRIES - 1);
+    return {entry, {hi, lo, offset, hi ^ lo ^ offset ^ LOOP_REPORT_MARK}};
+}
+
+std::optional<std::pair<uint64_t, uint32_t>> loop_report_read(std::array<uint32_t, 4> d) {
+    if (d[3] != (d[0] ^ d[1] ^ d[2] ^ LOOP_REPORT_MARK)) return std::nullopt;
+    return std::pair{uint64_t(d[0]) << 32 | uint64_t(d[1]), d[2]};
+}
+
+Shader::Shader(bool pixel_) : pixel(pixel_) {
+    const Ty void_ = m.void_();
+    const Ty i1 = m.int_(1);
+    const Ty i8 = m.int_(8);
+    const Ty i32 = m.int_(32);
+    const Ty f32 = m.float_();
+    const Ty i8p = m.ptr(i8);
+    const Ty handle = m.named_struct("dx.types.Handle", {i8p});
+    const Ty props = m.named_struct("dx.types.ResourceProperties", {i32, i32});
+    const Ty bind = m.named_struct("dx.types.ResBind", {i32, i32, i32, i8});
+    const Ty cbuf_ret = m.named_struct("dx.types.CBufRet.i32", {i32, i32, i32, i32});
+    const Ty res_ret = m.named_struct("dx.types.ResRet.f32", {f32, f32, f32, f32, i32});
+    const Ty main_ty = m.func_ty(void_, {});
+    m.ptr(main_ty);
+    main_ = m.function("main", main_ty, std::nullopt, true);
+    entry = m.new_block();
+    t = {void_, i1, i32, f32, handle, props, bind, cbuf_ret, res_ret};
+}
+
+bool Shader::flat_group() const {
+    if (!threads || !wave_size || mesh) return false;
+    const auto& th = *threads;
+    const uint32_t wave = *wave_size;
+    return wave != 0 && th[0] % wave != 0 && (th[0] * th[1] * th[2]) % wave == 0;
+}
+
+std::optional<std::array<uint32_t, 3>> Shader::host_threads() const {
+    if (!threads) return std::nullopt;
+    const auto& th = *threads;
+    if (flat_group()) return std::array<uint32_t, 3>{th[0] * th[1] * th[2], 1, 1};
+    return th;
+}
+
+Why Shader::pair_lanes(uint32_t mode) {
+    std::optional<uint32_t> g;
+    if (threads) g = (*threads)[0] * (*threads)[1] * (*threads)[2];
+    if (!(g && wave_size == 64u && !mesh && *g % 64 == 0 && lds_dwords == 0 && !lds_))
+        return "lane pairs: not a compute program of whole 64-lane waves without group memory";
+    const uint32_t group = *g;
+    std::optional<std::pair<V, std::pair<uint32_t, uint32_t>>> counter;
+    if (group > 64) {
+        lds_dwords = 1;
+        counter = std::pair{lds(), std::pair{0u, mode}};
+    }
+    if (Why w = m.pair_lanes(counter)) return w;
+    threads = std::array<uint32_t, 3>{group / 2, 1, 1};
+    wave_size = 32;
+    flags |= flags::WAVE_OPS;
+    return nullptr;
+}
+
+V Shader::lds() {
+    if (lds_) return *lds_;
+    const Ty arr = m.array(lds_dwords, t.i32);
+    const V g = m.global("lds", arr, 3);
+    lds_ = g;
+    return g;
+}
+
+V Shader::op(size_t block, std::string_view name, Attr attr, Ty ret, uint32_t opcode, std::vector<V> args) {
+    // A buffer offset or element index stays below 2 GiB of bytes: offsets
+    // the title computes from data wrap to near 2^32, and one host adds such
+    // an offset to the buffer's address without bounding it.
+    switch (opcode) {
+    case 139: case 140: case 68: case 69: case 79: case 78: {
+        const size_t at = opcode == 78 ? 2 : 1;
+        const uint32_t most = (opcode == 68 || opcode == 69) ? 0x07ff'ffffu : 0x7fff'ffc0u;
+        const Ty i32t = t.i32;
+        if (args.size() > at && m.type_of(args[at]) == i32t) {
+            const V last = m.i32(most);
+            const V v = op(block, "binary.i32", Attr::ReadNone, i32t, 40, {args[at], last});
+            args[at] = v;
+        }
+        break;
+    }
+    default: break;
+    }
+    std::vector<Ty> params{t.i32};
+    for (V a : args) params.push_back(m.type_of(a));
+    const Ty fty = m.func_ty(ret, std::move(params));
+    m.ptr(fty);
+    const V f = m.function("dx.op." + std::string(name), fty, attr, false);
+    std::vector<V> all{m.i32(opcode)};
+    all.insert(all.end(), args.begin(), args.end());
+    return m.call(block, f, std::move(all));
+}
+
+V Shader::user_data_handle() {
+    const V bind = m.aggregate(t.bind, std::vector<V>{m.i32(0), m.i32(0), m.i32(USER_DATA_SPACE), m.i8(2)});
+    const size_t block = entry;
+    const V i = m.i32(0);
+    const V f = m.bool_(false);
+    const V h = op(block, "createHandleFromBinding", Attr::ReadNone, t.handle, 217, {bind, i, f});
+    // The size is known in finish, which fixes this placeholder.
+    return annotate(block, h, 13, UINT32_MAX);
+}
+
+V Shader::handle_from_binding(uint8_t slot, uint8_t kind) {
+    const V r = m.i32(slot);
+    const V bind = m.aggregate(t.bind, std::vector<V>{r, r, m.i32(ROOT_CBV_SPACE), m.i8(kind)});
+    const V f = m.bool_(false);
+    return op(entry, "createHandleFromBinding", Attr::ReadNone, t.handle, 217, {bind, r, f});
+}
+
+V Shader::root_cbv_handle(uint8_t slot) {
+    for (const auto& [s, h] : root_cbvs)
+        if (s == slot) return h;
+    V h = handle_from_binding(slot, 2);
+    h = annotate(entry, h, 13, 65536);
+    root_cbvs.emplace_back(slot, h);
+    return h;
+}
+
+V Shader::root_srv_handle(uint8_t slot) {
+    for (const auto& [s, h] : root_srvs)
+        if (s == slot) return h;
+    V h = handle_from_binding(slot, 0);
+    h = annotate(entry, h, 11, 0);
+    flags |= flags::RAW_BUFFERS;
+    root_srvs.emplace_back(slot, h);
+    return h;
+}
+
+V Shader::rtas_handle(uint8_t slot) {
+    for (const auto& [s, h] : root_srvs)
+        if (s == slot) return h;
+    V h = handle_from_binding(slot, 0);
+    // (shape 16: a ray-tracing structure)
+    h = annotate(entry, h, 16, 0);
+    flags |= flags::RAW_BUFFERS | flags::RAYTRACING_TIER_1_1;
+    root_srvs.emplace_back(slot, h);
+    return h;
+}
+
+V Shader::root_uav_handle(uint8_t slot) {
+    for (const auto& [s, h] : root_uavs)
+        if (s == slot) return h;
+    V h = handle_from_binding(slot, 1);
+    h = annotate(entry, h, 11 | 0x1000, 0);
+    flags |= flags::RAW_BUFFERS;
+    root_uavs.emplace_back(slot, h);
+    return h;
+}
+
+V Shader::sampler_handle(size_t block, uint32_t n) {
+    const V bind = m.aggregate(t.bind, std::vector<V>{m.i32(n), m.i32(n), m.i32(SAMPLER_SPACE), m.i8(3)});
+    const V i = m.i32(n);
+    const V f = m.bool_(false);
+    const V h = op(block, "createHandleFromBinding", Attr::ReadNone, t.handle, 217, {bind, i, f});
+    const uint32_t cmp = (cmp_samplers >> n & 1) != 0 ? 0x8000 : 0;
+    return annotate(block, h, 14 | cmp, 0);
+}
+
+V Shader::annotate(size_t block, V h, uint32_t props0, uint32_t props1) {
+    const V p = m.aggregate(t.props, std::vector<V>{m.i32(props0), m.i32(props1)});
+    return op(block, "annotateHandle", Attr::ReadNone, t.handle, 216, {h, p});
+}
+
+V Shader::heap_handle(size_t block, V index, bool sampler, bool nonuniform, std::pair<uint32_t, uint32_t> props) {
+    // a view index past the host heap reads its null slot instead (as
+    // dx.op.binary UMin: a compare and select here made the bitcode invalid)
+    const uint32_t limit = VIEW_LIMIT.load(std::memory_order_relaxed);
+    if (!sampler && limit != 0) {
+        const V null = m.i32(limit);
+        index = op(block, "binary.i32", Attr::ReadNone, t.i32, 40, {index, null});
+    } else if (sampler) {
+        // a sampler heap has at most 2,048 samplers on any host
+        const V last = m.i32(2047);
+        index = op(block, "binary.i32", Attr::ReadNone, t.i32, 40, {index, last});
+    }
+    flags |= sampler ? flags::SAMPLER_HEAP : flags::RESOURCE_HEAP;
+    const V s = m.bool_(sampler);
+    const V n = m.bool_(nonuniform);
+    const V h = op(block, "createHandleFromHeap", Attr::ReadNone, t.handle, 218, {index, s, n});
+    // a UAV (bit 12) of a program of ordered views: rasterizer ordered (bit 13)
+    uint32_t props0 = props.first;
+    if (ordered_views && (props.first & 0x1000) != 0) {
+        flags |= flags::ROVS;
+        props0 = props.first | 0x2000;
+    }
+    return annotate(block, h, props0, props.second);
+}
+
+void Shader::report_loop(size_t block, uint64_t hash, uint32_t offset) {
+    const auto [e, d] = loop_report_entry(hash, offset);
+    const V slot = m.i32(loop_report_slot());
+    const V s = m.bool_(false);
+    const V n = m.bool_(false);
+    V h = op(block, "createHandleFromHeap", Attr::ReadNone, t.handle, 218, {slot, s, n});
+    // (a raw buffer, writable)
+    h = annotate(block, h, 11 | 0x1000, 0);
+    flags |= flags::RESOURCE_HEAP | flags::RAW_BUFFERS;
+    const V at = m.i32(e * 16);
+    const V undef = m.undef(t.i32);
+    const V d0 = m.i32(d[0]);
+    const V d1 = m.i32(d[1]);
+    const V d2 = m.i32(d[2]);
+    const V d3 = m.i32(d[3]);
+    const V all = m.i8(15);
+    const V align = m.i32(4);
+    op(block, "rawBufferStore.i32", Attr::NoUnwind, t.void_, 140, {h, at, undef, d0, d1, d2, d3, all, align});
+}
+
+V Shader::mesh_report_handle(size_t block) {
+    const V slot = m.i32(mesh_report_slot());
+    const V s = m.bool_(false);
+    const V n = m.bool_(false);
+    V h = op(block, "createHandleFromHeap", Attr::ReadNone, t.handle, 218, {slot, s, n});
+    // (a raw buffer, writable)
+    h = annotate(block, h, 11 | 0x1000, 0);
+    flags |= flags::RESOURCE_HEAP | flags::RAW_BUFFERS;
+    return h;
+}
+
+void Shader::kill_by_quad_mask(size_t block, size_t position, V mask) {
+    inputs[position].usage |= 0b11;
+    const V one = m.i32(1);
+    auto parity = [&](uint8_t col) {
+        std::vector<V> args{m.i32(uint32_t(position)), m.i32(0), m.i8(col), m.undef(t.i32)};
+        const V f = op(block, "loadInput.f32", Attr::ReadNone, t.f32, 4, std::move(args));
+        const V i = m.cast(block, Cast::FpToUi, f, t.i32);
+        return m.bin(block, Bin::And, i, one);
+    };
+    const V x = parity(0);
+    V y = parity(1);
+    y = m.bin(block, Bin::Shl, y, one);
+    const V bit = m.bin(block, Bin::Or, x, y);
+    const V shifted = m.bin(block, Bin::LShr, mask, bit);
+    const V keep = m.bin(block, Bin::And, shifted, one);
+    const V zero = m.i32(0);
+    const V kill = m.cmp(block, pred::EQ, keep, zero);
+    op(block, "discard", Attr::NoUnwind, t.void_, 82, {kill});
+}
+
+void Shader::fix_user_data_size(uint32_t size) {
+    const V old = m.aggregate(t.props, std::vector<V>{m.i32(13), m.i32(UINT32_MAX)});
+    const V now = m.aggregate(t.props, std::vector<V>{m.i32(13), m.i32(size)});
+    m.replace_const(old, now);
+}
+
+std::optional<Md> Shader::signature_md(const std::vector<SigElement>& elements) {
+    if (elements.empty()) return std::nullopt;
+    auto c32 = [&](uint32_t v) -> std::optional<Md> {
+        const V c = m.i32(v);
+        return m.md_value(c);
+    };
+    auto c8 = [&](uint8_t v) -> std::optional<Md> {
+        const V c = m.i8(v);
+        return m.md_value(c);
+    };
+    std::vector<std::optional<Md>> list;
+    for (size_t id = 0; id < elements.size(); ++id) {
+        const SigElement& e = elements[id];
+        const auto idx = c32(e.index);
+        const std::optional<Md> indices = m.md_node({idx});
+        std::optional<Md> usage;
+        if (e.usage != 0) {
+            const auto tag = c32(3);
+            const auto mask = c32(e.usage);
+            usage = m.md_node({tag, mask});
+        }
+        std::vector<std::optional<Md>> ops{c32(uint32_t(id)),
+                                           m.md_str(e.name),
+                                           c8(e.comp),
+                                           c8(e.kind),
+                                           indices,
+                                           c8(e.interp),
+                                           c32(1),
+                                           c8(e.cols),
+                                           c32(e.row.value_or(UINT32_MAX)),
+                                           c8(e.row ? e.col : uint8_t(0xff)),
+                                           usage};
+        list.push_back(m.md_node(std::move(ops)));
+    }
+    return m.md_node(std::move(list));
+}
+
+std::vector<uint8_t> Shader::finish() {
+    const uint32_t ud_size = (user_data * 4 + 15) / 16 * 16;
+    fix_user_data_size(ud_size);
+    // The clean-up, before anything is declared about the code: a feature
+    // whose last use it removed must not be declared.
+    const uint32_t passes = shader_opt() & opt::MODULE;
+    if (passes != 0) {
+        m.optimise(passes);
+        const Usage used = m.usage();
+        const std::pair<uint64_t, bool> pairs[] = {
+            {flags::WAVE_OPS, used.wave_ops},
+            {flags::INT64, used.int64},
+            {flags::TYPED_UAV_LOADS, used.typed_uav_loads},
+            {flags::RESOURCE_HEAP, used.heap_views},
+            {flags::SAMPLER_HEAP, used.heap_samplers},
+            {flags::ATOMIC_TYPED64 | flags::ATOMIC_HEAP64, used.atomic64},
+        };
+        for (const auto& [flag, u] : pairs)
+            if (!u) flags &= ~flag;
+    }
+    std::optional<Md> resources;
+    std::vector<Binding> bindings;
+    auto i32c = [&](uint32_t v) {
+        const V c = m.i32(v);
+        return m.md_value(c);
+    };
+    if (user_data > 0 || samplers > 0 || !root_cbvs.empty() || !root_srvs.empty() || !root_uavs.empty()) {
+        const Md empty = m.md_str("");
+        std::optional<Md> cbvs;
+        std::vector<std::optional<Md>> cbv_list;
+        if (user_data > 0) {
+            const Ty arr = m.array((user_data + 3) / 4 * 4, t.i32);
+            const Ty ty = m.named_struct("UserData", {arr});
+            const Ty p = m.ptr(ty);
+            const V u = m.undef(p);
+            std::vector<std::optional<Md>> ops{i32c(0), m.md_value(u), empty, i32c(USER_DATA_SPACE),
+                                               i32c(0), i32c(1),        i32c(ud_size), std::nullopt};
+            cbv_list.push_back(m.md_node(std::move(ops)));
+            bindings.push_back({2, USER_DATA_SPACE, 0, 13});
+        }
+        {
+            const Ty blob = m.array(16384, t.i32);
+            const Ty ty = m.named_struct("RootCbv", {blob});
+            const Ty p = m.ptr(ty);
+            const V u = m.undef(p);
+            for (const auto& [slot, h] : std::vector(root_cbvs)) {
+                std::vector<std::optional<Md>> ops{i32c(uint32_t(cbv_list.size())), m.md_value(u), empty,
+                                                   i32c(ROOT_CBV_SPACE), i32c(slot), i32c(1), i32c(65536),
+                                                   std::nullopt};
+                cbv_list.push_back(m.md_node(std::move(ops)));
+                bindings.push_back({2, ROOT_CBV_SPACE, slot, 13});
+            }
+        }
+        if (!cbv_list.empty()) cbvs = m.md_node(std::move(cbv_list));
+        std::optional<Md> srvs;
+        if (!root_srvs.empty()) {
+            const Ty ty = m.named_struct("struct.ByteAddressBuffer", {t.i32});
+            const Ty p = m.ptr(ty);
+            const V u0 = m.undef(p);
+            std::vector<std::optional<Md>> list;
+            const auto all = root_srvs;
+            for (size_t n = 0; n < all.size(); ++n) {
+                const uint8_t slot = all[n].first;
+                const bool rtas = is_rtas_slot(slot);
+                V u = u0;
+                uint32_t shape = 11;
+                std::optional<Md> extra;
+                if (rtas) {
+                    const Ty rty = m.named_struct("struct.RaytracingAccelerationStructure", {t.i32});
+                    const Ty rp = m.ptr(rty);
+                    std::vector<std::optional<Md>> ex{i32c(0), i32c(4)};
+                    u = m.undef(rp);
+                    shape = 16;
+                    extra = m.md_node(std::move(ex));
+                }
+                std::vector<std::optional<Md>> ops{i32c(uint32_t(n)), m.md_value(u), empty, i32c(ROOT_CBV_SPACE),
+                                                   i32c(slot),        i32c(1),       i32c(shape), i32c(0),
+                                                   extra};
+                list.push_back(m.md_node(std::move(ops)));
+                bindings.push_back({4, ROOT_CBV_SPACE, slot, shape});
+            }
+            srvs = m.md_node(std::move(list));
+        }
+        std::optional<Md> uavs;
+        if (!root_uavs.empty()) {
+            const Ty ty = m.named_struct("struct.RWByteAddressBuffer", {t.i32});
+            const Ty p = m.ptr(ty);
+            const V u = m.undef(p);
+            const V no0 = m.bool_(false);
+            const Md no = m.md_value(no0);
+            std::vector<std::optional<Md>> list;
+            const auto all = root_uavs;
+            for (size_t n = 0; n < all.size(); ++n) {
+                const uint8_t slot = all[n].first;
+                std::vector<std::optional<Md>> ops{i32c(uint32_t(n)), m.md_value(u), empty, i32c(ROOT_CBV_SPACE),
+                                                   i32c(slot),        i32c(1),       i32c(11), no,
+                                                   no,                no,            std::nullopt};
+                list.push_back(m.md_node(std::move(ops)));
+                bindings.push_back({7, ROOT_CBV_SPACE, slot, 11});
+            }
+            uavs = m.md_node(std::move(list));
+        }
+        std::optional<Md> smps;
+        if (samplers > 0) {
+            const Ty ty = m.named_struct("struct.SamplerState", {t.i32});
+            const Ty p = m.ptr(ty);
+            const V u = m.undef(p);
+            std::vector<std::optional<Md>> list;
+            for (uint32_t n = 0; n < samplers; ++n) {
+                const uint32_t kind = uint32_t(cmp_samplers >> n & 1);
+                std::vector<std::optional<Md>> ops{i32c(n), m.md_value(u), empty,      i32c(SAMPLER_SPACE),
+                                                   i32c(n), i32c(1),       i32c(kind), std::nullopt};
+                list.push_back(m.md_node(std::move(ops)));
+                bindings.push_back({1, SAMPLER_SPACE, n, 14});
+            }
+            smps = m.md_node(std::move(list));
+        }
+        resources = m.md_node({srvs, uavs, cbvs, smps});
+        auto rank = [](const Binding& b) {
+            switch (b.kind) {
+            case 2: return 0;
+            case 1: return 1;
+            case 7: return 3;
+            default: return 2;
+            }
+        };
+        std::stable_sort(bindings.begin(), bindings.end(),
+                         [&](const Binding& a, const Binding& b) { return rank(a) < rank(b); });
+    }
+    if (resources) m.named_md("dx.resources", {*resources});
+    const bool graphics = !threads || mesh;
+    auto scalars = [](const std::vector<SigElement>& els) {
+        uint32_t mx = 0;
+        for (const auto& e : els)
+            if (e.row) mx = std::max(mx, *e.row * 4 + uint32_t(uint8_t(e.col + e.cols)));
+        return mx;
+    };
+    if (graphics) {
+        const uint32_t ni = scalars(inputs), no = scalars(outputs);
+        std::vector<uint32_t> view{ni, no};
+        if (mesh) view.push_back(scalars(prims));
+        for (uint32_t i = 0; i < ni; ++i)
+            for (uint32_t k = 0; k < (no + 31) / 32; ++k) {
+                const uint32_t bits = std::min(no - 32 * k, 32u);
+                view.push_back(bits == 32 ? UINT32_MAX : (1u << bits) - 1);
+            }
+        if (geometry) view.insert(view.end(), {0, 0, 0});
+        const Ty arr_ty = m.array(uint32_t(view.size()), t.i32);
+        std::vector<V> elems;
+        for (uint32_t v : view) elems.push_back(m.i32(v));
+        const V arr = m.aggregate(arr_ty, elems);
+        const Md arr_md = m.md_value(arr);
+        const Md view_node = m.md_node({arr_md});
+        m.named_md("dx.viewIdState", {view_node});
+    }
+    std::optional<Md> sigs;
+    if (graphics) {
+        const auto ins = signature_md(inputs);
+        const auto outs = signature_md(outputs);
+        const auto ps = signature_md(prims);
+        sigs = m.md_node({ins, outs, ps});
+    }
+    if (pixel && std::any_of(outputs.begin(), outputs.end(), [](const SigElement& o) { return o.kind == 20; }))
+        flags |= flags::STENCIL_REF;
+    std::vector<Md> props;
+    if (flags != 0) {
+        props.push_back(i32c(0));
+        const Ty i64t = m.int_(64);
+        const V f = m.int_const(i64t, int64_t(flags));
+        props.push_back(m.md_value(f));
+    }
+    if (geometry) {
+        props.push_back(i32c(1));
+        std::vector<std::optional<Md>> state;
+        for (uint32_t n : {3u, geometry->max_vertices, 1u, 5u, 1u}) state.push_back(i32c(n));
+        props.push_back(m.md_node(std::move(state)));
+    }
+    if (const auto ht = host_threads()) {
+        std::vector<std::optional<Md>> tl;
+        for (uint32_t n : *ht) tl.push_back(i32c(n));
+        const Md tn = m.md_node(std::move(tl));
+        if (mesh) {
+            props.push_back(i32c(9));
+            std::vector<std::optional<Md>> node{tn};
+            for (uint32_t n : {mesh->max_vertices, mesh->max_primitives, uint32_t(mesh->topology), 0u})
+                node.push_back(i32c(n));
+            props.push_back(m.md_node(std::move(node)));
+        } else {
+            props.push_back(i32c(4));
+            props.push_back(tn);
+        }
+    }
+    if (wave_size) {
+        props.push_back(i32c(11));
+        const std::optional<Md> n = i32c(*wave_size);
+        props.push_back(m.md_node({n}));
+    }
+    std::optional<Md> props_md;
+    if (!props.empty()) {
+        std::vector<std::optional<Md>> ops(props.begin(), props.end());
+        props_md = m.md_node(std::move(ops));
+    }
+    const Md main_md = m.md_value(main_);
+    const Md name_md = m.md_str("main");
+    const Md entry_md = m.md_node({main_md, name_md, sigs, resources, props_md});
+    const Md ident_s = m.md_str("vicious");
+    const Md ident = m.md_node({ident_s});
+    m.named_md("llvm.ident", {ident});
+    const Md one = i32c(1);
+    const Md six = i32c(6);
+    const Md version = m.md_node({one, six});
+    m.named_md("dx.version", {version});
+    m.named_md("dx.valver", {version});
+    const char* sm_name;
+    uint32_t kind;
+    if (mesh) {
+        sm_name = "ms";
+        kind = 13;
+    } else if (geometry) {
+        sm_name = "gs";
+        kind = 2;
+    } else if (threads) {
+        sm_name = "cs";
+        kind = 5;
+    } else if (pixel) {
+        sm_name = "ps";
+        kind = 0;
+    } else {
+        sm_name = "vs";
+        kind = 1;
+    }
+    const Md sm_s = m.md_str(sm_name);
+    const Md sm = m.md_node({sm_s, six, six});
+    m.named_md("dx.shaderModel", {sm});
+    m.named_md("dx.entryPoints", {entry_md});
+    m.single_latches();
+    const std::vector<uint8_t> bitcode = m.write();
+    std::vector<uint8_t> dxil;
+    dxil.reserve(24 + bitcode.size());
+    auto put32 = [](std::vector<uint8_t>& out, uint32_t v) {
+        for (int k = 0; k < 4; ++k) out.push_back(uint8_t(v >> (8 * k)));
+    };
+    put32(dxil, kind << 16 | 0x66);
+    put32(dxil, uint32_t((24 + bitcode.size()) / 4));
+    dxil.insert(dxil.end(), {'D', 'X', 'I', 'L'});
+    put32(dxil, 0x106);
+    put32(dxil, 16);
+    put32(dxil, uint32_t(bitcode.size()));
+    dxil.insert(dxil.end(), bitcode.begin(), bitcode.end());
+    uint64_t features = 0;
+    const std::pair<uint64_t, uint64_t> feature_bits[] = {
+        {flags::DOUBLES, 0x1},           {flags::STENCIL_REF, 0x200},       {flags::TYPED_UAV_LOADS, 0x800},
+        {flags::ROVS, 0x1000},           {flags::WAVE_OPS, 0x4000},         {flags::INT64, 0x8000},
+        {flags::BARYCENTRICS, 0x2'0000}, {flags::RESOURCE_HEAP, 0x200'0000}, {flags::SAMPLER_HEAP, 0x400'0000},
+        {flags::ATOMIC_TYPED64, 0x40'0000}, {flags::ATOMIC_HEAP64, 0x1000'0000},
+        {flags::RAYTRACING_TIER_1_1, 0x10'0000},
+    };
+    for (const auto& [flag, bit] : feature_bits)
+        if (flags & flag) features |= bit;
+    std::vector<uint8_t> sfi0(8);
+    for (int k = 0; k < 8; ++k) sfi0[k] = uint8_t(features >> (8 * k));
+    const std::vector<uint8_t> isg1 = signature(inputs, true);
+    const std::vector<uint8_t> osg1 = signature(outputs, false);
+    bool flag;
+    if (pixel)
+        flag = std::any_of(outputs.begin(), outputs.end(), [](const SigElement& o) { return o.kind >= 17 && o.kind <= 19; });
+    else
+        flag = std::any_of(outputs.begin(), outputs.end(), [](const SigElement& o) { return o.kind == 3; });
+    Psv pv;
+    pv.stage = uint8_t(kind);
+    pv.flag = flag && !threads;
+    pv.inputs = &inputs;
+    pv.outputs = &outputs;
+    pv.prims = &prims;
+    if (mesh) pv.mesh = std::pair{*mesh, lds_dwords * 4};
+    if (geometry) pv.geometry = geometry->max_vertices;
+    pv.bindings = &bindings;
+    pv.threads = host_threads().value_or(std::array<uint32_t, 3>{});
+    pv.wave_size = wave_size;
+    const std::vector<uint8_t> psv0 = psv(pv);
+    const std::vector<uint8_t> hash0(20, 0);
+    const std::vector<uint8_t> psg1 = signature(prims, false);
+    std::vector<Part> parts{{{'S', 'F', 'I', '0'}, &sfi0}, {{'I', 'S', 'G', '1'}, &isg1}, {{'O', 'S', 'G', '1'}, &osg1}};
+    if (mesh) parts.push_back({{'P', 'S', 'G', '1'}, &psg1});
+    parts.push_back({{'P', 'S', 'V', '0'}, &psv0});
+    parts.push_back({{'H', 'A', 'S', 'H'}, &hash0});
+    parts.push_back({{'D', 'X', 'I', 'L'}, &dxil});
+    return build(parts);
+}
+
+}  // namespace vicious::shader::emit

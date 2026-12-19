@@ -1,0 +1,50 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "cl"
+      }
+    },
+    {
+      "name": "diag",
+      "inherits": "base",
+      "displayName": "diag: optimized, with the diagnostics feature",
+      "cacheVariables": {
+        "VICIOUS_FEATURES": "diagnostics"
+      }
+    },
+    {
+      "name": "release",
+      "inherits": "base",
+      "displayName": "release",
+      "cacheVariables": {
+        "VICIOUS_FEATURES": ""
+      }
+    },
+    {
+      "name": "tracy",
+      "inherits": "base",
+      "displayName": "tracy: release with the Tracy client",
+      "cacheVariables": {
+        "VICIOUS_FEATURES": "tracy"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "diag", "configurePreset": "diag" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "tracy", "configurePreset": "tracy" }
+  ],
+  "testPresets": [
+    { "name": "diag", "configurePreset": "diag", "output": { "outputOnFailure": true } },
+    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
+    { "name": "tracy", "configurePreset": "tracy", "output": { "outputOnFailure": true } }
+  ]
+}
