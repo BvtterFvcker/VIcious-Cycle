@@ -758,8 +758,22 @@ function Show-Render {
     $exe = Join-Path $root "build\$(Get-Pick $ui.CmbBuild)\vicious.exe"
     $ui.TxtVersion.Text = if (Test-Path -LiteralPath $exe) { 'build ' + (Get-Item -LiteralPath $exe).LastWriteTime.ToString('MM-dd HH:mm') } else { 'not built' }
 }
+# Depth of field starts off on every preset. Picks saved before that hold the older default: both Xboxes'
+# are put to off once, so a player who turns it on keeps it.
+function Update-DofDefault {
+    if ((Get-LauncherSetting 'dof_off') -eq 'done') { return }
+    foreach ($f in 'last-run.ini', 'profiles.ini') {
+        $path = Join-Path $here $f
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        $lines = @(Get-Content -LiteralPath $path)
+        $new = @($lines | ForEach-Object { $_ -replace '^(\s*(?:pick\.)?depth_of_field\s*=\s*)on\s*$', '${1}off' })
+        if (($new -join "`n") -ne ($lines -join "`n")) { Set-Content -LiteralPath $path -Encoding ascii -Value $new }
+    }
+    Set-LauncherSetting 'dof_off' 'done'
+}
 function Load-Picks {
     $state.loading = $true
+    Update-DofDefault
     $p = Get-Picks
     $state.console = $p.console
     Show-Console
@@ -941,7 +955,7 @@ Resolution and DLSS stay as you set them. Tick Custom to set every graphics sett
 }
 $helpMeta = @{
     QPreset = 'High'; QRes = '1920x1080'; QCap = 'Unlimited'; QVsync = 'Off'; ChkLogo = 'On'; QUp = 'On'; QMode = 'Quality'
-    QModel = 'K'; QFgCam = 'On'; QReflex = 'On'; QDlss5 = 'Off'; QRt = 'On'; QDof = 'On'; QAo = 'Screen-space'; QPanel = 'Off'
+    QModel = 'K'; QFgCam = 'On'; QReflex = 'On'; QDlss5 = 'Off'; QRt = 'On'; QDof = 'Off'; QAo = 'Screen-space'; QPanel = 'Off'
     QVram = "Windows' figure"; ChkCrash = 'On'; ChkKeyboard = 'On'; ChkCustom = 'Off'; QLook = '100%'
     QRead = [string](@($ui.CmbRead.Items | Where-Object { $_.Tag -eq $readDefault })[0].Content)
 }
@@ -1308,7 +1322,7 @@ function Reset-CustomPicks {
     $changed = $false
     $was = $state.loading
     $state.loading = $true
-    foreach ($pair in @($ui.CmbDof, 'on'), @($ui.CmbAo, 'game')) {
+    foreach ($pair in @($ui.CmbDof, 'off'), @($ui.CmbAo, 'game')) {
         $v = Get-Pick $pair[0]
         if ($v -and $v -ne $pair[1]) { Select-Pick $pair[0] $pair[1]; $changed = $true }
     }
@@ -1498,7 +1512,7 @@ function Reset-Tab([string]$panelName) {
     switch ($panelName) {
         'PanDisplay' { Select-Pick $ui.CmbRes '1920x1080'; Select-Pick $ui.CmbCap 'off'; Select-Pick $ui.CmbVsync 'off'; $ui.ChkLogo.IsChecked = $true }
         'PanDlss' { Select-Pick $ui.CmbUp 'dlss'; Select-Pick $ui.CmbMode 'quality'; Select-Pick $ui.CmbReflex 'on'; Select-Pick $ui.CmbFgCam 'on'; $state.dlss5 = 'off' }
-        'PanGraphics' { Select-Pick $ui.CmbDof 'on'; Select-Pick $ui.CmbAo 'game'; if ((Get-GameOption 'graphics' 'default') -ne 'default') { Set-GameOption 'graphics' 'default' } }
+        'PanGraphics' { Select-Pick $ui.CmbDof 'off'; Select-Pick $ui.CmbAo 'game'; if ((Get-GameOption 'graphics' 'default') -ne 'default') { Set-GameOption 'graphics' 'default' } }
         'PanControls' { Reset-Controls }
         'PanPerformance' { $ui.ChkCrash.IsChecked = $true; Select-Pick $ui.CmbPanel 'off'; Select-Pick $ui.CmbVram $vramList[0]; Select-Pick $ui.CmbRead $readDefault }
     }
@@ -1629,7 +1643,7 @@ function Restore-Profile([string]$c) {
         foreach ($k in @($p.Keys)) { if ($k -match '^setting\.(\w+)\.(\w+)$') { $write[$Matches[2]] = @($p[$k], $Matches[1]) } }
     } else {
         Select-Pick $ui.CmbRt 'full'
-        Select-Pick $ui.CmbDof 'on'
+        Select-Pick $ui.CmbDof 'off'
         Select-Pick $ui.CmbAo 'game'
         $quality = 'high'
         $graphics = 'default'

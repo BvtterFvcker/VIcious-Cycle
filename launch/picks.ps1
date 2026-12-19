@@ -121,7 +121,7 @@ function Get-Picks {
     $p.resolution = if ($lastOk) { $last['resolution'] } else { '1920x1080' }
     $p.upscaler = if ($lastOk) { $last['upscaler'] } else { 'dlss' }
     $p.upscaler_mode = if ($lastOk -and $last['upscaler_mode'] -in $modeList) { $last['upscaler_mode'] } else { 'quality' }
-    $p.depth_of_field = if ($last['depth_of_field'] -eq 'off') { 'off' } else { 'on' }
+    $p.depth_of_field = if ($last['depth_of_field'] -eq 'on') { 'on' } else { 'off' }
     $p.ambient_occlusion = if ($last['ambient_occlusion'] -eq 'rt') { 'rt' } else { 'game' }
     $p.video_memory = $lastVram
     $p.read_ahead = $lastRead

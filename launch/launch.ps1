@@ -96,7 +96,7 @@ $fgCam = $lastFgCam
 if ($lastOk -and $pick -eq 0) {
     $build = $last['build']; $console = $last['console']; $size = $last['resolution']
     $upscaler = $last['upscaler']; $upscalerMode = $last['upscaler_mode']
-    $dof = if ($last['depth_of_field'] -eq 'off') { 'off' } else { 'on' }
+    $dof = if ($last['depth_of_field'] -eq 'on') { 'on' } else { 'off' }
     $ao = if ($last['ambient_occlusion'] -eq 'rt') { 'rt' } else { 'game' }
     $vram = $lastVram
     $read = $lastRead
@@ -116,7 +116,7 @@ if ($lastOk -and $pick -eq 0) {
     }
     $model = $lastModel
     if ($upscaler -ne 'off') { $model = $modelList[(Read-Choice 'Which DLSS model?' @('K (the lighter one)', 'L', 'M') 1)] }
-    $dof = @('on', 'off')[(Read-Choice 'Depth of field (DoF)? (off: about 2 fps faster, the distance stays sharp)' @("On (the game's own)", 'Off (+2 fps)') 1 -OffLast)]
+    $dof = @('on', 'off')[(Read-Choice 'Depth of field (DoF)? (off: about 2 fps faster, the distance stays sharp)' @("On (the game's own)", 'Off (+2 fps)') 2 -OffLast)]
     $ao = @('game', 'rt')[(Read-Choice 'Ambient occlusion? (ray-traced: rays through the ray-tracing scene, slower)' @("The game's own (screen-space)", 'Ray-traced') 1)]
     $vramItems = @($vramList | ForEach-Object {
         if ($_ -eq 'windows') { 'No cap' }
