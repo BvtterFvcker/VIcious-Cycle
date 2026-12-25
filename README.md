@@ -21,7 +21,7 @@ You need Windows 10 or 11, 64-bit.
 
 ### The full release
 
-1. Download `VIcious-Cycle-12-25.zip` from the [releases page](https://github.com/BvtterFvcker/VIcious-Cycle/releases/latest).
+1. Download `VIcious-Cycle-v2.0.zip` from the [releases page](https://github.com/BvtterFvcker/VIcious-Cycle/releases/latest).
 2. Unpack it anywhere.
 3. Double-click `VIcious Cycle.cmd`.
 
