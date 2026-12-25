@@ -12,7 +12,7 @@ namespace vicious::shader::emit::by_hash {
 
 // The replacement of CS_DefragHeap_ComputeRelocations' scan (0xcc..0x5dc), for the two
 // builds of the program in the code table: see the comment of the first.
-const std::vector<uint32_t>& defrag_scan() {
+static const std::vector<uint32_t>& defrag_scan() {
     static const std::vector<uint32_t> table = {
             // v24 = capacity, v25 = tag size, v4 = unit shift (read at 0xbc-0xc4)
             0xBF8C'C07F, // 0cc s_waitcnt 0xc07f
@@ -919,64 +919,6 @@ const std::vector<Code>& code_table() {
                 // 768 s_nop 0; 76c v_add_nc_u32 v5, s3, v5: the lane's own slot
             },
         },
-        // TV_GenerateTiles (1aa247ed3653b616), the water's tile list: a wave64 program run as
-        // wave32 hands out list slots by electing one lane per wave (v_cmpx), adding the
-        // wave's popcount with one returning atomic and spreading the base with
-        // v_readfirstlane + v_mbcnt. Split across two host waves the slots overlap, which
-        // shows as black blocks in the water reflection. Here every lane adds 1 itself:
-        // v_cmpx -> s_nop, s_bcnt1 -> s_mov 1, v_mbcnt_lo -> v_mov 0, readfirstlane ->
-        // s_mov 0 and v_mbcnt_hi -> v_mov of the atomic's own result, so base + 0 is the
-        // lane's slot. Two sites: the tile list (offset 0) and the second list (0x20).
-        Code{
-            .len = 2112,
-            .fnv = 0x377a8d974fb8631f,
-            .from = 0x6c8,
-            .to = 0x704,
-            .every_host = false,
-            .words = {
-                0xbf800000, // 6c8 s_nop (patched)
-                0xbf880005, // 6cc s_cbranch_execz
-                0xbe820381, // 6d0 s_mov_b32 (patched)
-                0x7e0a0202, // 6d4 v_mov_b32
-                0xbf800000, // 6d8 s_nop
-                0xe0c84000, // 6dc buffer_atomic_add
-                0x80090500, // 6e0 
-                0xbefe040c, // 6e4 s_mov_b64
-                0x7e0c0280, // 6e8 v_mov_b32 (patched)
-                0xbf800000, // 6ec s_nop (patched)
-                0xbf8c3f70, // 6f0 s_waitcnt
-                0xbe820380, // 6f4 s_mov_b32 (patched)
-                0x7e0a0305, // 6f8 v_mov_b32 (patched)
-                0xbf800000, // 6fc s_nop (patched)
-                0x4a0a0a02, // 700 v_add_nc_u32
-            },
-        },
-        Code{
-            .len = 2112,
-            .fnv = 0x377a8d974fb8631f,
-            .from = 0x72c,
-            .to = 0x770,
-            .every_host = false,
-            .words = {
-                0xbf800000, // 72c s_nop (patched)
-                0xbf880005, // 730 s_cbranch_execz
-                0xbe820381, // 734 s_mov_b32 (patched)
-                0x7e0a0202, // 738 v_mov_b32
-                0xbf800000, // 73c s_nop
-                0xe0c84020, // 740 buffer_atomic_add
-                0x80090500, // 744 
-                0xbefe040c, // 748 s_mov_b64
-                0xf420008e, // 74c s_buffer_load_dword
-                0xfa0000bc, // 750 
-                0x7e0c0280, // 754 v_mov_b32 (patched)
-                0xbf800000, // 758 s_nop (patched)
-                0xbf8c3f70, // 75c s_waitcnt
-                0xbe830380, // 760 s_mov_b32 (patched)
-                0x7e0a0305, // 764 v_mov_b32 (patched)
-                0xbf800000, // 768 s_nop (patched)
-                0x4a0a0a03, // 76c v_add_nc_u32
-            },
-        },
         // CS_GenerateRayCoords (022eb4531da1421b) emits a 2x2 block of fog reconstruction tiles
         // per group; the last group can reach one tile past the visible grid on either axis, and
         // that padding took slots from the compacted lists. Only tiles inside the list's own
@@ -1184,65 +1126,18 @@ const std::vector<Code>& code_table() {
     return table;
 }
 
-// VICIOUS_NO_VIGNETTE=1: entries of the code table's kind that leave out the
-// title's vignette (the darkening toward the screen's edges).
-//
-// The title's vignette, in the twelve builds of its final composite pixel program (source
-// 97148495: PS_Composite and its NMB, Noise, DM and MaskedLUTs variants). Each builds a mask
-// from the screen position (attribute 0): `uv` less a centre (constants 0x250), turned and
-// scaled (0x270), its squared length less a radius, a falloff `1 - exp(-10 x)`; times a
-// strength (0x26c, the fourth of the four dwords loaded from 0x260 into s[8:11]). Then, where
-// `s_cmp_eq_u32 s11, 0` does not skip it, the colour is drawn toward itself times the tint
-// s8..s10 by the mask: `c += (tint * c - c) * mask`, the darkening toward the edges.
-//
-// The entry makes that compare `s_cmp_eq_u32 0, 0`: SCC is 1 and the branch after it always
-// skips the tint, the path the title itself takes with a strength of 0. Nothing else reads
-// the mask. Left as they are: the same mask's earlier blend toward another image (its own
-// compare of the 0x26c dword), the separate radial overlay (constants 0x210..0x230), grain,
-// LUTs and the rest of the program.
-const std::vector<Code>& no_vignette_table() {
-    // `s_cmp_eq_u32 0, 0`.
-    static const std::vector<uint32_t> ALWAYS = {0xBF06'8080};
-    static const std::vector<Code> table = {
-        // PS_Composite, 7c649c422f6208e4: s_cmp_eq_u32 s11, 0 at 0x8f0.
-        Code{ .len = 5888, .fnv = 0x87a3'6d85'8d6f'0e95, .from = 0x8f0, .to = 0x8f4, .every_host = true, .words = ALWAYS },
-        // PS_CompositeDM, bfd618d6a92d6fbd: s_cmp_eq_u32 s11, 0 at 0x900.
-        Code{ .len = 5888, .fnv = 0x92cc'9787'45d9'ff21, .from = 0x900, .to = 0x904, .every_host = true, .words = ALWAYS },
-        // PS_CompositeNMB, 6318f669e4f17d65: s_cmp_eq_u32 s11, 0 at 0x938.
-        Code{ .len = 5952, .fnv = 0xd615'4469'48ff'59d1, .from = 0x938, .to = 0x93c, .every_host = true, .words = ALWAYS },
-        // PS_CompositeNMBDM, 04162eaed327d750: s_cmp_eq_u32 s11, 0 at 0x950.
-        Code{ .len = 5952, .fnv = 0x5d31'187e'e21e'0397, .from = 0x950, .to = 0x954, .every_host = true, .words = ALWAYS },
-        // PS_CompositeNoise, 21da915f3071c7a5: s_cmp_eq_u32 s11, 0 at 0x93c.
-        Code{ .len = 7296, .fnv = 0x647f'88fb'e0eb'82e7, .from = 0x93c, .to = 0x940, .every_host = true, .words = ALWAYS },
-        // PS_CompositeNoiseDM, 0d516ef9c316e80e: s_cmp_eq_u32 s11, 0 at 0x970.
-        Code{ .len = 7360, .fnv = 0x33ee'0c14'5610'ff30, .from = 0x970, .to = 0x974, .every_host = true, .words = ALWAYS },
-        // PS_CompositeNMBNoise, 5970ee6dbc47ec61: s_cmp_eq_u32 s11, 0 at 0x984.
-        Code{ .len = 7360, .fnv = 0x832f'8a4f'aac4'f4bf, .from = 0x984, .to = 0x988, .every_host = true, .words = ALWAYS },
-        // PS_CompositeNMBNoiseDM, edc1d860ca8cdb6f: s_cmp_eq_u32 s11, 0 at 0x9c0.
-        Code{ .len = 7424, .fnv = 0xdb43'9906'ab2e'fc9e, .from = 0x9c0, .to = 0x9c4, .every_host = true, .words = ALWAYS },
-        // PS_CompositeMaskedLUTs, be9c4e3519c1360a: s_cmp_eq_u32 s11, 0 at 0x93c.
-        Code{ .len = 8768, .fnv = 0x4948'6e8e'ead0'229b, .from = 0x93c, .to = 0x940, .every_host = true, .words = ALWAYS },
-        // PS_CompositeDMMaskedLUTs, 7e423c68e6346a24: s_cmp_eq_u32 s11, 0 at 0x970.
-        Code{ .len = 8832, .fnv = 0x39bc'c800'033a'8770, .from = 0x970, .to = 0x974, .every_host = true, .words = ALWAYS },
-        // PS_CompositeNMBMaskedLUTs, 31d25b75128c30a0: s_cmp_eq_u32 s11, 0 at 0x984.
-        Code{ .len = 8832, .fnv = 0x4d6c'466f'1806'0f0a, .from = 0x984, .to = 0x988, .every_host = true, .words = ALWAYS },
-        // PS_CompositeNMBDMMaskedLUTs, 7a5b7c591df68abf: s_cmp_eq_u32 s11, 0 at 0x9c0.
-        Code{ .len = 8896, .fnv = 0x6946'e105'aa2f'10b3, .from = 0x9c0, .to = 0x9c4, .every_host = true, .words = ALWAYS },
-    };
-    return table;
-}
-
 // The shadow-mask atlas of the ray-traced local shadows (8x8 tiles of bytes).
 // The tiled lighting reads it as a plain visibility, byte / 255; the passes
 // that make it store `min(class, 3) << 6 | round(63 sqrt(v))`. A fully
 // shadowed pixel (class 3, value 0: 0xC0) is then lit at 192/255 and a lit
 // one of class 0 at 63/255, so tiles with an atlas block lose their shadow
 // or darken: the 16x16 pixel blocks around local lights. In the layout
-// below, `round(63 sqrt(v)) << 2 | class`, the lighting reads a byte within
-// 3/255 of sqrt(v). These are the two translated programs that store into
-// the atlas, each `round(63 sqrt(v))` with class 0; it becomes that value
-// << 2. (The replacement passes of the same path, our own compiled shaders,
-// are not changed here.)
+// below, `round(63 v) << 2 | class`, the lighting reads a byte within 3/255
+// of v, the visibility itself (no square root). These are the two translated
+// programs that store into the atlas, each `round(63 sqrt(v))` with class 0:
+// the square root becomes a move and the value is shifted up by 2. The
+// replacement passes and denoisers of the same path read and write the same
+// layout.
 const std::vector<Code>& atlas_layout_table() {
     static const std::vector<Code> table = {
         // CS_TraceShadowRays_ScreenSpaceOnlyFullRes, eb9a057a81d18c42. It stores v[5:8] into
@@ -1253,6 +1148,10 @@ const std::vector<Code>& atlas_layout_table() {
         // same exec, the second goes, and its one read (s_mov_b64 exec, s[6:7] at 0x6318)
         // reads s[36:37], which nothing writes after 0x60d8. Every path to the stores runs
         // 0x60d8..0x60f0, and nothing branches into it.
+        Code{ .len = 29632, .fnv = 0x40c3'10aa'bce1'82f4, .from = 0x60d0, .to = 0x60d4, .every_host = true,
+              .words = {
+                  0x7E0A'0305,  // 60d0 v_mov_b32 v5, v5 (the title's v_sqrt_f32 v5, v5): v, not its root
+              } },
         Code{ .len = 29632, .fnv = 0x40c3'10aa'bce1'82f4, .from = 0x60d8, .to = 0x60f0, .every_host = true,
               .words = {
                   0xBEA4'047E,  // 60d8 s_mov_b64 s[36:37], exec (the title's)
@@ -1279,6 +1178,14 @@ const std::vector<Code>& atlas_layout_table() {
         // exec_lo), so s39 = s80 & exec_lo, and SCC is the same; s0 is read nowhere else before
         // it is written again (nothing branches into 0x6cd4..0x6cf0), so the two s_and_b32
         // become one.
+        Code{ .len = 32896, .fnv = 0x342a'9848'c7dc'1377, .from = 0x6ccc, .to = 0x6cd0, .every_host = true,
+              .words = {
+                  0x7E12'0309,  // 6ccc v_mov_b32 v9, v9 (the title's v_sqrt_f32 v9, v9): v, not its root
+              } },
+        Code{ .len = 32896, .fnv = 0x342a'9848'c7dc'1377, .from = 0x6f50, .to = 0x6f54, .every_host = true,
+              .words = {
+                  0x7E0C'0307,  // 6f50 v_mov_b32 v6, v7 (the title's v_sqrt_f32 v6, v7): the other pixel's v
+              } },
         Code{ .len = 32896, .fnv = 0x342a'9848'c7dc'1377, .from = 0x6cd4, .to = 0x6cf0, .every_host = true,
               .words = {
                   0x8727'7E50,  // 6cd4 s_and_b32 s39, s80, exec_lo (0x6cd4 and 0x6cdc)
@@ -1318,6 +1225,226 @@ const std::vector<Code>& water_resolve_table() {
               .words = {
                   0x3402'1660,  // 1d0 v_lshlrev_b32 v1, s96, v11 (was 1): y
                   0x3400'1460,  // 1d4 v_lshlrev_b32 v0, s96, v10 (was 1): x
+              } },
+    };
+    return table;
+}
+
+// The screen probes of global illumination ultra: one on every 8 x 8 pixels, a level the console
+// never runs. CS_ScreenProbes_ActivateProbes and CS_ScreenProbes_ActivateRays read maps made for
+// blocks of 16 x 16 pixels (each block's nearest and farthest pixel, and their depths) by the
+// number of the probe's cell, which is the block's number at 16 pixels only. At 8 the cells took
+// other places' pixels and depths, probes lay outside of their cells, and a tile held up to 382
+// probes where its part of the ray list has room for the rays of 256: rays were written over each
+// other or never traced, and their results were what the memory held before. Here the maps are
+// read by the block the cell is in, and a probe takes the block's pixel only where it is its own
+// cell's; every probe then has its rays. Cells of 16 and 32 pixels keep every value the title's
+// code gives them. Neither program has room for it: each gets a stretch behind its end, reached
+// and left by the far jump the title's compiler writes, in registers nothing there holds.
+// The reflections' temporal resolve (TemporalResolve2, 71883e40620a567a) with its tile of the
+// source made 16x16 (VICIOUS_GI_TILE). Its group fills an 8x8 tile around its 8x8 block of
+// pixels, from block / ratio - 2 (ratio: the source's scale to the target), each entry in group
+// memory: dword 0 a flag, then the texels' packed coordinates (dwords 1..64) and colours (three
+// dwords each, 65..256), column-major. At ratio 2 (low to high global illumination) a block and
+// its 5x5 taps stay inside it. At ratio 1 (global illumination ultra) they reach columns and rows
+// 2..11: pixels 6 and 7 of each block read dwords 257 and up, which nothing writes, and take
+// whatever group memory held there (dashes swimming on reflective cars, columns 6-7 of every 8).
+// Here entry i is column i & 15, row i >> 4, at index column * 16 + row, filled in four rounds
+// of the group's 64 threads (the loop's leaving test i + 64 < 64 becomes i >= 192); the reads
+// index the same way. Colours sit at dword 1 + 3i and coordinates at 769 + i, so the immediate
+// offsets still fit: 1,025 dwords (lowering_of gives the program that much group memory). Each
+// entry holds what the title's fill computes for its texel, clamped to the source as the fill
+// clamps: a read inside the old tile gets the same bits as before at every ratio, a read past it
+// the real texel.
+const std::vector<Code>& gi_tile_table() {
+    static const std::vector<Code> table = {
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x2a8, .to = 0x2ac, .every_host = true,
+              .words = { 0x36160e8f } },  // 0x2a8: v_and_b32 v11, 7 -> 15, v7: the entry's column (was 0x36160e87)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x2ac, .to = 0x2b0, .every_host = true,
+              .words = { 0x2c180e84 } },  // 0x2ac: v_lshrrev_b32 v12, 3 -> 4, v7: its row (was 0x2c180e83)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x3ac, .to = 0x3b0, .every_host = true,
+              .words = { 0x0431090b } },  // 0x3ac: v_lshl_add_u32 v11, v11, 3 -> 4, v12: its index, column * 16 + row (was 0x0431070b)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x468, .to = 0x46c, .every_host = true,
+              .words = { 0xd8380201 } },  // 0x468: ds_write2_b32 colours offset0:65 offset1:66 -> 1, 2 (was 0xd8384241)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x470, .to = 0x474, .every_host = true,
+              .words = { 0xd834000c } },  // 0x470: ds_write_b32 colour offset:268 -> 12 (bytes) (was 0xd834010c)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x478, .to = 0x47c, .every_host = true,
+              .words = { 0xd8340c04 } },  // 0x478: ds_write_b32 coordinates offset:4 -> 3076 (bytes) (was 0xd8340004)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x480, .to = 0x484, .every_host = true,
+              .words = { 0x7da20eff } },  // 0x480: v_cmpx_gt_u32 lit, v7 -> v_cmpx_lt_u32 lit, v7: the lanes leaving (was 0x7da80eff)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x484, .to = 0x488, .every_host = true,
+              .words = { 0x000000bf } },  // 0x484: literal 0xffffffc0 -> 191: past the fourth round (was 0xffffffc0)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x66c, .to = 0x670, .every_host = true,
+              .words = { 0x042d090c } },  // 0x66c: v_lshl_add_u32 v6, v12, 3 -> 4, v11: the centre's index (was 0x042d070c)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x7ec, .to = 0x7f0, .every_host = true,
+              .words = { 0x0212180c } },  // 0x7ec: v_add_lshl_u32 v39, s12, v12, 3 -> 4: the taps' column (was 0x020e180c)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x67c, .to = 0x680, .every_host = true,
+              .words = { 0xd8dc0201 } },  // 0x67c: ds_read2_b32 colours offset0:65 offset1:66 -> 1, 2 (was 0xd8dc4241)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x808, .to = 0x80c, .every_host = true,
+              .words = { 0xd8dc0201 } },  // 0x808 (was 0xd8dc4241)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x8e8, .to = 0x8ec, .every_host = true,
+              .words = { 0xd8dc0201 } },  // 0x8e8 (was 0xd8dc4241)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x9b4, .to = 0x9b8, .every_host = true,
+              .words = { 0xd8dc0201 } },  // 0x9b4 (was 0xd8dc4241)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xa84, .to = 0xa88, .every_host = true,
+              .words = { 0xd8dc0201 } },  // 0xa84 (was 0xd8dc4241)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xb54, .to = 0xb58, .every_host = true,
+              .words = { 0xd8dc0201 } },  // 0xb54 (was 0xd8dc4241)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x684, .to = 0x688, .every_host = true,
+              .words = { 0xd8d8000c } },  // 0x684: ds_read_b32 colour offset:268 -> 12 (was 0xd8d8010c)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x810, .to = 0x814, .every_host = true,
+              .words = { 0xd8d8000c } },  // 0x810 (was 0xd8d8010c)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x8f0, .to = 0x8f4, .every_host = true,
+              .words = { 0xd8d8000c } },  // 0x8f0 (was 0xd8d8010c)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x9bc, .to = 0x9c0, .every_host = true,
+              .words = { 0xd8d8000c } },  // 0x9bc (was 0xd8d8010c)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xa8c, .to = 0xa90, .every_host = true,
+              .words = { 0xd8d8000c } },  // 0xa8c (was 0xd8d8010c)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xb5c, .to = 0xb60, .every_host = true,
+              .words = { 0xd8d8000c } },  // 0xb5c (was 0xd8d8010c)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x868, .to = 0x86c, .every_host = true,
+              .words = { 0xd8d80c04 } },  // 0x868: ds_read_b32 coordinates offset:4 -> 3076 (was 0xd8d80004)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x938, .to = 0x93c, .every_host = true,
+              .words = { 0xd8d80c04 } },  // 0x938 (was 0xd8d80004)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xa08, .to = 0xa0c, .every_host = true,
+              .words = { 0xd8d80c04 } },  // 0xa08 (was 0xd8d80004)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xad8, .to = 0xadc, .every_host = true,
+              .words = { 0xd8d80c04 } },  // 0xad8 (was 0xd8d80004)
+        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xba4, .to = 0xba8, .every_host = true,
+              .words = { 0xd8d80c04 } },  // 0xba4 (was 0xd8d80004)
+    };
+    return table;
+}
+
+// CS_RTConstantCostShadowsTileClassificationNormalCones: which of a 16x16 tile's local lights get
+// shadow rays, and how many. Its first loop weighs the lights of the tile's masks, its second gives
+// each its rays by its share of their sum. The weights are halves in v23..v30: room for 16 lights,
+// and the lights past the 16th are dropped from both loops, so under many lamps, or where a tile
+// holds a near and a far surface and the lights of both, a lamp's shadow stops at the tile's edge.
+// Here a weight is a dword of group memory, lane + 64 * its number, 48 to a lane. The queues the
+// second loop appends to hold 48 lights' records for every tile, so none can overflow. A lane
+// reads what it wrote itself alone: nothing to wait for. The sum stays in v41 as it was.
+const std::vector<Code>& tile_lights_table() {
+    static const std::vector<Code> table = {
+        Code{ .len = 12544, .fnv = 0xb65c'23c4'01d0'60aa, .from = 0xbb8, .to = 0xbbc, .every_host = true,
+              .words = { 0x0002'68B0 } },  // 0xbb4: v_cmp_gt_i32 s[8:9], 16 -> 48, v52
+        Code{ .len = 12544, .fnv = 0xb65c'23c4'01d0'60aa, .from = 0x21fc, .to = 0x2344, .every_host = true,
+              .words = {
+                  0xD765'0056, 0x0001'00C1, // v_mbcnt_lo_u32_b32 v86, -1, 0
+                  0xD766'0056, 0x0002'ACC1, // v_mbcnt_hi_u32_b32 v86, -1, v86: the lane
+                  0xD76F'0056, 0x0559'0D34, // v_lshl_or_b32 v86, v52, 6, v86
+                  0x34AC'AC82,              // v_lshlrev_b32 v86, 2, v86
+                  0xD834'0000, 0x0000'5156, // ds_write_b32 [v86], v81: the weight
+                  0x7E68'0354,              // v_mov_b32 v52, v84: the next number
+              } },  // (was: the half v52 names of v23..v30 replaced)
+        Code{ .len = 12544, .fnv = 0xb65c'23c4'01d0'60aa, .from = 0x2560, .to = 0x2564, .every_host = true,
+              .words = { 0x0002'4CB0 } },  // 0x255c: v_cmp_gt_i32 s[2:3], 16 -> 48, v38
+        Code{ .len = 12544, .fnv = 0xb65c'23c4'01d0'60aa, .from = 0x25cc, .to = 0x26d8, .every_host = true,
+              .words = {
+                  0xD765'002A, 0x0001'00C1, // v_mbcnt_lo_u32_b32 v42, -1, 0
+                  0xD766'002A, 0x0002'54C1, // v_mbcnt_hi_u32_b32 v42, -1, v42
+                  0xD76F'002A, 0x04A9'0D26, // v_lshl_or_b32 v42, v38, 6, v42
+                  0x3454'5482,              // v_lshlrev_b32 v42, 2, v42
+                  0xD8D8'0000, 0x2A00'002A, // ds_read_b32 v42, [v42]
+                  0xBF8C'C07F,              // s_waitcnt lgkmcnt(0)
+                  0x4A4C'4C81,              // v_add_nc_u32 v38, 1, v38: the next number
+              } },  // (was: the half v38 names of v23..v30)
+    };
+    return table;
+}
+
+const std::vector<Code>& gi_ultra_probes_table() {
+    static const std::vector<Code> table = {
+        // CS_ScreenProbes_ActivateProbes: to the stretch behind its end.
+        Code{ .len = 488960, .fnv = 0xcd23'0f7c'c5d9'725e, .from = 0x2f8, .to = 0x34c, .every_host = true,
+              .words = {
+                  0xBEB0'1F00, // 2f8 s_getpc_b64 s[48:49]
+                  0x8030'FF30, 0x0007'7304, // 2fc s_add_u32 s48, s48, 0x77304: to 0x77600
+                  0x8231'8031, // 304 s_addc_u32 s49, s49, 0
+                  0xBE80'2030, // 308 s_setpc_b64 s[48:49]
+              } },
+        // The nearest and the farthest pixel's depth, read by the block.
+        Code{ .len = 488960, .fnv = 0xcd23'0f7c'c5d9'725e, .from = 0x5c0, .to = 0x5c8, .every_host = true,
+              .words = {
+                  0xF000'1108, 0x0006'0A1A, // 5c0 image_load v10, v[26:27] (v[0:1]), s[24:31]
+              } },
+        Code{ .len = 488960, .fnv = 0xcd23'0f7c'c5d9'725e, .from = 0x5dc, .to = 0x5e4, .every_host = true,
+              .words = {
+                  0xF000'1108, 0x0008'0B1A, // 5dc image_load v11, v[26:27] (v[0:1]), s[32:39]
+              } },
+        // Whether that depth is missing in the cell: never where the pixel is another cell's.
+        Code{ .len = 488960, .fnv = 0xcd23'0f7c'c5d9'725e, .from = 0x65c, .to = 0x664, .every_host = true,
+              .words = {
+                  0x021A'3880, // 65c v_cndmask_b32 v13, 0, v28 (1), vcc
+              } },
+        Code{ .len = 488960, .fnv = 0xcd23'0f7c'c5d9'725e, .from = 0x66c, .to = 0x674, .every_host = true,
+              .words = {
+                  0x021C'3A80, // 66c v_cndmask_b32 v14, 0, v29 (1), vcc
+              } },
+        // Behind the end: v26, v27 the block; v28, v29 whether the block's two pixels are the cell's; their places folded into it.
+        Code{ .len = 488960, .fnv = 0xcd23'0f7c'c5d9'725e, .from = 0x77600, .to = 0x776d4, .every_host = true,
+              .words = {
+                  0xBF06'884A, // 77600 s_cmp_eq_u32 s74, 8
+                  0x852E'8081, // 77604 s_cselect_b32 s46, 1, 0
+                  0x2C34'002E, // 77608 v_lshrrev_b32 v26, s46, v0
+                  0x2C36'022E, // 7760c v_lshrrev_b32 v27, s46, v1
+                  0xF000'1108, 0x0002'0A1A, // 77610 image_load v10, v[26:27] (v[0:1]), s[8:15]
+                  0xF40C'062E, 0xFA00'0060, // 77618 (300) s_load_dwordx8 s[24:31], s[92:93], 0x60
+                  0x7E00'0000, // 77620 (308) v_nop
+                  0xF40C'0202, 0xFA00'0700, // 77624 (30c) s_load_dwordx8 s[8:15], s[4:5], 0x700
+                  0xBF8C'3F71, // 7762c (314) s_waitcnt vmcnt(1)
+                  0x080C'1318, // 77630 (318) v_sub_f32 v6, v24, v9
+                  0x7C1A'1280, // 77634 (31c) v_cmp_neq_f32 vcc, 0, v9
+                  0xBF8C'3F70, // 77638 (320) s_waitcnt vmcnt(0)
+                  0x7E38'0281, // 7763c v_mov_b32 v28, 1
+                  0x7E3A'0281, // 77640 v_mov_b32 v29, 1
+                  0xBF84'0014, // 77644 s_cbranch_scc0 0x77698
+                  0x363C'14FF, 0xF8F8'F8F8, // 77648 v_and_b32 v30, 0xf8f8f8f8, v10: the places' cells, 0 or 8 a byte
+                  0x363E'0081, // 77650 v_and_b32 v31, 1, v0
+                  0x3640'0281, // 77654 v_and_b32 v32, 1, v1
+                  0xD76F'001F, 0x0481'111F, // 77658 v_lshl_or_b32 v31, v31, 8, v32
+                  0x343E'3E83, // 77660 v_lshlrev_b32 v31, 3, v31: this cell's, as the halves have it
+                  0x3640'3CFF, 0x0000'FFFF, // 77664 v_and_b32 v32, 0xffff, v30
+                  0xD4C2'0030, 0x0002'3F20, // 7766c v_cmp_eq_u32 s[48:49], v32, v31
+                  0xD501'001D, 0x00C1'0280, // 77674 v_cndmask_b32 v29, 0, 1, s[48:49]
+                  0x2C40'3C90, // 7767c v_lshrrev_b32 v32, 16, v30
+                  0xD4C2'0030, 0x0002'3F20, // 77680 v_cmp_eq_u32 s[48:49], v32, v31
+                  0xD501'001C, 0x00C1'0280, // 77688 v_cndmask_b32 v28, 0, 1, s[48:49]
+                  0x3614'14FF, 0x0707'0707, // 77690 v_and_b32 v10, 0x07070707, v10
+                  0x4A0E'14F9, 0x0206'060B, // 77698 (324) v_add_nc_u32 v7, v11, v10.BYTE_2
+                  0x4A12'14F9, 0x0006'060B, // 776a0 (32c) v_add_nc_u32 v9, v11, v10.BYTE_0
+                  0x7E0C'5506, // 776a8 (334) v_rcp_f32 v6, v6
+                  0x1018'0C20, // 776ac (338) v_mul_f32 v12, s32, v6
+                  0x4A0C'14F9, 0x0306'0608, // 776b0 (33c) v_add_nc_u32 v6, v8, v10.BYTE_3
+                  0x4A10'14F9, 0x0106'0608, // 776b8 (344) v_add_nc_u32 v8, v8, v10.BYTE_1
+                  0xBEB0'1F00, // 776c0 s_getpc_b64 s[48:49]
+                  0x8030'FF30, 0xFFF8'8C88, // 776c4 s_add_u32 s48, s48, -0x77378: to 0x34c
+                  0x8231'C131, // 776cc s_addc_u32 s49, s49, -1
+                  0xBE80'2030, // 776d0 s_setpc_b64 s[48:49]
+              } },
+        // CS_ScreenProbes_ActivateRays: to the stretch behind its end.
+        Code{ .len = 333760, .fnv = 0x8631'd364'a1b0'2e46, .from = 0xc50, .to = 0xc68, .every_host = true,
+              .words = {
+                  0xBEC6'1F00, // c50 s_getpc_b64 s[70:71]
+                  0x8046'FF46, 0x0005'0B6C, // c54 s_add_u32 s70, s70, 0x50b6c: to 0x517c0
+                  0x8247'8047, // c5c s_addc_u32 s71, s71, 0
+                  0xBE80'2046, // c60 s_setpc_b64 s[70:71]
+              } },
+        // Behind the end: the maps read by the block.
+        Code{ .len = 333760, .fnv = 0x8631'd364'a1b0'2e46, .from = 0x517c0, .to = 0x517fc, .every_host = true,
+              .words = {
+                  0xF40C'0418, 0xFA00'00C0, // 517c0 (c50) s_load_dwordx8 s[16:23], s[48:49], 0xc0
+                  0xF40C'0218, 0xFA00'0100, // 517c8 (c58) s_load_dwordx8 s[8:15], s[48:49], 0x100
+                  0xBF06'881E, // 517d0 s_cmp_eq_u32 s30, 8
+                  0x8536'8081, // 517d4 s_cselect_b32 s54, 1, 0
+                  0x7E0E'023B, // 517d8 (c60) v_mov_b32 v7, s59
+                  0x7E0C'023A, // 517dc (c64) v_mov_b32 v6, s58
+                  0x2C0E'0E36, // 517e0 v_lshrrev_b32 v7, s54, v7
+                  0x2C0C'0C36, // 517e4 v_lshrrev_b32 v6, s54, v6
+                  0xBEC6'1F00, // 517e8 s_getpc_b64 s[70:71]
+                  0x8046'FF46, 0xFFFA'F47C, // 517ec s_add_u32 s70, s70, -0x50b84: to 0xc68
+                  0x8247'C147, // 517f4 s_addc_u32 s71, s71, -1
+                  0xBE80'2046, // 517f8 s_setpc_b64 s[70:71]
               } },
     };
     return table;
@@ -1613,7 +1740,7 @@ const std::vector<std::pair<uint64_t, Rule>>& whole_table() {
         // console wave64 program with first-lane reads (`v_readfirstlane_b32`) under
         // `s_and_saveexec_b64`. Their plain form runs each console wave as two 32-lane host
         // waves, each reading the first lane of its own half. Folded, one host wave is the
-        // console wave. `VICIOUS_WAVE_FOLDED_SKIP=<name part>` gives back the plain form.
+        // console wave.
         {0x9991e29feaa26e3e, Rule::Folded},
         {0x7b2c3c1db2298f44, Rule::Folded},
         {0x1b665832ef2a0ca6, Rule::Folded},
@@ -1685,7 +1812,10 @@ const std::vector<std::pair<uint64_t, Rule>>& whole_table() {
         {0xc07823591d4c66c0, Rule::Folded}, // CS_DenoiseShadowMaskPoissonDiscPacked
         {0xa7ea75e2653e54d1, Rule::Folded}, // CS_DenoiseShadowMaskLDS
         {0x0ea6fac38d096770, Rule::Folded}, // CS_DenoiseShadowMaskLDSPacked
-        {0x2620618869072a85, Rule::Folded}, // CS_RTConstantCostShadowsTileClassificationNormalCones
+        // CS_RTConstantCostShadowsTileClassificationNormalCones (one console wave an 8 x 8 block of
+        // 16 x 16-pixel tiles) decides per tile whether the local shadow is traced or taken flat; as
+        // two host waves each half of the block decided for itself, flat 16-pixel blocks in bands.
+        {0x2620618869072a85, Rule::Folded},
         {0x87bf9e3f2bf2f052, Rule::Folded}, // CS_BatchCullPreSkinnedMeshlets_ParaboloidShadows
         {0xc00c13b91c2a72c5, Rule::Folded}, // CS_BatchCullPreSkinnedMeshlets_ParaboloidShadows_Prev
         // The sun shadow's reveal-tile passes, run when sun shadows are below high: the lanes of a
@@ -1738,10 +1868,10 @@ const std::vector<std::pair<uint64_t, Rule>>& whole_table() {
         // filters. Not every lane reaches them (pixels off the target are masked at 0x164, lanes
         // outside a cascade inside its code), and the console waves of a group branch on them
         // each for itself, so the halves cannot meet at a group barrier either.
-        {0xf133e35efed2a48a, Rule::LanePairs}, // CS_ShadowRenderTiledCascadesAlphaCBPPPC
-        {0x20b78ee12ecdb57d, Rule::LanePairs}, // CS_ShadowRenderTiledCascadesCBPPPC
-        {0xce79e9eba7ae0348, Rule::LanePairs}, // CS_ShadowRenderTiledCascadesPPPC
-        {0xfa0bd10a35bfef3c, Rule::LanePairs}, // CS_ShadowRenderTiledMiscAlphaPPPC
+        {0xf133e35efed2a48a, Rule::CascadePairs}, // CS_ShadowRenderTiledCascadesAlphaCBPPPC
+        {0x20b78ee12ecdb57d, Rule::CascadePairs}, // CS_ShadowRenderTiledCascadesCBPPPC
+        {0xce79e9eba7ae0348, Rule::CascadePairs}, // CS_ShadowRenderTiledCascadesPPPC
+        {0xfa0bd10a35bfef3c, Rule::CascadePairs}, // CS_ShadowRenderTiledMiscAlphaPPPC
         // The same family without the PPPC paths: CascadesAlphaCB (922e1d0ee1e19a85) and CascadesCB
         // (be6ce5d849d51127). Like the four above: 8 x 16 threads (two console waves), each lane
         // two pixels of the tile ([v1,v0] and [v20,v0] in 922e), no LDS, no `s_barrier`, the
@@ -1762,24 +1892,24 @@ const std::vector<std::pair<uint64_t, Rule>>& whole_table() {
         // Their other first-lane reads are of the tile's record (0x58-0x120 in both), of the
         // tile's flag loaded at the tile's scalar coordinates (0xae20-0xae84; 0x8ab8-0x8b1c) and
         // of values made of scalars (0x268, 0x670, 0x3d84; be6c 0x64c, 0x1380, 0x13a4, 0x1de0).
-        {0x922e1d0ee1e19a85, Rule::LanePairs}, // CS_ShadowRenderTiledCascadesAlphaCB
-        {0xbe6ce5d849d51127, Rule::LanePairs}, // CS_ShadowRenderTiledCascadesCB
+        {0x922e1d0ee1e19a85, Rule::CascadePairs}, // CS_ShadowRenderTiledCascadesAlphaCB
+        {0xbe6ce5d849d51127, Rule::CascadePairs}, // CS_ShadowRenderTiledCascadesCB
         // The rest of the family, the sun's (cascades) and the other lights' (misc, hair) masks: the
         // same wave-wide decisions per console wave (`s_bcnt1_i32_b64`, `s_ff1_i32_b64`, `v_mbcnt`,
         // first-lane reads under `s_and_saveexec_b64`). Split in two host waves, each half picks its
         // own filter for its 32 lanes: shimmer on the ground with sun shadows below high and stepped
-        // light shadows. As the six above, every thread carries two console lanes.
-        {0x191ecaed66eea3b1, Rule::LanePairs}, // CS_ShadowRenderTiledCascades
-        {0xab5455fc6abb804f, Rule::LanePairs}, // CS_ShadowRenderTiledCascadesAlpha
-        {0xd7db57731ada919b, Rule::LanePairs}, // CS_ShadowRenderTiledCascadesAlphaPPPC
-        {0x65de113e23fa4fdd, Rule::LanePairs}, // CS_ShadowRenderTiledMisc
-        {0x804b342cb4b9d1e9, Rule::LanePairs}, // CS_ShadowRenderTiledMiscCB
-        {0x466ec41d3f9d24c0, Rule::LanePairs}, // CS_ShadowRenderTiledMiscPPPC
-        {0x31d703207b51549a, Rule::LanePairs}, // CS_ShadowRenderTiledMiscAlpha
-        {0x240cb516c1af0bc3, Rule::LanePairs}, // CS_ShadowRenderTiledMiscHair
-        {0xb4b0427232707598, Rule::LanePairs}, // CS_ShadowRenderTiledMiscHairPPPC
-        {0x1d44a723bdebbf27, Rule::LanePairs}, // CS_ShadowRenderTiledMiscHairAlpha
-        {0xabd7a22106898c66, Rule::LanePairs}, // CS_ShadowRenderTiledMiscHairAlphaPPPC
+        // light shadows. Folded, as the six above come out: one host wave is the console wave.
+        {0x191ecaed66eea3b1, Rule::Folded}, // CS_ShadowRenderTiledCascades
+        {0xab5455fc6abb804f, Rule::Folded}, // CS_ShadowRenderTiledCascadesAlpha
+        {0xd7db57731ada919b, Rule::Folded}, // CS_ShadowRenderTiledCascadesAlphaPPPC
+        {0x65de113e23fa4fdd, Rule::Folded}, // CS_ShadowRenderTiledMisc
+        {0x804b342cb4b9d1e9, Rule::Folded}, // CS_ShadowRenderTiledMiscCB
+        {0x466ec41d3f9d24c0, Rule::Folded}, // CS_ShadowRenderTiledMiscPPPC
+        {0x31d703207b51549a, Rule::Folded}, // CS_ShadowRenderTiledMiscAlpha
+        {0x240cb516c1af0bc3, Rule::Folded}, // CS_ShadowRenderTiledMiscHair
+        {0xb4b0427232707598, Rule::Folded}, // CS_ShadowRenderTiledMiscHairPPPC
+        {0x1d44a723bdebbf27, Rule::Folded}, // CS_ShadowRenderTiledMiscHairAlpha
+        {0xabd7a22106898c66, Rule::Folded}, // CS_ShadowRenderTiledMiscHairAlphaPPPC
         // CS_ProjDecalResolve_Vectorized (64 x 1 x 1: an 8 x 8 pixel tile). 0x398: s80 is the
         // number of lanes inside the target (`s_bcnt1_i32_b64` of EXEC after the bounds test).
         // Each round of the decal loop (0x1c30) takes the lowest decal of every lane's own mask
@@ -1809,15 +1939,6 @@ const std::vector<std::pair<uint64_t, Rule>>& whole_table() {
         // word has that bit or not. A half-wave's OR leaves out the lights only the other half
         // has.
         {0x136986812880cead, Rule::ConsoleBranches},
-        // CS_GenerateShaderBinOffsets (64 x 1 x 1). Thread t holds bin 64 g + t and its two
-        // counts. 0x88, 0x100: their exclusive prefix sums over the 64 lanes (DPP row sums,
-        // `v_permlanex16`, `v_readlane` 31 into lanes 32-63). 0x190-0x3cc: lane 63 alone
-        // (`v_cmpx_eq_u32 exec, 63` of the lane number) adds the wave's totals, its prefix plus
-        // its count, to two counters (`buffer_atomic_add`, 0x224 and 0x33c); 0x3d4 and 0x3f4 give
-        // what the counters held to every lane (`v_readlane_b32 .., 63`), and a bin's offset is
-        // that plus its prefix. A lower half-wave has no lane 63, and an upper one's prefixes and
-        // totals leave out the lower half's counts.
-        {0x8dd8d739047fe557, Rule::ConsoleBranches},
         // CS_GatherDiffusion (4 x 4 x 4, one voxel a lane). As the density program: 0xc5c ORs the
         // lanes' word masks over the wave and 0xcf8, once per word (0xce8-0xfb0), their light
         // bits; the walk at 0xd70 adds each light of the OR to the sums (v14, v18) of every lane
@@ -1894,14 +2015,6 @@ const std::vector<std::pair<uint64_t, Rule>>& whole_table() {
         // (OR 0x174c, eight rounds to 0x30ac) tests each lane's own bit (0x17dc-0x17e0). Its only
         // end is at 0x655c.
         {0xa893'b565'f109'94b2, Rule::WaveWide},
-        // shadowmask:CS_RTConstantCostShadowsTileClassificationNormalCones (15 x 9 groups over the
-        // 120 x 68 grid of 16 x 16-pixel tiles, one console wave an 8 x 8 block of tiles). It
-        // decides per tile whether the local shadow is traced or taken flat, builds the trace
-        // passes' tile lists and writes the per-light grid (11520 x 136, R32) they and the light
-        // passes read. As two host waves each with its own results, each 8 x 4 half of the block
-        // decided for itself: flat 16-pixel blocks in horizontal bands in the per-light grid and
-        // the lit picture.
-        {0x2620'6188'6907'2a85, Rule::WaveWide},
         // CS_GenerateShadowMasks and CS_GenerateShadowMasks_Raytraced: the wave-wide values of
         // CS_GenerateShadowMasks_HairOnly (0a5ecfee6b79e13b) at other offsets (the list loop's step
         // of 64 at 0x7598 / 0x7530, the first-lane atomics from 0x77fc / 0x776c, ends at 0x7c20 /
@@ -1986,18 +2099,17 @@ const std::vector<std::pair<uint64_t, Rule>>& whole_table() {
         // this program's group grid, one host wave's tiles of one list, differing from frame to
         // frame. Under vkd3d-proton the same form lost none.
         {0x1aa2'47ed'3653'b616, Rule::LocalWaves},
-    };
-    return table;
-}
-
-// More console wave64 programs whose wave is their unit of work (VICIOUS_WAVE_RULES_MORE, step
-// 8.7r). Each needs the console wave's own counts, ranks or masks; the forms that split a wave
-// give each half its own. A rule is read only when the program's plain form needs 64 lanes.
-const std::vector<std::pair<uint64_t, Rule>>& whole_more_table() {
-    static const std::vector<std::pair<uint64_t, Rule>> table = {
+        // More programs whose wave is their unit of work. Each needs the console wave's own counts,
+        // ranks or masks; the forms that split a wave give each half its own.
         // Whole-wave allocation, visibility and rank sums: each lane's slot is its rank over the
         // console wave (mbcnt over both halves, the wave's count added once).
         {0x2809db6c31de483d, Rule::LanePairs}, // CS_GenerateRayBinOffsets
+        // The tile lists of glass, water and volume portals, as CS_Tiling_Generate_Opaque's: one
+        // 8 x 8 tile per console wave, its class found over group memory by all 64 lanes in step
+        // and its one append made by lane 0. One host wave as the console wave.
+        {0xa14c1da4be7b9837, Rule::Folded}, // CS_Tiling_Generate_Alpha
+        {0x5e7cd6d3557a6c35, Rule::Folded}, // CS_Tiling_Generate_Water
+        {0xac11be2c8599804e, Rule::Folded}, // CS_VolumePortalTiling_Generate
         {0x9d1d228b02e56a96, Rule::LanePairs}, // CS_GenerateRayBinOffsets (second variant)
         {0x55679a0547649d0b, Rule::LanePairs}, // CS_Tree_BatchCull
         {0x89d08e561897d4e5, Rule::LanePairs}, // CS_Tree_BatchCull_ImposterOnly
@@ -2005,15 +2117,6 @@ const std::vector<std::pair<uint64_t, Rule>>& whole_more_table() {
         {0xfd46520032208bed, Rule::LanePairs}, // CS_ComputeLuminanceBilateralGrid
         {0xa929109552ce1e84, Rule::LanePairs}, // CS_WaterTransmittanceOpticalDepthProcessing
         {0xe75ab410050ae3e0, Rule::LanePairs}, // CSVegetationPtFxOBBGpuSpawn
-        // The OR over the wave of the lanes' probe-mask words, walked bit by bit with every lane
-        // blending each probe: a lane's result depends on all 64 lanes of its tile.
-        {0xb7953a05b189dfc1, Rule::WaveWideMade}, // CS_DeferredFallbacksAlpha_SkyProbe
-        // The wave as 64 workers: lane n tests light base + n, the answers read as one 64-bit
-        // mask that every lane then walks.
-        {0xd3e5b737ea7cc150, Rule::WaveWideMade}, // CS_ClusterLightsWorldSpace
-        // The light loop's word mask (OR over the wave) and the first lane's light record.
-        {0x6f225b641c5b0708, Rule::WaveWide}, // TV_Tiled_LocalLights
-        {0xbe14e72d86362031, Rule::WaveWide}, // CS_IrradianceCache_ShadeSecondary
     };
     return table;
 }
@@ -2073,15 +2176,6 @@ const std::vector<uint64_t>& idle_lds_reads_table() {
         0xf8f50ab85e7b10bb, // CS_DrawBatch
         0xcbf9b65f2249ba96, // CS_CullWaterPatchesUsingCalmingInfo
         0xbad01f53f53248e5, // its idle lanes' LDS reads, found beside the water patches' cull
-    };
-    return table;
-}
-
-// Three more programs whose lanes outside EXEC reach group-memory reads in the forms that
-// leave skips out (VICIOUS_LDS_IDLE_MORE, step 8.7r): each read is kept under EXEC as in the
-// table above.
-const std::vector<uint64_t>& idle_lds_reads_more_table() {
-    static const std::vector<uint64_t> table = {
         // The alpha surfaces' temporal resolve: its 8 x 8 cache read by the lanes without work.
         0x34992f2b65a789a5, // TemporalResolve1_Alpha
         // The ray-traced shadow tiles' class counts, the raster twin's (CS_CalcRasterClassification-
@@ -2271,7 +2365,7 @@ const std::vector<uint64_t>& exchanged_adds_table() {
 }
 
 // Programs whose point samples through a rounding immediate sampler move up by half the
-// console's grid step (lower_image.cpp, point_rounds; VICIOUS_POINT_ROUNDING).
+// console's grid step (lower_image.cpp, point_rounds).
 const std::vector<uint64_t>& rounded_point_samples_table() {
     static const std::vector<uint64_t> table = {
         // CS_MinMaxGenerateMipMaps, the sun shadow's min/max pyramid: on NVIDIA its point samples

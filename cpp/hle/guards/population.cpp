@@ -17,8 +17,6 @@
 // no room for more); 100% leaves every function's answer as the title gives
 // it. A group (people, or vehicles) whose functions were not all placed
 // stays at 100%.
-//
-// VICIOUS_POPULATION=0: nothing is placed (the two rows then do nothing).
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -114,15 +112,9 @@ void density_set(Density which, double share) {
 }
 
 void population_install(uintptr_t base, size_t size, bool known_build) {
-    const auto raw = env_raw("VICIOUS_POPULATION");
-    if (raw && trimmed_copy(*raw) == "0") {
-        log(Level::Info, kTarget,
-            "population (VICIOUS_POPULATION=0): off; nothing placed, the crowd and traffic density rows do nothing");
-        return;
-    }
     if (!known_build || size < 0x5140000) {
         log(Level::Warn, kTarget,
-            "population (VICIOUS_POPULATION): not a build the hook tables know; nothing placed, the crowd and traffic "
+            "population: not a build the hook tables know; nothing placed, the crowd and traffic "
             "density rows do nothing");
         return;
     }
@@ -133,7 +125,7 @@ void population_install(uintptr_t base, size_t size, bool known_build) {
     vehicles_placed.store(vehicles, std::memory_order_release);
     give();
     log(Level::Info, kTarget,
-        std::string("population (VICIOUS_POPULATION=1): the title's density functions detoured: people ") +
+        std::string("population: the title's density functions detoured: people ") +
             (people ? "yes" : "no (stays at 100%)") + ", vehicles " + (vehicles ? "yes" : "no (stays at 100%)") +
             "; crowd " + std::to_string(int(std::lround(people_share.load() * 100))) + "%, traffic " +
             std::to_string(int(std::lround(vehicle_share.load() * 100))) + "% (the settings' rows; at once)");

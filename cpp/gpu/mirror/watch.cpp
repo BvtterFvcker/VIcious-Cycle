@@ -21,7 +21,9 @@
 // and the guards' lock 0.0-0.3 ms. Stripes would also let a thread see a
 // kernel reset another thread has made but not yet noted.
 #include "gpu/mirror/shared.h"
+#include "bridge/gputexevents.h"
 
+#include <array>
 #include <condition_variable>
 #include <map>
 #include <set>
@@ -125,24 +127,11 @@ struct Guards {
 std::mutex guards_mutex_;
 Guards guards_;
 
-// VICIOUS_WATCH_RUNS (on unless `0`): a guarding walks only the runs of the
-// range's blocks that are not clean (guard_view), not every block of it,
-// and the journal finds the asked run that holds a range by a binary search
-// over the runs sorted by start (holds_ahead), not one by one: a frame asks
+// A guarding walks only the runs of the range's blocks that are not clean
+// (guard_view), and the journal finds the asked run that holds a range by a
+// binary search over the runs sorted by start (holds_ahead): a frame can ask
 // about some 150,000 blocks, nearly all clean, and a submission's askings
-// look through hundreds of asked runs thousands of times. Said once, at the
-// first guarding or asking.
-bool watch_runs_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_WATCH_RUNS") != "0";
-        logf(Level::Info, TARGET,
-             "write watch: guardings walk only the blocks not clean, asked runs found by a binary search "
-             "(VICIOUS_WATCH_RUNS) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
+// look through hundreds of asked runs thousands of times.
 
 // The runs of blocks of [first, last) not in `clean`, each [from, to): `to`
 // is a clean block or `last`.
@@ -192,7 +181,17 @@ Lock locked(std::mutex& m, size_t which) {
     return g;
 }
 
-Lock guards() { return locked(guards_mutex_, 0); }
+// Every take of the guards' lock that may change them counts here
+// (guards()); a take only to look at them does not (guards_look()). A
+// thread's note that a block is no known view stands while the count has not
+// moved (known_view_now).
+std::atomic<uint64_t> guards_gen_{1};
+Lock guards() {
+    Lock g = locked(guards_mutex_, 0);
+    guards_gen_.fetch_add(1, std::memory_order_release);
+    return g;
+}
+Lock guards_look() { return locked(guards_mutex_, 0); }
 Lock journal() { return locked(journal_mutex_, 1); }
 
 // Whether block is known view memory: memory found to be a view stays known
@@ -220,6 +219,23 @@ bool known_view(const Guards& g, size_t block) {
     return g.views.contains(block) || g.guarded.contains(block) || g.absent.contains(block);
 }
 
+// known_view without the guards'
+// lock where this thread found the block no known view and the guards have
+// not been changed since (four blocks a thread, by the low bits). The answer
+// is the one the lock would give; known_view only spares a kernel asking that
+// would fail, so an answer a change makes old costs that asking and nothing
+// else.
+thread_local std::array<std::pair<size_t, uint64_t>, 4> not_view_{};
+
+bool known_view_now(size_t block) {
+    const auto& noted = not_view_[block & 3];
+    if (noted.first == block && noted.second == guards_gen_.load(std::memory_order_acquire)) return false;
+    Lock lock = guards_look();
+    const bool known = known_view(guards_, block);
+    if (!known) not_view_[block & 3] = {block, guards_gen_.load(std::memory_order_relaxed)};
+    return known;
+}
+
 size_t count_in(const std::set<size_t>& s, size_t first, size_t last) {
     return size_t(std::distance(s.lower_bound(first), s.lower_bound(last)));
 }
@@ -239,62 +255,6 @@ void slow(uint64_t us) {
         slow_[1].fetch_add(us, RELAXED);
     }
     atomic_max(slow_[2], us);
-}
-
-// ---- known writes (extra 13, verify mode) ----
-//
-// The writes into title memory the layer knows of (the runtime's file and
-// storage reads, what shaders wrote put back, the title's copies done at
-// submission), noted per 64 KiB page until a kernel asking covers the page.
-// Each asking then says how many of the pages it reported were known, how
-// many were the title's own, and how many known pages it did not report.
-// Nothing is decided by it yet: a mode that skips askings where the ledger
-// covers them comes only after these lines show the coverage.
-// VICIOUS_KNOWN_WRITES=0 turns it off.
-bool ledger_on() {
-    static const bool on = env("VICIOUS_KNOWN_WRITES") != "0";
-    return on;
-}
-std::mutex ledger_mutex_;
-std::set<size_t> ledger_;
-// Since the last report: pages reported written that the ledger held, that
-// it did not hold, and ledger pages of an asked range the kernel did not
-// report.
-std::atomic<uint64_t> ledger_counts_[3];
-
-void ledger_note(size_t at, size_t len) {
-    if (len == 0 || !ledger_on()) return;
-    std::lock_guard g(ledger_mutex_);
-    for (size_t p = at / PAGE, last = div_ceil(sat_add(at, len), PAGE); p < last; p++) ledger_.insert(p);
-}
-
-// The kernel reported found[0..count) (4 KiB page addresses, in order)
-// written among pages [first, last).
-void ledger_seen(size_t first, size_t last, const ULONG_PTR* found, size_t count) {
-    if (!ledger_on()) return;
-    std::lock_guard g(ledger_mutex_);
-    uint64_t known = 0, unknown = 0;
-    size_t prev = SIZE_MAX;
-    for (size_t k = 0; k < count; k++) {
-        size_t page = size_t(found[k]) / PAGE;
-        if (page == prev) continue;
-        prev = page;
-        if (ledger_.erase(page)) known++;
-        else unknown++;
-    }
-    auto from = ledger_.lower_bound(first), to = ledger_.lower_bound(last);
-    uint64_t unseen = uint64_t(std::distance(from, to));
-    ledger_.erase(from, to);
-    ledger_counts_[0].fetch_add(known, RELAXED);
-    ledger_counts_[1].fetch_add(unknown, RELAXED);
-    ledger_counts_[2].fetch_add(unseen, RELAXED);
-}
-
-// Pages [first, last) are guarded, not watched: the ledger forgets them.
-void ledger_drop(size_t first, size_t last) {
-    if (!ledger_on()) return;
-    std::lock_guard g(ledger_mutex_);
-    ledger_.erase(ledger_.lower_bound(first), ledger_.lower_bound(last));
 }
 
 // ---- every call of the kernel's write watch by the page range it asked ----
@@ -491,6 +451,39 @@ bool set_blocks(size_t from, size_t to, DWORD protection) {
     return protect_range(from * BLOCK, (to - from) * BLOCK, protection);
 }
 
+// Blocks the title's own code has a stack in: a block made read-only under
+// one ends the process with no word at the next push (Windows has nowhere to
+// put the fault). They are learnt from the threads that write to guarded
+// blocks (stack_seen) and never guarded, so they are copied anew each time.
+std::array<std::atomic<size_t>, 64> stack_blocks_{};
+std::atomic<size_t> stacks_{0};
+
+void stack_seen(size_t rsp) {
+    // (a thread's or a fiber's own stack is no memory of the title's)
+    const auto* const tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+    if (rsp >= size_t(tib->StackLimit) - BLOCK && rsp < size_t(tib->StackBase)) return;
+    for (const size_t block : {rsp / BLOCK - 1, rsp / BLOCK}) {
+        const size_t n = std::min(stacks_.load(std::memory_order_acquire), stack_blocks_.size());
+        bool known = false;
+        for (size_t i = 0; i < n; i++) known = known || stack_blocks_[i].load(RELAXED) == block;
+        if (known) continue;
+        // (under the guards' lock: one writer)
+        if (n < stack_blocks_.size()) {
+            stack_blocks_[n].store(block, RELAXED);
+            stacks_.store(n + 1, std::memory_order_release);
+        }
+        if (n == 0)
+            logf(Level::Info, TARGET, "guards: a stack of the title's own lies in its memory at {:#x}: never made read-only", rsp);
+    }
+}
+
+bool holds_stack(size_t block) {
+    const size_t n = stacks_.load(std::memory_order_acquire);
+    for (size_t i = 0; i < n; i++)
+        if (stack_blocks_[i].load(RELAXED) == block) return true;
+    return false;
+}
+
 // Makes the other addresses of the guarded blocks among [from, to)
 // read-only too (Guards::alias), so that a write through any of them faults
 // and marks the block written.
@@ -507,7 +500,7 @@ void protect_aliases(Guards& g, size_t from, size_t to) {
             size_t a = alias / BLOCK;
             // Read-only already: guarded itself, or an alias of another.
             bool read_only = g.guarded.contains(a) || g.alias.contains(a);
-            if (!read_only && !set_block(a, PAGE_READONLY)) continue;
+            if (!read_only && (holds_stack(a) || !set_block(a, PAGE_READONLY))) continue;
             g.alias[a].insert(block);
             g.alias_of[block].insert(a);
         }
@@ -546,10 +539,14 @@ void protect(Guards& g, size_t from, size_t to) {
             g.clean.insert(block);
         }
     };
-    if (set_blocks(from, to, PAGE_READONLY)) {
+    bool stacks = false;
+    if (stacks_.load(RELAXED) != 0)
+        for (size_t block = from; block < to && !stacks; block++) stacks = holds_stack(block);
+    if (!stacks && set_blocks(from, to, PAGE_READONLY)) {
         note(from, to);
     } else {
         for (size_t block = from; block < to; block++) {
+            if (stacks && holds_stack(block)) continue;
             if (set_block(block, PAGE_READONLY)) note(block, block + 1);
             else if (block < uncommitted_end(block)) g.absent.insert(block);
         }
@@ -636,6 +633,7 @@ LONG CALLBACK on_write(EXCEPTION_POINTERS* info) {
     // the fault on as the title's own.
     bool observed = unobserve(at, at + 1);
 #endif
+    if (guards_.guarded.contains(at / BLOCK) || guards_.alias.contains(at / BLOCK)) stack_seen(size_t(info->ContextRecord->Rsp));
     if (open(guards_, at, at + 1)) {
         // The writer log takes the locks of the title's events: not under
         // the guards'.
@@ -679,76 +677,38 @@ std::vector<size_t> guard_view(size_t start, size_t end) {
     std::vector<size_t> written;
     std::optional<size_t> run;
     size_t first = start / BLOCK, last = div_ceil(end, BLOCK);
-    if (watch_runs_on()) {
-        // The same walk as below over each run of blocks not clean, up to
-        // and with its end (a clean block or `last`, where a run of blocks
-        // to protect closes). What the walk adds to the clean set lies in
-        // the run it stands in.
-        size_t uncommitted_until = first;
-        for (auto [from, to] : runs_not_clean(g.clean, first, last)) {
-            for (size_t block = from; block <= to; block++) {
-                bool opening = block < to;
-                if (opening && g.absent.contains(block)) {
-                    if (block >= uncommitted_until) uncommitted_until = uncommitted_end(block);
-                    opening = block >= uncommitted_until;
-                    if (opening) g.absent.erase(block);
-                }
-                if (opening) {
-                    for (size_t p = block * BLOCK / PAGE; p < (block + 1) * BLOCK / PAGE; p++) written.push_back(p);
-                    if (g.guarded.contains(block)) {
-                        g.clean.insert(block);
-                        protect_aliases(g, block, block + 1);
-                    } else {
-                        if (!run) run = block;
-                        continue;
-                    }
-                }
-                if (run) {
-                    protect(g, *run, block);
-                    run.reset();
-                }
-            }
-        }
-        return written;
-    }
-    // The range's clean blocks, in order: read off the set in one pass, not
-    // looked up one block at a time. A frame asks about some 10 GB of view
-    // memory, 150,000 blocks, nearly all clean: the lookups were most of the
-    // 60-90 ms a frame of "guards". What the loop adds to the set meanwhile
-    // is the block it stands at or ones before it.
-    std::vector<size_t> clean(g.clean.lower_bound(first), g.clean.lower_bound(last));
-    // Nothing written, mapped or new since the range was last taken.
-    if (clean.size() == last - first) return written;
-    size_t next_clean = 0;
+    // Over each run of blocks not clean, up to and with its end (a clean
+    // block or `last`, where a run of blocks to protect closes). What the
+    // walk adds to the clean set lies in the run it stands in.
     size_t uncommitted_until = first;
-    for (size_t block = first; block <= last; block++) {
-        while (next_clean < clean.size() && clean[next_clean] < block) next_clean++;
-        bool is_clean = next_clean < clean.size() && clean[next_clean] == block;
-        bool opening = block < last && !is_clean;
-        if (opening && g.absent.contains(block)) {
-            // Ordinary commits need no runtime mapping notification. Reuse
-            // this asking's query for the following blocks in the same
-            // region.
-            if (block >= uncommitted_until) uncommitted_until = uncommitted_end(block);
-            opening = block >= uncommitted_until;
-            if (opening) g.absent.erase(block);
-        }
-        if (opening) {
-            for (size_t p = block * BLOCK / PAGE; p < (block + 1) * BLOCK / PAGE; p++) written.push_back(p);
-            if (g.guarded.contains(block)) {
-                // Written through the runtime, still read-only.
-                g.clean.insert(block);
-                // A view of its bytes mapped since (watch_views_mapped) is
-                // guarded now (none changes if all are read-only already).
-                protect_aliases(g, block, block + 1);
-            } else {
-                if (!run) run = block;
-                continue;
+    for (auto [from, to] : runs_not_clean(g.clean, first, last)) {
+        for (size_t block = from; block <= to; block++) {
+            bool opening = block < to;
+            if (opening && g.absent.contains(block)) {
+                // Ordinary commits need no runtime mapping notification. Reuse
+                // this asking's query for the following blocks in the same
+                // region.
+                if (block >= uncommitted_until) uncommitted_until = uncommitted_end(block);
+                opening = block >= uncommitted_until;
+                if (opening) g.absent.erase(block);
             }
-        }
-        if (run) {
-            protect(g, *run, block);
-            run.reset();
+            if (opening) {
+                for (size_t p = block * BLOCK / PAGE; p < (block + 1) * BLOCK / PAGE; p++) written.push_back(p);
+                if (g.guarded.contains(block)) {
+                    // Written through the runtime, still read-only.
+                    g.clean.insert(block);
+                    // A view of its bytes mapped since (watch_views_mapped) is
+                    // guarded now (none changes if all are read-only already).
+                    protect_aliases(g, block, block + 1);
+                } else {
+                    if (!run) run = block;
+                    continue;
+                }
+            }
+            if (run) {
+                protect(g, *run, block);
+                run.reset();
+            }
         }
     }
     return written;
@@ -765,11 +725,7 @@ std::optional<std::vector<size_t>> guard(size_t start, size_t end) {
     // first one's state, and a guarded view is one long run of read-only
     // pages: 0.6 ms for the title's 174 MB heap, 16 times a frame, and most
     // of the 68 ms a frame of "guards".
-    bool known;
-    {
-        Lock lock = guards();
-        known = known_view(guards_, start / BLOCK);
-    }
+    const bool known = known_view_now(start / BLOCK);
     if (!known && !is_view(start, end)) return std::nullopt;
     {
         Lock lock = guards();
@@ -780,8 +736,14 @@ std::optional<std::vector<size_t>> guard(size_t start, size_t end) {
     return guard_view(start, end);
 }
 
+// The journal's `kept` as it is, read without its lock (written with it,
+// under the lock, so a look here answers as a look under the lock at that
+// moment would): the callers that only act while a submission's asking
+// stands, or only while none does, skip the lock and their preparation.
+std::atomic<bool> kept_now_{false};
+
 bool holds_ahead(const Journal& j, size_t first, size_t last) {
-    // Sorted and settled (VICIOUS_WATCH_RUNS): of the runs that start at or
+    // Sorted and settled: of the runs that start at or
     // before `first`, the furthest end reaches `last`.
     if (j.reach.size() == j.ahead.size() && j.ahead.size() >= 8) {
         const auto after =
@@ -794,11 +756,9 @@ bool holds_ahead(const Journal& j, size_t first, size_t last) {
     return false;
 }
 
-// The asked runs are all in: sorted by start, with their reach
-// (VICIOUS_WATCH_RUNS; off, they stay as they are and are looked through).
+// The asked runs are all in: sorted by start, with their reach.
 void settle_ahead(Journal& j) {
     j.reach.clear();
-    if (!watch_runs_on()) return;
     std::sort(j.ahead.begin(), j.ahead.end());
     j.reach.reserve(j.ahead.size());
     size_t most = 0;
@@ -831,7 +791,6 @@ bool ask_kernel(Journal& j, size_t first, size_t last) {
     copystat_add(CopyStat::Watches, 1);
     copystat_add(CopyStat::WatchUs, us);
     slow(us);
-    ledger_seen(first, last, j.found.data(), size_t(count));
 #endif
     uint64_t now = j.ahead_asked;
     for (size_t k = 0; k < count; k++) j.written[size_t(j.found[k]) / PAGE] = now;
@@ -876,11 +835,19 @@ void ask_run(Journal& j, std::span<const Range> pieces) {
 // With the one lock the refreshes waited 203 ms of an 801 ms frame for
 // title memory to hold still; holding only the bytes touched, 0 ms of a 486
 // ms frame (medians, a pair of runs).
+//
+// Reads come by the thousand a frame and changes by the dozen, so a read
+// takes no lock while no change is under way or waits: its thread writes the
+// range into a slot of its own and looks at the count of changes after it. A
+// change raises that count and looks at the slots after it. Both in the one
+// order all threads agree on: either the read sees the change and goes to the
+// list below, or the change sees the read and waits for it.
 
 struct Spans {
     // To tell them apart.
     uint64_t next = 0;
-    // Reads under way: number, start and end.
+    // Reads under way that are in no slot (begun beside a change, a thread's
+    // second, a thread's without a slot): number, start and end.
     std::vector<std::tuple<uint64_t, size_t, size_t>> reads;
     // Changes: number, start, end, and whether under way (else waiting for
     // the reads over its bytes to end; no read begins over them meanwhile,
@@ -894,6 +861,57 @@ std::mutex spans_mutex_;
 Spans spans_;
 // Told when a read or a change ends while a thread waits.
 std::condition_variable spans_left_;
+
+// A thread's one read under way: its start and end (end 0: none).
+struct alignas(128) ReadSlot {
+    std::atomic<size_t> from{0}, end{0};
+    std::atomic<bool> taken{false};
+};
+ReadSlot read_slots_[128];
+// Changes of mapping under way or waiting.
+std::atomic<uint32_t> changes_{0};
+// What a read's number has set when it is in a slot (the rest: which).
+constexpr uint64_t IN_SLOT = uint64_t(1) << 63;
+
+// This thread's slot (null: none yet, or none was free), given back when the
+// thread ends.
+thread_local ReadSlot* own_slot_ = nullptr;
+thread_local bool slot_asked_ = false;
+struct SlotHome {
+    ~SlotHome() {
+        if (ReadSlot* slot = std::exchange(own_slot_, nullptr)) slot->taken.store(false, std::memory_order_release);
+    }
+    void take() {
+        slot_asked_ = true;
+        for (ReadSlot& slot : read_slots_)
+            if (!slot.taken.load(RELAXED) && !slot.taken.exchange(true, std::memory_order_acquire)) {
+                own_slot_ = &slot;
+                return;
+            }
+    }
+};
+thread_local SlotHome slot_home_;
+
+// The read in `slot` has ended: a change that waits looks again.
+void slot_end(ReadSlot& slot) {
+    slot.end.store(0);
+    if (changes_.load() == 0) return;
+    Lock s(spans_mutex_);
+    if (spans_.waiting > 0) spans_left_.notify_all();
+}
+
+// A read of [at, end) begun without a lock: its number, or 0 where it has to
+// go by the list.
+uint64_t slot_read(size_t at, size_t end) {
+    if (!slot_asked_) slot_home_.take();
+    ReadSlot* const slot = own_slot_;
+    if (!slot || end == 0 || slot->end.load(RELAXED) != 0 || changes_.load() != 0) return 0;
+    slot->from.store(at, RELAXED);
+    slot->end.store(end);
+    if (changes_.load() == 0) return IN_SLOT | uint64_t(slot - read_slots_);
+    slot_end(*slot);
+    return 0;
+}
 
 // Waits until a read or a change ends (what: a read waiting, or a change,
 // at at).
@@ -1017,7 +1035,6 @@ void unguarded(size_t at, size_t len) {
         std::lock_guard o(observed_mutex_);
         observed_.erase(observed_.lower_bound(first), observed_.lower_bound(last));
     }
-    ledger_drop(at / PAGE, div_ceil(sat_add(at, len), PAGE));
 #endif
     Lock lock = guards();
     Guards& g = guards_;
@@ -1059,9 +1076,6 @@ void unguarded(size_t at, size_t len) {
 void write_begins(size_t at, size_t len) {
     // Not final any longer (finals): the guards see this write.
     vicious_gpu_finals_written(at, len, 0);
-#ifdef VICIOUS_DIAGNOSTICS
-    ledger_note(at, len);
-#endif
     // The length is the title's (fread's size times count, saturated).
     size_t end = sat_add(at, len);
     Lock lock = guards();
@@ -1079,8 +1093,13 @@ void write_begins(size_t at, size_t len) {
 // The world's submissions refresh thousands of host copies (6,664 askings a
 // frame, 456 ms, in one run). Ranges that are not write-watched, or lie
 // alone, are left to watch_writes.
+bool watch_kept() { return kept_now_.load(std::memory_order_acquire); }
+
 void watch_ask_ahead(std::span<const Range> ranges) {
     VICIOUS_GPU_ZONE("write watch: ask ahead");
+    // The submission's one asking stands: what it does not hold is left to
+    // watch_writes (as below, under the lock).
+    if (watch_kept()) return;
     std::vector<Range> pieces;
     pieces.reserve(ranges.size());
     for (auto [start, end] : ranges)
@@ -1088,7 +1107,7 @@ void watch_ask_ahead(std::span<const Range> ranges) {
     // Known views would fail the asking of every run they are in: left to
     // watch_writes, which guards them.
     {
-        Lock lock = guards();
+        Lock lock = guards_look();
         size_t before = pieces.size();
         std::erase_if(pieces, [&](const Range& p) { return known_view(guards_, p.first); });
         for (size_t i = pieces.size(); i < before; i++) vm_spared();
@@ -1125,6 +1144,7 @@ void watch_ask_ahead(std::span<const Range> ranges) {
 
 // The submission's refreshes are done: watch_writes asks the kernel again.
 void watch_ask_ahead_done() {
+    if (watch_kept()) return;
     Lock lock = journal();
     if (!journal_.kept) {
         journal_.ahead.clear();
@@ -1135,9 +1155,11 @@ void watch_ask_ahead_done() {
 // The submission's one asking stands no longer: its refreshes are done, or
 // title memory was written in a way the journal was not told.
 void watch_ask_once_end() {
+    if (!kept_now_.load(std::memory_order_acquire)) return;
     Lock lock = journal();
     if (journal_.kept) {
         journal_.kept = false;
+        kept_now_.store(false, std::memory_order_release);
         journal_.ahead.clear();
         journal_.reach.clear();
     }
@@ -1176,22 +1198,43 @@ void watch_ask_once(std::span<const Range> ranges) {
     // such range asked again at each of its 70 flushes (one run: 2,300
     // askings a frame with the switch on, as without it). They are asked
     // here, once; what is not write-watched stays with watch_writes.
-    for (auto [start, end] : ranges) {
+    // (the known views of all of them under one take of the guards' lock)
+    std::vector<uint8_t> views(ranges.size());
+    std::vector<Range> rest;
+    rest.reserve(ranges.size());
+    {
+        Lock g = guards_look();
+        for (size_t i = 0; i < ranges.size(); i++)
+            if (ranges[i].first < ranges[i].second) views[i] = known_view(guards_, ranges[i].first / PAGE) ? 1 : 0;
+    }
+    for (size_t i = 0; i < ranges.size(); i++) {
+        const auto [start, end] = ranges[i];
         if (start >= end) continue;
         size_t first = start / PAGE, last = div_ceil(end, PAGE);
-        bool view;
-        {
-            Lock g = guards();
-            view = known_view(guards_, first);
-        }
+        const bool view = views[i] != 0;
         if (view) {
             vm_spared();
             continue;
         }
-        if (!holds_ahead(j, first, last) && ask_kernel(j, first, last)) j.ahead.emplace_back(first, last);
+        if (!holds_ahead(j, first, last)) rest.emplace_back(first, last);
+    }
+    // By start, the longest first: a range inside the last one asked is held
+    // by it (one asked before it and holding it ends before the last one
+    // does), and the ahead asking's runs are looked up while they are sorted.
+    std::sort(rest.begin(), rest.end(), [](const Range& a, const Range& b) {
+        return a.first != b.first ? a.first < b.first : a.second > b.second;
+    });
+    std::optional<Range> covered;
+    for (const auto [first, last] : rest) {
+        if (covered && covered->first <= first && last <= covered->second) continue;
+        if (ask_kernel(j, first, last)) {
+            j.ahead.emplace_back(first, last);
+            covered = Range{first, last};
+        }
     }
     settle_ahead(j);
     j.kept = !j.ahead.empty();
+    kept_now_.store(j.kept, std::memory_order_release);
 #ifdef VICIOUS_DIAGNOSTICS
     calls_covering(j.ahead, ranges);
 #endif
@@ -1201,9 +1244,7 @@ void watch_ask_once(std::span<const Range> ranges) {
 // stands (the title's buffer copies, done at submission): its pages count as
 // written after that asking, so the refreshes that follow copy them.
 void watch_wrote(size_t at, size_t len) {
-#ifdef VICIOUS_DIAGNOSTICS
-    ledger_note(at, len);
-#endif
+    if (len == 0 || !kept_now_.load(std::memory_order_acquire)) return;
     Lock lock = journal();
     Journal& j = journal_;
     if (!j.kept || len == 0) return;
@@ -1238,11 +1279,7 @@ std::optional<uint64_t> watch_writes(size_t start, size_t end, std::vector<std::
     auto started = std::chrono::steady_clock::now();
 #endif
     // A known view: the asking would fail.
-    bool view;
-    {
-        Lock g = guards();
-        view = known_view(guards_, first);
-    }
+    const bool view = known_view_now(first);
     if (view) vm_spared();
     bool failed = view || ask_watch(j, first, last, count) != 0;
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1263,9 +1300,6 @@ std::optional<uint64_t> watch_writes(size_t start, size_t end, std::vector<std::
 #endif
         if (!written) return std::nullopt;
         guarded = std::move(*written);
-#ifdef VICIOUS_DIAGNOSTICS
-        ledger_drop(first, last);
-#endif
     }
 #ifdef VICIOUS_DIAGNOSTICS
     {
@@ -1273,7 +1307,6 @@ std::optional<uint64_t> watch_writes(size_t start, size_t end, std::vector<std::
         copystat_add(CopyStat::Watches, 1);
         copystat_add(CopyStat::WatchUs, us);
         slow(us);
-        if (!failed) ledger_seen(first, last, j.found.data(), size_t(count));
     }
 #endif
     j.asked++;
@@ -1416,9 +1449,6 @@ void watch_our_write_raw(size_t at, size_t len, void (*write)(void*), void* ctx)
     // through a view of the memory is in title memory only now, so they are
     // counted and uploaded again, as for watch_writing.
     vicious_gpu_texevents_ours(at, len);
-#ifdef VICIOUS_DIAGNOSTICS
-    ledger_note(at, len);
-#endif
     size_t end = sat_add(at, len);
     {
         Lock lock = guards();
@@ -1435,16 +1465,8 @@ void watch_our_write_raw(size_t at, size_t len, void (*write)(void*), void* ctx)
 // Before the runtime writes title memory [at, at + len) (a file read into
 // it, a storage read and its decode into the destination): the guarded
 // blocks are opened and nothing is told yet. watch_kernel_wrote follows when
-// the bytes are in. file and line are the caller's: VICIOUS_TITLE_WRITES
-// counts a caller in a dstorage file as a storage read, any other as a file
-// read.
-void watch_kernel_write_begins(size_t at, size_t len, std::string_view file, uint32_t line) {
-    if (titlewatch_on()) {
-        TitleSite site = file.find("dstorage") != std::string_view::npos ? TitleSite::StorageRead : TitleSite::FileRead;
-        titlewatch_record_from(site, at, len, file, line);
-    }
-    write_begins(at, len);
-}
+// the bytes are in.
+void watch_kernel_write_begins(size_t at, size_t len) { write_begins(at, len); }
 
 // After watch_kernel_write_begins: the runtime's write into title memory
 // [at, at + len) is done, whole or in part.
@@ -1494,7 +1516,10 @@ WatchRemapping watch_remapping(size_t at, size_t len) {
         Lock s(spans_mutex_);
         id = ++spans_.next;
         spans_.changes.emplace_back(id, at, end, false);
+        changes_.fetch_add(1);
         auto blocked = [&] {
+            for (const ReadSlot& r : read_slots_)
+                if (const size_t to = r.end.load(); to != 0 && meet(r.from.load(RELAXED), to, at, end)) return true;
             for (auto& r : spans_.reads)
                 if (meet(std::get<1>(r), std::get<2>(r), at, end)) return true;
             for (auto& c : spans_.changes)
@@ -1516,6 +1541,7 @@ void watch_remapping_end(uint64_t id, int64_t since) {
     remaps_[2].fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(took).count()), RELAXED);
     changing_ = changing_ ? changing_ - 1 : 0;
     span_end(id, true);
+    changes_.fetch_sub(1);
 }
 
 // For reading title memory [at, at + len) in place: until what it returns
@@ -1524,6 +1550,7 @@ void watch_remapping_end(uint64_t id, int64_t since) {
 // anything that maps title memory.
 WatchReading watch_reading(size_t at, size_t len) {
     size_t end = sat_add(at, len);
+    if (const uint64_t id = slot_read(at, end)) return WatchReading(id);
     Lock s(spans_mutex_);
     while (change_meets(at, end)) spans_wait(s, Doing::ReadingWait, at);
     return WatchReading(span_read(at, end));
@@ -1534,13 +1561,17 @@ WatchReading watch_reading(size_t at, size_t len) {
 // read and would rather not wait.
 WatchReading watch_reading_now(size_t at, size_t len) {
     size_t end = sat_add(at, len);
+    if (const uint64_t id = slot_read(at, end)) return WatchReading(id);
     Lock s(spans_mutex_);
     if (change_meets(at, end)) return WatchReading(0);
     return WatchReading(span_read(at, end));
 }
 
 void watch_reading_end(uint64_t id) {
-    if (id != 0) span_end(id, false);
+    if ((id & IN_SLOT) != 0)
+        slot_end(read_slots_[id & ~IN_SLOT]);
+    else if (id != 0)
+        span_end(id, false);
 }
 
 // The runtime mapped or unmapped title memory [at, at + len): what it shows
@@ -1626,29 +1657,17 @@ void watch_locks_state(bool& guards_held, bool& journal_held, std::string& text)
         auto& [id, a, b, under_way] = spans_.changes[i];
         changes += std::format("{}({:x}, {:x}, {:x}, {})", i ? ", " : "", id, a, b, under_way);
     }
-    text = std::format("reads in place {} (first [{}]), changes of mapping [{}], threads waiting {}",
+    size_t in_slots = 0;
+    for (const ReadSlot& r : read_slots_) in_slots += r.end.load(RELAXED) != 0;
+    text = std::format("reads in place {} and {} (first [{}]), changes of mapping [{}], threads waiting {}", in_slots,
                        spans_.reads.size(), reads, changes, spans_.waiting);
 }
 
 // Diagnostics: the ranges asked most since the last report, with where they
-// lie and the copies asked about in them; the known-writes ledger's line;
+// lie and the copies asked about in them;
 // the blocks that took the most guard faults.
 void watch_calls_report(double frames) {
 #ifdef VICIOUS_DIAGNOSTICS
-    if (ledger_on()) {
-        uint64_t known = ledger_counts_[0].exchange(0, RELAXED);
-        uint64_t unknown = ledger_counts_[1].exchange(0, RELAXED);
-        uint64_t unseen = ledger_counts_[2].exchange(0, RELAXED);
-        if (known + unknown + unseen > 0) {
-            double reported = double(known + unknown);
-            logf(Level::Debug, TARGET,
-                 "  known writes (verify mode, VICIOUS_KNOWN_WRITES=0 off), per frame: pages the write watch reported "
-                 "written {:.1}, {:.1} of them written by the layer or the runtime as noted ({:.0}%), {:.1} the "
-                 "title's own; {:.1} pages noted written that the watch did not report",
-                 reported / frames, double(known) / frames, reported > 0 ? 100.0 * double(known) / reported : 0.0,
-                 double(unknown) / frames, double(unseen) / frames);
-        }
-    }
     {
         std::vector<std::pair<uint64_t, size_t>> most;
         uint64_t all = 0;
@@ -1753,9 +1772,7 @@ extern "C" {
 
 void vicious_gpu_watch_ask_once_end(void) { watch_ask_once_end(); }
 void vicious_gpu_watch_wrote(size_t at, size_t len) { watch_wrote(at, len); }
-void vicious_gpu_watch_kernel_write_begins(size_t at, size_t len, const uint8_t* file, size_t file_len, uint32_t line) {
-    watch_kernel_write_begins(at, len, std::string_view(reinterpret_cast<const char*>(file), file_len), line);
-}
+void vicious_gpu_watch_kernel_write_begins(size_t at, size_t len) { watch_kernel_write_begins(at, len); }
 void vicious_gpu_watch_kernel_wrote(size_t at, size_t len) { watch_kernel_wrote(at, len); }
 void vicious_gpu_watch_remapping_begin(size_t at, size_t len, uint64_t* id, int64_t* since) {
     WatchRemapping r = watch_remapping(at, len);

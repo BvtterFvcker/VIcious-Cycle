@@ -1,7 +1,7 @@
 // The console's audio (audio.cpp: the APU heap, SHAPE contexts, the XMA
 // decoder, the audio coprocessor; opus_streams.cpp: the Opus decoder;
 // reverb.cpp: the DSP's convolutions) and what its parts share: the
-// switches, the gap report (gaps.cpp), the watched WASAPI stream
+// gap report (gaps.cpp), the watched WASAPI stream
 // (device.cpp) and the resident audio memory (resident.cpp).
 #pragma once
 
@@ -16,25 +16,20 @@ namespace vicious::hle::audio {
 
 const Module& module();
 const Module& opus_module();
-const Module& reverb_module();
-
-// The XMA decoder's switches (audio.cpp), read once.
-struct Tuning {
-    bool priority;
-    uint32_t lead_ms;
-    uint32_t hold_ms;
-    bool refill;
-    bool report;
-    uint32_t device_ms;
-    // Whether the decoding differs from the plain one (the tuned step).
-    bool tuned() const { return lead_ms > 0 || hold_ms > 0 || refill; }
+// Since the last call: Opus packets decoded, commands that held none, the
+// microseconds these took, all and the longest, those the title's thread
+// spent handing its commands in, and the longest from a command to its result
+// (0 where the title's calls carry them out).
+struct OpusTally {
+    uint64_t packets, empty, us, longest_us, title_us, longest_wait_us;
 };
-const Tuning& tuning();
+OpusTally opus_tally_taken();
+// Raises the calling thread for audio (time critical, MMCSS); what took effect.
+const char* raise_this_thread();
+const Module& reverb_module();
 
 // Microseconds since the first call, never 0 (0 means "none").
 uint64_t now_us();
-// An f32 field as the log writes one.
-std::string float_text(float v);
 
 // ---- VICIOUS_AUDIO_REPORT=gaps (gaps.cpp) ----
 namespace gaps {

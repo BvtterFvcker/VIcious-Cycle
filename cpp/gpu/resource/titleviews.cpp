@@ -8,7 +8,9 @@
 
 #include <map>
 #include <set>
+#include <shared_mutex>
 
+#include "core/readerslock.h"
 #include "gpu/mirror/shared.h"
 
 namespace vicious::gpu::resource {
@@ -37,7 +39,9 @@ struct Views {
     void index(size_t at, const View& view, bool add);
 };
 
-std::mutex g_lock;
+// (Asked for every read of title memory by every thread; written at a
+// mapping.)
+core::ReadersLock g_lock;
 Views g_views;
 
 // The unit of Views::by_bytes: the write guards' block.
@@ -68,7 +72,7 @@ std::map<size_t, View>::const_iterator holding(const Views& v, size_t at) {
 }  // namespace
 
 std::vector<size_t> titleviews_aliases_of_block(size_t block) {
-    std::lock_guard g(g_lock);
+    std::shared_lock g(g_lock);
     auto it = holding(g_views, block);
     if (it == g_views.views.end()) return {};
     std::pair<size_t, uint64_t> key{it->second.section, it->second.offset + uint64_t(block - it->first)};
@@ -119,7 +123,7 @@ void titleviews_views_gone(size_t at, size_t len) {
 }
 
 bool titleviews_shown(size_t at, size_t len) {
-    std::lock_guard g(g_lock);
+    std::shared_lock g(g_lock);
     size_t end = at + std::max<size_t>(len, 1);
     auto it = holding(g_views, at);
     if (it == g_views.views.end()) return false;

@@ -22,8 +22,10 @@ namespace {
 // it.
 constexpr std::pair<uint32_t, uint32_t> CASTS[1] = {{42, 67}};
 
-// Counts: since the start unless said (`FormatCount`).
+// Counts: since the start unless said (`FormatCount`; diagnostics builds).
+#ifdef VICIOUS_DIAGNOSTICS
 std::atomic<uint64_t> count[FORMAT_COUNTS];
+#endif
 
 #ifdef VICIOUS_DIAGNOSTICS
 // The programs of `FormatCount::Both` commands, the first 16, with their
@@ -81,9 +83,17 @@ std::vector<uint32_t> formatviews_casts_for(uint32_t format, uint32_t flags, uin
     return casts;
 }
 
-void formatviews_add(FormatCount n, uint64_t by) { count[size_t(n)].fetch_add(by, std::memory_order_relaxed); }
+void formatviews_add([[maybe_unused]] FormatCount n, [[maybe_unused]] uint64_t by) {
+#ifdef VICIOUS_DIAGNOSTICS
+    count[size_t(n)].fetch_add(by, std::memory_order_relaxed);
+#endif
+}
 
-void formatviews_sub(FormatCount n, uint64_t by) { count[size_t(n)].fetch_sub(by, std::memory_order_relaxed); }
+void formatviews_sub([[maybe_unused]] FormatCount n, [[maybe_unused]] uint64_t by) {
+#ifdef VICIOUS_DIAGNOSTICS
+    count[size_t(n)].fetch_sub(by, std::memory_order_relaxed);
+#endif
+}
 
 // A command (program `name`) writes a texture and reads it through a cast
 // view (`FormatCount::Both`).

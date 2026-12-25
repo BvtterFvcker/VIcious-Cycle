@@ -1,5 +1,5 @@
 // Several submissions to the graphics queue in one ExecuteCommandLists while
-// the card has work to spare (VICIOUS_SENDS_GATHER).
+// the card has work to spare.
 #pragma once
 
 #include <d3d12.h>

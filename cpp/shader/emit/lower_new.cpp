@@ -2,8 +2,9 @@
 #include <algorithm>
 #include <numeric>
 
+#include "shader/emit/env.h"
 #include "shader/emit/lower.h"
-#include "shader/emit/meshcounts.h"
+#include "shader/emit/notes.h"
 
 namespace vicious::shader::emit {
 
@@ -34,11 +35,12 @@ std::vector<const resource::Source*> leaves(const resource::Source& s) {
 Lowered lower(const Parts& parts) {
     std::unordered_map<Value, Why> bad;
     std::unordered_set<size_t> ask, together, wavewise;
-    while (true) {
+    for (uint32_t lowerings = 1;; ++lowerings) {
         live_quads() = {0, 0};
+        notes() = {};
         try {
             Lowered l = Lower(parts, bad, ask, together, wavewise).run();
-            if (l.mesh_class && !meshexact::forced()) meshcounts::settled(parts, l);
+            notes().lowerings = lowerings;
             return l;
         } catch (const Stop& stop) {
             switch (stop.kind) {
@@ -47,6 +49,7 @@ Lowered lower(const Parts& parts) {
                     bad[stop.value] = stop.why;
                     throw ir::unsupported(0, "a phi that does not settle");
                 }
+                for (const auto& [value, why] : stop.more) bad.emplace(value, why);
                 break;
             case Stop::Ask: {
                 const size_t before = ask.size() + together.size() + wavewise.size();
@@ -98,10 +101,19 @@ Readers Readers::of(const Program& p, const resource::Resources& res) {
         for (size_t i = 0; i < block.insts.size(); ++i)
             for (const auto& [reg, v] : block.insts[i].reads) r.insts[v].push_back({b, i});
     }
-    for (const auto& d : res.descriptors)
-        for (const auto* leaf : leaves(d.source))
+    std::map<Site, size_t> last;
+    for (size_t n = 0; n < res.descriptors.size(); ++n) {
+        const auto& d = res.descriptors[n];
+        for (const auto* leaf : leaves(d.source)) {
             if (leaf->kind == resource::SourceKind::Loaded || leaf->kind == resource::SourceKind::Fetched)
                 r.taken[leaf->load].insert(d.site);
+            if (leaf->kind != resource::SourceKind::Loaded || d.role != resource::Role::Resource) continue;
+            const auto [at, fresh] = last.try_emplace(leaf->load, n);
+            if (!fresh && at->second == n) continue;
+            at->second = n;
+            r.loaded[leaf->load].emplace_back(d.site, leaf->first);
+        }
+    }
     return r;
 }
 
@@ -163,12 +175,22 @@ Lower::Lower(const Parts& x_, const std::unordered_map<Value, Why>& bad_, const 
         return (i.fields.form == VICIOUS_GFX10_F_IMAGE || i.fields.form == VICIOUS_GFX10_F_BUFFER) &&
                (ir::has(i.name, "store") || ir::has(i.name, "atomic"));
     });
+    // (the console runs a group on one unit with one cache; an AMD card may run
+    // it on two, each with its own)
+    s.coherent_views = x.native.stage == native::HwStage::Cs && amd_forms() && writes_uavs &&
+                       any_inst([](const ir::Inst& i) { return i.name == "s_barrier"; }) &&
+                       any_inst([](const ir::Inst& i) {
+                           return (i.fields.form == VICIOUS_GFX10_F_IMAGE || i.fields.form == VICIOUS_GFX10_F_BUFFER) &&
+                                  ir::has(i.name, "load");
+                       });
     std::optional<std::tuple<uint32_t, bool, std::vector<bool>>> exchange_;
     std::optional<alike::Alike> alike_found;
     std::optional<std::pair<uint32_t, uint32_t>> batch;
     if (const auto* cs = std::get_if<native::ComputeIo>(&x.native.io)) {
         s.threads = cs->threads;
-        s.lds_dwords = cs->lds_bytes() / 4;
+        s.lds_dwords = group_dwords(*cs);
+        // More group memory than the console gives, for code changed to use it (gi_tile_table).
+        if (const auto more = by_hash::current_lowering().lds_dwords) s.lds_dwords = std::max(s.lds_dwords, *more);
         const auto own = by_hash::current_lowering().own_barriers;
         if (own) s.lds_dwords = std::min(s.lds_dwords, *own);
         const bool own_barriers = own.has_value() && switches().local_waves;
@@ -265,22 +287,26 @@ Lower::Lower(const Parts& x_, const std::unordered_map<Value, Why>& bad_, const 
             s.lds_dwords += div_ceil(group, 32);
         }
         if (console_lanes || (one_wave && s.lds_dwords > 0)) s.wave_size = wave;
-    }
-    if (const auto* ms = std::get_if<native::MeshIo>(&x.native.io)) {
-        mesh_mode = meshexact::mesh_exact();
-        if (mesh_mode != meshexact::MeshExact::Off) {
-            std::unordered_set<size_t> blocks;
-            for (const auto& e : x.io.exports) blocks.insert(e.site.first);
-            try {
-                mesh_plan = meshexact::plan(p, blocks, GS_ALLOC_REQ);
-                mesh_class = "exact";
-            } catch (const Refused& r) {
-                mesh_class = r.why;
+        // One host wave to a group: its lanes run in step on the console.
+        if (wave == 32 && group > 1 && group <= 32 && cs->lds_bytes() > 0) {
+            if (auto met = all_lane_blocks(x.st)) {
+                const auto tests = own_loop_tests(x.st).value_or(std::vector<bool>(met->size(), true));
+                for (size_t b = 0; b < met->size() && b < tests.size(); ++b)
+                    if (tests[b]) (*met)[b] = false;
+                in_step = in_step_waits(p, x.st, *met);
             }
         }
+        // (a pair of lanes in one host thread has fences of its own)
+        if (group > 1 && group <= wave && cs->lds_bytes() > 0 && !split_lds && !own_barriers && !switches().lane_pairs)
+            lds_fence = lds_fences(p, x.st, in_step);
+    }
+    if (const auto* ms = std::get_if<native::MeshIo>(&x.native.io)) {
+        std::unordered_set<size_t> blocks;
+        for (const auto& e : x.io.exports) blocks.insert(e.site.first);
+        mesh_plan = meshexact::plan(p, blocks, GS_ALLOC_REQ);
         s.prims = x.prims;
         s.threads = std::array<uint32_t, 3>{ms->threads, 1, 1};
-        s.lds_dwords = div_ceil(ms->lds_bytes, 4);
+        s.lds_dwords = group_dwords(*ms);
         s.mesh = Mesh{ms->max_vertices, ms->max_primitives, ms->topology};
         const auto order = ir::reverse_postorder(p.blocks);
         std::vector<size_t> index(nb, SIZE_MAX);

@@ -43,16 +43,26 @@ typedef void (*vicious_gpu_text_maker)(void* ctx, vicious_gpu_text_sink sink, vo
 void vicious_gpu_hostlist_parts(const void* list, vicious_gpu_host_list* out);
 void vicious_gpu_hostlist_defer_write(const void* list, uint64_t at, const vicious_gpu_written* what, size_t bytes);
 uint64_t vicious_gpu_hostlist_id(const void* list);
-/* The list's budget words (their GPU address); 0 when it has none. */
-int32_t vicious_gpu_hostlist_budget(const void* list, uint64_t* address);
+/* Diagnostics: the three words the check of records executed as made notes
+ * what it finds in (their GPU address); 0 when the list has none. */
+int32_t vicious_gpu_hostlist_check_words(const void* list, uint64_t* address);
 /* A place of `size` bytes in the list's indirect scratch: the buffer (a
  * reference of the caller's) and the offset; 0 when there is none. */
 int32_t vicious_gpu_hostlist_indirect_slot(const void* list, uint64_t size, void** buffer, uint64_t* at);
+/* The draw records of rectangles made six vertices each in this recording
+ * (indirect.cpp), until the title orders records again: where the one made
+ * of the record at `offset` of `src` is (a reference of the caller's), 0 if
+ * none is; `bytes` of them from `from` on were made at `at` of `buffer`;
+ * none holds any more. */
+int32_t vicious_gpu_hostlist_six_at(const void* list, const void* src, uint64_t offset, uint32_t stride, void** buffer,
+                                    uint64_t* at);
+void vicious_gpu_hostlist_six_made(const void* list, const void* src, uint64_t from, uint64_t bytes, uint32_t stride,
+                                   void* buffer, uint64_t at);
+void vicious_gpu_hostlist_six_forget(const void* list);
 
 /* ---- the pass recorder ---- */
 /* Diagnostics: a host barrier call of site `site` (the pass recorder's
  * cause; passes.cpp). */
-void vicious_gpu_passes_by(size_t site);
 
 /* ==== these modules' exports ==== */
 
@@ -82,17 +92,27 @@ void vicious_gpu_poolheap_report(void);
 void vicious_gpu_poolheap_bytes_landed(uint64_t list);
 
 /* ---- indirect.cpp (`indirect`) ---- */
-int32_t vicious_gpu_indirect_bound_split(const vicious_gpu_host_list* list, void* src, uint64_t offset, void** dst,
-                                         uint64_t* at);
+/* The parts a dispatch over the host's 65,535 groups is executed in, by the
+   title's output size. */
+uint32_t vicious_gpu_indirect_parts(void);
+int32_t vicious_gpu_indirect_bound_split(const vicious_gpu_host_list* list, void* src, uint64_t offset, uint32_t parts,
+                                         void** dst, uint64_t* at);
+/* 0: not made; 1: made here, by a compute pipeline of the layer's (the
+   caller's is no longer bound); 2: made earlier, nothing recorded. */
 int32_t vicious_gpu_indirect_six_rects(const vicious_gpu_host_list* list, void* src, uint64_t offset, uint32_t stride,
                                        uint32_t records, void* count, uint64_t count_offset, void** dst, uint64_t* at);
-/* -1: not exempt (split); else the bound, 0 Cpu, 1 Writer, 2 Screen, 3 Unread. */
+/* The place of program `hash` among those whose records may ask for more groups than the host runs in one
+   dimension, below 256; 0: none of them. */
+uint32_t vicious_gpu_indirect_place(const char* hash, size_t len);
+/* Whether the program at that place is executed in parts now (1). */
+int32_t vicious_gpu_indirect_in_parts(uint32_t place);
+/* Diagnostics: why a program's record cannot ask for more, 0 Cpu, 1 Writer, 2 Screen, 3 Unread. */
 int32_t vicious_gpu_indirect_bounded(const char* hash, size_t len);
 int32_t vicious_gpu_indirect_record_check(const vicious_gpu_host_list* list, void* src, uint64_t offset, uint32_t tag);
-void vicious_gpu_indirect_guard_line(double frames);
+/* The module's own programs, made at the start. */
+void vicious_gpu_indirect_programs(void);
 #ifdef __cplusplus
-/* Read with no call: the guard's records found, and the check's words. */
-extern std::atomic<uint64_t> vicious_gpu_indirect_guard_seen[2];
+/* Diagnostics, read with no call: what the check found. */
 extern std::atomic<uint64_t> vicious_gpu_indirect_exempt_asked[3];
 #endif
 

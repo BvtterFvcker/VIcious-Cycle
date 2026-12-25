@@ -9941,7 +9941,7 @@ void comp_main()
                                 uint _24931 = _24930 + 1588u;
                                 float _24962 = asfloat(h_srv_raw_204_800.Load<uint>(shifted_by(sh_204_800, (min((_24931 + 12u), 2147483584u) >> 2u) * 4 + 0)));
                                 uint _24609 = _24608 + 1u;
-                                if (_24609 < 4096u)
+                                if (_24609 < 1048576u)
                                 {
                                     _24608 = _24609;
                                     _24610 = _24611;
@@ -10210,7 +10210,7 @@ void comp_main()
                                     }
                                     uint _24710 = (_24861 + 1u) + 1u;
                                     uint _24708 = _24707 + 1u;
-                                    if ((_24710 == 8u) || (_24708 >= 4096u))
+                                    if ((_24710 == 8u) || (_24708 >= 1048576u))
                                     {
                                         break;
                                     }
@@ -10699,7 +10699,7 @@ void comp_main()
                                             uint tl_204_32 = _50.Load<uint>(((((_204 + 32u) >> 5u) << 2u) >> 2u) * 4 + 0);
                                             uint s_204_32 = min(tl_204_32, 999999u);
                                             ByteAddressBuffer h_srv_raw_204_32 = heap_srv_raw(s_204_32);
-                                            h_uav_raw_171_416.Store<uint>(shifted_by(sh_171_416, (_25855 >> 2u) * 4 + 0), asuint(asfloat(h_srv_raw_204_32.Load<uint>((((_25822 * 68u) + 24u) >> 2u) * 4 + 0))));
+                                            h_uav_raw_171_416.Store<uint>(shifted_by(sh_171_416, (_25855 >> 2u) * 4 + 0), asuint(asfloat(h_srv_raw_204_32.Load<uint>(shifted(s_204_32, (((_25822 * 68u) + 24u) >> 2u) * 4 + 0)))));
                                             h_uav_raw_171_416.Store<uint>(shifted_by(sh_171_416, ((_25855 + 4u) >> 2u) * 4 + 0), asuint(cbv_row(cb_204_4128, cbo_204_4128, 48u)).z);
                                         }
                                     }
@@ -10758,7 +10758,7 @@ void comp_main()
                                         uint _28934 = _28933 + 1588u;
                                         float _28965 = asfloat(h_srv_raw_204_800.Load<uint>(shifted_by(sh_204_800, (min((_28934 + 12u), 2147483584u) >> 2u) * 4 + 0)));
                                         uint _25908 = _25907 + 1u;
-                                        if (_25908 < 4096u)
+                                        if (_25908 < 1048576u)
                                         {
                                             _25907 = _25908;
                                             _25909 = _25910;
@@ -11136,7 +11136,7 @@ void comp_main()
                                             }
                                             uint _26005 = (_26222 + 1u) + 1u;
                                             uint _26003 = _26002 + 1u;
-                                            if ((_26005 == 8u) || (_26003 >= 4096u))
+                                            if ((_26005 == 8u) || (_26003 >= 1048576u))
                                             {
                                                 break;
                                             }
@@ -12005,7 +12005,7 @@ void comp_main()
             _29460 = 0u;
         }
         uint _29458 = _29457 + 1u;
-        if ((countbits(WaveActiveBallot(0u != _29460).x) != 0u) && (_29458 < 4096u))
+        if ((countbits(WaveActiveBallot(0u != _29460).x) != 0u) && (_29458 < 1048576u))
         {
             _29457 = _29458;
             _29459 = _29460;
@@ -12049,7 +12049,7 @@ void comp_main()
             _29510 = 0u;
         }
         uint _29508 = _29507 + 1u;
-        if ((countbits(WaveActiveBallot(0u != _29510).x) != 0u) && (_29508 < 4096u))
+        if ((countbits(WaveActiveBallot(0u != _29510).x) != 0u) && (_29508 < 1048576u))
         {
             _29507 = _29508;
             _29509 = _29510;

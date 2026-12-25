@@ -1,13 +1,12 @@
 // The resource layer's view modules (roadmap 6.6): buffer objects
 // of the two CPU-written heaps (bufobj.cpp, with its creations seen, its
-// watched rings and its check), the view table's hold switches
-// (viewhold.cpp), placed texture and buffer views read as null
+// watched rings and its check), placed texture and buffer views read as null
 // (nullviews.cpp), buffer views by byte offset (byteviews.cpp), the title's
 // views of its physical pages (titleviews.cpp) and buffer views a program
 // moves 16-bit halves through (halves.cpp).
 //
 // Names: free functions are <module>_<function>; the types carry their
-// module's name (BufObject, SeenDesc, ViewHoldSite ...) so they sit beside
+// module's name (BufObject, SeenDesc ...) so they sit beside
 // resource.h's in the same namespace.
 #pragma once
 
@@ -280,6 +279,16 @@ void bufobj_layer_writes(size_t at, size_t len);
 // bottom-of-pipe write lands there: the objects of the class there leave it
 // before the copy is recorded, so the copy finds their mirrored copies.
 void bufobj_destination(size_t at, size_t len);
+// A view shaders may write is about to be made of `[at, at + len)`, or a root
+// view a shader writes bound at `at` (`len` 1): 
+// the objects of the class there leave it first (ShaderWrites), so the lookup
+// that follows finds their mirrored copies. Left to the bind's declaration,
+// the view shows the uploaded copy: the dispatch writes it, the object leaves
+// then, and every later lookup answers with a mirrored copy made from title
+// memory, so what that dispatch wrote reached neither title memory nor any
+// later reader (once per object: every object the title makes anew, each
+// frame for those of per-frame memory).
+void bufobj_shader_writable(size_t at, size_t len);
 // A write lock (any mode but read) was opened on `object` (tex_lock returned
 // true).
 void bufobj_lock_opened(const BufObject& object);
@@ -334,8 +343,7 @@ uint64_t bufobj_check_hash(std::span<const uint8_t> bytes);
 void bufobj_check_now(const BufObject& object);
 // `bytes`, read from `object`'s title memory just now, went up.
 void bufobj_check_sent(const BufObject& object, std::span<const uint8_t> bytes);
-// The same, once a frame, from a submission: on the check's own thread when
-// VICIOUS_BUFOBJ_CHECK_THREAD is on (unless 0), else here.
+// The same, once a frame, from a submission: on the check's own thread.
 void bufobj_check_frame();
 // The frame lines (wcheap's report).
 void bufobj_report(double frames);
@@ -416,131 +424,6 @@ void rings_opened(size_t name, size_t ring, std::optional<uint8_t> member, const
 void rings_used(const BufObject& object, uint64_t address, uint64_t asked, uint64_t kept, std::string_view who);
 void rings_report();
 #endif
-
-// =====================================================================
-// viewhold: switches over the view table's record-key lock
-// (VICIOUS_VIEW_HOLD, VICIOUS_VIEW_OUTSIDE_LOCK, VICIOUS_TEX_BEFORE_LOCK);
-// what each does is said at the top of viewhold.cpp.
-// =====================================================================
-
-// Where the lock is held.
-enum class ViewHoldSite : uint32_t {
-    // make_from for a draw.
-    MakeDraw = 0,
-    // make_from at the title's write of a record (or another write).
-    MakeWrite = 1,
-    // make_from from a submission's drain.
-    MakeDrain = 2,
-    // unmake_shown.
-    Unmake = 3,
-    // apart (a write of a slot's record).
-    Apart = 4,
-};
-
-// The parts of a hold inside make_from (viewhold_mark).
-enum class ViewHoldPart : uint32_t {
-    Record = 0,
-    Freed = 1,
-    Registry = 2,
-    Buffers = 3,
-    Waiting = 4,
-    Texture = 5,
-    View = 6,
-    Keep = 7,
-    Null = 8,
-    Fetch = 9,
-    Device = 10,
-};
-
-// Parts of a buffer copy's fetch (mirror::ViewHold, in its order).
-enum class ViewHoldFetchPart : uint32_t {
-    TableRead = 0,
-    TableWrite = 1,
-    Create = 2,
-    Card = 3,
-    UploadAlloc = 4,
-    Copy = 5,
-    WindowsLock = 6,
-    FedLock = 7,
-};
-constexpr size_t VIEWHOLD_NS_SUB = 8;
-
-// The view a making made, for the detail of a long hold.
-using ViewMade = vicious_gpu_view_made;
-constexpr uint8_t VIEWHOLD_VK_CBV = 1, VIEWHOLD_VK_SRV_BUFFER = 2, VIEWHOLD_VK_SRV_TEXTURE = 3,
-                  VIEWHOLD_VK_UAV_BUFFER = 4, VIEWHOLD_VK_UAV_TEXTURE = 5, VIEWHOLD_VK_SAMPLER = 6;
-constexpr uint8_t VIEWHOLD_SRC_BUFFER_COPY = 1, VIEWHOLD_SRC_TEXTURE_COPY = 2, VIEWHOLD_SRC_HOST_RESOURCE = 3,
-                  VIEWHOLD_SRC_TWIN = 4, VIEWHOLD_SRC_GRID = 5, VIEWHOLD_SRC_PLACED = 6;
-
-// VICIOUS_VIEW_HOLD set (report or cpu).
-bool viewhold_hold_on();
-// VICIOUS_VIEW_OUTSIDE_LOCK: 0 off, 1 report, 2 verify, 3 on (1).
-uint8_t viewhold_outside_mode();
-// VICIOUS_VIEW_OUTSIDE_LOCK=verify|1: fetch ahead of the lock.
-bool viewhold_outside_ahead();
-// VICIOUS_TEX_BEFORE_LOCK: 0 off, 1 report, 2 on (1).
-uint8_t viewhold_before_mode();
-// VICIOUS_TEX_BEFORE_LOCK=1: make ahead of the lock.
-bool viewhold_before_lock();
-// Any switch of this module is on (the sites keep a hold guard).
-bool viewhold_any();
-
-// The lock of a heap: its slot's stripe with stripes, else the whole one.
-inline uint32_t viewhold_lock_of(bool striped, uint32_t index) { return striped ? (index & 63) : 64; }
-// The slot of a record key in a thread's seen cache (1024 slots).
-inline size_t viewhold_seen_slot(uint64_t key) {
-    return size_t(((key ^ (key >> 29)) * 0x9E3779B97F4A7C15ull) >> (64 - 10));
-}
-
-// VICIOUS_VIEW_HOLD: the time just before a take of the view lock (ns past
-// the base plus one; 0 off).
-uint64_t viewhold_asking();
-// The view lock (`lock`, viewhold_lock_of) is had at `site` (call right
-// after the take; `asked` from viewhold_asking before it). False with every
-// switch off; true with `out` filled, to end with viewhold_held_end.
-bool viewhold_held(ViewHoldSite site, uint32_t lock, uint64_t asked, vicious_gpu_viewhold_guard* out);
-void viewhold_held_end(const vicious_gpu_viewhold_guard& held);
-// VICIOUS_VIEW_HOLD: the part of the hold now that ends here.
-void viewhold_mark(ViewHoldPart part);
-// Whether make should note the view it makes.
-bool viewhold_wants_view();
-void viewhold_view_made(const ViewMade& view);
-void viewhold_view_source(uint8_t source);
-
-// A fetch part under way, timed if this thread's sub-timers are on (the
-// mirror's ViewHoldSub calls the C names below).
-std::pair<uint64_t, uint64_t> viewhold_sub_kept(ViewHoldFetchPart part);
-void viewhold_sub_kept_end(ViewHoldFetchPart part, uint64_t began, uint64_t cycles);
-void viewhold_subs_on(bool on);
-std::array<uint64_t, VIEWHOLD_NS_SUB> viewhold_subs_take();
-// Whether this thread holds a view lock (with a guard).
-bool viewhold_holding();
-// Whether the copy table's takes are timed (VICIOUS_VIEW_HOLD).
-bool viewhold_table_timed();
-// A take of the copy table at `file:line` (`write`), held `ns`, is let go.
-// `file` is static (a source_location's).
-void viewhold_table_let_go(std::string_view file, uint32_t line, bool write, uint64_t ns);
-// One fetch of a view making's resource, timed by part until ended.
-bool viewhold_fetch_timer(vicious_gpu_viewhold_fetch* out);
-void viewhold_fetch_end(const vicious_gpu_viewhold_fetch& fetch);
-
-void viewhold_outside_skipped();
-bool viewhold_ahead_seen(uint64_t key);
-void viewhold_outside_fetched(uint64_t key, size_t id, uint64_t ns);
-void viewhold_record_read(uint64_t key);
-void viewhold_fetched(size_t id);
-void viewhold_outside_clear();
-// Inside texevents' with_registry, until ended.
-bool viewhold_in_registry();
-void viewhold_in_registry_end();
-bool viewhold_time_make(bool unmade);
-void viewhold_under_make(uint64_t ns, bool here, const D3D12_RESOURCE_DESC& desc, std::optional<uint64_t> bytes);
-void viewhold_peeked(bool found);
-void viewhold_ahead(size_t hosted, uint64_t ns, bool here);
-void viewhold_used(size_t hosted);
-void viewhold_kept(uint8_t why);
-bool viewhold_ahead_check();
-void viewhold_ahead_check_end();
 
 // =====================================================================
 // nullviews (diagnostics): placed texture views and buffer views stages read

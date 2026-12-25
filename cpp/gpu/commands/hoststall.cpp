@@ -15,9 +15,8 @@
 // Hooks (by function, as lines move): the host's shared_buffer (creation and
 // map timed apart), card_mapped_buffer_as, uav_buffer, uav_buffer_in_heap
 // (the heap), uav_buffer_from (placed), upload_buffer; the memory module's
-// heaps (a heap, and a buffer placed); the reaper (each release of a slice,
-// in place of the slice); the host's retire / retire_reaped / bury (drops
-// where they are, timed as one batch); the mirror's lost copies (a copy made
+// heaps (a heap, and a buffer placed); the host's dropping thread (each
+// release of a resource; a bag's other objects as one batch); the mirror's lost copies (a copy made
 // and dropped); the copy slabs' standing heaps (off the frame).
 //
 // Lines: one at once per call of 20 ms+ (at most SAID_MOST a window, the
@@ -29,10 +28,10 @@
 //
 // Cost: two clock reads and two thread-cycle reads a call (a cycle read is a
 // system call, under a microsecond); a page-fault read a call for makes and
-// lost copies (the reaper's releases take the count once a slice of 256;
-// drops where retired are not read); the snapshot only on calls of 20 ms+.
-// The reaper releases about 3,000 objects a frame: about 1 ms a frame of the
-// reaper's own thread time.
+// lost copies (the dropping thread's releases take the count once a bag; its
+// batches are not read); the snapshot only on calls of 20 ms+. The dropping
+// thread releases about 3,000 objects a frame: about 1 ms a frame of its own
+// time.
 
 #include "gpu/commands/hoststall.h"
 
@@ -80,14 +79,14 @@ constexpr const char* KIND_NAMES[HOSTSTALL_KINDS] = {
     "upload memory",
     "heap of placed buffers",
     "buffer placed in one",
-    "reaper release",
-    "drop where retired (batch)",
+    "release of a retired resource",
+    "drop of other retired objects (batch)",
     "copy made and lost (drop)",
     "copy slabs' standing heap",
 };
 
 constexpr const char* CLASS_NAMES[HOSTSTALL_CLASSES] = {
-    "recording", "render", "submit", "reaper", "copy-slab worker", "other title", "other", "buffer-ahead worker",
+    "recording", "render", "submit", "dropping", "copy-slab worker", "other title", "other", "buffer-ahead worker",
 };
 
 bool releases(Kind k) { return k == Kind::ReaperRelease || k == Kind::InlineDrop || k == Kind::CopyLost; }
@@ -112,7 +111,7 @@ bool on() {
 
 // A role this thread said it has (hoststall_set_role); 0xff none.
 thread_local uint8_t ROLE = 0xff;
-// The reaper: the page-fault count at the start of its slice.
+// The dropping thread: the page-fault count at the start of its bag.
 thread_local std::optional<uint64_t> SLICE_FAULTS;
 // The class a frame-path hook saw this thread in (hoststall_seen); 0xff none.
 thread_local uint8_t SEEN = 0xff;
@@ -126,15 +125,6 @@ uint8_t class_now() {
     case 5: return C_SUBMIT;
     case 1: return C_OTHER_TITLE;
     case 2: return C_OTHER;
-    default: break;
-    }
-    switch (vicious_gpu_wcdemand_thread_class()) {
-    case 1: return C_RENDER;
-    case 2: return C_RECORDING;
-    case 3: return C_SUBMIT;
-    case 0:
-    case 4:
-    case 5: return C_OTHER_TITLE;
     default: return C_OTHER;
     }
 }
@@ -311,15 +301,13 @@ void hoststall_copy_lost() {
 }
 
 void hoststall_seen(uint8_t cls) {
-    if (SEEN == 0xff && (on() || vicious_gpu_copyslab_card_counting() != 0)) SEEN = cls;
+    if (SEEN == 0xff) SEEN = cls;
 }
 
 bool hoststall_frame_thread() {
     const uint8_t c = class_now();
     return c == C_RECORDING || c == C_RENDER || c == C_SUBMIT;
 }
-
-bool hoststall_ahead_worker() { return ROLE == C_AHEAD_WORKER; }
 
 HostStallTimed hoststall_begin(Kind kind, uint64_t size) {
     HostStallTimed t;
@@ -426,7 +414,7 @@ void HostStallTimed::end() {
     const auto [name, id] = thread_text();
     std::string faults_text;
     if (faults && kind_ == Kind::ReaperRelease)
-        faults_text = std::format("{} (since its reaper slice began)", *faults);
+        faults_text = std::format("{} (since its bag began)", *faults);
     else if (faults)
         faults_text = std::format("{}", *faults);
     else
@@ -522,8 +510,6 @@ uint64_t vicious_gpu_hoststall_begin(uint32_t kind, uint64_t size) { return begi
 void vicious_gpu_hoststall_end(uint64_t began) { end_token(began); }
 void vicious_gpu_hoststall_copy_lost(void) { hoststall_copy_lost(); }
 void vicious_gpu_hoststall_set_role(uint8_t role) { hoststall_set_role(role); }
-int32_t vicious_gpu_hoststall_frame_thread(void) { return hoststall_frame_thread() ? 1 : 0; }
-int32_t vicious_gpu_hoststall_ahead_worker(void) { return hoststall_ahead_worker() ? 1 : 0; }
 
 // The memory module's heaps (cpp\gpu\memory\shared.h): kinds 7 and 8 only.
 void* vicious_gpu_stall_begin(uint32_t kind, uint64_t size) {

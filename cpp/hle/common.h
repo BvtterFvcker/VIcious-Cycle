@@ -8,6 +8,7 @@
 
 #include "bridge/hle.h"
 #include "core/log.h"
+#include "core/text.h"
 
 namespace vicious::hle {
 
@@ -32,16 +33,13 @@ std::string hex_padded(uint64_t v, int width);
 // A NUL-terminated string from the title; UTF-16 read lossily.
 std::string narrow(const char* text);
 std::string wide(const wchar_t* text);
-std::string utf8(std::wstring_view text);
-std::wstring utf16(std::string_view text);
+using core::utf8;
+using core::utf16;
+using core::os_error_text;
 
 bool equal_ignoring_ascii_case(std::string_view a, std::string_view b);
-std::string ascii_lower(std::string_view s);
 // `dll` against lower-case patterns, a trailing `*` matching a prefix.
 bool matches(std::string_view pattern, std::string_view lower_dll);
-
-// A Windows error as the log writes one: its text and " (os error N)".
-std::string os_error_text(uint32_t code);
 
 // An environment variable's value with white space trimmed at both ends,
 // if it is set.

@@ -17,6 +17,8 @@
 #include "../home_path.h"
 #include <windows.h>
 
+#include <intrin.h>
+
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -27,6 +29,7 @@
 
 #include "bridge/loader.h"
 #include "loader/console_insn.h"
+#include "loader/decode.h"
 #include "loader/relocate.h"
 
 namespace {
@@ -148,9 +151,270 @@ std::vector<uint32_t> list(const std::string& s, bool pairs, std::vector<uint32_
     return out;
 }
 
+// field_stub's code run against extrq() and insertq(): the result's quadwords,
+// and that the registers it borrows come back. The wrapper takes the
+// destination's value in xmm0 and the source's in xmm1, moves them to the
+// registers the code names (6 to 15, saved around it) and gives xmm0 back.
+void check_field_stubs() {
+    auto* page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!page) return fail("no page for the field moves' code");
+    using Fn = __m128i(__vectorcall*)(__m128i, __m128i, __m128i*);
+    const uint64_t words[] = {0, ~0ull, 0x0123456789abcdefull, 0x8000000000000001ull, 0xfedcba9876543210ull};
+    for (int dst = 6; dst < 16; ++dst)
+        for (int src = 6; src < 16; ++src)
+            for (int insert = 0; insert < 2; ++insert)
+                for (uint32_t len : {1u, 5u, 8u, 13u, 31u, 32u, 63u, 64u})
+                    for (uint32_t index : {0u, 1u, 7u, 32u, 51u, 63u}) {
+                        console::Op op;
+                        op.kind = insert ? console::Kind::Insertq : console::Kind::Extrq;
+                        op.dst = dst, op.src = insert ? src : 0;
+                        op.field = {true, uint8_t(len & 63), uint8_t(index), 0};
+                        uint8_t body[console::kStubSlot];
+                        size_t n = 0;
+                        const uint64_t stub = uint64_t(uintptr_t(page)) + 1024;
+                        std::vector<uint8_t> w;
+                        auto sse = [&](uint8_t prefix, uint8_t opcode, int reg, int rm, uint8_t mode) {
+                            w.push_back(prefix);
+                            if (reg > 7 || rm > 7) w.push_back(uint8_t(0x40 | (reg > 7) << 2 | (rm > 7)));
+                            for (int b : {0x0f, int(opcode), mode | (reg & 7) << 3 | (rm & 7)}) w.push_back(uint8_t(b));
+                        };
+                        auto stack = [&](uint8_t opcode, int reg, uint8_t at) {
+                            sse(0xf3, opcode, reg, 4, 0x40);
+                            w.push_back(0x24), w.push_back(at);
+                        };
+                        // sub rsp, 28h; the two registers saved; the values in.
+                        for (int b : {0x48, 0x83, 0xec, 0x28}) w.push_back(uint8_t(b));
+                        stack(0x7f, dst, 0), stack(0x7f, src, 16);
+                        sse(0x66, 0x6f, src, 1, 0xc0), sse(0x66, 0x6f, dst, 0, 0xc0);
+                        const size_t jump_at = w.size();
+                        w.insert(w.end(), {0xe9, 0, 0, 0, 0});
+                        const int32_t rel = int32_t(1024 - int64_t(w.size()));
+                        std::memcpy(w.data() + jump_at + 1, &rel, 4);
+                        const uint64_t after = uint64_t(uintptr_t(page)) + w.size();
+                        // The scratch register's value (xmm0's then) out to [r8]; the result; the registers back.
+                        for (int b : {0xf3, 0x41, 0x0f, 0x7f, 0x00}) w.push_back(uint8_t(b));
+                        sse(0x66, 0x6f, 0, dst, 0xc0);
+                        stack(0x6f, src, 16), stack(0x6f, dst, 0);
+                        for (int b : {0x48, 0x83, 0xc4, 0x28, 0xc3}) w.push_back(uint8_t(b));
+                        ++checked;
+                        const bool fits = len + index <= 64;
+                        if (console::field_stub(op, stub, after, body, n) != fits) {
+                            fail("a field move's code taken or refused wrongly");
+                            continue;
+                        }
+                        if (!fits) continue;
+                        std::memcpy(page, w.data(), w.size());
+                        std::memcpy(page + 1024, body, n);
+                        FlushInstructionCache(GetCurrentProcess(), page, 4096);
+                        const auto run = reinterpret_cast<Fn>(page);
+                        for (uint64_t a : words)
+                            for (uint64_t b : words) {
+                                if (insert && src == dst && a != b) continue;
+                                const __m128i d = _mm_set_epi64x(0x1111222233334444ll, int64_t(a));
+                                const __m128i s = _mm_set_epi64x(0x5555666677778888ll, int64_t(b));
+                                const __m128i given = src == dst ? s : d;
+                                __m128i kept{};
+                                const __m128i got = run(given, src == dst ? given : s, &kept);
+                                const uint64_t was = uint64_t(_mm_cvtsi128_si64(given));
+                                const uint64_t want = insert ? console::insertq(was, b, uint8_t(len & 63), uint8_t(index))
+                                                             : console::extrq(was, uint8_t(len & 63), uint8_t(index));
+                                if (uint64_t(_mm_cvtsi128_si64(got)) != want || _mm_extract_epi64(got, 1) != 0)
+                                    fail("a field move's result " + hex64(uint64_t(_mm_cvtsi128_si64(got))) + " not " + hex64(want));
+                                if (std::memcmp(&kept, &given, 16) != 0) fail("a field move's scratch register not given back");
+                            }
+                    }
+    VirtualFree(page, 0, MEM_RELEASE);
+}
+
+// The title's timed waits as this processor's own: the bytes decoded, and the
+// wait's code run with the resting instruction itself taken out (a processor
+// without WAITPKG cannot run it): RAX, RCX, RBX and the flags as the title's
+// instructions leave them, the time it waits to, and where it goes on.
+void check_own_waits() {
+    auto* page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!page) return fail("no page for the waits' code");
+    const uint8_t arm[console::kArmSeen] = {0x31, 0xc9, 0x31, 0xd2, 0x0f, 0x01, 0xfa, 0x48, 0x8b, 0x17};
+    const uint8_t wait[console::kWaitSeen] = {0xb9, 2, 0, 0, 0, 0x31, 0xc0, 0x0f, 0x01, 0xfb, 0x48, 0x8b, 0x17};
+    uint8_t armed[console::kArmLen], jmp[console::kJumpLen], code[console::kStubSlot];
+    size_t n = 0;
+    auto names = [](const uint8_t* p, size_t len, uint64_t ip) {
+        std::vector<ZydisMnemonic> out;
+        for (size_t at = 0; at < len;) {
+            const Insn ins = decode(p + at, len - at, ip + at);
+            if (!ins.ok()) return std::vector<ZydisMnemonic>{};
+            out.push_back(ins.i.mnemonic);
+            at += ins.i.length;
+        }
+        return out;
+    };
+    ++checked;
+    if (!console::wait_arm(arm, armed)) return fail("the arming is not taken");
+    if (names(armed, console::kArmLen, 0x1000) != std::vector{ZYDIS_MNEMONIC_UMONITOR, ZYDIS_MNEMONIC_XOR, ZYDIS_MNEMONIC_NOP})
+        fail("the arming decodes to something else");
+    const uint64_t at = uint64_t(uintptr_t(page)), stub = at + 1024;
+    if (!console::wait_stub(wait, at, stub, jmp, code, n)) return fail("the wait is not taken");
+    if (names(jmp, console::kJumpLen, at) != std::vector{ZYDIS_MNEMONIC_JMP}) fail("the wait's jump decodes to something else");
+    if (names(code, n, stub) != std::vector{ZYDIS_MNEMONIC_RDTSC, ZYDIS_MNEMONIC_ADD, ZYDIS_MNEMONIC_ADC, ZYDIS_MNEMONIC_XOR,
+                                            ZYDIS_MNEMONIC_UMWAIT, ZYDIS_MNEMONIC_MOV, ZYDIS_MNEMONIC_XOR, ZYDIS_MNEMONIC_JMP})
+        fail("the wait's code decodes to something else");
+    // Any byte of either that differs, and a stub out of reach: refused.
+    for (size_t i = 0; i < console::kArmSeen; ++i) {
+        uint8_t other[console::kArmSeen];
+        std::memcpy(other, arm, sizeof other);
+        other[i] ^= 1;
+        if (console::wait_arm(other, armed)) fail("another arming is taken");
+    }
+    for (size_t i = 0; i < console::kWaitSeen; ++i) {
+        uint8_t other[console::kWaitSeen], b[console::kStubSlot];
+        std::memcpy(other, wait, sizeof other);
+        other[i] ^= 1;
+        size_t m = 0;
+        if (console::wait_stub(other, at, stub, jmp, b, m)) fail("another wait is taken");
+    }
+    {
+        uint8_t j[console::kJumpLen], b[console::kStubSlot];
+        size_t m = 0;
+        if (console::wait_stub(wait, at, at + (3ull << 30), j, b, m)) fail("a stub out of reach is taken");
+    }
+    // The code at the stub without the resting instruction (f2 0f ae f1); at the
+    // wait's place the jump, and after it the store of what is
+    // left: RAX, RCX, RBX, the flags, and the EDX:EAX the instruction would get.
+    static const uint8_t rest[4] = {0xf2, 0x0f, 0xae, 0xf1};
+    uint8_t* where = nullptr;
+    for (size_t i = 0; i + 4 <= n; ++i)
+        if (std::memcmp(code + i, rest, 4) == 0) where = code + i;
+    if (!where) return fail("no resting instruction in the wait's code");
+    // In its place: what it would wait until, kept in R10 and R11.
+    std::vector<uint8_t> tail(where + 4, code + n - console::kJumpLen);
+    std::vector<uint8_t> run(code, where);
+    for (int b : {0x49, 0x89, 0xc2, 0x49, 0x89, 0xd3}) run.push_back(uint8_t(b));  // mov r10, rax; mov r11, rdx
+    run.insert(run.end(), tail.begin(), tail.end());
+    std::memcpy(page + 1024, run.data(), run.size());
+    {
+        uint8_t* j = page + 1024 + run.size();
+        const int32_t rel = int32_t(int64_t(at + console::kWaitLen) - int64_t(uint64_t(uintptr_t(j)) + 5));
+        j[0] = 0xe9;
+        std::memcpy(j + 1, &rel, 4);
+    }
+    console::wait_stub(wait, at, stub, jmp, code, n);
+    std::memcpy(page, jmp, console::kJumpLen);
+    // After the wait: mov [r8], rax; mov [r8+8], rcx; mov [r8+16], rbx; mov [r8+24], r10; mov [r8+32], r11;
+    // pushfq; pop rax; mov [r8+40], rax; mov rbx, r9; ret
+    const uint8_t after[] = {0x49, 0x89, 0x00, 0x49, 0x89, 0x48, 0x08, 0x49, 0x89, 0x58, 0x10, 0x4d, 0x89, 0x50, 0x18,
+                             0x4d, 0x89, 0x58, 0x20, 0x9c, 0x58, 0x49, 0x89, 0x40, 0x28, 0x4c, 0x89, 0xcb, 0xc3};
+    std::memcpy(page + console::kWaitLen, after, sizeof after);
+    // Before it: mov r9, rbx; mov rbx, rcx (the ticks); jmp to the wait.
+    uint8_t* enter = page + 2048;
+    const uint8_t head[] = {0x49, 0x89, 0xd9, 0x48, 0x89, 0xcb, 0xe9};
+    std::memcpy(enter, head, sizeof head);
+    const int32_t rel = int32_t(int64_t(at) - int64_t(uint64_t(uintptr_t(enter)) + sizeof head + 4));
+    std::memcpy(enter + sizeof head, &rel, 4);
+    FlushInstructionCache(GetCurrentProcess(), page, 4096);
+    using Fn = void (*)(uint64_t, uint64_t, uint64_t*);
+    for (const uint64_t ticks : {1ull, 2ull, 5000ull, 0x7fffffffull, 0xffffffffull}) {
+        uint64_t out[6] = {};
+        const uint64_t before = __rdtsc();
+        reinterpret_cast<Fn>(enter)(ticks, 0, out);
+        const uint64_t behind = __rdtsc();
+        ++checked;
+        const uint64_t until = (out[4] << 32) | uint32_t(out[3]);
+        // ZF and PF set, CF, SF and OF clear: what `xor eax, eax` leaves.
+        if (out[0] != 0 || out[1] != 2 || out[2] != ticks || (out[5] & 0x8c5) != 0x44 || until < before + ticks || until > behind + ticks)
+            fail("the wait's code with " + std::to_string(ticks) + " ticks: rax " + hex64(out[0]) + " rcx " + hex64(out[1]) + " rbx " +
+                 hex64(out[2]) + " flags " + hex64(out[5]) + " until " + hex64(until) + " from " + hex64(before));
+    }
+    VirtualFree(page, 0, MEM_RELEASE);
+}
+
+// Memory whose writes are held back (as the write watch holds back a block):
+// what opens it at a write, and how often it did.
+uint8_t* held_block = nullptr;
+size_t held_len = 0, held_faults = 0;
+bool held_opens = false;
+
+LONG CALLBACK on_held(EXCEPTION_POINTERS* info) {
+    const EXCEPTION_RECORD& r = *info->ExceptionRecord;
+    if (r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r.NumberParameters < 2 || r.ExceptionInformation[0] != 1)
+        return EXCEPTION_CONTINUE_SEARCH;
+    const uintptr_t at = r.ExceptionInformation[1], from = uintptr_t(held_block);
+    if (at < from || at >= from + held_len) return EXCEPTION_CONTINUE_SEARCH;
+    ++held_faults;
+    DWORD old = 0;
+    if (!held_opens || !VirtualProtect(held_block, held_len, PAGE_READWRITE, &old)) return EXCEPTION_CONTINUE_SEARCH;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+// A `clzero`, and the zeroing loop, at lines that are held back: done once the
+// write's fault has opened them, and left to the processor (nothing changed)
+// where nothing opens them.
+void check_held_lines() {
+    constexpr size_t kPageLen = 4096;
+    auto* code = static_cast<uint8_t*>(VirtualAlloc(nullptr, kPageLen, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!code) return fail("no page for the held lines' code");
+    uint8_t* data = nullptr;
+    // `clzero` with a `ret` behind it; the loop, its limit in RCX.
+    const uint8_t one[] = {0x0f, 0x01, 0xfc, 0xc3};
+    const uint8_t loop[] = {0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x48, 0x39, 0xc8, 0x72, 0xf4, 0xc3};
+    std::memcpy(code, one, sizeof one);
+    std::memcpy(code + 64, loop, sizeof loop);
+    void* const handler = AddVectoredExceptionHandler(1, on_held);
+    auto zeros = [&](size_t from, size_t to) {
+        for (size_t i = from; i < to; ++i)
+            if (data[i] != 0) return false;
+        return true;
+    };
+    auto kept = [&](size_t from, size_t to) {
+        for (size_t i = from; i < to; ++i)
+            if (data[i] != 0xa5) return false;
+        return true;
+    };
+    for (const bool opens : {true, false})
+        for (const bool looped : {false, true}) {
+            DWORD old = 0;
+            // Memory of its own for each, never given back: a thread remembers
+            // where it found memory writable.
+            data = static_cast<uint8_t*>(VirtualAlloc(nullptr, 2 * kPageLen, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            if (!data) return fail("no pages for the held lines");
+            held_block = data + kPageLen, held_len = kPageLen;
+            std::memset(data, 0xa5, 2 * kPageLen);
+            VirtualProtect(held_block, held_len, PAGE_READONLY, &old);
+            held_opens = opens, held_faults = 0;
+            // The loop begins two lines before the held page and ends two
+            // lines into it; the single one is the held page's second line.
+            const size_t from = looped ? kPageLen - 128 : kPageLen + 64, to = looped ? kPageLen + 128 : kPageLen + 128;
+            CONTEXT ctx{};
+            ctx.Rip = DWORD64(uintptr_t(code)) + (looped ? 64 : 0);
+            ctx.Rax = DWORD64(uintptr_t(data)) + from;
+            ctx.Rcx = DWORD64(uintptr_t(data)) + to;
+            const DWORD64 rip = ctx.Rip;
+            const int32_t did = console::emulate(ctx);
+            const std::string what = std::string(looped ? "the zeroing loop" : "a clzero") + (opens ? " at a held line" : " at a line nothing opens");
+            ++checked;
+            if (opens) {
+                if (did != -1 || held_faults != 1) fail(what + ": not done, or not by one fault");
+                if (!zeros(from, to) || !kept(0, from) || !kept(to, 2 * kPageLen)) fail(what + ": not the line's bytes");
+                if (ctx.Rip != rip + (looped ? 12 : 3)) fail(what + ": Rip not past it");
+                if (looped && ctx.Rax != ctx.Rcx) fail(what + ": the loop's address not at its limit");
+            } else if (looped) {
+                // The lines before it are done, and Rip stays at the `clzero`.
+                if (did != -1 || ctx.Rip != rip || ctx.Rax != DWORD64(uintptr_t(data)) + kPageLen)
+                    fail(what + ": not stopped at it");
+                if (!zeros(from, kPageLen) || !kept(kPageLen, 2 * kPageLen)) fail(what + ": not the bytes before it");
+            } else {
+                if (did != 0 || ctx.Rip != rip) fail(what + ": taken as done");
+                if (!kept(0, 2 * kPageLen)) fail(what + ": something written");
+            }
+        }
+    RemoveVectoredExceptionHandler(handler);
+    VirtualFree(code, 0, MEM_RELEASE);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    check_field_stubs();
+    check_held_lines();
+    check_own_waits();
     if (argc < 3) {
         std::printf("usage: test_insn <insn.txt> <game-dir.txt>\n");
         return 2;

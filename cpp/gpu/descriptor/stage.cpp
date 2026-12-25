@@ -111,18 +111,19 @@
 // length (`stage_carried_bytes`), and a table's list names them by their
 // place in the heap view: no slot, no view, nothing to end. Typed and
 // unordered views, views outside the fed heap, and all of them before the
-// fed heap's card buffer is made keep the path above (counted by why,
-// `stage_ways_add`); so does one whose bytes a list cannot name so, and one
+// fed heap's card buffer is made keep the path above; so does one whose bytes a list cannot name so, and one
 // read by a stage whose program takes its entry as a slot alone, made at a
 // bind.
-// (structures aligned to a cache line each: the padding is the point)
-#pragma warning(disable : 4324)
 #include <algorithm>
 #include <bit>
 #include <deque>
 #include <format>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <set>
+#include <span>
+#include <thread>
 #include <unordered_map>
 #include <variant>
 
@@ -154,15 +155,13 @@ constexpr uint64_t SWEEP_FRAMES = 4;
 // for a long time has no frames to end one).
 constexpr size_t FRAMED_MOST = size_t(1) << 15;
 // Changes of host copies kept for those that ask what was told since a count
-// (`stage_met_since`, `stage_changes_in`).
-constexpr size_t LOG = 4096;
-// VICIOUS_STAGE_LONG_LOG (on unless `0`): the log keeps LOG_LONG changes
-// (24 bytes each, 6 MB when full). While the world streams in, more than LOG
-// change between two frames, and the pass over the heap's buffer views,
-// told none by `stage_changes_in` then, went over every slot of the heap:
-// freezes. `stage_met_since` still looks at the newest MET_SCAN alone, as it
-// walks them one by one for each view it is asked about.
-constexpr size_t LOG_LONG = size_t(1) << 18;
+// (`stage_met_since`, `stage_changes_in`)
+// (16 bytes each, 4 MB when full: while the world streams in, thousands
+// change between two frames, and the pass over the heap's buffer views, told
+// none by `stage_changes_in`, would go over every slot of the heap: freezes).
+// `stage_met_since` looks at the newest MET_SCAN alone, as it walks them one
+// by one for each view it is asked about.
+constexpr size_t LOG = size_t(1) << 18;
 constexpr size_t MET_SCAN = 4096;
 constexpr uint32_t BUFFER = 1;
 // Ended views and sets waiting past which `retire` says so once.
@@ -303,27 +302,14 @@ D3D12_CPU_DESCRIPTOR_HANDLE cpu_of(const Region* heap, uint32_t slot) {
     return D3D12_CPU_DESCRIPTOR_HANDLE{size_t(heap->cpu + uint64_t(slot) * heap->step)};
 }
 
-// VICIOUS_STAGED_FREE_NULL (on unless `0`): a staging slot given back is
-// made null first, so no slot that waits to be made again for its next view
-// still names a host resource let go with it. Said once, at the first slot
-// given back.
-bool staged_free_null_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_STAGED_FREE_NULL") != "0";
-        logf(Level::Info, TARGET, "staged views: a slot given back is made null first (VICIOUS_STAGED_FREE_NULL) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
-// Gives `slots` back to the region.
+// Gives `slots` back to the region, each made null first, so no slot that
+// waits to be made again for its next view still names a host resource let go
+// with it.
 void give_back_slots(const std::vector<uint32_t>& slots) {
     Region* heap = region();
     if (!heap || slots.empty()) return;
     // (Only after every submission that could read them ended: `retire_later`.)
-    if (staged_free_null_on())
-        for (const uint32_t slot : slots) host_null_view(cpu_of(heap, slot));
+    for (const uint32_t slot : slots) host_null_view(cpu_of(heap, slot));
     std::lock_guard g(heap->free_lock.value);
     heap->free.insert(heap->free.end(), slots.begin(), slots.end());
 }
@@ -335,11 +321,10 @@ void retire_later(T* object) {
     vicious_gpu_retire_with([](void* ctx) { delete static_cast<T*>(ctx); }, object);
 }
 
-// Deferred release of a staged slot and its host resource, dropped only after
-// every GPU submission started before it has completed on the host fence.
-// (The slot used to be given back at once: a slot made again for another view
-// while a running submission still read the old one showed black,
-// flickering textures.)
+// A staged slot and its host resource, let go only once every submission
+// started before has finished on the card (a slot made again for another view
+// while a running submission still read the old one showed black, flickering
+// textures).
 struct RetiredStaged {
     uint32_t slot;
     Com<ID3D12Resource> resource;
@@ -352,7 +337,9 @@ struct RetiredStaged {
 // is given back and its resource let go when its kept view is dropped,
 // which only the order of lists does (`retire`).
 struct Staged {
-    uint32_t slot = 0;
+    // NONE: it holds no slot (`EndedTogether` took it).
+    static constexpr uint32_t NONE = UINT32_MAX;
+    uint32_t slot = NONE;
     // The slot's index in its heap.
     uint32_t index = 0;
     Com<ID3D12Resource> resource;
@@ -363,10 +350,7 @@ struct Staged {
     Staged(const Staged&) = delete;
     Staged& operator=(const Staged&) = delete;
     ~Staged() {
-        // A running GPU submission may still read this slot and resource:
-        // defer both giving the slot back and releasing the resource until
-        // the host fence passes the latest started submission.
-        retire_later(new RetiredStaged{slot, std::move(resource)});
+        if (slot != NONE) retire_later(new RetiredStaged{slot, std::move(resource)});
     }
 };
 
@@ -416,36 +400,19 @@ struct Framed {
     uint8_t why = 0;
 };
 
-Resolved::Resolved(mirror::ShadowRef c, uint64_t a, uint64_t l) : copy(std::move(c)), address(a), len(l) {
-    // The copy's handle for the answers (`Taken`'s), held as
-    // long as the view.
-    if (copy) arc = mirror::shadow_arc(copy.get());
-}
-Resolved::Resolved(Resolved&& o) noexcept
-    : copy(std::move(o.copy)), address(o.address), len(o.len), arc(std::exchange(o.arc, nullptr)) {}
-Resolved& Resolved::operator=(Resolved&& o) noexcept {
-    if (this != &o) {
-        if (arc) mirror::shadow_arc_drop(arc);
-        copy = std::move(o.copy);
-        address = o.address;
-        len = o.len;
-        arc = std::exchange(o.arc, nullptr);
-    }
-    return *this;
-}
-Resolved::~Resolved() {
-    if (arc) mirror::shadow_arc_drop(arc);
-}
-
 namespace {
 
 // ---- sets of views of per-frame memory ----
 
 struct SetInner {
+    static constexpr size_t BLOCK_OF = 64;
     std::vector<uint32_t> slots;
     std::vector<Com<ID3D12Resource>> resources;
-    // Its views, by their place in the set (what a record carries).
-    std::vector<std::shared_ptr<Framed>> framed;
+    // Its views, by their place in the set (what a record carries), in
+    // blocks, so that each stays where it is; and how many there are.
+    std::vector<std::unique_ptr<Framed[]>> blocks;
+    size_t views = 0;
+    Framed& view(size_t i) const { return blocks[i / BLOCK_OF][i % BLOCK_OF]; }
 };
 
 // Sets not yet ended, now (the slots they hold are counted from
@@ -490,39 +457,50 @@ public:
         return set;
     }
 
-    // The set has `framed`, in its slot, showing `resource`: its place in
-    // the set. The slot is the set's from here on (`Region::owner`), and the
+    // Where the set's next view is written, before `add` counts it among
+    // them. (Called, as `add`, by the thread that holds the set alone.)
+    Framed& next() {
+        if (inner.views == inner.blocks.size() * SetInner::BLOCK_OF) {
+            auto block = std::make_unique<Framed[]>(SetInner::BLOCK_OF);
+            std::lock_guard g(lock);
+            inner.blocks.push_back(std::move(block));
+        }
+        return inner.view(inner.views);
+    }
+
+    // The set has `framed` (`next`), in its slot, showing `resource`: its
+    // place in the set. The slot is the set's from here on (`Region::owner`), and the
     // view is found there (`Region::framed`, stored first: a bind that finds
     // the owner finds the view).
-    std::pair<std::shared_ptr<Framed>, uint32_t> add(Region* heap, std::shared_ptr<Framed> framed,
-                                                     Com<ID3D12Resource> resource) {
-        uint32_t slot = framed->slot;
+    uint32_t add(Region* heap, const Framed& framed, Com<ID3D12Resource> resource) {
+        uint32_t slot = framed.slot;
         // Before it is among the set's views: a change that does not find
         // it there, or that found its memory outside all the sets' views,
         // was told before the making's check (`Mine::frame`). (Each only
         // ever moves outward: one that holds the range already is left
         // unwritten, as nearly every view finds it.)
-        if (framed->range.first < g_framed_from.load(std::memory_order_seq_cst)) {
+        if (framed.range.first < g_framed_from.load(std::memory_order_seq_cst)) {
             uint64_t was = g_framed_from.load(std::memory_order_seq_cst);
-            while (framed->range.first < was &&
-                   !g_framed_from.compare_exchange_weak(was, framed->range.first, std::memory_order_seq_cst)) {
+            while (framed.range.first < was &&
+                   !g_framed_from.compare_exchange_weak(was, framed.range.first, std::memory_order_seq_cst)) {
             }
         }
-        if (framed->range.second > g_framed_to.load(std::memory_order_seq_cst)) {
+        if (framed.range.second > g_framed_to.load(std::memory_order_seq_cst)) {
             uint64_t was = g_framed_to.load(std::memory_order_seq_cst);
-            while (framed->range.second > was &&
-                   !g_framed_to.compare_exchange_weak(was, framed->range.second, std::memory_order_seq_cst)) {
+            while (framed.range.second > was &&
+                   !g_framed_to.compare_exchange_weak(was, framed.range.second, std::memory_order_seq_cst)) {
             }
         }
-        heap->framed[slot].store(framed.get(), std::memory_order_release);
+        heap->framed[slot].store(&framed, std::memory_order_release);
         heap->owner[slot].store(serial, std::memory_order_release);
         std::lock_guard g(lock);
         inner.slots.push_back(slot);
-        if (resource && std::none_of(inner.resources.begin(), inner.resources.end(),
+        // (The newest first: views made one after another mostly show the
+        // same one.)
+        if (resource && std::none_of(inner.resources.rbegin(), inner.resources.rend(),
                                      [&](const Com<ID3D12Resource>& r) { return r.get() == resource.get(); }))
             inner.resources.push_back(std::move(resource));
-        inner.framed.push_back(framed);
-        return {framed, uint32_t(inner.framed.size() - 1)};
+        return uint32_t(inner.views++);
     }
 
     // The slots it has.
@@ -555,29 +533,35 @@ struct Ended {
     std::unique_ptr<SetInner> set;
 };
 
-// Deferred release of a per-frame view set's slots and resources after the
-// GPU fence passes all in-flight submissions.
-struct RetiredSet {
-    std::vector<uint32_t> slots;
-    std::vector<Com<ID3D12Resource>> resources;
-    ~RetiredSet() { give_back_slots(slots); }
-};
-
-// An ended set given back.
-void give_back(Ended& ended) {
-    if (!ended.set) return;
-    SetInner inner = std::move(*ended.set);
-    ended.set.reset();
-    g_sets[2].fetch_add(1, std::memory_order_relaxed);
-    g_sets[3].fetch_add(inner.slots.size(), std::memory_order_relaxed);
-    if (Region* heap = region()) {
-        for (uint32_t slot : inner.slots) heap->framed[slot].store(nullptr, std::memory_order_relaxed);
+// What ended and no list may name any more, until every submission running
+// then has finished: a card that runs one may still read the slots and the
+// resources. All that one look gave back goes together, and is taken apart by
+// the thread that drops it (hostbase.cpp), not by the one that ended a list.
+struct EndedTogether {
+    std::vector<Ended> ended;
+    ~EndedTogether() {
+        Region* heap = region();
+        std::vector<uint32_t> slots;
+        // Let go after the slots are null.
+        std::vector<Com<ID3D12Resource>> resources;
+        for (Ended& e : ended) {
+            if (e.set) {
+                g_sets[2].fetch_add(1, std::memory_order_relaxed);
+                g_sets[3].fetch_add(e.set->slots.size(), std::memory_order_relaxed);
+                if (heap)
+                    for (uint32_t slot : e.set->slots) heap->framed[slot].store(nullptr, std::memory_order_relaxed);
+                slots.insert(slots.end(), e.set->slots.begin(), e.set->slots.end());
+            } else if (e.kept && e.kept.use_count() == 1) {
+                // (One still held for a moment by who took it out of an index
+                // gives its slot back itself, `Staged`.)
+                if (const uint32_t slot = std::exchange(e.kept->staged.slot, Staged::NONE); slot != Staged::NONE)
+                    slots.push_back(slot);
+                resources.push_back(std::move(e.kept->staged.resource));
+            }
+        }
+        give_back_slots(slots);
     }
-    inner.framed.clear();
-    // A running GPU submission may still read these slots and resources.
-    if (!inner.slots.empty() || !inner.resources.empty())
-        retire_later(new RetiredSet{std::move(inner.slots), std::move(inner.resources)});
-}
+};
 
 // The count of lists made live, the live lists, and what ended and waits for
 // them. The serial is given and the stamp read under this lock, which is what
@@ -588,16 +572,19 @@ void give_back(Ended& ended) {
 struct Order {
     // The last serial given (0: none yet).
     uint64_t serial = 0;
-    // The serials of the live lists.
-    std::set<uint64_t> live;
+    // The serials of the live lists, in order.
+    std::vector<uint64_t> live;
     // What ended, with its stamp (`serial` when it ended), in the order of
     // the stamps.
     std::deque<std::pair<uint64_t, Ended>> ended;
 
+    // The oldest live list's serial.
+    uint64_t oldest_live() const { return live.empty() ? UINT64_MAX : live.front(); }
+
     // What may be given back now: what ended with a stamp below every live
     // list's serial (no list that could have found it is live).
     std::vector<Ended> ready() {
-        uint64_t oldest = live.empty() ? UINT64_MAX : *live.begin();
+        const uint64_t oldest = oldest_live();
         std::vector<Ended> out;
         while (!ended.empty() && ended.front().first < oldest) {
             out.push_back(std::move(ended.front().second));
@@ -610,9 +597,8 @@ std::mutex g_order_lock;
 Order g_order;
 
 // Gives back what `ready` returned, after the order's lock.
-void give_back_all(std::vector<Ended>& ready) {
-    for (Ended& e : ready) give_back(e);
-    ready.clear();
+void give_back_all(std::vector<Ended> ready) {
+    if (!ready.empty()) retire_later(new EndedTogether{std::move(ready)});
 }
 
 // Each of `ended`, which answers no more to any look begun from now on (the
@@ -634,7 +620,7 @@ void retire_all(std::vector<Ended> ended) {
         // said once.)
         if (g_order.ended.size() > WAITING_MOST) {
             static std::once_flag once;
-            uint64_t age = g_order.serial - (g_order.live.empty() ? g_order.serial : *g_order.live.begin());
+            uint64_t age = g_order.live.empty() ? 0 : g_order.serial - g_order.live.front();
             size_t waiting = g_order.ended.size();
             std::call_once(once, [&] {
                 logf(Level::Warn, TARGET,
@@ -644,7 +630,7 @@ void retire_all(std::vector<Ended> ended) {
             });
         }
     }
-    give_back_all(ready);
+    give_back_all(std::move(ready));
 }
 
 void retire(std::shared_ptr<Kept> kept) {
@@ -662,37 +648,33 @@ void retire_set(SetInner inner) {
 // ---- changes ----
 
 // Changes of the host copies buffer views find by address: a count (read
-// with no call, `vicious_gpu_stage_seq`), and the last
-// LOG of them as (count after it, start, end).
+// with no call, `vicious_gpu_stage_seq`), and the last LOG of them, the one
+// that made the count `n` at place `n % LOG`.
 std::atomic_ref<uint64_t> seq_ref() { return std::atomic_ref<uint64_t>(vicious_gpu_stage_seq); }
+// Those of them that may move a buffer's copy (`stage_changed`, not
+// `stage_texture_changed`).
+std::atomic_ref<uint64_t> buffers_seq_ref() { return std::atomic_ref<uint64_t>(vicious_gpu_stage_buffers_seq); }
 std::atomic_ref<uint64_t> moved_ref() { return std::atomic_ref<uint64_t>(vicious_gpu_stage_moved); }
+struct Change {
+    uint64_t start, end;
+};
 std::mutex g_changes_lock;
-std::deque<std::array<uint64_t, 3>> g_changes;
+// Under the lock: the log, made at the first change, and the last count in it.
+std::unique_ptr<Change[]> g_changes;
+uint64_t g_changes_last = 0;
 
 void moved_now() { moved_ref().fetch_add(1, std::memory_order_release); }
 
-// The newest MET_SCAN changes at most are looked at (all of them while the
-// log holds no more, as with VICIOUS_STAGE_LONG_LOG=0).
+// Whether a change after the count `stamp` meets `[start, end)`; true too if
+// more than MET_SCAN came since.
 bool met_since_locked(uint64_t stamp, uint64_t start, uint64_t end) {
-    const size_t scan = std::min(g_changes.size(), MET_SCAN);
-    if (scan != 0 && g_changes[g_changes.size() - scan][0] > stamp + 1) return true;
-    size_t looked = 0;
-    for (auto it = g_changes.rbegin(); it != g_changes.rend() && looked < scan && (*it)[0] > stamp; ++it, ++looked)
-        if ((*it)[1] < end && start < (*it)[2]) return true;
+    if (g_changes_last <= stamp) return false;
+    if (g_changes_last - stamp > MET_SCAN) return true;
+    for (uint64_t n = g_changes_last; n > stamp; --n) {
+        const Change& c = g_changes[n % LOG];
+        if (c.start < end && start < c.end) return true;
+    }
     return false;
-}
-
-// How many changes the log keeps (VICIOUS_STAGE_LONG_LOG). Said once, at the
-// first change.
-size_t log_most() {
-    static const size_t most = [] {
-        const bool on = env("VICIOUS_STAGE_LONG_LOG") != "0";
-        logf(Level::Info, TARGET,
-             "staged views: the log of changed host copies keeps {} (VICIOUS_STAGE_LONG_LOG) on={} scanned={}",
-             on ? LOG_LONG : LOG, on, MET_SCAN);
-        return on ? LOG_LONG : LOG;
-    }();
-    return most;
 }
 
 // ---- the tables ----
@@ -764,6 +746,9 @@ const Table TABLE{0};
 // of placed textures and of mip handles, views of the pieces of streamed
 // buffers), by the number their records carry (`named`).
 const Table PLACED_TABLE{1};
+// Of each page of the two, the entries that hold a view: the sweep passes
+// over the pages with none.
+std::atomic<uint32_t> g_page_views[2][PAGES];
 // The flag of `Entry::key` in the generation's kind bits (0 for a table
 // entry): the view is of a texture.
 constexpr uint32_t TEXTURE = VICIOUS_GPU_STAGE_TEXTURE;
@@ -835,7 +820,11 @@ public:
         uint64_t looked = 0, searched = 0;
         for (size_t c = 0; c < by_start_.size(); ++c) {
             const auto& starts = by_start_[c];
-            if (starts.empty()) continue;
+            // (All of the class before the change, or all behind it: a mip
+            // handle is past every buffer.)
+            if (starts.empty() || end <= starts.begin()->first) continue;
+            const uint64_t last_start = starts.rbegin()->first;
+            if (c < 64 && start > last_start && (start - last_start) >> c != 0) continue;
             // (A range that meets the change shares an address with it, so a
             // block of the class: one counted in `near_`.)
             auto [first, last] = blocks(c, start, end);
@@ -1082,10 +1071,13 @@ std::optional<CarriedAt> carried(const Record& r) {
 // The frame number a use is noted at.
 uint64_t now() { return mirror::frame_current() + 1; }
 
-// A use at frame `now` noted in `used`: written only if it is another
-// frame's, so a view's word is written once a frame, not at every use.
+// A use at frame `at` noted in `used`: written only if it is not this
+// frame's or the last one's, so a view's word, which every recording thread
+// reads, is written at most every second frame. (The sweep counts IDLE_FRAMES
+// from it: a view used until now stands at least one frame less.)
 void touch(std::atomic<uint64_t>& used, uint64_t at) {
-    if (used.load(std::memory_order_relaxed) != at) used.store(at, std::memory_order_relaxed);
+    const uint64_t was = used.load(std::memory_order_relaxed);
+    if (at < was || at - was > 1) used.store(at, std::memory_order_relaxed);
 }
 
 }  // namespace
@@ -1189,7 +1181,20 @@ void graphics_heap_runs(std::vector<std::pair<uint64_t, uint64_t>>& out) {
         &out);
 }
 
-using FramedAt = std::pair<std::shared_ptr<Framed>, uint32_t>;
+// The graphics heap's runs, the calling thread's own copy, written again when
+// a reservation was told since.
+const std::vector<std::pair<uint64_t, uint64_t>>& graphics_heap() {
+    thread_local std::vector<std::pair<uint64_t, uint64_t>> runs;
+    thread_local uint64_t as_of = UINT64_MAX;
+    const uint64_t told = vicious_gpu_regions_told();
+    if (told != as_of) {
+        as_of = told;
+        graphics_heap_runs(runs);
+    }
+    return runs;
+}
+
+using FramedAt = std::pair<const Framed*, uint32_t>;
 
 // A thread's own: the staging slots it took and has not used, its set of
 // views of per-frame memory, and the views it made at a bind in that set.
@@ -1200,23 +1205,15 @@ struct Mine {
     uint64_t framed_in = 0;
     // The views of per-frame memory it made at a bind since it began `set`,
     // by record words.
-    Map<std::shared_ptr<Framed>> fallback;
+    Map<const Framed*> fallback;
     // The views it made in `set`.
     size_t made = 0;
-    // The graphics heap's runs, as of `heap_told` reservations told.
-    std::vector<std::pair<uint64_t, uint64_t>> heap;
-    uint64_t heap_told = UINT64_MAX;
 
     // Before a view of per-frame memory is made or looked for: another set
-    // at a new frame, and the graphics heap's runs as told.
+    // at a new frame.
     void begin() {
         uint64_t frame = mirror::frame_current();
         if (frame != framed_in || made >= FRAMED_MOST) next_set(frame);
-        uint64_t told = vicious_gpu_regions_told();
-        if (told != heap_told) {
-            heap_told = told;
-            graphics_heap_runs(heap);
-        }
     }
 
     // Ends the thread's set of views of per-frame memory and begins another:
@@ -1294,21 +1291,22 @@ struct Mine {
         drawstat::add(drawstat::FINDS + drawstat::FIND_KINDS - 1, 1);
 #endif
         // As for a kept view (`make_kept`).
-        auto framed = std::make_shared<Framed>();
-        framed->view = view;
-        framed->slot = at;
-        framed->index = region->base + at;
-        framed->range = range;
-        framed->stamp = stamp;
-        if (auto by = host_buffer_copy_by(view)) {
+        Framed& framed = set->next();
+        framed.view = view;
+        framed.slot = at;
+        framed.index = region->base + at;
+        framed.range = range;
+        framed.stamp = stamp;
+        framed.resolved.reset();
+        if (auto by = host_buffer_copy_by(view, &made_view->copy)) {
             uint64_t end = by->by_at + std::max<uint64_t>(by->by_len, 1);
             if (by->by_at >= range.first && (end < by->by_at ? UINT64_MAX : end) <= range.second)
-                framed->resolved.emplace(std::move(by->copy), by->at, by->len);
+                framed.resolved.emplace(std::move(by->copy), by->at, by->len);
         }
 #ifdef VICIOUS_DIAGNOSTICS
-        framed->why = resource::nullviews_last();
+        framed.why = resource::nullviews_last();
 #endif
-        FramedAt added = set->add(region, std::move(framed), std::move(made_view->resource));
+        const FramedAt added{&framed, set->add(region, framed, std::move(made_view->resource))};
         made += 1;
         // A change told while it was made that meets it: its slot is not its
         // set's. (A change told after this look finds it in its set.)
@@ -1419,12 +1417,14 @@ std::variant<std::shared_ptr<Kept>, Got> make_kept(const View& view, uint64_t ke
     // With the bytes its raw view begins early by, for the slot's entry in
     // the heap's table of shifts.
     Com<ID3D12Resource> shown;
+    mirror::ShadowRef made_on;
     if (auto made_view = host_make(view, at)) {
         host_write_shift(heap->shifts, heap->base + slot, made_view->shift);
 #ifdef VICIOUS_DIAGNOSTICS
         if (made_view->resource) host_shown_after_let_go(made_view->resource.get(), heap->base + slot, "a staged view");
 #endif
         shown = std::move(made_view->resource);
+        made_on = std::move(made_view->copy);
     } else if (null) {
         // The title's own null view: the host's null view of its kind, staged
         // like any other.
@@ -1446,8 +1446,7 @@ std::variant<std::shared_ptr<Kept>, Got> make_kept(const View& view, uint64_t ke
     }
 #ifdef VICIOUS_DIAGNOSTICS
     if (range && placed && buffer && !null) {
-        size_t cls = with_mine([&](Mine& m) { return memory_class(m.heap, range->first, range->second); });
-        count(N::PlacedClass + cls);
+        count(N::PlacedClass + memory_class(graphics_heap(), range->first, range->second));
     }
     // The bind path's finds (`drawstat::FINDS`): a buffer view's making finds
     // its copy, and resolving it below again.
@@ -1459,7 +1458,7 @@ std::variant<std::shared_ptr<Kept>, Got> make_kept(const View& view, uint64_t ke
     // found by lies in `range`, whose changes make the view again (not so
     // for a view that begins past its buffer's end, found by its own range).
     if (range && buffer) {
-        if (auto by = host_buffer_copy_by(view)) {
+        if (auto by = host_buffer_copy_by(view, &made_on)) {
             uint64_t end = by->by_at + std::max<uint64_t>(by->by_len, 1);
             if (by->by_at >= range->first && (end < by->by_at ? UINT64_MAX : end) <= range->second)
                 kept->resolved.emplace(std::move(by->copy), by->at, by->len);
@@ -1498,8 +1497,9 @@ bool met_after(uint64_t stamp, const std::optional<std::pair<uint64_t, uint64_t>
 
 // The kept view of entry `e` (number `i`) at `generation`, made now from
 // `view` under the entry's lock (`held`, let go here), with record words
-// `key`; `ranged`: the table's index of ranges. Its key, in `fresh`.
-Got make_in_entry(Entry& e, uint32_t i, uint32_t generation, const View& view, uint64_t key, std::mutex& ranged_lock,
+// `key`; `table`: the entry's; `ranged`: the table's index of ranges. Its
+// key, in `fresh`.
+Got make_in_entry(const Table& table, Entry& e, uint32_t i, uint32_t generation, const View& view, uint64_t key, std::mutex& ranged_lock,
                   std::optional<Ranged<uint32_t, uint32_t>>& ranged, std::unique_lock<SlimLock>& held, uint64_t at,
                   uint64_t& fresh) {
     auto made = make_kept(view, key);
@@ -1530,6 +1530,7 @@ Got make_in_entry(Entry& e, uint32_t i, uint32_t generation, const View& view, u
             ranged->remove(i);
         }
         old = put_kept(e, kept, fresh, at);
+        if (!old) g_page_views[table.which][i / PAGE].fetch_add(1, std::memory_order_relaxed);
     }
     held.unlock();
     if (old) retire(std::move(old));
@@ -1566,8 +1567,8 @@ Got take_kept(uint32_t i, uint32_t generation) {
     }
     if (is_other(*view)) return Got::of(Got::Other, *view);
     uint64_t fresh = 0;
-    Got got = make_in_entry(*e, i, generation, *view, uint64_t(generation) << 32 | uint64_t(i), g_ranged_lock, g_ranged,
-                            held, at, fresh);
+    Got got = make_in_entry(TABLE, *e, i, generation, *view, uint64_t(generation) << 32 | uint64_t(i), g_ranged_lock,
+                            g_ranged, held, at, fresh);
     // Its resource released while it was made (`stage_forgot` found its key
     // not yet there): forgotten here.
     if (fresh != 0 && !descriptor_view_at(i, generation) &&
@@ -1616,7 +1617,8 @@ Got take_entry(const Record& r, bool make) {
         return Got{};
     }
     uint64_t fresh = 0;
-    Got got = make_in_entry(*e, i, generation, *view, words, g_ranged_entries_lock, g_ranged_entries, held, at, fresh);
+    Got got = make_in_entry(PLACED_TABLE, *e, i, generation, *view, words, g_ranged_entries_lock, g_ranged_entries, held, at,
+                            fresh);
     // The entry ended while its view was made (`stage_left` found its key
     // not yet there): forgotten here.
     if (fresh != 0 && e->generation.load(std::memory_order_acquire) != generation &&
@@ -1631,16 +1633,18 @@ Got take_entry(const Record& r, bool make) {
 // made now.
 Got take_placed(uint32_t i, uint32_t generation, bool make) {
     uint64_t key = uint64_t(generation) << 32 | uint64_t(i);
-    auto framed = with_mine([&](Mine& m) -> std::optional<Got> {
-        m.begin();
+    auto per_frame = [&]() {
         auto address = descriptor_placed_address(i, generation);
-        if (!address || !within(m.heap, *address, *address + 1)) return std::nullopt;
+        return address && within(graphics_heap(), *address, *address + 1);
+    };
+    auto find_framed = [&](Mine& m) -> std::optional<Got> {
+        m.begin();
         Region* heap = region();
         if (!heap) return std::nullopt;
         auto f = m.fallback.find(key);
         if (f != m.fallback.end() && heap->owner[f->second->slot].load(std::memory_order_acquire) == m.set->serial) {
             count(N::FallbackFound);
-            return Got::staged(taken_framed(f->second.get(), Found::Fallback, false));
+            return Got::staged(taken_framed(f->second, Found::Fallback, false));
         }
         if (!make) return Got{};
         // Made again in another slot if a change met it (the old one stays
@@ -1648,17 +1652,18 @@ Got take_placed(uint32_t i, uint32_t generation, bool make) {
         auto view = descriptor_view_at(i, generation);
         if (!view) return std::nullopt;
         auto range = range_of(*view);
-        if (!range || !within(m.heap, range->first, range->second)) return std::nullopt;
+        if (!range || !within(graphics_heap(), range->first, range->second)) return std::nullopt;
         if (!(view->kind == ViewKind::Placed && view->placed_resource()[0] == BUFFER)) return std::nullopt;
         auto made = m.frame(heap, *view, *range);
         if (std::holds_alternative<Got>(made)) return std::get<Got>(made);
-        std::shared_ptr<Framed> made_framed = std::get<FramedAt>(made).first;
+        const Framed* made_framed = std::get<FramedAt>(made).first;
         count(N::FallbackMade);
-        Got got = Got::staged(taken_framed(made_framed.get(), Found::Fallback, true));
-        m.fallback.insert_or_assign(key, std::move(made_framed));
-        return got;
-    });
-    if (framed) return *framed;
+        m.fallback.insert_or_assign(key, made_framed);
+        return Got::staged(taken_framed(made_framed, Found::Fallback, true));
+    };
+    if (per_frame()) {
+        if (auto framed = with_mine(find_framed)) return *framed;
+    }
     // (A placed texture, or a view that runs past the heap: kept across
     // frames, by address.)
     uint64_t at = now();
@@ -1719,190 +1724,21 @@ Got take_placed(uint32_t i, uint32_t generation, bool make) {
     return Got::staged(taken_kept(shown, Found::Fallback, true));
 }
 
-// Counts a bind (`stage_take`) by what it got, with its ticks (`bound`).
-void took(const Record& r, const Got& got, uint64_t ticks) {
-    bound_add_n(BoundCount::TicksAll, ticks);
-    uint32_t kind = r.generation >> KIND_SHIFT;
-    switch (got.kind) {
-        case Got::Staged: {
-            const Taken& t = got.taken;
-            bool placed = kind == 0 && t.view().kind == ViewKind::Placed;
-            if (!t.made) {
-                if (t.found == Found::Carried) {
-                    bound_add(BoundCount::TakeCarried);
-                } else if (t.found == Found::Table && kind == 0) {
-                    bound_add(BoundCount::TakeTable);
-                    if (placed) bound_add(BoundCount::TakeTablePlaced);
-                } else if (t.found == Found::Table) {
-                    bound_add(BoundCount::TakeEntry);
-                } else {
-                    bound_add(BoundCount::TakeFallback);
-                }
-            } else if (t.found == Found::Table && kind == 0) {
-                bound_add(BoundCount::MadeTable);
-                if (placed) {
-                    bound_add(BoundCount::MadeTablePlaced);
-                    bound_add_n(BoundCount::TicksMadePlaced, ticks);
-                }
-            } else if (t.found == Found::Table) {
-                bound_add(BoundCount::MadeEntry);
-            } else {
-                bound_add(BoundCount::MadeFallback);
-            }
-            if (t.made) bound_add_n(BoundCount::TicksMade, ticks);
-            break;
-        }
-        case Got::Direct:
-            bound_add(BoundCount::TakeDirect);
-            break;
-        case Got::Refused:
-            bound_add(BoundCount::TakeRefused);
-            break;
-        case Got::Gone:
-            bound_add(BoundCount::TakeGone);
-            break;
-        case Got::Other:
-            bound_add(BoundCount::TakeOther);
-            break;
-    }
-}
-
 Got take_any(const Record& r) {
     switch (r.generation >> KIND_SHIFT) {
-        case 0: {
-            uint32_t guard = bound_guard();
-            if (guard != GUARD_OFF) {
-                bound_touch(r.i);
-                // A table entry's record of a view of per-frame memory (the
-                // shapes full) that carries its slot: bound by it (`1`), or
-                // its view checked against the table's (`verify`).
-                if (auto c = carried(r)) {
-                    if (auto taken = take_carried(*c)) {
-                        if (guard == GUARD_ON) {
-                            bound_add(BoundCount::GuardServed);
-                            return Got::staged(*taken);
-                        }
-                        bound_add(BoundCount::GuardChecked);
-                        auto view = descriptor_view_at(r.i, r.generation);
-                        if (!view || !(*view == taken->view())) bound_add_now(BoundCount::GuardDiffer);
-                    }
-                }
-                // A bind of a record whose entry the bound would have ended
-                // (`verify`): its view from the grave if the grave would still
-                // have it, else a null view (must be none).
-                if (guard == GUARD_VERIFY) {
-                    auto [marked, in_grave] = bound_marked(r.i);
-                    if (marked == r.generation)
-                        bound_add_now(in_grave ? BoundCount::BoundWouldRecover : BoundCount::BoundUsed);
-                }
-            }
-            Got got = take_kept(r.i, r.generation);
-            // (`1`: a bind of a record whose entry the bound ended and whose
-            // view the grave no longer has: must be none.) (Exact: an entry
-            // the bound ended is only ever given again to a placed view and
-            // moves its generation only by the bound.)
-            if (guard == GUARD_ON && got.kind == Got::Gone && bound_marked(r.i).first != 0) {
-                bound_add_now(BoundCount::BoundUsed);
-                bound_age(Ages::Lost, bound_since_end(r.i));
-            }
-            return got;
-        }
+        case 0:
+            return take_kept(r.i, r.generation);
         case RECORD_PLACED: {
-            // (`VICIOUS_VIEW_SHAPES=verify`: a record `1` would name by the
-            // ring has its ring view checked against its own.)
-            if (setnames_mode() == NamesMode::Verify) {
-                setnames_check(uint64_t(r.generation) << 32 | uint64_t(r.i),
-                               [&] { return descriptor_view_at(r.i, r.generation); });
-            }
             if (auto c = carried(r)) {
                 if (auto taken = take_carried(*c)) return Got::staged(*taken);
             }
-            Got got = take_entry(r, true);
-            // A record named by the ring whose slot was taken again: must be
-            // none (`setnames`).
-            if (got.kind == Got::Gone && descriptor_is_ring_named(r.i, r.generation))
-                bound_add_now(BoundCount::NameGone);
-            return got;
+            return take_entry(r, true);
         }
         case RECORD_MIP:
             return take_entry(r, true);
         default:
             return Got{};
     }
-}
-
-// `stage_carry`, with what it carried (`bound`).
-//
-// With `VICIOUS_CAP_GUARD`, a placed buffer view whose record is a table
-// entry (the shapes full, `Views::shape`) carries as one named by its shape
-// does: the slot of its view of per-frame memory, made now (its set and the
-// record's words checked as for any), and with `1` the place of bytes of the
-// fed heap (`verify` carries none: the draw names carried bytes whatever the
-// record's kind). A view of a piece keeps none: its entry is found by a
-// shape's record only.
-std::pair<std::array<uint32_t, 5>, Carry> carry_counted(const View& view, uint32_t i, uint32_t generation) {
-    constexpr std::array<uint32_t, 5> NONE{};
-    if (view.kind != ViewKind::Placed) return {NONE, Carry::None};
-    bool unordered = view.placed_unordered();
-    const uint32_t* resource = view.placed_resource();
-    Record r{i, generation, {}};
-    auto entry = [&](uint64_t place) -> std::pair<std::array<uint32_t, 5>, Carry> {
-        if (auto n = named(uint64_t(generation) << 32 | uint64_t(i), place))
-            return {entry_words(r, n->first, n->second), Carry::Named};
-        return {NONE, Carry::None};
-    };
-    uint32_t kind = generation >> KIND_SHIFT;
-    if (resource[0] != BUFFER) {
-        auto range = range_of(view);
-        if (range && !unordered && (kind == RECORD_PLACED || kind == RECORD_MIP)) return entry(range->first);
-        if (kind == 0 && !unordered) return {NONE, Carry::Lost};
-        return {NONE, Carry::None};
-    }
-    uint32_t guard = bound_guard();
-    if (kind != RECORD_PLACED && (kind != 0 || guard == GUARD_OFF))
-        return {NONE, kind == 0 ? Carry::Lost : Carry::None};
-    auto range = range_of(view);
-    if (!range) return {NONE, Carry::None};
-    // A view of a piece: the piece's release ends it.
-    if (vicious_gpu_pieces_holds(range->first, 1) != 0) {
-        if (kind == 0) return {NONE, Carry::Lost};
-        count(N::NamedPieces);
-        return {entry(range->first).first, Carry::Pieces};
-    }
-    // A view of bytes of the fed heap: the record carries where they lie, and
-    // no view of them is made here.
-    Way way = Way::Unordered;
-    if (!unordered) {
-        FedBytes fed = host_fed_bytes(resource, view.placed_desc());
-        if (fed.ok && (kind == RECORD_PLACED || guard == GUARD_ON)) {
-            stage_ways_add(Way::Bytes);
-            if (kind == 0) bound_add(BoundCount::GuardBytes);
-            return {bytes_words(r, fed.at, fed.len), Carry::Bytes};
-        }
-        if (fed.ok) {
-            bound_add(BoundCount::GuardBytesWould);
-            return {NONE, Carry::Lost};
-        }
-        way = fed.why == NotFed::Typed ? Way::Typed : Way::Outside;
-    }
-    stage_ways_add(way);
-    Region* heap = region();
-    if (!heap) return {NONE, Carry::None};
-    auto words = with_mine([&](Mine& m) -> std::optional<std::array<uint32_t, 5>> {
-        m.begin();
-        if (!within(m.heap, range->first, range->second)) return std::nullopt;
-        auto made = m.frame(heap, view, *range);
-        if (std::holds_alternative<Got>(made)) return std::nullopt;
-        const FramedAt& framed = std::get<FramedAt>(made);
-        count(N::Carried);
-#ifdef VICIOUS_DIAGNOSTICS
-        count(N::CarriedClass + memory_class(m.heap, range->first, range->second));
-#endif
-        return carried_words(r, CarriedAt{framed.first->index, framed.first->slot, m.set->serial, framed.second});
-    });
-    if (!words) return {NONE, Carry::None};
-    if (kind == 0) bound_add(BoundCount::GuardFramed);
-    return {*words, Carry::Framed};
 }
 
 }  // namespace
@@ -1945,14 +1781,17 @@ std::optional<size_t> stage_numbered(uint32_t index) {
 
 // ---- the order of lists ----
 
-// Its serial, given now if it is not live: the next of the count, its place
+// Its serial, given now: the next of the count, its place
 // among the live lists taken under the same lock.
-uint64_t stage_live_begin(uint64_t serial) {
-    if (serial != 0) return serial;
+uint64_t stage_live_begin() {
     std::lock_guard g(g_order_lock);
-    g_order.serial += 1;
-    g_order.live.insert(g_order.serial);
+    g_order.live.push_back(++g_order.serial);
     return g_order.serial;
+}
+
+std::pair<uint64_t, uint64_t> stage_list_watermark() {
+    std::lock_guard g(g_order_lock);
+    return {g_order.serial, g_order.oldest_live()};
 }
 
 // It is live no more: what ended and waited only for it is given back.
@@ -1961,10 +1800,11 @@ void stage_live_end(uint64_t serial) {
     std::vector<Ended> ready;
     {
         std::lock_guard g(g_order_lock);
-        g_order.live.erase(serial);
+        const auto at = std::lower_bound(g_order.live.begin(), g_order.live.end(), serial);
+        if (at != g_order.live.end() && *at == serial) g_order.live.erase(at);
         ready = g_order.ready();
     }
-    give_back_all(ready);
+    give_back_all(std::move(ready));
 }
 
 // ---- changes ----
@@ -1976,13 +1816,25 @@ void stage_live_end(uint64_t serial) {
 // it finds a copy.
 void stage_changed(uint64_t start, uint64_t end) {
     if (end <= start) return;
+    buffers_seq_ref().fetch_add(1, std::memory_order_seq_cst);
+    stage_texture_changed(start, end);
+}
+
+// The same where only a texture's answer may be another (a mip level, a
+// placed texture's object): what draws keep of buffers' copies stands.
+static void textures_changed(std::span<const Change> changes) {
+#ifdef VICIOUS_DIAGNOSTICS
+    drawstat::Span told(drawstat::TEXTURES_TOLD, drawstat::TEXTURES_TOLD_T);
+#endif
     {
         std::lock_guard g(g_changes_lock);
         // Under the lock: the log's counts are in order. (After the change
         // itself: a making that began after this count saw the change.)
-        uint64_t seq = seq_ref().fetch_add(1, std::memory_order_seq_cst) + 1;
-        if (g_changes.size() >= log_most()) g_changes.pop_front();
-        g_changes.push_back({seq, start, end});
+        if (!g_changes) g_changes = std::make_unique_for_overwrite<Change[]>(LOG);
+        for (const Change& c : changes) {
+            g_changes_last = seq_ref().fetch_add(1, std::memory_order_seq_cst) + 1;
+            g_changes[g_changes_last % LOG] = c;
+        }
     }
     // The kept views whose range it meets: their entries answer no more.
     // (After the count: a making that does not find this here sees it in the
@@ -1990,36 +1842,40 @@ void stage_changed(uint64_t start, uint64_t end) {
     {
         std::lock_guard g(g_ranged_lock);
         if (g_ranged) {
-            auto [looked, searched] = g_ranged->meeting(start, end, [](uint32_t i, uint32_t generation) {
-                if (Entry* e = TABLE.made(i)) {
-                    uint64_t key = e->key.load(std::memory_order_acquire);
-                    if (answers(key, generation) &&
-                        e->key.compare_exchange_strong(key, 0, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-                        moved_now();
-                        count(N::Cleared);
+            for (const Change& c : changes) {
+                auto [looked, searched] = g_ranged->meeting(c.start, c.end, [](uint32_t i, uint32_t generation) {
+                    if (Entry* e = TABLE.made(i)) {
+                        uint64_t key = e->key.load(std::memory_order_acquire);
+                        if (answers(key, generation) &&
+                            e->key.compare_exchange_strong(key, 0, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                            moved_now();
+                            count(N::Cleared);
+                        }
                     }
-                }
-            });
-            count_n(N::Looked, looked);
-            count_n(N::Searched, searched);
+                });
+                count_n(N::Looked, looked);
+                count_n(N::Searched, searched);
+            }
         }
     }
     // The same for the entries of placed textures and mip handles.
     {
         std::lock_guard g(g_ranged_entries_lock);
         if (g_ranged_entries) {
-            auto [looked, searched] = g_ranged_entries->meeting(start, end, [](uint32_t i, uint32_t generation) {
-                if (Entry* e = PLACED_TABLE.made(i)) {
-                    uint64_t key = e->key.load(std::memory_order_acquire);
-                    if (answers(key, generation) &&
-                        e->key.compare_exchange_strong(key, 0, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-                        moved_now();
-                        count(N::Cleared);
+            for (const Change& c : changes) {
+                auto [looked, searched] = g_ranged_entries->meeting(c.start, c.end, [](uint32_t i, uint32_t generation) {
+                    if (Entry* e = PLACED_TABLE.made(i)) {
+                        uint64_t key = e->key.load(std::memory_order_acquire);
+                        if (answers(key, generation) &&
+                            e->key.compare_exchange_strong(key, 0, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                            moved_now();
+                            count(N::Cleared);
+                        }
                     }
-                }
-            });
-            count_n(N::LookedPlaced, looked);
-            count_n(N::Searched, searched);
+                });
+                count_n(N::LookedPlaced, looked);
+                count_n(N::Searched, searched);
+            }
         }
     }
     // The views kept by address whose range it meets: said on the view, which
@@ -2031,22 +1887,26 @@ void stage_changed(uint64_t start, uint64_t end) {
     {
         std::lock_guard g(g_ranged_placed_lock);
         if (g_ranged_placed) {
-            auto [looked, searched] =
-                g_ranged_placed->meeting(start, end, [](uint64_t, const std::shared_ptr<Kept>& kept) {
-                    if (!kept->met.exchange(true, std::memory_order_acq_rel)) {
-                        moved_now();
-                        count(N::MetPlaced);
-                    }
-                });
-            count_n(N::LookedPlaced, looked);
-            count_n(N::Searched, searched);
+            for (const Change& c : changes) {
+                auto [looked, searched] =
+                    g_ranged_placed->meeting(c.start, c.end, [](uint64_t, const std::shared_ptr<Kept>& kept) {
+                        if (!kept->met.exchange(true, std::memory_order_acq_rel)) {
+                            moved_now();
+                            count(N::MetPlaced);
+                        }
+                    });
+                count_n(N::LookedPlaced, looked);
+                count_n(N::Searched, searched);
+            }
         }
     }
     // The views of per-frame memory it meets: their slots are their sets' no
     // more. None lies outside the memory the sets' views have lain in. (Read
     // after the count: a view made there meanwhile sees the change in the
     // log, `FrameSet::add`.)
-    if (g_framed_from.load(std::memory_order_seq_cst) >= end || g_framed_to.load(std::memory_order_seq_cst) <= start) {
+    const uint64_t framed_from = g_framed_from.load(std::memory_order_seq_cst),
+                   framed_to = g_framed_to.load(std::memory_order_seq_cst);
+    if (std::ranges::none_of(changes, [&](const Change& c) { return framed_from < c.end && c.start < framed_to; })) {
         count(N::PastFrames);
         return;
     }
@@ -2060,17 +1920,35 @@ void stage_changed(uint64_t start, uint64_t end) {
     }
     for (const auto& set : sets) {
         std::lock_guard g(set->lock);
-        count_n(N::LookedFramed, set->inner.framed.size());
-        for (const auto& f : set->inner.framed) {
-            if (!(f->range.first < end && start < f->range.second)) continue;
+        count_n(N::LookedFramed, set->inner.views);
+        for (size_t i = 0; i < set->inner.views; ++i) {
+            const Framed& f = set->inner.view(i);
+            if (std::ranges::none_of(changes, [&](const Change& c) {
+                    return f.range.first < c.end && c.start < f.range.second;
+                }))
+                continue;
             uint64_t serial = set->serial;
-            if (heap->owner[f->slot].compare_exchange_strong(serial, 0, std::memory_order_acq_rel,
+            if (heap->owner[f.slot].compare_exchange_strong(serial, 0, std::memory_order_acq_rel,
                                                              std::memory_order_relaxed)) {
                 moved_now();
                 count(N::Cleared);
             }
         }
     }
+}
+
+void stage_texture_changed(uint64_t start, uint64_t end) {
+    if (end <= start) return;
+    const Change change{start, end};
+    textures_changed({&change, 1});
+}
+
+void stage_handles_changed(std::span<const uint64_t> handles) {
+    if (handles.empty()) return;
+    std::vector<Change> changes;
+    changes.reserve(handles.size());
+    for (const uint64_t handle : handles) changes.push_back({handle, handle + 1});
+    textures_changed(changes);
 }
 
 // How often a record's staged slot as `stage_quick` gives it, or as
@@ -2091,6 +1969,10 @@ uint64_t stage_moved() { return moved_ref().load(std::memory_order_acquire); }
 // taken while it was this count is what the find gives while it still is.
 uint64_t stage_seq() { return seq_ref().load(std::memory_order_seq_cst); }
 
+// The count of those that may move a buffer's copy: as `stage_seq`, for an
+// answer that names a buffer's copy alone.
+uint64_t stage_buffers_seq() { return buffers_seq_ref().load(std::memory_order_seq_cst); }
+
 // The changes told with counts in `(after, upto]` as (start, end); none if
 // the log no longer has them all. With `upto` a count read before a copy was
 // found (`stage_seq`), the changes that copy does not show are those of later
@@ -2099,12 +1981,9 @@ std::optional<std::vector<std::pair<uint64_t, uint64_t>>> stage_changes_in(uint6
     std::vector<std::pair<uint64_t, uint64_t>> out;
     if (upto <= after) return out;
     std::lock_guard g(g_changes_lock);
-    if (g_changes.empty() || g_changes.front()[0] > after + 1) return std::nullopt;
-    for (auto it = g_changes.rbegin(); it != g_changes.rend(); ++it) {
-        if ((*it)[0] > upto) continue;
-        if ((*it)[0] <= after) break;
-        out.emplace_back((*it)[1], (*it)[2]);
-    }
+    if (!g_changes || g_changes_last - after > LOG) return std::nullopt;
+    for (uint64_t n = std::min(upto, g_changes_last); n > after; --n)
+        out.emplace_back(g_changes[n % LOG].start, g_changes[n % LOG].end);
     return out;
 }
 
@@ -2169,17 +2048,9 @@ void stage_forgot(uint32_t i, uint32_t generation) {
 // for it or it carries the slot of a view of per-frame memory whose set still
 // has it: one load each. (A bind whose list named the slot already names it
 // so; the first use in a list asks `stage_take`.)
-std::optional<Quick> stage_quick(const Record& r, bool touch) {
+std::optional<Quick> stage_quick(const Record& r) {
     switch (r.generation >> KIND_SHIFT) {
         case 0: {
-            // (`VICIOUS_CAP_GUARD=1`: a table entry's record of a view of
-            // per-frame memory carries its slot as a shape's does.) (With the
-            // guard every bind is a use of the entry, for its bound.)
-            uint32_t guard = bound_guard();
-            if (touch && guard != GUARD_OFF) bound_touch(r.i);
-            if (guard == GUARD_ON) {
-                if (auto c = carried(r)) return Quick{c->index, false, true};
-            }
             Entry* e = TABLE.made(r.i);
             if (!e) return std::nullopt;
             uint64_t key = e->key.load(std::memory_order_acquire);
@@ -2211,9 +2082,6 @@ std::optional<std::pair<uint64_t, uint32_t>> stage_carried_bytes(const Record& r
     if (check == 0 || position != BYTES) return std::nullopt;
     uint64_t at = uint64_t(lo) | uint64_t(hi) << 32;
     if (bytes_words(r, at, len)[4] != check) return std::nullopt;
-    // (A table entry's record bound by its bytes: a use of the entry, for the
-    // bound.)
-    if (r.generation >> KIND_SHIFT == 0 && bound_guard() != GUARD_OFF) bound_touch(r.i);
     return std::make_pair(at, len);
 }
 
@@ -2238,11 +2106,7 @@ bool stage_of_ended_set(uint32_t index) {
 // reference count.
 Got stage_take(const Record& r, uint64_t live) {
     (void)live;
-    if (!bound_counting()) return take_any(r);
-    uint64_t t0 = bound_ticks();
-    Got got = take_any(r);
-    took(r, got, bound_ticks() - t0);
-    return got;
+    return take_any(r);
 }
 
 // The staged view record `r` names, if there is one now; none made. For the
@@ -2255,12 +2119,6 @@ std::optional<Taken> stage_find(const Record& r, uint64_t live) {
     };
     switch (r.generation >> KIND_SHIFT) {
         case 0: {
-            if (bound_guard() != GUARD_OFF) bound_touch(r.i);
-            if (bound_guard() == GUARD_ON) {
-                if (auto c = carried(r)) {
-                    if (auto taken = take_carried(*c)) return taken;
-                }
-            }
             Entry* e = TABLE.made(r.i);
             if (!e) return std::nullopt;
             const Kept* kept = kept_answering(*e, e->key.load(std::memory_order_acquire), r.generation, std::nullopt);
@@ -2280,15 +2138,11 @@ std::optional<Taken> stage_find(const Record& r, uint64_t live) {
     }
 }
 
-// (`VICIOUS_VIEW_SHAPES`) Whether `view`, a placed buffer view, lies in the
-// title's graphics heap (per-frame memory, as `stage_carry` makes its slot).
+// Whether `view`, a placed buffer view, lies in the title's graphics heap
+// (per-frame memory, as `stage_carry` makes its slot).
 bool stage_per_frame(const View& view) {
     auto range = range_of(view);
-    if (!range) return false;
-    return with_mine([&](Mine& m) {
-        m.begin();
-        return within(m.heap, range->first, range->second);
-    });
+    return range && within(graphics_heap(), range->first, range->second);
 }
 
 // At the title's making of `view`, a placed view whose record words are `i`,
@@ -2302,9 +2156,44 @@ bool stage_per_frame(const View& view) {
 // at its first use). Zero words for any other view, or one not made (no
 // staging region yet, no slot free, refused).
 std::array<uint32_t, 5> stage_carry(const View& view, uint32_t i, uint32_t generation) {
-    auto [words, how] = carry_counted(view, i, generation);
-    bound_carried(how);
-    return words;
+    constexpr std::array<uint32_t, 5> NONE{};
+    const uint32_t kind = generation >> KIND_SHIFT;
+    if (view.kind != ViewKind::Placed || (kind != RECORD_PLACED && kind != RECORD_MIP)) return NONE;
+    const bool unordered = view.placed_unordered();
+    const uint32_t* resource = view.placed_resource();
+    const Record r{i, generation, {}};
+    const auto range = range_of(view);
+    if (!range) return NONE;
+    auto entry = [&] {
+        auto n = named(uint64_t(generation) << 32 | uint64_t(i), range->first);
+        return n ? entry_words(r, n->first, n->second) : NONE;
+    };
+    if (resource[0] != BUFFER) return unordered ? NONE : entry();
+    if (kind != RECORD_PLACED) return NONE;
+    // A view of a piece: the piece's release ends it.
+    if (vicious_gpu_pieces_holds(range->first) != 0) {
+        count(N::NamedPieces);
+        return entry();
+    }
+    // A view of bytes of the fed heap: the record carries where they lie, and
+    // no view of them is made here.
+    if (!unordered) {
+        const FedBytes fed = host_fed_bytes(resource, view.placed_desc());
+        if (fed.ok) return bytes_words(r, fed.at, fed.len);
+    }
+    Region* heap = region();
+    if (!heap || !within(graphics_heap(), range->first, range->second)) return NONE;
+    return with_mine([&](Mine& m) {
+        m.begin();
+        auto made = m.frame(heap, view, *range);
+        if (std::holds_alternative<Got>(made)) return NONE;
+        const FramedAt& framed = std::get<FramedAt>(made);
+        count(N::Carried);
+#ifdef VICIOUS_DIAGNOSTICS
+        count(N::CarriedClass + memory_class(graphics_heap(), range->first, range->second));
+#endif
+        return carried_words(r, CarriedAt{framed.first->index, framed.first->slot, m.set->serial, framed.second});
+    });
 }
 
 // Whether `view` is one the title made of no resource: a null view of its
@@ -2315,44 +2204,15 @@ bool stage_of_nothing(const View& view) {
     return (view.kind == ViewKind::Shader || view.kind == ViewKind::Unordered) && view.a == 0;
 }
 
-// The frame of the last bind of table entry `i`'s kept view plus one, 0 none
-// since its last let-go.
-uint64_t stage_entry_used(uint32_t i) {
-    Entry* e = TABLE.made(i);
-    return e ? e->used.load(std::memory_order_relaxed) : 0;
-}
+namespace {
 
-// For the bound's line (`bound`): pages of the table and of the placed table
-// made, ended views and sets waiting, live lists, sets not ended.
-std::array<uint64_t, 5> stage_bound_figures() {
-    auto pages = [](const Table& t) {
-        uint64_t n = 0;
-        for (size_t p = 0; p < PAGES; ++p) n += t.page(p) ? 1 : 0;
-        return n;
-    };
-    uint64_t waiting = 0, live = 0;
-    {
-        std::unique_lock g(g_order_lock, std::try_to_lock);
-        if (g.owns_lock()) {
-            waiting = g_order.ended.size();
-            live = g_order.live.size();
-        }
-    }
-    return {pages(TABLE), pages(PLACED_TABLE), waiting, live, g_sets[0].load(std::memory_order_relaxed)};
-}
+// The frame of the last sweep asked for (`stage_sweep`).
+std::atomic<uint64_t> g_swept{0};
 
-// Every SWEEP_FRAMES frames: lets go of the kept views no list used for
-// IDLE_FRAMES frames and of those that answer no more, and ends the sets of
-// threads that make views no more. Called before a submission starts, by the
-// thread that submits.
-void stage_sweep() {
-    static std::atomic<uint64_t> swept{0};
-    uint64_t frame = mirror::frame_current();
-    uint64_t last = swept.load(std::memory_order_relaxed);
-    if (frame < last + SWEEP_FRAMES ||
-        !swept.compare_exchange_strong(last, frame, std::memory_order_relaxed, std::memory_order_relaxed))
-        return;
-    bound_tick();
+// Lets go of the kept views no list used for IDLE_FRAMES frames up to `frame`
+// and of those that answer no more, and ends the sets of threads that make
+// views no more.
+void sweep_views(uint64_t frame) {
     uint64_t at = frame + 1;
     struct Pass {
         const Table* table;
@@ -2363,9 +2223,12 @@ void stage_sweep() {
     const Pass passes[2] = {{&TABLE, &g_ranged_lock, &g_ranged, N::LetGo},
                             {&PLACED_TABLE, &g_ranged_entries_lock, &g_ranged_entries, N::LetGoPlaced}};
     for (const Pass& pass : passes) {
+        // They end together, once the pass is over.
+        std::vector<Ended> gone;
         for (size_t p = 0; p < PAGES; ++p) {
             Entry* page = pass.table->page(p);
-            if (!page) continue;
+            std::atomic<uint32_t>& views = g_page_views[pass.table->which][p];
+            if (!page || views.load(std::memory_order_relaxed) == 0) continue;
             for (size_t n = 0; n < PAGE; ++n) {
                 Entry& e = page[n];
                 uint64_t used = e.used.load(std::memory_order_relaxed);
@@ -2388,13 +2251,15 @@ void stage_sweep() {
                 e.kept.reset();
                 if (kept) {
                     count(pass.let_go);
-                    retire(std::move(kept));
+                    views.fetch_sub(1, std::memory_order_relaxed);
+                    gone.emplace_back().kept = std::move(kept);
                 }
                 // Under the entry's lock: a making of it inserts its range so.
                 std::lock_guard rg(*pass.lock);
                 if (*pass.ranged) (*pass.ranged)->remove(uint32_t(p * PAGE + n));
             }
         }
+        if (!gone.empty()) retire_all(std::move(gone));
     }
     for (Shard& s : g_shared) {
         // (Retired and let go after the locks.)
@@ -2429,12 +2294,29 @@ void stage_sweep() {
         if (!ended.empty()) retire_all(std::move(ended));
         unindexed.clear();
     }
-    // Threads that make views of per-frame memory no more: their sets end.
-    std::vector<std::shared_ptr<MineBox>> mines;
+    // Threads that make views of per-frame memory no more: their sets end. Of
+    // a thread that ended (its box is this list's alone) the slots it had
+    // taken and not used go back as well.
+    std::vector<std::shared_ptr<MineBox>> mines, left;
     {
         std::lock_guard g(g_mines_lock);
+        std::erase_if(g_mines, [&](std::shared_ptr<MineBox>& m) {
+            if (m.use_count() != 1) return false;
+            left.push_back(std::move(m));
+            return true;
+        });
         mines = g_mines;
     }
+    for (const auto& gone : left) {
+        std::lock_guard g(gone->lock);
+        std::vector<uint32_t>& unused = gone->mine.slots;
+        Region* heap = region();
+        if (!heap || unused.empty()) continue;
+        std::lock_guard free(heap->free_lock.value);
+        heap->free.insert(heap->free.end(), unused.begin(), unused.end());
+        unused.clear();
+    }
+    left.clear();
     for (const auto& mine : mines) {
         std::unique_lock g(mine->lock, std::try_to_lock);
         if (!g.owns_lock()) continue;
@@ -2442,80 +2324,29 @@ void stage_sweep() {
     }
 }
 
-// ---- ways ----
-
-// The counts of `Way`. The title's recording threads make tens of thousands
-// of these views a frame: each thread counts for itself and adds to the
-// totals WAYS_TOGETHER at a time (a report is short of what threads still
-// hold), and only where a report is printed (a diagnostics build, or with the
-// card's time), as the tables' fills count.
-namespace {
-
-constexpr size_t WAYS = size_t(Way::Outside) + 1;
-std::atomic<uint64_t> g_ways[WAYS];
-struct WaysLocal {
-    uint64_t counts[WAYS] = {};
-    uint32_t adds = 0;
-};
-thread_local WaysLocal t_ways;
-// A thread's counts go to the totals after this many.
-constexpr uint32_t WAYS_TOGETHER = 256;
-
-// The counts since the last call with `seen`, per frame, as text.
-std::string ways_text(std::mutex& lock, std::array<uint64_t, WAYS>& seen, double frames) {
-    double v[WAYS];
-    {
-        std::lock_guard g(lock);
-        for (size_t i = 0; i < WAYS; ++i) {
-            uint64_t now_total = g_ways[i].load(std::memory_order_relaxed);
-            uint64_t n = now_total - seen[i];
-            seen[i] = now_total;
-            v[i] = double(n) / std::max(frames, 1.0);
-        }
+void sweeping_thread() {
+    SetThreadDescription(GetCurrentThread(), L"vicious views");
+    for (uint64_t seen = 0;;) {
+        g_swept.wait(seen, std::memory_order_acquire);
+        seen = g_swept.load(std::memory_order_acquire);
+        sweep_views(seen);
     }
-    return std::format(
-        "{:.0f} of bytes of the fed heap, no view made (their records carry the bytes' place); made as views: {:.0f} "
-        "typed, {:.0f} unordered, {:.0f} outside the fed heap",
-        v[size_t(Way::Bytes)], v[size_t(Way::Typed)], v[size_t(Way::Unordered)], v[size_t(Way::Outside)]);
 }
 
 }  // namespace
 
-void stage_ways_add(Way way) {
-#ifndef VICIOUS_DIAGNOSTICS
-    if (vicious_gpu_cardzones_times() == 0) return;
-#endif
-    WaysLocal& l = t_ways;
-    l.counts[size_t(way)] += 1;
-    l.adds += 1;
-    if (l.adds == WAYS_TOGETHER) {
-        l.adds = 0;
-        for (size_t i = 0; i < WAYS; ++i) {
-            if (l.counts[i] == 0) continue;
-            g_ways[i].fetch_add(l.counts[i], std::memory_order_relaxed);
-            l.counts[i] = 0;
-        }
-    }
-}
-
-#ifdef VICIOUS_DIAGNOSTICS
-// The diagnostics report's line.
-void stage_ways_line(double frames) {
-    static std::mutex lock;
-    static std::array<uint64_t, WAYS> seen{};
-    logf(Level::Debug, "vicious_gpu::descriptor::stage::ways", "  placed buffer views at the title's making per frame: {}",
-         ways_text(lock, seen, frames));
-}
-#endif
-
-// Behind the report of the card's time (`VICIOUS_CARD_TIMES`): the counts
-// since the last report, `frames` being the frames of that time.
-void stage_ways_report(double frames) {
-    static std::mutex lock;
-    static std::array<uint64_t, WAYS> seen{};
-    logf(Level::Info, "vicious_gpu::descriptor::stage::ways",
-         "placed buffer views at the title's making (VICIOUS_CARD_TIMES), per frame over {:.0f} frames: {}", frames,
-         ways_text(lock, seen, frames));
+// Every SWEEP_FRAMES frames, asked by the thread that submits: the views are
+// swept (`sweep_views`) by a thread of its own, as the look goes over every
+// view there is.
+void stage_sweep() {
+    const uint64_t frame = mirror::frame_current();
+    uint64_t last = g_swept.load(std::memory_order_relaxed);
+    if (frame < last + SWEEP_FRAMES ||
+        !g_swept.compare_exchange_strong(last, frame, std::memory_order_release, std::memory_order_relaxed))
+        return;
+    static std::once_flag started;
+    std::call_once(started, [] { std::thread(sweeping_thread).detach(); });
+    g_swept.notify_one();
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -2574,7 +2405,7 @@ void stage_line(double frames) {
                 }
                 if (k->range) {
                     in_buffer += mirror::shadow_extent(k->range->first).has_value() ? 1 : 0;
-                    in_pieces += vicious_gpu_pieces_holds(k->range->first, 1) != 0 ? 1 : 0;
+                    in_pieces += vicious_gpu_pieces_holds(k->range->first) != 0 ? 1 : 0;
                 }
                 window += is_window ? 1 : 0;
                 owned += is_owned ? 1 : 0;
@@ -2660,7 +2491,7 @@ void stage_line(double frames) {
         std::lock_guard g(g_order_lock);
         waiting = g_order.ended.size();
         live = g_order.live.size();
-        if (!g_order.live.empty()) oldest = *g_order.live.begin();
+        if (!g_order.live.empty()) oldest = g_order.live.front();
         serial = g_order.serial;
     }
     std::string oldest_text = oldest ? std::format("made live {} lists ago", serial - *oldest) : std::string("none");
@@ -2671,7 +2502,6 @@ void stage_line(double frames) {
          "{:.0f} lists made live, {:.0f} kept views and {:.1f} sets of views of per-frame memory ended; now {} wait, {} "
          "lists are live, the oldest {}",
          double(made_live) / frames, per(N::EndedViews), per(N::EndedSets), waiting, live, oldest_text);
-    stage_ways_line(frames);
 }
 #endif
 
@@ -2681,25 +2511,18 @@ void stage_line(double frames) {
 
 using namespace vicious::gpu::descriptor;
 
-namespace {
-
-static_assert(sizeof(Record) == sizeof(vicious_gpu_descriptor_record));
-
-}  // namespace
-
 extern "C" {
 
 // The pages of the two tables of kept views, the change count and the moved
 // count.
 alignas(64) void* vicious_gpu_stage_pages[2][VICIOUS_GPU_STAGE_PAGES] = {};
 alignas(64) uint64_t vicious_gpu_stage_seq = 0;
+alignas(64) uint64_t vicious_gpu_stage_buffers_seq = 0;
 alignas(64) uint64_t vicious_gpu_stage_moved = 0;
 
-uint64_t vicious_gpu_stage_live_begin(uint64_t serial) { return stage_live_begin(serial); }
+uint64_t vicious_gpu_stage_live_begin(void) { return stage_live_begin(); }
 
 void vicious_gpu_stage_live_end(uint64_t serial) { stage_live_end(serial); }
-
-void vicious_gpu_stage_ways_report(double frames) { stage_ways_report(frames); }
 
 #ifdef VICIOUS_DIAGNOSTICS
 

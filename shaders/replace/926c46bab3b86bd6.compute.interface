@@ -1,0 +1,10 @@
+# The program does not translate (a lane mask holding lanes elsewhere is read as data); the interface is the
+# console layout's (user data 4 the table at slot 0, 5 the table at slot 1, the tables' views through t252 and
+# t253) and these lines. Sampler words as the translation of the same pass bound them; the body reads the
+# group's place from SV_GroupID, so no group-base line.
+sampler 0 00000092 00c00000 14000000 00000000  # s0: samp_a
+sampler 1 00000092 00c00000 14500000 00000000  # s1: samp_b
+sampler 2 00000000 00c00000 18500000 00000000  # s2: samp_e
+sampler 3 000001b6 00c00000 18500000 00000000  # s3: samp_d
+sampler 4 00003092 00c00000 18500000 00000000 compare  # s4: samp_f, the comparison sampler
+sampler 5 00000092 00c00000 18500000 00000000  # s5: samp_c

@@ -16,9 +16,9 @@ vicious_loader_after_thunk PROC
     movups xmmword ptr [rsp + 40h], xmm2
     movups xmmword ptr [rsp + 50h], xmm3
     mov qword ptr [rsp + 60h], r10
-    ; enter(site, return address, rcx): the function the title called.
+    ; enter(site, where the return address is, rcx): the function the title called.
     mov r8, rcx
-    mov rdx, qword ptr [rsp + 88h]
+    lea rdx, [rsp + 88h]
     mov rcx, r11
     call vicious_loader_after_enter
     movups xmm0, xmmword ptr [rsp + 20h]
@@ -36,10 +36,11 @@ vicious_loader_after_thunk PROC
     mov qword ptr [rsp], r11
     jmp rax
 returned:
+    lea rcx, [rsp - 8]
     sub rsp, 40h
     mov qword ptr [rsp + 20h], rax
     movups xmmword ptr [rsp + 28h], xmm0
-    ; leave(): runs the routine, gives the title's return address.
+    ; leave(where it was): runs the routine, gives the title's return address.
     call vicious_loader_after_leave
     mov r11, rax
     mov rax, qword ptr [rsp + 20h]

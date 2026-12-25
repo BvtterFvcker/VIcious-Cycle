@@ -2,6 +2,8 @@
 // tables are read through (stage.cpp says how they live and end).
 #pragma once
 
+#include <span>
+
 #include "gpu/descriptor/descriptor.h"
 #include "gpu/descriptor/host.h"
 
@@ -23,16 +25,24 @@ std::optional<size_t> stage_numbered(uint32_t index);
 
 // ---- the order of lists ----
 
-// A draw state's place in the order of lists: its serial, given now if
-// `serial` is 0; and its end.
-uint64_t stage_live_begin(uint64_t serial);
+// A draw state's place in the order of lists: its serial, given now; and
+// its end.
+uint64_t stage_live_begin();
 void stage_live_end(uint64_t serial);
+// The last serial given and the oldest live list's serial (UINT64_MAX:
+// none), read under one lock: for host::retire_as, whose objects a list
+// recorded but not run yet may name as a staged view's may be.
+std::pair<uint64_t, uint64_t> stage_list_watermark();
 
 // ---- changes ----
 
 void stage_changed(uint64_t start, uint64_t end);
+void stage_texture_changed(uint64_t start, uint64_t end);
+// The same for many mip handles, in one go.
+void stage_handles_changed(std::span<const uint64_t> handles);
 uint64_t stage_moved();
 uint64_t stage_seq();
+uint64_t stage_buffers_seq();
 std::optional<std::vector<std::pair<uint64_t, uint64_t>>> stage_changes_in(uint64_t after, uint64_t upto);
 bool stage_met_since(uint64_t stamp, uint64_t start, uint64_t end);
 void stage_left(uint64_t start, uint64_t end);
@@ -47,10 +57,7 @@ struct Quick {
     bool texture;
     bool carried;
 };
-// `touch` false: the guard's note of the bind (`bound_touch`) is the
-// caller's (one that reads the guard's switch as exported and calls only
-// with it on).
-std::optional<Quick> stage_quick(const Record& r, bool touch = true);
+std::optional<Quick> stage_quick(const Record& r);
 std::optional<std::pair<uint64_t, uint32_t>> stage_carried_bytes(const Record& r);
 #ifdef VICIOUS_DIAGNOSTICS
 bool stage_of_ended_set(uint32_t index);
@@ -68,20 +75,17 @@ enum class Found : uint32_t {
 };
 
 // A buffer view's host copy as `host_buffer_copy_by` resolved it: the copy,
-// and the title range (address, bytes) the view reads there; with the copy's
-// handle (a count of its own, let go with the view).
+// and the title range (address, bytes) the view reads there.
 struct Resolved {
     mirror::ShadowRef copy;
     uint64_t address = 0;
     uint64_t len = 0;
-    const void* arc = nullptr;
     Resolved() = default;
-    Resolved(mirror::ShadowRef c, uint64_t a, uint64_t l);
+    Resolved(mirror::ShadowRef c, uint64_t a, uint64_t l) : copy(std::move(c)), address(a), len(l) {}
     Resolved(const Resolved&) = delete;
     Resolved& operator=(const Resolved&) = delete;
-    Resolved(Resolved&& o) noexcept;
-    Resolved& operator=(Resolved&& o) noexcept;
-    ~Resolved();
+    Resolved(Resolved&&) noexcept = default;
+    Resolved& operator=(Resolved&&) noexcept = default;
 };
 
 struct Kept;
@@ -145,26 +149,9 @@ std::optional<Taken> stage_find(const Record& r, uint64_t live);
 bool stage_per_frame(const View& view);
 std::array<uint32_t, 5> stage_carry(const View& view, uint32_t i, uint32_t generation);
 bool stage_of_nothing(const View& view);
-uint64_t stage_entry_used(uint32_t i);
-std::array<uint64_t, 5> stage_bound_figures();
 void stage_sweep();
 
-// What `stage_carry` made of a placed buffer view named whole in its record,
-// at the title's call: bytes of the fed heap, or why not.
-enum class Way : size_t {
-    // Bytes of the fed heap: the record carries their place and no view is
-    // made.
-    Bytes = 0,
-    // Made as a view: typed; unordered access; its buffer or bytes not
-    // wholly in the fed heap (outside the graphics heap, or no heap fed).
-    Typed = 1,
-    Unordered = 2,
-    Outside = 3,
-};
-void stage_ways_add(Way way);
-void stage_ways_report(double frames);
 #ifdef VICIOUS_DIAGNOSTICS
-void stage_ways_line(double frames);
 void stage_line(double frames);
 #endif
 

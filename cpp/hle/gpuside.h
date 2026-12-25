@@ -7,8 +7,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <source_location>
-#include <string_view>
 
 #include "bridge/gpu.h"
 #include "bridge/gpuhost.h"
@@ -98,7 +96,7 @@ inline void title_wait(uintptr_t place, uint32_t kind, void (*call)(void* contex
 inline int32_t title_vq(uint32_t site, int32_t (*call)(void* context, uint64_t* base, uint64_t* size), void* context) {
     uint64_t base = 0, size = 0;
     const uint32_t timed = site == 0 ? 0 : 6;
-    const uint64_t began = vicious_gpu_split_vq_begin(timed);
+    const uint64_t began = vicious_gpu_split_vq_begin();
     const int32_t r = call(context, &base, &size);
     if (timed == 0 && r != 0)
         vicious_gpu_split_vq_end(timed, began, base, size);
@@ -176,20 +174,7 @@ inline void view_short(uint32_t why, size_t n) { vicious_gpu_watch_view_short(wh
 
 // Before the runtime writes title memory `[at, at + len)` (a file read into
 // it, a storage read and its decode): the guarded blocks are opened, and
-// `kernel_wrote` follows once the bytes are in. The caller's file and line
-// go with it (VICIOUS_TITLE_WRITES counts a caller in a dstorage file as a
-// storage read, any other as a file read). The file goes as its path in the
-// source tree (from `hle`).
-inline void kernel_write_begins(uintptr_t at, size_t len, std::source_location from = std::source_location::current()) {
-    std::string_view file = from.file_name();
-    for (const std::string_view root : {std::string_view("cpp\\"), std::string_view("cpp/")}) {
-        if (const size_t found = file.rfind(root); found != std::string_view::npos) {
-            file.remove_prefix(found + root.size());
-            break;
-        }
-    }
-    vicious_gpu_watch_kernel_write_begins(at, len, reinterpret_cast<const uint8_t*>(file.data()), file.size(),
-                                          from.line());
-}
+// `kernel_wrote` follows once the bytes are in.
+inline void kernel_write_begins(uintptr_t at, size_t len) { vicious_gpu_watch_kernel_write_begins(at, len); }
 
 }  // namespace vicious::hle::gpu

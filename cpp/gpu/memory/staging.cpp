@@ -4,33 +4,26 @@
 // number. Pieces are cut from arenas of 32 MiB, and an arena is cut from
 // again once nothing waits in it and the highest submission that took a
 // piece of it has finished. A piece of more than 16 MiB is an upload buffer
-// of its own, which the caller retires once its copy is on a queue
-// (`VICIOUS_STAGING_BIG_ARENAS=0`: 16 MiB arenas and 4 MiB pieces, as
-// before). `VICIOUS_STAGING_CARD_MAPPED=1` (off unless set): an arena is
-// made in the card's memory the CPU maps (Resizable BAR) while the card's
-// placements stay under their line, else in upload memory as before.
+// of its own, which the caller retires once its copy is on a queue.
 //
 // Each user keeps its own staging behind its own lock; the arenas are
 // written only under it. The host's call that makes upload memory is made
 // with no lock held, so a cut never makes memory: it says what is wanted,
 // the user lets its lock go, has it made, takes the lock again and cuts from
 // what was made. A thread whose arena another overtook meanwhile keeps a
-// spare.
+// spare. So that this seldom happens, the worker that makes heaps ahead makes
+// the next arena once half of the current one is taken and no other is free
+// (`make_ahead`). The arenas a burst of uploads made stay for the next; while
+// the PC is short of memory the free ones go, but one
+// (`vicious_gpu_staging_give_back`).
 //
-// `VICIOUS_STAGING_AFTER_UPLOAD=1`: an arena whose uploads all finished and
-// that went unused for four frames is let go (one spare is kept), so the
-// upload memory of a burst does not stay for the run.
-//
-// Also here: the switch of the upload copy queue (`VICIOUS_UPLOAD_QUEUE`,
-// on unless 0), whether an upload buffer is held by its keeper alone, and
-// the counts of that queue's line. The texture events' and the pieces'
-// upload buffers (texevents, pieces) keep their own memory; with the switch
-// a full one is kept and cut from again once nothing holds a piece of it,
-// rather than let go and a new one made.
+// Also here: whether an upload buffer is held by its keeper alone, and the
+// counts of the upload copy queue's line. The texture events' and the pieces'
+// upload buffers (texevents, pieces) keep their own memory: a full one is
+// kept and cut from again once nothing holds a piece of it, rather than let
+// go and a new one made.
 
 #include "gpu/memory/shared.h"
-
-#include <bit>
 
 #include "bridge/gpumirror.h"
 
@@ -39,60 +32,21 @@ namespace vicious::gpu::memory {
 namespace {
 
 constexpr std::string_view TARGET = "vicious_gpu::staging";
-constexpr uint64_t IDLE_FRAMES = 4;
 
-// VICIOUS_STAGING_BIG_ARENAS (on unless `0`): 32 MiB arenas, pieces up to
-// 16 MiB; off: 16 MiB and 4 MiB, as before.
-bool big_arenas() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_STAGING_BIG_ARENAS") != "0";
-        logf(Level::Info, TARGET,
-             "staging: arenas of {} MiB, pieces cut up to {} MiB (VICIOUS_STAGING_BIG_ARENAS) on={}", v ? 32 : 16,
-             v ? 16 : 4, v);
-        return v;
-    }();
-    return on;
-}
-uint64_t arena_bytes() { return big_arenas() ? 32ull << 20 : 16ull << 20; }
-uint64_t piece_most() { return big_arenas() ? 16ull << 20 : 4ull << 20; }
-
-// VICIOUS_STAGING_CARD_MAPPED=1 (off unless set): arenas in the card's memory
-// the CPU maps, while the card's placements stay under their line.
-bool card_mapped() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_STAGING_CARD_MAPPED") == "1";
-        logf(Level::Info, TARGET,
-             "staging: arenas made in the card's memory the CPU maps while the card's placements stay under their "
-             "line, else in upload memory (VICIOUS_STAGING_CARD_MAPPED) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-std::atomic<uint64_t> g_card_mapped_arenas{0};
-
-bool after_upload() {
-    static const bool on = [] {
-        bool set = env("VICIOUS_STAGING_AFTER_UPLOAD") == "1";
-        if (set)
-            log(Level::Info, TARGET,
-                "VICIOUS_STAGING_AFTER_UPLOAD=1: an upload arena whose uploads finished and that went unused for four "
-                "frames is let go (one spare kept)");
-        return set;
-    }();
-    return on;
-}
+constexpr uint64_t ARENA_BYTES = 32ull << 20;
+constexpr uint64_t PIECE_MOST = 16ull << 20;
 
 // The upload queue's counts since its last line (VICIOUS_GPU_UPLOAD_*).
 std::atomic<uint64_t> g_upload_counts[VICIOUS_GPU_UPLOAD_COUNTS] = {};
 
+// (One that went back keeps its place, with no buffer: a piece names its arena
+// by number.)
 struct Arena {
-    ID3D12Resource* buffer = nullptr;  // null: a slot let go
+    ID3D12Resource* buffer = nullptr;
     uint8_t* data = nullptr;
     uint64_t used = 0;
     uint32_t waiting = 0;
     uint64_t sent_in = 0;
-    uint64_t frame = 0;  // the last frame a piece was cut
 };
 
 struct Made {
@@ -102,15 +56,66 @@ struct Made {
     uint64_t len;
 };
 
+// (Lives until the process ends: the worker may be making its next arena.)
 struct Staging {
     std::vector<Arena> arenas;
     int64_t current = -1;
     std::string name;
     vicious_gpu_staging_made made;
     void* ctx = nullptr;
+    // The arena made ahead, for the next cut that finds none free; whether the
+    // worker is making one. The one part of it used without its user's lock.
+    std::atomic<Made*> ready{nullptr};
+    std::atomic<bool> making{false};
 
-    ~Staging() {
-        for (auto& a : arenas) release(a.buffer);
+    // Upload memory: an arena, or a buffer of `len` bytes of its own. Null: the
+    // host has none.
+    Made* make(uint64_t len, bool own) {
+        const uint64_t bytes = own ? len : ARENA_BYTES;
+        void* buffer = nullptr;
+        uint8_t* data = nullptr;
+        if (!vicious_gpu_upload_buffer(size_t(Pool::Upload), bytes, &buffer, &data) || !buffer) return nullptr;
+        if (!own) vicious::gpu::memory::name(buffer, name);
+        made(ctx, own ? 0 : 1, bytes);
+        return new Made{static_cast<ID3D12Resource*>(buffer), data, own, bytes};
+    }
+
+    void make_ahead() {
+        if (vicious_gpu_ram_short() != 0) return;
+        if (making.exchange(true, std::memory_order_acquire)) return;
+        if (ready.load(std::memory_order_relaxed)) {
+            making.store(false, std::memory_order_release);
+            return;
+        }
+        const bool left = ahead_leave([this] {
+            Made* m = nullptr;
+            try {
+                m = make(0, false);
+            } catch (const std::bad_alloc&) {
+                // (the cut that finds none has it made)
+            }
+            ready.store(m, std::memory_order_release);
+            making.store(false, std::memory_order_release);
+        });
+        if (!left) making.store(false, std::memory_order_release);
+    }
+
+    int64_t any_free() const {
+        const uint64_t done = finished();
+        for (size_t i = 0; i < arenas.size(); i++)
+            if (free_arena(i, done)) return int64_t(i);
+        return -1;
+    }
+
+    // `m`, an arena, among the others (taken), in the place of one that went
+    // back if there is one: its number.
+    int64_t add(Made* m) {
+        size_t i = 0;
+        while (i < arenas.size() && arenas[i].buffer) i++;
+        if (i == arenas.size()) arenas.emplace_back();
+        arenas[i] = Arena{m->buffer, m->data};
+        delete m;
+        return int64_t(i);
     }
 
     bool free_arena(size_t i, uint64_t done) const {
@@ -118,44 +123,42 @@ struct Staging {
         return a.buffer && int64_t(i) != current && a.waiting == 0 && a.sent_in <= done;
     }
 
-    // With the switch: lets go of arenas free for four frames, keeping one.
-    void let_go(uint64_t done) {
-        uint64_t frame = frame_now();
-        bool kept = false;
+    // The buffer of a free arena while there is another spare one (free, or
+    // made ahead); null where there is not.
+    ID3D12Resource* give_back() {
+        const uint64_t done = finished();
+        size_t spare = ready.load(std::memory_order_relaxed) ? 1 : 0;
+        size_t last = 0;
         for (size_t i = 0; i < arenas.size(); i++) {
-            if (!free_arena(i, done) || arenas[i].frame + IDLE_FRAMES > frame) continue;
-            if (!kept) {
-                kept = true;
-                continue;
-            }
-            release(arenas[i].buffer);
-            arenas[i] = Arena{};
+            if (!free_arena(i, done)) continue;
+            spare++;
+            last = i;
         }
+        return spare < 2 ? nullptr : std::exchange(arenas[last], Arena{}).buffer;
     }
 
+    // `piece` bytes of the arena being cut from.
     vicious_gpu_piece cut_current(uint64_t piece) {
         Arena& a = arenas[size_t(current)];
         uint64_t at = a.used;
         a.used += piece;
         a.waiting += 1;
-        a.frame = frame_now();
         a.buffer->AddRef();
+        if (at <= ARENA_BYTES / 2 && a.used > ARENA_BYTES / 2 && any_free() < 0) make_ahead();
         return {a.buffer, at, a.data + at, current};
     }
 
     bool cut(uint64_t len, vicious_gpu_piece* out, uint64_t want[2]) {
-        if (len > piece_most()) {
+        if (len > PIECE_MOST) {
             want[0] = len;
             want[1] = 1;
             return false;
         }
         uint64_t piece = (std::max<uint64_t>(len, 1) + 15) & ~uint64_t(15);
-        if (current < 0 || arenas[size_t(current)].used + piece > arena_bytes()) {
-            uint64_t done = finished();
-            if (after_upload()) let_go(done);
-            int64_t found = -1;
-            for (size_t i = 0; i < arenas.size() && found < 0; i++)
-                if (free_arena(i, done)) found = int64_t(i);
+        if (current < 0 || arenas[size_t(current)].used + piece > ARENA_BYTES) {
+            int64_t found = any_free();
+            if (found < 0)
+                if (Made* m = ready.exchange(nullptr, std::memory_order_acquire)) found = add(m);
             if (found < 0) {
                 want[0] = len;
                 want[1] = 0;
@@ -176,24 +179,10 @@ struct Staging {
             m = nullptr;
             return true;
         }
-        if (len > piece_most()) return false;
-        size_t slot = arenas.size();
-        for (size_t i = 0; i < arenas.size(); i++)
-            if (!arenas[i].buffer) {
-                slot = i;
-                break;
-            }
-        Arena a;
-        a.buffer = m->buffer;
-        a.data = m->data;
-        if (slot == arenas.size())
-            arenas.push_back(a);
-        else
-            arenas[slot] = a;
-        delete m;
-        m = nullptr;
+        if (len > PIECE_MOST) return false;
+        const int64_t slot = add(std::exchange(m, nullptr));
         uint64_t piece = (std::max<uint64_t>(len, 1) + 15) & ~uint64_t(15);
-        if (current < 0 || arenas[size_t(current)].used + piece > arena_bytes()) current = int64_t(slot);
+        if (current < 0 || arenas[size_t(current)].used + piece > ARENA_BYTES) current = slot;
         *out = cut_current(piece);
         return true;
     }
@@ -237,24 +226,10 @@ void vicious_gpu_staging_taken(void* staging, int64_t arena, uint64_t number) {
     static_cast<Staging*>(staging)->taken(arena, number);
 }
 
+void* vicious_gpu_staging_give_back(void* staging) { return static_cast<Staging*>(staging)->give_back(); }
+
 void* vicious_gpu_staging_make(void* staging, uint64_t len, int32_t own) {
-    auto* s = static_cast<Staging*>(staging);
-    uint64_t bytes = own ? len : arena_bytes();
-    void* buffer = nullptr;
-    uint8_t* data = nullptr;
-    if (!own && card_mapped() && vicious_gpu_cardmem_may_place(bytes)) {
-        buffer = vicious_gpu_host_card_mapped_buffer(uint32_t(Pool::Upload), bytes, 0, &data);
-        if (buffer) {
-            const uint64_t n = g_card_mapped_arenas.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (n <= 4 || std::has_single_bit(n))
-                logf(Level::Info, TARGET, "staging: an arena made in the card's memory the CPU maps ({} so far)", n);
-        }
-    }
-    if (!buffer && (!vicious_gpu_upload_buffer(size_t(Pool::Upload), bytes, &buffer, &data) || !buffer))
-        return nullptr;
-    if (!own) name(buffer, s->name);
-    s->made(s->ctx, own ? 0 : 1, bytes);
-    return new Made{static_cast<ID3D12Resource*>(buffer), data, own != 0, bytes};
+    return static_cast<Staging*>(staging)->make(len, own != 0);
 }
 
 void vicious_gpu_staging_made_drop(void* made) {
@@ -262,27 +237,6 @@ void vicious_gpu_staging_made_drop(void* made) {
     if (!m) return;
     release(m->buffer);
     delete m;
-}
-
-int32_t vicious_gpu_upload_queue_on(void) {
-    static const bool on = [] {
-        std::string v = env("VICIOUS_UPLOAD_QUEUE");
-        while (!v.empty() && isspace(uint8_t(v.back()))) v.pop_back();
-        while (!v.empty() && isspace(uint8_t(v.front()))) v.erase(v.begin());
-        const bool set = v != "0";
-        if (set) {
-            log(Level::Info, TARGET,
-                "upload queue (VICIOUS_UPLOAD_QUEUE): textures filled for the first time go up on the copy queue, "
-                "beside the frame's work, and the texture events' and the pieces' full upload buffers are kept (two "
-                "each) and cut from again once every copy out of them has finished");
-        } else {
-            log(Level::Info, TARGET,
-                "upload queue (VICIOUS_UPLOAD_QUEUE=0): off; texture uploads on the graphics queue and a new upload "
-                "buffer for each full one, as before");
-        }
-        return set;
-    }();
-    return on ? 1 : 0;
 }
 
 int32_t vicious_gpu_upload_unshared(void* buffer) {

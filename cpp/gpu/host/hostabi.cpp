@@ -135,12 +135,9 @@ int32_t vicious_gpu_queue_clock(size_t queue, uint64_t* now, uint64_t* hz) {
     return 1;
 }
 void vicious_gpu_tiles_send(int32_t unmap, void (*f)(void* queue, void* ctx), void* ctx) {
-    if (const Host* h = the_host()) h->tiles_send(unmap != 0, [&](ID3D12CommandQueue* q) { f(q, ctx); });
+    if (const Host* h = the_host()) h->tiles_send(unmap != 0, f, ctx);
 }
-void vicious_gpu_geometry_tiles_sent(void) {
-    if (const Host* h = the_host()) h->geometry_tiles_sent();
-}
-void vicious_gpu_host_copy_send(uint64_t number, const vicious_gpu_copy_up* copies, size_t n) {
+void vicious_gpu_host_copy_up(uint64_t number, const vicious_gpu_copy_up* copies, size_t n) {
     const Host* h = the_host();
     if (!h) return;
     std::vector<CopyUp> ups;
@@ -149,28 +146,25 @@ void vicious_gpu_host_copy_send(uint64_t number, const vicious_gpu_copy_up* copi
         for (size_t i = 0; i < n; i++) {
             const vicious_gpu_copy_up& c = copies[i];
             if (!c.to || !c.from) continue;
-            CopyUp u;
-            u.copy_class = CopyClass(std::min<size_t>(c.cls, size_t(CopyClass::Pieces)));
-            u.to = counted<ID3D12Resource>(c.to);
-            u.from = counted<ID3D12Resource>(c.from);
-            u.offset = c.offset;
-            u.at = c.at;
-            u.len = c.len;
-            ups.push_back(std::move(u));
+            ups.push_back(CopyUp{CopyClass(std::min<size_t>(c.cls, size_t(CopyClass::Pieces))),
+                                 static_cast<ID3D12Resource*>(c.to), static_cast<ID3D12Resource*>(c.from), c.offset,
+                                 c.at, c.len});
         }
     }
-    h->copy_send(number, ups);
+    if (!ups.empty() && !h->fresh_up(number, std::move(ups))) fail("no list for the graphics heap's bytes");
 }
-uint64_t vicious_gpu_host_rtv(uint32_t slot, void* resource, const void* desc) {
+uint64_t vicious_gpu_host_rtv(uint32_t slot, void* resource, const void* desc, uint64_t list) {
     const Host* h = the_host();
     if (!h) return 0;
-    return h->rtv(slot, static_cast<ID3D12Resource*>(resource), static_cast<const D3D12_RENDER_TARGET_VIEW_DESC*>(desc))
+    return h->rtv(slot, static_cast<ID3D12Resource*>(resource), static_cast<const D3D12_RENDER_TARGET_VIEW_DESC*>(desc),
+                  list)
         .ptr;
 }
-uint64_t vicious_gpu_host_dsv(void* resource, const void* desc) {
+uint64_t vicious_gpu_host_dsv(void* resource, const void* desc, uint64_t list) {
     const Host* h = the_host();
     if (!h || !resource) return 0;
-    return h->dsv(static_cast<ID3D12Resource*>(resource), static_cast<const D3D12_DEPTH_STENCIL_VIEW_DESC*>(desc)).ptr;
+    return h->dsv(static_cast<ID3D12Resource*>(resource), static_cast<const D3D12_DEPTH_STENCIL_VIEW_DESC*>(desc), list)
+        .ptr;
 }
 size_t vicious_gpu_planes_target(const void* h, void* back) {
     return static_cast<const Host*>(h)->rtv(0, static_cast<ID3D12Resource*>(back), nullptr).ptr;
@@ -223,7 +217,9 @@ void* vicious_gpu_host_mapped_buffer_in_heap(uint32_t pool, uint64_t size, uint6
     *data = made->data;
     return made->buffer.detach();
 }
-int32_t vicious_gpu_host_gpu_upload_heaps(void) { return gpu_upload_heaps_.load(std::memory_order_acquire); }
+int32_t vicious_gpu_host_gpu_upload_heaps(void) {
+    return std::min(gpu_upload_heaps_.load(std::memory_order_acquire), 1);
+}
 void* vicious_gpu_host_shared_buffer(uint32_t pool, uint64_t size, uint8_t** data) {
     const Host* h = the_host();
     return h ? mapped_out(h->shared_buffer(pool_at(pool), size), data) : nullptr;
@@ -282,8 +278,14 @@ void vicious_gpu_log_video_memory_at(const uint8_t* what, size_t len) {
 
 void vicious_gpu_retire_with(void (*f)(void* ctx), void* ctx) { retire(CallAtDrop(f, ctx)); }
 void vicious_gpu_retire_resource(void* resource) {
+    retire_resource(static_cast<ID3D12Resource*>(resource));
+}
+void vicious_gpu_retire_with_as(uint32_t kind, uint64_t bytes, void (*f)(void* ctx), void* ctx) {
+    retire_as(kind <= 4 ? Retiring(kind) : Retiring::Other, bytes, CallAtDrop(f, ctx));
+}
+void vicious_gpu_retire_resource_as(uint64_t bytes, void* resource) {
     if (!resource) return;
-    retire(Com<ID3D12Resource>(static_cast<ID3D12Resource*>(resource)));
+    retire_as(Retiring::PlacedTexture, bytes, Com<ID3D12Resource>(static_cast<ID3D12Resource*>(resource)));
 }
 void vicious_gpu_name(void* object, const char* text, size_t len) {
     if (!object) return;
@@ -299,6 +301,14 @@ void vicious_gpu_host_trail(const uint8_t* text, size_t len) {
 uint64_t vicious_gpu_host_now_ms(void) { return now_ms(); }
 uint64_t vicious_gpu_host_ram_idle_ms(void) { return ram_idle_ms(available_physical_ram()); }
 uint64_t vicious_gpu_host_retired_waiting(void) { return retired_waiting(); }
+void vicious_gpu_host_held_for_lists(uint64_t out[5]) {
+    const HeldForLists h = held_for_lists();
+    out[0] = h.now;
+    out[1] = h.bytes;
+    out[2] = h.peak;
+    out[3] = h.total;
+    out[4] = h.total_bytes;
+}
 uint64_t vicious_gpu_host_private_resident(void) { return private_resident(); }
 uint64_t vicious_gpu_moment(void) { return moment(); }
 void vicious_gpu_layer_thread_starts(void) { frame_thread(); }
@@ -322,9 +332,17 @@ void vicious_gpu_host_submitting_now(vicious_gpu_bytes_sink sink, void* ctx) {
     sink(ctx, reinterpret_cast<const uint8_t*>(text.data()), text.size());
 }
 void vicious_gpu_card_constants_add(size_t which) {
+#ifdef VICIOUS_DIAGNOSTICS
     if (which < std::size(CARD_CONSTANTS)) CARD_CONSTANTS[which].fetch_add(1, std::memory_order_relaxed);
+#else
+    (void)which;
+#endif
 }
-void vicious_gpu_constants_in_place_add(void) { CONSTANTS_IN_PLACE.fetch_add(1, std::memory_order_relaxed); }
+void vicious_gpu_constants_in_place_add(void) {
+#ifdef VICIOUS_DIAGNOSTICS
+    CONSTANTS_IN_PLACE.fetch_add(1, std::memory_order_relaxed);
+#endif
+}
 int32_t vicious_gpu_flights_write(size_t from, size_t to) { return flights_write(from, to) ? 1 : 0; }
 
 // ---- textures ----
@@ -432,11 +450,16 @@ void vicious_gpu_hostlist_defer_write(const void* list, uint64_t at, const vicio
     w.value = what->value;
     hl(list)->defer_write(reinterpret_cast<uint8_t*>(size_t(at)), w, bytes);
 }
-int32_t vicious_gpu_hostlist_budget(const void* list, uint64_t* address) {
-    const auto at = hl(list)->budget();
-    if (!at) return 0;
-    *address = *at;
+int32_t vicious_gpu_hostlist_check_words(const void* list, uint64_t* address) {
+#ifdef VICIOUS_DIAGNOSTICS
+    const auto words = hl(list)->check_words();
+    if (!words) return 0;
+    *address = *words;
     return 1;
+#else
+    (void)list, (void)address;
+    return 0;
+#endif
 }
 int32_t vicious_gpu_hostlist_indirect_slot(const void* list, uint64_t size, void** buffer, uint64_t* at) {
     auto slot = hl(list)->indirect_slot(size);
@@ -445,6 +468,26 @@ int32_t vicious_gpu_hostlist_indirect_slot(const void* list, uint64_t size, void
     *at = slot->second;
     return 1;
 }
+int32_t vicious_gpu_hostlist_six_at(const void* list, const void* src, uint64_t offset, uint32_t stride, void** buffer,
+                                    uint64_t* at) {
+    auto d = hl(list)->deferred();
+    for (const Deferred::Six& s : d->six) {
+        if (s.src != src || s.stride != stride || offset < s.from) continue;
+        const uint64_t in = offset - s.from;
+        if (in >= s.bytes || in % stride != 0) continue;
+        *at = s.at + in;
+        Com<ID3D12Resource> made = s.made;
+        *buffer = made.detach();
+        return 1;
+    }
+    return 0;
+}
+void vicious_gpu_hostlist_six_made(const void* list, const void* src, uint64_t from, uint64_t bytes, uint32_t stride,
+                                   void* buffer, uint64_t at) {
+    hl(list)->deferred()->six.push_back(
+        Deferred::Six{src, from, bytes, stride, Com<ID3D12Resource>::share(static_cast<ID3D12Resource*>(buffer)), at});
+}
+void vicious_gpu_hostlist_six_forget(const void* list) { hl(list)->deferred()->six.clear(); }
 void vicious_gpu_list_fed_read(const void* list, uint64_t address, uint64_t len, uint32_t who,
                                     uint64_t declared) {
 #ifdef VICIOUS_DIAGNOSTICS
@@ -504,8 +547,9 @@ void vicious_gpu_hostlist_note_empty_constants(const void* list, uint64_t handle
     hl(list)->note_empty_constants(handle);
 }
 uint64_t vicious_gpu_hostlist_texture_writes(const void* list) { return hl(list)->texture_writes(); }
-void vicious_gpu_hostlist_used_pipeline(const void* list, const uint8_t* name, size_t len) {
-    hl(list)->used_pipeline(std::string_view(reinterpret_cast<const char*>(name), len));
+void vicious_gpu_hostlist_drew_with(const void* list, const char* name, size_t len, void* pso, void* root) {
+    hl(list)->drew_with(std::string_view(name, len), static_cast<ID3D12PipelineState*>(pso),
+                        static_cast<ID3D12RootSignature*>(root));
 }
 int32_t vicious_gpu_hostlist_pass_state_left(const void* list) { return hl(list)->pass_state_left() ? 1 : 0; }
 int32_t vicious_gpu_hostlist_noted_open_use(const void* list, const void* object) {
@@ -546,12 +590,9 @@ void vicious_gpu_hostlist_wrote(const void* list, void (*sink)(void* ctx, size_t
     for (auto& [resource, texture] : hl(list)->wrote()) sink(ctx, resource, resource::host_arc(texture.get()));
 }
 void vicious_gpu_hostlist_readback_writes(const void* list,
-                                               void (*sink)(void* ctx, const void* shadow, size_t a, size_t b,
-                                                            const size_t* declared, size_t n_declared),
+                                               void (*sink)(void* ctx, const void* shadow, size_t a, size_t b),
                                                void* ctx) {
-    static_assert(sizeof(Range) == 2 * sizeof(size_t));
-    for (const auto& [shadow, a, b, declared] : hl(list)->readback_writes())
-        sink(ctx, shadow.get(), a, b, reinterpret_cast<const size_t*>(declared.data()), declared.size());
+    for (const auto& [shadow, a, b] : hl(list)->readback_writes()) sink(ctx, shadow.get(), a, b);
 }
 void* vicious_gpu_hostlist_record_behind(const void* list, void (*record)(void* ctx, void* list), void* ctx) {
     return out(hl(list)->record_behind([&](ID3D12GraphicsCommandList* l) { record(ctx, l); }));
@@ -657,22 +698,16 @@ int32_t vicious_gpu_host_late_met(const void* wait, uint64_t o[2]) {
     o[1] = (*values)[1];
     return 1;
 }
-int32_t vicious_gpu_host_ahead_strict(size_t fence, uint64_t value) {
+int32_t vicious_gpu_host_late_signal_met(size_t fence, uint64_t value, uint64_t o[2]) {
+    std::optional<std::array<uint64_t, 2>> values;
     try {
-        const auto strict = ahead_strict(fence, value);
-        return strict ? (*strict ? 1 : 0) : -1;
-    } catch (...) {
-        return -1;
-    }
-}
-void vicious_gpu_host_ahead_completed(uint64_t o[2]) {
-    std::array<uint64_t, 2> values{UINT64_MAX, UINT64_MAX};
-    try {
-        values = ahead_completed();
+        values = late_signal_met(fence, value);
     } catch (...) {
     }
-    o[0] = values[0];
-    o[1] = values[1];
+    if (!values) return 0;
+    o[0] = (*values)[0];
+    o[1] = (*values)[1];
+    return 1;
 }
 
 // ---- what the other modules reach the host through ----
@@ -721,15 +756,29 @@ void vicious_gpu_hostlist_hold_with(const void* list, void (*f)(void* ctx), void
 
 namespace {
 ShadowRef shadow_ref(const void* s) { return ShadowRef(static_cast<mirror::Shadow*>(const_cast<void*>(s))); }
-resource::HostRef host_ref(const void* t) {
-    return resource::HostRef::share(static_cast<resource::HostTexture*>(const_cast<void*>(t)));
-}
-resource::TwinRef twin_ref(const void* t) { return resource::TwinRef::share(static_cast<resource::Twin*>(const_cast<void*>(t))); }
+// The same of a texture or a twin.
+template <class T>
+class Lent {
+public:
+    explicit Lent(const void* t) : ref_(static_cast<T*>(const_cast<void*>(t))) {}
+    ~Lent() { (void)ref_.take(); }
+    Lent(const Lent&) = delete;
+    Lent& operator=(const Lent&) = delete;
+    operator const resource::Ref<T>&() const { return ref_; }
+
+private:
+    resource::Ref<T> ref_;
+};
+using host_ref = Lent<resource::HostTexture>;
+using twin_ref = Lent<resource::Twin>;
 std::array<uint32_t, 6> sub_of(const uint32_t* sub) { return {sub[0], sub[1], sub[2], sub[3], sub[4], sub[5]}; }
 }  // namespace
 
 int32_t vicious_gpu_hostlist_hold_copy(const void* list, const void* shadow) {
     return hl(list)->hold_copy(shadow_ref(shadow)) ? 1 : 0;
+}
+void vicious_gpu_hostlist_hold_copies(const void* list, const void* copies) {
+    hl(list)->hold_copies(*static_cast<const std::shared_ptr<const mirror::HeldCopies>*>(copies));
 }
 int32_t vicious_gpu_hostlist_holds_copy(const void* list, const void* shadow) {
 #ifdef VICIOUS_DIAGNOSTICS
@@ -751,14 +800,9 @@ void vicious_gpu_hostlist_defer_refresh(const void* list, const void* shadow, si
                                         uint64_t declared) {
     hl(list)->defer_refresh(shadow_ref(shadow), address, len, mirror::Ask{mirror::Who(who), declared});
 }
+void vicious_gpu_hostlist_sum_if_closed(const void* list) { hl(list)->sum_if_closed(); }
 void vicious_gpu_hostlist_defer_refresh_many(const void* list, const vicious_gpu_list_refresh* items, size_t n) {
-    if (n == 0) return;
-    std::vector<std::tuple<ShadowRef, size_t, size_t, mirror::Ask>> all;
-    all.reserve(n);
-    for (size_t i = 0; i < n; i++)
-        all.emplace_back(shadow_ref(items[i].shadow), items[i].address, items[i].len,
-                         mirror::Ask{mirror::Who(items[i].who), items[i].declared});
-    hl(list)->defer_refresh_many(all);
+    if (n != 0) hl(list)->defer_refresh_many({items, n});
 }
 void vicious_gpu_hostlist_defer_exact(const void* list, const void* shadow, size_t address, size_t len, uint32_t who,
                                       uint64_t declared) {
@@ -803,10 +847,8 @@ int32_t vicious_gpu_hostlist_last_use(const void* list, const void* copy, uint32
 void vicious_gpu_hostlist_holds_twin(const void* list, const void* twin) {
     if (twin) hl(list)->holds_twin(twin_ref(twin));
 }
-void vicious_gpu_hostlist_stated(const void* list, const void* copy, const uint32_t* sub, uint32_t layout,
-                                 int32_t written) {
-    if (!copy || !sub) return;
-    hl(list)->stated(host_ref(copy), sub_of(sub), layout, written != 0);
+void vicious_gpu_hostlist_stated(const void* list, const vicious_gpu_stated* said, size_t n) {
+    hl(list)->stated({said, n});
 }
 void vicious_gpu_hostlist_twin(const void* list, const void* depth, const void* twin, const uint32_t* sub,
                                int32_t into) {
@@ -820,7 +862,11 @@ int32_t vicious_gpu_hostdev_flights_write_only(const void* shadow, size_t from, 
     return flights_write_only(static_cast<const mirror::Shadow*>(shadow), from, to) ? 1 : 0;
 }
 void vicious_gpu_hostdev_retire_shadow(const void* shadow) {
-    if (shadow) retire(shadow_ref(shadow));
+    if (!shadow) return;
+    // Counted at its bytes only where this is its last holder.
+    const auto* s = static_cast<const mirror::Shadow*>(shadow);
+    const uint64_t bytes = s->refs.load(std::memory_order_relaxed) == 1 ? s->len : 0;
+    retire_as(Retiring::CopyHeap, bytes, shadow_ref(shadow));
 }
 
 // ---- the root signatures and barriers of the passes of rt and sharpen ----

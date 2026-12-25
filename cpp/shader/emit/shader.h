@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,16 @@ inline constexpr uint32_t USER_DATA_SPACE = 0;
 inline constexpr uint32_t SAMPLER_SPACE = 0;
 // Where root CBVs and SRVs are bound: b<root parameter>, t<root parameter>.
 inline constexpr uint32_t ROOT_CBV_SPACE = 1;
+// Where a compute program reads constants of its view tables straight from
+// root CBVs: b<n> here, n below TABLE_CBVS. A root CBV starts on 256 bytes and
+// the console's constants on 16: b<TABLE_CBV_ROWS> is one root constant with
+// the rows of 16 bytes each one's constants begin after its start, four bits
+// a register.
+inline constexpr uint32_t TABLE_CBV_SPACE = 2;
+inline constexpr uint32_t TABLE_CBVS = 8;
+inline constexpr uint32_t TABLE_CBV_ROWS = 15;
+// The last byte read through one: a root CBV shows 64 KiB from its start.
+inline constexpr uint32_t TABLE_CBV_REACH = 65536 - 15 * 16;
 // Root SRV t255: bytes per element of the buffer view at each heap slot.
 inline constexpr uint8_t SLOT_STRIDES = 255;
 inline constexpr uint32_t SLOT_STRIDES_COUNT = 1u << 21;
@@ -34,14 +45,6 @@ inline constexpr uint8_t SLOT_TABLES = 252;
 inline constexpr uint32_t CONSTANTS_IN_HEAP = 1u << 31;
 inline constexpr uint32_t BYTES_IN_HEAP = CONSTANTS_IN_HEAP;
 inline constexpr uint64_t CONSTANTS_REACH = 0x7fff'0000;
-inline constexpr uint32_t LOOP_REPORT_ENTRIES = 1u << 16;
-inline constexpr uint32_t MESH_REPORT_BUCKETS = 64;
-inline constexpr uint32_t MESH_REPORT_DWORDS = 16;
-namespace mesh_report_cell {
-inline constexpr uint32_t GROUPS = 0, VERTICES = 1, VERTICES_DECLARED = 2, PRIMITIVES = 3, PRIMITIVES_DECLARED = 4,
-                          OVER_MAX = 5, UNEQUAL = 6, CUT_PRIMITIVES = 7, CUT_VERTICES = 8, CUT_INDICES = 9,
-                          FALLBACK_GROUPS = 10, USED = 11;
-}
 // Title memory by address: t254 the page directory, u253 the faults.
 inline constexpr uint8_t SLOT_MEMORY = 254;
 inline constexpr uint8_t SLOT_FAULTS = 253;
@@ -61,7 +64,7 @@ inline constexpr uint32_t USER_ZERO = 0x10a;
 namespace flags {
 inline constexpr uint64_t RAW_BUFFERS = 1ull << 4, DOUBLES = 1ull << 2, EARLY_DEPTH = 1ull << 3,
                           STENCIL_REF = 1ull << 11, TYPED_UAV_LOADS = 1ull << 13, WAVE_OPS = 1ull << 19,
-                          BARYCENTRICS = 1ull << 22, INT64 = 1ull << 20, ATOMIC_TYPED64 = 1ull << 27,
+                          BARYCENTRICS = 1ull << 22, HALVES = 1ull << 5 | 1ull << 23, INT64 = 1ull << 20, ATOMIC_TYPED64 = 1ull << 27,
                           ATOMIC_HEAP64 = 1ull << 32, RAYTRACING_TIER_1_1 = 1ull << 25, ROVS = 1ull << 18,
                           RESOURCE_HEAP = 1ull << 30, SAMPLER_HEAP = 1ull << 31;
 }
@@ -73,18 +76,10 @@ uint32_t view_heap_limit();
 void set_view_title_limit(uint32_t null_slot);
 uint32_t view_title_limit();
 inline uint32_t heap_view_slot() { return view_title_limit() + 1; }
-inline uint32_t loop_report_slot() { return heap_view_slot() + 1; }
-inline uint32_t mesh_report_slot() { return heap_view_slot() + 2; }
-std::pair<uint32_t, std::array<uint32_t, 4>> loop_report_entry(uint64_t hash, uint32_t offset);
-std::optional<std::pair<uint64_t, uint32_t>> loop_report_read(std::array<uint32_t, 4> d);
 
-// From the shader-wide switches (emit/mod, 5.6) and the ray-query sites
-// (emit/sites, 5.5).
-// The clean-up passes of the program being translated on this thread
-// (VICIOUS_SHADER_OPT, held to by_hash's opt_passes_table entry where it has
-// one); shader_opt_all: VICIOUS_SHADER_OPT alone, for the shader cache's key.
+// The clean-up passes of the program being translated on this thread: all of
+// them, or what by_hash's opt_passes_table names for it (emit.cpp).
 uint32_t shader_opt();
-uint32_t shader_opt_all();
 bool is_rtas_slot(uint8_t slot);
 
 struct Types {
@@ -109,8 +104,11 @@ public:
     uint32_t samplers = 0;   // immediate samplers s0..
     uint64_t cmp_samplers = 0;
     std::vector<std::pair<uint8_t, V>> root_cbvs, root_srvs, root_uavs;
+    // The root CBVs in TABLE_CBV_SPACE, each with its constants' first row.
+    std::vector<std::tuple<uint8_t, V, V>> table_cbvs;
     uint64_t flags = 0;
     bool ordered_views = false;
+    bool coherent_views = false;  // every writable heap view globally coherent (amd_forms)
     std::optional<std::array<uint32_t, 3>> threads;
     std::optional<uint32_t> wave_size;
     uint32_t lds_dwords = 0;
@@ -126,14 +124,14 @@ public:
     V op(size_t block, std::string_view name, Attr attr, Ty ret, uint32_t opcode, std::vector<V> args);
     V user_data_handle();
     V root_cbv_handle(uint8_t slot);
+    // b<reg> of TABLE_CBV_SPACE and the row its constants begin at.
+    std::pair<V, V> table_cbv_handle(uint8_t reg);
     V root_srv_handle(uint8_t slot);
     V rtas_handle(uint8_t slot);
     V root_uav_handle(uint8_t slot);
     V sampler_handle(size_t block, uint32_t n);
     V annotate(size_t block, V h, uint32_t props0, uint32_t props1);
     V heap_handle(size_t block, V index, bool sampler, bool nonuniform, std::pair<uint32_t, uint32_t> props);
-    void report_loop(size_t block, uint64_t hash, uint32_t offset);
-    V mesh_report_handle(size_t block);
     void kill_by_quad_mask(size_t block, size_t position, V mask);
     // The finished container (the shader is spent).
     std::vector<uint8_t> finish();

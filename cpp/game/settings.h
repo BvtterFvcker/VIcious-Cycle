@@ -43,7 +43,7 @@ constexpr bool in_block(const vicious_game_settings_target& t) {
 constexpr std::optional<std::string_view> layer_default(const vicious_game_settings_target& t) {
     switch (t.tag) {
     case VICIOUS_GAME_SETTINGS_TARGET_UPSCALER: return "DLSS where the card has it";
-    case VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE: return "performance";
+    case VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE: return "quality";
     case VICIOUS_GAME_SETTINGS_TARGET_SHARPENING: return "off";
     case VICIOUS_GAME_SETTINGS_TARGET_REFLEX: return "on";
     case VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATION: return "off";
@@ -52,7 +52,7 @@ constexpr std::optional<std::string_view> layer_default(const vicious_game_setti
     case VICIOUS_GAME_SETTINGS_TARGET_GRAPHICS: return "default";
     case VICIOUS_GAME_SETTINGS_TARGET_FULLSCREEN: return "off";
     case VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCK: return "off";
-    case VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCKER: return "on where bin/mfg/MFGUnlocker.dll is there";
+    case VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCKER: return "on where mfg/MFGUnlocker.dll is beside the program";
     case VICIOUS_GAME_SETTINGS_TARGET_MEMORY_SAVER: return "auto";
     case VICIOUS_GAME_SETTINGS_TARGET_KEY_ICONS: return "on";
     case VICIOUS_GAME_SETTINGS_TARGET_TEXTURE_DETAIL: return "full";
@@ -60,14 +60,17 @@ constexpr std::optional<std::string_view> layer_default(const vicious_game_setti
     case VICIOUS_GAME_SETTINGS_TARGET_SHARPENER: return "nis";
     case VICIOUS_GAME_SETTINGS_TARGET_SCREEN_VIGNETTE:
     case VICIOUS_GAME_SETTINGS_TARGET_FILM_GRAIN:
-    case VICIOUS_GAME_SETTINGS_TARGET_LENS_FLARE: return "on";
+    case VICIOUS_GAME_SETTINGS_TARGET_LENS_FLARE:
+    case VICIOUS_GAME_SETTINGS_TARGET_CHROMATIC_ABERRATION: return "on";
     case VICIOUS_GAME_SETTINGS_TARGET_CROWD_DENSITY:
     case VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DENSITY: return "1";
     case VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW: return "1";
-    case VICIOUS_GAME_SETTINGS_TARGET_HDR: return "off";
+    case VICIOUS_GAME_SETTINGS_TARGET_HDR:
+    case VICIOUS_GAME_SETTINGS_TARGET_HDR_WINDOWS: return "off";
     case VICIOUS_GAME_SETTINGS_TARGET_HDR_PEAK: return "auto";
     case VICIOUS_GAME_SETTINGS_TARGET_HDR_BLACK: return "auto";
     case VICIOUS_GAME_SETTINGS_TARGET_HDR_MENU: return "203";
+    case VICIOUS_GAME_SETTINGS_TARGET_COLOUR_LOOK: return "off";
     case VICIOUS_GAME_SETTINGS_TARGET_PAD_TRIGGERS: return "on";
     default: return std::nullopt;
     }

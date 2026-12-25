@@ -97,7 +97,7 @@ std::variant<std::wstring, Refusal> local(std::wstring_view url) {
                         c == '-' || c == '.';
         }
         if (!scheme_ok) return with_nul(url);  // a relative path
-        const std::string scheme = ascii_lower(std::string_view(text).substr(0, colon));
+        const std::string scheme = core::lower(std::string_view(text).substr(0, colon));
         const std::string_view rest = std::string_view(text).substr(colon + 1);
         const bool has_authority = rest.starts_with("//");
         const std::string_view authority = has_authority ? rest.substr(2) : std::string_view();

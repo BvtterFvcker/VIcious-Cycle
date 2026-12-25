@@ -11,4 +11,8 @@ uint64_t disk_free(const std::wstring& dir);
 // The bytes of the files under `dir`, links not followed.
 uint64_t folder_bytes(const std::wstring& dir);
 
+// Waits until every save the title handed in is on disk (xgamesave.cpp), `ms`
+// at most; false when some are not. Before the process ends.
+bool saves_written(uint32_t ms);
+
 }  // namespace vicious::hle

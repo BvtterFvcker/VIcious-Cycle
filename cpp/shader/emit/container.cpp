@@ -132,9 +132,8 @@ std::vector<uint8_t> signature(const std::vector<SigElement>& elements, bool inp
     std::vector<size_t> order(elements.size());
     std::iota(order.begin(), order.end(), size_t(0));
     std::stable_sort(order.begin(), order.end(), [&](size_t x, size_t y) {
-        const auto kx = std::pair{elements[x].row.value_or(UINT32_MAX), elements[x].col};
-        const auto ky = std::pair{elements[y].row.value_or(UINT32_MAX), elements[y].col};
-        return kx < ky;
+        // (by register alone: two in one register stay in the program's order)
+        return elements[x].row.value_or(UINT32_MAX) < elements[y].row.value_or(UINT32_MAX);
     });
     for (size_t i : order) {
         const SigElement& e = elements[i];
@@ -156,7 +155,8 @@ uint64_t mesh_output_bytes(const std::vector<SigElement>& vertex, const std::vec
                            uint32_t max_vertices, uint32_t max_primitives) {
     auto scalars = [](const std::vector<SigElement>& els) {
         uint64_t n = 0;
-        for (const auto& e : els) n += e.cols;
+        for (const auto& e : els)
+            if (!e.gone) n += e.cols;
         return n;
     };
     auto align = [](uint32_t n) { return (uint64_t(n) + 31) / 32 * 32; };

@@ -7,9 +7,8 @@
 // - upscale: the upscaler's own time;
 // - generated: the presenting queue held at the present that followed it
 //   (frame generation blocks the queue the swap chain presents on until its
-//   work has run), from the present queue's timestamps (presentq.cpp, which
-//   the switch puts in its `report` mode when VICIOUS_PRESENT_QUEUE is not
-//   set); "not stamped" where no present's pair came after it;
+//   work has run), from the timestamps round the present (presentq.cpp);
+//   "not stamped" where no present's pair came after it;
 // - the card busy, read from NVAPI once a second (the graphics engine and
 //   the memory controller, the first NVIDIA card).
 //

@@ -17,6 +17,7 @@
 #include <bit>
 #include <mutex>
 
+#include "bridge/gpupresent.h"
 #include "hle/input/input.h"
 
 namespace vicious::hle::input::menu_mouse {
@@ -115,7 +116,13 @@ std::optional<std::pair<int32_t, int32_t>> client(HWND hwnd) {
 }
 
 std::array<float, 2> norm_at(int32_t x, int32_t y, std::pair<int32_t, int32_t> size) {
-    return {std::clamp(float(x) / float(size.first), 0.0f, 1.0f), std::clamp(float(y) / float(size.second), 0.0f, 1.0f)};
+    // The title's menus are the picture's, which may not fill the window.
+    float place[4];
+    vicious_gpu_hostdev_picture_place(place);
+    const auto part = [](int32_t at, int32_t of, float from, float len) {
+        return std::clamp((float(at) / float(of) - from) / std::max(len, 0.01f), 0.0f, 1.0f);
+    };
+    return {part(x, size.first, place[0], place[2]), part(y, size.second, place[1], place[3])};
 }
 
 int32_t saturating_add(int32_t a, int32_t b) {

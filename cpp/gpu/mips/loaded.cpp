@@ -127,24 +127,9 @@ std::optional<Plan> plan_of(const TexShape& shape, const MipTexture& hosted, uin
     return p;
 }
 
-// VICIOUS_MIP_STREAM_READS (on unless `0`): a level read from its upload
-// memory, which the CPU maps write-combined (where ordinary reads can block
-// for tens of milliseconds), is read with streaming loads 16 bytes at a time
-// where a row starts on 16 bytes; the rest as before.
-bool stream_reads_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_MIP_STREAM_READS") != "0";
-        logf(Level::Info, TARGET,
-             "mip handles: levels read from upload memory not sent yet use streaming loads (VICIOUS_MIP_STREAM_READS) "
-             "on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
-// `len` bytes from write-combined `from` to `to`: streaming loads where
-// `from` is on 16 bytes.
+// `len` bytes from upload memory, which the CPU maps write-combined (where
+// ordinary reads can block for tens of milliseconds): with streaming loads
+// where `from` is on 16 bytes.
 void stream_copy(uint8_t* to, const uint8_t* from, size_t len) {
     size_t i = 0;
     if ((uintptr_t(from) & 15) == 0) {
@@ -167,14 +152,17 @@ void stream_copy(uint8_t* to, const uint8_t* from, size_t len) {
 
 // The pieces `parts` (footprints from `base`, which holds each) as one plain
 // image: per piece, per depth slice, `rows` rows of `row_bytes`. `mapped`:
-// `base` is upload memory (VICIOUS_MIP_STREAM_READS).
+// `base` is upload memory.
 std::vector<uint8_t> tight(const uint8_t* base,
                            const std::vector<std::pair<uint32_t, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>>& parts,
                            uint32_t rows, uint32_t row_bytes, bool mapped = false) {
+    // (Streaming loads may be answered from a line filled before: none is left
+    // behind this.)
+    if (mapped) _mm_mfence();
     size_t all = 0;
     for (const auto& [_, f] : parts) all += size_t(f.Footprint.Depth) * rows * row_bytes;
     std::vector<uint8_t> out;
-    if (mapped && stream_reads_on()) {
+    if (mapped) {
         out.resize(all);
         size_t at = 0;
         for (const auto& [_, f] : parts) {
@@ -287,11 +275,9 @@ uint64_t hand_out_loaded(const Loaded& l) {
 
 // Whether `handle` is a loaded handle that lives.
 bool is_loaded(uint64_t handle) {
-    return with_mips([&](Mips& m) {
-        size_t why = 0;
-        const Record* r = record(m, handle, why);
-        return r && r->loaded;
-    });
+    size_t why = 0;
+    const std::optional<Told::Word> w = told(handle, why);
+    return w && w->loaded();
 }
 
 // Whether the texture's memory field names loaded handle `handle`: true
@@ -460,6 +446,7 @@ void placed_arena_textures(const std::vector<std::pair<size_t, size_t>>& chunks)
 // list is on the graphics queue): a loaded handle's levels are read on the
 // card from here on (`level_image`), and its upload memory goes.
 void sent(uint64_t handle) {
+    if (!is_loaded(handle)) return;
     with_mips([&](Mips& m) {
         size_t why = 0;
         Record* r = record(m, handle, why);

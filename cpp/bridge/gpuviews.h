@@ -1,9 +1,9 @@
 /* The resource layer's view modules (cpp/gpu/resource/, roadmap 6.6: bufobj
- * with its seen, rings and check parts, viewhold, nullviews, byteviews,
+ * with its seen, rings and check parts, nullviews, byteviews,
  * titleviews, halves): their exports, and what they ask of the rest of the
  * layer. Some of their names (`vicious_gpu_bufobj_*`, `vicious_gpu_seen_*`,
  * `vicious_gpu_object_state`, `vicious_gpu_rings_in_title`,
- * `vicious_gpu_viewhold_*`, `vicious_gpu_titleviews_*`) are declared in
+ * `vicious_gpu_titleviews_*`) are declared in
  * gpumirror.h, which this header includes. */
 #pragma once
 
@@ -43,36 +43,6 @@ typedef struct vicious_gpu_ring_watch {
     size_t live_counter;
     size_t snapshot_counter;
 } vicious_gpu_ring_watch;
-
-/* viewhold.cpp `ViewMade`. */
-typedef struct vicious_gpu_view_made {
-    uint8_t kind;
-    uint8_t source;
-    int32_t format;
-    uint64_t width;
-    uint32_t height;
-    uint16_t depth;
-    int32_t dimension;
-} vicious_gpu_view_made;
-
-/* A hold of the view lock (viewhold `Held`): its start (ns past the
- * module's base plus one; 0 not timed), site, lock and the ns its take
- * waited. */
-typedef struct vicious_gpu_viewhold_guard {
-    uint64_t start;
-    uint32_t site;
-    uint32_t lock;
-    uint64_t waited;
-} vicious_gpu_viewhold_guard;
-
-/* One fetch's timer (viewhold `FetchT`): its start
- * (as above; 0 not timed) and the outer state it put aside. */
-typedef struct vicious_gpu_viewhold_fetch {
-    uint64_t start;
-    int32_t outer_on;
-    int32_t outer_created;
-    uint64_t outer[8];
-} vicious_gpu_viewhold_fetch;
 
 /* ---- bufobj (objects: the C++ BufObject, one count each where given) ---- */
 

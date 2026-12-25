@@ -25,6 +25,15 @@ extern "C" {
 
 /* Whether a panel shows: the one thing a present reads while none does. */
 int32_t vicious_gpu_overlay_shown(void);
+
+/* earned.cpp: an achievement earned, in a box in the bottom right corner for
+   a few seconds; several wait their turn. Its name, how it was earned and how
+   many are earned so far (UTF-8, empty where there is none), and two picture
+   files: its icon, and the one behind the text. */
+void vicious_gpu_note_earned(const char* name, const char* how, const char* count, const wchar_t* icon, const wchar_t* mark);
+/* The same box for a warning, before the ones that wait: what is wrong, and
+   what to do about it. */
+void vicious_gpu_note_warning(const char* what, const char* todo);
 /* The copies of the panels shown recorded into `list` (an
  * ID3D12GraphicsCommandList) over `back` (in the copy-destination state,
  * `width` x `height` of DXGI format `format`), both borrowed: 1 if it
@@ -42,22 +51,18 @@ typedef struct {
 } vicious_gpu_menu_text_t;
 /* A row's kind. */
 #define VICIOUS_GPU_MENU_ROW_SETTING 0
-#define VICIOUS_GPU_MENU_ROW_ACTION 1
 #define VICIOUS_GPU_MENU_ROW_HEADING 2
 #define VICIOUS_GPU_MENU_ROW_INFO 3
-/* A row's flags: the cursor is on it; it cannot be changed now; a change of
- * it waits; its value is the first or the last of its list. */
+/* A row's flags: the cursor is on it; it cannot be changed now; its value is
+ * the first or the last of its list. */
 #define VICIOUS_GPU_MENU_ROW_SELECTED 1
 #define VICIOUS_GPU_MENU_ROW_LOCKED 2
-#define VICIOUS_GPU_MENU_ROW_WAITING 4
 #define VICIOUS_GPU_MENU_ROW_AT_FIRST 8
 #define VICIOUS_GPU_MENU_ROW_AT_LAST 16
 /* A row of the page shown: its name and its value in words. */
 typedef struct {
     uint8_t kind;
     uint8_t flags;
-    uint8_t when;
-    uint8_t impact;
     vicious_gpu_menu_text_t label;
     vicious_gpu_menu_text_t value;
 } vicious_gpu_menu_row_t;
@@ -72,10 +77,9 @@ typedef struct {
 } vicious_gpu_menu_prompt_t;
 /* The menu as it stands: its pages' tabs and the one shown, that page's rows
  * with the cursor and the first row shown, the cursor's row's details (its
- * name, what it does, its cost, the effect of the value, a note, a banner
- * over them), the hints, the details' cost (1 low to 3 high, 0 none) and when
- * a change applies (1 now, 2 after a short reload, 3 when the menu closes, 4
- * at the next launch, 5 not available, 0 none), and whether the pad drives
+ * name, what it does, its cost, the effect of the value, a note), the hints,
+ * the details' cost (1 low to 3 high, 0 none) and when a change applies (1
+ * now, 2 at the next launch, 3 not available, 0 none), and whether the pad drives
  * it (its buttons in the hints). */
 typedef struct {
     const vicious_gpu_menu_text_t* tabs;
@@ -90,7 +94,6 @@ typedef struct {
     vicious_gpu_menu_text_t cost;
     vicious_gpu_menu_text_t effect;
     vicious_gpu_menu_text_t note;
-    vicious_gpu_menu_text_t banner;
     vicious_gpu_menu_text_t version;
     const vicious_gpu_menu_prompt_t* prompts;
     size_t prompt_count;
@@ -141,9 +144,8 @@ uint64_t vicious_gpu_perf_frames(void);
 /* The card's busy share of the last second counted, in percent (NaN before
  * the first). */
 double vicious_gpu_perf_busy(void);
-/* The frame line's figures of the second just counted: the card's busy
- * share in percent, the megabytes of title memory a frame copied. */
-void vicious_gpu_perf_second(double busy_percent, double copied_mb);
+/* The card's busy share of the second just counted, in percent. */
+void vicious_gpu_perf_second(double busy_percent);
 /* A swap chain present was made; and the frames a present showed beyond the
  * one it was given (those frame generation added). */
 void vicious_gpu_perf_presented(void);
@@ -159,6 +161,9 @@ void vicious_gpu_shows_wrote(size_t at, void* object, const uint8_t* by, size_t 
 /* A host view heap was made: its first handle, the handles' step, and the
  * ends of its title slots, single slots and staged views. */
 void vicious_gpu_shows_heap(uint64_t cpu, uint32_t step, const uint32_t* bounds);
+/* The `n` descriptors from `at`, `step` bytes apart, were given back: no
+ * list uses them until they are written again. */
+void vicious_gpu_shows_given(size_t at, uint32_t step, uint32_t n);
 /* The host destroyed `object`, which a descriptor showed; `shape` (`len`
  * bytes) is what was said of it. */
 void vicious_gpu_shows_gone(size_t object, const char* shape, size_t len);
@@ -179,6 +184,9 @@ void vicious_gpu_shows_line(void);
 /* Before the host device is made: the shader heap setting in this
  * program's NVIDIA driver profile (VICIOUS_NVPROFILE). */
 void vicious_gpu_nvprofile_apply(void);
+/* The bytes NVIDIA's driver has for the code of the pipelines in use, as its
+ * profile was at the start; 0: no such driver. */
+uint64_t vicious_gpu_nvprofile_code_room(void);
 /* `vicious nvprofile`: the same, said on standard output; the exit code (0
  * set, 1 failed, 2 needs administrator rights, 3 nothing to do here). */
 int32_t vicious_gpu_nvprofile_command(void);
@@ -191,11 +199,21 @@ void vicious_gpu_sharpen_ask(double strength);
 /* The sharpener: 1 contrast adaptive sharpening (CAS), 0 NVIDIA Image
  * Scaling; taken at the next DLSS evaluation. */
 void vicious_gpu_sharpen_mode_set(int32_t cas);
-/* A DLSS evaluation was recorded into `list` (a host list, borrowed),
- * writing `output` (the host texture of the title's output, borrowed) in
- * linear HDR (`hdr` 1) or not: where a strength is asked, NVIDIA Image
- * Scaling's pass is recorded behind it. 1 if it was: the caller sets the
- * title's state again at its next draw or dispatch. */
+/* A DLSS evaluation is about to be recorded into `list` (a host list,
+ * borrowed), its picture `size` pixels, for `output` (the host texture of the
+ * title's output, borrowed) in linear HDR (`hdr` 1) or not. The texture it is
+ * to write in the output's place, in the unordered access layout: the
+ * sharpening behind it reads that and writes the output, with no copy
+ * between. Null: it writes the output. A texture handed out is taken up by
+ * vicious_gpu_sharpen_record on the same thread, or, where the evaluation
+ * failed, by vicious_gpu_sharpen_back. */
+void* vicious_gpu_sharpen_take(const void* list, void* output, const uint32_t* size, int32_t hdr);
+void vicious_gpu_sharpen_back(void);
+/* A DLSS evaluation was recorded into `list`, writing `output` or the texture
+ * vicious_gpu_sharpen_take handed out for it: where a strength is asked (and
+ * always behind such a texture), the sharpening pass is recorded behind it. 1
+ * if it was: the caller sets the title's state again at its next draw or
+ * dispatch. */
 int32_t vicious_gpu_sharpen_record(const void* list, void* output, int32_t hdr);
 /* For the settings menu: which sharpener runs, or why none, `upscaler` being
  * the one that answers (0 the title's own, 1 DLSS); the text to `sink`. */
@@ -221,9 +239,10 @@ int32_t vicious_gpu_streamline_active(void);
 /* Why Streamline is not set up, to `sink`: 1 if it is not, 0 if it is or is
  * not tried yet (nothing given). */
 int32_t vicious_gpu_streamline_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx);
-/* Reflex's mode through Streamline: 0 off, 1 low latency, 2 with boost. 0 if
- * Streamline refused it. */
-int32_t vicious_gpu_streamline_reflex_mode(uint32_t mode);
+/* Reflex's mode through Streamline: 0 off, 1 low latency, 2 with boost; with
+ * `markers` the driver plans its sleep from the markers, without from what it
+ * sees presented. 0 if Streamline refused it. */
+int32_t vicious_gpu_streamline_reflex_mode(uint32_t mode, int32_t markers);
 /* Reflex's sleep before the simulation of frame `frame`; 1 if made. */
 int32_t vicious_gpu_streamline_reflex_sleep(uint64_t frame);
 /* A latency marker (PCLMarker: 0 simulation start .. 5 present end) for
@@ -279,9 +298,14 @@ int32_t vicious_gpu_streamline_tag(uint64_t frame, void* list, const vicious_gpu
                                    const vicious_gpu_streamline_tag_t* vectors,
                                    const vicious_gpu_streamline_tag_t* hudless);
 /* DLSS-G on (`count` frames generated to each of the title's) or off, for the
- * presents after this; given only where it changes, its resources kept while
- * it is off. 1 if given (or already so). */
+ * presents after this; given only where it changes. Off with a `count` is a
+ * pause: its resources are kept for the next frame it is on; off with 0 lets
+ * them go. 1 if given (or already so). */
 int32_t vicious_gpu_streamline_dlssg(int32_t on, uint32_t count);
+/* infront.cpp: Streamline is set up (its question which window is in front is
+ * answered from here on), and a present to window `hwnd` is about to be made. */
+void vicious_gpu_infront_streamline(void);
+void vicious_gpu_infront_present(void* hwnd);
 /* DLSS-G's state into `out`: its status bits (DLSSGStatus, 0 fine), the
  * frames it presented to each of the title's since the last ask, the most it
  * can generate to one, and 1 where it can hold its presents to the screen's
@@ -355,6 +379,9 @@ void vicious_gpu_reflex_status(void (*sink)(void* ctx, const uint8_t* text, size
 /* The title's update thread is about to run a game tick: the driver's sleep,
  * then the simulation of a new frame begins; and the tick has returned. */
 void vicious_gpu_reflex_tick_begin(void);
+/* Frame generation is about to change: the driver's sleep is taken with care
+   for some seconds. */
+void vicious_gpu_reflex_changed(void);
 void vicious_gpu_reflex_tick_end(void);
 /* The update thread flips the frame heaps: the tick it is in has a frame for
  * the render thread. Outside a tick and at a tick's second flip, nothing. */
@@ -365,6 +392,14 @@ void vicious_gpu_reflex_frame_built(void);
 void vicious_gpu_reflex_frame_posted(uint64_t token);
 /* The title's submit thread begins a frame at the origin event. */
 void vicious_gpu_reflex_submit_begin(void);
+/* The same thread has sent the frame's work and is about to sleep for its
+ * flip: the submission ends here and not at the present. */
+void vicious_gpu_reflex_sent(void);
+/* A present handed to another thread: its frame taken as the title makes the
+ * call (0 without the mode), and given to the present that thread makes next
+ * (0: to none). */
+uint64_t vicious_gpu_reflex_present_take(void);
+void vicious_gpu_reflex_present_carries(uint64_t taken);
 /* The title presents: the frame number the present carries (0 without the
  * mode), for vicious_gpu_reflex_present_end once it is made. */
 uint64_t vicious_gpu_reflex_present_begin(void);
@@ -375,8 +410,8 @@ uint64_t vicious_gpu_reflex_presenting_frame(void);
  * and the latency report); null where it is not there, why given to
  * `sink`. */
 void* vicious_gpu_reflex_interface(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx);
-/* Whether the frame stages are taken (VICIOUS_REFLEX_SLEEP report or skip,
- * or VICIOUS_SUBMIT_SPLIT=report): the frame CSV then has their columns. */
+/* Whether the frame stages are taken (VICIOUS_REFLEX_SLEEP=report or
+ * VICIOUS_SUBMIT_SPLIT=report): the frame CSV then has their columns. */
 int32_t vicious_gpu_reflex_stages_on(void);
 /* The stages of the present made `age_ns` ago: 1 and the row (its values,
  * then the columns after them, into `out` of `room` floats; their counts;
@@ -387,6 +422,9 @@ int32_t vicious_gpu_reflex_stages(uint64_t age_ns, float* out, size_t room, size
 uint64_t vicious_gpu_reflex_now_ns(void);
 /* The log's line of what was counted since the last, while the mode is on. */
 void vicious_gpu_reflex_line(void);
+/* A message the game's window got: 1 if it was a latency tool's ping, which
+ * the next tick answers with a marker. */
+int32_t vicious_gpu_reflex_ping(uint32_t message);
 
 /* ---- reflexlatency.cpp ---- */
 
@@ -440,7 +478,7 @@ void vicious_gpu_split_vm_end(uint64_t began);
  * uncommitted_end, 3 accessible, 4 writable, 5 the host's read_sparse, 6 the
  * xmem fault handler): its start, 0 when off; its end with the region
  * answered (the title's site; else 0, 0). */
-uint64_t vicious_gpu_split_vq_begin(uint32_t site);
+uint64_t vicious_gpu_split_vq_begin(void);
 void vicious_gpu_split_vq_end(uint32_t site, uint64_t began, uint64_t base, uint64_t size);
 /* The loader's console-instruction handler asked Windows about memory
  * (`why`: 0 a writable region not remembered, 1 one whose uses ran out, 2 the
@@ -504,8 +542,6 @@ int32_t vicious_gpu_dlss_unused(void);
  * begins of the render thread's frames are hooked. */
 void vicious_gpu_dlss_reset_hooked(size_t request);
 void vicious_gpu_dlss_render_thread_hooked(void);
-/* What is asked is taken while the title runs (1). */
-int32_t vicious_gpu_dlss_live(void);
 /* The settings menu's text of the upscaler, to `sink` (empty with nothing to
  * say). */
 void vicious_gpu_dlss_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx);
@@ -569,6 +605,16 @@ typedef struct {
     float fov_degrees;
     float aspect;
 } vicious_gpu_dlssfg_camera_t;
+/* The panel's position part: what reads the title's camera on the thread
+ * that records its upscaler dispatch, and the call made there each frame;
+ * what reads the player's place (x, y, z, heading in degrees) and the game's
+ * clock (hour, minute): bit 0 the place, bit 1 the clock are there. Set once,
+ * before the title runs; without them the panel shows dashes. */
+void vicious_gpu_perf_set_camera_source(int32_t (*source)(vicious_gpu_dlssfg_camera_t* out));
+void vicious_gpu_perf_camera(void);
+void vicious_gpu_perf_set_player_source(uint32_t (*source)(float place[4], int32_t clock[2]));
+/* The same as one line of a crash report. */
+void vicious_gpu_perf_place_line(void (*line)(void* ctx, const char* text, size_t len), void* ctx);
 struct vicious_gpu_host_list;
 /* Asks for `count` frames generated to each of the title's (0: off), from any
  * thread at any time; taken at the title's next present. What will be
@@ -604,20 +650,19 @@ void vicious_gpu_dlssfg_dispatched(const void* list, const struct vicious_gpu_ho
                                    const vicious_gpu_dlss_dispatched_t* d);
 /* The title submits `lists` (title lists), in this order. */
 void vicious_gpu_dlssfg_submitted(const void* const* lists, size_t n);
-/* The last render and motion vector sizes frame generation got (four numbers
- * at `out`); 0 if none yet. */
-int32_t vicious_gpu_dlssfg_last_render(uint32_t* out);
+/* Title list `title_list` begins a new recording, or goes: what it recorded
+ * for frame generation and never submitted is forgotten. */
+void vicious_gpu_dlssfg_thrown_away(const void* title_list);
 /* The title presents `shown` (the C++ host texture, `texture` its
  * ID3D12Resource) of `size` in a window of `window` (two numbers each) on
- * host `host`; `format` is the swap chain's. 1: frame generation presented;
- * 0: the caller presents (`plain`: the frame is read back at once), which
- * Streamline turns into the generated frames and this one where DLSS
- * generates. */
-int32_t vicious_gpu_dlssfg_present(const void* host, const void* shown, void* texture, const uint32_t* size,
-                                   const uint32_t* window, int32_t format, int32_t plain);
+ * host `host`; `format` is the swap chain's (`plain`: the frame is read back
+ * at once). The caller presents after it, which Streamline turns into the
+ * generated frames and this one where DLSS generates. */
+void vicious_gpu_dlssfg_present(const void* host, const void* shown, void* texture, const uint32_t* size,
+                                const uint32_t* window, int32_t format, int32_t plain);
 /* The swap chain's buffers are about to be made again: no list of ours that
  * names a buffer still runs. */
-void vicious_gpu_dlssfg_before_resize(void);
+int32_t vicious_gpu_dlssfg_before_resize(void);
 #ifdef VICIOUS_DIAGNOSTICS
 /* The report's line (copystat.cpp). */
 void vicious_gpu_dlssfg_report(double frames);
@@ -627,6 +672,10 @@ void vicious_gpu_dlssfg_report(double frames);
 
 /* The `hdr` setting: HDR10 asked for at the start (1) or not (0). */
 void vicious_gpu_hdr_want(int32_t on);
+/* The `hdr_windows` setting: with `hdr` on and no screen in HDR mode, Windows'
+   HDR mode is switched on for the main screen at the start (1) and off again
+   at the end, or not (0). */
+void vicious_gpu_hdr_windows(int32_t on);
 /* The `hdr_peak` (0), `hdr_black` (1) and `hdr_menu` (2) settings, in nits;
    0: the screen's own (the menus: 203). */
 void vicious_gpu_hdr_levels(int32_t which, double nits);
@@ -642,6 +691,22 @@ int32_t vicious_gpu_hdr_told(void);
 /* Whether the swap chain presents HDR10 (PQ, BT.2020); the planes' draws
    are told the same (planes.cpp). */
 void vicious_gpu_planes_hdr10(int32_t on);
+/* The colour look laid over the picture (the colour_look setting): 0 none,
+   1 vivid, 2 warm, 3 cool, 4 film, 5 black and white; from the next present
+   (planes.cpp). Whether one is on and the picture is SDR (the present then
+   draws the picture through the planes' pass instead of copying it). */
+void vicious_gpu_planes_look(int32_t look);
+int32_t vicious_gpu_planes_look_on(void);
+/* vicious_gpu_planes_record over `place` alone, a rectangle of `back`: its
+ * left, top, width and height. */
+int32_t vicious_gpu_planes_record_in(const void* host, void* device, void* list, void* back, const uint32_t* place,
+                                     int32_t format, void* plane, int32_t viewed, int32_t blend);
+/* All of the render target `back` made black. */
+void vicious_gpu_planes_black(const void* host, void* list, void* back);
+/* Where the picture stands in its window (hostshow.cpp): left, top, width
+ * and height, as parts of the window's client area. 0, 0, 1, 1 but in a
+ * window of another shape than the picture's. */
+void vicious_gpu_hostdev_picture_place(float* place);
 /* Whether the swap chain presents HDR10 (PQ, BT.2020). */
 int32_t vicious_gpu_hdr_active(void);
 /* An SDR colour as a ten-bit PQ word (alpha 3) for the HDR10 swap chain. */

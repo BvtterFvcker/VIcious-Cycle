@@ -8,7 +8,7 @@
 #include <cstring>
 #include <format>
 
-static_assert(sizeof(vicious_gpu_mips_range) == 112 && sizeof(vicious_gpu_mips_loaded) == 80 &&
+static_assert(sizeof(vicious_gpu_mips_range) == 104 && sizeof(vicious_gpu_mips_loaded) == 80 &&
               sizeof(vicious_gpu_mips_image) == 40);
 
 namespace {
@@ -26,7 +26,6 @@ Range range_of(const vicious_gpu_mips_range& c) {
     r.cpu_read = c.cpu_read != 0;
     r.shifted = c.shifted != 0;
     if (c.has_content) r.content = Content{c.content_path, c.content_index};
-    if (c.has_slot) r.slot = TitleSlot{c.slot_index, c.slot_entries};
     return r;
 }
 
@@ -57,13 +56,6 @@ extern "C" {
 
 // ---- the front end's calls ----
 
-void vicious_gpu_mips_order_signals(size_t base, size_t slots_rva, int32_t has_hooks, size_t hook_slots,
-                                    size_t starved, size_t pressure) {
-    std::optional<std::array<size_t, 3>> hooks;
-    if (has_hooks != 0) hooks = std::array<size_t, 3>{hook_slots, starved, pressure};
-    order::signals(base, slots_rva, hooks);
-}
-
 uint64_t vicious_gpu_mips_hand_out(const vicious_gpu_mips_range* range) { return hand_out(range_of(*range)); }
 
 void vicious_gpu_mips_set_levels(uint64_t handle, uint32_t first) { set_levels(handle, first); }
@@ -91,7 +83,7 @@ void vicious_gpu_mips_view(const uint32_t* resource, const uint32_t* desc, uint6
     uint32_t r[14], d[16];
     std::memcpy(r, resource, sizeof r);
     std::memcpy(d, desc, sizeof d);
-    view_of(r, d, slot, false);
+    view_of(r, d, slot);
 }
 
 int32_t vicious_gpu_mips_cpu_image(uint64_t handle, vicious_gpu_mips_image_sink sink, void* ctx) {
@@ -164,19 +156,22 @@ int32_t vicious_gpu_mips_destination(uintptr_t at, size_t len, void** hold) {
 
 void vicious_gpu_mips_landed(void* hold, int32_t ok) {
     std::unique_ptr<Hold> h(static_cast<Hold*>(hold));
-    if (h) landed(std::move(*h), ok != 0);
+    if (!h) return;
+    // (Caught here: nothing leaves a C function, and the storage worker must
+    // go on.)
+    try {
+        landed(std::move(*h), ok != 0);
+    } catch (const std::bad_alloc&) {
+        vicious::gpu::logf(vicious::gpu::Level::Error, TARGET,
+                           "mips: no memory to land a read's bytes; its levels stay as they are");
+    }
 }
 
-void vicious_gpu_mips_drop(void* hold) { delete static_cast<Hold*>(hold); }
-
-int32_t vicious_gpu_mips_ahead_run(void* job) {
+void vicious_gpu_mips_ahead_run(void* job) {
     std::unique_ptr<std::weak_ptr<const MipTexture>> weak(static_cast<std::weak_ptr<const MipTexture>*>(job));
-    if (!weak) return 0;
+    if (!weak) return;
     const MipTextureRef h = weak->lock();
-    if (!h) return 0;
-    if (h->hosted->made() || h->hosted->unmade()) return 1;
-    h->hosted->make_ahead();
-    return 2;
+    if (h && h->hosted->not_made_yet()) h->hosted->make_ahead();
 }
 
 void vicious_gpu_mips_ahead_drop(void* job) { delete static_cast<std::weak_ptr<const MipTexture>*>(job); }
@@ -205,8 +200,8 @@ void vicious_gpu_mips_arena_texture(uint64_t address, int32_t view, const uint32
     arena_texture(address, view != 0, desc);
 }
 
-void vicious_gpu_mips_view_of(const uint32_t* resource, const uint32_t* desc, uint64_t slot, int32_t via_device) {
-    view_of(resource, desc, slot, via_device != 0);
+void vicious_gpu_mips_view_of(const uint32_t* resource, const uint32_t* desc, uint64_t slot) {
+    view_of(resource, desc, slot);
 }
 
 }  // extern "C"

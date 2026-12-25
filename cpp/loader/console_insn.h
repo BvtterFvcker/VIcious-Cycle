@@ -45,6 +45,34 @@ uint64_t extrq(uint64_t value, uint8_t len, uint8_t index);
 uint64_t insertq(uint64_t dst, uint64_t src, uint8_t len, uint8_t index);
 uint32_t cmp_flags(uint64_t a, uint64_t b);
 
+// The most bytes of code that replaces one instruction or loop.
+constexpr uint64_t kStubSlot = 96;
+
+// `op`, an `extrq` or `insertq` with its field in immediates, as SSE2 code at
+// `stub` (16-byte aligned), and its length: every register and the flags come
+// out as the instruction leaves them, and the code goes on at `after`. False
+// for another op, a field that runs past bit 63, or an `after` out of a near
+// jump's reach.
+bool field_stub(const Op& op, uint64_t stub, uint64_t after, uint8_t code[kStubSlot], size_t& n);
+
+// The title's two wait instructions as the waits of a processor that has
+// WAITPKG in their place (`umonitor`, `umwait`): a thread that waits for a
+// value rests until the value is written or its time is up, as on the console.
+//
+// Arming: `xor ecx, ecx`, `xor edx, edx`, `monitorx` (the address in RAX) and
+// `mov rdx, [rdi]` after them; the first seven bytes become `out`, which leaves
+// RDX to that load.
+constexpr size_t kArmLen = 7, kArmSeen = 10;
+bool wait_arm(const uint8_t bytes[kArmSeen], uint8_t out[kArmLen]);
+// The wait: `mov ecx, 2`, `xor eax, eax`, `mwaitx` (at most EBX ticks of the
+// time stamp counter) and `mov rdx, [rdi]` after them; its first instruction,
+// at `at`, becomes the jump `out` to the code `code` at `stub`, `n` bytes long,
+// which goes on at that load with RAX, RCX and the flags as the title's own
+// instructions leave them. False for other bytes, or a stub out of reach.
+constexpr size_t kWaitLen = 10, kWaitSeen = 13, kJumpLen = 5;
+bool wait_stub(const uint8_t bytes[kWaitSeen], uint64_t at, uint64_t stub, uint8_t out[kJumpLen], uint8_t code[kStubSlot],
+               size_t& n);
+
 // A stretch of the zeroing loop's iterations.
 struct Run {
     uint64_t iterations, rax;

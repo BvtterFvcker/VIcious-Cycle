@@ -29,6 +29,12 @@ typedef struct vicious_gpu_draw_scratch {
     uint8_t* data;
 } vicious_gpu_draw_scratch;
 
+#ifdef VICIOUS_DIAGNOSTICS
+/* gpu/diag/cutcheck.h: this thread's draws are kept under `group`, 1 or 2; 0:
+ * no more. `report` says how the two differ. */
+void vicious_gpu_draw_cut_group(int32_t group);
+void vicious_gpu_draw_cut_report(void);
+#endif
 /* Whether host lists keep markers (VICIOUS_D3D12_DRED). */
 int32_t vicious_gpu_host_markers(void);
 /* `HostList::note_program`: `make` makes the text. */
@@ -45,7 +51,7 @@ void vicious_gpu_hostlist_defer_fill(const void* list, uint8_t* dst, const uint8
    at again when the list is submitted. */
 void vicious_gpu_hostlist_note_empty_constants(const void* list, uint64_t handle);
 uint64_t vicious_gpu_hostlist_texture_writes(const void* list);
-void vicious_gpu_hostlist_used_pipeline(const void* list, const uint8_t* name, size_t len);
+void vicious_gpu_hostlist_drew_with(const void* list, const char* name, size_t len, void* pso, void* root);
 int32_t vicious_gpu_hostlist_pass_state_left(const void* list);
 /* `HostList::noted_open_use` of the buffer object (the C++ object, borrowed). */
 int32_t vicious_gpu_hostlist_noted_open_use(const void* list, const void* object);
@@ -60,9 +66,10 @@ void vicious_gpu_hostlist_defer_host_read(const void* list, const uint8_t* src, 
 /* host: the host's render target view at slot `slot` of this thread's
  * views for `resource` (null: a typed null view) with `desc` (a
  * D3D12_RENDER_TARGET_VIEW_DESC, or null); the depth view of `resource` with
- * `desc` (a D3D12_DEPTH_STENCIL_VIEW_DESC, or null). The handle's `ptr`. */
-uint64_t vicious_gpu_host_rtv(uint32_t slot, void* resource, const void* desc);
-uint64_t vicious_gpu_host_dsv(void* resource, const void* desc);
+ * `desc` (a D3D12_DEPTH_STENCIL_VIEW_DESC, or null). `list`: the host list
+ * it is recorded into (its number), for which it is kept. The handle's `ptr`. */
+uint64_t vicious_gpu_host_rtv(uint32_t slot, void* resource, const void* desc, uint64_t list);
+uint64_t vicious_gpu_host_dsv(void* resource, const void* desc, uint64_t list);
 /* cardzones.cpp: `own(list, name)` of the layer's own work, by `which`. */
 #define VICIOUS_DRAW_ZONE_START 0u
 void vicious_gpu_draw_zone_own(const void* list, uint32_t which);
@@ -106,7 +113,6 @@ uint64_t vicious_gpu_draw_drawn(void);
 uint64_t vicious_gpu_draw_dispatched(void);
 uint64_t vicious_gpu_draw_take_dropped(void);
 uint64_t vicious_gpu_draw_dropped_now(void);
-int32_t vicious_gpu_draw_is_bake_pixel_shader(const uint8_t* hash, size_t len);
 /* Diagnostics builds only. `take_frame` gives each line of the frame's
  * listing to `sink`. */
 void vicious_gpu_draw_window_report(double frames);
@@ -114,6 +120,8 @@ void vicious_gpu_draw_input_report(double frames);
 void vicious_gpu_draw_take_frame(vicious_gpu_text_sink sink, void* ctx);
 void vicious_gpu_draw_quad_variant_translated(int32_t first, int32_t stores);
 void vicious_gpu_draw_quad_variant_made(int32_t stage);
+/* The programs of the mirror's light (mirrorlight.cpp), made at the start. */
+void vicious_gpu_draw_mirror_programs(void);
 /* The calling thread runs a render phase the frame waits on (1) or no
  * longer (0): while the last heap pass is at most a frame old, it leaves the
  * frame's pass to another thread's list. */

@@ -9,14 +9,21 @@
 !/cache/tests/shader/
 /cache/tests/shader/*
 !/cache/tests/shader/record.txt
+# The Direct3D, SDL3, Streamline and DLSS files a build folder without them is given.
+/runtime/
 # Per-machine launcher files.
 /launch/game-dir.txt
 /launch/runtime-dir.txt
 /launch/extra-env.txt
 /launch/last-run.ini
+/launch/bindings.ini
+/launch/options.ini
 /launch/window.ini
 /launch/launcher.ini
 /launch/profiles.ini
+/launch/experimental.ini
+/launch/last-env-*.txt
+/launch/card-hang.txt
 /launch/Microsoft/
 # The old double-click build of staged items (builds are made with the CMake presets).
 /Build.cmd

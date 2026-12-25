@@ -2,7 +2,9 @@
 // operands, SDWA selects, float sources, 16-bit narrowing, bit fields,
 // median, fraction, trig in turns, high multiplies (see lower.h).
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <cmath>
 
 #include "shader/emit/env.h"
 #include "shader/emit/lower.h"
@@ -180,6 +182,14 @@ V Lower::binary(uint32_t op, V a, V b) { return s.op(cur, "binary.f32", Attr::Re
 V Lower::max_min(bool max, V a, V b) {
     const size_t c = cur;
     const V r = binary(max ? 35 : 36, a, b);
+    // The steps below give two zeros of unlike signs the console's order. They
+    // are the host's result wherever one side is a number other than zero, and
+    // on a host that orders zeros itself.
+    const auto other = [&](V v) {
+        const auto bits = s.m.float_bits(v);
+        return bits && (*bits & 0x7FFFFFFF) != 0;
+    };
+    if (ordered_zeros_on() || other(a) || other(b)) return r;
     const V ia = as_int(a);
     const V ib = as_int(b);
     V either = s.m.bin(c, Bin::Or, ia, ib);
@@ -194,26 +204,83 @@ V Lower::max_min(bool max, V a, V b) {
 
 V Lower::fmad(V a, V b, V c) { return s.op(cur, "tertiary.f32", Attr::ReadNone, s.t.f32, 46, {a, b, c}); }
 
-V Lower::f16_narrow(V f, const char* kind, bool exact) {
-    const bool rtz = mode16 == uint8_t(3);
-    return f16_bits(f, rtz, kind, exact);
-}
+V Lower::f16_narrow(V f, bool exact) { return f16_short(f, mode16 == uint8_t(3), exact); }
 
-V Lower::f16_bits(V f, bool rtz, const char* kind, bool exact) {
-    const auto mode = f16native::f16_native();
-    if (mode == f16native::F16Native::Off) return f16_emulated(f, rtz);
-    const size_t before = s.m.inst_count();
-    const bool live = mode == f16native::F16Native::Live;
-    const V r = live ? f16_short(f, rtz, exact) : f16_emulated(f, rtz);
-    const uint64_t ops = uint64_t(s.m.inst_count() - before);
-    f16_sites.add(kind, exact, rtz, live, ops);
+// `op` on two halves (the low 16 bits of `a` and `b`, the rest zero) by the
+// card's own 16-bit operation, rounded to nearest even; the modifiers' bits 0
+// and 1 are the operands'. (f16_card, env.h)
+V Lower::f16_card_op(Bin op, V a, V b, uint8_t abs, uint8_t neg) {
+    const size_t c = cur;
+    V y[2] = {a, b};
+    for (int k = 0; k < 2; ++k) y[k] = card_half(y[k], (abs >> k & 1) != 0, (neg >> k & 1) != 0);
+    V r = s.m.bin(c, op, y[0], y[1]);
+    r = s.m.cast(c, Cast::Bitcast, r, s.m.int_(16));
+    r = s.m.cast(c, Cast::ZExt, r, s.t.i32);
+    s.flags |= flags::HALVES;
     return r;
 }
 
+// The half in the low 16 bits of `h` as the card's own 16-bit float.
+V Lower::card_half(V h, bool abs, bool neg) {
+    const size_t c = cur;
+    if (abs) h = s.m.bin(c, Bin::And, h, s.m.i32(0x7FFF));
+    if (neg) h = s.m.bin(c, Bin::Xor, h, s.m.i32(0x8000));
+    h = s.m.cast(c, Cast::Trunc, h, s.m.int_(16));
+    return s.m.cast(c, Cast::Bitcast, h, s.m.half_());
+}
+
+// y0 * y1 + y2 on three halves by the card's own multiply-add, rounded once,
+// as the console's fused one. The modifiers' bits are the operands'. (f16_card)
+V Lower::f16_card_fma(std::array<V, 3> y, uint8_t abs, uint8_t neg) {
+    const size_t c = cur;
+    for (int k = 0; k < 3; ++k) y[k] = card_half(y[k], (abs >> k & 1) != 0, (neg >> k & 1) != 0);
+    V r = s.op(c, "tertiary.f16", Attr::ReadNone, s.m.half_(), 46, {y[0], y[1], y[2]});
+    r = s.m.cast(c, Cast::Bitcast, r, s.m.int_(16));
+    r = s.m.cast(c, Cast::ZExt, r, s.t.i32);
+    s.flags |= flags::HALVES;
+    return r;
+}
+
+// The f32 `f` narrowed to a half's bits as the console narrows it (round to
+// nearest even, or toward zero with `rtz`), by operations whose result D3D
+// fixes exactly: integer arithmetic, bit casts, rounding to an integer, and
+// fptoui of an integer-valued float under 2^11. The host's own 16-bit
+// conversion is not used: nothing in D3D fixes how it rounds, whether half
+// denormals survive or which NaN comes out (f16_card, env.h, is for a card
+// held against this form). On a = |x| bits:
+// - normal halves: (a - 0x3800_0000 + 0xFFF + lsb) >> 13 (toward zero:
+//   (a - 0x3800_0000) >> 13), an overflow to infinity (toward zero: to
+//   0x7BFF, infinity itself kept);
+// - below the smallest normal half (a < 0x3880_0000): fptoui(round(f)), f the
+//   float whose bits are a + 0x0C00_0000 (|x| * 2^24 exactly), rounded as the
+//   mode says; that integer is the half's bits;
+// - NaN: the payload's top 10 bits, quieted;
+// - the sign or'ed back.
+// `exact`: `f` is a half already, and skips the rounding.
 V Lower::f16_short(V f, bool rtz, bool exact) {
     const size_t c = cur;
     const V xv = as_int(f);
     auto k = [&](uint32_t v) { return s.m.i32(v); };
+    if (f16_card()) {
+        // The card's conversions: one rounds toward zero, the other to nearest
+        // even. A NaN the card made itself gives the short form's bits in
+        // both; any other keeps the console's.
+        V h;
+        if (rtz || exact) {
+            h = s.op(c, "legacyF32ToF16", Attr::ReadNone, s.t.i32, 130, {f});
+        } else {
+            h = s.m.cast(c, Cast::FpTrunc, f, s.m.half_());
+            h = s.m.cast(c, Cast::Bitcast, h, s.m.int_(16));
+            h = s.m.cast(c, Cast::ZExt, h, s.t.i32);
+            s.flags |= flags::HALVES;
+        }
+        if (s.m.worked_out(f)) return h;
+        const V is_nan = s.m.cmp(c, pred::UNO, f, f);
+        const V payload = s.m.bin(c, Bin::And, s.m.bin(c, Bin::LShr, xv, k(13)), k(0x3FF));
+        const V sign = s.m.bin(c, Bin::And, s.m.bin(c, Bin::LShr, xv, k(16)), k(0x8000));
+        const V nan = s.m.bin(c, Bin::Or, s.m.bin(c, Bin::Or, payload, k(0x7E00)), sign);
+        return s.m.select(c, is_nan, nan, h);
+    }
     const V k13 = k(13);
     const V k16 = k(16);
     const V t = s.m.bin(c, Bin::LShr, xv, k16);
@@ -264,84 +331,6 @@ V Lower::f16_short(V f, bool rtz, bool exact) {
     return s.m.bin(c, Bin::Or, r, sign);
 }
 
-V Lower::f16_emulated(V f, bool rtz) {
-    const size_t c = cur;
-    const V xv = as_int(f);
-    auto k = [&](uint32_t v) { return s.m.i32(v); };
-    const V k13 = k(13);
-    const V k16 = k(16);
-    const V k31 = k(31);
-    const V t = s.m.bin(c, Bin::LShr, xv, k16);
-    V m = k(0x8000);
-    const V sign = s.m.bin(c, Bin::And, t, m);
-    m = k(0x7FFFFFFF);
-    const V a = s.m.bin(c, Bin::And, xv, m);
-    const V bias = k(0x38000000);
-    const V rebased = s.m.bin(c, Bin::Sub, a, bias);
-    V normal;
-    if (rtz) {
-        normal = s.m.bin(c, Bin::LShr, rebased, k13);
-    } else {
-        const V one = k(1);
-        V lsb = s.m.bin(c, Bin::LShr, rebased, k13);
-        lsb = s.m.bin(c, Bin::And, lsb, one);
-        const V half = k(0xFFF);
-        V up = s.m.bin(c, Bin::Add, rebased, half);
-        up = s.m.bin(c, Bin::Add, up, lsb);
-        normal = s.m.bin(c, Bin::LShr, up, k13);
-    }
-    const V inf = k(0x7C00);
-    const V big = k(rtz ? 0x7BFF : 0x7C00);
-    const V over = s.m.cmp(c, pred::IUGE, normal, inf);
-    normal = s.m.select(c, over, big, normal);
-    const V infinity = k(0x7F800000);
-    const V is_inf = s.m.cmp(c, pred::EQ, a, infinity);
-    normal = s.m.select(c, is_inf, inf, normal);
-    const V k23 = k(23);
-    const V e = s.m.bin(c, Bin::LShr, a, k23);
-    const V k126 = k(126);
-    V sh = s.m.bin(c, Bin::Sub, k126, e);
-    const V far = s.m.cmp(c, pred::IUGT, sh, k31);
-    sh = s.m.select(c, far, k31, sh);
-    const V frac = k(0x7FFFFF);
-    const V hidden = k(0x800000);
-    const V zero = k(0);
-    V mant = s.m.bin(c, Bin::And, a, frac);
-    mant = s.m.bin(c, Bin::Or, mant, hidden);
-    const V f32_denormal = s.m.cmp(c, pred::EQ, e, zero);
-    mant = s.m.select(c, f32_denormal, zero, mant);
-    const V q = s.m.bin(c, Bin::LShr, mant, sh);
-    V den;
-    if (rtz) {
-        den = q;
-    } else {
-        const V one = k(1);
-        const V s1 = s.m.bin(c, Bin::Sub, sh, one);
-        V half = s.m.bin(c, Bin::LShr, mant, s1);
-        half = s.m.bin(c, Bin::And, half, one);
-        V below = s.m.bin(c, Bin::Shl, one, s1);
-        below = s.m.bin(c, Bin::Sub, below, one);
-        V rest = s.m.bin(c, Bin::And, mant, below);
-        rest = s.m.cmp(c, pred::NE, rest, zero);
-        rest = s.m.cast(c, Cast::ZExt, rest, s.t.i32);
-        const V lsb = s.m.bin(c, Bin::And, q, one);
-        const V tie = s.m.bin(c, Bin::Or, rest, lsb);
-        const V up = s.m.bin(c, Bin::And, half, tie);
-        den = s.m.bin(c, Bin::Add, q, up);
-    }
-    const V min_normal = k(0x38800000);
-    const V small = s.m.cmp(c, pred::IULT, a, min_normal);
-    V r = s.m.select(c, small, den, normal);
-    const V is_nan = s.m.cmp(c, pred::IUGT, a, infinity);
-    V payload = s.m.bin(c, Bin::LShr, a, k13);
-    const V low10 = k(0x3FF);
-    const V quiet = k(0x7E00);
-    payload = s.m.bin(c, Bin::And, payload, low10);
-    const V nan = s.m.bin(c, Bin::Or, payload, quiet);
-    r = s.m.select(c, is_nan, nan, r);
-    return s.m.bin(c, Bin::Or, r, sign);
-}
-
 V Lower::bfe(V a, V off, V width, bool is_signed, bool wide) {
     const size_t c = cur;
     const V k31 = s.m.i32(31);
@@ -350,7 +339,7 @@ V Lower::bfe(V a, V off, V width, bool is_signed, bool wide) {
     const V one = s.m.i32(1);
     const V ones = s.m.i32(UINT32_MAX);
     off = s.m.bin(c, Bin::And, off, k31);
-    if (native_bfe_on()) {
+    if (!amd_forms()) {
         // DXIL's Ibfe (51) and Ubfe (52), (width, offset, value): both take
         // the width and offset's low five bits, a width of 0 gives 0, and a
         // field past bit 31 ends there, as the console's extract. A width
@@ -390,10 +379,24 @@ V Lower::is_nan_f32(V f) {
 
 V Lower::med3(V a, V b, V third) {
     const size_t c = cur;
-    const V lo = binary(36, a, b);
-    const V hi = binary(35, a, b);
-    const V t = binary(36, hi, third);
-    const V median = binary(35, lo, t);
+    // Between two constants: the clamp, the lower one for a NaN. The steps
+    // below give the same bits: both take the middle one of three values in
+    // order. Where a constant is a zero that needs a host that orders zeros.
+    const std::array<V, 3> of{a, b, third};
+    for (size_t n = 0; n < 3; ++n) {
+        const auto k0 = s.m.float_bits(of[(n + 1) % 3]), k1 = s.m.float_bits(of[(n + 2) % 3]);
+        if (!k0 || !k1 || s.m.float_bits(of[n])) continue;
+        const float f0 = std::bit_cast<float>(*k0), f1 = std::bit_cast<float>(*k1);
+        if (std::isnan(f0) || std::isnan(f1)) continue;
+        if (!ordered_zeros_on() && (f0 == 0.0f || f1 == 0.0f)) continue;
+        const bool up = f0 < f1 || (f0 == f1 && std::signbit(f0));
+        const V lo = s.m.f32(up ? *k0 : *k1), hi = s.m.f32(up ? *k1 : *k0);
+        return binary(36, binary(35, of[n], lo), hi);
+    }
+    const V lo = max_min(false, a, b);
+    const V hi = max_min(true, a, b);
+    const V t = max_min(false, hi, third);
+    const V median = max_min(true, lo, t);
     const V least = binary(36, lo, third);
     const V nan_a = is_nan_f32(a);
     const V nan_b = is_nan_f32(b);
@@ -428,17 +431,27 @@ V Lower::trig_turns(V xv, bool cosine) {
     return s.m.select(c, exact, zero, r);
 }
 
+// The upper half of a 32 x 32-bit product, from the operation that gives both
+// halves (IMul 41, UMul 42; the first result is the upper one). Not a 64-bit
+// product shifted down: one driver takes the lower half of that form in
+// `select(c, high + 1, high)`, the step a program's integer division ends
+// with, where the factors are the same for the whole group.
 V Lower::mul_hi(V a, V b, bool is_signed) {
     const size_t c = cur;
-    const Ty i64t = s.m.int_(64);
-    const Cast ext = is_signed ? Cast::SExt : Cast::ZExt;
-    a = s.m.cast(c, ext, a, i64t);
-    b = s.m.cast(c, ext, b, i64t);
-    const V m = s.m.bin(c, Bin::Mul, a, b);
-    const V k32 = s.m.int_const(i64t, 32);
-    const V hi = s.m.bin(c, Bin::LShr, m, k32);
-    s.flags |= flags::INT64;
-    return s.m.cast(c, Cast::Trunc, hi, s.t.i32);
+    const Ty i32t = s.t.i32;
+    if (amd_forms()) {
+        const Ty i64t = s.m.int_(64);
+        const Cast wider = is_signed ? Cast::SExt : Cast::ZExt;
+        const V la = s.m.cast(c, wider, a, i64t);
+        const V lb = s.m.cast(c, wider, b, i64t);
+        const V whole = s.m.bin(c, Bin::Mul, la, lb);
+        const V upper = s.m.bin(c, Bin::LShr, whole, s.m.int_const(i64t, 32));
+        s.flags |= flags::INT64;
+        return s.m.cast(c, Cast::Trunc, upper, i32t);
+    }
+    const Ty two = s.m.named_struct("dx.types.twoi32", {i32t, i32t});
+    const V both = s.op(c, "binaryWithTwoOuts.i32", Attr::ReadNone, two, is_signed ? 41 : 42, {a, b});
+    return s.m.extract(c, both, 0);
 }
 
 V Lower::legacy_mul(const ir::Inst& inst, V a, V b) {

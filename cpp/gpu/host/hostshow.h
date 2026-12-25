@@ -45,9 +45,9 @@ Result<HWND> window(uint32_t width, uint32_t height);
 void caption_colours(HWND hwnd);
 // Tells the picture's window the full-screen wish, if there is a window.
 void send_fullscreen();
-// The client size of `hwnd` and the size of the monitor it is on, in that
-// monitor's pixels.
-std::pair<std::optional<Size>, std::optional<Size>> window_and_monitor(HWND hwnd);
+// The client size of `hwnd` in its monitor's pixels; none while it is
+// minimized.
+std::optional<Size> client_size(HWND hwnd);
 // VICIOUS_KEEP_AWAKE (on unless 0): from the first swap chain on, the screen
 // and the system stay awake while the game runs. Once a run.
 void keep_awake();
@@ -56,6 +56,13 @@ void keep_awake();
 bool alt_enter(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
 // What the input side made of a window message, if it took it.
 std::optional<LRESULT> window_input(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+
+// ---- screenbeat.cpp ----
+
+// The refreshes the next present stays for: `interval` (V-sync's, 0 or 1), or
+// as many as a frame of the frame cap has where the screen can set its beat.
+// Waits for the screen where presents have piled up.
+UINT screen_beat(HWND hwnd, IDXGISwapChain3* swap_chain, UINT interval);
 
 // ---- hostshow.cpp ----
 

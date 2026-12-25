@@ -359,7 +359,7 @@ void log_memory_map() {
 double mib(uint64_t v) { return double(v) / double(1 << 20); }
 
 // The modules' reports, in the frame line's order. Bvh, Dlss, Sharpen,
-// DlssFg, Rt, LoopReport and AskWhy keep their places in the list; their
+// DlssFg, Rt and AskWhy keep their places in the list; their
 // reports are called where they are printed (cpp\gpu\rt\bvh.cpp,
 // cpp\gpu\present\sharpen.cpp, cpp\gpu\rt\rtreport.cpp, ...).
 enum class ModuleReport : uint32_t {
@@ -378,7 +378,6 @@ enum class ModuleReport : uint32_t {
     Sharpen,
     DlssFg,
     Rt,
-    LoopReport,
     Query,
     TexEvents,
     FormatViews,
@@ -791,9 +790,6 @@ void log_threads(double frames) {
 
 void copystat_add(CopyStat c, uint64_t n) { count_[at(c)].fetch_add(n, RELAXED); }
 
-// Counter c since the last copystat_log took it (for the profiler's plots).
-uint64_t copystat_count(CopyStat c) { return count_[at(c)].load(RELAXED); }
-
 // len bytes at src, memory that is not watched, were copied whole in us.
 void copystat_whole(size_t src, size_t len, uint64_t us) {
     copystat_add(CopyStat::WholeUs, us);
@@ -1098,12 +1094,11 @@ void copystat_log(double frames_given) {
          "frame account per frame: after a present {:.1f} ms until the first list call and {:.1f} ms until the first "
          "submission; {:.1f} ms from the last submission to the present call; lists reset in {:.1f} ms; the process "
          "ran {:.0f} ms user + {:.0f} ms kernel on all threads; what shaders wrote: {:.1f} ms finding {:.0f} pieces "
-         "that differ, {:.1f} ms putting them back; {:.1f} held submissions run at the present with their waits not "
-         "met; waits for memory values: {:.0f} looks {:.1f} ms; {:.0f} host lists made {:.1f} ms, {:.0f} dropped at "
+         "that differ, {:.1f} ms putting them back; waits for memory values: {:.0f} looks {:.1f} ms; {:.0f} host lists made {:.1f} ms, {:.0f} dropped at "
          "their landing as not run by their submission and {:.0f} as over the idle pool's bounds; {:.0f} parts of "
          "held submissions ran alone that the next part could have run with",
          ms(C(S::UntilRecordUs)), ms(C(S::UntilSubmitUs)), ms(C(S::TailUs)), C(S::ResetNs) / 1e6, user, kernel,
-         ms(C(S::BackScanUs)), C(S::BackDiffer), ms(C(S::BackSyncUs)), C(S::Forced), C(S::WaitChecks),
+         ms(C(S::BackScanUs)), C(S::BackDiffer), ms(C(S::BackSyncUs)), C(S::WaitChecks),
          C(S::WaitCheckNs) / 1e6, C(S::HostLists), C(S::HostListNs) / 1e6, C(S::HostListsNotRun), C(S::HostListsOver),
          C(S::PartsTogether));
     // What is copied whole, largest first: memory nobody tells us about.
@@ -1276,7 +1271,6 @@ void copystat_log(double frames_given) {
     vicious_gpu_sharpen_report(frames);
     vicious_gpu_dlssfg_report(frames);
     vicious_gpu_rt_report(frames);
-    vicious_gpu_loopreport_report();
     for (ModuleReport r : {ModuleReport::Query, ModuleReport::TexEvents, ModuleReport::FormatViews, ModuleReport::Halves})
         module_report(r, frames);
     copyback_report(frames);

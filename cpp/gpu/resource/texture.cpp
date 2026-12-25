@@ -45,7 +45,8 @@ constexpr uint32_t ALIAS_PARTS = 54;
 std::mutex through_lock;
 std::unordered_map<size_t, std::shared_ptr<Through>> through_map;
 
-// The title memory of textures the host copied into, by address: bytes and
+#ifdef VICIOUS_DIAGNOSTICS
+// Diagnostics: the title memory of textures the host copied into, by address: bytes and
 // description words 4, 6, 7 and 8 (width, height, layers and levels,
 // format), and the resource.
 struct Written {
@@ -56,7 +57,6 @@ struct Written {
 std::mutex written_lock;
 std::map<uint64_t, Written> host_written_at;
 
-#ifdef VICIOUS_DIAGNOSTICS
 // Diagnostics, since the last line and since the start: uses of a texture
 // the title fills whose host copy no statement fed and no list wrote
 // (`texture_used`).
@@ -322,9 +322,10 @@ bool texture_alias(const void* list, ID3D12GraphicsCommandList* command_list, co
 // not in title memory, which stays as it was (a flag on the resource,
 // `resource_host_wrote`).
 void texture_host_written(const Object* resource) {
-    bool fresh = resource_note_host_written(resource);
-    // Diagnostics: where its title memory is, for placed views the title
-    // reads that memory through (`texture_placed_in_host_written`).
+    [[maybe_unused]] const bool fresh = resource_note_host_written(resource);
+#ifdef VICIOUS_DIAGNOSTICS
+    // Where its title memory is, for placed views the title reads that
+    // memory through (`texture_placed_in_host_written`).
     if (!fresh) return;
     auto memory = resource_texture_memory(resource);
     if (!memory) return;
@@ -336,8 +337,10 @@ void texture_host_written(const Object* resource) {
         host_written_at.insert_or_assign(uint64_t(uintptr_t(at)), Written{bytes, words[4], words[6], words[7],
                                                                           words[8], reinterpret_cast<size_t>(resource)});
     }
+#endif
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
 // A texture the title placed at `address` (description words `desc`) was
 // made: says so (the first 200) if it lies in the memory of a texture the
 // host copied into (`texture_host_written`). Its own host copy is not where
@@ -365,9 +368,11 @@ void texture_placed_in_host_written(uint64_t address, const uint32_t* desc) {
              address, address - at, desc[4], desc[6], desc[7], desc[8], at, w.bytes, w.width, w.height,
              w.layers_levels, w.format);
 }
+#endif
 
 // The title released a resource.
 void texture_forget(size_t resource) {
+#ifdef VICIOUS_DIAGNOSTICS
     // Its memory may be given to other textures now (one run: most of the
     // lines of `texture_placed_in_host_written` were views in memory a
     // released texture had held).
@@ -375,6 +380,7 @@ void texture_forget(size_t resource) {
         std::lock_guard g(written_lock);
         std::erase_if(host_written_at, [&](const auto& e) { return e.second.resource == resource; });
     }
+#endif
     std::lock_guard g(through_lock);
     through_map.erase(resource);
 }
@@ -483,8 +489,7 @@ bool texture_committed(const uint8_t* at, size_t len) {
 // that is there, some of one streaming in (its smaller mips lie at the start
 // of its memory, and their pages are mapped first), none of one not there.
 // With neither the first nor the last page committed the answer is none
-// without a look at the pages between (two queries). (Every build:
-// `VICIOUS_FILLED_LEVELS`, `texevents`.)
+// without a look at the pages between (two queries).
 uint64_t texture_mapped_bytes(const uint8_t* at, size_t len) {
     if (len == 0) return 0;
     size_t start = reinterpret_cast<size_t>(at);

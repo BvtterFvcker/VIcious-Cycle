@@ -123,7 +123,5 @@ void recycle(std::vector<Detached> lists, std::span<const size_t> ran);
 // The submission of `lists` has run: each gives its descriptor tables' slots
 // back (a list cut at waits keeps them).
 void tables_done(std::span<const void* const> lists);
-// Draws and dispatches recorded since the last call.
-std::pair<uint64_t, uint64_t> take_counts();
 
 }  // namespace vicious::gpu::list

@@ -1,52 +1,35 @@
-// VICIOUS_HOOK_CATCH=report|1 (off by default): a failure inside our part of
-// a hook in the title's code is caught where it happens, named and counted,
-// instead of running into the hook's boundary (which ends the process).
+// The hook guard: a failure inside our part of a hook in the title's code is
+// caught where it happens, named and counted, instead of running into the
+// hook's boundary (which ends the process).
 //
 // The wrappers sit around OUR part of a hook only, never around a call into
 // title code. The hooks use guard() (guards.h) around C++ exceptions, which
 // reports here.
 //
-// What happens on a caught failure, by mode:
-// - unset: it goes on and ends the process at the hook's boundary exactly as
-//   before; one line names the hook first.
-// - report: the same, and the line says report.
-// - 1: one line per hook (the first time), the count, and the hook falls back
-//   to the title's own behaviour (our part skipped, the title's function
-//   still called). A function we replace whole has no title behaviour to
-//   fall back to: it is named and counted, then goes on in every mode.
+// On a caught failure: one line per hook (the first time), the count, and the
+// hook falls back to the title's own behaviour (our part skipped, the title's
+// function still called). A function we replace whole has no title behaviour
+// to fall back to: it is named and counted, then goes on and ends the process.
 //
 // Must be zero in a healthy run: hook_panics_caught (the `hook guard:`
-// summary line, every 60 s while the switch is set, at exit, and in crash
-// reports). Non-zero is a bug to fix, not to hide.
+// summary line at exit, and in crash reports). Non-zero is a bug to fix, not
+// to hide.
 //
 // Also the guards' shared helpers (guards.h).
 #include <windows.h>
 
 #include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
-#include <thread>
 
 #include "hle/guards/guards.h"
 #include "hle/input/input.h"
 #include "bridge/gpustall.h"
-#include "hle/threadname.h"
 
 namespace vicious::hle::guards {
 
 // ---- shared helpers ----
-
-uint64_t tsc_per_us() {
-    const uint64_t t0 = tsc();
-    const auto i0 = std::chrono::steady_clock::now();
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    const uint64_t us = uint64_t(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - i0).count());
-    const uint64_t per = (tsc() - t0) / (us ? us : 1);
-    return per ? per : 1;
-}
 
 std::string ex(uint64_t a, uint64_t base, uint64_t size) {
     return a >= base && a < base + size ? hex(a - base + kPreferred) : hex(a);
@@ -158,14 +141,6 @@ std::string by_hook_text() {
     return out;
 }
 
-const char* mode_value(CatchMode m) {
-    switch (m) {
-    case CatchMode::Report: return "report";
-    case CatchMode::Act: return "1";
-    default: return "unset";
-    }
-}
-
 void at_crt_exit() {
     try {
         exit_summary();
@@ -174,18 +149,6 @@ void at_crt_exit() {
 }
 
 }  // namespace
-
-CatchMode parse_catch(std::string_view v) {
-    const std::string t = trimmed_copy(v);
-    if (t == "report") return CatchMode::Report;
-    if (t == "1" || t == "on") return CatchMode::Act;
-    return CatchMode::Off;
-}
-
-CatchMode catch_mode() {
-    static const CatchMode m = parse_catch(env_raw("VICIOUS_HOOK_CATCH").value_or(""));
-    return m;
-}
 
 bool caught(std::string_view name, std::string_view message, bool can_fall_back) {
     const uint64_t n = caught_n.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -200,25 +163,15 @@ bool caught(std::string_view name, std::string_view message, bool can_fall_back)
             }
         if (first) by_hook.emplace_back(std::string(name), 1);
     }
-    const CatchMode mode = catch_mode();
-    const bool falls_back = mode == CatchMode::Act && can_fall_back;
-    if (first || !falls_back) {
-        const char* what =
-            !can_fall_back ? "a function replaced whole has no title behaviour to fall back to: the panic goes on and ends the process"
-            : mode == CatchMode::Act
-                ? "VICIOUS_HOOK_CATCH=1: our part skipped, the title's own behaviour goes on (said once per hook)"
-            : mode == CatchMode::Report
-                ? "VICIOUS_HOOK_CATCH=report: the panic goes on and ends the process (as without the switch)"
-                : "VICIOUS_HOOK_CATCH unset: the panic goes on and ends the process";
+    if (can_fall_back) fell_back.fetch_add(1, std::memory_order_relaxed);
+    if (first || !can_fall_back)
         say(Level::Error, kTarget,
             "hook guard: hook_panics_caught " + std::to_string(n) + ": a panic in hook `" + std::string(name) +
-                "`: " + std::string(message) + "; " + what);
-    }
-    if (falls_back) {
-        fell_back.fetch_add(1, std::memory_order_relaxed);
-        return true;
-    }
-    return false;
+                "`: " + std::string(message) + "; " +
+                (can_fall_back ? "our part skipped, the title's own behaviour goes on (said once per hook)"
+                               : "a function replaced whole has no title behaviour to fall back to: the panic goes on and "
+                                 "ends the process"));
+    return can_fall_back;
 }
 
 std::string catch_text() {
@@ -226,29 +179,12 @@ std::string catch_text() {
            " (fell back " + std::to_string(fell_back.load(std::memory_order_relaxed)) + "; by hook: " +
            by_hook_text() + "); after-call routines' panics " +
            std::to_string(vicious_loader_after_routine_panics()) + ", unpaired after-call returns " +
-           std::to_string(vicious_loader_after_unpaired()) + " (loader after.cpp) | VICIOUS_HOOK_CATCH=" +
-           mode_value(catch_mode());
+           std::to_string(vicious_loader_after_unpaired()) + " (loader after.cpp)";
 }
 
 void catch_start() {
     static std::once_flag once;
     std::call_once(once, [] {
-        const CatchMode mode = catch_mode();
-        if (mode != CatchMode::Off) {
-            log(Level::Info, kTarget,
-                std::string("hook guard (VICIOUS_HOOK_CATCH=") + (mode == CatchMode::Act ? "1" : "report") +
-                    "): panics in hook bodies are caught, named and counted" +
-                    (mode == CatchMode::Act ? ", and the hook falls back to the title's own behaviour"
-                                            : " (report: then they end the process as before)") +
-                    "; a `hook guard:` line every 60 s and at exit");
-            std::thread([] {
-                vicious::hle::thread_name("vicious-hook-guard", 18);
-                while (true) {
-                    std::this_thread::sleep_for(std::chrono::seconds(60));
-                    log(Level::Info, kTarget, "hook guard: " + catch_text());
-                }
-            }).detach();
-        }
         // A CRT exit (the title's `exit`) runs these; a TerminateProcess end
         // does not (see exit_summary).
         std::atexit(&at_crt_exit);
@@ -265,17 +201,15 @@ void exit_summary() {
     if (done.exchange(true, std::memory_order_relaxed)) return;
     log(Level::Info, kTarget, "hook guard: summary at exit: " + catch_text());
     record_guard_at_exit();
-    record_set_at_exit();
     jitter_guard_at_exit();
     stall_feed_at_exit();
-    input::free_triggers_at_exit();
+    input::let_pads_go_at_exit();
     vicious_gpu_stall_exit_summaries();
 }
 
 void crash_lines(const Line& line) {
     line("  hook guard: " + catch_text());
     record_guard_crash_line(line);
-    record_set_crash_lines(line);
     jitter_guard_crash_line(line);
 }
 
@@ -296,18 +230,10 @@ extern "C" void vicious_hle_hook_crash_lines(void (*each)(void* context, const c
     vicious::hle::guards::crash_lines([&](const std::string& s) { each(context, s.data(), s.size()); });
 }
 
-// The record-set guards on the supported build (`known_build`): the record
-// guard (VICIOUS_RECSET_GUARD) and the record-set check (VICIOUS_RECSET_CHECK).
-// The record-set check's install also places the upscaler's jitter guard
-// (VICIOUS_JITTER_GUARD), with the upscaler off the native path
-// (VICIOUS_UPSCALER=off), and the screen effects' hook
-// (VICIOUS_SCREEN_EFFECTS), which need the same image and build check.
-extern "C" void vicious_hle_record_guard_install(uintptr_t base, size_t size, int32_t known_build) {
+// The guards on the supported build (`known_build`), each comparing every byte
+// it relies on first.
+extern "C" void vicious_hle_guards_install(uintptr_t base, size_t size, int32_t known_build) {
     vicious::hle::guards::record_guard_install(base, size, known_build != 0);
-}
-
-extern "C" void vicious_hle_record_set_install(uintptr_t base, size_t size, int32_t known_build) {
-    vicious::hle::guards::record_set_install(base, size, known_build != 0);
     vicious::hle::guards::jitter_guard_install(base, size, known_build != 0);
     vicious::hle::guards::child_guard_install(base, size, known_build != 0);
     vicious::hle::guards::native_size_install(base, size, known_build != 0);

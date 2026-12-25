@@ -17,10 +17,8 @@
 #include "shader/dxbc/dxbc.h"
 #include "shader/emit/by_hash.h"
 #include "shader/emit/emit.h"
-#include "shader/emit/f16native.h"
-#include "shader/emit/interphigh.h"
+#include "shader/emit/env.h"
 #include "shader/emit/lower.h"
-#include "shader/emit/meshexact.h"
 #include "shader/emit/shader.h"
 #include "shader/emit/sites.h"
 #include "shader/gfx10/isa.h"
@@ -81,28 +79,10 @@ uint32_t root_code(RootType r, uint32_t other) {
     }
 }
 
-void root_type(uint32_t code, RootType& r, uint32_t& other) {
-    other = 0;
-    switch (code) {
-        case 0: r = RootType::Constants; return;
-        case 1: r = RootType::Descriptor; return;
-        case 2: r = RootType::Table; return;
-        case 3: r = RootType::ImmediateSampler; return;
-        case 4: r = RootType::ResourceHeap; return;
-        case 5: r = RootType::SamplerHeap; return;
-        default: r = RootType::Other, other = code - 6; return;
-    }
-}
-
 uint32_t float_bits(float f) {
     uint32_t u;
     std::memcpy(&u, &f, 4);
     return u;
-}
-float bits_float(uint32_t u) {
-    float f;
-    std::memcpy(&f, &u, 4);
-    return f;
 }
 
 std::vector<uint8_t> encode(const sh::emit::HostShader& s) {
@@ -143,92 +123,9 @@ std::vector<uint8_t> encode(const sh::emit::HostShader& s) {
     for (const auto& [slot, dword, end, computed] : s.constant_reads) word(slot), word(dword), word(end), word(computed);
     word(uint32_t(s.slot_views.size()));
     for (const auto& [slot, entry] : s.slot_views) word(slot), word(entry);
+    word(uint32_t(s.table_cbvs.size()));
+    for (const auto& [reg, slot, dword, end] : s.table_cbvs) word(reg), word(slot), word(dword), word(end);
     return out;
-}
-
-std::optional<sh::emit::HostShader> decode(std::span<const uint8_t> b) {
-    size_t at = 0;
-    bool ok = true;
-    const auto take = [&](size_t n) -> std::span<const uint8_t> {
-        if (!ok || b.size() - at < n) {
-            ok = false;
-            return {};
-        }
-        auto s = b.subspan(at, n);
-        at += n;
-        return s;
-    };
-    const auto word = [&]() -> uint32_t {
-        const auto s = take(4);
-        return ok ? uint32_t(s[0]) | uint32_t(s[1]) << 8 | uint32_t(s[2]) << 16 | uint32_t(s[3]) << 24 : 0;
-    };
-    const auto byte = [&]() -> uint8_t {
-        const uint32_t v = word();
-        if (v > 255) ok = false;
-        return uint8_t(v);
-    };
-    const auto list = [&]() -> std::vector<uint8_t> {
-        const auto s = take(word());
-        return ok ? std::vector<uint8_t>(s.begin(), s.end()) : std::vector<uint8_t>();
-    };
-    const auto m = take(4);
-    if (!ok || std::memcmp(m.data(), MAGIC, 4) != 0) return std::nullopt;
-    sh::emit::HostShader s;
-    const uint32_t stage = word();
-    if (stage >= 8) return std::nullopt;
-    s.stage = STAGES[stage];
-    s.dxil = list();
-    for (uint32_t n = word(); ok && n > 0; --n) {
-        sh::emit::UserData u;
-        u.index = word();
-        u.slot = byte();
-        root_type(word(), u.root, u.other);
-        u.dword = word();
-        s.user_data.push_back(u);
-    }
-    for (uint32_t n = word(); ok && n > 0; --n) s.samplers.push_back({word(), word(), word(), word()});
-    for (uint32_t n = word(); ok && n > 0; --n) {
-        sh::emit::StaticSampler t;
-        t.filter = word();
-        t.address = {word(), word(), word()};
-        t.mip_lod_bias = bits_float(word());
-        t.max_anisotropy = word();
-        t.comparison = word();
-        t.border = word();
-        t.min_lod = bits_float(word());
-        t.max_lod = bits_float(word());
-        s.static_samplers.push_back(t);
-    }
-    s.root_cbvs = list();
-    s.root_srvs = list();
-    s.root_uavs = list();
-    for (uint32_t n = word(); ok && n > 0; --n) {
-        sh::resource::RootIndexedView v;
-        v.table_slot = byte();
-        v.constant_slot = byte();
-        v.constant_dword = word();
-        v.byte_offset = word();
-        v.shift = byte();
-        if (v.shift >= 32) ok = false;
-        s.root_indexed_views.push_back(v);
-    }
-    for (uint32_t n = word(); ok && n > 0; --n) {
-        const uint8_t slot = byte();
-        s.half_views.emplace_back(slot, word());
-    }
-    s.half_accesses = word();
-    s.lds_meetings = {word(), word()};
-    for (uint32_t n = word(); ok && n > 0; --n) {
-        const uint8_t slot = byte();
-        const uint32_t dword = word(), end = word(), computed = word();
-        s.constant_reads.emplace_back(slot, dword, end, computed);
-    }
-    for (uint32_t n = word(); ok && n > 0; --n) {
-        const uint8_t slot = byte();
-        s.slot_views.emplace_back(slot, word());
-    }
-    if (!ok || at != b.size()) return std::nullopt;
-    return s;
 }
 
 int32_t shader_out(const std::function<sh::emit::HostShader()>& f, ViciousBytes* out) {
@@ -319,11 +216,6 @@ extern "C" {
 
 void vicious_translator_free(ViciousBytes bytes) { delete[] bytes.data; }
 
-int32_t vicious_translator_translate(const uint8_t* container, size_t len, int32_t quad_masked, ViciousBytes* out) {
-    const auto c = view(container, len);
-    return shader_out([&] { return quad_masked ? sh::emit::translate_quad_masked(c) : sh::emit::translate(c); }, out);
-}
-
 int32_t vicious_translator_quad_mask_ps(const uint8_t* first, size_t len, ViciousBytes* out) {
     return shader_out([&] { return sh::emit::quad_mask_ps(view(first, len)); }, out);
 }
@@ -339,23 +231,6 @@ int32_t vicious_translator_rect_list_gs(const uint8_t* vs, size_t vs_len, const 
     }
     *out = give(gs);
     return 1;
-}
-
-int32_t vicious_translator_differs_by_diagnostics(const uint8_t* container, size_t len) {
-    try {
-        return sh::emit::differs_by_diagnostics(view(container, len)) ? 1 : 0;
-    } catch (...) {
-        return 0;
-    }
-}
-
-void vicious_translator_rules_for(const uint8_t* container, size_t len, uint8_t out[32]) {
-    std::array<uint8_t, 32> r{};
-    try {
-        r = sh::emit::by_hash::rules_for(view(container, len));
-    } catch (...) {
-    }
-    std::memcpy(out, r.data(), 32);
 }
 
 int32_t vicious_translator_live_quads_fell_back(ViciousBytes* text) {
@@ -444,109 +319,20 @@ int32_t vicious_translator_spilled(const uint8_t* container, size_t len) {
     return std::any_of(programs->begin(), programs->end(), [](const auto& p) { return sh::spill::is_spilled(p); });
 }
 
-uint32_t vicious_translator_loop_limit(void) { return sh::emit::loop_limit(); }
-uint32_t vicious_translator_default_loop_limit(void) { return sh::emit::DEFAULT_LOOP_LIMIT; }
 void vicious_translator_set_view_heap_limit(uint32_t null_slot) { sh::emit::set_view_heap_limit(null_slot); }
 uint32_t vicious_translator_view_heap_limit(void) { return sh::emit::view_heap_limit(); }
 void vicious_translator_set_view_title_limit(uint32_t null_slot) { sh::emit::set_view_title_limit(null_slot); }
 uint32_t vicious_translator_view_title_limit(void) { return sh::emit::view_title_limit(); }
 uint32_t vicious_translator_heap_view_slot(void) { return sh::emit::heap_view_slot(); }
-uint32_t vicious_translator_loop_report_slot(void) { return sh::emit::loop_report_slot(); }
-uint32_t vicious_translator_mesh_report_slot(void) { return sh::emit::mesh_report_slot(); }
 void vicious_translator_set_host_max_wave(uint32_t lanes) { sh::emit::set_host_max_wave(lanes); }
-int32_t vicious_translator_host_uses_wave32(void) { return sh::emit::host_uses_wave32() ? 1 : 0; }
 void vicious_translator_set_host_device(void* device) {
     sh::emit::set_host_vendor(sh::emit::host_device_vendor(device));
+    sh::emit::set_host_halves(sh::emit::host_device_halves(device));
 }
+uint32_t vicious_translator_host_vendor(void) { return sh::emit::host_vendor(); }
+int32_t vicious_translator_amd_forms(void) { return sh::emit::amd_forms() ? 1 : 0; }
 int32_t vicious_translator_nv_user_zero(void) { return sh::emit::nv_user_zero() ? 1 : 0; }
-uint32_t vicious_translator_shader_opt(void) { return sh::emit::shader_opt_all(); }
-int32_t vicious_translator_f16_native_live(void) { return sh::emit::f16native::f16_native_live() ? 1 : 0; }
-int32_t vicious_translator_no_vignette(void) { return sh::emit::by_hash::no_vignette() ? 1 : 0; }
-int32_t vicious_translator_loop_report(void) { return sh::emit::loop_report() ? 1 : 0; }
-
-uint32_t vicious_translator_setting(uint32_t which, ViciousBytes* unknown) {
-    const auto say = [&](const auto& setting) {
-        *unknown = give(setting.second ? std::string_view(*setting.second) : std::string_view());
-        return uint32_t(setting.first);
-    };
-    switch (which) {
-        case 0: return say(sh::emit::interphigh::interp_high_half_setting());
-        case 1: return say(sh::emit::f16native::f16_native_setting());
-        default: return say(sh::emit::meshexact::mesh_exact_setting());
-    }
-}
-
-uint32_t vicious_translator_mesh_exact(void) { return uint32_t(sh::emit::meshexact::mesh_exact()); }
-
-int32_t vicious_translator_summary(uint32_t which, ViciousBytes* line) {
-    std::optional<std::string> s;
-    switch (which) {
-        case 0: s = sh::emit::interphigh::summary(); break;
-        case 1: s = sh::emit::f16native::summary(); break;
-        case 2: s = sh::emit::by_hash::no_vignette_summary(); break;
-        default: s = sh::emit::meshexact::summary(); break;
-    }
-    if (!s) return 0;
-    *line = give(*s);
-    return 1;
-}
-
-int32_t vicious_translator_loop_report_read(const uint32_t d[4], uint64_t* hash, uint32_t* offset) {
-    const auto r = sh::emit::loop_report_read({d[0], d[1], d[2], d[3]});
-    if (!r) return 0;
-    *hash = r->first;
-    *offset = r->second;
-    return 1;
-}
-
-void vicious_translator_sources_key(uint8_t out[32]) { std::memcpy(out, sh::sources_key().data(), 32); }
-size_t vicious_translator_switch_count(void) { return sh::SWITCHES.size(); }
-const char* vicious_translator_switch_name(size_t i) { return i < sh::SWITCHES.size() ? sh::SWITCHES[i].data() : ""; }
-
-size_t vicious_translator_constants(uint64_t* out, size_t n) {
-    namespace e = sh::emit;
-    namespace s = sh::emit::sites;
-    const uint64_t all[] = {
-        e::SLOT_STRIDES, e::SLOT_SHIFTS, e::SLOT_MEMORY, e::SLOT_TABLES, e::SLOT_FAULTS, e::SLOT_STRIDES_COUNT,
-        e::BYTES_IN_HEAP, e::CONSTANTS_IN_HEAP, e::CONSTANTS_REACH, e::USER_VIEW_BIAS, e::USER_GROUP_BASE,
-        e::USER_QUAD_MASK, e::USER_ZERO, e::USER_MEMORY_BASE, e::USER_VIEW_ADDRESS, e::MEMORY_FAULTS, e::MEMORY_PAGES,
-        e::MESH_REPORT_BUCKETS, e::MESH_REPORT_DWORDS, e::LOOP_REPORT_ENTRIES, e::ROOT_CBV_SPACE, e::SAMPLER_SPACE,
-        e::USER_DATA_SPACE, e::EVERY_ENTRY, s::RT_COUNTS, s::SAMPLES_AT, s::SAMPLES, s::SAMPLE_DWORDS,
-        s::SAMPLE_SITES, s::SAMPLES_KEPT, s::SITE_SAMPLES, s::programs(), s::SLOT_RTAS, s::RTAS_VIEWS,
-        s::SLOT_RT_COUNTS, s::USER_RTAS,
-        e::mesh_report_cell::GROUPS, e::mesh_report_cell::USED};
-    const size_t count = sizeof all / sizeof all[0];
-    std::copy(all, all + std::min(n, count), out);
-    return count;
-}
-
 int32_t vicious_translator_sites_listed(uint64_t hash) { return sh::emit::sites::listed(hash) ? 1 : 0; }
-int32_t vicious_translator_sites_program(uint64_t hash, size_t* k) {
-    const auto p = sh::emit::sites::program(hash);
-    if (!p) return 0;
-    *k = *p;
-    return 1;
-}
-int32_t vicious_translator_sites_program_hash(size_t k, uint64_t* hash) {
-    const auto h = sh::emit::sites::program_hash(k);
-    if (!h) return 0;
-    *hash = *h;
-    return 1;
-}
-size_t vicious_translator_sites_count(void) { return sh::emit::sites::sites_listed(); }
-int32_t vicious_translator_sites_counter(size_t n, uint64_t* hash, size_t* place, size_t* count, size_t* entry) {
-    const auto c = sh::emit::sites::counter_site(n);
-    if (!c) return 0;
-    *hash = c->hash, *place = c->place, *count = c->count, *entry = c->entry;
-    return 1;
-}
-int32_t vicious_translator_sites_has_body(size_t n) { return sh::emit::sites::has_body(n) ? 1 : 0; }
-int32_t vicious_translator_sites_view_slot(uint32_t n, uint32_t* slot) {
-    const auto v = sh::emit::sites::view_slot(n);
-    if (!v) return 0;
-    *slot = *v;
-    return 1;
-}
 
 int32_t vicious_replace_open(ViciousBytes* error) {
     std::optional<std::string> e;
@@ -557,55 +343,8 @@ int32_t vicious_replace_open(ViciousBytes* error) {
     return 0;
 }
 
-void vicious_replace_fingerprint(uint8_t out[32]) { std::memcpy(out, sh::replace::fingerprint().data(), 32); }
-
-int32_t vicious_replace_apply(const char* hash, size_t hash_len, const char* stage, size_t stage_len,
-                              const uint8_t* host, size_t host_len, ViciousBytes* out, ViciousBytes* path) {
-    auto shader = decode(view(host, host_len));
-    if (!shader) return 0;
-    std::optional<std::filesystem::path> file;
-    std::string error;
-    if (!guarded([&] { file = sh::replace::apply(text(hash, hash_len), text(stage, stage_len), *shader); }, error) ||
-        !file)
-        return 0;
-    *out = give(encode(*shader));
-    const auto u8 = file->u8string();
-    *path = give(std::span(reinterpret_cast<const uint8_t*>(u8.data()), u8.size()));
-    return 1;
-}
-
-void vicious_replace_untranslated(const char* hash, size_t hash_len, const char* stage, size_t stage_len) {
-    std::string error;
-    guarded([&] { sh::replace::untranslated(text(hash, hash_len), text(stage, stage_len)); }, error);
-}
-
-int32_t vicious_replace_without_translation(const uint8_t* container, size_t len, const char* hash, size_t hash_len,
-                                            const char* stage, size_t stage_len, ViciousBytes* out) {
-    const auto programs = programs_of(view(container, len));
-    if (!programs) return 0;
-    const auto p = std::find_if(programs->begin(), programs->end(), [](const auto& p) { return translated_stage(p.stage); });
-    if (p == programs->end()) return 0;
-    std::optional<sh::emit::HostShader> host;
-    std::string error;
-    if (!guarded([&] { host = sh::replace::without_translation(text(hash, hash_len), text(stage, stage_len), *p); },
-                 error) ||
-        !host)
-        return 0;
-    *out = give(encode(*host));
-    return 1;
-}
-
 int32_t vicious_replace_rects_six(const char* hash, size_t hash_len) {
     return sh::replace::rects_six(text(hash, hash_len)) ? 1 : 0;
-}
-
-int32_t vicious_replace_heap_structures(const char* hash, size_t hash_len) {
-    return sh::replace::heap_structures(text(hash, hash_len)) ? 1 : 0;
-}
-
-void vicious_replace_counts(uint64_t out[3]) {
-    const auto c = sh::replace::counts();
-    std::copy(c.begin(), c.end(), out);
 }
 
 void vicious_replace_report(void) { sh::replace::report(); }

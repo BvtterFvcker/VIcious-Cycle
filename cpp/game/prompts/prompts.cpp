@@ -7,10 +7,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <map>
 #include <unordered_set>
 
-#include "bridge/game.h"
 #include "core/pad.h"
 
 namespace vicious::game::prompts {
@@ -159,6 +157,7 @@ const char* control_name(Control c) {
         "Up",           "Down",          "Left",        "Right",       "LeftShoulder", "RightShoulder",
         "LeftStick",    "RightStick",    "LeftTrigger", "RightTrigger", "LeftStickUp", "LeftStickDown",
         "LeftStickLeft", "LeftStickRight", "RightStickUp", "RightStickDown", "RightStickLeft", "RightStickRight",
+        "Friendly",     "PhoneBack",
     };
     return names[size_t(c)];
 }
@@ -330,15 +329,47 @@ std::optional<std::string_view> key_label(uint8_t vk) {
     default: break;
     }
     if (vk >= '0' && vk <= '9') return kDigits.substr(vk - '0', 1);
-    if (vk >= 'A' && vk <= 'Z') {
-        // As the player's keyboard prints it.
-        const auto* printed = printed_letters();
-        const uint8_t letter = printed ? (*printed)[vk - 'A'] : vk;
-        const uint8_t at = uint8_t(letter - 'A');
-        if (at < kLetters.size()) return kLetters.substr(at, 1);
-        return std::nullopt;
-    }
+    if (vk >= 'A' && vk <= 'Z') return kLetters.substr(vk - 'A', 1);
     return std::nullopt;
+}
+
+std::optional<std::string_view> far_key_label(uint8_t vk) {
+    static constexpr std::string_view kPad[16] = {"Num\n0", "Num\n1", "Num\n2", "Num\n3", "Num\n4", "Num\n5",
+                                                  "Num\n6", "Num\n7", "Num\n8", "Num\n9", "Num\n*", "Num\n+",
+                                                  "Num\n,", "Num\n-", "Num\n.", "Num\n/"};
+    static constexpr std::string_view kFunction[24] = {"F1",  "F2",  "F3",  "F4",  "F5",  "F6",  "F7",  "F8",
+                                                       "F9",  "F10", "F11", "F12", "F13", "F14", "F15", "F16",
+                                                       "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24"};
+    if (vk >= 0x60 && vk <= 0x6F) return kPad[vk - 0x60];
+    if (vk >= 0x70 && vk <= 0x87) return kFunction[vk - 0x70];
+    switch (vk) {
+    // The wheel's two (bindings.cpp's WHEEL_UP and WHEEL_DOWN).
+    case 0x0E: return "Whl\n\xE2\x86\x91";
+    case 0x0F: return "Whl\n\xE2\x86\x93";
+    case 0x14: return "Caps";
+    case 0x21: return "PgUp";
+    case 0x22: return "PgDn";
+    case 0x23: return "End";
+    case 0x24: return "Home";
+    case 0x2D: return "Ins";
+    case 0x2E: return "Del";
+    case 0x5B:
+    case 0x5C: return "Win";
+    // Punctuation, as the launcher's Controls tab names it.
+    case 0xBA: return ";";
+    case 0xBB: return "=";
+    case 0xBC: return ",";
+    case 0xBD: return "-";
+    case 0xBE: return ".";
+    case 0xBF: return "/";
+    case 0xC0: return "`";
+    case 0xDB: return "[";
+    case 0xDC:
+    case 0xE2: return "\\";
+    case 0xDD: return "]";
+    case 0xDE: return "'";
+    default: return std::nullopt;
+    }
 }
 
 std::optional<std::vector<std::string_view>> labels_for(const Bound* bound, std::span<const Control> controls) {
@@ -350,12 +381,15 @@ std::optional<std::vector<std::string_view>> labels_for(const Bound* bound, std:
                 if (to != control) continue;
                 for (uint8_t key : keys)
                     if ((found = key_label(key))) break;
+                for (size_t k = 0; !found && k < keys.size(); ++k) found = far_key_label(keys[k]);
                 if (found) break;
             }
         } else {
             found = key_label(vicious::core::pad::fallback_key(vicious::core::pad::Control(uint32_t(control))));
         }
         if (!found) return std::nullopt;
+        // Beside others only the key's own row: four of the number pad's read 8 4 2 6.
+        if (controls.size() > 1) found->remove_prefix(found->find('\n') + 1);
         out.push_back(*found);
     }
     return out;
@@ -370,7 +404,9 @@ std::optional<std::vector<Contour<Point>>> label(std::span<const std::string_vie
     } else {
         std::string all;
         for (auto k : keys) all += k;
-        rows.push_back(all);
+        const size_t part = all.find('\n');
+        rows.push_back(all.substr(0, part));
+        if (part != std::string::npos) rows.push_back(all.substr(part + 1));
     }
     std::vector<std::vector<Contour<Em>>> placed;
     double down = 0.0;
@@ -500,21 +536,52 @@ std::optional<Icons> read_icons(std::span<const uint8_t> bytes, Refusal& refusal
     return Icons{std::move(*movie), std::move(icons)};
 }
 
-Drawn<std::vector<uint8_t>> key_caps(std::span<const uint8_t> bytes, const GlyphSource& glyph) {
+const char* class_instead(std::string_view name, int32_t moment, uint32_t spares) {
+    static constexpr std::string_view kIcon = "platform_xbsx.input_icons.Main_Button_";
+    static constexpr const char* kIcons[2] = {"platform_xbsx.input_icons.Main_Button_58",
+                                              "platform_xbsx.input_icons.Main_Button_59"};
+    static constexpr const char* kTwins[2] = {"platform_xbsx.input_icons.Main_Button_17",
+                                              "platform_xbsx.input_icons.Main_Button_26"};
+    if (name.size() != kIcon.size() + 2 || !name.starts_with(kIcon)) return nullptr;
+    const auto number = icon_number(name);
+    for (size_t i = 0; number && i < std::size(kSpares); ++i) {
+        if ((spares & (1u << i)) == 0) continue;
+        if (*number == kSpares[i].icon) return kTwins[i];
+        if (*number == kSpares[i].of && moment == int32_t(i) + 1) return kIcons[i];
+    }
+    return nullptr;
+}
+
+Drawn<std::vector<uint8_t>> key_caps(std::span<const uint8_t> bytes, const GlyphSource& glyph, uint32_t* spares) {
     Refusal refusal;
     auto read = read_icons(bytes, refusal);
     if (!read) return Drawn<std::vector<uint8_t>>::no(refusal);
+    // The labels of an icon: a spare's are its control's, where a key is bound to it and its twin is there.
+    const auto has = [&](uint32_t number) {
+        return std::any_of(read->icons.begin(), read->icons.end(),
+                           [&](const auto& icon) { return icon.first == number && icon.second.size() >= 2; });
+    };
+    const auto labels_of = [&](uint32_t number, bool* spare) -> std::optional<std::vector<std::string_view>> {
+        const auto* list = controls(number);
+        if (!list) return std::nullopt;
+        for (const Spare& s : kSpares)
+            if (spares && s.icon == number && has(s.twin) && has(s.of))
+                if (auto own = labels_for(bound_keys(), {&s.shows, 1})) {
+                    *spare = true;
+                    return own;
+                }
+        return input_labels(*list);
+    };
+    bool spare = false;
     // The font is asked for each character once.
     std::unordered_set<char32_t> asked;
     std::unordered_map<char32_t, Glyph> glyphs;
     for (const auto& [number, shapes] : read->icons) {
-        const auto* list = controls(number);
-        if (!list) continue;
-        const auto labels = input_labels(*list);
+        const auto labels = labels_of(number, &spare);
         if (!labels) continue;
         for (auto text : *labels)
             for (char32_t ch : code_points(text))
-                if (asked.insert(ch).second)
+                if (ch != U'\n' && asked.insert(ch).second)
                     if (auto found = glyph(ch)) glyphs.emplace(ch, std::move(*found));
     }
     std::vector<Body> bodies;
@@ -523,9 +590,8 @@ Drawn<std::vector<uint8_t>> key_caps(std::span<const uint8_t> bytes, const Glyph
         // further ones nothing.
         if (shapes.size() < 2) continue;
         const uint16_t back = shapes[0], front = shapes[1];
-        const auto* list = controls(number);
-        if (!list) continue;
-        const auto keys = input_labels(*list);
+        spare = false;
+        const auto keys = labels_of(number, &spare);
         if (!keys) continue;
         const auto contours = label(*keys, glyphs);
         if (!contours) continue;
@@ -536,6 +602,8 @@ Drawn<std::vector<uint8_t>> key_caps(std::span<const uint8_t> bytes, const Glyph
         if (!drawn_cap) return Drawn<std::vector<uint8_t>>::no(Refusal::Unreadable);
         bodies.push_back(std::move(*drawn_cap));
         bodies.push_back(std::move(*drawn_label));
+        for (size_t i = 0; spare && i < std::size(kSpares); ++i)
+            if (kSpares[i].icon == number) *spares |= 1u << i;
         for (size_t k = 2; k < shapes.size(); ++k) {
             auto empty = shape(shapes[k], kBlack, {});
             if (!empty) return Drawn<std::vector<uint8_t>>::no(Refusal::Unreadable);
@@ -548,8 +616,9 @@ Drawn<std::vector<uint8_t>> key_caps(std::span<const uint8_t> bytes, const Glyph
     return Drawn<std::vector<uint8_t>>::ok(std::move(*out));
 }
 
-Drawn<std::vector<uint8_t>> redraw(Style style, std::span<const uint8_t> movie, const GlyphSource& glyph) {
-    return style == Style::PlayStation ? playstation(movie, glyph) : key_caps(movie, glyph);
+Drawn<std::vector<uint8_t>> redraw(Style style, std::span<const uint8_t> movie, const GlyphSource& glyph,
+                                   uint32_t* spares) {
+    return style == Style::PlayStation ? playstation(movie, glyph) : key_caps(movie, glyph, spares);
 }
 
 }  // namespace vicious::game::prompts

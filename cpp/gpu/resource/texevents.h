@@ -114,6 +114,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -135,8 +136,7 @@ constexpr uint32_t TEXEVENTS_NEVER_READ = UINT32_MAX;
 // Its last read found not even the smallest level's bytes all there.
 constexpr uint32_t TEXEVENTS_NONE_THERE = UINT32_MAX - 1;
 
-// The first title level a view of an entry shows with
-// `VICIOUS_FILLED_LEVELS`: `held`, or the first level whose bytes were
+// The first title level a view of an entry shows: `held`, or the first level whose bytes were
 // there at its last read (`present`) where that is a later level below
 // `end` (the host texture's last level + 1, in title levels).
 inline uint32_t texevents_shown_from_levels(uint32_t held, uint32_t present, uint32_t end) {
@@ -522,11 +522,9 @@ public:
         if (refs_.fetch_sub(1, std::memory_order_acq_rel) == 1) delete this;
     }
 
-    // `VICIOUS_TEX_MAKE=ahead`, on the worker: its texture made now, unless
+    // On the worker that makes them ahead: its texture made now, unless
     // another made it first.
     void make_ahead() { (void)texture(TexMaker::Thread); }
-    // The state its texture is in until a drain moves it (`first`).
-    int32_t first_state() const { return first.load(std::memory_order_relaxed); }
     // A drain moved it to the shader-read state, ahead of a submission that
     // is not yet the one readers may rely on (`set_sent` is told that one):
     // a mip handle's texture between its first upload and the completion of
@@ -541,10 +539,6 @@ public:
     // that asks while another makes it waits for that one's). Null: the
     // host had no memory for it, and has none at any later ask.
     ID3D12Resource* texture(TexMaker by);
-    // `texture` for `VICIOUS_VIEW_HOLD` / `VICIOUS_TEX_BEFORE_LOCK`
-    // (viewhold): also whether this call ran the make (else another's make,
-    // or none, was found).
-    std::pair<ID3D12Resource*, bool> texture_noting(TexMaker by);
     // The texture if it was made.
     ID3D12Resource* made() const;
     // Its bytes on the card, if it was made.
@@ -567,11 +561,6 @@ public:
     // after its first copy: the copy is on the queue, and every submission
     // sent before it has finished (the host's one queue runs them in order).
     bool copied_before_any_reader() const;
-    // Its kind for `VICIOUS_TEX_MAKE` (texheap make): a mip handle's
-    // (described at a kept-store miss), a loaded handle's, or a placed
-    // view's.
-    uint8_t make_kind() const;
-
     // The host's description of it.
     D3D12_RESOURCE_DESC desc{};
     // The title's description it is made from (`TexShape`'s).
@@ -597,15 +586,10 @@ public:
     std::atomic<bool> left{false};
     // The registry's entries that hold it.
     std::atomic<uint32_t> entries{0};
-    // The state its texture is in before its first drain
-    // (`VICIOUS_TEX_MAKE=recycle`).
-    std::atomic<int32_t> first{D3D12_RESOURCE_STATE_COPY_DEST};
-    // `VICIOUS_TEX_MAKE=ahead`: the worker made its texture.
-    std::atomic<bool> ahead{false};
     // The first title level from which every level's bytes were there at
     // its last read that went into a copy (TEXEVENTS_NEVER_READ,
-    // TEXEVENTS_NONE_THERE): its views start there (`VICIOUS_FILLED_LEVELS`,
-    // `texevents_find`); for texlevels too.
+    // TEXEVENTS_NONE_THERE): its views start there
+    // (`texevents_shown_from_levels`); for texlevels too.
     std::atomic<uint32_t> present{TEXEVENTS_NEVER_READ};
 
 private:
@@ -687,7 +671,7 @@ struct TexUpload {
 // showing a texture whose memory the title released, made null, if they
 // still show it, once the lists sent by then have finished
 // (`texevents_linger`); the uploads; the slots the events wrote; slots made
-// again whatever their record (`VICIOUS_FILLED_LEVELS`).
+// again whatever their record (`filled_read`).
 struct TexDrained {
     std::vector<std::pair<uint64_t, TexHostedRef>> unbind;
     std::vector<TexUpload> uploads;
@@ -707,12 +691,13 @@ struct TexEntry {
     size_t kind = 0;
     const TexShape* shape = nullptr;
     TexHostedRef hosted;
-    // For the check: the hash of the bytes read for its last upload, and
-    // the frame of its last event.
+#ifdef VICIOUS_DIAGNOSTICS
+    // For the check: the hash of the bytes read for its last upload, the
+    // frame of its last event and the title's return chain of it.
     std::optional<std::array<uint8_t, 32>> hash;
     uint64_t frame = 0;
-    // With the check: the title's return chain of its last event.
     std::array<uint64_t, VICIOUS_GPU_WRITERS_DEPTH> chain{};
+#endif
 };
 
 // The view a title slot's host slot was made from, when it shows a texture
@@ -722,43 +707,55 @@ struct TexShown {
     uint64_t address = 0;
     Words key{};
     std::array<uint32_t, 10> view{};
+    // The texture shown, as `by_address` holds it (while the slot is among
+    // its handles; a released one's is held by `lingering`).
+    const TexHosted* on = nullptr;
 };
 
+// (The tables by title slot are hash tables, with room for the slots a run
+// comes to: every making of a slot looks in each of them under the one lock,
+// thousands in one submission, from several threads.)
 struct TexRegistry {
+    TexRegistry() {
+        by_handle.reserve(size_t(1) << 16);
+        written.reserve(size_t(1) << 16);
+    }
     std::map<uint64_t, TexEntry> entries;
     // Title slots whose host slot shows a texture of the registry: by
     // handle the view it was made from, and by address the handles and
     // textures.
-    std::map<uint64_t, TexShown> by_handle;
+    std::unordered_map<uint64_t, TexShown> by_handle;
     // Title slots whose record a texture event wrote (device 0x230 through
     // `texevents_placed`: the title's own view slot of the texture), with
     // that record's key (`descriptor::record_key`). A record copied into a
     // slot is not the slot's own (`texevents_hold`).
-    std::map<uint64_t, uint64_t> written;
+    std::unordered_map<uint64_t, uint64_t> written;
     std::map<uint64_t, std::vector<std::pair<uint64_t, TexHostedRef>>> by_address;
     // Title slots whose host slot still shows a texture whose memory the
     // title released (`release`): the view it was made from and the
     // texture, until the slot is made again or made null
     // (`texevents_linger`). The console's slot names the released memory
     // until the title writes it.
-    std::map<uint64_t, std::pair<TexShown, TexHostedRef>> lingering;
+    std::unordered_map<uint64_t, std::pair<TexShown, TexHostedRef>> lingering;
     // By mip handle, in the order exchanged: the entries that wait behind
     // the handle's entry until a drain has sent their texture's copies
     // (`texevents_handle_shows`, `texevents_handle_sent`).
     std::map<uint64_t, std::vector<TexEntry>> waiting;
-    // (VICIOUS_CREATION_SLOTS) Title slots made null from a mip handle's
+    // Title slots made null from a mip handle's
     // creation view (their record names a handle with no texture yet,
     // TEX_MISS_CREATION), by the handle, and the handle by slot
     // (`note_creation`): made again by the drain that sends the handle's
     // first texture (`texevents_slots_showing`).
     std::map<uint64_t, std::vector<uint64_t>> creation;
-    std::map<uint64_t, uint64_t> creation_of;
+    std::unordered_map<uint64_t, uint64_t> creation_of;
     // Where the check goes on.
     uint64_t cursor = 0;
 
     // The title slot at `handle` is made from `view` of the texture `found`
     // has, or (none) shows no texture of the registry.
-    void show(uint64_t handle, const vicious_gpu_view_words& view, const TexFound& found);
+    // What it showed is let go of into `gone`, for the caller to drop after
+    // the lock.
+    void show(uint64_t handle, const vicious_gpu_view_words& view, const TexFound& found, TexHostedRef& gone);
     void forget_slot(uint64_t handle);
     // The slot at `handle` is made null because its record is the creation
     // view of a mip handle with no texture yet: noted under the handle.
@@ -781,11 +778,10 @@ struct TexRegistry {
     std::vector<uint64_t> meeting(uint64_t start, uint64_t end) const;
 };
 
-// The registry's lock (with viewhold's watch of the lock order).
+// The registry's lock.
 class TexRegistryLock {
 public:
     TexRegistryLock();
-    ~TexRegistryLock();
     TexRegistry& operator*() const { return *r_; }
     TexRegistry* operator->() const { return r_; }
     TexRegistryLock(const TexRegistryLock&) = delete;
@@ -793,7 +789,6 @@ public:
 
 private:
     std::unique_lock<std::mutex> g_;
-    bool in_ = false;
     TexRegistry* r_;
 };
 
@@ -808,9 +803,8 @@ enum class TexReader : size_t { Thread = 0, Drain = 1, Object = 2, Check = 3 };
 // length) are read from title memory (pages not there read as zeros;
 // counted by `reader`), in this thread's buffer: valid until the thread's
 // next read. The bytes between the runs are whatever the buffer held, and
-// nothing may look at them. `missing`: in diagnostics builds or with
-// `VICIOUS_FILLED_LEVELS`, the bytes of the runs that were not there (by
-// 64 KiB block, `texture_mapped_bytes`; 0 otherwise).
+// nothing may look at them. `missing`: the bytes of the runs that
+// were not there (by 64 KiB block, `texture_mapped_bytes`).
 const uint8_t* texevents_read_runs(uint64_t address, size_t size, std::span<const TexRun> runs, TexReader reader,
                                    uint64_t* missing);
 // The hash of the runs of `bytes`: of all of them as one when they are a
@@ -843,17 +837,9 @@ std::optional<TexCut> texevents_upload_memory(uint64_t len);
 void texevents_queue_object(TexObjectUpload upload);
 // The uploads waiting and their bytes (the report).
 std::pair<size_t, uint64_t> texevents_queue_waiting();
-// `VICIOUS_FILLED_LEVELS` (on; `=0` as before).
-bool texevents_filled_on();
 // Diagnostics builds check: the bytes of every entry are hashed at its
 // upload and again, round robin, at the first drain of each frame.
-constexpr bool texevents_check_on() {
-#ifdef VICIOUS_DIAGNOSTICS
-    return true;
-#else
-    return false;
-#endif
-}
+
 // Holds now, slots lingering, freed slots held (the report).
 uint64_t texevents_holding();
 uint64_t texevents_lingering();
@@ -901,9 +887,6 @@ std::array<uint64_t, 3> texevents_placed_in(uint64_t base, uint64_t len);
 const TexShape* texevents_handle_shape(const uint32_t* key, uint32_t first);
 // The host texture and view description for a record of the registry's.
 TexFound texevents_lookup(const vicious_gpu_view_words& view);
-// `VICIOUS_TEX_BEFORE_LOCK=1`: the registry's texture for `view` if it is
-// not made yet (counting nothing).
-TexHostedRef texevents_unmade_for(const vicious_gpu_view_words& view);
 void texevents_unshown(uint64_t handle);
 void texevents_not_shown(uint64_t handle);
 void texevents_not_held(uint64_t handle);
@@ -926,7 +909,7 @@ bool texevents_freed_held(uint64_t handle, const vicious_gpu_view_words* view, b
 void texevents_handle_released(uint64_t handle);
 void texevents_handle_shows(uint64_t handle, const uint32_t* key, uint32_t first, const TexShape* shape,
                             TexHostedRef hosted);
-void texevents_handle_sent(uint64_t handle, TexHosted* hosted);
+bool texevents_handle_sent(uint64_t handle, TexHosted* hosted);
 std::vector<uint64_t> texevents_slots_showing(uint64_t address);
 void texevents_ours(size_t at, size_t len);
 std::optional<TexDrained> texevents_take();
@@ -943,7 +926,7 @@ void texevents_object_mapped(const Object* resource);
 void texevents_object_unmapped(const Object* resource);
 void texevents_object_made(const Object* resource, HostTexture* host);
 bool texevents_object_told(const Object* resource);
-void texevents_video_written(const vicious_gpu_streamed_windows& windows, size_t player, uint32_t set,
+void texevents_video_written(size_t player, uint32_t set,
                              std::span<const vicious_gpu_texevents_plane> planes);
 void texevents_video_skipped(uint32_t why);
 std::vector<TexObjectUpload> texevents_take_objects();

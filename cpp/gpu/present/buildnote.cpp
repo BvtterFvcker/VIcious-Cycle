@@ -60,13 +60,20 @@ Panel panel_of(const std::string& text) {
 }  // namespace
 
 void build_note() {
-    if (!on()) return;
     std::unique_lock held(NOTE_LOCK, std::try_to_lock);
     if (!held) return;
     Note& n = NOTE;
     const auto now = Clock::now();
     if (n.started && now - n.looked < LOOK_EVERY) return;
     n.looked = now;
+    if (!on()) {
+        if (!n.shown.empty()) {
+            n.shown.clear();
+            hide_top();
+        }
+        n.started = true;
+        return;
+    }
     uint64_t counts[2] = {};
     vicious_gpu_shader_cache_counts(counts);
     const uint64_t pipelines = vicious_gpu_pipeline_making();

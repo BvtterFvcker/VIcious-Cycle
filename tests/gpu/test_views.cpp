@@ -1,6 +1,5 @@
 // The view modules' plain rules (cpp\gpu\resource\): the buffer
-// object class's flag rule, the view lock's stripes and the seen cache's
-// slots, the null buffer reasons and the 16-bit halves' unsigned twins.
+// object class's flag rule, the null buffer reasons and the 16-bit halves' unsigned twins.
 // Header only: no resource library is linked for it.
 #include <cstdint>
 #include <cstdio>
@@ -32,18 +31,6 @@ void test_views_bufobj() {
     check(!bufobj_flags_out(0x100, 0).has_value(), "bind 0x100 alone stays in");
     check(!bufobj_flags_out(0x10C, 0).has_value(), "bind 0x10C is neither 0x104 nor 0x108");
     check(BUF_OUT_WORDS[size_t(BufOut::GpuWrite)] == "a GPU-write bind", "the reasons' words in order");
-}
-
-void test_views_viewhold() {
-    using namespace vicious::gpu::resource;
-    check(viewhold_lock_of(false, 7) == 64, "without stripes the whole lock");
-    check(viewhold_lock_of(true, 7) == 7, "a slot's stripe");
-    check(viewhold_lock_of(true, 64 + 5) == 5, "stripes wrap at 64");
-    check(viewhold_seen_slot(0) == 0, "key 0's slot");
-    check(viewhold_seen_slot(1) == 632, "key 1's slot");
-    check(viewhold_seen_slot(0x12345678) == 582, "a record key's slot");
-    check(viewhold_seen_slot(1ull << 29) == 824, "the high half folds in");
-    check(viewhold_seen_slot(~0ull) == 22, "the last key's slot");
 }
 
 void test_views_nullviews() {

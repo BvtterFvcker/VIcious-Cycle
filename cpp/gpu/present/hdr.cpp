@@ -9,12 +9,20 @@
 // else, and with the setting off, the answer is no and the title renders SDR
 // as always.
 //
+// With the hdr_windows setting on too (off unless set) and no screen in HDR
+// mode, the main screen is put in it at that question and back at the run's
+// end. A mark in the data folder names the screen meanwhile: after a run that
+// was cut short, the next one puts it back.
+//
 // Our own pictures over it (the interface plane where it is 8-bit, the
 // settings menu, the notices) are SDR colours: on an HDR10 swap chain they
 // are drawn in PQ with their white at paper_white nits (planes.cpp,
 // overlay.cpp); a plain 10-bit code would put white at 10,000 nits.
+#include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
+#include "core/paths.h"
 #include "gpu/common.h"
+#include "gpu/screens.h"
 
 #include <windows.h>
 #include <dxgi1_6.h>
@@ -24,8 +32,11 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace vicious::gpu::present {
@@ -44,6 +55,7 @@ std::atomic<double> paper_white{203.0};
 std::atomic<double> peak_asked{0.0}, black_asked{0.0};
 
 std::atomic<bool> wanted{false};
+std::atomic<bool> windows_too{false};
 std::atomic<bool> told{false};
 std::atomic<bool> active{false};
 
@@ -68,12 +80,174 @@ std::optional<DXGI_OUTPUT_DESC1> hdr_output() {
     return std::nullopt;
 }
 
+// ---- Windows' HDR mode for the run ----
+
+// A connected screen as Windows' display settings know it; its name stays the
+// same over restarts.
+struct Screen {
+    LUID adapter{};
+    UINT32 id = 0;
+    std::string name;
+    bool main = false;
+};
+
+std::vector<Screen> screens() {
+    MONITORINFOEXW primary{};
+    primary.cbSize = sizeof primary;
+    GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &primary);
+    std::vector<Screen> out;
+    for (const DISPLAYCONFIG_PATH_INFO& p : screen_paths()) {
+        DISPLAYCONFIG_TARGET_DEVICE_NAME target{};
+        target.header = {DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, sizeof target, p.targetInfo.adapterId, p.targetInfo.id};
+        if (DisplayConfigGetDeviceInfo(&target.header) != ERROR_SUCCESS || target.monitorDevicePath[0] == 0) continue;
+        Screen s{p.targetInfo.adapterId, p.targetInfo.id, {}, false};
+        for (const wchar_t* c = target.monitorDevicePath; *c != 0; ++c) s.name += *c > 0x20 && *c < 0x7f ? char(*c) : '?';
+        s.main = screen_shows(p, primary.szDevice);
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+// Whether a screen can show HDR, and whether it is switched on for it. From
+// Windows 11 24H2 on HDR has a question and a switch of its own
+// (DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2, DISPLAYCONFIG_SET_HDR_STATE);
+// before it, they are advanced colour's.
+struct State {
+    bool can = false, on = false, own = false;
+};
+
+State state_of(const Screen& s) {
+    struct {
+        DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+        UINT32 value, encoding, bits, mode;
+    } own{};
+    static_assert(sizeof own == 36);
+    own.header = {DISPLAYCONFIG_DEVICE_INFO_TYPE(15), sizeof own, s.adapter, s.id};
+    if (DisplayConfigGetDeviceInfo(&own.header) == ERROR_SUCCESS)
+        return {(own.value & 0x10) != 0, (own.value & 0x20) != 0, true};
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO colour{};
+    colour.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof colour, s.adapter, s.id};
+    if (DisplayConfigGetDeviceInfo(&colour.header) != ERROR_SUCCESS) return {};
+    return {(colour.value & 1) != 0, (colour.value & 2) != 0, false};
+}
+
+bool switch_hdr(const Screen& s, const State& now, bool on) {
+    // (HDR's own switch has the same form.)
+    DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE to{};
+    static_assert(sizeof to == 24);
+    to.header = {now.own ? DISPLAYCONFIG_DEVICE_INFO_TYPE(16) : DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,
+                 sizeof to, s.adapter, s.id};
+    to.value = on ? 1 : 0;
+    return DisplayConfigSetDeviceInfo(&to.header) == ERROR_SUCCESS;
+}
+
+// The mark: the name of the screen a run put in HDR mode; none without a
+// data folder.
+std::filesystem::path mark_path() {
+    const std::filesystem::path dir = core::data_folder().value_or(std::filesystem::path());
+    return dir.empty() ? dir : dir / L"windows-hdr.txt";
+}
+
+std::string marked() {
+    std::string name;
+    if (const std::filesystem::path path = mark_path(); !path.empty()) {
+        std::ifstream f(path, std::ios::binary);
+        std::getline(f, name);
+    }
+    return name;
+}
+
+// The marked screen out of HDR mode again. The mark stays where the screen is
+// not connected or Windows refuses, for the next start.
+void put_back() {
+    const std::string name = marked();
+    if (name.empty()) return;
+    for (const Screen& s : screens()) {
+        if (s.name != name) continue;
+        const State now = state_of(s);
+        if (now.on && !switch_hdr(s, now, false)) {
+            logf(Level::Warn, TARGET, "HDR: Windows did not take the screen out of HDR mode; the next start tries again");
+            return;
+        }
+        std::error_code ec;
+        std::filesystem::remove(mark_path(), ec);
+        logf(Level::Info, TARGET, "HDR: the screen is out of HDR mode again in Windows");
+        return;
+    }
+}
+
+void put_back_at_exit() {
+    vicious_gpu_on_exit([] {
+        try {
+            put_back();
+        } catch (...) {
+        }
+    });
+}
+
+// Before the title is told its display mode: a screen left in HDR mode by a
+// run that was cut short is put back, or is this run's where it asks for the
+// same; with both settings on and no screen in HDR mode, the main one is put
+// in it.
+void windows_hdr() {
+    const bool asked = wanted.load(std::memory_order_relaxed) && windows_too.load(std::memory_order_relaxed);
+    if (!marked().empty()) {
+        if (asked && hdr_output()) {
+            put_back_at_exit();
+            return;
+        }
+        put_back();
+    }
+    if (!asked || hdr_output()) return;
+    for (const Screen& s : screens()) {
+        if (!s.main) continue;
+        const State now = state_of(s);
+        if (!now.can || now.on) {
+            logf(Level::Info, TARGET, "HDR: the main screen {} in Windows",
+                 now.can ? "is switched to HDR but does not show it" : "has no HDR mode");
+            return;
+        }
+        const std::filesystem::path path = mark_path();
+        std::error_code ec;
+        if (!path.empty()) std::filesystem::create_directories(path.parent_path(), ec);
+        bool written = false;
+        if (!path.empty()) {
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            f << s.name << "\n";
+            f.close();
+            written = !f.fail();
+        }
+        if (!written) {
+            logf(Level::Warn, TARGET, "HDR: Windows' HDR mode is not switched on: the mark to put it back by was not written");
+            return;
+        }
+        // The screen changes its mode after the call; until it has, no output
+        // says HDR.
+        bool shown = false;
+        if (switch_hdr(s, now, true)) {
+            for (int i = 0; i < 30 && !(shown = hdr_output().has_value()); ++i) Sleep(100);
+        }
+        if (!shown) {
+            logf(Level::Warn, TARGET, "HDR: Windows did not put the main screen in HDR mode");
+            put_back();
+            return;
+        }
+        put_back_at_exit();
+        logf(Level::Info, TARGET, "HDR: the main screen is put in HDR mode in Windows until the game ends");
+        return;
+    }
+}
+
 // The screen's luminance for the title: least, most, most over the whole
 // screen (nits), found once; none with the setting off or no screen in HDR.
 const std::optional<std::array<float, 3>>& display() {
     static std::optional<std::array<float, 3>> found;
     static std::once_flag once;
     std::call_once(once, [] {
+        try {
+            windows_hdr();
+        } catch (...) {
+        }
         if (!wanted.load(std::memory_order_relaxed)) return;
         const std::optional<DXGI_OUTPUT_DESC1> d = hdr_output();
         if (!d) {
@@ -180,6 +354,8 @@ using namespace vicious::gpu::present;
 extern "C" {
 
 void vicious_gpu_hdr_want(int32_t on) { wanted.store(on != 0, std::memory_order_relaxed); }
+
+void vicious_gpu_hdr_windows(int32_t on) { windows_too.store(on != 0, std::memory_order_relaxed); }
 
 void vicious_gpu_hdr_levels(int32_t which, double nits) {
     if (!std::isfinite(nits) || nits < 0.0 || nits > 10000.0) return;

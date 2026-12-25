@@ -9,14 +9,16 @@
 // menu, which takes the keys while open, takes these too; the mouse's look
 // rests while it is open.
 //
-// Keyboard driving (KeyboardDriving in the file, on unless 0; the switch
-// VICIOUS_KEYBOARD_DRIVING=0 turns it off): in the driver's seat of a car,
-// boat or bike (look::seat) the move up and down keys are also the right
-// and left triggers (gas and brake), the left stick only steers, and the
-// Handbrake keys (Space unless the file names them) press A, the title's
-// handbrake, in place of what they press on foot. The Horn keys (none unless
-// the file names them) click the left stick there, the horn of the title's
-// standard button layout.
+// What a key does goes by the place (Place): on foot; at the wheel of a car,
+// boat or bike (look::seat; not with KeyboardDriving = 0); on the title's
+// menus and map. The file's plain controls are for every place. At the wheel
+// the move up and down keys are gas and brake, and the left stick only
+// steers. A control of one place (kOwn: Horn, MenuBack, ...) that the file
+// names is pressed there by its own keys alone ("none": by no key), and those
+// press nothing else there. The menus' keys that nothing else uses press
+// their buttons in the world too. Facing someone (on foot with the aim held)
+// and the phone are places of their own over the one on foot: their controls'
+// keys press these alone, and the buttons keep their other keys.
 #include <windows.h>
 
 #include <algorithm>
@@ -24,6 +26,7 @@
 #include <deque>
 #include <mutex>
 
+#include "bridge/game.h"
 #include "bridge/hle.h"
 #include "hle/common.h"
 #include "hle/input/input.h"
@@ -32,22 +35,6 @@
 namespace vicious::hle::input::bindings {
 
 std::atomic<bool> menu_open{false};
-
-}  // namespace vicious::hle::input::bindings
-
-namespace vicious::hle::input {
-
-// White space off both ends (ASCII here).
-std::string trimmed(std::string_view s) {
-    const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; };
-    while (!s.empty() && space(s.front())) s.remove_prefix(1);
-    while (!s.empty() && space(s.back())) s.remove_suffix(1);
-    return std::string(s);
-}
-
-}  // namespace vicious::hle::input
-
-namespace vicious::hle::input::bindings {
 
 namespace {
 
@@ -94,7 +81,7 @@ bool note_button(uint32_t message, uintptr_t wparam) {
     return true;
 }
 
-constexpr std::pair<const char*, uint32_t> kButtons[14] = {
+constexpr std::pair<const char*, uint32_t> kButtons[15] = {
     {"A", A},
     {"B", B},
     {"X", X},
@@ -109,11 +96,60 @@ constexpr std::pair<const char*, uint32_t> kButtons[14] = {
     {"DpadDown", DOWN},
     {"DpadLeft", LEFT},
     {"DpadRight", RIGHT},
+    // Both sticks clicked at once: the title's slow motion.
+    {"SlowMo", LEFT_STICK | RIGHT_STICK},
 };
 // The triggers, the left stick's four ways and the right stick's (look,
 // beside the mouse).
 constexpr const char* kAxes[10] = {"LT",       "RT",       "MoveLeft",  "MoveRight", "MoveDown",
                                    "MoveUp",   "LookLeft", "LookRight", "LookDown",  "LookUp"};
+constexpr size_t LT = 0, RT = 1, MOVE_LEFT = 2, MOVE_RIGHT = 3, MOVE_DOWN = 4, MOVE_UP = 5, LOOK_LEFT = 6, LOOK_RIGHT = 7,
+                 LOOK_DOWN = 8, LOOK_UP = 9;
+
+// Where the player is; Foot also for a passenger and a pilot. Facing: on foot
+// with the aim held, when the title offers its friendly and hostile answers
+// to whoever the player looks at. Phone: the phone is up, but not at the wheel
+// (the car keeps its gas and brake; the menus' free keys work the phone there).
+enum class Place : uint8_t { Foot, Wheel, Menu, Facing, Phone };
+
+// The controls of one place: the button each presses there, or (no button)
+// its way of kAxes.
+struct Own {
+    const char* name;
+    Place place;
+    uint32_t button;
+    size_t axis = 0;
+};
+constexpr Own kOwn[] = {
+    {"Gas", Place::Wheel, 0, RT},
+    {"Brake", Place::Wheel, 0, LT},
+    {"SteerLeft", Place::Wheel, 0, MOVE_LEFT},
+    {"SteerRight", Place::Wheel, 0, MOVE_RIGHT},
+    {"Handbrake", Place::Wheel, A},
+    {"Horn", Place::Wheel, LEFT_STICK},
+    {"Headlights", Place::Wheel, B},
+    {"CarOption", Place::Wheel, RIGHT},
+    {"Radio", Place::Wheel, LEFT},
+    {"CarAim", Place::Wheel, LEFT_SHOULDER},
+    {"CarShoot", Place::Wheel, RIGHT_SHOULDER},
+    {"MenuOk", Place::Menu, A},
+    {"MenuBack", Place::Menu, B},
+    {"PageLeft", Place::Menu, LEFT_SHOULDER},
+    {"PageRight", Place::Menu, RIGHT_SHOULDER},
+    {"MenuUp", Place::Menu, UP},
+    {"MenuDown", Place::Menu, DOWN},
+    {"MenuLeft", Place::Menu, LEFT},
+    {"MenuRight", Place::Menu, RIGHT},
+    {"Friendly", Place::Facing, A},
+    {"Hostile", Place::Facing, X},
+    {"PhoneOk", Place::Phone, A},
+    {"PhoneBack", Place::Phone, B},
+    {"PhoneUp", Place::Phone, UP},
+    {"PhoneDown", Place::Phone, DOWN},
+};
+constexpr size_t HANDBRAKE = 4, FRIENDLY = 19, PHONE_BACK = 22;
+static_assert(std::string_view(kOwn[HANDBRAKE].name) == "Handbrake" && std::string_view(kOwn[FRIENDLY].name) == "Friendly" &&
+              std::string_view(kOwn[PHONE_BACK].name) == "PhoneBack");
 
 // The wheel as two pseudo virtual keys (0x0E and 0x0F are unassigned).
 constexpr uint8_t WHEEL_UP = 0x0E;
@@ -137,9 +173,11 @@ struct Wheel {
     // No new press before this (ms).
     uint64_t free_at = 0;
 
-    // A delta (positive: up); a turn the other way drops what was left.
+    // A delta (positive: up); a turn the other way drops what was left and
+    // the presses still waiting.
     void scroll(int32_t delta) {
         if (delta != 0 && rest != 0 && (delta < 0) != (rest < 0)) rest = 0;
+        if (delta != 0) std::erase(queue, delta < 0 ? WHEEL_UP : WHEEL_DOWN);
         const int64_t sum = int64_t(rest) + delta;
         rest = int32_t(std::clamp<int64_t>(sum, INT32_MIN, INT32_MAX));
         const uint8_t key = rest > 0 ? WHEEL_UP : WHEEL_DOWN;
@@ -170,7 +208,7 @@ std::mutex wheel_lock;
 Wheel wheel_state;
 
 std::optional<bool> flag(std::string_view input) {
-    const std::string v = ascii_lower(trimmed(input));
+    const std::string v = core::trimmed_lower(input);
     if (v == "1" || v == "on" || v == "true" || v == "yes") return true;
     if (v == "0" || v == "off" || v == "false" || v == "no") return false;
     return std::nullopt;
@@ -202,7 +240,7 @@ const char* debug_name(SprintMode m) {
 }
 
 std::optional<SprintMode> sprint_mode(std::string_view s) {
-    const std::string v = ascii_lower(trimmed(s));
+    const std::string v = core::trimmed_lower(s);
     if (v == "click") return SprintMode::Click;
     if (v == "hold" || v == "holdls") return SprintMode::HoldLs;
     if (v == "tap" || v == "tapa") return SprintMode::TapA;
@@ -211,29 +249,88 @@ std::optional<SprintMode> sprint_mode(std::string_view s) {
     return std::nullopt;
 }
 
-struct Bindings {
+// The keys of a place: each with the button it presses, and those of kAxes.
+struct Map {
     std::vector<std::pair<uint8_t, uint32_t>> buttons;
     std::vector<uint8_t> axes[10];
+};
+
+struct Bindings {
+    // By place; on foot as the file has it, the others made from it
+    // (make_maps).
+    Map maps[5];
+    // The keys the file gives the controls of one place, by kOwn; nothing
+    // for a control it does not name.
+    std::optional<std::vector<uint8_t>> own[std::size(kOwn)];
     float sensitivity = 0.045f;
     // Keys that sprint: the left stick clicked as the player starts moving
     // with one held.
     std::vector<uint8_t> sprint;
     SprintMode sprint_mode = SprintMode::Click;
     Aim aim;
-    // KeyboardDriving: at the wheel the move up and down keys are gas and
-    // brake.
+    // KeyboardDriving: the wheel is a place of its own.
     bool driving = true;
-    // Handbrake: at the wheel these keys press A, not what they press on
-    // foot; Space when the file names none.
-    std::vector<uint8_t> handbrake;
-    bool handbrake_named = false;
-    // Horn: at the wheel these keys click the left stick, not what they
-    // press on foot; none when the file names none.
-    std::vector<uint8_t> horn;
+
+    const Map& at(Place place) const { return maps[size_t(place)]; }
 };
 
+bool has(const std::vector<uint8_t>& keys, uint8_t k) { return std::find(keys.begin(), keys.end(), k) != keys.end(); }
+
+// The maps of the wheel and of the menus, from the one on foot and the keys
+// of the controls each has for itself; then the menus' free keys in the
+// world's; then facing someone and the phone, from the one on foot so made.
+void make_maps(Bindings& b) {
+    const Map foot = b.at(Place::Foot);
+    const auto each = [&](Place place, auto&& then) {
+        for (size_t i = 0; i < std::size(kOwn); ++i)
+            if (kOwn[i].place == place && b.own[i]) then(kOwn[i], *b.own[i]);
+    };
+    for (const Place place : {Place::Wheel, Place::Menu}) {
+        Map& m = b.maps[size_t(place)];
+        m = foot;
+        if (place == Place::Wheel) {
+            m.axes[RT].insert(m.axes[RT].end(), foot.axes[MOVE_UP].begin(), foot.axes[MOVE_UP].end());
+            m.axes[LT].insert(m.axes[LT].end(), foot.axes[MOVE_DOWN].begin(), foot.axes[MOVE_DOWN].end());
+            m.axes[MOVE_UP].clear();
+            m.axes[MOVE_DOWN].clear();
+        }
+        each(place, [&](const Own& o, const std::vector<uint8_t>& keys) {
+            if (o.button == 0) m.axes[o.axis].clear();
+            std::erase_if(m.buttons, [&](const auto& had) { return had.second == o.button || has(keys, had.first); });
+            for (auto& axis : m.axes) std::erase_if(axis, [&](uint8_t k) { return has(keys, k); });
+        });
+        each(place, [&](const Own& o, const std::vector<uint8_t>& keys) {
+            for (const uint8_t k : keys) {
+                if (o.button == 0) m.axes[o.axis].push_back(k);
+                else m.buttons.emplace_back(k, o.button);
+            }
+        });
+    }
+    for (const Place place : {Place::Foot, Place::Wheel})
+        each(Place::Menu, [&](const Own& o, const std::vector<uint8_t>& keys) {
+            for (const uint8_t k : keys) {
+                bool used = has(b.sprint, k) ||
+                            std::any_of(std::begin(foot.axes), std::end(foot.axes), [&](const auto& axis) { return has(axis, k); }) ||
+                            std::any_of(foot.buttons.begin(), foot.buttons.end(), [&](const auto& had) { return had.first == k; });
+                each(place, [&](const Own&, const std::vector<uint8_t>& own) { used = used || has(own, k); });
+                if (!used) b.maps[size_t(place)].buttons.emplace_back(k, o.button);
+            }
+        });
+    for (const Place place : {Place::Facing, Place::Phone}) {
+        Map& m = b.maps[size_t(place)];
+        m = b.at(Place::Foot);
+        each(place, [&](const Own&, const std::vector<uint8_t>& keys) {
+            std::erase_if(m.buttons, [&](const auto& had) { return has(keys, had.first); });
+            for (auto& axis : m.axes) std::erase_if(axis, [&](uint8_t k) { return has(keys, k); });
+        });
+        each(place, [&](const Own& o, const std::vector<uint8_t>& keys) {
+            for (const uint8_t k : keys) m.buttons.emplace_back(k, o.button);
+        });
+    }
+}
+
 std::optional<uint8_t> key(std::string_view text) {
-    std::string name = trimmed(text);
+    std::string name = core::trimmed(text);
     for (char& c : name)
         if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
     if (name.size() == 1 && std::isalnum(uint8_t(name[0]))) return uint8_t(name[0]);
@@ -269,6 +366,8 @@ std::optional<uint8_t> key(std::string_view text) {
 // The bindings, or what is wrong.
 bool parse(const std::string& file, Bindings& b, std::string& error) {
     size_t start = 0, number = 0;
+    // The mark some editors put before a UTF-8 text.
+    if (file.starts_with("\xEF\xBB\xBF")) start = 3;
     while (start < file.size()) {
         size_t end = file.find('\n', start);
         if (end == std::string::npos) end = file.size();
@@ -276,7 +375,7 @@ bool parse(const std::string& file, Bindings& b, std::string& error) {
         start = end + 1;
         ++number;
         if (!raw.empty() && raw.back() == '\r') raw.remove_suffix(1);
-        const std::string line = trimmed(raw.substr(0, raw.find('#')));
+        const std::string line = core::trimmed(raw.substr(0, raw.find('#')));
         if (line.empty()) continue;
         const auto err = [&] {
             error = "line " + std::to_string(number) + ": " + line;
@@ -284,11 +383,11 @@ bool parse(const std::string& file, Bindings& b, std::string& error) {
         };
         const size_t eq = line.find('=');
         if (eq == std::string::npos) return err();
-        const std::string out = trimmed(std::string_view(line).substr(0, eq));
+        const std::string out = core::trimmed(std::string_view(line).substr(0, eq));
         const std::string_view input = std::string_view(line).substr(eq + 1);
         const auto is = [&](const char* name) { return equal_ignoring_ascii_case(out, name); };
         if (is("Sensitivity") || is("AimSensitivity")) {
-            const auto v = parse_f32(trimmed(input));
+            const auto v = parse_f32(core::trimmed(input));
             if (!v || !std::isfinite(*v) || !(*v > 0.0f)) return err();
             if (is("Sensitivity")) b.sensitivity = *v;
             else b.aim.sensitivity = *v;
@@ -309,7 +408,7 @@ bool parse(const std::string& file, Bindings& b, std::string& error) {
         // The title's button layout the file's keys are for: the launcher's
         // note, nothing here follows it.
         if (is("Layout")) {
-            const std::string v = ascii_lower(trimmed(input));
+            const std::string v = core::trimmed_lower(input);
             if (v != "standard" && v != "classic") return err();
             continue;
         }
@@ -320,45 +419,52 @@ bool parse(const std::string& file, Bindings& b, std::string& error) {
             continue;
         }
         std::vector<uint8_t> keys;
+        const bool none = core::trimmed_lower(input) == "none";
         size_t from = 0;
-        while (true) {
+        while (!none) {
             const size_t comma = input.find(',', from);
-            const auto k = key(input.substr(from, comma == std::string_view::npos ? std::string_view::npos : comma - from));
-            if (!k) return err();
-            keys.push_back(*k);
+            const std::string_view piece =
+                input.substr(from, comma == std::string_view::npos ? std::string_view::npos : comma - from);
+            // (A comma too many leaves an empty piece.)
+            if (!core::trimmed(piece).empty()) {
+                const auto k = key(piece);
+                if (!k) return err();
+                keys.push_back(*k);
+            }
             if (comma == std::string_view::npos) break;
             from = comma + 1;
         }
+        if (keys.empty() && !none) return err();
         if (is("Sprint")) {
             b.sprint.insert(b.sprint.end(), keys.begin(), keys.end());
-            continue;
-        }
-        if (is("Handbrake")) {
-            b.handbrake.insert(b.handbrake.end(), keys.begin(), keys.end());
-            b.handbrake_named = true;
-            continue;
-        }
-        if (is("Horn")) {
-            b.horn.insert(b.horn.end(), keys.begin(), keys.end());
             continue;
         }
         bool done = false;
         for (const auto& [name, bit] : kButtons)
             if (is(name)) {
-                for (const uint8_t k : keys) b.buttons.emplace_back(k, bit);
+                for (const uint8_t k : keys) b.maps[size_t(Place::Foot)].buttons.emplace_back(k, bit);
                 done = true;
                 break;
             }
         if (done) continue;
         for (size_t i = 0; i < 10; ++i)
             if (is(kAxes[i])) {
-                b.axes[i].insert(b.axes[i].end(), keys.begin(), keys.end());
+                std::vector<uint8_t>& axis = b.maps[size_t(Place::Foot)].axes[i];
+                axis.insert(axis.end(), keys.begin(), keys.end());
                 done = true;
                 break;
             }
+        for (size_t i = 0; !done && i < std::size(kOwn); ++i)
+            if (is(kOwn[i].name)) {
+                if (!b.own[i]) b.own[i].emplace();
+                b.own[i]->insert(b.own[i]->end(), keys.begin(), keys.end());
+                done = true;
+            }
         if (!done) return err();
     }
-    if (!b.handbrake_named) b.handbrake.push_back(0x20);
+    // The handbrake is Space when the file does not name it.
+    if (!b.own[HANDBRAKE]) b.own[HANDBRAKE] = {0x20};
+    make_maps(b);
     return true;
 }
 
@@ -391,31 +497,21 @@ bool read_text(const std::wstring& path, std::string& text, std::string& error) 
     return ok;
 }
 
-// At the wheel: the move up and down keys over the triggers (gas and brake),
-// the left stick steering only, the handbrake as A and the horn as the left
-// stick's click.
-PadState at_the_wheel(PadState pad, float gas, float brake, bool handbrake, bool horn) {
-    pad.right_trigger = std::max(pad.right_trigger, gas);
-    pad.left_trigger = std::max(pad.left_trigger, brake);
-    pad.left_y = 0.0f;
-    if (handbrake) pad.buttons |= A;
-    if (horn) pad.buttons |= LEFT_STICK;
-    return pad;
-}
-
-// Keyboard driving is on in the file and not switched off
-// (VICIOUS_KEYBOARD_DRIVING=0). Said once.
-bool driving_wanted(const Bindings& b) {
-    static const bool off = [] {
-        const auto v = env_trimmed("VICIOUS_KEYBOARD_DRIVING");
-        const bool o = v && *v == "0";
-        log(Level::Info, kTarget,
-            std::string("mouse and keyboard: at the wheel the move up and down keys are gas and brake and the "
-                        "handbrake keys press A (VICIOUS_KEYBOARD_DRIVING) on=") +
-                (o ? "false" : "true"));
-        return o;
-    }();
-    return b.driving && !off;
+// The pad the held keys make in `map`, without sprint and the mouse.
+template <class Held>
+PadState pad_of(const Map& map, const Held& held) {
+    float axes[10];
+    for (size_t i = 0; i < 10; ++i) axes[i] = std::any_of(map.axes[i].begin(), map.axes[i].end(), held) ? 1.0f : 0.0f;
+    PadState p;
+    for (const auto& [vk, bit] : map.buttons)
+        if (held(vk)) p.buttons |= bit;
+    p.left_trigger = axes[LT];
+    p.right_trigger = axes[RT];
+    p.left_x = axes[MOVE_RIGHT] - axes[MOVE_LEFT];
+    p.left_y = axes[MOVE_UP] - axes[MOVE_DOWN];
+    p.right_x = axes[LOOK_RIGHT] - axes[LOOK_LEFT];
+    p.right_y = axes[LOOK_UP] - axes[LOOK_DOWN];
+    return p;
 }
 
 // The bindings, read once (VICIOUS_MNK_BINDINGS); none: off.
@@ -432,7 +528,7 @@ const Bindings* config() {
         }
         log(Level::Info, kTarget,
             "mouse and keyboard: on, as bindings.ini binds them file=" + utf8(path) +
-                " buttons=" + std::to_string(b->buttons.size()) + " sensitivity=" + debug_f64(b->sensitivity) +
+                " buttons=" + std::to_string(b->at(Place::Foot).buttons.size()) + " sensitivity=" + debug_f64(b->sensitivity) +
                 " sprint=" + debug_name(b->sprint_mode) + " driving=" + (b->driving ? "true" : "false"));
         return b;
     }();
@@ -555,6 +651,49 @@ struct Sprint {
 std::mutex sprint_lock;
 Sprint sprint_state;
 
+// The place the last sample pressed the pad for.
+std::atomic<Place> sampled_place{Place::Foot};
+
+// Whether the poll's key `held` (Shift, Ctrl and Alt by side) is the bound
+// key `bound` (their generic keys either side's).
+bool same_key(uint8_t bound, uint8_t held) {
+    if (bound == held) return true;
+    if (bound == 0x10) return held == 0xA0 || held == 0xA1;
+    if (bound == 0x11) return held == 0xA2 || held == 0xA3;
+    if (bound == 0x12) return held == 0xA4 || held == 0xA5;
+    return false;
+}
+
+// The own keys of facing someone and of the phone that were held as either
+// began or ended: they do nothing until let go (the key that put the phone
+// away opens no pause menu). Under mouse_lock.
+std::vector<uint8_t> resting_keys;
+
+template <class Down>
+void rest_keys(const Bindings& b, Place last, Place now, const Down& down, std::vector<uint8_t>& resting) {
+    for (size_t i = FRIENDLY; i < std::size(kOwn); ++i) {
+        if (!b.own[i] || (kOwn[i].place != last && kOwn[i].place != now)) continue;
+        for (const uint8_t k : *b.own[i])
+            if (down(k) && !has(resting, k)) resting.push_back(k);
+    }
+}
+
+// Whether `vk` presses a button or a trigger in `place` or on foot, or
+// sprints.
+bool presses_pad(const Bindings& b, uint8_t vk, Place place) {
+    const auto same = [&](uint8_t k) { return same_key(k, vk); };
+    const auto in = [&](const std::vector<uint8_t>& keys) { return std::any_of(keys.begin(), keys.end(), same); };
+    for (const Map* m : {&b.at(Place::Foot), &b.at(place)})
+        if (in(m->axes[LT]) || in(m->axes[RT]) ||
+            std::any_of(m->buttons.begin(), m->buttons.end(), [&](const auto& k) { return same(k.first); }))
+            return true;
+    return in(b.sprint);
+}
+
+void strip_keys(const Bindings& b, Keys& keys, Place place) {
+    std::erase_if(keys, [&](const KeyState& k) { return presses_pad(b, k.virtual_key, place); });
+}
+
 // The mouse was the menus' at the last poll.
 std::atomic<bool> ui_was_on{false};
 // Mouse buttons held since a menu let the mouse go: ignored until let go.
@@ -569,26 +708,16 @@ void wheel_scroll(HWND hwnd, int32_t delta) {
     }
 }
 
-// The cursor is hidden: mouse and keyboard on, the F3 menu closed, the cursor held
-// at the window's centre for the look.
-// The arrow on the title's menus rests (VICIOUS_CURSOR_REST, on unless 0):
-// hidden once a pad is pressed after the mouse last moved, shown again when
-// the mouse moves.
-bool cursor_rest_on() {
-    static const bool on = [] {
-        const bool o = env_wide(L"VICIOUS_CURSOR_REST") != L"0";
-        log(Level::Info, kTarget, std::string("mouse: the menus' arrow hides while a pad is used (VICIOUS_CURSOR_REST) on=") +
-                                      (o ? "true" : "false"));
-        return o;
-    }();
-    return on;
-}
+// The arrow on the title's menus rests: hidden once a pad is pressed after
+// the mouse last moved, shown again when the mouse moves.
 // The window the arrow was last set in, whether it rests, and where the
 // mouse last was in it (a move to the same place is no move).
 std::atomic<uintptr_t> arrow_window{0};
 std::atomic<bool> arrow_resting{false};
 std::atomic<uint32_t> mouse_at{UINT32_MAX};
 
+// The cursor is hidden: mouse and keyboard on, the F3 menu closed, the cursor
+// held at the window's centre for the look.
 bool hides_cursor() {
     if (!enabled() || menu_open.load(std::memory_order_relaxed) || vicious_gpu_hostdev_cursor_free() != 0) return false;
     if (look::captured()) return true;
@@ -600,30 +729,66 @@ bool hides_cursor() {
 
 bool enabled() { return config() != nullptr; }
 
-// The keys the file binds to pad control `control` (core::pad::Control's
+// The keys the file binds on foot to pad control `control` (core::pad::Control's
 // order: the buttons, the triggers, then the left and right sticks' four
-// ways), at most `cap` of them in `keys` in the file's order: their count, or
-// -1 while mouse and keyboard is off.
+// ways; then the friendly answer's and the phone's way back), at most `cap` of
+// them in `keys` in the file's order: their count, or -1 while mouse and
+// keyboard is off.
 int32_t bound_keys(uint32_t control, uint8_t* keys, size_t cap) {
     const Bindings* b = config();
     if (!b) return -1;
     constexpr uint32_t kBits[14] = {MENU, VIEW, A,     B,     X,     Y,          UP,
                                     DOWN, LEFT, RIGHT, LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_STICK, RIGHT_STICK};
     // The triggers and the sticks' ways (from LeftTrigger on) as kAxes' entries.
-    constexpr size_t kAxisOf[10] = {0, 1, 5, 4, 2, 3, 9, 8, 6, 7};
+    constexpr size_t kAxisOf[10] = {LT,        RT,      MOVE_UP,   MOVE_DOWN, MOVE_LEFT,
+                                    MOVE_RIGHT, LOOK_UP, LOOK_DOWN, LOOK_LEFT, LOOK_RIGHT};
+    const Map& foot = b->at(Place::Foot);
     size_t n = 0;
     const auto add = [&](uint8_t k) {
         if (n < cap && std::find(keys, keys + n, k) == keys + n) keys[n++] = k;
     };
     if (control < 14) {
-        for (const auto& [k, bit] : b->buttons)
+        for (const auto& [k, bit] : foot.buttons)
             if (bit == kBits[control]) add(k);
-        if (kBits[control] == LEFT_STICK && b->sprint_mode == SprintMode::TapLs)
+        // Sprint's keys after the control's own: the stick's click for the
+        // click, hold and tapls modes, A for tap and holda.
+        const bool on_a = b->sprint_mode == SprintMode::TapA || b->sprint_mode == SprintMode::HoldA;
+        if (kBits[control] == (on_a ? A : LEFT_STICK))
             for (const uint8_t k : b->sprint) add(k);
     } else if (control < 24) {
-        for (const uint8_t k : b->axes[kAxisOf[control - 14]]) add(k);
+        for (const uint8_t k : foot.axes[kAxisOf[control - 14]]) add(k);
+    } else if (control < 26) {
+        if (const auto& own = b->own[control == 24 ? FRIENDLY : PHONE_BACK])
+            for (const uint8_t k : *own) add(k);
     }
     return int32_t(n);
+}
+
+// The keyboard's keys the file binds, Shift, Ctrl and Alt by side, in rising
+// order; none while off.
+const std::vector<uint8_t>& keyboard_keys() {
+    static const std::vector<uint8_t> all = [] {
+        std::vector<uint8_t> out;
+        const Bindings* b = config();
+        if (!b) return out;
+        const auto add = [&](uint8_t vk) {
+            if (vk >= 0x10 && vk <= 0x12) {
+                out.push_back(uint8_t(0xA0 + 2 * (vk - 0x10)));
+                out.push_back(uint8_t(0xA1 + 2 * (vk - 0x10)));
+            } else if (vk >= 8 && vk != WHEEL_UP && vk != WHEEL_DOWN) {
+                out.push_back(vk);
+            }
+        };
+        for (const Map& m : b->maps) {
+            for (const auto& [vk, bit] : m.buttons) add(vk);
+            for (const auto& axis : m.axes) std::for_each(axis.begin(), axis.end(), add);
+        }
+        std::for_each(b->sprint.begin(), b->sprint.end(), add);
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return out;
+    }();
+    return all;
 }
 
 std::optional<Aim> aim_settings() {
@@ -712,44 +877,86 @@ std::optional<PadState> sample(const Keys& keys) {
         std::lock_guard w(wheel_lock);
         wheel_key = wheel_state.poll(ms);
     }
-    const auto held = [&](uint8_t vk) {
+    const auto down = [&](uint8_t vk) {
         if (ui != UiMode::None && (is_mouse_button(vk) || vk == WHEEL_UP || vk == WHEEL_DOWN)) return false;
         if (vk == WHEEL_UP || vk == WHEEL_DOWN) return wheel_key == vk;
         if (is_mouse_button(vk))
             return (swallowed & (1u << vk)) == 0 && (latched(vk) || (physical & (1u << vk)) != 0);
         return key_held(keys, vk);
     };
-    float axes[10];
-    for (size_t i = 0; i < 10; ++i)
-        axes[i] = std::any_of(b->axes[i].begin(), b->axes[i].end(), held) ? 1.0f : 0.0f;
-    const bool moving = axes[2] != 0 || axes[3] != 0 || axes[4] != 0 || axes[5] != 0;
-    const bool driving = ui == UiMode::None && driving_wanted(*b) && look::seat() == look::Seat::Driver;
-    const bool sprint_wanted =
-        ui == UiMode::None && !driving && moving && std::any_of(b->sprint.begin(), b->sprint.end(), held);
-    uint32_t sprint_buttons;
+    std::erase_if(resting_keys, [&](uint8_t k) { return !down(k); });
+    const auto held = [&](uint8_t vk) { return down(vk) && !has(resting_keys, vk); };
+    // (A menu also with MenuMouse off, where `ui` is none.)
+    Place place = Place::Foot;
+    const look::Seat seat = look::seat();
+    const std::vector<uint8_t>& aim = b->at(Place::Foot).axes[LT];
+    const bool phone = look::phone_up();
+    if (!phone && look::menu_or_paused()) place = Place::Menu;
+    else if (b->driving && seat == look::Seat::Driver) place = Place::Wheel;
+    else if (phone) place = Place::Phone;
+    else if (seat == look::Seat::None && std::any_of(aim.begin(), aim.end(), held)) place = Place::Facing;
+    if (const Place last = sampled_place.exchange(place, std::memory_order_relaxed); last != place) {
+        rest_keys(*b, last, place, down, resting_keys);
+        vicious_game_prompts_moment(place == Place::Facing  ? VICIOUS_GAME_PROMPTS_FACING
+                                    : place == Place::Phone ? VICIOUS_GAME_PROMPTS_PHONE
+                                                            : VICIOUS_GAME_PROMPTS_NONE);
+        static bool told = false;
+        if (place == Place::Phone && !told) {
+            told = true;
+            log(Level::Info, kTarget, "mouse and keyboard: the phone is up, with its own keys");
+        }
+    }
+    PadState p = pad_of(b->at(place), held);
+    const bool sprint_wanted = place != Place::Wheel && place != Place::Menu && (p.left_x != 0.0f || p.left_y != 0.0f) &&
+                               std::any_of(b->sprint.begin(), b->sprint.end(), held);
     {
         std::lock_guard s(sprint_lock);
-        sprint_buttons = sprint_state.step(sprint_wanted, now, b->sprint_mode);
+        p.buttons |= sprint_state.step(sprint_wanted, now, b->sprint_mode);
     }
-    PadState p;
-    p.buttons = ui_pad.buttons;
-    const auto seat_key = [&](uint8_t vk) {
-        return std::find(b->handbrake.begin(), b->handbrake.end(), vk) != b->handbrake.end() ||
-               std::find(b->horn.begin(), b->horn.end(), vk) != b->horn.end();
-    };
-    for (const auto& [vk, bit] : b->buttons)
-        if (held(vk) && !(driving && seat_key(vk))) p.buttons |= bit;
-    p.buttons |= sprint_buttons;
-    p.left_trigger = std::max(axes[0], ui_pad.left_trigger);
-    p.right_trigger = std::max(axes[1], ui_pad.right_trigger);
-    p.left_x = axes[3] - axes[2];
-    p.left_y = axes[5] - axes[4];
+    p.buttons |= ui_pad.buttons;
+    p.left_trigger = std::max(p.left_trigger, ui_pad.left_trigger);
+    p.right_trigger = std::max(p.right_trigger, ui_pad.right_trigger);
     // The look keys over the mouse while one is held.
-    p.right_x = axes[7] - axes[6] != 0.0f ? axes[7] - axes[6] : m.stick[0];
-    p.right_y = axes[9] - axes[8] != 0.0f ? axes[9] - axes[8] : m.stick[1];
-    if (driving) return at_the_wheel(p, axes[5], axes[4], std::any_of(b->handbrake.begin(), b->handbrake.end(), held),
-                            std::any_of(b->horn.begin(), b->horn.end(), held));
+    if (p.right_x == 0.0f) p.right_x = m.stick[0];
+    if (p.right_y == 0.0f) p.right_y = m.stick[1];
     return p;
+}
+
+// A key bindings.ini binds to a button or a trigger presses the pad only: the
+// title reads the keyboard too, and would act on it twice (a menu opened and
+// closed again). The keys of the sticks' ways still reach it.
+void title_keys(Keys& keys) {
+    const Bindings* b = config();
+    if (!b || keys.empty()) return;
+    strip_keys(*b, keys, sampled_place.load(std::memory_order_relaxed));
+}
+
+std::string test_title_keys() {
+    std::string out;
+    const auto fail = [&](const std::string& what) { out += (out.empty() ? "" : "; ") + what; };
+    std::string error;
+    Bindings c;
+    if (!parse("MoveUp = W\nMoveDown = S\nLookLeft = 0x62\nSprint = Shift\nDpadRight = E\nMenu = Esc\n"
+               "LT = Mouse2\nRT = Ctrl\nHandbrake = Space\nHorn = H\nX = Space\n",
+               c, error))
+        fail("the test's file: " + error);
+    const auto keys = [](std::initializer_list<uint8_t> vks) {
+        Keys k;
+        for (const uint8_t vk : vks) k.push_back(KeyState{0, 0, vk, false});
+        return k;
+    };
+    const auto vks = [](const Keys& k) {
+        std::string s;
+        for (const KeyState& x : k) s += hex(x.virtual_key) + ",";
+        return s;
+    };
+    Keys foot = keys({'W', 'S', 0x62, 0xA0, 'E', 0x1B, 0xA3, 0x20, 'H', 'Q'});
+    strip_keys(c, foot, Place::Foot);
+    if (foot != keys({'W', 'S', 0x62, 'H', 'Q'})) fail("on foot kept " + vks(foot));
+    Keys wheel = keys({'W', 'S', 0x62, 0xA1, 'E', 0x20, 'H', 'Q'});
+    strip_keys(c, wheel, Place::Wheel);
+    if (wheel != keys({0x62, 'Q'})) fail("at the wheel kept " + vks(wheel));
+    return out;
 }
 
 // The windows' message handler: mouse buttons and the wheel noted, the
@@ -768,7 +975,7 @@ int32_t window_message(uintptr_t hwnd_bits, uint32_t message, uintptr_t wparam, 
             arrow_resting.store(false, std::memory_order_relaxed);
         if (message == WM_SETCURSOR && uint32_t(lparam & 0xFFFF) == HTCLIENT) {
             arrow_window.store(hwnd_bits, std::memory_order_relaxed);
-            const bool rest = cursor_rest_on() && arrow_resting.load(std::memory_order_relaxed);
+            const bool rest = arrow_resting.load(std::memory_order_relaxed);
             SetCursor(rest ? nullptr : LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
             *result = 1;
             return 1;
@@ -792,7 +999,7 @@ int32_t window_message(uintptr_t hwnd_bits, uint32_t message, uintptr_t wparam, 
 }
 
 void pad_pressed() {
-    if (!cursor_rest_on() || arrow_resting.exchange(true, std::memory_order_relaxed)) return;
+    if (arrow_resting.exchange(true, std::memory_order_relaxed)) return;
     // Hidden now where the pointer is over the window's client area: the
     // window sets its cursor again (on its own thread).
     const HWND w = reinterpret_cast<HWND>(arrow_window.load(std::memory_order_relaxed));
@@ -812,44 +1019,93 @@ std::string parsed_for_test(const std::string& text) {
                       " native=" + (b.aim.native ? "1" : "0") + " menus=" + (b.aim.menus ? "1" : "0") +
                       " invert=" + (b.aim.invert_y ? "1" : "0") +
                       " aim=" + (b.aim.sensitivity ? debug_f64(*b.aim.sensitivity) : "none") + " buttons=";
-    for (const auto& [vk, bit] : b.buttons) out += hex(vk) + ":" + hex(bit) + ",";
+    const Map& foot = b.at(Place::Foot);
+    for (const auto& [vk, bit] : foot.buttons) out += hex(vk) + ":" + hex(bit) + ",";
     for (size_t i = 0; i < 10; ++i) {
         out += " " + std::string(kAxes[i]) + "=";
-        for (const uint8_t k : b.axes[i]) out += hex(k) + ",";
+        for (const uint8_t k : foot.axes[i]) out += hex(k) + ",";
     }
     out += " sprintkeys=";
     for (const uint8_t k : b.sprint) out += hex(k) + ",";
     return out;
 }
 
-// For the test: keyboard driving's pad at the wheel, and the Handbrake and
-// KeyboardDriving lines as read.
+// For the test: what keys press in each place.
 std::string test_at_the_wheel() {
     std::string out;
     const auto fail = [&](const std::string& what) { out += (out.empty() ? "" : "; ") + what; };
-    PadState on_foot;
-    on_foot.left_y = 1.0f;
-    on_foot.left_x = -1.0f;
-    on_foot.left_trigger = 1.0f;
-    const PadState pad = at_the_wheel(on_foot, 1.0f, 0.0f, true, false);
-    if (pad.right_trigger != 1.0f || pad.left_trigger != 1.0f || pad.left_x != -1.0f || pad.left_y != 0.0f)
-        fail("gas over the triggers, steering only");
-    if (pad.buttons != A) fail("handbrake as A");
-    const PadState brake = at_the_wheel(PadState{}, 0.0f, 1.0f, false, true);
-    if (brake.left_trigger != 1.0f || brake.right_trigger != 0.0f || brake.buttons != LEFT_STICK)
-        fail("brake, horn as the left stick's click");
-    Bindings b;
+    const auto pad = [](const Bindings& b, Place place, uint8_t key) {
+        return pad_of(b.at(place), [&](uint8_t vk) { return vk == key; });
+    };
+    const auto presses = [&](const Bindings& b, Place place, uint8_t key, uint32_t want) {
+        const uint32_t got = pad(b, place, key).buttons;
+        if (got != want) fail("place " + std::to_string(int(place)) + " key " + hex(key) + " presses " + hex(got) + ", not " + hex(want));
+    };
     std::string error;
-    if (!parse("X = Space\n", b, error) || b.handbrake != std::vector<uint8_t>{0x20} || !b.driving)
-        fail("handbrake Space unless named");
-    Bindings c;
-    if (!parse("Handbrake = Ctrl\nKeyboardDriving = 0\n", c, error) || c.handbrake != std::vector<uint8_t>{0x11} ||
-        c.driving)
-        fail("handbrake named, driving off");
+    // The plain controls alone: the move keys drive, Space is the handbrake.
+    Bindings b;
+    if (!parse("MoveUp = W\nMoveDown = S\nMoveLeft = A\nRT = Mouse1\nX = Space\nA = Enter\n", b, error) || !b.driving)
+        fail("the plain controls: " + error);
+    if (const PadState p = pad(b, Place::Wheel, 'W'); p.right_trigger != 1.0f || p.left_y != 0.0f) fail("gas");
+    if (const PadState p = pad(b, Place::Wheel, 'S'); p.left_trigger != 1.0f || p.left_y != 0.0f) fail("brake");
+    if (pad(b, Place::Wheel, 1).right_trigger != 1.0f || pad(b, Place::Wheel, 'A').left_x != -1.0f) fail("trigger, steering");
+    if (pad(b, Place::Foot, 'W').left_y != 1.0f || pad(b, Place::Menu, 'W').left_y != 1.0f) fail("the stick off the wheel");
+    presses(b, Place::Foot, 0x20, X);
+    presses(b, Place::Wheel, 0x20, A);
+    // Each place's own controls.
+    Bindings o;
+    if (!parse("MoveUp = W\nRT = Mouse1\nLT = Mouse2\nA = Space\nB = C\nX = R\nRB = Q\nDpadRight = E\nDpadLeft = X\n"
+               "Gas = W\nHandbrake = Ctrl\nHorn = E\nRadio = none\nCarShoot = Mouse1\nCarOption = Right\n"
+               "MenuOk = Enter, Space\nMenuBack = Backspace\nMenuRight = Right, E\nMenuLeft = Left\n"
+               "Menu = Esc\nLB = WheelUp\nFriendly = E\nHostile = R\nPhoneOk = Mouse1\n"
+               "PhoneBack = Mouse2, Esc, Backspace\nPhoneUp = WheelUp\n",
+               o, error))
+        fail("each place's own: " + error);
+    presses(o, Place::Foot, 'E', RIGHT);
+    presses(o, Place::Foot, 0x0D, A);
+    presses(o, Place::Foot, 0x25, LEFT);
+    presses(o, Place::Wheel, 'E', LEFT_STICK);
+    presses(o, Place::Wheel, 'X', 0);
+    presses(o, Place::Wheel, 'Q', 0);
+    presses(o, Place::Wheel, 1, RIGHT_SHOULDER);
+    if (pad(o, Place::Wheel, 1).right_trigger != 0.0f || pad(o, Place::Wheel, 'W').right_trigger != 1.0f) fail("gas of its own");
+    presses(o, Place::Wheel, 0x27, RIGHT);
+    // The handbrake moved: Space lets go of it, Enter stays the phone's.
+    presses(o, Place::Wheel, 0x20, 0);
+    presses(o, Place::Wheel, 0x11, A);
+    presses(o, Place::Wheel, 0x0D, A);
+    presses(o, Place::Wheel, 0x08, B);
+    presses(o, Place::Menu, 0x20, A);
+    presses(o, Place::Menu, 'C', 0);
+    presses(o, Place::Menu, 0x08, B);
+    presses(o, Place::Menu, 'E', RIGHT);
+    // Facing someone: the two answers, everything else as on foot.
+    presses(o, Place::Facing, 'E', A);
+    presses(o, Place::Facing, 'R', X);
+    presses(o, Place::Facing, 0x20, A);
+    presses(o, Place::Facing, 0x1B, MENU);
+    if (pad(o, Place::Facing, 2).left_trigger != 1.0f || pad(o, Place::Facing, 1).right_trigger != 1.0f) fail("the aim held");
+    // The phone: its way back is no pause menu and no aim, its choice no shot.
+    for (const uint8_t k : {uint8_t(2), uint8_t(0x1B), uint8_t(0x08), uint8_t('C')}) presses(o, Place::Phone, k, B);
+    presses(o, Place::Phone, 1, A);
+    presses(o, Place::Phone, 0x0D, A);
+    presses(o, Place::Phone, WHEEL_UP, UP);
+    presses(o, Place::Phone, 0x25, LEFT);
+    if (pad(o, Place::Phone, 2).left_trigger != 0.0f || pad(o, Place::Phone, 1).right_trigger != 0.0f) fail("the phone aims");
+    presses(o, Place::Foot, 0x1B, MENU);
+    // A key held as the phone goes away rests; one of no such place does not.
+    std::vector<uint8_t> resting;
+    const auto both = [](uint8_t vk) { return vk == 0x1B || vk == 'W'; };
+    rest_keys(o, Place::Phone, Place::Foot, both, resting);
+    rest_keys(o, Place::Phone, Place::Foot, both, resting);
+    if (resting != std::vector<uint8_t>{0x1B}) fail("the keys that rest after the phone");
+    rest_keys(o, Place::Foot, Place::Wheel, both, resting);
+    if (resting.size() != 1) fail("keys that rest at the wheel");
     Bindings d;
-    if (!parse("Layout = standard\nSprint = Shift\nSprintMode = tapls\nHorn = E\n", d, error) ||
-        d.sprint_mode != SprintMode::TapLs || d.horn != std::vector<uint8_t>{'E'})
+    if (!parse("Layout = standard\nSprint = Shift\nSprintMode = tapls\nSlowMo = Mouse3\nKeyboardDriving = 0\n", d, error) ||
+        d.sprint_mode != SprintMode::TapLs || d.driving)
         fail("the standard layout's lines");
+    presses(d, Place::Foot, 4, LEFT_STICK | RIGHT_STICK);
     Bindings e;
     if (parse("Layout = other\n", e, error)) fail("a layout that is neither");
     Sprint run;

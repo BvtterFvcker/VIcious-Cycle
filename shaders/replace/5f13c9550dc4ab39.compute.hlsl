@@ -54,6 +54,7 @@
 // v2..v5 = 0.5 where v10 == 0, else 0 (0xadc-0xaf0); stored to slot 1 +0xc0 at probe + row · v1 (0xb04). Nothing else
 // of W is read.
 
+#include "upper_product.hlsli"
 static uint _160;
 
 ByteAddressBuffer table_lists : register(t252, space1);
@@ -105,10 +106,7 @@ void comp_main()
             bool _149 = (_146 >> 31u) != 0u;
             uint _154 = min((_149 ? 606783u : _146), 999999u);
             uint _169 = asuint(asfloat(uint2(_160, heap_ByteAddressBuffer(_154).Load<uint>(((min(((_149 ? (_146 << 4u) : 0u) + 16u), 2147483584u) >> 2u) + 1u) * 4 + 0))).y);
-            precise float _172 = 1.0f / float(_169);
-            precise float _174 = 4294966784.0f * _172;
-            uint _180 = WaveReadLaneFirst(uint((_172 == 0.0f) ? 0.0f : _174));
-            uint _194 = uint((uint64_t(_136) * uint64_t(_180 + uint((uint64_t(_180) * uint64_t((-_169) * _180)) >> 32ull))) >> 32ull);
+            uint _194 = quotient(_136, _169);
             uint _197 = _136 - (_194 * _169);
             bool _198 = _169 <= _197;
             uint _200 = _198 ? (1u + _194) : _194;
@@ -141,28 +139,21 @@ void comp_main()
         uint _343 = _298 * _288;
         precise float _346 = 1.0f / float(_298);
         precise float _349 = 1.0f / float(_288);
-        precise float _350 = 1.0f / float(_343);
         precise float _351 = 0.0f - asfloat(heap_ByteAddressBuffer(_304).Load<uint>((min(((_332 < _313) ? 280u : _332), 2147483584u) >> 2u) * 4 + 0));
         precise float _352 = 0.0f - asfloat(heap_ByteAddressBuffer(_304).Load<uint>((min(((_314 < _313) ? 272u : _314), 2147483584u) >> 2u) * 4 + 0));
-        precise float _353 = 4294966784.0f * _346;
         bool _354 = _346 == 0.0f;
-        precise float _356 = 4294966784.0f * _349;
         bool _357 = _349 == 0.0f;
-        precise float _359 = 4294966784.0f * _350;
-        uint _365 = WaveReadLaneFirst(uint(_354 ? 0.0f : _353));
-        uint _373 = WaveReadLaneFirst(uint(_357 ? 0.0f : _356));
         uint64_t _374 = uint64_t(_226);
-        uint _378 = uint((_374 * uint64_t(_365 + uint((uint64_t(_365) * uint64_t((-_298) * _365)) >> 32ull))) >> 32ull);
-        uint _379 = WaveReadLaneFirst(uint((_350 == 0.0f) ? 0.0f : _359));
+        uint _378 = quotient(uint(_374), _298);
         uint _396 = _226 - (_378 * _298);
         bool _397 = _298 <= _396;
         uint _399 = _397 ? (1u + _378) : _378;
         uint _400 = _397 ? (_396 - _298) : _396;
         bool _402 = _298 <= _400;
         uint _403 = _402 ? (1u + _399) : _399;
-        uint _407 = uint((_374 * uint64_t(_379 + uint((uint64_t(_379) * uint64_t((-_343) * _379)) >> 32ull))) >> 32ull);
+        uint _407 = quotient(uint(_374), _343);
         uint _415 = _226 - (_407 * _343);
-        uint _416 = _403 - (uint((uint64_t(_403) * uint64_t(_373 + uint((uint64_t(_373) * uint64_t((-_288) * _373)) >> 32ull))) >> 32ull) * _288);
+        uint _416 = _403 - (quotient(_403, _288) * _288);
         bool _418 = _343 <= _415;
         uint _421 = _418 ? (1u + _407) : _407;
         uint _423 = (_288 <= _416) ? (_416 - _288) : _416;

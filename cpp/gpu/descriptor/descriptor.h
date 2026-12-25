@@ -36,6 +36,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <span>
 #include <vector>
@@ -206,7 +207,6 @@ inline const vicious_gpu_descriptor_view& c_view(const View& v) {
 vicious_gpu_view_words view_words_of(const View& v);
 // The view as the log lines print one (`View { ... }`).
 std::string view_debug(const View& v);
-std::string view_option_debug(const std::optional<View>& v);
 // Ten words as the log lines print an array.
 std::string words_debug(const uint32_t* w, size_t n);
 
@@ -356,18 +356,16 @@ private:
 #ifdef VICIOUS_DIAGNOSTICS
 // Per frame: record reads that read again for a write of the layer's under
 // way in their stripe (`read_record`); records of texture events written
-// (`event_record`), and of them those that waited for a making of their
-// slot; ends of a linger refused at the null because the slot was held,
+// (`event_record`); ends of a linger refused at the null because the slot was held,
 // shown or made again since (`HostHeap::unmake_shown`); slots made again
 // whatever their record (`descriptor_remake`), and of them those kept on
 // what they showed (`HostHeap::remake`).
-extern std::atomic<uint64_t> RECORDS[6];
+extern std::atomic<uint64_t> RECORDS[5];
 constexpr size_t READS_RETRIED = 0;
 constexpr size_t EVENT_WRITES = 1;
-constexpr size_t EVENT_WRITES_WAITED = 2;
-constexpr size_t LINGER_REFUSED = 3;
-constexpr size_t REMADE = 4;
-constexpr size_t REMADE_KEPT = 5;
+constexpr size_t LINGER_REFUSED = 2;
+constexpr size_t REMADE = 3;
+constexpr size_t REMADE_KEPT = 4;
 #endif
 
 // The first `N` words at `handle`: at a 16-byte boundary (a slot of the
@@ -454,15 +452,11 @@ struct HeapHead {
     // (`host_state` 1), or none (2); 0 not asked yet.
     std::atomic<HostHeap*> host_heap{nullptr};
     std::atomic<uint32_t> host_state{0};
+    // When the card last refused it (GetTickCount64; 0: never).
+    std::atomic<uint64_t> refused_at{0};
     // Bytes per descriptor (0: a kind with none).
     uint32_t step = 0;
 };
-static_assert(offsetof(HeapHead, desc) == offsetof(vicious_gpu_descriptor_heap_head, kind));
-static_assert(offsetof(HeapHead, start) == offsetof(vicious_gpu_descriptor_heap_head, start));
-static_assert(offsetof(HeapHead, host_heap) == offsetof(vicious_gpu_descriptor_heap_head, host));
-static_assert(offsetof(HeapHead, host_state) == offsetof(vicious_gpu_descriptor_heap_head, host_state));
-static_assert(offsetof(HeapHead, step) == offsetof(vicious_gpu_descriptor_heap_head, step));
-static_assert(sizeof(HeapHead) == sizeof(vicious_gpu_descriptor_heap_head));
 
 // A title heap: its head, its memory and the writes that wait for its host
 // heap.
@@ -470,6 +464,7 @@ struct Heap : HeapHead {
     std::unique_ptr<resource::Memory> memory;
     std::mutex pending_lock;
     std::vector<uint32_t> pending;
+    void wait_with(uint32_t index);
 
     ~Heap();
     // Whether this is a sampler heap.
@@ -511,23 +506,26 @@ enum class By : uint32_t {
     // The title's write of the slot's record (a device call that makes or
     // copies a view), on the thread that writes.
     Write = 0,
-    // A draw that reads the slot through a table, or a pass for one.
+    // A draw that reads the slot through a table.
     Draw = 1,
     // A submission's drain, after the fills it sends ahead of its lists
     // (`descriptor_mirror_now`).
     Drain = 2,
+    // The heap's pass over the buffer views picked by index: as a draw, but
+    // the pass looks at what it makes itself, so the slot is not named to
+    // the next one.
+    Pass = 3,
 };
 
 // The shader-visible heap holding `handle`, and the descriptor's index.
 std::optional<std::pair<Heap*, uint32_t>> descriptor_shader_slot(uint64_t handle);
 void descriptor_mirror_now(uint64_t handle);
 void descriptor_view_slot_freeing(uint64_t handle);
-void descriptor_view_slot_freed(uint64_t handle);
 void descriptor_view_slot_returning(uint64_t handle);
 void descriptor_remake(uint64_t handle, By by);
 std::optional<uint64_t> descriptor_structure_view_at(uint64_t handle);
 bool descriptor_unmake_shown(uint64_t handle, ID3D12Resource* texture);
-void descriptor_release_dynamic(size_t heap, uint32_t first, uint32_t n);
+void descriptor_release_dynamic(std::span<const std::tuple<size_t, uint32_t, uint32_t>> runs);
 // VICIOUS_ALIAS_LET_GO: the view slots that show a resource placed in one of
 // `heaps` (of alias pool layouts the title replaced), and their let-go: how
 // many let go of a resource in each heap.
@@ -558,7 +556,6 @@ std::optional<View> descriptor_view_at(uint32_t i, uint32_t generation);
 std::optional<View> descriptor_view(uint64_t handle);
 std::optional<uint64_t> descriptor_placed_address(uint32_t i, uint32_t generation);
 std::optional<Record> descriptor_staged_record(uint64_t handle);
-bool descriptor_is_ring_named(uint32_t i, uint32_t generation);
 void descriptor_write_mip_view(uint64_t handle, const View& view);
 std::optional<RtvRecord> descriptor_rtv_record(uint64_t handle);
 std::optional<RtvRecord> descriptor_dsv_record(uint64_t handle);
@@ -653,48 +650,24 @@ struct Views {
     size_t shapes = 0;
     // Entries of views that no resource releases (constant buffer views and
     // views of placed memory that did not fit a record), oldest first, with
-    // the generation each was made at: past `ownerless_cap` the oldest is
+    // the generation each was made at: past OWNERLESS_MOST the oldest is
     // freed, so they cannot grow for the whole run.
     std::deque<std::pair<uint32_t, uint32_t>> ownerless;
-    // (`VICIOUS_CAP_GUARD`, `bound`) Placed views' entries in the order
-    // made, with their generation.
-    std::deque<std::pair<uint32_t, uint32_t>> placed_queue;
-    size_t placed_live = 0;
-    std::vector<uint64_t> used;
-    size_t placed_all = 0;
-    struct Buried {
-        uint32_t i;
-        uint32_t generation;
-        uint64_t at;
-        View view;
-    };
-    std::deque<Buried> grave;
-    uint64_t grave_base = 0;
-    std::optional<std::unordered_map<uint64_t, uint64_t>> grave_index;
-    std::deque<uint32_t> placed_free;
-    std::vector<uint64_t> made;
-    size_t placed_kept = 0;
-    std::optional<std::unordered_map<uint64_t, View>> pinned;
 
-    // The number of `shape`, a new one if it is not there yet, and whether
-    // it is new; none when the shapes are full (`bound_cap`; the view is
-    // then a table entry).
-    std::optional<std::pair<uint32_t, bool>> shape(const Shape& shape, uint64_t h);
+    // The number of `shape`, a new one if it is not there yet; none when the
+    // shapes are full (the view is then a table entry).
+    std::optional<uint32_t> shape(const Shape& shape, uint64_t h);
     // The record words of `view` as a table entry: its entry (a new or a
     // freed one if the view is not there yet) and that entry's generation.
     std::array<uint32_t, 2> entry(const View& view);
     // `entry`, keeping at most `cap` entries of views without a resource
     // (0: all).
-    std::array<uint32_t, 2> entry_kept(const View& view, size_t cap);
-    // `entry_kept` with `make` giving the entry (`entry_made`; the checks
-    // give `entry_plain`, the table with no bound).
-    template <class Make>
-    std::array<uint32_t, 2> entry_kept_by(const View& view, size_t cap, Make&& make) {
+    std::array<uint32_t, 2> entry_kept(const View& view, size_t cap) {
         auto r = view.resources();
         bool no_owner =
             r[0] == 0 && r[1] == 0 && (view.kind == ViewKind::Constant || view.kind == ViewKind::Placed);
         bool fresh = no_owner && !index.contains(view);
-        auto words = make(view);
+        auto words = entry_made(view);
         if (fresh) {
             this->ownerless.emplace_back(words[0], words[1]);
             while (cap != 0 && this->ownerless.size() > cap) {
@@ -716,13 +689,9 @@ struct Views {
         list[i].second = next != 0 ? next : 1;
         free.push_back(i);
     }
-    // The entry of `view` and its generation: with the bound on
-    // (`VICIOUS_CAP_GUARD`) a placed view's entry is the bound's to keep or
-    // end; any other is `entry_plain`.
-    std::array<uint32_t, 2> entry_made(const View& view);
-    // The table's own entry of `view`: its entry if it is there, else a
+    // The entry of `view` and its generation: its own if it is there, else a
     // freed one or a new one.
-    std::array<uint32_t, 2> entry_plain(const View& view) {
+    std::array<uint32_t, 2> entry_made(const View& view) {
         uint32_t i = 0;
         if (auto it = index.find(view); it != index.end()) {
             i = it->second;
@@ -752,156 +721,16 @@ struct Views {
         index.emplace(view, i);
         return i;
     }
-    void placed_made(uint32_t i);
-    void placed_used(uint32_t i, uint32_t guard);
-    std::optional<std::pair<View, uint64_t>> grave_view(uint32_t i, uint32_t generation);
-    void bury(uint32_t i, uint32_t generation, const View& view, uint64_t now);
-    void bound_placed(uint32_t guard);
 };
 
-// The views table's figures for the bound's line (`bound_line`): none at
-// exit when another thread holds its lock.
-struct ViewsFigures {
-    uint64_t shapes, list, index, free, placed, queued, list_bytes, placed_all, grave, kept_good, pinned, placed_free;
-};
-std::optional<ViewsFigures> descriptor_views_figures(bool exit);
+// ---- setnames.cpp ----
 
-// ---- setnames.cpp: `VICIOUS_VIEW_SHAPES` ----
-
-enum class NamesMode : uint32_t { Off, Report, Verify, On };
-const char* names_mode_debug(NamesMode m);
-NamesMode setnames_mode();
-// The shape number reserved for records named by the ring.
+// The shape number reserved for records named by the ring, past the last a
+// shape is given.
 constexpr uint32_t FRAMED_SHAPE = uint32_t(SHAPES - 1);
-constexpr uint64_t SETNAMES_AGE = 300;
-std::optional<uint64_t> setnames_name(const View& view, uint64_t old);
+std::optional<uint64_t> setnames_name(const View& view);
 std::optional<View> setnames_view(uint64_t name);
-size_t setnames_limit();
-uint64_t setnames_given();
 bool setnames_recurring(uint64_t h);
-bool setnames_shadow_only(uint32_t n);
-void setnames_set_shadow_only(uint32_t n, bool on);
-void setnames_map(uint64_t old, uint64_t name);
-void setnames_check(uint64_t old, const std::function<std::optional<View>()>& current);
-
-// ---- bound.cpp: `VICIOUS_HEAP_BOUND`, `VICIOUS_CAP_GUARD`, `VICIOUS_SHAPE_CAP` ----
-
-// The view table's entries of placed views kept before the bound ends the
-// idle ones (about 112 MB of entries and index).
-constexpr size_t BOUND = size_t(1) << 19;
-// Frames an entry of a placed view must be unused before the bound may end
-// it (10 s at 30 frames a second; a view of per-frame memory is dead after
-// one frame).
-constexpr uint64_t BOUND_AGE = 300;
-// Views of entries the bound ended kept for the records that still name
-// them (`Views::grave`, `1`), by the records' words: each kept GRAVE_FRAMES
-// frames after its end, at least GRAVE_MIN of them (~37 MB) and at most this
-// many (~290 MB, only at an end rate far past the route's). `verify` judges
-// whether one would be there by this count.
-constexpr size_t GRAVE = size_t(1) << 21;
-constexpr size_t GRAVE_MIN = size_t(1) << 18;
-// Two minutes at 30 frames a second.
-constexpr uint64_t GRAVE_FRAMES = 3600;
-// An entry of a placed view used more than this many frames after the frame
-// it was made in is no view of one frame's memory: the bound keeps it for
-// good (`Views::bound_placed`).
-constexpr uint64_t SPAN = 4;
-
-// The guard's switch: off, verify, on.
-constexpr uint32_t GUARD_OFF = 0, GUARD_VERIFY = 1, GUARD_ON = 2;
-const char* guard_debug(uint32_t g);
-
-enum class Ages : uint32_t { Lost = 0, GraveHit = 1 };
-
-// What is counted (bound.cpp says what each holds).
-enum class BoundCount : uint32_t {
-    CarryFramed,
-    CarryBytes,
-    CarryPieces,
-    CarryNamed,
-    CarryLost,
-    CarryNone,
-    NewFramed,
-    NewBytes,
-    NewPieces,
-    NewNamed,
-    NewLost,
-    NewNone,
-    GuardFramed,
-    GuardBytes,
-    GuardBytesWould,
-    TakeCarried,
-    TakeTable,
-    TakeEntry,
-    TakeFallback,
-    MadeTable,
-    MadeTablePlaced,
-    MadeEntry,
-    MadeFallback,
-    TakeDirect,
-    TakeRefused,
-    TakeGone,
-    TakeOther,
-    TakeTablePlaced,
-    TicksAll,
-    TicksMade,
-    TicksMadePlaced,
-    GuardServed,
-    GuardChecked,
-    Differ0,
-    Differ1,
-    Differ2,
-    Differ3,
-    Differ4,
-    Differ5,
-    Differ6,
-    Differ7,
-    Differ8,
-    DifferNone,
-    BoundEnded,
-    BoundKept,
-    GuardDiffer,
-    BoundUsed,
-    BoundRead,
-    BoundRecovered,
-    BoundWouldRecover,
-    GraveLeft,
-    BoundLongLived,
-    GravePinned,
-    WouldShape,
-    NameMade,
-    NameWould,
-    NamePromoted,
-    NameRingFull,
-    NameRingGrown,
-    NameChecked,
-    NameDiffer,
-    NameGoneVerify,
-    NameGone,
-    End,
-};
-
-// What a record's carry was, at the title's write.
-enum class Carry : uint32_t { Framed, Bytes, Pieces, Named, Lost, None };
-
-void bound_age(Ages which, uint64_t frames);
-uint64_t bound_since_end(uint32_t i);
-void bound_mark(uint32_t i, uint32_t generation);
-void bound_touch(uint32_t i);
-uint64_t bound_last_bind(uint32_t i);
-std::pair<uint32_t, bool> bound_marked(uint32_t i);
-bool bound_counting();
-uint32_t bound_guard();
-size_t bound_cap();
-void bound_add(BoundCount c);
-void bound_add_n(BoundCount c, uint64_t n);
-void bound_add_now(BoundCount c);
-inline uint64_t bound_ticks() { return __rdtsc(); }
-void bound_new_shape(const Shape& shape, uint64_t address);
-void bound_would_shape(const Shape& shape, uint64_t h, uint64_t address);
-void bound_carried(Carry c);
-void bound_shapes_reached(size_t shapes);
-void bound_tick();
 
 // ---- tablefill.cpp ----
 

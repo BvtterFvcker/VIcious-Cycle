@@ -20,6 +20,7 @@
 // every buffer view is made that way; where it has not (vkd3d-proton), by
 // element as before.
 #include "bridge/gpupresent.h"
+#include "core/text.h"
 #include "gpu/resource/views.h"
 
 #include <oleauto.h>
@@ -88,23 +89,6 @@ struct Error {
     std::string message;
 };
 
-std::string code_message(HRESULT hr) {
-    DWORD code = DWORD(hr);
-    DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
-    HMODULE module = nullptr;
-    if ((code & 0x10000000) == 0x10000000) {
-        code ^= 0x10000000;
-        flags |= FORMAT_MESSAGE_FROM_HMODULE;
-        module = LoadLibraryExA("ntdll.dll", nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    }
-    wchar_t* text = nullptr;
-    DWORD size = FormatMessageW(flags, module, code, 0, reinterpret_cast<wchar_t*>(&text), 0, nullptr);
-    std::string out;
-    if (text && size > 0) out = wide_text(text, size);
-    if (text) LocalFree(text);
-    return out;
-}
-
 Error error_of(HRESULT hr) {
     Error e{hr, {}};
     IErrorInfo* info = nullptr;
@@ -132,7 +116,7 @@ Error error_of(HRESULT hr) {
         info->Release();
         e.message = std::move(message);
     } else {
-        e.message = code_message(hr);
+        e.message = core::system_message(DWORD(hr));
     }
     return e;
 }
@@ -190,22 +174,6 @@ void shown_written([[maybe_unused]] D3D12_CPU_DESCRIPTOR_HANDLE at, [[maybe_unus
 #endif
 }
 
-// VICIOUS_BYTEVIEW_PLAIN (on unless `0`): a view whose end lies where the
-// runtime takes a view by element (under 0xFFFFFFC0 bytes) is made by
-// element with the plain call: the same view, through less of the runtime
-// than the byte-offset method.
-bool plain_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_BYTEVIEW_PLAIN") != "0";
-        logf(Level::Info, TARGET,
-             "buffer views: one that ends under 4 GiB is made by element with the plain call (VICIOUS_BYTEVIEW_PLAIN) "
-             "on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
 bool taken_by_element(uint64_t first, uint32_t count, uint64_t element) {
     constexpr uint64_t LAST_TAKEN_END = 0xFFFFFFC0ull;
     const uint64_t end = first + count;
@@ -218,7 +186,25 @@ void byteviews_srv(ID3D12Device* device, ID3D12Resource* buffer, const D3D12_SHA
                    uint64_t element, D3D12_CPU_DESCRIPTOR_HANDLE at) {
     const ByOffset* by = by_offset(device);
     const bool plain =
-        element > 0 && plain_on() && taken_by_element(desc.Buffer.FirstElement, desc.Buffer.NumElements, element);
+        element > 0 && taken_by_element(desc.Buffer.FirstElement, desc.Buffer.NumElements, element);
+    if (!by && element > 0 && !plain) {
+        // The runtime answers a view past 4 GiB by taking the device away:
+        // an empty one instead (its place left out too, a null view's is
+        // checked as well).
+        static std::once_flag said;
+        std::call_once(said, [&] {
+            logf(Level::Warn, TARGET,
+                 "buffer view past 4 GiB and no views by byte offset: left empty (said once) first={} elements={} "
+                 "bytes each={}",
+                 desc.Buffer.FirstElement, desc.Buffer.NumElements, element);
+        });
+        D3D12_SHADER_RESOURCE_VIEW_DESC none = desc;
+        none.Buffer.FirstElement = 0;
+        none.Buffer.NumElements = 1;
+        device->CreateShaderResourceView(nullptr, &none, at);
+        shown_written(at, nullptr);
+        return;
+    }
     if (!by || element == 0 || plain) {
         device->CreateShaderResourceView(buffer, &desc, at);
         shown_written(at, buffer);
@@ -237,10 +223,16 @@ void byteviews_srv(ID3D12Device* device, ID3D12Resource* buffer, const D3D12_SHA
         shown_written(at, buffer);
         return;
     }
+    // (an empty view, not the one that stood in the slot before)
+    D3D12_SHADER_RESOURCE_VIEW_DESC none = desc;
+    none.Buffer.FirstElement = 0;
+    none.Buffer.NumElements = 1;
+    device->CreateShaderResourceView(nullptr, &none, at);
+    shown_written(at, nullptr);
     static std::once_flag said;
     std::call_once(said, [&] {
         logf(Level::Warn, TARGET,
-             "buffer view by byte offset: refused, its slot is left as it was error={} format={} offset={:#x} "
+             "buffer view by byte offset: refused, its slot left empty error={} format={} offset={:#x} "
              "size={:#x} stride={} flags={}",
              error_display(error_of(made)), int32_t(desc.Format), by_bytes.offset, by_bytes.size, by_bytes.stride,
              int32_t(by_bytes.flags));

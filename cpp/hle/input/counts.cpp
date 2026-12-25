@@ -142,7 +142,7 @@ struct Stats {
     // The poll thread: start to start; its wait for the host lock; the
     // keyboard's query; XInputGetState on a connected slot, and on an empty
     // one.
-    Samples interval, poll_wait, keys, get_state, get_state_empty;
+    Samples interval, keys, get_state, get_state_empty;
     // Rumble: XInputSetState, and the title's wait for the host lock.
     Samples set_state, rumble_wait;
     uint64_t rumbles = 0;
@@ -196,15 +196,23 @@ bool same(const PadState& a, const PadState& b) {
     return true;
 }
 
+// Its lines are Debug ones: only a diagnostics build has anything to count for.
+bool on() {
+    static const bool diagnostics = vicious_hle_diagnostics() != 0;
+    return diagnostics;
+}
+
 }  // namespace
 
 void call(Call c, std::optional<size_t> device) {
+    if (!on()) return;
     const uint64_t f = frame();
     std::lock_guard g(lock);
     stats().calls[slot_of(device)].count(c, f);
 }
 
 void failed(std::optional<size_t> device, bool too_old) {
+    if (!on()) return;
     std::lock_guard g(lock);
     Calls& c = stats().calls[slot_of(device)];
     if (too_old) ++c.too_old;
@@ -212,11 +220,13 @@ void failed(std::optional<size_t> device, bool too_old) {
 }
 
 void timestamp() {
+    if (!on()) return;
     std::lock_guard g(lock);
     ++stats().timestamps;
 }
 
 void pad_reading(size_t device, uint64_t sequence, uint64_t ts, uint64_t newest, bool current) {
+    if (!on()) return;
     const uint64_t at = now();
     const uint64_t f = frame();
     const std::thread::id me = std::this_thread::get_id();
@@ -241,6 +251,7 @@ void pad_reading(size_t device, uint64_t sequence, uint64_t ts, uint64_t newest,
 }
 
 void poll_begins() {
+    if (!on()) return;
     const uint64_t at = now();
     std::lock_guard g(lock);
     Stats& s = stats();
@@ -248,31 +259,37 @@ void poll_begins() {
     s.last_poll_start = at;
 }
 
-void poll_host(Duration wait, Duration keys) {
+void key_look(Duration took) {
+    if (!on()) return;
     std::lock_guard g(lock);
-    stats().poll_wait.add(wait);
-    stats().keys.add(keys);
+    stats().keys.add(took);
 }
 
-void polled() { polled_at.store(now(), std::memory_order_relaxed); }
+void polled() {
+    if (on()) polled_at.store(now(), std::memory_order_relaxed);
+}
 
 void get_state(Duration took, bool connected) {
+    if (!on()) return;
     std::lock_guard g(lock);
     (connected ? stats().get_state : stats().get_state_empty).add(took);
 }
 
 void set_state(Duration took) {
+    if (!on()) return;
     std::lock_guard g(lock);
     stats().set_state.add(took);
 }
 
 void rumble(Duration wait) {
+    if (!on()) return;
     std::lock_guard g(lock);
     ++stats().rumbles;
     stats().rumble_wait.add(wait);
 }
 
 void host_pads(const Pads& pads, uint64_t at) {
+    if (!on()) return;
     std::lock_guard g(lock);
     Stats& s = stats();
     for (size_t slot = 0; slot < kPads; ++slot) {
@@ -297,6 +314,7 @@ void host_pads(const Pads& pads, uint64_t at) {
 }
 
 void changed(size_t device, uint64_t sequence, uint64_t at) {
+    if (!on()) return;
     if (device >= kPadDevices) return;
     const uint64_t f = frame();
     std::lock_guard g(lock);
@@ -407,7 +425,7 @@ void report() {
     // In the order the line names them.
     const std::string timestamps = std::to_string(std::exchange(s.timestamps, 0));
     const std::string age = s.age.ms(), behind = s.behind.plain(), since_poll = s.since_poll.ms();
-    const std::string interval = s.interval.ms(), poll_wait = s.poll_wait.ms(), keys = s.keys.ms();
+    const std::string interval = s.interval.ms(), keys = s.keys.ms();
     const std::string get_state = s.get_state.ms(), get_state_empty = s.get_state_empty.ms();
     const std::string rumbles = fixed(double(std::exchange(s.rumbles, 0)) / double(frames), 2);
     const std::string set_state = s.set_state.ms(), rumble_wait = s.rumble_wait.ms();
@@ -419,8 +437,7 @@ void report() {
             "; GetCurrentTimestamp " + timestamps + "; gamepad readings handed out: age " + age +
             " ms, readings behind the newest " + behind + ", since the poll thread last read the host " + since_poll +
             " ms (median/worst; current readings from " + std::to_string(threads) +
-            " threads); poll thread: interval " + interval + " ms, its wait for the host lock " + poll_wait +
-            " ms, keyboard query " + keys + " ms, XInputGetState " + get_state + " ms on a pad, " + get_state_empty +
+            " threads); poll thread: interval " + interval + " ms, keyboard query " + keys + " ms, XInputGetState " + get_state + " ms on a pad, " + get_state_empty +
             " on an empty slot on a thread of its own (" + std::to_string(empty_calls) + " calls); rumble: " + rumbles +
             " calls/frame, XInputSetState " + set_state + " ms on the rumble thread, the call itself " + rumble_wait +
             " ms; pad changes by device: " + join(made) + "; the same active state reached by another host slot later: " +

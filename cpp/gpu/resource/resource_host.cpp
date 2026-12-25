@@ -5,7 +5,10 @@
 #include "gpu/resource/resource.h"
 
 #include <algorithm>
+#include <chrono>
 #include <format>
+
+#include "gpu/resource/texahead.h"
 
 namespace vicious::gpu::resource {
 
@@ -18,84 +21,70 @@ constexpr uint32_t LAYOUT_COMMON = 0;
 // `hostmem::Pool::Textures`.
 constexpr uint32_t POOL_TEXTURES = 1;
 
-// VICIOUS_TARGET_RESIDENCY_COMMITTED (on unless `0`): a committed render
-// target or depth buffer is asked of the host's residency at high, as the
-// alias pool's target heaps are (VICIOUS_TARGET_RESIDENCY, poolheap.cpp): a
-// card short of memory pages out what the frames only read before what they
-// draw into. Said once, at the first such texture.
-bool committed_targets_high() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_TARGET_RESIDENCY_COMMITTED") != "0";
-        logf(Level::Info, RESOURCE_TARGET,
-             "committed render targets and depth buffers resident first (VICIOUS_TARGET_RESIDENCY_COMMITTED) on={}",
-             v);
-        return v;
-    }();
-    return on;
+// What the driver charges for a committed 2048x2048 target of `format`: the
+// bytes of the card it took and those the device states; none where the
+// figures cannot be had.
+std::optional<std::pair<uint64_t, uint64_t>> target_charge(ID3D12Device10* device, DXGI_FORMAT format) {
+    D3D12_RESOURCE_DESC1 p{};
+    p.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    p.Width = 2048;
+    p.Height = 2048;
+    p.DepthOrArraySize = 1;
+    p.MipLevels = 1;
+    p.Format = format;
+    p.SampleDesc.Count = 1;
+    p.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    p.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_RESOURCE_ALLOCATION_INFO1 extra{};
+    const uint64_t stated = device->GetResourceAllocationInfo2(0, 1, &p, &extra).SizeInBytes;
+    if (stated == 0 || stated == UINT64_MAX) return std::nullopt;
+    uint64_t before[4] = {}, after[4] = {};
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    Com<ID3D12Resource> probe;
+    if (vicious_gpu_video_memory(before) == 0 ||
+        FAILED(device->CreateCommittedResource3(&hp, D3D12_HEAP_FLAG_NONE, &p, D3D12_BARRIER_LAYOUT_COMMON, nullptr,
+                                                nullptr, 0, nullptr, IID_PPV_ARGS(probe.put()))) ||
+        !probe || vicious_gpu_video_memory(after) == 0)
+        return std::nullopt;
+    return std::make_pair(after[1] > before[1] ? after[1] - before[1] : 0, stated);
 }
 
-// Hydrogen phase 8.7b.10: render targets and depth buffers in heaps of their
-// own (VICIOUS_TARGET_HEAPS: unset, a start-up probe decides; 1 always; 0
-// never): a heap of exactly the size the device states for the target, the
-// target placed at its start, its residency priority on the heap. The probe
-// makes one committed 2048x2048 half-float target and reads how much of the
-// card it took: at one and a half times the stated size or more, the driver
-// charges a committed target more than its size, and targets get heaps of
-// their own; otherwise committed stays.
-bool target_heaps(ID3D12Device10* device) {
-    static const bool on = [device] {
-        const std::string v = env("VICIOUS_TARGET_HEAPS");
-        if (v == "0" || v == "1") {
-            logf(Level::Info, RESOURCE_TARGET,
-                 "render targets and depth in heaps of their own (VICIOUS_TARGET_HEAPS={}, unset: a probe decides) on={}",
-                 v, v == "1");
-            return v == "1";
+// Whether render targets and depth buffers of `format` get heaps of their
+// own: a heap of exactly the size the device states for the target, the
+// target placed at its start, its residency priority on the heap. Drivers
+// were measured that charge a committed target of the four plain colour
+// formats three times its size. Each of them and half float is asked once a
+// run; one that takes one and a half times its stated size or more gets heaps
+// of its own, and with half float every format does.
+bool target_heaps(ID3D12Device10* device, DXGI_FORMAT format) {
+    static constexpr DXGI_FORMAT ASKED[] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                                            DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM,
+                                            DXGI_FORMAT_R16G16B16A16_FLOAT};
+    constexpr size_t COUNT = std::size(ASKED);
+    static const std::array<bool, COUNT> more = [device] {
+        std::array<bool, COUNT> out{};
+        std::string said;
+        for (size_t i = 0; i < COUNT; i++) {
+            const auto charge = target_charge(device, ASKED[i]);
+            out[i] = charge && charge->first >= charge->second / 2 * 3;
+            const char* sep = i == 0 ? "" : ", ";
+            if (charge)
+                said += std::format("{}format {} {:.1f} MB for {:.1f}", sep, int(ASKED[i]),
+                                    double(charge->first) / 1048576.0, double(charge->second) / 1048576.0);
+            else
+                said += std::format("{}format {} no figures", sep, int(ASKED[i]));
         }
-        D3D12_RESOURCE_DESC1 p{};
-        p.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        p.Width = 2048;
-        p.Height = 2048;
-        p.DepthOrArraySize = 1;
-        p.MipLevels = 1;
-        p.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        p.SampleDesc.Count = 1;
-        p.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        p.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-        D3D12_RESOURCE_ALLOCATION_INFO1 extra{};
-        const D3D12_RESOURCE_ALLOCATION_INFO info = device->GetResourceAllocationInfo2(0, 1, &p, &extra);
-        uint64_t before[4] = {}, after[4] = {};
-        D3D12_HEAP_PROPERTIES hp{};
-        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-        Com<ID3D12Resource> probe;
-        HRESULT hr = E_FAIL;
-        if (vicious_gpu_video_memory(before) != 0) {
-            hr = device->CreateCommittedResource3(&hp, D3D12_HEAP_FLAG_NONE, &p, D3D12_BARRIER_LAYOUT_COMMON, nullptr,
-                                                  nullptr, 0, nullptr, IID_PPV_ARGS(probe.put()));
-        }
-        if (FAILED(hr) || !probe || vicious_gpu_video_memory(after) == 0 || info.SizeInBytes == 0 ||
-            info.SizeInBytes == UINT64_MAX) {
-            logf(Level::Info, RESOURCE_TARGET,
-                 "render targets and depth in heaps of their own (VICIOUS_TARGET_HEAPS): the probe gave no figures, "
-                 "committed stays on=false");
-            return false;
-        }
-        const uint64_t took = after[1] > before[1] ? after[1] - before[1] : 0;
-        probe = Com<ID3D12Resource>();
-        const bool more = took >= info.SizeInBytes / 2 * 3;
         logf(Level::Info, RESOURCE_TARGET,
-             "render targets and depth in heaps of their own (VICIOUS_TARGET_HEAPS, 0 never, 1 always): the probe's "
-             "committed 2048x2048 target took {:.1f} MB of the card for {:.1f} MB stated on={}",
-             double(took) / 1048576.0, double(info.SizeInBytes) / 1048576.0, more);
-        return more;
+             "render targets in heaps of their own where a committed one takes more of the card than it states: {} "
+             "(2048x2048) any={}",
+             said, std::any_of(out.begin(), out.end(), [](bool b) { return b; }));
+        return out;
     }();
-    return on;
-}
-
-// The bytes the host allocates for a texture described by `desc`.
-uint64_t host_bytes(const D3D12_RESOURCE_DESC& desc) {
-    ID3D12Device* device = host_device();
-    if (!device) return 0;
-    return device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+    if (more[COUNT - 1]) return true;
+    for (size_t i = 0; i + 1 < COUNT; i++)
+        if (ASKED[i] == format) return more[i];
+    return false;
 }
 
 // The mips, array slices (one for a volume) and planes of host texture
@@ -141,14 +130,15 @@ ID3D12Device10* host_device10() {
 
 HostTexture* HostTexture::make(Com<ID3D12Resource> texture, uint32_t layout) {
     D3D12_RESOURCE_DESC desc = texture->GetDesc();
-    uint64_t bytes = host_bytes(desc);
+    uint64_t room[2];
+    vicious_gpu_host_room(&desc, nullptr, 0, room);
     HOST_TEXTURES[0].fetch_add(1, std::memory_order_relaxed);
-    HOST_TEXTURES[1].fetch_add(bytes, std::memory_order_relaxed);
+    HOST_TEXTURES[1].fetch_add(room[0], std::memory_order_relaxed);
     auto* h = new HostTexture();
     h->all_ = layout;
     shape_of(texture.get(), desc, h->shape);
     h->texture = std::move(texture);
-    h->bytes = bytes;
+    h->bytes = room[0];
     h->flags = uint32_t(desc.Flags);
     return h;
 }
@@ -207,9 +197,11 @@ void HostTexture::stated(const std::array<uint32_t, 6>& sub, uint32_t layout) {
     if (sub[1] == 0) {
         if (sub[0] < each_.size()) each_[sub[0]] = layout;
     } else {
-        for (uint32_t plane = sub[4]; plane < std::min(sub[4] + sub[5], planes); plane++)
-            for (uint32_t slice = sub[2]; slice < std::min(sub[2] + sub[3], slices); slice++)
-                for (uint32_t mip = sub[0]; mip < std::min(sub[0] + sub[1], mips); mip++)
+        const uint32_t last_plane = range_end(sub[4], sub[5], planes), last_slice = range_end(sub[2], sub[3], slices),
+                       last_mip = range_end(sub[0], sub[1], mips);
+        for (uint32_t plane = sub[4]; plane < last_plane; plane++)
+            for (uint32_t slice = sub[2]; slice < last_slice; slice++)
+                for (uint32_t mip = sub[0]; mip < last_mip; mip++)
                     each_[size_t(mip) + size_t(slice) * mips + size_t(plane) * mips * slices] = layout;
     }
     if (std::all_of(each_.begin(), each_.end(), [&](uint32_t l) { return l == layout; })) {
@@ -239,6 +231,48 @@ Twin::~Twin() {
 struct TwinMaker {
     static Twin* make() { return new Twin(); }
 };
+
+namespace {
+
+// One texture of a twin, committed: taken from those made ahead
+// (texahead.cpp) or made here.
+HRESULT twin_committed(ID3D12Device* device, const ResourceDesc& d, Com<ID3D12Resource>& out) {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    const auto& plain = *reinterpret_cast<const D3D12_RESOURCE_DESC*>(&d);
+    auto make = [&] {
+        uint64_t room[2];
+        vicious_gpu_host_room(&plain, nullptr, 0, room);
+        return vicious_gpu_card_asked(room[0], [&] {
+            return device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &plain, D3D12_RESOURCE_STATES(0x8),
+                                                   nullptr, IID_PPV_ARGS(out.put()));
+        });
+    };
+    const D3D12_RESOURCE_DESC1 asked{plain.Dimension,        plain.Alignment, plain.Width,      plain.Height,
+                                     plain.DepthOrArraySize, plain.MipLevels, plain.Format,     plain.SampleDesc,
+                                     plain.Layout,           plain.Flags,     {}};
+    const texahead::Key key = texahead::key_of(asked, texahead::TWIN, nullptr, {});
+    HRESULT hr = S_OK;
+    const auto from = std::chrono::steady_clock::now();
+    auto ahead = texahead::take(key);
+    if (ahead) {
+        out = std::move(ahead->texture);
+    } else {
+        hr = make();
+        texahead::missed_took(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                                           std::chrono::steady_clock::now() - from)
+                                           .count()),
+                              asked);
+    }
+    // (It stays on the card as long as the depth it belongs to.)
+    if (SUCCEEDED(hr) && out) {
+        vicious_gpu_card_rank(out.get(), VICIOUS_GPU_CARD_DRAWN);
+        texahead::asked(key, asked, texahead::TWIN, std::nullopt, {}, ahead.has_value());
+    }
+    return hr;
+}
+
+}  // namespace
 
 // The colour twin for a texture described by `desc` whose host copy is
 // `depth`, if the title asks for depth and unordered access both and the
@@ -288,13 +322,10 @@ TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth) {
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     Com<ID3D12Resource> texture;
-    HRESULT made = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE,
-                                                   reinterpret_cast<const D3D12_RESOURCE_DESC*>(&d),
-                                                   D3D12_RESOURCE_STATES(UNORDERED_ACCESS), nullptr,
-                                                   IID_PPV_ARGS(texture.put()));
+    HRESULT made = twin_committed(device, d, texture);
     if (FAILED(made)) {
         logf(Level::Warn, RESOURCE_TARGET, "no colour twin for a depth texture error={} desc={}",
-             planes_error_text(made), resource_desc_text(d));
+             core::error_text(made), resource_desc_text(d));
         texture = Com<ID3D12Resource>();
     }
     if (!texture) {
@@ -328,13 +359,10 @@ TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth) {
     if (stencil) {
         d.format = desc.format >= 118 && desc.format <= 120 ? 53u : 39u;
         Com<ID3D12Resource> t;
-        HRESULT plane_made = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE,
-                                                             reinterpret_cast<const D3D12_RESOURCE_DESC*>(&d),
-                                                             D3D12_RESOURCE_STATES(UNORDERED_ACCESS), nullptr,
-                                                             IID_PPV_ARGS(t.put()));
+        HRESULT plane_made = twin_committed(device, d, t);
         if (FAILED(plane_made)) {
             logf(Level::Warn, RESOURCE_TARGET, "no twin for a depth plane error={} desc={}",
-                 planes_error_text(plane_made), resource_desc_text(d));
+                 core::error_text(plane_made), resource_desc_text(d));
             t = Com<ID3D12Resource>();
         }
         if (t) {
@@ -354,6 +382,57 @@ TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth) {
 }
 
 // ---- host textures for title textures ----
+
+std::optional<texahead::Made> resource_make_unpooled(const D3D12_RESOURCE_DESC1& desc1, uint32_t state,
+                                                     const D3D12_CLEAR_VALUE* clear_ptr,
+                                                     const std::vector<uint32_t>& casts) {
+    ID3D12Device10* device = host_device10();
+    if (!device) return std::nullopt;
+    std::vector<DXGI_FORMAT> formats;
+    formats.reserve(casts.size());
+    for (uint32_t f : casts) formats.push_back(DXGI_FORMAT(f));
+    const DXGI_FORMAT* listed = formats.empty() ? nullptr : formats.data();
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    if (state == texahead::TWIN) {
+        // As twin_committed makes one.
+        const D3D12_RESOURCE_DESC plain{desc1.Dimension,        desc1.Alignment, desc1.Width,  desc1.Height,
+                                        desc1.DepthOrArraySize, desc1.MipLevels, desc1.Format, desc1.SampleDesc,
+                                        desc1.Layout,           desc1.Flags};
+        Com<ID3D12Resource> twin;
+        const HRESULT hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &plain, D3D12_RESOURCE_STATES(0x8),
+                                                           nullptr, IID_PPV_ARGS(twin.put()));
+        if (FAILED(hr) || !twin) return std::nullopt;
+        return texahead::Made{std::move(twin), Com<ID3D12Heap>()};
+    }
+    constexpr D3D12_RESOURCE_FLAGS TARGETS = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    if (casts.empty() && (desc1.Flags & TARGETS) != 0 && target_heaps(device, desc1.Format)) {
+        uint64_t room[2];
+        if (vicious_gpu_host_room(&desc1, nullptr, 0, room) != 0) {
+            D3D12_HEAP_DESC hd{};
+            hd.SizeInBytes = room[0];
+            hd.Properties = heap;
+            hd.Alignment = room[1];
+            hd.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES;
+            Com<ID3D12Heap> own;
+            Com<ID3D12Resource> t;
+            HRESULT placed = device->CreateHeap(&hd, IID_PPV_ARGS(own.put()));
+            if (SUCCEEDED(placed)) {
+                placed = device->CreatePlacedResource2(own.get(), 0, &desc1, D3D12_BARRIER_LAYOUT(state), clear_ptr, 0,
+                                                       nullptr, IID_PPV_ARGS(t.put()));
+            }
+            if (SUCCEEDED(placed) && t && vicious_gpu_resource_pool_hold(t.get(), own.get()) != 0)
+                return texahead::Made{std::move(t), std::move(own)};
+        }
+        // Committed instead, as resource_host_texture does.
+    }
+    Com<ID3D12Resource> t;
+    const HRESULT committed =
+        device->CreateCommittedResource3(&heap, D3D12_HEAP_FLAG_NONE, &desc1, D3D12_BARRIER_LAYOUT(state), clear_ptr,
+                                         nullptr, uint32_t(formats.size()), listed, IID_PPV_ARGS(t.put()));
+    if (FAILED(committed) || !t) return std::nullopt;
+    return texahead::Made{std::move(t), Com<ID3D12Heap>()};
+}
 
 // A host texture like the title's: same description, in GPU memory, without
 // the console's layout and flags. With the formats outside its family it is
@@ -383,6 +462,13 @@ std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_ho
         std::memcpy(value.data(), clear, sizeof value);
         value[0] = resource_pc_format(value[0]);
         if (d.flags & (TARGET | UNORDERED)) value[0] = resource_target_format(value[0]);
+        // A depth texture's holds the depth and one byte of stencil; the title
+        // leaves whatever was there in the rest. Taken out, so that the same
+        // texture asked for again is known as the same (texahead).
+        if ((d.flags & DEPTH) != 0) {
+            value[2] &= 0xff;
+            value[3] = value[4] = 0;
+        }
         clear_value = value;
     }
     const auto* clear_ptr = clear_value ? reinterpret_cast<const D3D12_CLEAR_VALUE*>(clear_value->data()) : nullptr;
@@ -440,7 +526,7 @@ std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_ho
     Com<ID3D12Heap> own_heap;
     if (at != 0) {
         void* h = nullptr;
-        // (VICIOUS_ALIAS_CLEARABLE: placed in the pool, a texture with
+        // (Placed in the pool, a texture with
         // unordered access may be a render target too, as its member is.)
         D3D12_RESOURCE_DESC asked = plain;
         vicious_gpu_resource_pool_clearable(&asked);
@@ -485,16 +571,15 @@ std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_ho
         }
         constexpr D3D12_RESOURCE_FLAGS TARGETS =
             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-        if (with.empty() && (desc1.Flags & TARGETS) != 0 && target_heaps(device)) {
+        if (with.empty() && (desc1.Flags & TARGETS) != 0 && target_heaps(device, desc1.Format)) {
             VICIOUS_GPU_ZONE("host texture: a target's own heap");
-            D3D12_RESOURCE_ALLOCATION_INFO1 extra{};
-            const D3D12_RESOURCE_ALLOCATION_INFO info = device->GetResourceAllocationInfo2(0, 1, &desc1, &extra);
+            uint64_t room[2];
             HRESULT placed = E_FAIL;
-            if (info.SizeInBytes != 0 && info.SizeInBytes != UINT64_MAX) {
+            if (vicious_gpu_host_room(&desc1, nullptr, 0, room) != 0) {
                 D3D12_HEAP_DESC hd{};
-                hd.SizeInBytes = info.SizeInBytes;
+                hd.SizeInBytes = room[0];
                 hd.Properties = heap;
-                hd.Alignment = info.Alignment;
+                hd.Alignment = room[1];
                 hd.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES;
                 Com<ID3D12Heap> own;
                 Com<ID3D12Resource> t;
@@ -519,13 +604,30 @@ std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_ho
         }
         VICIOUS_GPU_ZONE("host texture: CreateCommittedResource3");
         Com<ID3D12Resource> t;
-        HRESULT committed = device->CreateCommittedResource3(&heap, D3D12_HEAP_FLAG_NONE, &desc1,
-                                                             D3D12_BARRIER_LAYOUT(state), clear_ptr, nullptr,
-                                                             uint32_t(formats.size()), listed, IID_PPV_ARGS(t.put()));
+        const HRESULT committed = vicious_gpu_card_asked(plain.Width * plain.Height, [&] {
+            return device->CreateCommittedResource3(&heap, D3D12_HEAP_FLAG_NONE, &desc1, D3D12_BARRIER_LAYOUT(state),
+                                                    clear_ptr, nullptr, uint32_t(formats.size()), listed,
+                                                    IID_PPV_ARGS(t.put()));
+        });
         if (FAILED(committed)) t = Com<ID3D12Resource>();
         return Making{committed, std::move(t)};
     };
-    Making made = make(casts);
+    // (texahead.cpp) One made ahead if the title asked
+    // for this description before; outside the alias pool only.
+    std::optional<texahead::Key> ahead;
+    if (!in_pool)
+        ahead = texahead::key_of(desc1, state, clear_value ? &*clear_value : nullptr, casts);
+    std::optional<texahead::Made> from_ahead = ahead ? texahead::take(*ahead) : std::nullopt;
+    const bool was_ahead = from_ahead.has_value();
+    const auto ahead_from = std::chrono::steady_clock::now();
+    Making made = was_ahead ? Making{S_OK, std::move(from_ahead->texture)} : make(casts);
+    if (was_ahead && from_ahead->own_heap) own_heap = std::move(from_ahead->own_heap);
+    if (ahead && !was_ahead)
+        texahead::missed_took(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                                           std::chrono::steady_clock::now() - ahead_from)
+                                           .count()),
+                              desc1);
+    if (ahead && made.ok()) texahead::asked(*ahead, desc1, state, clear_value, casts, was_ahead);
     if (!casts.empty() && !made.ok()) {
         formatviews_add(FormatCount::Failed, 1);
         static std::once_flag said;
@@ -542,20 +644,15 @@ std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_ho
     if (made.ok()) {
         // (One placed in the alias pool's heap is counted with the heap.)
         if (!pooled) committed_in_textures(heap, made.texture.get());
-        // VICIOUS_TEXTURE_RESIDENCY (cpp\gpu\memory\texheap.cpp): a committed
-        // texture the card only reads leaves the card before targets and depth.
-        constexpr uint32_t CARD_WRITES = 0x1 | 0x2 | 0x4;
-        if (!pooled && (d.flags & CARD_WRITES) == 0 && vicious_gpu_texheap_textures_low() != 0) {
-            ID3D12Pageable* pageable = made.texture.get();
-            const D3D12_RESIDENCY_PRIORITY low = D3D12_RESIDENCY_PRIORITY_LOW;
-            device->SetResidencyPriority(1, &pageable, &low);
-        }
-        if (!pooled && (d.flags & (TARGET | DEPTH)) != 0 && committed_targets_high()) {
-            // (A target in a heap of its own: the priority is the heap's.)
-            ID3D12Pageable* pageable =
-                own_heap ? static_cast<ID3D12Pageable*>(own_heap.get()) : static_cast<ID3D12Pageable*>(made.texture.get());
-            const D3D12_RESIDENCY_PRIORITY high = D3D12_RESIDENCY_PRIORITY_HIGH;
-            device->SetResidencyPriority(1, &pageable, &high);
+        // What a full card keeps longest (the alias pool's heaps have their own
+        // rank). A target in a heap of its own: the rank is the heap's.
+        if (!pooled) {
+            const uint32_t rank = (d.flags & (TARGET | DEPTH)) != 0 ? VICIOUS_GPU_CARD_DRAWN
+                                  : (d.flags & UNORDERED) != 0      ? VICIOUS_GPU_CARD_WRITTEN
+                                                                    : VICIOUS_GPU_CARD_READ;
+            vicious_gpu_card_rank(own_heap ? static_cast<ID3D12Pageable*>(own_heap.get())
+                                           : static_cast<ID3D12Pageable*>(made.texture.get()),
+                                  rank);
         }
         name(made.texture.get(), !casts.empty());
         note_texture(what, made.texture.get());

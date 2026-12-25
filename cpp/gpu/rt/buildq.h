@@ -94,11 +94,13 @@ bool building(uint64_t dest);
 // Whether title list `list` runs on the graphics queue (the others' builds
 // stay).
 bool on_graphics(size_t list);
+#ifdef VICIOUS_DIAGNOSTICS
 // A call of `jobs` recorded into title list `list` (`rehydrate`: a
 // rehydrate call), counted by kind; `moves` of them go to the compute queue.
 void counted(size_t list, std::span<const Job> jobs, bool rehydrate, size_t moves);
 // A trace was recorded into title list `list`: the open windows close.
 void trace_seen(size_t list);
+#endif
 // Whether the title's lists look at the pipeline bound for a trace.
 bool watching();
 // Whether a trace recorded into `host` (title list `list`'s current host
@@ -129,7 +131,9 @@ void boundary(ID3D12CommandQueue* queue, ID3D12Fence* fence, std::optional<uint6
 // A submission waited for at once carried launches or waits: the launches go
 // behind `value` of `fence`; its waits were not placed (counted).
 void sync_sent(ID3D12Fence* fence, uint64_t value, std::span<const vicious_gpu_buildq_boundary> boundaries);
-// The line, per frame (only with the switch set).
+#ifdef VICIOUS_DIAGNOSTICS
+// The line, per frame.
 void log(double frames);
+#endif
 
 }  // namespace vicious::gpu::rt::buildq

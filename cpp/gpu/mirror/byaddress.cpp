@@ -128,10 +128,6 @@ struct Mapped {
 std::atomic<uint64_t> given_back_{0};
 std::atomic<uint64_t> no_number_{0};
 
-// Copies let go because only this table still held them (Memory::orphans),
-// since the start, and their bytes.
-std::atomic<uint64_t> orphans_[2];
-
 // Per frame, what the lists of shaders that read title memory by address
 // asked of the refreshes (byaddr_ready): lists that looked over the numbered
 // copies, then copies and bytes brought up to date, and left out as idle.
@@ -142,25 +138,6 @@ constexpr size_t W_LISTS = 0, W_REFRESHED = 1, W_IDLE = 3;
 // Where the directory is: 0 not made yet, 1 the PC's memory, 2 the card's.
 std::atomic<uint8_t> directory_on_card_{0};
 #endif
-
-// Whether a numbered copy is let go: only this table holds it (holders 1) and
-// nothing named it for IDLE_FRAMES frames. Every table that hands a copy out
-// holds it (a title buffer's entry, the windows', the pieces', the fed heap),
-// and so does every list that reads or writes it until its reset: held by
-// none, its title buffer was released or replaced, no ask finds it again and
-// nothing brings it up to date. Its pages are emptied as for any number given
-// back, so a shader that still reaches one notes a fault and the page gets
-// the copy that answers for the memory now.
-bool orphaned(size_t holders, uint64_t used, uint64_t now) { return byaddr_orphaned(holders, used, now); }
-
-// Whether Memory::orphans runs: VICIOUS_MEMORY_ORPHANS=1, off unless set. A
-// shader that reaches such a copy's pages after it is let go reads zeros for
-// a frame where it read the copy's last contents, which no run in the world
-// has been checked for yet (#468).
-bool orphans_let_go() {
-    static const bool on = env("VICIOUS_MEMORY_ORPHANS") == "1";
-    return on;
-}
 
 void name(ID3D12Resource* buffer, const std::string& text) {
     vicious_gpu_name(buffer, text.data(), text.size());
@@ -209,7 +186,6 @@ public:
     std::optional<size_t> number();
     void give_back(size_t n) { take_back(n); }
     std::optional<Numbered> take_back(size_t n);
-    std::vector<ShadowRef> orphans();
     void take_faults();
     void name_address(uint64_t address) {
         (void)map(address);
@@ -297,7 +273,7 @@ std::optional<const char*> Memory::map(uint64_t address) {
     // anything: only memory the title has.
     if (refused.contains(page)) return "not the title's memory";
     // A piece's address is no memory of the process's (pieces.cpp).
-    if (!pieces_holds(start, PAGE) && !vicious_gpu_texture_committed(size_t(start), size_t(PAGE))) {
+    if (!pieces_holds(start) && !vicious_gpu_texture_committed(size_t(start), size_t(PAGE))) {
         refused.insert(page);
         return "not the title's memory";
     }
@@ -333,6 +309,7 @@ std::optional<const char*> Memory::map(uint64_t address) {
             return "no number left for another copy";
         }
         n = *got;
+        shadow_reached_by_address(shadow.get());
         handed++;
         by_shadow[key] = uint32_t(n);
         // Every page the copy holds whole, not only the one asked for: a
@@ -432,31 +409,6 @@ std::optional<Numbered> Memory::take_back(size_t n) {
     return c;
 }
 
-// Takes the numbers from the copies only this table still holds (orphaned)
-// and gives the copies to the caller, who lets them go with the table's lock
-// let go. A number was given back only for another copy once all COPIES were
-// out: until then the copy of a buffer the title released long ago stayed
-// here, with its host buffers, and no other holder was left to free it.
-std::vector<ShadowRef> Memory::orphans() {
-    std::vector<size_t> numbers;
-    for (size_t n = 0; n < copies.size(); n++)
-        if (copies[n] && orphaned(copies[n]->shadow->holders(), copies[n]->used, now)) numbers.push_back(n);
-    std::vector<ShadowRef> gone;
-    for (size_t n : numbers)
-        if (auto c = take_back(n)) gone.push_back(std::move(c->shadow));
-    if (!gone.empty()) {
-        // No number was handed out, but the view heaps' slots of these show
-        // the null view from their next look on (byaddr_ready): a slot keeps
-        // the buffer it views.
-        handed++;
-        orphans_[0].fetch_add(gone.size(), RELAXED);
-        uint64_t bytes = 0;
-        for (const ShadowRef& s : gone) bytes += s->len;
-        orphans_[1].fetch_add(bytes, RELAXED);
-    }
-    return gone;
-}
-
 // The pages shaders found empty since the last frame: each gets its copy now.
 void Memory::take_faults() {
     std::vector<uint32_t> pages;
@@ -486,9 +438,9 @@ void Memory::take_faults() {
 
 // For the memory line (shadow_memory_line): the copies numbered now and their
 // bytes, of them those nothing named in the last IDLE_FRAMES frames and their
-// bytes, and the orphans let go so far and their bytes.
-std::array<uint64_t, 6> byaddr_held() {
-    std::array<uint64_t, 6> out{};
+// bytes.
+std::array<uint64_t, 4> byaddr_held() {
+    std::array<uint64_t, 4> out{};
     {
         std::lock_guard g(memory_lock_);
         if (memory_) {
@@ -505,8 +457,6 @@ std::array<uint64_t, 6> byaddr_held() {
             }
         }
     }
-    out[4] = orphans_[0].load(RELAXED);
-    out[5] = orphans_[1].load(RELAXED);
     return out;
 }
 
@@ -518,15 +468,6 @@ std::array<uint64_t, 6> byaddr_held() {
 // then dropped.
 bool byaddr_ready(const void* list, const void* heap, std::span<const uint64_t> addresses,
                   std::span<const uint32_t> constants, bool writes, vicious_gpu_byaddr_ready_out& out) {
-    // Let go after the table's lock, once no submission running now may still
-    // read them (shadow_retire).
-    std::vector<ShadowRef> let_go;
-    struct LetGo {
-        std::vector<ShadowRef>& gone;
-        ~LetGo() {
-            for (ShadowRef& s : gone) shadow_retire(std::move(s));
-        }
-    } letting{let_go};
     std::lock_guard guard(memory_lock_);
     if (!memory_) memory_ = Memory::make();
     if (!memory_) return false;
@@ -537,10 +478,6 @@ bool byaddr_ready(const void* list, const void* heap, std::span<const uint64_t> 
         m.frame = frame;
         m.refused.clear();
         m.take_faults();
-        if (orphans_let_go()) {
-            auto gone = m.orphans();
-            for (ShadowRef& s : gone) let_go.push_back(std::move(s));
-        }
     }
     for (uint64_t address : addresses) m.name_address(address);
     // A title address in two constants (low dword, then bits 32 to 39), or in
@@ -628,9 +565,7 @@ bool byaddr_ready(const void* list, const void* heap, std::span<const uint64_t> 
             Shadow* s = c->shadow.get();
             if (look.each == 2) {
                 count(W_REFRESHED, len);
-                const void* arc = shadow_arc(s);
-                vicious_gpu_shadow_refresh(s, arc, list, start, len, uint32_t(Who::RtWhole), UINT64_MAX);
-                shadow_arc_drop(arc);
+                vicious_gpu_shadow_refresh(s, list, start, len, uint32_t(Who::RtWhole), UINT64_MAX);
             } else if (s->uploaded) {
                 // A buffer object the title made for the CPU to write and the
                 // GPU to read: that a program storing by address could reach
@@ -638,9 +573,7 @@ bool byaddr_ready(const void* list, const void* heap, std::span<const uint64_t> 
                 // (counted).
                 vicious_gpu_bufobj_directory_declared();
             } else {
-                const void* arc = shadow_arc(s);
-                vicious_gpu_shadow_gpu_writes(s, arc, list, start, len);
-                shadow_arc_drop(arc);
+                vicious_gpu_shadow_gpu_writes(s, list, start, len);
             }
         }
     }

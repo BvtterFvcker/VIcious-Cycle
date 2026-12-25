@@ -417,7 +417,7 @@ void Lower::bvh(const ir::Inst& inst, size_t b, size_t i) {
         const auto d = descriptors.find({site, false});
         if (d == descriptors.end() || !d->second) throw Refused{"an untracked ray-tracing structure"};
         const resource::Source* src = d->second;
-        const V handle = this->handle(site, *src, false, {11, 0});
+        const V handle = this->handle(*src, false, {11, 0});
         // (pointer >> 3) << 6 from the buffer's start.
         const V kind_bits = s.m.i32(~7u);
         const V k3 = s.m.i32(3);

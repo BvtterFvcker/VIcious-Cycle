@@ -1,8 +1,5 @@
-// `VICIOUS_CARD_FRAME_MS=report`: the card's time per game frame from two
-// timestamps a list (its first marked work and its close): the span of the
-// frame's graphics lists, the time the card was busy in it, the gap before
-// it, the compute queue's time. Frame CSV columns and a line every 5 s; no
-// change of behaviour.
+// The card's busy time a game frame, from two timestamps a list (its first
+// marked work and its close), for dynamic resolution (dynres.cpp).
 //
 // The slow-frame lines (Hydrogen phase 6.16i; default on, VICIOUS_LONG_FRAMES=0
 // off): each present gives its time since the one before and the host's own
@@ -31,119 +28,24 @@ namespace vicious::gpu::memory {
 namespace {
 
 constexpr std::string_view TARGET = "vicious_gpu::cardmem::frametime";
-constexpr size_t GRAPHICS = 0, COMPUTE = 1;
-constexpr size_t BACKLOG = 16;
+constexpr size_t GRAPHICS = 0;
 
-struct Open {
-    std::vector<std::pair<uint64_t, uint64_t>> spans;
-    uint64_t compute = 0;
-    uint32_t lists = 0;
-};
-
-struct Done {
-    uint64_t frame;
-    float span, busy, gap, compute;
-    uint32_t lists;
-};
-
+// The graphics lists of a frame landed so far: start and end, in ticks.
 struct State {
-    std::map<uint64_t, Open> open;
-    uint64_t prev_end = 0;
+    std::map<uint64_t, std::vector<std::pair<uint64_t, uint64_t>>> open;
     uint64_t last_final = 0;
-    std::deque<Done> done;
-    std::vector<Done> window;
 };
 
 std::mutex g_lock;
 State g_state;
-std::atomic<uint64_t> g_late{0}, g_unwritten{0}, g_lists{0};
 
-double hz(size_t queue) {
-    static std::once_flag once[2];
-    static double value[2];
-    size_t q = queue == GRAPHICS ? 0 : 1;
-    std::call_once(once[q], [&] {
+double ms_a_tick() {
+    static const double value = [] {
         uint64_t now = 0, h = 0;
-        value[q] = vicious_gpu_queue_clock(queue, &now, &h) ? double(h) : 0.0;
-    });
-    return value[q];
-}
-
-void line(bool exit) {
-    std::vector<Done> w;
-    {
-        std::lock_guard hold(g_lock);
-        w.swap(g_state.window);
-    }
-    if (w.empty()) {
-        logf(Level::Info, TARGET, "card frame time (VICIOUS_CARD_FRAME_MS){}: no frame final; lists landed {}, late {}",
-             exit ? " at exit" : "", g_lists.load(std::memory_order_relaxed), g_late.load(std::memory_order_relaxed));
-        return;
-    }
-    auto median = [&](auto f) {
-        std::vector<float> v;
-        for (auto& d : w) {
-            float x = f(d);
-            if (std::isfinite(x)) v.push_back(x);
-        }
-        std::sort(v.begin(), v.end());
-        auto at = [&](double q) {
-            size_t i = size_t(std::lround(double(std::max<size_t>(v.size(), 1) - 1) * q));
-            return i < v.size() ? v[i] : NAN;
-        };
-        return std::pair{at(0.5), at(0.99)};
-    };
-    auto span = median([](const Done& d) { return d.span; });
-    auto busy = median([](const Done& d) { return d.busy; });
-    auto idle = median([](const Done& d) { return d.span - d.busy; });
-    auto gap = median([](const Done& d) { return d.gap; });
-    auto compute = median([](const Done& d) { return d.compute; });
-    auto lists = median([](const Done& d) { return float(d.lists); });
-    logf(Level::Info, TARGET,
-         "card frame time (VICIOUS_CARD_FRAME_MS){}: {} frames final; median (99th) card frame {:.2f} ({:.2f}) ms, busy "
-         "{:.2f} ({:.2f}), idle inside the frame {:.2f} ({:.2f}), gap before the frame {:.2f} ({:.2f}), compute queue "
-         "{:.2f} ({:.2f}); lists with timestamps a frame {:.0f}; since the start: lists landed {}, landed after their "
-         "frame was final {}, final frames no row carried {}",
-         exit ? " at exit, the last window" : "", w.size(), span.first, span.second, busy.first, busy.second, idle.first,
-         idle.second, gap.first, gap.second, compute.first, compute.second, lists.first,
-         g_lists.load(std::memory_order_relaxed), g_late.load(std::memory_order_relaxed),
-         g_unwritten.load(std::memory_order_relaxed));
-}
-
-void line_exit() { line(true); }
-void every() {
-    for (;;) {
-        Sleep(5000);
-        line(false);
-    }
-}
-
-}  // namespace
-
-bool frametime_on() {
-    static const bool on = [] {
-        std::string text = env("VICIOUS_CARD_FRAME_MS");
-        while (!text.empty() && isspace(uint8_t(text.back()))) text.pop_back();
-        while (!text.empty() && isspace(uint8_t(text.front()))) text.erase(text.begin());
-        for (auto& ch : text) ch = char(tolower(uint8_t(ch)));
-        if (text.empty() || text == "0" || text == "off") return false;
-        if (text != "report") {
-            logf(Level::Warn, TARGET, "VICIOUS_CARD_FRAME_MS: \"{}\" is not report; off", text);
-            return false;
-        }
-        log(Level::Info, TARGET,
-            "VICIOUS_CARD_FRAME_MS=report: the card's time per game frame from two timestamps a list (first marked "
-            "work, close), frame CSV columns card_frame_ms,card_busy_ms,card_idle_ms,card_gap_ms,card_compute_ms,"
-            "card_lists,card_frame_lag after the last ones, an INFO line every 5 s; no change of behaviour");
-        on_exit(line_exit);
-        if (!spawn("vicious-cardframe-report", every))
-            log(Level::Warn, TARGET, "VICIOUS_CARD_FRAME_MS: the report thread was not started (line at exit only)");
-        return true;
+        return vicious_gpu_queue_clock(GRAPHICS, &now, &h) && h != 0 ? 1e3 / double(h) : 1e3;
     }();
-    return on;
+    return value;
 }
-
-namespace {
 
 constexpr uint32_t LONG_LINES = 8;
 constexpr uint64_t SPREAD_MS = 5'000;
@@ -174,7 +76,7 @@ struct Spread {
     uint64_t minute_since = 0;
     std::vector<uint32_t> minute;
     uint64_t minute_slow = 0, minute_held_us = 0, minute_sim_us = 0;
-    uint64_t minute_ticks[3] = {};
+    uint64_t minute_ticks[4] = {};
 };
 
 std::mutex g_spread_lock;
@@ -232,7 +134,7 @@ void spread_line(Spread& s, uint64_t now, uint32_t cap) {
 }
 
 void minute_line(Spread& s, uint64_t now, uint32_t cap) {
-    uint64_t ticks[3] = {};
+    uint64_t ticks[4] = {};
     framecap_ticks(ticks);
     if (!s.minute.empty()) {
         std::vector<uint32_t> v = s.minute;
@@ -242,21 +144,21 @@ void minute_line(Spread& s, uint64_t now, uint32_t cap) {
         const double avg_ms = double(total) / double(v.size()) / 1e3;
         const double p99 = at_share(v, 0.99), p999 = at_share(v, 0.999);
         const uint64_t all = ticks[0] - s.minute_ticks[0], held = ticks[1] - s.minute_ticks[1],
-                       late = ticks[2] - s.minute_ticks[2];
+                       late = ticks[2] - s.minute_ticks[2], evened = ticks[3] - s.minute_ticks[3];
         logf(Level::Info, TARGET,
              "frame pacing over the last {:.1f} s: {} frames, average {:.1f} fps ({:.1f} ms), 1% low {:.1f} fps (99th "
              "percentile {:.1f} ms), 0.1% low {:.1f} fps ({:.1f} ms), slow frames {}; frame cap {}: {} of {} game ticks "
-             "held to their slot, {:.1f} ms each on average, {} a whole slot late; the title's simulation {:.1f} ms a "
-             "tick on average",
+             "held to their slot, {:.1f} ms each on average, {} a whole slot late, {} late less than a slot started "
+             "again; the title's simulation {:.1f} ms a tick on average",
              double(now - s.minute_since) / 1e3, v.size(), fps_of(avg_ms), avg_ms, fps_of(p99), p99, fps_of(p999),
              p999, s.minute_slow, cap != 0 ? std::format("{} fps", cap) : std::string("off"), held, all,
-             held != 0 ? double(s.minute_held_us) / double(held) / 1e3 : 0.0, late,
+             held != 0 ? double(s.minute_held_us) / double(held) / 1e3 : 0.0, late, evened,
              all != 0 ? double(s.minute_sim_us) / double(all) / 1e3 : 0.0);
     }
     s.minute_since = now;
     s.minute.clear();
     s.minute_slow = s.minute_held_us = s.minute_sim_us = 0;
-    std::copy(ticks, ticks + 3, s.minute_ticks);
+    std::copy(ticks, ticks + 4, s.minute_ticks);
 }
 
 }  // namespace
@@ -341,37 +243,20 @@ void frametime_present(uint64_t interval_us, const uint64_t* sums) {
 }
 
 void frametime_landed(size_t queue, uint64_t frame, uint64_t start, uint64_t end) {
-    if (end < start || frame == 0) return;
-    g_lists.fetch_add(1, std::memory_order_relaxed);
+    if (queue != GRAPHICS || end < start || frame == 0) return;
     std::lock_guard hold(g_lock);
     State& s = g_state;
-    if (frame <= s.last_final) {
-        g_late.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-    bool graphics = queue == GRAPHICS;
-    Open& o = s.open[frame];
-    o.lists += 1;
-    if (graphics)
-        o.spans.emplace_back(start, end);
-    else
-        o.compute += end - start;
-    if (!graphics) return;
-    double ms = 1e3 / std::max(hz(GRAPHICS), 1.0);
-    double ms_compute = 1e3 / std::max(hz(COMPUTE), 1.0);
-    while (!s.open.empty() && s.open.begin()->first < frame) {
-        uint64_t f = s.open.begin()->first;
-        Open done = std::move(s.open.begin()->second);
+    if (frame <= s.last_final) return;
+    s.open[frame].emplace_back(start, end);
+    // A frame is final once a list of a later one landed.
+    while (s.open.begin()->first < frame) {
+        auto spans = std::move(s.open.begin()->second);
+        s.last_final = s.open.begin()->first;
         s.open.erase(s.open.begin());
-        s.last_final = f;
-        if (done.spans.empty()) continue;
-        std::sort(done.spans.begin(), done.spans.end());
-        uint64_t first = done.spans[0].first, last = first;
-        for (auto& x : done.spans) last = std::max(last, x.second);
+        std::sort(spans.begin(), spans.end());
         uint64_t busy = 0;
-        auto [at, to] = done.spans[0];
-        for (size_t i = 1; i < done.spans.size(); i++) {
-            auto [a, b] = done.spans[i];
+        auto [at, to] = spans[0];
+        for (const auto& [a, b] : spans) {
             if (a > to) {
                 busy += to - at;
                 at = a;
@@ -381,21 +266,8 @@ void frametime_landed(size_t queue, uint64_t frame, uint64_t start, uint64_t end
             }
         }
         busy += to - at;
-        double gap = s.prev_end == 0 ? NAN : (double(first) - double(s.prev_end)) * ms;
-        s.prev_end = last;
-        Done d{f, float(double(last - first) * ms), float(double(busy) * ms), float(gap),
-               float(double(done.compute) * ms_compute), done.lists};
-        // (dynres.cpp takes the card's time a frame; it takes no lock of here)
-        dynres_card(d.busy);
-        // Without VICIOUS_CARD_FRAME_MS the frame goes no further (only
-        // dynamic resolution asked for the stamps).
-        if (!frametime_on()) continue;
-        if (s.done.size() >= BACKLOG) {
-            s.done.pop_front();
-            g_unwritten.fetch_add(1, std::memory_order_relaxed);
-        }
-        s.done.push_back(d);
-        s.window.push_back(d);
+        // (dynres.cpp takes no lock of here)
+        dynres_card(float(double(busy) * ms_a_tick()));
     }
 }
 
@@ -405,37 +277,8 @@ using namespace vicious::gpu::memory;
 
 extern "C" {
 
-int32_t vicious_gpu_frametime_on(void) { return frametime_on() ? 1 : 0; }
-
-// The frame CSV's columns this adds, after all before.
-const char* vicious_gpu_frametime_header(void) {
-    return ",card_frame_ms,card_busy_ms,card_idle_ms,card_gap_ms,card_compute_ms,card_lists,card_frame_lag";
-}
-
-// Each present (the host's `frame`): the long-frame lines.
 void vicious_gpu_frametime_present(uint64_t interval_us, const uint64_t sums[4]) {
     frametime_present(interval_us, sums);
-}
-
-int32_t vicious_gpu_frametime_columns(float out[7]) {
-    if (!frametime_on()) return 0;
-    std::optional<Done> d;
-    {
-        std::lock_guard hold(g_lock);
-        if (!g_state.done.empty()) {
-            d = g_state.done.front();
-            g_state.done.pop_front();
-        }
-    }
-    if (!d) {
-        for (int i = 0; i < 7; i++) out[i] = NAN;
-        return 1;
-    }
-    uint64_t now = frame_now();
-    float values[7] = {d->span, d->busy, d->span - d->busy, d->gap, d->compute, float(d->lists),
-                       float(now > d->frame ? now - d->frame : 0)};
-    std::copy(values, values + 7, out);
-    return 1;
 }
 
 }  // extern "C"

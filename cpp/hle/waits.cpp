@@ -14,15 +14,20 @@
 // object, and each SetEvent / ReleaseSemaphore notes its thread (the call
 // times' wait lines).
 //
-// VICIOUS_WAIT_SPIN_US=<us> (0 to 200; unset: 50 on CPUs with 12 or more
-// logical threads, 0 below): the title's non-alertable single-object waits
-// with a timeout poll the object for that long before they block, so a wake
+// With VICIOUS_FREEZE_LOOK each wait and each signal is kept for the long
+// frame look (waitchain.h).
+//
+// On CPUs with 12 or more logical threads the title's non-alertable single-object waits
+// with a timeout poll the object for 50 us before they block, so a wake
 // that comes within it skips the trip through the scheduler. Polls start 1 us
 // apart and double to 16 us apart. A poll that finds the object signalled
 // takes it as the wait would (an auto-reset event is reset): that result is
 // the caller's. Only a timeout is polled again, and the blocking wait that
 // follows still sees an object signalled after the last poll. Alertable waits
-// are passed straight on.
+// are passed straight on. Between two polls the thread rests in the
+// processor's own timed wait where it has one (AMD's mwaitx, Intel's tpause;
+// pauses on processors with neither), so the other thread of its core has the
+// core to itself meanwhile and the core draws less.
 #include <windows.h>
 
 #include <intrin.h>
@@ -40,6 +45,7 @@
 #include "hle/registry.h"
 #include "hle/runtime.h"
 #include "hle/gpuside.h"
+#include "hle/waitchain.h"
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -114,6 +120,14 @@ auto counted(uintptr_t caller, uint32_t kind, F wait) {
 // they are on): `object_of` names the object from the wait's result.
 template <class F, class O>
 DWORD timed_wait(F wait, O object_of) {
+    if (waitchain::on()) {
+        const double began = waitchain::now_ms();
+        const DWORD result = wait();
+        const DWORD error = GetLastError();
+        waitchain::waited(object_of(result), began, result != WAIT_TIMEOUT && result != WAIT_FAILED);
+        SetLastError(error);
+        return result;
+    }
     if (!vicious::core::calltimes::on()) return wait();
     const auto began = std::chrono::steady_clock::now();
     const DWORD result = wait();
@@ -123,42 +137,81 @@ DWORD timed_wait(F wait, O object_of) {
     return result;
 }
 
-// VICIOUS_WAIT_SPIN_US: the window, read once.
-constexpr uint32_t MAX_WAIT_SPIN_US = 200;
+// The window.
 constexpr uint32_t AUTO_WAIT_SPIN_US = 50;
 constexpr unsigned AUTO_WAIT_SPIN_THREADS = 12;
 constexpr uint64_t WAIT_POLL_INITIAL_US = 1;
 constexpr uint64_t WAIT_POLL_MAX_US = 16;
+// The processor's own timed waits.
+enum class Rest { Pause, Mwaitx, Tpause };
+Rest rest_kind() {
+    static const Rest kind = [] {
+        int r[4] = {};
+        __cpuid(r, int(0x80000000));
+        if (unsigned(r[0]) >= 0x80000001u) {
+            __cpuid(r, int(0x80000001));
+            if (r[2] & (1 << 29)) return Rest::Mwaitx;
+        }
+        __cpuid(r, 0);
+        if (r[0] >= 7) {
+            __cpuidex(r, 7, 0);
+            if (r[2] & (1 << 5)) return Rest::Tpause;
+        }
+        return Rest::Pause;
+    }();
+    return kind;
+}
+
+// Rests for `ticks` of the time stamp counter at most.
+void rest(Rest kind, uint32_t ticks) {
+    if (kind == Rest::Mwaitx) {
+        // A line of this thread's own, which nobody writes: only the timer
+        // ends the wait. The hint keeps the core out of its sleep states.
+        alignas(64) const char line[64] = {};
+        _mm_monitorx(line, 0, 0);
+        _mm_mwaitx(2, 0xF0, ticks);
+    } else {
+        _tpause(1, __rdtsc() + ticks);
+    }
+}
+
 // Pauses between clock reads while spinning.
 constexpr uint32_t WAIT_SPIN_BATCH = 16;
 
 struct Spin {
     uint32_t us = 0;
     int64_t ticks_per_us = 1;
+    // How the thread rests between polls.
+    Rest rest = Rest::Pause;
+    // The time stamp counter's ticks in a tick of the clock.
+    double tsc = 1.0;
 };
 
 const Spin& wait_spin() {
     static const Spin s = [] {
         Spin out;
         const unsigned logical = std::thread::hardware_concurrency();
-        const uint32_t dflt = logical >= AUTO_WAIT_SPIN_THREADS ? AUTO_WAIT_SPIN_US : 0;
-        const auto raw = env_trimmed("VICIOUS_WAIT_SPIN_US");
-        if (!raw || raw->empty()) {
-            out.us = dflt;
-        } else if (const auto v = parse_unsigned(*raw)) {
-            out.us = uint32_t(std::min<uint64_t>(*v, MAX_WAIT_SPIN_US));
-            if (*v > MAX_WAIT_SPIN_US)
-                log(Level::Warn, "waits", "VICIOUS_WAIT_SPIN_US=" + *raw + " is over 200; 200 used");
-        } else {
-            log(Level::Warn, "waits", "VICIOUS_WAIT_SPIN_US=" + *raw + " is not a number; waits not polled");
-        }
+        out.us = logical >= AUTO_WAIT_SPIN_THREADS ? AUTO_WAIT_SPIN_US : 0;
         LARGE_INTEGER f;
         QueryPerformanceFrequency(&f);
         out.ticks_per_us = std::max<int64_t>(1, f.QuadPart / 1'000'000);
+        out.rest = out.us != 0 ? rest_kind() : Rest::Pause;
+        if (out.rest != Rest::Pause) {
+            // Both counters over a millisecond.
+            LARGE_INTEGER a, b;
+            QueryPerformanceCounter(&a);
+            const uint64_t from = __rdtsc();
+            do {
+                YieldProcessor();
+                QueryPerformanceCounter(&b);
+            } while (b.QuadPart - a.QuadPart < f.QuadPart / 1000);
+            out.tsc = double(__rdtsc() - from) / double(b.QuadPart - a.QuadPart);
+        }
         log(Level::Info, "waits",
             std::format("title waits: non-alertable single-object waits poll for {} us before they block "
-                        "(VICIOUS_WAIT_SPIN_US; 0 turns it off) logical_threads={} auto={}",
-                        out.us, logical, !raw || raw->empty()));
+                        "logical_threads={}; between polls the thread rests by {}",
+                        out.us, logical,
+                        out.rest == Rest::Mwaitx ? "mwaitx" : out.rest == Rest::Tpause ? "tpause" : "pauses"));
         return out;
     }();
     return s;
@@ -188,6 +241,10 @@ DWORD wait_with_spin(DWORD ms, W wait) {
         if (now >= deadline) break;
         const int64_t next = std::min(deadline, now + int64_t(poll_us) * s.ticks_per_us);
         poll_us = std::min(poll_us << 1, WAIT_POLL_MAX_US);
+        if (s.rest != Rest::Pause) {
+            rest(s.rest, uint32_t(double(next - now) * s.tsc));
+            continue;
+        }
         do {
             for (uint32_t k = 0; k < WAIT_SPIN_BATCH; k++) YieldProcessor();
         } while (ticks_now() < next);
@@ -258,7 +315,6 @@ DWORD WINAPI wait_for_multiple_objects(DWORD count, const HANDLE* handles, BOOL 
 }
 
 void WINAPI enter_critical_section(CRITICAL_SECTION* section) {
-    if (!waits_counted() && !stalls_on()) return EnterCriticalSection(section);
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     // A free section is taken at once, untimed.
     if (TryEnterCriticalSection(section)) return;
@@ -270,7 +326,6 @@ void WINAPI enter_critical_section(CRITICAL_SECTION* section) {
 }
 
 void WINAPI acquire_srw_lock_exclusive(SRWLOCK* lock) {
-    if (!waits_counted() && !stalls_on()) return AcquireSRWLockExclusive(lock);
     const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
     // A free lock is taken at once, untimed.
     if (TryAcquireSRWLockExclusive(lock)) return;
@@ -284,12 +339,14 @@ void WINAPI acquire_srw_lock_exclusive(SRWLOCK* lock) {
 // With VICIOUS_STALL_STACKS the last signaller of each object is kept for
 // the stall report.
 BOOL WINAPI set_event(HANDLE handle) {
+    if (waitchain::on()) waitchain::signalled(reinterpret_cast<uintptr_t>(handle));
     if (stalls_on()) gpu::signalled(reinterpret_cast<uintptr_t>(handle), reinterpret_cast<uintptr_t>(_ReturnAddress()));
     vicious::core::calltimes::signalled(reinterpret_cast<uintptr_t>(handle), vicious::core::calltimes::Signal::TitleSet);
     return SetEvent(handle);
 }
 
 BOOL WINAPI release_semaphore(HANDLE handle, LONG count, LONG* previous) {
+    if (waitchain::on()) waitchain::signalled(reinterpret_cast<uintptr_t>(handle));
     if (stalls_on()) gpu::signalled(reinterpret_cast<uintptr_t>(handle), reinterpret_cast<uintptr_t>(_ReturnAddress()));
     vicious::core::calltimes::signalled(reinterpret_cast<uintptr_t>(handle),
                                         vicious::core::calltimes::Signal::TitleRelease);
@@ -307,8 +364,10 @@ const Module& waits_module() {
             exported("WaitForSingleObject", wait_for_single_object),
             exported("WaitForSingleObjectEx", wait_for_single_object_ex),
             exported("WaitForMultipleObjects", wait_for_multiple_objects),
-            exported("EnterCriticalSection", enter_critical_section),
-            exported("AcquireSRWLockExclusive", acquire_srw_lock_exclusive),
+            // Unmeasured, the title's locks are the host's own functions with nothing of ours in between.
+            exported("EnterCriticalSection", switches() != 0 ? enter_critical_section : &::EnterCriticalSection),
+            exported("AcquireSRWLockExclusive",
+                     switches() != 0 ? acquire_srw_lock_exclusive : &::AcquireSRWLockExclusive),
             exported("SetEvent", set_event),
             exported("ReleaseSemaphore", release_semaphore),
         },

@@ -9,11 +9,16 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <thread>
 
 #include "bridge/core.h"
+#include "core/paths.h"
 #include "core/steps.h"
+#include "core/text.h"
 
 namespace vicious::gpu::host {
 
@@ -231,12 +236,21 @@ void record_twin_copy(ID3D12GraphicsCommandList* list, const resource::HostTextu
         if (whole) {
             list->CopyResource(to, from);
         } else if (sub[1] == 0) {
+            if (sub[0] >= uint64_t(mips) * slices) return;
             const auto dst = subresource(to, sub[0]);
             const auto src = subresource(from, sub[0]);
             list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
         } else {
-            for (uint32_t slice = sub[2]; slice < std::min(sub[2] + sub[3], slices); slice++) {
-                for (uint32_t mip = sub[0]; mip < std::min(sub[0] + sub[1], mips); mip++) {
+            const uint32_t last_slice = resource::range_end(sub[2], sub[3], slices),
+                           last_mip = resource::range_end(sub[0], sub[1], mips);
+            if ((sub[2] && sub[3] == UINT32_MAX) || (sub[0] && sub[1] == UINT32_MAX)) {
+                static std::atomic<uint64_t> open{0};
+                const uint64_t n = open.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (std::has_single_bit(n))
+                    logf(Level::Info, TARGET, "barriers: ranges of all that remain behind the first level or slice count={}", n);
+            }
+            for (uint32_t slice = sub[2]; slice < last_slice; slice++) {
+                for (uint32_t mip = sub[0]; mip < last_mip; mip++) {
                     const uint32_t index = mip + slice * mips;
                     const auto dst = subresource(to, index);
                     const auto src = subresource(from, index);
@@ -295,17 +309,7 @@ namespace {
 constexpr wchar_t DRED_NEXT[] = L"dred-next-session.txt";
 
 // Whether a switch's value is 0 (spaces left out).
-bool says_zero(std::string v) {
-    std::erase_if(v, [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; });
-    return v == "0";
-}
-
-std::filesystem::path data_folder() {
-    char buf[1024];
-    const size_t n = vicious_core_dir(2, buf, sizeof buf);
-    if (n == 0 || n > sizeof buf) return {};
-    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(buf), n));
-}
+bool says_zero(std::string_view v) { return core::trimmed(v) == "0"; }
 
 // VICIOUS_DRED_AFTER_LOSS: a lost card turns DRED on for the next session,
 // which runs slower with it. The diagnostics build: on unless 0; the release
@@ -328,7 +332,7 @@ bool dred_on() {
     static const bool on = [] {
         if (env_set("VICIOUS_D3D12_DRED")) return !says_zero(env("VICIOUS_D3D12_DRED"));
         if (!after_loss_on()) return false;
-        const std::filesystem::path dir = data_folder();
+        const std::filesystem::path dir = core::data_folder().value_or(std::filesystem::path());
         if (dir.empty()) return false;
         std::error_code ec;
         if (!std::filesystem::remove(dir / DRED_NEXT, ec) || ec) return false;
@@ -344,7 +348,7 @@ void leave_dred_mark() {
     if (!after_loss_on() || env_set("VICIOUS_D3D12_DRED")) return;
     static std::atomic<bool> left{false};
     if (left.exchange(true)) return;
-    const std::filesystem::path dir = data_folder();
+    const std::filesystem::path dir = core::data_folder().value_or(std::filesystem::path());
     if (dir.empty()) return;
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
@@ -355,10 +359,6 @@ void leave_dred_mark() {
     else
         logf(Level::Info, TARGET, "device removal: the next session runs with DRED on, once");
 }
-
-std::atomic<uint64_t> MESH_GROUPS[2] = {};
-std::atomic<uint64_t> BUDGET_SPENT[2] = {};
-std::atomic<uint64_t> CLAMP_NOTES[2] = {};
 
 #ifdef VICIOUS_DIAGNOSTICS
 bool timing() {
@@ -450,6 +450,8 @@ namespace {
 
 // Scratch chunks no list holds.
 Locked<Spare<Chunk>> SPARE;
+// Those of them that are a list's first (SCRATCH_FIRST).
+std::atomic<int64_t> SPARE_FIRSTS{0};
 
 }  // namespace
 
@@ -473,10 +475,12 @@ std::atomic<uint64_t> SCRATCH_TRIM_MS{0};
 
 // The newest version's 8 GB work: bind memory kept spare is card memory
 // doing nothing, and a card Windows gives under 10 GiB has none to spare.
-// There at most 32 MiB of list scratch and of list constants are kept spare
-// (elsewhere 128 MiB, and every slab), spares no list took for two of the
-// 5-second lines are let go, and a list's indirect arguments go once it
-// recorded no indirect execution for as long (hostlist.cpp).
+// There at most 32 MiB of list constants are kept spare (elsewhere every
+// slab), and as much of their indirect arguments, and those no list took for
+// two of the 5-second lines are let go (hostlist.cpp). List scratch is kept up to the same most as on any
+// card (SPARE_MOST) and longer (SCRATCH_COLD_MS): its lists come back a
+// frame's worth at a time, and a busy street right after a quiet one takes
+// what the quiet one left.
 bool bind_tight() {
     const int8_t known = TIGHT.load(std::memory_order_relaxed);
     if (known >= 0) return known == 1;
@@ -497,13 +501,248 @@ bool bind_tight() {
 
 uint64_t bind_spare_most(uint64_t usual) { return bind_tight() ? std::min<uint64_t>(usual, 32ull << 20) : usual; }
 
+namespace {
+
+// 32 MiB of full-size scratch chunks kept made ahead by a thread of its own, so
+// a list that needs one takes a kept one instead of making a card-mapped
+// buffer on its recording thread (one can take long to make). On a card Windows
+// gives under 10 GiB the full-size spares up to that figure are not let go as
+// unused (the thread would only make them again).
+constexpr uint64_t SCRATCH_AHEAD = 32ull << 20;
+
+// The most scratch kept while no list holds it is SPARE_MOST. A frame's lists
+// give their chunks back together and the next frame's take as many: with less
+// kept than that (32 MiB: some 150 chunks a second in a busy scene) the rest is
+// let go and made again by the recording threads while they record, 2 to 25 ms
+// each in the driver. What no list takes for SCRATCH_COLD_MS goes on a card
+// Windows gives under 10 GiB.
+
+// Chunks since the last 5-second line: made while lists recorded, the time
+// that took, let go past the most; and the most alive at once.
+std::atomic<uint64_t> SCRATCH_MADE{0};
+std::atomic<uint64_t> SCRATCH_MADE_US{0};
+std::atomic<uint64_t> SCRATCH_LET_GO{0};
+std::atomic<uint64_t> SCRATCH_PEAK{0};
+
+// How long a spare chunk no list takes is kept: for good with room on the
+// card, SCRATCH_COLD_MS where Windows gives under 10 GiB of it, and
+// BIND_COLD_MS while the card is over what it holds for us, as Windows then
+// moves something the frame reads out to the PC's memory for it.
+uint64_t scratch_cold_ms() {
+    const std::optional<memory::Figures> f = memory::figures();
+    if (f && f->budget != 0 && f->used > f->full()) return BIND_COLD_MS;
+    return bind_tight() ? SCRATCH_COLD_MS : UINT64_MAX;
+}
+
+// Bytes of full-size chunks kept.
+uint64_t full_kept(const Spare<Chunk>& spare) {
+    uint64_t n = 0;
+    for (const auto& k : spare.kept) n += k.second == SCRATCH_CHUNK ? k.second : 0;
+    return n;
+}
+
+// Made ahead since the start (the thread's lines).
+std::atomic<uint64_t> SCRATCH_MADE_AHEAD{0};
+
+std::optional<Chunk> make_chunk(const Host& h, uint64_t size, std::source_location at);
+
+// Making a buffer in the card's memory goes to the system each time, one at a
+// time for the whole process: some 10 ms in a full scene, once 200, and every
+// list takes a first chunk of its own. So:
+// - first chunks are made sixteen at a time, buffers placed in one heap (a
+//   buffer each: a list may move its own to the copy state);
+// - a thread of its own keeps FIRSTS_LOW of them spare;
+// - where none is spare, a list takes one of a reserve in the PC's memory
+//   (RESERVE_FIRSTS first ones, RESERVE_FULLS full ones, one heap made at the
+//   start), so no recording thread makes one while there is one.
+constexpr uint64_t FIRSTS_A_HEAP = SCRATCH_CHUNK / SCRATCH_FIRST;
+constexpr int64_t FIRSTS_LOW = 32;
+constexpr size_t RESERVE_FIRSTS = 32;
+constexpr size_t RESERVE_FULLS = 6;
+Locked<Spare<Chunk>> RESERVE;
+// Chunks taken from the reserve since the last 5-second line.
+std::atomic<uint64_t> SCRATCH_RESERVED{0};
+// The stock thread's wake (an event, set when a first chunk was wanted and
+// few or none were spare).
+HANDLE STOCK_WAKE = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
+// Chunks of the sizes named, placed one after the other in one new heap, in
+// the card's memory or the PC's; none if there is no such heap.
+std::vector<Chunk> placed_chunks(const Host& h, std::span<const uint64_t> sizes, bool card) {
+    std::vector<Chunk> out;
+    uint64_t bytes = 0;
+    for (const uint64_t size : sizes) bytes += size;
+    Com<ID3D12Heap> heap;
+    if (card) {
+        if (FAILED(card_heap(h.device.get(), Pool::Bind, bytes, heap))) return out;
+    } else {
+        // (Not an upload heap, whose buffers no copy may write: a list's
+        // fills behind the flights go into its chunks, HostList::prelude.)
+        D3D12_HEAP_DESC desc{};
+        desc.SizeInBytes = bytes;
+        desc.Properties.Type = D3D12_HEAP_TYPE_CUSTOM;
+        desc.Properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+        desc.Properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+        desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+        if (FAILED(h.device->CreateHeap(&desc, IID_PPV_ARGS(heap.put()))) || !heap) return out;
+        vicious_gpu_hostmem_heap(size_t(Pool::Bind), heap.get());
+    }
+    uint64_t from = 0;
+    for (const uint64_t size : sizes) {
+        D3D12_RESOURCE_DESC buffer{};
+        buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buffer.Width = size;
+        buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
+        buffer.SampleDesc = {1, 0};
+        buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        Chunk c;
+        void* data = nullptr;
+        const HRESULT hr = h.device->CreatePlacedResource(
+            heap.get(), from, &buffer, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(c.buffer.put()));
+        if (FAILED(hr) || !c.buffer || FAILED(c.buffer->Map(0, nullptr, &data)) || !data) break;
+        name(c.buffer.get(), [] { return std::string("list scratch"); });
+        c.heap = heap;
+        c.data = size_t(data);
+        c.gpu = c.buffer->GetGPUVirtualAddress();
+        c.card = card;
+        c.reserve = !card;
+        out.push_back(std::move(c));
+        from += size;
+    }
+    if (card) {
+        SCRATCH_ON_CARD[0].fetch_add(out.size(), std::memory_order_relaxed);
+        SCRATCH_ON_CARD[1].fetch_add(from, std::memory_order_relaxed);
+    }
+    return out;
+}
+
+// A spare chunk of `size` bytes, if there is one.
+std::optional<Chunk> take_spare(uint64_t size) {
+    auto chunk = SPARE.lock()->take(size);
+    if (!chunk) return std::nullopt;
+    ALIVE[3].fetch_sub(1, std::memory_order_relaxed);
+    ALIVE[4].fetch_sub(size, std::memory_order_relaxed);
+    ALIVE[5].fetch_add(1, std::memory_order_relaxed);
+    if (size == SCRATCH_FIRST && SPARE_FIRSTS.fetch_sub(1, std::memory_order_relaxed) == FIRSTS_LOW)
+        SetEvent(STOCK_WAKE);
+    return chunk;
+}
+
+// A heap of first chunks more among the spare ones; false if none was made.
+bool stock_firsts(const Host& h) {
+    const std::vector<uint64_t> sizes(FIRSTS_A_HEAP, SCRATCH_FIRST);
+    std::vector<Chunk> made = placed_chunks(h, sizes, true);
+    if (made.empty()) return false;
+    const uint64_t now = memory::ms_since_start();
+    auto spare = SPARE.lock();
+    for (Chunk& c : made) {
+        // (Asked for, so kept whatever the most is.)
+        spare->give(std::move(c), SCRATCH_FIRST, UINT64_MAX, now);
+        SPARE_FIRSTS.fetch_add(1, std::memory_order_relaxed);
+        for (const size_t i : {size_t(1), size_t(3)}) {
+            ALIVE[i].fetch_add(1, std::memory_order_relaxed);
+            ALIVE[i + 1].fetch_add(SCRATCH_FIRST, std::memory_order_relaxed);
+        }
+    }
+    return true;
+}
+
+// The stock's thread, started at the first chunk not found spare: the
+// reserve, then the spare first chunks and SCRATCH_AHEAD's.
+void scratch_ahead_start() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::thread([] {
+            SetThreadDescription(GetCurrentThread(), L"vicious scratch ahead");
+            bool reserved = false;
+            for (;;) {
+                WaitForSingleObject(STOCK_WAKE, 100);
+                const Host* h = host();
+                if (!h) continue;
+                if (!reserved) {
+                    reserved = true;
+                    std::vector<uint64_t> sizes(RESERVE_FIRSTS, SCRATCH_FIRST);
+                    sizes.insert(sizes.end(), RESERVE_FULLS, SCRATCH_CHUNK);
+                    std::vector<Chunk> made = placed_chunks(*h, sizes, false);
+                    logf(Level::Info, TARGET,
+                         "list scratch: a reserve of {} chunks in the PC's memory for lists that find none spare, {} "
+                         "first chunks kept spare in the card's",
+                         made.size(), FIRSTS_LOW);
+                    auto reserve = RESERVE.lock();
+                    for (size_t i = 0; i < made.size(); i++) reserve->give(std::move(made[i]), sizes[i], UINT64_MAX);
+                }
+                while (SPARE_FIRSTS.load(std::memory_order_relaxed) < FIRSTS_LOW &&
+                       vicious_gpu_cardmem_may_place(SCRATCH_CHUNK) != 0 && stock_firsts(*h)) {
+                }
+                while (full_kept(*SPARE.lock()) < SCRATCH_AHEAD) {
+                    auto chunk = make_chunk(*h, SCRATCH_CHUNK, std::source_location::current());
+                    if (!chunk) break;
+                    auto back = SPARE.lock()->give(std::move(*chunk), SCRATCH_CHUNK, SPARE_MOST,
+                                                   memory::ms_since_start());
+                    if (back) {
+                        // Lists gave back enough meanwhile: let it go.
+                        ALIVE[1].fetch_sub(1, std::memory_order_relaxed);
+                        ALIVE[2].fetch_sub(SCRATCH_CHUNK, std::memory_order_relaxed);
+                        break;
+                    }
+                    ALIVE[3].fetch_add(1, std::memory_order_relaxed);
+                    ALIVE[4].fetch_add(SCRATCH_CHUNK, std::memory_order_relaxed);
+                    const uint64_t made = SCRATCH_MADE_AHEAD.fetch_add(1, std::memory_order_relaxed) + 1;
+                    if (made == 1 || made % 50 == 0)
+                        logf(Level::Info, TARGET, "list scratch: {} chunks made ahead so far",
+                             made);
+                }
+            }
+        }).detach();
+    });
+}
+
+}  // namespace
+
 std::optional<Chunk> take_chunk(const Host& h, uint64_t size, std::source_location at) {
-    if (auto chunk = SPARE.lock()->take(size)) {
-        ALIVE[3].fetch_sub(1, std::memory_order_relaxed);
-        ALIVE[4].fetch_sub(size, std::memory_order_relaxed);
-        ALIVE[5].fetch_add(1, std::memory_order_relaxed);
+    if (auto chunk = take_spare(size)) return chunk;
+    scratch_ahead_start();
+    if (auto chunk = RESERVE.lock()->take(size)) {
+        SCRATCH_RESERVED.fetch_add(1, std::memory_order_relaxed);
+        SetEvent(STOCK_WAKE);
         return chunk;
     }
+    const auto began = std::chrono::steady_clock::now();
+    std::optional<Chunk> chunk;
+    if (size == SCRATCH_FIRST) {
+        // One thread makes a heap of them, those behind it take theirs of it.
+        static std::mutex one;
+        std::lock_guard held(one);
+        chunk = take_spare(size);
+        if (!chunk && stock_firsts(h)) chunk = take_spare(size);
+    }
+    if (!chunk) chunk = make_chunk(h, size, at);
+    SCRATCH_MADE.fetch_add(1, std::memory_order_relaxed);
+    SCRATCH_MADE_US.fetch_add(
+        uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count()),
+        std::memory_order_relaxed);
+    return chunk;
+}
+
+void scratch_line() {
+    const auto mb = [](uint64_t b) { return double(b) / 1048576.0; };
+    atomic_raise(SCRATCH_PEAK, ALIVE[2].load(std::memory_order_relaxed));
+    logf(Level::Info, TARGET,
+         "list scratch since the last line (VICIOUS_SCRATCH_SPARE_MB): {} chunks made while lists recorded ({:.1f} ms in "
+         "all), {} taken from the reserve in the PC's memory, {} let go past the most kept; {:.1f} MiB alive, {:.1f} MiB "
+         "of it spare ({} first chunks), {:.1f} MiB at the most so far",
+         SCRATCH_MADE.exchange(0, std::memory_order_relaxed),
+         double(SCRATCH_MADE_US.exchange(0, std::memory_order_relaxed)) / 1000.0,
+         SCRATCH_RESERVED.exchange(0, std::memory_order_relaxed),
+         SCRATCH_LET_GO.exchange(0, std::memory_order_relaxed), mb(ALIVE[2].load(std::memory_order_relaxed)),
+         mb(ALIVE[4].load(std::memory_order_relaxed)), SPARE_FIRSTS.load(std::memory_order_relaxed),
+         mb(SCRATCH_PEAK.load(std::memory_order_relaxed)));
+}
+
+namespace {
+
+// A new scratch chunk of `size` bytes, counted alive.
+std::optional<Chunk> make_chunk(const Host& h, uint64_t size, std::source_location at) {
     auto made = scratch_buffer(h, size, at);
     if (!made) return std::nullopt;
     auto& [buffer, data] = *made;
@@ -519,18 +758,31 @@ std::optional<Chunk> take_chunk(const Host& h, uint64_t size, std::source_locati
     return chunk;
 }
 
+}  // namespace
+
 void give_chunks(std::vector<std::pair<Chunk, uint64_t>> chunks) {
     if (chunks.empty()) return;
     std::vector<Chunk> freed;
     {
         const uint64_t now = memory::ms_since_start();
-        const uint64_t most = bind_spare_most(SPARE_MOST);
+        const uint64_t most = SPARE_MOST;
+        // Spares no list took for a while, looked for once a second.
+        uint64_t last = SCRATCH_TRIM_MS.load(std::memory_order_relaxed);
+        const bool look =
+            now >= last + 1'000 && SCRATCH_TRIM_MS.compare_exchange_strong(last, now, std::memory_order_relaxed);
+        const uint64_t cold = look ? scratch_cold_ms() : UINT64_MAX;
         auto spare = SPARE.lock();
-        // Spares no list took for BIND_COLD_MS, looked for once a second.
-        const uint64_t last = SCRATCH_TRIM_MS.load(std::memory_order_relaxed);
-        if (bind_tight() && now >= last + 1'000 && now > BIND_COLD_MS) {
-            SCRATCH_TRIM_MS.store(now, std::memory_order_relaxed);
-            for (auto& [chunk, size] : spare->cold(now - BIND_COLD_MS)) {
+        if (now > cold) {
+            for (auto& [chunk, size] : spare->cold(now - cold)) {
+                const bool first = size == SCRATCH_FIRST;
+                if (first) SPARE_FIRSTS.fetch_sub(1, std::memory_order_relaxed);
+                // What the stock's thread would only make again stays.
+                if (first ? SPARE_FIRSTS.load(std::memory_order_relaxed) < FIRSTS_LOW + int64_t(FIRSTS_A_HEAP)
+                          : size == SCRATCH_CHUNK && full_kept(*spare) < SCRATCH_AHEAD) {
+                    if (first) SPARE_FIRSTS.fetch_add(1, std::memory_order_relaxed);
+                    spare->give(std::move(chunk), size, UINT64_MAX, now);
+                    continue;
+                }
                 ALIVE[1].fetch_sub(1, std::memory_order_relaxed);
                 ALIVE[2].fetch_sub(size, std::memory_order_relaxed);
                 ALIVE[3].fetch_sub(1, std::memory_order_relaxed);
@@ -541,9 +793,16 @@ void give_chunks(std::vector<std::pair<Chunk, uint64_t>> chunks) {
             }
         }
         for (auto& [chunk, size] : chunks) {
+            if (chunk.reserve) {
+                RESERVE.lock()->give(std::move(chunk), size, UINT64_MAX);
+                continue;
+            }
+            if (size == SCRATCH_FIRST) SPARE_FIRSTS.fetch_add(1, std::memory_order_relaxed);
             if (auto back = spare->give(std::move(chunk), size, most, now)) {
+                if (size == SCRATCH_FIRST) SPARE_FIRSTS.fetch_sub(1, std::memory_order_relaxed);
                 ALIVE[1].fetch_sub(1, std::memory_order_relaxed);
                 ALIVE[2].fetch_sub(size, std::memory_order_relaxed);
+                SCRATCH_LET_GO.fetch_add(1, std::memory_order_relaxed);
                 freed.push_back(std::move(*back));
             } else {
                 ALIVE[3].fetch_add(1, std::memory_order_relaxed);
@@ -551,8 +810,9 @@ void give_chunks(std::vector<std::pair<Chunk, uint64_t>> chunks) {
             }
         }
     }
-    // Freed outside the lock.
-    freed.clear();
+    // Let go on the host's own thread: a buffer's end in the driver may take
+    // long, and this is a thread that records or lands.
+    if (!freed.empty()) retire(std::move(freed));
 }
 
 // ---- copies in the card's memory: root signatures and the fetch ----
@@ -617,8 +877,6 @@ std::variant<Com<ID3D12RootSignature>, HostError> card_fetch_root_signature(ID3D
     return root_signature_from_params(device, params);
 }
 
-bool inflight_fetch() { return late(); }
-
 uint32_t inflight_slots(uint64_t bytes) {
     const uint64_t wanted = std::clamp<uint64_t>(bytes >> 16, 1, uint64_t(1) << 15);
     return uint32_t(1) << (63 - std::countl_zero(wanted));
@@ -652,6 +910,7 @@ void Deferred::clear() {
     reuse(kept);
     reuse(kept_ids);
     reuse(copies_held);
+    reuse(sets_held);
     reuse(held);
     reuse(refreshed);
     reuse(textures);
@@ -661,8 +920,8 @@ void Deferred::clear() {
     reuse(texture_backs);
     reuse(readbacks);
     reuse(readback_backs);
-    budget_zeroed = false;
     indirect_used = 0;
+    six.clear();
     reuse(open_uses);
     at_close.reuse();
 #ifdef VICIOUS_DIAGNOSTICS
@@ -671,6 +930,7 @@ void Deferred::clear() {
 #endif
     ends_at_write = false;
     rt_boundary.clear();
+    sums_.clear();
 }
 
 Deferred::~Deferred() {

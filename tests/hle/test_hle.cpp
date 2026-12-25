@@ -47,6 +47,7 @@
 #include <utility>
 #include <vector>
 
+#include "bridge/formats.h"
 #include "bridge/gpu.h"
 #include "bridge/gpudraw.h"
 #include "bridge/gpuhost.h"
@@ -60,10 +61,16 @@
 #include "bridge/gpustall.h"
 #include "bridge/gpuviews.h"
 #include "bridge/hle.h"
+#include "hle/audio/reverb.h"
 #include "hle/dstorage.h"
+#include "hle/placement.h"
+#include "hle/readagain.h"
+#include "hle/runtime.h"
+#include "hle/storage.h"
 #include "hle/xasync.h"
 #include "hle/zlib.h"
 #include "hle/input/input.h"
+#include "hle/options/options.h"
 
 namespace vicious::hle {
 // media.cpp's URL rule: the URL handed to the host, or the refusal.
@@ -72,6 +79,7 @@ std::variant<std::wstring, int32_t> media_checked_url(const wchar_t* url);
 
 namespace vicious::hle {
 std::pair<uintptr_t, uintptr_t> xmem_address_range(uint64_t flags);
+void* xmem_keep_room();
 namespace save_test {
 std::string file_name_of(std::string_view name);
 std::optional<std::string> decoded(const std::string& file);
@@ -87,7 +95,11 @@ struct Commit {
     std::vector<std::pair<std::string, std::vector<uint8_t>>> blobs;
 };
 std::string round(const std::filesystem::path& dir, const std::vector<Commit>& commits);
+std::string handed_in(const std::filesystem::path& root, uint32_t count);
 }  // namespace save_test
+namespace audio {
+void opus_settled(void* handle);
+}  // namespace audio
 namespace net_test {
 bool is_loopback_name(std::string_view name);
 bool is_ip_literal(std::string_view name);
@@ -111,23 +123,10 @@ size_t g_gpu_optimal = 0, g_standard = 0;
 
 // Stood in for.
 extern "C" {
-int32_t vicious_hle_record_on(void) { return 0; }
-int32_t vicious_hle_record_live_mask(uint32_t, size_t*) { return 0; }
-void vicious_hle_record_bind_refused(void) {}
-uint32_t vicious_hle_record_frame_thread_class(void) { return 0; }
-uint32_t vicious_hle_record_title_thread_class(void) { return 0; }
-void vicious_hle_record_title_class(uintptr_t, uintptr_t, uint32_t* klass, size_t* detail) {
-    *klass = 0;
-    *detail = 0;
-}
-void vicious_hle_record_register(void*, uint32_t, size_t, int32_t) {}
-void vicious_hle_record_created(void*, uint32_t) {}
-void vicious_hle_record_title_affinity(void*) {}
-int32_t vicious_hle_record_title_priority(void*, int32_t priority) { return priority; }
-int32_t vicious_hle_record_boost_cycle(void) { return 0; }
-int32_t vicious_hle_record_boost_arm_now(void) { return 0; }
-void vicious_hle_record_boost_call_held(void) {}
-void vicious_hle_record_start(void) {}
+int32_t vicious_hle_record_mask(size_t*) { return 0; }
+int32_t vicious_hle_record_title_kind(uintptr_t, uintptr_t) { return 0; }
+int32_t vicious_hle_record_title_mask(int32_t, size_t*) { return 0; }
+int32_t vicious_hle_record_frame_mask(size_t*) { return 0; }
 
 // The graphics layer (cpp\gpu), stood in for: the console model and its
 // title memory from the fixture, the pipelines warm, no device, and every
@@ -153,13 +152,20 @@ void vicious_gpu_hostdev_on_window_input(int32_t (*)(void*, uint32_t, size_t, in
 int32_t vicious_gpu_hostdev_alt_enter(void*, uint32_t, size_t, intptr_t) { return 0; }
 int32_t vicious_gpu_hostdev_window_input(void*, uint32_t, size_t, intptr_t, intptr_t*) { return 0; }
 int32_t vicious_gpu_hostdev_cursor_free(void) { return 0; }
+void vicious_gpu_hostdev_picture_place(float* p) {
+    p[0] = p[1] = 0.0f;
+    p[2] = p[3] = 1.0f;
+}
 void vicious_gpu_hostdev_ask_fullscreen(int32_t) {}
 void vicious_gpu_queue_on_present(void (*)(void*), void*) {}
 int32_t vicious_gpu_pipeline_warm_over(void) { return 1; }
 int32_t vicious_gpu_hdr_display(float*) { return 0; }
 void vicious_gpu_hdr_want(int32_t) {}
+void vicious_gpu_hdr_windows(int32_t) {}
+void vicious_gpu_planes_look(int32_t) {}
 void vicious_gpu_hdr_levels(int32_t, double) {}
 void vicious_gpu_dlss_fov_widened(float, float) {}
+void vicious_gpu_pipeline_end(uint32_t) {}
 void vicious_gpu_pipeline_save_pipeline_cache(void) {}
 uint64_t vicious_gpu_draw_drawn(void) { return 0; }
 int32_t vicious_gpu_passrec_on(void) { return 0; }
@@ -170,7 +176,7 @@ uint64_t vicious_gpu_split_title_wait_begin(void) { return 0; }
 void vicious_gpu_split_title_wait_end(size_t, uint32_t, uint64_t) {}
 uint64_t vicious_gpu_split_vm_begin(void) { return 0; }
 void vicious_gpu_split_vm_end(uint64_t) {}
-uint64_t vicious_gpu_split_vq_begin(uint32_t) { return 0; }
+uint64_t vicious_gpu_split_vq_begin(void) { return 0; }
 void vicious_gpu_split_vq_end(uint32_t, uint64_t, uint64_t, uint64_t) {}
 uint64_t vicious_gpu_framewaits_sleep_begin(size_t) { return 0; }
 void vicious_gpu_framewaits_sleep_end(uint64_t, uint32_t) {}
@@ -181,12 +187,14 @@ void vicious_gpu_stallstacks_title_wait_end(size_t, uint32_t) {}
 void vicious_gpu_stallstacks_signalled(size_t, size_t) {}
 void vicious_gpu_stallstacks_read_failed(uint32_t) {}
 void vicious_gpu_stallstacks_lines_from(vicious_gpu_lines_maker, void*) {}
+void vicious_gpu_loader_cores(void) {}
+uint32_t vicious_gpu_loader_core_count(void) { return 0; }
 void vicious_gpu_stall_exit_summary_from(vicious_gpu_call, void*) {}
 void vicious_gpu_stall_exit_summaries(void) {}
 void vicious_gpu_vmcalls_count(uint32_t, uint64_t) {}
 void vicious_gpu_vmcalls_mapping_note(size_t, uint64_t) {}
 void vicious_gpu_vmcalls_mapping_change(int32_t, size_t, size_t, int32_t, uint64_t) {}
-void vicious_gpu_watch_kernel_write_begins(size_t, size_t, const uint8_t*, size_t, uint32_t) {}
+void vicious_gpu_watch_kernel_write_begins(size_t, size_t) {}
 void vicious_gpu_watch_kernel_wrote(size_t, size_t) {}
 uint64_t vicious_gpu_watch_reading_begin(size_t, size_t) { return 0; }
 void vicious_gpu_watch_reading_end(uint64_t) {}
@@ -205,14 +213,9 @@ void vicious_gpu_regions_mapped_pages_from(vicious_gpu_mapped_pages_ask) {}
 void vicious_gpu_regions_reserved(size_t, size_t, uint32_t, uint64_t, uint32_t, int32_t) {}
 int32_t vicious_gpu_wcdemand_on_demand(uint32_t, uint64_t, uint32_t) { return 0; }
 void vicious_gpu_wcdemand_reserved(size_t, size_t, uint32_t) {}
-size_t vicious_gpu_wcdemand_thread_class(void) { return 0; }
-void vicious_gpu_wcdemand_set_thread_class(size_t) {}
-void vicious_gpu_wcdemand_title_image(size_t) {}
-void vicious_gpu_ramacct_title_default(intptr_t) {}
 void vicious_gpu_memory_saver_set(int32_t) {}
 void vicious_gpu_cardmem_ask_texture_drop(uint32_t) {}
 const char* vicious_gpu_cardmem_texture_drop_status(void) { return ""; }
-int32_t vicious_gpu_dlss_live(void) { return 0; }
 uint32_t vicious_gpu_dlss_upscaler(void) { return 0; }
 void vicious_gpu_dlss_ask_upscaler(uint32_t) {}
 void vicious_gpu_dlss_ask_scale(double) {}
@@ -228,7 +231,6 @@ void vicious_gpu_mfg_unlocker_status(void (*)(void*, const uint8_t*, size_t), vo
 void vicious_gpu_sharpen_ask(double) {}
 void vicious_gpu_sharpen_mode_set(int32_t) {}
 void vicious_gpu_anisotropy_set(uint32_t) {}
-void vicious_gpu_framecap_counts_shown(int32_t) {}
 void vicious_gpu_sharpen_status(uint32_t, void (*)(void*, const uint8_t*, size_t), void*) {}
 // The graphics layer's present module (cpp\gpu\present), stood in for.
 void vicious_gpu_perf_toggle(void) {}
@@ -256,7 +258,6 @@ int32_t vicious_gpu_mips_destination(uintptr_t, size_t, void** hold) {
     return 0;
 }
 void vicious_gpu_mips_landed(void*, int32_t) {}
-void vicious_gpu_mips_drop(void*) {}
 // The diagnostics' keys and the audio report's columns (cpp\gpu\diag), and
 // the pass recorder's key (cpp\gpu\commands), stood in for.
 void vicious_gpu_passrec_key(void) {}
@@ -470,6 +471,31 @@ void run_xmem(const char* path) {
         const BOOL freed = free_pages(2, pages);
         got.push_back("unmapped a=" + std::to_string(ua == base) + " b=" + std::to_string(ub == base + 2 * k64K) +
                       " freed=" + std::to_string(freed) + " " + host_query(base));
+        // Handed out and given back past the 128 GiB a title's page numbers
+        // reach: they start again below, and none in use is given twice.
+        {
+            size_t one = 1;
+            uintptr_t kept = 0;
+            check(allocate(0, &one, &kept) && kept != 0, "page numbers: one kept");
+            std::vector<uintptr_t> many(8192);
+            size_t past = 0, twice = 0, refused = 0;
+            for (int i = 0; i < 270; ++i) {
+                size_t n = many.size();
+                if (!allocate(0, &n, many.data())) {
+                    ++refused;
+                    continue;
+                }
+                for (const uintptr_t p : many) {
+                    past += p >= (uintptr_t(1) << 25);
+                    twice += p == kept;
+                }
+                free_pages(many.size(), many.data());
+            }
+            check(refused == 0 && past == 0 && twice == 0,
+                  "page numbers: " + std::to_string(refused) + " refused, " + std::to_string(past) + " past the end, " +
+                      std::to_string(twice) + " in use given again");
+            free_pages(1, &kept);
+        }
         const BOOL bad = allocate(0, nullptr, pages);
         size_t zero = 0;
         const BOOL none = allocate(0, &zero, pages);
@@ -499,11 +525,17 @@ void run_xmem(const char* path) {
 
     check(got.size() == want.size(), "xmem lines: want " + std::to_string(want.size()) + " got " + std::to_string(got.size()));
     for (size_t i = 0; i < got.size() && i < want.size(); ++i) {
-        // A 64 KiB-aligned block the host placed on a 2 MiB boundary by chance
-        // (one in 32) is no failure where the recorded one was not.
+        // A 2 MiB boundary is promised to a block of 2 MiB pages alone
+        // (0x20000000 without 0x400000). Where Windows puts any other is
+        // chance: its first free place above 4 GiB is one, unless something
+        // else lies there.
         std::string g = got[i];
-        if (const size_t at = g.find(" align2m=1 "); at != std::string::npos && want[i].find(" align2m=0 ") == at)
-            g.replace(at, 11, " align2m=0 ");
+        char kind[32]{};
+        if (sscanf_s(g.c_str(), "valloc %*s %31s", kind, unsigned(sizeof kind)) == 1 &&
+            (std::strtoul(kind, nullptr, 16) & 0x20400000) != 0x20000000) {
+            const size_t at = g.find(" align2m="), there = want[i].find(" align2m=");
+            if (at != std::string::npos && at == there) g[at + 9] = want[i][at + 9];
+        }
         check(g == want[i], "xmem\n  want " + want[i] + "\n  got  " + got[i]);
     }
 }
@@ -520,7 +552,8 @@ void run_saves(const char* path) {
     auto ux = [](const std::string& f) { return unhex(f.substr(1)); };
     auto xs = [](const std::string& t) { return "x" + hex(t.data(), t.size()); };
     auto bytes = [](const std::string& t) { return std::vector<uint8_t>(t.begin(), t.end()); };
-    const std::filesystem::path root = std::filesystem::temp_directory_path() / L"vicious-test-43";
+    const std::filesystem::path root = std::filesystem::temp_directory_path() /
+                                       ("vicious-test-saves-" + std::to_string(GetCurrentProcessId()));
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
     for (std::string line; std::getline(in, line);) {
@@ -565,6 +598,46 @@ void run_saves(const char* path) {
             std::filesystem::create_directories(dir, ec);
             check(xs(st::round(dir, commits)) == w[2], line);
         }
+    }
+    // A torn version never costs the save: the newest complete one is read,
+    // and only what is older goes.
+    {
+        const auto dir = root / std::filesystem::path(st::dir_of("slot")).filename();
+        std::filesystem::create_directories(dir, ec);
+        const auto there = [&](const wchar_t* version) { return std::filesystem::exists(dir / version, ec); };
+        std::string got = st::round(dir, {{1, "slot", "One", {{"a", {1}}}}});
+        check(got == "v1 slot One 1 a=01", "saves: the first version: " + got);
+        got = st::round(dir, {{2, "slot", "Two", {{"a", {2}}, {"b", {3}}}}});
+        check(got == "v2 slot Two 2 a=02 b=03" && !there(L"v1"), "saves: the older version goes: " + got);
+        got = st::round(dir, {});
+        check(got == "v2 slot Two 2 a=02 b=03", "saves: read again: " + got);
+        // Version 3 torn before anything read it.
+        const auto torn = [&](const wchar_t* gone) {
+            std::filesystem::create_directories(dir / L"v3", ec);
+            std::filesystem::copy(dir / L"v2", dir / L"v3", std::filesystem::copy_options::overwrite_existing, ec);
+            std::filesystem::remove(dir / L"v3" / gone, ec);
+        };
+        torn(L"1");
+        got = st::round(dir, {});
+        check(got == "v2 slot Two 2 a=02 b=03" && there(L"v3"), "saves: a version without a blob is passed over: " + got);
+        torn(L"manifest");
+        got = st::round(dir, {});
+        check(got == "v2 slot Two 2 a=02 b=03", "saves: a version without its manifest is passed over: " + got);
+        got = st::round(dir, {{4, "slot", "Four", {{"a", {4}}}}});
+        check(got == "v4 slot Four 1 a=04" && !there(L"v2") && !there(L"v3"), "saves: the next one ends them: " + got);
+        std::filesystem::remove(dir / L"v4" / L"0", ec);
+        got = st::round(dir, {});
+        check(got == "v4 slot Four 1 a=" && there(L"v4"), "saves: with none complete, what is left is read: " + got);
+    }
+    // Updates handed in faster than the disk takes them: written in their
+    // order, all of them there for the first read after them, and every call
+    // ended well.
+    {
+        const auto many = root / L"many";
+        std::filesystem::create_directories(many, ec);
+        const std::string got = st::handed_in(many, 12);
+        check(got == "a=11 blobs=13 good=12", "saves: twelve updates handed in at once: " + got);
+        check(vicious::hle::saves_written(10'000), "saves: nothing left to write");
     }
     std::filesystem::remove_all(root, ec);
 }
@@ -838,7 +911,239 @@ void delayed() {
     reinterpret_cast<Close>(method(o, 0x88 / 8))(o, q);
 }
 
+// A block used again while the title never took its last call's result, and
+// a wait for calls that end with no result to take.
+void again() {
+    void* o = object("073b7dcb-1fcf-4030-94be-e3c9eb623428", "073b7dcb-1fcf-4030-94be-e3c9eb623428");
+    if (!o) return;
+    using Create = int32_t(WINAPI*)(void*, uint32_t, uint32_t, void**);
+    using Close = void(WINAPI*)(void*, void*);
+    void* q = nullptr;
+    check(reinterpret_cast<Create>(method(o, 0x60 / 8))(o, 1, 1, &q) == 0 && q, "again: a thread-pool queue");
+    if (!q) return;
+    constexpr int32_t kPending = int32_t(0x8000000Au);
+    Block b{};
+    b.queue = static_cast<xa::Queue*>(q);
+    check(xa::begin(&b, c(21), &kId1, nullptr, prov) == 0, "again: begun");
+    check(xa::begin(&b, c(21), &kId1, nullptr, prov) < 0, "again: a call under way keeps its block");
+    xa::complete(&b, 0, 4);
+    check(xa::get_status(&b, false) == 0, "again: over, its result not taken");
+    check(xa::begin(&b, c(22), &kId1, nullptr, prov) == 0, "again: the block begins the next call");
+    check(xa::get_status(&b, false) == kPending, "again: which is under way");
+    xa::complete(&b, 0, 4);
+    uint8_t buf[8] = {};
+    size_t used = 0;
+    check(xa::get_result(&b, &kId1, 8, buf, &used) == 0 && used == 4 && buf[0] == 9, "again: and gives its result");
+    size_t early = 0;
+    for (int i = 0; i < 2000; ++i) {
+        Block w{};
+        w.queue = static_cast<xa::Queue*>(q);
+        if (xa::pending(&w, &kId1, [] { return xa::Outcome{0, {}}; }) < 0) continue;
+        early += xa::get_status(&w, true) == kPending;
+    }
+    check(early == 0, "again: a wait ends with the call over (" + std::to_string(early) + " still pending)");
+    reinterpret_cast<Close>(method(o, 0x88 / 8))(o, q);
+}
+
+// A provider whose clean-up must not run under its own work: it counts who is
+// inside it when the clean-up comes.
+struct Overlap {
+    std::atomic<int> inside{0}, cleaned{0}, under{0};
+    HANDLE at_work = nullptr, go_on = nullptr;
+    // Completes from inside its work; else its work waits for `go_on`.
+    bool completes = false;
+    int32_t seen = 0;
+};
+int32_t __stdcall overlap_prov(uint32_t op, const Data* data) {
+    auto* s = static_cast<Overlap*>(data->context);
+    if (op == xa::kCleanup) {
+        if (s->inside.load() != 0) ++s->under;
+        ++s->cleaned;
+        return 0;
+    }
+    ++s->inside;
+    int32_t hr = 0;
+    if (op == xa::kBegin) hr = xa::schedule(data->block, 0);
+    if (op == xa::kDoWork) {
+        hr = xa::kPending;
+        if (s->completes) {
+            xa::complete(data->block, 0, 0);
+            s->seen = xa::get_status(data->block, true);
+            // The block is the title's again: nothing may look at it.
+            std::memset(static_cast<void*>(data->block), 0xDD, sizeof *data->block);
+        } else {
+            SetEvent(s->at_work);
+            WaitForSingleObject(s->go_on, 10'000);
+        }
+    }
+    --s->inside;
+    return hr;
+}
+
+std::atomic<int> g_overlap_routines{0};
+void __stdcall overlap_done(Block*) { ++g_overlap_routines; }
+
+void overlap() {
+    void* o = object("073b7dcb-1fcf-4030-94be-e3c9eb623428", "073b7dcb-1fcf-4030-94be-e3c9eb623428");
+    if (!o) return;
+    using Create = int32_t(WINAPI*)(void*, uint32_t, uint32_t, void**);
+    using Close = void(WINAPI*)(void*, void*);
+    const auto create = [&] {
+        void* q = nullptr;
+        reinterpret_cast<Create>(method(o, 0x60 / 8))(o, 1, 1, &q);
+        return q;
+    };
+    const auto close = [&](void* q) { reinterpret_cast<Close>(method(o, 0x88 / 8))(o, q); };
+    const auto wait_for = [](auto&& done) {
+        // Nearly always there at once: a sleep is a whole tick of Windows.
+        for (int i = 0; i < 100'000 && !done(); ++i) SwitchToThread();
+        for (int i = 0; i < 1'000 && !done(); ++i) Sleep(10);
+        return done();
+    };
+    // Over from inside its own work, the block filled and the queue closed at
+    // once: one clean-up, after the work, and every routine called once.
+    int wrong = 0;
+    constexpr int kCalls = 3000;
+    for (int i = 0; i < kCalls; ++i) {
+        void* q = create();
+        if (!q) return check(false, "overlap: a thread-pool queue");
+        auto s = std::make_unique<Overlap>();
+        s->completes = true;
+        auto b = std::make_unique<Block>();
+        b->queue = static_cast<xa::Queue*>(q);
+        b->callback = overlap_done;
+        if (xa::begin(b.get(), s.get(), &kId1, nullptr, overlap_prov) != 0) ++wrong;
+        close(q);
+        if (!wait_for([&] { return s->cleaned.load() != 0; }) || s->cleaned != 1 || s->under != 0 || s->seen != 0) ++wrong;
+    }
+    check(wrong == 0, "overlap: over from inside its work (" + std::to_string(wrong) + " of " + std::to_string(kCalls) + " wrong)");
+    check(wait_for([&] { return g_overlap_routines.load() == kCalls; }) && g_overlap_routines == kCalls,
+          "overlap: each routine once (" + std::to_string(g_overlap_routines.load()) + ")");
+    // Canceled while its work runs on another thread.
+    void* q = create();
+    if (!q) return check(false, "overlap: a thread-pool queue");
+    Overlap s;
+    s.at_work = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    s.go_on = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    Block b{};
+    b.queue = static_cast<xa::Queue*>(q);
+    check(xa::begin(&b, &s, &kId1, nullptr, overlap_prov) == 0, "overlap: begun");
+    check(WaitForSingleObject(s.at_work, 10'000) == WAIT_OBJECT_0, "overlap: at work");
+    xa::cancel(&b);
+    check(xa::get_status(&b, true) == xa::kAbort, "overlap: canceled at once");
+    check(s.cleaned == 0, "overlap: no clean-up under the work");
+    SetEvent(s.go_on);
+    check(wait_for([&] { return s.cleaned.load() == 1; }) && s.under == 0, "overlap: cleaned up once, after the work");
+    CloseHandle(s.at_work);
+    CloseHandle(s.go_on);
+    close(q);
+}
+
 }  // namespace rt
+
+// The package's drive cannot be changed: opens that write, deletes, moves and
+// new folders are refused with the console's error, reads and what is there
+// already answer as before, and other drives are written as ever.
+void run_package_kept() {
+    wchar_t temp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    const std::filesystem::path root = std::filesystem::path(temp) / L"vicious-package-test";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root / L"package" / L"there", ec);
+    std::filesystem::create_directories(root / L"temp", ec);
+    { std::ofstream(root / L"package" / L"a.txt") << "kept"; }
+    const std::wstring package = (root / L"package").wstring(), other = (root / L"temp").wstring();
+    vicious_hle_files_mount_at(uint16_t(L'G'), reinterpret_cast<const uint16_t*>(package.data()), package.size());
+    vicious_hle_files_mount_at(uint16_t(L'T'), reinterpret_cast<const uint16_t*>(other.data()), other.size());
+    using CreateFn = HANDLE(WINAPI*)(const wchar_t*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
+    using PathFn = BOOL(WINAPI*)(const wchar_t*);
+    using FolderFn = BOOL(WINAPI*)(const wchar_t*, void*);
+    using MoveFn = BOOL(WINAPI*)(const wchar_t*, const wchar_t*, DWORD);
+    using OpenFn = void*(__cdecl*)(const char*, const char*);
+    using RemoveFn = int(__cdecl*)(const char*);
+    const auto create = reinterpret_cast<CreateFn>(lookup("kernel32.dll", "CreateFileW"));
+    const auto remove_file = reinterpret_cast<PathFn>(lookup("kernel32.dll", "DeleteFileW"));
+    const auto folder = reinterpret_cast<FolderFn>(lookup("kernel32.dll", "CreateDirectoryW"));
+    const auto move = reinterpret_cast<MoveFn>(lookup("kernel32.dll", "MoveFileExW"));
+    const auto open = reinterpret_cast<OpenFn>(lookup("ucrtbase.dll", "fopen"));
+    const auto remove_c = reinterpret_cast<RemoveFn>(lookup("ucrtbase.dll", "remove"));
+    if (!create || !remove_file || !folder || !move || !open || !remove_c) return check(false, "package: the calls are ours");
+    const auto opens = [&](const wchar_t* path, DWORD access, DWORD disposition) {
+        SetLastError(0);
+        const HANDLE f = create(path, access, FILE_SHARE_READ, nullptr, disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f == INVALID_HANDLE_VALUE) return GetLastError();
+        CloseHandle(f);
+        return DWORD(0);
+    };
+    check(opens(L"G:\\a.txt", GENERIC_READ, OPEN_EXISTING) == 0, "package: read");
+    {
+        const HANDLE held = CreateFileW((root / L"package" / L"a.txt").c_str(), GENERIC_READ | GENERIC_WRITE,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(held != INVALID_HANDLE_VALUE && opens(L"G:\\a.txt", GENERIC_READ, OPEN_EXISTING) == 0,
+              "package: read while another program has it open to write");
+        CloseHandle(held);
+    }
+    check(opens(L"g:/a.txt", GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING) == ERROR_ACCESS_DENIED, "package: not opened to write");
+    check(opens(L"\\\\?\\G:\\b.txt", GENERIC_READ, CREATE_ALWAYS) == ERROR_ACCESS_DENIED, "package: nothing made");
+    check(!remove_file(L"G:\\a.txt") && GetLastError() == ERROR_ACCESS_DENIED, "package: not deleted");
+    check(!move(L"G:\\a.txt", L"T:\\a.txt", 0) && GetLastError() == ERROR_ACCESS_DENIED, "package: not moved");
+    check(!folder(L"G:\\new", nullptr) && GetLastError() == ERROR_ACCESS_DENIED, "package: no new folder");
+    check(!folder(L"G:\\there", nullptr) && GetLastError() == ERROR_ALREADY_EXISTS, "package: a folder that is there");
+    check(open("G:\\a.txt", "r+b") == nullptr && open("G:\\c.txt", "w") == nullptr && remove_c("G:\\a.txt") == -1,
+          "package: nor by the C runtime");
+    check(opens(L"T:\\d.txt", GENERIC_WRITE, CREATE_ALWAYS) == 0 && remove_file(L"T:\\d.txt"), "package: other drives are written");
+    std::string text;
+    { std::ifstream(root / L"package" / L"a.txt") >> text; }
+    check(text == "kept" && !std::filesystem::exists(root / L"package" / L"b.txt") &&
+              !std::filesystem::exists(root / L"package" / L"c.txt") && !std::filesystem::exists(root / L"package" / L"new"),
+          "package: as it was");
+    std::filesystem::remove_all(root, ec);
+}
+
+// The title's VirtualFree: its own ranges go as ever; one that holds memory
+// of our allocator is refused and stays.
+void run_title_frees() {
+    using FreeFn = BOOL(WINAPI*)(void*, size_t, DWORD);
+    const auto give = reinterpret_cast<FreeFn>(lookup("api-ms-win-core-memory-l1-1-0.dll", "VirtualFree"));
+    if (!give) return check(false, "frees: the call is ours");
+    static uintptr_t ours_from, ours_to;
+    vicious_hle_xmem_own_memory([](uintptr_t at) -> int32_t { return at >= ours_from && at < ours_to; });
+    constexpr size_t kSize = 4u << 20;
+    auto* title = static_cast<uint8_t*>(VirtualAlloc(nullptr, kSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    auto* own = static_cast<uint8_t*>(VirtualAlloc(nullptr, kSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!title || !own) return check(false, "frees: memory");
+    ours_from = uintptr_t(own);
+    ours_to = ours_from + kSize;
+    own[0] = own[kSize - 1] = 7;
+    SetLastError(0);
+    check(!give(own, 0, MEM_RELEASE) && GetLastError() == ERROR_INVALID_ADDRESS, "frees: ours not released");
+    check(!give(own + (1u << 20), 1u << 20, MEM_DECOMMIT) && GetLastError() == ERROR_INVALID_ADDRESS, "frees: nor decommitted");
+    check(own[0] == 7 && own[kSize - 1] == 7, "frees: ours as it was");
+    check(give(title + (1u << 20), 1u << 20, MEM_DECOMMIT) && give(title, 0, MEM_RELEASE), "frees: the title's go");
+    check(!give(title, 0, MEM_RELEASE), "frees: and only once");
+    vicious_hle_xmem_own_memory(nullptr);
+    VirtualFree(own, 0, MEM_RELEASE);
+}
+
+// The address room kept aside at the start, given up for a block that finds no
+// place and asked for again. The block here is larger than all of the title's
+// addresses together, so none of them has to be taken first: with nearly all
+// of them taken, a run of this test never came back from Windows.
+void run_room() {
+    const auto state = [](const void* at) {
+        MEMORY_BASIC_INFORMATION is{};
+        return VirtualQuery(at, &is, sizeof is) ? is.State : DWORD(0);
+    };
+    const auto ask = [](size_t size) { return vicious_hle_xmem_virtual_alloc(nullptr, size, 0x20402000, 0, 0x04); };
+    void* const room = vicious::hle::xmem_keep_room();
+    check(room && state(room) == MEM_RESERVE, "room: kept aside");
+    check(!ask(size_t(1) << 40), "room: a block that fits nowhere");
+    check(room && state(room) == MEM_FREE, "room: given up for it");
+    void* const block = ask(size_t(6656) << 20);
+    check(block != nullptr, "room: the title's block");
+    if (block) VirtualFree(block, 0, MEM_RELEASE);
+}
 
 void run_runtime(const char* path) {
     std::ifstream in(path);
@@ -878,6 +1183,8 @@ void run_runtime(const char* path) {
     }
     check(step == rt::trace.size(), "async steps: want " + std::to_string(step) + " got " + std::to_string(rt::trace.size()));
     rt::delayed();
+    rt::again();
+    rt::overlap();
 }
 
 // dstorage.txt (4.5): CRC-32s and zlib inflates against the recorded ones;
@@ -887,6 +1194,27 @@ void run_runtime(const char* path) {
 namespace dst {
 
 namespace ds = vicious::hle::dstorage;
+
+// The CRC-32 of a whole span against the same bytes a few at a time (the
+// folded way against the table's), at every length around its steps.
+void run_crc() {
+    std::vector<uint8_t> bytes(70'000);
+    uint32_t x = 0x12345678;
+    for (auto& b : bytes) b = uint8_t((x = x * 1664525 + 1013904223) >> 24);
+    size_t wrong = 0;
+    const auto one = [&](size_t from, size_t len) {
+        uint32_t pieces = 0;
+        for (size_t at = 0; at < len;) {
+            const size_t n = std::min<size_t>(len - at, 7);
+            pieces = vicious::hle::zlib::crc32(pieces, bytes.data() + from + at, n);
+            at += n;
+        }
+        if (vicious::hle::zlib::crc32(0, bytes.data() + from, len) != pieces) wrong++;
+    };
+    for (size_t len = 0; len < 400; len++) one(len % 17, len);
+    for (size_t len : {4096u, 4111u, 65535u, 65536u, 69000u}) one(3, len);
+    check(wrong == 0, "crc32: whole spans as in pieces (" + std::to_string(wrong) + " differ)");
+}
 
 std::string crc_text(const void* p, size_t n) {
     char b[16];
@@ -1069,7 +1397,8 @@ void run_file_queue(const std::string& packed, size_t room) {
     }
     const size_t packed_at = data.size();
     data += packed;
-    const auto path = std::filesystem::temp_directory_path() / "vicious-dstorage-fixture.bin";
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("vicious-dstorage-fixture-" + std::to_string(GetCurrentProcessId()) + ".bin");
     {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         out.write(data.data(), std::streamsize(data.size()));
@@ -1135,10 +1464,32 @@ void run_file_queue(const std::string& packed, size_t room) {
         }
     }
     status(q, arr, 0);
+    // Submitted one after the other into the same bytes, a long read and a
+    // short one: the later one's bytes stay.
+    std::vector<uint8_t> twice(3u << 20);
+    std::vector<uint8_t> later(100);
+    size_t older_last = 0;
+    submit(q);
+    for (int i = 0; i < 20000 && !is_complete(arr, 0); ++i) Sleep(1);
+    for (int k = 0; k < 40; ++k) {
+        ds::Request two = req(0, twice, 0, twice.size());
+        enqueue(q, &two);
+        submit(q);
+        two = req(0, later, size_t(3u << 20) + size_t(k) * 1000, later.size());
+        two.destination = twice.data() + k;
+        enqueue(q, &two);
+        status(q, arr, 1);
+        submit(q);
+        for (int i = 0; i < 20000 && !is_complete(arr, 1); ++i) Sleep(1);
+        older_last += std::memcmp(twice.data() + k, data.data() + (3u << 20) + size_t(k) * 1000, later.size()) != 0;
+    }
+    check(older_last == 0, "file queue: the later of two reads into the same bytes stays (" + std::to_string(older_last) + " did not)");
     std::vector<uint8_t> past(100);
     ds::Request r = req(0, past, data.size() - 10, past.size());
     enqueue(q, &r);
     status(q, arr, 1);
+    // The title lets the file go while its reads still wait: they hold it.
+    reinterpret_cast<Release>(slot(file, 2))(file);
     submit(q);
     for (int i = 0; i < 20000 && !is_complete(arr, 1); ++i) Sleep(1);
     check(is_complete(arr, 1), "file queue: complete");
@@ -1154,9 +1505,14 @@ void run_file_queue(const std::string& packed, size_t room) {
     for (const auto& z : zipped) wrong += z.dest != want;
     check(wrong == 0, "file queue: zlib destinations as inflated (" + std::to_string(wrong) + " differ)");
     close(q);
-    reinterpret_cast<Release>(slot(file, 2))(file);
+    // The last read lets the file go: then it can be removed.
     std::error_code ec;
-    std::filesystem::remove(path, ec);
+    bool gone = false;
+    for (int i = 0; i < 200 && !gone; ++i) {
+        gone = std::filesystem::remove(path, ec);
+        if (!gone) Sleep(10);
+    }
+    check(gone, "file queue: the file is closed with its last read");
 }
 
 }  // namespace dst
@@ -1211,6 +1567,7 @@ void run_dstorage(const char* path) {
             queue_want.push_back(line);
         }
     }
+    dst::run_crc();
     dst::run_store(std::filesystem::path(path).parent_path() / "dstore", stored);
     dst::run_queue(plain, packed, room, corrupt, queue_want);
     dst::run_file_queue(packed, room);
@@ -1356,6 +1713,7 @@ struct ApuRun {
         return "other";
     }
     void drain() {
+        vicious::hle::audio::opus_settled(handle);
         for (;;) {
             ApuResultBlock r{};
             const int32_t hr = dequeue_f(handle, &r);
@@ -1514,6 +1872,8 @@ void run_audio(const char* path) {
     }
     check(a.packets.size() == 5, "audio: five packets");
     if (a.packets.size() != 5) return;
+    // The commands carried out by the decoder's own thread, with the answers
+    // as they were recorded.
     const ApuConnectIn base{1, 3, 3, 4096, 0, 4 | 8};
     struct Case {
         const char* name;
@@ -1533,13 +1893,15 @@ void run_audio(const char* path) {
         void* h = nullptr;
         got.push_back(std::string("apuconnect ") + c.name + " " + hx(connect_f(c.null_in ? nullptr : &c.in, &o, &h)));
     }
+    const auto commands = [&](std::vector<std::string>& lines) {
     {
         ApuConnectOut o{};
         const int32_t hr = connect_f(&base, &o, &a.handle);
-        got.push_back("apuconnect ok " + hx(hr) + fmt(" mem=%d event=%d", int(o.memory != nullptr), int(o.event != nullptr)));
+        lines.push_back("apuconnect ok " + hx(hr) + fmt(" mem=%d event=%d", int(o.memory != nullptr), int(o.event != nullptr)));
     }
+    a.seq = 0;
     a.outs.assign(4, std::vector<float>(960 * 2, 0.0f));
-    a.out = &got;
+    a.out = &lines;
     a.activate(0, 2);
     a.activate(0, 2);
     a.activate(1, 1);
@@ -1570,10 +1932,32 @@ void run_audio(const char* path) {
     a.drain();
     {
         const std::string d1 = hx(disconnect_f(a.handle));
-        got.push_back("apudisconnect " + d1 + " " + hx(disconnect_f(nullptr)));
+        lines.push_back("apudisconnect " + d1 + " " + hx(disconnect_f(nullptr)));
+    }
+    };
+    commands(got);
+    {
+        // Handed in and let go of at once: the disconnect waits for the
+        // command at hand and nothing is written after it.
+        for (int i = 0; i < 20; ++i) {
+            std::vector<std::string> unread;
+            ApuConnectOut o{};
+            connect_f(&base, &o, &a.handle);
+            a.out = &unread;
+            a.activate(0, 2);
+            a.process(0, 0, 0, 960, 0, 960 * 8);
+            a.process(0, 1, 0, 960, 1, 960 * 8);
+            check(disconnect_f(a.handle) == 0, "audio: a disconnect with commands on their way");
+            a.outs.assign(4, std::vector<float>(960 * 2, 0.0f));
+            Sleep(0);
+            check(std::all_of(a.outs[1].begin(), a.outs[1].end(), [](float v) { return v == 0.0f; }),
+                  "audio: nothing written after the disconnect");
+        }
     }
 
     // ---- XDsp ----
+    // (recorded at twice the convolution)
+    SetEnvironmentVariableW(L"VICIOUS_REVERB_LEVEL", L"2");
     using DConnect = int32_t(WINAPI*)(void*, uint32_t, uint32_t, uint32_t, uint32_t, void**);
     using DActivate = int32_t(WINAPI*)(void*, const DspDesc*, const void**, void**);
     using DSubmit = int32_t(WINAPI*)(void*, const DspCmd*, uint32_t*);
@@ -1671,6 +2055,65 @@ void run_audio(const char* path) {
         const std::string e2 = hx(ddeactivate(s2));
         const std::string e3 = hx(ddisconnect(d));
         got.push_back("dspend " + e1 + " " + e2 + " " + e3 + " " + hx(ddisconnect(nullptr)));
+    }
+
+    // The convolution's own level: a response that is one single 1 (a block
+    // late, as the title's are) gives the input back, at level 1 as it is and
+    // at 2 twice, and one of it 100 samples later gives it 100 samples later.
+    {
+        using vicious::hle::audio::Convolver;
+        constexpr size_t kB = Convolver::kBlock, kFloats = 2 * kB;
+        const auto response = [&](size_t at) {
+            std::vector<float> one(kFloats);
+            for (size_t b = 0; b < kB; ++b) {
+                const double angle = -2.0 * 3.14159265358979323846 * double(b) * double(kB + at) / double(kFloats);
+                one[2 * b] = float(std::cos(angle));
+                one[2 * b + 1] = float(std::sin(angle));
+            }
+            one[1] = 0.0f;
+            return one;
+        };
+        const float whole[2] = {1.0f, 1.0f};
+        for (const float level : {1.0f, 2.0f}) {
+            for (const size_t late : {size_t(0), size_t(100)}) {
+                const std::vector<float> taken = response(late);
+                const auto reverb = Convolver::make(taken.data(), taken.size(), level);
+                check(reverb != nullptr, "reverb: a response taken");
+                if (!reverb) continue;
+                // (the bin at half the rate is not in the layout: a slow wave
+                // has nothing there)
+                std::vector<float> sound(2 * kB), heard(2 * kB);
+                for (size_t i = 0; i < sound.size(); ++i) sound[i] = float(std::sin(double(i) * 0.05)) * 0.5f;
+                reverb->process(sound.data(), whole, heard.data());
+                reverb->process(sound.data() + kB, whole, heard.data() + kB);
+                float worst = 0;
+                for (size_t i = late; i < heard.size(); ++i) worst = std::max(worst, std::fabs(heard[i] - level * sound[i - late]));
+                check(worst < 2e-3f, fmt("reverb: a single 1, level %g, %zu late: off by %g", double(level), late, double(worst)));
+            }
+        }
+    }
+
+    // A read Windows refuses for lack of resources: smaller at once for 1450
+    // down to 64 KiB, then waits of 5, 10, 15 ms, 20 in all; no other error.
+    {
+        static uint32_t waits = 0, waited = 0;
+        const auto pause = [](uint32_t ms) { ++waits, waited += ms; };
+        vicious::hle::ReadAgain read(pause);
+        uint32_t ask = read.size(size_t(1) << 20);
+        check(ask == 1u << 20, "read again: asks for all of it first");
+        for (const uint32_t next : {512u << 10, 256u << 10, 128u << 10, 64u << 10}) {
+            check(read.after(1450, ask), "read again: 1450 is asked again");
+            ask = read.size(size_t(1) << 20);
+            check(ask == next, "read again: at half the size");
+        }
+        check(waits == 0, "read again: smaller without a wait");
+        for (int i = 0; i < 20; ++i) check(read.after(1450, ask), "read again: after a wait");
+        check(waits == 20 && waited == 1050, "read again: 20 waits, 1050 ms: " + std::to_string(waited));
+        check(!read.after(1450, ask), "read again: then it is given up");
+        check(read.size(1000) == 1000, "read again: never more than is left");
+        for (const uint32_t e : {8u, 1453u, 1455u}) check(vicious::hle::ReadAgain(pause).after(e, 4096), "read again: short of memory");
+        for (const uint32_t e : {5u, 21u, 23u, 38u, 1117u})
+            check(!vicious::hle::ReadAgain(pause).after(e, 4096), "read again: any other error is the caller's");
     }
 
     // PCM from libopus against the old decoder within 3e-3; the DSP's within 1e-5.
@@ -1994,12 +2437,6 @@ void run_input(const char* path) {
                     keys.push_back(s);
                 }
             got = in::test_fallback(keys);
-        } else if (kind == "merged") {
-            in::Pads pads;
-            const auto parts = input_split(arg, ';');
-            for (size_t i = 0; i < pads.size() && i < parts.size(); ++i)
-                if (parts[i] != "-") pads[i] = input_pad(parts[i]);
-            got = in::test_merged(pads);
         } else if (kind == "with_keys") {
             const auto parts = input_split(arg, ';');
             got = parts.size() == 2 ? in::test_with_keys(input_pad(parts[0]), input_pad(parts[1])) : "?";
@@ -2019,12 +2456,235 @@ void run_input(const char* path) {
     check(active.empty(), "input: the pad last moved: " + active);
     const std::string wheel = in::bindings::test_at_the_wheel();
     check(wheel.empty(), "input: keyboard driving: " + wheel);
+    const std::string title = in::bindings::test_title_keys();
+    check(title.empty(), "input: the title's keyboard without the pad's keys: " + title);
 }
 
 }  // namespace
 
+// ---- A stream over two sound contexts (VICIOUS_XMA_CARRY) ---------------------
+//
+// One stream of the game's audio archive, decoded frame by frame in one go,
+// and through two XMA contexts as the title plays its packets: the frames cut
+// into two inputs, the second context set up while the first plays, the first
+// one's overlap buffer copied into the second one's when the first is used up,
+// then the first stopped and the second enabled. The two must give the same
+// samples; without the copy the second context starts cold, which must show in
+// some stream.
+
+struct SoundRun {
+    using Alloc = int32_t(WINAPI*)(void**, uint32_t*, uint32_t, uint32_t, uint32_t);
+    using Submit = int32_t(WINAPI*)(void*, uint32_t, uint64_t, uint32_t, const void*, uint32_t);
+    volatile uint32_t* contexts = nullptr;
+    void* acp = nullptr;
+    Submit submit = nullptr;
+    uint8_t* ring[2] = {};
+    uint8_t* overlap[2] = {};
+
+    volatile uint32_t* words(uint32_t index) const { return contexts + 16 * index; }
+
+    void command(uint32_t kind, uint32_t a, uint32_t b = 0) const {
+        const uint32_t data[2] = {a, b};
+        submit(acp, kind, 0, 0, data, 0);
+    }
+
+    // Sets context `index` up over `packets` of input from bit `at`.
+    void set(uint32_t index, uint32_t input, uint32_t packets, uint32_t at, uint32_t rate_code, bool stereo,
+             uint32_t ring_at, uint32_t overlap_at) const {
+        volatile uint32_t* w = words(index);
+        for (int i = 0; i < 16; ++i) w[i] = 0;
+        std::memset(overlap[index], 0, 512);
+        w[0] = packets | 1u << 20 | 23u << 22;
+        w[1] = rate_code << 27 | uint32_t(stereo) << 29 | 1u << 31;
+        w[2] = at;
+        w[5] = input;
+        w[7] = ring_at;
+        w[8] = overlap_at;
+    }
+
+    // Takes `samples` 16-bit samples from an enabled context's ring, one to
+    // all of its blocks at a time.
+    bool take(uint32_t index, size_t samples, std::vector<int16_t>& out) const {
+        volatile uint32_t* w = words(index);
+        const size_t end = out.size() + samples;
+        for (int idle = 0; out.size() < end && idle < 2000;) {
+            const uint32_t read = w[9] & 31, write = w[0] >> 27;
+            const bool full = (w[1] >> 31) == 0;
+            const uint32_t have = full ? 23 : (write + 23 - read) % 23;
+            if (have == 0) {
+                Sleep(1);
+                ++idle;
+                continue;
+            }
+            idle = 0;
+            const uint32_t blocks = 1 + uint32_t(out.size() / 128 * 7) % have;
+            for (uint32_t b = 0; b < blocks; ++b) {
+                const auto* block = reinterpret_cast<const int16_t*>(ring[index] + 256 * ((read + b) % 23));
+                out.insert(out.end(), block, block + std::min<size_t>(128, end - out.size()));
+            }
+            command(18, index, blocks);
+        }
+        return out.size() == end;
+    }
+};
+
+struct SoundFrame {
+    std::vector<uint8_t> bytes;
+    size_t bits;
+};
+
+// Frames laid one after the other into whole packets of one stream.
+std::vector<uint8_t> sound_packets(const SoundFrame* frames, size_t count) {
+    constexpr size_t kBits = 2048 * 8;
+    std::vector<uint8_t> out;
+    std::vector<std::pair<uint32_t, uint32_t>> heads;  // frames begun, where the first one does
+    size_t at = 0;
+    const auto room = [&] {
+        if (at != out.size() * 8) return;
+        out.resize(out.size() + 2048);
+        heads.emplace_back(0, 0x7fff);
+        at += 32;
+    };
+    for (size_t f = 0; f < count; ++f) {
+        room();
+        auto& head = heads.back();
+        if (head.first++ == 0) head.second = uint32_t(at % kBits - 32);
+        for (size_t i = 0; i < frames[f].bits; ++i) {
+            room();
+            out[at / 8] |= uint8_t(((frames[f].bytes[i / 8] >> (7 - i % 8)) & 1) << (7 - at % 8));
+            ++at;
+        }
+    }
+    for (size_t p = 0; p < heads.size(); ++p) {
+        const uint32_t h = heads[p].first << 26 | heads[p].second << 11;
+        for (int i = 0; i < 4; ++i) out[p * 2048 + i] = uint8_t(h >> (24 - 8 * i));
+    }
+    return out;
+}
+
+int run_sound(const char* fixture, const char* game_dir_file) {
+    std::ifstream in(fixture), gd(game_dir_file);
+    std::string game;
+    if (!in || !gd || !std::getline(gd, game)) {
+        std::printf("no fixture %s or game folder: skipped\n", fixture);
+        return 77;
+    }
+    while (!game.empty() && (game.back() == '\r' || game.back() == ' ')) game.pop_back();
+    char expanded[1024];
+    const DWORD n = ExpandEnvironmentStringsA(game.c_str(), expanded, sizeof expanded);
+    if (n > 0 && n <= sizeof expanded) game = expanded;
+
+    SoundRun run;
+    const auto alloc = reinterpret_cast<SoundRun::Alloc>(lookup("acphal.dll", "ApuAlloc"));
+    const auto shape_f = reinterpret_cast<int32_t(WINAPI*)(void*)>(lookup("acphal.dll", "AcpHalAllocateShapeContexts"));
+    const auto create = reinterpret_cast<int32_t(WINAPI*)(void**)>(lookup("acphal.dll", "AcpHalCreate"));
+    check(alloc && shape_f && create, "sound: acphal exports found");
+    if (!alloc || !shape_f || !create) return 1;
+    uint8_t shape[96] = {};
+    const uint32_t counts[6] = {0, 0, 0, 0, 2, 0};
+    std::memcpy(shape, counts, sizeof counts);
+    check(shape_f(shape) == 0 && create(&run.acp) == 0, "sound: contexts and the command queue");
+    std::memcpy(const_cast<uint32_t**>(&run.contexts), shape + 24 + 4 * 8, 8);
+    // The queue's third method takes a command.
+    run.submit = reinterpret_cast<SoundRun::Submit>((*static_cast<void***>(run.acp))[2]);
+    void *input = nullptr, *p = nullptr;
+    uint32_t input_at = 0, ring_at[2] = {}, overlap_at[2] = {};
+    alloc(&input, &input_at, 65536, 2048, 0);
+    for (int i = 0; i < 2; ++i) {
+        alloc(&p, &ring_at[i], 23 * 256, 64, 0);
+        run.ring[i] = static_cast<uint8_t*>(p);
+        alloc(&p, &overlap_at[i], 512, 128, 0);
+        run.overlap[i] = static_cast<uint8_t*>(p);
+    }
+
+    int streams = 0, cold = 0, worst = 0;
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind("S ", 0) != 0) continue;
+        std::istringstream s(line);
+        std::string tag, offset;
+        size_t channels = 0;
+        uint32_t rate = 0;
+        s >> tag >> offset >> channels >> rate;
+        std::ifstream archive(game + "\\audio.rpf", std::ios::binary);
+        archive.seekg(std::streamoff(std::stoull(offset, nullptr, 16)));
+        std::vector<uint8_t> source(65536);
+        if (!archive.read(reinterpret_cast<char*>(source.data()), std::streamsize(source.size()))) {
+            std::printf("missing audio.rpf at %s: skipped\n", offset.c_str());
+            return 77;
+        }
+        const uint8_t* data = source.data();
+        const uint32_t rate_code = rate > 44100 ? 3 : rate > 32000 ? 2 : rate > 24000 ? 1 : 0;
+        const uint32_t kRates[4] = {24000, 32000, 44100, 48000};
+
+        // The whole stream, and its frames.
+        std::vector<int16_t> whole;
+        std::vector<SoundFrame> frames;
+        vicious_xma_decoder_t* d = vicious_xma_decoder_new(channels, kRates[rate_code]);
+        vicious_xma_packet_t packet{};
+        size_t at = vicious_xma_packet(data, 65536, 0, &packet) ? 32 + packet.first_frame_bit : 32;
+        bool good = true;
+        for (int i = 0; i < 10; ++i) {
+            vicious_xma_frame_t f{};
+            vicious_formats_blob_t b{};
+            if (!vicious_xma_read_frame(data, 65536, at, &f, &b)) break;
+            frames.push_back({std::vector<uint8_t>(b.data, b.data + b.len), f.bits});
+            const size_t from = whole.size();
+            whole.resize(from + 512 * channels);
+            good = good && vicious_xma_decode(d, b.data, b.len, f.bits, whole.data() + from) == 0;
+            vicious_formats_free(b);
+            if (!f.has_next) break;
+            at = f.next;
+        }
+        vicious_xma_decoder_free(d);
+        // Cut where the sound is loudest over the half frame after the cut.
+        const size_t frame = 512 * channels, half = 256 * channels;
+        size_t first = 0;
+        int peak = 0;
+        for (size_t i = 1; i < frames.size(); ++i)
+            for (size_t k = 0; k < half; ++k)
+                if (const int v = std::abs(int(whole[i * frame + k])); v > peak) peak = v, first = i;
+        if (!good || peak < 32) continue;
+        const auto one_in = sound_packets(frames.data(), first);
+        const auto two_in = sound_packets(frames.data() + first, frames.size() - first);
+        check(one_in.size() <= 32768 && two_in.size() <= 32768, "sound at " + offset + ": the inputs' size");
+        if (one_in.size() > 32768 || two_in.size() > 32768) continue;
+        std::memcpy(input, one_in.data(), one_in.size());
+        std::memcpy(static_cast<uint8_t*>(input) + 32768, two_in.data(), two_in.size());
+        for (const bool copied : {true, false}) {
+            std::vector<int16_t> got;
+            run.set(0, input_at, uint32_t(one_in.size() / 2048), 0, rate_code, channels == 2, ring_at[0],
+                    overlap_at[0]);
+            run.set(1, input_at + 32768, uint32_t(two_in.size() / 2048), 0, rate_code, channels == 2, ring_at[1],
+                    overlap_at[1]);
+            run.command(5, 0);
+            const bool one = run.take(0, first * frame, got);
+            if (copied) std::memcpy(run.overlap[1], run.overlap[0], 512);
+            run.command(7, 0);
+            run.command(5, 1);
+            const bool two = run.take(1, (frames.size() - first) * frame, got);
+            run.command(7, 1);
+            const std::string what = "sound at " + offset + (copied ? " copied" : " not copied");
+            check(one && two, what + ": the samples came");
+            if (!one || !two) continue;
+            const size_t join = first * frame;
+            check(std::equal(got.begin(), got.begin() + join, whole.begin()), what + ": the first context's samples");
+            int off = 0;
+            for (size_t i = join; i < whole.size(); ++i) off = std::max(off, std::abs(int(got[i]) - int(whole[i])));
+            if (copied) check(off == 0, what + ": the samples from the join on");
+            else if (off > 0) ++cold, worst = std::max(worst, off);
+        }
+        ++streams;
+    }
+    check(streams > 0, "sound: a stream long enough for two contexts");
+    check(cold > 0, "sound: a cold start differs at a join");
+    std::printf("sound: %d streams over two contexts, %d failures; started cold %d of them differ, by %d at most\n",
+                streams, failures, cold, worst);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) return 77;
+    if (argc >= 4 && std::strcmp(argv[1], "sound") == 0) return run_sound(argv[2], argv[3]);
     // The DirectStorage fixture's store identity and entries were recorded
     // with the earlier BC7 dictionary reading (VICIOUS_BCPACK_FIX=0); the
     // default reading gives the store another identity.
@@ -2036,6 +2696,40 @@ int main(int argc, char** argv) {
     }
     std::vector<std::string> lines;
     for (std::string l; std::getline(in, l);) lines.push_back(l);
+
+    // The settings file: a key taken out goes with its own comment lines, and
+    // every other line stays; a file without the key is left as it is.
+    {
+        const std::string other = "; about the file\n\n[picture]\n\n; one\nhdr = on ; kept\n";
+        const std::string rest = "\n; three\nfield_of_view = 90\n";
+        auto file = vicious::hle::options::File::parse(other + "\n; two\n; lines\nmenu_font = calibri\n" + rest);
+        file.drop("menu_font");
+        check(file.text() == other + rest, "settings file: a key and its comment taken out: " + file.text());
+        file.drop("menu_font");
+        check(file.text() == other + rest, "settings file: no such key");
+        auto bare = vicious::hle::options::File::parse("[picture]\nmenu_font = a\nhdr = on\nmenu_font = b\n");
+        bare.drop("menu_font");
+        check(bare.text() == "[picture]\nhdr = on\n", "settings file: each of its lines: " + bare.text());
+    }
+
+    // The ranks the title's threads get.
+    {
+        using vicious::hle::placement::rank_given;
+        for (const bool job : {false, true})
+            for (const bool held : {false, true}) {
+                const std::string who = std::string(job ? "a job worker" : "another thread") + (held ? ", held " : " ");
+                for (const int asked : {THREAD_PRIORITY_IDLE, THREAD_PRIORITY_LOWEST})
+                    check(rank_given(asked, job, held) == THREAD_PRIORITY_BELOW_NORMAL,
+                          "ranks: below normal for " + who + std::to_string(asked));
+                for (const int asked : {THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
+                                        THREAD_PRIORITY_ABOVE_NORMAL, THREAD_MODE_BACKGROUND_BEGIN,
+                                        THREAD_MODE_BACKGROUND_END})
+                    check(rank_given(asked, job, held) == asked, "ranks: as asked for " + who + std::to_string(asked));
+                for (const int asked : {THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL})
+                    check(rank_given(asked, job, held) == (job && held ? THREAD_PRIORITY_ABOVE_NORMAL : asked),
+                          "ranks: high ones for " + who + std::to_string(asked));
+            }
+    }
 
     size_t at = 0;
     for (; at < lines.size() && lines[at].rfind("manifest ", 0) == 0; ++at) {
@@ -2210,13 +2904,23 @@ int main(int argc, char** argv) {
     if (argc > 6) run_audio(argv[6]);
     if (argc > 7) run_xg(argv[7]);
     if (argc > 8) run_input(argv[8]);
-    // Unset (as ctest runs it), the record side's priority part and the kept wake boost are on.
-    check(vicious_hle_placement_boost_kept() == 1, "the wake boost is kept by default");
     {
-        // DirectStorage starts the oldest batch first and, in a batch, the
-        // costliest reads first (VICIOUS_DSTORAGE_ORDER unset, as ctest runs it).
+        namespace vh = vicious::hle;
+        const auto known = vh::or_known({}, L"Game_Scarlett_Master.exe");
+        const auto other = vh::or_known({}, L"another.exe");
+        vh::Title told;
+        told.id = 5;
+        check(known.id != 0 && !known.store_id.empty() && known.storage_bytes != 0 && other.id == 0 &&
+                  vh::or_known(told, L"game_scarlett_master.exe").id == 5,
+              "title: known by its file where the manifest is missing, and only then");
+    }
+    run_title_frees();
+    run_room();
+    // Last: its drives stay in place.
+    run_package_kept();
+    {
+        // In a batch DirectStorage starts the costliest reads first.
         namespace ds = vicious::hle::dstorage;
-        check(ds::oldest_first(), "dstorage starts the oldest batch first by default");
         ds::Request bc7{}, zlib{}, raw{};
         bc7.options = uint64_t(7) << 1;
         bc7.source_size = zlib.source_size = 1u << 20;

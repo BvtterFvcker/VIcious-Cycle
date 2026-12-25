@@ -35,8 +35,7 @@ namespace {
 constexpr std::string_view TEXLEVELS_TARGET = "vicious_gpu::texlevels";
 
 /// `texevents`' marks of a registry texture's first level with
-/// bytes there (defined there: `VICIOUS_FILLED_LEVELS` reads them in every
-/// build): no read of it copied any; none of its levels there.
+/// bytes there (defined there: read in every build): no read of it copied any; none of its levels there.
 constexpr uint32_t LEVEL_NEVER_READ = UINT32_MAX;
 constexpr uint32_t LEVEL_NONE_THERE = UINT32_MAX - 1;
 

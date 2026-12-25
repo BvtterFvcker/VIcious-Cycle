@@ -11,12 +11,11 @@
 // copy it replaces did.
 //
 // What is placed:
-// - The title's graphics heap (nativeplace_fed): before, a buffer in the
-//   card's memory fed from title memory at every range the title announced
-//   (one run: about 6,000 copies and 15-28 MB a frame, the feed's lock held
-//   about 5 ms a frame). In place there is no feed: the card reads the heap
-//   where the title writes it, over the bus. The run decides which is
-//   faster (A/B: VICIOUS_NATIVE_PLACE=off feeds it as before).
+// - The title's graphics heap (nativeplace_fed), where the card has no memory
+//   of its own: no feed, the card reads the heap where the title writes it. A
+//   card with its own memory would read it over the bus (one drive: half
+//   its frames over 101 ms; over 32 ms with the heap in the card's memory,
+//   fed), so there it is fed.
 // - A title buffer whose copy would live in the PC's memory anyway (under
 //   CARD_LEAST, or a big one the card has no room for): only the copies go.
 //   A big one the card has room for keeps its copy on the card (heavy reads:
@@ -26,7 +25,7 @@
 //
 // Switches, read at each copy made:
 // - VICIOUS_NATIVE_PLACE: on (default) as above; all, every title buffer
-//   that can be; off, copies and the feed as before.
+//   that can be; off, copies and the feed for all.
 // - VICIOUS_NATIVE_PLACE_MB: the most bytes of sections open as heaps
 //   (default 2048). An open section's pages stay resident for the card
 //   whether or not buffers cover them, so the bound keeps the PC's memory
@@ -118,7 +117,7 @@ enum : size_t {
 };
 std::atomic<uint64_t> counts_[N];
 
-// The graphics heap: 0 not asked, 1 in place, 2 fed as before.
+// The graphics heap: 0 not asked, 1 in place, 2 fed (heapfeed).
 std::atomic<uint8_t> graphics_heap_{0};
 
 struct Mode {
@@ -144,11 +143,20 @@ Mode mode() {
              kind == 0 ? "off" : kind == 2 ? "all" : "on",
              kind == 0   ? "every title buffer copied and the graphics heap fed, as before"
              : kind == 2 ? "the graphics heap and every title buffer one section shows, in place"
-                         : "the graphics heap and title buffers whose copy would be in the PC's memory, in place; "
-                           "the rest on the card",
+                         : "title buffers whose copy would be in the PC's memory, in place (the graphics heap too where "
+                           "the card has no memory of its own); the rest on the card",
              mb);
     });
     return {kind, mb << 20};
+}
+
+// Whether the card has no memory of its own but uses the PC's.
+bool shares_memory() {
+    static const bool shares = [] {
+        D3D12_FEATURE_DATA_ARCHITECTURE a{};
+        return SUCCEEDED(host_device()->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &a, sizeof(a))) && a.UMA;
+    }();
+    return shares;
 }
 
 uint64_t add(size_t i, uint64_t n = 1) { return counts_[i].fetch_add(n, RELAXED) + n; }
@@ -312,8 +320,9 @@ ShadowRef nativeplace_copy(uint64_t start, uint64_t len) {
     if (m.kind == 0 || len == 0 || !vicious_gpu_host_present()) return {};
     const uint64_t size = round64k(len);
     // As card_for: what it would put on the card stays there.
-    if (m.kind == 1 && size >= CARD_LEAST && size < (uint64_t(1) << 30) && vicious_gpu_host_card_ready() &&
-        vicious_gpu_cardmem_may_place(size)) {
+    const bool big =
+        m.kind == 1 && size >= CARD_LEAST && size < (uint64_t(1) << 30) && vicious_gpu_host_card_ready();
+    if (big && vicious_gpu_cardmem_may_place(size)) {
         add(CARD_KEPT);
         return {};
     }
@@ -328,7 +337,13 @@ ShadowRef nativeplace_copy(uint64_t start, uint64_t len) {
         return {};
     }
     name(buffer, std::format("title memory {:#x}+{:#x}, in place", start, len));
-    return made(buffer, start, len, std::move(f->heap), remaps);
+    ShadowRef s = made(buffer, start, len, std::move(f->heap), remaps);
+    if (big) {
+        // The card had no room for it: it is read over the bus.
+        vicious_gpu_cardmem_copy_refused(size);
+        s->place.refused(PLACE_WHY_LINE, size);
+    }
+    return s;
 }
 
 ShadowRef nativeplace_fed(uint64_t start, uint64_t len) {
@@ -336,8 +351,9 @@ ShadowRef nativeplace_fed(uint64_t start, uint64_t len) {
     if (m.kind == 0 || len == 0 || !vicious_gpu_host_present()) return {};
     const uint64_t size = round64k(len);
     const uint64_t remaps = remaps_.load(std::memory_order_acquire);
-    const char* why = "";
-    std::optional<Found> f = find(start, len, size, m.cap, why);
+    const char* why = "the card has memory of its own";
+    std::optional<Found> f;
+    if (m.kind == 2 || shares_memory()) f = find(start, len, size, m.cap, why);
     ID3D12Resource* buffer = nullptr;
     if (f) {
         buffer = place(*f->heap, f->offset, size);
@@ -348,7 +364,7 @@ ShadowRef nativeplace_fed(uint64_t start, uint64_t len) {
     }
     if (!buffer) {
         if (graphics_heap_.exchange(2, RELAXED) != 2)
-            logf(Level::Info, TARGET, "the title's graphics heap {:#x}+{:#x} is not in place, it is fed as before: {}",
+            logf(Level::Info, TARGET, "the title's graphics heap {:#x}+{:#x} is not in place, it is fed: {}",
                  start, len, why);
         return {};
     }
@@ -437,7 +453,7 @@ void nativeplace_line() {
          "{} alive, no copies; {} sections open as heaps, {} MB; copied as before: {} off a 64 KiB line, {} at a "
          "section's end, {} not one section's, {} while xmem was busy, {} over VICIOUS_NATIVE_PLACE_MB, {} heap "
          "refused, {} buffer refused; {} left on the card; {} made again after a remap",
-         heap == 1 ? "in place" : heap == 2 ? "fed as before" : "not asked", c(MADE), c(BYTES) >> 20, alive, c(HEAPS),
+         heap == 1 ? "in place" : heap == 2 ? "fed" : "not asked", c(MADE), c(BYTES) >> 20, alive, c(HEAPS),
          opened_bytes_.load(RELAXED) >> 20, c(OFF_LINE), c(AT_END), c(NOT_SHOWN), c(BUSY), c(OVER_CAP),
          c(HEAP_REFUSED), c(BUFFER_REFUSED), c(CARD_KEPT), c(REMAPPED));
 }

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <string_view>
 
-#include "shader/emit/env.h"
 #include "shader/emit/lower.h"
 
 namespace vicious::shader::emit {
@@ -351,7 +350,7 @@ void Lower::sop(const ir::Inst& in) {
         r = s.m.bin(c, Bin::Add, a, b);
         if (name == "s_add_u32") {
             carry = s.m.cmp(c, pred::IULT, r, a);
-        } else if (signed_scc_on()) {
+        } else {
             // SCC: the signed overflow (both operands' sign differs from
             // the sum's). Left unset, a program that read it was refused.
             const V xa = s.m.bin(c, Bin::Xor, a, r);
@@ -366,7 +365,7 @@ void Lower::sop(const ir::Inst& in) {
         r = s.m.bin(c, Bin::Sub, a, b);
         if (name == "s_sub_u32") {
             carry = s.m.cmp(c, pred::IULT, a, b);
-        } else if (signed_scc_on()) {
+        } else {
             // SCC: the signed overflow (the operands' signs differ and the
             // difference's is not the first's).
             const V xa = s.m.bin(c, Bin::Xor, a, b);

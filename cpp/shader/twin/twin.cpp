@@ -1269,11 +1269,6 @@ struct Written {
 
 }  // namespace
 
-bool relative_moves_on() {
-    static const bool on = emit::switch_on("VICIOUS_WAVE_FOLDED_RELATIVE");
-    return on;
-}
-
 Twinned rewrite(const native::NativeProgram& native) {
     const auto* cs = std::get_if<native::ComputeIo>(&native.io);
     if (!cs) refuse(0, "not a compute program");
@@ -1430,8 +1425,7 @@ Twinned rewrite(const native::NativeProgram& native) {
                             f.push(mbcnt(inst, name, x));
                         } else if (name == "v_pipeflush" || name == "v_clrexcp") {
                         } else {
-                            if (starts(name, "v_interp") || name == "v_movrelsd_2_b32" || name == "v_swaprel_b32" ||
-                                (starts(name, "v_movrel") && !relative_moves_on()))
+                            if (starts(name, "v_interp") || name == "v_movrelsd_2_b32" || name == "v_swaprel_b32")
                                 stop("an interpolation or a relative register move");
                             Pair t;
                             t.a = vector_copy(inst, name, Half::A, x, t);

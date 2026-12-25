@@ -61,7 +61,8 @@ struct Code {
     // GFX10 code as stored, which is what is replaced.
     size_t len = 0;
     uint64_t fnv = 0;
-    // The bytes replaced, from..to: `words`, then s_nop up to `to`.
+    // The bytes replaced, from..to: `words`, then s_nop up to `to`. From `len`
+    // on: behind the program's end, for code with no room in its stretch.
     size_t from = 0;
     size_t to = 0;
     // Whether the rule holds on every host, or only on one of 32-lane waves
@@ -149,9 +150,11 @@ enum class Rule : uint8_t {
     // console lanes to a host lane (twin_form). Its ballots, reductions and
     // first-lane reads then see all 64 lanes, with no exchange between host
     // waves. If that form refuses the program, it takes its other forms (as
-    // WaveWide where it needs 64 lanes). Not when the folding is off
-    // (VICIOUS_WAVE_FOLDED=0) or VICIOUS_WAVE_FOLDED_SKIP names it.
+    // WaveWide where it needs 64 lanes).
     Folded,
+    // The tiled cascade shadow programs: LanePairs, or no rule
+    // (VICIOUS_CASCADES_UNPAIRED). Never given out by rule().
+    CascadePairs,
 };
 
 // The lowering details switched on for one program. The default switches
@@ -174,27 +177,28 @@ struct Lowering {
     // cube_arrays_table: the byte offset of the sample that reads a cube array.
     std::optional<uint32_t> cube_array;
     bool helper_cursors = false;  // helper_cursors_table
+    // The dwords of group memory gi_tile_table's program (VICIOUS_GI_TILE) and tile_lights_table's
+    // take at least.
+    std::optional<uint32_t> lds_dwords;
     bool operator==(const Lowering&) const = default;
 };
 
 // ---- the tables (by_hash_tables.cpp) ----------------------------------------------
 
-const std::vector<uint32_t>& defrag_scan();
 const std::vector<Code>& code_table();
-const std::vector<Code>& no_vignette_table();
 // The local-shadow atlas's layout in the two translated programs that store
-// into it (VICIOUS_ATLAS_LAYOUT).
+// into it.
 const std::vector<Code>& atlas_layout_table();
-// The water reflections' temporal resolve at full resolution
-// (VICIOUS_WATER_RESOLVE_FULL).
+// The water reflections' temporal resolve at full resolution.
 const std::vector<Code>& water_resolve_table();
+const std::vector<Code>& gi_ultra_probes_table();
+// The reflections' temporal resolve's tile made 16x16 (VICIOUS_GI_TILE).
+const std::vector<Code>& gi_tile_table();
+// The local shadows' tile classifier with room for 48 lights a tile.
+const std::vector<Code>& tile_lights_table();
 const std::vector<Row>& rules_table();
 const std::vector<std::pair<uint64_t, Rule>>& whole_table();
-// More programs' rules, taken while VICIOUS_WAVE_RULES_MORE is on (step 8.7r).
-const std::vector<std::pair<uint64_t, Rule>>& whole_more_table();
 const std::vector<uint64_t>& idle_lds_reads_table();
-// More programs of the same kind, taken while VICIOUS_LDS_IDLE_MORE is on (step 8.7r).
-const std::vector<uint64_t>& idle_lds_reads_more_table();
 const std::vector<uint64_t>& alike_table();
 const std::vector<uint64_t>& half_wave_lds_table();
 const std::vector<uint64_t>& batched_lane_reads_table();
@@ -204,8 +208,7 @@ const std::vector<uint64_t>& ordered_views_table();
 const std::vector<uint64_t>& exchanged_adds_table();
 const std::vector<uint64_t>& rounded_point_samples_table();
 // Programs whose scalar buffer reads of a table's SRV at an offset the code
-// computes must stop at the title's view (lower_smem.cpp,
-// VICIOUS_BOUNDED_SCALAR_READS).
+// computes must stop at the title's view (lower_smem.cpp).
 const std::vector<uint64_t>& bounded_scalar_reads_table();
 const std::vector<std::pair<uint64_t, std::pair<uint8_t, uint32_t>>>& unsigned_views_table();
 const std::vector<std::pair<uint64_t, uint32_t>>& cube_arrays_table();
@@ -218,14 +221,10 @@ uint32_t array_kind(std::string_view name, size_t offset);
 const std::vector<uint64_t>& stripped_gone_table();
 const std::vector<std::pair<uint64_t, uint32_t>>& own_barriers_table();
 // Programs whose clean-up passes (shader_opt, opt::) are held to the entry's
-// bits, with VICIOUS_SHADER_OPT on top; 0: none.
+// bits; 0: none.
 const std::vector<std::pair<uint64_t, uint32_t>>& opt_passes_table();
 
 // ---- replaced code ----------------------------------------------------------------
-
-// Whether VICIOUS_NO_VIGNETTE=1 (part of the shader cache's key): then the
-// no_vignette_table entries apply too.
-bool no_vignette();
 
 // Whether VICIOUS_NO_DOF=1: depth of field off (effect_words).
 bool no_dof();
@@ -234,20 +233,13 @@ bool no_dof();
 // bound of 0 or an s_mov'd -23.0) as a move of 0 and two s_nop. None for a
 // program of another stage or shape.
 std::vector<std::pair<size_t, uint32_t>> dof_words(const native::NativeProgram& native);
-// The words the picture switches that are on change in `native`, the
-// program of `c`: with no_dof, dof_words of a program whose container (16 KB
-// or less) names a depth-of-field pass.
+// The words no_dof changes in `native`, the program of `c`: dof_words of a
+// program whose container (16 KB or less) names a depth-of-field pass.
 std::vector<std::pair<size_t, uint32_t>> effect_words(const dxbc::Container& c, const native::NativeProgram& native);
-
-// VICIOUS_NO_VIGNETTE=1: which listed composite programs this run met (by name
-// and hash; each "translated" when a translation this run patched it,
-// "cached" when only its key was taken), and how many listed ones it never
-// met. nullopt with the switch off.
-std::optional<std::string> no_vignette_summary();
 
 // `code` (a program's GFX10 code as stored) with what the code table replaces
 // in that program on this host.
-void replace_code(std::span<uint8_t> code);
+void replace_code(std::vector<uint8_t>& code);
 
 // The FNV-1a (64-bit) of a program's code as stored: with the code's length,
 // the key of a Code rule.

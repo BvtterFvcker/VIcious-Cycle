@@ -130,6 +130,10 @@ void bytes(const std::string& dir, int wide) {
         const size_t dp = vicious_simd_differing_prefix(a.data() + off, b.data() + off, m, wide);
         std::vector<size_t> runs(2 * (cut / 2 + 1));
         const size_t count = vicious_simd_changed_runs(b.data(), a.data(), cut, wide, runs.data());
+        // The last run ends where the equal end begins.
+        const size_t changed = count ? runs[2 * count - 2] + runs[2 * count - 1] : 0;
+        expect(vicious_simd_common_suffix(a.data(), b.data(), cut, wide) == cut - changed,
+               "bytes case " + std::to_string(c) + (wide ? " (vector)" : " (plain)") + ": common_suffix");
         uint64_t h = 0xCBF29CE484222325ull;
         for (size_t r = 0; r < 2 * count; ++r) fnv(h, runs[r]);
         const auto& w = want[c];
@@ -251,6 +255,12 @@ void wide_against_plain() {
             expect(vicious_simd_differing_prefix(a.data(), b.data(), n, 1) ==
                        vicious_simd_differing_prefix(a.data(), b.data(), n, 0),
                    "differing_prefix n " + std::to_string(n) + " end " + std::to_string(end));
+            // Equal from `end` on, the byte before it different.
+            const size_t suffix = n - end;
+            expect(vicious_simd_common_suffix(a.data(), b.data(), n, 0) == suffix,
+                   "common_suffix (plain) n " + std::to_string(n) + " end " + std::to_string(end));
+            expect(vicious_simd_common_suffix(a.data(), b.data(), n, 1) == suffix,
+                   "common_suffix n " + std::to_string(n) + " end " + std::to_string(end));
         }
         auto y = g.floats(n), z = g.floats(n), p = g.floats(n), q = g.floats(n), r = g.floats(n), s = g.floats(n);
         auto y1 = y, z1 = z, y2 = y, z2 = z;

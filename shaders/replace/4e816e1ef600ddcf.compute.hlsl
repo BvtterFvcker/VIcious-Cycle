@@ -13,6 +13,11 @@
 // (A structural comparison of that text with the translation differs in one count, raw stores 22
 // against 26, with the dwords stored equal, 42: the translation's two stores of three dwords, 0x1ed8 onward,
 // are three stores each here.) These changes, each marked where it is:
+// - the tile reservation (the InterlockedAdd of the tile list): its two ballots of _6695 after the add's branch
+//   reuse the ballot before it (_6771 = _6726, _6779 = _6726). The lanes there are the ones that took the first
+//   (same block, no exit between, neither value assigned between), so the value is the same; written as two
+//   more ballots, dxc moves them into both arms of the branch, the leader then ballots only itself, and the
+//   leader and the next lane take one slot while the last slot keeps an old record.
 // - site 1 (console E 0x1460, X 0x1c18, node test 0x1700):
 //   the walk is one host query of structure view 0 at t248 space1 (4e816e1ef600ddcf.compute.views: the
 //   view at console slot 1 +0x60, loaded at 0x138c, root parameter 1 dword 24). Flags FORCE_OPAQUE |
@@ -50,6 +55,7 @@
 // register's value in the lanes outside the console's exec there, past the group-shared array (in the
 // translation as here); only lane 0's code uses what it reads.
 
+#include "upper_product.hlsli"
 static uint _1338;
 static bool _7550;
 
@@ -1971,9 +1977,9 @@ void comp_main()
                     _6769 = _6768;
                     _6770 = 4u;
                 }
-                uint4 _6771 = WaveActiveBallot(_6695);
+                uint4 _6771 = _6726;
                 uint _6772 = _6771.x;
-                uint4 _6779 = WaveActiveBallot(_6695);
+                uint4 _6779 = _6726;
                 uint _6780 = _6779.x;
                 uint _6781 = _6779.y;
                 bool _6785 = _6780 != 0u;
@@ -2102,13 +2108,9 @@ void comp_main()
         precise float _7065 = 1.0f / _6301;
         float _7066 = float(_192);
         uint _7070 = _96 >> (_6296 & 31u);
-        precise float _7073 = 1.0f / float(_7059);
-        precise float _7074 = 4294966784.0f * _7073;
-        uint _7079 = WaveReadLaneFirst(uint((_7073 == 0.0f) ? 0.0f : _7074));
         precise float _7080 = _7066 * _7065;
         uint _7085 = asuint(((_7066 == 0.0f) || (_7065 == 0.0f)) ? 0.0f : _7080);
         uint _7094 = (4u & (~(_6290 << 2u))) + 4u;
-        uint _7095 = _7079 + uint((uint64_t(_7079) * uint64_t((-_7059) * _7079)) >> 32ull);
         uint _7154;
         uint _7155;
         if (_192 < 256u)
@@ -2119,7 +2121,7 @@ void comp_main()
         else
         {
             uint _7097 = _192 + 4294967040u;
-            uint _7102 = uint((uint64_t(_7097) * uint64_t(_7095)) >> 32ull);
+            uint _7102 = quotient(_7097, _7059);
             uint _7105 = _7097 - (_7102 * _7059);
             bool _7106 = _7059 <= _7105;
             uint _7107 = _7106 ? (_7102 + 1u) : _7102;
@@ -2153,7 +2155,7 @@ void comp_main()
         uint _7163 = min(_7162, 999999u);
         uint _7172 = asuint(asfloat(view_shifts.Load<uint>((min((min(_7162, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
         uint _7173 = _7156 + _7172;
-        uint _7186 = uint((uint64_t(_7157) * uint64_t(_7095)) >> 32ull);
+        uint _7186 = quotient(_7157, _7059);
         uint _7188 = _7157 - (_7186 * _7059);
         bool _7190 = _7059 <= _7188;
         uint _7192 = WaveReadLaneFirst(_7190 ? (_7188 - _7059) : _7188);

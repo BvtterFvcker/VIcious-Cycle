@@ -22,16 +22,14 @@
 #include <fstream>
 
 #include "bridge/core.h"
+#include "core/paths.h"
 #include "bridge/pipeline.h"
 #include "shader/emit/by_hash.h"
 #include "shader/emit/emit.h"
 #include "shader/emit/env.h"
-#include "shader/emit/f16native.h"
-#include "shader/emit/interphigh.h"
 #include "shader/emit/lower.h"
 #include "shader/emit/shader.h"
 #include "shader/emit/twin_form.h"
-#include "shader/twin/twin.h"
 #include "shader/ir/ir.h"
 #include "shader/translator.h"
 
@@ -175,10 +173,6 @@ struct KeyHasher {
 
 const std::array<uint8_t, 32>& build() {
     static const std::array<uint8_t, 32> key = [] {
-        const uint32_t limit = emit::loop_limit();
-        if (limit != emit::DEFAULT_LOOP_LIMIT) {
-            logf(Level::Info, TARGET, "VICIOUS_SHADER_LOOP_LIMIT: translated loops stop sooner limit={}", limit);
-        }
         KeyHasher hash;
         // The translator's sources (C++, keyed at its build), and the
         // module's source text (the encoding).
@@ -187,7 +181,7 @@ const std::array<uint8_t, 32>& build() {
         hash.le64(uint64_t(sizeof CACHE_KEY_TEXT));
         hash.update(CACHE_KEY_TEXT, sizeof CACHE_KEY_TEXT);
         hash.update(PACKAGE_VERSION);
-        hash.le32(limit);
+        hash.le32(emit::LOOP_LIMIT);
         // So are the view heap's null slot (it differs by host GPU) and the
         // null slot that ends the title's slots there (it follows from the
         // host's own regions, descriptor/host.cpp): a translation cached with
@@ -201,6 +195,16 @@ const std::array<uint8_t, 32>& build() {
         // And whether user-data rows add the zero dword (NVIDIA, known with
         // the host too).
         hash.byte(emit::nv_user_zero() ? 1 : 0);
+        // And the forms AMD's compiler takes (VICIOUS_AMD_FORMS), only while on.
+        if (emit::amd_forms()) {
+            static constexpr char AMD[] = "VICIOUS_AMD_FORMS=1";
+            hash.update(AMD, sizeof AMD);
+        }
+        // And the card's own 16-bit operations (VICIOUS_F16_CARD), only while on.
+        if (emit::f16_card()) {
+            static constexpr char HALVES[] = "VICIOUS_F16_CARD=1";
+            hash.update(HALVES, sizeof HALVES);
+        }
         // So are the switches a translation reads: without them here a run
         // with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.
@@ -210,52 +214,6 @@ const std::array<uint8_t, 32>& build() {
             if (const auto value = env_wtf8(name)) hash.update(*value);
             hash.byte(0);
         }
-        // VICIOUS_F16_NATIVE only when it changes the DXIL (1): unset and
-        // report emit the same translations, so they share a key (it is not
-        // in SWITCHES).
-        if (emit::f16native::f16_native_live()) {
-            static constexpr char F16[] = "VICIOUS_F16_NATIVE=1";
-            hash.update(F16, sizeof F16);
-        }
-        // VICIOUS_PIXEL_LANE_MASK (step 8.7r) only where it changes the DXIL:
-        // on a card with waves wider than 32 lanes, while on.
-        if (emit::host_pixel_waves_wider() && emit::pixel_lane_mask_on()) {
-            static constexpr char LANES[] = "VICIOUS_PIXEL_LANE_MASK=1";
-            hash.update(LANES, sizeof LANES);
-        }
-        // VICIOUS_DISCARD_DEDUP (step 8.7r) only while on: off is served the
-        // translations made before it.
-        if (emit::discard_dedup_on()) {
-            static constexpr char DISCARDS[] = "VICIOUS_DISCARD_DEDUP=1";
-            hash.update(DISCARDS, sizeof DISCARDS);
-        }
-        // VICIOUS_PLAIN_MUL_WIDE only while on, in the same way.
-        if (emit::plain_mul_wide_on()) {
-            static constexpr char PLAIN[] = "VICIOUS_PLAIN_MUL_WIDE=1";
-            hash.update(PLAIN, sizeof PLAIN);
-        }
-        // VICIOUS_JOIN_READS only while on, in the same way.
-        if (emit::join_reads_on()) {
-            static constexpr char READS[] = "VICIOUS_JOIN_READS=1";
-            hash.update(READS, sizeof READS);
-        }
-        // VICIOUS_MIRROR_SHARPEN only while on, in the same way.
-        if (emit::mirror_sharpen_on()) {
-            static constexpr char MIRROR[] = "VICIOUS_MIRROR_SHARPEN=1";
-            hash.update(MIRROR, sizeof MIRROR);
-        }
-        // VICIOUS_WIDE_REFLECTIONS only while on, in the same way.
-        if (emit::wide_reflections_on()) {
-            static constexpr char WIDE[] = "VICIOUS_WIDE_REFLECTIONS=1";
-            hash.update(WIDE, sizeof WIDE);
-        }
-        // VICIOUS_SLOT_IN_STEP only while on, in the same way.
-        if (emit::slot_in_step_on()) {
-            static constexpr char STEP[] = "VICIOUS_SLOT_IN_STEP=1";
-            hash.update(STEP, sizeof STEP);
-        }
-        // And which clean-up passes ran over the translated code.
-        hash.le32(emit::shader_opt());
         return hash.finalize();
     }();
     return key;
@@ -267,10 +225,12 @@ const std::array<uint8_t, 32>& build() {
 // layer before (in the entry encoding, read back); false with `error` set:
 // a translation error's text, a broken invariant as "translator panic:
 // <what>".
-bool translate(std::span<const uint8_t> container, bool quad_masked, HostShader& out, std::string& error) {
+bool translate(std::span<const uint8_t> container, bool quad_masked, const std::string& without, HostShader& out,
+               std::string& error) {
     HostShader shader;
     try {
-        shader = quad_masked ? emit::translate_quad_masked(container) : emit::translate(container);
+        shader = !without.empty() ? emit::translate_without(container, quad_masked, without)
+                 : quad_masked ? emit::translate_quad_masked(container) : emit::translate(container);
     } catch (const sh::ir::Error& e) {
         error = emit::error_text(e);
         return false;
@@ -320,136 +280,6 @@ void report_line(std::mutex& lock, std::optional<std::string>& last, std::option
     last = std::move(line);
 }
 
-// The interp tally's line: when it changed since the last, or at exit.
-void interp_report_line(bool exit) {
-    static std::mutex lock;
-    static std::optional<std::string> last;
-    report_line(lock, last, emit::interphigh::summary(), exit);
-}
-
-// VICIOUS_INTERP_HIGH_HALF (report or 1): the translation tally
-// (interphigh::summary) every 20 s while it changes, and at exit. Started at
-// the first translation asked for, once; off: nothing (an unknown value said
-// once).
-void interp_report_start() {
-    static std::atomic<bool> started{false};
-    if (started.load(std::memory_order_relaxed) || started.exchange(true, std::memory_order_relaxed)) return;
-    using emit::interphigh::InterpHigh;
-    const auto& [mode, unknown] = emit::interphigh::interp_high_half_setting();
-    if (unknown && !unknown->empty()) {
-        logf(Level::Warn, TARGET, "VICIOUS_INTERP_HIGH_HALF: not report, 1 or 0; off value={}", debug_str(*unknown));
-    }
-    if (mode == InterpHigh::Off) return;
-    logf(Level::Info, TARGET,
-         "interp high half (VICIOUS_INTERP_HIGH_HALF={}): f16 pixel interpolations counted at translation{}; a line "
-         "every 20 s while it changes, and at exit",
-         emit::interphigh::name(mode), mode == InterpHigh::Live ? " and written into the half op_sel[3] names" : "");
-    on_exit([] { interp_report_line(true); });
-    std::string error;
-    const bool spawned = spawn(
-        "vicious-interp-report",
-        [] {
-            for (;;) {
-                precise_sleep(20'000'000'000ull);
-                interp_report_line(false);
-            }
-        },
-        &error);
-    if (!spawned) {
-        logf(Level::Warn, TARGET, "interp high half: the report thread was not started (line at exit only) error={}",
-             error);
-    }
-}
-
-// The f16 tally's line: when it changed since the last, or at exit.
-void f16_report_line(bool exit) {
-    static std::mutex lock;
-    static std::optional<std::string> last;
-    report_line(lock, last, emit::f16native::summary(), exit);
-}
-
-// VICIOUS_F16_NATIVE (report or 1): the narrowing tally (f16native::summary)
-// every 20 s while it changes, and at exit. Started at the first translation
-// asked for, once; off: nothing (an unknown value said once). Counts only
-// programs translated in this process: with report the cache key is the one
-// of the switch unset, so a warm cache translates (and counts) nothing; the
-// full count is `vicious translate` over the pipeline cache's shaders.
-void f16_report_start() {
-    static std::atomic<bool> started{false};
-    if (started.load(std::memory_order_relaxed) || started.exchange(true, std::memory_order_relaxed)) return;
-    using emit::f16native::F16Native;
-    const auto& [mode, unknown] = emit::f16native::f16_native_setting();
-    if (unknown && !unknown->empty()) {
-        logf(Level::Warn, TARGET, "VICIOUS_F16_NATIVE: not report, 1 or 0; off value={}", debug_str(*unknown));
-    }
-    if (mode == F16Native::Off) return;
-    logf(Level::Info, TARGET,
-         "f16 narrowing (VICIOUS_F16_NATIVE={}): 16-bit float narrowings counted at translation{}; a line every 20 s "
-         "while it changes, and at exit (programs served from the shader cache are not counted)",
-         emit::f16native::name(mode),
-         mode == F16Native::Live ? ", emitted in the short exact form" : ", output unchanged");
-    on_exit([] { f16_report_line(true); });
-    std::string error;
-    const bool spawned = spawn(
-        "vicious-f16-report",
-        [] {
-            for (;;) {
-                precise_sleep(20'000'000'000ull);
-                f16_report_line(false);
-            }
-        },
-        &error);
-    if (!spawned) {
-        logf(Level::Warn, TARGET, "f16 narrowing: the report thread was not started (line at exit only) error={}",
-             error);
-    }
-}
-
-// The translator's picture fixes (emit::picture_switch): a line each, what
-// it does and whether it is on, at the first translation asked for, once.
-void picture_switches_start() {
-    static std::atomic<bool> started{false};
-    if (started.load(std::memory_order_relaxed) || started.exchange(true, std::memory_order_relaxed)) return;
-    for (size_t i = 0; i < emit::PICTURE_SWITCHES; ++i) {
-        const emit::PictureSwitch s = emit::picture_switch(i);
-        logf(Level::Info, TARGET, "{} ({}) on={}", s.what, s.name, s.on);
-    }
-    // The wave64 folding's switches (emit::twin_wanted): which programs it
-    // takes, and the two lists as set.
-    const emit::TwinSetting t = emit::twin_setting();
-    const char* programs = "every shadow-mask and shadow-ray program and the hair tile classification";
-    if (t.mode == "0")
-        programs = "none";
-    else if (t.mode == "1")
-        programs = t.only ? "those of the only list, but those of the skip list"
-                          : "every one, but those of the skip list";
-    else if (t.only)
-        programs = "those of the only list";
-    logf(Level::Info, TARGET,
-         "on 32-lane cards, console wave64 compute programs that need all 64 lanes run as one host wave each, two "
-         "console lanes per host lane (VICIOUS_WAVE_FOLDED) mode={} programs={}",
-         t.mode, programs);
-    logf(Level::Info, TARGET,
-         "wave64 folding: the programs folded by name, in place of the shadow-mask and shadow-ray programs "
-         "(VICIOUS_WAVE_FOLDED_ONLY) list={}",
-         t.only ? debug_str(*t.only) : std::string("unset"));
-    logf(Level::Info, TARGET,
-         "wave64 folding: the programs left out under VICIOUS_WAVE_FOLDED=1 (VICIOUS_WAVE_FOLDED_SKIP) list={}",
-         t.skip ? debug_str(*t.skip) : std::string("unset: lightAtlas"));
-    logf(Level::Info, TARGET,
-         "wave64 folding: programs that would otherwise split the console wave between two host waves (half-tile "
-         "results) are folded, but those of the skip list (VICIOUS_WAVE_FOLDED_SPLIT) on={}",
-         t.mode != "0" && t.split);
-    logf(Level::Info, TARGET,
-         "wave64 folding: programs no other form translates are folded, those left out by default too, rather "
-         "than their draws dropped (VICIOUS_WAVE_FOLDED_LAST) on={}",
-         t.mode != "0" && t.last);
-    logf(Level::Info, TARGET,
-         "wave64 folding: a program's M0-relative register moves are folded too, each half indexing its own "
-         "registers (VICIOUS_WAVE_FOLDED_RELATIVE) on={}",
-         t.mode != "0" && sh::twin::relative_moves_on());
-}
-
 // The wave64 folding line: when it changed since the last, or at exit.
 void twin_report_line(bool exit) {
     static std::mutex lock;
@@ -461,13 +291,13 @@ void twin_report_line(bool exit) {
 // reached the folded form took it, how many were refused and the first
 // refusal; a line when that changes (checked every 20 s) and at exit, none
 // before a program reached it. Started at the first translation asked for,
-// once, on hosts of 32-lane waves while VICIOUS_WAVE_FOLDED is not 0.
+// once, on hosts of 32-lane waves.
 // Counts only programs translated in this process: a warm shader cache
 // translates (and counts) nothing.
 void twin_report_start() {
     static std::atomic<bool> started{false};
     if (started.load(std::memory_order_relaxed) || started.exchange(true, std::memory_order_relaxed)) return;
-    if (emit::twin_setting().mode == "0" || !emit::host_uses_wave32()) return;
+    if (!emit::host_uses_wave32()) return;
     on_exit([] { twin_report_line(true); });
     std::string error;
     const bool spawned = spawn(
@@ -481,42 +311,6 @@ void twin_report_start() {
         &error);
     if (!spawned) {
         logf(Level::Warn, TARGET, "wave64 folding: the report thread was not started (line at exit only) error={}",
-             error);
-    }
-}
-
-// The vignette line: when it changed since the last, or at exit.
-void vignette_report_line(bool exit) {
-    static std::mutex lock;
-    static std::optional<std::string> last;
-    report_line(lock, last, emit::by_hash::no_vignette_summary(), exit);
-}
-
-// VICIOUS_NO_VIGNETTE=1: which listed composite programs were matched and
-// patched this run, and how many listed ones were never seen
-// (by_hash::no_vignette_summary): a line when that changes (checked every
-// 20 s) and at exit. Started at the first translation asked for, once; off:
-// nothing.
-void vignette_report_start() {
-    static std::atomic<bool> started{false};
-    if (started.load(std::memory_order_relaxed) || started.exchange(true, std::memory_order_relaxed)) return;
-    if (!emit::by_hash::no_vignette()) return;
-    log(Level::Info, TARGET,
-        "no vignette (VICIOUS_NO_VIGNETTE=1): the composite pass's edge darkening is left out of 12 listed programs; "
-        "a line when the matched set changes, and at exit");
-    on_exit([] { vignette_report_line(true); });
-    std::string error;
-    const bool spawned = spawn(
-        "vicious-vignette-report",
-        [] {
-            for (;;) {
-                precise_sleep(20'000'000'000ull);
-                vignette_report_line(false);
-            }
-        },
-        &error);
-    if (!spawned) {
-        logf(Level::Warn, TARGET, "no vignette: the report thread was not started (line at exit only) error={}",
              error);
     }
 }
@@ -543,7 +337,7 @@ std::optional<std::vector<uint8_t>> read_file(const fs::path& path) {
 // `packed`: the entry from the packed shaders (shader_pack.cpp) when the
 // folder has none and the pack has it.
 bool get_or_convert(const fs::path& root, std::string_view id, std::span<const uint8_t> input, bool quad_masked,
-                    bool& ran, fs::path& path, std::span<const uint8_t>& packed, std::string& error) {
+                    const std::string& without, bool& ran, fs::path& path, std::span<const uint8_t>& packed, std::string& error) {
     uint8_t key[32];
     char hex[64];
     bool found = false;
@@ -568,7 +362,7 @@ bool get_or_convert(const fs::path& root, std::string_view id, std::span<const u
     ran = true;
     HostShader shader;
     std::string why;
-    if (!translate(input.subspan(KEYED), quad_masked, shader, why)) {
+    if (!translate(input.subspan(KEYED), quad_masked, without, shader, why)) {
         error = std::format("converter {} v{}: {}", id, VERSION, why);
         return false;
     }
@@ -596,7 +390,7 @@ bool get_or_convert(const fs::path& root, std::string_view id, std::span<const u
 // (by_hash::rules_for).
 bool cached(const fs::path& root, std::string_view id, const std::array<uint8_t, 32>& build, bool wave32,
             bool diagnostics, const std::array<uint8_t, 32>& rules, std::span<const uint8_t> container,
-            bool quad_masked, HostShader& out, std::string& error) {
+            bool quad_masked, const std::string& without, HostShader& out, std::string& error) {
     std::vector<uint8_t> input;
     input.reserve(KEYED + container.size());
     input.insert(input.end(), build.begin(), build.end());
@@ -608,7 +402,7 @@ bool cached(const fs::path& root, std::string_view id, const std::array<uint8_t,
     for (int attempt = 0; attempt < 2; ++attempt) {
         fs::path path;
         std::span<const uint8_t> packed;
-        if (!get_or_convert(root, id, input, quad_masked, ran, path, packed, error)) return false;
+        if (!get_or_convert(root, id, input, quad_masked, without, ran, path, packed, error)) return false;
         std::optional<HostShader> read;
         {
             VICIOUS_GPU_ZONE("shader cache: read");
@@ -621,7 +415,7 @@ bool cached(const fs::path& root, std::string_view id, const std::array<uint8_t,
         if (!read && !packed.empty()) {
             logf(Level::Debug, TARGET, "shader cache: packed entry unreadable, translated again");
             misses_.fetch_add(1, std::memory_order_relaxed);
-            return translate(container, quad_masked, out, error);
+            return translate(container, quad_masked, without, out, error);
         }
         if (read) {
             const char* what;
@@ -641,43 +435,27 @@ bool cached(const fs::path& root, std::string_view id, const std::array<uint8_t,
         fs::remove(path, ec);
     }
     misses_.fetch_add(1, std::memory_order_relaxed);
-    return translate(container, quad_masked, out, error);
+    return translate(container, quad_masked, without, out, error);
 }
 
-bool translation(std::span<const uint8_t> container, std::string_view id, bool quad_masked, HostShader& out,
-                 std::string& error) {
-    interp_report_start();
-    vignette_report_start();
-    f16_report_start();
-    picture_switches_start();
+bool translation(std::span<const uint8_t> container, std::string id, bool quad_masked, const std::string& without,
+                 HostShader& out, std::string& error) {
     twin_report_start();
     const fs::path* root = root_.load(std::memory_order_acquire);
-    if (!root) return translate(container, quad_masked, out, error);
+    if (!root) return translate(container, quad_masked, without, out, error);
+    if (!without.empty()) id += " without " + without;
     const auto& key = build();
     const bool wave32 = emit::host_uses_wave32();
     const bool diagnostics = differs_by_diagnostics(container);
     const auto rules = rules_for(container);
-    return cached(*root, id, key, wave32, diagnostics, rules, container, quad_masked, out, error);
+    return cached(*root, id, key, wave32, diagnostics, rules, container, quad_masked, without, out, error);
 }
 
 // The cache's folder: outside the source tree (core's guard) and made; false
 // with why in `error`.
 bool open_folder(const fs::path& dir, std::string& error) {
-    const std::u8string text = dir.u8string();
-    const char* bytes = reinterpret_cast<const char*>(text.data());
-    char why[1024];
-    size_t why_len = 0;
-    if (vicious_core_outside_repo(bytes, text.size(), why, sizeof why, &why_len) != 1) {
-        error.assign(why, why_len);
-        return false;
-    }
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    if (ec) {
-        error = "creating " + std::string(bytes, text.size());
-        return false;
-    }
-    return true;
+    error = core::make_folder(dir);
+    return error.empty();
 }
 
 }  // namespace
@@ -717,12 +495,14 @@ std::string shader_cache_translator_update() {
     return out;
 }
 
-bool shader_cache_host_shader(std::span<const uint8_t> container, HostShader& out, std::string& error) {
-    return translation(container, "shader.dxil", false, out, error);
+bool shader_cache_host_shader(std::span<const uint8_t> container, HostShader& out, std::string& error,
+                              const std::string& without) {
+    return translation(container, "shader.dxil", false, without, out, error);
 }
 
-bool shader_cache_host_shader_quad_masked(std::span<const uint8_t> container, HostShader& out, std::string& error) {
-    return translation(container, "shader-quad-mask.dxil", true, out, error);
+bool shader_cache_host_shader_quad_masked(std::span<const uint8_t> container, HostShader& out, std::string& error,
+                                          const std::string& without) {
+    return translation(container, "shader-quad-mask.dxil", true, without, out, error);
 }
 
 std::vector<uint8_t> shader_cache_encode(const HostShader& s, bool with_code) {
@@ -789,6 +569,13 @@ std::vector<uint8_t> shader_cache_encode(const HostShader& s, bool with_code) {
     for (const auto& [slot, entry] : s.slot_views) {
         word(slot);
         word(entry);
+    }
+    word(uint32_t(s.table_cbvs.size()));
+    for (const auto& [reg, slot, dword, end] : s.table_cbvs) {
+        word(reg);
+        word(slot);
+        word(dword);
+        word(end);
     }
     return out;
 }
@@ -885,18 +672,17 @@ std::optional<HostShader> shader_cache_decode(std::span<const uint8_t> b) {
         const uint32_t entry = word();
         s.slot_views.emplace_back(slot, entry);
     }
+    for (uint32_t n = word(); ok && n > 0; --n) {
+        const uint8_t reg = byte();
+        const uint8_t slot = byte();
+        const uint32_t dword = word();
+        const uint32_t end = word();
+        if (reg >= sh::emit::TABLE_CBVS) ok = false;
+        s.table_cbvs.emplace_back(reg, slot, dword, end);
+    }
     if (!ok || at != b.size()) return std::nullopt;
     return s;
 }
-
-namespace {
-
-template <class T>
-std::span<const T> rows(const T* p, size_t n) {
-    return p && n ? std::span<const T>(p, n) : std::span<const T>();
-}
-
-}  // namespace
 
 }  // namespace vicious::gpu::pipeline
 

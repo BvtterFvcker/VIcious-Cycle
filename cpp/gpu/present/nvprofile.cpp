@@ -45,6 +45,7 @@
 // driver has no such database, nor where the driver is not NVIDIA's.
 #include <windows.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -57,6 +58,7 @@
 
 #include "bridge/gpuhost.h"
 #include "bridge/gpupresent.h"
+#include "core/text.h"
 #include "gpu/common.h"
 
 namespace vicious::gpu::present {
@@ -224,11 +226,8 @@ std::string quoted(std::string_view s) {
     return out + "\"";
 }
 
-std::string trimmed(std::string v) {
-    const auto first = v.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return std::string();
-    return v.substr(first, v.find_last_not_of(" \t\r\n") - first + 1);
-}
+using core::trimmed;
+using core::utf8;
 
 Mode mode() {
     const std::string v = trimmed(vicious::gpu::env("VICIOUS_NVPROFILE"));
@@ -250,14 +249,6 @@ std::unique_ptr<uint16_t[]> text_of(std::wstring_view text) {
     if (text.size() >= 2048) return nullptr;
     auto out = std::make_unique<uint16_t[]>(2048);
     for (size_t i = 0; i < text.size(); ++i) out[i] = uint16_t(text[i]);
-    return out;
-}
-
-std::string utf8(std::wstring_view w) {
-    if (w.empty()) return std::string();
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string out(size_t(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), out.data(), n, nullptr, nullptr);
     return out;
 }
 
@@ -464,6 +455,10 @@ Outcome ensure() {
     return Failed{r.why, r.status == INVALID_USER_PRIVILEGE};
 }
 
+// The room NVIDIA's driver has for the code of pipelines in use; 0: no such
+// driver here, or not known.
+std::atomic<uint64_t> code_room{0};
+
 std::string hex(uint32_t v) { return std::format("{:#010x}", v); }
 
 // VICIOUS_NVPROFILE=report at start: the reads of write only, and one line
@@ -526,6 +521,8 @@ using namespace vicious::gpu::present;
 
 extern "C" {
 
+uint64_t vicious_gpu_nvprofile_code_room(void) { return code_room.load(std::memory_order_relaxed); }
+
 void vicious_gpu_nvprofile_apply(void) {
     switch (mode()) {
         case Mode::Write: break;
@@ -540,6 +537,10 @@ void vicious_gpu_nvprofile_apply(void) {
         case Mode::Report: report(); return;
     }
     const Outcome outcome = ensure();
+    // (A write counts from the next start on, for certain.)
+    const auto* there = std::get_if<Set>(&outcome);
+    if (!std::holds_alternative<NotHere>(outcome))
+        code_room.store(there && (there->now & BIT) != 0 ? 1ull << 30 : 512ull << 20, std::memory_order_relaxed);
     if (const auto* o = std::get_if<NotHere>(&outcome)) {
         vicious::gpu::log(vicious::gpu::Level::Debug, TARGET,
                           std::format("NVIDIA driver profile: nothing set, no NVAPI driver settings here why={}", quoted(o->why)));

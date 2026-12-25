@@ -86,10 +86,10 @@ std::string name_of(HANDLE thread) {
 
 }  // namespace
 
-// Prints every other thread's stack to stderr. Each thread is suspended only
+// Every other thread's stack, to `out`. Each thread is suspended only
 // while its context is read and unwound into a buffer allocated beforehand
 // (it may hold the heap lock).
-extern "C" void vicious_loader_dump_stacks(void) {
+void vicious::loader::dump_stacks(void (*out)(std::string_view)) {
     const DWORD me = GetCurrentThreadId(), process = GetCurrentProcessId();
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snapshot == INVALID_HANDLE_VALUE) return;
@@ -99,23 +99,25 @@ extern "C" void vicious_loader_dump_stacks(void) {
     for (BOOL more = Thread32First(snapshot, &entry); more; more = Thread32Next(snapshot, &entry))
         if (entry.th32OwnerProcessID == process && entry.th32ThreadID != me) ids.push_back(entry.th32ThreadID);
     CloseHandle(snapshot);
-    eprint("vicious: stacks of " + std::to_string(ids.size()) + " threads\n");
+    out("vicious: stacks of " + std::to_string(ids.size()) + " threads\n");
     std::vector<uint64_t> frames(kMaxFrames);
     for (const DWORD id : ids) {
         const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, id);
         if (!thread) continue;
         LONG priority, base;
         const size_t n = frames_of(thread, frames.data(), priority, base);
-        eprint("  thread " + std::to_string(id) + " \"" + name_of(thread) + "\" start " + locate(start_of(thread)) +
+        out("  thread " + std::to_string(id) + " \"" + name_of(thread) + "\" start " + locate(start_of(thread)) +
                " priority " + std::to_string(priority) + " (base " + std::to_string(base) + ")\n");
         for (size_t i = 0; i < n; i++) {
             char number[16];
             std::snprintf(number, sizeof number, "    #%-2zu ", i);
-            eprint(number + locate(uintptr_t(frames[i])) + "\n");
+            out(number + locate(uintptr_t(frames[i])) + "\n");
         }
         CloseHandle(thread);
     }
 }
+
+extern "C" void vicious_loader_dump_stacks(void) { dump_stacks(&eprint); }
 
 // Reads VICIOUS_STACKS and, if set, starts a thread that prints every
 // thread's stack at each listed time (seconds from now).

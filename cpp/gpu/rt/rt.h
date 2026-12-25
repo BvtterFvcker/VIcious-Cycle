@@ -145,6 +145,7 @@
 #include <vector>
 
 #include "bridge/gpurt.h"
+#include "core/text.h"
 #include "gpu/common.h"
 #include "gpu/host/host.h"
 #include "gpu/mirror/shadow.h"
@@ -160,7 +161,7 @@ inline constexpr std::string_view TARGET = "vicious_gpu::rt";
 
 // An environment value without its surrounding spaces; a number in it (an
 // optional `+`, then digits).
-std::string trimmed(std::string v);
+using core::trimmed;
 std::optional<uint64_t> parse_u64(std::string_view text);
 
 // ---- the reserved buffers (sparse.cpp) ----
@@ -346,8 +347,7 @@ Com<ID3D12Resource> buffer(uint64_t size, D3D12_RESOURCE_STATES state, std::stri
 // starting in the common state (a buffer goes back to it after each
 // submission; its first write as unordered access promotes it): taken from
 // spares where one fits, given back to them when the last holder lets it go
-// (the list that used it, reset). VICIOUS_RT_TRANSIENT_POOL=0: made and freed
-// each time.
+// (the list that used it, reset).
 struct Transient {
     Com<ID3D12Resource> resource;
     uint64_t cap = 0;
@@ -362,7 +362,9 @@ std::shared_ptr<Transient> transient(uint64_t size, std::string_view what);
 void prebuild_info(ID3D12Device5* device, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in,
                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO* info);
 // The prebuild answers asked of the device so far.
+#ifdef VICIOUS_DIAGNOSTICS
 uint64_t prebuild_asks();
+#endif
 
 // ---- the pool (rtpool.cpp) ----
 
@@ -463,7 +465,16 @@ inline constexpr size_t X_ARRAYS_REFUSED = 6;
 inline constexpr size_t X_WITH = 7;
 inline constexpr size_t X_WITHOUT = 8;
 inline constexpr size_t X_ARRAYS_MOVED = 9;
-extern std::atomic<uint64_t> POS[10];
+// A count of the diagnostics builds' lines; a release build says none of them
+// and counts nothing.
+#ifdef VICIOUS_DIAGNOSTICS
+using Count = std::atomic<uint64_t>;
+#else
+struct Count {
+    uint64_t fetch_add(uint64_t, std::memory_order) const { return 0; }
+};
+#endif
+extern Count POS[10];
 
 // ---- counts (rtpool.cpp) ----
 
@@ -547,7 +558,7 @@ inline constexpr size_t C_LARGER = 44;
 inline constexpr size_t C_UNPLACED = 45;
 inline constexpr size_t C_FREED_NEITHER = 46;
 inline constexpr size_t C_ASIDE = 47;
-// Builds refused for their scratch (`title_scratch`): the description names
+// Builds that take the layer's own scratch (`title_scratch`): the description names
 // none, the address is in no memory the card owns, the range is smaller than
 // the host's need, the host address is not on 256 bytes.
 inline constexpr size_t C_SCRATCH_NONE = 48;
@@ -591,7 +602,7 @@ void zero(Refusal r);
 inline constexpr size_t C_REFUSED = 53;
 inline constexpr size_t C_PREBUILD_ZERO = C_REFUSED + REFUSALS;
 inline constexpr size_t C_ALL = C_PREBUILD_ZERO + REFUSALS;
-extern std::atomic<uint64_t> C[C_ALL];
+extern Count C[C_ALL];
 inline void add(size_t at, uint64_t n = 1) { C[at].fetch_add(n, std::memory_order_relaxed); }
 
 // Structure buffers made before streamed memory's range was reserved that meet
@@ -608,7 +619,7 @@ inline constexpr size_t P_WALKS_BOUND = 3;
 // Programs in the site table (its programs(); checked when the host side is
 // made).
 inline constexpr size_t PROGRAMS = 7;
-extern std::atomic<uint64_t> P[PROGRAMS][4];
+extern Count P[PROGRAMS][4];
 #ifdef VICIOUS_DIAGNOSTICS
 // The same counts (the first three) for each program outside the table whose
 // structure views its replacement declares (`<hash>.<stage>.views`), by hash,
@@ -623,7 +634,9 @@ void count(std::string_view hash, size_t what);
 std::optional<size_t> program_of(std::string_view hash);
 // Bytes of the layer's own scratch (a rehydrate call's builds) of one call,
 // the most.
+#ifdef VICIOUS_DIAGNOSTICS
 extern std::atomic<uint64_t> SCRATCH_MOST;
+#endif
 
 // ---- the map (rtmap.cpp) ----
 
@@ -669,6 +682,8 @@ struct Structure {
     bool top = false;
     // Built with ALLOW_UPDATE.
     bool updatable = false;
+    // What D3D12 asks an update to have as its full build had it (`shape_of`).
+    uint64_t shape = 0;
     // A top level: the bottom levels alive when it was built (what its
     // instances may name).
     std::shared_ptr<Holds> holds;
@@ -688,10 +703,14 @@ struct Structure {
     // An updated structure: where the card writes its newest update's
     // compacted size.
     std::optional<PostSlot> updated;
+    // A prebuilt one: the frame its build was recorded in (rtmoves.cpp).
+    uint64_t recorded = 0;
 
     // The qword of `slot` as the card wrote it; 0 until then (volatile:
     // written behind the CPU's back).
     static uint64_t qword(const PostSlot& slot);
+    // Whether an update of `like` may be made of it.
+    bool takes_update(uint64_t like) const { return updatable && shape == like; }
     // The size a compaction copy recorded now compacts it to, if the card has
     // written it: not 0 and no more than the structure. (rtmap.cpp says more.)
     std::optional<uint64_t> compacted_size() const;
@@ -715,7 +734,14 @@ std::optional<Structure> gone(Map& m, uint64_t at);
 // address): the layer buffer holding the compacted size and where in its
 // mapping. The title numbers the slots from 0 in every build call, so at most
 // its per-call limit of them exist.
-host::Locked<std::map<uint64_t, std::pair<std::shared_ptr<PostBuild>, size_t>>>::Guard slots();
+// A compacted size the title asked for: where the card writes it, and the size
+// of the whole structure, which it is never above.
+struct SizeAnswer {
+    std::shared_ptr<PostBuild> post;
+    size_t from = 0;
+    uint64_t most = 0;
+};
+host::Locked<std::map<uint64_t, SizeAnswer>>::Guard slots();
 
 // What a top level holds of the bottom levels alive when it was built (Live):
 // the buffers they lie in, each once (the arena's Block, the Slabs), the
@@ -763,7 +789,7 @@ struct Live {
 // since, else made here.
 std::shared_ptr<Live> live();
 // Lives made, for the report.
-extern std::atomic<uint64_t> TABLES;
+extern Count TABLES;
 
 // The parts of a Live from the map's entries (rtparts.h).
 using LiveItem = PartItem<Com<ID3D12Resource>, std::shared_ptr<Lease>, std::shared_ptr<Span>, std::shared_ptr<Range>>;
@@ -790,10 +816,10 @@ void ended(uint64_t at, std::optional<Structure> gone);
 // kernel's allocation). Not measured: the sizes of the prebuilt structures
 // alive (the report gives their bytes against the slabs').
 inline constexpr uint64_t SLAB = 4ull << 20;
-// A structure over this many bytes has a slab of its own, of its size: one
-// over half a slab would leave the rest of it to smaller ones only (as the
-// pieces give a piece over half a large buffer a buffer of its own).
-inline constexpr uint64_t SLAB_OWN = SLAB / 2;
+// The size of a new shared slab (rtmap.cpp): SLAB, or a
+// smaller one (2 MB on a card of under 10 GiB of its own), so a half-empty slab holds less; a structure over half of it has a
+// slab of its own. Read once.
+uint64_t slab_size();
 
 // A structure's range of a Slab: its bytes are free again when its last holder
 // drops it. (rtmap.cpp says more.)
@@ -804,25 +830,61 @@ struct Lease {
     Com<ID3D12Resource> resource;
     // The range's card address.
     uint64_t gpu = 0;
-    // Kept by VICIOUS_RT_STRUCT_CACHE=1 (rtcache.cpp): other names may map it,
-    // so nothing is built into it again in place.
+    // Kept by the cache (rtcache.cpp): other names may map it, so nothing is built into it again in place.
     std::atomic<bool> cached{false};
+    // A move copies it (rtmoves.cpp): nothing is built into it again. Set and
+    // asked under the map's lock, as `writers` is raised and asked there.
+    std::atomic<bool> moving{false};
+    // Builds into it being recorded (Writing): no move takes it.
+    std::atomic<uint32_t> writers{0};
+
+    // What a range is for: a build just made, a structure moved to its own
+    // size, or one moved out of a buffer being emptied (which makes no buffer).
+    enum class Use { Built, Kept, Packed };
 
     Lease(uint64_t slab_, uint64_t at_, uint64_t len_, Com<ID3D12Resource> resource_, uint64_t gpu_)
         : slab(slab_), at(at_), len(len_), resource(std::move(resource_)), gpu(gpu_) {}
     Lease(const Lease&) = delete;
     Lease& operator=(const Lease&) = delete;
     ~Lease();
-    // `take_once`; without a buffer, what VICIOUS_RT_STRUCT_CACHE=1 keeps goes
+    // `take_once`; without a buffer, what the cache keeps goes
     // first and the ask is made again.
-    static std::shared_ptr<Lease> take(uint64_t size);
-    static std::shared_ptr<Lease> take_once(uint64_t size);
+    static std::shared_ptr<Lease> take(uint64_t size, Use use = Use::Built);
+    static std::shared_ptr<Lease> take_once(uint64_t size, Use use = Use::Built);
+    // The buffer of moved structures to empty next: one at most half full,
+    // where the others have room for twice what it holds. It takes no range
+    // until the next ask.
+    static std::optional<uint64_t> to_empty();
 };
-#ifdef VICIOUS_DIAGNOSTICS
 // The slabs now: (leases, their bytes, slabs, their bytes, slabs of one
 // structure each).
 std::tuple<uint64_t, uint64_t, size_t, uint64_t, size_t> slab_counts();
-#endif
+
+// ---- prebuilt structures moved to ranges of their own size (rtmoves.cpp) ----
+
+// VICIOUS_RT_SHRINK (on unless 0).
+bool shrink_on();
+// While one lives, a build into the range is being recorded (made under the
+// map's lock).
+class Writing {
+public:
+    explicit Writing(std::shared_ptr<Lease> lease);
+    Writing(Writing&&) noexcept = default;
+    Writing& operator=(Writing&&) = delete;
+    ~Writing();
+
+private:
+    std::shared_ptr<Lease> lease_;
+};
+// The prebuilt structure at `name` was built with room to give back (called
+// under the map's lock).
+void moves_wait(uint64_t name);
+// What can be moved now is copied on `l`, before the top levels built there,
+// and what the card has moved is named by its new place.
+void moves(const host::HostList& l, ID3D12GraphicsCommandList4* l4);
+// A buffer of `qwords` qwords the card writes sizes into (rtrecord.cpp).
+std::shared_ptr<PostBuild> post_build(uint64_t qwords);
+
 // A slab's card range meets `[base, base + len)`: how many (`window_opened`).
 size_t slabs_meeting(uint64_t base, uint64_t len);
 
@@ -948,8 +1010,12 @@ struct Job {
     // Top level: the title's instance array (host address, its bias from 16
     // bytes).
     std::optional<std::pair<uint64_t, uint32_t>> instances;
+    // Top level: the title address of its instance descriptions.
+    uint64_t described_at = 0;
     // Top level: its instance array's range (`instance_array`).
     std::shared_ptr<Range> array;
+    // What an update may not change of its full build (`shape_of`).
+    uint64_t shape = 0;
     // The host's sizes of the structure, built in full (`size_job`).
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
     // A build's: the Block its destination lies in (`placed`). None for a
@@ -1044,9 +1110,24 @@ std::vector<CopyRead>& copies_read();
 // Records `jobs` on the host list of the title's list `list`
 // (rtrecord.cpp); `then` runs with the title's host list after (rehydrates:
 // the cache keeps them).
-void record(size_t list, std::vector<Job> jobs, bool rehydrate);
-void record_then(size_t list, std::vector<Job> jobs, bool rehydrate,
+void record_with(size_t list, std::vector<Job> jobs, std::vector<CopyRead> copies, bool rehydrate,
                  std::function<void(const host::HostList&)> then);
+
+// The build of the prebuilt structure the title streams in to `dest`, from its
+// inputs (24 bytes at `inputs`), sized (rthooks.cpp); none when refused.
+std::optional<Job> streamed_job(const Ready& ready, uint64_t dest, uint64_t inputs);
+
+// Waits for memory a structure is built with (rtmemory.cpp): the kept
+// structures go, and what the lists in flight hold comes back. `tries` counts
+// the calls for one asking; past half a minute of them the program ends with
+// the reason, for no ray may run without a structure the title built.
+void await_memory(std::string_view what, uint64_t bytes, uint32_t& tries);
+// `ask` again until it has the memory. With no lock of the layer held.
+template <typename Ask>
+auto insist(std::string_view what, uint64_t bytes, Ask&& ask) -> decltype(ask()) {
+    for (uint32_t tries = 0;; await_memory(what, bytes, tries))
+        if (auto got = ask()) return got;
+}
 
 // Puts the jobs' transforms in `l`'s upload memory (rthooks.cpp).
 void place_transforms(const host::HostList& l, std::vector<Job>& jobs);
@@ -1079,27 +1160,19 @@ uint64_t given_range(uint64_t dest);
 std::array<uint64_t, 3> take_transform_check();
 #endif
 
-// ---- the cache (rtcache.cpp, VICIOUS_RT_STRUCT_CACHE) ----
+// ---- the cache of prebuilt structures (rtcache.cpp) ----
 
 namespace cache {
-inline constexpr uint8_t OFF = 0;
-inline constexpr uint8_t REPORT = 1;
-inline constexpr uint8_t VERIFY = 2;
-inline constexpr uint8_t LIVE = 3;
-uint8_t mode();
-
 // 128 bits.
 struct Key {
     std::array<uint64_t, 2> lanes{};
     bool operator==(const Key&) const = default;
 };
-// A rehydrate's key and what goes with it: its bytes in inputs, a hash of its
-// buffers' addresses (to tell a reload elsewhere), and in `verify` the full hash
-// of its buffers.
+// A rehydrate's key, and a hash of its buffers' addresses (to tell a reload
+// elsewhere).
 struct Keyed {
     Key key;
     uint64_t places = 0;
-    std::optional<Key> full;
 };
 // What a hit maps at the name.
 struct Hit {
@@ -1110,17 +1183,39 @@ struct Hit {
 };
 // The key of the rehydrate description at `d`, or none (counted).
 std::optional<Keyed> key(uint64_t d);
-// Before the rehydrate of `keyed` is built: in `1`, the kept structure if there
-// is one whose build was sent.
+// Before the rehydrate of `keyed` is built: the kept structure if there is one
+// whose build was sent.
 std::optional<Hit> look(const Keyed& keyed);
 // After the rehydrate of `keyed` was recorded for the structure now at `dest`.
-void built(const host::HostList& l, uint64_t dest, Keyed keyed, uint64_t result_bytes);
+void built(const host::HostList& l, uint64_t dest, const Keyed& keyed);
 // The pool or a slab could not be had: everything kept goes. Whether anything
 // went.
 bool relieve();
-// The line, per frame (only with the switch set).
+#ifdef VICIOUS_DIAGNOSTICS
+// The line, per frame.
 void log(double frames);
+#endif
 }  // namespace cache
+
+// ---- streamed structures, frame by frame (rtstream.cpp) ----
+
+namespace stream {
+// The structure of `job` (made of the title's `inputs`, reading `copies`) waits
+// for its turn; one that waited at the same address goes.
+void wait(const std::array<uint64_t, 3>& inputs, Job job, std::vector<CopyRead> copies,
+          std::optional<cache::Keyed> key);
+// Before the title's call that streams structures in, on `list`: where no top
+// level is built, those that fit the frame are built.
+void before_streamed(size_t list);
+// Before the top levels among `jobs` are built on `list`: the waiting ones they
+// name are built, then those that fit the frame.
+void before_tops(size_t list, std::span<const Job> jobs);
+// The structure at `dest` is read by a call on `list`: built now if it waits.
+void needed(size_t list, uint64_t dest);
+// The title takes `len` bytes at `at` back, or builds there: what waits there
+// goes.
+void given_back(uint64_t at, uint64_t len);
+}  // namespace stream
 
 // ---- the report's records (rtreport.cpp, diagnostics builds) ----
 

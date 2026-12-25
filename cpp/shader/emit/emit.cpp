@@ -4,19 +4,16 @@
 
 #include <algorithm>
 #include <bit>
-#include <cstdlib>
-#include <functional>
 #include <map>
+#include <set>
 #include <unordered_set>
 #include <variant>
 
 #include "shader/emit/alike.h"
 #include "shader/emit/by_hash.h"
-#include "shader/emit/env.h"
-#include "shader/emit/f16native.h"
 #include "shader/emit/front.h"
 #include "shader/emit/lower.h"
-#include "shader/emit/interphigh.h"
+#include "shader/emit/notes.h"
 #include "shader/emit/shader.h"
 #include "shader/emit/sites.h"
 #include "shader/emit/threading.h"
@@ -29,35 +26,15 @@ namespace {
 using native::HwStage;
 using Formed = std::pair<HostShader, std::optional<uint32_t>>;
 
-std::optional<std::string> env(const char* name) { return env_var(name); }
-
-// A u32 in `radix`: an optional '+', then at least one digit of the radix,
-// nothing else, no overflow.
-std::optional<uint32_t> parse_u32(std::string_view s, int radix) {
-    if (!s.empty() && s.front() == '+') s.remove_prefix(1);
-    if (s.empty()) return std::nullopt;
-    uint64_t n = 0;
-    for (const char ch : s) {
-        int d;
-        if (ch >= '0' && ch <= '9') d = ch - '0';
-        else if (ch >= 'a' && ch <= 'z') d = ch - 'a' + 10;
-        else if (ch >= 'A' && ch <= 'Z') d = ch - 'A' + 10;
-        else return std::nullopt;
-        if (d >= radix) return std::nullopt;
-        n = n * uint64_t(radix) + uint64_t(d);
-        if (n > UINT32_MAX) return std::nullopt;
-    }
-    return uint32_t(n);
-}
-
-std::optional<uint32_t> parse_number(const std::optional<std::string>& value) {
-    if (!value) return std::nullopt;
-    std::string_view v = *value;
-    const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; };
-    while (!v.empty() && space(v.front())) v.remove_prefix(1);
-    while (!v.empty() && space(v.back())) v.remove_suffix(1);
-    if (v.substr(0, 2) == "0x") return parse_u32(v.substr(2), 16);
-    return parse_u32(v, 10);
+// The dwords of a root signature with the program's own parameters: the host's
+// (pipeline/host.cpp) gives a table one, a root descriptor two.
+uint32_t root_dwords(const Lowered& l) {
+    uint32_t user = 0;
+    for (const auto& u : l.user_data) user = std::max(user, u.index + 1);
+    uint32_t n = (user + 3) / 4 * 4;
+    n += 2 * uint32_t(l.root_cbvs.size() + l.root_srvs.size() + l.root_uavs.size());
+    if (!l.table_cbvs.empty()) n += 2 * uint32_t(l.table_cbvs.size()) + 1;
+    return n;
 }
 
 bool is_unsupported(const ir::Error& e) { return e.kind == 2; }
@@ -145,9 +122,17 @@ std::optional<std::map<PsvKey, uint8_t>> psv_interps(dxbc::Bytes d, bool inputs)
     return out;
 }
 
+// An element's name and index as outputs_unread lists them.
+std::string signature_name(const SigElement& e) {
+    std::string s = ";";
+    for (const char c : e.name) s += char(c >= 'a' && c <= 'z' ? c - 32 : c);
+    return s + ":" + std::to_string(e.index) + ";";
+}
+
 // The translated program, and the wave size it requires of the host.
 Formed emit_program(const dxbc::Container& c, const native::NativeProgram& native, const ir::Program& p,
                     const structure::Structured& st, const io::Io& io, const resource::Resources& res) {
+    notes() = Notes{};
     const bool pixel = native.stage == HwStage::Ps;
     auto inputs = sig_part(c, dxbc::ISG1);
     auto outputs = sig_part(c, dxbc::OSG1);
@@ -202,9 +187,17 @@ Formed emit_program(const dxbc::Container& c, const native::NativeProgram& nativ
         }
         mesh_stride = threads ? std::max({*threads, ms->max_vertices, ms->max_primitives}) : ms->threads;
     }
+    if (const std::string* without = switches().without)
+        for (auto* list : {&interpolated, &prims})
+            for (auto& e : *list) e.gone = e.kind == 0 && without->find(signature_name(e)) != std::string::npos;
     const Parts parts{native, p, st, io, res, std::move(inputs), std::move(outputs), std::move(prims), mesh_stride};
-    Lowered l = with_idle_lds_reads(by_hash::idle_lds_reads(c), [&] { return lower(parts); });
-    f16native::attempt(l.dxil, std::move(l.f16_sites));
+    auto lowered = [&] { return with_idle_lds_reads(by_hash::idle_lds_reads(c), [&] { return lower(parts); }); };
+    Lowered l = lowered();
+    if (!l.table_cbvs.empty() && root_dwords(l) > 64) {
+        // No room in a root signature: every table's constants through the lists.
+        NoDirectConstants off;
+        l = lowered();
+    }
     const std::optional<uint32_t> wave_size = l.wave_size;
     HostShader shader;
     shader.stage = native.stage;
@@ -225,6 +218,7 @@ Formed emit_program(const dxbc::Container& c, const native::NativeProgram& nativ
     shader.lds_meetings = l.lds_meetings;
     shader.constant_reads = std::move(l.constant_reads);
     shader.slot_views = std::move(l.slot_views);
+    shader.table_cbvs = std::move(l.table_cbvs);
     return {std::move(shader), wave_size};
 }
 
@@ -241,21 +235,6 @@ std::optional<std::vector<size_t>> branches_around_of(const ir::Program& p, cons
     return branches_around(st, needs);
 }
 
-// `p` (a console wave64 compute program on a host of 32-lane waves) with the
-// per-lane branches around its cross-lane code taken wave-wide: the lowering
-// names the blocks where the two host waves must meet and could not
-// (take_needs), the branches whose regions hold them are widened, and so on
-// until it translates or a branch cannot be widened. Only where a thread
-// group is one console wave: with several, the waves of a group would decide
-// differently and a barrier inside such a branch would wait for threads that
-// never come.
-//
-// `per_lane_resources`: the resources are tracked on the per-lane form of the
-// program instead of the widened one. A waterfall loop is proven on what a
-// lane knows where it enters the loop; inside a widened branch a lane knows
-// nothing of its own EXEC bit, the proof fails, and the loop's first-lane
-// read would be exchanged between the host waves inside a loop each lane
-// leaves on its own. The loop is the same console code either way.
 // Whether a group barrier (s_barrier) stands in a widened branch's region, or in the branching
 // block itself where the region can reach that block again (a loop's header). Each console wave
 // of the group takes a widened branch on its own; a wave that skips the region or leaves the loop
@@ -314,6 +293,21 @@ bool barrier_in_wide(const ir::Program& p, const structure::Structured& st, cons
     return false;
 }
 
+// `p` (a console wave64 compute program on a host of 32-lane waves) with the
+// per-lane branches around its cross-lane code taken wave-wide: the lowering
+// names the blocks where the two host waves must meet and could not
+// (take_needs), the branches whose regions hold them are widened, and so on
+// until it translates or a branch cannot be widened. Only where a thread
+// group is one console wave: with several, the waves of a group would decide
+// differently and a barrier inside such a branch would wait for threads that
+// never come.
+//
+// `per_lane_resources`: the resources are tracked on the per-lane form of the
+// program instead of the widened one. A waterfall loop is proven on what a
+// lane knows where it enters the loop; inside a widened branch a lane knows
+// nothing of its own EXEC bit, the proof fails, and the loop's first-lane
+// read would be exchanged between the host waves inside a loop each lane
+// leaves on its own. The loop is the same console code either way.
 Formed widen(const dxbc::Container& c, const native::NativeProgram& native, const ir::Program& p,
              bool per_lane_resources) {
     const auto* cs = std::get_if<native::ComputeIo>(&native.io);
@@ -418,6 +412,13 @@ std::optional<Form> form_of(std::optional<ir::Program> p, const native::NativePr
     }
 }
 
+// The form a program came out in, noted (notes.h).
+HostShader took(Taken form, Formed f) {
+    notes().form = form;
+    notes().needs_64 = f.second == std::optional<uint32_t>(64);
+    return std::move(f.first);
+}
+
 // emit: the forms tried.
 HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& native, const ir::Program& p,
                       const structure::Structured& st, const io::Io& io, const resource::Resources& res) {
@@ -436,7 +437,7 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
     // form that has the two host waves exchange them.
     if (rule == by_hash::Rule::LocalWaves && cs64 && !wave_local(p, st)) {
         const Tried local = attempt([&] { return with_local_waves([&] { return emit_program(c, native, p, st, io, res); }); });
-        if (local.done()) return local.ok->first;
+        if (local.done()) return took(Taken::OwnHalves, *local.ok);
     }
     Tried original = attempt([&] { return emit_program(c, native, p, st, io, res); });
     // A console wave64 compute program on a host of 32-lane waves that still
@@ -448,29 +449,58 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
     // (a mask with lanes elsewhere is only helped by the exact forms: not by
     // each half-wave on its own)
     const bool exact_only = original.unsupported_as(MASK_ELSEWHERE);
+    bool twin_tried = false;
+    // The folded form, refused where it reads title memory by address and the
+    // program itself does not: the folding lost what that address comes from,
+    // and nothing would be there to read.
+    const auto folded = [&] {
+        HostShader shader = twin_form(c, native);
+        const auto by_address = [](const auto& s) { return s.second.param == resource::kMemory; };
+        if (std::find(shader.root_srvs.begin(), shader.root_srvs.end(), SLOT_MEMORY) != shader.root_srvs.end() &&
+            std::none_of(res.scalar.begin(), res.scalar.end(), by_address))
+            throw ir::unsupported(0, "an address the folding loses");
+        return shader;
+    };
+    // The folded form tried, once a program: taken, or nullopt with the
+    // refusal in `why`. Counted in the folding's tally.
+    const auto fold = [&](ir::Error* why = nullptr) -> std::optional<HostShader> {
+        twin_tried = true;
+        try {
+            HostShader shader = folded();
+            note_twin(by_hash::hash(c), nullptr);
+            return took(Taken::Folded, {std::move(shader), std::nullopt});
+        } catch (const ir::Error& e) {
+            note_twin(by_hash::hash(c), &e);
+            if (why) *why = e;
+            return std::nullopt;
+        }
+    };
+    // A form as it came out, but for one that leaves something of the console
+    // wave to each half: such a form splits the wave as
+    // much as those at the end of the ladder do, so the program is folded
+    // instead, and the form is taken only where the folding refuses it.
+    const auto settled = [&](Taken form, Formed f) -> HostShader {
+        if (cs64 && notes().halved() && !twin_tried && twin_for_split(c)) {
+            const Notes kept = notes();
+            ir::Error why;
+            if (auto shader = fold(&why)) return std::move(*shader);
+            notes() = kept;
+            notes().not_folded = error_text(why);
+        }
+        return took(form, std::move(f));
+    };
     // One host wave as the whole console wave (twin_form), before any other
     // form: of a program that needs 64 lanes the folding takes by name
     // (twin_wanted), and of any program by_hash names Folded, also one whose
-    // plain form translates with its two host waves meeting in LDS; but those
-    // of the skip list. Counted in the folding's tally.
-    bool twin_tried = false;
-    if (cs64 && (rule == by_hash::Rule::Folded || (stuck && twin_wanted(c))) && twin_setting().mode != "0" &&
-        !twin_skipped(c)) {
-        twin_tried = true;
-        try {
-            HostShader shader = twin_form(c, native);
-            note_twin(by_hash::hash(c), nullptr);
-            return shader;
-        } catch (const ir::Error& e) {
-            note_twin(by_hash::hash(c), &e);
-        }
-    }
+    // plain form translates with its two host waves meeting in LDS.
+    if (cs64 && (rule == by_hash::Rule::Folded || (stuck && twin_wanted(c))))
+        if (auto shader = fold()) return std::move(*shader);
     if (stuck && cs64) {
         // A program named in by_hash: as the console runs it, two console
         // lanes to a host thread.
         if (rule == by_hash::Rule::LanePairs) {
             const Tried paired = attempt([&] { return lane_pairs(c, native, p); });
-            if (paired.done()) return paired.ok->first;
+            if (paired.done()) return took(Taken::LanePairs, *paired.ok);
         }
         // Each host wave as a wave of its own, for programs still stopped
         // where not every lane runs. Where the wave operations are the
@@ -483,13 +513,13 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
         // wave's (widen), and the two host waves exchange there.
         if (rule == by_hash::Rule::WaveWide || rule == by_hash::Rule::Folded) {
             const Tried again = attempt([&] { return widen(c, native, p, false); });
-            if (again.done()) return again.ok->first;
+            if (again.done()) return settled(Taken::WaveWide, *again.ok);
         }
         // The same, and first-lane reads of values made of scalars need no
         // exchange (with_made).
         if (rule == by_hash::Rule::WaveWideMade) {
             const Tried again = attempt([&] { return with_made([&] { return widen(c, native, p, false); }); });
-            if (again.done()) return again.ok->first;
+            if (again.done()) return settled(Taken::WaveWide, *again.ok);
         }
         // The program in two other forms: without its early-outs, and without
         // any branch that only skips code no lane is left for.
@@ -499,21 +529,7 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
         for (const auto& f : forms) {
             if (!f) continue;
             const Tried again = attempt([&] { return emit_program(c, native, f->p, f->st, f->io, f->res); });
-            if (again.done()) return again.ok->first;
-        }
-        // One host wave as one console wave, two console lanes to a host lane
-        // (twin_form): exact where the forms above and the exact ladder below
-        // are not, for the programs the folding takes by name (twin_wanted)
-        // when not tried above.
-        if (!twin_tried && twin_wanted(c) && !twin_skipped(c)) {
-            twin_tried = true;
-            try {
-                HostShader shader = twin_form(c, native);
-                note_twin(by_hash::hash(c), nullptr);
-                return shader;
-            } catch (const ir::Error& e) {
-                note_twin(by_hash::hash(c), &e);
-            }
+            if (again.done()) return settled(Taken::NoSkips, *again.ok);
         }
         // exact first: each host wave on its own where that is exact (the
         // idiom, every form; no barriers), then the other exact forms; then
@@ -528,7 +544,7 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
                 if (deep) {
                     const Tried again =
                         attempt([&] { return emit_program(c, native, deep->p, deep->st, deep->io, deep->res); });
-                    if (again.done()) return again.ok->first;
+                    if (again.done()) return settled(Taken::NoSkips, *again.ok);
                 }
                 // A program named in by_hash: as the console runs it. The
                 // branches around its wave-wide values are taken by the whole
@@ -537,22 +553,14 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
                 if (rule == by_hash::Rule::ConsoleBranches) {
                     const Tried again =
                         attempt([&] { return with_console_branches([&] { return widen(c, native, p, true); }); });
-                    if (again.done()) return again.ok->first;
+                    if (again.done()) return settled(Taken::ConsoleBranches, *again.ok);
                 }
                 // Before any form that splits the console wave between the two
                 // host waves: one host wave as the whole console wave
                 // (twin_form), each host lane running two console lanes
-                // (twin_for_split; the default three were tried above).
-                if (!twin_tried && twin_for_split(c)) {
-                    twin_tried = true;
-                    try {
-                        HostShader shader = twin_form(c, native);
-                        note_twin(by_hash::hash(c), nullptr);
-                        return shader;
-                    } catch (const ir::Error& e) {
-                        note_twin(by_hash::hash(c), &e);
-                    }
-                }
+                // (twin_for_split; those of twin_wanted were tried above).
+                if (!twin_tried && twin_for_split(c))
+                    if (auto shader = fold()) return std::move(*shader);
             }
             if (exact_only) continue;
             // The program as it is before its other forms: a host wave on its
@@ -563,13 +571,13 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
             if (idiom(p, st) == exact) {
                 const Tried local =
                     attempt([&] { return with_local_waves([&] { return emit_program(c, native, p, st, io, res); }); });
-                if (local.done()) return local.ok->first;
+                if (local.done()) return took(exact ? Taken::OwnHalves : Taken::SplitHalves, *local.ok);
             }
             for (const auto& f : forms) {
                 if (!f || idiom(f->p, f->st) != exact) continue;
                 const Tried local = attempt(
                     [&] { return with_local_waves([&] { return emit_program(c, native, f->p, f->st, f->io, f->res); }); });
-                if (local.done()) return local.ok->first;
+                if (local.done()) return took(exact ? Taken::OwnHalves : Taken::SplitHalves, *local.ok);
             }
         }
         if (!exact_only) {
@@ -579,11 +587,11 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
                 const Tried local = attempt([&] {
                     return with_local_waves_any([&] { return emit_program(c, native, f->p, f->st, f->io, f->res); });
                 });
-                if (local.done()) return local.ok->first;
+                if (local.done()) return took(Taken::SplitAnyMask, *local.ok);
             }
             const Tried local =
                 attempt([&] { return with_local_waves_any([&] { return emit_program(c, native, p, st, io, res); }); });
-            if (local.done()) return local.ok->first;
+            if (local.done()) return took(Taken::SplitAnyMask, *local.ok);
         }
         // Last of all: the per-lane branches around the places still stopped
         // taken as the console takes them, by the whole wave at once (widen),
@@ -599,38 +607,31 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
         const auto deep = form_of(front::without_skips(p, true), native);
         const ir::Program* base = deep ? &deep->p : forms[1] ? &forms[1]->p : forms[0] ? &forms[0]->p : &p;
         const Tried again = attempt([&] { return widen(c, native, *base, false); });
-        if (again.done()) return again.ok->first;
+        if (again.done()) return settled(Taken::WaveWide, *again.ok);
     }
     // A program every form above left untranslated, though the folding
-    // leaves it out by default (twin_as_last): one host wave as the whole
-    // console wave rather than none (its draws dropped).
-    if (stuck && cs64 && !twin_tried && twin_as_last(c)) {
-        twin_tried = true;
-        try {
-            HostShader shader = twin_form(c, native);
-            note_twin(by_hash::hash(c), nullptr);
-            return shader;
-        } catch (const ir::Error& e) {
-            note_twin(by_hash::hash(c), &e);
-        }
-    }
+    // leaves it to the split forms (twin_for_split): one host wave as the
+    // whole console wave rather than none (its draws dropped).
+    if (stuck && cs64 && !twin_tried)
+        if (auto shader = fold()) return std::move(*shader);
     // SCC of a mask operation joined with a scalar test behind a per-lane
     // skip (the 32-lane trace programs): right once the wave takes that skip
     // together (widen; the lowering has named the skipped blocks).
     if (native.stage == HwStage::Cs && original.unsupported_as(LANE_MASK)) {
         Tried again = attempt([&] { return widen(c, native, p, false); });
-        original = again.ok ? std::move(again) : attempt([&] { return emit_program(c, native, p, st, io, res); });
+        if (again.ok) return settled(Taken::WaveWide, *again.ok);
+        original = attempt([&] { return emit_program(c, native, p, st, io, res); });
     }
     // Retry unsupported programs only. Threading can separate an unknown
     // register value from its apparent use on a mutually exclusive path.
-    if (!original.unsupported()) return original.get().first;
+    if (!original.unsupported()) return settled(Taken::AsItIs, original.get());
     const auto edges = threading::constant_edges(p, st);
-    if (edges.empty()) return original.get().first;
+    if (edges.empty()) return settled(Taken::AsItIs, original.get());
     const ir::Program q = front::thread_edges(p, edges);
     const structure::Structured qst = front::structure(q);
     const io::Io qio = front::raise(q, native);
     const resource::Resources qres = front::track(q, native, &qst);
-    return emit_program(c, native, q, qst, qio, qres).first;
+    return settled(Taken::Threaded, emit_program(c, native, q, qst, qio, qres));
 }
 
 // translate_built of one structurisation.
@@ -696,55 +697,9 @@ native::NativeProgram translated_program(const dxbc::Container& c) {
     throw ir::unsupported(0, "a container without a vertex, pixel, compute or mesh program");
 }
 
-uint32_t parse_shader_opt(const std::optional<std::string>& value) {
-    const auto n = parse_number(value);
-    return n ? *n & opt::ALL : opt::ALL;
-}
-
-uint32_t parse_loop_limit(const std::optional<std::string>& value) {
-    const auto n = parse_number(value);
-    return n && *n > 0 ? *n : LOOP_LIMIT;
-}
-
-uint32_t shader_opt_all() {
-    static const uint32_t passes = parse_shader_opt(env("VICIOUS_SHADER_OPT"));
-    return passes;
-}
-
 uint32_t shader_opt() {
-    const uint32_t all = shader_opt_all();
-    // A program by_hash's opt_passes_table names: held to its entry's passes too.
-    if (const auto passes = by_hash::opt_passes_of(by_hash::current_hash())) return all & *passes;
-    return all;
-}
-
-bool loop_caps() {
-    static const bool on = [] {
-        const auto v = env("VICIOUS_SHADER_LOOP_CAPS");
-        return v && *v == "1";
-    }();
-    return on;
-}
-
-uint32_t loop_limit() {
-#ifdef VICIOUS_DIAGNOSTICS
-    static const uint32_t limit = parse_loop_limit(env("VICIOUS_SHADER_LOOP_LIMIT"));
-    return limit;
-#else
-    return LOOP_LIMIT;
-#endif
-}
-
-bool loop_report() {
-#ifdef VICIOUS_DIAGNOSTICS
-    static const bool on = [] {
-        const auto v = env("VICIOUS_LOOP_REPORT");
-        return v && *v != "0";
-    }();
-    return on;
-#else
-    return false;
-#endif
+    // A program by_hash's opt_passes_table names is held to its entry's passes.
+    return by_hash::opt_passes_of(by_hash::current_hash()).value_or(uint32_t(opt::ALL));
 }
 
 std::array<uint8_t, 16> container_digest(std::span<const uint8_t> container) {
@@ -786,6 +741,41 @@ HostShader translate(std::span<const uint8_t> container) {
 
 HostShader translate_quad_masked(std::span<const uint8_t> container) {
     return with_quad_mask([&] { return translate(container); });
+}
+
+HostShader translate_without(std::span<const uint8_t> container, bool quad_masked, const std::string& without) {
+    struct Back {
+        ~Back() { switches().without = nullptr; }
+    } back;
+    switches().without = &without;
+    return quad_masked ? translate_quad_masked(container) : translate(container);
+}
+
+uint64_t outputs_size(std::span<const uint8_t> mesh) {
+    const auto ms = dxbc::Container::parse(mesh);
+    const dxbc::Part* psv = ms.part(dxbc::PSV0);
+    if (!psv) return 0;
+    const uint32_t counts = dxbc::u32_at(psv->data, 4 + 12);  // the most vertices, then primitives
+    return mesh_output_bytes(sig_part(ms, dxbc::OSG1), sig_part(ms, dxbc::PSG1), counts & 0xFFFF, counts >> 16);
+}
+
+std::string outputs_unread(std::span<const uint8_t> mesh, std::span<const uint8_t> pixel) {
+    if (outputs_size(mesh) <= MESH_OUTPUT_LIMIT) return {};
+    const auto ms = dxbc::Container::parse(mesh);
+    const auto outputs = sig_part(ms, dxbc::OSG1), prims = sig_part(ms, dxbc::PSG1);
+    std::set<std::string> read;
+    const auto ps = dxbc::Container::parse(pixel);
+    if (const dxbc::Part* part = ps.part(dxbc::ISG1)) {
+        const auto inputs = read_signature(part->data);
+        const uint32_t first = dxbc::u32_at(part->data, 4);
+        for (size_t i = 0; i < inputs.size(); ++i)
+            if (part->data[first + 32 * i + 25] != 0) read.insert(signature_name(inputs[i]));
+    }
+    std::string out;
+    for (const auto* list : {&outputs, &prims})
+        for (const auto& e : *list)
+            if (e.kind == 0 && !read.contains(signature_name(e))) out += signature_name(e);
+    return out;
 }
 
 HostShader quad_mask_ps(std::span<const uint8_t> first) {
@@ -877,14 +867,7 @@ std::array<size_t, 3> container_lane_reads(std::span<const uint8_t> container) {
 
 HostShader emit(const dxbc::Container& c, const native::NativeProgram& native, const ir::Program& p,
                 const structure::Structured& st, const io::Io& io, const resource::Resources& res) {
-    // VICIOUS_INTERP_HIGH_HALF (report or 1): the program's f16
-    // interpolations counted once.
-    if (interphigh::interp_high_half() != interphigh::InterpHigh::Off)
-        interphigh::scan(by_hash::hash(c), native.stage, p);
-    // VICIOUS_F16_NATIVE (report or 1): the narrowings of the form that
-    // stands, counted once.
-    f16native::begin();
-    HostShader shader = ir::with_gone(by_hash::stripped_gone(c), [&] {
+    return ir::with_gone(by_hash::stripped_gone(c), [&] {
         try {
             return emit_forms(c, native, p, st, io, res);
         } catch (const ir::Error& e) {
@@ -894,9 +877,6 @@ HostShader emit(const dxbc::Container& c, const native::NativeProgram& native, c
         }
         return with_measured_descriptors([&] { return emit_forms(c, native, p, st, io, res); });
     });
-    if (f16native::f16_native() != f16native::F16Native::Off)
-        f16native::settle(by_hash::hash(c), native.stage, shader.dxil);
-    return shader;
 }
 
 std::vector<SigElement> read_signature(dxbc::Bytes part) {

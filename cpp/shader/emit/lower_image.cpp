@@ -124,7 +124,7 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
             const V zero = s.m.int_const(ty, 0);
             value = s.m.bin(c, Bin::Sub, zero, original);
         }
-        const V h = handle(site, src, false, {kind | 0x1000, component});
+        const V h = handle(src, false, {kind | 0x1000, component});
         std::vector<V> args{h};
         const char* intrinsic;
         uint32_t opcode;
@@ -180,13 +180,15 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                 const Ty f32t = s.t.f32;
                 vals_.push_back(nan_scrub_stored(s.op(cur, "legacyF16ToF32", Attr::ReadNone, f32t, 131, {xv})));
             } else {
-                // Hydrogen phase 8.7i: NaN scrubbed (VICIOUS_NAN_SCRUB).
+                // Hydrogen phase 8.7i: NaN scrubbed.
                 const bool known = floats.find(*v) != floats.end();
                 const V fv = float_of(*v);
-                vals_.push_back(known ? nan_scrub_stored(fv) : nan_scrub_bits(fv));
+                if (known) vals_.push_back(nan_scrub_stored(fv));
+                else if (whole_numbers.holds(*v)) vals_.push_back(fv);
+                else vals_.push_back(nan_scrub_bits(fv));
             }
         }
-        const V h = handle(site, src, false, props);
+        const V h = handle(src, false, props);
         const auto at = begin_guarded(g);
         std::vector<V> args{h};
         args.insert(args.end(), cs.begin(), cs.end());
@@ -215,7 +217,7 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
     else if (name == "image_get_resinfo") op = 72, sample = false;
     else throw Refused{in.name.data()};
     if (op == 72) {
-        const V h = handle(site, src, false, props);
+        const V h = handle(src, false, props);
         const V mip = uav ? s.m.undef(s.t.i32) : addr_val(0);
         const Ty i32t = s.t.i32;
         const Ty dims = s.m.named_struct("dx.types.Dimensions", {i32t, i32t, i32t, i32t});
@@ -237,7 +239,7 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
         return;
     }
     if (uav && op != 66) throw Refused{"sampling a UAV"};
-    const V h = handle(site, src, false, props);
+    const V h = handle(src, false, props);
     const V fu = s.m.undef(s.t.f32);
     const V iu = s.m.undef(s.t.i32);
     std::optional<std::array<V, 4>> gathered;
@@ -253,11 +255,11 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
             throw Refused{"a comparison sample of 16-bit coordinates or several channels"};
         const std::pair<uint32_t, uint32_t> sprops{14u | (cmp ? 0x8000u : 0u), 0};
         std::vector<V> shs;
-        if (auto picked = chosen_samplers(site, ss, sprops)) {
+        if (auto picked = chosen_samplers(ss, sprops)) {
             chosen = picked->second;
             shs = std::move(picked->first);
         } else {
-            shs = {handle(site, ss, true, sprops)};
+            shs = {handle(ss, true, sprops)};
         }
         const V sh = shs[0];
         const bool offset_word = ir::ends(name, "_o");
@@ -380,7 +382,7 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
         // host does. Texel coordinates, implicit levels, cubes, gathers,
         // samplers with a linear mip filter, and samplers from the heap or
         // chosen by control flow are left alone.
-        if (op == 62 && by_hash::current_lowering().rounded_points && point_rounding_on() && !unorm && !cube &&
+        if (op == 62 && by_hash::current_lowering().rounded_points && !unorm && !cube &&
             shs.size() == 1 && ss.kind == resource::SourceKind::Constant && ss.constant.size() >= 4 &&
             point_rounds(ss.constant[0], ss.constant[2])) {
             const Ty i32t = s.t.i32, f32t = s.t.f32;
@@ -573,6 +575,16 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                 const V d = s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, {h, mip});
                 const V half = s.m.f32(std::bit_cast<uint32_t>(0.5f));
                 const V one = s.m.f32(std::bit_cast<uint32_t>(1.0f));
+                // Past the edge a sampler with a black border reads 0: so
+                // does a load outside the level, one texel past it.
+                std::array<bool, 2> border{};
+                if (ss.kind == resource::SourceKind::Constant && ss.constant.size() >= 4) {
+                    const StaticSampler sampler =
+                        StaticSampler::from_words({ss.constant[0], ss.constant[1], ss.constant[2], ss.constant[3]});
+                    const bool black = sampler.border == 0 || (sampler.border == 1 && dmask != 8);
+                    for (size_t k = 0; k < 2; ++k) border[k] = black && sampler.address[k] == ADDRESS_BORDER;
+                }
+                const V before = border[0] || border[1] ? s.m.f32(std::bit_cast<uint32_t>(-1.0f)) : fzero;
                 std::array<V, 2> lo{iu, iu}, hi{iu, iu};
                 for (size_t k = 0; k < 2; ++k) {
                     V n = s.m.extract(c, d, uint32_t(k));
@@ -586,8 +598,8 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                     const V next = s.m.bin(c, Bin::Add, fst, one);
                     const std::pair<V*, V> slots[2] = {{&lo[k], fst}, {&hi[k], next}};
                     for (const auto& [slot, x0] : slots) {
-                        V xv = binary(35, x0, fzero);  // maximum
-                        xv = binary(36, xv, last);     // minimum
+                        V xv = binary(35, x0, border[k] ? before : fzero);  // maximum
+                        xv = binary(36, xv, border[k] ? n : last);          // minimum
                         *slot = s.m.cast(c, Cast::FpToSi, xv, i32t);
                     }
                 }
@@ -617,7 +629,7 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
         // pixel wide, which the upscaler then keeps. Here the read's four neighbours
         // are read too and the difference to them added back, held near the range of
         // the five so that a bright edge gets no dark line beside it.
-        if (call && call->second == 62 && rs.size() == 1 && mirror_sharpen_on() && mirror_level() != 0 &&
+        if (call && call->second == 62 && rs.size() == 1 && mirror_level() != 0 &&
             by_hash::current_hash() == MIRROR_PROGRAM) {
             // By the Mirrors setting: medium, high, ultra.
             static constexpr float SHARE[4] = {0.0f, 0.125f, 0.25f, 0.45f};
@@ -685,7 +697,7 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                     xv = s.m.select(c, is, y, xv);
                 }
         }
-        xs.push_back(d16 ? f16_bits(xv, false, "image_d16", false) : as_int(xv));
+        xs.push_back(d16 ? f16_short(xv, false, false) : as_int(xv));
     }
     if (d16) {
         const V k16 = s.m.i32(16);
@@ -743,7 +755,7 @@ std::array<V, 3> Lower::cube_direction(V sc, V tc, V face, V* slice) {
     return out;
 }
 
-// ---- Hydrogen phase 8.7i: NaN scrubbed from what is written (VICIOUS_NAN_SCRUB) ----
+// ---- Hydrogen phase 8.7i: NaN scrubbed from what is written ----
 //
 // A NaN a lighting pass writes spreads: later passes and the frames after
 // read it, filters and temporal blends carry it into its neighbours, and it
@@ -752,7 +764,6 @@ std::array<V, 3> Lower::cube_direction(V sc, V tc, V face, V* slice) {
 // optimiser folds the test away) and NaN becomes 0.
 
 V Lower::nan_scrub_colour(V f) {
-    if (nan_scrub_mode() == 0) return f;
     const size_t c = cur;
     const V bits = as_int(f);
     const V mag = s.m.bin(c, Bin::And, bits, s.m.i32(0x7FFFFFFFu));
@@ -767,7 +778,6 @@ V Lower::nan_scrub_colour(V f) {
 }
 
 V Lower::nan_scrub_stored(V f) {
-    if (nan_scrub_mode() == 0) return f;
     const size_t c = cur;
     const V mag = s.m.bin(c, Bin::And, as_int(f), s.m.i32(0x7FFFFFFFu));
     const V nan = s.m.cmp(c, pred::IUGT, mag, s.m.i32(0x7F800000u));
@@ -775,11 +785,9 @@ V Lower::nan_scrub_stored(V f) {
 }
 
 V Lower::nan_scrub_bits(V f) {
-    const uint8_t mode = nan_scrub_mode();
-    if (mode == 0) return f;
-    if (mode == 2) return nan_scrub_stored(f);
-    // Not known to be a float: only the quiet NaN of either sign and
-    // 0x7FFFFFFF go (an all-ones mask, 0xFFFFFFFF, stays).
+    // Not known to be a float, nor to be a whole number (whole_numbers.h): only
+    // the quiet NaN of either sign and 0x7FFFFFFF go (an all-ones mask,
+    // 0xFFFFFFFF, stays).
     const size_t c = cur;
     const V bits = as_int(f);
     const V mag = s.m.bin(c, Bin::And, bits, s.m.i32(0x7FFFFFFFu));

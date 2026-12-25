@@ -35,7 +35,12 @@ struct ShadowPlace {
 std::optional<ShadowPlace> poolheap_shadow_place(size_t address);
 
 // The checks (`verify`, `textures`).
+// (The checks are the diagnostics build's.)
+#ifdef VICIOUS_DIAGNOSTICS
 bool poolheap_checking();
+#else
+constexpr bool poolheap_checking() { return false; }
+#endif
 void poolheap_barrier_texture(size_t object, bool from_undefined, bool discard, uint32_t after);
 void poolheap_texture_copy(size_t object, resource::HostTexture* copy);
 void poolheap_barrier_buffer(size_t object, bool fresh);

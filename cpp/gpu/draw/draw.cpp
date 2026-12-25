@@ -14,6 +14,7 @@
 #include "gpu/commands/barriers.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/resource.h"
+#include "gpu/diag/flicker.h"
 
 // The heap pass's counters under their C names (gpudraw.h; the diagnostics
 // ones are there in every build).
@@ -34,8 +35,17 @@ constexpr auto RELAXED = std::memory_order_relaxed;
 
 const Object* obj(size_t p) { return reinterpret_cast<const Object*>(p); }
 
-std::atomic<uint64_t> DRAWN{0};
-std::atomic<uint64_t> DISPATCHED{0};
+// The draws and dispatches run on the host, each recording thread's on a cache
+// line of its own (threads past the lines share them).
+struct alignas(64) Ran {
+    std::atomic<uint64_t> drawn{0}, dispatched{0};
+};
+std::array<Ran, 64> RAN;
+Ran& ran_here() {
+    static std::atomic<size_t> next{0};
+    thread_local Ran& mine = RAN[next.fetch_add(1, RELAXED) % RAN.size()];
+    return mine;
+}
 std::atomic<uint64_t> DROPPED{0};
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -95,9 +105,6 @@ void quad_value_seen(uint64_t mask) {
 }
 #endif
 
-// `VICIOUS_BATCH_REFRESH`-style live switch readers live with the heap pass
-// (drawbind.cpp).
-
 }  // namespace
 
 // ---- counters
@@ -113,12 +120,20 @@ thread_local CellsRead CELLS_READ;
 #endif
 thread_local CastUse CAST_USE;
 
-uint64_t drawn() { return DRAWN.load(RELAXED); }
-uint64_t dispatched() { return DISPATCHED.load(RELAXED); }
+uint64_t drawn() {
+    uint64_t n = 0;
+    for (const Ran& r : RAN) n += r.drawn.load(RELAXED);
+    return n;
+}
+uint64_t dispatched() {
+    uint64_t n = 0;
+    for (const Ran& r : RAN) n += r.dispatched.load(RELAXED);
+    return n;
+}
 uint64_t take_dropped() { return DROPPED.exchange(0, RELAXED); }
 uint64_t dropped_now() { return DROPPED.load(RELAXED); }
-void count_drawn() { DRAWN.fetch_add(1, RELAXED); }
-void count_dispatched() { DISPATCHED.fetch_add(1, RELAXED); }
+void count_drawn() { ran_here().drawn.fetch_add(1, RELAXED); }
+void count_dispatched() { ran_here().dispatched.fetch_add(1, RELAXED); }
 void count_dropped() { DROPPED.fetch_add(1, RELAXED); }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -191,8 +206,8 @@ void window_report(double frames) {
 void input_report(double frames) {
     auto n = [&](size_t k) { return double(INPUT_SETS[k].exchange(0, RELAXED)) / frames; };
     logf(Level::Debug, TARGET,
-         "vertex and index buffers per frame: draws that recorded them on their host list {:.0f}, draws that found "
-         "them as recorded {:.0f}",
+         "vertex and index buffers per frame: draws that set one on their host list {:.0f}, draws whose buffers it "
+         "had {:.0f}",
          n(0), n(1));
 }
 
@@ -217,7 +232,7 @@ void resolved_check(const char* asker, const char* cache, uint64_t address, uint
     // A change told since the stamp that could account for it: the kept
     // answer may be one a change on another thread replaced meanwhile. None:
     // a change of the answer was not told (the premise of the kept answers).
-    const uint64_t now = descriptor::stage_seq();
+    const uint64_t now = range ? descriptor::stage_seq() : descriptor::stage_buffers_seq();
     const bool told = range ? descriptor::stage_met_since(stamp, range->first, range->second) : now != stamp;
     ds::add(told ? ds::CHECK_DIFFERENT_TOLD : ds::CHECK_DIFFERENT, 1);
     static std::atomic<uint64_t> said{0};
@@ -300,7 +315,7 @@ mirror::ShadowRef Memo::find(uint64_t address, uint64_t len, Asker asker) {
 #ifdef VICIOUS_DIAGNOSTICS
         ds::add(ds::RESOLVED_FED, 1);
         if (ds::sampled()) {
-            const uint64_t stamp = descriptor::stage_seq();
+            const uint64_t stamp = descriptor::stage_buffers_seq();
             mirror::ShadowRef fresh = mirror::shadow_find(address, len);
             resolved_check(asker_words(asker), "the fed heap", address, len, stamp, std::nullopt, fed, address, len,
                            fresh.get(), address, len);
@@ -309,7 +324,7 @@ mirror::ShadowRef Memo::find(uint64_t address, uint64_t len, Asker asker) {
         return mirror::ShadowRef(fed);
     }
     // Before the find: a change it does not see moves the count after.
-    const uint64_t s = descriptor::stage_seq();
+    const uint64_t s = descriptor::stage_buffers_seq();
     const uint64_t now_frame = mirror::frame_current();
     if (s != seq || now_frame != frame) {
         clear();
@@ -399,10 +414,15 @@ void Sent::set(const HostList& list, bool compute, uint32_t param, Arg kind, uin
     using descriptor::FillCount;
     const bool table = kind == Arg::Table;
     Had& h = at(compute, param);
-    if (h.kind == uint8_t(kind) && h.value == value) {
+    // (What lies behind a view that is read is promised to stay as it is from
+    // the set to the draw: after a barrier the list may have written it, and
+    // the view is set again.)
+    const uint64_t recorded = kind == Arg::Srv || kind == Arg::Cbv ? commands::barriers_recorded : 0;
+    if (h.kind == uint8_t(kind) && h.value == value && h.recorded == recorded) {
         descriptor::tablefill_add(table ? FillCount::RootTablesSame : FillCount::RootViewsSame, 1);
         return;
     }
+    h.recorded = recorded;
     h.kind = uint8_t(kind);
     h.value = value;
     descriptor::tablefill_add(table ? FillCount::RootTables : FillCount::RootViews, 1);
@@ -429,17 +449,25 @@ void Sent::set(const HostList& list, bool compute, uint32_t param, Arg kind, uin
 void Sent::constants(const HostList& list, bool compute, uint32_t param, const uint32_t* values, size_t n) {
     using descriptor::FillCount;
     Had& h = at(compute, param);
-    if (h.kind == uint8_t(Arg::Constants) && h.words.size() == n && std::equal(values, values + n, h.words.begin())) {
-        descriptor::tablefill_add(FillCount::RootConstantsSame, 1);
-        return;
+    // From the first that is another to the last.
+    size_t from = 0, to = n;
+    if (h.kind == uint8_t(Arg::Constants) && h.words.size() == n) {
+        while (from < n && values[from] == h.words[from]) ++from;
+        if (from == n) {
+            descriptor::tablefill_add(FillCount::RootConstantsSame, 1);
+            return;
+        }
+        while (values[to - 1] == h.words[to - 1]) --to;
+        std::copy(values + from, values + to, h.words.begin() + ptrdiff_t(from));
+    } else {
+        h.kind = uint8_t(Arg::Constants);
+        h.words.assign(values, values + n);
     }
-    h.kind = uint8_t(Arg::Constants);
-    h.words.assign(values, values + n);
     descriptor::tablefill_add(FillCount::RootConstants, 1);
     if (compute)
-        list.list->SetComputeRoot32BitConstants(param, UINT(n), values, 0);
+        list.list->SetComputeRoot32BitConstants(param, UINT(to - from), values + from, UINT(from));
     else
-        list.list->SetGraphicsRoot32BitConstants(param, UINT(n), values, 0);
+        list.list->SetGraphicsRoot32BitConstants(param, UINT(to - from), values + from, UINT(from));
 }
 
 // ---- root views
@@ -474,24 +502,24 @@ std::optional<uint64_t> root_view(const HostList& list, Memo& memo, uint64_t add
         }
         vicious_gpu_regions_refused(VICIOUS_DRAW_REFUSED_CONSTANTS, size_t(address), size_t(len));
     }
-    auto scratch = list_scratch(list, len);
+    auto scratch = list_constant_view(list, len);
     if (!scratch) return std::nullopt;
-    list_defer_fill(list, scratch->second, reinterpret_cast<const uint8_t*>(address), size_t(len), StepFrom::FillRoot);
-    return scratch->first;
+    list_defer_fill(list, scratch->data, reinterpret_cast<const uint8_t*>(address), size_t(len), StepFrom::FillRoot);
+    return scratch->gpu;
 }
 
 // The user-data dword `USER_VIEW_BIAS` of the root view at `slot` of
-// `roots`: the bytes it begins past 16 in the host copy `find` gives for its
-// address, or in a block of `blocks` the list handed out (on 16 bytes in
+// `roots`: the bytes it begins past 16 in the host copy its address has (asked
+// of `memo` where a bind has one), or in a block of `blocks` the list handed out (on 16 bytes in
 // title memory and in the list's upload memory alike).
 // shortcut: found again here, not taken from the list's slot.
 uint32_t view_bias(const std::vector<Root>& roots, const std::vector<UploadBlock>& blocks, uint8_t slot,
-                   const std::function<mirror::ShadowRef(uint64_t)>& find) {
+                   Memo* memo) {
     if (slot >= roots.size() || roots[slot].kind != Root::Kind::View) return 0;
     const uint64_t address = roots[slot].a;
     for (const auto& b : blocks)
         if (b.start <= address && address - b.start < b.len) return uint32_t(address & 15);
-    mirror::ShadowRef s = find(address);
+    const mirror::ShadowRef s = memo ? memo->find(address, 1, Asker::ViewBias) : mirror::shadow_find(address, 1);
     if (!s) return 0;
     const uint64_t base = s->buffer->GetGPUVirtualAddress();
     return uint32_t((s->gpu(address) - base) & 15);
@@ -558,11 +586,12 @@ void depth_bounds(const HostList& list, float min, float max) {
 // ---- the state
 
 State::~State() {
-    for (const auto& [heap, first, n] : dynamic) descriptor::descriptor_release_dynamic(heap, first, n);
+    descriptor::descriptor_release_dynamic(dynamic);
 }
 
 void State::reset(size_t p) {
-    clear();
+    if (!clean) clear();
+    clean = false;
     pipeline = p;
 }
 
@@ -570,8 +599,9 @@ void State::reset(size_t p) {
 // capacity: the dynamic slots given back first, as the destructor does, then
 // each field in the order of its declaration.
 void State::clear() {
-    for (const auto& [heap, first, n] : dynamic) descriptor::descriptor_release_dynamic(heap, first, n);
+    descriptor::descriptor_release_dynamic(dynamic);
     pipeline = 0;
+    traces_known = 0;
     heaps = {};
     graphics.clear();
     compute.clear();
@@ -625,16 +655,69 @@ void State::clear() {
     singles.first = 0;
     singles.second.clear();
     list_views.clear();
+    word_room = {};
+    constant_slots.clear();
+#ifdef VICIOUS_DIAGNOSTICS
+    seen_kept.clear();
+#endif
     own_cache_list = 0;
     own_tables.clear();
+    slot_views.forget();
     tables_gone = false;
     upload_blocks.clear();
     part = 0;
     scratch.clear();
     memo.clear();
-    input_vertex.reset();
-    input_index.reset();
-    input_copies.clear();
+    inputs_drop();
+    clean = true;
+}
+
+// The host list has other vertex buffers than the title's, or none.
+void State::vertex_lost() {
+    vertex_key.reset();
+    vertex_known = 0;
+}
+
+// The host list has none of the vertex buffers nor the index buffer.
+void State::inputs_lost() {
+    vertex_lost();
+    index_key.reset();
+    index_view.reset();
+}
+
+void State::inputs_drop() {
+    inputs_lost();
+    for (InputCopy& c : vertex_copies) c.shadow = {};
+    index_copy.shadow = {};
+}
+
+size_t State::kept_bytes() const {
+    const auto of = [](const auto& v) { return v.capacity() * sizeof(v[0]); };
+    // (An emptied map keeps its buckets, two pointers each.)
+    const auto buckets = [](const auto& m) { return m.bucket_count() * 2 * sizeof(void*); };
+    const auto bits = [&](const Bits& b) { return of(b.words) + of(b.set_words); };
+    const auto built = [](const std::unique_ptr<Built>& b) { return b ? sizeof(Built) + b->room() : 0; };
+    size_t n = sizeof(State) + of(graphics) + of(compute) + of(targets) + of(target_handles) + of(target_views) +
+               of(viewports) + of(scissors) + of(dynamic) + of(held) + of(built_pool) + of(singles.second) +
+               of(upload_blocks) + of(memo.slots);
+    n += of(scratch.values) + of(scratch.made) + of(scratch.addresses) + of(scratch.constants) + of(scratch.rtvs) +
+         of(scratch.words) + of(scratch.starts) + of(scratch.selected);
+    n += bits(seen.named) + bits(seen.read) + bits(seen.write) + bits(seen.texture) + bits(seen.owned_read) +
+         bits(seen.owned_write) + bits(seen.object_read);
+    n += buckets(root_uav_slots) + buckets(persistent) + buckets(list_views) + buckets(constant_slots) +
+         buckets(own_tables);
+    for (const auto& had : sent.had) {
+        n += of(had);
+        for (const Had& h : had) n += of(h.words);
+    }
+    for (const auto& slots : table_slots) {
+        n += of(slots);
+        for (const SlotTable& s : slots) n += built(s.built);
+    }
+    for (const auto& b : built_pool) n += built(b);
+    n += built(lent);
+    if (entry_cache.slots) n += sizeof(*entry_cache.slots);
+    return n;
 }
 
 // The list handed `[at, at + len)` out to the title (list.cpp,
@@ -693,18 +776,21 @@ void State::set_topology(const HostList& list, uint32_t t) {
     list.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY(host));
 }
 
-// VICIOUS_RT_BUILD_QUEUE (gpu/rt/buildq.cpp): whether the pipeline set now
-// has a stage that reads host ray-tracing structures.
-bool State::traces_structures() const {
+bool State::look_traces() const {
     const HostPipeline* p = pipeline::pipeline_host_pipeline(obj(pipeline));
-    if (!p) return false;
+    if (!p) return false;  // (not made: asked again)
+    traces_known = 1;
     for (const auto& s : p->stages)
-        if (s.heap_structures || s.plan.structures) return true;
-    return false;
+        if (s.heap_structures || s.plan.structures) traces_known = 2;
+    return traces_known == 2;
 }
 
 void State::set_pipeline(size_t p) {
+#ifdef VICIOUS_DIAGNOSTICS
+    if (p != pipeline) sets_other++;
+#endif
     pipeline = p;
+    traces_known = 0;
     // A pipeline set puts its own sample mask back on the four pixels of the
     // quad.
 #ifdef VICIOUS_DIAGNOSTICS
@@ -782,10 +868,10 @@ bool State::masked_out() {
 }
 
 // The host pipeline a draw with `p`, the bound pipeline's, runs with: its
-// quad mask variant when the quad sample mask leaves out pixels of the quad,
-// with their bits for its pixel stage; `p` itself otherwise, and while the
-// variant is being made or when it cannot be (drawn whole, as without the
-// mask).
+// quad mask variant (waited for while it is being made) when the quad sample
+// mask leaves out pixels of the quad, with their bits for its pixel stage;
+// `p` itself otherwise, and when the variant cannot be made (drawn whole, as
+// without the mask).
 const HostPipeline& State::quad_pipeline(const HostPipeline& p) {
 #ifdef VICIOUS_DIAGNOSTICS
     if (quad_mask) quad_used();
@@ -818,8 +904,10 @@ void State::quad_used() {
 #endif
 
 void State::set_heaps(const size_t* hs, size_t n) {
+#ifdef VICIOUS_DIAGNOSTICS
+    sets_other++;
+#endif
     heaps = {};
-    // (VICIOUS_FAST_HEAP_TABLES' cache: heaps set, answers dropped.)
     fast_tables = {};
     for (size_t i = 0; i < n; i++) {
         if (hs[i] == 0) continue;
@@ -844,6 +932,9 @@ void set_root(std::vector<Root>& roots, uint32_t slot, Root root) {
 // nothing described it, and a slot nothing described asks again at its next
 // bind.
 void State::set_table(bool c, uint32_t slot, uint64_t handle) {
+#ifdef VICIOUS_DIAGNOSTICS
+    sets_other++;
+#endif
     auto& slots = table_slots[c ? 1 : 0];
     if (slots.size() <= slot) slots.resize(size_t(slot) + 1);
     SlotTable& at = slots[slot];
@@ -866,6 +957,9 @@ void State::set_table(bool c, uint32_t slot, uint64_t handle) {
 }
 
 void State::set_view(bool c, uint32_t slot, uint64_t address, uint64_t size) {
+#ifdef VICIOUS_DIAGNOSTICS
+    sets_other++;
+#endif
     Root r;
     r.kind = Root::Kind::View;
     r.a = address;
@@ -886,20 +980,25 @@ void State::set_constants(bool c, uint32_t slot, const uint32_t* values, size_t 
     std::copy(values, values + n, w.begin() + offset);
 }
 
+void State::set_vertex_buffer(size_t slot, const VertexView& view) {
+    if (slot >= vertex.size() || std::memcmp(&vertex[slot], &view, sizeof view) == 0) return;
+    vertex[slot] = view;
+    vertex_found &= ~(1u << slot);
+}
+
 void State::set_vertex_buffers(uint32_t start, const VertexView* given, size_t n) {
-    input_vertex.reset();
-    for (size_t i = 0; i < n; i++)
-        if (start + i < vertex.size()) vertex[start + i] = given[i];
+    for (size_t i = 0; i < n; i++) set_vertex_buffer(start + i, given[i]);
 }
 
 void State::clear_vertex_buffers(uint32_t start, uint32_t count) {
-    input_vertex.reset();
-    for (size_t i = start; i < vertex.size() && i < size_t(start) + count; i++) vertex[i] = VertexView{};
+    for (size_t i = start; i < vertex.size() && i < size_t(start) + count; i++) set_vertex_buffer(i, VertexView{});
 }
 
 void State::set_index_buffer(const IndexView* view) {
-    input_index.reset();
-    index = view ? *view : IndexView{};
+    const IndexView given = view ? *view : IndexView{};
+    if (std::memcmp(&index, &given, sizeof given) == 0) return;
+    index = given;
+    index_key.reset();
 }
 
 // Render targets and depth, set on the host list at once.
@@ -945,7 +1044,7 @@ void State::targets_viewed(const HostList& list) {
             // view to stand for it and is left out, as before.
             auto desc = record.target_desc();
             if (desc && desc->Format != 0 && desc->ViewDimension != 0)
-                rtvs.push_back(D3D12_CPU_DESCRIPTOR_HANDLE{vicious_gpu_host_rtv(uint32_t(rtvs.size()), nullptr, &*desc)});
+                rtvs.push_back(D3D12_CPU_DESCRIPTOR_HANDLE{vicious_gpu_host_rtv(uint32_t(rtvs.size()), nullptr, &*desc, 0)});
             continue;
         }
         targets.push_back(reinterpret_cast<size_t>(record.resource));
@@ -954,7 +1053,7 @@ void State::targets_viewed(const HostList& list) {
 #endif
         auto desc = record.target_desc();
         rtvs.push_back(D3D12_CPU_DESCRIPTOR_HANDLE{
-            vicious_gpu_host_rtv(uint32_t(rtvs.size()), *texture, desc ? &*desc : nullptr)});
+            vicious_gpu_host_rtv(uint32_t(rtvs.size()), *texture, desc ? &*desc : nullptr, list.id())});
     }
     depth = 0;
     depth_state = DEPTH_WRITE;
@@ -968,7 +1067,7 @@ void State::targets_viewed(const HostList& list) {
 #ifdef VICIOUS_DIAGNOSTICS
             vicious_gpu_capture_note_target(depth_view->resource);
 #endif
-            dsv = D3D12_CPU_DESCRIPTOR_HANDLE{vicious_gpu_host_dsv(*texture, desc ? &*desc : nullptr)};
+            dsv = D3D12_CPU_DESCRIPTOR_HANDLE{vicious_gpu_host_dsv(*texture, desc ? &*desc : nullptr, list.id())};
         }
     }
     uint64_t key = uint64_t(depth);
@@ -997,20 +1096,9 @@ std::string State::targets_name() const {
 
 // Viewports, scissors, the blend factor and the stencil reference: set on
 // the host list at once, and kept for `replay`.
-// VICIOUS_STATE_FILTER (on unless 0): fixed state not sent again when the
-// host list already has it. Read once; said at the first set.
-bool state_filter_on() {
-    static const bool on = [] {
-        const std::string v = env("VICIOUS_STATE_FILTER");
-        const bool o = v != "0";
-        logf(Level::Info, TARGET, "draw: fixed state not sent again when the host list has it (VICIOUS_STATE_FILTER) on={}", o);
-        return o;
-    }();
-    return on;
-}
-
+// Whether the list has the state `bit` names as asked already: not sent
+// again then.
 bool State::fixed_kept(const HostList& list, uint8_t bit, bool same) const {
-    if (!state_filter_on()) return false;
     if (sent_list != list.list) {
         sent_list = list.list;
         sent_known = 0;
@@ -1075,6 +1163,7 @@ void State::host_compute_lost() {
 // before the cut have not run yet, and they are given back when the title's
 // list has run or is reset.
 void State::replay(const HostList& list) {
+    clean = false;
     vicious_gpu_draw_zone_own(list.host, VICIOUS_DRAW_ZONE_START);
     part++;
     for (auto& b : upload_blocks) b.copy.reset();
@@ -1093,8 +1182,7 @@ void State::set_again(const HostList& list) {
     host_pipeline = 0;
     host_roots = {};
     host_heaps = {};
-    input_vertex.reset();
-    input_index.reset();
+    inputs_lost();
     // Everything set again below: nothing of it counts as on the list yet.
     sent_list = list.list;
     sent_known = 0;
@@ -1177,8 +1265,7 @@ uint32_t State::host_word(bool c, uint32_t kind, uint8_t slot, uint32_t dword, c
     if (kind == emit::USER_MEMORY_BASE) return memory ? memory->base : 0;
     if (kind == emit::USER_VIEW_BIAS) {
         // (`view_bias`; a bind takes it with the list's memo, `bind`.)
-        return view_bias(roots_ref(c), upload_blocks, slot,
-                         [](uint64_t a) { return mirror::shadow_find(a, 1); });
+        return view_bias(roots_ref(c), upload_blocks, slot, nullptr);
     }
     if (kind - emit::sites::USER_RTAS < uint32_t(emit::sites::RTAS_VIEWS)) {
         // The host structure view a ray query traces (`bind` binds it); the
@@ -1254,7 +1341,6 @@ bool State::prepare(const HostList& list, bool indexed) { return prepare_for(lis
 
 // As `prepare`, for draws (`mesh` false) or mesh dispatches.
 bool State::prepare_for(const HostList& list, bool indexed, bool mesh) {
-    if (pipeline::pipeline_is_skipped(obj(pipeline))) return false;
     const HostPipeline* found = pipeline::pipeline_host_pipeline(obj(pipeline));
     if (!found) return false;
     if (found->compute || found->mesh != mesh) {
@@ -1283,6 +1369,7 @@ bool State::prepare_for(const HostList& list, bool indexed, bool mesh) {
         for (uint64_t h : target_handles) mix(h);
         mix(depth_handle);
         commands::barriers_drawn(list, key);
+        diag::flicker_draw(list.id(), &p, p.name);
     }
 #endif
     // VICIOUS_PLACE_LINE: a draw whose bindings are set.
@@ -1292,67 +1379,70 @@ bool State::prepare_for(const HostList& list, bool indexed, bool mesh) {
 
 // The vertex buffers the pipeline's input layout reads (`slots`) and, for an
 // indexed draw, the index buffer, on the host list, each brought up to date
-// when the list is submitted. Recorded where the title set them anew or what
-// a recording rests on moved (`InputKey`); a draw that finds both as
-// recorded notes its use of the copies and records nothing. False if the
-// index buffer has no host copy (the draw is dropped).
+// when the list is submitted. Only a buffer the title set to another, or whose
+// host copy may have moved since (`InputKey`), is looked up again, and only a
+// view the host list does not have is set; the others note their use of the
+// copies. False if the index buffer has no host copy (the draw is dropped).
 bool State::input_buffers(const HostList& list, uint32_t slots, bool indexed) {
     ID3D12GraphicsCommandList* l = list.list;
+    const auto used = [&](const InputCopy& c, mirror::Who who) {
+        if (c.shadow) shadow_used_by(list, c.shadow.get(), c.address, c.len, ask_sized(who, c.len));
+    };
     // Before the finds: a change they do not see moves the count after.
-    const auto key = list_refresh_key(list);
-    const uint64_t s = descriptor::stage_seq();
-    const uint64_t frame = mirror::frame_current();
-    const InputKey vertex_key{key, s, frame, slots};
-    const InputKey index_key{key, s, frame, 0};
-    const bool vertex_stands = input_vertex == vertex_key;
-    const bool index_stands = !indexed || input_index == index_key;
-    // What stands: its copies' use noted.
-    for (const auto& c : input_copies) {
-        const bool stands = c.index ? indexed && index_stands : vertex_stands;
-        if (stands)
-            shadow_used_by(list, c.shadow.get(), c.address, c.len,
-                           ask_sized(c.index ? mirror::Who::Index : mirror::Who::Vertex, c.len));
+    const InputKey now{list_refresh_key(list), descriptor::stage_buffers_seq(), mirror::frame_current()};
+    if (vertex_key != now) {
+        vertex_key = now;
+        vertex_found = 0;
+    }
+    for (uint32_t left = slots & vertex_found; left != 0; left &= left - 1)
+        used(vertex_copies[std::countr_zero(left)], mirror::Who::Vertex);
+    uint32_t anew = 0;  // the slots whose view the list does not have
+    for (uint32_t left = slots & ~vertex_found; left != 0; left &= left - 1) {
+        const uint32_t slot = uint32_t(std::countr_zero(left)), bit = 1u << slot;
+        const VertexView v = vertex[slot];
+        D3D12_VERTEX_BUFFER_VIEW view{};
+        mirror::ShadowRef shadow;
+        if (v.address != 0 && v.size != 0) shadow = memo.find(v.address, v.size, Asker::Vertex);
+        if (shadow) {
+            shadow_refresh(list, shadow.get(), v.address, v.size, ask_sized(mirror::Who::Vertex, v.size));
+            view = D3D12_VERTEX_BUFFER_VIEW{shadow->gpu(v.address), v.size, v.stride};
+        }
+        // (One without a host copy is asked again by the next draw.)
+        if (shadow || v.address == 0 || v.size == 0) vertex_found |= bit;
+        vertex_copies[slot] = InputCopy{std::move(shadow), v.address, v.size};
+        if ((vertex_known & bit) != 0 && std::memcmp(&vertex_views[slot], &view, sizeof view) == 0) continue;
+        vertex_views[slot] = view;
+        vertex_known |= bit;
+        anew |= bit;
+    }
+    if (anew != 0) {
+        // One call from the first to the last of them; what lies between and
+        // is not known is set to none.
+        const uint32_t from = uint32_t(std::countr_zero(anew)), to = 32 - uint32_t(std::countl_zero(anew));
+        for (uint32_t slot = from; slot < to; slot++) {
+            if ((vertex_known & (1u << slot)) == 0) vertex_views[slot] = {};
+            vertex_known |= 1u << slot;
+        }
+        l->IASetVertexBuffers(from, to - from, &vertex_views[from]);
+    }
+    bool index_set = false;
+    if (indexed && index_key == now) {
+        used(index_copy, mirror::Who::Index);
+    } else if (indexed) {
+        index_key.reset();
+        mirror::ShadowRef shadow = memo.find(index.address, index.size, Asker::Index);
+        if (!shadow) return false;
+        shadow_refresh(list, shadow.get(), index.address, index.size, ask_sized(mirror::Who::Index, index.size));
+        const D3D12_INDEX_BUFFER_VIEW view{shadow->gpu(index.address), index.size, DXGI_FORMAT(index.format)};
+        index_set = !index_view || std::memcmp(&*index_view, &view, sizeof view) != 0;
+        if (index_set) l->IASetIndexBuffer(&view);
+        index_view = view;
+        index_copy = InputCopy{std::move(shadow), index.address, index.size};
+        index_key = now;
     }
 #ifdef VICIOUS_DIAGNOSTICS
-    INPUT_SETS[vertex_stands && index_stands ? 1 : 0].fetch_add(1, RELAXED);
+    INPUT_SETS[anew == 0 && !index_set ? 1 : 0].fetch_add(1, RELAXED);
 #endif
-    if (!vertex_stands) {
-        input_vertex.reset();
-        std::erase_if(input_copies, [](const InputCopy& c) { return !c.index; });
-        // Whether every slot the layout reads got its host copy (one without
-        // is asked again by the next draw).
-        bool whole = true;
-        D3D12_VERTEX_BUFFER_VIEW buffers[32] = {};
-        size_t count = 0;
-        for (size_t slot = 0; slot < 32; slot++) {
-            if ((slots & (1u << slot)) == 0) continue;
-            count = slot + 1;
-            const VertexView v = vertex[slot];
-            if (v.address == 0 || v.size == 0) continue;
-            mirror::ShadowRef shadow = memo.find(v.address, v.size, Asker::Vertex);
-            if (!shadow) {
-                whole = false;
-                continue;
-            }
-            shadow_refresh(list, shadow.get(), v.address, v.size, ask_sized(mirror::Who::Vertex, v.size));
-            buffers[slot] = D3D12_VERTEX_BUFFER_VIEW{shadow->gpu(v.address), v.size, v.stride};
-            input_copies.push_back(InputCopy{false, std::move(shadow), v.address, v.size});
-        }
-        if (count > 0) l->IASetVertexBuffers(0, UINT(count), buffers);
-        if (whole) input_vertex = vertex_key;
-    }
-    if (!index_stands) {
-        input_index.reset();
-        std::erase_if(input_copies, [](const InputCopy& c) { return c.index; });
-        const IndexView v = index;
-        mirror::ShadowRef shadow = memo.find(v.address, v.size, Asker::Index);
-        if (!shadow) return false;
-        shadow_refresh(list, shadow.get(), v.address, v.size, ask_sized(mirror::Who::Index, v.size));
-        const D3D12_INDEX_BUFFER_VIEW view{shadow->gpu(v.address), v.size, DXGI_FORMAT(v.format)};
-        l->IASetIndexBuffer(&view);
-        input_copies.push_back(InputCopy{true, std::move(shadow), v.address, v.size});
-        input_index = index_key;
-    }
     return true;
 }
 

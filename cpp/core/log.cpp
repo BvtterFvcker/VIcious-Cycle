@@ -5,17 +5,18 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <cstdlib>
 #include <format>
 #include <iterator>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "bridge/core.h"
 #include "core/log.h"
+#include "core/text.h"
 
 namespace vicious::core {
 
@@ -44,10 +45,9 @@ struct Filter {
 constexpr std::string_view DEFAULT = "info,vicious=debug";
 #else
 constexpr std::string_view DEFAULT =
-    "info,vicious_gpu::copyslab=warn,vicious_hle::recguard=warn,vicious_gpu::stallstacks=error,"
-    "vicious_gpu::cardmem::frametime=warn,vicious_gpu::renderfast=warn,vicious_gpu::renderopt=warn,"
-    "vicious_gpu::renderlocks=warn,vicious_gpu::bufahead=warn,vicious_gpu::heaps=warn,"
-    "vicious_gpu::texheap::make=warn,vicious_gpu::draw=warn,vicious_gpu::rt=warn,"
+    "info,vicious_gpu::stallstacks=error,"
+    "vicious_gpu::cardmem::frametime=warn,vicious_gpu::heaps=warn,"
+    "vicious_gpu::draw=warn,vicious_gpu::rt=warn,"
     "vicious_hle::modules::placement::recordside=warn,vicious::heap_events=warn";
 #endif
 
@@ -63,18 +63,7 @@ std::string env_text(const wchar_t* name) {
         n = GetEnvironmentVariableW(name, w.data(), n);
         w.resize(n);
     }
-    const int bytes = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string out(size_t(std::max(bytes, 0)), '\0');
-    if (bytes > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), out.data(), bytes, nullptr, nullptr);
-    return out;
-}
-
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n'))
-        s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
-        s.remove_suffix(1);
-    return s;
+    return utf8(w);
 }
 
 // A level's name (any case): 0 off ... 5 trace; -1 not a level.
@@ -96,32 +85,29 @@ std::optional<Filter> parse(std::string_view text) {
     Filter f;
     while (!text.empty()) {
         const size_t comma = text.find(',');
-        std::string_view d = trim(text.substr(0, comma));
+        const std::string d = trimmed(text.substr(0, comma));
         text = comma == std::string_view::npos ? std::string_view{} : text.substr(comma + 1);
         if (d.empty()) continue;
-        // Span and field directives name no plain line's target.
-        if (d.find('[') != std::string_view::npos || d.find('{') != std::string_view::npos) continue;
         const size_t eq = d.find('=');
-        if (eq != std::string_view::npos) {
-            const std::string_view target = trim(d.substr(0, eq));
-            const int32_t level = level_named(trim(d.substr(eq + 1)));
+        if (eq != std::string::npos) {
+            const std::string target = trimmed(d.substr(0, eq));
+            const int32_t level = level_named(trimmed(d.substr(eq + 1)));
             if (level < 0 || target.empty()) return std::nullopt;
-            f.named.push_back({std::string(target), level});
+            f.named.push_back({target, level});
         } else if (const int32_t level = level_named(d); level >= 0) {
             f.rest = level;
         } else {
-            if (d.find(' ') != std::string_view::npos) return std::nullopt;
-            f.named.push_back({std::string(d), 5});
+            if (d.find(' ') != std::string::npos) return std::nullopt;
+            f.named.push_back({d, 5});
         }
     }
     return f;
 }
 
 Filter make_filter() {
-    std::string v = env_text(L"VICIOUS_LOG");
-    if (trim(v).empty()) v = env_text(L"RUST_LOG");
+    const std::string v = env_text(L"VICIOUS_LOG");
     std::optional<Filter> f;
-    if (!trim(v).empty()) f = parse(v);
+    if (!trimmed(v).empty()) f = parse(v);
     if (!f) f = parse(DEFAULT);
 #ifndef VICIOUS_DIAGNOSTICS
     // A release build: info and above, whatever is asked.
@@ -158,14 +144,21 @@ int32_t level_for(std::string_view path) {
 
 // ---- the writer ----
 
-// Lines go out in batches of about this much, or every FLUSH_EVERY.
+// Lines go out in batches of about this much, or FLUSH_EVERY after the first
+// of a batch came.
 constexpr size_t BATCH = 64 * 1024;
 constexpr auto FLUSH_EVERY = 20ms;
+// The most that waits for a drive that does not answer: lines past it are left
+// out and counted, and the count is said when the drive is back.
+constexpr size_t MOST_PENDING = 16 * 1024 * 1024;
 
 struct Out {
     // The lines not yet written.
     std::mutex lock;
     std::string pending;
+    uint64_t left_out = 0;
+    // A line that must not wait for its batch is among them.
+    bool urgent = false;
     std::condition_variable wake;
     // Held while a batch is taken and written, so batches keep their order.
     std::timed_mutex writing;
@@ -195,24 +188,29 @@ void write_all(HANDLE h, const std::string& s) {
 // The pending lines written. `bounded`: at the end of the run or in a crash,
 // where a thread that ended may hold a lock; each lock is waited for a
 // while, and the lines are written without the order lock if it does not
-// come (nothing is written if the pending lock does not).
+// come (nothing is written if the pending lock does not). The lines are then
+// written where they lie: a crash may leave the heap locked for good.
 void drain(Out& o, bool bounded) {
     std::unique_lock<std::timed_mutex> order(o.writing, std::defer_lock);
-    if (bounded)
+    std::unique_lock<std::mutex> hold(o.lock, std::defer_lock);
+    if (bounded) {
         (void)order.try_lock_for(200ms);
-    else
-        order.lock();
-    std::string batch;
-    {
-        std::unique_lock<std::mutex> hold(o.lock, std::defer_lock);
-        if (bounded) {
-            for (int i = 0; i < 200 && !hold.try_lock(); i++) Sleep(1);
-            if (!hold.owns_lock()) return;
-        } else {
-            hold.lock();
-        }
-        batch.swap(o.pending);
+        for (int i = 0; i < 200 && !hold.try_lock(); i++) Sleep(1);
+        if (!hold.owns_lock()) return;
+        write_all(o.handle, o.pending);
+        o.pending.clear();
+        return;
     }
+    order.lock();
+    std::string batch;
+    hold.lock();
+    batch.swap(o.pending);
+    o.urgent = false;
+    const uint64_t left_out = std::exchange(o.left_out, 0);
+    hold.unlock();
+    if (left_out != 0)
+        std::format_to(std::back_inserter(batch), "log: {} lines were left out here, the drive did not take them in time\n",
+                       left_out);
     if (!batch.empty()) write_all(o.handle, batch);
 }
 
@@ -221,8 +219,8 @@ void writer_thread() {
     for (;;) {
         {
             std::unique_lock<std::mutex> hold(o.lock);
-            o.wake.wait_for(hold, FLUSH_EVERY, [&] { return o.pending.size() >= BATCH; });
-            if (o.pending.empty()) continue;
+            o.wake.wait(hold, [&] { return !o.pending.empty(); });
+            o.wake.wait_for(hold, FLUSH_EVERY, [&] { return o.urgent || o.pending.size() >= BATCH; });
         }
         drain(o, false);
     }
@@ -268,16 +266,21 @@ void push(std::string&& line, bool urgent) {
         write_all(o.handle, line);
         return;
     }
-    bool full = false;
+    bool wake = false;
     {
         std::lock_guard<std::mutex> hold(o.lock);
+        wake = o.pending.empty();
+        if (o.pending.size() + line.size() > MOST_PENDING) {
+            o.left_out++;
+            return;
+        }
         o.pending += line;
-        full = o.pending.size() >= BATCH;
+        o.urgent |= urgent;
+        wake |= urgent || o.pending.size() >= BATCH;
     }
-    if (urgent)
-        drain(o, false);
-    else if (full)
-        o.wake.notify_one();
+    // (an error goes out at once, by the writer: no thread of the game waits
+    // for the drive; a crash writes what is pending itself)
+    if (wake) o.wake.notify_one();
 }
 
 // ---- the line ----
@@ -336,8 +339,6 @@ void log_line(Area area, int32_t level, std::string_view target, std::string_vie
 
 void log_flush() { drain(out(), true); }
 
-int32_t log_most() { return filter().most; }
-
 void log_start() {
     (void)filter();
     start();
@@ -347,12 +348,7 @@ std::string log_thread_text() {
     std::string name = "unnamed";
     PWSTR text = nullptr;
     if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &text)) && text) {
-        const std::wstring_view w(text);
-        const int bytes = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
-        if (bytes > 0) {
-            name.assign(size_t(bytes), '\0');
-            WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), name.data(), bytes, nullptr, nullptr);
-        }
+        if (*text) name = utf8(text);
         LocalFree(text);
     }
     return std::format("{} ThreadId({:02})", name, thread_number());

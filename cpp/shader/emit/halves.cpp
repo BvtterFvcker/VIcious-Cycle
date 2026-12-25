@@ -33,21 +33,19 @@ bool in(const std::vector<Reg>& regs, Reg r) { return std::find(regs.begin(), re
 // operand (a later write of the register under EXEC reads the old value
 // only to keep it in the lanes it leaves alone); a phi carries the value
 // on, and its own uses count. False without a use.
-bool read_only_as_halves(const Program& p, Value start) {
+bool read_only_as_halves(const Program& p, const Readers& readers, Value start) {
     bool used = false;
     std::unordered_set<Value> seen{start};
     std::vector<Value> todo{start};
     while (!todo.empty()) {
         const Value value = todo.back();
         todo.pop_back();
-        for (const auto& b : p.blocks) {
-            for (const auto& phi : b.phis) {
-                if (std::find(phi.args.begin(), phi.args.end(), value) == phi.args.end()) continue;
-                if (seen.insert(phi.value).second) todo.push_back(phi.value);
-            }
-            for (const auto& i : b.insts) {
-                if (std::none_of(i.reads.begin(), i.reads.end(), [&](const auto& r) { return r.second == value; }))
-                    continue;
+        if (const auto joins = readers.phis.find(value); joins != readers.phis.end())
+            for (const Value v : joins->second)
+                if (seen.insert(v).second) todo.push_back(v);
+        if (const auto at = readers.insts.find(value); at != readers.insts.end()) {
+            for (const Site& site : at->second) {
+                const ir::Inst& i = p.blocks[site.first].insts[site.second];
                 const auto operands = ir::operand_reads(i, p.wave64, p.vgprs);
                 std::vector<Reg> regs;
                 for (const auto& r : i.reads)
@@ -78,7 +76,7 @@ bool read_only_as_halves(const Program& p, Value start) {
 // channel is read only as halves. Not a tbuffer load: its format is the
 // instruction's, not the view's, and it is lowered as a raw read with that
 // format's conversion.
-bool format_load_read_as_halves(const Program& p, const ir::Inst& inst) {
+bool format_load_read_as_halves(const Program& p, const Readers& readers, const ir::Inst& inst) {
     const auto& f = inst.fields;
     if (f.form != VICIOUS_GFX10_F_BUFFER || f.data.kind != VICIOUS_GFX10_OP_VECTOR) return false;
     const uint8_t reg = f.data.a;
@@ -93,16 +91,16 @@ bool format_load_read_as_halves(const Program& p, const ir::Inst& inst) {
     else return false;
     for (uint8_t k = 0; k < count; ++k) {
         const Value v = inst.write(ir::V(uint8_t(reg + k)));
-        if (v == ir::kNone || !read_only_as_halves(p, v)) return false;
+        if (v == ir::kNone || !read_only_as_halves(p, readers, v)) return false;
     }
     return true;
 }
 
 // Whether `inst` moves 16-bit halves through its view: a d16 typed buffer
 // access, or a format load read only as halves.
-bool moves_halves(const Program& p, const ir::Inst& inst) {
+bool moves_halves(const Program& p, const Readers& readers, const ir::Inst& inst) {
     return (inst.name.starts_with("buffer_") && inst.name.find("_format_d16_") != std::string_view::npos) ||
-           format_load_read_as_halves(p, inst);
+           format_load_read_as_halves(p, readers, inst);
 }
 
 }  // namespace
@@ -136,7 +134,7 @@ std::set<std::pair<uint8_t, uint32_t>> Lower::places_read_as_halves() const {
         const ir::Inst* inst = nullptr;
         if (d.site.first < x.p.blocks.size() && d.site.second < x.p.blocks[d.site.first].insts.size())
             inst = &x.p.blocks[d.site.first].insts[d.site.second];
-        const bool half = d.source.kind == SK::Loaded && inst && moves_halves(x.p, *inst);
+        const bool half = d.source.kind == SK::Loaded && inst && moves_halves(x.p, readers, *inst);
         for (const Source* leaf : leaves(d.source)) {
             if (leaf->kind != SK::Loaded) continue;
             const auto a = scalar.find(leaf->load);
@@ -159,7 +157,7 @@ std::set<std::pair<uint8_t, uint32_t>> Lower::places_read_as_halves() const {
 // places read as halves and `inst` moves halves.
 std::optional<std::pair<uint8_t, uint32_t>> Lower::half_place(const Source& src, const ir::Inst& inst) const {
     const auto p = table_place(src);
-    if (p && halves_only.count(*p) && moves_halves(x.p, inst)) return p;
+    if (p && halves_only.count(*p) && moves_halves(x.p, readers, inst)) return p;
     return std::nullopt;
 }
 

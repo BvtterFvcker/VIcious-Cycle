@@ -1,4 +1,4 @@
-// Neighbouring reads of raw buffers joined (VICIOUS_JOIN_READS): reads of one
+// Neighbouring reads of raw buffers joined: reads of one
 // block through one view whose places differ by a constant, all within 16
 // bytes and with nothing stored between them, become one read of up to four
 // dwords at the first one's place. The console's scalar loads of two to

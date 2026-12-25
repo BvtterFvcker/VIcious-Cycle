@@ -95,20 +95,23 @@ bool hooked() { return HOOKED.load(std::memory_order_relaxed); }
 
 uint64_t packed_indices(uint64_t ib) {
     // A piece's address is not memory: its system copy is read.
-    ib = mirror::pieces_readable(ib, 12, mirror::PieceReader::PackedIndices);
-    const std::optional<uint32_t> d0 = read<uint32_t>(ib);
-    const std::optional<uint32_t> d1 = read<uint32_t>(ib + 4);
-    if (!d0 || !d1) return 0;
-    const uint64_t blocks = uint64_t(*d0 & 0x1FFFF);
+    ib = mirror::pieces_readable(ib, mirror::PieceReader::PackedIndices);
+    const std::optional<std::array<uint32_t, 2>> head = read<std::array<uint32_t, 2>>(ib);
+    if (!head) return 0;
+    const uint64_t blocks = uint64_t((*head)[0] & 0x1FFFF);
     const uint64_t triangles = 12 + 16 * blocks;
-    const uint64_t indices = triangles + 4 * uint64_t(*d1);
+    const uint64_t indices = triangles + 4 * uint64_t((*head)[1]);
     uint64_t furthest = 0;
     // Every block record is read: one past the 4096th can place indices
-    // furthest, and a shorter end under-sizes the host copy
-    // (VICIOUS_RT_PACKED_FULL_SCAN=0: the first 4096 only).
-    static const bool full = env("VICIOUS_RT_PACKED_FULL_SCAN") != "0";
-    std::vector<uint8_t> records(size_t((full ? blocks : std::min<uint64_t>(blocks, 4096)) * 16));
-    if (!records.empty() && host::read_into(reinterpret_cast<const uint8_t*>(ib + 12), records)) {
+    // furthest, and a shorter end under-sizes the host copy.
+    thread_local std::vector<uint8_t> records;
+    records.resize(size_t(blocks) * 16);
+    // In place first: a fault sends it to
+    // the kernel's read.
+    const auto* const from = reinterpret_cast<const uint8_t*>(ib + 12);
+    if (!records.empty() &&
+        ((ib + 12 >= 0x1'0000 && mirror::safecopy_copy_known(from, records.data(), records.size())) ||
+         host::read_into(from, records))) {
         for (size_t at = 0; at + 16 <= records.size(); at += 16) {
             uint32_t x = 0;
             uint32_t y = 0;
@@ -127,7 +130,6 @@ void prebuild(size_t builder, const uint8_t* inputs, const uint8_t* stream, uint
     if (const std::optional<std::array<uint64_t, 3>> sizes =
             rt::prebuild(uint64_t(uintptr_t(inputs)), uint64_t(uintptr_t(stream)))) {
         if (info) {
-            mirror::titlewatch_note(mirror::TitleSite::StructOut, size_t(uintptr_t(info)), 24);
             // The title's out-parameter, 24 bytes it gave for the answer.
             std::memcpy(info, sizes->data(), 24);
         }

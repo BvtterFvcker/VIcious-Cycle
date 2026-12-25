@@ -101,7 +101,10 @@ thread_local vicious_gpu_zone STAGE{};
 // time by the place or stage it is in (a place entered inside another takes
 // the time until it ends, then the other goes on), threads added up, and the
 // title submissions sent ahead by their host lists; a line of each every
-// 5 s at a present, ms a frame. No profiler needed.
+// 5 s at a present, ms a frame. No profiler needed. Each stretch of
+// LONG_US or more in one place without a break is said at once (the waits of
+// the title's own frame event and the lander's work aside), LONG_MOST a run:
+// what holds a late frame.
 
 namespace {
 
@@ -111,7 +114,7 @@ constexpr std::string_view TIMES_TARGET = "vicious_gpu::submittimes";
 
 // The places (VICIOUS_GPU_ZONE_PLACES, in their order) as the line names
 // them; past them, the parts of places the line splits off.
-constexpr std::array<std::string_view, 28> PLACE_NAMES = {
+constexpr std::array<std::string_view, 33> PLACE_NAMES = {
     "the lock",          "the plan",           "blocked",          "the sweep",
     "begin",             "one asking",         "steps",            "preludes",
     "the batch flushed", "snapshots",          "pieces sent",      "textures sent",
@@ -120,10 +123,11 @@ constexpr std::array<std::string_view, 28> PLACE_NAMES = {
     "join",              "most",               "land",             "release",
     "present",           "signal",             "wait",             "frame wait",
     "buffer objects and barrier counts", "the buffer objects' check",
+    "late textures read", "textures made", "texture slots", "waited slots", "freed slots",
 };
-static_assert(VICIOUS_GPU_ZONE_PLACES + 2 == PLACE_NAMES.size());
+static_assert(VICIOUS_GPU_ZONE_PLACES + 7 == PLACE_NAMES.size());
 // The line's order: each part right after the place it splits.
-constexpr std::array<uint8_t, 28> PLACE_ORDER = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 26, 27,
+constexpr std::array<uint8_t, 33> PLACE_ORDER = {0,  1,  2,  3,  4,  31, 32, 5,  6,  7,  8,  9,  10, 11, 28, 29, 30, 26, 27,
                                                  12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25};
 
 std::array<std::atomic<uint64_t>, PLACE_NAMES.size()> PLACE_US{};
@@ -140,6 +144,10 @@ struct Clock {
     uint64_t at = 0;
 };
 thread_local Clock CLOCK;
+constexpr uint64_t LONG_US = 12'000;
+constexpr uint32_t LONG_MOST = 600;
+constexpr uint32_t LAND = 20, FRAME_WAIT = 25;
+std::atomic<uint32_t> LONG_SAID{0};
 // The submissions this thread is inside.
 thread_local uint32_t SUBMISSION_DEPTH = 0;
 
@@ -171,9 +179,16 @@ uint64_t now_us() {
 // in `place` from now (none: off).
 void mark(bool on, uint32_t place) {
     const uint64_t now = now_us();
-    if (CLOCK.on && CLOCK.place < PLACE_US.size())
-        PLACE_US[CLOCK.place].fetch_add(now - CLOCK.at, std::memory_order_relaxed);
+    const Clock was = CLOCK;
+    if (was.on && was.place < PLACE_US.size())
+        PLACE_US[was.place].fetch_add(now - was.at, std::memory_order_relaxed);
     CLOCK = on ? Clock{true, place, now} : Clock{};
+    if (was.on && now - was.at >= LONG_US && was.place < PLACE_NAMES.size() && was.place != LAND &&
+        was.place != FRAME_WAIT && !vicious::gpu::env("VICIOUS_SUBMIT_TIMES").empty() &&
+        LONG_SAID.fetch_add(1, std::memory_order_relaxed) < LONG_MOST)
+        vicious::gpu::logf(Level::Info, TIMES_TARGET,
+                           "a long stretch on the submit path (VICIOUS_SUBMIT_TIMES): {:.1f} ms in \"{}\"",
+                           double(now - was.at) / 1000.0, PLACE_NAMES[was.place]);
 }
 
 // The lines, every 5 s, at a present.

@@ -89,7 +89,6 @@ DxilProgram DxilProgram::parse(Bytes part) {
     if (!same(range(part, 8, 12).value_or(Bytes{}), reinterpret_cast<const uint8_t*>("DXIL"), 4))
         throw malformed("missing DXIL magic");
     DxilProgram p;
-    p.dxil_version = u32_at(part, 12);
     const uint32_t offset = u32_at(part, 16);
     const size_t len = u32_at(part, 20);
     const size_t start = 8 + size_t(offset);

@@ -1,7 +1,8 @@
 // The title's screen effects that can be left out: the vignette, the film
-// grain and the lens flares (the settings' `vignette`, `film_grain` and
-// `lens_flare` rows; VICIOUS_VIGNETTE, VICIOUS_FILM_GRAIN and
-// VICIOUS_LENS_FLARE at the launch, 0 or off to leave one out).
+// grain, the lens flares and the chromatic aberration (the settings'
+// `vignette`, `film_grain`, `lens_flare` and `chromatic_aberration` rows;
+// VICIOUS_VIGNETTE, VICIOUS_FILM_GRAIN, VICIOUS_LENS_FLARE and
+// VICIOUS_CHROMATIC_ABERRATION at the launch, 0 or off to leave one out).
 //
 // Once a frame the title builds its post-processing settings from the
 // frame's time-of-day values (one f32 a variable, by the variable's index,
@@ -18,10 +19,13 @@
 //   screen gradient (the darkened top, bottom and sides) white, its default;
 // - the film grain: postfx_noise 0, its default where no time of day gives
 //   it one;
-// - the lens flares: postfx_lens_flares_intensity 0.
-//
-// VICIOUS_SCREEN_EFFECTS=0: the call is left as it is (the three rows then
-// do nothing).
+// - the lens flares: postfx_lens_flares_intensity 0;
+// - the chromatic aberration: chrom_aberration_coeff and
+//   chrom_aberration_coeff2 0, the colour fringes' two strengths (the lens
+//   distortion beside them, lens_dist_coeff and lens_dist_cube_coeff, is
+//   left as it is). Their places, 0x336 and 0x337, are their entries in the
+//   title's table of variable names (one 0x18-byte entry each, by the name's
+//   hash), the same table that puts postfx_noise at 0x28f.
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -61,19 +65,19 @@ constexpr Neutral VIGNETTE[] = {
 };
 constexpr Neutral FILM_GRAIN[] = {{0x28f, 1, 0.0f}};   // postfx_noise
 constexpr Neutral LENS_FLARE[] = {{0x33c, 1, 0.0f}};   // postfx_lens_flares_intensity
+constexpr Neutral CHROMATIC[] = {{0x336, 2, 0.0f}};    // chrom_aberration_coeff, chrom_aberration_coeff2
 // The highest index any of them writes, plus one.
 constexpr size_t VALUE_COUNT = 0x33d;
-// Every value they write at once: 31 + 1 + 1.
-constexpr size_t MOST_SAVED = 33;
+// Every value they write at once: 31 + 1 + 1 + 2.
+constexpr size_t MOST_SAVED = 35;
+constexpr size_t EFFECTS = 4;
 
-constexpr const char* NAMES[3] = {"vignette", "film grain", "lens flare"};
+constexpr const char* NAMES[EFFECTS] = {"vignette", "film grain", "lens flare", "chromatic aberration"};
 
-std::atomic<bool> off[3] = {false, false, false};
+std::atomic<bool> off[EFFECTS] = {false, false, false, false};
 std::atomic<uintptr_t> image_base{0};
 std::atomic<uintptr_t> return_stub{0};
-std::atomic<bool> placed{false};
 std::atomic<bool> said_first{false};
-std::atomic<uint64_t> frames_changed{0};
 
 // While the builder runs on this thread: what to put back when it returns.
 struct UnderWay {
@@ -124,7 +128,7 @@ void restore_vignettes(uintptr_t base, UnderWay& u) {
 
 std::string which_off() {
     std::string s;
-    for (size_t i = 0; i < 3; ++i)
+    for (size_t i = 0; i < EFFECTS; ++i)
         if (off[i].load(std::memory_order_relaxed)) s += (s.empty() ? "" : ", ") + std::string(NAMES[i]);
     return s.empty() ? std::string("none") : s;
 }
@@ -148,7 +152,8 @@ void building(Regs* regs) {
     const bool v = off[0].load(std::memory_order_acquire);
     const bool g = off[1].load(std::memory_order_acquire);
     const bool l = off[2].load(std::memory_order_acquire);
-    if (!v && !g && !l) return;
+    const bool c = off[3].load(std::memory_order_acquire);
+    if (!v && !g && !l && !c) return;
     const uintptr_t base = image_base.load(std::memory_order_acquire);
     const uintptr_t stub = return_stub.load(std::memory_order_acquire);
     UnderWay& u = under_way;
@@ -159,11 +164,11 @@ void building(Regs* regs) {
     if (v) neutralise(values, VIGNETTE, std::size(VIGNETTE), u);
     if (g) neutralise(values, FILM_GRAIN, std::size(FILM_GRAIN), u);
     if (l) neutralise(values, LENS_FLARE, std::size(LENS_FLARE), u);
+    if (c) neutralise(values, CHROMATIC, std::size(CHROMATIC), u);
     if (v) drop_vignettes(base, u);
     u.back = regs->ret;
     regs->ret = stub;
     u.active = true;
-    frames_changed.fetch_add(1, std::memory_order_relaxed);
     if (said_first.exchange(true, std::memory_order_relaxed)) return;
     try {
         log(Level::Info, kTarget,
@@ -177,7 +182,7 @@ void building(Regs* regs) {
 
 void screen_effect_set(ScreenEffect effect, bool now_off) {
     const auto i = size_t(effect);
-    if (i >= 3) return;
+    if (i >= EFFECTS) return;
     const bool was = off[i].exchange(now_off, std::memory_order_acq_rel);
     if (was == now_off) return;
     try {
@@ -188,28 +193,21 @@ void screen_effect_set(ScreenEffect effect, bool now_off) {
 }
 
 void screen_effects_install(uintptr_t base, size_t size, bool known_build) {
-    const auto raw = env_raw("VICIOUS_SCREEN_EFFECTS");
-    if (raw && trimmed_copy(*raw) == "0") {
-        log(Level::Info, kTarget,
-            "screen effects (VICIOUS_SCREEN_EFFECTS=0): off; nothing placed, the vignette, film grain and lens flare "
-            "rows do nothing");
-        return;
-    }
     if (!known_build) {
         log(Level::Warn, kTarget,
-            "screen effects (VICIOUS_SCREEN_EFFECTS): not a build the hook tables know; nothing placed, the vignette, "
-            "film grain and lens flare rows do nothing");
+            "screen effects: not a build the hook tables know; nothing placed, the vignette, "
+            "film grain, lens flare and chromatic aberration rows do nothing");
         return;
     }
     if (VALUES + 4 * VALUE_COUNT > size || VIGNETTE_TABLES[1] + VIGNETTE_TABLE_BYTES > size || CALL_SITE + 5 > size) {
-        log(Level::Warn, kTarget, "screen effects (VICIOUS_SCREEN_EFFECTS): the image is too small; nothing placed");
+        log(Level::Warn, kTarget, "screen effects: the image is too small; nothing placed");
         return;
     }
     vicious_loader_error_t e{};
     uintptr_t stub = 0;
     if (vicious_loader_hook_after_stub(uintptr_t(&built), &stub, &e) != 0) {
         log(Level::Warn, kTarget,
-            "screen effects (VICIOUS_SCREEN_EFFECTS): no return stub; nothing placed error=" +
+            "screen effects: no return stub; nothing placed error=" +
                 loader_error_text(e.text, std::min(e.len, sizeof e.text), e.os_error));
         return;
     }
@@ -218,15 +216,14 @@ void screen_effects_install(uintptr_t base, size_t size, bool known_build) {
     e = {};
     if (vicious_loader_redirect_call(base + CALL_SITE, base + BUILDER, uintptr_t(&building), &e) != 0) {
         log(Level::Warn, kTarget,
-            "screen effects (VICIOUS_SCREEN_EFFECTS): the call was not redirected; nothing placed error=" +
+            "screen effects: the call was not redirected; nothing placed error=" +
                 loader_error_text(e.text, std::min(e.len, sizeof e.text), e.os_error));
         return;
     }
-    placed.store(true, std::memory_order_relaxed);
     log(Level::Info, kTarget,
-        "screen effects (VICIOUS_SCREEN_EFFECTS=1): the call at 0x14162dda4 that builds the frame's post-processing "
+        "screen effects: the call at 0x14162dda4 that builds the frame's post-processing "
         "settings goes through a thunk; left out now: " +
-            which_off() + " (the settings' vignette, film grain and lens flare rows; at once)");
+            which_off() + " (the settings' vignette, film grain, lens flare and chromatic aberration rows; at once)");
 }
 
 }  // namespace vicious::hle::guards

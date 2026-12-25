@@ -182,20 +182,6 @@ const Files& files() {
 }
 
 // The usable file for program `hash` of `stage`.
-// VICIOUS_RECTS_SIX (on unless 0): the vertex replacements that make each
-// rectangle from six vertices are used (their draws need no geometry
-// stage); 0: their programs are translated and the rectangles go through
-// the geometry stage.
-bool rects_six_wanted() {
-    static const bool on = [] {
-        const bool v = emit::switch_on("VICIOUS_RECTS_SIX");
-        info(std::string("shader replacements: the six-vertex rectangle replacements ") +
-             (v ? "used" : "not used, rectangles through the geometry stage") + " (VICIOUS_RECTS_SIX)");
-        return v;
-    }();
-    return on;
-}
-
 // Whether the choice a replacement's `when` line names is taken: its switch
 // set to its value (trimmed, any case). Said once per program.
 bool chosen(const std::string& hash, const File& f) {
@@ -206,7 +192,8 @@ bool chosen(const std::string& hash, const File& f) {
     std::lock_guard g(said_lock);
     if (said.emplace(hash).second)
         info("shader replacement for a choice: " + std::string(on ? "used" : "not used, the translation runs") +
-             " (" + f.when_name + "=" + f.when_value + " uses it) hash=" + hash + " file=" + utf8(f.path));
+             " (" + f.when_name + "=" + f.when_value + " uses it) hash=" + hash +
+             " file=" + utf8(f.path));
     return on;
 }
 
@@ -215,7 +202,6 @@ const File* file(std::string_view hash, std::string_view stage) {
     if (!s) return nullptr;
     const auto it = files().find(Key{std::string(hash), s});
     if (it == files().end()) return nullptr;
-    if (it->second.rects && !rects_six_wanted()) return nullptr;
     if (!it->second.when_name.empty() && !chosen(it->first.first, it->second)) return nullptr;
     return &it->second;
 }
@@ -357,8 +343,8 @@ std::string line_no(size_t n) { return "line " + std::to_string(n + 1) + ": "; }
 // title structure that program `hash`'s view k2 named at its last dispatch
 // (the program's own tables name none: a pass that does not trace on the
 // console, given rays of ours), the empty top level before that program ran;
-// and `when <switch> <value>`: the replacement is used only while that
-// switch has that value.
+// and `when <switch> <value>`: the replacement is used only while that switch
+// has that value.
 bool views(const fs::path& path, std::vector<View>& out, bool& heap, bool& rects, std::string& when_name,
            std::string& when_value, std::string& error) {
     const auto text = read_text(path, error);
@@ -946,6 +932,8 @@ std::optional<fs::path> apply(std::string_view hash, std::string_view stage, Hos
     for (const auto& u : host.user_data)
         if (u.root == RootType::Table) slots.emplace(u.slot, emit::EVERY_ENTRY);
     host.slot_views.assign(slots.begin(), slots.end());
+    // Its tables' constants too are read through the lists.
+    host.table_cbvs.clear();
     // (nor are the translation's meetings its)
     host.lds_meetings = {0, 0};
     ++replaced_count;

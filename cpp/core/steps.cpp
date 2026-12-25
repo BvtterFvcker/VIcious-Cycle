@@ -13,6 +13,7 @@
 
 #include "core/log.h"
 #include "core/steps.h"
+#include "core/text.h"
 
 namespace vicious::core {
 
@@ -20,19 +21,12 @@ namespace {
 
 constexpr std::string_view TARGET = "vicious::steps";
 
-// On unless the variable is set to 0 or off (any case, spaces around ignored).
+// On unless the variable is set to 0 or off (case and the spaces around aside).
 bool switch_on(const std::string& name) {
     char value[16] = {};
     const DWORD got = GetEnvironmentVariableA(name.c_str(), value, DWORD(sizeof value));
     if (got == 0 || got >= sizeof value) return true;  // unset, or too long to be 0 / off
-    std::string v(value, got);
-    const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-    while (!v.empty() && space(v.back())) v.pop_back();
-    size_t a = 0;
-    while (a < v.size() && space(v[a])) ++a;
-    v.erase(0, a);
-    for (char& c : v)
-        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    const std::string v = trimmed_lower({value, got});
     return v != "0" && v != "off";
 }
 

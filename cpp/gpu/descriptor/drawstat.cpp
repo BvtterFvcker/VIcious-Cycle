@@ -120,11 +120,10 @@ void line(double frames) {
     auto ms = [&](size_t i) { return v[i] * per_tick; };
     logf(Level::Debug, TARGET,
          "  views for draws per frame, all recording threads: {:.0f} binds' tables {:.1f} ms; {:.0f} entries looked "
-         "at in the title's slots, {:.0f} of them made anew ({:.0f} buffer views, {:.1f} ms), {:.0f} waits for the "
-         "heap's lock {:.1f} ms; {:.0f} asks that a view's memory be readable {:.1f} ms: buffer views of memory the "
+         "at in the title's slots, {:.0f} of them made anew ({:.0f} buffer views, {:.1f} ms); {:.0f} asks that a view's memory be readable {:.1f} ms: buffer views of memory the "
          "layer owns {:.0f}, with a refresh step {:.0f}, with no host copy {:.0f}, texture views {:.0f}, unordered "
          "texture views {:.0f}, others {:.0f}",
-         v[TABLES], ms(TABLES_T), v[LOOKED], v[MADE], v[MADE_BUFFERS], ms(MADE_T), v[LOCK_WAITS], ms(LOCK_T),
+         v[TABLES], ms(TABLES_T), v[LOOKED], v[MADE], v[MADE_BUFFERS], ms(MADE_T),
          v[READABLE], ms(READABLE_T), v[BUFFER_OWNED], v[BUFFER_REFRESH], v[BUFFER_NONE], v[TEXTURE],
          v[TEXTURE_UNORDERED], v[OTHER]);
     logf(Level::Debug, TARGET,
@@ -185,6 +184,14 @@ void line(double frames) {
          sights[0], sights[1], sights[2], sights[3], sights[4], sights[5], v[REFRESHES], v[OWNED_FIRST],
          v[OWNED_AGAIN], v[OWNED_OBJECT], v[UNORDERED_DECLARED], v[COPIES_HELD], v[COPIES_HELD_AGAIN],
          v[REPEAT_COMPARED], v[REPEAT_DIFFERENT]);
+    logf(Level::Debug, TARGET,
+         "  what a bind could keep, per frame: {:.0f} binds, {:.0f} changed the root signature, {:.0f} came with the "
+         "pipeline of the one before and nothing set but root constants; {:.0f} table lists put down, {:.0f} of them "
+         "word for word one this list has already; a list's own constant views {:.0f}, {:.0f} of them of bytes it has "
+         "one for; its other own views {:.0f}, {:.0f} of them of a record it has one for; textures told as changed "
+         "{:.0f} in {:.3f} ms",
+         v[BINDS], v[ROOTS_CHANGED], v[ONLY_CONSTANTS], v[LISTS_PUT], v[LISTS_PUT_AGAIN], v[OWN_CONSTANTS],
+         v[OWN_CONSTANTS_AGAIN], v[OWN_VIEWS], v[OWN_VIEWS_AGAIN], v[TEXTURES_TOLD], ms(TEXTURES_TOLD_T));
     uint64_t highest = DEVICE_WRITES[0].load(std::memory_order_relaxed);
     uint64_t past = DEVICE_WRITES[1].load(std::memory_order_relaxed);
     logf(Level::Debug, TARGET,

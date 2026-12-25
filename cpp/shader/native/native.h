@@ -90,7 +90,6 @@ struct ComputeIo {
 
 struct MeshIo {
     std::vector<VsOutput> outputs;
-    uint32_t clip_cntl = 0;  // PA_CL_VS_OUT_CNTL
     uint32_t threads = 0;
     uint32_t max_vertices = 0, max_primitives = 0;
     uint8_t topology = 0;  // 1 lines, 2 triangles
@@ -144,7 +143,7 @@ struct NativeProgram {
     // format (as the console does at pipeline creation for that format), and
     // with the code a program's own rule replaces (by_hash), on the hosts the
     // rule is for. On 32-lane hosts the tile list allocations are each
-    // lane's own too (allocate_tiles_per_lane, VICIOUS_TILE_ALLOC).
+    // lane's own too (allocate_tiles_per_lane).
     std::vector<uint8_t> patched_code() const;
 };
 

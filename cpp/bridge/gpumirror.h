@@ -105,11 +105,6 @@ typedef struct vicious_gpu_heapfeed_program {
     uint64_t hash;
 } vicious_gpu_heapfeed_program;
 
-/* streamed: a mapping's two windows. */
-typedef struct vicious_gpu_streamed_windows {
-    size_t cpu, size, gpu;
-} vicious_gpu_streamed_windows;
-
 /* memory (by address): what a list's draw needs. */
 typedef struct vicious_gpu_byaddr_ready_out {
     uint64_t directory, faults;
@@ -203,6 +198,7 @@ int32_t vicious_gpu_heap_dynamic(const void* heap, uint32_t n, uint32_t* base);
 void vicious_gpu_heap_null_raw_uav_at(const void* heap, uint32_t slot);
 void vicious_gpu_heap_raw_uav_at(const void* heap, uint32_t slot, void* buffer, uint64_t at, uint64_t len);
 void vicious_gpu_stage_changed(uint64_t start, uint64_t end);
+void vicious_gpu_stage_texture_changed(uint64_t start, uint64_t end);
 void vicious_gpu_stage_left(uint64_t start, uint64_t end);
 
 /* host (pools by value: hostmem::Pool) */
@@ -210,7 +206,7 @@ int32_t vicious_gpu_host_present(void);
 int32_t vicious_gpu_host_card_ready(void);
 void* vicious_gpu_host_uav_buffer(uint32_t pool, uint64_t size);
 /* As vicious_gpu_host_uav_buffer, a piece of a standing heap where one
-   fits (VICIOUS_SMALL_BUFFERS_PLACED); not zeroed. */
+   fits; not zeroed. */
 void* vicious_gpu_host_uav_piece(uint32_t pool, uint64_t size);
 void* vicious_gpu_host_uav_buffer_from(void* heap, uint64_t offset, uint64_t size);
 /* As vicious_gpu_host_uav_buffer_from, made with tight alignment (a buffer
@@ -229,12 +225,15 @@ void* vicious_gpu_host_card_mapped_buffer(uint32_t pool, uint64_t size, int32_t 
 void* vicious_gpu_host_upload_buffer(uint32_t pool, uint64_t size, uint8_t** data);
 void* vicious_gpu_host_read_back_buffer(uint64_t len);
 void vicious_gpu_host_note_buffer(const char* text, size_t len, void* resource, uint64_t size);
-void vicious_gpu_host_copy_send(uint64_t number, const vicious_gpu_copy_up* copies, size_t n);
+void vicious_gpu_host_copy_up(uint64_t number, const vicious_gpu_copy_up* copies, size_t n);
 void vicious_gpu_host_heap_kind(void* resource, vicious_gpu_text_sink sink, void* ctx);
 void vicious_gpu_host_trail(const uint8_t* text, size_t len);
 uint64_t vicious_gpu_host_now_ms(void);
 uint64_t vicious_gpu_host_ram_idle_ms(void);
 uint64_t vicious_gpu_host_retired_waiting(void);
+/* What waits for live lists: objects and bytes now, the most bytes, objects
+ * and bytes since the start. */
+void vicious_gpu_host_held_for_lists(uint64_t out[5]);
 uint64_t vicious_gpu_host_private_resident(void);
 uint64_t vicious_gpu_moment(void);
 void vicious_gpu_layer_thread_starts(void);
@@ -261,8 +260,7 @@ void vicious_gpu_list_keep(const void* list, void* resource);
 void vicious_gpu_hostlist_wrote(const void* list, void (*sink)(void* ctx, size_t resource, const void* texture),
                                      void* ctx);
 void vicious_gpu_hostlist_readback_writes(const void* list,
-                                               void (*sink)(void* ctx, const void* shadow, size_t a, size_t b,
-                                                            const size_t* declared, size_t n_declared),
+                                               void (*sink)(void* ctx, const void* shadow, size_t a, size_t b),
                                                void* ctx);
 void* vicious_gpu_hostlist_record_behind(const void* list, void (*record)(void* ctx, void* list), void* ctx);
 void vicious_gpu_hostlist_defer_texture_backs(const void* list, void* const* backs, size_t n);
@@ -273,12 +271,8 @@ uint64_t vicious_gpu_hoststall_begin(uint32_t kind, uint64_t size);
 void vicious_gpu_hoststall_end(uint64_t began);
 void vicious_gpu_hoststall_copy_lost(void);
 void vicious_gpu_hoststall_set_role(uint8_t role);
-int32_t vicious_gpu_hoststall_frame_thread(void);
-int32_t vicious_gpu_hoststall_ahead_worker(void);
 
 /* memory layout, texevents, titleviews, textures */
-void vicious_gpu_texevents_ours(size_t at, size_t len);
-void vicious_gpu_texevents_released(size_t at, size_t len);
 void vicious_gpu_titleviews_aliases(size_t address, void (*cb)(void* ctx, size_t alias), void* ctx);
 void vicious_gpu_titleviews_gone(size_t at, size_t len);
 int32_t vicious_gpu_titleviews_shown(size_t at, size_t len);
@@ -313,21 +307,10 @@ const void* vicious_gpu_resource_host_copy(void* t);
 const void* vicious_gpu_resource_host_copy_made(void* t);
 uint64_t vicious_gpu_resource_placed_textures(void);
 
-/* viewhold */
-int32_t vicious_gpu_viewhold_holding(void);
-void vicious_gpu_viewhold_subs_on(int32_t on);
-void vicious_gpu_viewhold_subs_take(uint64_t* out, size_t n);
-int32_t vicious_gpu_viewhold_table_timed(void);
-void vicious_gpu_viewhold_table_let_go(const uint8_t* file, size_t file_len, uint32_t line, int32_t write,
-                                            uint64_t ns);
-
 /* ---- bridges under mirror/shared.h's helpers ---- */
 /* stall: a wait the calling thread took (vicious_gpu_stall_doing and _undo
  * are in gpustall.h). */
 void vicious_gpu_stall_took(uint32_t which);
-/* viewhold's sub-hold timing (0: not timed); cycles: the thread's at the start (0: not counted). */
-uint64_t vicious_gpu_viewhold_sub_begin(uint32_t sub, uint64_t* cycles);
-void vicious_gpu_viewhold_sub_end(uint32_t sub, uint64_t began, uint64_t cycles);
 /* finals: whether final ranges meet [from, to); a copy's refresh of them (1: some met;
    copy is called for each part to take, plain for each part outside final ranges). */
 int32_t vicious_gpu_finals_touches(size_t from, size_t to);
@@ -341,12 +324,10 @@ void vicious_gpu_resource_kind_name(uint32_t kind, vicious_gpu_text_sink sink, v
 /* ---- the C++'s exports (cpp/gpu/mirror/) ---- */
 
 /* ---- bufahead.cpp ---- */
-int32_t vicious_gpu_bufahead_on(void);
-int32_t vicious_gpu_bufahead_drawing(void);
+void vicious_gpu_bufahead_drawing(void);
 void vicious_gpu_bufahead_drawing_end(void);
 void vicious_gpu_bufahead_written(uint64_t address, uint64_t len);
-uint64_t vicious_gpu_bufahead_fetch_begin(void);
-void vicious_gpu_bufahead_fetch_end(uint64_t began, uint64_t address, uint64_t len, const void* copy);
+void vicious_gpu_bufahead_fetched(const void* copy);
 
 /* ---- byaddress.cpp ---- */
 int32_t vicious_gpu_byaddr_ready(const void* list, const void* heap, const uint64_t* addresses, size_t n_addresses, const uint32_t* constants, size_t n_constants, int32_t writes, vicious_gpu_byaddr_ready_out* out);
@@ -369,8 +350,6 @@ void vicious_gpu_copyback_check_read_water(uint8_t set, const size_t* cpus, size
 
 /* ---- copyslab.cpp ---- */
 void vicious_gpu_copyslab_frame(void);
-void vicious_gpu_copyslab_report(void);
-int32_t vicious_gpu_copyslab_card_counting(void);
 
 /* ---- copystat.cpp ---- */
 void vicious_gpu_copystat_add(uint32_t c, uint64_t n);
@@ -395,6 +374,8 @@ void vicious_gpu_copystat_log(double frames);
 void vicious_gpu_heapfeed_hooked(void);
 int32_t vicious_gpu_heapfeed_on(void);
 void vicious_gpu_heapfeed_written(size_t address, size_t len, uint8_t event);
+void vicious_gpu_heapfeed_written_many(const size_t* ranges, size_t n, uint8_t event);
+void vicious_gpu_heapfeed_settle(void);
 void vicious_gpu_heapfeed_cards_own(const size_t* ranges, size_t n);
 void vicious_gpu_heapfeed_regions(const vicious_gpu_heapfeed_region* named, size_t n);
 void vicious_gpu_heapfeed_transient_pool(size_t from, size_t to);
@@ -418,23 +399,23 @@ void vicious_gpu_heapfeed_reads_reuse(void* reads);
 /* ---- pieces.cpp ---- */
 void vicious_gpu_pieces_open(size_t base, size_t len);
 void vicious_gpu_pieces_not_reserved(size_t len);
-int32_t vicious_gpu_pieces_holds(uint64_t at, uint64_t len);
+int32_t vicious_gpu_pieces_holds(uint64_t at);
 void vicious_gpu_pieces_classes(size_t placed, size_t vertex);
 int32_t vicious_gpu_pieces_make(size_t object, size_t vtable, size_t system, size_t len, uint16_t bind, uint64_t* out);
 void vicious_gpu_pieces_unmade(uint64_t address);
 void vicious_gpu_pieces_ended(size_t object, size_t system);
 void vicious_gpu_pieces_released(size_t system, size_t len);
 int32_t vicious_gpu_pieces_system(uint64_t address, uint64_t* out);
-uint64_t vicious_gpu_pieces_readable(uint64_t at, uint64_t len, uint8_t reader);
+uint64_t vicious_gpu_pieces_readable(uint64_t at, uint8_t reader);
 void vicious_gpu_pieces_ours(size_t at, size_t len, uint8_t kind);
 int32_t vicious_gpu_pieces_alias_source(size_t object, uint64_t size, uint64_t* out);
 
 /* ---- placeline.cpp ---- */
 uint64_t vicious_gpu_place_line_for(uint64_t budget);
-void vicious_gpu_place_looked(uint64_t budget, uint64_t system, uint64_t used);
+void vicious_gpu_place_looked(uint64_t budget, uint64_t used);
 int32_t vicious_gpu_place_on(void);
 const char* vicious_gpu_place_header(size_t* len);
-int32_t vicious_gpu_place_columns(float out[4]);
+int32_t vicious_gpu_place_columns(float out[3]);
 
 /* ---- readbacks.cpp ---- */
 void vicious_gpu_readbacks_back_drop(void* back);
@@ -447,7 +428,6 @@ int32_t vicious_gpu_regions_touches_owned(size_t at, size_t len);
 uint64_t vicious_gpu_regions_pool_placements(void);
 int32_t vicious_gpu_regions_pool_range_of(size_t address, size_t* start, size_t* end);
 void vicious_gpu_regions_pool_ranges(void (*f)(void*, size_t, size_t), void* ctx);
-void vicious_gpu_regions_reservation_ranges(void (*f)(void*, size_t, size_t), void* ctx);
 void vicious_gpu_regions_graphics_heap(void (*f)(void*, size_t, size_t), void* ctx);
 int32_t vicious_gpu_regions_in_execute_read(size_t at, size_t len);
 uint64_t vicious_gpu_regions_told(void);
@@ -468,16 +448,15 @@ void vicious_gpu_safecopy_not_in_place_take(uint64_t* out);
 void vicious_gpu_safecopy_steps_line(double frames);
 
 /* ---- shadow_exports.cpp ---- */
-void vicious_gpu_shadow_used_by(const void* shadow, const void* self_arc, const void* list, uint64_t address, uint64_t len, uint32_t who, uint64_t declared);
-void vicious_gpu_shadow_refresh(const void* shadow, const void* self_arc, const void* list, uint64_t address, uint64_t len, uint32_t who, uint64_t declared);
-int32_t vicious_gpu_shadow_refresh_asked(const void* shadow, const void* self_arc, const void* list, uint64_t address, uint64_t len);
-int32_t vicious_gpu_shadow_owned_use(const void* shadow, const void* self_arc, const void* list, uint64_t address, uint64_t asked, uint32_t who, uint64_t declared);
-void vicious_gpu_shadow_refresh_exact(const void* shadow, const void* self_arc, const void* list, uint64_t address, uint64_t len, uint32_t who, uint64_t declared);
-void vicious_gpu_shadow_gpu_writes(const void* shadow, const void* self_arc, const void* list, uint64_t address, uint64_t len);
-/* One refresh of a batch (shadow: the C++ copy; arc: its handle, borrowed). */
+void vicious_gpu_shadow_used_by(const void* shadow, const void* list, uint64_t address, uint64_t len, uint32_t who);
+void vicious_gpu_shadow_refresh(const void* shadow, const void* list, uint64_t address, uint64_t len, uint32_t who, uint64_t declared);
+int32_t vicious_gpu_shadow_refresh_asked(const void* shadow, const void* list, uint64_t address, uint64_t len);
+int32_t vicious_gpu_shadow_owned_use(const void* shadow, const void* list, uint64_t address, uint64_t asked, uint32_t who, uint64_t declared);
+void vicious_gpu_shadow_refresh_exact(const void* shadow, const void* list, uint64_t address, uint64_t len, uint32_t who, uint64_t declared);
+void vicious_gpu_shadow_gpu_writes(const void* shadow, const void* list, uint64_t address, uint64_t len);
+/* One refresh of a batch (shadow: the C++ copy). */
 typedef struct vicious_gpu_shadow_refresh_item {
     const void* shadow;
-    const void* arc;
     uint64_t address;
     uint64_t len;
     uint64_t declared;
@@ -487,8 +466,6 @@ typedef struct vicious_gpu_shadow_refresh_item {
 void vicious_gpu_shadow_refresh_many(const void* list, const vicious_gpu_shadow_refresh_item* items, size_t n);
 uint64_t vicious_gpu_shadow_counter(uint32_t which, size_t slot, uint32_t op, uint64_t n);
 void vicious_gpu_shadow_card_stats(uint64_t out[10]);
-void vicious_gpu_shadow_ram_figures(uint64_t out[10]);
-uint64_t vicious_gpu_shadow_ram_trim_pool(void);
 void vicious_gpu_shadow_back_line(double frames);
 void vicious_gpu_shadow_register(size_t resource, uint64_t start, uint64_t len);
 void vicious_gpu_shadow_unregister(size_t resource, uint64_t start);
@@ -496,10 +473,9 @@ int32_t vicious_gpu_shadow_object_written(const void* object);
 void vicious_gpu_shadow_memory_line(void);
 
 /* ---- streamed.cpp ---- */
-void vicious_gpu_streamed_placed(const vicious_gpu_streamed_windows* windows, const size_t* chunks, size_t n);
-void vicious_gpu_streamed_filled(const vicious_gpu_streamed_windows* windows, size_t memory, size_t len);
-void vicious_gpu_streamed_released(const vicious_gpu_streamed_windows* windows, size_t title, size_t size, uint8_t how);
-int32_t vicious_gpu_streamed_alias(size_t at, size_t* out);
+void vicious_gpu_streamed_placed(const size_t* chunks, size_t n);
+void vicious_gpu_streamed_filled(size_t memory, size_t len);
+void vicious_gpu_streamed_released(size_t title, size_t size, uint8_t how);
 void vicious_gpu_streamed_report(double frames);
 
 /* ---- titlemem.cpp ---- */
@@ -507,12 +483,6 @@ int32_t vicious_gpu_titlemem_on_wine(void);
 int32_t vicious_gpu_titlemem_read_title(const uint8_t* src, uint8_t* dst, size_t len);
 int32_t vicious_gpu_titlemem_read_into(const uint8_t* src, uint8_t* dst, size_t len, const uint8_t* file, size_t file_len, uint32_t line);
 void vicious_gpu_titlemem_copy_mapped(uint8_t* dst, const uint8_t* src, size_t len, int32_t title_dst, const uint8_t* file, size_t file_len, uint32_t line);
-
-/* ---- titlewatch.cpp ---- */
-int32_t vicious_gpu_titlewatch_on(void);
-void vicious_gpu_titlewatch_record(uint8_t site, size_t at, size_t len, const uint8_t* file, size_t file_len, uint32_t line);
-void vicious_gpu_titlewatch_frame(void);
-void vicious_gpu_titlewatch_canary_install(size_t base, int32_t known);
 
 /* ---- vmcalls.cpp ---- */
 void vicious_gpu_vmcalls_count(uint32_t kind, uint64_t us);
@@ -523,7 +493,7 @@ void vicious_gpu_vmcalls_report(double frames);
 /* ---- watch.cpp ---- */
 void vicious_gpu_watch_ask_once_end(void);
 void vicious_gpu_watch_wrote(size_t at, size_t len);
-void vicious_gpu_watch_kernel_write_begins(size_t at, size_t len, const uint8_t* file, size_t file_len, uint32_t line);
+void vicious_gpu_watch_kernel_write_begins(size_t at, size_t len);
 void vicious_gpu_watch_kernel_wrote(size_t at, size_t len);
 void vicious_gpu_watch_remapping_begin(size_t at, size_t len, uint64_t* id, int64_t* since);
 void vicious_gpu_watch_remapping_end(uint64_t id, int64_t since);

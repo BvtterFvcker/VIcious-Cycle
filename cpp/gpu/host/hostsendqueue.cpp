@@ -5,20 +5,16 @@
 // the graphics queue, and a submission sent ahead joining the line.
 #include "gpu/host/host.h"
 
+#include "bridge/translator.h"
+
 #include <algorithm>
+#include <iterator>
 
 namespace vicious::gpu::host {
 
 namespace {
 
 // The raw pointers of `lists` (a null where a list could not be had).
-std::vector<ID3D12CommandList*> raw_lists(std::span<const Com<ID3D12CommandList>> lists) {
-    std::vector<ID3D12CommandList*> out;
-    out.reserve(lists.size());
-    for (const Com<ID3D12CommandList>& l : lists) out.push_back(l.get());
-    return out;
-}
-
 // What a submission sent ahead declared, closed and reads back: joined into
 // the line's ranges in the air (all, and by copy).
 void join_sent(Line& l, const Sent& sent) {
@@ -40,10 +36,8 @@ void join_sent(Line& l, const Sent& sent) {
 }
 
 // A flight of `sent`, with its lists and their order.
-Flight flight_of(Sent& sent, bool effects, uint64_t number, std::vector<list::Detached> lists,
-                 std::vector<size_t> order) {
+Flight flight_of(Sent& sent, uint64_t number, std::vector<list::Detached> lists, std::vector<size_t> order) {
     Flight flight;
-    flight.effects = effects;
     flight.number = number;
     flight.queue = sent.queue;
     flight.fence = sent.fence;
@@ -131,8 +125,6 @@ Result<uint64_t> Host::send_lists(std::array<uint64_t, 2>& values, size_t queue,
     // (None where every list of the submission was left out: then only the
     // signal is sent.)
     if (!lists.empty()) {
-        const auto pq = presentq::parts_of(*this);
-        vicious_gpu_presentq_title_send(&pq, queue);
         cardzones::sending(queue);
         const HRESULT hr = execute_split(values, queue, lists);
         if (FAILED(hr)) return HostError{hr, {}};
@@ -159,7 +151,8 @@ Result<uint64_t> Host::send_lists(std::array<uint64_t, 2>& values, size_t queue,
 // everything sent to the compute queue before it, and the compute queue
 // behind the run before what follows it (and before the signal the caller
 // places behind the lists), by fence waits. A list whose type its queue does
-// not take is not sent (counted; must be zero).
+// not take is not sent (counted; must be zero). At an empty place in `lists`
+// another call begins.
 HRESULT Host::execute_split(std::array<uint64_t, 2>& values, size_t queue,
                             std::span<const Com<ID3D12CommandList>> lists) const {
     using queues::COMPUTE;
@@ -167,13 +160,19 @@ HRESULT Host::execute_split(std::array<uint64_t, 2>& values, size_t queue,
     vicious_gpu_queues_lists_sent(queue, lists.size());
     if (queue != COMPUTE || !queues::compute_queue()) {
         // Closed lists and our queue; the layer's own lists kept for this
-        // call go first (VICIOUS_SENDS_JOINED).
+        // call go first.
         auto all = queue == GRAPHICS ? held_lists() : std::vector<ID3D12CommandList*>();
-        const bool held = !all.empty();
-        const auto own = raw_lists(lists);
-        all.insert(all.end(), own.begin(), own.end());
-        queues[queue]->ExecuteCommandLists(UINT(all.size()), all.data());
-        if (held) held_sent();
+        all.reserve(all.size() + lists.size());
+        for (const Com<ID3D12CommandList>& l : lists) {
+            if (l) {
+                all.push_back(l.get());
+            } else if (!all.empty()) {
+                queues[queue]->ExecuteCommandLists(UINT(all.size()), all.data());
+                all.clear();
+            }
+        }
+        if (!all.empty()) queues[queue]->ExecuteCommandLists(UINT(all.size()), all.data());
+        if (queue == GRAPHICS) held_sent();
         return S_OK;
     }
     // Plain queries of closed lists.
@@ -208,9 +207,13 @@ HRESULT Host::execute_split(std::array<uint64_t, 2>& values, size_t queue,
     // signal.
     std::optional<size_t> last;
     while (start < lists.size()) {
+        if (!lists[start]) {
+            start++;
+            continue;
+        }
         const bool on_compute = compute(lists[start]);
         size_t end = start;
-        while (end < lists.size() && compute(lists[end]) == on_compute) end++;
+        while (end < lists.size() && lists[end] && compute(lists[end]) == on_compute) end++;
         const size_t to = on_compute ? COMPUTE : GRAPHICS;
         if (last && *last != to) {
             const HRESULT hr = behind(to, *last, true);
@@ -225,9 +228,10 @@ HRESULT Host::execute_split(std::array<uint64_t, 2>& values, size_t queue,
         std::vector<ID3D12CommandList*> run;
         for (size_t i = start; i < end; i++) {
             const Com<ID3D12CommandList>& l = lists[i];
-            const bool fits = !l || compute(l) == (to == COMPUTE);
-            if (!fits) vicious_gpu_queues_guard(queues::WRONG_TYPE);
-            if (fits && l) run.push_back(l.get());
+            if (compute(l) == (to == COMPUTE))
+                run.push_back(l.get());
+            else
+                vicious_gpu_queues_guard(queues::WRONG_TYPE);
         }
         // Closed lists of the queue's type and our queue.
         if (!run.empty()) queues[to]->ExecuteCommandLists(UINT(run.size()), run.data());
@@ -257,9 +261,7 @@ Result<std::pair<std::vector<uint64_t>, uint64_t>> Host::send_groups(std::array<
     std::vector<uint64_t> marks;
     marks.reserve(ends.size());
     size_t start = 0;
-    const auto pq = presentq::parts_of(*this);
     for (const size_t end : ends) {
-        vicious_gpu_presentq_title_send(&pq, queue);
         cardzones::sending(queue);
         const HRESULT hr = execute_split(values, queue, lists.subspan(start, end - start));
         if (FAILED(hr)) return HostError{hr, {}};
@@ -289,12 +291,10 @@ Result<std::pair<std::vector<uint64_t>, uint64_t>> Host::send_groups_rt(
     size_t start = 0;
     size_t e = 0;
     size_t r = 0;
-    const auto pq = presentq::parts_of(*this);
     for (;;) {
         if (e >= ends.size() && r >= rt.size()) break;
         const size_t at = std::min(e < ends.size() ? ends[e] : SIZE_MAX, r < rt.size() ? rt[r].first : SIZE_MAX);
         if (at > start) {
-            vicious_gpu_presentq_title_send(&pq, queue);
             cardzones::sending(queue);
             const HRESULT hr = execute_split(values, queue, lists.subspan(start, at - start));
             if (FAILED(hr)) return HostError{hr, {}};
@@ -327,53 +327,23 @@ Result<std::pair<std::vector<uint64_t>, uint64_t>> Host::send_groups_rt(
 }
 
 // The flights of host queue `of` the card may still be running whose fence
-// value is above `floor`, oldest first, each with what it touches (null: not
-// known), given to `f` under the line's lock, with the value of `of`'s fence
-// the other queue was told to wait for so far (Host::order). False if there
-// are none.
-bool Host::flights(size_t of, uint64_t floor,
-                   const std::function<void(std::span<const std::pair<uint64_t, const Touch*>>, uint64_t)>& f) const {
+// value is above `floor`, oldest first; `was` is the value of `of`'s fence
+// the other queue was told to wait for so far (Host::order). What they touch
+// is compared without the line's lock: a flight that lands meanwhile is one
+// the card has run, and a wait for it is over at once.
+std::vector<Flying> Host::in_the_air(size_t of, uint64_t floor, uint64_t& was) const {
     const uint64_t latest = signalled[of].load(std::memory_order_acquire);
-    const uint64_t was = (*waited.lock())[queues::other(of)];
-    const uint64_t done = fences[of]->GetCompletedValue();
-    floor = std::max(floor, done);
-    if (latest <= floor) return false;
+    was = (*waited.lock())[queues::other(of)];
+    floor = std::max(floor, fences[of]->GetCompletedValue());
+    std::vector<Flying> out;
+    if (latest <= floor) return out;
+    out.reserve(8);
     auto held = line();
-    std::vector<std::pair<uint64_t, const Touch*>> in_air;
     for (const Late& item : held->line) {
         const Flight* flight = std::get_if<Flight>(&item);
-        if (flight && flight->queue == of && flight->fence > floor) in_air.emplace_back(flight->fence, flight->touch.get());
+        if (flight && flight->queue == of && flight->fence > floor) out.push_back({flight->fence, flight->touch});
     }
-    if (in_air.empty()) return false;
-    f(in_air, was);
-    return true;
-}
-
-// Before a send of the layer's to the graphics queue (title bytes, textures,
-// tile mappings, copies on the card): behind every compute flight in the
-// air, as what the title's shaders read through views picked from a heap is
-// not tracked. Counted as a send if `touches` says a flight names what it
-// writes, else as could not tell, by the send's `kind` (a SEND_ place of
-// queues). The send is marked for the compute queue's lists
-// (Host::sends_signal).
-void Host::graphics_send(size_t kind, const std::function<bool(const Touch&)>& touches) const {
-    sends_made.store(true, std::memory_order_relaxed);
-    std::optional<std::pair<uint64_t, bool>> decided;
-    flights(queues::COMPUTE, 0, [&](std::span<const std::pair<uint64_t, const Touch*>> in_air, uint64_t was) {
-        std::optional<uint64_t> latest;
-        bool named = false;
-        for (const auto& [fence, touch] : in_air) {
-            if (fence <= was) continue;
-            latest = fence;
-            if (!touch || touches(*touch)) named = true;
-        }
-        if (latest) decided.emplace(*latest, named);
-    });
-    if (decided) {
-        const auto [latest, named] = *decided;
-        const size_t why = named ? queues::WHY_SEND : queues::WHY_UNTOLD;
-        if (order(queues::GRAPHICS, latest, why) && !named) vicious_gpu_queues_untold_send(kind);
-    }
+    return out;
 }
 
 // After a submission's sends to the graphics queue (if it made any): the
@@ -396,51 +366,18 @@ void Host::sends_signal(std::array<uint64_t, 2>& values, bool late) const {
 // With `unmaps` (mappings taken out) the queue goes behind every compute
 // flight in the air first (Host::graphics_send): a list that holds nothing
 // of the tiles may still run there. New mappings need no wait: nothing sent
-// before them reaches their tiles. Either way the send is marked, so that
-// every compute submission from here on goes behind it (Host::sends_signal).
-void Host::tiles_send(bool unmaps, const std::function<void(ID3D12CommandQueue*)>& send) const {
+// before them reaches their tiles, and the copies into the same buffers run
+// on this queue in order. Either way the send is marked, so that every
+// compute submission from here on goes behind it (Host::sends_signal).
+void Host::tiles_send(bool unmaps, void (*send)(void* queue, void* ctx), void* ctx) const {
     if (unmaps) {
+        tex_batch_flush();
         graphics_send(queues::SEND_TILES, [](const Touch&) { return false; });
     } else {
         sends_made.store(true, std::memory_order_relaxed);
     }
     ZoneWithin zone(ZoneKind::Host);
-    send(queues[queues::GRAPHICS].get());
-}
-
-// A send mapped chunks of the pieces' buffers on the graphics queue (sparse
-// send, under the submission lock): a fence of their own is signalled behind
-// them there, for the copy queue (Host::copies_behind_tiles). The queues'
-// own fences are left to the submissions.
-void Host::geometry_tiles_sent() const {
-    const uint64_t value = tiles_sent.load(std::memory_order_relaxed) + 1;
-    // Our queue and a fence of ours.
-    const HRESULT hr = queues[queues::GRAPHICS]->Signal(tiles_fence.get(), value);
-    if (FAILED(hr)) {
-        fail(std::format("the tile mappings' fence could not be signalled on the graphics queue ({})", error_text(hr)));
-    }
-    tiles_sent.store(value, std::memory_order_relaxed);
-}
-
-// The copy queue runs nothing sent to it from here on before the graphics
-// queue has mapped every chunk of the pieces' buffers whose mapping was sent
-// to it so far: a wait on the copy queue for the mappings' fence, unless it
-// waits for that much already or the fence has reached it. Under the
-// submission lock, as the sends are. No queue waits for what is sent after
-// its own wait: the fence's signal is on the graphics queue before this wait
-// is on the copy queue, and a host queue's wait for the copy queue
-// (Host::behind_copies) is for a signal the copy queue got before or gets
-// behind this.
-void Host::copies_behind_tiles() const {
-    const uint64_t value = tiles_sent.load(std::memory_order_relaxed);
-    if (value <= tiles_waited.load(std::memory_order_relaxed)) return;
-    tiles_waited.store(value, std::memory_order_relaxed);
-    if (tiles_fence->GetCompletedValue() >= value) return;
-    // Our queue and a fence of ours, at a value whose signal is on the
-    // graphics queue.
-    const HRESULT hr = copy_queue->Wait(tiles_fence.get(), value);
-    if (FAILED(hr)) fail(std::format("the copy queue could not be told to wait for the tile mappings ({})", error_text(hr)));
-    mirror::pieces_copies_waited();
+    send(queues[queues::GRAPHICS].get(), ctx);
 }
 
 // The title's waits put a submission to host queue `queue` behind the
@@ -464,12 +401,10 @@ uint64_t Host::title_ordered(size_t queue, std::array<uint64_t, 2> after) const 
 void Host::graphics_lists(const Touch& g, uint64_t floor) const {
     using queues::COMPUTE;
     using queues::GRAPHICS;
-    std::optional<std::pair<uint64_t, std::optional<std::pair<uint64_t, std::array<uint32_t, 2>>>>> found;
-    flights(COMPUTE, floor, [&](std::span<const std::pair<uint64_t, const Touch*>> in_air, uint64_t was) {
-        found = across(GRAPHICS, g, in_air, was, floor);
-    });
-    if (!found) return;
-    const auto& [shared, untold] = *found;
+    uint64_t was = 0;
+    const std::vector<Flying> air = in_the_air(COMPUTE, floor, was);
+    if (air.empty()) return;
+    const auto [shared, untold] = across(GRAPHICS, g, air, was, floor);
     order(GRAPHICS, shared, queues::WHY_SHARED);
     if (untold) {
         const auto& [latest, textures] = *untold;
@@ -506,12 +441,10 @@ void Host::compute_lists(const Touch& c, uint64_t title, uint64_t floor, bool se
     if (setup) raise(signalled[GRAPHICS].load(std::memory_order_acquire), queues::WHY_SETUP);
     raise(sends_at.load(std::memory_order_acquire), queues::WHY_SEND);
     std::array<uint32_t, 2> found{0, 0};
-    std::optional<std::pair<uint64_t, std::optional<std::pair<uint64_t, std::array<uint32_t, 2>>>>> seen;
-    flights(GRAPHICS, floor, [&](std::span<const std::pair<uint64_t, const Touch*>> in_air, uint64_t was) {
-        seen = across(COMPUTE, c, in_air, was, floor);
-    });
-    if (seen) {
-        const auto& [shared, untold] = *seen;
+    uint64_t was = 0;
+    const std::vector<Flying> air = in_the_air(GRAPHICS, floor, was);
+    if (!air.empty()) {
+        const auto [shared, untold] = across(COMPUTE, c, air, was, floor);
         raise(shared, queues::WHY_SHARED);
         if (untold) {
             raise(untold->first, queues::WHY_UNTOLD);
@@ -593,8 +526,6 @@ void Host::execute_late(std::vector<list::Detached> lists, std::vector<size_t> o
         return;
     }
     Sent& sent = submission->second;
-    // (Before the line's lock: the lists' own locks are not taken under it.)
-    const bool effects = flight_effects(sent, lists, order);
     bool most = false;
     {
         auto held = line();
@@ -602,7 +533,7 @@ void Host::execute_late(std::vector<list::Detached> lists, std::vector<size_t> o
         join_sent(l, sent);
         l.lists += order.size();
         const uint64_t number = sent.number;
-        l.line.push_back(flight_of(sent, effects, number, std::move(lists), std::move(order)));
+        l.line.push_back(flight_of(sent, number, std::move(lists), std::move(order)));
         push_writes(l, sent);
         most = l.lists >= LATE_MOST;
     }
@@ -627,10 +558,6 @@ void Host::execute_late(std::vector<list::Detached> lists, std::vector<size_t> o
 // the caller's own, and writes those and the swap chain's buffer: nothing a
 // flight lands, so it is no flight and nothing settles for it.
 HRESULT Host::run_own(ID3D12GraphicsCommandList* list, ID3D12Fence* fence, uint64_t value) const {
-    // VICIOUS_PRESENT_QUEUE=1: frame generation's lists (the tags, its
-    // inputs, the buffers it shows) go behind the last present.
-    const auto pq = presentq::parts_of(*this);
-    vicious_gpu_presentq_behind(&pq);
     // A closed list, our queue and the caller's fence.
     Com<ID3D12CommandList> base;
     HRESULT hr = list->QueryInterface(IID_PPV_ARGS(base.put()));
@@ -654,13 +581,12 @@ uint64_t Host::execute_own(const HostList& list) const {
     if (!submission) return 0;
     Sent& sent = submission->second;
     const uint64_t number = sent.number;
-    const bool effects = flight_effects(sent, {}, {});
     {
         auto held = line();
         Line& l = *held;
         join_sent(l, sent);
         l.lists += 1;
-        l.line.push_back(flight_of(sent, effects, number, {}, {}));
+        l.line.push_back(flight_of(sent, number, {}, {}));
         push_writes(l, sent);
     }
     LATE_STATS[0].fetch_add(1, std::memory_order_relaxed);

@@ -122,6 +122,7 @@
 //   component of the normal on the paths where the position reads are not taken (with no copy); what the
 //   console leaves in it there is not read.
 
+#include "upper_product.hlsli"
 static uint _768;
 static bool _40282;
 
@@ -296,10 +297,7 @@ void comp_main()
     uint _363 = WaveReadLaneFirst(_359 ? 1u : 2u);
     uint _365 = WaveReadLaneFirst(_359 ? 2u : 4u);
     uint _366 = _363 * _365;
-    precise float _369 = 1.0f / float(_366);
-    precise float _371 = 4294966784.0f * _369;
-    uint _377 = WaveReadLaneFirst(uint((_369 == 0.0f) ? 0.0f : _371));
-    uint _391 = uint((uint64_t(_154) * uint64_t(_377 + uint((uint64_t(_377) * uint64_t((-_366) * _377)) >> 32ull))) >> 32ull);
+    uint _391 = quotient(_154, _366);
     uint _394 = _154 - (_391 * _366);
     bool _395 = _366 <= _394;
     uint _396 = _395 ? (_391 + 1u) : _391;
@@ -9766,7 +9764,7 @@ void comp_main()
                             float _31911 = asfloat(heap_ByteAddressBuffer(_31867).Load<uint>((min(((_31904 < _31876) ? _31903 : _31904), 2147483584u) >> 2u) * 4 + 0));
                             uint _31912 = _31861 + _31876;
                             uint _31513 = _31512 + 1u;
-                            if (_31513 < 4096u)
+                            if (_31513 < 1048576u)
                             {
                                 _31512 = _31513;
                                 _31514 = _31515;
@@ -10044,7 +10042,7 @@ void comp_main()
                                 }
                                 uint _31639 = (_31790 + 1u) + 1u;
                                 uint _31637 = _31636 + 1u;
-                                if ((_31639 == 8u) || (_31637 >= 4096u))
+                                if ((_31639 == 8u) || (_31637 >= 1048576u))
                                 {
                                     break;
                                 }
@@ -10656,7 +10654,7 @@ void comp_main()
                                     float _37072 = asfloat(heap_ByteAddressBuffer(_37028).Load<uint>((min(((_37065 < _37037) ? _37064 : _37065), 2147483584u) >> 2u) * 4 + 0));
                                     uint _37073 = _37022 + _37037;
                                     uint _33089 = _33088 + 1u;
-                                    if (_33089 < 4096u)
+                                    if (_33089 < 1048576u)
                                     {
                                         _33088 = _33089;
                                         _33090 = _33091;
@@ -10975,7 +10973,7 @@ void comp_main()
                                         }
                                         uint _33212 = (_33414 + 1u) + 1u;
                                         uint _33210 = _33209 + 1u;
-                                        if ((_33212 == 8u) || (_33210 >= 4096u))
+                                        if ((_33212 == 8u) || (_33210 >= 1048576u))
                                         {
                                             break;
                                         }
@@ -11868,7 +11866,7 @@ void comp_main()
             _37688 = 0u;
         }
         uint _37686 = _37685 + 1u;
-        if ((countbits(WaveActiveBallot(0u != _37688).x) != 0u) && (_37686 < 4096u))
+        if ((countbits(WaveActiveBallot(0u != _37688).x) != 0u) && (_37686 < 1048576u))
         {
             _37685 = _37686;
             _37687 = _37688;
@@ -11913,7 +11911,7 @@ void comp_main()
             _37749 = 0u;
         }
         uint _37747 = _37746 + 1u;
-        if ((countbits(WaveActiveBallot(0u != _37749).x) != 0u) && (_37747 < 4096u))
+        if ((countbits(WaveActiveBallot(0u != _37749).x) != 0u) && (_37747 < 1048576u))
         {
             _37746 = _37747;
             _37748 = _37749;

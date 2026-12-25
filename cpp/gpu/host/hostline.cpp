@@ -25,12 +25,6 @@ Locked<std::optional<FetchMark>> RELAY_FETCH;
 std::atomic<uint64_t> RELAY_STATS[5] = {};
 std::atomic<uint64_t> INFLIGHT_STATS[4] = {};
 
-uint64_t fallback_fetched_mark(bool inflight, uint64_t after, std::optional<uint64_t> landed) {
-    if (!inflight) return after;
-    if (landed) return std::min(*landed, after);
-    return 0;
-}
-
 uint32_t inflight_raise(uint32_t landed, uint32_t k) {
     const uint32_t next = k + 1;
     return int32_t(next - landed) > 0 ? next : landed;
@@ -70,15 +64,6 @@ size_t landable(std::span<const std::optional<std::pair<size_t, uint64_t>>> line
         if (line[i] && line[i]->second > completed[line[i]->first]) return i;
     }
     return line.size();
-}
-
-std::unordered_set<std::pair<size_t, uint32_t>, PairHash> flagged_pieces(
-    std::span<const std::tuple<size_t, uint32_t, bool>> flags) {
-    std::unordered_set<std::pair<size_t, uint32_t>, PairHash> out;
-    for (const auto& [copy, piece, flagged] : flags) {
-        if (flagged) out.emplace(copy, piece);
-    }
-    return out;
 }
 
 std::vector<Closed> closed_ranges(std::span<const HostList* const> runs) {
@@ -167,67 +152,300 @@ void release(const Flight& flight) {
 #endif
 }
 
-bool flight_effects(const Sent& sent, std::span<const list::Detached> lists, std::span<const size_t> order) {
-    if (!queue::ahead::on()) return false;
-    if (sent.card || !sent.back.empty() || !sent.closed.empty() || !sent.backs.empty()) return true;
-    for (size_t i : order) {
-        auto d = host_of(lists[i])->deferred();
-        if (!d->texture_backs.empty() || !d->readback_backs.empty() || !d->backs.empty()) return true;
-    }
-    return false;
-}
-
 // ---- what lists touch ----
 
-Touch Touch::of(std::span<const HostList* const> runs, const CardPlan* card, const PreludeNotes& noted, uint64_t from) {
-    Touch t;
-    t.from = from;
-    auto add = [](FastMap<size_t, std::vector<Range>>& to, size_t shadow, size_t at, size_t end) {
-        to[shadow].emplace_back(at, end);
-    };
-    for (const HostList* list : runs) {
-        {
-            auto named = list->named.lock();
-            for (const auto& [key, n] : *named) t.textures.try_emplace(key, TexUse{false, false}).first->second.write |= n.write;
+namespace {
+
+// The place of the last thing noted for a key, kept for one walk: a table
+// with open places, emptied at once by a new round.
+class LastOf {
+public:
+    static constexpr uint32_t NONE = UINT32_MAX;
+
+    // For at most `keys` keys.
+    void start(size_t keys) {
+        size_t want = 64;
+        while (want < keys * 2) want *= 2;
+        if (slots_.size() < want) {
+            slots_.assign(want, Slot{});
+            round_ = 0;
         }
+        forget();
+    }
+    void forget() {
+        if (++round_ == 0) {
+            std::fill(slots_.begin(), slots_.end(), Slot{});
+            round_ = 1;
+        }
+    }
+    uint32_t& of(size_t key) {
+        const size_t mask = slots_.size() - 1;
+        for (size_t i = size_t((uint64_t(key) * 0x9E3779B97F4A7C15ull) >> 32) & mask;; i = (i + 1) & mask) {
+            Slot& s = slots_[i];
+            if (s.round != round_) {
+                s = Slot{key, NONE, round_};
+                return s.at;
+            }
+            if (s.key == key) return s.at;
+        }
+    }
+
+private:
+    struct Slot {
+        size_t key = 0;
+        uint32_t at = NONE;
+        uint32_t round = 0;
+    };
+    std::vector<Slot> slots_;
+    uint32_t round_ = 0;
+};
+
+// Rows in order into `out`, those of a copy that meet joined.
+void join_rows(std::span<const TouchRow> in_order, std::vector<TouchRow>& out) {
+    out.clear();
+    for (const TouchRow& r : in_order) {
+        if (!out.empty() && out.back().key == r.key && r.at <= out.back().end)
+            out.back().end = std::max(out.back().end, r.end);
+        else
+            out.push_back(r);
+    }
+}
+
+size_t key_of(const ShadowRef& copy) { return reinterpret_cast<size_t>(copy.get()); }
+
+}  // namespace
+
+void StepSums::clear() {
+    reuse(reads);
+    reuse(exact);
+    reuse(writes);
+    reuse(spans);
+    reuse(writers);
+    reuse(written);
+    reuse(held);
+    reuse(others);
+    reuse(ops);
+    anywhere = false;
+    of_ = nullptr;
+    steps_ = SIZE_MAX;
+    held_ = 0;
+}
+
+void StepSums::sum(const std::vector<Step>& steps, const FastMap<size_t, ShadowRef>& copies_held) {
+    if (steps_ == steps.size() && of_ == steps.data() && held_ == copies_held.size()) return;
+    clear();
+    of_ = steps.data();
+    steps_ = steps.size();
+    held_ = copies_held.size();
+    held.reserve(copies_held.size());
+    for (const auto& [key, copy] : copies_held) held.push_back(key);
+    std::sort(held.begin(), held.end());
+
+    // A write, and the step that declares it (the first of its range).
+    struct Write {
+        TouchRow row;
+        uint32_t step;
+        bool operator<(const Write& o) const { return row == o.row ? step < o.step : row < o.row; }
+    };
+    thread_local std::vector<TouchRow> plain, exactly;
+    thread_local std::vector<Write> wrote;
+    thread_local LastOf last;
+    plain.clear();
+    exactly.clear();
+    wrote.clear();
+    last.start(steps.size());
+    for (size_t i = 0; i < steps.size(); i++) {
+        const Step& step = steps[i];
+        if (const auto* r = std::get_if<StepRefresh>(&step)) {
+            const size_t key = key_of(r->shadow), end = r->address + r->len;
+            plain.push_back(TouchRow{key, r->address, end});
+            uint32_t& op = last.of(key);
+            if (op == LastOf::NONE) {
+                op = uint32_t(ops.size());
+                ops.push_back(Op{&step, r->address, end});
+            } else {
+                ops[op].from = std::min(ops[op].from, r->address);
+                ops[op].to = std::max(ops[op].to, end);
+            }
+            continue;
+        }
+        ops.push_back(Op{&step, 0, 0});
+        if (const auto* w = std::get_if<StepGpuWrite>(&step)) {
+            const size_t key = key_of(w->shadow);
+            wrote.push_back(Write{TouchRow{key, w->address, w->address + w->len}, uint32_t(i)});
+            // (What was gathered for the copy is done before the write.)
+            last.of(key) = LastOf::NONE;
+        } else if (const auto* e = std::get_if<StepExact>(&step)) {
+            exactly.push_back(TouchRow{key_of(e->shadow), e->address, e->address + e->len});
+        } else {
+            others.push_back(&step);
+            const bool any = std::holds_alternative<StepRun>(step);
+            anywhere = anywhere || any;
+            // (Both write title memory: all that was gathered is done first.)
+            if (any || std::holds_alternative<StepCopy>(step)) last.forget();
+        }
+    }
+    std::sort(plain.begin(), plain.end());
+    std::sort(exactly.begin(), exactly.end());
+    std::sort(wrote.begin(), wrote.end());
+    join_rows(plain, reads);
+    join_rows(exactly, exact);
+
+    // The spans: the first row of a copy starts lowest, its joined rows' last
+    // end is the highest.
+    auto copy_at = [](size_t key) { return reinterpret_cast<mirror::Shadow*>(key); };
+    size_t e = 0;
+    auto exact_only = [&](size_t before) {
+        while (e < exact.size() && exact[e].key < before) {
+            Span s{copy_at(exact[e].key), SIZE_MAX, 0, exact[e].at, exact[e].end};
+            const size_t key = exact[e].key;
+            for (; e < exact.size() && exact[e].key == key; e++) s.all_to = exact[e].end;
+            spans.push_back(s);
+        }
+    };
+    for (size_t i = 0; i < reads.size();) {
+        const size_t key = reads[i].key;
+        exact_only(key);
+        Span s{copy_at(key), reads[i].at, reads[i].end, 0, 0};
+        for (; i < reads.size() && reads[i].key == key; i++) s.to = reads[i].end;
+        s.all_from = s.from;
+        s.all_to = s.to;
+        for (; e < exact.size() && exact[e].key == key; e++) {
+            s.all_from = std::min(s.all_from, exact[e].at);
+            s.all_to = std::max(s.all_to, exact[e].end);
+        }
+        spans.push_back(s);
+    }
+    exact_only(SIZE_MAX);
+
+    // The writes: each range once, copy by copy in the order they are first
+    // named; and joined.
+    wrote.erase(std::unique(wrote.begin(), wrote.end(), [](const Write& a, const Write& b) { return a.row == b.row; }),
+                wrote.end());
+    struct Group {
+        uint32_t step, first, last;
+    };
+    thread_local std::vector<Group> groups;
+    groups.clear();
+    for (size_t i = 0; i < wrote.size();) {
+        Group g{wrote[i].step, uint32_t(i), 0};
+        const size_t key = wrote[i].row.key;
+        for (; i < wrote.size() && wrote[i].row.key == key; i++) {
+            const TouchRow& r = wrote[i].row;
+            g.step = std::min(g.step, wrote[i].step);
+            if (!writes.empty() && writes.back().key == key && r.at <= writes.back().end)
+                writes.back().end = std::max(writes.back().end, r.end);
+            else
+                writes.push_back(r);
+        }
+        g.last = uint32_t(i);
+        groups.push_back(g);
+    }
+    std::sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) { return a.step < b.step; });
+    written.reserve(wrote.size());
+    for (const Group& g : groups) {
+        const uint32_t first = uint32_t(written.size());
+        for (uint32_t k = g.first; k < g.last; k++) written.emplace_back(wrote[k].row.at, wrote[k].row.end);
+        writers.push_back(Writes{&std::get<StepGpuWrite>(steps[g.step]).shadow, first, uint32_t(written.size())});
+    }
+}
+
+void TouchRanges::fill(std::span<const TouchRow> in_order) {
+    keys_.clear();
+    ranges_.clear();
+    ranges_.reserve(in_order.size());
+    for (const TouchRow& r : in_order) {
+        if (keys_.empty() || keys_.back().key != r.key) {
+            const uint32_t from = uint32_t(ranges_.size());
+            keys_.push_back(Key{r.key, from, from});
+        } else if (r.at <= ranges_.back().second) {
+            ranges_.back().second = std::max(ranges_.back().second, r.end);
+            continue;
+        }
+        ranges_.emplace_back(r.at, r.end);
+        keys_.back().to = uint32_t(ranges_.size());
+    }
+}
+
+void TouchTextures::fill(std::span<const std::pair<size_t, bool>> written_in_order, std::vector<size_t>&& moved) {
+    std::sort(moved.begin(), moved.end());
+    rows_.clear();
+    rows_.reserve(written_in_order.size() + moved.size());
+    auto put = [&](size_t key, bool write, bool bracket) {
+        if (rows_.empty() || rows_.back().first != key) rows_.emplace_back(key, TexUse{});
+        TexUse& use = rows_.back().second;
+        use.write = use.write || write;
+        use.bracket = use.bracket || bracket;
+    };
+    auto m = moved.begin();
+    for (const auto& [key, write] : written_in_order) {
+        for (; m != moved.end() && *m < key; ++m) put(*m, false, true);
+        put(key, write, false);
+    }
+    for (; m != moved.end(); ++m) put(*m, false, true);
+}
+
+// (The lists' own rows were put in order where the lists closed.)
+Touch Touch::of(std::span<const HostList* const> runs, const CardPlan* card, const PreludeNotes& noted, uint64_t from) {
+    struct Work {
+        Parts<TouchRow> reads, writes, steps;
+        Parts<size_t> held;
+        Parts<std::pair<size_t, bool>> textures;
+        std::vector<TouchRow> more_writes, more_steps;
+    };
+    thread_local Work work;
+    work.reads.start();
+    work.writes.start();
+    work.steps.start();
+    work.held.start();
+    work.textures.start();
+    work.more_writes.clear();
+    work.more_steps.clear();
+    for (const HostList* list : runs) {
+        work.textures.add(list->named.lock()->in_order());
         {
             auto deferred = list->deferred();
-            for (const Step& step : deferred->copies) {
-                if (const auto* s = std::get_if<StepRefresh>(&step)) {
-                    add(t.reads, size_t(s->shadow.get()), s->address, s->address + s->len);
-                } else if (const auto* se = std::get_if<StepExact>(&step)) {
-                    add(t.reads, size_t(se->shadow.get()), se->address, se->address + se->len);
-                } else if (const auto* sg = std::get_if<StepGpuWrite>(&step)) {
-                    add(t.writes, size_t(sg->shadow.get()), sg->address, sg->address + sg->len);
-                }
-            }
-            for (const auto& [key, copy] : deferred->copies_held) t.held.insert(key);
+            const StepSums& sums = deferred->sums();
+            work.reads.add(sums.reads);
+            work.reads.add(sums.exact);
+            work.writes.add(sums.writes);
+            work.held.add(sums.held);
+            // (The closed list holds the sets, and changes none.)
+            for (const auto& set : deferred->sets_held) work.held.add(set->keys);
         }
         {
             auto card_declared = list->card_declared.lock();
-            for (const auto& [copy, address, len] : *card_declared) {
-                add(t.writes, size_t(copy.get()), address, address + len);
-            }
+            for (const auto& [copy, address, len] : *card_declared)
+                work.more_writes.push_back(TouchRow{key_of(copy), address, address + len});
         }
         {
             auto card_closed = list->card_closed.lock();
             for (const auto& [copy, address, len, from_copy] : *card_closed) {
-                add(t.writes, size_t(copy.get()), address, address + len);
-                add(t.steps, size_t(from_copy.get()), address, address + len);
+                work.more_writes.push_back(TouchRow{key_of(copy), address, address + len});
+                work.more_steps.push_back(TouchRow{key_of(from_copy), address, address + len});
             }
         }
         {
             auto card_reads = list->card_reads.lock();
-            for (const auto& [copy, at, end] : *card_reads) add(t.steps, copy, at, end);
+            for (const auto& [copy, at, end] : *card_reads) work.more_steps.push_back(TouchRow{copy, at, end});
         }
     }
-    for (size_t key : noted.moves) t.textures.try_emplace(key, TexUse{false, false}).first->second.bracket = true;
-    t.fills.insert(noted.read.begin(), noted.read.end());
+    std::sort(work.more_writes.begin(), work.more_writes.end());
+    std::sort(work.more_steps.begin(), work.more_steps.end());
+    work.writes.add(work.more_writes);
+    Touch t;
+    t.from = from;
+    t.textures.fill(work.textures.merged(), std::vector<size_t>(noted.moves));
+    t.reads.fill(work.reads.merged());
+    t.writes.fill(work.writes.merged());
+    t.steps.fill(work.more_steps);
+    t.held.fill(work.held.merged());
+    t.fills.fill(std::vector<size_t>(noted.read));
     if (card) {
-        for (const CardRange& r : card->ranges) t.card.insert(size_t(r.shadow.get()));
-    }
-    for (auto* map : {&t.reads, &t.writes, &t.steps}) {
-        for (auto& [key, ranges] : *map) ranges = mirror::shadow_joined(std::move(ranges));
+        std::vector<size_t> copies;
+        copies.reserve(card->ranges.size());
+        for (const CardRange& r : card->ranges) copies.push_back(key_of(r.shadow));
+        t.card.fill(std::move(copies));
     }
     return t;
 }
@@ -237,31 +455,68 @@ bool Touch::names(size_t shadow) const {
            card.contains(shadow) || fills.contains(shadow);
 }
 
+namespace {
+
+// Whether two rows in order have a number in common (`key` names a row's).
+template <typename Keys, typename Row>
+bool row_meets(const Keys& keys, const Row& row) {
+    auto k = keys.begin();
+    auto r = row.begin();
+    const auto k_end = keys.end();
+    const auto r_end = row.end();
+    auto number = [](const auto& of) {
+        if constexpr (std::is_convertible_v<decltype(of), size_t>)
+            return size_t(of);
+        else
+            return of.first;
+    };
+    while (k != k_end && r != r_end) {
+        const size_t a = *k, b = number(*r);
+        if (a == b) return true;
+        if (a < b)
+            ++k;
+        else
+            ++r;
+    }
+    return false;
+}
+
+// Whether `t` names one of `keys` (Touch::names of each, in one walk).
+bool names_any(const Touch& t, const TouchKeys& keys) {
+    if (keys.empty()) return false;
+    return row_meets(keys, t.held) || row_meets(keys, t.reads) || row_meets(keys, t.writes) || row_meets(keys, t.steps) ||
+           row_meets(keys, t.card) || row_meets(keys, t.fills);
+}
+
+}  // namespace
+
 Shared meet(const Touch& a, const Touch& b) {
     Shared s;
-    for (const auto& [k, u] : a.textures) {
-        auto v = b.textures.find(k);
-        if (v == b.textures.end()) continue;
-        if (u.write || v->second.write) {
-            s.order = true;
-            s.textures = true;
-        } else if (u.bracket || v->second.bracket) {
-            s.order = true;
+    for (auto u = a.textures.begin(), v = b.textures.begin(); u != a.textures.end() && v != b.textures.end();) {
+        if (u->first < v->first) {
+            ++u;
+        } else if (v->first < u->first) {
+            ++v;
+        } else {
+            const TexUse &x = u->second, &y = v->second;
+            if (x.write || y.write) {
+                s.order = true;
+                s.textures = true;
+            } else if (x.bracket || y.bracket) {
+                s.order = true;
+            }
+            ++u, ++v;
         }
     }
     for (int side = 0; side < 2; side++) {
         const Touch& x = side == 0 ? a : b;
         const Touch& y = side == 0 ? b : a;
         for (const auto& [k, w] : x.writes) {
-            auto r = y.reads.find(k);
-            auto rw = y.writes.find(k);
-            if ((r != y.reads.end() && ranges_meet(r->second, w)) ||
-                (rw != y.writes.end() && ranges_meet(rw->second, w))) {
+            if (ranges_meet(y.reads.of(k), w) || ranges_meet(y.writes.of(k), w)) {
                 s.order = true;
                 s.ranges = true;
             }
-            auto st = y.steps.find(k);
-            if ((st != y.steps.end() && ranges_meet(st->second, w)) || y.card.contains(k) || y.fills.contains(k)) {
+            if (ranges_meet(y.steps.of(k), w) || y.card.contains(k) || y.fills.contains(k)) {
                 s.order = true;
             }
         }
@@ -273,8 +528,7 @@ Shared meet(const Touch& a, const Touch& b) {
         }
     }
     if (!a.card.empty() && !b.card.empty()) s.order = true;
-    s.held = std::any_of(a.held.begin(), a.held.end(), [&](size_t k) { return b.names(k); }) ||
-             std::any_of(b.held.begin(), b.held.end(), [&](size_t k) { return a.names(k); });
+    s.held = names_any(b, a.held) || names_any(a, b.held);
     return s;
 }
 
@@ -296,8 +550,7 @@ uint32_t bracketed(const Touch& t, const Touch& f, uint64_t floor) {
 }
 
 std::pair<uint64_t, std::optional<std::pair<uint64_t, std::array<uint32_t, 2>>>> across(
-    size_t queue, const Touch& t, std::span<const std::pair<uint64_t, const Touch*>> flights, uint64_t waited,
-    uint64_t floor) {
+    size_t queue, const Touch& t, std::span<const Flying> flights, uint64_t waited, uint64_t floor) {
     uint64_t shared = 0;
     uint64_t pairs[3] = {0, 0, 0};
     uint64_t latest = 0;
@@ -321,10 +574,10 @@ std::pair<uint64_t, std::optional<std::pair<uint64_t, std::array<uint32_t, 2>>>>
         }
     }
     vicious_gpu_queues_unordered(queue, pairs[0], pairs[1], pairs[2]);
-    if (!flights.empty() && flights.back().second && flights.back().first > waited) {
-        const uint32_t n = untold(t, *flights.back().second);
+    if (!flights.empty() && flights.back().touch && flights.back().fence > waited) {
+        const uint32_t n = untold(t, *flights.back().touch);
         if (n > 0) {
-            latest = flights.back().first;
+            latest = flights.back().fence;
             found[0] = n;
         }
     }
@@ -450,20 +703,8 @@ struct InAir {
     std::atomic<uint64_t> version{1};
 };
 
-// VICIOUS_INAIR_COPIES (on unless 0): the recording threads read the ranges
-// from a copy of their own, taken again only after a change, instead of
-// taking the shared lock at every check.
-bool inair_copies_on() {
-    static const bool on = [] {
-        const std::string v = env("VICIOUS_INAIR_COPIES");
-        const bool o = v != "0";
-        logf(Level::Info, TARGET, "flights: in-air writes read from each thread's own copy (VICIOUS_INAIR_COPIES) on={}", o);
-        return o;
-    }();
-    return on;
-}
-
-// A recording thread's copy of the ranges in the air.
+// A recording thread's copy of the ranges in the air, taken again only after a
+// change: no shared lock at every check.
 struct InAirCopy {
     uint64_t version = 0;
     std::vector<Range> written;
@@ -510,25 +751,20 @@ bool only_owner(std::span<const std::tuple<size_t, size_t, size_t>> by_copy, siz
 }  // namespace
 
 bool flights_write(size_t from, size_t to) {
-    if (inair_copies_on()) return touches(in_air_copy().written, from, to);
-    InAir& now = in_air();
-    std::shared_lock guard(now.lock);
-    return touches(now.written, from, to);
+    return touches(in_air_copy().written, from, to);
 }
 
 bool flights_write_only(const mirror::Shadow* copy, size_t from, size_t to) {
-    const size_t owner = size_t(copy);
-    if (inair_copies_on()) return only_owner(in_air_copy().by_copy, owner, from, to);
-    InAir& now = in_air();
-    std::shared_lock guard(now.lock);
-    return only_owner(now.by_copy, owner, from, to);
+    return only_owner(in_air_copy().by_copy, size_t(copy), from, to);
 }
 
 bool fill_late() { return late(); }
 
 std::atomic<uint64_t> FILL_LATE[6] = {};
+#ifdef VICIOUS_DIAGNOSTICS
 std::atomic<uint64_t> CONSTANTS_IN_PLACE{0};
 std::atomic<uint64_t> CARD_CONSTANTS[12] = {};
+#endif
 
 // ---- the card's copies in queue order behind the flights ----
 
@@ -580,12 +816,9 @@ void say_blocked_copy(const HostList& list, size_t dst, size_t src, size_t len,
         return (a < src + len && src < b) || (a < dst + len && dst < b);
     });
     std::vector<std::string> pipelines;
-    {
-        auto names = list.pipelines.lock();
-        for (const std::string& n : *names) {
-            if (pipelines.size() >= 4) break;
-            pipelines.push_back(n);
-        }
+    for (const std::string& n : list.pipeline_names()) {
+        if (pipelines.size() >= 4) break;
+        pipelines.push_back(n);
     }
     logf(Level::Debug, TARGET,
          "settles: a title buffer copy reads or writes bytes flights' shaders write (the first 24) dst={:#x} src={:#x} "
@@ -610,6 +843,28 @@ void say_blocked_refresh(const mirror::Shadow& copy, size_t from, size_t to,
          copy_place(copy), size_t(&copy), from, to, debug_str_list(met), why == nullptr, debug_str(why ? why : ""));
 }
 #endif
+
+namespace {
+
+// Whether a step that `s` sums up may meet what the flights in the air
+// write: if not, none is blocked by them and none is planned for the card.
+bool may_meet(const StepSums& s, std::span<const Range> written,
+              std::span<const std::tuple<size_t, size_t, size_t>> by_copy) {
+    if (s.anywhere) return true;
+    for (const Step* step : s.others) {
+        if (const auto* c = std::get_if<StepCopy>(step)) {
+            if (touches(written, c->src, c->src + c->len) || touches(written, c->dst, c->dst + c->len)) return true;
+        } else if (const auto* f = std::get_if<StepFill>(step)) {
+            if (touches(written, f->src, f->src + f->len)) return true;
+        } else if (const auto* h = std::get_if<StepHostRead>(step)) {
+            if (touches(written, h->address, h->address + h->len)) return true;
+        }
+    }
+    auto met = [&](const TouchRow& r) { return touches_other(written, by_copy, r.key, r.at, r.end); };
+    return std::any_of(s.reads.begin(), s.reads.end(), met) || std::any_of(s.exact.begin(), s.exact.end(), met);
+}
+
+}  // namespace
 
 void plan_card_order(std::span<const HostList* const> runs) {
     VICIOUS_GPU_ZONE("plan_card_order");
@@ -638,7 +893,11 @@ void plan_card_order(std::span<const HostList* const> runs) {
         written = held->written;
         by_copy = held->by_copy;
     }
+    if (std::none_of(runs.begin(), runs.end(), [&](const HostList* l) { return may_meet(l->deferred()->sums(), written, by_copy); }))
+        return;
     auto any_written = [&](size_t from, size_t to) { return touches(written, from, to); };
+    // (The copy is the step's own reference: the list keeps it.)
+    static const ShadowRef no_copy;
     struct Item {
         size_t list;
         size_t at;
@@ -646,30 +905,30 @@ void plan_card_order(std::span<const HostList* const> runs) {
         size_t from;
         size_t to;
         size_t src;
-        ShadowRef shadow;
+        const ShadowRef& shadow;
     };
     std::vector<Item> items;
     for (size_t i = 0; i < runs.size(); i++) {
         auto deferred = runs[i]->deferred();
         for (const Step& step : deferred->copies) {
             const size_t at = size_t(&step);
-            auto item = [&](uint8_t kind, size_t from, size_t len, size_t src, ShadowRef shadow) {
-                items.push_back(Item{i, at, kind, from, from + len, src, std::move(shadow)});
+            auto item = [&](uint8_t kind, size_t from, size_t len, size_t src, const ShadowRef& shadow) {
+                items.push_back(Item{i, at, kind, from, from + len, src, shadow});
             };
             if (const auto* s = std::get_if<StepCopy>(&step)) {
-                item(0, s->dst, s->len, s->src, {});
+                item(0, s->dst, s->len, s->src, no_copy);
             } else if (const auto* sf = std::get_if<StepFill>(&step)) {
-                item(1, sf->src, sf->len, sf->dst, {});
+                item(1, sf->src, sf->len, sf->dst, no_copy);
             } else if (const auto* sr = std::get_if<StepRefresh>(&step)) {
                 item(2, sr->address, sr->len, 0, sr->shadow);
             } else if (const auto* se = std::get_if<StepExact>(&step)) {
                 item(3, se->address, se->len, 0, se->shadow);
             } else if (const auto* sh = std::get_if<StepHostRead>(&step)) {
-                item(3, sh->address, sh->len, 0, {});
+                item(3, sh->address, sh->len, 0, no_copy);
             } else if (const auto* sg = std::get_if<StepGpuWrite>(&step)) {
                 item(4, sg->address, sg->len, 0, sg->shadow);
             } else if (std::holds_alternative<StepRun>(step)) {
-                item(5, 0, 0, 0, {});
+                item(5, 0, 0, 0, no_copy);
             }
         }
     }
@@ -1034,6 +1293,7 @@ std::optional<size_t> blocked_by(std::span<const Range> written,
     std::optional<std::optional<size_t>> read_stat;
     for (const HostList* list : runs) {
         auto deferred = list->deferred();
+        if (!may_meet(deferred->sums(), written, by_copy)) continue;
         if (auto found = blocked_by_steps(written, by_copy, deferred->copies)) {
             if (found->first == WHY_RUN) return WHY_RUN;
             if (!read_stat) read_stat = found->second;
@@ -1047,34 +1307,24 @@ std::optional<size_t> blocked_by(std::span<const Range> written,
 }
 
 bool stale_under_flights(std::span<const HostList* const> runs) {
-    std::vector<std::tuple<ShadowRef, size_t, size_t>> spans;
+    // The copies refreshed that have shader writes in the air, each once.
+    std::vector<std::tuple<mirror::Shadow*, size_t, size_t>> spans;
     for (const HostList* list : runs) {
         auto deferred = list->deferred();
-        for (const Step& step : deferred->copies) {
-            const ShadowRef* shadow = nullptr;
-            size_t address = 0, len = 0;
-            if (const auto* s = std::get_if<StepRefresh>(&step)) {
-                shadow = &s->shadow;
-                address = s->address;
-                len = s->len;
-            } else if (const auto* se = std::get_if<StepExact>(&step)) {
-                shadow = &se->shadow;
-                address = se->address;
-                len = se->len;
-            }
-            if (!shadow || !(*shadow)->writes_pending()) continue;
-            auto found = std::find_if(spans.begin(), spans.end(), [&](const auto& e) { return std::get<0>(e) == *shadow; });
+        for (const StepSums::Span& s : deferred->sums().spans) {
+            if (!s.copy || !s.copy->writes_pending()) continue;
+            auto found = std::find_if(spans.begin(), spans.end(), [&](const auto& e) { return std::get<0>(e) == s.copy; });
             if (found != spans.end()) {
-                std::get<1>(*found) = std::min(std::get<1>(*found), address);
-                std::get<2>(*found) = std::max(std::get<2>(*found), address + len);
+                std::get<1>(*found) = std::min(std::get<1>(*found), s.all_from);
+                std::get<2>(*found) = std::max(std::get<2>(*found), s.all_to);
             } else {
-                spans.emplace_back(*shadow, address, address + len);
+                spans.emplace_back(s.copy, s.all_from, s.all_to);
             }
         }
     }
     size_t runs_left = 512;
-    for (auto& [shadow, from, to] : spans) {
-        if (shadow->merge_under_writes(from, to - from, runs_left)) return true;
+    for (auto& [copy, from, to] : spans) {
+        if (copy->merge_under_writes(from, to - from, runs_left)) return true;
     }
     return false;
 }

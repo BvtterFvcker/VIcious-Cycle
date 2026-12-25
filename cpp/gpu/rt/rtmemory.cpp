@@ -193,7 +193,7 @@ bool freed(uint64_t at) {
         arrays_end(at, block->len);
         add(C_BLOCKS_RELEASED);
         // (a reserved block's memory goes once no span of it is left either)
-        host::retire(std::pair{std::move(block->resource), std::move(block->sparse)});
+        host::retire_as(host::Retiring::RtStructure, block->len, std::pair{std::move(block->resource), std::move(block->sparse)});
         return false;
     }
     if (!title) {
@@ -246,6 +246,17 @@ std::optional<RangeAt> range_at(uint64_t dest) {
 
 }  // namespace
 
+void await_memory(std::string_view what, uint64_t bytes, uint32_t& tries) {
+    constexpr uint32_t PAUSE_MS = 4, TRIES_MOST = 7500;
+    if (tries == 0)
+        logf(Level::Warn, TARGET, "host ray tracing: waiting for memory: {} ({} bytes)", what, bytes);
+    if (++tries > TRIES_MOST)
+        host::fail(std::format("host ray tracing: no memory for {} ({} bytes) after half a minute", what, bytes));
+    cache::relieve();
+    vicious_gpu_host_settle_for_fence();
+    Sleep(PAUSE_MS);
+}
+
 uint64_t given_range(uint64_t dest) {
     const std::optional<RangeAt> r = range_at(dest);
     return r ? r->range : 0;
@@ -257,8 +268,8 @@ uint64_t given_range(uint64_t dest) {
 // mapped before the list that writes them runs (a chunk is mapped before the
 // first build into it: mapping a tile into an acceleration structure
 // invalidates its contents). Else refused, counted, and the record at `dest`
-// ends (the title's structure there is not built); refused too where no heap
-// memory can be had for the span (counted by sparse.cpp). `what`: the kind of
+// ends (a build then takes a range of the layer's own); refused too where no
+// heap memory can be had for the span (counted by sparse.cpp). `what`: the kind of
 // call, for the line.
 std::optional<std::pair<Com<ID3D12Resource>, std::shared_ptr<Span>>> placed(uint64_t dest, uint64_t need,
                                                                            std::string_view what,
@@ -280,8 +291,8 @@ std::optional<std::pair<Com<ID3D12Resource>, std::shared_ptr<Span>>> placed(uint
         static std::atomic<uint32_t> said{0};
         if (said.fetch_add(1, std::memory_order_relaxed) < 8)
             logf(Level::Warn, TARGET,
-                 "host ray tracing: a structure's host size is larger than the range the title gave it; refused (the "
-                 "first 8 are said) at={:#x} host={} range={} what={}",
+                 "host ray tracing: a structure's host size is larger than the range the title gave it; built in a "
+                 "range of the layer's own (the first 8 are said) at={:#x} host={} range={} what={}",
                  dest, need, r->range, host::debug_str(what));
         return refuse(C_LARGER);
     }
@@ -384,7 +395,7 @@ std::optional<uint64_t> structure_view_at(uint64_t handle) {
 }
 
 // The host slot of `handle` made again from its title record (by a write).
-void remake(uint64_t handle) { vicious_gpu_descriptor_remake(handle, 0); }
+void remake(uint64_t handle) { vicious_gpu_descriptor_remake(handle); }
 
 // Dropped when the submission that builds a top level has finished: the slots
 // of `dest` show it.
@@ -409,7 +420,7 @@ struct Remake {
             if (auto e = s->built.find(dest); e != s->built.end()) {
                 Shown old = std::move(e->second);
                 e->second = std::move(now);
-                host::retire(std::move(old));
+                host::retire_as(host::Retiring::RtStructure, 0, std::move(old));
             } else {
                 s->built.emplace(dest, std::move(now));
             }
@@ -427,7 +438,7 @@ struct Remake {
                 if (auto e = s->by_handle.find(h); e != s->by_handle.end()) {
                     std::optional<Shown> old = std::move(e->second.second);
                     s->by_handle.erase(e);
-                    if (old) host::retire(std::move(*old));
+                    if (old) host::retire_as(host::Retiring::RtStructure, 0, std::move(*old));
                 }
             }
         }
@@ -442,7 +453,7 @@ void unshow(uint64_t at) {
     if (auto e = s->built.find(at); e != s->built.end()) {
         Shown old = std::move(e->second);
         s->built.erase(e);
-        host::retire(std::move(old));
+        host::retire_as(host::Retiring::RtStructure, 0, std::move(old));
     }
 }
 
@@ -485,7 +496,7 @@ Com<ID3D12Resource> show(uint64_t handle, uint64_t title, D3D12_CPU_DESCRIPTOR_H
     } else {
         s->by_handle.emplace(handle, std::pair{title, std::move(shown)});
     }
-    if (old) host::retire(std::move(*old));
+    if (old) host::retire_as(host::Retiring::RtStructure, 0, std::move(*old));
     return resource;
 }
 
@@ -504,8 +515,8 @@ void shown_built(const host::HostList& l, uint64_t dest, const Com<ID3D12Resourc
             // too, `heap_structures`).
             const auto keep_now = [&](Shown& now) {
                 if (now.gpu != gpu) return;
-                if (std::shared_ptr<Holds> old = std::exchange(now.holds, holds)) host::retire(std::move(old));
-                if (std::shared_ptr<Span> old = std::exchange(now.span, span)) host::retire(std::move(old));
+                if (std::shared_ptr<Holds> old = std::exchange(now.holds, holds)) host::retire_as(host::Retiring::RtStructure, 0, std::move(old));
+                if (std::shared_ptr<Span> old = std::exchange(now.span, span)) host::retire_as(host::Retiring::RtStructure, 0, std::move(old));
             };
             keep_now(b->second);
             for (auto& [_, slot] : s->by_handle)
@@ -523,10 +534,11 @@ void shown_built(const host::HostList& l, uint64_t dest, const Com<ID3D12Resourc
 // At a bind of a program that picks structures from the view heap (a `.views`
 // file's `heap` line) on `list`: the slots made before the host side was ready
 // are made, and the list keeps what every slot shows and the structure at its
-// title address now (an in-place rebuild changes what a top level holds). False
-// before Ready is made: the dispatch is dropped (counted for `hash`).
+// title address now (an in-place rebuild changes what a top level holds). The
+// host side is made here if no call made it before; false only where the card
+// has no ray tracing (counted for `hash`).
 bool heap_structures(const host::HostList& list, std::string_view hash) {
-    if (!made()) {
+    if (!ready()) {
         count(hash, P_DROPPED);
         return false;
     }
@@ -547,7 +559,7 @@ bool heap_structures(const host::HostList& list, std::string_view hash) {
             if (auto e = s->by_handle.find(h); e != s->by_handle.end()) {
                 std::optional<Shown> old = std::move(e->second.second);
                 s->by_handle.erase(e);
-                if (old) host::retire(std::move(*old));
+                if (old) host::retire_as(host::Retiring::RtStructure, 0, std::move(*old));
             }
         }
         for (const auto& [h, slot] : s->by_handle)

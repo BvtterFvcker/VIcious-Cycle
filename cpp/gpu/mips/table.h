@@ -9,7 +9,6 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
-#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -23,8 +22,10 @@
 
 #include "bridge/formats.h"
 #include "bridge/gpu.h"
+#include "core/text.h"
 #include "gpu/common.h"
 #include "gpu/mips/mips.h"
+#include "gpu/share.h"
 
 namespace vicious::gpu::mips {
 
@@ -36,11 +37,6 @@ constexpr auto RELAXED = std::memory_order_relaxed;
 // Frames begun so far.
 inline uint64_t frame_now() { return std::atomic_ref<uint64_t>(vicious_gpu_frame_count).load(RELAXED); }
 
-// Switch text: trimmed (ASCII white space), and lowercased; a number as a
-// u64 (an optional '+', decimal digits, no overflow).
-std::string trim_ws(std::string_view text);
-std::string trimmed_lower(std::string_view text);
-std::optional<uint64_t> parse_u64(std::string_view text);
 // A text as the lines quote one (quoted, with its escapes).
 std::string debug_str(std::string_view text);
 
@@ -70,14 +66,6 @@ inline std::optional<std::pair<uint32_t, uint16_t>> parts(uint64_t value) {
 enum class Kind : uint32_t { Whole = VICIOUS_GPU_MIPS_WHOLE, InPlace = VICIOUS_GPU_MIPS_IN_PLACE };
 inline const char* kind_name(Kind k) { return k == Kind::Whole ? "Whole" : "InPlace"; }
 
-// A texinfo's mip slot in the title's array: its index (the u16 at
-// texinfo+6) and the class's level entries (a level count `k` starts at
-// entry `entries - k`).
-struct TitleSlot {
-    uint16_t index = 0;
-    uint32_t entries = 0;
-};
-
 // A mip texture's content but its first level: the hash of its mip file's
 // path and the texinfo's index in that file.
 struct Content {
@@ -96,7 +84,6 @@ struct Range {
     bool cpu_read = false;
     bool shifted = false;
     std::optional<Content> content;
-    std::optional<TitleSlot> slot;
 };
 
 // What names a mip handle's texture: its content and the first title level
@@ -150,6 +137,25 @@ inline MipLayout layout_of(const TexShape& shape) { return MipLayout{shape.layou
 
 // ---- changes and records ----
 
+// The (level, slice) pieces a change's reads brought: a 16-bit mask of
+// levels for each slice (a layout has at most 16 levels), so marking and
+// asking for a piece allocate nothing per piece.
+struct PieceMask {
+    std::vector<uint16_t> slices;
+    void insert(const Piece& p) {
+        if (p.first >= 16) return;
+        if (p.second >= slices.size()) slices.resize(size_t(p.second) + 1, 0);
+        slices[p.second] = uint16_t(slices[p.second] | (1u << p.first));
+    }
+    template <typename It>
+    void insert(It from, It to) {
+        for (; from != to; ++from) insert(*from);
+    }
+    bool contains(const Piece& p) const {
+        return p.first < 16 && p.second < slices.size() && ((slices[p.second] >> p.first) & 1u) != 0;
+    }
+};
+
 // A change of a handle's level set (a hand-out's, or one `set_levels`
 // opens).
 struct Change {
@@ -168,7 +174,7 @@ struct Change {
     uint32_t open = 0;
     bool issued = false;
     // The new levels' pieces detiled from its buffers.
-    std::set<Piece> done;
+    PieceMask done;
     // The name of its texture, if the handle's content has one.
     std::optional<Name> name;
     // Its texture was found in the store: the change is one of its users
@@ -252,13 +258,23 @@ struct Record {
 
 // ---- transient buffers ----
 
-// A transient buffer's bytes (zeroed), freed with the last reference to
-// them: the table's, and one per storage request that names memory in
-// them, from the request's enqueue to its end.
+// A transient buffer's bytes, a block of the pool (handles.cpp) that goes
+// back to it with the last reference to them: the table's, and one per
+// storage request that names memory in them, from the request's enqueue to
+// its end. They start as the block's last read left them.
 struct Memory {
     std::unique_ptr<uint8_t[]> at;
     size_t len = 0;
+    explicit Memory(size_t bytes);
+    ~Memory();
+    Memory(const Memory&) = delete;
+    Memory& operator=(const Memory&) = delete;
 };
+// The idle blocks of the pool let go: those idle for a while, or all of them
+// while the PC is short of memory (`submission`, once a frame).
+void blocks_trim();
+// The bytes of the idle blocks.
+uint64_t blocks_idle();
 using MemoryRef = std::shared_ptr<Memory>;
 
 // What a storage request whose destination lies in a transient buffer
@@ -301,6 +317,21 @@ struct Buffer {
     bool failed = false;
     // With the check, a read of a change answered from the store.
     std::unique_ptr<Check> check;
+    // What its detiling needs of its handle and its change, as they were when
+    // it was asked for (they do not change while the change is open), so the
+    // storage worker that brings the last bytes detiles with no look at the
+    // table. None: it asks the table then.
+    struct Plan {
+        const TexShape* shape = nullptr;
+        MipTextureRef hosted;
+        std::pair<uint32_t, uint32_t> brings{0, 0};
+        Kind kind = Kind::Whole;
+        bool cpu = false;
+        bool shifted = false;
+        uint32_t first = 0;
+        Words key{};
+    };
+    std::optional<Plan> plan;
 };
 
 // An index of handles: its next handle's generation and its record.
@@ -321,10 +352,15 @@ struct Stored {
     uint32_t users = 0;
     uint64_t since = 0;
     uint64_t bytes = 0;
+    // When it was kept, in ms of the steady clock and in
+    // frames, and whether its name was dropped by age before and made again.
+    uint64_t kept_ms = 0;
+    uint64_t kept_frame = 0;
+    bool back = false;
+    // Taken back from the kept side at least once.
+    bool taken_back = false;
     // With the check: its pieces' hashes.
     HashesRef hashes;
-    // The title's mip slot of the range that made it (the eviction order).
-    std::optional<TitleSlot> slot;
 };
 
 // A drop whose bytes the system may count still: submissions started and
@@ -335,25 +371,53 @@ struct Going {
     uint64_t bytes = 0;
 };
 
+// The age passes' state: the card's tier of use (0 under 70 % of the
+// budget, 1 from 70 %, 2 from 80 %, 3 from 88 %, 4 over it), when the next
+// pass may run, the back-off's stretch, the names it dropped and when, and
+// the per-second counts of drops and of dropped names made again soon.
+struct AgeTrim {
+    uint8_t tier = 0;
+    uint64_t next_ms = 0;
+    uint64_t stretch = 1;
+    std::unordered_map<Name, uint64_t, NameHash> dropped;
+    uint64_t second_ms = 0;
+    uint64_t second[2] = {0, 0};
+    std::deque<std::array<uint64_t, 2>> window;
+    uint64_t quiet_s = 0;
+    // For the minute's line: drops, their bytes, names made again soon.
+    uint64_t minute_ms = 0;
+    uint64_t minute[3] = {0, 0, 0};
+};
+
 // Every complete mip texture on the card by its name.
 struct Store {
     std::unordered_map<Name, Stored, NameHash> by_name;
     // The kept side, least recently kept first: by when, the name.
     std::map<uint64_t, Name> kept;
+    // Those of them over SMALL_BYTES, by when: [1] the ones a handle took back
+    // before. There are tens of thousands kept, most of them small.
+    std::set<uint64_t> larger[2];
     uint64_t tick = 0;
     uint64_t kept_bytes = 0;
     std::deque<Going> going;
     // The frame of the last look at the card's memory.
     uint64_t looked = 0;
+    // Free bytes of the heaps not counted as room, and when that last changed.
+    uint64_t room_off = 0;
+    uint64_t room_ms = 0;
+    AgeTrim age;
 
     std::optional<std::pair<MipTextureRef, HashesRef>> find(const Name& name, const Words& key, size_t texinfo);
-    bool enter(const Name& name, const Words& key, const MipTextureRef& hosted, HashesRef hashes,
-               std::optional<TitleSlot> slot);
+    bool enter(const Name& name, const Words& key, const MipTextureRef& hosted, HashesRef hashes);
     void release(const Name& name, const MipTextureRef& hosted);
     void trim();
-    std::pair<uint64_t, uint64_t> drop_for(uint64_t need, uint64_t frame);
-    std::optional<uint64_t> drop_oldest(uint64_t frame);
-    std::optional<uint64_t> drop_at(uint64_t since, uint64_t frame, std::optional<uint8_t> tier);
+    void age_trim(uint64_t frame, uint64_t used, uint64_t budget, uint64_t target);
+    template <typename F>
+    void drop_until(uint64_t frame, F&& enough);
+    std::optional<uint64_t> drop_at(uint64_t since, uint64_t frame);
+    // Off the kept side: a handle shows it again, or it goes.
+    void unkeep(uint64_t since, uint64_t bytes);
+    const Stored* kept_at(uint64_t since) const;
 };
 
 // ---- the table ----
@@ -361,10 +425,16 @@ struct Store {
 struct Mips {
     std::vector<Slot> slots;
     std::deque<uint32_t> free;
-    // By the address of their bytes.
-    std::map<uintptr_t, Buffer> buffers;
     Store store;
 };
+
+// The buffers reads go into, by the address of their bytes, under a lock of
+// their own: it is never held with the table's.
+struct Buffers {
+    std::mutex lock;
+    std::map<uintptr_t, Buffer> by_address;
+};
+Buffers& buffers();
 
 // The table's lock and the table (made at the first call, under the lock);
 // the table if a call made it, else null (under the lock).
@@ -372,11 +442,83 @@ std::mutex& mips_lock();
 Mips& mips_table();
 Mips* mips_made();
 
+// What a call under the lock lets go of: dropped once the lock is given back,
+// by a thread of the team (share.h), as the last hold of a texture gives its
+// memory back: the other threads that ask the table would stand behind that,
+// and the title's render thread, whose call it mostly is, is waited for.
+struct AfterLock {
+    std::vector<MipTextureRef> textures;
+    std::vector<Record> records;
+    AfterLock() = default;
+    AfterLock(AfterLock&&) = default;
+    ~AfterLock() {
+        if (!textures.empty() || !records.empty()) drop();
+    }
+    void drop();
+};
+extern thread_local AfterLock* t_after_lock;
+
+// The table's lock for the title's callers, the render thread most of all,
+// which the frame waits for: they go before the storage workers that wait for
+// it, and spin for a while before they sleep.
+std::unique_lock<std::mutex> lock_mips_first();
+// ... and for a storage worker's landed read: it lets those go first. In a
+// burst of streaming every worker comes here twice a read, and the render
+// thread slept behind them.
+std::unique_lock<std::mutex> lock_mips_behind();
+
 template <typename F>
-decltype(auto) with_mips(F&& f) {
-    std::lock_guard g(mips_lock());
+decltype(auto) with_mips(F&& f, bool behind = false) {
+    // (Declared before the lock: it goes after it.)
+    AfterLock after;
+    struct Scope {
+        AfterLock* before;
+        explicit Scope(AfterLock* now) : before(std::exchange(t_after_lock, now)) {}
+        ~Scope() { t_after_lock = before; }
+    } scope(&after);
+    const auto g = behind ? lock_mips_behind() : lock_mips_first();
     return f(mips_table());
 }
+
+// What the title's threads ask of a handle over and over (whether reads of it
+// are still to land, whether it is a loaded texture's), told without the
+// table's lock: a word a handle, written under the lock. A read that landed
+// is taken off only once the change it completes is, copies queued and all.
+class Told {
+public:
+    struct Word {
+        uint64_t bits = 0;
+        bool lives() const { return bits >> 63 != 0; }
+        bool loaded() const { return (bits >> 62 & 1) != 0; }
+        uint16_t generation() const { return uint16_t(bits >> 32); }
+        uint32_t reads() const { return uint32_t(bits); }
+    };
+    Word of(uint32_t index) const {
+        const std::atomic<uint64_t>* part = parts_[index >> PART_BITS].load(std::memory_order_acquire);
+        return part ? Word{part[index & (PART - 1)].load(std::memory_order_acquire)} : Word{};
+    }
+    // Under the table's lock: a handle handed out, let go, and a read of it
+    // asked for (1) or landed (-1).
+    void made(uint32_t index, uint16_t generation, bool loaded) {
+        auto& slot = parts_[index >> PART_BITS];
+        if (!slot.load(std::memory_order_relaxed)) slot.store(new std::atomic<uint64_t>[PART](), std::memory_order_release);
+        word(index).store(uint64_t(1) << 63 | uint64_t(loaded) << 62 | uint64_t(generation) << 32, std::memory_order_release);
+    }
+    void gone(uint32_t index) { word(index).store(0, std::memory_order_release); }
+    void reads(uint32_t index, int32_t more) { word(index).fetch_add(uint64_t(int64_t(more)), std::memory_order_acq_rel); }
+
+private:
+    static constexpr uint32_t PART_BITS = 12, PART = 1u << PART_BITS;
+    std::atomic<uint64_t>& word(uint32_t index) {
+        return parts_[index >> PART_BITS].load(std::memory_order_relaxed)[index & (PART - 1)];
+    }
+    // (Made as the handles come, never freed.)
+    std::array<std::atomic<std::atomic<uint64_t>*>, size_t(1) << (INDEX_BITS - PART_BITS)> parts_{};
+};
+extern Told g_told;
+// The word of `handle` if it is one that lives; else none, with the premise
+// its use breaks in `why` (as `record`).
+std::optional<Told::Word> told(uint64_t handle, size_t& why);
 
 // Buffers registered and not landed: with none, a request's destination is
 // title memory, with no look at the table.
@@ -423,8 +565,9 @@ void advance(Store& store, uint64_t handle, Record& r);
 
 // ---- the move out of the emptiest texture heap (move.cpp) ----
 
-// VICIOUS_CARD_MOVE: once a frame, under the table's lock (`submission`).
-void move_step(Mips& m);
+// Once a frame (`submission`), without the table's lock:
+// wakes the thread that does the moving when its next look is due.
+void move_step(uint64_t frame);
 
 // ---- the detiling (detile.cpp) ----
 
@@ -483,68 +626,12 @@ std::optional<CpuImage> cpu_image_of(Record& r, const TexShape& shape);
 // heaps by the allocator's own count.
 constexpr uint64_t GOING_FRAMES = 3;
 
-// `VICIOUS_KEPT_CAP_MB`: off (none), report only, or a cap in bytes.
-struct KeptCap {
-    bool report = false;
-    uint64_t cap = 0;
-};
-const std::optional<KeptCap>& kept_cap();
-
-constexpr size_t C_FROM_KEPT = 0, C_FROM_KEPT_BYTES = 1, C_FROM_SHOWN = 2, C_NOT_FOUND = 3, C_READS_SAVED = 4,
-                 C_READ_BYTES_SAVED = 5, C_ENTERED = 6, C_ENTERED_BYTES = 7, C_DROPPED_BUDGET = 8,
-                 C_DROPPED_BUDGET_BYTES = 9, C_DROPPED_CAP = 10, C_DROPPED_CAP_BYTES = 11, C_SUPERSEDED = 12,
-                 C_COUNTS = 13;
-extern std::array<std::atomic<uint64_t>, C_COUNTS> g_cap;
-extern std::atomic<uint64_t> g_cap_peak_bytes;
-extern std::atomic<uint64_t> g_cap_peak_count;
-inline void cap_add(size_t i, uint64_t n) {
-    if (kept_cap()) g_cap[i].fetch_add(n, RELAXED);
-}
-
 // Diagnostics builds with `VICIOUS_KEPT_CHECK=1`: a change answered from the
 // store is still read and detiled, and each piece compared.
 bool kept_check();
 // The pieces a read for the check detiled against what filled the found
 // texture.
 void compare(const Check& check, uint64_t handle, const std::vector<std::pair<Piece, uint64_t>>& hashes);
-
-// ---- the eviction order (keptorder.cpp) ----
-
-namespace order {
-
-// Tiers, evicted lowest first: far, unknown, near, requested now.
-constexpr uint8_t TIER_FAR = 0, TIER_UNKNOWN = 1, TIER_NEAR = 2, TIER_REQUESTED = 3;
-
-// A kept texture as a decision scans it: since, bytes, slot, first level.
-struct Candidate {
-    uint64_t since = 0;
-    uint64_t bytes = 0;
-    std::optional<TitleSlot> slot;
-    uint32_t first = 0;
-};
-
-using Clock = std::chrono::steady_clock;
-
-// The start of a decision that may drop: none with the switch off.
-std::optional<Clock::time_point> begin();
-void decided(std::optional<Clock::time_point> from, uint64_t n, uint64_t ordered, uint64_t fell_back,
-             uint64_t requested, uint64_t kept);
-// The slot base for a decision in the title's order, if it is to be used.
-std::optional<size_t> use_base();
-// The kept textures to drop for `need` bytes in the title's order, from the
-// kept side oldest first (`next` gives each, false at the end; asked only as
-// far as the scan goes): (tier, since) in drop order. The caller drops past
-// the list least recently kept first.
-std::vector<std::pair<uint8_t, uint64_t>> victims(size_t base, const std::function<bool(Candidate&)>& next,
-                                                  uint64_t need);
-void frame_sample(uint64_t frame);
-void kept(const Name& name, uint64_t bytes, std::optional<TitleSlot> slot, uint64_t kept_bytes);
-void asked(const Name& name, bool hit, uint64_t bytes);
-void gone(const Name& name);
-void dropped(const Name& name, uint64_t bytes, std::optional<TitleSlot> slot, std::optional<uint8_t> tier);
-void signals(size_t base, size_t slots_rva, std::optional<std::array<size_t, 3>> hooks);
-
-}  // namespace order
 
 // ---- the loaded handles (loaded.cpp) ----
 
@@ -576,7 +663,7 @@ constexpr size_t HANDED_WHOLE = 0, HANDED_IN_PLACE = 1, GROWN = 2, SHRUNK = 3, R
                  SHARED_BYTES = 27, OUTSIDE_ARENA = 28, OUTSIDE_BYTES = 29, NOTES_UNUSED = 30, FROM_SHOWN = 31,
                  FROM_KEPT = 32, NOT_FOUND = 33, READS_SAVED = 34, READ_BYTES_SAVED = 35, KEPT_ENTERED = 36,
                  DROPPED = 37, DROPPED_BYTES = 38, SUPERSEDED = 39, NOT_INDEXED = 40, CHECK_COMPARED = 41,
-                 CHECK_DIFFERENT = 42, CHECK_UNCOMPARED = 43, COUNTS = 44;
+                 CHECK_DIFFERENT = 42, CHECK_UNCOMPARED = 43, BLOCKS_MADE = 44, COUNTS = 45;
 extern std::array<std::atomic<uint64_t>, COUNTS> g_frame;
 inline void add(size_t i, uint64_t n) {
 #ifdef VICIOUS_DIAGNOSTICS

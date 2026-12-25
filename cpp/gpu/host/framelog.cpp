@@ -48,6 +48,7 @@
 #include "bridge/gpumirror.h"
 #include "bridge/gpupresent.h"
 #include "bridge/gpustall.h"
+#include "core/text.h"
 #include "gpu/host/sidecar.h"
 
 namespace vicious::gpu::host::frame_log {
@@ -64,38 +65,19 @@ constexpr auto FLUSH_IDLE = std::chrono::milliseconds(250);
 constexpr size_t BUFFER = 64 << 10;
 
 // The columns each switch of ours adds.
-constexpr size_t TEX_COLUMNS = 24;
-constexpr size_t CARD_COLUMNS = 7;
-constexpr size_t PLACE_COLUMNS = 4;
-constexpr size_t BUS_COLUMNS = 8;
+constexpr size_t PLACE_COLUMNS = 3;
 constexpr size_t STALL_COLUMNS = 5;
 constexpr size_t AUDIO_COLUMNS = 8;
 constexpr size_t WAITS_COLUMNS = 3;
 
-// The other modules' columns: `header`'s numbers (Reflex's stages and
-// latency report, the submit split and the audio gaps: reflex.cpp,
-// reflexlatency.cpp, submitsplit.cpp and diag/audiocsv.cpp).
-constexpr uint32_t HEADER_HOST_STALL = 2;
-constexpr uint32_t HEADER_STALL_STACKS = 4;
-
-std::string trimmed(std::string_view v) {
-    const size_t from = v.find_first_not_of(" \t\r\n");
-    if (from == std::string_view::npos) return {};
-    return std::string(v.substr(from, v.find_last_not_of(" \t\r\n") - from + 1));
-}
+using core::trimmed;
+using core::utf16;
 
 // A variable's value, if set and not empty.
 std::optional<std::string> var(const char* name) {
     std::string v = env(name);
     if (v.empty()) return std::nullopt;
     return v;
-}
-
-std::wstring wide(const std::string& text) {
-    const int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0);
-    std::wstring out(size_t(n > 0 ? n : 0), L'\0');
-    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n);
-    return out;
 }
 
 void sink_into(void* ctx, const uint8_t* text, size_t len) {
@@ -105,11 +87,6 @@ void sink_into(void* ctx, const uint8_t* text, size_t len) {
 // The switches' `on` (read once).
 bool place_on() {
     static const bool ON = vicious_gpu_place_on() != 0;
-    return ON;
-}
-
-bool bus_on() {
-    static const bool ON = vicious_gpu_busacct_on() != 0;
     return ON;
 }
 
@@ -160,23 +137,14 @@ struct Row {
     // after `draws` (`STAGE_COLUMNS`, then `SPLIT_COLUMNS` with the split);
     // NaN written as an empty field.
     std::optional<Stages> stages;
-    // (`VICIOUS_TEX_MAKE`) The host textures made since the last present,
-    // after every column before.
-    Columns<TEX_COLUMNS> tex;
-    // (`VICIOUS_CARD_FRAME_MS`) The card's time of the oldest final frame
-    // not written yet, after `tex`.
-    Columns<CARD_COLUMNS> card;
     // (`VICIOUS_REFLEX_LATENCY`) The driver's latency report, as the file
-    // takes it, after `card`.
+    // takes it, after every column before.
     std::optional<std::string> latency;
     // (`VICIOUS_PLACE_LINE`) Copies left in the PC's memory asked since the
     // last present, after `latency`.
     Columns<PLACE_COLUMNS> place;
-    // (`VICIOUS_BUS_ACCOUNT`) MB over the bus since the last present by
-    // path, after `place`.
-    Columns<BUS_COLUMNS> bus;
     // (`VICIOUS_HOST_STALL`) Host makes and releases since the last present,
-    // after `bus`.
+    // after `place`.
     Columns<STALL_COLUMNS> stall;
     // (`VICIOUS_AUDIO_REPORT=gaps`) Audio gaps closed since the last
     // present, after `stall`.
@@ -256,11 +224,8 @@ std::string row_text(const Row& r) {
         }
         for (float v : r.stages->extras) cell(line, v);
     }
-    cells(line, r.tex);
-    cells(line, r.card);
     if (r.latency) line += *r.latency;
     cells(line, r.place);
-    cells(line, r.bus);
     cells(line, r.stall);
     cells(line, r.audio);
     cells(line, r.waits);
@@ -399,7 +364,7 @@ struct FrameLog {
 
 std::unique_ptr<FrameLog> FrameLog::create(const std::string& path, uint64_t now, uint64_t drawn, DWORD& error,
                                            std::string& error_shown) {
-    const HANDLE file = CreateFileW(wide(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    const HANDLE file = CreateFileW(utf16(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                     nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         error = GetLastError();
@@ -414,8 +379,6 @@ std::unique_ptr<FrameLog> FrameLog::create(const std::string& path, uint64_t now
     const char* split = split_on ? SPLIT_COLUMNS : "";
     const std::string extra = split_on ? std::string(vicious_gpu_split_extra_header()) : std::string();
     // Switches of ours that add columns, each after all before it.
-    const char* tex = vicious_gpu_texmake_report_on() != 0 ? vicious_gpu_texmake_header() : "";
-    const char* card = vicious_gpu_frametime_on() != 0 ? vicious_gpu_frametime_header() : "";
     const std::string latency = vicious_gpu_reflex_latency_on() != 0 ? vicious_gpu_reflex_latency_header() : "";
     std::string place;
     if (place_on()) {
@@ -423,12 +386,11 @@ std::unique_ptr<FrameLog> FrameLog::create(const std::string& path, uint64_t now
         const char* text = vicious_gpu_place_header(&len);
         place.assign(text, len);
     }
-    const char* bus = bus_on() ? vicious_gpu_busacct_header() : "";
     const char* stall = host_stall_on() ? vicious_gpu_hoststall_header() : "";
     const std::string audio = vicious_gpu_audiocsv_on() != 0 ? vicious_gpu_audiocsv_header() : "";
     const char* waits = stall_stacks_on() ? vicious_gpu_stallstacks_header() : "";
-    out.put(std::format("frame,elapsed_ms,frame_ms,draws{}{}{}{}{}{}{}{}{}{}{}\n", stages, split, extra, tex ? tex : "",
-                        card ? card : "", latency, place, bus ? bus : "", stall, audio, waits));
+    out.put(std::format("frame,elapsed_ms,frame_ms,draws{}{}{}{}{}{}{}{}\n", stages, split, extra, latency, place, stall,
+                        audio, waits));
     auto log = std::make_unique<FrameLog>();
     log->tx = std::make_shared<Channel>();
     log->start = now;
@@ -457,14 +419,11 @@ void FrameLog::present(uint64_t now, uint64_t drawn_now, std::optional<Stages> s
     row.frame_ms = ms_of(now > last ? now - last : 0);
     row.draws = drawn_now > drawn ? drawn_now - drawn : 0;
     row.stages = std::move(stages);
-    row.tex = taken<TEX_COLUMNS>([](float* o) { return vicious_gpu_texmake_frame_columns(o) != 0; });
-    row.card = taken<CARD_COLUMNS>([](float* o) { return vicious_gpu_frametime_columns(o) != 0; });
     {
         std::string text;
         if (vicious_gpu_reflex_latency_columns(&sink_into, &text) != 0) row.latency = std::move(text);
     }
     row.place = taken<PLACE_COLUMNS>([](float* o) { return place_on() && vicious_gpu_place_columns(o) != 0; });
-    row.bus = taken<BUS_COLUMNS>([](float* o) { return bus_on() && vicious_gpu_busacct_columns(o) != 0; });
     row.stall = taken<STALL_COLUMNS>([](float* o) { return host_stall_on() && vicious_gpu_hoststall_columns(o) != 0; });
     row.audio = taken<AUDIO_COLUMNS>([](float* o) { return vicious_gpu_audiocsv_columns(o, AUDIO_COLUMNS) != 0; });
     row.waits =
@@ -545,14 +504,6 @@ void frame_times_line(std::span<const float> given) {
          intervals.size(), at(0.5f), at(0.95f), at(0.99f), intervals.back(), over(50.0f), over(100.0f));
 }
 
-// With the CSV on: the frame-rate figures once more, under the target and in
-// the form the bench scorer reads.
-void scorer_frame_line(double fps, double ms, double draws) {
-    logf(Level::Info, "victory_gpu::host",
-         "{:.1f} fps, {:.1f} ms/frame (VICIOUS_BENCH_CSV: the frame line in the scorer's form), {:.0f} draws/frame", fps,
-         ms, draws);
-}
-
 // What `VICIOUS_EXIT_AFTER` asks: seconds above 0, whole or not.
 std::optional<double> exit_after_seconds(std::string_view text) {
     std::string t = trimmed(text);
@@ -599,7 +550,7 @@ void arm_exit(size_t hwnd) {
              seconds ? std::format("Some({})", debug_f64(*seconds)) : std::string("None"),
              file ? std::format("Some({})", debug_str(*file)) : std::string("None"));
         const auto start = std::chrono::steady_clock::now();
-        const std::wstring watched = file ? wide(*file) : std::wstring();
+        const std::wstring watched = file ? utf16(*file) : std::wstring();
         try {
             std::thread([seconds, file, watched, start] {
                 SetThreadDescription(GetCurrentThread(), L"vicious-exit-watch");

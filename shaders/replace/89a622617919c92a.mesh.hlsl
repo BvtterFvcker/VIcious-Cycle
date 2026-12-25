@@ -23,6 +23,7 @@
 // Every name is a number of the decompile. VICIOUS_SHADER_REPLACE_OFF=89a622617919c92a runs the translation
 // instead.
 
+#include "upper_product.hlsli"
 ByteAddressBuffer table_lists : register(t252, space1);
 ByteAddressBuffer view_shifts : register(t253, space1);
 ByteAddressBuffer root_t3 : register(t3, space1);
@@ -194,19 +195,13 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
         uint _329 = spvBitfieldUExtract(_322, _326, min((7u & 31u), (32u - _326)));
         uint _330 = _323 + 1u;
         uint _335 = _329 + 1u;
-        precise float _337 = 1.0f / float(_330 & 255u);
-        precise float _339 = 4294966784.0f * _337;
-        uint _345 = WaveReadLaneFirst(uint(_339));
         uint64_t _355 = uint64_t(_182);
-        uint _359 = uint((_355 * uint64_t(_345 + uint((uint64_t(_345) * uint64_t((~_323) * _345)) >> 32ull))) >> 32ull);
+        uint _359 = quotient(uint(_355), _330);
         uint _362 = _182 - (_359 * _330);
         bool _363 = _330 <= _362;
         uint _364 = _363 ? (1u + _359) : _359;
         uint _369 = (_330 <= (_363 ? (_362 - _330) : _362)) ? (1u + _364) : _364;
-        precise float _372 = 1.0f / float(_335 & 255u);
-        precise float _373 = 4294966784.0f * _372;
-        uint _377 = WaveReadLaneFirst(uint(_373));
-        uint _388 = uint((_355 * uint64_t(_377 + uint((uint64_t(_377) * uint64_t((~_329) * _377)) >> 32ull))) >> 32ull);
+        uint _388 = quotient(uint(_355), _335);
         uint _391 = _182 - (_388 * _335);
         bool _392 = _335 <= _391;
         uint _393 = _392 ? (1u + _388) : _388;
@@ -216,10 +211,7 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
         _403 = (_335 <= (_392 ? (_391 - _335) : _391)) ? (1u + _393) : _393;
     }
     uint _404 = _305 & 131071u;
-    precise float _410 = 1.0f / float(_404);
-    precise float _411 = 4294966784.0f * _410;
-    uint _415 = WaveReadLaneFirst(uint(_411));
-    uint _427 = uint((uint64_t(_401) * uint64_t(_415 + uint((uint64_t(_415) * uint64_t((-_404) * _415)) >> 32ull))) >> 32ull);
+    uint _427 = quotient(_401, _404);
     uint _429 = _401 - (_427 * _404);
     bool _431 = _404 <= _429;
     uint _432 = _431 ? (1u + _427) : _427;

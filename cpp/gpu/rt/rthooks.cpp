@@ -10,8 +10,10 @@
 #include "bridge/gpurender.h"
 #include "bridge/gputitlelist.h"
 #include "gpu/host/sidecar.h"
+#include "gpu/rt/buildflags.h"
 #include "gpu/rt/buildq.h"
 #include "gpu/rt/bvh.h"
+#include "gpu/mirror/shared.h"
 
 namespace vicious::gpu::rt {
 
@@ -45,8 +47,11 @@ host::Locked<std::map<uint64_t, uint32_t>>::Guard top_asks() { return TOP_ASKS.l
 
 namespace {
 
-// The scratch the title gave the build of the structure at `dest`: its address
-// `at` in the title's scratch buffer (`rt_BuildBvhBatch_dup` hands each build
+// The descriptions read of one call, a bound for a count that is garbage: no
+// call of the title's comes near it.
+constexpr uint32_t CALL_MOST = 1u << 20;
+
+// The scratch the title gave a build: its address `at` in the title's scratch buffer (`rt_BuildBvhBatch_dup` hands each build
 // of a batch the next range of it, on 256 bytes, of the size its prebuild
 // returned, the host's), as the host address of the buffer's copy, and the
 // bytes to the next build's range in the same call (`sorted`, the call's scratch
@@ -55,15 +60,12 @@ namespace {
 // copy is a buffer in the card's memory with unordered access that nothing
 // copies in or out (the mirror's owned copy), kept by the list it is used on;
 // between batches that reuse the buffer the title puts an unordered access
-// barrier, as on the console. Refused, counted (the record at `dest` ends),
-// when the description names no scratch, the address is in no memory the card
-// owns, or its host address is not on 256 bytes.
-std::optional<std::pair<uint64_t, uint64_t>> title_scratch(uint64_t dest, uint64_t at,
-                                                           std::span<const uint64_t> sorted) {
+// barrier, as on the console. None, counted, when the description names no
+// scratch, the address is in no memory the card owns, or its host address is
+// not on 256 bytes: the build then takes scratch of the layer's own.
+std::optional<std::pair<uint64_t, uint64_t>> title_scratch(uint64_t at, std::span<const uint64_t> sorted) {
     const auto refuse = [&](size_t why) -> std::optional<std::pair<uint64_t, uint64_t>> {
         add(why);
-        auto m = map();
-        gone(*m, dest);
         return std::nullopt;
     };
     if (at == 0) return refuse(C_SCRATCH_NONE);
@@ -72,7 +74,8 @@ std::optional<std::pair<uint64_t, uint64_t>> title_scratch(uint64_t dest, uint64
         static std::once_flag said;
         std::call_once(said, [&] {
             logf(Level::Warn, TARGET,
-                 "host ray tracing: a build's scratch is not in memory the card owns; refused at={:#x}", at);
+                 "host ray tracing: a build's scratch is not in memory the card owns; the layer's own is used at={:#x}",
+                 at);
         });
         return refuse(C_SCRATCH_NOT_OWNED);
     }
@@ -90,18 +93,15 @@ std::optional<std::pair<uint64_t, uint64_t>> title_scratch(uint64_t dest, uint64
     return std::pair{gpu, range};
 }
 
-// The compacted-size asks of the 80-byte build description at `d`: its
-// post-build descriptions (count at +0x30, pointer at +0x38; each D3D12's 16
-// bytes, the destination then the info type). Asks of another type are
+// The compacted-size asks of a build description: its `n` post-build
+// descriptions at `at` (each D3D12's 16 bytes, the destination then the info
+// type). Asks of another type are
 // counted and not answered (the first of each type said once).
-std::vector<uint64_t> post_asks(uint64_t d) {
-    const std::optional<uint32_t> n = read<uint32_t>(d + 0x30);
-    const std::optional<uint64_t> at = read<uint64_t>(d + 0x38);
-    if (!n || !at) return {};
+std::vector<uint64_t> post_asks(uint32_t n, uint64_t at) {
     std::vector<uint64_t> asks;
-    for (uint64_t p = 0; p < uint64_t(std::min<uint32_t>(*n, 16)); p++) {
-        const std::optional<uint64_t> dest = read<uint64_t>(*at + p * 16);
-        const std::optional<uint32_t> kind = read<uint32_t>(*at + p * 16 + 8);
+    for (uint64_t p = 0; p < uint64_t(std::min<uint32_t>(n, 16)); p++) {
+        const std::optional<uint64_t> dest = read<uint64_t>(at + p * 16);
+        const std::optional<uint32_t> kind = read<uint32_t>(at + p * 16 + 8);
         if (!dest || !kind) continue;
         if (*dest == 0) continue;
         if (*kind == uint32_t(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE)) {
@@ -188,7 +188,7 @@ TakenOr geometry(uint64_t g, std::vector<CopyRead>& copies) {
             // (the pieces), and a header outside the vertex buffer's piece is
             // counted.
             mirror::pieces_header(header, x.vb);
-            if (!read<std::array<uint32_t, 8>>(mirror::pieces_readable(header, HEADER, mirror::PieceReader::Header)))
+            if (!read<std::array<uint32_t, 8>>(mirror::pieces_readable(header, mirror::PieceReader::Header)))
                 return no(Refusal::Header);
             const std::optional<uint64_t> c = copy_of(header, HEADER + len);
             if (!c) return no(Refusal::NoCopy);
@@ -270,6 +270,7 @@ std::optional<Job> job_of(uint64_t dest, uint64_t inputs) {
         const uint64_t gpu = copy->gpu(at);
         if (gpu % 4 != 0) return refuse(Refusal::Alignment);
         job.instances = std::pair{gpu, uint32_t(gpu & 15)};
+        job.described_at = at;
 #ifdef VICIOUS_DIAGNOSTICS
         {
             std::vector<std::array<uint32_t, 16>> d(std::min<uint32_t>(count, 1u << 16));
@@ -311,18 +312,44 @@ std::optional<Job> job_of(uint64_t dest, uint64_t inputs) {
     return job;
 }
 
+// What D3D12 lets no update change of its full build, in one number: the level,
+// the flags but the update's own, how many, and each geometry's kind, formats,
+// counts and whether it has a transform. (Positions, transforms' values and
+// addresses may change.) Drivers do not check it.
+uint64_t shape_of(const Job& job) {
+    uint64_t h = 0xCBF2'9CE4'8422'2325;
+    const auto take = [&](uint64_t v) { h = std::rotl((h ^ v) * 0x9E37'79B9'7F4A'7C15, 29); };
+    take(uint64_t(job.flags & ~0x20u) << 1 | uint64_t(job.top));
+    take(job.count);
+    for (const D3D12_RAYTRACING_GEOMETRY_DESC& g : job.geometries) {
+        take(uint64_t(g.Type) << 32 | uint64_t(g.Flags));
+        if (g.Type != D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES) continue;
+        const auto& t = g.Triangles;
+        take(uint64_t(t.IndexFormat) << 33 | uint64_t(t.VertexFormat) << 1 | uint64_t(t.Transform3x4 != 0));
+        take(uint64_t(t.IndexCount) << 32 | t.VertexCount);
+    }
+    for (const Transform& t : job.transforms) take(t.geometry);
+    return h;
+}
+
 // The host's sizes of `job` built in full (an update's scratch beside them),
 // into Job::info: the prebuild of the inputs the build will take, with the
 // addresses the build sets later (transforms, decoded indices and positions,
 // the instances) present.
 void size_job(const Ready& ready, Job& job) {
+    job.shape = shape_of(job);
     // (a live buffer of ours; its address is only compared with null by the
     // prebuild)
     const uint64_t stand_in = ready.empty->GetGPUVirtualAddress();
-    std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries = job.geometries;
-    for (const Transform& t : job.transforms) geometries[t.geometry].Triangles.Transform3x4 = stand_in;
-    for (const Decode& d : job.decodes) geometries[d.geometry].Triangles.IndexBuffer = stand_in;
-    for (const Positions& p : job.positions) geometries[p.geometry].Triangles.VertexBuffer.StartAddress = stand_in;
+    std::span<const D3D12_RAYTRACING_GEOMETRY_DESC> geometries = job.geometries;
+    std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> stood;
+    if (!job.transforms.empty() || !job.decodes.empty() || !job.positions.empty()) {
+        stood = job.geometries;
+        for (const Transform& t : job.transforms) stood[t.geometry].Triangles.Transform3x4 = stand_in;
+        for (const Decode& d : job.decodes) stood[d.geometry].Triangles.IndexBuffer = stand_in;
+        for (const Positions& p : job.positions) stood[p.geometry].Triangles.VertexBuffer.StartAddress = stand_in;
+        geometries = stood;
+    }
     const uint64_t instances = job.top && job.count > 0 ? stand_in : 0;
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs =
         host_inputs(job.top, job.flags & ~0x20u, job.count, geometries, instances);
@@ -330,7 +357,7 @@ void size_job(const Ready& ready, Job& job) {
     prebuild_info(ready.device.get(), inputs, &job.info);
 }
 
-// `VICIOUS_RT_STRUCT_CACHE=1`: the structure a rehydrate at `dest` would
+// The structure a rehydrate at `dest` would
 // build, kept from an earlier build of the same inputs (`cache::look`), is
 // mapped there: the same range of its slab, positions copy and compacted size;
 // no card work.
@@ -410,22 +437,45 @@ void built(size_t list, uint32_t count, const uint8_t* descs) {
     const Ready* ready = rt::ready();
     if (!ready) return;
     add(C_CALL_BUILDS);
-    const uint64_t n = std::min<uint32_t>(count, 4096);
+    const uint64_t n = std::min<uint32_t>(count, CALL_MOST);
     const uint64_t base = reinterpret_cast<uint64_t>(descs);
+    // The call's 80-byte descriptions read in one go: in place, a fault sending it to the kernel's read, which
+    // takes the whole as well; their destinations and scratch addresses come
+    // from that copy. Where the whole cannot be read, each is read alone.
+    std::vector<uint64_t> words;
+    if (n > 0 && base >= 0x1'0000) {
+        words.resize(size_t(n) * 10);
+        auto* const bytes = reinterpret_cast<uint8_t*>(words.data());
+        const size_t len = words.size() * 8;
+        if (!mirror::safecopy_copy_known(descs, bytes, len) &&
+            !host::read_into(descs, std::span<uint8_t>(bytes, len)))
+            words.clear();
+    }
+    const auto word = [&](uint64_t i, uint64_t off) -> std::optional<uint64_t> {
+        if (!words.empty()) return words[size_t(i * 10 + off / 8)];
+        return read<uint64_t>(base + i * 80 + off);
+    };
     // Every description's scratch address (+0x28): each build's range ends
     // where the next of the call begins.
     std::vector<uint64_t> scratches(n);
-    for (uint64_t i = 0; i < n; i++) scratches[i] = read<uint64_t>(base + i * 80 + 0x28).value_or(0);
+    for (uint64_t i = 0; i < n; i++) scratches[i] = word(i, 0x28).value_or(0);
     std::vector<uint64_t> rising = scratches;
     std::sort(rising.begin(), rising.end());
     std::vector<Job> jobs;
     for (uint64_t i = 0; i < n; i++) {
         const uint64_t d = base + i * 80;
-        const std::optional<uint64_t> dest = read<uint64_t>(d);
+        const std::optional<uint64_t> dest = word(i, 0);
         if (!dest || *dest == 0) continue;
-        std::vector<uint64_t> posts = post_asks(d);
+        // (its post-build descriptions: their count at +0x30, the pointer at +0x38)
+        std::vector<uint64_t> posts = post_asks(uint32_t(word(i, 0x30).value_or(0)), word(i, 0x38).value_or(0));
         std::optional<Job> job = job_of(*dest, d + 8);
         if (!job) continue;
+        // (an update reads the structure that stands there, a full build
+        // replaces it)
+        if (job->flags & 0x20)
+            stream::needed(list, *dest);
+        else
+            stream::given_back(*dest, 1);
         job->posts = std::move(posts);
         size_job(*ready, *job);
         // An update writes where its source stands and needs the source's
@@ -437,7 +487,7 @@ void built(size_t list, uint32_t count, const uint8_t* descs) {
         std::optional<uint64_t> standing;
         if (job->flags & 0x20) {
             auto m = map();
-            if (auto e = m->find(*dest); e != m->end() && e->second.top == job->top && e->second.updatable)
+            if (auto e = m->find(*dest); e != m->end() && e->second.takes_update(job->shape))
                 standing = e->second.size;
         }
         uint64_t need = job->info.ResultDataMaxSizeInBytes;
@@ -450,10 +500,9 @@ void built(size_t list, uint32_t count, const uint8_t* descs) {
         }
         // The structure standing there, of the title's block at the same size,
         // keeps its place (its block and span) for the build; else placed.
-        static const bool kept_on = trimmed(env("VICIOUS_RT_KEPT_PLACE")) != "0";
         std::optional<std::pair<Com<ID3D12Resource>, std::shared_ptr<Span>>> at;
         uint64_t range = 0;
-        if (kept_on) {
+        {
             auto m = map();
             if (auto e = m->find(*dest);
                 e != m->end() && !e->second.lease && e->second.size == need && e->second.resource)
@@ -462,16 +511,31 @@ void built(size_t list, uint32_t count, const uint8_t* descs) {
         // (the range of a kept place read here: no lock of the layer is held)
         if (at) range = given_range(*dest);
         if (!at) at = placed(*dest, need, what, &range);
-        if (!at) continue;
-        const std::optional<std::pair<uint64_t, uint64_t>> scratch = title_scratch(*dest, scratches[i], rising);
-        if (!scratch) continue;
-        job->block = std::move(at->first);
-        if (at->second) job->span = std::pair{std::move(at->second), need};
-        job->range = range;
-        job->scratch = scratch;
+        job->scratch = title_scratch(scratches[i], rising);
+        // (no place at its destination: built in a range of the layer's own,
+        // as a rehydrate is, never left out)
+        if (at) {
+            job->block = std::move(at->first);
+            if (at->second) job->span = std::pair{std::move(at->second), need};
+            job->range = range;
+        }
         jobs.push_back(std::move(*job));
     }
-    record(list, std::move(jobs), false);
+    if (std::any_of(jobs.begin(), jobs.end(), [](const Job& j) { return j.top; })) stream::before_tops(list, jobs);
+    record_with(list, std::move(jobs), std::exchange(copies_read(), {}), false, {});
+}
+
+std::optional<Job> streamed_job(const Ready& ready, uint64_t dest, uint64_t inputs) {
+    std::optional<Job> job = job_of(dest, inputs);
+    if (!job) return std::nullopt;
+    job->flags &= ~0x20u;
+    // A structure built once says what it takes, and is moved to a range of
+    // that size (rtmoves.cpp).
+    if (!job->top && !(job->flags & uint32_t(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE)) &&
+        shrink_on())
+        job->flags |= uint32_t(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION);
+    size_job(ready, *job);
+    return job;
 }
 
 // In place of the DLL's `RehydrateRaytracingAccelerationStructureBatched2X(list,
@@ -491,7 +555,7 @@ void rehydrated(size_t list, uint32_t count, const uint8_t* descs, const uint64_
     };
     std::vector<Named> dests;
     const uint64_t base = reinterpret_cast<uint64_t>(descs);
-    for (uint64_t i = 0; i < uint64_t(std::min<uint32_t>(count, 4096)); i++) {
+    for (uint64_t i = 0; i < uint64_t(std::min<uint32_t>(count, CALL_MOST)); i++) {
         const uint64_t d = base + i * 48;
         const std::optional<uint64_t> dest = read<uint64_t>(d);
         if (dest && *dest != 0) dests.push_back(Named{i, d, *dest});
@@ -505,36 +569,34 @@ void rehydrated(size_t list, uint32_t count, const uint8_t* descs, const uint64_
         for (const Named& e : dests) over += m->contains(e.dest) ? 1 : 0;
         add(C_REHYDRATE_OVER, over);
     }
-    // `VICIOUS_RT_STRUCT_CACHE` (cache): each description's key; a kept
-    // structure maps at its name with no build (`1`); the others are kept once
-    // recorded.
-    const bool caching = cache::mode() != cache::OFF;
-    std::vector<std::tuple<uint64_t, cache::Keyed, uint64_t>> keyed;
-    std::vector<Job> jobs;
+    // The cache: each description's key; a kept structure maps at its name with
+    // no build; the others are kept once recorded.
+    stream::before_streamed(list);
+    copies_read().clear();
     for (const auto& [i, d, dest] : dests) {
 #ifndef VICIOUS_DIAGNOSTICS
         (void)i;
 #endif
-        std::optional<cache::Keyed> key = caching ? cache::key(d) : std::nullopt;
+        std::optional<cache::Keyed> key = cache::key(d);
         if (key) {
             if (std::optional<cache::Hit> hit = cache::look(*key)) {
+                stream::given_back(dest, 1);
                 reuse(dest, std::move(*hit));
                 continue;
             }
         }
-        std::optional<Job> job = job_of(dest, d + 8);
-        if (!job) continue;
-        job->flags &= ~0x20u;
-        size_job(*ready, *job);
+        std::optional<Job> job = streamed_job(*ready, dest, d + 8);
+        std::vector<CopyRead> copies = std::exchange(copies_read(), {});
+        if (!job) {
+            stream::given_back(dest, 1);
+            continue;
+        }
 #ifdef VICIOUS_DIAGNOSTICS
         leaf_flags(*job, d, reinterpret_cast<uint64_t>(cpu), i);
 #endif
-        if (key) keyed.emplace_back(dest, std::move(*key), job->info.ResultDataMaxSizeInBytes);
-        jobs.push_back(std::move(*job));
+        const auto inputs = read<std::array<uint64_t, 3>>(d + 8);
+        stream::wait(inputs.value_or(std::array<uint64_t, 3>{}), std::move(*job), std::move(copies), std::move(key));
     }
-    record_then(list, std::move(jobs), true, [keyed = std::move(keyed)](const host::HostList& t) mutable {
-        for (auto& [dest, k, bytes] : keyed) cache::built(t, dest, std::move(k), bytes);
-    });
 }
 
 // In place of the DLL's `CopyRaytracingAccelerationStructure(list, dest,
@@ -549,6 +611,8 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
     constexpr uint32_t COMPACT = uint32_t(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
     constexpr uint32_t CLONE = uint32_t(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE);
     add(C_CALL_COPIES);
+    stream::needed(list, source);
+    stream::given_back(dest, 1);
     // `VICIOUS_RT_BUILD_QUEUE`: the copy reads a structure the compute queue
     // may build.
     if (buildq::building(source) || buildq::building(dest)) buildq::reader(list);
@@ -567,6 +631,8 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
     // it), and the bytes the copy needs: the map is not held over the title's
     // arena entries (`placed`).
     std::optional<std::pair<std::optional<uint64_t>, uint64_t>> sized;
+    // A top level's instance array, for its copy's (length, triangles).
+    std::optional<std::pair<uint64_t, uint64_t>> array;
     {
         auto m = map();
         if (auto e = m->find(source); e != m->end()) {
@@ -581,6 +647,11 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
                 }
             }
             sized = std::pair{compact, compact.value_or(from.size)};
+            if (from.top && from.range) {
+                auto d = m->find(dest);
+                if (d == m->end() || !d->second.top || !d->second.range || d->second.range->len < from.range->len)
+                    array = std::pair{from.range->len, from.range->triangles};
+            }
         }
     }
     if (!sized) {
@@ -593,9 +664,13 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
     // At the destination, in its block, when it fits the range the title gave
     // it.
     auto at = placed(dest, size, compact ? "a compaction copy" : "a copy");
-    if (!at) return;
-    Com<ID3D12Resource> block = std::move(at->first);
-    std::shared_ptr<Span> span = std::move(at->second);
+    // (no place there: a range of the layer's own, as a build's)
+    std::shared_ptr<Lease> lease;
+    if (!at) lease = insist("a structure's copy", size, [&] { return Lease::take(size); });
+    std::shared_ptr<Range> room;
+    if (array) room = insist("a top level's instance array", array->first, [&] { return allocate(array->first, array->second, true); });
+    Com<ID3D12Resource> block = at ? std::move(at->first) : lease->resource;
+    std::shared_ptr<Span> span = at ? std::move(at->second) : nullptr;
     const bool done = with_recording(list, [&](const host::HostList& l, void* state) {
         auto m = map();
         auto fe = m->find(source);
@@ -614,6 +689,7 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
         // range of the compacted size) and is not compacted again; a clone
         // keeps the source's flags and compacted size.
         const bool updatable = from.updatable;
+        const uint64_t shape = from.shape;
         bool compactable = false;
         std::optional<PostSlot> compacted;
         std::optional<PostSlot> updated;
@@ -638,19 +714,18 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
         }
         const Com<ID3D12GraphicsCommandList4> l4(raw4);
         Com<ID3D12Resource> resource = std::move(block);
-        const uint64_t gpu = dest;
+        const uint64_t gpu = lease ? lease->gpu : dest;
         // The copy's positions: the destination's own range again where it
         // holds them, else a new one.
         const auto fits = [&](const Structure& s) { return s.range && from_range && s.range->len >= from_range->len; };
         std::shared_ptr<Range> range;
         if (from_range) {
             if (auto d = m->find(dest); d != m->end() && d->second.top == top && fits(d->second)) range = d->second.range;
+            if (!range && room && room->len >= from_range->len) range = room;
             if (!range) range = allocate(from_range->len, from_range->triangles, from_range->array);
         }
         if (top && from_range && !range) {
-            // No room for the instance array: no host structure.
-            gone(*m, dest);
-            return;
+            host::fail("host ray tracing: no room for a top level's instance array in its copy");
         }
         const auto how = compact ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT
                                  : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE;
@@ -680,13 +755,16 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
         l.keep(resource.get());
         keep_span(l, from_span);
         keep_span(l, span);
+        if (lease) l.hold(host::Retired::of(lease));
         Structure s;
         s.resource = std::move(resource);
         s.gpu = gpu;
-        s.size = size;
+        s.size = lease ? lease->len : size;
+        s.lease = lease;
         s.span = span;
         s.top = top;
         s.updatable = updatable;
+        s.shape = shape;
         s.holds = std::move(holds);
         s.range = std::move(range);
         s.ranges = std::move(ranges);
@@ -703,8 +781,7 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
 }
 
 HeaderOr header(uint64_t at) {
-    // The 24 bytes in one read; field by field where that fails (the answer
-    // is then the same as before).
+    // The 24 bytes in one read: all of them are needed.
     struct Raw {
         uint32_t kind, flags, count, layout;
         uint64_t descs;
@@ -714,14 +791,7 @@ HeaderOr header(uint64_t at) {
         if (r->count > 0 && r->layout != 0) return HeaderOr{std::nullopt, Refusal::Layout};
         return HeaderOr{Header{r->kind == 0, r->flags & 0x3F, r->count, r->descs}, Refusal::Unreadable};
     }
-    const std::optional<uint32_t> kind = read<uint32_t>(at);
-    const std::optional<uint32_t> flags = read<uint32_t>(at + 4);
-    const std::optional<uint32_t> count = read<uint32_t>(at + 8);
-    const std::optional<uint32_t> layout = read<uint32_t>(at + 12);
-    const std::optional<uint64_t> descs = read<uint64_t>(at + 16);
-    if (!kind || !flags || !count || !layout || !descs) return HeaderOr{std::nullopt, Refusal::Unreadable};
-    if (*count > 0 && *layout != 0) return HeaderOr{std::nullopt, Refusal::Layout};
-    return HeaderOr{Header{*kind == 0, *flags & 0x3F, *count, *descs}, Refusal::Unreadable};
+    return HeaderOr{std::nullopt, Refusal::Unreadable};
 }
 
 std::optional<uint64_t> component(uint32_t format) {
@@ -782,8 +852,7 @@ uint64_t vertex_bytes(uint32_t format) {
 // `stand_in` here, the others 0.
 DescribedOr describe(uint64_t g, uint64_t stand_in) {
     const auto no = [](Refusal r) { return DescribedOr{std::nullopt, r}; };
-    // The 56 bytes in one read; field by field where that fails (the answer
-    // is then the same as before).
+    // The 56 bytes in one read: all of them are needed.
     struct Raw {
         uint32_t kind, flags;
         uint64_t transform;
@@ -791,61 +860,32 @@ DescribedOr describe(uint64_t g, uint64_t stand_in) {
         uint64_t ib, vb, stride_word;
     };
     static_assert(sizeof(Raw) == 56);
-    std::optional<uint32_t> kind, flags, index_format, vertex_format, indices, vertices;
-    std::optional<uint64_t> transform, ib, vb, stride_word;
-    if (const std::optional<Raw> r = read<Raw>(g)) {
-        kind = r->kind;
-        flags = r->flags;
-        transform = r->transform;
-        index_format = r->index_format;
-        vertex_format = r->vertex_format;
-        indices = r->indices;
-        vertices = r->vertices;
-        ib = r->ib;
-        vb = r->vb;
-        stride_word = r->stride_word;
-    } else {
-        kind = read<uint32_t>(g);
-    }
-    if (!kind) return no(Refusal::Unreadable);
-    if (*kind != 0) return no(Refusal::Procedural);
-    if (!flags) {
-        flags = read<uint32_t>(g + 4);
-        transform = read<uint64_t>(g + 8);
-        index_format = read<uint32_t>(g + 16);
-        vertex_format = read<uint32_t>(g + 20);
-        indices = read<uint32_t>(g + 24);
-        vertices = read<uint32_t>(g + 28);
-        ib = read<uint64_t>(g + 32);
-        vb = read<uint64_t>(g + 40);
-        stride_word = read<uint64_t>(g + 48);
-    }
-    if (!flags || !transform || !index_format || !vertex_format || !indices || !vertices || !ib || !vb ||
-        !stride_word)
-        return no(Refusal::Unreadable);
+    const std::optional<Raw> r = read<Raw>(g);
+    if (!r) return no(Refusal::Unreadable);
+    if (r->kind != 0) return no(Refusal::Procedural);
     // The console's stride is the low 15 bits; bit 15 swaps corners 0 and 2 of
     // a packed index buffer's triangles.
-    const uint64_t stride = *stride_word & 0x7FFF;
-    const bool swap = (*stride_word & 0x8000) != 0;
-    const std::optional<uint64_t> comp = component(*vertex_format);
+    const uint64_t stride = r->stride_word & 0x7FFF;
+    const bool swap = (r->stride_word & 0x8000) != 0;
+    const std::optional<uint64_t> comp = component(r->vertex_format);
     if (!comp) return no(Refusal::VertexFormat);
-    if (*vertices > 0 && stride % *comp != 0) return no(Refusal::Alignment);
+    if (r->vertices > 0 && stride % *comp != 0) return no(Refusal::Alignment);
     // What the build reads: the decoded positions of format 16, else the
     // title's vertices.
-    const DXGI_FORMAT vertex_host = *vertex_format == 16 ? DXGI_FORMAT_R32G32B32_FLOAT : DXGI_FORMAT(*vertex_format);
-    const uint64_t stride_host = *vertex_format == 16 ? 12 : stride;
+    const DXGI_FORMAT vertex_host = r->vertex_format == 16 ? DXGI_FORMAT_R32G32B32_FLOAT : DXGI_FORMAT(r->vertex_format);
+    const uint64_t stride_host = r->vertex_format == 16 ? 12 : stride;
     DXGI_FORMAT index_host = DXGI_FORMAT_UNKNOWN;
-    uint32_t count_host = *indices;
-    switch (*index_format) {
+    uint32_t count_host = r->indices;
+    switch (r->index_format) {
         case 0:
             break;
         case 57:
         case 42:
-            index_host = DXGI_FORMAT(*index_format);
+            index_host = DXGI_FORMAT(r->index_format);
             break;
         case 53:
             index_host = DXGI_FORMAT_R16_UINT;
-            count_host = *indices / 3 * 3;
+            count_host = r->indices / 3 * 3;
             break;
         default:
             return no(Refusal::IndexFormat);
@@ -853,23 +893,23 @@ DescribedOr describe(uint64_t g, uint64_t stand_in) {
     const auto present = [&](bool yes) { return yes ? stand_in : uint64_t(0); };
     Described x;
     x.desc.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-    x.desc.Flags = D3D12_RAYTRACING_GEOMETRY_FLAGS(*flags & 3);
+    x.desc.Flags = D3D12_RAYTRACING_GEOMETRY_FLAGS(r->flags & 3);
     D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC& t = x.desc.Triangles;
-    t.Transform3x4 = present(*transform != 0);
+    t.Transform3x4 = present(r->transform != 0);
     t.IndexFormat = index_host;
     t.VertexFormat = vertex_host;
     t.IndexCount = count_host;
-    t.VertexCount = *vertices;
-    t.IndexBuffer = present(*index_format != 0);
-    t.VertexBuffer.StartAddress = present(*vertices > 0);
+    t.VertexCount = r->vertices;
+    t.IndexBuffer = present(r->index_format != 0);
+    t.VertexBuffer.StartAddress = present(r->vertices > 0);
     t.VertexBuffer.StrideInBytes = stride_host;
-    x.index_format = *index_format;
-    x.vertex_format = *vertex_format;
-    x.transform = *transform;
-    x.indices = *indices;
-    x.vertices = *vertices;
-    x.ib = *ib;
-    x.vb = *vb;
+    x.index_format = r->index_format;
+    x.vertex_format = r->vertex_format;
+    x.transform = r->transform;
+    x.indices = r->indices;
+    x.vertices = r->vertices;
+    x.ib = r->ib;
+    x.vb = r->vb;
     x.stride = stride;
     x.swap = swap;
     return DescribedOr{x, Refusal::Unreadable};
@@ -881,9 +921,9 @@ D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS host_inputs(
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS in{};
     in.Type = top ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL
                   : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-    // (`VICIOUS_RT_FAST_TRACE`, port: at the prebuild and the build alike, so
-    // the sizes the title is told fit the build; unset: the title's.)
-    in.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(vicious_gpu_renderfast_rt_flags(top ? 1 : 0, flags));
+    // (At the prebuild and the build alike, so the sizes the title is told fit
+    // the build.)
+    in.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(build_flags(top, flags));
     in.NumDescs = top ? count : uint32_t(geometries.size());
     in.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
     if (top)
@@ -961,8 +1001,7 @@ std::optional<std::array<uint64_t, 3>> prebuild(uint64_t inputs, uint64_t stream
 
 // Puts the jobs' transforms (Job::transforms) in `l`'s upload memory, 48 bytes
 // each (on 16 bytes, as D3D12 asks), and points their geometries'
-// `Transform3x4` there. Without upload memory the jobs that have transforms are
-// taken out (counted: no buffer) and their structures lose any host structure.
+// `Transform3x4` there.
 // In diagnostics builds the title's bytes are read again when the list is
 // submitted, where the mirror read them before, and compared
 // (`transforms_checked`).
@@ -970,17 +1009,8 @@ void place_transforms(const host::HostList& l, std::vector<Job>& jobs) {
     size_t n = 0;
     for (const Job& j : jobs) n += j.transforms.size();
     if (n == 0) return;
-    const std::optional<std::pair<uint64_t, uint8_t*>> got = l.scratch(48 * uint64_t(n));
-    if (!got) {
-        add(C_NO_MEMORY);
-        auto m = map();
-        std::erase_if(jobs, [&](const Job& j) {
-            if (j.transforms.empty()) return false;
-            gone(*m, j.dest);
-            return true;
-        });
-        return;
-    }
+    const std::optional<std::pair<uint64_t, uint8_t*>> got =
+        insist("the transforms of a build", 48 * uint64_t(n), [&] { return l.scratch(48 * uint64_t(n)); });
     const auto [gpu, data] = *got;
     uint64_t at = 0;
     for (Job& job : jobs) {

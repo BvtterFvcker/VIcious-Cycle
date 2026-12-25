@@ -8,9 +8,6 @@
 //        <tls dir:callbacks | -> <sections> <rva:vsize:offset:fsize ...>
 //   R pe <message> / R err <message>   the parse / the copy failed
 //   M <at:value,...>               the next R is for the file with these bytes changed
-//   T <rva> <len> <count> <blake3> TLS loads rewritten in an executable section
-//                                  (at 0x140000000 + rva, thunks at 0x13fff0000)
-//   K <index> <hex>                the 16 TLS thunks for an index
 //
 // The image's parse is test_pe's to check (cpp/pe): an `R ok` line gives the
 // fields the copy needs, and an `R pe` line has nothing to copy.
@@ -130,7 +127,7 @@ int main(int argc, char** argv) {
     game = home_expanded(game);
 
     std::vector<uint8_t> original, current;
-    std::vector<Section> sections, original_sections;
+    std::vector<Section> sections;
     std::string name;
     bool mutated = false;
     int skipped_pe = 0;
@@ -158,7 +155,6 @@ int main(int argc, char** argv) {
         } else if (w[0] == "R") {
             if (w[1] == "ok") {
                 check_ok(w, current, where, sections);
-                if (!mutated) original_sections = sections;
             } else if (w[1] == "pe") {
                 ++skipped_pe;  // a parse failure: test_pe's
             } else {
@@ -166,28 +162,6 @@ int main(int argc, char** argv) {
                 // fields are unknown here; recorded runs have none.
                 fail(where + ": an R err line, which this test cannot replay");
             }
-        } else if (w[0] == "T") {
-            const uint32_t rva = uint32_t(x(w[1]));
-            const size_t len = size_t(x(w[2]));
-            const Section* s = nullptr;
-            for (const auto& c : original_sections)
-                if (c.rva == rva) s = &c;
-            if (!s || size_t(s->file_offset) + len > original.size()) {
-                fail(name + ": T section " + w[1] + " not found");
-                continue;
-            }
-            std::vector<uint8_t> code(original.begin() + s->file_offset, original.begin() + s->file_offset + len);
-            const size_t count = vicious_loader_tls_patch(code.data(), code.size(), 0x140000000ull + rva, 0x13fff0000ull);
-            ++checked;
-            if (count != std::stoull(w[3]))
-                fail(name + ": T " + w[1] + " patched " + std::to_string(count) + ", old " + w[3]);
-            else if (blake3(code.data(), code.size()) != w[4])
-                fail(name + ": T " + w[1] + " patched bytes differ");
-        } else if (w[0] == "K") {
-            uint8_t code[512];
-            vicious_loader_tls_thunk_code(uint32_t(x(w[1])), code);
-            ++checked;
-            if (hex(code, sizeof code) != w[2]) fail("K " + w[1] + ": thunk bytes differ");
         }
     }
     std::printf("%d results checked, %d parse failures left to test_pe, %d failures\n", checked, skipped_pe, failures);

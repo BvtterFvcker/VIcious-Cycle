@@ -60,7 +60,7 @@ std::unordered_map<std::string, HMODULE>& modules() {
 }
 
 HMODULE module(std::string_view dll) {
-    const std::string key = ascii_lower(dll);
+    const std::string key = core::lower(dll);
     std::lock_guard lock(g_lock);
     if (auto it = modules().find(key); it != modules().end()) return it->second;
     if (key.find('\0') != std::string::npos) return nullptr;
@@ -73,7 +73,7 @@ HMODULE module(std::string_view dll) {
 }  // namespace
 
 bool default_allows(std::string_view dll) {
-    const std::string lower = ascii_lower(dll);
+    const std::string lower = core::lower(dll);
     for (const char* p : kDefaultAllow)
         if (matches(p, lower)) return true;
     return false;
@@ -87,7 +87,7 @@ extern "C" {
 
 int32_t vicious_hle_host_allows(const char* const* patterns, const size_t* lens, size_t count, const char* dll,
                                 size_t dll_len) {
-    const std::string lower = ascii_lower({dll, dll_len});
+    const std::string lower = vicious::core::lower({dll, dll_len});
     if (!patterns) return default_allows(lower) ? 1 : 0;
     for (size_t i = 0; i < count; ++i)
         if (matches({patterns[i], lens[i]}, lower)) return 1;

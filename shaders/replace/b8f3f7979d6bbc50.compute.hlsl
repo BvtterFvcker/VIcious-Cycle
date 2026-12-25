@@ -103,6 +103,7 @@
 //   the console descriptors').
 // - The bounds kept above, for want of a bound in the listing.
 
+#include "upper_product.hlsli"
 cbuffer UserData : register(b0, space0) { uint4 ud[2]; };   // ud[1].x table 0 (dword 4), .y table 1 (dword 5), .z Other(260)
 
 ByteAddressBuffer table_lists : register(t252, space1);
@@ -126,14 +127,11 @@ uint list_word(uint table, uint b) { return table_lists.Load(((table + b) >> 5u)
 // The bytes the raw view at slot e begins before the title's view.
 uint view_shift(uint e) { return view_shifts.Load(min(e, 2097151u) << 2u); }
 
-// n / d and n % d as the console divides (0x50-0xc4): the reciprocal of d scaled (0x50-0x64), one step
-// (0x6c-0x74), the quotient (0x78) and two corrections (0x98-0xc4).
+// n / d and n % d as the console divides (0x50-0xc4): its quotient from the scaled reciprocal of d
+// (0x50-0x78) is the PC's divide, and its two corrections (0x98-0xc4) then change nothing.
 void divide(uint n, uint d, out uint q, out uint r)
 {
-    precise float rd = 1.0f / float(d);
-    precise float rds = 4294966784.0f * rd;
-    uint e = uint(rds);
-    q = uint((uint64_t(n) * uint64_t(e + uint((uint64_t(e) * uint64_t((0u - d) * e)) >> 32ull))) >> 32ull);
+    q = quotient(n, d);
     r = n - q * d;
     if (d <= r) { r -= d; q += 1u; }
     if (d <= r) { r -= d; q += 1u; }

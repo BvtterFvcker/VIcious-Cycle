@@ -24,11 +24,8 @@ namespace {
 
 HostHeap& host_of(const void* host) { return *static_cast<HostHeap*>(const_cast<void*>(host)); }
 
-static_assert(KIND_SHIFT == VICIOUS_GPU_DESCRIPTOR_KIND_SHIFT);
-static_assert(sizeof(vicious_gpu_host_heap_head) == 96);
+static_assert(sizeof(vicious_gpu_host_heap_head) == 72);
 static_assert(sizeof(vicious_gpu_texture_side) == 32);
-static_assert(sizeof(vicious_gpu_descriptor_heap_head) == 56);
-static_assert(sizeof(vicious_gpu_descriptor_record) == 28);
 
 }  // namespace
 
@@ -40,19 +37,19 @@ extern "C" {
 // (vicious_gpu_device_methods): the title calls them straight.
 void vicious_gpu_descriptor_device_methods(const void** table, size_t n) {
     const std::pair<size_t, const void*> slots[] = {
-        {14, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_create_heap, vicious::core::calltimes::Group::Views>)},       // 0x70
+        {14, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_create_heap, vicious::core::calltimes::Group::Views>())},       // 0x70
         {15, reinterpret_cast<const void*>(&descriptor_increment_size)},    // 0x78
-        {17, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_create_cbv, vicious::core::calltimes::Group::Views>)},        // 0x88
-        {18, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_create_srv, vicious::core::calltimes::Group::Views>)},        // 0x90
-        {19, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_create_uav, vicious::core::calltimes::Group::Views>)},        // 0x98
-        {20, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_create_rtv, vicious::core::calltimes::Group::Views>)},        // 0xa0
-        {21, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_create_dsv, vicious::core::calltimes::Group::Views>)},        // 0xa8
-        {22, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_create_sampler, vicious::core::calltimes::Group::Views>)},    // 0xb0
-        {23, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_copy, vicious::core::calltimes::Group::Views>)},              // 0xb8
-        {24, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_copy_simple, vicious::core::calltimes::Group::Views>)},       // 0xc0
-        {61, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_create_sampler_x, vicious::core::calltimes::Group::Views>)},  // 0x1e8
-        {70, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_create_placed_srv, vicious::core::calltimes::Group::Views>)}, // 0x230
-        {71, reinterpret_cast<const void*>(vicious::core::calltimes::timed<&descriptor_create_placed_uav, vicious::core::calltimes::Group::Views>)}, // 0x238
+        {17, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_create_cbv, vicious::core::calltimes::Group::Views>())},        // 0x88
+        {18, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_create_srv, vicious::core::calltimes::Group::Views>())},        // 0x90
+        {19, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_create_uav, vicious::core::calltimes::Group::Views>())},        // 0x98
+        {20, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_create_rtv, vicious::core::calltimes::Group::Views>())},        // 0xa0
+        {21, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_create_dsv, vicious::core::calltimes::Group::Views>())},        // 0xa8
+        {22, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_create_sampler, vicious::core::calltimes::Group::Views>())},    // 0xb0
+        {23, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_copy, vicious::core::calltimes::Group::Views>())},              // 0xb8
+        {24, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_copy_simple, vicious::core::calltimes::Group::Views>())},       // 0xc0
+        {61, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_create_sampler_x, vicious::core::calltimes::Group::Views>())},  // 0x1e8
+        {70, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_create_placed_srv, vicious::core::calltimes::Group::Views>())}, // 0x230
+        {71, reinterpret_cast<const void*>(vicious::core::calltimes::method<&descriptor_create_placed_uav, vicious::core::calltimes::Group::Views>())}, // 0x238
     };
     for (const auto& [at, f] : slots)
         if (at < n) table[at] = f;
@@ -60,7 +57,7 @@ void vicious_gpu_descriptor_device_methods(const void** table, size_t n) {
 
 // ---- the title's heaps and records ----
 
-void vicious_gpu_descriptor_remake(uint64_t handle, uint32_t by) { descriptor_remake(handle, By(by)); }
+void vicious_gpu_descriptor_remake(uint64_t handle) { descriptor_remake(handle, By::Write); }
 
 int32_t vicious_gpu_descriptor_structure_view_at(uint64_t handle, uint64_t* out) {
     auto at = descriptor_structure_view_at(handle);
@@ -70,8 +67,6 @@ int32_t vicious_gpu_descriptor_structure_view_at(uint64_t handle, uint64_t* out)
 }
 
 void vicious_gpu_descriptor_view_slot_freeing(uint64_t handle) { descriptor_view_slot_freeing(handle); }
-
-void vicious_gpu_descriptor_view_slot_freed(uint64_t handle) { descriptor_view_slot_freed(handle); }
 
 #ifdef VICIOUS_DIAGNOSTICS
 void vicious_gpu_descriptor_makings_line(void) { descriptor_makings_line(); }
@@ -84,17 +79,6 @@ void vicious_gpu_descriptor_views_kept(uint64_t out[8]) {
 
 // ---- the host heaps ----
 
-int32_t vicious_gpu_host_dynamic(const void* host, uint32_t n, uint32_t* out) {
-    auto first = host_of(host).take_dynamic(n);
-    if (!first) return 0;
-    *out = *first;
-    return 1;
-}
-
-#ifdef VICIOUS_DIAGNOSTICS
-
-#endif
-
 // ---- the host views ----
 
 int32_t vicious_gpu_host_placed_texture(const vicious_gpu_descriptor_view* view, vicious_gpu_descriptor_view* out) {
@@ -104,14 +88,14 @@ int32_t vicious_gpu_host_placed_texture(const vicious_gpu_descriptor_view* view,
     return 1;
 }
 
-#ifdef VICIOUS_DIAGNOSTICS
-#endif
-
 // ---- names the other modules call ----
 
 // byaddress: the dynamic slots and raw views of a host heap.
 int32_t vicious_gpu_heap_dynamic(const void* heap, uint32_t n, uint32_t* base) {
-    return vicious_gpu_host_dynamic(heap, n, base);
+    const auto first = host_of(heap).take_dynamic(n);
+    if (!first) return 0;
+    *base = *first;
+    return 1;
 }
 
 void vicious_gpu_heap_null_raw_uav_at(const void* heap, uint32_t slot) { host_of(heap).null_raw_uav_at(slot); }
@@ -124,11 +108,12 @@ void vicious_gpu_heap_raw_uav_at(const void* heap, uint32_t slot, void* buffer, 
 // The copies, the pieces, buffer objects and the texture events: what lies at
 // an address changed or left.
 void vicious_gpu_stage_changed(uint64_t start, uint64_t end) { stage_changed(start, end); }
+void vicious_gpu_stage_texture_changed(uint64_t start, uint64_t end) { stage_texture_changed(start, end); }
 
 void vicious_gpu_stage_left(uint64_t start, uint64_t end) { stage_left(start, end); }
 
-// The resource module's.
-void vicious_gpu_resource_stage_changed(uint64_t start, uint64_t end) { stage_changed(start, end); }
+// The resource module's: the texture object at an address.
+void vicious_gpu_resource_stage_changed(uint64_t start, uint64_t end) { stage_texture_changed(start, end); }
 
 void vicious_gpu_resource_descriptor_forget(size_t resource) { descriptor_forget(resource); }
 

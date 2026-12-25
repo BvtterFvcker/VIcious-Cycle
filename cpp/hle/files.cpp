@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -157,9 +158,78 @@ std::wstring widen(const char* mode) {
 
 #define HOST(dll, name, type) host<type>(dll, name)
 
+// ---- the package is read only ----
+
+// The drive the title's own files are on (run.cpp mounts them there). On the
+// console nothing of it can be changed, so here a call that would create,
+// write, delete, move or mark something on it is refused with the console's
+// error (VICIOUS_PACKAGE_READ_ONLY=0 lets it through).
+constexpr wchar_t kPackageDrive = L'G';
+
+bool package_kept() {
+    static const bool on = [] {
+        const auto v = env_trimmed("VICIOUS_PACKAGE_READ_ONLY");
+        return !(v && (*v == "0" || *v == "off"));
+    }();
+    return on;
+}
+
+// Whether a title path (wide or narrow) is on the package's drive.
+template <class C>
+bool on_package(const C* p) {
+    if (!p) return false;
+    if (p[0] == C('\\') && p[1] == C('\\') && p[2] == C('?') && p[3] == C('\\')) p += 4;
+    return (p[0] == C(kPackageDrive) || p[0] == C(kPackageDrive - L'A' + L'a')) && p[1] == C(':');
+}
+
+// Whether the call `what`, which would change `path`, is refused; the last
+// error is set then.
+template <class C>
+bool refused(const C* path, const char* what) {
+    if (!on_package(path) || !package_kept()) return false;
+    static std::atomic<uint64_t> times{0};
+    const uint64_t n = times.fetch_add(1, std::memory_order_relaxed) + 1;
+    if ((n & (n - 1)) == 0) {
+        std::string text;
+        if constexpr (sizeof(C) == 1) text = path;
+        else text = utf8(std::wstring_view(path));
+        log(Level::Warn, kTarget,
+            std::string("the title's own folder cannot be changed, as on the console (VICIOUS_PACKAGE_READ_ONLY): ") + what +
+                " refused count=" + std::to_string(n) + " path=" + as_quoted(text));
+    }
+    SetLastError(ERROR_ACCESS_DENIED);
+    return true;
+}
+
+// The same for a call of the C runtime, whose error is its errno.
+template <class C>
+bool crt_refused(const C* path, const char* what) {
+    if (!refused(path, what)) return false;
+    using F = int*(__cdecl*)();
+    static const F f = HOST("ucrtbase.dll", "_errno", F);
+    *f() = EACCES;
+    return true;
+}
+
+// Whether opening with this access and disposition may change the file.
+bool opens_to_change(DWORD access, DWORD disposition, DWORD flags) {
+    constexpr DWORD change = GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES |
+                             FILE_WRITE_EA | DELETE | WRITE_DAC | WRITE_OWNER;
+    return (access & change) != 0 || disposition == CREATE_NEW || disposition == CREATE_ALWAYS ||
+           disposition == TRUNCATE_EXISTING || (flags & FILE_FLAG_DELETE_ON_CLOSE) != 0;
+}
+
+// Whether a C mode string ("w", "a", "r+b") writes.
+template <class C>
+bool mode_changes(const C* mode) {
+    for (; mode && *mode && *mode != C(','); ++mode)
+        if (*mode == C('w') || *mode == C('a') || *mode == C('+')) return true;
+    return false;
+}
+
 // ---- kernel32 and its file API sets ----
 
-// VICIOUS_BUFFERED_OPENS (default on; 0 off): a title open that only reads
+// A title open that only reads
 // loses FILE_FLAG_NO_BUFFERING, so its reads go through the Windows file
 // cache (a second read of the same bytes, and the pieces the read warm read
 // ahead, come from memory; buffered reads need no sector alignment either).
@@ -167,37 +237,39 @@ std::wstring widen(const char* mode) {
 constexpr DWORD kWrites = GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA;
 std::atomic<uint64_t> g_buffered{0};
 
-bool buffered_on() {
-    static const bool on = [] {
-        const auto v = env_trimmed("VICIOUS_BUFFERED_OPENS");
-        return !(v && (*v == "0" || *v == "off"));
-    }();
-    return on;
-}
-
 DWORD buffered(DWORD access, DWORD flags) {
-    if (!(flags & FILE_FLAG_NO_BUFFERING) || (access & kWrites) || !buffered_on()) return flags;
+    if (!(flags & FILE_FLAG_NO_BUFFERING) || (access & kWrites)) return flags;
     if (g_buffered.fetch_add(1, std::memory_order_relaxed) == 0)
         log(Level::Info, kTarget,
-            "files: the title's first open for reading with no buffering, opened buffered (through the file cache; "
-            "VICIOUS_BUFFERED_OPENS=0 keeps the flag)");
+            "files: the title's first open for reading with no buffering, opened buffered (through the file cache)");
     return flags & ~DWORD(FILE_FLAG_NO_BUFFERING);
+}
+
+// The share mode of an open: one that only reads a file of the package also
+// lets another program keep it open for writing (a virus scanner or a
+// download client that holds it would fail the open otherwise).
+template <class C>
+DWORD shared(const C* path, DWORD access, DWORD share, DWORD disposition) {
+    return !(access & kWrites) && disposition == OPEN_EXISTING && on_package(path) ? share | FILE_SHARE_WRITE : share;
 }
 
 Handle WINAPI create_file_w(const wchar_t* path, DWORD access, DWORD share, void* security, DWORD disposition,
                             DWORD flags, Handle tmpl) {
     using F = Handle(WINAPI*)(const wchar_t*, DWORD, DWORD, void*, DWORD, DWORD, Handle);
     static const F f = HOST("kernel32.dll", "CreateFileW", F);
+    if (opens_to_change(access, disposition, flags) && refused(path, "CreateFileW")) return INVALID_HANDLE_VALUE;
     const Wide p = wide(path);
-    return f(p.ptr(), access, share, security, disposition, buffered(access, flags), tmpl);
+    return f(p.ptr(), access, shared(path, access, share, disposition), security, disposition, buffered(access, flags), tmpl);
 }
 
 Handle WINAPI create_file_a(const char* path, DWORD access, DWORD share, void* security, DWORD disposition,
                             DWORD flags, Handle tmpl) {
+    if (opens_to_change(access, disposition, flags) && refused(path, "CreateFileA")) return INVALID_HANDLE_VALUE;
     if (const auto p = narrow_path(path)) {
         using F = Handle(WINAPI*)(const wchar_t*, DWORD, DWORD, void*, DWORD, DWORD, Handle);
         static const F f = HOST("kernel32.dll", "CreateFileW", F);
-        return f(p->c_str(), access, share, security, disposition, buffered(access, flags), tmpl);
+        return f(p->c_str(), access, shared(path, access, share, disposition), security, disposition,
+                 buffered(access, flags), tmpl);
     }
     using F = Handle(WINAPI*)(const char*, DWORD, DWORD, void*, DWORD, DWORD, Handle);
     static const F f = HOST("kernel32.dll", "CreateFileA", F);
@@ -210,6 +282,9 @@ Handle WINAPI create_file2(const wchar_t* path, DWORD access, DWORD share, DWORD
     static const F f = HOST("kernel32.dll", "CreateFile2", F);
     const Wide p = wide(path);
     auto* given = static_cast<CREATEFILE2_EXTENDED_PARAMETERS*>(params);
+    const DWORD asked = given && given->dwSize >= sizeof(CREATEFILE2_EXTENDED_PARAMETERS) ? given->dwFileFlags : 0;
+    if (opens_to_change(access, disposition, asked) && refused(path, "CreateFile2")) return INVALID_HANDLE_VALUE;
+    share = shared(path, access, share, disposition);
     if (given && given->dwSize >= sizeof(CREATEFILE2_EXTENDED_PARAMETERS)) {
         const DWORD flags = buffered(access, given->dwFileFlags);
         if (flags != given->dwFileFlags) {
@@ -243,6 +318,16 @@ R WINAPI narrow_call(const char* path, A... rest) {
     return f(path, rest...);
 }
 
+// The same for calls that change what the path names.
+template <const char* Name, class... A>
+BOOL WINAPI wide_change(const wchar_t* path, A... rest) {
+    return refused(path, Name) ? FALSE : wide_call<BOOL, Name, A...>(path, rest...);
+}
+template <const char* NameA, const char* NameW, class... A>
+BOOL WINAPI narrow_change(const char* path, A... rest) {
+    return refused(path, NameA) ? FALSE : narrow_call<BOOL, NameA, NameW, A...>(path, rest...);
+}
+
 constexpr char kDeleteFileA[] = "DeleteFileA";
 constexpr char kDeleteFileW[] = "DeleteFileW";
 constexpr char kRemoveDirectoryW[] = "RemoveDirectoryW";
@@ -256,6 +341,15 @@ constexpr char kFindFirstFileW[] = "FindFirstFileW";
 constexpr char kFindFirstFileExW[] = "FindFirstFileExW";
 constexpr char kSetCurrentDirectoryA[] = "SetCurrentDirectoryA";
 constexpr char kSetCurrentDirectoryW[] = "SetCurrentDirectoryW";
+
+// A folder that is there already answers so, on the package's drive too.
+BOOL WINAPI create_directory_w(const wchar_t* path, void* security) {
+    if (on_package(path) && package_kept()) {
+        const Wide p = wide(path);
+        if (GetFileAttributesW(p.ptr()) == INVALID_FILE_ATTRIBUTES && refused(path, "CreateDirectoryW")) return FALSE;
+    }
+    return wide_call<BOOL, kCreateDirectoryW, void*>(path, security);
+}
 
 // Wants a volume root: a virtual drive answers for the host volume its folder
 // is on.
@@ -272,6 +366,7 @@ BOOL WINAPI get_disk_free_space_w(const wchar_t* root, DWORD* sectors_per_cluste
 BOOL WINAPI move_file_ex_w(const wchar_t* from, const wchar_t* to, DWORD flags) {
     using F = BOOL(WINAPI*)(const wchar_t*, const wchar_t*, DWORD);
     static const F f = HOST("kernel32.dll", "MoveFileExW", F);
+    if (refused(from, "MoveFileExW") || refused(to, "MoveFileExW")) return FALSE;
     const Wide a = wide(from), b = wide(to);
     return f(a.ptr(), b.ptr(), flags);
 }
@@ -310,7 +405,25 @@ constexpr char kWremove[] = "_wremove";
 constexpr char kWchmod[] = "_wchmod";
 constexpr char kWutime64[] = "_wutime64";
 
+File __cdecl wfopen(const wchar_t* path, const wchar_t* mode) {
+    if (mode_changes(mode) && crt_refused(path, kWfopen)) return nullptr;
+    return crt_wide<File, kWfopen, const wchar_t*>(path, mode);
+}
+
+File __cdecl wfsopen(const wchar_t* path, const wchar_t* mode, int share) {
+    if (mode_changes(mode) && crt_refused(path, kWfsopen)) return nullptr;
+    return crt_wide<File, kWfsopen, const wchar_t*, int>(path, mode, share);
+}
+
+int __cdecl remove_narrow(const char* path) {
+    return crt_refused(path, kRemove) ? -1 : crt_narrow<int, kRemove, kWremove>(path);
+}
+
 int __cdecl wfopen_s(File* out, const wchar_t* path, const wchar_t* mode) {
+    if (out && mode_changes(mode) && crt_refused(path, "_wfopen_s")) {
+        *out = nullptr;
+        return EACCES;
+    }
     using F = int(__cdecl*)(File*, const wchar_t*, const wchar_t*);
     static const F f = HOST("ucrtbase.dll", "_wfopen_s", F);
     const Wide p = wide(path);
@@ -318,6 +431,7 @@ int __cdecl wfopen_s(File* out, const wchar_t* path, const wchar_t* mode) {
 }
 
 File __cdecl fopen_narrow(const char* path, const char* mode) {
+    if (mode_changes(mode) && crt_refused(path, "fopen")) return nullptr;
     if (const auto p = narrow_path(path)) {
         using F = File(__cdecl*)(const wchar_t*, const wchar_t*);
         static const F f = HOST("ucrtbase.dll", "_wfopen", F);
@@ -329,6 +443,10 @@ File __cdecl fopen_narrow(const char* path, const char* mode) {
 }
 
 int __cdecl fopen_s_narrow(File* out, const char* path, const char* mode) {
+    if (out && mode_changes(mode) && crt_refused(path, "fopen_s")) {
+        *out = nullptr;
+        return EACCES;
+    }
     if (const auto p = narrow_path(path)) {
         using F = int(__cdecl*)(File*, const wchar_t*, const wchar_t*);
         static const F f = HOST("ucrtbase.dll", "_wfopen_s", F);
@@ -444,7 +562,11 @@ size_t __cdecl fread_beside(uint8_t* buffer, size_t size, size_t count, File str
 constexpr char kFiopen[] = "?_Fiopen@std@@YAPEAU_iobuf@@PEBDHH@Z";
 constexpr char kFiopenWide[] = "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z";
 
+// The stream's out, app and trunc bits.
+constexpr int kStreamWrites = 2 | 8 | 16;
+
 File __cdecl fiopen_wide(const wchar_t* path, int mode, int protection) {
+    if ((mode & kStreamWrites) != 0 && crt_refused(path, "a file stream's open")) return nullptr;
     using F = File(__cdecl*)(const wchar_t*, int, int);
     static const F f = HOST("msvcp140.dll", kFiopenWide, F);
     const Wide p = wide(path);
@@ -452,6 +574,7 @@ File __cdecl fiopen_wide(const wchar_t* path, int mode, int protection) {
 }
 
 File __cdecl fiopen(const char* path, int mode, int protection) {
+    if ((mode & kStreamWrites) != 0 && crt_refused(path, "a file stream's open")) return nullptr;
     if (const auto p = narrow_path(path)) {
         using F = File(__cdecl*)(const wchar_t*, int, int);
         static const F f = HOST("msvcp140.dll", kFiopenWide, F);
@@ -539,12 +662,12 @@ const Module& module() {
             exported("CreateFileW", ct::timed<&create_file_w, ct::Group::Files>),
             exported("CreateFileA", ct::timed<&create_file_a, ct::Group::Files>),
             exported("CreateFile2", ct::timed<&create_file2, ct::Group::Files>),
-            exported("DeleteFileA", narrow_call<BOOL, kDeleteFileA, kDeleteFileW>),
-            exported("DeleteFileW", wide_call<BOOL, kDeleteFileW>),
-            exported("RemoveDirectoryW", wide_call<BOOL, kRemoveDirectoryW>),
-            exported("SetFileAttributesW", wide_call<BOOL, kSetFileAttributesW, DWORD>),
+            exported("DeleteFileA", narrow_change<kDeleteFileA, kDeleteFileW>),
+            exported("DeleteFileW", wide_change<kDeleteFileW>),
+            exported("RemoveDirectoryW", wide_change<kRemoveDirectoryW>),
+            exported("SetFileAttributesW", wide_change<kSetFileAttributesW, DWORD>),
             exported("GetFileAttributesA", narrow_call<DWORD, kGetFileAttributesA, kGetFileAttributesW>),
-            exported("CreateDirectoryW", wide_call<BOOL, kCreateDirectoryW, void*>),
+            exported("CreateDirectoryW", create_directory_w),
             exported("GetFileAttributesW", wide_call<DWORD, kGetFileAttributesW>),
             exported("GetFileAttributesExW", wide_call<BOOL, kGetFileAttributesExW, int, void*>),
             exported("GetDiskFreeSpaceExW", wide_call<BOOL, kGetDiskFreeSpaceExW, uint64_t*, uint64_t*, uint64_t*>),
@@ -553,16 +676,16 @@ const Module& module() {
             exported("FindFirstFileExW", wide_call<HANDLE, kFindFirstFileExW, int, void*, int, void*, DWORD>),
             exported("MoveFileExW", move_file_ex_w),
             exported("SetCurrentDirectoryA", narrow_call<BOOL, kSetCurrentDirectoryA, kSetCurrentDirectoryW>),
-            exported("_wfopen", ct::timed<&crt_wide<File, kWfopen, const wchar_t*>, ct::Group::Files>),
+            exported("_wfopen", ct::timed<&wfopen, ct::Group::Files>),
             exported("_wfopen_s", ct::timed<&wfopen_s, ct::Group::Files>),
-            exported("_wfsopen", ct::timed<&crt_wide<File, kWfsopen, const wchar_t*, int>, ct::Group::Files>),
+            exported("_wfsopen", ct::timed<&wfsopen, ct::Group::Files>),
             exported("fopen", ct::timed<&fopen_narrow, ct::Group::Files>),
             exported("fopen_s", ct::timed<&fopen_s_narrow, ct::Group::Files>),
             exported("_open", ct::timed<&crt_narrow<int, kOpen, kWopen, int, int>, ct::Group::Files>),
             exported("_wopen", ct::timed<&crt_wide<int, kWopen, int, int>, ct::Group::Files>),
             exported("_wstat64", crt_wide<int, kWstat64, void*>),
             exported("_stat64i32", crt_narrow<int, kStat64i32, kWstat64i32, void*>),
-            exported("remove", crt_narrow<int, kRemove, kWremove>),
+            exported("remove", remove_narrow),
             exported("_wchmod", crt_wide<int, kWchmod, int>),
             exported("_wutime64", crt_wide<int, kWutime64, void*>),
             exported(kFiopen, ct::timed<&fiopen, ct::Group::Files>),

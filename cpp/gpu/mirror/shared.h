@@ -20,7 +20,6 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
-#include <source_location>
 #include <span>
 #include <string>
 #include <string_view>
@@ -31,6 +30,7 @@
 #include "bridge/gpumem.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gpupresent.h"
+#include "bridge/gpuqueue.h"
 #include "bridge/gpustall.h"
 #include "bridge/simd.h"
 #include "core/calltimes.h"
@@ -55,9 +55,7 @@ constexpr size_t WATCH_PAGE = 64 << 10;
 constexpr size_t WATCH_MANY_VIEWS = 64;
 // A large piece (pieces.cpp's sections; memory's by-address sections).
 constexpr uint64_t PIECES_LARGE = uint64_t(256) << 20;
-// viewhold's sub-holds (NS_SUB) and hoststall's role of the ahead worker
-// (C_AHEAD_WORKER).
-constexpr size_t VIEWHOLD_SUBS = 8;
+// hoststall's role of the ahead worker (C_AHEAD_WORKER).
 constexpr uint8_t HOSTSTALL_AHEAD_WORKER = 7;
 
 // How a copy or fill step's first read of title memory went (safecopy.cpp
@@ -82,6 +80,60 @@ inline uint64_t frame_current() {
     return std::atomic_ref<uint64_t>(vicious_gpu_frame_count).load(std::memory_order_relaxed);
 }
 inline void on_exit(void (*f)()) { vicious_gpu_on_exit(f); }
+
+// Where the title, the submit thread and the card are, read at once.
+struct Progress {
+    uint64_t frame = 0;                // frames the title's submit thread has begun
+    uint64_t finished = 0;             // submissions the card has finished
+    uint64_t run = 0, handed = 0;      // queue calls the submit thread has run, was handed
+    uint64_t started = 0;              // submissions started
+
+    // (each read no sooner than what it is compared with, so that a wait can
+    // only come out longer than it must)
+    static Progress now() {
+        Progress p;
+        p.frame = frame_current();
+        p.finished = vicious_gpu_finished();
+        uint64_t handed[2];
+        vicious_gpu_queue_handed(handed);
+        p.run = handed[0];
+        p.handed = handed[1];
+        p.started = vicious_gpu_started();
+        return p;
+    }
+};
+
+// Whether every list that can name a thing let go in frame `frame` has run:
+// FRAMES frames begun since (the title has handed all of them over), those
+// calls run by the submit thread, and the submissions started by then
+// finished by the card.
+class LastUse {
+public:
+    static constexpr uint64_t FRAMES = 3;
+
+    explicit LastUse(uint64_t frame) : frame_(frame) {}
+    uint64_t frame() const { return frame_; }
+
+    bool over(const Progress& p) {
+        if (step_ == Step::Frames) {
+            if (p.frame < frame_ + FRAMES) return false;
+            mark_ = p.handed;
+            step_ = Step::Handed;
+        }
+        if (step_ == Step::Handed) {
+            if (p.run < mark_) return false;
+            mark_ = p.started;
+            step_ = Step::Card;
+        }
+        return p.finished >= mark_;
+    }
+
+private:
+    enum class Step : uint8_t { Frames, Handed, Card };
+    uint64_t frame_;
+    uint64_t mark_ = 0;
+    Step step_ = Step::Frames;
+};
 
 // A text a call writes through a sink, as a string.
 template <typename F>
@@ -175,7 +227,7 @@ constexpr uint32_t VQ_TITLE = 0, VQ_WATCH_IS_VIEW = 1, VQ_WATCH_UNCOMMITTED_END 
 
 class VqTimer {
 public:
-    explicit VqTimer(uint32_t site) : site_(site), began_(vicious_gpu_split_vq_begin(site)) {}
+    explicit VqTimer(uint32_t site) : site_(site), began_(vicious_gpu_split_vq_begin()) {}
     ~VqTimer() {
         if (began_) vicious_gpu_split_vq_end(site_, began_, 0, 0);
     }
@@ -186,49 +238,6 @@ private:
     uint32_t site_;
     uint64_t began_;
 };
-
-// ---- view holds (viewhold.cpp Sub, in its order) ----
-
-enum class ViewHold : uint32_t {
-    TableRead = 0,
-    TableWrite = 1,
-    Create = 2,
-    Card = 3,
-    UploadAlloc = 4,
-    Copy = 5,
-    WindowsLock = 6,
-    FedLock = 7,
-};
-
-class ViewHoldSub {
-public:
-    explicit ViewHoldSub(ViewHold sub)
-        : sub_(uint32_t(sub)), began_(vicious_gpu_viewhold_sub_begin(sub_, &cycles_)) {}
-    ~ViewHoldSub() {
-        if (began_) vicious_gpu_viewhold_sub_end(sub_, began_, cycles_);
-    }
-    ViewHoldSub(const ViewHoldSub&) = delete;
-    ViewHoldSub& operator=(const ViewHoldSub&) = delete;
-
-private:
-    uint32_t sub_;
-    uint64_t cycles_ = 0;
-    uint64_t began_;
-};
-
-// ---- bytes over the bus (VICIOUS_BUS_ACCOUNT, busacct.cpp) ----
-
-inline bool busacct_on() {
-    static const bool on = vicious_gpu_busacct_on() != 0;
-    return on;
-}
-// busacct's D_READBACK and D_MAPPED_READ.
-inline void busacct_read_back(uint64_t bytes) {
-    if (busacct_on()) vicious_gpu_busacct_add(16, bytes);
-}
-inline void busacct_mapped_read(uint64_t bytes) {
-    if (busacct_on()) vicious_gpu_busacct_add(17, bytes);
-}
 
 // ---- askwhy (diagnostics: why copies are asked for) ----
 
@@ -279,16 +288,15 @@ enum class CopyStat : uint32_t {
     MoveUs, Unmapped, Watches, WatchUs, Checked, Unchanged, Fallbacks, GuardFaults, Frames, RecordCalls, RecordNs,
     PipelineWaitUs, DynamicAsked, DynamicRefused, DynamicNs, NoteNs, GpuWrites, SnapshotUs, BackCompared, SparseUs,
     GuardUs, WholeBytes, BackSubmissions, PaceWaits, PaceUs, UntilRecordUs, UntilSubmitUs, TailUs, ResetNs,
-    BackScanUs, BackDiffer, BackSyncUs, Forced, GpuWritesLeftOut, GpuWritesLeftOutBytes, WaitChecks, WaitCheckNs,
+    BackScanUs, BackDiffer, BackSyncUs, GpuWritesLeftOut, GpuWritesLeftOutBytes, WaitChecks, WaitCheckNs,
     HostLists, HostListNs, HostListsNotRun, HostListsOver, PartsTogether, WholeUs, CardUnder2, Card2To8, Card8To32,
     CardOver32, CardUnder2Us, Card2To8Us, Card8To32Us, CardOver32Us, NothingBack, NothingBackUs, WaitsForGroups,
     WaitsForBuffers, IndirectBounded, TimedGroups, TimedOutsideUs, TimedOutsideFirstUs, UntimedCommands,
 };
-constexpr size_t COPY_STATS = 71;
+constexpr size_t COPY_STATS = 70;
 static_assert(size_t(CopyStat::UntimedCommands) + 1 == COPY_STATS);
 
 void copystat_add(CopyStat c, uint64_t n);
-uint64_t copystat_count(CopyStat c);
 void copystat_whole(size_t src, size_t len, uint64_t us);
 
 // ---- vmcalls (the memory-map calls the mirror makes, timed by kind and phase) ----
@@ -347,27 +355,6 @@ private:
     uint64_t started = 0;
 };
 
-// ---- titlewatch (who writes title memory, for VICIOUS_TITLE_WRITES) ----
-
-enum class TitleSite : uint8_t {
-    ReadbackLanding = 0,
-    ReadbackRanged,
-    ShaderPutBack,
-    TitleCopy,
-    BottomOfPipe,
-    Descriptor,
-    MapReturn,
-    StructOut,
-    StorageRead,
-    FileRead,
-};
-
-bool titlewatch_on();
-void titlewatch_note(TitleSite site, size_t at, size_t len,
-                     std::source_location where = std::source_location::current());
-void titlewatch_record_from(TitleSite site, size_t at, size_t len, std::string_view file, uint32_t line);
-void titlewatch_frame();
-
 // ---- writers (who wrote a watched page: the title's chains) ----
 
 bool writers_observing();
@@ -387,6 +374,8 @@ uint8_t safecopy_step_how();
 void safecopy_step_read(uint8_t how);
 bool safecopy_copy_known(const uint8_t* src, uint8_t* dst, size_t len);
 bool safecopy_read(const uint8_t* src, uint8_t* dst, size_t len);
+// The kernel read the range whole: no block of it is noted as missing.
+void safecopy_there(const uint8_t* src, size_t len);
 void safecopy_count_step(size_t from, uint8_t how, size_t len);
 void safecopy_steps_line(double frames);
 
@@ -429,6 +418,10 @@ std::vector<std::pair<size_t, size_t>> regions_wc_heap_parts(size_t from, size_t
 bool regions_in_coherent(size_t at, size_t len);
 bool regions_in_committed_heap(size_t at, size_t len);
 bool regions_owned(size_t at, size_t len);
+// How much of the bytes the GPU owns, in one look: regions_owned is `All`,
+// regions_touches_owned all but `None`.
+enum class Owned : uint8_t { None, Some, All };
+Owned regions_owned_of(size_t at, size_t len);
 bool regions_touches_taken(size_t at, size_t len);
 bool regions_in_taken(size_t at, size_t len);
 std::vector<size_t> regions_taken_meeting(size_t at, size_t len);
@@ -463,6 +456,8 @@ class WatchWriting;
 
 void watch_ask_ahead(std::span<const Range> ranges);
 void watch_ask_ahead_done();
+// Whether a submission's one asking stands: the ask ahead would do nothing then.
+bool watch_kept();
 void watch_ask_once(std::span<const Range> ranges);
 void watch_ask_once_end();
 void watch_wrote(size_t at, size_t len);
@@ -474,7 +469,7 @@ void watch_opening(std::span<const Range> ranges);
 WatchWriting watch_writing(size_t at, size_t len);
 void watch_write_told(size_t at, size_t len);
 void watch_our_write_raw(size_t at, size_t len, void (*write)(void*), void* ctx);
-void watch_kernel_write_begins(size_t at, size_t len, std::string_view file, uint32_t line);
+void watch_kernel_write_begins(size_t at, size_t len);
 void watch_kernel_wrote(size_t at, size_t len);
 void watch_view_short(uint32_t why, size_t n);
 void watch_view_call(bool map, size_t pages, size_t alive);
@@ -586,7 +581,10 @@ void watch_our_write(size_t at, size_t len, F&& write) {
 bool read_title(const uint8_t* src, uint8_t* dst, size_t len);
 bool read_into(const uint8_t* src, uint8_t* dst, size_t len, std::string_view file, uint32_t line);
 void copy_mapped(uint8_t* dst, const uint8_t* src, size_t len, bool title_dst, std::string_view file, uint32_t line);
-void write_mapped(uint8_t* dst, const uint8_t* src, size_t len);
+// What could not be written, as (title address, bytes) in order, goes into
+// `left`.
+void write_mapped(uint8_t* dst, const uint8_t* src, size_t len,
+                  std::vector<std::pair<size_t, size_t>>* left = nullptr);
 
 // ---- heapfeed (the descriptor heap's feed) ----
 

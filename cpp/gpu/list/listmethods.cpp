@@ -339,6 +339,7 @@ void __stdcall sync_wait(const void* self, uint32_t flags, uint32_t control, uin
         commands::barriers_sync_seen(h->view(), false, flags, control, "a global barrier ALL>ALL access COMMON>COMMON");
 #endif
         commands::barriers_sync_wait(h->view());
+        vicious_gpu_hostlist_six_forget(h->view().host);
 #ifdef VICIOUS_DIAGNOSTICS
         commands::barriers_title_ordered_indirect(h->view());
 #endif
@@ -425,6 +426,23 @@ void __stdcall dispatch_x(const void* self, uint32_t x, uint32_t y, uint32_t z, 
     state_dispatch_x(self, x, y, z, (flags & USE_THREAD_DIMENSIONS) != 0);
 }
 
+// Where the title called from, the nearest first: the return addresses
+// outside this program.
+__declspec(noinline) std::string called_from() {
+    void* frames[24];
+    const USHORT n = RtlCaptureStackBackTrace(1, ULONG(std::size(frames)), frames, nullptr);
+    HMODULE ours = GetModuleHandleW(nullptr);
+    std::string out;
+    for (USHORT i = 0; i < n; i++) {
+        HMODULE module = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCWSTR>(frames[i]), &module);
+        if (module == ours) continue;
+        std::format_to(std::back_inserter(out), "{}{:#x}", out.empty() ? "" : " < ", reinterpret_cast<uintptr_t>(frames[i]));
+    }
+    return out;
+}
+
 // `ExecuteIndirect(signature, max count, arguments, offset, count buffer,
 // offset)`. The title's signatures (title+0x2479466) hold one argument each:
 // draw (stride 16), indexed draw (20), dispatch (12), mesh dispatch (12), and
@@ -478,13 +496,22 @@ void __stdcall execute_indirect(const void* self, const void* signature, uint32_
     if (std::find(seen.begin(), seen.end(), signature) == seen.end()) {
         seen.push_back(signature);
         logf(Level::Warn, TARGET,
-             "indirect execution: dropped (said once per signature) stride={} args={} max={} address={} counted={}",
+             "indirect execution: dropped (said once per signature) stride={} args={} max={} address={} counted={} "
+             "called from {}",
              stride, args_text(), max, address ? std::format("Some(\"{:#x}\")", *address) : std::string("None"),
-             count != nullptr);
+             count != nullptr, called_from());
     }
 }
 
-void __stdcall wait_value(const void* self, uint64_t address, uint32_t comparison, uint64_t reference) {
+// The 32-bit form is handed a mask behind its reference. Judged without it as
+// long as every one is all ones; one that is not is said.
+void __stdcall wait_value(const void* self, uint64_t address, uint32_t comparison, uint32_t reference, uint32_t mask) {
+    static std::atomic<uint32_t> said{0};
+    if (mask != UINT32_MAX && said.fetch_add(1, std::memory_order_relaxed) < 8)
+        logf(Level::Warn, TARGET,
+             "command lists: a 32-bit wait with a mask that is not all ones (the first 8 said) address={:#x} "
+             "comparison={} reference={:#x} mask={:#x} called from {}",
+             address, comparison, reference, mask, called_from());
     wait_for(self, address, comparison, reference, false);
 }
 void __stdcall wait_value64(const void* self, uint64_t address, uint32_t comparison, uint64_t reference) {
@@ -525,65 +552,65 @@ struct ListTable {
             slot(0, &list_query),
             slot(2, &list_release),
             slot(8, &list_type),                // 0x40
-            slot(9, ct::timed<&close, ct::Group::ListOther>),                    // 0x48
-            slot(10, ct::timed<&reset, ct::Group::ListOther>),                   // 0x50
-            slot(12, ct::timed<&draw, ct::Group::Record>),                    // 0x60 instanced
-            slot(13, ct::timed<&draw_indexed, ct::Group::Record>),            // 0x68 indexed
-            slot(14, ct::timed<&dispatch, ct::Group::Record>),                // 0x70
-            slot(15, ct::timed<&copy_buffer_region, ct::Group::ListOther>),      // 0x78
-            slot(16, ct::timed<&copy_texture_region, ct::Group::ListOther>),     // 0x80
-            slot(17, ct::timed<&copy_resource, ct::Group::ListOther>),           // 0x88
-            slot(19, ct::timed<&resolve, ct::Group::ListOther>),                 // 0x98
-            slot(20, ct::timed<&topology, ct::Group::Record>),                // 0xa0
-            slot(21, ct::timed<&viewports, ct::Group::Record>),               // 0xa8
-            slot(22, ct::timed<&scissors, ct::Group::Record>),                // 0xb0
-            slot(23, ct::timed<&blend_factor, ct::Group::Record>),            // 0xb8
-            slot(24, ct::timed<&stencil_ref, ct::Group::Record>),             // 0xc0
-            slot(25, ct::timed<&set_pipeline, ct::Group::Record>),            // 0xc8
-            slot(26, ct::timed<&barrier, ct::Group::ListOther>),                 // 0xd0
-            slot(32, ct::timed<&heaps, ct::Group::Record>),                   // 0x100
-            slot(33, ct::timed<&ignored_state, ct::Group::Record>),           // 0x108 compute root signature
-            slot(34, ct::timed<&ignored_state, ct::Group::Record>),           // 0x110 graphics root signature
-            slot(35, ct::timed<&compute_table, ct::Group::Record>),           // 0x118
-            slot(36, ct::timed<&graphics_table, ct::Group::Record>),          // 0x120
-            slot(37, ct::timed<&compute_constant, ct::Group::Record>),        // 0x128
-            slot(38, ct::timed<&graphics_constant, ct::Group::Record>),       // 0x130
-            slot(39, ct::timed<&compute_constants, ct::Group::Record>),       // 0x138
-            slot(40, ct::timed<&graphics_constants, ct::Group::Record>),      // 0x140
-            slot(41, ct::timed<&compute_view, ct::Group::Record>),            // 0x148 CBV
-            slot(42, ct::timed<&graphics_view, ct::Group::Record>),           // 0x150 CBV
-            slot(43, ct::timed<&compute_srv, ct::Group::Record>),             // 0x158 SRV
-            slot(44, ct::timed<&graphics_srv, ct::Group::Record>),            // 0x160 SRV
-            slot(45, ct::timed<&compute_uav, ct::Group::Record>),             // 0x168 UAV
-            slot(46, ct::timed<&graphics_uav, ct::Group::Record>),            // 0x170 UAV
-            slot(47, ct::timed<&index_buffer, ct::Group::Record>),            // 0x178
-            slot(48, ct::timed<&vertex_buffers, ct::Group::Record>),          // 0x180
-            slot(50, ct::timed<&targets, ct::Group::Record>),                 // 0x190
-            slot(51, ct::timed<&clear_dsv, ct::Group::ListOther>),               // 0x198
-            slot(52, ct::timed<&clear_rtv, ct::Group::ListOther>),               // 0x1a0
-            slot(59, ct::timed<&execute_indirect, ct::Group::Record>),        // 0x1d8 indirect
-            slot(60, ct::timed<&copy_memory, ct::Group::ListOther>),             // 0x1e0
-            slot(68, ct::timed<&depth_bounds, ct::Group::Record>),            // 0x220 depth bounds
-            slot(69, ct::timed<&write32, ct::Group::ListOther>),                 // 0x228
-            slot(70, ct::timed<&write64, ct::Group::ListOther>),                 // 0x230
-            slot(71, ct::timed<&wait_value, ct::Group::ListOther>),              // 0x238, 32 bits
-            slot(72, ct::timed<&wait_value64, ct::Group::ListOther>),            // 0x240, 64 bits
-            slot(73, ct::timed<&ignored_state, ct::Group::Record>),           // 0x248 pixel shader depth order
-            slot(83, ct::timed<&copy_texture_region_x, ct::Group::ListOther>),   // 0x298
-            slot(84, ct::timed<&copy_resource_x, ct::Group::ListOther>),         // 0x2a0
-            slot(124, ct::timed<&shading_rate, ct::Group::Record>),           // 0x3e0 shading rate
-            slot(127, ct::timed<&dispatch_mesh, ct::Group::Record>),          // 0x3f8 mesh dispatch
-            slot(28, ct::timed<&begin_query, ct::Group::ListOther>),             // 0xe0 BeginQuery
-            slot(29, ct::timed<&end_query, ct::Group::ListOther>),               // 0xe8 EndQuery
-            slot(30, ct::timed<&resolve_queries, ct::Group::ListOther>),         // 0xf0
-            slot(78, ct::timed<&dispatch_x, ct::Group::Record>),              // 0x270
-            slot(98, ct::timed<&dispatch_mesh_x, ct::Group::Record>),         // 0x310
-            slot(99, ct::timed<&driver_hint, ct::Group::Record>),             // 0x318
+            slot(9, ct::method<&close, ct::Group::ListOther>()),                    // 0x48
+            slot(10, ct::method<&reset, ct::Group::ListOther>()),                   // 0x50
+            slot(12, ct::method<&draw, ct::Group::Record>()),                    // 0x60 instanced
+            slot(13, ct::method<&draw_indexed, ct::Group::Record>()),            // 0x68 indexed
+            slot(14, ct::method<&dispatch, ct::Group::Record>()),                // 0x70
+            slot(15, ct::method<&copy_buffer_region, ct::Group::ListOther>()),      // 0x78
+            slot(16, ct::method<&copy_texture_region, ct::Group::ListOther>()),     // 0x80
+            slot(17, ct::method<&copy_resource, ct::Group::ListOther>()),           // 0x88
+            slot(19, ct::method<&resolve, ct::Group::ListOther>()),                 // 0x98
+            slot(20, ct::method<&topology, ct::Group::Record>()),                // 0xa0
+            slot(21, ct::method<&viewports, ct::Group::Record>()),               // 0xa8
+            slot(22, ct::method<&scissors, ct::Group::Record>()),                // 0xb0
+            slot(23, ct::method<&blend_factor, ct::Group::Record>()),            // 0xb8
+            slot(24, ct::method<&stencil_ref, ct::Group::Record>()),             // 0xc0
+            slot(25, ct::method<&set_pipeline, ct::Group::Record>()),            // 0xc8
+            slot(26, ct::method<&barrier, ct::Group::ListOther>()),                 // 0xd0
+            slot(32, ct::method<&heaps, ct::Group::Record>()),                   // 0x100
+            slot(33, ct::method<&ignored_state, ct::Group::Record>()),           // 0x108 compute root signature
+            slot(34, ct::method<&ignored_state, ct::Group::Record>()),           // 0x110 graphics root signature
+            slot(35, ct::method<&compute_table, ct::Group::Record>()),           // 0x118
+            slot(36, ct::method<&graphics_table, ct::Group::Record>()),          // 0x120
+            slot(37, ct::method<&compute_constant, ct::Group::Record>()),        // 0x128
+            slot(38, ct::method<&graphics_constant, ct::Group::Record>()),       // 0x130
+            slot(39, ct::method<&compute_constants, ct::Group::Record>()),       // 0x138
+            slot(40, ct::method<&graphics_constants, ct::Group::Record>()),      // 0x140
+            slot(41, ct::method<&compute_view, ct::Group::Record>()),            // 0x148 CBV
+            slot(42, ct::method<&graphics_view, ct::Group::Record>()),           // 0x150 CBV
+            slot(43, ct::method<&compute_srv, ct::Group::Record>()),             // 0x158 SRV
+            slot(44, ct::method<&graphics_srv, ct::Group::Record>()),            // 0x160 SRV
+            slot(45, ct::method<&compute_uav, ct::Group::Record>()),             // 0x168 UAV
+            slot(46, ct::method<&graphics_uav, ct::Group::Record>()),            // 0x170 UAV
+            slot(47, ct::method<&index_buffer, ct::Group::Record>()),            // 0x178
+            slot(48, ct::method<&vertex_buffers, ct::Group::Record>()),          // 0x180
+            slot(50, ct::method<&targets, ct::Group::Record>()),                 // 0x190
+            slot(51, ct::method<&clear_dsv, ct::Group::ListOther>()),               // 0x198
+            slot(52, ct::method<&clear_rtv, ct::Group::ListOther>()),               // 0x1a0
+            slot(59, ct::method<&execute_indirect, ct::Group::Record>()),        // 0x1d8 indirect
+            slot(60, ct::method<&copy_memory, ct::Group::ListOther>()),             // 0x1e0
+            slot(68, ct::method<&depth_bounds, ct::Group::Record>()),            // 0x220 depth bounds
+            slot(69, ct::method<&write32, ct::Group::ListOther>()),                 // 0x228
+            slot(70, ct::method<&write64, ct::Group::ListOther>()),                 // 0x230
+            slot(71, ct::method<&wait_value, ct::Group::ListOther>()),              // 0x238, 32 bits
+            slot(72, ct::method<&wait_value64, ct::Group::ListOther>()),            // 0x240, 64 bits
+            slot(73, ct::method<&ignored_state, ct::Group::Record>()),           // 0x248 pixel shader depth order
+            slot(83, ct::method<&copy_texture_region_x, ct::Group::ListOther>()),   // 0x298
+            slot(84, ct::method<&copy_resource_x, ct::Group::ListOther>()),         // 0x2a0
+            slot(124, ct::method<&shading_rate, ct::Group::Record>()),           // 0x3e0 shading rate
+            slot(127, ct::method<&dispatch_mesh, ct::Group::Record>()),          // 0x3f8 mesh dispatch
+            slot(28, ct::method<&begin_query, ct::Group::ListOther>()),             // 0xe0 BeginQuery
+            slot(29, ct::method<&end_query, ct::Group::ListOther>()),               // 0xe8 EndQuery
+            slot(30, ct::method<&resolve_queries, ct::Group::ListOther>()),         // 0xf0
+            slot(78, ct::method<&dispatch_x, ct::Group::Record>()),              // 0x270
+            slot(98, ct::method<&dispatch_mesh_x, ct::Group::Record>()),         // 0x310
+            slot(99, ct::method<&driver_hint, ct::Group::Record>()),             // 0x318
             // Pipeline syncs, 0x408 and 0x410 (0x418 and 0x420 on newer
             // lists): a cache action, a wait for earlier work.
-            slot(129, ct::timed<&sync_cache, ct::Group::ListOther>),
-            slot(130, ct::timed<&sync_wait, ct::Group::ListOther>),
-            slot(137, ct::timed<&reset_x, ct::Group::ListOther>),                // 0x448
+            slot(129, ct::method<&sync_cache, ct::Group::ListOther>()),
+            slot(130, ct::method<&sync_wait, ct::Group::ListOther>()),
+            slot(137, ct::method<&reset_x, ct::Group::ListOther>()),                // 0x448
         };
         for (const Slot& m : methods) slots[newer ? newer_slot(m.at) : m.at] = m.method;
         if (!newer) return;
@@ -596,9 +623,9 @@ struct ListTable {
         // flush before a draw, and fades entities and cross-fades levels of
         // detail with it. Kept by the draw state (State::set_quad_mask), which
         // draws with a pipeline's variant that kills the pixels it leaves out.
-        slots[142] = reinterpret_cast<const void*>(ct::timed<&quad_mask, ct::Group::Record>);
-        slots[146] = reinterpret_cast<const void*>(ct::timed<&barrier_groups, ct::Group::ListOther>);
-        slots[148] = reinterpret_cast<const void*>(ct::timed<&allocate_upload, ct::Group::Record>);
+        slots[142] = reinterpret_cast<const void*>(ct::method<&quad_mask, ct::Group::Record>());
+        slots[146] = reinterpret_cast<const void*>(ct::method<&barrier_groups, ct::Group::ListOther>());
+        slots[148] = reinterpret_cast<const void*>(ct::method<&allocate_upload, ct::Group::Record>());
     }
 };
 

@@ -31,11 +31,9 @@ extern "C" {
  * it asked its allocator for, the console description of the class's full
  * texture (14 words), the kind, the first title level it holds once its
  * reads have landed, what names its content (`has_content`: the hash of its
- * mip file's path and the texinfo's index in that file), its mip slot
- * (`has_slot`: the index, the u16 at texinfo+6, and the class's level
- * entries), whether the title's CPU reads its finest level, and whether a
+ * mip file's path and the texinfo's index in that file), whether the title's CPU reads its finest level, and whether a
  * whole range's bytes are the image of the description shifted to start at
- * `first`. 112 bytes. */
+ * `first`. 104 bytes. */
 typedef struct vicious_gpu_mips_range {
     size_t texinfo;
     uint64_t class_key;
@@ -45,13 +43,10 @@ typedef struct vicious_gpu_mips_range {
     uint32_t first;
     uint32_t content_path;
     uint32_t content_index;
-    uint32_t slot_entries;
-    uint16_t slot_index;
     uint8_t cpu_read;
     uint8_t shifted;
     uint8_t has_content;
-    uint8_t has_slot;
-    uint8_t pad[2];
+    uint8_t pad[5];
 } vicious_gpu_mips_range;
 
 /* A loaded texture at its place: the title's texture object (its address),
@@ -84,11 +79,6 @@ typedef void (*vicious_gpu_mips_bytes_sink)(void* ctx, const uint8_t* bytes, siz
 
 /* ---- the front end's calls ---- */
 
-/* The install: the image at `base`, its mip slot pointer at `slots_rva` by
- * the mip table, and (`has_hooks`) the hook table's slot pointer, starved
- * flag and pressure byte for the same image. */
-void vicious_gpu_mips_order_signals(size_t base, size_t slots_rva, int32_t has_hooks, size_t hook_slots,
-                                    size_t starved, size_t pressure);
 /* A handle for `range` (never 0). */
 uint64_t vicious_gpu_mips_hand_out(const vicious_gpu_mips_range* range);
 void vicious_gpu_mips_set_levels(uint64_t handle, uint32_t first);
@@ -130,16 +120,14 @@ void vicious_gpu_mips_placed_pages(const size_t* chunks, size_t n, void (*sink)(
 void vicious_gpu_mips_placed_arena_textures(const size_t* chunks, size_t n);
 /* Where a storage read's destination lies, asked at its enqueue: 0 title
  * memory, 1 inside a mip handle's transient buffer (then `hold` is set:
- * give it to vicious_gpu_mips_landed once the read has run, or to
- * vicious_gpu_mips_drop if it never runs), 2 refused (a handle, or past
- * such a buffer). */
+ * give it to vicious_gpu_mips_landed once the read has run, `ok` 0 if it
+ * never does), 2 refused (a handle, or past such a buffer). */
 int32_t vicious_gpu_mips_destination(uintptr_t at, size_t len, void** hold);
 void vicious_gpu_mips_landed(void* hold, int32_t ok);
-void vicious_gpu_mips_drop(void* hold);
-/* `VICIOUS_TEX_MAKE=ahead`: a job handed to the worker (vicious_gpu_texmake_ahead,
- * taken over): run (0 its texture is no handle's any more, 1 made or let go
- * by another first, 2 made here), or dropped unrun. */
-int32_t vicious_gpu_mips_ahead_run(void* job);
+/* A job handed to the worker (vicious_gpu_texmake_ahead, taken over): run
+ * (nothing where its texture is no handle's any more, or made by another
+ * first), or dropped unrun. */
+void vicious_gpu_mips_ahead_run(void* job);
 void vicious_gpu_mips_ahead_drop(void* job);
 /* The resource objects (resource_object.cpp, texevents.cpp): an object of
  * description `words` (14) in initial layout `layout` asked for at `handle`
@@ -156,7 +144,7 @@ void vicious_gpu_mips_arena_texture(uint64_t address, int32_t view, const uint32
 /* The descriptors (descriptor.cpp): a placed view of a mip handle
  * (`resource` 14 words, `desc` 16) written at `slot` (0 none), by the
  * device's placed view method (`via_device`). */
-void vicious_gpu_mips_view_of(const uint32_t* resource, const uint32_t* desc, uint64_t slot, int32_t via_device);
+void vicious_gpu_mips_view_of(const uint32_t* resource, const uint32_t* desc, uint64_t slot);
 
 #ifdef __cplusplus
 }

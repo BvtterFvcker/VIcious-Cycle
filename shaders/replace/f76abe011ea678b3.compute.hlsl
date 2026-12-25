@@ -46,7 +46,7 @@
 //   the other walks as queries, no lane reads one before writing it.
 // - The root loads before the walks (header +48) are gone; so are the walks' group-shared stacks and the six LDS
 //   meetings between the program's first exchange and its last exchanges, which ordered only the stacks; with the
-//   walks goes the translation's bound on their loops (4096 passes).
+//   walks goes the translation's bound on their loops (1,048,576 passes, a hang guard).
 // - Title memory by address (t254, u253), which only the walks and the loads through their pointers read, is not
 //   declared (the host still binds it): no memory_copy_* read is left. The stores are the translation's.
 // Not established: that the host's facing (CandidateTriangleFrontFace and the back-face cull) is the console's
@@ -374,7 +374,7 @@ void comp_main()
                 bool _919 = _918 && _963;
                 uint _905 = _904 + 1u;
                 bool _921 = _918 ? _963 : true;
-                if (_905 < 4096u)
+                if (_905 < 1048576u)
                 {
                     _904 = _905;
                     _906 = _907;
@@ -2480,7 +2480,7 @@ void comp_main()
                                     float _11098 = asfloat(heap_ByteAddressBuffer(_11054).Load<uint>((min(((_11091 < _11063) ? _11090 : _11091), 2147483584u) >> 2u) * 4 + 0));
                                     uint _11099 = _11048 + _11063;
                                     uint _9885 = _9884 + 1u;
-                                    if (_9885 < 4096u)
+                                    if (_9885 < 1048576u)
                                     {
                                         _9884 = _9885;
                                         _9886 = _9887;
@@ -2764,7 +2764,7 @@ void comp_main()
                                     }
                                     uint _10048 = (_10314 + 1u) + 1u;
                                     uint _10046 = _10045 + 1u;
-                                    if ((_10048 == 8u) || (_10046 >= 4096u))
+                                    if ((_10048 == 8u) || (_10046 >= 1048576u))
                                     {
                                         break;
                                     }
@@ -2887,7 +2887,7 @@ void comp_main()
                                         bool _10531 = _10530 && _10575;
                                         uint _10515 = _10514 + 1u;
                                         bool _10533 = _10530 ? _10575 : true;
-                                        if (_10515 < 4096u)
+                                        if (_10515 < 1048576u)
                                         {
                                             _10514 = _10515;
                                             _10516 = _10517;
@@ -3164,7 +3164,7 @@ void comp_main()
                                             }
                                             uint _10672 = (_10903 + 1u) + 1u;
                                             uint _10670 = _10669 + 1u;
-                                            if ((_10672 == 8u) || (_10670 >= 4096u))
+                                            if ((_10672 == 8u) || (_10670 >= 1048576u))
                                             {
                                                 break;
                                             }
@@ -3396,7 +3396,7 @@ void comp_main()
         uint _11457 = _50[_11346];
         GroupMemoryBarrierWithGroupSync();
         uint _11355 = _11354 + 1u;
-        if (((countbits(_11456) + countbits(_11457)) != 0u) && (_11355 < 4096u))
+        if (((countbits(_11456) + countbits(_11457)) != 0u) && (_11355 < 1048576u))
         {
             _11354 = _11355;
             _11356 = _11357;

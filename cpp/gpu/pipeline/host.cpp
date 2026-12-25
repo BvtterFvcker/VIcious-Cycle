@@ -10,13 +10,16 @@
 // signature 1.1 default for them), which lets the driver read their data
 // once at the set. Root UAVs and the one-view tables stay volatile.
 //
-// VICIOUS_PS_UAV_CHECK=0: no check of the pixel stages' UAVs. By default a
+// A
 // pixel stage whose translation binds root UAVs while its console program
 // stores nothing (a UAV the translation added, as the fault notes of reads
 // by address) is said once per program: such a UAV turns early depth off.
 #include "gpu/pipeline/shared.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cstdlib>
 #include <array>
 #include <bit>
 #include <format>
@@ -288,6 +291,25 @@ D3D12_BLEND_DESC host_blend(const D3D12_BLEND_DESC& blend, const D3D12_RT_FORMAT
     return host;
 }
 
+// `blend` with the targets behind the first left without blending, where the
+// one target bound takes the pixel shader's second output as a factor: a
+// driver may refuse such a pipeline over targets that are described and not
+// there. None where it is no such blend.
+std::optional<D3D12_BLEND_DESC> first_target_only(const D3D12_BLEND_DESC& blend, const D3D12_RT_FORMAT_ARRAY& targets) {
+    const auto second = [](D3D12_BLEND f) { return f >= D3D12_BLEND_SRC1_COLOR && f <= D3D12_BLEND_INV_SRC1_ALPHA; };
+    const auto& t = blend.RenderTarget[0];
+    if (targets.NumRenderTargets != 1 || !blend.IndependentBlendEnable || !t.BlendEnable ||
+        !(second(t.SrcBlend) || second(t.DestBlend) || second(t.SrcBlendAlpha) || second(t.DestBlendAlpha)))
+        return std::nullopt;
+    D3D12_BLEND_DESC one = blend;
+    bool any = false;
+    for (size_t i = 1; i < std::size(one.RenderTarget); i++) {
+        any = any || one.RenderTarget[i].BlendEnable;
+        one.RenderTarget[i].BlendEnable = FALSE;
+    }
+    return any ? std::optional(one) : std::nullopt;
+}
+
 // Logs a pipeline that gets no host pipeline, once per reason.
 std::unique_ptr<HostPipeline> refuse(const char* reason, std::span<const ShaderRef> shaders) {
     static std::mutex lock;
@@ -307,19 +329,12 @@ bool root_static() {
     return on;
 }
 
-// VICIOUS_PS_UAV_CHECK: the pixel stages' UAVs checked (default), or not
-// with the switch at 0.
-bool ps_uav_check() {
-    static const bool on = env("VICIOUS_PS_UAV_CHECK") != "0";
-    return on;
-}
-
 // Pixel programs found binding UAVs their console program does not have.
 std::atomic<uint64_t> PS_UAVS{0};
 
 // The check of a pixel stage's UAVs (above): said once per program.
 void check_ps_uavs(const Shader& shader, const Translated& t) {
-    if (!ps_uav_check() || t.host.root_uavs.empty() || t.stores || t.stores_images) return;
+    if (t.host.root_uavs.empty() || t.stores || t.stores_images) return;
     static std::mutex lock;
     static std::unordered_set<std::string> seen;
     {
@@ -335,7 +350,7 @@ void check_ps_uavs(const Shader& shader, const Translated& t) {
     const uint64_t n = PS_UAVS.fetch_add(1, RELAXED) + 1;
     if (n == 1) {
         logf(Level::Info, TARGET,
-             "pixel stage UAVs (VICIOUS_PS_UAV_CHECK): a pixel program's translation binds root UAVs its console "
+             "pixel stage UAVs: a pixel program's translation binds root UAVs its console "
              "program, which stores nothing, does not have; the host turns early depth off for such a program "
              "(each named in a line \"pixel stage: UAVs the console program does not have\")");
     }
@@ -345,21 +360,21 @@ void check_ps_uavs(const Shader& shader, const Translated& t) {
          shader.hash, slots, n);
 }
 
-// A stream subobject: its type, then its description, pointer-aligned (the
-// padding the alignment adds is what the stream wants: C4324 off here).
-#pragma warning(push)
-#pragma warning(disable : 4324)
+// A stream subobject: its type, then its description, pointer-aligned.
 template <typename T>
 struct alignas(8) Sub {
     D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type;
     T value;
 };
-#pragma warning(pop)
+
+// The bytes of the blob this thread's last pipeline was made from, 0 for none.
+thread_local uint32_t t_code = 0;
 
 // The host's cached pipeline in `cached` (none: an empty one), as a
 // description or a stream gives it at creation (blobs.cpp).
 D3D12_CACHED_PIPELINE_STATE cached_pso(std::optional<std::span<const uint8_t>> cached) {
     D3D12_CACHED_PIPELINE_STATE c{};
+    t_code = cached ? uint32_t(cached->size()) : 0;
     if (cached) {
         c.pCachedBlob = cached->data();
         c.CachedBlobSizeInBytes = cached->size();
@@ -380,12 +395,13 @@ HRESULT stream_pipeline(ID3D12Device* device, S& stream, const std::string& name
     if (FAILED(hr)) return hr;
     return blobs_pipeline(name, kind, [&](std::optional<std::span<const uint8_t>> cached, ID3D12PipelineState** made) {
         if (!cached) {
+            t_code = 0;
             D3D12_PIPELINE_STATE_STREAM_DESC desc{sizeof(S), &stream};
-            return device2->CreatePipelineState(&desc, IID_PPV_ARGS(made));
+            return guarded_make(name, [&] { return device2->CreatePipelineState(&desc, IID_PPV_ARGS(made)); });
         }
         Cached with{stream, {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO, cached_pso(cached)}};
         D3D12_PIPELINE_STATE_STREAM_DESC desc{sizeof(Cached), &with};
-        return device2->CreatePipelineState(&desc, IID_PPV_ARGS(made));
+        return guarded_make(name, [&] { return device2->CreatePipelineState(&desc, IID_PPV_ARGS(made)); });
     }, out);
 }
 
@@ -470,7 +486,7 @@ HRESULT mesh_pipeline(ID3D12Device* device, ID3D12RootSignature* root, D3D12_SHA
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps},
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(g.blend, g.targets)},
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask},
-            {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer},
+            {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.host_rasterizer()},
             {type, depth},
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets},
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format},
@@ -489,8 +505,7 @@ std::span<const uint8_t> code_bytes(const D3D12_SHADER_BYTECODE& code) {
     return {static_cast<const uint8_t*>(code.pShaderBytecode), code.BytecodeLength};
 }
 
-// VICIOUS_ROOTS_KEPT (on unless `0`): one root signature object for each
-// serialized description, kept for the whole run, and the descriptions
+// One root signature object for each serialized description, kept for the whole run, and the descriptions
 // listed on disk in the order the runs first made them (ROOTS_FILE in the
 // pipeline cache's folder: ROOTS_TAG, then each behind its length as 4
 // little-endian bytes). A run makes the listed ones first, in that order, at
@@ -498,8 +513,8 @@ std::span<const uint8_t> code_bytes(const D3D12_SHADER_BYTECODE& code) {
 // cache of a pipeline's code answers by the root signatures alive when it is
 // made and the order they were made in: one made with each pipeline and let
 // go with it, a pipeline first made in a run is compiled again in part,
-// longest for those whose compile is longest. Said once, at the first root
-// signature.
+// longest for those whose compile is longest. A list that cannot be read whole
+// is left as it is, and this run then lists nothing new.
 constexpr const wchar_t* ROOTS_FILE = L"root-signatures.bin";
 constexpr char ROOTS_TAG[8] = {'R', 'S', 'O', 'R', 'D', 'E', 'R', '1'};
 
@@ -519,30 +534,6 @@ KeptRoots& kept_roots() {
     return *roots;
 }
 
-bool roots_kept_on() {
-    static const bool on = env("VICIOUS_ROOTS_KEPT") != "0";
-    return on;
-}
-
-// VICIOUS_ROOTS_LIST_KEEP (on unless `0`): the list's folder is made before
-// the list is opened (the first root signature can come before the blob
-// writer has made it), a list that cannot be read whole is left as it is
-// (not cut to nothing: this run then lists nothing new), and the list's
-// whole prefix ends at a record of no bytes (no root signature is empty).
-// Off, as before: no folder made, a list that cannot be read is begun again.
-// Said once, at the first root signature.
-bool roots_list_keep_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_ROOTS_LIST_KEEP") != "0";
-        logf(Level::Info, TARGET,
-             "host root signatures: the list's folder is made first, a list that cannot be read is left as it is "
-             "(VICIOUS_ROOTS_LIST_KEEP) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
 // The listed root signatures, made in the list's order, and the list cut
 // back to its last whole one (a kill can leave half of one) and open at its
 // end. Under the roots' lock.
@@ -552,13 +543,11 @@ void list_roots(KeptRoots& r, ID3D12Device* device) {
     size_t listed = 0, refused = 0;
     const std::filesystem::path* dir = blobs_dir();
     std::string open_error;
-    const bool keep = roots_list_keep_on();
     if (dir) {
         const std::filesystem::path path = *dir / ROOTS_FILE;
-        if (keep) {
-            std::error_code made_error;
-            std::filesystem::create_directories(*dir, made_error);
-        }
+        // (the first root signature can come before the blob writer has made it)
+        std::error_code made_error;
+        std::filesystem::create_directories(*dir, made_error);
         // Read and written by this run alone: another process with it open
         // leaves this run without a list.
         const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
@@ -568,7 +557,7 @@ void list_roots(KeptRoots& r, ID3D12Device* device) {
         } else {
             LARGE_INTEGER size{};
             std::vector<uint8_t> bytes;
-            // (keep) Why the list could not be read whole; empty when it was.
+            // Why the list could not be read whole; empty when it was.
             std::string unread;
             const bool sized = GetFileSizeEx(file, &size) != 0;
             if (sized && size.QuadPart > 0 && size.QuadPart < (int64_t(64) << 20)) {
@@ -586,7 +575,7 @@ void list_roots(KeptRoots& r, ID3D12Device* device) {
             } else if (size.QuadPart >= (int64_t(64) << 20)) {
                 unread = std::format("size: {} MB, over 64", size.QuadPart >> 20);
             }
-            if (keep && !unread.empty()) {
+            if (!unread.empty()) {
                 open_error = unread + ", the list is left as it is";
                 CloseHandle(file);
             } else {
@@ -596,8 +585,8 @@ void list_roots(KeptRoots& r, ID3D12Device* device) {
                     while (bytes.size() - whole >= 4) {
                         uint32_t len = 0;
                         std::memcpy(&len, bytes.data() + whole, 4);
-                        if (bytes.size() - whole - 4 < len) break;
-                        if (keep && len == 0) break;
+                        // (no root signature is empty)
+                        if (len == 0 || bytes.size() - whole - 4 < len) break;
                         const uint8_t* at = bytes.data() + whole + 4;
                         whole += 4 + size_t(len);
                         resource::Com<ID3D12RootSignature> again;
@@ -631,7 +620,7 @@ void list_roots(KeptRoots& r, ID3D12Device* device) {
              open_error);
     logf(Level::Info, TARGET,
          "host root signatures: those of earlier runs made again in the order first made, each kept for the run, "
-         "the new ones listed (VICIOUS_ROOTS_KEPT) on=true listed={} refused={} list={}",
+         "the new ones listed listed={} refused={} list={}",
          listed, refused, r.file != INVALID_HANDLE_VALUE ? "open" : "none");
 }
 
@@ -684,7 +673,16 @@ HRESULT root_signature(ID3D12Device* device, const std::vector<D3D12_ROOT_PARAME
                           D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED;
     resource::Com<ID3DBlob> blob;
     resource::Com<ID3DBlob> error;
-    const HRESULT hr = D3D12SerializeVersionedRootSignature(&desc, blob.put(), error.put());
+    HRESULT hr = D3D12SerializeVersionedRootSignature(&desc, blob.put(), error.put());
+    if (FAILED(hr)) {
+        // Windows 10's own maker does not know the two flags for heaps read
+        // directly; the one of the runtime the device came from does.
+        resource::Com<ID3D12DeviceConfiguration> newer;
+        if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(newer.put())))) {
+            resource::Com<ID3DBlob> why;
+            if (SUCCEEDED(newer->SerializeVersionedRootSignature(&desc, blob.put(), why.put()))) hr = S_OK;
+        }
+    }
     if (FAILED(hr)) {
         if (error) {
             const std::string_view text(static_cast<const char*>(error->GetBufferPointer()), error->GetBufferSize());
@@ -695,15 +693,7 @@ HRESULT root_signature(ID3D12Device* device, const std::vector<D3D12_ROOT_PARAME
     if (!blob) return S_OK;  // (no blob: an error of code 0)
     const auto* at = static_cast<const uint8_t*>(blob->GetBufferPointer());
     const std::span<const uint8_t> serialized(at, blob->GetBufferSize());
-    static std::once_flag said_off;
-    if (!roots_kept_on())
-        std::call_once(said_off, [] {
-            logf(Level::Info, TARGET, "host root signatures: one made with each pipeline (VICIOUS_ROOTS_KEPT) on=false");
-        });
-    const HRESULT made =
-        roots_kept_on() ? kept_root(device, serialized, root)
-                        : device->CreateRootSignature(0, serialized.data(), serialized.size(), IID_PPV_ARGS(root.put()));
-    if (FAILED(made)) return made;
+    if (const HRESULT made = kept_root(device, serialized, root); FAILED(made)) return made;
     bytes.assign(serialized.begin(), serialized.end());
     return S_OK;
 }
@@ -803,27 +793,6 @@ std::string utf8_lossy_bytes(std::string_view bytes) {
     return out;
 }
 
-std::string error_display(HRESULT code) {
-    DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
-    DWORD id = DWORD(code);
-    HMODULE module = nullptr;
-    if ((id & 0x10000000u) == 0x10000000u) {
-        id ^= 0x10000000u;
-        flags |= FORMAT_MESSAGE_FROM_HMODULE;
-        module = LoadLibraryExA("ntdll.dll", nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    }
-    wchar_t* buffer = nullptr;
-    DWORD size = FormatMessageW(flags, module, id, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
-    std::string message;
-    if (buffer && size > 0) {
-        while (size > 0 && (buffer[size - 1] == 32 || (buffer[size - 1] >= 9 && buffer[size - 1] <= 13))) size--;
-        message = utf8_lossy(std::wstring_view(buffer, size));
-    }
-    if (buffer) LocalFree(buffer);
-    const std::string hex = std::format("0x{:08X}", uint32_t(code));
-    return message.empty() ? hex : std::format("{} ({})", message, hex);
-}
-
 std::string shaders_text(std::span<const ShaderRef> shaders) {
     std::string out = "[";
     for (size_t i = 0; i < shaders.size(); i++) {
@@ -875,7 +844,37 @@ GraphicsState::GraphicsState() {
     topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED;
     targets = {};
     depth_format = DXGI_FORMAT_UNKNOWN;
+    depth_d16 = false;
     samples = {1, 0};
+}
+
+namespace {
+
+// Pipelines made with the 16-bit depth bias scaled; the first is said.
+std::atomic<uint64_t> g_d16_scaled{0};
+
+}  // namespace
+
+// DepthBias * 256, held to the int32 range.
+static int32_t host_depth_bias(const GraphicsState& g) {
+    if (!g.depth_d16) return g.rasterizer.DepthBias;
+    const int64_t scaled = int64_t(g.rasterizer.DepthBias) * 256;
+    return int32_t(std::clamp<int64_t>(scaled, INT32_MIN, INT32_MAX));
+}
+
+D3D12_RASTERIZER_DESC GraphicsState::host_rasterizer() const {
+    D3D12_RASTERIZER_DESC r = rasterizer;
+    r.DepthBias = host_depth_bias(*this);
+    if (r.DepthBias != rasterizer.DepthBias && g_d16_scaled.fetch_add(1, std::memory_order_relaxed) == 0)
+        logf(Level::Info, TARGET,
+             "depth bias: a pipeline drawing into the console's 16-bit depth has its depth bias scaled x256 "
+             "(first) title={} host={}",
+             int32_t(rasterizer.DepthBias), int32_t(r.DepthBias));
+    return r;
+}
+
+const char* GraphicsState::host_changes() const {
+    return host_depth_bias(*this) != rasterizer.DepthBias ? " d16 bias x256" : "";
 }
 
 bool GraphicsState::read(uint32_t kind, const uint8_t* at) {
@@ -940,6 +939,7 @@ bool GraphicsState::read(uint32_t kind, const uint8_t* at) {
         case 16: {
             uint32_t f;
             take(f, data);
+            depth_d16 = f >= 118 && f <= 120;
             depth_format = DXGI_FORMAT(resource::resource_pc_format(f));
             break;
         }
@@ -1083,6 +1083,11 @@ Plan Plan::of(const Translated& t) {
         for (const auto& [s, dword, end, computed] : host.constant_reads) {
             if (s == slot) table.constant_reads.push_back({dword, end, computed});
         }
+        for (const auto& [reg, s, dword, end] : host.table_cbvs) {
+            if (s != slot) continue;
+            table.direct.push_back({dword / 8, reg, end});
+            plan.direct = true;
+        }
         plan.tables.push_back(std::move(table));
     }
     auto has = [&](uint8_t slot) {
@@ -1106,6 +1111,18 @@ const Translated& Stage::translated() const {
 
 std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shaders, const GraphicsState* g,
                                                  bool quad) {
+    auto made = make_of(shaders, g, quad);
+    if (made || blobs_passed_over()) return made;
+    const std::vector<ShaderRef> plain = plain_forms(shaders);
+    if (plain.empty()) return nullptr;
+    made = make_of(plain, g, quad);
+    logf(Level::Warn, TARGET, "host pipeline: refused with a program of ours in it, {} with the title's shaders={}",
+         made ? "made" : "refused too", shaders_text(shaders));
+    return made;
+}
+
+std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> shaders, const GraphicsState* g,
+                                                    bool quad) {
     VICIOUS_GPU_ZONE("host pipeline");
     const std::string shaders_dbg = shaders_text(shaders);
     // For the report when the host device is removed: what this thread
@@ -1164,6 +1181,14 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shad
         if (vicious_gpu_host_mesh_shaders() == 0) {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
+    }
+    // Mesh outputs past what the host takes: both programs without those the
+    // pixel program never reads.
+    std::optional<std::pair<ShaderRef, ShaderRef>> trimmed;
+    if (mesh && stages.size() == 2 && !quad_stage) trimmed = trimmed_pair(*stages[0].shader, *stages[1].shader, quad);
+    if (trimmed) {
+        stages[0].shader = &trimmed->first;
+        stages[1].shader = &trimmed->second;
     }
     auto translation = [](const Shader& s, bool q) { return q ? s.quad_translated() : s.translated(); };
     for (const auto& u : stages) {
@@ -1261,6 +1286,28 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shad
                 params.push_back(p);
             }
         }
+        // The root CBVs its tables' constants are read from, and their rows.
+        for (const auto& c : t.table_cbvs) {
+            stage.table_cbvs.push_back({std::get<0>(c), uint32_t(params.size())});
+            D3D12_ROOT_PARAMETER1 p{};
+            p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+            p.Descriptor.ShaderRegister = std::get<0>(c);
+            p.Descriptor.RegisterSpace = emit::TABLE_CBV_SPACE;
+            p.Descriptor.Flags = root_static() ? D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
+                                               : D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
+            p.ShaderVisibility = u.visibility;
+            params.push_back(p);
+        }
+        if (!t.table_cbvs.empty()) {
+            stage.table_rows = uint32_t(params.size());
+            D3D12_ROOT_PARAMETER1 p{};
+            p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            p.Constants.ShaderRegister = emit::TABLE_CBV_ROWS;
+            p.Constants.RegisterSpace = emit::TABLE_CBV_SPACE;
+            p.Constants.Num32BitValues = 1;
+            p.ShaderVisibility = u.visibility;
+            params.push_back(p);
+        }
         for (size_t n = 0; n < t.static_samplers.size(); n++) {
             const auto& s = t.static_samplers[n];
             D3D12_STATIC_SAMPLER_DESC d{};
@@ -1291,11 +1338,11 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shad
     std::vector<uint8_t> root_blob;
     if (const HRESULT hr = root_signature(device, params, samplers, compute != nullptr, root, root_blob);
         FAILED(hr) || !root) {
-        logf(Level::Warn, TARGET, "host root signature: refused error={} shaders={}", error_display(hr), shaders_dbg);
+        logf(Level::Warn, TARGET, "host root signature: refused error={} shaders={}", core::error_text(hr), shaders_dbg);
         return nullptr;
     }
-    // The host code of each stage, held until the pipeline is made
-    // (VICIOUS_MEM may have let it go: read back here, memman).
+    // The host code of each stage, held until the pipeline is made (taken back
+    // from the system where it was lent).
     std::vector<Code> dxils;
     dxils.reserve(stages.size());
     for (const auto& u : stages) {
@@ -1330,17 +1377,20 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shad
                                           [&](std::optional<std::span<const uint8_t>> cached, ID3D12PipelineState** out) {
                                               D3D12_COMPUTE_PIPELINE_STATE_DESC d = desc;
                                               d.CachedPSO = cached_pso(cached);
-                                              return device->CreateComputePipelineState(&d, IID_PPV_ARGS(out));
+                                              return guarded_make(shaders_dbg, [&] {
+                                                  return device->CreateComputePipelineState(&d, IID_PPV_ARGS(out));
+                                              });
                                           },
                                           pso);
         if (FAILED(hr)) {
-            logf(Level::Warn, TARGET, "host pipeline: refused error={} shaders={}", error_display(hr), shaders_dbg);
+            logf(Level::Warn, TARGET, "host pipeline: refused error={} shaders={}", core::error_text(hr), shaders_dbg);
             vicious_gpu_host_log_messages();
             return nullptr;
         }
         made_line("host pipeline: made");
         resource::name_host(pso.get(), [&] { return shaders_dbg; });
         pipeline->compute = true;
+        pipeline->code = t_code;
         pipeline->mesh = false;
         pipeline->pso = std::move(pso);
         pipeline->stages = std::move(bound);
@@ -1367,7 +1417,8 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shad
     }
     // The variant's sample mask: all enabled, the quad mask in its place.
     const uint32_t sample_mask = quad ? UINT32_MAX : g->sample_mask;
-    const std::string state = quad ? std::format("{} quad mask", g->describe()) : g->describe();
+    const std::string state =
+        (quad ? std::format("{} quad mask", g->describe()) : g->describe()) + g->host_changes();
     if (mesh) {
         // "triangles": the stream names its topology (mesh_pipeline).
         const std::span<const uint8_t> codes[] = {code_bytes(code(0)), code_bytes(code(1))};
@@ -1377,17 +1428,25 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shad
         // leaves this line without the "made" line after it.
         made_line("host pipeline: creating");
         resource::Com<ID3D12PipelineState> pso;
-        const HRESULT hr = mesh_pipeline(device, root.get(), code(0), code(1), *g, sample_mask, depth_bounds, name, pso);
+        HRESULT hr = mesh_pipeline(device, root.get(), code(0), code(1), *g, sample_mask, depth_bounds, name, pso);
+        // Its blob is on disk: not made now (blobs_unless_on_disk).
+        if (FAILED(hr) && blobs_passed_over()) return nullptr;
         if (FAILED(hr)) {
-            // Its blob is on disk: not made now (blobs_unless_on_disk).
-            if (blobs_passed_over()) return nullptr;
-            logf(Level::Warn, TARGET, "host mesh pipeline: refused error={} shaders={}", error_display(hr), shaders_dbg);
+            if (const auto one = first_target_only(g->blend, g->targets)) {
+                GraphicsState alone = *g;
+                alone.blend = *one;
+                hr = mesh_pipeline(device, root.get(), code(0), code(1), alone, sample_mask, depth_bounds, {}, pso);
+            }
+        }
+        if (FAILED(hr)) {
+            logf(Level::Warn, TARGET, "host mesh pipeline: refused error={} shaders={}", core::error_text(hr), shaders_dbg);
             vicious_gpu_host_log_messages();
             return nullptr;
         }
         made_line("host mesh pipeline: made");
         resource::name_host(pso.get(), [&] { return shaders_dbg; });
         pipeline->compute = false;
+    pipeline->code = t_code;
         pipeline->mesh = true;
         pipeline->pso = std::move(pso);
         pipeline->stages = std::move(bound);
@@ -1450,7 +1509,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shad
     if (rect_gs) desc.GS = {rect_gs->data(), rect_gs->size()};
     desc.BlendState = host_blend(g->blend, g->targets);
     desc.SampleMask = sample_mask;
-    desc.RasterizerState = g->rasterizer;
+    desc.RasterizerState = g->host_rasterizer();
     desc.DepthStencilState = g->depth;
     desc.InputLayout = {elements.data(), UINT(elements.size())};
     desc.IBStripCutValue = g->strip_cut;
@@ -1481,7 +1540,9 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shad
                               [&](std::optional<std::span<const uint8_t>> cached, ID3D12PipelineState** made) {
                                   D3D12_GRAPHICS_PIPELINE_STATE_DESC c = d;
                                   c.CachedPSO = cached_pso(cached);
-                                  return device->CreateGraphicsPipelineState(&c, IID_PPV_ARGS(made));
+                                  return guarded_make(shaders_dbg, [&] {
+                                      return device->CreateGraphicsPipelineState(&c, IID_PPV_ARGS(made));
+                                  });
                               },
                               out);
     };
@@ -1504,7 +1565,13 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shad
         hr = make_one(desc, name_of(nullptr), pso);
     }
     if (FAILED(hr)) {
-        logf(Level::Warn, TARGET, "host pipeline: refused error={} shaders={}", error_display(hr), shaders_dbg);
+        if (const auto one = first_target_only(desc.BlendState, g->targets)) {
+            desc.BlendState = *one;
+            hr = make_one(desc, {}, pso);
+        }
+    }
+    if (FAILED(hr)) {
+        logf(Level::Warn, TARGET, "host pipeline: refused error={} shaders={}", core::error_text(hr), shaders_dbg);
         vicious_gpu_host_log_messages();
         return nullptr;
     }
@@ -1516,6 +1583,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shad
          shaders_dbg, depth_debug(g->depth), depth_bounds, int32_t(g->depth_format), formats_debug(g->targets.RTFormats, n),
          blend_target_debug(g->blend.RenderTarget[0]), int32_t(g->rasterizer.CullMode));
     pipeline->compute = false;
+    pipeline->code = t_code;
     pipeline->mesh = false;
     pipeline->pso = std::move(pso);
     pipeline->stages = std::move(bound);
@@ -1550,15 +1618,12 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shad
 
 // Makes the title's static samplers in the table's order, one root signature
 // each, kept for the run: on an NVIDIA card, right after the device is made,
-// before any other root signature (VICIOUS_SAMPLER_ORDER=0: not done).
+// before any other root signature.
 extern "C" void vicious_gpu_pipeline_sampler_order(void* device_ptr) {
     using namespace vicious::gpu;
     using namespace vicious::gpu::pipeline;
     ID3D12Device* device = static_cast<ID3D12Device*>(device_ptr);
-    if (!device || env("VICIOUS_SAMPLER_ORDER") == "0") {
-        logf(Level::Info, TARGET, "static samplers: no fixed order (VICIOUS_SAMPLER_ORDER=0)");
-        return;
-    }
+    if (!device) return;
     bool nvidia = false;
     IDXGIFactory4* factory = nullptr;
     if (SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) {
@@ -1607,7 +1672,7 @@ extern "C" void vicious_gpu_pipeline_sampler_order(void* device_ptr) {
     }
     g_sampler_order.store(true, RELAXED);
     logf(Level::Info, TARGET,
-         "static samplers (VICIOUS_SAMPLER_ORDER): {} made first, in a fixed order (NVIDIA); pipeline blobs are named "
+         "static samplers: {} made first, in a fixed order (NVIDIA); pipeline blobs are named "
          "by their places",
          kept.size());
 }

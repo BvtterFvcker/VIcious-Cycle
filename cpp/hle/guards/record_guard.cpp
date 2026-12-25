@@ -1,4 +1,4 @@
-// VICIOUS_RECSET_GUARD=report|1 (off by default; read at start): a guard on
+// The record guard, on the supported build: a guard on
 // the title's own 16-bit record-set overflow.
 //
 // The bug: a record set (container of 0x30 bytes: +8 base, +0x18 type mask,
@@ -16,31 +16,21 @@
 // and only for the build the base's own hook tables know). The pusher has no
 // "not added" result, so a push cannot be refused. Instead, when a push
 // would take a set past what the 16-bit field holds (used + 0x30 > 0xff00 and
-// the LIVE records + 0x30 > 0xff00), mode 1 does what the title's own dedup
+// the LIVE records + 0x30 > 0xff00), the guard does what the title's own dedup
 // does to records it drops: the oldest live records are killed with the
 // title's 0x144e4e790 until the live bytes are <= 0x8000, then the title's
 // compact 0x145296600 runs on the set. Each intervention counts
 // recset_guard_refused.
 //
-// report changes nothing: per set it keeps the most used, logs growth past
-// each 256 records, resets seen, the first approach as recset_guard_would
-// (what 1 would have done), and a line every 5 s.
-//
-// With VICIOUS_RECSET_CHECK on too: this hooks only 0x144e4e010, which the
-// check does not; it is installed BEFORE the check (its byte checks see the
-// original bytes); its calls into compact / release go through the check's
-// hooks like any title call. Failures in our part are caught (guard); the
-// title's kill and compact are called outside the catch.
+// Failures in our part are caught (guard); the title's kill and compact are
+// called outside the catch.
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
-#include <mutex>
+#include <cstring>
 #include <optional>
-#include <thread>
 
 #include "hle/guards/guards.h"
-#include "hle/threadname.h"
 
 namespace vicious::hle::guards {
 namespace {
@@ -88,49 +78,13 @@ const Check kChecks[] = {
 
 // A push is "near" when it would take `used` past this.
 constexpr uint32_t NEAR = 0xff00;
-// Mode 1 kills the oldest live records down to this many live bytes.
+// The oldest live records are killed down to this many live bytes.
 constexpr uint32_t KEEP = 0x8000;
-// Sets are tracked from this many records.
-constexpr uint16_t TRACK_FROM = 256;
-constexpr size_t SLOTS = 256;
 constexpr uint64_t TOLD_MOST = 16;
-constexpr uint64_t GROWTH_LINES_MOST = 256;
-constexpr uint64_t RESET_LINES_MOST = 64;
-
-enum class Mode { Report, Act };
-
-std::optional<Mode> parse(std::string_view v) {
-    const std::string t = trimmed_copy(v);
-    if (t == "report") return Mode::Report;
-    if (t == "1" || t == "on") return Mode::Act;
-    return std::nullopt;
-}
 
 std::atomic<bool> placed{false};
-std::atomic<bool> act{false};
 std::atomic<uint64_t> base_at{0}, size_of_image{0};
-std::atomic<uint64_t> tsc_rate{3000};
-std::mutex t0_lock;
-std::optional<std::chrono::steady_clock::time_point> t0;
-
-std::atomic<uint64_t> pushes{0}, ticks{0}, near_seen{0}, refused{0}, dropped{0}, would{0}, broken{0}, after_bad{0},
-    growth_lines{0}, resets{0}, full_table{0};
-// The most `used` any set reached, and the most records.
-std::atomic<uint32_t> max_used{0}, max_count{0};
-// The first approach: frame and milliseconds since start (0 = none).
-std::atomic<uint64_t> first_near_frame{0}, first_near_ms{0};
-
-void fetch_max(std::atomic<uint32_t>& a, uint32_t v) {
-    uint32_t was = a.load(std::memory_order_relaxed);
-    while (was < v && !a.compare_exchange_weak(was, v, std::memory_order_relaxed)) {
-    }
-}
-
-double secs() {
-    std::lock_guard g(t0_lock);
-    if (!t0) return 0.0;
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - *t0).count();
-}
+std::atomic<uint64_t> near_seen{0}, refused{0}, dropped{0}, broken{0}, after_bad{0};
 
 std::string ex(uint64_t a) { return guards::ex(a, base_at.load(std::memory_order_relaxed), size_of_image.load(std::memory_order_relaxed)); }
 
@@ -200,8 +154,8 @@ std::optional<std::vector<Rec>> records(const Head& h) {
 }
 
 // Which records to kill (oldest live first) so that the live bytes are at
-// most `keep`: their addresses, and the live bytes left.
-std::pair<std::vector<uint64_t>, uint32_t> oldest_to_kill(const std::vector<Rec>& recs, uint32_t keep) {
+// most `keep`: their addresses.
+std::vector<uint64_t> oldest_to_kill(const std::vector<Rec>& recs, uint32_t keep) {
     uint32_t live = 0;
     for (const Rec& r : recs)
         if (r.type != 0) live += r.size;
@@ -213,38 +167,7 @@ std::pair<std::vector<uint64_t>, uint32_t> oldest_to_kill(const std::vector<Rec>
             live -= it->size;
         }
     }
-    return {kill, live};
-}
-
-// ---- tracked sets ----
-
-struct Slot {
-    std::atomic<uint64_t> c{0};
-    std::atomic<uint16_t> last_count{0};
-    std::atomic<uint16_t> marks{0};
-    // Pushes since the last reset seen (or since tracked).
-    std::atomic<uint64_t> since_reset{0};
-    std::atomic<uint64_t> reset_ms{0};
-    std::atomic<uint64_t> reset_frame{0};
-};
-
-Slot table[SLOTS];
-
-Slot* slot(uint64_t c, bool claim) {
-    const size_t h = size_t(((c >> 3) * 0x9E37'79B9'7F4A'7C15ull) >> 56);
-    for (size_t k = 0; k < 16; ++k) {
-        Slot& s = table[(h + k) % SLOTS];
-        uint64_t v = s.c.load(std::memory_order_relaxed);
-        if (v == c) return &s;
-        uint64_t zero = 0;
-        if (v == 0 && claim && s.c.compare_exchange_strong(zero, c, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-            s.reset_ms.store(uint64_t(secs() * 1e3), std::memory_order_relaxed);
-            s.reset_frame.store(frames_begun(), std::memory_order_relaxed);
-            return &s;
-        }
-    }
-    if (claim) full_table.fetch_add(1, std::memory_order_relaxed);
-    return nullptr;
+    return kill;
 }
 
 // The title function that called the pusher's only caller (two calls up),
@@ -259,49 +182,7 @@ uint64_t push_site(uint64_t ret, uint64_t ret_slot) {
     return v;
 }
 
-uint64_t sat_sub(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
-
 std::string site_text(uint64_t site) { return site == 0 ? std::string("unknown") : ex(site); }
-
-void observe(uint64_t c, const Head& h, uint64_t site) {
-    fetch_max(max_used, h.used);
-    fetch_max(max_count, h.count);
-    Slot* s = slot(c, h.count >= TRACK_FROM);
-    if (!s) return;
-    const uint16_t last = s->last_count.exchange(h.count, std::memory_order_relaxed);
-    const uint64_t frame = frames_begun();
-    const uint64_t ms = uint64_t(secs() * 1e3);
-    if (h.count < last) {
-        // The set was cleared (or compacted, or the address reused) since the last push seen.
-        const uint64_t since = s->since_reset.exchange(0, std::memory_order_relaxed);
-        const uint64_t was_ms = s->reset_ms.exchange(ms, std::memory_order_relaxed);
-        const uint64_t was_frame = s->reset_frame.exchange(frame, std::memory_order_relaxed);
-        s->marks.store(0, std::memory_order_relaxed);
-        if (last >= TRACK_FROM && resets.fetch_add(1, std::memory_order_relaxed) < RESET_LINES_MOST)
-            log(Level::Info, kTarget,
-                "recset guard: reset seen: set " + hex(c) + " count " + std::to_string(last) + " -> " +
-                    std::to_string(h.count) + " at frame " + std::to_string(frame) + " (" + fixed(double(ms) / 1e3, 1) +
-                    " s); " + std::to_string(since) + " pushes seen over " + fixed(double(sat_sub(ms, was_ms)) / 1e3, 1) +
-                    " s / " + std::to_string(sat_sub(frame, was_frame)) +
-                    " frames since the previous reset or tracking; " + head_text(h));
-    }
-    s->since_reset.fetch_add(1, std::memory_order_relaxed);
-    const uint16_t mark = uint16_t(h.count / TRACK_FROM);
-    if (mark > 0 && mark > s->marks.load(std::memory_order_relaxed)) {
-        s->marks.store(mark, std::memory_order_relaxed);
-        if (growth_lines.fetch_add(1, std::memory_order_relaxed) < GROWTH_LINES_MOST) {
-            const uint64_t since = s->since_reset.load(std::memory_order_relaxed);
-            const double dt = double(sat_sub(ms, s->reset_ms.load(std::memory_order_relaxed))) / 1e3;
-            const uint64_t frames = std::max<uint64_t>(sat_sub(frame, s->reset_frame.load(std::memory_order_relaxed)), 1);
-            log(Level::Info, kTarget,
-                "recset guard: growth: set " + hex(c) + " at " + std::to_string(h.count) + " records (" + head_text(h) +
-                    ") frame " + std::to_string(frame) + " (" + fixed(double(ms) / 1e3, 1) + " s); push site " +
-                    site_text(site) + "; " + std::to_string(since) + " pushes in " + fixed(dt, 1) +
-                    " s since the last reset or tracking (" + fixed(double(since) / std::max(dt, 1e-3), 2) + " a s, " +
-                    fixed(double(since) / double(frames), 3) + " a frame)");
-        }
-    }
-}
 
 // ---- the routine ----
 
@@ -309,23 +190,19 @@ thread_local bool busy = false;
 
 using TitleFn = void (*)(uint64_t);
 
-// What a near push asks of the title (mode 1): the records to kill, the
-// header before, and the frame / time / site for the line.
+// What a near push asks of the title: the records to kill, the header
+// before, and the frame and site for the line.
 struct Plan {
     std::vector<uint64_t> kill;
     Head before;
-    uint64_t frame, ms, site;
+    uint64_t frame, site;
 };
 
-// A push that would take the set past 0xff00 bytes: logs, and in mode 1
-// returns what the title is to do.
+// A push that would take the set past 0xff00 bytes: what the title is to do
+// first, if anything.
 std::optional<Plan> near(uint64_t c, const Head& h, uint64_t site) {
     near_seen.fetch_add(1, std::memory_order_relaxed);
     const uint64_t frame = frames_begun();
-    const uint64_t ms = uint64_t(secs() * 1e3);
-    uint64_t zero = 0;
-    if (first_near_frame.compare_exchange_strong(zero, std::max<uint64_t>(frame, 1), std::memory_order_relaxed))
-        first_near_ms.store(ms, std::memory_order_relaxed);
     const auto recs = records(h);
     if (!recs) {
         if (broken.fetch_add(1, std::memory_order_relaxed) < TOLD_MOST)
@@ -339,21 +216,10 @@ std::optional<Plan> near(uint64_t c, const Head& h, uint64_t site) {
         if (r.type != 0) live += r.size;
     // Dead records the title's own compaction will reclaim at the next full reserve.
     if (live + 0x30 <= NEAR) return std::nullopt;
-    auto [kill, left] = oldest_to_kill(*recs, KEEP);
-    if (!act.load(std::memory_order_relaxed)) {
-        const uint64_t n = would.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (n <= TOLD_MOST)
-            say(Level::Warn, kTarget,
-                "recset guard: WOULD REFUSE " + std::to_string(n) + " (report): set " + hex(c) + " frame " +
-                    std::to_string(frame) + " (" + fixed(double(ms) / 1e3, 1) + " s): " + head_text(h) + "; live " +
-                    hex(live) + "; `1` would drop the oldest " + std::to_string(kill.size()) + " records (live left " +
-                    hex(left) + ") and compact; push site " + site_text(site));
-        return std::nullopt;
-    }
-    return Plan{std::move(kill), h, frame, ms, site};
+    return Plan{oldest_to_kill(*recs, KEEP), h, frame, site};
 }
 
-// After the title's kill and compact ran on `c` (mode 1): the check and the line.
+// After the title's kill and compact ran on `c`: the check and the line.
 void acted(uint64_t c, const Plan& plan) {
     const Head after = head(c);
     const bool ok = records(after).has_value() && uint32_t(after.used) + 0x30 <= NEAR;
@@ -363,144 +229,80 @@ void acted(uint64_t c, const Plan& plan) {
     if (n <= TOLD_MOST || !ok)
         say(Level::Warn, kTarget,
             "recset guard: recset_guard_refused " + std::to_string(n) + ": set " + hex(c) + " frame " +
-                std::to_string(plan.frame) + " (" + fixed(double(plan.ms) / 1e3, 1) + " s): before " +
-                head_text(plan.before) + "; dropped the oldest " + std::to_string(plan.kill.size()) +
-                " records (title kill 0x144e4e790) and compacted (0x145296600): after " + head_text(after) +
-                (ok ? "" : " (AFTER CHECK FAILED)") + "; push site " + site_text(plan.site));
+                std::to_string(plan.frame) + ": before " + head_text(plan.before) + "; dropped the oldest " +
+                std::to_string(plan.kill.size()) + " records (title kill 0x144e4e790) and compacted (0x145296600): after " +
+                head_text(after) + (ok ? "" : " (AFTER CHECK FAILED)") + "; push site " + site_text(plan.site));
 }
 
 // Entry of the type-0x1a pusher (rcx = the set).
 void e_pusher(Regs* regs) {
     if (busy) return;
-    const uint64_t t = tsc();
     const uint64_t c = regs->rcx, ret = regs->ret, ret_slot = uint64_t(&regs->ret);
-    // Our part: observe, and decide (nothing of the title's runs in here).
+    // Our part: whether the push fits (nothing of the title's runs in here).
     const std::optional<Plan> plan = guard<std::optional<Plan>>("recset guard: type-0x1a pusher entry", [&]() -> std::optional<Plan> {
-        pushes.fetch_add(1, std::memory_order_relaxed);
         if (c == 0 || (c & 7) != 0 || c >= (1ull << 47)) return std::nullopt;
-        const Head h = head(c);
-        const uint64_t site = h.count >= TRACK_FROM ? push_site(ret, ret_slot) : 0;
-        observe(c, h, site);
-        if (uint32_t(h.used) + 0x30 > NEAR) return near(c, h, site);
-        return std::nullopt;
+        // The set's `used`, all that a push far from the limit reads.
+        if (uint32_t(*reinterpret_cast<const volatile uint16_t*>(c + 0x26)) + 0x30 <= NEAR) return std::nullopt;
+        return near(c, head(c), push_site(ret, ret_slot));
     });
-    if (plan) {
-        // The title's own kill and compact, outside the catch.
-        busy = true;
-        const uintptr_t base = uintptr_t(base_at.load(std::memory_order_relaxed));
-        const TitleFn kill_fn = reinterpret_cast<TitleFn>(base + KILL);
-        const TitleFn compact_fn = reinterpret_cast<TitleFn>(base + COMPACT);
-        for (const uint64_t at : plan->kill) kill_fn(at);
-        compact_fn(c);
-        busy = false;
-        guard("recset guard: after the compact", [&] { acted(c, *plan); });
-    }
-    ticks.fetch_add(tsc() - t, std::memory_order_relaxed);
+    if (!plan) return;
+    // The title's own kill and compact, outside the catch.
+    busy = true;
+    const uintptr_t base = uintptr_t(base_at.load(std::memory_order_relaxed));
+    const TitleFn kill_fn = reinterpret_cast<TitleFn>(base + KILL);
+    const TitleFn compact_fn = reinterpret_cast<TitleFn>(base + COMPACT);
+    for (const uint64_t at : plan->kill) kill_fn(at);
+    compact_fn(c);
+    busy = false;
+    guard("recset guard: after the compact", [&] { acted(c, *plan); });
 }
 
-std::string biggest() {
-    std::vector<std::pair<uint16_t, uint64_t>> v;
-    for (const Slot& s : table) {
-        const uint64_t c = s.c.load(std::memory_order_relaxed);
-        if (c != 0) v.emplace_back(s.last_count.load(std::memory_order_relaxed), c);
-    }
-    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    std::string out;
-    for (size_t i = 0; i < v.size() && i < 4; ++i) {
-        if (i) out += ", ";
-        out += hex(v[i].second) + " " + std::to_string(v[i].first);
-    }
-    return out.empty() ? "-" : out;
-}
-
-std::string text(double pushes_per_s, double ms_per_frame) {
-    const uint64_t f = first_near_frame.load(std::memory_order_relaxed);
-    const std::string first =
-        f == 0 ? std::string("none")
-               : "frame " + std::to_string(f) + " (" + fixed(double(first_near_ms.load(std::memory_order_relaxed)) / 1e3, 1) + " s)";
+std::string text() {
     const auto n = [](const std::atomic<uint64_t>& a) { return std::to_string(a.load(std::memory_order_relaxed)); };
     return "recset_guard_refused " + n(refused) + " (records dropped " + n(dropped) + "; MUST BE 0: after-check failed " +
-           n(after_bad) + "), recset_guard_would " + n(would) + " | 0x1a pushes/s " + fixed(pushes_per_s, 0) +
-           ", near pushes " + n(near_seen) + ", broken sets " + n(broken) + ", first approach " + first + ", most used " +
-           hex(max_used.load(std::memory_order_relaxed)) + ", most records " +
-           std::to_string(max_count.load(std::memory_order_relaxed)) + ", resets seen " + n(resets) +
-           ", sets tracked (biggest: " + biggest() + "), table full " + n(full_table) + " | cost " + fixed(ms_per_frame, 4) +
-           " ms a frame (hook, measured)";
-}
-
-void line_loop() {
-    vicious::hle::thread_name("vicious-recguard", 16);
-    uint64_t p0 = pushes.load(std::memory_order_relaxed), k0 = ticks.load(std::memory_order_relaxed), f0 = frames_begun();
-    auto t = std::chrono::steady_clock::now();
-    while (true) {
-        std::this_thread::sleep_for(std::chrono::seconds(5));
-        const uint64_t p1 = pushes.load(std::memory_order_relaxed), k1 = ticks.load(std::memory_order_relaxed),
-                       f1 = frames_begun();
-        const double s = std::max(std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(), 1e-3);
-        t = std::chrono::steady_clock::now();
-        const double frames = double(std::max<uint64_t>(sat_sub(f1, f0), 1));
-        const double ms = double(k1 - k0) / double(std::max<uint64_t>(tsc_rate.load(std::memory_order_relaxed), 1)) / 1e3 / frames;
-        const double per_s = double(p1 - p0) / s;
-        p0 = p1, k0 = k1, f0 = f1;
-        log(Level::Info, kTarget, "recset guard: " + fixed(s, 1) + " s: " + text(per_s, ms));
-    }
+           n(after_bad) + "), near pushes " + n(near_seen) + ", broken sets " + n(broken);
 }
 
 }  // namespace
 
 void record_guard_install(uintptr_t base, size_t size, bool known_build) {
-    const auto mode = parse(env_raw("VICIOUS_RECSET_GUARD").value_or(""));
-    if (!mode) return;
     if (!known_build) {
-        log(Level::Warn, kTarget, "recset guard (VICIOUS_RECSET_GUARD): not a build the hook tables know; nothing placed");
+        log(Level::Warn, kTarget, "recset guard: not a build the hook tables know; nothing placed");
         return;
     }
     if (size < COMPACT + 0x200) {
-        log(Level::Warn, kTarget, "recset guard (VICIOUS_RECSET_GUARD): the image is too small for its places; nothing placed");
+        log(Level::Warn, kTarget, "recset guard: the image is too small for its places; nothing placed");
         return;
     }
     const auto bad = differences(base, size, kChecks);
     if (!bad.empty()) {
         std::string list;
         for (const auto& b : bad) list += (list.empty() ? "" : "; ") + b;
-        say(Level::Error, kTarget,
-            "recset guard (VICIOUS_RECSET_GUARD): the image's bytes differ from the known build's; nothing placed: " + list);
+        say(Level::Error, kTarget, "recset guard: the image's bytes differ from the known build's; nothing placed: " + list);
         return;
     }
-    tsc_rate.store(tsc_per_us(), std::memory_order_relaxed);
     base_at.store(base, std::memory_order_relaxed);
     size_of_image.store(size, std::memory_order_relaxed);
-    act.store(*mode == Mode::Act, std::memory_order_relaxed);
-    {
-        std::lock_guard g(t0_lock);
-        t0 = std::chrono::steady_clock::now();
-    }
     vicious_loader_error_t e{};
     if (vicious_loader_hook_entry(base + PUSHER, PUSHER_PROLOGUE, sizeof PUSHER_PROLOGUE, uintptr_t(&e_pusher), &e) != 0) {
         log(Level::Warn, kTarget,
-            "recset guard (VICIOUS_RECSET_GUARD): the pusher hook was not placed; nothing placed error=" +
+            "recset guard: the pusher hook was not placed; nothing placed error=" +
                 loader_error_text(e.text, std::min(e.len, sizeof e.text), e.os_error));
         return;
     }
     placed.store(true, std::memory_order_relaxed);
     log(Level::Info, kTarget,
-        std::string("recset guard (VICIOUS_RECSET_GUARD=") + (*mode == Mode::Act ? "1" : "report") +
-            "): image bytes as expected (" + std::to_string(std::size(kChecks)) +
-            " places); entry hook at the type-0x1a pusher 0x144e4e010; " +
-            (*mode == Mode::Act
-                 ? "a push past 0xff00 live bytes drops the set's oldest records (title kill 0x144e4e790) down to 0x8000 and compacts it (title 0x145296600) first"
-                 : "report only: nothing changed") +
-            "; a `recset guard:` line every 5 s");
-    std::thread(line_loop).detach();
+        "recset guard: image bytes as expected (" + std::to_string(std::size(kChecks)) +
+            " places); a type-0x1a push past 0xff00 live bytes first drops the set's oldest records down to 0x8000 and "
+            "compacts it, with the title's own kill and compact");
 }
 
 void record_guard_at_exit() {
-    if (placed.load(std::memory_order_relaxed))
-        log(Level::Info, kTarget, "recset guard: summary since start (" + fixed(secs(), 0) + " s): " + text(0.0, 0.0));
+    if (placed.load(std::memory_order_relaxed)) log(Level::Info, kTarget, "recset guard: summary since start: " + text());
 }
 
 void record_guard_crash_line(const Line& line) {
-    if (placed.load(std::memory_order_relaxed)) line("  recset guard: " + text(0.0, 0.0));
+    if (placed.load(std::memory_order_relaxed)) line("  recset guard: " + text());
 }
 
 }  // namespace vicious::hle::guards

@@ -18,6 +18,8 @@
 
 namespace vicious::shader::emit {
 
+inline constexpr uint32_t ADDRESS_BORDER = 4;
+
 // A static sampler in D3D12 numbers (D3D12_FILTER, _TEXTURE_ADDRESS_MODE,
 // _COMPARISON_FUNC, _STATIC_BORDER_COLOR).
 struct StaticSampler {

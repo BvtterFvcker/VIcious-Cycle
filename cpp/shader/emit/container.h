@@ -24,8 +24,17 @@ struct SigElement {
     uint8_t cols = 0;
     uint8_t usage = 0;
     bool half = false;
+    // Left out of the program (translate_without): nothing stores or loads it.
+    bool gone = false;
     bool operator==(const SigElement&) const = default;
 };
+
+// The number of element `id` among those the program keeps.
+inline uint32_t kept_id(const std::vector<SigElement>& elements, size_t id) {
+    uint32_t n = 0;
+    for (size_t k = 0; k < id; ++k) n += !elements[k].gone;
+    return n;
+}
 
 std::vector<uint8_t> signature(const std::vector<SigElement>& elements, bool input);
 

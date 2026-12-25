@@ -1,13 +1,13 @@
-// The allocator behind the program's new and delete (VICIOUS_MIMALLOC, on unless 0:
-// mimalloc, third_party\mimalloc; else the C runtime's, as always).
+// The allocator behind the program's new and delete: mimalloc
+// (third_party\mimalloc).
 //
 // Until `vicious_allocator_start` (called once the title's image is placed,
-// so mimalloc's first reservation of address space comes after it), new
-// takes the C runtime's heap. From then on, with the switch on, new takes
-// mimalloc's: its per-thread heaps hand out and take back small blocks
-// without the process heap's lock. Delete gives a block back to the heap it
-// came from: mimalloc's when the block lies in its memory, else the C
-// runtime's, so blocks made before the start are freed as they were made.
+// so mimalloc's first reservation of address space comes after it; in a
+// Prepare, which places none, at its start), new takes the C runtime's heap.
+// From then on new takes mimalloc's: its per-thread heaps hand out and take
+// back small blocks without the process heap's lock. Delete gives a block back
+// to the heap it came from: mimalloc's when the block lies in its memory, else
+// the C runtime's, so blocks made before the start are freed as they were made.
 // The title's own memory never comes here (its allocations go through the
 // HLE's own calls).
 #include <windows.h>
@@ -97,15 +97,23 @@ void give_aligned(void* p) noexcept {
 
 }  // namespace
 
-// Reads VICIOUS_MIMALLOC once: true if new takes mimalloc's heaps from now on.
-// On unless it is 0; VICIOUS_CPU_EXTRAS=0 holds it off, and a stage's own descriptor lists too.
-extern "C" bool vicious_allocator_start() {
-    wchar_t v[8] = {};
-    if (GetEnvironmentVariableW(L"VICIOUS_MIMALLOC", v, 8) == 1 && v[0] == L'0') return false;
-    wchar_t all[8] = {};
-    if (GetEnvironmentVariableW(L"VICIOUS_CPU_EXTRAS", all, 8) == 1 && all[0] == L'0') return false;
+// New takes mimalloc's heaps from now on.
+extern "C" void vicious_allocator_start() {
+    // How long freed memory stays with the process before Windows gets it back:
+    // 3 s, with little memory 10 ms (mimalloc's own). A burst of streaming frees
+    // and asks for hundreds of megabytes within a moment:
+    // given back at once, each page was fetched and zeroed anew, with every
+    // thread of the process held up as the pages went. It takes 1 to 1.5 GB of
+    // memory in play, so a PC with under 20 GB keeps mimalloc's own time.
+    MEMORYSTATUSEX pc{};
+    pc.dwLength = sizeof pc;
+    mi_option_set(mi_option_purge_delay, GlobalMemoryStatusEx(&pc) && pc.ullTotalPhys < (20ull << 30) ? 10 : 3000);
     g_mimalloc.store(true, std::memory_order_relaxed);
-    return true;
+}
+
+// Whether an address lies in mimalloc's memory (a look in its table, no lock).
+extern "C" int32_t vicious_allocator_holds(uintptr_t address) {
+    return mimalloc_now() && mi_is_in_heap_region(reinterpret_cast<const void*>(address)) ? 1 : 0;
 }
 
 void* operator new(size_t n) { return take(n, false); }

@@ -175,8 +175,10 @@ std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> Host::shared_buffer(Pool
     HRESULT hr = S_OK;
     {
         auto t = commands::hoststall_begin(commands::Kind::SharedCreate, size);
-        hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                             IID_PPV_ARGS(buffer.put()));
+        hr = vicious_gpu_card_asked(size, [&] {
+            return device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                                   nullptr, IID_PPV_ARGS(buffer.put()));
+        });
     }
     if (SUCCEEDED(hr)) {
         if (!buffer) {
@@ -195,34 +197,37 @@ std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> Host::shared_buffer(Pool
     return std::make_pair(std::move(buffer), static_cast<uint8_t*>(data));
 }
 
+// A placed buffer's heap, under this key.
+// {5D0B7C1E-3A44-4F0A-9A57-6C2E8B10D452}
+constexpr GUID HEAP_KEPT = {0x5d0b7c1e, 0x3a44, 0x4f0a, {0x9a, 0x57, 0x6c, 0x2e, 0x8b, 0x10, 0xd4, 0x52}};
+
 std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> Host::card_mapped_buffer(Pool pool, uint64_t size) const {
     return card_mapped_buffer_as(pool, size, false);
 }
 
 std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> Host::card_mapped_buffer_as(Pool pool, uint64_t size,
                                                                                     bool uav) const {
-    static const bool supported = [this] {
-        D3D12_FEATURE_DATA_D3D12_OPTIONS16 options{};
-        return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options, sizeof(options))) &&
-               options.GPUUploadHeapSupported;
-    }();
-    if (!supported) return std::nullopt;
-    D3D12_HEAP_PROPERTIES heap{};
-    heap.Type = D3D12_HEAP_TYPE_GPU_UPLOAD;
-    const D3D12_RESOURCE_DESC desc =
-        buffer_desc(size, uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
+    if (gpu_upload_heaps_.load(std::memory_order_acquire) <= 0) return std::nullopt;
+    auto t = commands::hoststall_begin(commands::Kind::CardMapped, size);  // VICIOUS_HOST_STALL
+    Com<ID3D12Heap> heap;
     Com<ID3D12Resource> buffer;
     void* data = nullptr;
-    auto t = commands::hoststall_begin(commands::Kind::CardMapped, size);  // VICIOUS_HOST_STALL
-    HRESULT hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
-                                                 nullptr, IID_PPV_ARGS(buffer.put()));
-    if (SUCCEEDED(hr)) hr = buffer ? buffer->Map(0, nullptr, &data) : E_POINTER;
+    constexpr uint64_t PLACE = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    HRESULT hr = card_heap(device.get(), pool, (std::max<uint64_t>(size, 1) + PLACE - 1) / PLACE * PLACE, heap);
+    if (SUCCEEDED(hr)) {
+        const D3D12_RESOURCE_DESC desc =
+            buffer_desc(size, uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
+        hr = device->CreatePlacedResource(heap.get(), 0, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                          IID_PPV_ARGS(buffer.put()));
+    }
+    // (The buffer keeps its heap.)
+    if (SUCCEEDED(hr)) hr = buffer->SetPrivateDataInterface(HEAP_KEPT, heap.get());
+    if (SUCCEEDED(hr)) hr = buffer->Map(0, nullptr, &data);
     if (FAILED(hr)) {
         logf(Level::Warn, TARGET, "host buffers: no buffer in the card's memory that the CPU maps error={} size={}",
              HostError{hr, {}}.text(), size);
         return std::nullopt;
     }
-    vicious_gpu_hostmem_committed(size_t(pool), &heap, buffer.get());
     note_buffer("mapped in the card's memory", buffer.get(), size);
     return std::make_pair(std::move(buffer), static_cast<uint8_t*>(data));
 }
@@ -236,8 +241,10 @@ Com<ID3D12Resource> Host::uav_buffer(Pool pool, uint64_t size, Here at) const {
     const D3D12_RESOURCE_DESC desc = buffer_desc(size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     Com<ID3D12Resource> buffer;
     auto t = commands::hoststall_begin(commands::Kind::CardBuffer, size);  // VICIOUS_HOST_STALL
-    const HRESULT hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
-                                                       nullptr, IID_PPV_ARGS(buffer.put()));
+    const HRESULT hr = vicious_gpu_card_asked(size, [&] {
+        return device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                               nullptr, IID_PPV_ARGS(buffer.put()));
+    });
     if (FAILED(hr)) {
         logf(Level::Warn, TARGET, "host buffers: no unordered-access buffer error={} size={}", HostError{hr, {}}.text(),
              size);
@@ -250,29 +257,13 @@ Com<ID3D12Resource> Host::uav_buffer(Pool pool, uint64_t size, Here at) const {
     return buffer;
 }
 
-// VICIOUS_SMALL_BUFFERS_PLACED (on unless `0`): uav_piece places its
-// buffers in a standing heap. Said once, at the first.
-bool small_buffers_placed_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_SMALL_BUFFERS_PLACED") != "0";
-        logf(Level::Info, TARGET,
-             "host buffers: small buffers made in play (the indirect budget, uploaded buffer objects) are pieces of a "
-             "standing heap where one fits (VICIOUS_SMALL_BUFFERS_PLACED) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
 Com<ID3D12Resource> Host::uav_piece(Pool pool, uint64_t size, Here at) const {
-    if (small_buffers_placed_on()) {
-        const std::string_view file = at.file_name();
-        Com<ID3D12Resource> buffer(memory::heaps_buffer(device.get(), memory::HeapKind::Card, pool, size,
-                                                        D3D12_RESOURCE_STATE_COMMON,
-                                                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, file.data(),
-                                                        file.size(), at.line()));
-        if (buffer) return buffer;
-    }
+    const std::string_view file = at.file_name();
+    Com<ID3D12Resource> buffer(memory::heaps_buffer(device.get(), memory::HeapKind::Card, pool, size,
+                                                    D3D12_RESOURCE_STATE_COMMON,
+                                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, file.data(),
+                                                    file.size(), at.line()));
+    if (buffer) return buffer;
     return uav_buffer(pool, size, at);
 }
 
@@ -293,7 +284,7 @@ std::optional<std::pair<Com<ID3D12Resource>, Com<ID3D12Heap>>> Host::uav_buffer_
     HRESULT hr = S_OK;
     {
         auto t = commands::hoststall_begin(commands::Kind::CardHeap, lead + size);  // VICIOUS_HOST_STALL
-        hr = device->CreateHeap(&desc, IID_PPV_ARGS(heap.put()));
+        hr = vicious_gpu_card_asked(lead + size, [&] { return device->CreateHeap(&desc, IID_PPV_ARGS(heap.put())); });
     }
     if (FAILED(hr) || !heap) {
         logf(Level::Warn, TARGET, "host buffers: no heap in the card's memory for an unordered-access buffer size={}",
@@ -307,31 +298,23 @@ std::optional<std::pair<Com<ID3D12Resource>, Com<ID3D12Heap>>> Host::uav_buffer_
     return std::make_pair(std::move(buffer), std::move(heap));
 }
 
-std::atomic<int32_t> gpu_upload_heaps_{-1};
-
 std::optional<Host::MappedInHeap> Host::mapped_buffer_in_heap(Pool pool, uint64_t size, uint64_t lead,
                                                               Here at) const {
-    if (gpu_upload_heaps_.load(std::memory_order_acquire) != 1) return std::nullopt;
+    if (gpu_upload_heaps_.load(std::memory_order_acquire) <= 0) return std::nullopt;
     made_at("card buffer", size, at);
     MADE[4].fetch_add(1, std::memory_order_relaxed);
     MADE[5].fetch_add(size, std::memory_order_relaxed);
-    D3D12_HEAP_DESC desc{};
-    desc.SizeInBytes = std::max<uint64_t>(lead + size, 1);
-    desc.Properties.Type = D3D12_HEAP_TYPE_GPU_UPLOAD;
-    desc.Alignment = 0;
-    desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
     MappedInHeap made;
     HRESULT hr = S_OK;
     {
         auto t = commands::hoststall_begin(commands::Kind::CardHeap, lead + size);  // VICIOUS_HOST_STALL
-        hr = device->CreateHeap(&desc, IID_PPV_ARGS(made.heap.put()));
+        hr = card_heap(device.get(), pool, std::max<uint64_t>(lead + size, 1), made.heap);
     }
-    if (FAILED(hr) || !made.heap) {
+    if (FAILED(hr)) {
         logf(Level::Warn, TARGET, "host buffers: no GPU upload heap error={} size={}", HostError{hr, {}}.text(),
              lead + size);
         return std::nullopt;
     }
-    vicious_gpu_hostmem_heap(size_t(pool), made.heap.get());
     made.buffer = uav_buffer_from(made.heap.get(), lead, size);
     if (!made.buffer) return std::nullopt;
     void* data = nullptr;

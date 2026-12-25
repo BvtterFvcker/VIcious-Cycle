@@ -70,6 +70,7 @@ constexpr uintptr_t HUD_STD_STATE_VFN = 0x04df8430;
 constexpr uint32_t HUD_QUICK_SELECT = 0x2c790e9c;
 constexpr uint32_t HUD_PAUSE_MENU = 0x01c46ad2;
 constexpr uint32_t HUD_SHOP_MENU = 0x4ce02008;
+constexpr uint32_t HUD_CELLPHONE = 0xc44a10d7;
 
 // Radians per mouse count at a zoom scale of 1 (the default).
 constexpr float kDefaultSens = 0.0015f;
@@ -844,12 +845,9 @@ void install_menus(uintptr_t base) {
 // 0x1407c5ee1: call 0x140b69900; rcx the re-centring, dl a flag), which
 // swings the camera back behind the vehicle. With a pad it waits for the
 // right stick to rest; the mouse turns the look past the stick, so it would
-// pull the camera straight back. VICIOUS_DRIVE_RECENTRE:
-//   mouse (unset)  in a vehicle, the update's work is undone while the mouse
-//                  turned the look in the last 1.5 s: the camera stays where
-//                  the mouse left it, then swings back as the title's does;
-//   never          undone the whole time the player is in a vehicle;
-//   game, 0        the title's own (no hook).
+// pull the camera straight back. In a vehicle the update's work is undone
+// while the mouse turned the look in the last 1.5 s: the camera stays where
+// the mouse left it, then swings back as the title's does.
 // Undone: the heading and pitch it follows (pointers at +0xd8 and +0xe0) are
 // read before it runs; after it, its outputs (the target at +0xe8, and
 // +0xf0) are set to them and its springs (+0x48, +0x64, +0x80, +0x9c) rest
@@ -858,7 +856,6 @@ constexpr uintptr_t RECENTRE_SITE = 0x007c5ee1;
 constexpr uintptr_t RECENTRE_UPDATE = 0x00b69900;
 constexpr uint64_t kRecentreHoldUs = 1500000;
 
-std::atomic<bool> recentre_always{false};
 std::atomic<uintptr_t> recentre_after_at{0};
 std::atomic<bool> recentre_said{false};
 struct RecentreCall {
@@ -869,7 +866,6 @@ struct RecentreCall {
 thread_local std::vector<RecentreCall> recentre_calls;
 
 bool recentre_held() {
-    if (recentre_always.load(std::memory_order_relaxed)) return true;
     const uint64_t turned = mouse_turned_us.load(std::memory_order_relaxed);
     return turned != 0 && saturating_sub(now_us(), turned) < kRecentreHoldUs;
 }
@@ -911,17 +907,9 @@ void recentre_returned(uint64_t, uint64_t* slot) {
         log(Level::Info, kTarget, "driving camera: held where the mouse left it (first time this run)");
 }
 
-// The hold's call hook, by VICIOUS_DRIVE_RECENTRE. The image of kBuild, before
-// the title runs; the call site's target is compared first.
+// The hold's call hook. The image of kBuild, before the title runs; the call
+// site's target is compared first.
 void install_recentre(uintptr_t base) {
-    const std::optional<std::string> v = env_trimmed("VICIOUS_DRIVE_RECENTRE");
-    const std::string mode = v ? ascii_lower(*v) : std::string("mouse");
-    if (mode == "game" || mode == "0") {
-        log(Level::Info, kTarget, "driving camera: the title's own re-centring (VICIOUS_DRIVE_RECENTRE=" + mode + ")");
-        return;
-    }
-    const bool always = mode == "never";
-    recentre_always.store(always, std::memory_order_relaxed);
     std::string error;
     const auto stub = after_stub(&recentre_returned, error);
     if (!stub) {
@@ -934,10 +922,8 @@ void install_recentre(uintptr_t base) {
         return;
     }
     log(Level::Info, kTarget,
-        std::string("driving camera: in a vehicle the re-centring waits ") +
-            (always ? "the whole time (never re-centres)" : "1.5 s after the mouse turns the look") +
-            " (VICIOUS_DRIVE_RECENTRE: mouse, never, game) mode=" + (always ? "never" : "mouse") +
-            " at=" + hex(PREFERRED + RECENTRE_SITE));
+        "driving camera: in a vehicle the re-centring waits 1.5 s after the mouse turns the look at=" +
+            hex(PREFERRED + RECENTRE_SITE));
 }
 
 // Installs the look hook: `base` the title's image, of kBuild;
@@ -984,10 +970,6 @@ void set_captured(void* hwnd_ptr, bool on) {
     const HWND hwnd = static_cast<HWND>(hwnd_ptr);
     // F2 frees the pointer; no capture or clip while it is free.
     on = on && vicious_gpu_hostdev_cursor_free() == 0;
-    // VICIOUS_MOUSE_CAPTURE=0: the mouse is never captured, hidden or held in
-    // the window.
-    static const bool never = env_wide(L"VICIOUS_MOUSE_CAPTURE") == L"0";
-    on = on && !never;
     const bool was = captured_now.exchange(on, std::memory_order_relaxed);
     if (!on) {
         raw_dx.store(0, std::memory_order_relaxed);
@@ -1007,22 +989,11 @@ void set_captured(void* hwnd_ptr, bool on) {
 
 namespace {
 
-// VICIOUS_MOUSE_THREAD (on unless 0): the raw mouse input goes to a
-// message-only window of a thread of ours (above normal priority) instead
-// of the game window, so a mouse polled 1,000 to 8,000 times a second sends
-// its WM_INPUT messages through that thread's queue, not the game window's.
-// The counts are gathered the same way, only while captured.
-bool mouse_thread_on() {
-    static const bool on = [] {
-        const bool o = env_trimmed("VICIOUS_MOUSE_THREAD") != std::optional<std::string>("0");
-        log(Level::Info, kTarget,
-            std::string("mouse aiming: raw mouse input on a thread of its own (VICIOUS_MOUSE_THREAD) on=") +
-                (o ? "true" : "false"));
-        return o;
-    }();
-    return on;
-}
-
+// The raw mouse input goes to a message-only window of a thread of ours (above
+// normal priority) instead of the game window, so a mouse polled 1,000 to
+// 8,000 times a second sends its WM_INPUT messages through that thread's
+// queue, not the game window's. The counts are gathered the same way, only
+// while captured.
 LRESULT CALLBACK mouse_thread_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_INPUT && captured_now.load(std::memory_order_relaxed)) raw_input(lparam);
     return DefWindowProcW(hwnd, message, wparam, lparam);
@@ -1081,7 +1052,6 @@ void mouse_thread_run() {
 
 // Whether the thread has the mouse (started at the first call).
 bool mouse_on_thread() {
-    if (!mouse_thread_on()) return false;
     static std::once_flag started;
     std::call_once(started, [] {
         std::thread(mouse_thread_run).detach();
@@ -1094,9 +1064,8 @@ bool mouse_on_thread() {
 }  // namespace
 
 // A window message for the look: raw input registered for the window the
-// first time it sends one, and WM_INPUT's counts gathered while captured
-// (with VICIOUS_MOUSE_THREAD, on a thread of ours instead). Every message
-// goes on to the window.
+// first time it sends one, and WM_INPUT's counts gathered while captured, where
+// the thread of ours could not take them. Every message goes on to the window.
 void window_message(void* hwnd, uint32_t message, intptr_t lparam) {
     if (!installed() || !hwnd) return;
     if (mouse_on_thread()) return;
@@ -1252,8 +1221,11 @@ Seat seat() {
     return now;
 }
 
-// The weapon / equipment / radio wheel shows (and no pause or shop menu).
-bool radial_wheel_active() {
+namespace {
+
+// The HUD component of `hash` shows in the world: no frontend, map, pause or
+// shop menu over it.
+bool shows_in_world(uint32_t hash) {
     const uintptr_t base = base_at.load(std::memory_order_acquire);
     if (base == 0 || map_active()) return false;
     const auto byte = [&](uintptr_t rva) { return rd<uint8_t>(base + rva); };
@@ -1265,8 +1237,15 @@ bool radial_wheel_active() {
     const auto [entries, count] = *table;
     if (hud_comp_visible(base, entries, count, HUD_PAUSE_MENU) || hud_comp_visible(base, entries, count, HUD_SHOP_MENU))
         return false;
-    return hud_comp_visible(base, entries, count, HUD_QUICK_SELECT);
+    return hud_comp_visible(base, entries, count, hash);
 }
+
+}  // namespace
+
+// The weapon / equipment / radio wheel shows (and no pause or shop menu).
+bool radial_wheel_active() { return shows_in_world(HUD_QUICK_SELECT); }
+
+bool phone_up() { return shows_in_world(HUD_CELLPHONE); }
 
 // Why the mouse is not the look's now, of the title's screens: frontend,
 // pause, no player yet, the pause or shop menu, a modal; none in the world
@@ -1324,43 +1303,25 @@ constexpr uint8_t TURN_LIMIT_OUT[6] = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
 
 // Takes the title's limit on the camera's turn between two frames out of
 // the image at `base` (the build of these offsets): its six bytes compared
-// first, nothing written on any difference. VICIOUS_TURN_LIMIT_OUT=0 leaves
-// it. Said once either way. Before the title runs.
+// first, nothing written on any difference. Before the title runs.
 void turn_limit_out(uintptr_t base) {
-    const auto v = env_trimmed("VICIOUS_TURN_LIMIT_OUT");
-    const bool on = !v || (*v != "0" && *v != "off");
-    if (!on) {
-        log(Level::Info, kTarget,
-            "camera: the title's limit on the camera's turn between frames is left, the motion vectors of fast "
-            "turns stay short (VICIOUS_TURN_LIMIT_OUT) on=false");
-        return;
-    }
     vicious_loader_error_t e{};
     if (vicious_loader_patch_bytes(base + TURN_LIMIT_JUMP, TURN_LIMIT_JUMP_BYTES, sizeof TURN_LIMIT_JUMP_BYTES,
                                    TURN_LIMIT_OUT, sizeof TURN_LIMIT_OUT, &e) != 0) {
         log(Level::Warn, kTarget,
             "camera: the turn limit at title+0x8752d4 not taken out, the motion vectors of fast turns stay short "
-            "(VICIOUS_TURN_LIMIT_OUT) error=" +
+            "error=" +
                 error_text(e));
         return;
     }
     log(Level::Info, kTarget,
         "camera: motion vectors follow the camera through fast turns, the title's turn limit at title+0x8752d4 "
-        "taken out (VICIOUS_TURN_LIMIT_OUT) on=true");
+        "taken out");
 }
 
 // ---- two picture fixes in the title's own bytes (the build of these offsets)
 
 constexpr std::string_view kTitleTarget = "title";
-
-// Whether a switch that is on unless set to 0 or off is on.
-bool on_unless_off(const char* name) {
-    const auto v = env_trimmed(name);
-    if (!v) return true;
-    std::string t = *v;
-    for (char& c : t) c = char(std::tolower(static_cast<unsigned char>(c)));
-    return t != "0" && t != "off";
-}
 
 // Global illumination ultra (the title's quality 3): its row of the
 // ray-tracing quality table, as shipped, has three empty ranges. The table
@@ -1373,9 +1334,8 @@ bool on_unless_off(const char* name) {
 // zero. Low has [0.5, 1, 0.5, 0.5], medium [0.75, 1, 0.75, 0.75], high
 // [0, 0.25, 0, 0]. The ultra row gets medium's ranges, once, before the title
 // runs, so every reset copies finite ranges. The other half of the fix is the
-// water reflections' resolve (VICIOUS_WATER_RESOLVE_FULL). Every byte of the
+// water reflections' resolve (drawcmds.cpp). Every byte of the
 // four rows' ranges is compared first; on any difference nothing is written.
-// VICIOUS_GI_ULTRA_FIX=0 (or off) writes nothing. Said once.
 constexpr uintptr_t GI_TABLE = 0x06b4d760;
 constexpr uintptr_t GI_ROW = 0x100;
 constexpr uintptr_t GI_RANGES = 0x80;
@@ -1400,20 +1360,13 @@ std::array<uint8_t, 48> gi_ranges(const float (&range)[4]) {
 }
 
 void gi_ultra_fix(uintptr_t base) {
-    if (!on_unless_off("VICIOUS_GI_ULTRA_FIX")) {
-        log(Level::Info, kTitleTarget,
-            "global illumination ultra: the ultra row of the reflections' ranges is left as shipped "
-            "(VICIOUS_GI_ULTRA_FIX) on=false");
-        return;
-    }
     const auto at = [&](size_t row) { return base + GI_TABLE + row * GI_ROW + GI_RANGES; };
     for (size_t row = 0; row < GI_ULTRA; row++) {
         const auto shipped = gi_ranges(GI_SHIPPED[row]);
         if (std::memcmp(reinterpret_cast<const void*>(at(row)), shipped.data(), shipped.size()) != 0) {
             log(Level::Warn, kTitleTarget,
                 "global illumination ultra: row " + std::to_string(row) +
-                    " of the reflections' ranges is not this build's, the ultra row is left as it is "
-                    "(VICIOUS_GI_ULTRA_FIX)");
+                    " of the reflections' ranges is not this build's, the ultra row is left as it is");
             return;
         }
     }
@@ -1422,12 +1375,12 @@ void gi_ultra_fix(uintptr_t base) {
     vicious_loader_error_t e{};
     if (vicious_loader_patch_bytes(at(GI_ULTRA), ultra.data(), ultra.size(), guarded.data(), guarded.size(), &e) != 0) {
         log(Level::Warn, kTitleTarget,
-            "global illumination ultra: the ultra row is left as it is (VICIOUS_GI_ULTRA_FIX) error=" + error_text(e));
+            "global illumination ultra: the ultra row is left as it is error=" + error_text(e));
         return;
     }
     log(Level::Info, kTitleTarget,
         "global illumination ultra: the ultra row's three reflection ranges were [1, 1, 1, 1] (a division by zero), "
-        "now medium's [0.75, 1, 0.75, 0.75] (VICIOUS_GI_ULTRA_FIX) on=true");
+        "now medium's [0.75, 1, 0.75, 0.75]");
 }
 
 // Global illumination low (the title's quality 0): the bounced light keeps no
@@ -1442,33 +1395,20 @@ void gi_ultra_fix(uintptr_t base) {
 // the byte, and medium's length of the history (+0x40: 24 frames, low has
 // 12), once, before the title runs. Low keeps its own number of probes and
 // rays. The shipped bytes are compared first; on any difference nothing is
-// written. VICIOUS_GI_LOW_FIX=0 (or off) writes nothing; 2 also gives low
-// medium's denoising of the light (+0xBC to +0xE7). Said once.
+// written.
 constexpr uintptr_t GI_NORMALS = 0x10;
 constexpr uintptr_t GI_HISTORY = 0x40;
-constexpr uintptr_t GI_DENOISE = 0xBC;
-constexpr size_t GI_DENOISE_BYTES = 0xE8 - 0xBC;
 
 void gi_low_fix(uintptr_t base) {
-    if (!on_unless_off("VICIOUS_GI_LOW_FIX")) {
-        log(Level::Info, kTitleTarget,
-            "global illumination low: the light's history is left as shipped (VICIOUS_GI_LOW_FIX) on=false");
-        return;
-    }
-    const auto mode = env_trimmed("VICIOUS_GI_LOW_FIX");
-    const bool denoise = mode && *mode == "2";
     const auto at = [&](size_t row, uintptr_t field) {
         return reinterpret_cast<const uint8_t*>(base + GI_TABLE + row * GI_ROW + field);
     };
     const uint8_t frames_low[4] = {12, 0, 0, 0}, frames_medium[4] = {24, 0, 0, 0};
-    const std::array<uint8_t, GI_DENOISE_BYTES> none{};
     if (*at(0, GI_NORMALS) != 0 || *at(1, GI_NORMALS) != 1 ||
         std::memcmp(at(0, GI_HISTORY), frames_low, sizeof frames_low) != 0 ||
-        std::memcmp(at(1, GI_HISTORY), frames_medium, sizeof frames_medium) != 0 ||
-        std::memcmp(at(0, GI_DENOISE), none.data(), none.size()) != 0) {
+        std::memcmp(at(1, GI_HISTORY), frames_medium, sizeof frames_medium) != 0) {
         log(Level::Warn, kTitleTarget,
-            "global illumination low: the row is not this build's, the light's history is left as it is "
-            "(VICIOUS_GI_LOW_FIX)");
+            "global illumination low: the row is not this build's, the light's history is left as it is");
         return;
     }
     const auto give = [&](uintptr_t field, size_t n) {
@@ -1477,15 +1417,12 @@ void gi_low_fix(uintptr_t base) {
         if (vicious_loader_patch_bytes(uintptr_t(at(0, field)), was.data(), was.size(), now.data(), now.size(), &e) == 0)
             return true;
         log(Level::Warn, kTitleTarget,
-            "global illumination low: a field is left as it is (VICIOUS_GI_LOW_FIX) error=" + error_text(e));
+            "global illumination low: a field is left as it is error=" + error_text(e));
         return false;
     };
     if (!give(GI_HISTORY, 4) || !give(GI_NORMALS, 1)) return;
-    if (denoise && !give(GI_DENOISE, GI_DENOISE_BYTES)) return;
     log(Level::Info, kTitleTarget,
-        std::string("global illumination low: the light keeps its history (the last frame's normals made, 24 frames as "
-                    "medium's)") +
-            (denoise ? ", medium's denoising too" : "") + " (VICIOUS_GI_LOW_FIX) on=true");
+        "global illumination low: the light keeps its history (the last frame's normals made, 24 frames as medium's)");
 }
 
 // Hair shadowed in the sun with the title's own ray-traced local shadows at
@@ -1513,7 +1450,6 @@ void gi_low_fix(uintptr_t base) {
 // mov ecx, 10000000h ; jmp title+0x3b10cd ; nop5`. The rest of the block is
 // left in place, never reached; nothing else branches into it. All 35 bytes
 // compared first, nothing written on any difference.
-// VICIOUS_HAIR_TILE_SHADOWS=off (or 0) leaves the title as it is. Said once.
 constexpr uintptr_t HAIR_BIT28 = 0x003b10a5;
 constexpr uint8_t HAIR_BIT28_BYTES[35] = {
     0x80, 0x3d, 0x34, 0x9a, 0x9c, 0x08, 0x00, 0x74, 0x1a, 0x8a, 0x0d, 0x75, 0x8b, 0x9a, 0x08, 0x0a, 0x0d, 0x6e,
@@ -1526,34 +1462,21 @@ static_assert(HAIR_BIT28 + sizeof HAIR_BIT28_BYTES + HAIR_BIT28_BYTES[34] == 0x0
               "the title's own jump lands there too");
 
 void hair_tile_shadows(uintptr_t base) {
-    const auto v = env_trimmed("VICIOUS_HAIR_TILE_SHADOWS");
-    std::string t = v ? *v : std::string();
-    for (char& c : t) c = char(std::tolower(static_cast<unsigned char>(c)));
-    if (t == "off" || t == "0") {
-        log(Level::Info, kTitleTarget,
-            "hair: left out of the sun's tiled shadows at ray-traced local shadows Low, as the title has it "
-            "(VICIOUS_HAIR_TILE_SHADOWS) on=false");
-        return;
-    }
-    if (!t.empty() && t != "on" && t != "1")
-        log(Level::Warn, kTitleTarget, "hair: VICIOUS_HAIR_TILE_SHADOWS=" + t + " is not known (on, off); on");
     if (std::memcmp(reinterpret_cast<const void*>(base + HAIR_BIT28), HAIR_BIT28_BYTES, sizeof HAIR_BIT28_BYTES) != 0) {
         log(Level::Warn, kTitleTarget,
-            "hair: the title's bytes at title+0x3b10a5 are not the ones expected, hair tile shadows left out "
-            "(VICIOUS_HAIR_TILE_SHADOWS)");
+            "hair: the title's bytes at title+0x3b10a5 are not the ones expected, hair tile shadows left out");
         return;
     }
     vicious_loader_error_t e{};
     if (vicious_loader_patch_bytes(base + HAIR_BIT28, HAIR_BIT28_BYTES, sizeof HAIR_SET_BIT28, HAIR_SET_BIT28,
                                    sizeof HAIR_SET_BIT28, &e) != 0) {
         log(Level::Warn, kTitleTarget,
-            "hair: title+0x3b10a5 not patched, hair tile shadows left out (VICIOUS_HAIR_TILE_SHADOWS) error=" +
+            "hair: title+0x3b10a5 not patched, hair tile shadows left out error=" +
                 error_text(e));
         return;
     }
     log(Level::Info, kTitleTarget,
-        "hair: in the sun's tiled shadows whatever the ray-traced local shadows setting is, no glow of sunlit hair "
-        "(VICIOUS_HAIR_TILE_SHADOWS) on=true");
+        "hair: in the sun's tiled shadows whatever the ray-traced local shadows setting is, no glow of sunlit hair");
 }
 
 }  // namespace

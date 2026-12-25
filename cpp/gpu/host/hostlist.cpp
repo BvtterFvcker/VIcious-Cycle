@@ -27,15 +27,6 @@ D3D12_RESOURCE_BARRIER uav_all() {
     return b;
 }
 
-// The busacct column a card copy from `shadow` counts in.
-void bus_card_copy_from(const mirror::Shadow& shadow, uint64_t bytes) {
-    if (mirror::busacct_on()) vicious_gpu_busacct_add(shadow.bus_place() >= 2 ? 14 : 18, bytes);
-}
-
-void bus_add(size_t at, uint64_t bytes) {
-    if (mirror::busacct_on()) vicious_gpu_busacct_add(at, bytes);
-}
-
 // A phase of the memory-map calls, entered while it lives.
 class VmPhase {
 public:
@@ -121,41 +112,6 @@ namespace {
 constexpr uint64_t CARD_CONSTANT_FIRST = 256 << 10;
 constexpr uint64_t CARD_CONSTANT_LIMIT = 1 << 20;
 
-bool card_constant_pool_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_CARD_CONSTANT_POOL") != "0";
-        logf(Level::Info, TARGET,
-             "lists' constants on the card: slabs of 256 KiB and 1 MiB shared between lists once their work has run "
-             "(VICIOUS_CARD_CONSTANT_POOL, 0: a 1 MiB buffer per list for its life) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
-// VICIOUS_CARD_CONSTANT_SPARE_MB: the most the spare pool keeps, in MiB
-// (unset: every slab given back is kept, so a slab is made only while the
-// lists' need grows, never again for the same need; n: at most n MiB, the
-// rest let go, and made again when lists ask, while they record).
-uint64_t constant_spare_most() {
-    static const uint64_t most = [] {
-        const std::string v = env("VICIOUS_CARD_CONSTANT_SPARE_MB");
-        uint64_t out = UINT64_MAX;
-        if (!v.empty()) {
-            char* end = nullptr;
-            const unsigned long long n = std::strtoull(v.c_str(), &end, 10);
-            if (end && *end == '\0' && n <= 65536) out = uint64_t(n) << 20;
-            else logf(Level::Warn, TARGET, "VICIOUS_CARD_CONSTANT_SPARE_MB={} is not 0 to 65536; every slab kept", v);
-        }
-        if (card_constant_pool_on())
-            logf(Level::Info, TARGET,
-                 "lists' constants on the card: the spare pool keeps {} (VICIOUS_CARD_CONSTANT_SPARE_MB)",
-                 out == UINT64_MAX ? std::string("every slab given back") : std::format("at most {} MiB", out >> 20));
-        return out;
-    }();
-    return most;
-}
-
 // The pool's counts since its last 5-second line (card_constant_pool_line),
 // and the bytes in lists' slabs now.
 std::atomic<uint64_t> CONSTANT_MADE{0};
@@ -164,72 +120,68 @@ std::atomic<uint64_t> CONSTANT_TAKEN{0};
 std::atomic<uint64_t> CONSTANT_LET_GO{0};
 std::atomic<uint64_t> CONSTANT_HELD{0};
 
-// Slabs no list holds, kept for the next list that asks for one of the same
+// Buffers no list holds, kept for the next list that asks for one of their
 // size (the one given last first).
-struct ConstantSpare {
+struct ListStock {
     std::mutex lock;
-    std::vector<std::pair<Com<ID3D12Resource>, uint64_t>> kept;
-    std::vector<uint64_t> given_ms;  // when each was given back
-    uint64_t bytes = 0;
+    Spare<Com<ID3D12Resource>> spare;
     uint64_t trimmed_ms = 0;  // the last look for cold ones (bind_tight)
 };
-ConstantSpare& constant_spare() {
-    static ConstantSpare* s = new ConstantSpare;
+// The lists' constant slabs, and their indirect arguments.
+ListStock& constant_stock() {
+    static auto* const s = new ListStock;
+    return *s;
+}
+ListStock& argument_stock() {
+    static auto* const s = new ListStock;
     return *s;
 }
 
-Com<ID3D12Resource> spare_take(uint64_t size) {
-    ConstantSpare& s = constant_spare();
-    std::lock_guard g(s.lock);
-    for (size_t i = s.kept.size(); i-- > 0;) {
-        if (s.kept[i].second != size) continue;
-        Com<ID3D12Resource> out = std::move(s.kept[i].first);
-        s.kept.erase(s.kept.begin() + ptrdiff_t(i));
-        s.given_ms.erase(s.given_ms.begin() + ptrdiff_t(i));
-        s.bytes -= size;
-        return out;
-    }
-    return {};
-}
-
-// The slabs of `c`, every submission that read them run, to the spare pool
-// (past its most they are let go).
-void recycle(CardConstants& c) {
-    if (c.slabs.empty()) return;
-    std::vector<std::pair<Com<ID3D12Resource>, uint64_t>> slabs = std::exchange(c.slabs, {});
-    c.used = c.end = 0;
-    ConstantSpare& s = constant_spare();
-    std::vector<Com<ID3D12Resource>> excess;
+// Buffers a list held, every submission that read them run, to the stock. Past
+// its most (bind_spare_most) they are let go, and so are, on a card Windows
+// gives under 10 GiB, those no list took for BIND_COLD_MS (looked for once a
+// second; hostpass.cpp), on the host's own thread: the driver may take long,
+// and this is a thread that records. How many; `trimmed`: where BIND_TRIMMED
+// counts the cold ones.
+uint64_t stock_give(ListStock& s, std::vector<std::pair<Com<ID3D12Resource>, uint64_t>> given, size_t trimmed) {
+    const uint64_t most = bind_spare_most(UINT64_MAX);
+    const uint64_t now = memory::ms_since_start();
+    std::vector<std::pair<Com<ID3D12Resource>, uint64_t>> excess;
     {
-        const uint64_t most = bind_spare_most(constant_spare_most());
-        const uint64_t now = memory::ms_since_start();
         std::lock_guard g(s.lock);
-        // On a card Windows gives under 10 GiB: slabs no list took for
-        // BIND_COLD_MS let go, looked for once a second (hostpass.cpp).
         if (bind_tight() && now >= s.trimmed_ms + 1'000 && now > BIND_COLD_MS) {
             s.trimmed_ms = now;
-            for (size_t i = s.kept.size(); i-- > 0;) {
-                if (s.given_ms[i] >= now - BIND_COLD_MS) continue;
-                s.bytes -= s.kept[i].second;
-                BIND_TRIMMED[2].fetch_add(1, std::memory_order_relaxed);
-                BIND_TRIMMED[3].fetch_add(s.kept[i].second, std::memory_order_relaxed);
-                excess.push_back(std::move(s.kept[i].first));
-                s.kept.erase(s.kept.begin() + ptrdiff_t(i));
-                s.given_ms.erase(s.given_ms.begin() + ptrdiff_t(i));
+            excess = s.spare.cold(now - BIND_COLD_MS);
+            for (const auto& cold : excess) {
+                BIND_TRIMMED[trimmed].fetch_add(1, std::memory_order_relaxed);
+                BIND_TRIMMED[trimmed + 1].fetch_add(cold.second, std::memory_order_relaxed);
             }
         }
-        for (auto& [buffer, size] : slabs) {
-            CONSTANT_HELD.fetch_sub(size, std::memory_order_relaxed);
-            if (size > most || s.bytes > most - size) {
-                excess.push_back(std::move(buffer));
-                continue;
-            }
-            s.bytes += size;
-            s.kept.emplace_back(std::move(buffer), size);
-            s.given_ms.push_back(now);
-        }
+        for (auto& [buffer, size] : given)
+            if (auto back = s.spare.give(std::move(buffer), size, most, now)) excess.emplace_back(std::move(*back), size);
     }
-    CONSTANT_LET_GO.fetch_add(excess.size(), std::memory_order_relaxed);
+    for (auto& e : excess) retire_resource(e.first.detach());
+    return excess.size();
+}
+
+// The smallest spare piece of indirect arguments of `least` bytes or more, and
+// its size.
+std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> take_arguments(uint64_t least) {
+    ListStock& s = argument_stock();
+    std::lock_guard g(s.lock);
+    uint64_t size = UINT64_MAX;
+    for (const auto& k : s.spare.kept)
+        if (k.second >= least) size = std::min(size, k.second);
+    auto found = s.spare.take(size);
+    if (!found) return std::nullopt;
+    return std::make_pair(std::move(*found), size);
+}
+
+void recycle(CardConstants& c) {
+    if (c.slabs.empty()) return;
+    for (const auto& slab : c.slabs) CONSTANT_HELD.fetch_sub(slab.second, std::memory_order_relaxed);
+    c.used = c.end = 0;
+    CONSTANT_LET_GO.fetch_add(stock_give(constant_stock(), std::exchange(c.slabs, {}), 2), std::memory_order_relaxed);
 }
 
 }  // namespace
@@ -238,29 +190,26 @@ void recycle(CardConstants& c) {
 // reset says every submission of it has run.)
 HostList::~HostList() {
     listwork_forget(work_slot_);
-    if (card_constant_pool_on()) {
-        auto c = card_constants_.lock();
-        for (const auto& slab : c->slabs) CONSTANT_HELD.fetch_sub(slab.second, std::memory_order_relaxed);
-    }
+    auto c = card_constants_.lock();
+    for (const auto& slab : c->slabs) CONSTANT_HELD.fetch_sub(slab.second, std::memory_order_relaxed);
 }
 
-// VICIOUS_CARD_CONSTANT_POOL: every 5 s, the slabs made while lists recorded
+// Every 5 s, the slabs made while lists recorded
 // (each a new card buffer, made on the recording thread), taken from the
 // spare pool and let go past its most.
 void card_constant_pool_line() {
-    if (!card_constant_pool_on()) return;
     const uint64_t made = CONSTANT_MADE.exchange(0, std::memory_order_relaxed);
     const uint64_t made_us = CONSTANT_MADE_US.exchange(0, std::memory_order_relaxed);
     const uint64_t taken = CONSTANT_TAKEN.exchange(0, std::memory_order_relaxed);
     const uint64_t let_go = CONSTANT_LET_GO.exchange(0, std::memory_order_relaxed);
     uint64_t spare = 0;
     {
-        ConstantSpare& s = constant_spare();
+        ListStock& s = constant_stock();
         std::lock_guard g(s.lock);
-        spare = s.bytes;
+        spare = s.spare.bytes;
     }
     logf(Level::Info, TARGET,
-         "lists' constants on the card since the last line (VICIOUS_CARD_CONSTANT_POOL): {} slabs made while lists "
+         "lists' constants on the card since the last line: {} slabs made while lists "
          "recorded ({:.1f} ms in all), {} taken from the spare pool, {} let go past its most; {:.1f} MiB in lists' "
          "slabs now, {:.1f} MiB spare",
          made, double(made_us) / 1000.0, taken, let_go,
@@ -343,7 +292,9 @@ std::vector<std::pair<double, std::string>> HostList::slowest(uint64_t frequency
 
 void HostList::close() const {
     commands::query_close(view_);
-    card_budget_out();
+#ifdef VICIOUS_DIAGNOSTICS
+    check_words_out();
+#endif
     // The fills held for the close (fillclose.cpp), on the thread that
     // closes the list.
     deferred()->at_close.run(true);
@@ -363,6 +314,16 @@ void HostList::close() const {
                          HostError{hr, {}}.text()));
     }
     closed_side(LEASE_LIST);
+    // (A heap buffer views pass still on its thread sums the list up when it
+    // is through.)
+    closed_.store(true, std::memory_order_seq_cst);
+    if (!draw::heap_pass_runs(this)) sum_if_closed();
+}
+
+void HostList::sum_if_closed() const {
+    if (!closed_.load(std::memory_order_seq_cst)) return;
+    (void)deferred()->sums();
+    (void)named.lock()->in_order();
 }
 
 void HostList::reset() const {
@@ -416,6 +377,7 @@ void HostList::closed_side(size_t side) const {
 
 void HostList::clear() const {
     draw::heap_pass_join(this);
+    closed_.store(false, std::memory_order_seq_cst);
     alive_.used();
     // (The alias pool's checks key a list's barriers by this number, which
     // the list keeps when a submission moves it.)
@@ -439,28 +401,25 @@ void HostList::clear() const {
     pass_state.store(false, std::memory_order_relaxed);
     pipelines.lock()->clear();
     card_reads.lock()->clear();
+    // A recording dropped unsent (the title reset the list without
+    // submitting it) leaves no ranges for the next submission to apply as
+    // its own: the copies it declared, the ranges it closed on the card and
+    // its fills from upload chunks since let go. A sent one left none.
+    card_fills.lock()->clear();
+    card_declared.lock()->clear();
+    card_closed.lock()->clear();
     repeat_.store(0, std::memory_order_relaxed);
-    // On a card Windows gives under 10 GiB: indirect arguments the list asked
-    // for none of in BIND_COLD_MS let go (every submission of it has run).
-    if (bind_tight()) {
-        auto slot = indirect_args.lock();
-        if (*slot && memory::ms_since_start() > indirect_seen_ms.load(std::memory_order_relaxed) + BIND_COLD_MS) {
-            BIND_TRIMMED[4].fetch_add(1, std::memory_order_relaxed);
-            BIND_TRIMMED[5].fetch_add((*slot)->second, std::memory_order_relaxed);
-            *slot = std::nullopt;
-        }
+    {
+        // Every submission of the list has run: its indirect arguments go to
+        // the next list that asks for some.
+        auto args = indirect_args.lock();
+        if (!args->empty()) stock_give(argument_stock(), std::exchange(*args, {}), 4);
     }
     {
         auto c = card_constants_.lock();
         // Every submission of the list has run: its slabs are back in the
-        // common state, for any list on either queue (VICIOUS_CARD_CONSTANT_POOL),
-        // or its own buffer is free again.
-        if (card_constant_pool_on()) {
-            recycle(*c);
-        } else {
-            c->used = c->end = 0;
-            c->readable = false;
-        }
+        // common state, for any list on either queue.
+        recycle(*c);
     }
     notes.lock()->clear();
     {
@@ -494,21 +453,22 @@ bool HostList::uses(const void* resource, const resource::HostRef& copy, uint32_
     [[maybe_unused]] bool fresh = false;
     {
         auto n_lock = named.lock();
-        auto [it, _] = n_lock->try_emplace(reinterpret_cast<size_t>(copy.get()), Named::of(copy));
-        Named& n = it->second;
+        Named& n = *n_lock->name(copy, write).first;
         before = std::exchange(n.last, cls);
         if (before != cls) n.seen = 0;
         fresh = (n.seen & wanted) != wanted || (wanted == 0 && before != cls);
         n.seen |= wanted;
-        n.write = n.write || write;
     }
     // Diagnostics: what the title's barriers say of the texture where the
     // use stands. (Unordered access asked of a depth texture is its twin's:
     // the title has the texture in that layout all the same.)
 #ifdef VICIOUS_DIAGNOSTICS
     if (fresh && !copy->rest) {
-        constexpr uint32_t UNORDERED_ACCESS = 0x8;
-        const uint32_t needed = wanted == UNORDERED_ACCESS ? wanted : legal;
+        constexpr uint32_t UNORDERED_ACCESS = 0x8, DEPTH_WRITE = 0x10, DEPTH_READ = 0x20;
+        // (A depth target whose pipeline writes none is read.)
+        const uint32_t needed = wanted == UNORDERED_ACCESS                              ? wanted
+                                : wanted == DEPTH_WRITE && commands::barriers_keeps_depth ? DEPTH_READ
+                                                                                           : legal;
         commands::barriers_used(view_, reinterpret_cast<size_t>(resource), needed,
                                 commands::Site{at.file_name(), at.line()});
     }
@@ -528,8 +488,8 @@ uint64_t HostList::texture_writes() const { return texture_writes_.load(std::mem
 #ifdef VICIOUS_DIAGNOSTICS
 std::optional<uint32_t> HostList::last_use(const resource::HostRef& copy) const {
     auto n = named.lock();
-    const auto it = n->find(reinterpret_cast<size_t>(copy.get()));
-    if (it == n->end() || it->second.last == 0) return std::nullopt;
+    const auto it = n->at.find(reinterpret_cast<size_t>(copy.get()));
+    if (it == n->at.end() || it->second.last == 0) return std::nullopt;
     return it->second.last;
 }
 #endif
@@ -538,14 +498,30 @@ std::pair<uint64_t, uint64_t> HostList::uses_key() const {
     return {id(), uses_changed.load(std::memory_order_relaxed)};
 }
 
-void HostList::stated(const resource::HostRef& copy, const std::array<uint32_t, 6>& sub, uint32_t layout,
-                      bool written) const {
-    {
-        auto n = named.lock();
-        auto [it, _] = n->try_emplace(reinterpret_cast<size_t>(copy.get()), Named::of(copy));
-        it->second.write = it->second.write || written;
+void HostList::stated(std::span<const vicious_gpu_stated> said) const {
+    auto names = named.lock();
+    auto to = entries.lock();
+    for (const vicious_gpu_stated& s : said) {
+        auto copy = resource::HostRef::share(static_cast<resource::HostTexture*>(const_cast<void*>(s.copy)));
+        names->name(copy, s.written != 0);
+        to->emplace_back(std::move(copy), std::to_array(s.sub), s.layout, s.scope);
     }
-    entries.lock()->emplace_back(copy, sub, layout);
+}
+
+uint64_t next_call() {
+    static std::atomic<uint64_t> calls{0};
+    return calls.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+uint64_t HostList::letting_go(uint64_t call) const {
+    auto e = entries.lock();
+    const bool again = std::ranges::any_of(*e, [&](const auto& s) {
+        return (std::get<3>(s) & 2) != 0 && std::get<0>(s)->let_go_in.load(std::memory_order_relaxed) == call;
+    });
+    if (again) call = next_call();
+    for (const auto& [copy, sub, layout, scope] : *e)
+        if ((scope & 1) != 0) copy->let_go_in.store(call, std::memory_order_relaxed);
+    return call;
 }
 
 void HostList::layouts_submitted() const {
@@ -556,7 +532,7 @@ void HostList::layouts_submitted() const {
         vicious_gpu_poolheap_submitted(id(), kind);
     }
     auto e = entries.lock();
-    for (auto& [copy, sub, layout] : *e) const_cast<resource::HostTexture*>(copy.get())->stated(sub, layout);
+    for (auto& [copy, sub, layout, scope] : *e) const_cast<resource::HostTexture*>(copy.get())->stated(sub, layout);
 }
 
 void HostList::own_use(const resource::HostRef& copy, uint32_t wanted) const {
@@ -620,11 +596,7 @@ bool HostList::twin_copy(const resource::HostRef& depth, const resource::TwinRef
         return false;
     }
     holds_twin(twin);
-    if (!colour) {
-        auto n = named.lock();
-        auto [it, _] = n->try_emplace(reinterpret_cast<size_t>(depth.get()), Named::of(depth));
-        it->second.write = true;
-    }
+    if (!colour) named.lock()->name(depth, true);
     zones_own(*this, "layer: depth textures and their twins");
     own_use(twin->colour, colour ? COPY_DEST : COPY_SOURCE);
     record_twin_copy(list.get(), *depth, *twin, sub, colour);
@@ -691,7 +663,6 @@ Com<ID3D12CommandList> HostList::prelude(PreludeNotes& noted) const {
         std::vector<ID3D12Resource*> chunks;
         for (const auto& [chunk, at, shadow, from, len] : fills) {
             p->CopyBufferRegion(chunk.get(), at, shadow->buffer.get(), from, len);
-            bus_card_copy_from(*shadow, len);  // VICIOUS_BUS_ACCOUNT
             if (std::find(chunks.begin(), chunks.end(), chunk.get()) == chunks.end()) chunks.push_back(chunk.get());
         }
         std::vector<D3D12_RESOURCE_BARRIER> read;
@@ -765,17 +736,38 @@ Repeat HostList::repeat() const {
 bool HostList::untouched() const {
     {
         auto d = deferred();
-        if (!(d->copies.empty() && d->uploads.empty() && d->kept.empty() && d->copies_held.empty() &&
+        if (!(d->copies.empty() && d->uploads.empty() && d->kept.empty() && d->copies_held.empty() && d->sets_held.empty() &&
               d->held.empty() && d->textures.empty() && d->writes.empty() && d->backs.empty() &&
               d->at_close.is_empty()))
             return false;
     }
-    return named.lock()->empty();
+    return named.lock()->at.empty();
 }
 
 void HostList::used_pipeline(std::string_view name) const {
-    auto p = pipelines.lock();
-    if (p->find(std::string(name)) == p->end()) p->emplace(name);
+    auto names = pipelines.lock();
+    names->append(name);
+    names->push_back('\n');
+}
+
+void HostList::drew_with(std::string_view name, ID3D12PipelineState* pso, ID3D12RootSignature* root) const {
+    {
+        auto d = deferred();
+        d->keep(root);
+        if (!d->keep(pso)) return;
+    }
+    used_pipeline(name);
+}
+
+std::set<std::string> HostList::pipeline_names() const {
+    std::set<std::string> out;
+    const std::string names = *pipelines.lock();
+    for (size_t at = 0; at < names.size();) {
+        const size_t end = names.find('\n', at);
+        out.insert(names.substr(at, end - at));
+        at = end + 1;
+    }
+    return out;
 }
 
 // ---- deferred steps ----
@@ -806,11 +798,14 @@ std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> HostList::card_constants
     // The list's limit, as before; past it the caller reads the copy itself.
     if (room > CARD_CONSTANT_LIMIT - c->used) return std::nullopt;
     if (c->slabs.empty() || c->end + room > c->slabs.back().second) {
-        if (!card_constant_pool_on() && !c->slabs.empty()) return std::nullopt;
-        const uint64_t size = card_constant_pool_on() && c->slabs.empty() && room <= CARD_CONSTANT_FIRST
-                                  ? CARD_CONSTANT_FIRST
-                                  : CARD_CONSTANT_LIMIT;
-        Com<ID3D12Resource> buffer = card_constant_pool_on() ? spare_take(size) : Com<ID3D12Resource>{};
+        const uint64_t size =
+            c->slabs.empty() && room <= CARD_CONSTANT_FIRST ? CARD_CONSTANT_FIRST : CARD_CONSTANT_LIMIT;
+        Com<ID3D12Resource> buffer;
+        {
+            ListStock& s = constant_stock();
+            std::lock_guard g(s.lock);
+            if (auto spare = s.spare.take(size)) buffer = std::move(*spare);
+        }
         if (buffer) {
             CONSTANT_TAKEN.fetch_add(1, std::memory_order_relaxed);
         } else {
@@ -824,7 +819,7 @@ std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> HostList::card_constants
                                                     .count()),
                                        std::memory_order_relaxed);
         }
-        if (card_constant_pool_on()) CONSTANT_HELD.fetch_add(size, std::memory_order_relaxed);
+        CONSTANT_HELD.fetch_add(size, std::memory_order_relaxed);
         c->slabs.emplace_back(std::move(buffer), size);
         c->end = 0;
     }
@@ -832,28 +827,12 @@ std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> HostList::card_constants
     const uint64_t at = c->end;
     c->end += room;
     c->used += room;
-    // Read as a constant buffer (a root view) and through a raw view (a
-    // table's constants): every read state a shader's buffer takes on the
-    // list's type (a compute list has no pixel shader state).
-    const bool compute = list->GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE;
-    const auto constants = compute ? D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER |
-                                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-                                   : D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER |
-                                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
-                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    // The first copy into a slab promotes it from the common state.
-    if (at != 0 || c->readable) {
-        const auto b = transition(buffer.get(), constants, D3D12_RESOURCE_STATE_COPY_DEST);
-        list->ResourceBarrier(1, &b);
-    }
-    // What shaders of this list wrote to the copy before, first.
-    const auto uav = uav_all();
-    list->ResourceBarrier(1, &uav);
+    // Behind what shaders of this list wrote to the copy before; read after
+    // as a constant buffer (a root view) and through a raw view (a table's
+    // constants).
+    commands::barriers_wait(view_, commands::Wait::ConstantsBefore);
     list->CopyBufferRegion(buffer.get(), at, shadow.buffer.get(), *offset, len);
-    bus_card_copy_from(shadow, len);  // VICIOUS_BUS_ACCOUNT
-    const auto b = transition(buffer.get(), D3D12_RESOURCE_STATE_COPY_DEST, constants);
-    list->ResourceBarrier(1, &b);
-    c->readable = !card_constant_pool_on();
+    commands::barriers_wait(view_, commands::Wait::ConstantsAfter);
     card_reads.lock()->emplace_back(reinterpret_cast<size_t>(&shadow), size_t(address), size_t(address + len));
     return std::make_pair(buffer, at);
 }
@@ -881,7 +860,7 @@ void HostList::copy_on_card(const ShadowRef& source, const ShadowRef& dest, size
 std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> HostList::fill_chunk(size_t dst, size_t len) const {
     auto s = scratch_.lock();
     for (const auto& [c, size] : s->chunks) {
-        if (c.card && c.data <= dst && dst + len <= c.data + size_t(size))
+        if ((c.card || c.reserve) && c.data <= dst && dst + len <= c.data + size_t(size))
             return std::make_pair(c.buffer, uint64_t(dst - c.data));
     }
     return std::nullopt;
@@ -889,7 +868,7 @@ std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> HostList::fill_chunk(siz
 
 void HostList::defer_fill(uint8_t* dst, const uint8_t* src, size_t len, StepFrom from) const {
     // A piece's address is not memory: its system copy is read (pieces).
-    const size_t source = size_t(mirror::pieces_readable(reinterpret_cast<uint64_t>(src), len, mirror::PieceReader::Fill));
+    const size_t source = size_t(mirror::pieces_readable(reinterpret_cast<uint64_t>(src), mirror::PieceReader::Fill));
     auto d = deferred();
     if (d->at_close.hold(reinterpret_cast<size_t>(dst), source, len, from)) return;
     d->copies.emplace_back(StepFill{reinterpret_cast<size_t>(dst), source, len, from});
@@ -965,11 +944,17 @@ void HostList::defer_refresh(const ShadowRef& shadow, size_t address, size_t len
         d->copies.emplace_back(StepRefresh{shadow, address, len, ask});
 }
 
-void HostList::defer_refresh_many(std::span<const std::tuple<ShadowRef, size_t, size_t, Ask>> items) const {
+void HostList::defer_refresh_many(std::span<const vicious_gpu_list_refresh> items) const {
     auto d = deferred();
-    for (const auto& [shadow, address, len, ask] : items) {
-        if (d->refreshed.insert({reinterpret_cast<size_t>(shadow.get()), address, len}).second)
-            d->copies.emplace_back(StepRefresh{shadow, address, len, ask});
+    // Room for a long batch at once (the heap's buffer views pass: thousands).
+    if (items.size() >= 256) {
+        d->refreshed.reserve(d->refreshed.size() + items.size());
+        d->copies.reserve(std::max(d->copies.capacity(), d->copies.size() + items.size() + items.size() / 4));
+    }
+    for (const vicious_gpu_list_refresh& item : items) {
+        if (d->refreshed.insert({reinterpret_cast<size_t>(item.shadow), item.address, item.len}).second)
+            d->copies.emplace_back(StepRefresh{ShadowRef(static_cast<mirror::Shadow*>(const_cast<void*>(item.shadow))),
+                                               item.address, item.len, Ask{mirror::Who(item.who), item.declared}});
     }
 }
 
@@ -1021,26 +1006,18 @@ void HostList::defer_texture_backs(std::vector<CopyBack> backs) const {
 void HostList::note_readback(const ShadowRef& shadow, size_t address, size_t len) const {
     const size_t end = address + len < address ? SIZE_MAX : address + len;
     auto d = deferred();
-    const bool kept = mirror::readbacks_ranges_kept();
     auto it = std::find_if(d->readbacks.begin(), d->readbacks.end(),
                            [&](const auto& r) { return std::get<0>(r) == shadow; });
     if (it != d->readbacks.end()) {
-        auto& [s, from, to, ranges] = *it;
+        auto& [s, from, to] = *it;
         from = std::min(from, address);
         to = std::max(to, end);
-        if (kept) {
-            const size_t n = ranges.size();
-            ranges.resize(n + 1);
-            ranges.resize(mirror::readbacks_insert_range(ranges.data(), n, address, end));
-        }
     } else {
-        std::vector<Range> ranges;
-        if (kept && address < end) ranges.emplace_back(address, end);
-        d->readbacks.emplace_back(shadow, address, end, std::move(ranges));
+        d->readbacks.emplace_back(shadow, address, end);
     }
 }
 
-std::vector<std::tuple<ShadowRef, size_t, size_t, std::vector<Range>>> HostList::readback_writes() const {
+std::vector<std::tuple<ShadowRef, size_t, size_t>> HostList::readback_writes() const {
     return deferred()->readbacks;
 }
 
@@ -1087,7 +1064,6 @@ std::optional<Boundary> HostList::rt_boundary_now() const {
 std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> HostList::upload(const Host& h, uint64_t size) const {
     auto made = h.upload_buffer(Pool::Upload, size);
     if (!made) return std::nullopt;
-    bus_add(6, size);  // VICIOUS_BUS_ACCOUNT: other bytes up
     name(made->first.get(), [size] { return std::format("list upload {:#x}", size); });
     deferred()->hold_upload(made->first, size);
     return made;
@@ -1115,7 +1091,6 @@ std::optional<std::tuple<std::optional<std::pair<ID3D12Resource*, uint64_t>>, ui
     if (!h) return std::nullopt;
     auto s = scratch_.lock();
     len = (std::max<uint64_t>(len, 1) + 255) / 256 * 256;
-    bus_add(8, len);  // VICIOUS_BUS_ACCOUNT: scratch
     if (len > SCRATCH_CHUNK) {
         auto made = scratch_buffer(*h, len);
         if (!made) return std::nullopt;
@@ -1155,124 +1130,84 @@ uint64_t HostList::scratch_kept() const {
     return sum;
 }
 
-std::optional<uint64_t> HostList::budget() const {
-    const auto& b = budget_.get_or_init([]() -> std::optional<std::pair<Com<ID3D12Resource>, size_t>> {
+#ifdef VICIOUS_DIAGNOSTICS
+// The words the check of records executed as made notes what it finds in
+// (indirect.cpp): zeroed on the card at the first check of a recording,
+// copied to the PC's memory at the list's end, and read there before the
+// list runs again.
+constexpr uint32_t CHECK_WORDS = 3;
+
+std::optional<uint64_t> HostList::check_words() const {
+    const auto& kept = noted_.get_or_init([]() -> std::optional<std::pair<Com<ID3D12Resource>, size_t>> {
         const Host* h = host();
         if (!h) return std::nullopt;
         auto made = h->shared_buffer(Pool::Bind, 256);
         if (!made) return std::nullopt;
         return std::make_pair(std::move(made->first), reinterpret_cast<size_t>(made->second));
     });
-    if (!b) return std::nullopt;
-    const Com<ID3D12Resource>& card = card_budget.get_or_init([this] { return make_card_budget(); });
-    auto d = deferred();
-    if (!d->budget_zeroed) {
-        d->budget_zeroed = true;
-        const size_t at = b->second;
-        // The list's own mapped words, written before it runs. The words
-        // after the budget hold what the clamp noted about the list's last
-        // run (mesh dispatches: the largest group count asked for, the
-        // groups asked in all; with the card's copy, as the list's end
-        // copied them here): taken, then zeroed.
-        d->copies.emplace_back(StepHost{[at] {
-            volatile uint32_t* words = reinterpret_cast<volatile uint32_t*>(at);
-            const uint32_t largest = words[1], all = words[2];
-            atomic_raise(MESH_GROUPS[0], uint64_t(largest));
-            MESH_GROUPS[1].fetch_add(uint64_t(all), std::memory_order_relaxed);
-            // Word 0: the budget the last run spent (with the card's copy,
-            // as the list's end copied it here).
-            const uint64_t spent = words[0];
-            atomic_raise(BUDGET_SPENT[0], spent);
-            if (spent >= (uint64_t(1) << 27)) BUDGET_SPENT[1].fetch_add(1, std::memory_order_relaxed);
-            for (size_t k = 0; k < std::size(CLAMP_NOTES); k++)
-                CLAMP_NOTES[k].fetch_add(uint64_t(words[5 + k]), std::memory_order_relaxed);
-            // Words 3 and 4: unfilled draw and mesh records the guard found
-            // (VICIOUS_INDIRECT_GUARD; zero with it off).
-            for (size_t k = 0; k < 2; k++)
-                vicious_gpu_indirect_guard_seen[k].fetch_add(uint64_t(words[3 + k]), std::memory_order_relaxed);
-            // Words 7 to 9: the check of records executed as made
-            // (indirect's record_check).
-#ifdef VICIOUS_DIAGNOSTICS
-            vicious_gpu_indirect_exempt_asked[0].fetch_add(uint64_t(words[7]), std::memory_order_relaxed);
-            atomic_raise(vicious_gpu_indirect_exempt_asked[1], uint64_t(words[8]));
-            atomic_raise(vicious_gpu_indirect_exempt_asked[2], uint64_t(words[9]));
-#endif
-            for (size_t k = 0; k < 10; k++) words[k] = 0;
-        }});
-        d.unlock();
-        if (card) zero_card_budget(card.get());
-    }
-    return (card ? card.get() : b->first.get())->GetGPUVirtualAddress();
-}
-
-Com<ID3D12Resource> HostList::make_card_budget() const {
+    const Com<ID3D12Resource>& card = noted_card_.get_or_init([] {
+        const Host* h = host();
+        Com<ID3D12Resource> buffer = h ? h->uav_piece(Pool::Bind, 256) : Com<ID3D12Resource>();
+        if (buffer) name(buffer.get(), [] { return std::string("indirect check"); });
+        return buffer;
+    });
+    if (!kept || !card) return std::nullopt;
+    const uint64_t address = card->GetGPUVirtualAddress();
+    if (notes_.exchange(true, std::memory_order_relaxed)) return address;
+    deferred()->copies.emplace_back(StepHost{[at = kept->second] {
+        volatile uint32_t* words = reinterpret_cast<volatile uint32_t*>(at);
+        vicious_gpu_indirect_exempt_asked[0].fetch_add(uint64_t(words[0]), std::memory_order_relaxed);
+        atomic_raise(vicious_gpu_indirect_exempt_asked[1], uint64_t(words[1]));
+        atomic_raise(vicious_gpu_indirect_exempt_asked[2], uint64_t(words[2]));
+        for (uint32_t k = 0; k < CHECK_WORDS; k++) words[k] = 0;
+    }});
     Com<ID3D12GraphicsCommandList2> list2;
-    if (FAILED(list->QueryInterface(IID_PPV_ARGS(list2.put())))) return {};
-    const Host* h = host();
-    if (!h) return {};
-    // A piece of a standing heap (VICIOUS_SMALL_BUFFERS_PLACED): a buffer of
-    // its own held the calling thread for tens of ms now and then. Zeroed by
-    // zero_card_budget before the list's first clamp.
-    Com<ID3D12Resource> buffer = h->uav_piece(Pool::Bind, 256);
-    if (!buffer) return {};
-    name(buffer.get(), [] { return std::string("indirect budget"); });
-    return buffer;
-}
-
-void HostList::zero_card_budget(ID3D12Resource* card) const {
-    Com<ID3D12GraphicsCommandList2> list2;
-    if (FAILED(list->QueryInterface(IID_PPV_ARGS(list2.put())))) return;
-    const uint64_t at = card->GetGPUVirtualAddress();
-    D3D12_WRITEBUFFERIMMEDIATE_PARAMETER zeros[10];
-    for (uint32_t k = 0; k < 10; k++) zeros[k] = {at + 4 * k, 0};
+    if (FAILED(list->QueryInterface(IID_PPV_ARGS(list2.put())))) return address;
+    D3D12_WRITEBUFFERIMMEDIATE_PARAMETER zeros[CHECK_WORDS];
+    for (uint32_t k = 0; k < CHECK_WORDS; k++) zeros[k] = {address + 4 * k, 0};
     // The buffer is the list's own and in the common state at the start of
     // every recording.
-    const auto in = transition(card, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+    const auto in = transition(card.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
     list->ResourceBarrier(1, &in);
-    list2->WriteBufferImmediate(UINT(std::size(zeros)), zeros, nullptr);
-    const auto out = transition(card, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    list2->WriteBufferImmediate(CHECK_WORDS, zeros, nullptr);
+    const auto out = transition(card.get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     list->ResourceBarrier(1, &out);
+    return address;
 }
 
-void HostList::card_budget_out() const {
-    if (!deferred()->budget_zeroed) return;
-    const Com<ID3D12Resource>* card = card_budget.get();
-    const auto* mapped = budget_.get();
-    if (!card || !*card || !mapped || !*mapped) return;
-    // Both buffers are the list's own. The mapped one is promoted from
-    // common to the copy destination.
-    const auto a = transition(card->get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+void HostList::check_words_out() const {
+    if (!notes_.exchange(false, std::memory_order_relaxed)) return;
+    // Both buffers are the list's own, made by check_words. The mapped one
+    // is promoted from common to the copy destination.
+    ID3D12Resource* card = noted_card_.get()->get();
+    const auto a = transition(card, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list->ResourceBarrier(1, &a);
-    // The budget spent too, for the frame line (BUDGET_SPENT).
-    list->CopyBufferRegion((*mapped)->first.get(), 0, card->get(), 0, 40);
-    const auto b = transition(card->get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+    list->CopyBufferRegion((*noted_.get())->first.get(), 0, card, 0, 4 * CHECK_WORDS);
+    const auto b = transition(card, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     list->ResourceBarrier(1, &b);
 }
+#endif
 
 Com<ID3D12Resource> HostList::indirect_scratch(uint64_t size) const {
     const uint64_t needed = std::max<uint64_t>(size, 64 << 10);
-    indirect_seen_ms.store(memory::ms_since_start(), std::memory_order_relaxed);
-    auto slot = indirect_args.lock();
-    if (*slot && (*slot)->second >= needed) return (*slot)->first;
-    const uint64_t prev = *slot ? (*slot)->second : 0;
+    // (Those it outgrew stay with the list too, until its reset.)
+    auto held = indirect_args.lock();
+    if (!held->empty() && held->back().second >= needed) return held->back().first;
+    const uint64_t prev = held->empty() ? 0 : held->back().second;
     const uint64_t doubled = prev > UINT64_MAX / 2 ? UINT64_MAX : prev * 2;
     const uint64_t alloc = (std::max(doubled, needed) + (64 << 10) - 1) / (64 << 10) * (64 << 10);
+    if (auto spare = take_arguments(alloc)) {
+        held->push_back(std::move(*spare));
+        return held->back().first;
+    }
     // A piece of a heap of ours (heaps): a clamp writes a place of it before
     // the execution it is for fetches there.
     const Host* h = host();
     if (!h) return {};
-    const auto here = std::source_location::current();
-    const std::string_view file = here.file_name();
-    Com<ID3D12Resource> buffer(memory::heaps_buffer(h->device.get(), memory::HeapKind::Card, Pool::Bind, alloc,
-                                                    D3D12_RESOURCE_STATE_COMMON,
-                                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, file.data(),
-                                                    file.size(), here.line()));
-    if (!buffer) buffer = h->uav_buffer(Pool::Bind, alloc);
+    Com<ID3D12Resource> buffer = h->uav_piece(Pool::Bind, alloc);
     if (!buffer) return {};
     name(buffer.get(), [alloc] { return std::format("indirect arguments {:#x}", alloc); });
-    auto old = std::exchange(*slot, std::make_pair(buffer, alloc));
-    slot.unlock();
-    if (old) keep(old->first.get());
+    held->emplace_back(buffer, alloc);
     return buffer;
 }
 
@@ -1321,8 +1256,8 @@ bool HostList::refresh_asked(const ShadowRef& shadow, size_t address, size_t len
 
 bool HostList::hold_copy(const ShadowRef& shadow) const {
     const size_t copy = reinterpret_cast<size_t>(shadow.get());
-    // (A copy is its own line of memory at least: the bits above 6.)
-    auto& lately = held_lately[(copy >> 6) % HELD_LATELY];
+    static_assert(HELD_LATELY == 32);
+    auto& lately = held_lately[(copy * 0x9E37'79B9'7F4A'7C15ull) >> 59];
     bool first = false;
     if (lately.load(std::memory_order_relaxed) != copy) {
         auto d = deferred();
@@ -1335,20 +1270,22 @@ bool HostList::hold_copy(const ShadowRef& shadow) const {
     return first;
 }
 
+void HostList::hold_copies(std::shared_ptr<const mirror::HeldCopies> copies) const {
+    deferred()->sets_held.push_back(std::move(copies));
+}
+
 #ifdef VICIOUS_DIAGNOSTICS
 bool HostList::holds_copy(const ShadowRef& shadow) const {
-    return deferred()->copies_held.contains(reinterpret_cast<size_t>(shadow.get()));
+    const size_t copy = reinterpret_cast<size_t>(shadow.get());
+    auto d = deferred();
+    return d->copies_held.contains(copy) || std::any_of(d->sets_held.begin(), d->sets_held.end(), [&](const auto& set) {
+               return std::binary_search(set->keys.begin(), set->keys.end(), copy);
+           });
 }
 #endif
 
 void HostList::keep(IUnknown* object) const {
-    auto d = deferred();
-    // Once per list: a pipeline and its root signature are named at every
-    // change of pipeline, and one hold keeps them.
-    if (d->kept_ids.insert(reinterpret_cast<size_t>(object)).second) {
-        Com<IUnknown> unknown;
-        if (SUCCEEDED(object->QueryInterface(IID_PPV_ARGS(unknown.put())))) d->kept.push_back(std::move(unknown));
-    }
+    deferred()->keep(object);
 }
 
 bool HostList::first(size_t id) const { return deferred()->kept_ids.insert(id).second; }
@@ -1411,7 +1348,15 @@ void HostList::run_deferred(Batch& batch) const {
     card_declared.lock()->clear();
     card_closed.lock()->clear();
     auto d = deferred();
-    for (const Step& step : d->copies) {
+    // With no step planned for the card the refreshes go in as the list's
+    // sums have them, those of a copy taken as one (askwhy names each).
+    const StepSums& sums = d->sums();
+    bool summed = PLANNED.empty();
+#ifdef VICIOUS_DIAGNOSTICS
+    summed = summed && !mirror::askwhy_on();
+#endif
+    for (size_t i = 0, n = summed ? sums.ops.size() : d->copies.size(); i < n; i++) {
+        const Step& step = summed ? *sums.ops[i].step : d->copies[i];
         const size_t key = reinterpret_cast<size_t>(&step);
         // Timed only where it is counted (the CPU's copies, fills and steps
         // of ours): most steps are refreshes and shader-write declarations,
@@ -1442,7 +1387,6 @@ void HostList::run_deferred(Batch& batch) const {
                     const ShadowRef dest = p->dest;
                     const auto extra = p->extra;
                     copy_on_card(source, dest, c->dst, c->src, c->len, batch);
-                    bus_card_copy_from(*source, c->len);  // VICIOUS_BUS_ACCOUNT
                     CARD_ORDER[0].fetch_add(1, std::memory_order_relaxed);
                     CARD_ORDER[1].fetch_add(c->len, std::memory_order_relaxed);
                     // Other copies over the destination's bytes that the
@@ -1534,7 +1478,10 @@ void HostList::run_deferred(Batch& batch) const {
                     if (!r->shadow->card) CARD_ORDER[9].fetch_add(1, std::memory_order_relaxed);
                 }
             }
-            batch.add(r->shadow, r->address, r->len, r->ask);
+            if (summed)
+                batch.add(r->shadow, sums.ops[i].from, sums.ops[i].to - sums.ops[i].from, r->ask);
+            else
+                batch.add(r->shadow, r->address, r->len, r->ask);
             continue;
         } else if (const auto* e = std::get_if<StepExact>(&step)) {
             VICIOUS_GPU_ZONE_FINE("step: exact refresh");

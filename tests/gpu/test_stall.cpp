@@ -1,5 +1,5 @@
 // The stall reports' checks (cpp\gpu\commands\: stall, stallstacks,
-// hoststall, renderlocks): the numbers the callers pass across (what a thread does, the host-call kinds, the thread
+// hoststall): the numbers the callers pass across (what a thread does, the host-call kinds, the thread
 // classes), the date of the dumps' wall clock, and where a signalled object
 // is kept. Header only: no commands library is linked (its modules call the
 // host).

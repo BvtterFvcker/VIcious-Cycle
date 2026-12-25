@@ -10,9 +10,33 @@ namespace vicious::gpu::host {
 
 namespace {
 
-// Whether the line held flights with effects when the relay took them to
-// land (queue::ahead's strict check).
-std::atomic<bool> BATCH_EFFECTS{false};
+// A queue's wait for a title fence,
+// or for a memory value at a fence's value, whose signal is already in the
+// line behind work sent to the card is passed at once: the part behind it
+// goes to the card behind that work (per host queue, the fence value the
+// host signalled behind the last work sent before the signal went into the
+// line) instead of waiting for the work to land and the fence to be set. The
+// card waits where the console's queue waits; the fence itself is still set
+// at landing, so every reader on the CPU sees what it saw. As with a wait met
+// by a flight's bottom-of-pipe write (late_met), the part's own sends stay
+// behind what the flights before it write.
+
+// Waits passed on the card : for a fence, for a memory
+// value at a fence's value; said at 1, 1,000 and 100,000 of all.
+std::atomic<uint64_t> SIGNAL_MET[2] = {};
+void signal_met(size_t kind) {
+    SIGNAL_MET[kind].fetch_add(1, std::memory_order_relaxed);
+    const uint64_t a = SIGNAL_MET[0].load(std::memory_order_relaxed), b = SIGNAL_MET[1].load(std::memory_order_relaxed);
+    const uint64_t n = a + b;
+    if (n == 1 || n == 1'000 || n == 100'000)
+        logf(Level::Info, TARGET,
+             "queues: waits passed on the card behind a fence signal waiting in the line so far: {} for a fence, {} "
+             "for a memory value at a fence's value",
+             a, b);
+}
+
+// The fence's value in its object (fence.cpp: titles read it there).
+constexpr size_t FENCE_VALUE_AT = 16;
 
 // Starts a thread of the layer's named `name` that runs `f`; the error's
 // text if none was made.
@@ -37,44 +61,19 @@ bool late_signal(size_t fence, uint64_t value) {
     {
         auto held = line();
         if (held->line.empty() && !held->settling) return false;
-        // VICIOUS_FENCE_KEEP_LATE=0: no reference on the fence (as before).
-        static const bool keep = [] {
-            const std::string v = env("VICIOUS_FENCE_KEEP_LATE");
-            return v.empty() || v[0] != '0';
-        }();
+        // The card's work before it: everything signalled by now.
+        std::array<uint64_t, 2> sent{};
+        if (const Host* h = host())
+            sent = {h->signalled[0].load(std::memory_order_acquire), h->signalled[1].load(std::memory_order_acquire)};
         held->line.emplace_back(
-            LateSignal{fence, value, keep ? FenceRef(reinterpret_cast<const void*>(fence)) : FenceRef()});
+            LateSignal{fence, value, FenceRef(reinterpret_cast<const void*>(fence)), sent});
+        // (a blocking wait for it waits for this)
+        vicious_gpu_fence_asked(reinterpret_cast<const void*>(fence), value);
         LATE_STATS[14].fetch_add(1, std::memory_order_relaxed);
-    }
-    if (queue::ahead::on()) {
-        if (const Host* h = host()) {
-            queue::ahead::pushed(fence, value,
-                                 {h->signalled[0].load(std::memory_order_acquire),
-                                  h->signalled[1].load(std::memory_order_acquire)});
-        }
     }
     LINE_MOVED.notify_one();
     RELAY_MOVED.notify_one();
     return true;
-}
-
-std::optional<bool> ahead_strict(size_t fence, uint64_t value) {
-    auto held = line();
-    bool effects = held->settling && BATCH_EFFECTS.load(std::memory_order_relaxed);
-    for (const Late& item : held->line) {
-        if (const Flight* f = std::get_if<Flight>(&item)) {
-            effects |= f->effects;
-        } else if (const LateSignal* s = std::get_if<LateSignal>(&item)) {
-            if (s->fence == fence && queue::ahead::reached(s->value, value)) return !effects;
-        }
-    }
-    return std::nullopt;
-}
-
-std::array<uint64_t, 2> ahead_completed() {
-    const Host* h = host();
-    if (!h) return {UINT64_MAX, UINT64_MAX};
-    return {h->fences[0]->GetCompletedValue(), h->fences[1]->GetCompletedValue()};
 }
 
 std::optional<std::array<uint64_t, 2>> late_met(const list::ValueWait& wait) {
@@ -108,6 +107,7 @@ std::optional<std::array<uint64_t, 2>> late_met(const list::ValueWait& wait) {
             if (auto met = look(std::nullopt, at, what, n)) return met;
         }
         std::optional<std::pair<size_t, uint64_t>> flight;
+        const bool by_signal = bytes <= 8;
         for (const Late& item : held->line) {
             if (const Flight* f = std::get_if<Flight>(&item)) {
                 flight = std::make_pair(f->queue, f->fence);
@@ -115,12 +115,34 @@ std::optional<std::array<uint64_t, 2>> late_met(const list::ValueWait& wait) {
                 std::optional<std::tuple<size_t, uint64_t, uint64_t>> by;
                 if (flight) by = std::make_tuple(flight->first, flight->second, w->mark);
                 if (auto met = look(by, w->at, w->what, w->bytes)) return met;
+            } else if (const LateSignal* s = std::get_if<LateSignal>(&item); s && by_signal) {
+                // A wait at the fence's value, which this signal sets (the
+                // low four bytes for a narrow wait).
+                if (s->fence + FENCE_VALUE_AT == size_t(address) &&
+                    wait.holds_for(bytes == 4 ? (s->value & 0xffffffffull) : s->value)) {
+                    signal_met(1);
+                    return s->sent;
+                }
             }
         }
         if (!unsure) return std::nullopt;
     }
     settle_now(WHY_VALUE);
     if (wait.met()) return std::array<uint64_t, 2>{0, 0};
+    return std::nullopt;
+}
+
+std::optional<std::array<uint64_t, 2>> late_signal_met(size_t fence, uint64_t value) {
+    {
+        auto held = line();
+        for (const Late& item : held->line) {
+            const LateSignal* s = std::get_if<LateSignal>(&item);
+            if (s && s->fence == fence && s->value >= value) {
+                signal_met(0);
+                return s->sent;
+            }
+        }
+    }
     return std::nullopt;
 }
 
@@ -143,6 +165,8 @@ namespace {
 // Resets the lists of landed submissions (list::recycle), off the relay.
 void lander() {
     frame_thread();
+    // Ahead of the workers, as the relay: the title waits for what they land.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     for (;;) {
         std::vector<std::tuple<std::chrono::steady_clock::time_point, std::vector<list::Detached>, std::vector<size_t>>>
             landed;
@@ -178,7 +202,7 @@ void late_helper() {
             held->poke = false;
         }
         VICIOUS_GPU_ZONE("queues looked at after a landing");
-        queue::release_held(false, queue::Releaser::Helper);
+        queue::release_held(queue::Releaser::Helper);
     }
 }
 
@@ -231,6 +255,7 @@ void relay_wait(size_t why, const std::function<bool(const Line&)>& done) {
 
 void relay_worker() {
     frame_thread();
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     const Host* h = host();
     if (!h) return;
 #ifdef VICIOUS_DIAGNOSTICS
@@ -240,6 +265,9 @@ void relay_worker() {
     HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!event) fail("no event for the thread that lands submissions sent ahead");
     std::optional<RelayFetch> fetch;
+    // The card is lost: what is in the line lands as it is, which names it and
+    // ends the run (relay_land).
+    bool lost = false;
     for (;;) {
         std::vector<Late> items;
         std::optional<std::pair<size_t, uint64_t>> wait_for;
@@ -260,9 +288,8 @@ void relay_worker() {
                         fences.emplace_back(std::nullopt);
                     }
                 }
-                const std::array<uint64_t, 2> completed{h->fences[0]->GetCompletedValue(),
-                                                        h->fences[1]->GetCompletedValue()};
-                const size_t n = landable(fences, completed);
+                const std::array<uint64_t, 2> completed{card_reached(h->fences[0].get()), card_reached(h->fences[1].get())};
+                const size_t n = lost ? fences.size() : landable(fences, completed);
                 if (n == 0) {
                     wait_for = fences[0].value_or(std::make_pair(queues::GRAPHICS, uint64_t(0)));
                     break;
@@ -271,26 +298,6 @@ void relay_worker() {
                 items.reserve(n);
                 for (size_t i = 0; i < n; i++) items.push_back(std::move(held->line[i]));
                 held->line.erase(held->line.begin(), held->line.begin() + ptrdiff_t(n));
-                if (queue::ahead::on()) {
-                    BATCH_EFFECTS.store(std::any_of(items.begin(), items.end(),
-                                                    [](const Late& l) {
-                                                        const Flight* f = std::get_if<Flight>(&l);
-                                                        return f && f->effects;
-                                                    }),
-                                        std::memory_order_relaxed);
-                    queue::ahead::landing(
-                        [](void* ctx, size_t fence, uint64_t value) {
-                            for (const Late& item : *static_cast<const std::vector<Late>*>(ctx)) {
-                                if (const Flight* f = std::get_if<Flight>(&item)) {
-                                    if (f->effects) return true;
-                                } else if (const LateSignal* s = std::get_if<LateSignal>(&item)) {
-                                    if (s->fence == fence && queue::ahead::reached(s->value, value)) return false;
-                                }
-                            }
-                            return false;
-                        },
-                        &items);
-                }
                 held->in_hand.clear();
                 for (const Late& l : items) {
                     if (const LateWrite* w = std::get_if<LateWrite>(&l)) held->in_hand.emplace_back(w->at, w->what, w->bytes);
@@ -300,15 +307,10 @@ void relay_worker() {
         }
         if (!wait_for) {
             h->relay_land(std::move(items), fetch);
-            if (queue::ahead::on()) queue::ahead::relay_landed();
         } else {
             const auto [queue, target] = *wait_for;
             const auto waiting = std::chrono::steady_clock::now();
-            if (SUCCEEDED(h->fences[queue]->SetEventOnCompletion(target, event))) {
-                wait_card(event, "the relay");
-            } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
+            lost = !wait_card(h->fences[queue].get(), target, event, "the relay");
             RELAY_STATS[2].fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                                                   std::chrono::steady_clock::now() - waiting)
                                                   .count()),
@@ -375,15 +377,10 @@ void late_line(double frames) {
     {
         const uint64_t most = LAND_STATS[0].exchange(0, std::memory_order_relaxed);
         const double longest = double(LAND_STATS[1].exchange(0, std::memory_order_relaxed)) / 1000.0;
-        const auto waited = queue::release_waited();
-        double r[5];
-        for (size_t i = 0; i < 5; i++) r[i] = double(waited[i]) / 1000.0 / frames;
         logf(Level::Debug, TARGET,
              "landed lists: at most {} waiting at once for their reset, {:.2f} ms the longest from a landing to its "
-             "reset; waiting to look at what queues hold, per frame: the title's queue calls {:.2f} ms, its presents "
-             "{:.2f}, fence signals {:.2f}, the thread that looks after a landing {:.2f}, the memory value watcher "
-             "{:.2f}",
-             most, longest, r[0], r[1], r[2], r[3], r[4]);
+             "reset",
+             most, longest);
     }
     {
         double w[11];
@@ -489,8 +486,8 @@ void late_line(double frames) {
              "reads of title memory through the kernel per frame, by why not in place: into title memory {:.0f} "
              "({:.1f} MB), the runtime changing the mapping {:.0f} ({:.1f} MB), the guards' lock held {:.0f} ({:.1f} "
              "MB), view memory not read-only by us now (open for writing, absent, an alias) {:.0f} ({:.1f} MB), memory "
-             "the guards do not keep (write-watched heaps, windows) {:.0f} ({:.1f} MB)",
-             k[0][0], k[0][1], k[2][0], k[2][1], k[3][0], k[3][1], k[4][0], k[4][1], k[5][0], k[5][1]);
+             "the guards do not keep (write-watched heaps, windows) {:.0f} ({:.1f} MB), {:.1f} of them after a fault",
+             k[0][0], k[0][1], k[2][0], k[2][1], k[3][0], k[3][1], k[4][0], k[4][1], k[5][0], k[5][1], k[1][0]);
         uint64_t o[10];
         for (size_t i = 0; i < 10; i++) o[i] = CARD_ORDER[i].exchange(0, std::memory_order_relaxed);
         logf(Level::Debug, TARGET,
@@ -533,7 +530,7 @@ void late_line(double frames) {
              "fetches of card copies' pieces, and was {:.1f} ms landing in all (the frame line's \"copying back\" is "
              "its time; \"settles\" above are waits of other threads for it)",
              r[1], r[0], r[2] / 1000.0, r[3] / 1000.0, r[4] / 1000.0);
-        if (inflight_fetch()) {
+        {
             double i4[4];
             for (size_t i = 0; i < 4; i++) i4[i] = double(INFLIGHT_STATS[i].exchange(0, std::memory_order_relaxed)) / frames;
             logf(Level::Debug, TARGET,
@@ -558,26 +555,30 @@ void late_line(double frames) {
 
 std::vector<Declared> declared_writes(std::span<const HostList* const> runs) {
     std::vector<Declared> back;
-    auto add = [&](const ShadowRef& shadow, size_t address, size_t len) {
-        const Range range{address, address + len};
+    // (`ranges`: each once.)
+    auto add = [&](const ShadowRef& shadow, std::span<const Range> ranges) {
         auto found = std::find_if(back.begin(), back.end(), [&](const Declared& d) { return d.copy == shadow; });
-        if (found != back.end()) {
-            if (std::find(found->ranges.begin(), found->ranges.end(), range) == found->ranges.end()) {
+        if (found == back.end()) {
+            back.push_back(Declared{shadow, std::vector<Range>(ranges.begin(), ranges.end())});
+            return;
+        }
+        for (const Range& range : ranges) {
+            if (std::find(found->ranges.begin(), found->ranges.end(), range) == found->ranges.end())
                 found->ranges.push_back(range);
-            }
-        } else {
-            back.push_back(Declared{shadow, {range}});
         }
     };
     for (const HostList* list : runs) {
         {
             auto deferred = list->deferred();
-            for (const Step& step : deferred->copies) {
-                if (const auto* s = std::get_if<StepGpuWrite>(&step)) add(s->shadow, s->address, s->len);
-            }
+            const StepSums& sums = deferred->sums();
+            for (const StepSums::Writes& w : sums.writers)
+                add(*w.copy, std::span(sums.written).subspan(w.first, w.last - w.first));
         }
         auto card_declared = list->card_declared.lock();
-        for (const auto& [shadow, address, len] : *card_declared) add(shadow, address, len);
+        for (const auto& [shadow, address, len] : *card_declared) {
+            const Range range{address, address + len};
+            add(shadow, std::span(&range, 1));
+        }
     }
     return back;
 }

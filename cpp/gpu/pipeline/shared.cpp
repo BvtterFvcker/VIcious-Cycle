@@ -2,6 +2,8 @@
 // them, the switches' numbers, threads with names, BLAKE3.
 #include "gpu/pipeline/shared.h"
 
+#include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <system_error>
 #include <thread>
@@ -10,30 +12,6 @@
 #include "blake3.h"
 
 namespace vicious::gpu::pipeline {
-
-std::string utf8_lossy(std::wstring_view text) {
-    if (text.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n, nullptr, nullptr);
-    return out;
-}
-
-std::string os_error_text(uint32_t code) {
-    wchar_t buf[2048];
-    const DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0, buf,
-                                   DWORD(std::size(buf)), nullptr);
-    if (n == 0) {
-        return std::format("OS Error {} (FormatMessageW() returned error {}) (os error {})", int32_t(code),
-                           int32_t(GetLastError()), int32_t(code));
-    }
-    std::wstring_view message(buf, n);
-    while (!message.empty() && (message.back() == L'\n' || message.back() == L'\r' || message.back() == L' ' ||
-                                message.back() == L'\t'))
-        message.remove_suffix(1);
-    return std::format("{} (os error {})", utf8_lossy(message), int32_t(code));
-}
 
 std::string debug_str(std::string_view text) {
     std::string out = "\"";
@@ -104,13 +82,6 @@ uint64_t atomic_raise(std::atomic<uint64_t>& a, uint64_t v) {
     return was;
 }
 
-uint64_t atomic_lower(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t was = a.load(std::memory_order_relaxed);
-    while (was > v && !a.compare_exchange_weak(was, v, std::memory_order_relaxed)) {
-    }
-    return was;
-}
-
 bool spawn(const char* name, void (*f)(), std::string* error) {
     try {
         std::thread([name, f] {
@@ -133,5 +104,25 @@ std::array<uint8_t, 32> blake3_hash(std::span<const uint8_t> bytes) {
     blake3_hasher_finalize(&h, out.data(), out.size());
     return out;
 }
+
+std::optional<Key> key_bytes(std::string_view hex) {
+    if (hex.size() != 16 && hex.size() != 32) return std::nullopt;
+    const auto word = [](std::string_view digits, uint64_t& out) {
+        const auto r = std::from_chars(digits.data(), digits.data() + digits.size(), out, 16);
+        return r.ec == std::errc{} && r.ptr == digits.data() + digits.size();
+    };
+    Key k;
+    if (!word(hex.substr(hex.size() - 16), k.low)) return std::nullopt;
+    if (hex.size() == 32 && !word(hex.substr(0, 16), k.high)) return std::nullopt;
+    return k;
+}
+
+Keys::Keys(std::vector<Key> keys) : sorted_(std::move(keys)) {
+    std::sort(sorted_.begin(), sorted_.end());
+    sorted_.erase(std::unique(sorted_.begin(), sorted_.end()), sorted_.end());
+    sorted_.shrink_to_fit();
+}
+
+bool Keys::contains(const Key& k) const { return std::binary_search(sorted_.begin(), sorted_.end(), k); }
 
 }  // namespace vicious::gpu::pipeline

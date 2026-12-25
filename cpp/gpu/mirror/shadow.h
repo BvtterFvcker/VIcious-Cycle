@@ -5,12 +5,16 @@
 // shadow_exports.cpp the handles other modules hold and the exports.
 #pragma once
 
+#include "gpu/mirror/changed.h"
 #include "gpu/mirror/shared.h"
 
 #include <functional>
 #include <memory>
+#include <source_location>
 #include <unordered_map>
 #include <unordered_set>
+
+#include "core/smalllock.h"
 
 namespace vicious::gpu::mirror {
 
@@ -91,25 +95,6 @@ enum class Who : uint32_t {
 };
 constexpr size_t WHOS = 17;
 const char* who_words(Who who);
-
-// The bytes a copy asked for move over the bus (busacct::asked): its class
-// by who asked (vertices and indices 0, constants 1, copies and fills not
-// counted, the rest 2).
-inline void busacct_asked(uint64_t id, uint64_t len, uint8_t place, Who who) {
-    if (!busacct_on()) return;
-    int32_t cls = 2;
-    switch (who) {
-        case Who::Vertex:
-        case Who::Index: cls = 0; break;
-        case Who::RootCbv:
-        case Who::TableCbv: cls = 1; break;
-        case Who::CopySource:
-        case Who::CopyDest:
-        case Who::Fill: return;
-        default: break;
-    }
-    vicious_gpu_busacct_asked(id, len, place, cls);
-}
 
 // What a refresh was asked for: who, and the bytes from its address the
 // title's call declares (UINT64_MAX: none known).
@@ -326,7 +311,7 @@ struct Card {
     // Hydrogen phase 8.7i: one bit per page of title memory (SHADOW_PAGE,
     // from the page the copy starts in) set once shaders are declared to
     // write any of it. A refresh of such a page sends the card only the
-    // bytes the title changed (VICIOUS_CARD_WRITTEN_PAGES): the card's side
+    // bytes the title changed: the card's side
     // may hold bytes shaders wrote that no declared range covered, and a
     // whole-page copy from the CPU's side would put older bytes over them.
     std::unique_ptr<std::atomic<uint64_t>[]> written_pages;
@@ -339,8 +324,7 @@ struct Lines {
     Com<ID3D12Heap> heap;
     // The copy's buffer's bytes: the heap's after its lead.
     uint64_t bytes = 0;
-    // The heap's bytes ahead of the copy's buffer (VICIOUS_FED_LEAD_LINES:
-    // two 64 KiB lines, else none).
+    // The heap's bytes ahead of the copy's buffer: two 64 KiB lines.
     uint64_t lead = 0;
     // VICIOUS_REBAR_HEAP: the copy's buffer's first byte for the CPU, where
     // its heap is a GPU upload heap (the feed writes there); else null.
@@ -363,25 +347,10 @@ public:
     ~PlaceMark();
     // The copy of bytes was refused card placement for why (0: none).
     void refused(uint8_t why, uint64_t bytes);
-    // Whether the copy is marked as refused.
-    bool marked() const { return why_.load(std::memory_order_relaxed) != 0; }
-    uint8_t why() const { return why_.load(std::memory_order_relaxed); }
-    uint8_t cls() const { return class_.load(std::memory_order_relaxed); }
     // An ask by who for the copy.
     void asked(Who who) {
         if (why_.load(std::memory_order_relaxed) != 0) asked_marked(who);
     }
-    // A shader write was declared for the copy.
-    void wrote() {
-        if (why_.load(std::memory_order_relaxed) != 0) written_.store(true, std::memory_order_relaxed);
-    }
-    uint64_t bytes() const { return bytes_.load(std::memory_order_relaxed); }
-    uint64_t frame() const { return frame_.load(std::memory_order_relaxed); }
-    bool written() const { return written_.load(std::memory_order_relaxed); }
-    // Whether the copy stands in the mover's list of refused copies
-    // (placeline_note; set under its lock, ~Shadow takes it out).
-    bool listed() const { return listed_.load(std::memory_order_relaxed); }
-    void set_listed() { listed_.store(true, std::memory_order_relaxed); }
 
 private:
     void asked_marked(Who who);
@@ -390,9 +359,6 @@ private:
     std::atomic<uint64_t> bytes_{0};
     // The frame it was last asked in, plus one (0: never).
     std::atomic<uint64_t> frame_{0};
-    // A shader write was declared for it: never moved.
-    std::atomic<bool> written_{false};
-    std::atomic<bool> listed_{false};
 };
 
 // Why a copy is in the PC's memory (placeline).
@@ -458,6 +424,14 @@ private:
     Shadow* p_ = nullptr;
 };
 
+// Many host copies held at once (the view heap's pass: every one its buffer
+// views read): their addresses in order, and the references in blocks, which
+// one such set shares with the next where nothing changed.
+struct HeldCopies {
+    std::vector<size_t> keys;
+    std::vector<std::shared_ptr<const std::vector<ShadowRef>>> blocks;
+};
+
 // A title buffer's host copy, or a window of title memory outside buffers.
 class Shadow {
 public:
@@ -495,6 +469,11 @@ public:
     // making and at each range the title announces written; what shaders
     // write stays in it.
     bool fed = false;
+    // Kept for the run (the fed heap's one copy, once it is told): its
+    // references are counted no more, so that the threads that all use it
+    // write nothing on it. Set once, while a reference that is never let go
+    // is held: a count left over from before keeps it as well.
+    std::atomic<bool> kept_for_run{false};
     // Title memory itself (nativeplace.cpp, VICIOUS_NATIVE_PLACE): buffer is
     // placed in the section the title's pages live in, opened as a host heap,
     // so the card reads and writes the title's own bytes. Shaped as the copy
@@ -506,9 +485,6 @@ public:
     std::atomic<bool> place_gone{false};
     // Of such a copy: what keeps its section's heap open.
     std::shared_ptr<void> place_hold;
-    // VICIOUS_COPY_SLABS: a small committed card copy a card slab would
-    // serve, counted alive (copyslab's card_made).
-    bool card_small = false;
 
     // With cards, for a big title buffer: buffer is in the card's own
     // memory, and this is the rest of the copy.
@@ -521,6 +497,11 @@ public:
     // title memory, whose bytes go up to it at its first use and at each
     // close of a write lock on it.
     ObjectRef uploaded;
+    // What its uploads left on the card, by page, and the lock an upload
+    // holds from its piece's cut until it is queued: a later upload of the
+    // copy holds later bytes, whichever threads make them.
+    LastUpload last_upload;
+    core::SmallLock upload_lock;
     // Of a taken buffer's copy: a readback object (readbacks.cpp), whose
     // ranges the lists declare written are copied back into title memory
     // behind their submission.
@@ -528,12 +509,9 @@ public:
     // What the copy holds of final ranges (streamed chunks, the
     // write-combined heap's buffers), and at which generation.
     HeldRef held;
-    // VICIOUS_COPY_SLABS: the standing piece buffer is (given back to the
+    // The standing piece buffer is (given back to the
     // stock when the copy goes, copyslab); none as today.
     std::unique_ptr<Slab> slab;
-    // VICIOUS_OWNED_SLABS: the copy's place in a shared heap (ownedslab),
-    // which counts its bytes alive and its heap kept until it goes.
-    std::shared_ptr<void> owned_place;
     // Of a copy of memory the GPU owns placed on pages (ownedslab_grain):
     // its buffer's bytes, not len on 64 KiB; 0 otherwise.
     uint64_t page_width = 0;
@@ -621,14 +599,6 @@ public:
     // (Not title memory in place: its truth is the title's, as a mirrored
     // copy's is.)
     bool owned_only() const { return owned && !uploaded && !fed && !in_place; }
-    // VICIOUS_BUS_ACCOUNT: where the card finds the copy: in its own memory
-    // (0), in its memory the CPU maps (1), a title buffer's copy in the PC's
-    // memory (2), a window in the PC's memory (3).
-    uint8_t bus_place() const {
-        if (pieces || uploaded || fed || owned || card) return 0;
-        if (mapped) return 1;
-        return window ? 3 : 2;
-    }
     // Diagnostics: where shaders find the copy, in a word: "card" (a card
     // side), "mapped" (the card's memory the CPU maps), "fed" (the graphics
     // heap fed in the card's memory), "pcw" and "pcb" (a window, a title
@@ -716,6 +686,9 @@ ShadowRef shadow_mirrored(uint64_t start, uint64_t len);
 // A window's copy: mapped in the card's memory with room (WINDOW_MAPPED_MOST),
 // else in the PC's memory.
 ShadowRef shadow_window_copy(uint64_t start, uint64_t len);
+// The copies this thread made so far (shadow_find and its kin): bufahead
+// tells one it made from one it found.
+uint64_t shadow_made_here();
 
 // ---- shared between the copies' files
 
@@ -755,10 +728,8 @@ std::vector<std::pair<ShadowRef, std::vector<Range>>> shadow_card_dirty(uint64_t
 // a card side), and how many stand.
 void shadow_carded_push(Shadow* s);
 size_t shadow_carded_alive();
-// The snapshot pool's buffers and bytes; VICIOUS_RAM_TRIM=1: its buffers
-// given back to the system (the bytes).
+// The snapshot pool's buffers and bytes.
 std::pair<uint64_t, uint64_t> shadow_pool_figures();
-uint64_t shadow_pool_trim();
 // Where a and b (n each) first and last differ.
 std::optional<size_t> shadow_first_difference(const uint8_t* a, const uint8_t* b, size_t n);
 std::optional<size_t> shadow_last_difference(const uint8_t* a, const uint8_t* b, size_t n);
@@ -843,12 +814,6 @@ uint64_t shadow_window_cover();
 // taken buffers', each once: (start, length, a window).
 std::vector<std::tuple<uint64_t, uint64_t, bool>> shadow_owned_in(uint64_t from, uint64_t to);
 std::array<uint64_t, 3> shadow_owned_copies();
-std::array<uint64_t, 10> shadow_ram_figures();
-uint64_t shadow_ram_trim_pool();
-bool shadow_place_can_move(Shadow* copy, uint64_t bytes);
-bool shadow_place_move(Shadow* copy);
-ShadowRef shadow_place_peek(Shadow* old);
-std::optional<std::pair<uint64_t, uint64_t>> shadow_place_compare(Shadow* old, Shadow* fresh);
 
 // ---- placeline.cpp: the placement line of the copies, and (with
 // VICIOUS_PLACE_LINE) what it leaves in the PC's memory.
@@ -857,10 +822,7 @@ uint64_t placeline_line_for(uint64_t budget);
 void placeline_drawn();
 void placeline_runtime_refused();
 void placeline_looked(uint64_t budget, uint64_t used);
-void placeline_note(Shadow* copy);
-void placeline_forget(Shadow* copy);
-void placeline_mover();
-bool placeline_columns(float out[4]);
+bool placeline_columns(float out[3]);
 
 // ---- wcheap.cpp: the title's write-combined heap (the hooks' events).
 void wcheap_ring_filling(bool entering);
@@ -909,10 +871,14 @@ bool heapfeed_holds(uint64_t at, uint64_t len);
 ShadowRef heapfeed_holding(uint64_t start, uint64_t len);
 Shadow* heapfeed_copy_holding(uint64_t at, uint64_t len);
 void heapfeed_written(size_t address, size_t len, uint8_t event);
+void heapfeed_written_many(std::span<const std::pair<size_t, size_t>> ranges, uint8_t event);
+void heapfeed_settle();
 void heapfeed_layer_wrote(size_t at, size_t len);
 void heapfeed_cards_own(std::span<const std::pair<size_t, size_t>> ranges);
+#ifdef VICIOUS_DIAGNOSTICS
 void heapfeed_regions(std::span<const vicious_gpu_heapfeed_region> named);
 void heapfeed_flipped();
+#endif
 bool heapfeed_card_buffer(ID3D12Resource*& buffer, uint64_t& start, uint64_t& len);
 void heapfeed_line(double frames);
 bool heapfeed_queued();
@@ -930,6 +896,9 @@ void readbacks_locked(Readback& rb, bool read);
 void readbacks_closing(Readback& rb);
 void readbacks_copy_made(Readback& rb, const ShadowRef& copy);
 void readbacks_sent_up(Readback& rb, const uint8_t* bytes, size_t len);
+// The upload's read of a readback object (`read` fills `out`, `len` bytes)
+// and its hash, as one snapshot between landings.
+void readbacks_snapshot_up(Readback& rb, uint8_t* out, size_t len, const std::function<void(uint8_t*)>& read);
 std::shared_ptr<Readback> readbacks_of(size_t start, size_t len);
 
 // ---- pieces.cpp (buffers of streamed memory on the card)
@@ -941,25 +910,27 @@ enum class PieceRefused : uint8_t { PostBuild = 0, ListWrite = 1, TitleCopy = 2 
 enum class PieceOurs : uint8_t { BottomOfPipe = 0, TitleCopy = 1 };
 void pieces_open(size_t base, size_t len);
 void pieces_not_reserved(size_t len);
-bool pieces_holds(uint64_t at, uint64_t len);
+bool pieces_holds(uint64_t at);
 void pieces_classes(size_t placed, size_t vertex);
 std::optional<uint64_t> pieces_make(size_t object, size_t vtable, size_t system, size_t len, uint16_t bind);
 void pieces_unmade(uint64_t address);
 void pieces_ended(size_t object, size_t system);
-void pieces_take(void (*sink)(void*, const vicious_gpu_copy_up*, size_t), void* ctx);
+// The class pieces_take gives a new piece's bytes that may go up beside what
+// the card still draws.
+inline constexpr uint8_t PIECES_FRESH = 4;
+bool pieces_take(void (*sink)(void*, const vicious_gpu_copy_up*, size_t), void* ctx);
 void pieces_filled(size_t system, size_t len);
 void pieces_released(size_t system, size_t len);
 ShadowRef pieces_answer(uint64_t address, std::string_view file = {}, uint32_t line = 0);
 void pieces_arena_asked(uint64_t address, std::string_view file, uint32_t line);  // diagnostics
 std::optional<uint64_t> pieces_system(uint64_t address);
-uint64_t pieces_readable(uint64_t at, uint64_t len, PieceReader reader);
-std::optional<uint64_t> pieces_readable_unwritten(uint64_t at, uint64_t len, PieceReader reader);
+uint64_t pieces_readable(uint64_t at, PieceReader reader);
+std::optional<uint64_t> pieces_readable_unwritten(uint64_t at, PieceReader reader);
 void pieces_gpu_written(uint64_t address, uint64_t len, std::source_location where = std::source_location::current());
 void pieces_refused(PieceRefused what, uint64_t at, uint64_t len);
 void pieces_ours(size_t at, size_t len, PieceOurs kind);
 std::optional<uint64_t> pieces_alias_source(size_t object, uint64_t size);
 void pieces_header(uint64_t header, uint64_t vb);
-void pieces_copies_waited();
 void pieces_rects_gone();
 void pieces_sent(uint64_t n, uint64_t bytes);
 void pieces_report(double frames);  // diagnostics
@@ -968,19 +939,17 @@ void pieces_report(double frames);  // diagnostics
 bool copyback_writes(uint32_t state);
 void copyback_report(double frames);  // diagnostics
 
-// ---- copyslab.cpp (VICIOUS_COPY_SLABS, VICIOUS_ONE_MAKER)
+// ---- copyslab.cpp
 // A slab a copy holds (Shadow::slab): a standing placed buffer of its size
 // class, handed back to the stock when the copy goes (copyslab_give_back).
 class Slab {
 public:
-    Slab(void* piece, size_t cls, bool card, bool on_card, bool compare);
+    Slab(void* piece, size_t cls, bool on_card);
     ~Slab();
     Slab(const Slab&) = delete;
     Slab& operator=(const Slab&) = delete;
     ID3D12Resource* resource() const;
     uint8_t* data() const;
-    // In the card's memory (VICIOUS_COPY_SLABS_MEM=card).
-    bool card() const { return card_; }
     // A card-kind piece that holds what its last copy left: the copy's first
     // upload must fill it whole (bytes()).
     bool needs_fill() const;
@@ -989,15 +958,18 @@ public:
 
 private:
     friend void copyslab_give_back(std::unique_ptr<Slab> slab);
-    friend bool copyslab_wants_compare(const Slab& slab);
     void* piece_;
     size_t cls_;
-    bool card_, on_card_;
-    // verify: this copy's bytes are compared after its first update.
-    mutable std::atomic<bool> compare_;
+    bool on_card_;
+#ifdef VICIOUS_DIAGNOSTICS
+    friend std::unique_ptr<Slab> copyslab_take(uint64_t size);
+    friend bool copyslab_wants_compare(const Slab& slab);
+    // This copy's bytes are compared with the title's after its first update.
+    mutable std::atomic<bool> compare_{false};
+#endif
 };
 
-// A making registered (VICIOUS_ONE_MAKER=1): ended when it goes.
+// A making registered: ended when it goes.
 class SlabMaker {
 public:
     SlabMaker(uint64_t start, uint64_t end, size_t object, bool in_class)
@@ -1017,26 +989,14 @@ private:
     bool held_;
 };
 
-// The committed card copies counted by copyslab_card_made.
-enum class CardKind : uint8_t {
-    // A buffer object's copy (first upload of its bytes).
-    Uploaded = 0,
-    // Memory the GPU owns (made zeroed, nothing goes up).
-    Owned = 1,
-    // A taken buffer's (memory the GPU owns, first upload when the CPU wrote it).
-    Taken = 2,
-};
-
-// VICIOUS_OWNED_SLABS: a host copy of memory the GPU owns placed in a heap
-// shared by many (ownedslab): the heap (a reference), the offset, and the
-// place the copy keeps.
-// A reused range (heap_id not 0) has no place: ownedslab_bind ties it to the
-// buffer made there (its range goes back when the buffer is destroyed), or
-// ownedslab_unplace gives it back when no buffer was made.
+// A range of a heap shared by many (ownedslab) for a host copy of memory the
+// GPU owns: the heap (a reference) and the offset. ownedslab_bind ties it to
+// the buffer made there (the range goes back when the buffer is destroyed),
+// or ownedslab_unplace gives it back when no buffer was made (heap_id 0: tied
+// or given back).
 struct OwnedPlace {
     Com<ID3D12Heap> heap;
     uint64_t offset = 0;
-    std::shared_ptr<void> place;
     uint64_t heap_id = 0;
     uint64_t bytes = 0;
     bool needs_zero = false;
@@ -1057,37 +1017,24 @@ void ownedslab_line();
 
 std::unique_ptr<Slab> copyslab_take(uint64_t size);
 std::unique_ptr<Slab> copyslab_take_card(uint64_t size);
-void copyslab_card_filled(std::optional<uint64_t> bytes);
+void copyslab_card_fill_lost();
 void copyslab_give_back(std::unique_ptr<Slab> slab);
-void copyslab_alive(uint64_t size, bool up);
+#ifdef VICIOUS_DIAGNOSTICS
 bool copyslab_wants_compare(const Slab& slab);
 void copyslab_compared(const std::vector<uint8_t>& copy, const uint8_t* first, const uint8_t* again, bool busy);
-bool copyslab_card_counting();
-bool copyslab_card_made(CardKind kind, uint64_t size, uint64_t ns);
-void copyslab_card_gone(uint64_t size);
-void copyslab_card_not_served(bool window);
+#endif
 bool copyslab_turn(uint64_t start, uint64_t end, size_t object, bool in_class, std::optional<SlabMaker>& maker);
-void copyslab_after_wait(bool made, bool holds);
-void copyslab_copy_lost(bool beaten);
+void copyslab_after_wait(bool holds);
 void copyslab_frame();
-void copyslab_report();
 void readbacks_copy_gone(Readback& rb, Shadow* copy);
-bool readbacks_ranges_kept();
-size_t readbacks_insert_range(std::pair<size_t, size_t>* ranges, size_t n, size_t from, size_t to);
 
 // ---- byaddress.cpp: title memory by address.
-std::array<uint64_t, 6> byaddr_held();
+std::array<uint64_t, 4> byaddr_held();
 bool byaddr_ready(const void* list, const void* heap, std::span<const uint64_t> addresses,
                   std::span<const uint32_t> constants, bool writes, vicious_gpu_byaddr_ready_out& out);
 // A number is given back only if nothing named its copy for this many
 // frames: lists recorded since have run by then.
 constexpr uint64_t byaddr_idle_frames() { return 8; }
-// Whether a numbered copy with holders references, named in frame used, goes
-// in frame now: only the table holds it and nothing named it for
-// byaddr_idle_frames() frames (also tests/gpu/test_gpu.cpp).
-constexpr bool byaddr_orphaned(size_t holders, uint64_t used, uint64_t now) {
-    return holders == 1 && used + byaddr_idle_frames() <= now;
-}
 #ifdef VICIOUS_DIAGNOSTICS
 std::optional<bool> byaddr_directory_in_pc();
 std::string byaddr_where_text();
@@ -1097,25 +1044,26 @@ void byaddr_report(double frames);
 
 // An upload of title memory to a copy in the card's memory, waiting for the
 // next submission: the caller copies len bytes from offset in upload to the
-// start of copy ahead of the submission's lists.
+// start of copy ahead of the submission's lists, or only the parts of them
+// named, each to its own place.
 struct OwnedSend {
     ShadowRef copy;
     Com<ID3D12Resource> upload;
     uint64_t offset = 0;
     uint64_t len = 0;
+    // Of a buffer object, the pages that changed (changed.h); none: all of it.
+    UploadParts parts;
     // The upload arena it was cut from; -1 for a buffer of its own, which the
     // caller retires once it is on the queue.
     int64_t arena = -1;
 };
 bool shadow_owned_sends_waiting();
 std::vector<OwnedSend> shadow_owned_sends(uint64_t number);
+// Shaders can reach the copy by title address from now on (byaddress): what
+// they store there nobody declares, so its uploads are whole from here on.
+// Called before the directory shows the copy.
+void shadow_reached_by_address(Shadow* s);
 
-// ---- the copies' handles (shadow_exports.cpp)
-
-// The copy's handle: the copy itself with a reference of the taker's, which
-// it hands on or lets go with `shadow_arc_drop`.
-const void* shadow_arc(Shadow* s);
-void shadow_arc_drop(const void* arc);
 // host::retire for a copy (its reference is taken over).
 void shadow_retire(ShadowRef s);
 
@@ -1126,7 +1074,7 @@ ShadowRef nativeplace_copy(uint64_t start, uint64_t len);
 // The title's graphics heap [start, start + len) as title memory itself, one
 // buffer over the heap, its element lines in the same opened section
 // (Shadow::lines, the lead its offset there); none where it cannot be (then
-// it is fed as before).
+// it is fed, heapfeed).
 ShadowRef nativeplace_fed(uint64_t start, uint64_t len);
 // A buffer of `size` bytes at `offset` of the section a copy in place is
 // placed in (Shadow::on_element), or null.

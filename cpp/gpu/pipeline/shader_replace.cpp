@@ -8,8 +8,7 @@
 // made in the folder with its SHA-256 (cmake/replacement-list.cmake, compiled
 // in here), and a replacement whose files there are not those (a file not
 // listed, changed, or missing) is not used: the translation is, and the log
-// says which file and why. VICIOUS_SHADER_REPLACE_CHECK=0 uses whatever the
-// folder holds.
+// says which file and why.
 #include "gpu/pipeline/shared.h"
 
 #include <bcrypt.h>
@@ -21,7 +20,6 @@
 #include <mutex>
 #include <set>
 
-#include "core/steps.h"
 #include "shader/dxbc/dxbc.h"
 #include "shader/emit/lower.h"
 #include "shader/ir/ir.h"
@@ -88,9 +86,6 @@ const std::unordered_map<std::string_view, std::string_view>& listed() {
     return names;
 }
 
-// VICIOUS_SHADER_REPLACE_CHECK (on unless 0): only this build's files are used.
-bool check_on() { return env("VICIOUS_SHADER_REPLACE_CHECK") != "0"; }
-
 // The SHA-256 of the file at `path` (lower-case hex); none if it cannot be read.
 std::optional<std::string> sha256_of(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
@@ -155,7 +150,6 @@ std::atomic<uint64_t> refused_count{0};
 // Whether the replacement at `dxil`, for program `hash` of `stage`, may be
 // used; checked once a run, a refusal said once.
 bool usable(const std::filesystem::path& dxil, std::string_view hash, std::string_view stage) {
-    if (!check_on()) return true;
     const std::string key = dxil.string();
     {
         std::lock_guard g(checked_lock);
@@ -170,7 +164,7 @@ bool usable(const std::filesystem::path& dxil, std::string_view hash, std::strin
         const uint64_t n = refused_count.fetch_add(1) + 1;
         logf(Level::Warn, TARGET,
              "shader replacement not this build's, not used (the translation is): {} stage={} hash={} file={} "
-             "refused_so_far={} (VICIOUS_SHADER_REPLACE_CHECK=0 uses it)",
+             "refused_so_far={}",
              why, stage, hash, key, n);
     }
     return it->second;
@@ -179,44 +173,19 @@ bool usable(const std::filesystem::path& dxil, std::string_view hash, std::strin
 // The replacements whose program's folded translation (one host wave as the whole console wave, two
 // console lanes to a host lane) runs instead: CS_WriteRTClassificationResults, whose replacement sorts
 // the ray-traced shadow tiles with the two host waves of a console wave adding their counts through
-// group-shared memory. VICIOUS_FOLDED_OVER_REPLACE=0 (or off) uses the replacement again.
+// group-shared memory.
 constexpr std::string_view kFoldedOverReplace[] = {"4e9b58cc637d9272"};
-
-bool folded_over_replace_on() {
-    static const bool on = [] {
-        const std::string v = env("VICIOUS_FOLDED_OVER_REPLACE");
-        return !(v == "0" || v == "off" || v == "OFF");
-    }();
-    return on;
-}
-
-// Replacements a roadmap step added: each used only while its step's switch and its own are on
-// (core/steps.h), the translation running for it otherwise.
-struct StepReplacement {
-    std::string_view hash, step, piece, what;
-};
-constexpr StepReplacement kStepReplacements[] = {
-    {"6f225b641c5b0708", "8.7r", "VICIOUS_WATER_TILES_REPLACED",
-     "the water's local-light tiles drawn by the full grid's replacement code (water_transmission.hlsli)"},
-};
 
 // VICIOUS_SHADER_REPLACE_OFF: the programs (16-digit hashes, separated by commas or spaces) whose
 // replacement is not used, the translation running for them; said once per program.
 bool switched_off(std::string_view hash) {
-    for (const StepReplacement& r : kStepReplacements)
-        if (r.hash == hash && !core::step_on(r.step, r.piece, r.what)) return true;
-    if (folded_over_replace_on()) {
-        for (const std::string_view h : kFoldedOverReplace) {
-            if (h != hash) continue;
-            static std::once_flag said_folded;
-            std::call_once(said_folded, [&] {
-                logf(Level::Info, TARGET,
-                     "shader replacement not used, the folded translation runs (VICIOUS_FOLDED_OVER_REPLACE=0 "
-                     "uses it) hash={}",
-                     hash);
-            });
-            return true;
-        }
+    for (const std::string_view h : kFoldedOverReplace) {
+        if (h != hash) continue;
+        static std::once_flag said_folded;
+        std::call_once(said_folded, [&] {
+            logf(Level::Info, TARGET, "shader replacement not used, the folded translation runs hash={}", hash);
+        });
+        return true;
     }
     static const std::string list = [] {
         std::string v = env("VICIOUS_SHADER_REPLACE_OFF");
@@ -242,27 +211,31 @@ bool switched_off(std::string_view hash) {
 
 // Whether a replacement for program `hash` was refused here this run.
 bool refused(std::string_view hash) {
-    if (refused_count.load(std::memory_order_relaxed) == 0 || !check_on()) return false;
+    if (refused_count.load(std::memory_order_relaxed) == 0) return false;
     std::lock_guard g(checked_lock);
     return refused_hashes.contains(std::string(hash));
 }
 
 }  // namespace
 
-std::optional<std::string> shader_replace_open() {
-    std::optional<std::string> e;
-    std::string why;
-    if (!guarded([&] { e = sh::replace::open(); }, why)) e = why;
-    logf(Level::Info, TARGET,
-         "shader replacements: only this build's are used (VICIOUS_SHADER_REPLACE_CHECK) on={} files_listed={}",
-         check_on(), listed().size());
-    return e;
-}
-
 std::array<uint8_t, 32> shader_replace_fingerprint() { return sh::replace::fingerprint(); }
 
 std::optional<std::filesystem::path> shader_replace_apply(std::string_view hash, std::string_view stage,
                                                           HostShader& host) {
+#ifdef VICIOUS_DIAGNOSTICS
+    // VICIOUS_SHADER_EDITED=<folder>: `<hash>.<stage>.dxil` there is the translation itself with changes
+    // of a test's (a value of its own written out, say): its code alone is taken, every binding stays the
+    // translation's.
+    if (const std::string edited = env("VICIOUS_SHADER_EDITED"); !edited.empty()) {
+        std::ifstream f(std::filesystem::path(edited) / std::format("{}.{}.dxil", hash, stage), std::ios::binary);
+        if (f) {
+            host.dxil.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+            logf(Level::Info, TARGET, "shader edited for a test (VICIOUS_SHADER_EDITED) hash={} stage={} bytes={}", hash,
+                 stage, host.dxil.size());
+            return std::nullopt;
+        }
+    }
+#endif
     // On a copy: `host` changes only when the replacement is put in.
     if (switched_off(hash)) return std::nullopt;
     HostShader shader = host;
@@ -305,11 +278,5 @@ bool shader_replace_heap_structures(std::string_view hash) {
 }
 
 bool shader_replace_refused(std::string_view hash) { return refused(hash); }
-
-std::array<uint64_t, 3> shader_replace_counts() { return sh::replace::counts(); }
-
-#ifdef VICIOUS_DIAGNOSTICS
-void shader_replace_report() { sh::replace::report(); }
-#endif
 
 }  // namespace vicious::gpu::pipeline

@@ -9,7 +9,7 @@ namespace vicious::shader::structure {
 
 namespace {
 
-constexpr size_t kMaxNodes = size_t(1) << 21;
+constexpr size_t kMaxNodes = size_t(1) << NodeTable::kNodeBits;
 // Case splits Bools::meet makes before it gives up.
 constexpr size_t kMaxMeet = size_t(1) << 16;
 // Conditions Meets keeps; past that, they are searched anew.
@@ -17,42 +17,51 @@ constexpr size_t kMaxMeets = size_t(1) << 18;
 
 }  // namespace
 
-uint32_t Table3::find(uint32_t a, uint32_t b, uint32_t c) const {
-    if (slots_.empty()) return kEmpty;
-    size_t mask = slots_.size() - 1;
-    for (size_t i = hash(a, b, c) & mask;; i = (i + 1) & mask) {
-        const Slot& s = slots_[i];
-        if (s.value == kEmpty) return kEmpty;
-        if (s.a == a && s.b == b && s.c == c) return s.value;
-    }
+void NodeTable::put(uint64_t h, Bool b) {
+    const size_t mask = slots_.size() - 1;
+    size_t i = size_t(h) & mask;
+    while (slots_[i] != 0) i = (i + 1) & mask;
+    slots_[i] = tag_of(h) << kNodeBits | b;
 }
 
-void Table3::grow() {
-    std::vector<Slot> old = std::move(slots_);
-    slots_.assign(old.empty() ? 64 : old.size() * 2, Slot{0, 0, 0, kEmpty});
+void NodeTable::insert_last(const std::vector<Node>& nodes) {
+    ++used_;
+    if (2 * used_ > slots_.size()) {
+        slots_.assign(slots_.empty() ? 1024 : slots_.size() * 4, 0);
+        for (size_t b = nodes.size() - used_; b + 1 < nodes.size(); ++b)
+            put(hash3(nodes[b].var, nodes[b].lo, nodes[b].hi), Bool(b));
+    }
+    const Node& n = nodes.back();
+    put(hash3(n.var, n.lo, n.hi), Bool(nodes.size() - 1));
+}
+
+void NodeTable::clear() {
+    std::fill(slots_.begin(), slots_.end(), 0u);
     used_ = 0;
-    for (const Slot& s : old)
-        if (s.value != kEmpty) insert(s.a, s.b, s.c, s.value);
 }
 
-void Table3::insert(uint32_t a, uint32_t b, uint32_t c, uint32_t value) {
-    if (2 * (used_ + 1) > slots_.size()) grow();
-    size_t mask = slots_.size() - 1;
-    for (size_t i = hash(a, b, c) & mask;; i = (i + 1) & mask) {
-        Slot& s = slots_[i];
-        if (s.value == kEmpty) {
-            s = Slot{a, b, c, value};
-            ++used_;
-            return;
-        }
-        if (s.a == a && s.b == b && s.c == c) {
-            s.value = value;
-            return;
-        }
-    }
+void Results::grow() {
+    const std::vector<Slot> old = std::move(slots_);
+    slots_.assign(old.empty() ? kLeast : std::min(old.size() * 4, kMost), Slot{0, 0, 0, kNone});
+    for (const Slot& s : old)
+        if (s.value != kNone) slots_[size_t(hash3(s.a, s.b, s.c)) & (slots_.size() - 1)] = s;
 }
+
+void Results::clear() { std::fill(slots_.begin(), slots_.end(), Slot{0, 0, 0, kNone}); }
 
 Bools::Bools() { nodes_ = {Node{kTerminal, kFalse, kFalse}, Node{kTerminal, kTrue, kTrue}}; }
+
+void Bools::clear() {
+    nodes_.resize(2);
+    unique_.clear();
+    memo_.clear();
+    forced_at_.clear();
+    forced_.clear();
+    atoms_.clear();
+    born_.clear();
+    ids_.clear();
+    overflow_ = false;
+}
 
 Bools Bools::reversed() const {
     Bools b;
@@ -141,17 +150,16 @@ Bool Bools::atom(const Atom& atom, size_t born) {
 
 Bool Bools::mk(uint32_t v, Bool lo, Bool hi) {
     if (lo == hi) return lo;
-    uint32_t found = unique_.find(v, lo, hi);
-    if (found != UINT32_MAX) return found;
+    const Node n{v, lo, hi};
+    if (const Bool found = unique_.find(nodes_, n)) return found;
     if (nodes_.size() >= kMaxNodes) {
         // The caller fails once it sees the overflow.
         overflow_ = true;
         return kFalse;
     }
-    Bool b = Bool(nodes_.size());
-    nodes_.push_back(Node{v, lo, hi});
-    unique_.insert(v, lo, hi, b);
-    return b;
+    nodes_.push_back(n);
+    unique_.insert_last(nodes_);
+    return Bool(nodes_.size() - 1);
 }
 
 void Bools::split(Bool b, uint32_t v, Bool& lo, Bool& hi) const {
@@ -169,7 +177,7 @@ Bool Bools::ite(Bool f, Bool g, Bool h) {
     if (f == kFalse) return h;
     if (g == kTrue && h == kFalse) return f;
     uint32_t found = memo_.find(f, g, h);
-    if (found != UINT32_MAX) return found;
+    if (found != Results::kNone) return found;
     uint32_t v = std::min({nodes_[f].var, nodes_[g].var, nodes_[h].var});
     Bool f0, f1, g0, g1, h0, h1;
     split(f, v, f0, f1);
@@ -178,7 +186,7 @@ Bool Bools::ite(Bool f, Bool g, Bool h) {
     Bool lo = ite(f0, g0, h0);
     Bool hi = ite(f1, g1, h1);
     Bool r = mk(v, lo, hi);
-    memo_.insert(f, g, h, r);
+    memo_.insert(f, g, h, r, nodes_.size());
     return r;
 }
 
@@ -247,28 +255,31 @@ bool Bools::meet_in(size_t at, std::vector<uint32_t>& work, size_t& budget, Meet
     return found;
 }
 
-Bool Bools::forget(Bool b, size_t from, Memo& memo) {
+Bool Bools::forget(Bool b, size_t from) {
+    marks_.start(nodes_.size());
+    return forget_in(b, from);
+}
+
+Bool Bools::forget_in(Bool b, size_t from) {
     const Node n = nodes_[b];
     if (n.var == kTerminal) return b;
-    auto it = memo.find(b);
-    if (it != memo.end()) return it->second;
-    Bool lo = forget(n.lo, from, memo);
-    Bool hi = forget(n.hi, from, memo);
-    Bool r = born_[n.var] >= from ? or_(lo, hi) : mk(n.var, lo, hi);
-    memo[b] = r;
+    if (const uint32_t known = marks_.find(b); known != Marks::kNone) return known;
+    const Bool lo = forget_in(n.lo, from);
+    const Bool hi = forget_in(n.hi, from);
+    const Bool r = born_[n.var] >= from ? or_(lo, hi) : mk(n.var, lo, hi);
+    marks_.set(b, r);
     return r;
 }
 
-Bool Bools::restrict(Bool b, uint32_t v, bool value, Memo& memo) {
+Bool Bools::restrict_in(Bool b, uint32_t v, bool value) {
     const Node n = nodes_[b];
     if (n.var == kTerminal || n.var > v) return b;
     if (n.var == v) return value ? n.hi : n.lo;
-    auto it = memo.find(b);
-    if (it != memo.end()) return it->second;
-    Bool l = restrict(n.lo, v, value, memo);
-    Bool h = restrict(n.hi, v, value, memo);
-    Bool r = mk(n.var, l, h);
-    memo[b] = r;
+    if (const uint32_t known = marks_.find(b); known != Marks::kNone) return known;
+    const Bool l = restrict_in(n.lo, v, value);
+    const Bool h = restrict_in(n.hi, v, value);
+    const Bool r = mk(n.var, l, h);
+    marks_.set(b, r);
     return r;
 }
 
@@ -281,42 +292,83 @@ std::optional<Bool> Bools::var(const Atom& atom) {
 Bool Bools::compose(Bool b, Bool var, Bool f) {
     uint32_t v = nodes_[var].var;
     if (v == kTerminal) return b;
-    Memo m1, m2;
-    Bool hi = restrict(b, v, true, m1);
-    Bool lo = restrict(b, v, false, m2);
+    marks_.start(nodes_.size());
+    Bool hi = restrict_in(b, v, true);
+    marks_.start(nodes_.size());
+    Bool lo = restrict_in(b, v, false);
     return ite(f, hi, lo);
 }
 
-Bool Bools::forget_where_in(Bool b, const std::function<bool(size_t)>& gone, Memo& memo) {
+Bool Bools::forget_where_in(Bool b, const std::function<bool(size_t)>& gone) {
     const Node n = nodes_[b];
     if (n.var == kTerminal) return b;
-    auto it = memo.find(b);
-    if (it != memo.end()) return it->second;
-    Bool lo = forget_where_in(n.lo, gone, memo);
-    Bool hi = forget_where_in(n.hi, gone, memo);
-    Bool r = gone(born_[n.var]) ? or_(lo, hi) : mk(n.var, lo, hi);
-    memo[b] = r;
+    if (const uint32_t known = marks_.find(b); known != Marks::kNone) return known;
+    const Bool lo = forget_where_in(n.lo, gone);
+    const Bool hi = forget_where_in(n.hi, gone);
+    const Bool r = gone(born_[n.var]) ? or_(lo, hi) : mk(n.var, lo, hi);
+    marks_.set(b, r);
     return r;
 }
 
 Bool Bools::forget_where(Bool b, const std::function<bool(size_t)>& gone) {
-    Memo memo;
-    return forget_where_in(b, gone, memo);
+    marks_.start(nodes_.size());
+    return forget_where_in(b, gone);
+}
+
+// Where one side of a node cannot be, its variable is the other side's value,
+// and what that side decides is decided; where both can, what both decide
+// alike. Kept by node: nodes never change.
+Bools::Stretch Bools::forced(Bool known) {
+    if (known <= kTrue) return {0, 0};
+    if (forced_at_.size() < nodes_.size()) forced_at_.resize(nodes_.size());
+    if (forced_at_[known].at != UINT32_MAX) return forced_at_[known];
+    const Node n = nodes_[known];
+    Stretch r;
+    if (n.lo == kFalse || n.hi == kFalse) {
+        const bool value = n.lo == kFalse;
+        const Stretch s = forced(value ? n.hi : n.lo);
+        r = {uint32_t(forced_.size()), s.count + 1};
+        forced_.push_back(n.var << 1 | uint32_t(value));
+        for (uint32_t i = 0; i < s.count; ++i) forced_.push_back(uint32_t(forced_[s.at + i]));
+    } else {
+        const Stretch lo = forced(n.lo), hi = forced(n.hi);
+        r = {uint32_t(forced_.size()), 0};
+        for (uint32_t i = 0, k = 0; i < lo.count && k < hi.count;) {
+            const uint32_t x = forced_[lo.at + i], y = forced_[hi.at + k];
+            if (x == y) forced_.push_back(x);
+            i += x >> 1 <= y >> 1;
+            k += y >> 1 <= x >> 1;
+        }
+        r.count = uint32_t(forced_.size()) - r.at;
+    }
+    forced_at_[known] = r;
+    return r;
+}
+
+Bool Bools::given_in(Bool b, uint32_t at, uint32_t end) {
+    const Node n = nodes_[b];
+    if (n.var == kTerminal) return b;
+    while (at < end && forced_[at] >> 1 < n.var) ++at;
+    if (at == end) return b;
+    if (forced_[at] >> 1 == n.var) return given_in((forced_[at] & 1) != 0 ? n.hi : n.lo, at + 1, end);
+    if (const uint32_t known = marks_.find(b); known != Marks::kNone) return known;
+    const Bool lo = given_in(n.lo, at, end);
+    const Bool hi = given_in(n.hi, at, end);
+    const Bool r = mk(n.var, lo, hi);
+    marks_.set(b, r);
+    return r;
 }
 
 Bool Bools::given(Bool b, Bool known) {
-    for (uint32_t v : vars(b)) {
-        Bool x = mk(v, kFalse, kTrue);
-        Bool nx = not_(x);
-        if (implies(known, x)) {
-            Memo m;
-            b = restrict(b, v, true, m);
-        } else if (implies(known, nx)) {
-            Memo m;
-            b = restrict(b, v, false, m);
-        }
+    if (known == kFalse) {
+        // (no lane: every variable is taken as true)
+        while (b > kTrue) b = nodes_[b].hi;
+        return b;
     }
-    return b;
+    const Stretch s = forced(known);
+    if (s.count == 0) return b;
+    marks_.start(nodes_.size());
+    return given_in(b, s.at, s.at + s.count);
 }
 
 Reordered::Reordered(const Bools& of, bool check) : b_(of.reversed()), check_(check) {}

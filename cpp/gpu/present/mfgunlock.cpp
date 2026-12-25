@@ -221,9 +221,9 @@ extern "C" void vicious_gpu_mfg_unlock_status(void (*sink)(void* ctx, const uint
     if (!on() && clamp == CLAMP_LIFTED) text = "Off: frame generation held at 2x for the rest of this run.";
     else if (!on()) text = "";
     else if (clamp == CLAMP_UNTRIED) text = "Takes effect at the next start (Streamline's maximum is read at its start).";
-    else if (clamp == CLAMP_REFUSED) text = "Not unlocked: this sl.dlss_g.dll does not match (see play.log); 2x stays.";
+    else if (clamp == CLAMP_REFUSED) text = "Not unlocked: this sl.dlss_g.dll does not match (see the run's log); 2x stays.";
     else if (state && state->done) text = "Unlocked: DLSS offers up to 6x.";
-    else if (state) text = "Not unlocked: this nvngx_dlssg.dll does not match (see play.log); 2x stays.";
+    else if (state) text = "Not unlocked: this nvngx_dlssg.dll does not match (see the run's log); 2x stays.";
     else text = "Unlocked when DLSS frame generation starts.";
     say(sink, ctx, text);
 }

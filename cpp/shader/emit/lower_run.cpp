@@ -6,7 +6,9 @@
 
 #include "shader/emit/counted.h"
 #include "shader/emit/by_hash.h"
+#include "shader/emit/env.h"
 #include "shader/emit/lower.h"
+#include "shader/emit/notes.h"
 #include "shader/spill/spill.h"
 
 namespace vicious::shader::emit {
@@ -111,7 +113,7 @@ void Lower::flat(const ir::Inst& inst, size_t b, size_t i) {
         src.address = a;
         src.bits = 0;
         if (const auto bias = root_bias(a.param)) off = s.m.bin(c, Bin::Add, off, *bias);
-        h = handle({b, i}, src, false, {11, 0});
+        h = handle(src, false, {11, 0});
     }
     auto dword = [&](V byte) -> V {
         if (!h) return code_dword(byte);
@@ -230,7 +232,7 @@ V Lower::shape(const wave::Shape& shape, bool own) {
     s.flags |= flags::WAVE_OPS;
     if (op == Op::AddH) {
         if (prefix) throw Refused{"a wave prefix of an operation other than a sum"};
-        return half_sum(xv);
+        return half_sum(xv, id);
     }
     const bool is_float = op == Op::AddF || op == Op::MinF || op == Op::MaxF;
     const Ty i32t = s.t.i32, f32t = s.t.f32;
@@ -369,10 +371,10 @@ V Lower::add_halves(V a, V b) {
     const V fa = wide(a);
     const V fb = wide(b);
     const V f = s.m.bin(c, Bin::Add, fa, fb);
-    return f16_narrow(f, "wave_sum_f16", false);
+    return f16_narrow(f, false);
 }
 
-V Lower::half_sum(V xv) {
+V Lower::half_sum(V xv, V ident) {
     static constexpr Why WHERE = "a wave sum of 16-bit floats where not every lane runs";
     if (!s.threads) throw Refused{"a wave sum of 16-bit floats outside compute"};
     const auto threads = *s.threads;
@@ -392,6 +394,9 @@ V Lower::half_sum(V xv) {
     }
     if (!every_) {
         if (halves_) need(cur_ir);
+        // One host wave is the whole console wave: the sum is made from the
+        // lanes that run.
+        if (!halves_ && half_sum_partial_on()) return half_sum_partial(xv, ident);
         throw Refused{WHERE};
     }
     const size_t c = cur;
@@ -420,9 +425,69 @@ V Lower::half_sum(V xv) {
     return s.m.bin(c2, Bin::Or, first2, total);
 }
 
+// half_sum on a host wave of 64 lanes, in a block that not every lane
+// reaches. The console sets every lane and gives the lanes that were off the
+// sum's zero (`ident`), then adds lane pairs, pairs of pairs and so on: at
+// step k each lane adds the sum of the group of 2^k lanes beside its own. The
+// lanes of a group hold one value (each adds the same numbers, the operands of
+// an addition only swapped), so a lane reads the partner group's sum from the
+// first of its lanes that runs; where none of them runs, that sum is zeros
+// added to zeros, the zero itself. Lanes off here read no value: a lane read
+// names a running lane, or the lane itself.
+V Lower::half_sum_partial(V xv, V ident) {
+    const size_t c = cur;
+    const Ty i32t = s.t.i32;
+    s.flags |= flags::WAVE_OPS;
+    const Ty four = s.m.named_struct("dx.types.fouri32", {i32t, i32t, i32t, i32t});
+    const V t = s.m.bool_(true);
+    const V votes = s.op(c, "waveActiveBallot", Attr::NoUnwind, four, 116, {t});
+    const V runs_lo = s.m.extract(c, votes, 0);
+    const V runs_hi = s.m.extract(c, votes, 1);
+    const V lane = s.op(c, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, {});
+    const V z = s.m.i32(0);
+    const V k31 = s.m.i32(31);
+    const V k32 = s.m.i32(32);
+    V sum = xv;
+    for (uint32_t step = 0; step < 6u; ++step) {
+        const uint32_t size = 1u << step;
+        const V bit = s.m.i32(size);
+        const V partner = s.m.bin(c, Bin::Xor, lane, bit);
+        // The partner group's first lane, and the running lanes of it.
+        const V start = s.m.bin(c, Bin::And, partner, s.m.i32(~(size - 1u)));
+        const V upper = s.m.cmp(c, pred::IUGE, start, k32);
+        const V word = s.m.select(c, upper, runs_hi, runs_lo);
+        V group = word;
+        if (size < 32u) {
+            const V shift = s.m.bin(c, Bin::And, start, k31);
+            group = s.m.bin(c, Bin::LShr, word, shift);
+            group = s.m.bin(c, Bin::And, group, s.m.i32((1u << size) - 1u));
+        }
+        const V some = s.m.cmp(c, pred::NE, group, z);
+        V first = s.op(c, "unaryBits.i32", Attr::ReadNone, i32t, 32, {group});
+        first = s.m.bin(c, Bin::Add, first, start);
+        const V at = s.m.select(c, some, first, lane);
+        const V read = read_lane(sum, at);
+        const V theirs = s.m.select(c, some, read, ident);
+        sum = add_halves(sum, theirs);
+    }
+    // The high half: lane 0's, as the console's lane read of the sum takes
+    // it; the zero's where lane 0 is off.
+    const V high = s.m.i32(0xFFFF0000u);
+    const V low = s.m.i32(0xFFFF);
+    const V one = s.m.i32(1);
+    const V lane0 = s.m.cmp(c, pred::NE, s.m.bin(c, Bin::And, runs_lo, one), z);
+    const V at0 = s.m.select(c, lane0, z, lane);
+    V first = read_lane(xv, at0);
+    first = s.m.select(c, lane0, first, ident);
+    first = s.m.bin(c, Bin::And, first, high);
+    sum = s.m.bin(c, Bin::And, sum, low);
+    return s.m.bin(c, Bin::Or, first, sum);
+}
+
 Lowered Lower::run() {
     const Program& p = x.p;
     halves_only = places_read_as_halves();
+    direct_plan();
     const auto order = ir::reverse_postorder(p.blocks);
     for (size_t n = 0; n < order.size(); ++n) rpo[order[n]] = n;
     for (size_t n = 0; n < order.size(); ++n) block_[order[n]] = n == 0 ? s.entry : s.m.new_block();
@@ -451,6 +516,7 @@ Lowered Lower::run() {
         }
         ways = ir::ways(p);
     }
+    find_limit_ways();
     cur = s.entry;
     find_sections();
     inputs();
@@ -504,6 +570,16 @@ Lowered Lower::run() {
                 free_[phi.value] = v;
             }
         }
+        if (b < nest.size() && nest[b]) {
+            V in;
+            if (preds.size() == 1 && tail[preds[0]]) {
+                in = nest[preds[0]] ? *stopped_out[preds[0]] : s.m.i32(0);
+            } else {
+                in = s.m.phi(cur, s.t.i32);
+                stop_phis.emplace_back(in, b);
+            }
+            stopped_in[b] = stopped_out[b] = in;
+        }
         if (lds_meet && lds_meet->second[b].start) {
             const bool l = b < lds_left.start.size() && lds_left.start[b];
             lds_counts[l] += 1;
@@ -542,6 +618,10 @@ Lowered Lower::run() {
             lds_counts[l] += 1;
             if (!l) lds_meeting();
         }
+        if (b < in_step.exit.size() && in_step.exit[b]) {
+            lds_meeting();
+            notes().waits = true;
+        }
         tail[b] = cur;
         exit(b);
     }
@@ -549,7 +629,6 @@ Lowered Lower::run() {
     settle_left();
     if (!(pending_masks.empty() && made_phis.empty() && data_phis.empty() && free_phis.empty()))
         throw unsupported(0, "a join made after the joins were filled");
-    auto mesh_shape_ = mesh_shape_now();
     if (switches().lane_pairs)
         if (const Why w = s.pair_lanes(MEETING_MODE)) throw unsupported(0, w);
     Lowered out;
@@ -568,10 +647,11 @@ Lowered Lower::run() {
     for (const auto& [k, v] : constant_reads) out.constant_reads.emplace_back(k.first, k.second, v.first, v.second);
     out.slot_views.assign(slot_entries.begin(), slot_entries.end());
     slot_entries.clear();
+    for (const auto& [place, at] : direct)
+        for (const auto& c : s.table_cbvs)
+            if (std::get<0>(c) == at.first) out.table_cbvs.emplace_back(at.first, place.first, place.second, at.second);
+    std::sort(out.table_cbvs.begin(), out.table_cbvs.end());
     out.samplers = std::move(samplers);
-    out.mesh_class = mesh_class;
-    out.mesh_shape = std::move(mesh_shape_);
-    out.f16_sites = std::move(f16_sites);
     return out;
 }
 
@@ -713,12 +793,13 @@ Val Lower::load_input(size_t id, uint8_t col) {
 
 Val Lower::load_any_input(size_t id, uint8_t col) {
     auto& e = s.inputs[id];
+    if (e.gone) throw Refused{"an input left out"};
     e.usage = uint8_t(e.usage | 1u << col);
     const bool is_int = e.comp != 9, bit = e.comp == 1;
     const Ty ty = bit ? s.t.i1 : is_int ? s.t.i32 : s.t.f32;
     const char* suffix = bit ? ".i1" : is_int ? ".i32" : ".f32";
     const size_t entry = s.entry;
-    const std::vector<V> args{s.m.i32(uint32_t(id)), s.m.i32(0), s.m.i8(col), s.m.undef(s.t.i32)};
+    const std::vector<V> args{s.m.i32(kept_id(s.inputs, id)), s.m.i32(0), s.m.i8(col), s.m.undef(s.t.i32)};
     const V v = s.op(entry, std::string("loadInput") + suffix, Attr::ReadNone, ty, 4, args);
     if (bit) return Val::i32(s.m.cast(entry, Cast::ZExt, v, s.t.i32));
     if (is_int) return Val::i32(v);

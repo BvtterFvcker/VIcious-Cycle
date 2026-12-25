@@ -10,21 +10,34 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <thread>
+#include <span>
 
 #include "app/copyback.h"
 #include "app/heapevents.h"
+#include "vicious_version.h"
 #include "app/hooks.h"
 #include "app/mips.h"
 #include "app/pieces.h"
+#include "app/place.h"
 #include "app/recordpool.h"
+#include "app/workerpools.h"
+#include "app/vehpool.h"
+#include "app/loadpool.h"
+#include "app/rangelock.h"
+#include "app/refllists.h"
+#include "app/soundpatch.h"
+#include "app/upscalermasks.h"
+#include "app/achievements.h"
+#include "app/sixty.h"
 #include "app/subrender.h"
 #include "app/title.h"
 #include "app/logmark.h"
 #include "app/jobwake.h"
 #include "app/simsample.h"
 #include "app/titlecpu.h"
+#include "app/titleguards.h"
 #include "bridge/core.h"
+#include "core/paths.h"
 #include "bridge/game.h"
 #include "bridge/gpu.h"
 #include "bridge/gpumem.h"
@@ -41,7 +54,8 @@
 #include "hle/runtime.h"
 
 // cpp\app\allocator.cpp (in the exe itself).
-extern "C" bool vicious_allocator_start();
+extern "C" void vicious_allocator_start();
+extern "C" int32_t vicious_allocator_holds(uintptr_t address);
 
 namespace vicious::app {
 
@@ -61,33 +75,24 @@ void debug(const std::string& text) { hle::log(hle::Level::Debug, TARGET, text);
 std::wstring wide_of(const fs::path& p) { return p.native(); }
 const uint16_t* u16(const std::wstring& w) { return reinterpret_cast<const uint16_t*>(w.data()); }
 
-std::optional<fs::path> core_dir(int32_t which) {
-    std::string out(1024, '\0');
-    for (;;) {
-        const size_t n = vicious_core_dir(which, out.data(), out.size());
-        if (n == 0) return std::nullopt;
-        if (n <= out.size()) {
-            out.resize(n);
-            return image::path_of(out);
-        }
-        out.resize(n);
-    }
-}
-
-[[noreturn]] void no_dir() {
-    char out[256];
-    const size_t n = vicious_core_dir_error(out, sizeof out);
-    fail(std::string(out, std::min<size_t>(n, sizeof out)));
-}
-
 fs::path subdir(const fs::path& root, const std::string& sub) {
-    const std::string r = utf8(root);
-    std::string out(4096, '\0');
-    size_t n = 0;
-    const int32_t ok = vicious_core_subdir(r.data(), r.size(), sub.data(), sub.size(), out.data(), out.size(), &n);
-    out.resize(n);
-    if (ok == 0) fail(out);
-    return image::path_of(out);
+    const fs::path dir = root / core::utf16(sub);
+    if (const std::string why = core::make_folder(dir); !why.empty()) fail(why);
+    return dir;
+}
+
+fs::path folder_of(const fs::path& exe) { return exe.has_parent_path() ? exe.parent_path() : fs::path(L"."); }
+
+// What the title at `exe` calls itself, by the manifest beside it; without
+// one, the id of the build this is made for (or_known).
+hle::Title title_of(const fs::path& exe) {
+    std::string manifest;
+    try {
+        const std::vector<uint8_t> bytes = image::read_file(folder_of(exe) / L"MicrosoftGame.config");
+        manifest.assign(bytes.begin(), bytes.end());
+    } catch (const std::exception&) {
+    }
+    return hle::or_known(hle::from_manifest(manifest), exe.filename().wstring());
 }
 
 void set_image_path(uintptr_t base, const fs::path& path) {
@@ -108,23 +113,36 @@ std::string hex8(uint32_t v) {
 
 std::string text_of(const uint8_t* p, size_t n) { return p ? std::string(reinterpret_cast<const char*>(p), n) : ""; }
 
-// A text a C++ export gave back, as an error.
-void install_result(const char* text, size_t len) {
-    if (text) fail(std::string(text, len));
+// An install's answer, an error when there is one.
+void placed(const std::string& error) {
+    if (!error.empty()) fail(error);
 }
 
-using AppHook = void (*)(const char*, size_t, size_t);
-void app_hook(AppHook hook, const std::string& hash, uintptr_t base) { hook(hash.data(), hash.size(), base); }
-
-using AppInstall = const char* (*)(const char*, size_t, size_t, size_t*);
-void app_install(AppInstall install, const std::string& hash, uintptr_t base) {
-    size_t len = 0;
-    install_result(install(hash.data(), hash.size(), base, &len), len);
+// The imports of `dll` the title has bound, by symbol: each one's slot and what
+// it was bound to; the first symbol without one in `missing`.
+struct Import {
+    std::string_view symbol;
+    uintptr_t ours;
+    uint32_t slot = 0;
+    uintptr_t was = 0;
+};
+bool imports_bound(const Loaded& image, std::string_view dll, std::span<Import> imports, std::string_view& missing) {
+    for (Import& i : imports) {
+        const auto bound = image.bound_import(dll, i.symbol);
+        if (!bound) {
+            missing = i.symbol;
+            return false;
+        }
+        i.slot = bound->first;
+        i.was = bound->second;
+    }
+    return true;
 }
 
-void stream_pager(const std::string& hash, uintptr_t base, uint64_t budget) {
-    size_t len = 0;
-    install_result(vicious_app_hooks_stream_pager(hash.data(), hash.size(), base, budget, &len), len);
+// The texts a layer's call hands back.
+void text_into_string(void* ctx, const uint8_t* text, size_t len) { *static_cast<std::string*>(ctx) = text_of(text, len); }
+void text_into_list(void* ctx, const uint8_t* text, size_t len) {
+    static_cast<std::vector<std::string>*>(ctx)->push_back(text_of(text, len));
 }
 
 // Before the title starts, from the blobs Prepare left: the compute pipelines
@@ -142,7 +160,7 @@ void load_drawn() {
     struct Ctx {
         decltype(write)* write;
     } ctx{&write};
-    uint64_t counts[2] = {};
+    uint64_t counts[4] = {};
     vicious_gpu_pipeline_load_drawn(
         [](void* c, uint64_t made, uint64_t of) {
             const uint64_t percent = of == 0 ? 100 : made * 100 / of;
@@ -157,78 +175,42 @@ void load_drawn() {
     if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
     info(std::string("load drawn: compute pipelines and those earlier runs drew made and kept before the title, "
                      "the others left on disk") +
-         " listed=" + std::to_string(counts[0]) + " made=" + std::to_string(counts[1]) + " s=" + secs);
-}
-
-// The UI pool sized for the output: two 4K surfaces and two of the output's
-// size, in 2 MB steps (the stock pool holds 4K's alone).
-void back_buffer_pool_check(uintptr_t base) {
-    uint32_t w = 0, h = 0;
-    if (vicious_hle_options_output_size(&w, &h) == 0 || (w == 3840 && h == 2160)) return;
-    auto surface = [](uint64_t w, uint64_t h) { return ((w + 127) / 128) * ((h + 127) / 128) * 0x10000; };
-    const uint64_t pool = (2 * surface(3840, 2160) + 2 * surface(w, h) + 0x1FFFFF) / 0x200000 * 0x200000;
-    if (pool > UINT32_MAX) return;
-    bool ok = true;
-    const struct {
-        size_t rva;
-        uint8_t op;
-        uint32_t stock;
-    } sites[] = {{0x247ad45, 0xb8, 0x05200000}, {0x247ad4a, 0xb9, 0x04000000}};
-    for (const auto& s : sites) {
-        uint8_t old[5] = {s.op}, now[5] = {s.op};
-        std::memcpy(old + 1, &s.stock, 4);
-        const uint32_t p = uint32_t(pool);
-        std::memcpy(now + 1, &p, 4);
-        // The bytes are compared before the write (one whole instruction of
-        // the same length), and the title does not run yet.
-        uintptr_t value = 0;
-        if (const int32_t code = vicious_loader_patch(base + s.rva, old, 5, now, 5, &value); code != 0) {
-            warn("ui pool: title+" + hex0x(s.rva) + " left as it is: " + hle::detour_error_text(code, value));
-            ok = false;
-        }
-    }
-    if (ok) {
-        info("ui pool: sized " + hex0x(pool) + " bytes for a " + std::to_string(w) + "x" + std::to_string(h) +
-             " output (stock 0x5200000 / 0x4000000)");
-    }
+         " listed=" + std::to_string(counts[0]) + " made=" + std::to_string(counts[1]) +
+         " not_made=" + std::to_string(counts[2]) + " no_quad_mask_variant=" + std::to_string(counts[3]) + " s=" + secs);
 }
 
 // The title's ray-tracing structure builder pointed at ours (cpp\gpu\rt).
 void bvh_builder(const Loaded& image, const std::string& hash) {
     constexpr std::string_view DLL = "xboxbvhbuilder";
-    constexpr std::string_view PREBUILD = "?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@";
-    const std::pair<std::string_view, uintptr_t> imports[] = {
-        {PREBUILD, reinterpret_cast<uintptr_t>(&vicious_gpu_bvh_prebuild)},
+    Import imports[] = {
+        {"?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@",
+         reinterpret_cast<uintptr_t>(&vicious_gpu_bvh_prebuild)},
         {"?BuildRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@",
          reinterpret_cast<uintptr_t>(&vicious_gpu_bvh_build)},
         {"?RehydrateRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@",
          reinterpret_cast<uintptr_t>(&vicious_gpu_bvh_rehydrate)},
         {"?CopyRaytracingAccelerationStructure@XboxBvhBuilder@@", reinterpret_cast<uintptr_t>(&vicious_gpu_bvh_copy)},
     };
-    for (const auto& [symbol, entry] : imports) {
-        const auto bound = image.bound_import(DLL, symbol);
-        if (!bound || bound->second == 0) {
-            warn("hook: none for the ray-tracing structure builder: no bound import " + std::string(symbol));
-            return;
+    std::string_view missing;
+    bool bound = imports_bound(image, DLL, imports, missing);
+    for (const Import& i : imports)
+        if (bound && i.was == 0) {
+            bound = false;
+            missing = i.symbol;
         }
+    if (!bound) {
+        warn("hook: none for the ray-tracing structure builder: no bound import " + std::string(missing));
+        return;
     }
-    if (vicious_app_hooks_bvh_memory(hash.data(), hash.size(), image.base) == 0) {
+    if (!hooks::bvh_memory(hash, image.base)) {
         warn("hook: none for the ray-tracing structure builder: its structure memory's functions are not detoured");
         return;
     }
-    uintptr_t console_prebuild = 0;
-    for (const auto& [symbol, entry] : imports) {
-        const auto bound = image.bound_import(DLL, symbol);
-        if (bound) image.write_slots({{bound->first, entry}});
-        if (symbol == PREBUILD) console_prebuild = bound ? bound->second : 0;
-        debug("hook: " + std::string(symbol) + " (host ray tracing)");
+    for (const Import& i : imports) {
+        image.write_slots({{i.slot, i.ours}});
+        debug("hook: " + std::string(i.symbol) + " (host ray tracing)");
     }
-    vicious_gpu_bvh_now_hooked(console_prebuild);
-}
-
-void text_into_string(void* ctx, const uint8_t* text, size_t len) { *static_cast<std::string*>(ctx) = text_of(text, len); }
-void text_into_list(void* ctx, const uint8_t* text, size_t len) {
-    static_cast<std::vector<std::string>*>(ctx)->push_back(text_of(text, len));
+    vicious_gpu_bvh_now_hooked(imports[0].was);
 }
 
 void say_dlss_not_used(const std::string& why) {
@@ -248,17 +230,15 @@ void dlss(const std::string& hash, const Loaded& image) {
         say_dlss_not_used("no hooks for this build (the upscaler's pick)");
         return;
     }
-    const std::pair<std::string_view, uintptr_t> imports[] = {
+    Import imports[] = {
         {"ffxCreateContext", reinterpret_cast<uintptr_t>(&vicious_gpu_dlss_create_context)},
         {"ffxDestroyContext", reinterpret_cast<uintptr_t>(&vicious_gpu_dlss_destroy_context)},
         {"ffxDispatch", reinterpret_cast<uintptr_t>(&vicious_gpu_dlss_dispatch)},
         {"ffxQuery", reinterpret_cast<uintptr_t>(&vicious_gpu_dlss_query)},
     };
-    for (const auto& [symbol, entry] : imports) {
-        if (!image.bound_import(DLL, symbol)) {
-            say_dlss_not_used("no import " + std::string(symbol));
-            return;
-        }
+    if (std::string_view missing; !imports_bound(image, DLL, imports, missing)) {
+        say_dlss_not_used("no import " + std::string(missing));
+        return;
     }
     std::string line;
     if (vicious_gpu_dlss_prepare(text_into_string, &line) != 0) {
@@ -272,13 +252,13 @@ void dlss(const std::string& hash, const Loaded& image) {
     // The imports first: only the FidelityFX path calls them, and it is not
     // taken until the pick is detoured. The console's FidelityFX code is
     // never called.
-    for (const auto& [symbol, entry] : imports) {
-        if (const auto bound = image.bound_import(DLL, symbol)) image.write_slots({{bound->first, entry}});
-        debug("hook: " + std::string(symbol) + " (VICIOUS_UPSCALER)");
+    for (const Import& i : imports) {
+        image.write_slots({{i.slot, i.ours}});
+        debug("hook: " + std::string(i.symbol) + " (VICIOUS_UPSCALER)");
     }
-    if (vicious_app_hooks_upscaler_mode(hash.data(), hash.size(), image.base) != 0) {
+    if (hooks::upscaler_mode(hash, image.base)) {
         // Frame generation goes by the upscaler dispatch's inputs.
-        vicious_app_hooks_camera_source(hash.data(), hash.size(), image.base);
+        hooks::camera_source(hash, image.base);
         // DLSS frame generation's answer, where Streamline is set up.
         std::vector<std::string> lines;
         vicious_gpu_dlssfg_prepare(text_into_list, &lines);
@@ -300,7 +280,7 @@ std::optional<std::string> prompts_install(const Loaded& image) {
         } catch (const std::exception&) {
             return "the pointer does not lead to code of the image";
         }
-        if (vicious_game_prompts_place(build_address, assign_string, 0) == 0) return "the hook is already placed";
+        if (vicious_game_prompts_place(build_address, assign_string) == 0) return "the hook is already placed";
         image.write_pointer(MOVIE_ADDRESS_BUILDER, vicious_game_prompts_hook());
         return std::nullopt;
     } catch (const std::exception& e) {
@@ -309,18 +289,16 @@ std::optional<std::string> prompts_install(const Loaded& image) {
 }
 
 // Mouse and keyboard: key caps in place of the title's gamepad button
-// prompts, with bindings.ini's keys (options.ini keyboard=on) or, for
-// VICIOUS_KEYBOARD=1's own look, the stand-in pad's; and that look's hook.
+// prompts, with bindings.ini's keys (options.ini keyboard=on).
 // The Button pictures setting (key_icons) shows the caps or the gamepad's.
 void keyboard_and_mouse(const std::string& hash, const Loaded& image) {
     using core::pad::Control;
-    const bool look = vicious_hle_keyboard_look_enabled() != 0;
     const bool bound = vicious_hle_mnk_bound_keys(0, nullptr, 0) >= 0;
     // PlayStation symbols need neither: they go in for the pad alone.
     const bool playstation = vicious_game_prompts_playstation() != 0;
-    if (!look && !bound && !playstation) return;
-    if (!image::same_name(hash, "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")) {
-        say("mouse          not this build of the title: no mouse look or key prompts");
+    if (!bound && !playstation) return;
+    if (!place::known_build(hash)) {
+        say("mouse          not this build of the title: no key prompts");
         return;
     }
     // bindings.ini's keys for each control (a control it binds nothing to
@@ -341,19 +319,106 @@ void keyboard_and_mouse(const std::string& hash, const Loaded& image) {
         }
         if (!keys[c].empty()) rows.push_back({uint8_t(c), keys[c].data(), keys[c].size()});
     }
+    std::vector<uint8_t> own[2];
+    for (const uint32_t c : {VICIOUS_GAME_PROMPTS_FRIENDLY, VICIOUS_GAME_PROMPTS_PHONE_BACK}) {
+        uint8_t k[8];
+        const int32_t n = vicious_hle_mnk_bound_keys(c, k, sizeof k);
+        if (n <= 0) continue;
+        std::vector<uint8_t>& kept = own[c - VICIOUS_GAME_PROMPTS_FRIENDLY];
+        kept.assign(k, k + n);
+        rows.push_back({uint8_t(c), kept.data(), kept.size()});
+    }
     vicious_game_prompts_use_bound_keys(rows.data(), rows.size());
     const std::string from = playstation ? std::string("PlayStation symbols")
-                             : bound     ? "bindings.ini's keys for " + std::to_string(rows.size()) + " controls"
-                                         : std::string("the stand-in pad's keys");
+                                         : "bindings.ini's keys for " + std::to_string(rows.size()) + " controls";
     if (const auto refused = prompts_install(image))
         say("prompts        gamepad pictures: " + *refused);
     else
         say("prompts        button icons: hook placed (" + from + ")");
-    if (look) vicious_hle_keyboard_look_install(image.base);
+    // The keys of a moment (facing someone, the phone).
+    if (bound && !playstation) {
+        constexpr uint32_t CLASS_LOOKUP = 0x58f2b90;
+        constexpr uint8_t CLASS_LOOKUP_PROLOGUE[7] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x60};
+        vicious_loader_error_t e{};
+        if (vicious_loader_hook_entry(image.base + CLASS_LOOKUP, CLASS_LOOKUP_PROLOGUE, sizeof CLASS_LOOKUP_PROLOGUE,
+                                      vicious_game_prompts_class_hook(), &e) != 0)
+            say("prompts        one picture per button: " + std::string(e.text, e.len));
+    }
 }
 
 bool title_dll(const image::HostPolicy& host, const std::string& dll) {
     return !host.allows(dll) && !image::hle_serves(dll);
+}
+
+// What a DLL's mapped-title call is given: where the title is, how large,
+// and the file it came from.
+struct MappedTitle {
+    uint32_t struct_size;
+    uint32_t version;
+    void* image_base;
+    uint64_t image_size;
+    const wchar_t* exe_path;
+};
+using MappedTitleCall = int32_t(__cdecl*)(const MappedTitle*);
+
+// The first export of `module` whose name ends in "_on_title_mapped".
+MappedTitleCall mapped_title_call(HMODULE module) {
+    const auto* base = reinterpret_cast<const uint8_t*>(module);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
+    const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (dir.VirtualAddress == 0 || dir.Size == 0) return nullptr;
+    const auto* exports = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
+    const auto* names = reinterpret_cast<const DWORD*>(base + exports->AddressOfNames);
+    constexpr std::string_view SUFFIX = "_on_title_mapped";
+    for (DWORD i = 0; i < exports->NumberOfNames; ++i) {
+        const char* name = reinterpret_cast<const char*>(base + names[i]);
+        if (std::string_view(name).ends_with(SUFFIX))
+            return reinterpret_cast<MappedTitleCall>(GetProcAddress(module, name));
+    }
+    return nullptr;
+}
+
+// The DLLs a benchmark harness hands this run (VICIOUS_LOAD_DLLS: paths split
+// by ';'), loaded once the title is mapped and every hook is in, before any
+// title code runs. A DLL with a mapped-title call is called once with the
+// title's place and size, so that it changes the title's code before the
+// title starts, rather than from a thread of its own racing the title's
+// start. Unset: nothing is loaded.
+void harness_dlls(const Loaded& image, const fs::path& exe) {
+    const DWORD n = GetEnvironmentVariableW(L"VICIOUS_LOAD_DLLS", nullptr, 0);
+    if (n <= 1) return;
+    std::wstring list(n, L'\0');
+    list.resize(GetEnvironmentVariableW(L"VICIOUS_LOAD_DLLS", list.data(), n));
+    const std::wstring exe_text = exe.native();
+    size_t at = 0;
+    while (at <= list.size()) {
+        size_t end = list.find(L';', at);
+        if (end == std::wstring::npos) end = list.size();
+        std::wstring path = list.substr(at, end - at);
+        at = end + 1;
+        while (!path.empty() && (path.front() == L' ' || path.front() == L'"')) path.erase(path.begin());
+        while (!path.empty() && (path.back() == L' ' || path.back() == L'"')) path.pop_back();
+        if (path.empty()) continue;
+        const std::string shown = utf8(fs::path(path));
+        const HMODULE module = LoadLibraryW(path.c_str());
+        if (!module) {
+            say("harness dll    " + shown + ": not loaded (" + core::os_error_text(GetLastError()) + ")");
+            continue;
+        }
+        const MappedTitleCall call = mapped_title_call(module);
+        if (!call) {
+            say("harness dll    " + shown + ": loaded, no mapped-title call");
+            continue;
+        }
+        const MappedTitle title{sizeof(MappedTitle), 1, reinterpret_cast<void*>(image.base),
+                                image.info.size_of_image, exe_text.c_str()};
+        const int32_t r = call(&title);
+        say("harness dll    " + shown + ": mapped-title call returned " + std::to_string(r) +
+            (r == 0 ? " (taken)" : r == 1 ? " (refused)" : " (failed)"));
+    }
 }
 
 void show(const std::string& name, const image::BindReport& report) {
@@ -455,7 +520,6 @@ private:
 struct MainThread {
     uintptr_t base = 0;
     std::vector<uintptr_t> dlls;
-    const Named* names = nullptr;
     int32_t code = 0;
     size_t failed = 0;
     uint32_t exit_code = 0;
@@ -488,11 +552,9 @@ std::string hex0x(uint64_t v) {
 
 Config Config::load() {
     Config c;
-    const auto cache = core_dir(1);
-    if (!cache) no_dir();
-    const auto data = core_dir(2);
-    if (!data) no_dir();
-    c.game_dir = core_dir(0);
+    const auto cache = core::cache_folder(), data = core::data_folder();
+    if (!cache || !data) fail(std::string(core::NO_USER_FOLDER));
+    c.game_dir = core::game_folder();
     c.cache_dir = *cache;
     c.data_dir = *data;
     return c;
@@ -500,14 +562,6 @@ Config Config::load() {
 
 fs::path Config::cache_subdir(const std::string& sub) const { return subdir(cache_dir, sub); }
 fs::path Config::data_subdir(const std::string& sub) const { return subdir(data_dir, sub); }
-
-std::optional<std::string> inside_repo(const fs::path& p) {
-    const std::string text = utf8(p);
-    char why[1024];
-    size_t len = 0;
-    if (vicious_core_outside_repo(text.data(), text.size(), why, sizeof why, &len) == 1) return std::nullopt;
-    return std::string(why, len);
-}
 
 void open_shaders(const fs::path& shaders) {
     const std::wstring pipelines = wide_of(shaders.parent_path() / L"pipelines");
@@ -525,18 +579,20 @@ void open_shaders(const fs::path& shaders) {
 
 void list_settings(const fs::path& exe, int32_t console) {
     const Config cfg = Config::load();
-    const fs::path title_dir = exe.has_parent_path() ? exe.parent_path() : fs::path(L".");
     // The same title id, and so the same folder, as a run of `exe` has.
-    std::string manifest;
-    try {
-        const std::vector<uint8_t> bytes = image::read_file(title_dir / L"MicrosoftGame.config");
-        manifest.assign(bytes.begin(), bytes.end());
-    } catch (const std::exception&) {
-    }
-    const hle::Title title = hle::from_manifest(manifest);
+    const hle::Title title = title_of(exe);
     const fs::path storage = cfg.data_subdir(hex8(title.id) + "/storage");
     const std::wstring settings = wide_of(storage.parent_path() / L"settings.ini");
     vicious_hle_options_list(u16(settings), settings.size(), console);
+}
+
+// The game's process runs in Windows' above normal class, so its threads win
+// over other programs' threads of the same level (a browser, a recorder, an
+// updater). The line for the log.
+static std::string process_priority() {
+    if (!SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
+        return "priority       the system refused the above normal class (os error " + std::to_string(GetLastError()) + ")";
+    return "priority       the process runs in the above normal class";
 }
 
 void run(const RunArgs& args) {
@@ -550,7 +606,11 @@ void run(const RunArgs& args) {
         const std::vector<uint8_t> original = image::read_file(args.exe);
         const image::Prepared prepared = image::prepare(original);
         hash = prepared.hash_hex();
-        say("build          unknown (" + hash + ")");
+#ifdef VICIOUS_RELEASE
+        say("version        " VICIOUS_RELEASE);
+#endif
+        say(std::string("build          ") + (hooks_for(hash) ? "known (" : "unknown (") + hash + ")");
+        say(process_priority());
         open_shaders(cfg.cache_subdir("shaders"));
         // DirectStorage's decoded results, beside the translations.
         const std::wstring dstorage = wide_of(cfg.cache_subdir("dstorage"));
@@ -558,18 +618,14 @@ void run(const RunArgs& args) {
         mapped = image::load(prepared, images);
         // The allocator behind new and delete from here on, past the image's
         // placing (cpp\app\allocator.cpp).
-        say(vicious_allocator_start()
-                ? "allocator      mimalloc behind new and delete from here on (VICIOUS_MIMALLOC=0 turns it off)"
-                : "allocator      the C runtime's behind new and delete (VICIOUS_MIMALLOC=0 or VICIOUS_CPU_EXTRAS=0)");
+        vicious_allocator_start();
+        say("allocator      mimalloc behind new and delete from here on");
+        vicious_hle_xmem_own_memory(vicious_allocator_holds);
         // The title's watchdog is fed while a draw or dispatch waits for its
-        // pipeline, and from a stall watcher while a wait of ours is open
-        // (VICIOUS_FEED_ON_STALL=report|1; unset: nothing).
+        // pipeline, and from a stall watcher while a wait of ours is open.
         if (const uintptr_t heartbeat = vicious_loader_watchdog_heartbeat(mapped->base, prepared.hash)) {
             vicious_gpu_pipeline_feed_watchdog_at(heartbeat);
-            static std::once_flag probe_once;
-            std::call_once(probe_once,
-                           [] { vicious_hle_stall_feed_probe([]() -> int32_t { return vicious_gpu_stall_our_wait_open() != 0; }); });
-            vicious_hle_stall_feed_start(heartbeat);
+            vicious_hle_stall_feed_start(heartbeat, []() -> int32_t { return vicious_gpu_stall_our_wait_open() != 0; });
         }
         // The program is mapped from the copy `load` wrote: the file's bytes
         // and their patched copy are let go here, not held for the run.
@@ -592,16 +648,9 @@ void run(const RunArgs& args) {
     const image::HostPolicy host = args.strict ? image::HostPolicy::none() : image::HostPolicy::defaults();
     const image::Resolver resolver = image::hle_resolver(host);
     const image::Wanted wanted = [&](const std::string& dll) { return title_dll(host, dll); };
-    const fs::path title_dir = args.exe.has_parent_path() ? args.exe.parent_path() : fs::path(L".");
+    const fs::path title_dir = folder_of(args.exe);
 
-    // A missing manifest leaves id 0 and no storage quota.
-    std::string manifest;
-    try {
-        const std::vector<uint8_t> bytes = image::read_file(title_dir / L"MicrosoftGame.config");
-        manifest.assign(bytes.begin(), bytes.end());
-    } catch (const std::exception&) {
-    }
-    const hle::Title title = hle::from_manifest(manifest);
+    const hle::Title title = title_of(args.exe);
     const fs::path storage = cfg.data_subdir(hex8(title.id) + "/storage");
     say("title          " + hex8(title.id) + ", storage " + utf8(storage) + " (" +
         std::to_string(title.storage_bytes >> 20) + " MB)");
@@ -651,13 +700,14 @@ void run(const RunArgs& args) {
 #else
     vicious_loader_report_crashes(0);
 #endif
-    // VICIOUS_PATCH_CLZERO / VICIOUS_PATCH_WAITS: console instructions replaced at their first fault.
+    // VICIOUS_PATCH_CLZERO / VICIOUS_PATCH_WAITS / VICIOUS_PATCH_FIELDS: console instructions replaced at
+    // their first fault.
     vicious_loader_patches_start(image.base);
     {
         const std::wstring crashes = wide_of(temp.parent_path() / L"crashes.log");
         vicious_loader_crash_log_to(u16(crashes), crashes.size());
     }
-    // Panics in hook bodies caught and counted (VICIOUS_HOOK_CATCH=report|1).
+    // Panics in hook bodies caught and counted.
     vicious_hle_hook_catch_start();
     vicious_loader_crash_lines_add([](void (*line)(void*, const char*, size_t), void* report) {
         vicious_hle_hook_crash_lines(line, report);
@@ -686,69 +736,88 @@ void run(const RunArgs& args) {
 #endif
     // Before any hook: it aims the title's instructions at moved arrays, and
     // a detour's copy of some would not follow.
-    vicious_app_subrender_recording_threads(hash.data(), hash.size(), image.base);
+    const uintptr_t base = image.base;
+    subrender::recording_threads(hash, base);
     bvh_builder(image, hash);
-    app_hook(vicious_app_hooks_constant_uploads, hash, image.base);
-    app_hook(vicious_app_hooks_capacities, hash, image.base);
-    app_install(vicious_app_pieces_install, hash, image.base);
-    stream_pager(hash, image.base, args.stream_budget ? *args.stream_budget << 20 : 0);
-    app_install(vicious_app_mips_install, hash, image.base);
-    app_hook(vicious_app_hooks_streamed_final, hash, image.base);
-    vicious_hle_look_install_for(hash.data(), hash.size(), image.base);
-    app_hook(vicious_app_hooks_render_phases, hash, image.base);
-    app_hook(vicious_app_hooks_render_phases_create, hash, image.base);
-    app_hook(vicious_app_hooks_reflex, hash, image.base);
-    // The descriptor tables' hooks (cpp\app\tablehooks.cpp).
-    vicious_app_table_hooks(hash.data(), hash.size(), image.base);
-    app_hook(vicious_app_hooks_wcheap_final, hash, image.base);
+    hooks::constant_uploads(hash, base);
+    hooks::time_step(hash, base);
+    hooks::fresh_textures(hash, base);
+    hooks::capacities(hash, base);
+    placed(pieces::install(hash, base));
+    placed(hooks::stream_pager(hash, base, args.stream_budget ? *args.stream_budget << 20 : 0));
+    placed(mips::install(hash, base));
+    hooks::streamed_final(hash, base);
+    vicious_hle_look_install_for(hash.data(), hash.size(), base);
+    hooks::render_phases(hash, base);
+    hooks::render_phases_create(hash, base);
+    hooks::reflex(hash, base);
+    table_hooks::install(hash, base);
+    hooks::wcheap_final(hash, base);
     dlss(hash, image);
-    app_hook(vicious_app_hooks_view_pool_free, hash, image.base);
-    app_hook(vicious_app_hooks_stream_band_choice, hash, image.base);
-    app_hook(vicious_app_hooks_settings, hash, image.base);
-    back_buffer_pool_check(image.base);
+    hooks::view_pool_free(hash, base);
+    hooks::stream_band_choice(hash, base);
+    hooks::settings(hash, base);
     keyboard_and_mouse(hash, image);
-    app_hook(vicious_app_hooks_rain_height_range, hash, image.base);
-    app_install(vicious_app_copyback_install, hash, image.base);
+    hooks::rain_height_range(hash, base);
+    placed(copyback::install(hash, base));
+    hooks::mip_hold(hash, base);
 #ifdef VICIOUS_DIAGNOSTICS
-    app_hook(vicious_app_hooks_mip_counts, hash, image.base);
-    app_hook(vicious_app_hooks_speech, hash, image.base);
+    hooks::mip_counts(hash, base);
 #endif
-    app_hook(vicious_app_hooks_video_planes, hash, image.base);
-    vicious_app_heap_events(hash.data(), hash.size(), image.base);
-    // The moving benchmark (VICIOUS_DRIVE_BENCH=1; unset: nothing installed or started).
-    vicious_hle_bench_install(image.base);
-    // The title's job workers woken at the main thread's joins
-    // (VICIOUS_JOIN_WAKE) and the job pools' worker counts.
-    jobwake::install(hash, image.base);
+    hooks::video_planes(hash, base);
+    heap_events::heap_events(hash, base);
+    // The panel's position part, and its line in a crash report.
+    if (hooks_for(hash)) {
+        vicious_gpu_perf_set_player_source(&vicious_hle_player_place);
+        vicious_loader_crash_lines_add([](void (*line)(void*, const char*, size_t), void* report) {
+            vicious_gpu_perf_place_line(line, report);
+        });
+    }
+    // The title's job workers woken when they are needed.
+    jobwake::install(hash, base);
+    // The title's own stops and reads through nothing, answered.
+    titleguards::install(hash, base);
     // The title's own CPU work made cheaper (cpp\app\titlecpu.cpp): after
     // the hooks above, so that its byte checks see what they left.
-    {
-        std::vector<titlecpu::Section> sections;
-        for (const auto& s : image.info.sections) sections.push_back({s.name, s.rva, s.virtual_size});
-        titlecpu::install(hash, image.base, sections);
-        // Where the update thread spends its time, a line a minute.
-        simsample::start(image.base, sections);
-    }
+    titlecpu::install(hash, base, image.info.sections);
+    // Where the update thread spends its time, a line a minute.
+    simsample::start(base, image.info.sections);
     // Ctrl+F8: a numbered mark in the log (builds with diagnostics only).
 #ifdef VICIOUS_DIAGNOSTICS
     logmark::start();
 #endif
     // Last of the hooks in the title's code, so that their byte checks see
-    // what every other hook left: the record-set guard
-    // (VICIOUS_RECSET_GUARD=report|1), then its tripwire
-    // (VICIOUS_RECSET_CHECK=1|full|poison). Unset: nothing is changed. Only
-    // for the build the hook tables know; every byte relied on is compared
-    // first and nothing is placed on a difference.
+    // what every other hook left: the guards. Only for the build the hook tables
+    // know; every byte relied on is compared first and nothing is placed on a
+    // difference.
     {
-        const int32_t known = hooks_for(hash) != nullptr ? 1 : 0;
-        const size_t size = image.info.size_of_image;
-        // The draw record pool's size and its end (VICIOUS_RECORD_POOL).
-        if (known) recordpool::install(image.base);
-        vicious_hle_record_guard_install(image.base, size, known);
-        vicious_hle_record_set_install(image.base, size, known);
-        // VICIOUS_BUCKET_CANARY=report (unset: nothing): reads the title's
-        // draw-bucket table once a frame; changes nothing.
-        vicious_gpu_titlewatch_canary_install(image.base, known);
+        const bool known = hooks_for(hash) != nullptr;
+        if (known) {
+            // The draw record pool's size and its end (VICIOUS_RECORD_POOL).
+            recordpool::install(base);
+            // The worker-object pools twice the size asked.
+            workerpools::install(base);
+            // The vehicle buffer pool's list walks checked.
+            vehpool::install(base);
+            // The range allocator's block grown under its lock.
+            rangelock::install(base);
+            // The world load's pool phase, one worker at a time.
+            loadpool::install(base);
+            // The reflections' lent tile-list layers freed once.
+            refllists::install(base);
+            // The sound mix's lock where it leaves early, and Series S's
+            // reverb memory.
+            soundpatch::install(base);
+            // The upscaler's masks of surfaces that move by themselves.
+            upscalermasks::install(base);
+            // The title's achievement requests kept on this PC (VICIOUS_ACHIEVEMENTS).
+            achievements::install(base, cfg.data_subdir(hex8(title.id)) / "achievements.txt");
+#ifdef VICIOUS_DIAGNOSTICS
+            // The world's time step against real time past 30 a second.
+            sixty::install(base);
+#endif
+        }
+        vicious_hle_guards_install(base, image.info.size_of_image, known);
     }
 
     static LateDlls* late = nullptr;
@@ -765,16 +834,18 @@ void run(const RunArgs& args) {
         }
     });
 
+    // A benchmark harness's DLLs: after every hook above, before title code.
+    harness_dlls(image, args.exe);
+
     // Imports are bound; from here on we run title code.
     if (image.info.entry_rva == 0) fail("image has no entry point");
     MainThread m;
     m.base = image.base;
-    m.names = &dlls;
     for (const auto& [name, dll] : dlls) m.dlls.push_back(dll.base);
     const uint64_t stack = std::max<uint64_t>(image.info.stack_reserve, 1u << 20);
     HANDLE thread = CreateThread(nullptr, SIZE_T(std::min<uint64_t>(stack, SIZE_MAX)), title_main, &m,
                                  STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-    if (!thread) fail("spawning title main thread: " + image::wide_error(GetLastError()));
+    if (!thread) fail("spawning title main thread: " + core::os_error_text(GetLastError()));
     WaitForSingleObject(thread, INFINITE);
     CloseHandle(thread);
     if (m.code != 0) {

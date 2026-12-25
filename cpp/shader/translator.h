@@ -27,34 +27,10 @@ const std::array<uint8_t, 32>& sources_key();
 
 // The switches the translation of a shader reads (VICIOUS_...): part of what
 // a kept translation was made with.
-inline constexpr std::array<std::string_view, 34> SWITCHES = {
-    "VICIOUS_ATLAS_LAYOUT",      "VICIOUS_CASCADES_UNPAIRED", "VICIOUS_INTERP_HIGH_HALF",  "VICIOUS_LOOP_REPORT",
-    "VICIOUS_MESH_EDGE_FLAGS",   "VICIOUS_MESH_EXACT",        "VICIOUS_NO_VIGNETTE",       "VICIOUS_NV_USER_ZERO",
-    "VICIOUS_POINT_ROUNDING",    "VICIOUS_RAY_TMIN_ZERO",     "VICIOUS_RCP_ROUNDED",       "VICIOUS_SHADER_LOOP_LIMIT",
-    "VICIOUS_SHADER_OPT",        "VICIOUS_SIGNED_SCC",        "VICIOUS_TILE_ALLOC",        "VICIOUS_WAVE_FOLDED",
-    "VICIOUS_WAVE_FOLDED_ONLY",  "VICIOUS_WAVE_FOLDED_SKIP",
-    // Appended (step 6.12h), never renumbered.
-    "VICIOUS_COMPACT_COLOR_EXPORTS", "VICIOUS_BOUNDED_SCALAR_READS", "VICIOUS_TBUFFER_D16", "VICIOUS_WATER_RESOLVE_FULL",
-    // Appended (step 8.7i), never renumbered.
-    "VICIOUS_NAN_SCRUB",
-    // Appended (the folding of programs that would split), never renumbered.
-    "VICIOUS_WAVE_FOLDED_SPLIT",
-    // Appended (step 8.7i part 2), never renumbered.
-    "VICIOUS_EMPTY_WAVE_LOOPS", "VICIOUS_LDS_INIT",
-    // Appended (the loop caps made a switch), never renumbered.
-    "VICIOUS_SHADER_LOOP_CAPS",
-    // Appended (step 8.7j), never renumbered.
-    "VICIOUS_RAY_QUERY_GUARDS",
-    // Appended (step 8.7f), never renumbered.
-    "VICIOUS_NATIVE_BFE",
-    // Appended (step 8.7k), never renumbered.
-    "VICIOUS_RAY_TRIANGLES_ONLY", "VICIOUS_ALIKE_STRICT",
-    // Appended (the folding of programs no other form takes), never renumbered.
-    "VICIOUS_WAVE_FOLDED_LAST",
-    // Appended (the plain legacy multiplies), never renumbered.
-    "VICIOUS_PLAIN_MUL",
-    // Appended (the folding's M0-relative register moves), never renumbered.
-    "VICIOUS_WAVE_FOLDED_RELATIVE",
+inline constexpr std::array<std::string_view, 3> SWITCHES = {
+    "VICIOUS_CASCADES_UNPAIRED",
+    "VICIOUS_ORDERED_ZEROS",
+    "VICIOUS_HALF_SUM_PARTIAL",
 };
 
 }  // namespace vicious::shader

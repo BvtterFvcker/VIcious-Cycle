@@ -251,14 +251,6 @@ extern "C" void vicious_loader_tls_watch_arm(void) {
     }
 }
 
-extern "C" void vicious_loader_tls_watch_counts(vicious_loader_tls_watch_counts_t* out) {
-    out->threads_armed = threads_armed.load(std::memory_order_relaxed);
-    out->threads_not_set = threads_not_set.load(std::memory_order_relaxed);
-    out->threads_not_firing = threads_not_firing.load(std::memory_order_relaxed);
-    out->hits = hits.load(std::memory_order_relaxed);
-    out->small_hits = small_hits.load(std::memory_order_relaxed);
-}
-
 extern "C" size_t vicious_loader_tls_watch_at_assertion(uintptr_t block, char* out, size_t room) {
     std::string line;
     const DWORD s = slot.load(std::memory_order_relaxed);
@@ -295,11 +287,9 @@ extern "C" size_t vicious_loader_tls_watch_at_assertion(uintptr_t block, char* o
                 "; a word holds a small value no watched write on this thread left: it was written by another thread, "
                 "by the kernel during a system call (a hardware breakpoint set this way does not fire on a kernel-mode "
                 "write), or before this thread was armed";
-        vicious_loader_tls_watch_counts_t c;
-        vicious_loader_tls_watch_counts(&c);
-        line += "; in the process: " + std::to_string(c.threads_armed) + " threads armed, " +
-                std::to_string(c.threads_not_set) + " not set, " + std::to_string(c.threads_not_firing) +
-                " not firing, " + std::to_string(c.hits) + " hits, " + std::to_string(c.small_hits) + " small";
+        const auto n = [](const auto& counted) { return std::to_string(counted.load(std::memory_order_relaxed)); };
+        line += "; in the process: " + n(threads_armed) + " threads armed, " + n(threads_not_set) + " not set, " +
+                n(threads_not_firing) + " not firing, " + n(hits) + " hits, " + n(small_hits) + " small";
     }
     const size_t n = line.size() < room ? line.size() : room;
     std::memcpy(out, line.data(), n);

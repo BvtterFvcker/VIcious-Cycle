@@ -2,6 +2,8 @@
 // levels hold, and the prebuilt structures' buffers (rt.h, retranslated).
 #include "gpu/rt/rt.h"
 
+#include "gpu/memory/shared.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -19,7 +21,6 @@
 namespace vicious::gpu::rt {
 
 std::shared_ptr<Range> allocate(uint64_t len, uint64_t triangles, bool array);
-
 
 // ---- a structure's compacted sizes ----
 
@@ -73,8 +74,8 @@ namespace {
 
 // (never destroyed: the process's end lets nothing go)
 host::Locked<Map>& MAP = *new host::Locked<Map>();
-host::Locked<std::map<uint64_t, std::pair<std::shared_ptr<PostBuild>, size_t>>>& SLOTS =
-    *new host::Locked<std::map<uint64_t, std::pair<std::shared_ptr<PostBuild>, size_t>>>();
+host::Locked<std::map<uint64_t, SizeAnswer>>& SLOTS =
+    *new host::Locked<std::map<uint64_t, SizeAnswer>>();
 
 // Changes of what a top level's instance pass reads of the bottom levels in the
 // map (their name, card address, buffer and copy), counted under the map's
@@ -97,14 +98,8 @@ host::Locked<std::optional<std::pair<uint64_t, std::shared_ptr<Live>>>>& LIVE =
     *new host::Locked<std::optional<std::pair<uint64_t, std::shared_ptr<Live>>>>();
 
 // A Live is made of chunks, each the bottom levels of 4 MiB of title
-// addresses with what they hold: a change makes only its chunk again
-// (VICIOUS_RT_LIVE_CHUNKS=0: the whole table each time, as one chunk).
+// addresses with what they hold: a change makes only its chunk again.
 constexpr unsigned CHUNK_SHIFT = 22;
-
-bool chunks_on() {
-    static const bool on = trimmed(env("VICIOUS_RT_LIVE_CHUNKS")) != "0";
-    return on;
-}
 
 struct LiveChunk {
     std::vector<uint64_t> table;
@@ -113,8 +108,7 @@ struct LiveChunk {
     std::shared_ptr<RangeChunk> ranges;
 };
 
-// The chunks whose bottom levels changed since the last Live (all, at first
-// and with chunks off).
+// The chunks whose bottom levels changed since the last Live (all, at first).
 struct Dirty {
     bool all = true;
     std::unordered_set<uint64_t> chunks;
@@ -198,7 +192,9 @@ std::shared_ptr<LiveUpload> upload(const std::map<uint64_t, std::shared_ptr<cons
         if (best < s->spare.size()) {
             s->bytes -= s->spare[best].cap;
             u = std::move(s->spare[best]);
-            s->spare.erase(s->spare.begin() + ptrdiff_t(best));
+            // (order does not matter: the last one takes its place)
+            if (best + 1 != s->spare.size()) s->spare[best] = std::move(s->spare.back());
+            s->spare.pop_back();
         }
     }
     if (!u) {
@@ -236,11 +232,11 @@ std::shared_ptr<LiveUpload> upload(const std::map<uint64_t, std::shared_ptr<cons
 
 }  // namespace
 
-std::atomic<uint64_t> TABLES{0};
+Count TABLES{};
 
 host::Locked<Map>::Guard map() { return MAP.lock(); }
 
-host::Locked<std::map<uint64_t, std::pair<std::shared_ptr<PostBuild>, size_t>>>::Guard slots() {
+host::Locked<std::map<uint64_t, SizeAnswer>>::Guard slots() {
     return SLOTS.lock();
 }
 
@@ -312,6 +308,9 @@ std::optional<Structure> gone(Map& m, uint64_t at) {
 }
 
 std::shared_ptr<Live> live() {
+    // The Live this one replaces, let go once LIVE's lock is (its upload
+    // goes to the spares under their own lock, its holds release buffers).
+    std::optional<std::pair<uint64_t, std::shared_ptr<Live>>> old;
     auto kept = LIVE.lock();
     uint64_t at = 0;
     {
@@ -323,22 +322,16 @@ std::shared_ptr<Live> live() {
         Dirty dirty;
         {
             auto d = DIRTY.lock();
-            dirty.all = d->all || !chunks_on();
+            dirty.all = std::exchange(d->all, false);
             dirty.chunks.swap(d->chunks);
-            d->all = !chunks_on();
         }
         if (dirty.all) {
             CHUNKS.clear();
-            if (!chunks_on()) {
-                if (auto c = chunk_of(m->begin(), m->end())) CHUNKS.emplace(0, std::move(c));
-            } else {
-                for (auto e = m->begin(); e != m->end();) {
-                    const uint64_t b = e->first >> CHUNK_SHIFT;
-                    auto next = m->lower_bound((b + 1) << CHUNK_SHIFT);
-                    if (b + 1 == 0 || ((b + 1) << CHUNK_SHIFT) == 0) next = m->end();
-                    if (auto c = chunk_of(e, next)) CHUNKS.emplace(b, std::move(c));
-                    e = next;
-                }
+            for (auto e = m->begin(); e != m->end();) {
+                const uint64_t b = e->first >> CHUNK_SHIFT;
+                const auto next = ((b + 1) << CHUNK_SHIFT) == 0 ? m->end() : m->lower_bound((b + 1) << CHUNK_SHIFT);
+                if (auto c = chunk_of(e, next)) CHUNKS.emplace(b, std::move(c));
+                e = next;
             }
         } else {
             for (const uint64_t b : dirty.chunks) {
@@ -378,6 +371,7 @@ std::shared_ptr<Live> live() {
     made->holds = std::move(holds);
     made->ranges = std::move(ranges);
     TABLES.fetch_add(1, std::memory_order_relaxed);
+    old = std::move(*kept);
     *kept = std::pair{at, made};
     return made;
 }
@@ -430,6 +424,7 @@ void released(size_t at, size_t len) {
     if (!made() || len == 0) return;
     const uint64_t from = uint64_t(at);
     const uint64_t to = uint64_t(at) + uint64_t(len);
+    stream::given_back(from, len);
     std::vector<std::pair<uint64_t, Structure>> ended_here;
     {
         auto m = map();
@@ -457,11 +452,12 @@ namespace {
 // memory at the address are given: zero where the title built nothing.
 void note_empty(std::string_view hash, uint32_t view, std::optional<uint64_t> title, std::string_view why) {
     static std::mutex lock;
-    static std::unordered_set<std::string>& seen = *new std::unordered_set<std::string>();
-    std::string key = std::format("{}/{}/{}", hash, view, why);
+    static std::unordered_set<uint64_t>& seen = *new std::unordered_set<uint64_t>();
+    // (`why` is one of three texts, told apart by their lengths)
+    const uint64_t key = (std::hash<std::string_view>()(hash) ^ (uint64_t(view) << 8) ^ why.size()) * 0x9E3779B97F4A7C15ull;
     {
         std::lock_guard hold(lock);
-        if (!seen.insert(std::move(key)).second) return;
+        if (!seen.insert(key).second) return;
     }
     std::array<uint8_t, 16> head{};
     std::string bytes = "not read";
@@ -664,6 +660,9 @@ struct Slab {
     Runs free;
     // Bytes leased.
     uint64_t used = 0;
+    // Of structures moved to their own size (rtmoves.cpp), not of those built
+    // lately: the two are never in one slab.
+    bool kept = false;
 };
 
 // The slabs by the order they were made in, which is the order a range is
@@ -675,6 +674,8 @@ struct Slabs {
     // Leases alive and their bytes, for the report.
     uint64_t leases = 0;
     uint64_t leased = 0;
+    // The one being emptied: it gives no range.
+    std::optional<uint64_t> emptying;
 };
 
 host::Locked<Slabs>& SLABS = *new host::Locked<Slabs>();
@@ -692,29 +693,43 @@ host::Locked<Slabs>& SLABS = *new host::Locked<Slabs>();
 //
 // A slab whose last range is given back leaves the slabs and its buffer is let
 // go once the submissions in flight have run (host::retire).
-std::shared_ptr<Lease> Lease::take(uint64_t size) {
-    std::shared_ptr<Lease> l = take_once(size);
-    if (!l && cache::relieve()) l = take_once(size);
+std::shared_ptr<Lease> Lease::take(uint64_t size, Use use) {
+    std::shared_ptr<Lease> l = take_once(size, use);
+    if (!l && cache::relieve()) l = take_once(size, use);
     return l;
 }
 
-// A range for a structure of `size` bytes: in the first slab with room, else in
-// a new one; over SLAB_OWN bytes, a slab of its own. None when no buffer could
-// be made (counted).
-std::shared_ptr<Lease> Lease::take_once(uint64_t size) {
+// New shared slabs: 2 MB on a card of under 10 GiB of its own, SLAB (4 MB) on
+// bigger ones.
+uint64_t slab_size() {
+    static const uint64_t size = [] {
+        const uint64_t own = memory::card_own_bytes();
+        return own != 0 && own < (uint64_t(10) << 30) ? uint64_t(2) << 20 : uint64_t(SLAB);
+    }();
+    return size;
+}
+
+// A range for a structure of `size` bytes: in the first slab of its use with
+// room, else in a new one; over half a slab (slab_size), a slab of its own.
+// None when no buffer could be made (counted).
+std::shared_ptr<Lease> Lease::take_once(uint64_t size, Use use) {
+    const bool kept = use != Use::Built;
     const uint64_t len = (std::max<uint64_t>(size, 1) + 255) / 256 * 256;
+    const uint64_t slab = slab_size(), own_over = slab / 2;
     auto s = SLABS.lock();
     std::optional<std::pair<uint64_t, uint64_t>> found;
-    if (len <= SLAB_OWN) {
+    if (len <= own_over) {
         for (auto& [id, b] : s->by_id) {
+            if (b.kept != kept || s->emptying == id) continue;
             if (const std::optional<uint64_t> at = b.free.take(len)) {
                 found = std::pair{id, *at};
                 break;
             }
         }
     }
+    if (!found && use == Use::Packed) return nullptr;
     if (!found) {
-        const uint64_t whole = len > SLAB_OWN ? len : SLAB;
+        const uint64_t whole = len > own_over ? len : slab;
         auto made = structure_buffer(whole, "ray tracing prebuilt structures", false);
         if (!made) return nullptr;
         Com<ID3D12Resource> resource = std::move(made->first);
@@ -725,7 +740,7 @@ std::shared_ptr<Lease> Lease::take_once(uint64_t size) {
         if (!at) return nullptr;
         const uint64_t id = s->next;
         s->next += 1;
-        s->by_id.emplace(id, Slab{std::move(resource), gpu, whole, std::move(free), 0});
+        s->by_id.emplace(id, Slab{std::move(resource), gpu, whole, std::move(free), 0, kept});
         add(C_SLABS_MADE);
         found = std::pair{id, *at};
     }
@@ -740,6 +755,22 @@ std::shared_ptr<Lease> Lease::take_once(uint64_t size) {
     return std::make_shared<Lease>(id, at, len, std::move(resource), gpu);
 }
 
+std::optional<uint64_t> Lease::to_empty() {
+    const uint64_t slab = slab_size();
+    auto s = SLABS.lock();
+    s->emptying.reset();
+    std::optional<std::pair<uint64_t, uint64_t>> least;
+    uint64_t room = 0;
+    for (const auto& [id, b] : s->by_id) {
+        if (!b.kept || b.len != slab) continue;
+        room += b.len - b.used;
+        if (!least || b.used < least->second) least = std::pair{id, b.used};
+    }
+    if (!least || least->second > slab / 2 || room - (slab - least->second) < 2 * least->second) return std::nullopt;
+    s->emptying = least->first;
+    return s->emptying;
+}
+
 Lease::~Lease() {
     std::optional<Slab> emptied;
     {
@@ -750,6 +781,7 @@ Lease::~Lease() {
             b->second.free.give(at, len);
             b->second.used -= len;
             if (b->second.used == 0) {
+                if (s->emptying == slab) s->emptying.reset();
                 emptied = std::move(b->second);
                 s->by_id.erase(b);
             }
@@ -757,22 +789,23 @@ Lease::~Lease() {
     }
     if (emptied) {
         add(C_SLABS_RELEASED);
-        host::retire(std::move(emptied->resource));
+        // Once every list live now has run as well: one recorded but not submitted yet may trace a
+        // top level whose instances are in it.
+        host::retire_as(host::Retiring::RtPrebuilt, emptied->len, std::move(emptied->resource));
     }
 }
 
-#ifdef VICIOUS_DIAGNOSTICS
 std::tuple<uint64_t, uint64_t, size_t, uint64_t, size_t> slab_counts() {
+    const uint64_t slab = slab_size();
     auto s = SLABS.lock();
     size_t own = 0;
     uint64_t bytes = 0;
     for (const auto& [_, b] : s->by_id) {
-        if (b.len != SLAB) own += 1;
+        if (b.len != slab) own += 1;
         bytes += b.len;
     }
     return {s->leases, s->leased, s->by_id.size(), bytes, own};
 }
-#endif
 
 size_t slabs_meeting(uint64_t base, uint64_t len) {
     auto s = SLABS.lock();
@@ -800,15 +833,19 @@ extern "C" int32_t vicious_gpu_rt_size_copied(const void* list, size_t to, size_
     // this list has run, in place of the copy (the slot's bytes in title memory
     // are not the answer when the copy is recorded).
     if (len != 8) return 0;
-    std::optional<std::pair<std::shared_ptr<rt::PostBuild>, size_t>> found;
+    std::optional<rt::SizeAnswer> found;
     {
         auto s = rt::slots();
         if (auto e = s->find(uint64_t(from)); e != s->end()) found = e->second;
     }
     if (!found) return 0;
+    // The title reads it two frames later without a look whether it is there:
+    // until the card's answer lands the size is the whole structure's, never
+    // that of the slot's last user, which may be too small.
+    std::atomic_ref(*reinterpret_cast<uint64_t*>(to)).store(found->most, std::memory_order_release);
     l.defer_write(reinterpret_cast<uint8_t*>(to),
-                  vicious::gpu::commands::written(vicious::gpu::commands::WrittenKind::Mapped, found->second), 8);
-    l.hold(vicious::gpu::host::Retired::of(std::move(found->first)));
+                  vicious::gpu::commands::written(vicious::gpu::commands::WrittenKind::Mapped, found->from), 8);
+    l.hold(vicious::gpu::host::Retired::of(std::move(found->post)));
     rt::add(rt::C_POST_GIVEN);
     return 1;
 }
@@ -848,7 +885,7 @@ extern "C" void vicious_gpu_rt_places_send(void* graphics_queue, void* compute_q
     if (due.empty() || !r || !graphics) return;
     if (!fence && FAILED(r->device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) fence = nullptr;
     if (fence) {
-        const uint64_t done = fence->GetCompletedValue();
+        const uint64_t done = card_reached(fence);
         std::erase_if(sent, [&](const rt::Place& p) { return p.sent <= done; });
     }
     std::vector<ID3D12CommandList*> lists;

@@ -1,5 +1,5 @@
-// Host objects made, counted by who asked: one line beside the frame line,
-// in every build.
+// Host objects made, counted by who asked: one line beside the frame line
+// where the log takes it (Debug).
 //
 // On Microsoft's runtime a committed buffer, a heap, a command allocator or
 // a command list made on its own is an allocation of the graphics kernel's:
@@ -42,6 +42,7 @@ extern "C" {
 // `file`:`line`.
 void vicious_gpu_made_at(const char* what, size_t what_len, const char* file, size_t file_len, uint32_t line,
                          uint64_t bytes) {
+    if (!vicious::gpu::enabled(vicious::gpu::Level::Debug, "vicious_gpu::made")) return;
     std::lock_guard hold(g_lock);
     auto& entry = g_made[Site{{what, what_len}, {file, file_len}, line}];
     entry.first += 1;

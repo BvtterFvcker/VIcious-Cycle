@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "shader/emit/lower.h"
+#include "shader/emit/notes.h"
 
 namespace vicious::shader::emit {
 
@@ -62,15 +63,14 @@ void Lower::mesh_prologue(Mesh mesh) {
         mesh.max_primitives = std::min(mesh.max_primitives, threads);
         s.mesh = mesh;
     }
+    notes().mesh_bytes = mesh_output_bytes(s.outputs, s.prims, mesh.max_vertices, mesh.max_primitives);
     if (mesh_exact_live()) return;
     const size_t e = s.entry;
     const Ty void_ = s.t.void_;
     const V v = s.m.i32(mesh.max_vertices);
     const V p = s.m.i32(mesh.max_primitives);
     s.op(e, "setMeshOutputCounts", Attr::NoUnwind, void_, 168, {v, p});
-    mesh_counted(e);
     mesh_pre_cull(mesh, p, false);
-    if (meshexact::counts(mesh_mode) && !mesh_plan) mesh_fallback_group();
 }
 
 void Lower::mesh_pre_cull(Mesh mesh, V p, bool always) {
@@ -90,7 +90,6 @@ void Lower::mesh_pre_cull(Mesh mesh, V p, bool always) {
         if (always || (pass + 1) * threads > mesh.max_primitives) g = s.m.cmp(cur, pred::IULT, index, p);
         const auto at = begin_guarded(g);
         s.op(cur, "emitIndices", Attr::NoUnwind, void_, 169, {index, z, z, z});
-        mesh_wrote(2);
         end_guarded(at, {});
     }
 }

@@ -8,9 +8,11 @@
 // Also the memory saver's choice (`memory_saver`): on by default with up to
 // 32 GiB of RAM installed.
 
+#include <condition_variable>
 #include <deque>
 #include <map>
 #include <set>
+#include <tuple>
 
 #include "gpu/memory/shared.h"
 
@@ -22,31 +24,65 @@ namespace {
 
 constexpr std::string_view TARGET = "vicious_gpu::sparse";
 constexpr uint64_t TILE = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
-constexpr uint64_t IDLE_US = 2'000'000;
-// While the card is over Windows' figure: chunks unmapped after 0.5 s idle
-// (step 8.7s, VICIOUS_SPARSE_PRESSURE_IDLE), so their memory goes back to the
-// card before Windows pages something else out.
-constexpr uint64_t PRESSURE_IDLE_US = 500'000;
+// How long a chunk nothing holds stays mapped, by the card's room: while there
+// is some it waits for its next user (a chunk unmapped has its send go behind
+// the compute queue's work, and the next use maps one again); past where the
+// card is full its memory goes back before Windows pages something else out
+// (step 8.7s, VICIOUS_SPARSE_PRESSURE_IDLE).
+constexpr uint64_t IDLE_US = 2'000'000, ROOMY_IDLE_US = 20'000'000, PRESSURE_IDLE_US = 500'000;
+constexpr uint64_t ROOMY = 512ull << 20;
+// The most chunks unmapped by one send.
+constexpr size_t UNMAPS_A_SEND = 16;
 
 uint64_t idle_us() {
     static const bool on = vicious::core::step_on("8.7s", "VICIOUS_SPARSE_PRESSURE_IDLE",
-                                                  "idle sparse chunks unmapped after 0.5 s over Windows' figure");
-    if (!on) return IDLE_US;
+                                                  "idle sparse chunks unmapped after 0.5 s where the card is full");
     // The card's figures read at most every 50 ms.
     static std::atomic<uint64_t> looked_ms{0};
-    static std::atomic<bool> over{false};
+    static std::atomic<uint64_t> idle{IDLE_US};
     const uint64_t now = ms_since_start();
     if (now >= looked_ms.load(std::memory_order_relaxed) + 50) {
         looked_ms.store(now, std::memory_order_relaxed);
         const std::optional<Figures> f = figures();
-        over.store(f && f->budget != 0 && f->used > f->budget, std::memory_order_relaxed);
+        idle.store(!f                               ? IDLE_US
+                   : f->used > f->full()            ? (on ? PRESSURE_IDLE_US : IDLE_US)
+                   : f->used + ROOMY <= f->target() ? ROOMY_IDLE_US
+                                                    : IDLE_US,
+                   std::memory_order_relaxed);
     }
-    return over.load(std::memory_order_relaxed) ? PRESSURE_IDLE_US : IDLE_US;
+    return idle.load(std::memory_order_relaxed);
 }
 constexpr size_t CLASSES = 3;  // positions, structures, geometry
 
 Pool class_pool(size_t c) { return c == 2 ? Pool::Geometry : Pool::RayTracing; }
 int class_tier(size_t c) { return c == 2 ? D3D12_TILED_RESOURCES_TIER_2 : D3D12_TILED_RESOURCES_TIER_1; }
+
+// VICIOUS_GEOMETRY_WHOLE (off unless 1 or on): on a card with at least
+// GEOMETRY_WHOLE_BYTES of its own memory, the buffers of streamed geometry's
+// pieces are made whole in card memory instead of reserved and tile-mapped,
+// so no tile mapping on the graphics queue holds the copy queue's uploads of
+// pieces behind it. Costs card memory, so only where there is plenty: 14 GiB,
+// so 16 GB cards whose driver keeps a few dozen MiB back qualify while 8-12 GB
+// cards keep tile mapping. Said once, the first time it applies.
+constexpr uint64_t GEOMETRY_WHOLE_BYTES = 14ull << 30;
+
+bool geometry_whole() {
+    static const bool asked = [] {
+        const std::string v = env("VICIOUS_GEOMETRY_WHOLE");
+        return v == "1" || v == "on";
+    }();
+    if (!asked) return false;
+    const uint64_t own = card_own_bytes();
+    if (own < GEOMETRY_WHOLE_BYTES) return false;
+    static std::once_flag said;
+    std::call_once(said, [&] {
+        logf(Level::Info, TARGET,
+             "streamed geometry buffers made whole in card memory, not tile-mapped: the card has {} MB of its own, "
+             "14 GiB or more (VICIOUS_GEOMETRY_WHOLE)",
+             own >> 20);
+    });
+    return true;
+}
 
 uint64_t now_us() {
     static const auto start = std::chrono::steady_clock::now();
@@ -55,8 +91,12 @@ uint64_t now_us() {
 
 struct Chunk {
     uint32_t users = 0;
-    void* tiles = nullptr;  // heaps.cpp tiles
+    void* tiles = nullptr;  // heaps.cpp tiles; null while they are made and where none were had
+    // One of its users has its tiles made, with g_lock let go.
+    bool making = false;
     bool mapped = false;
+    // The mapping has run once the card is past this submission.
+    uint64_t runs_with = 0;
     std::optional<uint64_t> idle_at;
 };
 
@@ -76,7 +116,11 @@ struct Registry {
     std::vector<uint64_t> dead;
 };
 
+// Protects the registry only: tiles are made and dropped with it let go (a
+// heap's making and its end are driver calls, and each submission takes it).
 std::mutex g_lock;
+// Signalled when the tiles of chunks were made, or could not be.
+std::condition_variable g_tiles_made;
 Registry g_r;
 std::atomic<bool> g_pending{false};
 std::atomic<int32_t> g_tier{-1};
@@ -112,7 +156,9 @@ int32_t tier(ID3D12Device* device) {
     return t;
 }
 
-void release_span(uint64_t id, uint32_t first, uint32_t last) {
+// Lets chunks first to last go, under g_lock: tiles of a chunk never mapped
+// that nothing holds any more go to `gone`, which the caller drops after it.
+void release_span(uint64_t id, uint32_t first, uint32_t last, std::vector<void*>& gone) {
     auto it = g_r.buffers.find(id);
     if (it == g_r.buffers.end()) return;
     Entry& e = it->second;
@@ -127,13 +173,19 @@ void release_span(uint64_t id, uint32_t first, uint32_t last) {
             g_r.idle.emplace_back(now, id, c);
             g_pending.store(true, std::memory_order_release);
         } else {
-            vicious_gpu_heaps_tiles_drop(k->second.tiles);
+            if (k->second.tiles) {
+                gone.push_back(k->second.tiles);
+                g_r.to_map.erase({id, c});
+                g_held[e.cls].fetch_sub(e.chunk, std::memory_order_relaxed);
+            }
             e.chunks.erase(k);
-            g_r.to_map.erase({id, c});
-            g_held[e.cls].fetch_sub(e.chunk, std::memory_order_relaxed);
         }
         if (c == UINT32_MAX) break;
     }
+}
+
+void drop_tiles(const std::vector<void*>& gone) {
+    for (void* t : gone) vicious_gpu_heaps_tiles_drop(t);
 }
 
 struct Op {
@@ -143,17 +195,29 @@ struct Op {
     uint32_t heap_tile;
 };
 
+// One call for each buffer and heap; tiles that go on from the ones before
+// them, in the buffer and in the heap (an unmapping has no heap), in one
+// region with them.
 void update(ID3D12CommandQueue* queue, std::vector<Op>& ops) {
     auto key = [](const Op& o) { return std::pair{size_t(o.resource), size_t(o.heap)}; };
-    std::stable_sort(ops.begin(), ops.end(), [&](const Op& a, const Op& b) { return key(a) < key(b); });
+    std::stable_sort(ops.begin(), ops.end(), [&](const Op& a, const Op& b) {
+        return std::tuple{key(a), a.tile} < std::tuple{key(b), b.tile};
+    });
+    std::vector<D3D12_TILED_RESOURCE_COORDINATE> coords;
+    std::vector<D3D12_TILE_REGION_SIZE> sizes;
+    std::vector<D3D12_TILE_RANGE_FLAGS> flags;
+    std::vector<UINT> offsets, counts;
     for (size_t i = 0; i < ops.size();) {
         size_t j = i;
         while (j < ops.size() && key(ops[j]) == key(ops[i])) j++;
-        std::vector<D3D12_TILED_RESOURCE_COORDINATE> coords;
-        std::vector<D3D12_TILE_REGION_SIZE> sizes;
-        std::vector<D3D12_TILE_RANGE_FLAGS> flags;
-        std::vector<UINT> offsets, counts;
+        coords.clear(), sizes.clear(), flags.clear(), offsets.clear(), counts.clear();
         for (size_t k = i; k < j; k++) {
+            if (k != i && ops[k].tile == coords.back().X + counts.back() &&
+                (!ops[k].heap || ops[k].heap_tile == offsets.back() + counts.back())) {
+                counts.back() += ops[k].tiles;
+                sizes.back().NumTiles = counts.back();
+                continue;
+            }
             coords.push_back({ops[k].tile, 0, 0, 0});
             D3D12_TILE_REGION_SIZE size{};
             size.NumTiles = ops[k].tiles;
@@ -162,7 +226,7 @@ void update(ID3D12CommandQueue* queue, std::vector<Op>& ops) {
             offsets.push_back(ops[k].heap ? ops[k].heap_tile : 0);
             counts.push_back(ops[k].tiles);
         }
-        UINT n = UINT(j - i);
+        const UINT n = UINT(coords.size());
         queue->UpdateTileMappings(ops[i].resource, n, coords.data(), sizes.data(), ops[i].heap, n, flags.data(),
                                   offsets.data(), counts.data(), D3D12_TILE_MAPPING_FLAG_NONE);
         i = j;
@@ -228,6 +292,8 @@ void vicious_gpu_sparse_whole(size_t cls) { g_whole[cls].fetch_add(1, std::memor
 int32_t vicious_gpu_sparse_new(uint64_t size, uint64_t chunk, int32_t state, size_t cls, uint64_t* id, void** resource,
                                uint64_t* width_out) {
     ID3D12Device* device = host_device();
+    // VICIOUS_GEOMETRY_WHOLE: the caller makes it whole.
+    if (cls == 2 && device && geometry_whole()) return 0;
     if (!device || tier(device) < class_tier(cls) || chunk == 0 || chunk % TILE != 0) return 0;
     // Rounded up to whole chunks; a size that would pass 64 bits is refused.
     const uint64_t at_least = std::max<uint64_t>(size, 1);
@@ -275,22 +341,21 @@ int32_t vicious_gpu_sparse_new(uint64_t size, uint64_t chunk, int32_t state, siz
 // the next submission.
 void vicious_gpu_sparse_drop(uint64_t id) {
     ID3D12Resource* ended = nullptr;
+    std::vector<void*> gone;
     {
         std::lock_guard hold(g_lock);
         auto it = g_r.buffers.find(id);
         if (it == g_r.buffers.end()) return;
         Entry& e = it->second;
-        uint64_t freed = 0;
         for (auto k = e.chunks.begin(); k != e.chunks.end();) {
             if (k->second.mapped) {
                 ++k;
                 continue;
             }
-            vicious_gpu_heaps_tiles_drop(k->second.tiles);
+            gone.push_back(k->second.tiles);
             k = e.chunks.erase(k);
-            freed++;
         }
-        g_held[e.cls].fetch_sub(freed * e.chunk, std::memory_order_relaxed);
+        g_held[e.cls].fetch_sub(gone.size() * e.chunk, std::memory_order_relaxed);
         if (e.chunks.empty()) {
             g_reserved[e.cls].fetch_sub(e.width, std::memory_order_relaxed);
             g_buffers[e.cls].fetch_sub(1, std::memory_order_relaxed);
@@ -302,15 +367,21 @@ void vicious_gpu_sparse_drop(uint64_t id) {
             g_pending.store(true, std::memory_order_release);
         }
     }
+    drop_tiles(gone);
     if (ended) vicious_gpu_retire_resource(ended);
 }
 
 // Holds the chunks under `at`..`at + len`: their first and last; 0 when
-// past the end or no heap memory was had.
+// past the end or no heap memory was had. The caller keeps the buffer
+// (vicious_gpu_sparse_drop) for the call.
+//
+// Tiles are made with the lock let go, by the first to hold a chunk; another
+// that comes to hold it meanwhile waits for them here, as its bytes must be
+// mapped by its next submission.
 int32_t vicious_gpu_sparse_span(uint64_t id, uint64_t at, uint64_t len, uint32_t* first_out, uint32_t* last_out) {
     ID3D12Device* device = host_device();
     if (!device) return 0;
-    std::lock_guard hold(g_lock);
+    std::unique_lock hold(g_lock);
     auto it = g_r.buffers.find(id);
     if (it == g_r.buffers.end()) return 0;
     Entry& e = it->second;
@@ -320,44 +391,86 @@ int32_t vicious_gpu_sparse_span(uint64_t id, uint64_t at, uint64_t len, uint32_t
     const uint64_t span = std::max<uint64_t>(len, 1);
     uint64_t end = span > e.width - at ? e.width : at + span;
     uint32_t first = uint32_t(at / e.chunk), last = uint32_t((end - 1) / e.chunk);
+    // (A held chunk and its buffer's entry stay where they are while the lock
+    // is let go.)
+    std::vector<Chunk*> make;
+    std::vector<uint32_t> make_at;
     for (uint32_t c = first; c <= last; c++) {
-        auto k = e.chunks.find(c);
-        if (k != e.chunks.end()) {
-            k->second.users++;
-            k->second.idle_at.reset();
-            continue;
-        }
-        void* tiles = vicious_gpu_heaps_tiles(device, size_t(HeapKind::Card), size_t(class_pool(e.cls)), e.chunk);
-        if (!tiles) {
-            if (c > first) release_span(id, first, c - 1);
-            g_refused[e.cls].fetch_add(1, std::memory_order_relaxed);
-            static std::once_flag said;
-            std::call_once(said, [&] {
-                logf(Level::Warn, TARGET,
-                     "no heap memory for a chunk of a reserved buffer: what would use it is refused (said once, "
-                     "counted) bytes={}",
-                     e.chunk);
-            });
-            return 0;
-        }
-        // (class 1: ray-tracing structures)
-        if (e.cls == 1) vicious_gpu_heaps_tiles_structures(device, tiles);
-        Chunk ch;
-        ch.users = 1;
-        ch.tiles = tiles;
-        e.chunks.emplace(c, ch);
-        g_r.to_map.insert({id, c});
-        g_held[e.cls].fetch_add(e.chunk, std::memory_order_relaxed);
+        Chunk& k = e.chunks[c];
+        k.users++;
+        k.idle_at.reset();
+        if (k.tiles || k.making) continue;
+        k.making = true;
+        make.push_back(&k);
+        make_at.push_back(c);
     }
-    if (!g_r.to_map.empty()) g_pending.store(true, std::memory_order_release);
+    if (!make.empty()) {
+        hold.unlock();
+        std::vector<void*> tiles(make.size(), nullptr);
+        for (void*& t : tiles) {
+            t = vicious_gpu_heaps_tiles(device, size_t(class_pool(e.cls)), e.chunk);
+            if (!t) break;
+            // (class 1: ray-tracing structures)
+            if (e.cls == 1) vicious_gpu_heaps_tiles_structures(device, t);
+        }
+        hold.lock();
+        for (size_t i = 0; i < make.size(); i++) {
+            make[i]->making = false;
+            make[i]->tiles = tiles[i];
+            if (!tiles[i]) continue;
+            g_r.to_map.insert({id, make_at[i]});
+            g_held[e.cls].fetch_add(e.chunk, std::memory_order_relaxed);
+        }
+        g_pending.store(true, std::memory_order_release);
+        g_tiles_made.notify_all();
+    }
+    bool whole = true;
+    for (uint32_t c = first; c <= last && whole; c++) {
+        Chunk& k = e.chunks.find(c)->second;
+        g_tiles_made.wait(hold, [&] { return !k.making; });
+        whole = k.tiles != nullptr;
+    }
+    if (!whole) {
+        std::vector<void*> gone;
+        release_span(id, first, last, gone);
+        hold.unlock();
+        drop_tiles(gone);
+        g_refused[e.cls].fetch_add(1, std::memory_order_relaxed);
+        static std::once_flag said;
+        std::call_once(said, [&] {
+            logf(Level::Warn, TARGET,
+                 "no heap memory for a chunk of a reserved buffer: what would use it is refused (said once, "
+                 "counted) bytes={}",
+                 e.chunk);
+        });
+        return 0;
+    }
     *first_out = first;
     *last_out = last;
     return 1;
 }
 
-void vicious_gpu_sparse_release(uint64_t id, uint32_t first, uint32_t last) {
+// Whether the card has run the mappings of the chunks `first` to `last`, held
+// by the caller: another queue may write them then.
+int32_t vicious_gpu_sparse_settled(uint64_t id, uint32_t first, uint32_t last) {
+    const uint64_t finished = vicious_gpu_finished();
     std::lock_guard hold(g_lock);
-    release_span(id, first, last);
+    auto it = g_r.buffers.find(id);
+    if (it == g_r.buffers.end()) return 0;
+    for (uint32_t c = first; c <= last; c++) {
+        auto k = it->second.chunks.find(c);
+        if (k == it->second.chunks.end() || !k->second.mapped || k->second.runs_with > finished) return 0;
+    }
+    return 1;
+}
+
+void vicious_gpu_sparse_release(uint64_t id, uint32_t first, uint32_t last) {
+    std::vector<void*> gone;
+    {
+        std::lock_guard hold(g_lock);
+        release_span(id, first, last, gone);
+    }
+    drop_tiles(gone);
 }
 
 // Before a submission: maps what was asked, unmaps what idled, ends what
@@ -365,8 +478,9 @@ void vicious_gpu_sparse_release(uint64_t id, uint32_t first, uint32_t last) {
 void vicious_gpu_sparse_send(void) {
     if (!g_pending.load(std::memory_order_acquire)) return;
     uint64_t now = now_us();
+    // (Called while a submission is made: the next one runs behind it.)
+    const uint64_t runs_with = vicious_gpu_started() + 1;
     std::vector<Op> maps, unmaps;
-    bool geometry = false;
     auto* retired = new Retired;
     {
         std::lock_guard hold(g_lock);
@@ -379,7 +493,7 @@ void vicious_gpu_sparse_send(void) {
             auto k = e.chunks.find(c);
             if (k == e.chunks.end() || k->second.mapped) continue;
             k->second.mapped = true;
-            geometry = geometry || e.cls == 2;
+            k->second.runs_with = runs_with;
             uint32_t tiles = uint32_t(e.chunk / TILE);
             e.resource->AddRef();
             maps.push_back({e.resource, c * tiles, tiles, static_cast<ID3D12Heap*>(vicious_gpu_heaps_tiles_heap(k->second.tiles)),
@@ -388,7 +502,7 @@ void vicious_gpu_sparse_send(void) {
             g_maps[e.cls].fetch_add(1, std::memory_order_relaxed);
         }
         const uint64_t idle_for = g_r.idle.empty() ? IDLE_US : idle_us();
-        while (!g_r.idle.empty()) {
+        while (!g_r.idle.empty() && unmaps.size() < UNMAPS_A_SEND) {
             auto [at, id, c] = g_r.idle.front();
             if (at + idle_for > now) break;
             g_r.idle.pop_front();
@@ -438,7 +552,6 @@ void vicious_gpu_sparse_send(void) {
     }
     for (auto& o : maps) o.resource->Release();
     for (auto& o : unmaps) o.resource->Release();
-    if (geometry) vicious_gpu_geometry_tiles_sent();
     if (!retired->tiles.empty() || !retired->resources.empty())
         vicious_gpu_retire_with(retired_drop, retired);
     else

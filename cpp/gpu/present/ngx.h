@@ -61,6 +61,11 @@ struct Map {
     void set_resource(const char* name, void* value) const {
         reinterpret_cast<void (*)(Params*, const char*, void*)>(slot(layout.set_d3d12))(params, name, value);
     }
+    // A plain pointer, a function's among them (the Set at the table's near or
+    // far end, by the layout).
+    void set_pointer(const char* name, void* value) const {
+        reinterpret_cast<void (*)(Params*, const char*, void*)>(slot(layout.set_d3d12 == 1 ? 0 : 7))(params, name, value);
+    }
     // A Get overload into eight bytes (wider than any of the kinds read).
     std::optional<uint64_t> get(size_t index, const char* name) const {
         uint64_t out = 0;
@@ -90,7 +95,6 @@ struct Ngx {
     ReleaseFeature release;
     Layout layout;
     uint32_t preset;
-    bool negate_jitter;
 };
 
 }  // namespace vicious::gpu::present::nvngx

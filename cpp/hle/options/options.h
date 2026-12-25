@@ -67,14 +67,8 @@ inline bool takes_now(const When& w) { return w.kind == WhenKind::Now || w.kind 
 // The render size (DLSS on or off, the DLSS mode, the title's render scale)
 // is the launcher's pick before the game starts: in game its rows are shown,
 // not changed, and the title's render scale is never read from the settings
-// file. VICIOUS_RENDER_SIZE_IN_GAME=1 gives them in game again (options.cpp).
-bool render_size_in_game();
+// file.
 bool render_size_waits(const Setting& s);
-// A setting changed in the game's menu is written to the files and takes
-// effect at the next start, never while the game runs.
-// VICIOUS_MENU_NEXT_START=0 lets the menu's changes take effect at once again
-// (options.cpp).
-bool next_start_only();
 // Each console's own value of the title's settings as the game starts on it
 // (console_values.cpp), for the launcher's lists where console-settings.ini
 // has no section for that console yet.
@@ -98,8 +92,7 @@ struct Opt {
     // option that takes effect at the next start, the last one given to the
     // title for one that takes effect at once.
     Pick running;
-    // A change of an option that takes effect at once, waiting for the
-    // manager's next update.
+    // A value the sweep gives, waiting for the manager's next update.
     std::optional<Pick> queued;
     // The title's own value as its blocks carry it where ours is not in them
     // (read at its first apply for every option).
@@ -113,8 +106,12 @@ struct Opt {
 
     // The number this run writes, if any.
     std::optional<double> written() const;
-    // When a change takes effect in this run. One of the layer's own options
-    // does not go through the title's settings manager.
+    // Whether no value of it takes card memory this run did not start with.
+    bool holds_no_memory() const;
+    // When a change takes effect in this run: at once where it holds no
+    // memory, else at the next start, so no change takes card memory while the
+    // game runs. One of the layer's own options does not go through the title's
+    // settings manager.
     When when(bool live) const;
     std::string text(Pick pick) const;
     // A number as its choice's text if one has it.
@@ -140,6 +137,8 @@ public:
     // have goes at the end of its section, a section it does not have at the
     // end of the file.
     void set(std::string_view key, std::string_view value, int32_t page);
+    // The key's lines taken out, and the comment lines right above each.
+    void drop(std::string_view key);
     std::string text() const;
 
 private:
@@ -178,20 +177,8 @@ struct Menu {
     bool advanced = false;
     // A line for the next panel (a change refused, or what a change did).
     std::optional<std::string> note;
-    // Changes that reset the title's frame, waiting for the menu to close:
-    // the option and its new value.
-    std::vector<std::pair<size_t, Pick>> waiting;
     // Each row's value when the menu opened, by its key (Undo).
     std::vector<std::pair<std::string, size_t>> opened;
-    // A display change to keep or put back: the option, its value before,
-    // when it goes back, and the seconds last shown.
-    struct Confirm {
-        size_t opt;
-        Pick was;
-        std::chrono::steady_clock::time_point until;
-        int64_t shown;
-    };
-    std::optional<Confirm> confirm;
     // Picks of the launcher's changed for the next launch (key, value).
     std::vector<std::pair<std::string, std::string>> next;
 };
@@ -247,6 +234,9 @@ void sweep_key();
 void sweep_tick(State& s);
 
 // ---- the launcher's list (options_list.cpp) ----
+// The choice an option has by default: the layer's default for one of its
+// own, none for the title's (its value is not known before it runs).
+std::optional<size_t> own_default(const Setting& d);
 // Writes the settings, as the launcher lists them, to standard output.
 void list(const std::filesystem::path& path, int32_t console = -1);
 
@@ -264,11 +254,6 @@ bool input(uint32_t held, bool anything);
 // A message of the game's window while the menu is open (the mouse): true if
 // the menu took it, `result` what the window procedure returns.
 bool mouse(void* hwnd, uint32_t message, size_t wparam, intptr_t lparam, intptr_t* result);
-// A ray tracing or ultra lock change: the title's fields they hold given to
-// it again (with the new floors) at the manager's next update.
-void give_again(State& s, bool rt, bool ultra_lock);
-// Words of `text` in lines of at most `width` characters.
-std::vector<std::string> wrap(std::string_view text, size_t width);
 
 // ---- the quality presets (options_list.cpp) ----
 
@@ -289,6 +274,10 @@ std::string_view preset_value(size_t preset, const Setting& d, std::optional<siz
 // The choice of `s` whose text is `value` (any case) or whose number it is;
 // a none pick for `default`; nothing if it is neither.
 std::optional<Pick> parse(const Setting& s, std::string_view value);
+// The layer's default for one of the title's own settings where it is not the
+// console's: textures sharpen 20 a frame, not 5, so a blurry one close by
+// clears four times sooner.
+std::optional<std::string_view> layer_default(std::string_view key);
 // What `key` is written as: `written` (ours, or none to leave the title's
 // own), or off for the ray-traced switches the ray tracing mode `rt_mode`
 // (0 off, 1 reduced, 2 full) turns off.

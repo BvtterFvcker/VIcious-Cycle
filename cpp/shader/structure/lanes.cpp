@@ -138,7 +138,7 @@ struct Lanes {
     }
 
     void reset() {
-        b = Bools();
+        b.clear();
         masks.clear();
         other.clear();
         seen.clear();
@@ -728,22 +728,27 @@ struct Lanes {
         const size_t n = p.blocks.size();
         cond.assign(n, kFalse);
         if (!order.empty()) cond[order[0]] = kTrue;
+        // A block is worked out again only once one before it has changed.
+        size_t step = 1;
+        std::vector<size_t> changed_at(n, 1), made_at(n, 0);
         for (size_t round = 0; round < kMaxRounds; ++round) {
             bool changed = false;
             for (size_t i = 1; i < order.size(); ++i) {
                 const size_t s = order[i];
+                bool due = made_at[s] == 0;
+                for (const auto& in : incoming[s]) due |= changed_at[in.first] > made_at[s];
+                if (!due) continue;
+                made_at[s] = step;
                 Bool c = kFalse;
                 for (size_t k = 0; k < incoming[s].size(); ++k) {
                     auto [q, taken] = incoming[s][k];
                     Bool e = edge(cond[q], q, taken);
-                    if (i <= index[q]) {
-                        Memo memo;
-                        e = b.forget(e, i, memo);
-                    }
+                    if (i <= index[q]) e = b.forget(e, i);
                     c = b.or_(c, e);
                 }
                 if (c != cond[s]) {
                     cond[s] = c;
+                    changed_at[s] = ++step;
                     changed = true;
                 }
             }
@@ -788,14 +793,19 @@ struct Lanes {
         std::vector<std::vector<Bool>> guards(blocks.size());
         for (size_t n = 0; n < blocks.size(); ++n) {
             guards[n].reserve(blocks[n].insts.size());
+            // (one EXEC stands over many instructions in a row)
+            Bool last = kNoBool, last_guard = kNoBool;
             for (size_t i = 0; i < blocks[n].insts.size(); ++i) {
                 const Bool e = execs[n][i];
                 if (e == kNoBool || ir::is_scalar_form(blocks[n].insts[i].fields))
                     guards[n].push_back(kNoBool);
-                else if (b.implies(cond[n], e))
-                    guards[n].push_back(kNoBool);
-                else
-                    guards[n].push_back(b.given(e, cond[n]));
+                else {
+                    if (e != last) {
+                        last = e;
+                        last_guard = b.implies(cond[n], e) ? kNoBool : b.given(e, cond[n]);
+                    }
+                    guards[n].push_back(last_guard);
+                }
             }
         }
         std::vector<LaneExit> exits(blocks.size());

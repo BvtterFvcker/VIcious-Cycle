@@ -139,6 +139,7 @@ bool read_to(const uint8_t* src, uint8_t* dst, size_t len, bool in_place) {
     uint64_t started = vm_clock();
     BOOL ok = ReadProcessMemory(GetCurrentProcess(), src, dst, len, &done);
     vm_count_since(Vm::Read, started);
+    if (ok && in_place) safecopy_there(src, len);
     return ok != 0;
 }
 
@@ -159,7 +160,7 @@ void copy_mapped(uint8_t* dst, const uint8_t* src, size_t len, bool title_dst, s
     VICIOUS_GPU_ZONE_FINE("copy of title memory");
     // A title copy to or from a piece's address is made on the card (the
     // command list's copy of owned memory); here it is refused.
-    if (title_dst && (pieces_holds(uint64_t(dst), len) || pieces_holds(uint64_t(src), len))) {
+    if (title_dst && (pieces_holds(uint64_t(dst)) || pieces_holds(uint64_t(src)))) {
         pieces_refused(PieceRefused::TitleCopy, uint64_t(dst), len);
         return;
     }
@@ -171,8 +172,6 @@ void copy_mapped(uint8_t* dst, const uint8_t* src, size_t len, bool title_dst, s
     // counted by reader.
     if (regions_touches_taken(size_t(src), len)) regions_stale_read(size_t(src), len, file, line);
     if (len == 0) return;
-    // VICIOUS_TITLE_WRITES: a title copy carried out in title memory.
-    if (title_dst) titlewatch_record_from(TitleSite::TitleCopy, size_t(dst), len, file, line);
 #ifdef VICIOUS_DIAGNOSTICS
     regions_read_any(size_t(src), len);
     if (title_dst) regions_into(size_t(dst), len);
@@ -219,7 +218,7 @@ void copy_mapped(uint8_t* dst, const uint8_t* src, size_t len, bool title_dst, s
 #endif
 }
 
-void write_mapped(uint8_t* dst, const uint8_t* src, size_t len) {
+void write_mapped(uint8_t* dst, const uint8_t* src, size_t len, std::vector<std::pair<size_t, size_t>>* left) {
     // Under Wine, writes into our own process (NtWriteVirtualMemory,
     // WriteProcessMemory) are wineserver requests, thousands a second in
     // gameplay behind one busy server thread; a read of our own process is
@@ -253,8 +252,9 @@ void write_mapped(uint8_t* dst, const uint8_t* src, size_t len) {
     for_pieces(size_t(dst), len, 64 << 10, [&](size_t at, size_t n) {
         if (write(at, n)) return;
         for_pieces(at, n, 4 << 10, [&](size_t at, size_t n) {
-            if (!write(at, n))
-                shadow_race(7, [&] { return std::format("our write into title memory at {:#x}+{:#x} failed", at, n); });
+            if (write(at, n)) return;
+            if (left) left->emplace_back(at, n);
+            shadow_race(7, [&] { return std::format("our write into title memory at {:#x}+{:#x} failed", at, n); });
         });
     });
 }

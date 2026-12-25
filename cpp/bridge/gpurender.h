@@ -1,5 +1,5 @@
-/* The render-side modules of cpp\gpu\commands\ (renderfast, renderopt,
- * finals, passrec): their exports. */
+/* The render-side modules of cpp\gpu\commands\ (finals, passrec): their
+ * exports. */
 #pragma once
 
 #include <stddef.h>
@@ -11,35 +11,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* ---- renderfast.cpp: small render-side fast paths ---- */
-/* What a heap table's lookup does (`vicious_gpu_renderfast_heap_table`):
- * the switch is off; look up (the cache has no answer, or one to compare
- * with); the cache's answer is returned. */
-#define VICIOUS_GPU_FAST_OFF 0u
-#define VICIOUS_GPU_FAST_ASK 1u
-#define VICIOUS_GPU_FAST_ASK_HIT 2u
-#define VICIOUS_GPU_FAST_ANSWER 3u
-/* VICIOUS_FAST_HEAP_TABLES: 0 off, 1 report, 2 on. */
-uint32_t vicious_gpu_renderfast_heap_tables_mode(void);
-/* Before a heap table's lookup: the draw state's cache (list id, the two
- * title heaps, the table's GPU address) and what is bound now; `answer`:
- * the cache's answer under ASK_HIT and ANSWER. */
-uint32_t vicious_gpu_renderfast_heap_table(uint64_t cached_id, size_t cached_heap0, size_t cached_heap1,
-                                           uint64_t cached_gpu, uint64_t id, size_t heap0, size_t heap1,
-                                           uint64_t* answer);
-/* After the lookup found the table at `gpu`: `had` the cache had an answer
- * (`cached`) to compare. */
-void vicious_gpu_renderfast_heap_table_fill(int32_t had, uint64_t cached, uint64_t id, uint64_t gpu);
-/* VICIOUS_RT_FAST_TRACE: the flags the host is given for a structure of
- * level `top` the title asked `flags` of; a build of it counted. */
-uint32_t vicious_gpu_renderfast_rt_flags(int32_t top, uint32_t flags);
-void vicious_gpu_renderfast_rt_built(int32_t top, uint32_t flags);
-/* VICIOUS_OPT_LIST_REUSE: 0 off, 1 report, 2 on; a host list taken
- * (`reused` from the idle pool); a recycle of `lists` lists. */
-uint32_t vicious_gpu_renderfast_list_reuse_mode(void);
-void vicious_gpu_renderfast_list_taken(int32_t reused);
-void vicious_gpu_renderfast_list_recycled(size_t lists, uint64_t takes, uint64_t batched);
 
 /* ---- finals.cpp: final ranges of title memory (the mirror modules call
  * it under the vicious_gpu_finals_* names of gpumirror.h) ---- */

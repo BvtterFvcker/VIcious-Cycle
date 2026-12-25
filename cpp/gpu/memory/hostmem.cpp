@@ -16,9 +16,13 @@
 // object of the resource's or heap's (`Tag`) gives it back on release.
 
 #include <algorithm>
+#include <mutex>
+#include <shared_mutex>
 #include <thread>
+#include <unordered_map>
 
 #include "bridge/gpumips.h"
+#include "core/readerslock.h"
 #include "gpu/memory/shared.h"
 
 namespace vicious::gpu::memory {
@@ -113,6 +117,7 @@ std::atomic<uint32_t> g_reset_lines{0};
 uint64_t mb(uint64_t b) { return b >> 20; }
 
 void line(const uint64_t* groups, bool passed, Level level = Level::Debug, std::string_view when = {}) {
+    if (!enabled(level, TARGET)) return;
     vicious_gpu_account a = account_now();
     uint64_t kept = 0;
     vicious_gpu_mips_kept(0, &kept);
@@ -196,9 +201,9 @@ void committed(Pool pool, const D3D12_HEAP_PROPERTIES& heap, ID3D12Resource* res
     if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
         bytes = (desc.Width + 0xFFFF) & ~uint64_t(0xFFFF);
     } else {
-        ID3D12Device* device = host_device();
-        if (!device) return;
-        bytes = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+        uint64_t room[2];
+        if (vicious_gpu_host_room(&desc, nullptr, 0, room) == 0) return;
+        bytes = room[0];
     }
     tag(resource, pool, place_of(heap), bytes);
 }
@@ -251,11 +256,92 @@ std::vector<std::pair<Pool, uint64_t>> largest(const vicious_gpu_account& a, Pla
     return pools;
 }
 
+// ---- what a description takes ----
+
+namespace {
+
+// Every field of a description and the formats it is castable to.
+struct RoomKey {
+    std::array<uint64_t, 6> words{};
+    std::vector<uint32_t> casts;
+    bool operator==(const RoomKey&) const = default;
+};
+struct RoomHash {
+    size_t operator()(const RoomKey& k) const {
+        uint64_t h = 0xcbf29ce484222325;
+        const auto mix = [&h](uint64_t w) {
+            h = (h ^ w) * 0x9e3779b97f4a7c15;
+            h ^= h >> 32;
+        };
+        for (uint64_t w : k.words) mix(w);
+        for (uint32_t f : k.casts) mix(f);
+        return size_t(h);
+    }
+};
+
+// The answers so far, their size and alignment. Past ROOMS_MOST they start
+// over: an answer is handed out as a copy, so none is missed. The host is
+// asked with the lock let go.
+constexpr size_t ROOMS_MOST = 16'384;
+core::ReadersLock g_rooms_lock;
+std::unordered_map<RoomKey, std::array<uint64_t, 2>, RoomHash> g_rooms;
+
+D3D12_RESOURCE_ALLOCATION_INFO ask_room(ID3D12Device* device, const D3D12_RESOURCE_DESC& d,
+                                        const std::vector<uint32_t>& casts) {
+    if (casts.empty()) return device->GetResourceAllocationInfo(0, 1, &d);
+    ID3D12Device12* device12 = nullptr;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device12))) || !device12) return {};
+    const D3D12_RESOURCE_DESC1 d1{d.Dimension, d.Alignment,  d.Width,  d.Height, d.DepthOrArraySize, d.MipLevels,
+                                  d.Format,    d.SampleDesc, d.Layout, d.Flags,  {}};
+    std::vector<DXGI_FORMAT> formats;
+    for (uint32_t f : casts) formats.push_back(DXGI_FORMAT(f));
+    // One description, its one list of `count` formats.
+    const UINT32 count = UINT32(formats.size());
+    const DXGI_FORMAT* list = formats.data();
+    const D3D12_RESOURCE_ALLOCATION_INFO info = device12->GetResourceAllocationInfo3(0, 1, &d1, &count, &list, nullptr);
+    device12->Release();
+    return info;
+}
+
+}  // namespace
+
 }  // namespace vicious::gpu::memory
 
 using namespace vicious::gpu::memory;
 
 extern "C" {
+
+int32_t vicious_gpu_host_room(const void* desc, const uint32_t* casts, size_t count, uint64_t out[2]) {
+    out[0] = out[1] = 0;
+    const auto& d = *static_cast<const D3D12_RESOURCE_DESC*>(desc);
+    RoomKey key;
+    key.words = {uint64_t(d.Dimension) | uint64_t(d.Layout) << 32,
+                 d.Alignment,
+                 d.Width,
+                 uint64_t(d.Height) | uint64_t(d.DepthOrArraySize) << 32 | uint64_t(d.MipLevels) << 48,
+                 uint64_t(uint32_t(d.Format)) | uint64_t(uint32_t(d.Flags)) << 32,
+                 uint64_t(d.SampleDesc.Count) | uint64_t(d.SampleDesc.Quality) << 32};
+    if (count != 0) key.casts.assign(casts, casts + count);
+    {
+        std::shared_lock g(g_rooms_lock);
+        if (const auto it = g_rooms.find(key); it != g_rooms.end()) {
+            out[0] = it->second[0];
+            out[1] = it->second[1];
+            return 1;
+        }
+    }
+    ID3D12Device* device = host_device();
+    if (!device) return 0;
+    const D3D12_RESOURCE_ALLOCATION_INFO info = ask_room(device, d, key.casts);
+    // (Not kept: a host whose device is lost answers so too.)
+    if (info.SizeInBytes == UINT64_MAX || info.SizeInBytes == 0 || info.Alignment == 0) return 0;
+    out[0] = info.SizeInBytes;
+    out[1] = info.Alignment;
+    std::unique_lock g(g_rooms_lock);
+    if (g_rooms.size() >= ROOMS_MOST) g_rooms.clear();
+    g_rooms.insert_or_assign(std::move(key), std::array<uint64_t, 2>{out[0], out[1]});
+    return 1;
+}
 
 const char* vicious_gpu_hostmem_pool_name(size_t pool, size_t* len) {
     const char* n = pool_name(Pool(pool));
@@ -269,6 +355,10 @@ void vicious_gpu_hostmem_committed(size_t pool, const void* heap_properties, voi
 }
 
 void vicious_gpu_hostmem_heap(size_t pool, void* h) { heap(Pool(pool), static_cast<ID3D12Heap*>(h)); }
+void vicious_gpu_hostmem_card_heap(size_t pool, void* h) {
+    auto* made = static_cast<ID3D12Heap*>(h);
+    tag(made, Pool(pool), Place::Card, made->GetDesc().SizeInBytes);
+}
 
 void vicious_gpu_hostmem_now(vicious_gpu_account* out) { *out = account_now(); }
 

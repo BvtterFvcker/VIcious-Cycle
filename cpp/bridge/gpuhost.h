@@ -54,10 +54,15 @@ void vicious_gpu_hostlist_hold_with(const void* list, void (*f)(void* ctx), void
  * objects, borrowed (the list takes counts of its own). `sub`: six numbers,
  * as a texture barrier's subresources. */
 int32_t vicious_gpu_hostlist_hold_copy(const void* list, const void* shadow);
+/* Many at once: `copies` is a std::shared_ptr<const mirror::HeldCopies>. */
+void vicious_gpu_hostlist_hold_copies(const void* list, const void* copies);
 int32_t vicious_gpu_hostlist_holds_copy(const void* list, const void* shadow);
 int32_t vicious_gpu_hostlist_refresh_asked(const void* list, const void* shadow, size_t address, size_t len);
 void vicious_gpu_hostlist_defer_refresh(const void* list, const void* shadow, size_t address, size_t len, uint32_t who,
                                         uint64_t declared);
+// What the list's steps and textures come to, worked out now if the list is
+// closed (its heap pass was the last to add to it).
+void vicious_gpu_hostlist_sum_if_closed(const void* list);
 struct vicious_gpu_list_refresh;
 void vicious_gpu_hostlist_defer_refresh_many(const void* list, const struct vicious_gpu_list_refresh* items, size_t n);
 void vicious_gpu_hostlist_defer_exact(const void* list, const void* shadow, size_t address, size_t len, uint32_t who,
@@ -70,8 +75,18 @@ int32_t vicious_gpu_hostlist_card_constants(const void* list, const void* shadow
 int32_t vicious_gpu_hostlist_uses(const void* list, const void* resource, const void* copy, uint32_t wanted);
 int32_t vicious_gpu_hostlist_last_use(const void* list, const void* copy, uint32_t* state);
 void vicious_gpu_hostlist_holds_twin(const void* list, const void* twin);
-void vicious_gpu_hostlist_stated(const void* list, const void* copy, const uint32_t* sub, uint32_t layout,
-                                 int32_t written);
+/* What a barrier of the title's says of a host texture: it leaves `sub` in
+ * `layout`; whether it takes it to one the title writes it in. */
+typedef struct vicious_gpu_stated {
+    const void* copy;
+    uint32_t sub[6];
+    uint32_t layout;
+    int32_t written;
+    /* 1: nothing of its submission may use it after this (SyncAfter NONE);
+       2: nothing of its submission used it before (SyncBefore NONE). */
+    uint32_t scope;
+} vicious_gpu_stated;
+void vicious_gpu_hostlist_stated(const void* list, const vicious_gpu_stated* said, size_t n);
 void vicious_gpu_hostlist_twin(const void* list, const void* depth, const void* twin, const uint32_t* sub,
                                int32_t into);
 int32_t vicious_gpu_hostdev_flights_write_only(const void* shadow, size_t from, size_t to);
@@ -126,21 +141,6 @@ void* vicious_gpu_capture_probe(void* device, void* list, void* texture);
 int32_t vicious_gpu_capture_black(void* buffer);
 /* The frame meter's lines of the ray tracing (cpp\gpu\rt\rtpool.cpp). */
 void vicious_gpu_rt_log_switches(double frames);
-
-/* ==== C++ exports without a header ==== */
-
-/* renderopt.cpp (VICIOUS_OPT_RELEASE_HELD): hands n host resources
- * (ID3D12Resource*, their references with them if taken) to the reaper,
- * behind submission count `waited`; 1 if it took them. */
-int32_t vicious_gpu_renderopt_reap(void* const* resources, size_t n, uint64_t waited, int32_t at_once);
-
-/* ==== the submission engine's (hostsend*.cpp, hostbatch.cpp, sendprep.cpp) ==== */
-
-/* sendprep.cpp (VICIOUS_SEND_AS_PREPARED): `n` live title lists sent to host
- * queue `to` as they were prepared, the title's queue `title_queue`; 0 with
- * no host or when they were not sent so. The title's signal on its queue. */
-int32_t vicious_gpu_sendprep_execute(const void* const* lists, size_t n, size_t to, size_t title_queue);
-void vicious_gpu_sendprep_title_signal(size_t title_queue);
 
 #ifdef __cplusplus
 }

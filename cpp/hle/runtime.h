@@ -34,6 +34,10 @@ struct Title {
 };
 Title title();
 Title from_manifest(std::string_view text);
+// `t`, or where it has no id (no manifest beside the program, or one without
+// it) that of the build this program is made for, known by its file's name:
+// the saves and the settings then stay in their folder.
+Title or_known(Title t, std::wstring_view exe_file);
 std::vector<std::pair<std::string, std::string>> elements(std::string_view text);
 
 }  // namespace vicious::hle

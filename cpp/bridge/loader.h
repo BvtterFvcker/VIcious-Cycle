@@ -61,22 +61,34 @@ void vicious_loader_thunks_drop(vicious_loader_thunks_t* block);
 
 /* ---- tls.cpp: static TLS of an exe mapped as a DLL ---- */
 
-/* The TLS index the system gave the title's image; 0xFFFFFFFF before. */
+/* The TLS index of the title's image, 0 once it is in our own block;
+   0xFFFFFFFF before. */
 uint32_t vicious_loader_title_tls_index(void);
-/* Redirects the image's `mov r64, gs:[0x58]` loads when its index is not
-   0. `code`: `count` executable sections, (rva, size) pairs. `tls_index_at`:
-   where the image's `_tls_index` lies. Returns 0 with the loads patched in
-   `patched`, or the Windows error of the step named in `step` (1 TLS page,
-   2 a code section's protection, 3 the thunks' protection). */
-uint32_t vicious_loader_tls_redirect(uintptr_t base, uint32_t size_of_image, uint32_t* tls_index_at,
-                                     const uint32_t* code, size_t count, size_t* patched, uint32_t* step);
-/* The rewrite on bytes at address `at`, thunks at `thunks` (pure). */
-size_t vicious_loader_tls_patch(uint8_t* code, size_t len, uintptr_t at, uintptr_t thunks);
-/* The 16 thunks (32 bytes each) for `index` into `out` (pure). */
-void vicious_loader_tls_thunk_code(uint32_t index, uint8_t out[512]);
+/* Makes the thread-locals of an exe mapped as a DLL reachable by its code,
+   which takes its index for 0: in our own block (vicious_loader_tls_home).
+   `tls_index_at`: where the image's `_tls_index` lies. 1 when done; 0 with
+   the reason in `why`. */
+int32_t vicious_loader_tls_redirect(uintptr_t base, uint32_t* tls_index_at, const char** why);
+
+/* ---- detour.cpp: room for code of ours beside an image's ---- */
+
 /* `len` writable, zeroed bytes within rel32 reach of [base, base + size),
    leaked; 0 when there is none (or the image is 1 GiB or more). */
 uintptr_t vicious_loader_near_block(uintptr_t base, size_t size, size_t len);
+
+/* ---- tls_home.cpp: the title's thread-locals in our own block ---- */
+
+/* The bytes at the start of our exe's static TLS block that no thread-local
+   of ours uses. */
+size_t vicious_loader_tls_room(void);
+/* Puts an exe's thread-locals there, on every thread there is and every one
+   to come: `raw_len` bytes at `raw`, then `zero` bytes of zeros, aligned to
+   `align`. 1 when done (`threads`: how many others ran already), before any
+   of its code has run; 0 with the reason in `why` when not, nothing changed. */
+int32_t vicious_loader_tls_home(const void* raw, size_t raw_len, size_t zero, size_t align, size_t* threads,
+                                const char** why);
+/* The calling thread's own, as it starts (from our TLS callback). */
+void vicious_loader_tls_home_thread(void);
 
 /* ---- after.cpp and after.asm: something done after one call returns ---- */
 
@@ -95,13 +107,8 @@ uint64_t vicious_loader_after_routine_panics(void);
 
 /* ---- tls_watch.cpp: the diagnostics build's watch on three TLS words ---- */
 
-typedef struct {
-    uint32_t threads_armed, threads_not_set, threads_not_firing;
-    uint64_t hits, small_hits;
-} vicious_loader_tls_watch_counts_t;
 void vicious_loader_tls_watch_install(void);
 void vicious_loader_tls_watch_arm(void);
-void vicious_loader_tls_watch_counts(vicious_loader_tls_watch_counts_t* out);
 /* The crash report's line for this thread's `block`, into `out`; its length. */
 size_t vicious_loader_tls_watch_at_assertion(uintptr_t block, char* out, size_t room);
 
@@ -126,12 +133,10 @@ size_t vicious_loader_locate(uintptr_t pc, char* out, size_t room);
 /* What is mapped at `address`, as an access violation's report says it. */
 size_t vicious_loader_memory_at(uintptr_t address, char* out, size_t room);
 /* The console CPU's instructions (pure, for the test): clwb's length or 0;
-   a clwb loop (1, its registers and length, or 0); cmp's flags; an SSE4a
-   instruction on 16 M128A registers (its length or 0). */
+   a clwb loop (1, its registers and length, or 0); cmp's flags. */
 size_t vicious_loader_clwb_len(const uint8_t code[15]);
 int32_t vicious_loader_clwb_loop(const uint8_t* code, size_t len, uint8_t* base, uint8_t* limit, size_t* out_len);
 uint32_t vicious_loader_cmp_flags(uint64_t a, uint64_t b);
-size_t vicious_loader_sse4a(const uint8_t* code, void* xmm);
 
 /* ---- stacks.cpp: where every thread is ---- */
 
@@ -255,8 +260,8 @@ int32_t vicious_loader_disable_thread_calls(uintptr_t base);
 
 /* ---- console_insn.cpp: the console CPU's instructions done in software ---- */
 
-/* VICIOUS_PATCH_CLZERO / VICIOUS_PATCH_WAITS (report or 1): read once, before
-   title code runs; `image` is the title exe's base. */
+/* VICIOUS_PATCH_CLZERO / VICIOUS_PATCH_WAITS / VICIOUS_PATCH_FIELDS (report or
+   1): read once, before title code runs; `image` is the title exe's base. */
 void vicious_loader_patches_start(uintptr_t image);
 /* Told of each question to Windows about memory the console instructions'
    emulation asks: why (0 a region not remembered, 1 one whose uses ran out,
@@ -281,6 +286,10 @@ typedef struct {
     size_t extra_count;
     const uint32_t* fields;
     size_t field_count;
+    /* How many of the last `fields` hold the distance taken off (a pointer
+       into the range less such a register's address): they move the other
+       way. */
+    size_t taken_count;
 } vicious_loader_moved;
 enum {
     VICIOUS_LOADER_MOVE_HEADERS = 1, /* the image's headers cannot be read */

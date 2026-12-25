@@ -36,6 +36,8 @@
 // (changed here: a heap of the pools kept ready outside them, shim.cpp)
 extern "C" ID3D12Heap* vicious_d3d12ma_heap_ready(const D3D12_HEAP_DESC* desc);
 extern "C" bool vicious_d3d12ma_heap_keep(ID3D12Heap* heap, UINT64 bytes, D3D12_HEAP_FLAGS flags, D3D12_HEAP_TYPE type);
+extern "C" bool vicious_d3d12ma_emptied(ID3D12Heap* heap);
+extern "C" bool vicious_d3d12ma_moving(void);
 
 // On older mingw versions, using the Agility SDK will cause linker errors unless dxguids.h is included.
 // But on newer mingw versions, the includes aren't necessary thus no need to grab DirectX-Headers.
@@ -4988,6 +4990,10 @@ bool BlockMetadata_TLSF::CreateAllocationRequest(
         }
     }
 
+    // (No larger free piece in this block: every list left holds smaller ones.)
+    if (nextListIndex == 0)
+        return false;
+
     // Worst case, full search has to be done
     while (++nextListIndex < m_ListsCount)
     {
@@ -6283,6 +6289,7 @@ public:
     void CalculateStatistics(TotalStatistics& outStats, DetailedStatistics outCustomHeaps[2] = NULL);
 
     void GetBudget(Budget* outLocalBudget, Budget* outNonLocalBudget);
+    void GetLocalStatistics(Statistics& outStats) const { m_Budget.GetStatistics(outStats, DXGI_MEMORY_SEGMENT_GROUP_LOCAL_COPY); }
     void GetBudgetForHeapProperties(Budget& outBudget, const D3D12_HEAP_PROPERTIES& heapProps);
 
     void BuildStatsString(WCHAR** ppStatsString, BOOL detailedMap);
@@ -8942,13 +8949,21 @@ HRESULT BlockVector::AllocatePage(
         ((allocDesc.Flags & ALLOCATION_FLAG_NEVER_ALLOCATE) == 0) &&
         (m_Blocks.size() < m_MaxBlockCount);
 
-    // 1. Search existing allocations
+    // 1. Search existing allocations; the heap being emptied (shim.cpp) last, and
+    // not at all for what is moved out of it.
+    for (int last = 0; last < 2; ++last)
     {
+        bool any = false;
         // Forward order in m_Blocks - prefer blocks with smallest amount of free space.
         for (size_t blockIndex = 0; blockIndex < m_Blocks.size(); ++blockIndex)
         {
             NormalBlock* const pCurrBlock = m_Blocks[blockIndex];
             D3D12MA_ASSERT(pCurrBlock);
+            const bool emptying = vicious_d3d12ma_emptied(pCurrBlock->GetHeap());
+            if (emptying)
+                any = true;
+            if (emptying != (last != 0))
+                continue;
             HRESULT hr = AllocateFromBlock(
                 pCurrBlock,
                 size,
@@ -8962,6 +8977,8 @@ HRESULT BlockVector::AllocatePage(
                 return hr;
             }
         }
+        if (!any || vicious_d3d12ma_moving())
+            break;
     }
 
     // 2. Try to create new block.
@@ -10506,6 +10523,12 @@ void Allocator::GetBudget(Budget* pLocalBudget, Budget* pNonLocalBudget)
     }
     D3D12MA_DEBUG_GLOBAL_MUTEX_LOCK
     m_Pimpl->GetBudget(pLocalBudget, pNonLocalBudget);
+}
+
+void Allocator::GetLocalStatistics(Statistics* pStats)
+{
+    D3D12MA_ASSERT(pStats);
+    m_Pimpl->GetLocalStatistics(*pStats);
 }
 
 void Allocator::CalculateStatistics(TotalStatistics* pStats)

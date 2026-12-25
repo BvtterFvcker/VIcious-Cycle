@@ -4,6 +4,7 @@
 // where a table's constant views read their constants.
 #include <windows.h>
 #include <d3d12.h>
+#include <immintrin.h>
 
 #include <algorithm>
 #include <atomic>
@@ -24,6 +25,7 @@
 #include "bridge/gputexevents.h"
 #include "gpu/common.h"
 #include "gpu/draw/draw.h"
+#include "gpu/diag/cutcheck.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/resource.h"
 #include "gpu/resource/views.h"
@@ -41,42 +43,22 @@ using mirror::Who;
 
 namespace {
 
-constexpr uint64_t round_256(uint64_t n) { return (n + 255) / 256 * 256; }
 
-// VICIOUS_OWN_TABLE_CACHE (on unless `0`; release builds): a stage with one
-// view table whose list needs entries' views put in (`view_entry`) reuses,
-// within the same host list, the list of its own an earlier bind made from
-// the same copy of the table for the same program; its views are not made
-// again. Said once, at the first bind that asks.
-bool own_table_cache_on() {
+// Whether a stage with one view table whose list needs entries' views put in
+// (`view_entry`) reuses, within the same host list, the list of its own an
+// earlier bind made from the same copy of the table for the same program: its
+// views are not made again. (Not with the diagnostics, which follow each.)
 #ifdef VICIOUS_DIAGNOSTICS
-    return false;
+constexpr bool OWN_TABLES_KEPT = false;
 #else
-    static const bool on = [] {
-        const bool v = env("VICIOUS_OWN_TABLE_CACHE") != "0" && env("VICIOUS_CPU_EXTRAS") != "0";
-        logf(Level::Info, TARGET,
-             "descriptor tables: a stage's own list with views put in is reused within a host list for the same "
-             "table copy and program (VICIOUS_OWN_TABLE_CACHE=0 or VICIOUS_CPU_EXTRAS=0 turns it off) on={}",
-             v);
-        return v;
-    }();
-    return on;
+constexpr bool OWN_TABLES_KEPT = true;
 #endif
-}
 
-// VICIOUS_TABLE_SIZES_CHECK (on unless `0`): a table's list is built from the
-// list before only where that list holds a record for each entry and a word
-// and a place for each slot (`State::stand`). Said once, at the first build.
-bool table_sizes_check_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_TABLE_SIZES_CHECK") != "0";
-        logf(Level::Info, TARGET,
-             "descriptor tables: a list is built from the one before only when sized for every entry "
-             "(VICIOUS_TABLE_SIZES_CHECK) on={}",
-             v);
-        return v;
-    }();
-    return on;
+// Whether two records (32 bytes) are the same.
+bool same_record(const std::array<uint64_t, 4>& a, const std::array<uint64_t, 4>& b) {
+    const __m256i differs = _mm256_xor_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(a.data())),
+                                             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b.data())));
+    return _mm256_testz_si256(differs, differs) != 0;
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -161,24 +143,16 @@ std::optional<Staged> staged_record(uint64_t handle) {
     if (!r) return std::nullopt;
     Staged s;
     s.record = *r;
-    s.quick = descriptor::stage_quick(*r, false);
+    s.quick = descriptor::stage_quick(*r);
     s.bytes = descriptor::stage_carried_bytes(*r);
     return s;
-}
-
-std::optional<descriptor::Quick> quick(const Staged& r) {
-    if (r.record.generation >> descriptor::KIND_SHIFT == 0 && descriptor::bound_guard() != descriptor::GUARD_OFF)
-        descriptor::bound_touch(r.record.i);
-    return r.quick;
 }
 
 // ---- State: the lists given back
 
 void State::tables_done() {
     memo.clear();
-    input_vertex.reset();
-    input_index.reset();
-    input_copies.clear();
+    inputs_drop();
     // The staged slots its lists named may be given back.
     live.end();
     if (tables_gone && dynamic.empty()) return;
@@ -188,7 +162,7 @@ void State::tables_done() {
             logf(Level::Warn, TARGET, "descriptor tables: a list ran again after they were given back");
         });
     }
-    for (const auto& [heap, first, n] : dynamic) descriptor::descriptor_release_dynamic(heap, first, n);
+    descriptor::descriptor_release_dynamic(dynamic);
     dynamic.clear();
     held.clear();
     root_uav_slots.clear();
@@ -208,8 +182,14 @@ void State::tables_done() {
         persistent.clear();
     singles.second.clear();
     list_views.clear();
+    word_room = {};
+    constant_slots.clear();
+#ifdef VICIOUS_DIAGNOSTICS
+    seen_kept.clear();
+#endif
     own_cache_list = 0;
     own_tables.clear();
+    slot_views.forget();
     tables_gone = true;
 }
 
@@ -228,6 +208,12 @@ void Built::reuse() {
     reuse_built_vec(before);
     reuse_built_vec(before_bytes);
     reuse_built_vec(found);
+}
+
+size_t Built::room() const {
+    const auto of = [](const auto& v) { return v.capacity() * sizeof(v[0]); };
+    return of(entries) + of(owing) + of(at) + of(words) + of(bytes) + of(records) + of(before) + of(before_bytes) +
+           of(found);
 }
 
 void Built::owe() {
@@ -315,6 +301,7 @@ void Seen::begin(const HostList& host_list, uint64_t serial) {
 std::optional<Lasts> Seen::ready(const HostList& host_list, size_t n, uint32_t kind, bool is_texture) {
     if (is_texture) {
         if (kind == used_kind::SRV) {
+            if (owned_read.test(n)) return Lasts::List;
             textures_now(host_list);
             if (texture.test(n)) return Lasts::Counts;
         }
@@ -404,12 +391,12 @@ uint32_t entries_in(const descriptor::Heap& heap, uint64_t table) {
 // ---- where a table's constant views read their constants
 
 std::optional<Constants> piece_constants(const HostList& list, uint64_t address, uint32_t size) {
-    auto from = mirror::pieces_readable_unwritten(address, size, mirror::PieceReader::Constants);
+    auto from = mirror::pieces_readable_unwritten(address, mirror::PieceReader::Constants);
     if (!from) {
         vicious_gpu_card_constants_add(10);
         return std::nullopt;
     }
-    auto to = list_scratch_view(list, size);
+    auto to = list_constant_view(list, size);
     if (!to) {
         vicious_gpu_card_constants_add(11);
         return std::nullopt;
@@ -489,24 +476,13 @@ std::optional<Constants> table_constants(const HostList& list, descriptor::HostH
         } else {
             reason = "not on 256 bytes of the host buffer's own bytes";
         }
+#ifdef VICIOUS_DIAGNOSTICS
         // The first copies in each 64 KiB of title memory, named: what the
         // title keeps there says what would let the view be bound.
-        // (Once 32 are named, or this thread named the same region last,
-        // the lock is not taken: VICIOUS_CONSTANTS_NAMED_LOCK=1 takes it
-        // every time, as before.)
         static std::mutex named_lock;
         static std::vector<uint64_t> named;
-        static std::atomic<bool> named_full{false};
-        static const bool lock_always = [] {
-            const bool o = env("VICIOUS_CONSTANTS_NAMED_LOCK") == "1";
-            logf(Level::Info, TARGET, "constant views: the copied regions' names taken under a lock only while some are left to name (VICIOUS_CONSTANTS_NAMED_LOCK=1: every time) on={}", !o);
-            return o;
-        }();
-        thread_local uint64_t named_last = UINT64_MAX;
-        if (lock_always || (!named_full.load(std::memory_order_relaxed) && named_last != address >> 16)) {
-            named_last = address >> 16;
+        {
             std::lock_guard g(named_lock);
-            if (named.size() >= 32) named_full.store(true, std::memory_order_relaxed);
             if (named.size() < 32 && std::find(named.begin(), named.end(), address >> 16) == named.end()) {
                 named.push_back(address >> 16);
                 const uint64_t start = shadow->start;
@@ -517,6 +493,9 @@ std::optional<Constants> table_constants(const HostList& list, descriptor::HostH
                      reason, address, size, address - start, start, span);
             }
         }
+#else
+        (void)reason;
+#endif
         auto got = list_card_constants_at(list, shadow, address, len);
         if (!got) return std::nullopt;
         return Constants::at(std::move(got->first), got->second);
@@ -527,21 +506,130 @@ std::optional<Constants> table_constants(const HostList& list, descriptor::HostH
             if (auto at = on_card(shadow.get(), 0)) return at;
         }
     }
-    if (mirror::regions_owned(size_t(address), size) || mirror::pieces_holds(address, len)) {
+    const mirror::Owned owned = mirror::regions_owned_of(size_t(address), size);
+    if (owned == mirror::Owned::All || mirror::pieces_holds(address)) {
         mirror::ShadowRef shadow = memo.find(address, len, Asker::Constants);
         if (shadow && shadow->owned_only()) {
             if (auto at = on_card(shadow.get(), 3)) return at;
         }
     }
-    if (vicious_gpu_regions_touches_owned(size_t(address), size) != 0)
+    if (owned != mirror::Owned::None)
         mirror::regions_refused(mirror::RegionRefused::Constants, size_t(address), size);
-    auto to = list_scratch_view(list, len);
+    auto to = list_constant_view(list, len);
     if (!to) return std::nullopt;
     list_defer_fill(list, to->data, reinterpret_cast<const uint8_t*>(uintptr_t(address)), size, StepFrom::FillTable);
 #ifdef VICIOUS_DIAGNOSTICS
     drawstat::add(drawstat::CONSTANTS_FILLED, 1);
 #endif
-    return Constants::at(Com<ID3D12Resource>::share(to->buffer), to->offset);
+    Constants at = Constants::at(Com<ID3D12Resource>::share(to->buffer), to->offset);
+    at.scratch = true;
+    return at;
+}
+
+// ---- the constants read from root CBVs
+
+namespace {
+// Root CBVs set to a table's constants since the last line: in the fed heap
+// where they are; at a slot's own buffer; zeros (a view of nothing); filled
+// into scratch memory again, as the program reads past what the slot shows;
+// left as zeros for want of a place.
+enum DirectCount : size_t { DirectHeap, DirectSlot, DirectZeros, DirectFilled, DirectRefused, DIRECT_COUNTS };
+#ifdef VICIOUS_DIAGNOSTICS
+std::atomic<uint64_t> DIRECT_STATS[DIRECT_COUNTS];
+std::atomic<uint64_t> DIRECT_NEXT{0};
+#endif
+
+void direct_line() {
+#ifdef VICIOUS_DIAGNOSTICS
+    const uint64_t now = GetTickCount64();
+    uint64_t next = DIRECT_NEXT.load(std::memory_order_relaxed);
+    if (now < next || !DIRECT_NEXT.compare_exchange_strong(next, now + 30000, std::memory_order_relaxed)) return;
+    if (next == 0) return;
+    uint64_t n[DIRECT_COUNTS];
+    for (size_t i = 0; i < DIRECT_COUNTS; i++) n[i] = DIRECT_STATS[i].exchange(0, std::memory_order_relaxed);
+    logf(Level::Info, TARGET,
+         "tables' constants read from root constant buffers, about 30 s: {} where they are "
+         "in the fed heap, {} in a buffer of the list's, {} of a view of nothing (zeros), {} filled again for a read "
+         "past the view, {} left as zeros for want of a place",
+         n[DirectHeap], n[DirectSlot], n[DirectZeros], n[DirectFilled], n[DirectRefused]);
+#endif
+}
+}  // namespace
+
+// Where the constants that a compute program reads from root CBVs lie, for
+// the table at `table`, whose list is `listed`: at each entry the bytes the
+// entry's word names for a raw read. The fed heap's are bound from the 256
+// bytes they begin in, with the rows past it; a slot's own begin on 256. Where
+// a program reads past the bytes a slot shows, where a raw read gives zeros,
+// the list's scratch memory gets the view's bytes with zeros behind them.
+void State::direct_constants(const HostList& list, const descriptor::HostHeap& host, uint64_t table,
+                             const pipeline::TablePlan& plan, const Built& listed) {
+    const auto [heap_gpu, heap_len] = host.heap_view_place();
+    // (For the diagnostics report's line alone: counted at every table by
+    // every recording thread.)
+    auto count = []([[maybe_unused]] DirectCount c) {
+#ifdef VICIOUS_DIAGNOSTICS
+        DIRECT_STATS[c].fetch_add(1, std::memory_order_relaxed);
+#endif
+    };
+    // The view's bytes, then zeros, in the list's scratch memory.
+    auto filled = [&](uint32_t k, uint32_t end) -> std::optional<uint64_t> {
+        const auto view = descriptor::descriptor_view(table + uint64_t(k) * 32);
+        if (!view || view->kind != ViewKind::Constant || view->a == 0) return std::nullopt;
+        const uint32_t size = view->constant_size();
+        const uint64_t room = round_256(std::max(size, end));
+        auto to = list_scratch_view(list, room);
+        if (!to || to->gpu % 256 != 0) return std::nullopt;
+        std::memset(to->data, 0, size_t(room));
+        if (size != 0)
+            list_defer_fill(list, to->data, reinterpret_cast<const uint8_t*>(uintptr_t(view->a)), size,
+                            StepFrom::FillTable);
+        return to->gpu;
+    };
+    for (const auto& [k, reg, end] : plan.direct) {
+        if (reg >= direct_gpu.size()) continue;
+        const uint32_t word = k < listed.words.size() ? listed.words[k] : host.title_null();
+        uint64_t gpu = 0;
+        uint32_t rows = 0;
+        if ((word & shader::emit::CONSTANTS_IN_HEAP) != 0) {
+            const uint64_t offset = uint64_t(word & ~shader::emit::CONSTANTS_IN_HEAP) * 16;
+            if (heap_gpu != 0 && offset + end <= heap_len) {
+                const uint64_t at = heap_gpu + offset;
+                gpu = at & ~uint64_t(255);
+                rows = uint32_t(at & 255) / 16;
+                count(DirectHeap);
+            } else if (const auto at = filled(k, end)) {
+                gpu = *at;
+                count(DirectFilled);
+            }
+        } else if (const auto it = constant_slots.find(word); it != constant_slots.end()) {
+            const ConstantSlot& slot = it->second;
+            if (end <= slot.bytes) {
+                gpu = slot.gpu;
+                count(DirectSlot);
+            } else if (slot.scratch) {
+                if (const auto at = filled(k, end)) {
+                    gpu = *at;
+                    count(DirectFilled);
+                }
+            }
+        } else {
+            count(DirectZeros);
+            continue;
+        }
+        if (gpu == 0) {
+            count(DirectRefused);
+            const uint32_t entry = k, last = end;
+            VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET,
+                                   "tables' constants: a program reads past a view whose bytes are the card's own, or "
+                                   "past the fed heap: it reads zeros entry={} end={} word={:#x}",
+                                   entry, last, word));
+            continue;
+        }
+        direct_gpu[reg] = gpu;
+        direct_rows |= rows << (4 * reg);
+    }
+    direct_line();
 }
 
 // ---- State: a stage's tables
@@ -645,6 +733,13 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
                                "draw: dropped, a stage reads its tables through lists without a bound view heap"));
         return std::nullopt;
     }
+    if (plan.direct) {
+        // A table that is not set, or a view of nothing: zeros.
+        const auto zeros = mirror::shadow_zeros();
+        if (!zeros) return std::nullopt;
+        direct_gpu.fill(*zeros);
+        direct_rows = 0;
+    }
     descriptor::Heap& heap = descriptor::descriptor_heap(reinterpret_cast<const void*>(heaps[0]));
     descriptor::HostHeap* host = heap.host();
     if (!host) return std::nullopt;
@@ -665,15 +760,13 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
         now = Counts{moved, seen.buffers_emptied, seen.textures_emptied, seen.objects_emptied};
     }
     if (!t.host.half_views.empty()) resource::halves_add(resource::HalvesN::Binds, 1);
-    // VICIOUS_OWN_TABLE_CACHE: a stage with one table; the key of the list of
+    // A stage with one table (OWN_TABLES_KEPT); the key of the list of
     // its own made at this bind, to keep once it is placed.
-    const bool cache_on = plan.tables.size() == 1 && own_table_cache_on();
-    if (cache_on) {
-        const uint64_t list_id = list.id();
-        if (own_cache_list != list_id) {
-            own_cache_list = list_id;
-            own_tables.clear();
-        }
+    const bool cache_on = OWN_TABLES_KEPT && plan.tables.size() == 1;
+    if (const uint64_t list_id = list.id(); own_cache_list != list_id) {
+        own_cache_list = list_id;
+        own_tables.clear();
+        slot_views.forget();
     }
     std::optional<OwnTableKey> own_key;
     for (const auto& table_plan : plan.tables) {
@@ -752,11 +845,25 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
         if (!stood) return std::nullopt;
         const uint32_t reach =
             std::max<uint32_t>(uint32_t(table_plan.named.size()), picks.empty() ? 0 : picks.back() + 1);
+#ifdef VICIOUS_DIAGNOSTICS
+        if (diag::CUT_GROUP != 0) {
+            const std::string program = program_of(pipeline, &t);
+            for (uint32_t k = 0; k < std::min(reach, entries_in(heap, table)); k++) {
+                if (!reads.has(k)) continue;
+                const auto view = descriptor::descriptor_view(table + uint64_t(k) * 32);
+                const bool nothing = !view || descriptor::stage_of_nothing(*view) ||
+                                     (view->kind == ViewKind::Constant && (view->a == 0 || view->constant_size() == 0));
+                diag::cut_note(program, slot, k,
+                               nothing ? 0 : descriptor::host_is_texture_view(*view) ? uint64_t(view->a) : 1);
+            }
+        }
+#endif
         // The entries at which the shader is shown the unsigned twin of a
         // 16-bit float or signed view (resource::halves).
         std::vector<std::tuple<uint32_t, View, View>> twins;
         if (!table_plan.half_dwords.empty()) twins = half_twins(heap, live.serial(), table, table_plan.half_dwords);
         const Built& listed = built_ref(is_compute, at);
+        if (!table_plan.direct.empty()) direct_constants(list, *host, table, table_plan, listed);
         const size_t len = listed.words.size();
         // The entries named by their bytes' place that the stage reads and
         // whose word its program takes as a slot alone (`slot_views`): each
@@ -772,7 +879,7 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
             viewed.emplace_back(k, entry_kind(listed.entries[i]));
         }
         // The same copy of the table for the same program in this host list:
-        // the list of its own an earlier bind made (VICIOUS_OWN_TABLE_CACHE).
+        // the list of its own an earlier bind made.
         std::optional<OwnTableKey> cache_key;
         if (cache_on && twins.empty() && !viewed.empty() && picks.empty() && reach <= len)
             cache_key = OwnTableKey{heap_key, listed.chunk, listed.offset, reinterpret_cast<size_t>(&table_plan)};
@@ -938,20 +1045,9 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
     return D3D12_GPU_DESCRIPTOR_HANDLE{host->gpu_handle(view)};
 }
 
-// ---- VICIOUS_ENTRY_CACHE ----
+// ---- the entries found by their record ----
 
-bool entry_cache_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_ENTRY_CACHE") != "0";
-        logf(Level::Info, TARGET,
-             "descriptor tables: entries resolved once are found again by their record across root slots and fills "
-             "of a list (VICIOUS_ENTRY_CACHE) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
+#ifdef VICIOUS_DIAGNOSTICS
 namespace {
 // Resolved, found by record, carried from the list before; the report's
 // last time.
@@ -960,8 +1056,12 @@ std::atomic<uint64_t> ENTRY_CACHE_BUILDS{0};
 std::mutex ENTRY_CACHE_REPORT_LOCK;
 std::optional<std::chrono::steady_clock::time_point> ENTRY_CACHE_REPORTED;
 }  // namespace
+#endif
 
-void entry_cache_counted(uint64_t resolved, uint64_t found, uint64_t carried) {
+void entry_cache_counted([[maybe_unused]] uint64_t resolved, [[maybe_unused]] uint64_t found,
+                         [[maybe_unused]] uint64_t carried) {
+    // (The line is the diagnostics report's alone.)
+#ifdef VICIOUS_DIAGNOSTICS
     ENTRY_CACHE_STATS[0].fetch_add(resolved, std::memory_order_relaxed);
     ENTRY_CACHE_STATS[1].fetch_add(found, std::memory_order_relaxed);
     ENTRY_CACHE_STATS[2].fetch_add(carried, std::memory_order_relaxed);
@@ -980,8 +1080,9 @@ void entry_cache_counted(uint64_t resolved, uint64_t found, uint64_t carried) {
     const uint64_t c = ENTRY_CACHE_STATS[2].exchange(0, std::memory_order_relaxed);
     const uint64_t total = std::max<uint64_t>(r + f + c, 1);
     logf(Level::Info, TARGET,
-         "entry cache (VICIOUS_ENTRY_CACHE), about 5 s: resolved {}, found by record {} ({:.1f}%), carried {}", r, f,
+         "entry cache, about 5 s: resolved {}, found by record {} ({:.1f}%), carried {}", r, f,
          double(f) * 100.0 / double(total), c);
+#endif
 }
 
 size_t EntryCache::set_of(const std::array<uint64_t, 4>& record, uint8_t kind) {
@@ -994,13 +1095,26 @@ size_t EntryCache::set_of(const std::array<uint64_t, 4>& record, uint8_t kind) {
 }
 
 void EntryCache::forget() {
-    epoch += 1;
-    if (epoch == 0) {
+    // (The epoch has 24 bits of a slot's tag; 0 is a slot never filled.)
+    if (++epoch == 1u << 24) {
         epoch = 1;
-        if (slots)
-            for (Slot& s : *slots) s.epoch = 0;
+        if (slots) slots->fill(Slot{});
     }
     key = Key{};
+}
+
+void SlotViews::forget() {
+    // (0 is a place never filled.)
+    if (++epoch == 0) {
+        epoch = 1;
+        if (slots) slots->fill(Slot{});
+    }
+}
+
+SlotViews::Slot& SlotViews::at(const std::array<uint64_t, 4>& record) {
+    static_assert(PLACES == EntryCache::SETS);
+    if (!slots) slots = std::make_unique<std::array<Slot, PLACES>>();
+    return (*slots)[EntryCache::set_of(record, 0)];
 }
 
 void EntryCache::under(const Key& k) {
@@ -1010,57 +1124,41 @@ void EntryCache::under(const Key& k) {
     }
 }
 
-std::optional<std::pair<Entry, bool>> EntryCache::find(const std::array<uint64_t, 4>& record, uint8_t kind,
+std::optional<std::pair<Entry, bool>> EntryCache::find(size_t set, const std::array<uint64_t, 4>& record, uint8_t kind,
                                                        const Counts& now, bool read) const {
     if (!slots) return std::nullopt;
-    const size_t base = set_of(record, kind) * 2;
-    const Slot* s = nullptr;
-    for (size_t w = 0; w < 2; w++) {
-        const Slot& c = (*slots)[base + w];
-        if (c.epoch == epoch && c.kind == kind && c.record == record) {
-            s = &c;
-            break;
-        }
+    const Slot* s = &(*slots)[set * 2];
+    const uint32_t named = epoch << 8 | kind;
+    if ((s->tag & NAMED) != named || !same_record(s->record, record)) {
+        ++s;
+        if ((s->tag & NAMED) != named || !same_record(s->record, record)) return std::nullopt;
     }
-    if (!s) return std::nullopt;
-    const Lasts lasts = s->lasts == 1 ? Lasts::Opening : s->lasts == 2 ? Lasts::List : Lasts::Counts;
-    const bool was_owed = (s->flags & 2) != 0;
-    bool ready;
+    const Lasts lasts = Lasts(s->tag >> LASTS_AT & 3);
+    bool ready = (s->tag & WAS_OWED) == 0;
     switch (lasts) {
-        case Lasts::List: ready = !was_owed; break;
-        case Lasts::Counts: ready = !was_owed && s->buffers == now.buffers && s->textures == now.textures; break;
-        default: ready = !was_owed && s->objects == now.objects; break;
+        case Lasts::List: break;
+        case Lasts::Counts: ready = ready && s->buffers == now.buffers && s->textures == now.textures; break;
+        default: ready = ready && s->objects == now.objects; break;
     }
     if (!ready && read) return std::nullopt;
-    const Own own = s->own == 3 ? Own::Place : Own::None;
-    return std::pair{Entry{s->word, !ready, lasts, own}, (s->flags & 1) != 0};
+    return std::pair{Entry{s->word, !ready, lasts, Own(s->tag >> OWN_AT & 3)}, (s->tag & PLACE) != 0};
 }
 
-void EntryCache::keep(const std::array<uint64_t, 4>& record, uint8_t kind, const Entry& entry, bool bytes,
+void EntryCache::keep(size_t set, const std::array<uint64_t, 4>& record, uint8_t kind, const Entry& entry, bool bytes,
                       const Counts& now) {
     if (!slots) slots = std::make_unique<std::array<Slot, SETS * 2>>();
-    const size_t base = set_of(record, kind) * 2;
-    auto same = [&](const Slot& s) { return s.epoch == epoch && s.kind == kind && s.record == record; };
+    Slot* const two = &(*slots)[set * 2];
+    const uint32_t named = epoch << 8 | kind;
+    auto same = [&](const Slot& s) { return (s.tag & NAMED) == named && same_record(s.record, record); };
     size_t way;
-    if (same((*slots)[base])) way = 0;
-    else if (same((*slots)[base + 1])) way = 1;
-    else if ((*slots)[base].epoch != epoch) way = 0;
-    else if ((*slots)[base + 1].epoch != epoch) way = 1;
-    else {
-        next_way ^= 1;
-        way = next_way;
-    }
-    Slot& s = (*slots)[base + way];
-    s.record = record;
-    s.epoch = epoch;
-    s.word = entry.word;
-    s.buffers = now.buffers;
-    s.textures = now.textures;
-    s.objects = now.objects;
-    s.kind = kind;
-    s.own = uint8_t(entry.own);
-    s.lasts = uint8_t(entry.lasts);
-    s.flags = uint8_t((bytes ? 1 : 0) | (entry.owed ? 2 : 0));
+    if (same(two[0])) way = 0;
+    else if (same(two[1])) way = 1;
+    else if (two[0].tag >> 8 != epoch) way = 0;
+    else if (two[1].tag >> 8 != epoch) way = 1;
+    else way = next_way ^= 1;
+    two[way] = Slot{record, now.buffers, now.textures, now.objects, entry.word,
+                    named | uint32_t(entry.lasts) << LASTS_AT | uint32_t(entry.own) << OWN_AT | (bytes ? PLACE : 0) |
+                        (entry.owed ? WAS_OWED : 0)};
 }
 
 // Where the list does not stand it is built: every entry's slot taken, the
@@ -1109,13 +1207,13 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, const descri
         from_before = from_before && count == built.count && built.entries.size() == built.before.size() &&
                       std::equal(built.entries.begin(), built.entries.end(), built.before.begin(),
                                  [](uint32_t e, uint32_t old) { return ((e ^ old) & SHAPE) == 0; });
-        // VICIOUS_TABLE_SIZES_CHECK (on unless `0`): the build below reads and
+        // The build below reads and
         // writes the list before's records by an entry's place and its words
         // and places by an entry's index, so a list before that is not sized
         // as a whole build sizes it (a record for every entry, a word and a
         // place for every slot, one of each for an empty table) is built
         // whole: built from it, a record past its end was read and written.
-        if (from_before && table_sizes_check_on() &&
+        if (from_before &&
             (built.records.size() != built.entries.size() ||
              built.words.size() != size_t(std::max<uint32_t>(count, 1)) || built.at.size() != built.words.size())) {
             from_before = false;
@@ -1123,7 +1221,7 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, const descri
                          at = built.at.size();
             VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET,
                                    "descriptor tables: the list before is short of a record, a word or a place for "
-                                   "some entry; built whole (VICIOUS_TABLE_SIZES_CHECK; said once) entries={} "
+                                   "some entry; built whole (said once) entries={} "
                                    "records={} words={} places={} count={}",
                                    entries, records, words, at, count));
         }
@@ -1141,11 +1239,8 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, const descri
         bool changed = !from_before;
         uint64_t carried = 0;
         size_t next_bytes = 0;
-        // VICIOUS_ENTRY_CACHE.
-        const bool cache_on = entry_cache_on();
         uint64_t resolved = 0, found_by_record = 0;
-        if (cache_on)
-            entry_cache.under(EntryCache::Key{id, part, live.serial(), heap_key, now.moved, staged_here});
+        entry_cache.under(EntryCache::Key{id, part, live.serial(), heap_key, now.moved, staged_here});
         built.found.clear();
         if (from_before) built.found.resize((built.words.size() + 63) / 64, 0);
         for (size_t i = 0; i < built.entries.size(); i++) {
@@ -1162,7 +1257,8 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, const descri
             // very record; and whether its word names bytes by their place
             // (the slots of those are in the entries' order).
             std::optional<uint32_t> before;
-            if (from_before && record && built.records[i] == record) before = built.before[i];
+            if (from_before && record && built.records[i] && same_record(*built.records[i], *record))
+                before = built.before[i];
             const bool was_bytes =
                 from_before && next_bytes < built.before_bytes.size() && built.before_bytes[next_bytes] == k;
             next_bytes += was_bytes ? 1 : 0;
@@ -1206,11 +1302,12 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, const descri
             // constant view's bytes are taken anew.)
             if (before && own_in(*before) != Own::Place) kept = std::pair{own_in(*before), built.words[k]};
             // Found by its record in another slot or fill of this list
-            // (VICIOUS_ENTRY_CACHE): its word, with its work done or owed as
+            // (`EntryCache`): its word, with its work done or owed as
             // for a carried entry.
             const uint8_t cls = uint8_t((e >> descriptor::TABLE_CLASS_SHIFT) & 3);
-            if (cache_on && !kept && record) {
-                if (auto hit = entry_cache.find(*record, cls, now, reads.has(k))) {
+            const size_t set = record ? EntryCache::set_of(*record, cls) : 0;
+            if (!kept && record) {
+                if (auto hit = entry_cache.find(set, *record, cls, now, reads.has(k))) {
                     const auto& [found_entry, was_place] = *hit;
                     found_by_record += 1;
                     if (was_place) built.bytes.push_back(k);
@@ -1238,23 +1335,21 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, const descri
                 if (!got) return false;
                 entry = *got;
             }
-            if (cache_on) {
-                resolved += 1;
-                // Kept only what a list carries by record (`carries`): a
-                // staged view's slot or the null slot, bytes' place,
-                // constants read in place.
-                if (record && (entry.own == Own::None ||
-                               (entry.own == Own::Place &&
-                                (is_place || (entry.word & shader::emit::CONSTANTS_IN_HEAP) != 0))))
-                    entry_cache.keep(*record, cls, entry, is_place, now);
-            }
+            resolved += 1;
+            // Kept only what a list carries by record (`carries`): a staged
+            // view's slot or the null slot, bytes' place, constants read in
+            // place.
+            if (record && (entry.own == Own::None ||
+                           (entry.own == Own::Place &&
+                            (is_place || (entry.word & shader::emit::CONSTANTS_IN_HEAP) != 0))))
+                entry_cache.keep(set, *record, cls, entry, is_place, now);
             changed |= entry.word != built.words[k];
             built.words[k] = entry.word;
             built.at[k] = uint16_t(i + 1);
             built.records[i] = record;
             built.entries[i] = walked(e, entry);
         }
-        if (cache_on) entry_cache_counted(resolved, found_by_record, carried);
+        entry_cache_counted(resolved, found_by_record, carried);
         built.owe();
         if (changed) {
             auto at = put(list, heap_key, host, built.words);
@@ -1427,7 +1522,7 @@ void State::carry_checked(const HostList& list, std::optional<uint32_t> title, d
                 "Some({})", pipeline::debug_str(std::format("i {:#x} generation {:#x} carried [{:x}, {:x}, {:x}, {:x}, {:x}]",
                                                             record->record.i, record->record.generation, c[0], c[1],
                                                             c[2], c[3], c[4])));
-            if (auto q = quick(*record))
+            if (const auto& q = record->quick)
                 quick_text =
                     std::format("Some({})", pipeline::debug_str(std::format("{:#x} carried {}", q->index, q->carried)));
         }
@@ -1451,7 +1546,7 @@ std::optional<Lasts> State::read_entry(const HostList& list, std::optional<uint3
                                        uint64_t handle, uint32_t kind) {
     if (!title) return Lasts::List;
     if (auto r = staged_record(handle)) {
-        const auto q = quick(*r);
+        const auto& q = r->quick;
         if (q && q->index == word) {
             if (const auto n = descriptor::stage_numbered(word)) {
                 if (seen.named.test(*n)) {
@@ -1506,26 +1601,52 @@ const Built& State::built_ref(bool is_compute, At at) const {
 // first lies in the chunk. None without scratch memory or a free slot.
 std::optional<std::tuple<size_t, uint64_t, uint32_t*>> State::place(const HostList& list, size_t heap_key,
                                                                     descriptor::HostHeap& host, size_t n) {
-    // (The chunk's buffer is lent for this call, not counted: the list holds
-    // the chunk until its reset, `HostList::scratch_view`.)
-    auto got = list_scratch_view(list, uint64_t(n) * 4);
-    if (!got) {
-        VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET, "draw: dropped, no scratch memory for a stage's table lists"));
-        return std::nullopt;
+    // A block for many lists (15,000 are put down a frame, most of a few
+    // words): the scratch memory, whose lock and 256 byte steps each took,
+    // is asked once for all of them.
+    constexpr size_t BLOCK = 1024;
+    if (word_room.left < n || word_room.heap_key != heap_key) {
+        // (The chunk's buffer is lent for this call, not counted: the list
+        // holds the chunk until its reset, `HostList::scratch_view`.)
+        const size_t block = std::max(n, BLOCK);
+        auto got = list_scratch_view(list, uint64_t(block) * 4);
+        if (!got) {
+            VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET, "draw: dropped, no scratch memory for a stage's table lists"));
+            return std::nullopt;
+        }
+        const size_t chunk = reinterpret_cast<size_t>(got->buffer);
+        if (!list_views.contains(std::pair{heap_key, chunk})) {
+            const auto view = single(heap_key, host);
+            if (!view) return std::nullopt;
+            const uint64_t width = got->buffer->GetDesc().Width;
+            host.raw_at(*view, got->buffer, 0, width);
+            list_views.emplace(std::pair{heap_key, chunk}, *view);
+        }
+        word_room = {heap_key, chunk, got->offset, reinterpret_cast<uint32_t*>(got->data), block};
     }
-    const size_t chunk = reinterpret_cast<size_t>(got->buffer);
-    if (!list_views.contains(std::pair{heap_key, chunk})) {
-        const auto view = single(heap_key, host);
-        if (!view) return std::nullopt;
-        const uint64_t width = got->buffer->GetDesc().Width;
-        host.raw_at(*view, got->buffer, 0, width);
-        list_views.emplace(std::pair{heap_key, chunk}, *view);
-    }
-    return std::tuple{chunk, got->offset, reinterpret_cast<uint32_t*>(got->data)};
+    const std::tuple room{word_room.chunk, word_room.offset, word_room.to};
+    word_room.offset += uint64_t(n) * 4;
+    word_room.to += n;
+    word_room.left -= n;
+    return room;
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
+static uint64_t hash_of(const void* bytes, size_t n, uint64_t hash) {
+    const auto* p = static_cast<const uint8_t*>(bytes);
+    for (size_t i = 0; i < n; i++) hash = (hash ^ p[i]) * 0x100000001b3ull;
+    return hash;
+}
+void State::count_seen(size_t what, uint64_t hash) {
+    descriptor::drawstat::add(what, 1);
+    descriptor::drawstat::add(what + 1, seen_kept.insert(hash * 31 + what).second ? 0 : 1);
+}
+#endif
 std::optional<std::pair<size_t, uint64_t>> State::put(const HostList& list, size_t heap_key,
                                                       descriptor::HostHeap& host, std::span<const uint32_t> words) {
+#ifdef VICIOUS_DIAGNOSTICS
+    count_seen(descriptor::drawstat::LISTS_PUT, hash_of(words.data(), words.size_bytes(), heap_key));
+#endif
     auto room = place(list, heap_key, host, words.size());
     if (!room) return std::nullopt;
     const auto [chunk, offset, to] = *room;
@@ -1593,7 +1714,7 @@ std::optional<Entry> State::list_entry(const HostList& list, std::optional<uint3
     // Named by the list already, with nothing left to make readable (or
     // nothing to make readable now: the stage does not read it).
     if (staged_here && record) {
-        if (const auto q = quick(*record)) {
+        if (const auto& q = record->quick) {
             if (const auto n = descriptor::stage_numbered(q->index); n && seen.named.test(*n)) {
                 const auto ready = seen.ready(list, *n, kind, q->texture);
                 if (ready || !read) {
@@ -1759,11 +1880,26 @@ std::optional<Entry> State::list_entry(const HostList& list, std::optional<uint3
 #endif
             return constants(shader::emit::CONSTANTS_IN_HEAP | at->units);
         }
+        // The slot this list made of the same bytes, if it did.
+        const std::array<uint64_t, 4> bytes{reinterpret_cast<uintptr_t>(at->buffer.get()), at->offset, size, UINT64_MAX};
+        SlotViews::Slot& made = slot_views.at(bytes);
+        const bool again = slot_views.holds(made, bytes, heap_key);
+#ifdef VICIOUS_DIAGNOSTICS
+        drawstat::add(drawstat::OWN_CONSTANTS, 1);
+        drawstat::add(drawstat::OWN_CONSTANTS_AGAIN, again ? 1 : 0);
+#endif
+        if (again) {
+            count(constant_kind);
+            return constants(made.index);
+        }
         const auto at_index = single(heap_key, host);
         if (!at_index) return std::nullopt;
         // (With the room a constant buffer view of them had: each source
         // holds them on 256 bytes.)
         host.raw_at(*at_index, at->buffer.get(), at->offset, round_256(size));
+        made = SlotViews::Slot{bytes, heap_key, slot_views.epoch, *at_index};
+        constant_slots.insert_or_assign(
+            *at_index, ConstantSlot{at->buffer->GetGPUVirtualAddress() + at->offset, round_256(size), at->scratch});
         count(constant_kind);
         count(constant_made_kind);
         return constants(*at_index);
@@ -1790,14 +1926,25 @@ std::optional<Entry> State::list_entry(const HostList& list, std::optional<uint3
 // names no view; None if no single slot is free.
 std::optional<uint32_t> State::view_entry(const HostList& list, descriptor::HostHeap& host, size_t heap_key,
                                           uint64_t handle, uint32_t kind) {
+    std::array<uint64_t, 4> record;
+    std::memcpy(record.data(), reinterpret_cast<const void*>(uintptr_t(handle)), sizeof record);
     const auto view = descriptor::descriptor_view(handle);
     if (!view) return host.title_null();
-    const auto at_index = single(heap_key, host);
-    if (!at_index) return std::nullopt;
-    if (auto resource = host.make_held(*at_index, *view)) held.push_back(std::move(resource));
+    SlotViews::Slot& kept = slot_views.at(record);
+    const bool again = slot_views.holds(kept, record, heap_key);
+#ifdef VICIOUS_DIAGNOSTICS
+    drawstat::add(drawstat::OWN_VIEWS, 1);
+    drawstat::add(drawstat::OWN_VIEWS_AGAIN, again ? 1 : 0);
+#endif
+    if (!again) {
+        const auto at_index = single(heap_key, host);
+        if (!at_index) return std::nullopt;
+        if (auto resource = host.make_held(*at_index, *view)) held.push_back(std::move(resource));
+        kept = SlotViews::Slot{record, heap_key, slot_views.epoch, *at_index};
+        tablefill_add(FillCount::ByteViews, 1);
+    }
     readable(list, kind, *view, nullptr);
-    tablefill_add(FillCount::ByteViews, 1);
-    return at_index;
+    return kept.index;
 }
 
 // At a place the shader moves halves through, shown as `twin`, its unsigned
@@ -2212,6 +2359,10 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
                 CAST_USE.wrote(resource);
         }
     }
+    // A texture with no host copy of the layer's and no other texture in its
+    // memory (a streamed one, in the title's own place): a read of it notes
+    // nothing, now or later, while its staged view answers.
+    if (kept && kind == used_kind::SRV && !kept->side.copy && !kept->side.alias) steady = Steady::held(false);
 #ifdef VICIOUS_DIAGNOSTICS
     drawstat::add(found, 1);
 #endif

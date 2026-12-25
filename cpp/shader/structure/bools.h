@@ -49,30 +49,97 @@ struct AtomHash {
     }
 };
 
-// An open-addressed table from three words to a node.
-class Table3 {
+struct Node {
+    uint32_t var;  // kTerminal for the constants
+    Bool lo, hi;
+};
+
+inline uint64_t hash3(uint32_t a, uint32_t b, uint32_t c) {
+    uint64_t h = (uint64_t(a) * 0x9E3779B97F4A7C15ull) ^ b;
+    h = (h * 0xFF51AFD7ED558CCDull) ^ c;
+    h *= 0xC4CEB9FE1A85EC53ull;
+    return h ^ (h >> 32);
+}
+
+// The node with a given variable and results: an open-addressed table of node
+// numbers, one word a place, with bits of the hash above the number so that
+// few nodes have to be looked at. Exact: it forgets nothing.
+class NodeTable {
 public:
-    uint32_t find(uint32_t a, uint32_t b, uint32_t c) const;
-    void insert(uint32_t a, uint32_t b, uint32_t c, uint32_t value);
-    void clear() {
-        slots_.clear();
-        used_ = 0;
+    static constexpr uint32_t kNodeBits = 21;
+
+    // The node, or 0 where there is none yet.
+    Bool find(const std::vector<Node>& nodes, const Node& n) const {
+        if (slots_.empty()) return 0;
+        const uint64_t h = hash3(n.var, n.lo, n.hi);
+        const size_t mask = slots_.size() - 1;
+        const uint32_t tag = tag_of(h);
+        for (size_t i = size_t(h) & mask;; i = (i + 1) & mask) {
+            const uint32_t s = slots_[i];
+            if (s == 0) return 0;
+            if (s >> kNodeBits != tag) continue;
+            const Bool b = s & ((1u << kNodeBits) - 1);
+            const Node& m = nodes[b];
+            if (m.var == n.var && m.lo == n.lo && m.hi == n.hi) return b;
+        }
     }
+    // The last of `nodes`, which find did not know.
+    void insert_last(const std::vector<Node>& nodes);
+    void clear();
+
+private:
+    static uint32_t tag_of(uint64_t h) { return uint32_t(h >> (64 - (32 - kNodeBits))); }
+    void put(uint64_t h, Bool b);
+    std::vector<uint32_t> slots_;
+    size_t used_ = 0;
+};
+
+// Results already worked out, by three words: one place for each hash, a newer
+// result in place of an older one. A result written over is worked out again
+// over nodes that all exist, so it is the same node. It grows with the nodes
+// up to a size the processor's own cache holds.
+class Results {
+public:
+    static constexpr uint32_t kNone = UINT32_MAX;
+
+    uint32_t find(uint32_t a, uint32_t b, uint32_t c) const {
+        if (slots_.empty()) return kNone;
+        const Slot& s = slots_[size_t(hash3(a, b, c)) & (slots_.size() - 1)];
+        return s.a == a && s.b == b && s.c == c ? s.value : kNone;
+    }
+    void insert(uint32_t a, uint32_t b, uint32_t c, uint32_t value, size_t nodes) {
+        if (nodes > slots_.size() && slots_.size() < kMost) grow();
+        slots_[size_t(hash3(a, b, c)) & (slots_.size() - 1)] = Slot{a, b, c, value};
+    }
+    void clear();
 
 private:
     struct Slot {
         uint32_t a, b, c, value;
     };
-    static constexpr uint32_t kEmpty = UINT32_MAX;
-    static size_t hash(uint32_t a, uint32_t b, uint32_t c) {
-        uint64_t h = (uint64_t(a) * 0x9E3779B97F4A7C15ull) ^ b;
-        h = (h * 0xFF51AFD7ED558CCDull) ^ c;
-        h *= 0xC4CEB9FE1A85EC53ull;
-        return size_t(h ^ (h >> 32));
-    }
+    static constexpr size_t kLeast = size_t(1) << 10, kMost = size_t(1) << 16;
     void grow();
     std::vector<Slot> slots_;
-    size_t used_ = 0;
+};
+
+// A result for each node of one walk, emptied at once.
+class Marks {
+public:
+    static constexpr uint32_t kNone = UINT32_MAX;
+
+    void start(size_t nodes) {
+        if (at_.size() < nodes) at_.resize(nodes + nodes / 2, 0);
+        if (++walk_ == 0) {
+            at_.assign(at_.size(), 0);
+            walk_ = 1;
+        }
+    }
+    uint32_t find(Bool b) const { return uint32_t(at_[b] >> 32) == walk_ ? uint32_t(at_[b]) : kNone; }
+    void set(Bool b, uint32_t value) { at_[b] = uint64_t(walk_) << 32 | value; }
+
+private:
+    std::vector<uint64_t> at_;
+    uint32_t walk_ = 0;
 };
 
 using Memo = std::unordered_map<Bool, Bool>;
@@ -88,11 +155,6 @@ struct Meets {
         }
     };
     std::unordered_set<std::vector<uint32_t>, Hash> none;
-};
-
-struct Node {
-    uint32_t var;  // kTerminal for the constants
-    Bool lo, hi;
 };
 
 class Bools {
@@ -137,8 +199,7 @@ public:
 
     // `b` with every atom born at reverse-postorder index `from` or later
     // existentially quantified.
-    Bool forget(Bool b, size_t from, Memo& memo);
-    Bool restrict(Bool b, uint32_t v, bool value, Memo& memo);
+    Bool forget(Bool b, size_t from);
     // Whether more nodes were asked for than the table holds.
     bool overflowed() const { return overflow_; }
     // The variable of `atom` as a boolean, if any function so far depends on it.
@@ -151,6 +212,9 @@ public:
     // `b` with each atom that `known` decides replaced by its value.
     Bool given(Bool b, Bool known);
 
+    // As made anew, with its tables' memory kept.
+    void clear();
+
     size_t size() const { return nodes_.size(); }
     const Node& at(Bool b) const { return nodes_[b]; }
 
@@ -159,11 +223,23 @@ private:
     void split(Bool b, uint32_t v, Bool& lo, Bool& hi) const;
     std::vector<uint32_t> vars(Bool b) const;
     bool meet_in(size_t at, std::vector<uint32_t>& work, size_t& budget, Meets& seen) const;
-    Bool forget_where_in(Bool b, const std::function<bool(size_t)>& gone, Memo& memo);
+    Bool forget_in(Bool b, size_t from);
+    Bool forget_where_in(Bool b, const std::function<bool(size_t)>& gone);
+    Bool restrict_in(Bool b, uint32_t v, bool value);
+    // What a condition decides: (variable, value) for each it fixes, by
+    // variable, as a stretch of forced_.
+    struct Stretch {
+        uint32_t at = UINT32_MAX, count = 0;
+    };
+    Stretch forced(Bool known);
+    Bool given_in(Bool b, uint32_t at, uint32_t end);
 
     std::vector<Node> nodes_;
-    Table3 unique_;
-    Table3 memo_;
+    NodeTable unique_;
+    Results memo_;
+    Marks marks_;
+    std::vector<Stretch> forced_at_;  // by node; at UINT32_MAX: not asked yet
+    std::vector<uint32_t> forced_;    // a variable doubled, plus its value
     std::vector<Atom> atoms_;
     // Reverse-postorder index of the block that defines each atom.
     std::vector<size_t> born_;

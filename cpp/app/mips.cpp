@@ -25,8 +25,7 @@
 // 64 KiB: the title's own test at its release) is counted at its size where
 // the console counted the bucket blocks the range lay in: added to the
 // residency update's counter when it is handed out, taken from it (or
-// released) when it is given back. The size each small handle was counted
-// at is kept until its release.
+// released) when it is given back.
 //
 // A loaded texture (a resource's, placed by `tex_init_loaded_q`) is held
 // under the third kind of handle (vicious_gpu_mips_hand_out_loaded), handed
@@ -65,14 +64,12 @@
 #include <intrin.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -81,10 +78,11 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "app/place.h"
+#include "app/title.h"
 #include "bridge/game.h"
 #include "bridge/gpumips.h"
 #include "bridge/gputexevents.h"
@@ -167,7 +165,6 @@ struct At {
     size_t base = 0;
 
     size_t f(size_t rva) const { return base + rva; }
-    size_t g(size_t rva) const { return base + rva; }
 
     // The title's calls. Every argument goes as a full register or stack slot.
     uint64_t call0(size_t rva) const { return reinterpret_cast<uint64_t (*)()>(f(rva))(); }
@@ -197,28 +194,12 @@ struct At {
 };
 
 At AT;
-std::atomic<bool> AT_SET{false};
 
-const At& at() {
-    if (!AT_SET.load(std::memory_order_acquire)) std::abort();  // set before the replacements are placed
-    return AT;
-}
+// (Set before the replacements are placed.)
+const At& at() { return AT; }
 
 // The job entry's texinfo bits.
 constexpr uint64_t TEXINFO = 0x1FFF'FFFF'FFFF'FFF8;
-
-// A value of `T` at `at` (title memory, any alignment).
-template <typename T>
-T get(size_t at) {
-    T v;
-    std::memcpy(&v, reinterpret_cast<const void*>(at), sizeof(T));
-    return v;
-}
-
-template <typename T>
-void put(size_t at, T value) {
-    std::memcpy(reinterpret_cast<void*>(at), &value, sizeof(T));
-}
 
 // A block handed to title code by address, as the title's own stack
 // blocks: 16-byte aligned, zeroed.
@@ -378,12 +359,12 @@ void At::slot_set_min_mip(size_t texinfo, uint32_t first) const {
 }
 
 bool At::tracked(size_t texture) const {
-    return uint16_t(get<uint16_t>(texture + 0x12) - 1) < get<uint16_t>(g(m->globals.tracked));
+    return uint16_t(get<uint16_t>(texture + 0x12) - 1) < get<uint16_t>(f(m->globals.tracked));
 }
 
 Class class_of(const At& t, size_t texinfo) {
     const uint32_t key = get<uint32_t>(texinfo);
-    return Class{t.g(t.m->globals.classes) + 56 * (size_t(key) & 0xFFF)};
+    return Class{t.f(t.m->globals.classes) + 56 * (size_t(key) & 0xFFF)};
 }
 
 // What names the texinfo's content but its first level: the hash of its
@@ -391,7 +372,7 @@ Class class_of(const At& t, size_t texinfo) {
 // as `tex_mip_texinfo_name_hash` 0x1450E2130 computes it. None with no
 // record, or a texinfo before the record's texinfos.
 std::optional<layer::Content> At::content(size_t texinfo) const {
-    const size_t file = get<size_t>(g(m->globals.files) + 8 * size_t(get<uint8_t>(texinfo + 4)));
+    const size_t file = get<size_t>(f(m->globals.files) + 8 * size_t(get<uint8_t>(texinfo + 4)));
     if (file == 0) return std::nullopt;
     const size_t first = get<size_t>(file);
     if (texinfo < first) return std::nullopt;
@@ -401,7 +382,7 @@ std::optional<layer::Content> At::content(size_t texinfo) const {
 
 Slot slot_of(const At& t, size_t texinfo) {
     // The title's slot array (a pointer to it) and texinfo.
-    return Slot{get<size_t>(t.g(t.m->globals.slots)) + 16 * size_t(get<uint16_t>(texinfo + 6))};
+    return Slot{get<size_t>(t.f(t.m->globals.slots)) + 16 * size_t(get<uint16_t>(texinfo + 6))};
 }
 
 // `tex_create_thunk(owner, desc, cpu 1, mapping 2, placement, bind 8, gpu 0,
@@ -426,11 +407,10 @@ void d3d_desc(const At& t, Block<56>& out, size_t desc, uint16_t bind) {
 // What a premise of these replacements that turns out wrong looks like;
 // each said once (a release build prints them).
 enum class Warn : size_t {
+    // A texture with description flag 0x40 released with its memory.
+    FlaggedRelease,
     // A value the title gives back, or asks about, as a handle is not one.
     NotHandle,
-    // A small handle given back with no size counted for it, or at another
-    // size than it was counted at.
-    SmallCount,
     // `tex_get_gpu_address` asked of a texture whose memory is a mip handle.
     AddressOfHandle,
     // A view at a handle through the alias-format path.
@@ -457,7 +437,7 @@ enum class Warn : size_t {
     RampTexture,
 };
 
-std::atomic<bool> WARNED[11] = {};
+std::atomic<bool> WARNED[size_t(Warn::RampTexture) + 1] = {};
 
 template <typename F>
 void warn(Warn kind, F what) {
@@ -474,14 +454,6 @@ void warn(Warn kind, F what) {
                  "), which is not transcribed; stopping");
     std::abort();
 }
-
-// The size each small whole handle was counted at.
-std::mutex SMALL_LOCK;
-std::unordered_map<uint64_t, uint32_t>& SMALL = *new std::unordered_map<uint64_t, uint32_t>();
-
-// The handles handed out for the title's CPU reader.
-std::mutex CPU_READ_LOCK;
-std::unordered_set<uint64_t>& CPU_READ = *new std::unordered_set<uint64_t>();
 
 // The title's test at a release: a rounded size that is not a multiple of
 // 64 KiB is a small range (`(u16)size != 0`).
@@ -517,19 +489,10 @@ uint64_t hand_out(const At& t, uint32_t kind, size_t texinfo, Class c, uint32_t 
     const std::optional<layer::Content> content = t.content(texinfo);
     range.content_path = content ? content->path : 0;
     range.content_index = content ? content->index : 0;
-    // The texinfo's mip slot, for the kept store's order (VICIOUS_KEPT_ORDER).
-    range.slot_entries = c.entries();
-    range.slot_index = get<uint16_t>(texinfo + 6);
     range.cpu_read = cpu_read ? 1 : 0;
     range.shifted = shifted ? 1 : 0;
     range.has_content = content ? 1 : 0;
-    range.has_slot = 1;
-    const uint64_t handle = vicious_gpu_mips_hand_out(&range);
-    if (cpu_read) {
-        std::lock_guard g(CPU_READ_LOCK);
-        CPU_READ.insert(handle);
-    }
-    return handle;
+    return vicious_gpu_mips_hand_out(&range);
 }
 
 // A whole handle of `size` (rounded) bytes, counted: a small one at its size
@@ -537,50 +500,19 @@ uint64_t hand_out(const At& t, uint32_t kind, size_t texinfo, Class c, uint32_t 
 uint64_t hand_out_whole(const At& t, size_t texinfo, Class c, uint32_t first, uint32_t size, uint64_t hash,
                         int32_t& counter) {
     const uint64_t handle = hand_out(t, VICIOUS_GPU_MIPS_WHOLE, texinfo, c, first, size, hash);
-    if (small(size)) {
-        {
-            std::lock_guard g(SMALL_LOCK);
-            SMALL.insert_or_assign(handle, size);
-        }
-        counter = int32_t(uint32_t(counter) + size);
-    }
+    if (small(size)) counter = int32_t(uint32_t(counter) + size);
     return handle;
 }
 
 // Releases `handle`, a whole range the title gives back at `size` (rounded)
-// bytes: the bytes it was counted at if it is small, none if not.
+// bytes: those bytes if it is small (it was counted at them), none if not.
 std::optional<uint32_t> release_whole(uint64_t handle, uint32_t size) {
     if (!layer::is_handle(handle)) {
         warn(Warn::NotHandle, [&] { return "a whole range given back is no handle (" + hex(handle) + ")"; });
         return std::nullopt;
     }
-    std::optional<uint32_t> counted;
-    {
-        std::lock_guard g(SMALL_LOCK);
-        if (auto e = SMALL.find(handle); e != SMALL.end()) {
-            counted = e->second;
-            SMALL.erase(e);
-        }
-    }
-    {
-        std::lock_guard g(CPU_READ_LOCK);
-        CPU_READ.erase(handle);
-    }
     vicious_gpu_mips_release(handle);
-    if (counted) {
-        if (*counted != size) {
-            const uint32_t bytes = *counted;
-            warn(Warn::SmallCount, [&] {
-                return "a small handle given back at " + hex(size) + " bytes was counted at " + hex(bytes);
-            });
-        }
-        return counted;
-    }
-    if (small(size)) {
-        warn(Warn::SmallCount, [&] { return "a small handle given back at " + hex(size) + " bytes was not counted"; });
-        return size;
-    }
-    return std::nullopt;
+    return small(size) ? std::optional(size) : std::nullopt;
 }
 
 // Releases an in-place handle.
@@ -588,10 +520,6 @@ void release_in_place(uint64_t handle) {
     if (!layer::is_handle(handle)) {
         warn(Warn::NotHandle, [&] { return "an in-place range given back is no handle (" + hex(handle) + ")"; });
         return;
-    }
-    {
-        std::lock_guard g(CPU_READ_LOCK);
-        CPU_READ.erase(handle);
     }
     vicious_gpu_mips_release(handle);
 }
@@ -717,11 +645,11 @@ uint64_t residency_update(uint64_t job_arg) {
     const int32_t pages_in = get<int32_t>(job + 0x78);
     t.pool_release(uint64_t(int64_t(int32_t(uint32_t(pages_in) << 16)) - int64_t(counter)));
     put<uint64_t>(job + 0x58, UINT64_MAX);
-    const size_t pending = t.g(t.m->globals.jobs_pending);
+    const size_t pending = t.f(t.m->globals.jobs_pending);
     put<size_t>(pending, get<size_t>(get<size_t>(pending)));
     put<size_t>(job, 0);
-    const size_t reading = t.g(t.m->globals.jobs_reading);
-    const size_t tail = t.g(t.m->globals.jobs_reading_tail);
+    const size_t reading = t.f(t.m->globals.jobs_reading);
+    const size_t tail = t.f(t.m->globals.jobs_reading_tail);
     const size_t last = get<size_t>(reading) != 0 ? get<size_t>(tail) : reading;
     put<size_t>(last, job);
     put<size_t>(tail, job);
@@ -982,7 +910,7 @@ uint64_t release_ready(uint64_t key, uint64_t levels, uint64_t old) {
     const At& t = at();
     const uint32_t cur = uint32_t(levels & 7);
     if (cur == 0) return 1;
-    const Class c{t.g(t.m->globals.classes) + 56 * (size_t(key) & 0xFFF)};
+    const Class c{t.f(t.m->globals.classes) + 56 * (size_t(key) & 0xFFF)};
     const uint32_t n = c.n();
     if (n < cur && uint64_t(n) < (levels >> 61)) return 1;
     // 0x144FD2697
@@ -1433,25 +1361,10 @@ uint64_t rewrite_view(uint64_t view_arg, uint64_t first_arg, uint64_t mode_arg) 
 // Calls of the reader that found no plain image of its texture yet.
 std::atomic<uint64_t> NO_IMAGE{0};
 
-// The calling thread's TLS array (the TEB's pointer).
-size_t tls_array() { return size_t(__readgsqword(0x58)); }
-
-// The calling thread's block of the title's static TLS: the title's code
-// takes it from slot `_tls_index` of the thread's TLS array, which the loader
-// may have moved off 0 (vicious_loader_title_tls_index), so code of ours that
-// does what a title function does takes the block from that index.
-size_t title_tls_block() {
-    const uint32_t index = vicious_loader_title_tls_index();
-    return get<size_t>(tls_array() + size_t(index == UINT32_MAX ? 0 : index) * 8);
-}
-
 // The calling thread's static TLS block exists: as the title tests it (byte
 // +8 of the block) before it uses a readback item, and makes it.
 void tls_ready(const At& t) {
-    // The thread's TLS array and the title's slot in it; the title's
-    // `TlsIndex`.
-    const size_t block = get<size_t>(tls_array() + 8 * size_t(get<uint32_t>(t.g(t.m->globals.tls_index))));
-    if (get<uint8_t>(block + 8) == 0) t.call0(t.m->calls.tls_init);
+    if (get<uint8_t>(title_tls_block() + 8) == 0) t.call0(t.m->calls.tls_init);
 }
 
 // The reader's item freed (its copy destination +0x50, then the item) and the
@@ -1461,8 +1374,8 @@ void finish_readback(const At& t, size_t item) {
     tls_ready(t);
     t.call1(t.m->calls.item_free_dest, item);
     t.call1(t.m->calls.item_free, item);
-    put<uint64_t>(t.g(g.readback_item), 0);
-    put<uint8_t>(t.g(g.readback_done), 1);
+    put<uint64_t>(t.f(g.readback_item), 0);
+    put<uint8_t>(t.f(g.readback_done), 1);
 }
 
 // In place of `tex_hashed_texture_readback_once_q()` 0x140123730: the one mip
@@ -1479,12 +1392,12 @@ uint64_t readback_once() {
     const auto& g = t.m->globals;
     // The title's globals, dictionary, texture and readback item; the table
     // of texels is the title's (16 bytes each).
-    if (get<uint8_t>(t.g(g.readback_done)) != 0) return 0;
-    const uint64_t dictionary = get<uint32_t>(t.g(g.readback_dict));
+    if (get<uint8_t>(t.f(g.readback_done)) != 0) return 0;
+    const uint64_t dictionary = get<uint32_t>(t.f(g.readback_dict));
     // 0x14012389D
     if (uint8_t(t.call1(t.m->calls.dict_ready, dictionary)) == 0) return 0;
     const uint64_t texture = t.call2(t.m->calls.texture_by_hash, dictionary, g.readback_hash);
-    put<uint64_t>(t.g(g.readback_texture), texture);
+    put<uint64_t>(t.f(g.readback_texture), texture);
     if (texture == 0) {
         // (Not there before its first residency: the title asks again.)
         return 0;
@@ -1494,14 +1407,6 @@ uint64_t readback_once() {
         warn(Warn::Reader, [&] { return "the CPU reader's texture's memory is no handle (" + hex(handle) + ")"; });
         return 0;
     }
-    bool known = false;
-    {
-        std::lock_guard l(CPU_READ_LOCK);
-        known = CPU_READ.contains(handle);
-    }
-    if (!known)
-        warn(Warn::Reader,
-             [&] { return "the CPU reader's texture's handle " + hex(handle) + " was not handed out for it"; });
     const std::optional<layer::CpuImage> got = layer::cpu_image(handle);
     if (!got) {
         if (NO_IMAGE.fetch_add(1, std::memory_order_relaxed) == 0)
@@ -1512,7 +1417,7 @@ uint64_t readback_once() {
     const layer::CpuImage& image = *got;
     // 0x1401238D4
     const size_t item = size_t(t.call1(t.m->calls.readback_item, texture));
-    put<uint64_t>(t.g(g.readback_item), item);
+    put<uint64_t>(t.f(g.readback_item), item);
     if (item == 0) return 0;
     tls_ready(t);
     const uint32_t width = get<uint16_t>(item + 8), height = get<uint16_t>(item + 0xA);
@@ -1577,7 +1482,7 @@ uint64_t readback_once() {
     // 0x1401237E6: every texel through the item's reader (vt+0).
     using Texel = uint64_t (*)(size_t, size_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
     const Texel texel = reinterpret_cast<Texel>(get<size_t>(get<size_t>(item)));
-    const size_t table = t.g(g.readback_table);
+    const size_t table = t.f(g.readback_table);
     Block<16> out;
     int32_t row_start = 0;
     for (uint32_t x = 0; x < width; x++) {
@@ -1613,7 +1518,7 @@ uint64_t init_loaded(uint64_t texture, uint64_t map) {
     // 0x14032509B: the resource base fixes +0x18, +0x28 and +0x30.
     t.call2(c.place_base, texture, map);
     // 0x1403250AB
-    put<size_t>(tex, t.g(t.m->globals.loaded_vtable));
+    put<size_t>(tex, t.f(t.m->globals.loaded_vtable));
     const uint16_t bind = get<uint16_t>(tex + 0xE);
     // 0x1403250B4
     if (uint8_t(t.call1(c.needs_state_track, bind)) != 0) {
@@ -1702,7 +1607,7 @@ uint64_t init_loaded(uint64_t texture, uint64_t map) {
     // 0x1403251B8: the parameters: +0 the texture's word +0x4C, +4 every
     // level and slice (the title's 16 bytes), +0x14 0.
     Block<32> params;
-    params.copy16(4, t.g(t.m->globals.view_params_all));
+    params.copy16(4, t.f(t.m->globals.view_params_all));
     params.u64(0x14, 0);
     params.u32(0, get<uint16_t>(tex + 0x4C));
     Block<16> packed;
@@ -1741,7 +1646,11 @@ uint64_t release(uint64_t texture) {
     const uint64_t mem = get<uint64_t>(tex + 0x18);
     // 0x144FB0465
     if ((get<uint8_t>(tex + 0x44) & 0x40) != 0 && mem != 0)
-        unreached(0x1'44FB'0508, "tex_release of a texture with description flag 0x40 and memory");
+        // (0x144FB0508: a breakpoint, and on with the release)
+        warn(Warn::FlaggedRelease, [&] {
+            return "a texture with description flag 0x40 is released with its memory at " + hex(mem) +
+                   " (the title stops here in a debugger); released as any other, said once";
+        });
     // 0x144FB0479: the parts {+0 the object, +8 the owned memory's address,
     // +0x10 dword +0x14, +0x14 mem & 3, +0x15 mem & 0x40}.
     Block<32> parts;
@@ -1780,7 +1689,7 @@ uint64_t release(uint64_t texture) {
             // through the title's import.
             const uint64_t at_cpu = t.call2(c.cpu_address_of, mem, get<uint64_t>(tex + 0x20));
             using Free = int32_t (*)(uint64_t, uint64_t, uint32_t);
-            reinterpret_cast<Free>(get<size_t>(t.g(t.m->globals.virtual_free)))(at_cpu, 0, 0x8000);
+            reinterpret_cast<Free>(get<size_t>(t.f(t.m->globals.virtual_free)))(at_cpu, 0, 0x8000);
         }
     }
     // 0x144FB04BC
@@ -1867,10 +1776,10 @@ struct PlainLayout {
     // +16: the row pitch of the level's tiled image; here the plain one.
     uint32_t tiled_row;
     // +20 the level, +24 the subresource (level + slice * levels), +28 the
-    // slice the texel offset takes in place of the caller's z (0: none).
+    // title's slice for the texel offset (0: the caller's z).
     uint32_t level;
     uint32_t subresource;
-    uint32_t slice_index;
+    uint32_t own_slice;
     // +32 the row pitch, +36 the slice pitch, +40 the rows (of blocks), +44
     // the slices, as Measures.
     uint32_t row;
@@ -1925,11 +1834,9 @@ uint32_t layout_bytes_per_element(const PlainLayout* layout) { return layout->by
 
 // The offset of element (x, y, z) in the plain image: blocks for a block
 // format, as the views' readers pass them (`tex_cpu_view_bc1_fetch_vfn_q`,
-// `tex_cpu_view_bc7_fetch_vfn_q`: x >> 2, y >> 2). z is +28 when that is set,
-// as the title's `tex_xg_layout_texel_offset_vfn_q` takes it.
+// `tex_cpu_view_bc7_fetch_vfn_q`: x >> 2, y >> 2).
 uint64_t layout_texel_offset(const PlainLayout* l, uint32_t x, uint32_t y, uint32_t z, uint32_t) {
-    const uint32_t zz = l->slice_index != 0 ? l->slice_index : z;
-    return uint64_t(x) * l->element + uint64_t(y) * l->row + uint64_t(zz) * l->slice;
+    return uint64_t(x) * l->element + uint64_t(y) * l->row + uint64_t(z) * l->slice;
 }
 
 uint32_t layout_linear_offset(const PlainLayout* l, uint32_t x, uint32_t y, uint32_t z) {
@@ -1952,8 +1859,6 @@ const LayoutVtable LAYOUT_VTABLE = {
     layout_destroy, layout_bytes_per_element, layout_texel_offset, layout_linear_offset,
     layout_copy,    layout_copy,              layout_slice_size,   layout_plain_size,
 };
-
-}  // namespace
 
 // A layout object of the layer's for a plain image, from a description block
 // of the kind the title's `tex_xg_layout_create_q` takes: +0 the texture's
@@ -1985,7 +1890,7 @@ size_t plain_layout(size_t block) {
     layout->tiled_row = row;
     layout->level = level;
     layout->subresource = level + slice_index * uint32_t(get<uint8_t>(block + 0xA));
-    layout->slice_index = 0;
+    layout->own_slice = 0;
     layout->row = row;
     layout->slice = slice;
     layout->rows = rows;
@@ -1997,8 +1902,6 @@ size_t plain_layout(size_t block) {
     layout->element = shift != 0 ? (2 * bits) & 0x1FFF'FFFE : bits >> 3;
     return reinterpret_cast<size_t>(layout);
 }
-
-namespace {
 
 // The plain images given to the views, kept for the process's life (as the
 // title keeps the address it put in a view; a fill after the title's
@@ -2060,13 +1963,13 @@ std::pair<size_t, uint64_t> loaded_view(size_t texture, uint64_t handle, size_t 
 void fill(size_t index) {
     const At& t = at();
     const vicious_game_mips_view_fill& f = t.m->fills[index];
-    const size_t view = t.g(f.view);
+    const size_t view = t.f(f.view);
     const uint64_t function = 0x1'4000'0000 + uint64_t(f.function.rva);
     // The title's view, globals, getters and texture.
     if (get<uint64_t>(view + 8) != 0) return;
     size_t texture = 0, swizzle_of = 0;
     if (f.texture.tag == VICIOUS_GAME_MIPS_VIEW_TEXTURE_GLOBAL) {
-        texture = get<size_t>(t.g(f.texture.global));
+        texture = get<size_t>(t.f(f.texture.global));
         if (texture == 0) return;
         swizzle_of = texture;
     } else if (f.texture.getter_thrice) {
@@ -2093,7 +1996,7 @@ void fill(size_t index) {
     } else {
         entry = f.layout.by_height_otherwise;
     }
-    const size_t title_layout = get<size_t>(t.g(t.m->globals.view_layouts) + 8 * (entry + 10 * swizzled));
+    const size_t title_layout = get<size_t>(t.f(t.m->globals.view_layouts) + 8 * (entry + 10 * swizzled));
     const uint64_t size = uint64_t(high) << 32 | uint64_t(width);
     size_t layout = 0;
     uint64_t texels = 0;
@@ -2224,7 +2127,7 @@ void rows_from_memory(uint64_t object) {
     if (list == 0) return;
     // 0x14404D81C: the first texture with a view other than the default
     // texture's, memory, and a width that gives a row.
-    const uint64_t default_view = get<uint64_t>(t.g(t.m->globals.default_view));
+    const uint64_t default_view = get<uint64_t>(t.f(t.m->globals.default_view));
     size_t tex = 0;
     uint32_t width = 0;
     for (;;) {
@@ -2342,7 +2245,7 @@ void give_image(const At& t, size_t item, uint64_t handle, uint64_t site) {
             return "readback item " + hex(item) + " of loaded handle " + hex(handle) + " has a GPU copy destination";
         });
     const size_t layout = get<size_t>(item + 0x38);
-    if (layout == 0 || get<size_t>(layout) != t.g(t.m->globals.layout_vtable))
+    if (layout == 0 || get<size_t>(layout) != t.f(t.m->globals.layout_vtable))
         unreached(site, "a loaded texture's readback item has no layout object of the title's");
     // 0x1456E1941: the plain image's size, layout vt+56.
     using PlainSize = uint32_t (*)(size_t);
@@ -2457,15 +2360,6 @@ uint64_t wind_levels(uint64_t entry) {
     return get<uint64_t>(e + 0xE0);
 }
 
-// The table's text, case ignored (the hash's hex digits).
-bool equal_ci(vicious_game_str a, std::string_view b) {
-    if (a.len != b.size()) return false;
-    for (size_t i = 0; i < a.len; i++)
-        if (std::tolower(static_cast<unsigned char>(a.ptr[i])) != std::tolower(static_cast<unsigned char>(b[i])))
-            return false;
-    return true;
-}
-
 }  // namespace
 
 // Replaces streamed textures' functions that name memory (mip streaming's and
@@ -2475,123 +2369,62 @@ bool equal_ci(vicious_game_str a, std::string_view b) {
 // no table, or an image whose entries are not the code the table names, is
 // an error that stops the run. Call before the title runs, after the stream
 // pager's hooks.
-std::optional<std::string> install(std::string_view blake3_hex, size_t base) {
+std::string install(std::string_view blake3_hex, size_t base) {
     size_t rows = 0;
     const vicious_game_mips_mips* table = vicious_game_mips_table(&rows);
     const vicious_game_mips_mips* m = nullptr;
     for (size_t i = 0; i < rows && !m; i++)
-        if (equal_ci(table[i].blake3, blake3_hex)) m = &table[i];
+        if (same_hash(table[i].blake3, blake3_hex)) m = &table[i];
     if (!m)
         return std::string(
             "no table of mip streaming's functions for this build (mips): the layer serves mip levels only under "
             "handles, through their replacements");
-    struct Replacement {
-        const char* name;
-        const vicious_game_hooks_function* f;
-        uintptr_t hook;
+    std::vector<place::Function> replacements = {
+        {"tex_mip_residency_update_q", &m->residency_update, &residency_update},
+        {"tex_mip_release_levels_q", &m->release_levels, &release_levels},
+        {"tex_mip_release_ready_q", &m->release_ready, &release_ready},
+        {"tex_mip_drop_ready_q", &m->drop_ready, &drop_ready},
+        {"tex_mip_swap_in_levels", &m->swap_in, &swap_in},
+        {"tex_mip_slot_free_memory_q", &m->slot_free_memory, &slot_free_memory},
+        {"tex_get_gpu_address", &m->gpu_address, &gpu_address},
+        {"desc_write_texture_srv", &m->write_view, &write_view},
+        {"desc_rewrite_texture_srv_mip_range", &m->rewrite_view, &rewrite_view},
+        {"tex_hashed_texture_readback_once_q", &m->readback_once, &readback_once},
+        {"tex_init_loaded_q", &m->init_loaded, &init_loaded},
+        {"tex_release", &m->release, &release},
+        {"tex_bc_readback_sync_level0_q", &m->bc_level0, &bc_level0},
+        {"tex_wind_entry_level_readbacks_create_q", &m->wind_levels, &wind_levels},
+        {"tex_rows_u32_read_from_memory_q", &m->rows_from_memory, &rows_from_memory},
     };
-    const auto hook = [](auto fn) { return reinterpret_cast<uintptr_t>(fn); };
-    std::vector<Replacement> replacements = {
-        {"tex_mip_residency_update_q", &m->residency_update, hook(&residency_update)},
-        {"tex_mip_release_levels_q", &m->release_levels, hook(&release_levels)},
-        {"tex_mip_release_ready_q", &m->release_ready, hook(&release_ready)},
-        {"tex_mip_drop_ready_q", &m->drop_ready, hook(&drop_ready)},
-        {"tex_mip_swap_in_levels", &m->swap_in, hook(&swap_in)},
-        {"tex_mip_slot_free_memory_q", &m->slot_free_memory, hook(&slot_free_memory)},
-        {"tex_get_gpu_address", &m->gpu_address, hook(&gpu_address)},
-        {"desc_write_texture_srv", &m->write_view, hook(&write_view)},
-        {"desc_rewrite_texture_srv_mip_range", &m->rewrite_view, hook(&rewrite_view)},
-        {"tex_hashed_texture_readback_once_q", &m->readback_once, hook(&readback_once)},
-        {"tex_init_loaded_q", &m->init_loaded, hook(&init_loaded)},
-        {"tex_release", &m->release, hook(&release)},
-        {"tex_bc_readback_sync_level0_q", &m->bc_level0, hook(&bc_level0)},
-        {"tex_wind_entry_level_readbacks_create_q", &m->wind_levels, hook(&wind_levels)},
-        {"tex_rows_u32_read_from_memory_q", &m->rows_from_memory, hook(&rows_from_memory)},
-    };
-    for (size_t i = 0; i < 8; i++)
-        replacements.push_back({FILLS[i].first, &m->fills[i].function, hook(FILLS[i].second)});
-    // The image is mapped at `base`; each entry's bytes are read.
-    for (const Replacement& r : replacements) {
-        if (std::memcmp(reinterpret_cast<const void*>(base + r.f->rva), r.f->entry.ptr, r.f->entry.len) != 0)
-            return std::string(r.name) + " at title+" + hex(r.f->rva) +
-                   " is not the code the table names (mips): the layer serves mip levels only under handles, through "
-                   "their replacements";
-    }
-    struct Site {
+    for (size_t i = 0; i < 8; i++) replacements.push_back({FILLS[i].first, &m->fills[i].function, FILLS[i].second});
+    constexpr const char* WHY =
+        " is not the code the table names (mips): the layer serves mip levels only under handles, through their "
+        "replacements";
+    if (const place::Function* f = place::other_code(base, replacements))
+        return place::at_text(f->name, f->title->rva) + WHY;
+    const struct {
         const char* name;
         const vicious_game_mips_call_site* site;
-        uintptr_t hook;
+        place::Hook hook;
+    } sites[] = {
+        {"the colour ramp's call of tex_cpu_address_of_q", &m->ramp_address, &ramp_address},
+        {"the colour ramp's call of tex_xg_layout_create_q", &m->ramp_layout, &ramp_layout},
     };
-    const Site sites[2] = {
-        {"tex_cpu_address_of_q", &m->ramp_address, hook(&ramp_address)},
-        {"tex_xg_layout_create_q", &m->ramp_layout, hook(&ramp_layout)},
-    };
-    for (const Site& s : sites) {
-        if (std::memcmp(reinterpret_cast<const void*>(base + s.site->rva), s.site->bytes, 5) != 0)
-            return std::string("the colour ramp's call of ") + s.name + " at title+" + hex(s.site->rva) +
-                   " is not the code the table names (mips): the layer serves mip levels only under handles, "
-                   "through their replacements";
+    for (const auto& s : sites)
+        if (!place::same(base + s.site->rva, s.site->bytes)) return place::at_text(s.name, s.site->rva) + WHY;
+    AT.m = m;
+    AT.base = base;
+    for (const auto& s : sites) {
+        const std::string call = place::at_text(s.name, s.site->rva);
+        if (const std::string error = place::call(base, *s.site, s.hook); !error.empty())
+            return call + " not changed after it was compared: " + error;
+        hle::log(Level::Debug, TARGET, "hook: " + call + " calls the layer (mips)");
     }
-    if (!AT_SET.load(std::memory_order_acquire)) {
-        AT.m = m;
-        AT.base = base;
-        AT_SET.store(true, std::memory_order_release);
-    }
-    // VICIOUS_KEPT_ORDER (off: nothing): the mip slot pointer by this table,
-    // and the hook table's for the same image hash, which must agree.
-    size_t hook_rows = 0;
-    const vicious_game_hooks_hooks* hooks = vicious_game_hooks_table(&hook_rows);
-    const vicious_game_hooks_mip_counts* counts = nullptr;
-    for (size_t i = 0; i < hook_rows; i++) {
-        if (equal_ci(hooks[i].blake3, blake3_hex)) {
-            if (hooks[i].mip_counts.some) counts = &hooks[i].mip_counts.value;
-            break;
-        }
-    }
-    vicious_gpu_mips_order_signals(base, m->globals.slots, counts ? 1 : 0, counts ? counts->slots : 0,
-                                   counts ? counts->starved : 0, counts ? counts->pressure : 0);
-    for (const Site& s : sites) {
-        // A direct call of this exact image, compared above; the hook has the
-        // called function's signature; no title code runs yet.
-        uintptr_t value = 0;
-        if (const int32_t code = vicious_loader_call_site(base + s.site->rva, s.site->bytes, s.hook, &value);
-            code != 0)
-            return std::string("the colour ramp's call of ") + s.name + " at title+" + hex(s.site->rva) +
-                   " not changed after it was compared: " + hle::detour_error_text(code, value);
-        hle::log(Level::Debug, TARGET,
-                 std::string("hook: the colour ramp's call of ") + s.name + " at title+" + hex(s.site->rva) +
-                     " calls the layer (mips)");
-    }
-    for (const Replacement& r : replacements) {
-        // The table is for this exact image (its hash), mapped at `base`, its
-        // entries compared above, and no title code runs yet.
-        uintptr_t value = 0;
-        if (const int32_t code =
-                vicious_loader_replace(base + r.f->rva, r.f->entry.ptr, r.f->entry.len, r.hook, &value);
-            code != 0) {
-            // With some replaced and not all, a handle would reach title code
-            // that takes it for an address.
-            return std::string(r.name) + " at title+" + hex(r.f->rva) + " not replaced after its entry was compared: " +
-                   hle::detour_error_text(code, value) + "; mip streaming would be half replaced";
-        }
-        hle::log(Level::Debug, TARGET,
-                 std::string("hook: ") + r.name + " at title+" + hex(r.f->rva) + " replaced (mips)");
-    }
-    return std::nullopt;
+    // With some replaced and not all, a handle would reach title code that
+    // takes it for an address.
+    if (const std::string error = place::replace_all(base, replacements, TARGET, "mips"); !error.empty())
+        return error + "; mip streaming would be half replaced";
+    return {};
 }
 
 }  // namespace vicious::app::mips
-
-// The install for the run (cpp\app\run.cpp): null when done,
-// else the error's text (`*len` bytes, kept for the process).
-extern "C" const char* vicious_app_mips_install(const char* blake3_hex, size_t hex_len, size_t base, size_t* len) {
-    static std::string error;
-    std::optional<std::string> e = vicious::app::mips::install(std::string_view(blake3_hex, hex_len), base);
-    if (!e) {
-        *len = 0;
-        return nullptr;
-    }
-    error = std::move(*e);
-    *len = error.size();
-    return error.data();
-}

@@ -15,13 +15,10 @@
 // frame, so a turn into a dark corner is not black at once).
 //
 // Once a frame, right after the first of the reflection's lighting draws, a
-// pass over the light target adds the reflection's albedo times that mean
-// times a level: what the room's own surfaces get, as one value. Where
+// pass over the light target adds the reflection's albedo times that mean:
+// what the room's own surfaces get, as one value. Where
 // nothing was drawn into the reflection the albedo is clear and nothing is
 // added. No program of the title is changed.
-//
-// VICIOUS_MIRROR_LIGHT (on; =0 off); VICIOUS_MIRROR_LIGHT_LEVEL=<share>
-// scales what is added (default 1).
 #include "gpu/draw/draw.h"
 
 #include <d3dcompiler.h>
@@ -49,33 +46,6 @@ namespace {
 using resource::Com;
 
 const Object* title_object(size_t p) { return reinterpret_cast<const Object*>(p); }
-
-bool light_on() {
-    static const bool on = [] {
-        const bool yes = env("VICIOUS_MIRROR_LIGHT") != "0";
-        logf(Level::Info, TARGET,
-             "mirror: the room's light is added to the mirror's reflection after its first lighting draw a frame "
-             "(VICIOUS_MIRROR_LIGHT) on={}",
-             yes);
-        return yes;
-    }();
-    return on;
-}
-
-float light_level() {
-    static const float level = [] {
-        const std::string v = env("VICIOUS_MIRROR_LIGHT_LEVEL");
-        float out = 1.0f;
-        try {
-            if (!v.empty()) out = std::stof(v);
-        } catch (...) {
-            out = 1.0f;
-        }
-        if (!(out >= 0.0f && out < 1000.0f)) out = 1.0f;
-        return out;
-    }();
-    return level;
-}
 
 // The cells: 64x36 means of the light surfaces send out, then (at CELLS) the
 // slow mean.
@@ -119,8 +89,8 @@ void mean() {
 )hlsl";
 
 constexpr const char* LIGHT_SOURCE = R"hlsl(
-#define RS "RootConstants(num32BitConstants=4, b0), DescriptorTable(SRV(t0)), UAV(u1)"
-cbuffer C : register(b0) { float level; float sx; float sy; float pad; };
+#define RS "RootConstants(num32BitConstants=2, b0), DescriptorTable(SRV(t0)), UAV(u1)"
+cbuffer C : register(b0) { float sx; float sy; };
 Texture2D<float4> albedo : register(t0);
 RWStructuredBuffer<float4> cells : register(u1);
 [RootSignature(RS)]
@@ -132,7 +102,7 @@ float4 vs(uint id : SV_VertexID) : SV_Position {
 float4 ps(float4 pos : SV_Position) : SV_Target0 {
     float3 a = albedo.Load(int3(int2(pos.xy * float2(sx, sy)), 0)).rgb;
     float3 light = max(cells[64 * 36].rgb, 0.0);
-    return float4(a * light * level, 0.0);
+    return float4(a * light, 0.0);
 }
 )hlsl";
 
@@ -272,7 +242,6 @@ uint32_t target_format(const descriptor::RtvRecord& v, size_t resource) {
 // After a draw of the reflection's G-buffer (the albedo noted) or of its
 // lighting (the room's light added, the first time a frame).
 void State::mirror_after_draw(const HostList& list) {
-    if (!light_on()) return;
     if (mirror_role == pipeline::MIRROR_GBUFFER) {
         if (!targets.empty() && targets[0] != 0 && !target_views.empty()) {
             const uint32_t format = target_format(target_views[0], targets[0]);
@@ -374,7 +343,7 @@ void State::mirror_after_draw(const HostList& list) {
     const D3D12_RESOURCE_DESC size = albedo->GetDesc();
     const D3D12_VIEWPORT& v = viewports[0];
     const float w = std::max(v.Width, 1.0f), h = std::max(v.Height, 1.0f);
-    const float words[4] = {light_level(), float(size.Width) / w, float(size.Height) / h, 0.0f};
+    const float words[2] = {float(size.Width) / w, float(size.Height) / h};
     list.keep(albedo);
     ID3D12GraphicsCommandList* l = list.list;
     // The albedo was drawn earlier in the frame and the lighting draw just
@@ -383,7 +352,7 @@ void State::mirror_after_draw(const HostList& list) {
     uav_barrier(l, g->cells.get());
     l->SetGraphicsRootSignature(g->light_root.get());
     l->SetPipelineState(pso.get());
-    l->SetGraphicsRoot32BitConstants(0, 4, words, 0);
+    l->SetGraphicsRoot32BitConstants(0, 2, words, 0);
     l->SetGraphicsRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{heap->gpu_handle(*slot)});
     l->SetGraphicsRootUnorderedAccessView(2, g->cells->GetGPUVirtualAddress());
     l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -398,16 +367,15 @@ void State::mirror_after_draw(const HostList& list) {
         const uint64_t aw = size.Width;
         const uint32_t ah = size.Height;
         logf(Level::Info, TARGET,
-             "mirror: the room's light added to the mirror's reflection (VICIOUS_MIRROR_LIGHT) level={} view={}x{} "
+             "mirror: the room's light added to the mirror's reflection view={}x{} "
              "albedo={}x{} format={}",
-             light_level(), w, h, aw, ah, albedo_format);
+             w, h, aw, ah, albedo_format);
     }
 }
 
 // After the title's program that keeps the light visible surfaces send out:
 // that light kept in the cells and folded into the slow mean.
 void State::radiance_after_dispatch(const HostList& list, const HostPipeline& p) {
-    if (!light_on()) return;
     // Its image: the unordered view at dword 16 of the table of root
     // parameter 1.
     constexpr uint8_t SLOT = 1;
@@ -479,3 +447,5 @@ void State::radiance_after_dispatch(const HostList& list, const HostPipeline& p)
 }
 
 }  // namespace vicious::gpu::draw
+
+extern "C" void vicious_gpu_draw_mirror_programs(void) { vicious::gpu::draw::gear(); }

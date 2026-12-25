@@ -61,6 +61,20 @@ inline std::optional<ScratchView> list_scratch_view(const HostList& list, uint64
     return ScratchView{static_cast<ID3D12Resource*>(out.buffer), out.offset, out.gpu, out.data};
 }
 
+// A constant view is this many bytes long for one that shows `n`.
+constexpr uint64_t round_256(uint64_t n) { return (n + 255) / 256 * 256; }
+
+// Room in the list's scratch memory for a constant view of `size` bytes, for
+// the caller to fill. The view reads whole 256s: what lies behind the bytes is
+// zeros, as the console reads past a view's end, not what an older list left.
+inline std::optional<ScratchView> list_constant_view(const HostList& list, uint64_t size) {
+    const uint64_t room = round_256(size);
+    auto to = list_scratch_view(list, room);
+    // (Write-combined memory: stored, never read.)
+    if (to && room != size) std::memset(to->data + size, 0, size_t(room - size));
+    return to;
+}
+
 // `HostList::refresh_key`: the list and the count of its refreshes emptied.
 inline std::pair<uint64_t, uint64_t> list_refresh_key(const HostList& list) {
     uint64_t k[4] = {};
@@ -103,9 +117,11 @@ inline bool list_uses(const HostList& list, size_t resource, resource::HostTextu
 // `HostList::texture_writes`: the list's count of texture writes.
 inline uint64_t list_texture_writes(const HostList& list) { return vicious_gpu_hostlist_texture_writes(list.host); }
 
-// `HostList::used_pipeline`: the list drew with the pipeline `name`.
-inline void list_used_pipeline(const HostList& list, std::string_view name) {
-    vicious_gpu_hostlist_used_pipeline(list.host, reinterpret_cast<const uint8_t*>(name.data()), name.size());
+// `HostList::drew_with`: the list draws with the pipeline `name`, which it
+// holds with its root signature until it has run.
+inline void list_drew_with(const HostList& list, std::string_view name, ID3D12PipelineState* pso,
+                           ID3D12RootSignature* root) {
+    vicious_gpu_hostlist_drew_with(list.host, name.data(), name.size(), pso, root);
 }
 
 // `HostList::pass_state_left`: a pass of the layer's set its own state on the
@@ -173,43 +189,31 @@ inline std::optional<uint64_t> list_card_constants(const HostList& list, mirror:
 // `Shadow::refresh`: `len` bytes at `address` brought up to date when the
 // list is submitted, the copy held until the list is reset.
 inline void shadow_refresh(const HostList& list, mirror::Shadow* s, uint64_t address, uint64_t len, mirror::Ask ask) {
-    const void* arc = mirror::shadow_arc(s);
-    vicious_gpu_shadow_refresh(s, arc, list.host, address, len, uint32_t(ask.who), ask.declared);
-    mirror::shadow_arc_drop(arc);
+    vicious_gpu_shadow_refresh(s, list.host, address, len, uint32_t(ask.who), ask.declared);
 }
 
 // `Shadow::refresh_exact`: exactly `len` bytes, copied whole (rootsize).
 inline void shadow_refresh_exact(const HostList& list, mirror::Shadow* s, uint64_t address, uint64_t len,
                                  mirror::Ask ask) {
-    const void* arc = mirror::shadow_arc(s);
-    vicious_gpu_shadow_refresh_exact(s, arc, list.host, address, len, uint32_t(ask.who), ask.declared);
-    mirror::shadow_arc_drop(arc);
+    vicious_gpu_shadow_refresh_exact(s, list.host, address, len, uint32_t(ask.who), ask.declared);
 }
 
 // `Shadow::used_by`: a use of the copy the list holds and brings up to date.
 inline void shadow_used_by(const HostList& list, mirror::Shadow* s, uint64_t address, uint64_t len, mirror::Ask ask) {
-    const void* arc = mirror::shadow_arc(s);
-    vicious_gpu_shadow_used_by(s, arc, list.host, address, len, uint32_t(ask.who), ask.declared);
-    mirror::shadow_arc_drop(arc);
+    vicious_gpu_shadow_used_by(s, list.host, address, len, uint32_t(ask.who));
 }
 
 // `Shadow::owned_use`: a use of the layer's card buffer; false if it is not
 // one.
 inline bool shadow_owned_use(const HostList& list, mirror::Shadow* s, uint64_t address, uint64_t asked,
                              mirror::Ask ask) {
-    const void* arc = mirror::shadow_arc(s);
-    const bool used = vicious_gpu_shadow_owned_use(s, arc, list.host, address, asked, uint32_t(ask.who), ask.declared) != 0;
-    mirror::shadow_arc_drop(arc);
-    return used;
+    return vicious_gpu_shadow_owned_use(s, list.host, address, asked, uint32_t(ask.who), ask.declared) != 0;
 }
 
 // Diagnostics, `Shadow::refresh_asked`: a refresh of those bytes would push
 // nothing now.
 inline bool shadow_refresh_asked(const HostList& list, mirror::Shadow* s, uint64_t address, uint64_t len) {
-    const void* arc = mirror::shadow_arc(s);
-    const bool asked = vicious_gpu_shadow_refresh_asked(s, arc, list.host, address, len) != 0;
-    mirror::shadow_arc_drop(arc);
-    return asked;
+    return vicious_gpu_shadow_refresh_asked(s, list.host, address, len) != 0;
 }
 
 // `Ask::sized` and `Ask::sizeless` of askwhy.
@@ -240,9 +244,7 @@ inline void list_keep_object(const HostList& list, IUnknown* object) {
 // What the list's draws store through a root view at `address` (`len`
 // bytes) is copied back into title memory when the list has run.
 inline void shadow_gpu_writes(const HostList& list, mirror::Shadow* s, uint64_t address, uint64_t len) {
-    const void* arc = mirror::shadow_arc(s);
-    vicious_gpu_shadow_gpu_writes(s, arc, list.host, address, len);
-    mirror::shadow_arc_drop(arc);
+    vicious_gpu_shadow_gpu_writes(s, list.host, address, len);
 }
 
 // The marks of the card's time (cardzones): the work recorded into

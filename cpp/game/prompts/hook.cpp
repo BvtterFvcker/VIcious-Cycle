@@ -7,6 +7,11 @@
 // the icon movie, a redrawn copy is kept. A movie that later loads the icon
 // movie by name gets the copy's address; one that asks while the copy is
 // still being drawn gets the original. Nothing else of a request changes.
+//
+// A button has one picture in that movie, and its key can be another at a
+// moment of its own (facing someone, the phone): the title looks an icon's
+// class up by name when it puts one on the screen, and gets the class of the
+// spare picture then (class_asked, prompts.h kSpares).
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
@@ -15,6 +20,7 @@
 #include <string>
 
 #include "bridge/game.h"
+#include "bridge/loader.h"
 #include "core/log.h"
 #include "game/prompts/prompts.h"
 
@@ -57,18 +63,23 @@ struct Title {
 };
 
 std::atomic<const Title*> g_title{nullptr};
-// What the icon movie is redrawn as, -1 until the hook is placed (key caps).
-std::atomic<int32_t> g_style{-1};
+// What the icon movie is redrawn as.
+std::atomic<Style> g_style{Style::KeyCaps};
 // Whether the redrawn movie is served (the key icons setting); on until
 // said otherwise.
 std::atomic<bool> g_icons{true};
 // Whether a movie has been answered with a copy yet, so the first is logged.
 std::atomic<bool> g_served{false};
 
-std::atomic<const std::array<uint8_t, 26>*> g_printed{nullptr};
 std::atomic<const Bound*> g_bound{nullptr};
 
-Style style() { return g_style.load(std::memory_order_relaxed) == int32_t(Style::PlayStation) ? Style::PlayStation : Style::KeyCaps; }
+// The class lookup's hook was asked for; the moment now; the spare pictures
+// drawn, and those of a movie the title loaded.
+std::atomic<bool> g_moments{false};
+std::atomic<int32_t> g_moment{VICIOUS_GAME_PROMPTS_NONE};
+std::atomic<uint32_t> g_spares_drawn{0}, g_spares{0};
+
+Style style() { return g_style.load(std::memory_order_relaxed); }
 
 // Warnings logged once each, however often their cause comes back.
 enum class Warning : uint8_t { Unreadable, NothingDrawn, TooManyMovies };
@@ -257,19 +268,21 @@ std::optional<std::span<const uint8_t>> redrawn(std::vector<uint8_t> original) {
         return fonts->glyph(c);
     };
     const Style how = style();
-    auto result = redraw(how, original, glyph);
+    uint32_t spares = 0;
+    auto result = redraw(how, original, glyph, g_moments.load(std::memory_order_acquire) ? &spares : nullptr);
     Warning warning;
     if (result.value) {
         std::unique_lock lock(g_lock);
         if (auto before = drawn_before(kept(), original)) return before;
         auto* leaked = new std::vector<uint8_t>(std::move(*result.value));
         const std::span<const uint8_t> copy(*leaked);
+        g_spares_drawn.store(spares, std::memory_order_relaxed);
         kept().drawn.push_back({std::move(original), copy});
         lock.unlock();
         log(3, "hook",
             std::string(how == Style::KeyCaps ? "prompts: key caps drawn into the icon movie"
                                               : "prompts: PlayStation symbols drawn into the icon movie") +
-                " bytes=" + std::to_string(copy.size()));
+                " bytes=" + std::to_string(copy.size()) + " moments=" + std::to_string(spares));
         return copy;
     }
     switch (result.refusal) {
@@ -316,6 +329,7 @@ void serve(const Title& title, uintptr_t* out, uintptr_t name, const InMemory& m
     // The title's own string assignment on the answer, as its function has
     // just assigned it; the text is copied.
     title.assign_string(out, text.c_str());
+    g_spares.store(g_spares_drawn.load(std::memory_order_relaxed), std::memory_order_release);
     if (!g_served.exchange(true, std::memory_order_relaxed))
         log(3, "hook",
             style() == Style::KeyCaps ? "prompts: the title loads the icon movie with key caps"
@@ -346,15 +360,19 @@ void movie_address(void* self, uintptr_t* out, const Location* location) noexcep
     }
 }
 
-}  // namespace
-
-bool use_printed_letters(const std::array<uint8_t, 26>& printed) {
-    auto* given = new std::array<uint8_t, 26>(printed);
-    const std::array<uint8_t, 26>* none = nullptr;
-    if (g_printed.compare_exchange_strong(none, given)) return true;
-    delete given;
-    return false;
+// Before the title looks a class up by name (its bytes in r9, their number the
+// fifth argument, past the return address and the four registers' room).
+void class_asked(vicious_loader_regs_t* regs) noexcept {
+    const uint32_t spares = g_spares.load(std::memory_order_acquire);
+    if (spares == 0 || !g_icons.load(std::memory_order_relaxed) || regs->r9 == 0) return;
+    const uint32_t len = uint32_t((&regs->ret)[5]);
+    if (len == 0 || len > 256) return;
+    const std::string_view name(reinterpret_cast<const char*>(regs->r9), len);
+    if (const char* instead = class_instead(name, g_moment.load(std::memory_order_relaxed), spares))
+        regs->r9 = reinterpret_cast<uintptr_t>(instead);
 }
+
+}  // namespace
 
 bool use_bound_keys(Bound keys) {
     auto* given = new Bound(std::move(keys));
@@ -364,7 +382,6 @@ bool use_bound_keys(Bound keys) {
     return false;
 }
 
-const std::array<uint8_t, 26>* printed_letters() { return g_printed.load(std::memory_order_acquire); }
 const Bound* bound_keys() { return g_bound.load(std::memory_order_acquire); }
 
 void log(int32_t level, std::string_view target, const std::string& line) {
@@ -377,16 +394,13 @@ using namespace vicious::game::prompts;
 
 extern "C" {
 
-int32_t vicious_game_prompts_place(uintptr_t build_address, uintptr_t assign_string, int32_t how) {
+int32_t vicious_game_prompts_place(uintptr_t build_address, uintptr_t assign_string) {
     auto* title = new Title{reinterpret_cast<BuildAddress>(build_address), reinterpret_cast<AssignString>(assign_string)};
     const Title* none = nullptr;
     if (!g_title.compare_exchange_strong(none, title)) {
         delete title;
         return 0;
     }
-    // The Button icons setting may have picked the symbols already: they stay.
-    int32_t unset = -1;
-    g_style.compare_exchange_strong(unset, how == int32_t(Style::PlayStation) ? how : int32_t(Style::KeyCaps));
     return 1;
 }
 
@@ -400,17 +414,24 @@ int32_t vicious_game_prompts_playstation(void) { return style() == Style::PlaySt
 // movie drawn before keeps its symbols (drawn copies are kept), so a change
 // shows at the next start.
 void vicious_game_prompts_set_style(int32_t how) {
-    g_style.store(how == int32_t(Style::PlayStation) ? how : int32_t(Style::KeyCaps), std::memory_order_relaxed);
+    g_style.store(how == int32_t(Style::PlayStation) ? Style::PlayStation : Style::KeyCaps, std::memory_order_relaxed);
 }
 
-int32_t vicious_game_prompts_use_bound_keys(const vicious_game_prompts_bound* rows, size_t count) {
+void vicious_game_prompts_use_bound_keys(const vicious_game_prompts_bound* rows, size_t count) {
     Bound keys;
     keys.reserve(count);
     for (size_t i = 0; i < count; ++i) {
-        if (rows[i].control > uint8_t(Control::RightStickRight)) continue;
+        if (rows[i].control > uint8_t(Control::PhoneBack)) continue;
         keys.emplace_back(Control(rows[i].control), std::vector<uint8_t>(rows[i].keys, rows[i].keys + rows[i].count));
     }
-    return use_bound_keys(std::move(keys)) ? 1 : 0;
+    use_bound_keys(std::move(keys));
+}
+
+void vicious_game_prompts_moment(int32_t moment) { g_moment.store(moment, std::memory_order_relaxed); }
+
+uintptr_t vicious_game_prompts_class_hook(void) {
+    g_moments.store(true, std::memory_order_release);
+    return reinterpret_cast<uintptr_t>(&class_asked);
 }
 
 }  // extern "C"

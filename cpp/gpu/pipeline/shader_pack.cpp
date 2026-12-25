@@ -1,4 +1,4 @@
-// The translated shaders packed in one file (step 8.10).
+// The translated shaders packed in one file.
 //
 // A package carries its translated shaders as `shaders.pack` in the cache's
 // shader folder in place of some 24,000 files in 256 folders: one file to

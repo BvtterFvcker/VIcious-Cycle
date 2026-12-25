@@ -9,7 +9,7 @@
 // flush at once (log_flush; the C runtime's exit and the crash report call
 // it).
 //
-// Filter with VICIOUS_LOG (falls back to RUST_LOG), as before:
+// Filter with VICIOUS_LOG:
 // `VICIOUS_LOG=vicious_loader=trace,info`: comma-separated directives, each
 // `target=level`, `level` or `target`; the longest target that begins the
 // line's target decides, a bare level decides the rest. Without it: info,
@@ -55,8 +55,6 @@ bool log_on(Area area, int32_t level, std::string_view target);
 void log_line(Area area, int32_t level, std::string_view target, std::string_view text);
 // Every line taken so far written out before this returns.
 void log_flush();
-// The most verbose level any target is logged at (1-5, 0 none).
-int32_t log_most();
 // The filter read and the writer started (the program's start; the first
 // line does it otherwise). Its exit function then runs after every later
 // one.

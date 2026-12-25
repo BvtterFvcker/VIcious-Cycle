@@ -18,8 +18,6 @@
 // It also keeps the layer's end-of-run summaries (`stall_on_exit`), run once
 // at the C runtime's exit or by the runtime's own summary.
 
-// (structures aligned to a cache line each: the padding is the point)
-#pragma warning(disable : 4324)
 #include "gpu/commands/stall.h"
 
 #include <windows.h>
@@ -372,7 +370,7 @@ void say(std::string_view why) {
 }
 
 // The stall report's lines and then the stacks, even if a stall printed
-// them once before (for a bound that ends the run, VICIOUS_CARD_WAIT).
+// them once before (for a wait for the card past its bound, cardwait.cpp).
 void stacks_now(std::string_view why) {
     say(why);
     if (!STACKS_READY.load(std::memory_order_acquire)) {
@@ -429,8 +427,6 @@ void stall_on_exit(void (*f)()) {
     e.plain = f;
     add_exit(e);
 }
-
-uint64_t stall_now_ms() { return now_ms(); }
 
 std::optional<std::string> stall_noted(uint32_t thread) {
     for (size_t i = 0; i < taken(); i++) {

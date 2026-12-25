@@ -28,7 +28,6 @@
 #include <optional>
 #include <vector>
 
-#include "shader/emit/env.h"
 #include "shader/emit/lower.h"
 
 namespace vicious::shader::emit {
@@ -43,10 +42,9 @@ namespace {
 constexpr uint32_t SKIP_TRIANGLES = 0x100;
 constexpr uint32_t SKIP_PROCEDURAL_PRIMITIVES = 0x200;
 
-// A site's ray flags as the query is made with them (VICIOUS_RAY_TRIANGLES_ONLY).
+// A site's ray flags as the query is made with them.
 uint32_t query_flags(uint32_t flags) {
-    if (ray_triangles_only_on() && (flags & SKIP_TRIANGLES) == 0) return flags | SKIP_PROCEDURAL_PRIMITIVES;
-    return flags;
+    return (flags & SKIP_TRIANGLES) == 0 ? flags | SKIP_PROCEDURAL_PRIMITIVES : flags;
 }
 
 // What ray_query gives.
@@ -106,12 +104,11 @@ V ray_valid(Lower& l, V tmin, V tmax, const std::array<V, 3>& origin, const std:
 }
 
 // The ray `r` as it is traced (in l.cur), its validity asked of the title's
-// own values first: with VICIOUS_RAY_TMIN_ZERO its t min at least +0. A
+// own values first: its t min at least +0. A
 // negative or denormal t min makes the ray invalid on the host, where the
 // console traces it from 0. Decided on the bits, so a host that flushes
 // denormals in compares does the same.
 Ray traced_ray(Lower& l, const Ray& r) {
-    if (!ray_tmin_zero_on()) return r;
     const size_t c = l.cur;
     // (the t min's dword as the ray's registers hold it)
     const V bits = r.ray[6];
@@ -225,24 +222,20 @@ Traced ray_query(Lower& l, const ir::Inst& inst, Synthetic s, const sites::Site&
     // (COMMITTED_TRIANGLE_HIT)
     const V one = l.s.m.i32(1);
     const V hit = l.s.m.cmp(done, pred::EQ, status, one);
-    // (CommittedRayT, with the guards read only on a hit as every committed
-    // getter: ray_committed; a miss's t is 0.0, which no use reads)
+    // (CommittedRayT, read only on a hit as every committed getter:
+    // ray_committed; a miss's t is 0.0, which no use reads)
     size_t end = done;
     std::optional<V> t;
     if (site.needs_t()) {
-        if (ray_query_guards_on()) {
-            const size_t read = l.s.m.new_block();
-            const size_t after = l.s.m.new_block();
-            l.s.m.terminate(done, Term::cond_br(hit, read, after));
-            const V got = l.s.op(read, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, {rq});
-            l.s.m.terminate(read, Term::br(after));
-            const V phi_got = l.s.m.phi(after, f32t);
-            l.s.m.set_phi(phi_got, {{got, read}, {no_t, done}});
-            end = after;
-            t = phi_got;
-        } else {
-            t = l.s.op(done, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, {rq});
-        }
+        const size_t read = l.s.m.new_block();
+        const size_t after = l.s.m.new_block();
+        l.s.m.terminate(done, Term::cond_br(hit, read, after));
+        const V got = l.s.op(read, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, {rq});
+        l.s.m.terminate(read, Term::br(after));
+        const V phi_got = l.s.m.phi(after, f32t);
+        l.s.m.set_phi(phi_got, {{got, read}, {no_t, done}});
+        end = after;
+        t = phi_got;
     }
     l.s.m.terminate(end, Term::br(join));
     l.cur = join;
@@ -390,16 +383,12 @@ void ray_candidate(Lower& l, const ir::Inst& inst, size_t b, size_t i, Synthetic
     const V rq = open_query(l, s).rq;
     const Ty i1 = l.s.t.i1, f32t = l.s.t.f32;
     const auto guard = l.guard(b, i);
-    // With the guards only where this lane's Proceed gave a candidate: the
+    // Only where this lane's Proceed gave a candidate: the
     // branch into the body keeps EXEC, so finished lanes (and lanes that never
     // traced) run it too, and a candidate getter there reads the instance
     // through an undefined node pointer.
-    std::optional<V> only = guard;
-    if (ray_query_guards_on()) {
-        const V more = proceeded(l, inst, s);
-        only = guard ? l.s.m.bin(l.cur, Bin::And, *guard, more) : more;
-    }
-    const auto gate = l.begin_guarded(only);
+    const V more = proceeded(l, inst, s);
+    const auto gate = l.begin_guarded(guard ? l.s.m.bin(l.cur, Bin::And, *guard, more) : more);
     const size_t c = l.cur;
     const V zero = l.s.m.i32(0);
     const V t = l.s.op(c, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 199, {rq});
@@ -451,9 +440,8 @@ void ray_commit(Lower& l, const ir::Inst& inst, size_t b, size_t i, Synthetic s,
     const uint8_t p = body.commit.kind == sites::Commit::Eq ? pred::EQ : pred::NE;
     const V want = l.s.m.i32(body.commit.value);
     V yes = l.s.m.cmp(c, p, d, want);
-    // (with the guards not in lanes whose query had no candidate: they ran
-    // the body too)
-    if (ray_query_guards_on()) yes = l.s.m.bin(c, Bin::And, proceeded(l, inst, s), yes);
+    // (not in lanes whose query had no candidate: they ran the body too)
+    yes = l.s.m.bin(c, Bin::And, proceeded(l, inst, s), yes);
     if (guard) yes = l.s.m.bin(c, Bin::And, *guard, yes);
     const size_t commit = l.s.m.new_block();
     const size_t join = l.s.m.new_block();
@@ -521,12 +509,12 @@ void ray_committed(Lower& l, const ir::Inst& inst, size_t b, size_t i, Synthetic
     // (COMMITTED_TRIANGLE_HIT)
     const V one = l.s.m.i32(1);
     const V hit0 = l.s.m.cmp(d, pred::EQ, status, one);
-    // With the guards the committed hit's getters only where the query
+    // The committed hit's getters only where the query
     // committed a hit: on a miss the committed instance and triangle are
     // undefined, and the instance getters read the instance's node through a
     // pointer that names nothing (a card fault where that address is
     // unmapped). A miss takes the miss values below.
-    const auto on_hit = l.begin_guarded(ray_query_guards_on() ? std::optional<V>(hit0) : std::nullopt);
+    const auto on_hit = l.begin_guarded(hit0);
     const size_t h = l.cur;
     const V t0 = l.s.op(h, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, {q.rq});
     const V front0 = l.s.op(h, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1, 192, {q.rq});

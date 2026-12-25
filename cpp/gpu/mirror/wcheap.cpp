@@ -625,17 +625,6 @@ ObjectRef lock_object_any(const vicious_gpu_wcheap_lock& lock) {
     return object;
 }
 
-// The open write locks are kept even: a read lock's close takes none off, a
-// close with no resource takes its own off, and an object that left the class
-// with a write lock open has it closed. VICIOUS_WC_LOCK_BALANCE=0: as before.
-bool lock_balance() {
-    static const bool on = [] {
-        const std::string v = env("VICIOUS_WC_LOCK_BALANCE");
-        return v.empty() || v[0] != '0';
-    }();
-    return on;
-}
-
 #ifdef VICIOUS_DIAGNOSTICS
 // The lines of the buffers the GPU writes.
 void report_taken(double frames, const std::array<uint64_t, counts::N>& w) {
@@ -1003,27 +992,22 @@ void wcheap_unlocking(const vicious_gpu_wcheap_lock& lock) {
         }
     // A read lock opens no entry (wcheap_locked): its close must not take one
     // off a write lock open at the same pointer.
-    const bool balance = lock_balance();
-    if (balance && lock.mode == 1) return;
+    if (lock.mode == 1) return;
     // A buffer object of bufobj: the whole object goes up from title memory,
     // whether the lock's opening was seen or not; before its first use nothing
     // does.
-    if (lock.mode != 1) {
-        if (ObjectRef object = lock_object(lock)) {
-            vicious_gpu_bufobj_lock_closing(object.get());
-            bool sent = shadow_object_written(object);
-            vicious_gpu_bufobj_closed(object.get(), sent ? 0 : 1);
-            return;
-        }
-        // One that left the class while this write lock was open: the lock is
-        // closed on it, so it is not seen open from then on.
-        if (balance)
-            if (ObjectRef left = lock_object_any(lock); left && left.lock_open()) {
-                vicious_gpu_bufobj_lock_closing(left.get());
-                return;
-            }
+    if (ObjectRef object = lock_object(lock)) {
+        vicious_gpu_bufobj_lock_closing(object.get());
+        bool sent = shadow_object_written(object);
+        vicious_gpu_bufobj_closed(object.get(), sent ? 0 : 1);
+        return;
     }
-    if (!balance && !lock.has_resource) return;
+    // One that left the class while this write lock was open: the lock is
+    // closed on it, so it is not seen open from then on.
+    if (ObjectRef left = lock_object_any(lock); left && left.lock_open()) {
+        vicious_gpu_bufobj_lock_closing(left.get());
+        return;
+    }
     if (!regions_meets_wc_heap(lock.ptr, lock.size)) return;
     // (taken off before the resource is asked for: wcheap_locked notes a lock
     // open with no resource too)

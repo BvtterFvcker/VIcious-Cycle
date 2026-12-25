@@ -14,6 +14,7 @@
 #include <cstring>
 #include <deque>
 #include <format>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <system_error>
@@ -74,12 +75,24 @@ struct QueueDescX {
     uint32_t queue = 0;
 };
 
+// Whether a fence has stood at a value since a wait for it was made: it may be
+// set back before the queue is looked at again. Lives no longer than its fence.
+struct Watch {
+    const void* fence;
+    std::atomic<bool> met{false};
+    Watch(const void* f, uint64_t value) : fence(f) { vicious_gpu_fence_watch(f, value, &met); }
+    Watch(const Watch&) = delete;
+    Watch& operator=(const Watch&) = delete;
+    ~Watch() { vicious_gpu_fence_unwatch(fence, &met); }
+};
+
 // One thing a waiting queue holds back.
 // The queue waits for the fence (its address) to reach the value.
 struct HeldWait {
     size_t fence;
     uint64_t value;
     FenceRef keep;
+    std::unique_ptr<Watch> watch;  // (let go before `keep`)
 };
 // A list of the next submission waits for a memory value.
 struct HeldValue {
@@ -112,6 +125,12 @@ struct Queue {
     // reached, in order; it runs when the fence gets there.
     std::mutex held_lock;
     std::deque<Held> held;
+    // Per host queue, what the next submission goes behind: a wait that was
+    // passed on the card, its signal still behind work in the air, when no
+    // submission stood behind it yet (HeldRun::after of the one to come).
+    std::array<uint64_t, 2> behind{};
+    // Taken by that submission, `held_lock` held.
+    std::array<uint64_t, 2> take_behind() { return std::exchange(behind, {}); }
 };
 static_assert(offsetof(Queue, kind) == 0x10);
 
@@ -141,57 +160,6 @@ std::vector<size_t> WAITING;
 // its copy of WAITING (release).
 std::mutex RELEASING;
 
-// Since the last frame-rate line: microseconds spent waiting to take
-// RELEASING, by Releaser.
-std::atomic<uint64_t> RELEASE_WAITED[5];
-
-// VICIOUS_RENDER_LOCKS=report (read once).
-bool renderlocks_on() {
-    static const bool on = vicious_gpu_renderlocks_on() != 0;
-    return on;
-}
-
-// RELEASING, taken for `by`, its wait counted.
-std::unique_lock<std::mutex> releasing(Releaser by) {
-    const size_t at = size_t(by);
-    // VICIOUS_RENDER_LOCKS=report: try-lock first, a contended take timed.
-    if (renderlocks_on()) {
-        vicious_gpu_renderlocks_release_take(at);
-        std::unique_lock one(RELEASING, std::try_to_lock);
-        if (!one.owns_lock()) {
-            const uint64_t began = vicious_gpu_renderlocks_now_ns();
-            one.lock();
-            RELEASE_WAITED[at].fetch_add(vicious_gpu_renderlocks_release_waited(at, began), RELAXED);
-        }
-        return one;
-    }
-    const auto waiting = std::chrono::steady_clock::now();
-    std::unique_lock one(RELEASING);
-    RELEASE_WAITED[at].fetch_add(
-        uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - waiting)
-                     .count()),
-        RELAXED);
-    return one;
-}
-
-// A pass of release_held under the release lock, until it goes
-// (VICIOUS_RENDER_LOCKS=report; nothing with the switch off).
-struct Pass {
-    uint64_t began = 0;
-    bool on = false;
-    Pass() {
-        if (renderlocks_on()) {
-            began = vicious_gpu_renderlocks_pass_begin();
-            on = true;
-        }
-    }
-    ~Pass() {
-        if (on) vicious_gpu_renderlocks_pass_end(began);
-    }
-    Pass(const Pass&) = delete;
-    Pass& operator=(const Pass&) = delete;
-};
-
 // The submit path's zones in the profiler (submitzones.cpp, its places by
 // number; the profiling build) and their time (VICIOUS_SUBMIT_TIMES).
 constexpr uint32_t PLACE_QUEUE = 17, PLACE_RELEASE = 21, PLACE_PRESENT = 22, PLACE_SIGNAL = 23, PLACE_WAIT = 24;
@@ -212,7 +180,10 @@ struct Timed {
     bool split_on = false;
     uint64_t token = 0;
     explicit Timed(uint32_t what) {
-        if (what == 0) split_on = vicious_gpu_split_execute(&split) != 0;
+        if (what == 0) {
+            split_on = vicious_gpu_split_execute(&split) != 0;
+            vicious_gpu_core_role_tick(1);
+        }
         token = vicious_gpu_framewaits_call(what);
     }
     ~Timed() {
@@ -275,6 +246,9 @@ private:
 // Whether this thread is the submit thread.
 thread_local bool ON_SENDER = false;
 
+// The calls handed to it so far, and those it has run.
+std::atomic<uint64_t> HANDED{0}, HANDED_RUN{0};
+
 bool async_on() {
     static const bool on = env("VICIOUS_ASYNC_SUBMIT") != "0";
     return on && vicious_gpu_host_late() != 0;
@@ -298,17 +272,21 @@ public:
         if (present) {
             if (presents_ != 0) {
                 const auto from = std::chrono::steady_clock::now();
-                done_.wait(g, [&] { return presents_ == 0; });
+                ran_wait(g, [&] { return presents_ == 0; });
                 stood_us_ += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                                           std::chrono::steady_clock::now() - from)
                                           .count());
             }
             presents_++;
         }
-        jobs_.push_back(Item{std::move(job), present});
+        jobs_.push_back(Item{std::move(job), present, std::chrono::steady_clock::now()});
         posted_++;
+        HANDED.fetch_add(1, std::memory_order_acq_rel);
         most_ = std::max<uint64_t>(most_, jobs_.size());
-        work_.notify_one();
+        // (Awake it finds the job by itself; woken, it finds the lock free.)
+        const bool wake = std::exchange(sleeps_, false);
+        g.unlock();
+        if (wake) work_.notify_one();
     }
 
     // Waits until every call queued so far has run (nothing on the submit
@@ -319,7 +297,7 @@ public:
         const uint64_t target = posted_;
         if (finished_ >= target) return;
         const auto from = std::chrono::steady_clock::now();
-        done_.wait(g, [&] { return finished_ >= target; });
+        ran_wait(g, [&] { return finished_ >= target; });
         drained_us_ += uint64_t(
             std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from).count());
     }
@@ -340,23 +318,106 @@ private:
     struct Item {
         Job job;
         bool present;
+        std::chrono::steady_clock::time_point posted;
     };
+
+    // VICIOUS_SUBMIT_TIMES: what this thread did from one present to the
+    // next, said at a present LATE after the one before (at most LATE_MOST a
+    // run): whether it had work, waited for the title's calls, or stood in
+    // one.
+    static constexpr std::chrono::milliseconds LATE{80};
+    static constexpr uint32_t LATE_MOST = 200;
+    void late_said(const Item& item, std::chrono::steady_clock::time_point began,
+                   std::chrono::steady_clock::time_point ended) {
+        const auto ms = [](std::chrono::steady_clock::duration d) {
+            return std::chrono::duration<double, std::milli>(d).count();
+        };
+        ran_++;
+        ran_for_ += ended - began;
+        if (ended - began > longest_) {
+            longest_ = ended - began;
+            longest_at_ = ran_;
+        }
+        if (!item.present) return;
+        if (shown_ != std::chrono::steady_clock::time_point{} && ended - shown_ >= LATE && late_n_ < LATE_MOST) {
+            late_n_++;
+            logf(Level::Info, TARGET,
+                 "a late present (VICIOUS_SUBMIT_TIMES): {:.1f} ms after the one before; the title made the call {:.1f} "
+                 "ms after its last one, it stood {:.1f} ms behind earlier calls and ran {:.1f} ms; since the present "
+                 "before, {} calls ran for {:.1f} ms in all, the longest (call {}) {:.1f} ms",
+                 ms(ended - shown_), ms(item.posted - present_posted_), ms(began - item.posted), ms(ended - began),
+                 ran_, ms(ran_for_), longest_at_, ms(longest_));
+        }
+        shown_ = ended;
+        present_posted_ = item.posted;
+        ran_ = longest_at_ = 0;
+        ran_for_ = longest_ = {};
+    }
+    std::chrono::steady_clock::time_point shown_{}, present_posted_{};
+    std::chrono::steady_clock::duration ran_for_{}, longest_{};
+    uint64_t ran_ = 0, longest_at_ = 0;
+    uint32_t late_n_ = 0;
 
     Sender() {
         std::thread([this] { run(); }).detach();
     }
 
+    // Waits, `lock_` held by `g`, until `there()`: counted, so that the
+    // thread wakes nobody after a call no one waits for.
+    template <typename F>
+    void ran_wait(std::unique_lock<std::mutex>& g, F there) {
+        waiting_++;
+        done_.wait(g, there);
+        waiting_--;
+    }
+
+    // The next call's arrival, `lock_` held by `g` before and after. A frame
+    // hands over some seventeen calls, most a few hundredths of a
+    // millisecond apart: the thread looks for LOOK before it sleeps, since a
+    // sleep and its wake cost the caller and it more. After EMPTY looks in
+    // vain it sleeps at once, until a call comes within SOON of a sleep's
+    // start again; with few processors it never looks.
+    static constexpr std::chrono::microseconds LOOK{100}, SOON{500};
+    static constexpr uint32_t EMPTY = 8;
+    void next(std::unique_lock<std::mutex>& g) {
+        static const bool looks = std::thread::hardware_concurrency() >= 12;
+        if (!jobs_.empty()) return;
+        if (looks && empty_looks_ < EMPTY) {
+            const uint64_t seen = posted_;
+            g.unlock();
+            const auto until = std::chrono::steady_clock::now() + LOOK;
+            bool there = false;
+            while (!(there = HANDED.load(std::memory_order_acquire) != seen) &&
+                   std::chrono::steady_clock::now() < until)
+                for (int i = 0; i < 16; i++) _mm_pause();
+            empty_looks_ = there ? 0 : empty_looks_ + 1;
+            g.lock();
+        }
+        if (!jobs_.empty()) return;
+        const auto slept = std::chrono::steady_clock::now();
+        while (jobs_.empty()) {
+            sleeps_ = true;
+            work_.wait(g);
+        }
+        sleeps_ = false;
+        if (std::chrono::steady_clock::now() - slept < SOON) empty_looks_ = 0;
+    }
+
     void run() {
         ON_SENDER = true;
         SetThreadDescription(GetCurrentThread(), L"vicious submit");
+        // It does the work of the title's own submit thread, which the title
+        // runs above its others: it runs on the title's cores and stands
+        // above the job pools, or the card waits while they work.
+        // (Below time critical: it waits for the recording threads.)
+        vicious_gpu_layer_thread_starts();
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        std::unique_lock g(lock_);
         for (;;) {
-            std::optional<Item> item;
-            {
-                std::unique_lock g(lock_);
-                work_.wait(g, [&] { return !jobs_.empty(); });
-                item.emplace(std::move(jobs_.front()));
-                jobs_.pop_front();
-            }
+            next(g);
+            std::optional<Item> item(std::move(jobs_.front()));
+            jobs_.pop_front();
+            g.unlock();
             const auto began = std::chrono::steady_clock::now();
             // A call that throws is said and passed: the thread goes on.
             try {
@@ -366,16 +427,24 @@ private:
             } catch (...) {
                 logf(Level::Error, TARGET, "async submission: a queued call failed");
             }
-            const uint64_t us = uint64_t(
-                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began)
-                    .count());
-            {
-                std::lock_guard g(lock_);
-                finished_++;
-                busy_us_ += us;
-                if (item->present) presents_--;
+            const auto ended = std::chrono::steady_clock::now();
+            const uint64_t us =
+                uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(ended - began).count());
+            if (vicious_gpu_place_times() != 0) late_said(*item, began, ended);
+            // (what the call held goes before the lock is taken again)
+            const bool present = item->present;
+            item.reset();
+            HANDED_RUN.fetch_add(1, std::memory_order_acq_rel);
+            // One hold of the lock ends this call and takes the next.
+            g.lock();
+            finished_++;
+            busy_us_ += us;
+            if (present) presents_--;
+            if (waiting_ != 0) {
+                g.unlock();
+                done_.notify_all();
+                g.lock();
             }
-            done_.notify_all();
         }
     }
 
@@ -384,6 +453,10 @@ private:
     std::deque<Item> jobs_;
     uint64_t posted_ = 0, finished_ = 0, reported_ = 0, presents_ = 0;
     uint64_t busy_us_ = 0, stood_us_ = 0, drained_us_ = 0, most_ = 0;
+    // Threads in `ran_wait`; whether the thread sleeps and nobody woke it
+    // yet; its looks in vain in a row.
+    uint32_t waiting_ = 0, empty_looks_ = 0;
+    bool sleeps_ = false;
 };
 
 Sender& sender() { return Sender::get(); }
@@ -522,7 +595,7 @@ void watch_values() {
                      "queues: a memory value a queue stood at was stored with no call behind it; the queues are "
                      "looked at times={}",
                      seen);
-            release_held(false, Releaser::Watcher);
+            release_held(Releaser::Watcher);
         }
     }
 }
@@ -608,9 +681,12 @@ void submit_cut(const void* self, std::span<const void* const> lists) {
     }
     Queue& q = queue(self);
     bool empty;
+    std::array<uint64_t, 2> behind{};
     {
         std::lock_guard g(q.held_lock);
         empty = q.held.empty();
+        // (the lists that run at once; else the first part takes it below)
+        if (empty && !lists.empty() && !list::cut_list(lists[0])) behind = q.take_behind();
     }
     size_t first = 0;
     if (empty) {
@@ -632,12 +708,8 @@ void submit_cut(const void* self, std::span<const void* const> lists) {
         // Sent to the card and not waited for: their host sides are taken
         // from the title's lists (which it may reset before they have run)
         // and come back, with their tables' slots, when they are settled.
-        // (VICIOUS_SEND_AS_PREPARED: in groups, each once prepared.)
-        const size_t to = vicious_gpu_queues_for_kind(q.kind);
-        if (vicious_gpu_sendprep_execute(lists.data(), first, to, reinterpret_cast<size_t>(self)) == 0) {
-            auto [taken, order] = list::detach(lists.first(first));
-            execute_late(std::move(taken), order, to, {0, 0});
-        }
+        auto [taken, order] = list::detach(lists.first(first));
+        execute_late(std::move(taken), order, vicious_gpu_queues_for_kind(q.kind), behind);
     } else if (first > 0) {
         std::vector<const void*> now;
         for (size_t i = 0; i < first; i++)
@@ -669,14 +741,14 @@ void submit_cut(const void* self, std::span<const void* const> lists) {
             std::lock_guard g(q.held_lock);
             for (list::Part& p : parts) {
                 for (const list::ValueWait& w : p.waits) q.held.emplace_back(HeldValue{w});
-                q.held.emplace_back(HeldRun{std::move(p.taken), std::move(p.order), {0, 0}});
+                q.held.emplace_back(HeldRun{std::move(p.taken), std::move(p.order), q.take_behind()});
             }
         }
         add_waiting(self);
     }
     // What ran may be what another queue waits for, and what was just given
     // to the queue may be free to run already.
-    release_held(false, Releaser::Queue);
+    release_held(Releaser::Queue);
 }
 
 // VICIOUS_ASYNC_SUBMIT: submit_cut with the lists' host sides taken from
@@ -714,11 +786,12 @@ void submit_cut_handed(const void* self, std::span<const void* const> lists) {
                       bool held = false;
                       if (!taken.empty()) {
                           std::unique_lock g(q.held_lock);
+                          const std::array<uint64_t, 2> behind = q.take_behind();
                           if (q.held.empty()) {
                               g.unlock();
-                              execute_late(std::move(taken), order, to, {0, 0});
+                              execute_late(std::move(taken), order, to, behind);
                           } else {
-                              q.held.emplace_back(HeldRun{std::move(taken), std::move(order), {0, 0}});
+                              q.held.emplace_back(HeldRun{std::move(taken), std::move(order), behind});
                               held = true;
                           }
                       }
@@ -726,12 +799,12 @@ void submit_cut_handed(const void* self, std::span<const void* const> lists) {
                           std::lock_guard g(q.held_lock);
                           for (list::Part& p : parts) {
                               for (const list::ValueWait& w : p.waits) q.held.emplace_back(HeldValue{w});
-                              q.held.emplace_back(HeldRun{std::move(p.taken), std::move(p.order), {0, 0}});
+                              q.held.emplace_back(HeldRun{std::move(p.taken), std::move(p.order), q.take_behind()});
                           }
                           held = true;
                       }
                       if (held) add_waiting(self);
-                      release_held(false, Releaser::Queue);
+                      release_held(Releaser::Queue);
                   }),
                   false);
 }
@@ -763,7 +836,7 @@ std::optional<std::array<uint64_t, 2>> value_met(const list::ValueWait& wait) {
 }
 
 // One pass over the waiting queues, RELEASING held by the caller.
-void drain_held(bool all) {
+void drain_held() {
     // Whether a queue is left standing at a memory value: the last pass over
     // the queues says (it moves nothing).
     bool at_value;
@@ -787,44 +860,47 @@ void drain_held(bool all) {
                 std::optional<std::array<uint64_t, 2>> met;
                 Held& front = q.held.front();
                 if (const auto* w = std::get_if<HeldWait>(&front)) {
-                    if (!all && vicious_gpu_fence_value(reinterpret_cast<const void*>(w->fence)) < w->value) break;
+                    if (!w->watch->met.load(std::memory_order_acquire)) {
+                        // Its signal waits in the
+                        // host's line behind work sent to the card; the part
+                        // behind it goes to the card behind that work (only
+                        // where parts are sent ahead, as they then are).
+                        uint64_t out[2] = {};
+                        if (vicious_gpu_host_late() == 0 || vicious_gpu_host_present() == 0 ||
+                            vicious_gpu_host_late_signal_met(w->fence, w->value, out) == 0)
+                            break;
+                        met = std::array<uint64_t, 2>{out[0], out[1]};
+                    }
                 } else if (const auto* v = std::get_if<HeldValue>(&front)) {
                     met = value_met(v->wait);
-                    if (!met && !all) {
+                    if (!met) {
                         at_value = true;
                         break;
                     }
                 }
                 Held taken = std::move(q.held.front());
                 q.held.pop_front();
-                if (auto* value = std::get_if<HeldValue>(&taken)) {
-                    // The part behind the wait goes behind the write that
-                    // meets it, on whichever host queue.
-                    if (met) {
-                        for (Held& h : q.held)
-                            if (auto* run = std::get_if<HeldRun>(&h)) {
-                                for (size_t i = 0; i < 2; i++) run->after[i] = std::max(run->after[i], (*met)[i]);
-                                break;
-                            }
-                    }
-                    // Passed at a present without being met: what the queue
-                    // stood at.
-                    if (all && !met) {
-                        static std::atomic<uint64_t> SEEN{0};
-                        if (SEEN.fetch_add(1, RELAXED) < 16)
-                            logf(Level::Warn, TARGET,
-                                 "queues: a wait for a memory value was not met at a present; the queue runs on "
-                                 "queue={:#x} wait={}",
-                                 qa, debug(value->wait));
-                    }
-                } else if (auto* run = std::get_if<HeldRun>(&taken)) {
+                // A wait passed on the card: the part behind it goes behind
+                // the work before the signal or the write that meets it, on
+                // whichever host queue; the queue's next submission if none
+                // stands behind it yet.
+                if (met) {
+                    std::array<uint64_t, 2>* after = &q.behind;
+                    for (Held& h : q.held)
+                        if (auto* run = std::get_if<HeldRun>(&h)) {
+                            after = &run->after;
+                            break;
+                        }
+                    for (size_t i = 0; i < 2; i++) (*after)[i] = std::max((*after)[i], (*met)[i]);
+                }
+                if (auto* run = std::get_if<HeldRun>(&taken)) {
 #ifdef VICIOUS_DIAGNOSTICS
                     // The fed heap's check names the lists a released part
                     // (heapfeed's Released).
                     int32_t released_before = 0;
                     const bool released = vicious_gpu_heapfeed_released(&released_before) != 0;
                     capture_op(qa, [&] {
-                        return std::format("RUN held submission of {} lists (forced {})", run->order.size(), all);
+                        return std::format("RUN held submission of {} lists", run->order.size());
                     });
                     // The part behind this one stands at waits that are met
                     // already, so the two could have been one host submission
@@ -853,15 +929,6 @@ void drain_held(bool all) {
                         // They have run: their host lists are used again.
                         if (host_execute(runs)) list::recycle(std::move(run->lists), run->order);
                     }
-                    if (all) {
-#ifdef VICIOUS_DIAGNOSTICS
-                        vicious_gpu_copystat_add(uint32_t(mirror::CopyStat::Forced), 1);
-#endif
-                        static std::atomic<bool> ONCE{false};
-                        if (!ONCE.exchange(true, RELAXED))
-                            logf(Level::Warn, TARGET,
-                                 "queues: a queue still held a submission at a present; its fence was not reached");
-                    }
 #ifdef VICIOUS_DIAGNOSTICS
                     if (released) vicious_gpu_heapfeed_released_end(released_before);
 #endif
@@ -869,9 +936,7 @@ void drain_held(bool all) {
                     // Behind what was sent to the card and not waited for, if
                     // anything was.
                     if (vicious_gpu_host_late_signal(sig->fence, sig->value) == 0) {
-                        if (ahead::on()) ahead::fence_set(sig->fence, sig->value);
-                        vicious_gpu_fence_set(reinterpret_cast<const void*>(sig->fence), sig->value);
-                        if (ahead::on()) ahead::relay_landed();
+                        vicious_gpu_fence_reached(reinterpret_cast<const void*>(sig->fence), sig->value);
                     }
                 }
                 if (auto* w = std::get_if<HeldWait>(&taken))
@@ -890,9 +955,8 @@ void drain_held(bool all) {
     stands_at_value(at_value);
 }
 
-// VICIOUS_OPT_RELEASE_HELD: set by a
-// pass that found RELEASING held and left; the holder, having let the lock
-// go, finds it and runs one more pass (not forced).
+// Set by a pass that found RELEASING held and left; the holder, having let
+// the lock go, finds it and runs one more pass.
 //
 // Nothing is lost: the flag is set (sequentially consistent) before the
 // failed try-lock, so the holder that made it fail lets the lock go after
@@ -902,51 +966,6 @@ void drain_held(bool all) {
 // leaves it to the thread that has the lock, which reads the flag in its
 // turn. Every holder of RELEASING does so (release too).
 std::atomic<bool> RECHECK{false};
-
-// renderopt.cpp's counts, by their number there.
-constexpr uint32_t OPT_LEFT = 12, OPT_RERUNS = 13, OPT_HANDED_ON = 14;
-
-// VICIOUS_OPT_RELEASE_HELD: 0 off, 1 on, 2 verify.
-uint32_t opt_release_held() {
-    return vicious_gpu_renderopt_mode(2);
-}
-
-// release_held with VICIOUS_OPT_RELEASE_HELD: a title queue call, the helper
-// and the value watcher, not forcing, leave at a held lock (the flag set); a
-// fence signal and the present wait for it as before.
-void release_held_flagged(bool all, Releaser by) {
-    const bool speculative =
-        !all && (by == Releaser::Queue || by == Releaser::Helper || by == Releaser::Watcher);
-    std::unique_lock<std::mutex> one;
-    if (speculative) {
-        RECHECK.store(true, SEQ);
-        one = std::unique_lock(RELEASING, std::try_to_lock);
-        if (!one.owns_lock()) {
-            vicious_gpu_renderopt_add(OPT_LEFT, 1);
-            vicious_gpu_renderlocks_release_left(size_t(by));
-            return;
-        }
-    } else {
-        one = releasing(by);
-    }
-    for (;;) {
-        RECHECK.store(false, SEQ);
-        {
-            Pass pass;  // VICIOUS_RENDER_LOCKS=report
-            drain_held(all);
-        }
-        one.unlock();
-        if (!RECHECK.load(SEQ)) break;
-        // A rerun never forces: what was left for it is a speculative pass.
-        all = false;
-        if (!one.try_lock()) {
-            vicious_gpu_renderopt_add(OPT_HANDED_ON, 1);
-            break;
-        }
-        vicious_gpu_renderopt_add(OPT_RERUNS, 1);
-    }
-    vicious_gpu_renderopt_maybe_line();
-}
 
 // ---- the queue's methods ----
 
@@ -967,7 +986,7 @@ uint32_t release(const void* self) {
     uint32_t left = 0;
     const uint32_t n = vicious_gpu_object_let_go(self);
     if (n == 1) {
-        std::unique_lock one = releasing(Releaser::Queue);
+        std::unique_lock one(RELEASING);
         std::unique_lock waiting(WAITING_LOCK);
         std::erase(WAITING, reinterpret_cast<size_t>(self));
         vicious_gpu_object_gone(self);
@@ -977,9 +996,9 @@ uint32_t release(const void* self) {
     } else if (n > 1) {
         left = n - 1;
     }
-    // VICIOUS_OPT_RELEASE_HELD: a holder of RELEASING too, so it reads the
-    // flag a pass that left it set (RECHECK).
-    if (opt_release_held() != 0 && RECHECK.load(SEQ)) release_held(false, Releaser::Queue);
+    // (A holder of RELEASING too, so it reads the flag a pass that left it
+    // set, RECHECK.)
+    if (RECHECK.load(SEQ)) release_held(Releaser::Queue);
     return left;
 }
 
@@ -1008,19 +1027,13 @@ void execute(const void* self, uint32_t count, const void* const* lists) {
         }
         // What the submit thread holds runs first.
         if (async_on()) sender().drain();
-        const bool kept = hold(self, [&] {
-            auto [taken, order] = list::detach(all);
-            return Held{HeldRun{std::move(taken), std::move(order), {0, 0}}};
-        });
         // Diagnostics: the order submissions are made in, next to the
         // commands of the frame's `ops` file (which are in recording order).
 #ifdef VICIOUS_DIAGNOSTICS
         capture_op(reinterpret_cast<size_t>(self), [&] {
-            const std::string kind = self ? std::format("Some({})", queue(self).kind) : std::string("None");
-            return std::format("SUBMIT queue kind {} held {} lists {}", kind, kept, named(all));
+            return std::format("SUBMIT queue kind None lists {}", named(all));
         });
 #endif
-        if (kept) return;
         std::vector<const void*> host_lists;
         for (const void* l : all)
             for (const list::OwnedHost* h : list::host_lists_of(l)) host_lists.push_back(h->get());
@@ -1028,7 +1041,7 @@ void execute(const void* self, uint32_t count, const void* const* lists) {
         list::tables_done(all);
         // What the lists wrote at the bottom of the pipe may be a fence
         // another queue waits for.
-        release_held(false, Releaser::Queue);
+        release_held(Releaser::Queue);
         return;
     }
     static std::atomic<bool> ONCE{false};
@@ -1092,17 +1105,16 @@ HRESULT signal(const void* self, const void* fence, uint64_t value) {
 }
 
 HRESULT signal_now(const void* self, const void* fence, uint64_t value) {
-    vicious_gpu_sendprep_title_signal(reinterpret_cast<size_t>(self));
     // A queue that waits signals after what it holds.
     if (hold(self, [&] { return Held{HeldSignal{reinterpret_cast<size_t>(fence), value, FenceRef(fence)}}; })) return S_OK;
     // Behind the submissions sent to the card and not waited for: the fence
     // is set when they are settled.
     if (vicious_gpu_host_late_signal(reinterpret_cast<size_t>(fence), value) != 0) return S_OK;
-    // VICIOUS_FRAME_AHEAD: nothing in the air, the fence is set at once.
-    if (ahead::on()) ahead::fence_set(reinterpret_cast<size_t>(fence), value);
-    const HRESULT result = vicious_gpu_fence_signal(fence, value);
-    if (ahead::on()) ahead::relay_landed();
-    return result;
+    // Nothing in the air: the fence is there at once, and what other queues
+    // held for it runs.
+    vicious_gpu_fence_reached(fence, value);
+    vicious_gpu_queue_release_held(2);
+    return S_OK;
 }
 
 // From here on the queue runs nothing it is given until `fence` reaches
@@ -1150,7 +1162,9 @@ HRESULT wait_now(const void* self, const void* fence, uint64_t value) {
         {
             std::lock_guard g(q.held_lock);
             behind = !q.held.empty() || now < value;
-            if (behind) q.held.emplace_back(HeldWait{reinterpret_cast<size_t>(fence), value, FenceRef(fence)});
+            if (behind)
+                q.held.emplace_back(HeldWait{reinterpret_cast<size_t>(fence), value, FenceRef(fence),
+                                             std::make_unique<Watch>(fence, value)});
         }
         if (behind) {
             static std::atomic<uint64_t> SEEN{0};
@@ -1159,7 +1173,7 @@ HRESULT wait_now(const void* self, const void* fence, uint64_t value) {
                      q.kind, now, value);
             add_waiting(self);
             // The fence may have got there meanwhile.
-            release_held(false, Releaser::Queue);
+            release_held(Releaser::Queue);
         }
     }
     return S_OK;
@@ -1257,10 +1271,15 @@ HRESULT present(const void* self, uint32_t planes, const Plane* plane_parameters
                 if (copied[i].resources && copied[i].count > 0)
                     resources[i].assign(copied[i].resources, copied[i].resources + copied[i].count);
         }
-        sender().post(Job([self, copied = std::move(copied), resources = std::move(resources)]() mutable {
+        // The frame's number goes with it: the title may be in its next frame
+        // when the job runs.
+        const uint64_t taken = vicious_gpu_reflex_present_take();
+        sender().post(Job([self, taken, copied = std::move(copied), resources = std::move(resources)]() mutable {
                           for (size_t i = 0; i < copied.size(); i++)
                               copied[i].resources = resources[i].empty() ? nullptr : resources[i].data();
+                          vicious_gpu_reflex_present_carries(taken);
                           (void)present_now(self, uint32_t(copied.size()), copied.empty() ? nullptr : copied.data());
+                          vicious_gpu_reflex_present_carries(0);
                           async_line(vicious_gpu_queue_frames.load(RELAXED));
                       }),
                       true);
@@ -1269,27 +1288,10 @@ HRESULT present(const void* self, uint32_t planes, const Plane* plane_parameters
     return present_now(self, planes, plane_parameters);
 }
 
-// Whether a present runs what the queues still hold past their unmet waits
-// (VICIOUS_PRESENT_FORCE=1); otherwise it waits behind its own queue's.
-bool present_forces() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_PRESENT_FORCE") == "1";
-        logf(Level::Info, TARGET,
-             "present: {} (VICIOUS_PRESENT_FORCE) on={}",
-             v ? "what the queues still hold runs at a present, past waits not met"
-               : "a present waits until its queue has passed every wait it holds",
-             v);
-        return v;
-    }();
-    return on;
-}
-
-// The longest a present waits behind its queue. Past it the present goes
-// ahead and what the queue holds stays held, run as its waits are met (the
-// value watcher, a fence's signal): nothing is forced through a wait, and a
-// wait whose value would only come from a call made after the present does
-// not hold the game for good.
-constexpr std::chrono::milliseconds PRESENT_WAIT_MOST{250};
+// A present that has waited this long behind its queue is said in the log, and
+// again each doubling. It never goes ahead of the queue's waits: a picture is
+// shown only once the work before it has passed them.
+constexpr std::chrono::milliseconds PRESENT_WAIT_LONG{250};
 
 // Whether the queue `self` holds anything: it stands at a wait not met.
 bool holds_any(const void* self) {
@@ -1301,34 +1303,27 @@ bool holds_any(const void* self) {
 
 // The present waits until its queue has passed every wait it holds, as the
 // console's present does, posted behind them on the same queue: the queues
-// are looked at every VALUE_WATCH_NS until it holds nothing. Waits of other
-// queues stay where they are. Each wait is counted, the first ones and the
-// ones that ran out of time said.
+// are looked at every VALUE_WATCH_NS until it holds nothing, however long that
+// takes. Waits of other queues stay where they are. Each wait is counted, the
+// first ones and the long ones said.
 void wait_behind_queue(const void* self) {
     if (!holds_any(self)) return;
     const auto began = std::chrono::steady_clock::now();
-    bool timed_out = false;
+    std::chrono::milliseconds next = PRESENT_WAIT_LONG;
     for (;;) {
-        release_held(false, Releaser::Present);
+        release_held(Releaser::Present);
         if (!holds_any(self)) break;
-        if (std::chrono::steady_clock::now() - began >= PRESENT_WAIT_MOST) {
-            timed_out = true;
-            break;
+        if (std::chrono::steady_clock::now() - began >= next) {
+            logf(Level::Warn, TARGET, "present: its queue still stands at a wait after {} ms; the present waits on queue={}",
+                 next.count(), self);
+            next *= 2;
         }
         precise_sleep(VALUE_WATCH_NS);
     }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
     static std::atomic<uint64_t> WAITS{0};
-    static std::atomic<uint64_t> OUT_OF_TIME{0};
     const uint64_t n = WAITS.fetch_add(1, RELAXED) + 1;
-    if (timed_out) {
-        const uint64_t late = OUT_OF_TIME.fetch_add(1, RELAXED) + 1;
-        if (late <= 16 || std::has_single_bit(late))
-            logf(Level::Warn, TARGET,
-                 "present: its queue still stood at a wait after {} ms; the present goes ahead, what the queue holds "
-                 "stays held until its waits are met queue={} times={}",
-                 PRESENT_WAIT_MOST.count(), self, late);
-    } else if (n <= 8 || std::has_single_bit(n)) {
+    if (n <= 8 || std::has_single_bit(n)) {
         logf(Level::Info, TARGET, "present: waited behind its queue's waits ms={:.2f} queue={} waits={}", ms, self, n);
     }
 }
@@ -1341,7 +1336,7 @@ HRESULT present_now(const void* self, uint32_t planes, const Plane* plane_parame
     // The present is sent ahead too: what waits for a value a flight will
     // write runs behind that flight, and nothing is settled here; what a
     // queue holds runs in its own order before anything is forced.
-    if (vicious_gpu_host_late() != 0) release_held(false, Releaser::Present);
+    if (vicious_gpu_host_late() != 0) release_held(Releaser::Present);
     // On the console the queue that stands at a wait stays there, and the
     // present, posted behind it on the same queue, waits with it. The one
     // wait the title leaves to time is its CPU gate: the frame's graphics
@@ -1349,28 +1344,19 @@ HRESULT present_now(const void* self, uint32_t planes, const Plane* plane_parame
     // another thread stores, and nothing on the title's CPU waits for that
     // job before the present of the same frame is posted. So the present
     // waits here until its queue has passed the gate (wait_behind_queue),
-    // what the queue holds running as the value lands. With
-    // VICIOUS_PRESENT_FORCE=1 what every queue holds runs at once instead,
-    // the waits passed unmet: "a wait for a memory value was not met at a
-    // present" (each, the first 16) and "a queue still held a submission at a
-    // present" (once).
-    if (present_forces()) release_held(true, Releaser::Present);
-    else wait_behind_queue(self);
-    // VICIOUS_VIEW_STRIPES / VICIOUS_OPT_VIEW_MIRROR / VICIOUS_OPT_RELEASE_HELD:
-    // their 5 s line.
-    if (vicious_gpu_renderopt_any() != 0) vicious_gpu_renderopt_maybe_line();
+    // what the queue holds running as the value lands. Nothing is ever run
+    // past a wait not met.
+    wait_behind_queue(self);
     const uint64_t frame = vicious_gpu_queue_frames.fetch_add(1, RELAXED) + 1;
     if (std::has_single_bit(frame)) {
-        const auto [draws, dispatches] = list::take_counts();
         static std::atomic<uint64_t> DRAWN{0};
         static std::atomic<uint64_t> DISPATCHED{0};
         const auto since = [](std::atomic<uint64_t>& last, uint64_t now) { return now - last.exchange(now, RELAXED); };
         const uint64_t drawn = since(DRAWN, vicious_gpu_draw_drawn());
         const uint64_t dispatched = since(DISPATCHED, vicious_gpu_draw_dispatched());
         logf(Level::Debug, TARGET,
-             "present: draws and dispatches since the last line, and those run on the host frame={} draws={} "
-             "drawn={} dispatches={} dispatched={}",
-             frame, draws, drawn, dispatches, dispatched);
+             "present: draws and dispatches run on the host since the last line frame={} drawn={} dispatched={}", frame,
+             drawn, dispatched);
         if (frame >= 256) {
             uint64_t counts[2] = {};
             vicious_gpu_shader_cache_counts(counts);
@@ -1414,9 +1400,6 @@ HRESULT present_now(const void* self, uint32_t planes, const Plane* plane_parame
                         over.push_back(copy);
             }
             const uint64_t reflex = vicious_gpu_reflex_present_begin();
-            // VICIOUS_FRAME_AHEAD: the numbers must still rise present by
-            // present.
-            if (ahead::on()) ahead::present_number(reflex);
             [[maybe_unused]] const int32_t shown = vicious_gpu_hostdev_show(texture, over.data(), over.size(), frame);
             vicious_gpu_reflex_present_end(reflex);
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1470,20 +1453,20 @@ const void* const* functions() {
         t.set(at(0), &query);
         t.set(at(2), &release);
         t.set(at(7), &vicious_gpu_object_parent_device);  // 0x38
-        t.set(at(10), ct::timed<&execute, ct::Group::Execute>);                          // 0x50
+        t.set(at(10), ct::method<&execute, ct::Group::Execute>());                          // 0x50
         t.set(at(11), &marker);                           // 0x58 set marker
         t.set(at(12), &marker);                           // 0x60 begin event
         t.set(at(13), &marker);                           // 0x68 end event
-        t.set(at(14), ct::timed<&signal, ct::Group::QueueSignal>);                           // 0x70
-        t.set(at(15), ct::timed<&wait, ct::Group::QueueWait>);                             // 0x78
+        t.set(at(14), ct::method<&signal, ct::Group::QueueSignal>());                           // 0x70
+        t.set(at(15), ct::method<&wait, ct::Group::QueueWait>());                             // 0x78
         t.set(at(16), &timestamp_frequency);              // 0x80
         t.set(at(26), &description);                      // 0xd0
         // 29 (0xe8) CopyPageMappingsBatchX: the title's streaming pager calls
         // it, and it does not run (pager.cpp); a call is said by the slot's
         // report.
-        t.set(at(30), ct::timed<&present, ct::Group::Present>);    // 0xf0
-        t.set(at(33), ct::timed<&execute_x, ct::Group::Execute>);  // 0x108
-        t.set(at(32), ct::timed<&signal2_x, ct::Group::QueueSignal>);  // 0x100
+        t.set(at(30), ct::method<&present, ct::Group::Present>());    // 0xf0
+        t.set(at(33), ct::method<&execute_x, ct::Group::Execute>());  // 0x108
+        t.set(at(32), ct::method<&signal2_x, ct::Group::QueueSignal>());  // 0x100
         return t;
     }();
     return table.slots;
@@ -1516,26 +1499,26 @@ HRESULT create_x(const void* self, const QueueDescX* x, const uint8_t* iid, cons
 
 }  // namespace
 
-void release_held(bool all, Releaser by) {
+// A title queue call, the helper and the value watcher leave at a held lock,
+// the flag set (RECHECK); a fence signal and the present wait for it.
+void release_held(Releaser by) {
     {
         std::lock_guard g(WAITING_LOCK);
         if (WAITING.empty()) return;
     }
     Zones zones(PLACE_RELEASE);
-    // VICIOUS_OPT_RELEASE_HELD: passes that do not wait for another.
-    if (opt_release_held() != 0) {
-        release_held_flagged(all, by);
-        return;
+    std::unique_lock<std::mutex> one(RELEASING, std::defer_lock);
+    if (by == Releaser::Fence || by == Releaser::Present) {
+        one.lock();
+    } else {
+        RECHECK.store(true, SEQ);
+        if (!one.try_lock()) return;
     }
-    std::unique_lock one = releasing(by);
-    Pass pass;  // VICIOUS_RENDER_LOCKS=report
-    drain_held(all);
-}
-
-std::array<uint64_t, 5> release_waited() {
-    std::array<uint64_t, 5> out{};
-    for (size_t i = 0; i < 5; i++) out[i] = RELEASE_WAITED[i].exchange(0, RELAXED);
-    return out;
+    do {
+        RECHECK.store(false, SEQ);
+        drain_held();
+        one.unlock();
+    } while (RECHECK.load(SEQ) && one.try_lock());
 }
 
 // What each waiting queue holds, for the stall report (stall.cpp): its
@@ -1628,18 +1611,6 @@ void written_write(commands::Written what, uint8_t* at, size_t bytes) {
     case K::Answer: value = vicious_gpu_query_landed(static_cast<size_t>(what.value)); break;
     default: return;
     }
-    // VICIOUS_TITLE_WRITES: who writes title memory (0 not asked, 1 off, 2 on).
-    static std::atomic<uint8_t> WATCH{0};
-    uint8_t watch = WATCH.load(RELAXED);
-    if (watch == 0) {
-        watch = vicious_gpu_titlewatch_on() != 0 ? 2 : 1;
-        WATCH.store(watch, RELAXED);
-    }
-    if (watch == 2) {
-        static constexpr std::string_view HERE = __FILE__;
-        vicious_gpu_titlewatch_record(4 /* BottomOfPipe */, reinterpret_cast<size_t>(at), bytes,
-                                      reinterpret_cast<const uint8_t*>(HERE.data()), HERE.size(), __LINE__);
-    }
     // The title names writable GPU memory (unified with ours).
     if (bytes == 4) {
         const uint32_t low = uint32_t(value);
@@ -1675,8 +1646,8 @@ vicious_gpu_hresult vicious_gpu_queue_create_x(const void* device, const void* d
     return queue::create_x(device, static_cast<const queue::QueueDescX*>(desc), iid, out);
 }
 
-void vicious_gpu_queue_release_held(int32_t all, uint32_t by) {
-    queue::release_held(all != 0, queue::Releaser(by < 5 ? by : 0));
+void vicious_gpu_queue_release_held(uint32_t by) {
+    queue::release_held(queue::Releaser(by < 5 ? by : 0));
 }
 
 void vicious_gpu_queue_held_report(vicious_gpu_text_sink sink, void* ctx) {
@@ -1688,6 +1659,11 @@ void vicious_gpu_queue_written_write(const vicious_gpu_written* what, uint8_t* a
     commands::Written w{};
     std::memcpy(&w, what, sizeof w);
     queue::written_write(w, at, bytes);
+}
+
+void vicious_gpu_queue_handed(uint64_t out[2]) {
+    out[0] = queue::HANDED_RUN.load(std::memory_order_acquire);
+    out[1] = queue::HANDED.load(std::memory_order_acquire);
 }
 
 void vicious_gpu_queue_on_present(void (*hook)(void* ctx), void* ctx) {

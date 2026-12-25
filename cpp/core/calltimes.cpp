@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cstdlib>
 #include <format>
 #include <mutex>
 #include <optional>
@@ -80,15 +79,11 @@ std::atomic<uint32_t> TAKEN{0};
 // WAIT_ROWS objects, each with its waits and nanoseconds, and every later
 // object together in the last row. Only the thread writes its rows.
 constexpr size_t WAIT_ROWS = 16;
-// (aligned to a cache line each: the padding is the point)
-#pragma warning(push)
-#pragma warning(disable : 4324)
 struct alignas(64) WaitRows {
     std::atomic<uintptr_t> object[WAIT_ROWS + 1]{};
     std::atomic<uint64_t> count[WAIT_ROWS + 1]{};
     std::atomic<uint64_t> ns[WAIT_ROWS + 1]{};
 };
-#pragma warning(pop)
 WaitRows* const WAITS = new WaitRows[SLOTS];
 
 // Who set each object last (`signalled`), by object: a table that keeps the
@@ -99,7 +94,6 @@ struct SignalRow {
     std::atomic<uint32_t> thread{0};
     std::atomic<uint8_t> how{0};
     std::atomic<uint8_t> fence{0};
-    std::atomic<uint64_t> sets{0};
 };
 SignalRow* const SIGNAL = new SignalRow[SIGNALS];
 
@@ -565,7 +559,6 @@ void signalled(uintptr_t object, Signal how) {
     }
     r->thread.store(GetCurrentThreadId(), RELAXED);
     r->how.store(uint8_t(how), RELAXED);
-    r->sets.fetch_add(1, RELAXED);
 }
 
 void frame() {

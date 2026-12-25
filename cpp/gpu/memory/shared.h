@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -64,6 +65,13 @@ struct Stall {
     Stall(const Stall&) = delete;
     Stall& operator=(const Stall&) = delete;
 };
+
+// The largest of what it has seen.
+inline void fetch_max(std::atomic<uint64_t>& a, uint64_t v) {
+    uint64_t was = a.load(std::memory_order_relaxed);
+    while (v > was && !a.compare_exchange_weak(was, v, std::memory_order_relaxed)) {
+    }
+}
 
 // Milliseconds since this module's clock first ran (a process-wide start).
 inline uint64_t ms_since_start() {
@@ -123,16 +131,58 @@ ID3D12Resource* heaps_buffer(ID3D12Device* device, HeapKind kind, Pool pool, uin
                              D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags, const char* file,
                              size_t file_len, uint32_t line);
 
+// Lets go of every empty heap (the bytes given back).
+uint64_t heaps_give_back();
+// `f` left to the worker that makes heaps ahead (VICIOUS_HEAP_AHEAD=1), for
+// memory a thread will want soon; false where none does.
+bool ahead_leave(std::function<void()> f);
+
+// ---- cardreal.cpp ----
+
+// Bytes other programs hold of the card, steadied, those of ours that lie on it
+// now, and those moved off it while a spill lasts; 0 while not known. Starts the
+// reading.
+struct CardReal {
+    uint64_t others = 0, ours = 0, spilled = 0;
+};
+CardReal card_real();
+
+// ---- cardrank.cpp ----
+
+// Tells whoever listens (VICIOUS_GPU_CARD_REFUSED, _ROOM_AGAIN).
+void card_event(uint32_t event);
+
+// ---- pager.cpp ----
+
+// The title's pool is full, the card has room for a step more and gets it
+// within a second: refusals meanwhile are no reason to thin far textures.
+bool pool_growing();
+
 // ---- cardmem.cpp ----
 
 struct Figures {
     uint64_t budget = 0, system = 0, used = 0;
+    // Of `used`, what the next textures take without the card's use growing: the free room of the streamed
+    // textures' heaps and the kept textures, dropped as soon as their room is asked for.
+    uint64_t spare = 0;
+    // What of ours lies on the card by Windows' count (0: not known): under `used` by what was moved out of it.
+    uint64_t on_card = 0;
+    uint64_t needed() const { return used > spare ? used - spare : 0; }
+    // Where the card is full for us: our budget, or Windows' figure where that
+    // is lower (past it Windows moves memory of ours to the PC's).
+    uint64_t full() const { return system != 0 ? std::min(budget, system) : budget; }
+    uint64_t margin() const;
     uint64_t target() const;
     uint64_t reserve() const;
-    uint64_t default_reserve() const;
 };
 std::optional<Figures> figures();
+// Whether a window of this process is in front: behind others' windows Windows
+// gives the game next to nothing of the card.
+bool game_in_front();
 bool may_grow(uint64_t bytes);
+// The card's own memory in bytes (asked of the adapter once the device is
+// made); 0 while not known.
+uint64_t card_own_bytes();
 std::string card_line(const vicious_gpu_account& a, uint64_t kept);
 
 // ---- framecap.cpp ----
@@ -151,16 +201,15 @@ enum FramecapPart : size_t {
 uint32_t framecap_fps();
 void framecap_parts(uint64_t out[FRAMECAP_PARTS]);
 // Ticks since the start: all, held by the cap, a whole slot late.
-void framecap_ticks(uint64_t out[3]);
+void framecap_ticks(uint64_t out[4]);
 
 // ---- frametime.cpp ----
 
-bool frametime_on();
 void frametime_landed(size_t queue, uint64_t frame, uint64_t start, uint64_t end);
 
 // ---- dynres.cpp ----
 
-// Dynamic resolution held to the frame cap (VICIOUS_DYNAMIC_RES, on unless 0).
+// Dynamic resolution held to the frame cap (VICIOUS_DYNAMIC_RES=1).
 bool dynres_on();
 // A game frame's card busy time (frametime.cpp, as each frame is final).
 void dynres_card(float busy_ms);
@@ -172,10 +221,11 @@ bool texheap_bytes(uint64_t& heaps, uint64_t& taken);
 // Their blocks, pooled bytes and all bytes, if made.
 bool texheap_blocks(uint64_t& blocks, uint64_t& pooled, uint64_t& all);
 // Their free bytes, and the most of them the kept-texture trim counts as
-// room (VICIOUS_TEX_ROOM_MB), if made.
+// room, if made.
 bool texheap_room(uint64_t& spare, uint64_t& room);
-constexpr uint64_t TEXHEAP_BLOCK = 64ull << 20;
-extern std::atomic<uint64_t> texheap_past_target_all, texheap_refused;
+// The size of one: 64 MB, 32 under 10 GB of the card's own (one is given back
+// only when nothing is in it, so smaller ones hold less that stands free).
+uint64_t texheap_block();
 
 // ---- wcdemand, ramacct (part 2) ----
 

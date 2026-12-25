@@ -7,6 +7,7 @@
 #include <bit>
 #include <chrono>
 #include <format>
+#include <iterator>
 #include <map>
 #include <set>
 
@@ -152,6 +153,36 @@ std::optional<RawWindow> raw_window(uint64_t offset, uint64_t first, uint32_t co
     return RawWindow{(start - shift) / 4, uint32_t(dwords), uint32_t(shift)};
 }
 
+// What the host does with `format` (D3D12_FORMAT_SUPPORT1), asked of it once
+// and kept: read at every typed view made.
+uint32_t format_support(uint32_t format) {
+    // (No format has the top bit: it says the answer is there.)
+    constexpr uint32_t KNOWN = 1u << 31;
+    static std::atomic<uint32_t> known[256];
+    std::atomic<uint32_t>* kept = format < std::size(known) ? &known[format] : nullptr;
+    if (kept)
+        if (const uint32_t s = kept->load(std::memory_order_relaxed)) return s & ~KNOWN;
+    ID3D12Device* device = resource::host_device();
+    if (!device) return 0;
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT asked{};
+    asked.Format = DXGI_FORMAT(format);
+    // A plain query into a struct of its size.
+    uint32_t support = 0;
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &asked, sizeof asked)))
+        support = uint32_t(asked.Support1);
+    if (kept) kept->store(support | KNOWN, std::memory_order_relaxed);
+    return support;
+}
+
+// Whether the host makes typed buffer views in `format` (`unordered`: typed
+// unordered ones too); a view in a format it does not support removes the
+// device.
+bool buffer_format_supported(uint32_t format, bool unordered) {
+    uint32_t need = D3D12_FORMAT_SUPPORT1_BUFFER;
+    if (unordered) need |= D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
+    return (format_support(format) & need) == need;
+}
+
 // Whether the host accepts a buffer view with these fields of a buffer of
 // `width` bytes. It removes the device for one it does not (view creation
 // returns nothing), and the console is laxer: the title's heap holds views
@@ -159,40 +190,6 @@ std::optional<RawWindow> raw_window(uint64_t offset, uint64_t first, uint32_t co
 // raw flag, with strides the host has no structured buffers for. Since every
 // buffer view of the heap is made for shaders that pick them by index, one
 // such view ended the run.
-// Whether the host makes typed buffer views in `format` (`unordered`: typed
-// unordered ones too), asked once per format; a view in a format it does not
-// support removes the device (VICIOUS_BUFFER_FORMAT_CHECK=0: not asked).
-bool buffer_format_supported(uint32_t format, bool unordered) {
-    static const bool check = env("VICIOUS_BUFFER_FORMAT_CHECK") != "0";
-    if (!check) return true;
-    static std::mutex lock;
-    static std::vector<std::pair<uint32_t, uint32_t>> known;
-    uint32_t support = 0;
-    {
-        std::lock_guard g(lock);
-        bool found = false;
-        for (const auto& [f, s] : known)
-            if (f == format) {
-                support = s;
-                found = true;
-                break;
-            }
-        if (!found) {
-            if (ID3D12Device* device = resource::host_device()) {
-                D3D12_FEATURE_DATA_FORMAT_SUPPORT asked{};
-                asked.Format = DXGI_FORMAT(format);
-                // A plain query into a struct of its size.
-                if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &asked, sizeof asked)))
-                    support = uint32_t(asked.Support1);
-            }
-            known.emplace_back(format, support);
-        }
-    }
-    uint32_t need = D3D12_FORMAT_SUPPORT1_BUFFER;
-    if (unordered) need |= D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
-    return (support & need) == need;
-}
-
 bool buffer_view_ok(DXGI_FORMAT format, uint64_t first, uint32_t count, uint32_t stride, bool raw, uint64_t width,
                     bool unordered = false) {
     uint32_t f = uint32_t(format);
@@ -220,7 +217,7 @@ bool buffer_view_ok(DXGI_FORMAT format, uint64_t first, uint32_t count, uint32_t
     return end * element <= width;
 }
 
-// VICIOUS_VIEW_SLACK (on unless 0): a typed or structured buffer view of the
+// A typed or structured buffer view of the
 // title's reaches 4 KiB past its last element, within the host copy of its
 // memory, as the console's writes and reads past a view's end land in the
 // memory after it. The fog's ray-tile pass (CS_GenerateRayCoords) appends 80
@@ -232,14 +229,9 @@ bool buffer_view_ok(DXGI_FORMAT format, uint64_t first, uint32_t count, uint32_t
 // VIEW_ROOM.)
 constexpr uint64_t VIEW_SLACK = 4096;
 
-bool view_slack_on() {
-    static const bool on = env("VICIOUS_VIEW_SLACK") != "0";
-    return on;
-}
-
 // `count` elements of `element` bytes and VIEW_SLACK bytes more.
 uint32_t with_slack(uint32_t count, uint64_t element) {
-    if (element == 0 || count == 0 || !view_slack_on()) return count;
+    if (element == 0 || count == 0) return count;
     const uint64_t more = VIEW_SLACK / element;
     return uint32_t(std::min<uint64_t>(uint64_t(count) + more, UINT32_MAX));
 }
@@ -380,41 +372,11 @@ std::optional<DXGI_FORMAT> typeless_as_float(DXGI_FORMAT format) {
     }
 }
 
-// `VICIOUS_VIEW_HOLD`: the view `host_make` made, noted for a long hold's
-// detail (a hold on this thread with the switch on; else nothing).
-void note_view(uint8_t kind, uint8_t source, int32_t format, ID3D12Resource* resource, uint64_t bytes) {
-    if (!resource::viewhold_wants_view()) return;
-    resource::ViewMade v{};
-    v.kind = kind;
-    v.source = source;
-    v.format = format;
-    v.width = bytes;
-    v.dimension = 1;
-    if (resource) {
-        // A live resource.
-        D3D12_RESOURCE_DESC d = resource->GetDesc();
-        v.dimension = int32_t(d.Dimension);
-        if (d.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) {
-            v.width = d.Width;
-            v.height = d.Height;
-            v.depth = d.DepthOrArraySize;
-        } else if (bytes == 0) {
-            v.width = d.Width;
-        }
-    }
-    resource::viewhold_view_made(v);
-}
-
 // The host copy of title memory `[address, address + len)` as a view's making
-// fetches it (`VICIOUS_BUFFER_AHEAD`'s account and the hold's timer around
-// it).
+// fetches it.
 mirror::ShadowRef fetch_copy(uint64_t address, uint64_t len) {
-    uint64_t ahead = vicious_gpu_bufahead_fetch_begin();
-    vicious_gpu_viewhold_fetch timer{};
-    bool timed = resource::viewhold_fetch_timer(&timer);
     mirror::ShadowRef shadow = mirror::shadow_find(address, len);
-    if (timed) resource::viewhold_fetch_end(timer);
-    vicious_gpu_bufahead_fetch_end(ahead, address, len, shadow.get());
+    if (shadow) vicious_gpu_bufahead_fetched(shadow.get());
     return shadow;
 }
 
@@ -484,8 +446,6 @@ std::optional<HostMade> buffer_srv_on(mirror::Shadow& shadow, uint64_t address, 
             start = grid_at;
             on_grid = grid_buffer;
             on_grid_bytes = grid_bytes;
-            // (The grid buffer: a fetch, made once per grid line.)
-            resource::viewhold_mark(resource::ViewHoldPart::Fetch);
         }
         buffer.FirstElement += start / element;
     }
@@ -497,7 +457,7 @@ std::optional<HostMade> buffer_srv_on(mirror::Shadow& shadow, uint64_t address, 
     uint32_t count = buffer.NumElements, stride = buffer.StructureByteStride;
     bool raw = (buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW) != 0;
     if (!buffer_view_ok(desc.Format, first, count, stride, raw, width)) {
-        host_count(HOST_REFUSED_VIEWS).fetch_add(1, std::memory_order_relaxed);
+        host_refused_views().fetch_add(1, std::memory_order_relaxed);
         uint8_t why = refusal(desc.Format, first, count, raw, unit, width);
         left_null(why, false, address, len, element, first);
         null_buffer(why);
@@ -513,13 +473,8 @@ std::optional<HostMade> buffer_srv_on(mirror::Shadow& shadow, uint64_t address, 
     if (!device) return std::nullopt;
     // The bytes of an element, as `buffer_view_ok` took them.
     uint64_t bytes = raw ? 4 : stride > 0 ? stride : format_bytes(uint32_t(desc.Format));
-    resource::viewhold_mark(resource::ViewHoldPart::View);
     ID3D12Resource* made_on = on_grid ? on_grid : shadow.buffer.get();
     vicious_gpu_byteviews_srv(device, made_on, &desc, bytes, at.ptr);
-    resource::viewhold_mark(resource::ViewHoldPart::Device);
-    note_view(resource::VIEWHOLD_VK_SRV_BUFFER,
-              on_grid ? resource::VIEWHOLD_SRC_GRID : resource::VIEWHOLD_SRC_BUFFER_COPY, int32_t(desc.Format),
-              nullptr, len);
 #ifdef VICIOUS_DIAGNOSTICS
     made_how(false, title_format, structured.FirstElement, structured.NumElements, structured.StructureByteStride,
              title_raw, window ? std::optional<uint32_t>(window->shift) : std::nullopt, offset);
@@ -532,13 +487,13 @@ std::optional<HostMade> buffer_srv_on(mirror::Shadow& shadow, uint64_t address, 
 std::optional<HostMade> buffer_srv(uint64_t address, uint64_t len, D3D12_SHADER_RESOURCE_VIEW_DESC desc,
                                    D3D12_CPU_DESCRIPTOR_HANDLE at) {
     mirror::ShadowRef shadow = fetch_copy(address, len);
-    resource::viewhold_mark(resource::ViewHoldPart::Fetch);
     if (!shadow) {
         null_buffer(buffer_null::NO_COPY);
         return std::nullopt;
     }
-    resource::viewhold_fetched(size_t(uintptr_t(shadow.get())));
-    return buffer_srv_on(*shadow, address, len, desc, at);
+    auto made = buffer_srv_on(*shadow, address, len, desc, at);
+    if (made) made->copy = std::move(shadow);
+    return made;
 }
 
 // An unordered access view of title buffer memory at `address` (`len` bytes)
@@ -547,13 +502,15 @@ std::optional<HostMade> buffer_srv(uint64_t address, uint64_t len, D3D12_SHADER_
 // memory (and so the CPU, and copies run on the CPU) does not see it.
 std::optional<HostMade> buffer_uav(uint64_t address, uint64_t len, D3D12_UNORDERED_ACCESS_VIEW_DESC desc,
                                    D3D12_CPU_DESCRIPTOR_HANDLE at) {
+    // Shaders may write through it: a buffer
+    // object of the uploaded class there leaves it now, and the view shows the
+    // copy later readers find.
+    resource::bufobj_shader_writable(size_t(address), size_t(len));
     mirror::ShadowRef shadow = fetch_copy(address, len);
-    resource::viewhold_mark(resource::ViewHoldPart::Fetch);
     if (!shadow) {
         null_buffer(buffer_null::NO_COPY);
         return std::nullopt;
     }
-    resource::viewhold_fetched(size_t(uintptr_t(shadow.get())));
     D3D12_RESOURCE_FLAGS flags = shadow->host_shape().second;
     if ((flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0) {
         VICIOUS_HOST_ONCE("unordered buffer view: shaders cannot write its host copy, left null");
@@ -604,7 +561,7 @@ std::optional<HostMade> buffer_uav(uint64_t address, uint64_t len, D3D12_UNORDER
     // refused by `buffer_view_ok` and left null.)
     if (window) desc.Format = DXGI_FORMAT_R32_TYPELESS;
     if (!buffer_view_ok(desc.Format, first, count, stride, raw, width, true)) {
-        host_count(HOST_REFUSED_VIEWS).fetch_add(1, std::memory_order_relaxed);
+        host_refused_views().fetch_add(1, std::memory_order_relaxed);
         uint8_t why = refusal(desc.Format, first, count, raw, unit, width);
         left_null(why, true, address, len, element, first);
         null_buffer(why);
@@ -616,17 +573,15 @@ std::optional<HostMade> buffer_uav(uint64_t address, uint64_t len, D3D12_UNORDER
     }
     ID3D12Device* device = resource::host_device();
     if (!device) return std::nullopt;
-    resource::viewhold_mark(resource::ViewHoldPart::View);
     // A live buffer and a slot of our heap.
     device->CreateUnorderedAccessView(shadow->buffer.get(), nullptr, &desc, at);
-    resource::viewhold_mark(resource::ViewHoldPart::Device);
-    note_view(resource::VIEWHOLD_VK_UAV_BUFFER, resource::VIEWHOLD_SRC_BUFFER_COPY, int32_t(desc.Format), nullptr, len);
     shows_wrote(at, shadow->buffer.get(), "as an unordered buffer view");
 #ifdef VICIOUS_DIAGNOSTICS
     made_how(true, title_format, title.FirstElement, title.NumElements, title.StructureByteStride, title_raw,
              window ? std::optional<uint32_t>(window->shift) : std::nullopt, offset);
 #endif
-    return HostMade{Com<ID3D12Resource>::share(shadow->buffer.get()), shift};
+    Com<ID3D12Resource> shown = Com<ID3D12Resource>::share(shadow->buffer.get());
+    return HostMade{std::move(shown), shift, std::move(shadow)};
 }
 
 }  // namespace
@@ -787,13 +742,14 @@ std::optional<CopyAsk> host_copy_ask(const View& view) {
 // part that also lies in a smaller buffer object. The slot then showed a copy
 // nothing brought up to date, and what shaders wrote through it was looked
 // for in the other copy.
-std::optional<CopyBy> host_buffer_copy_by(const View& view) {
+std::optional<CopyBy> host_buffer_copy_by(const View& view, mirror::ShadowRef* made_on) {
     auto ask = host_copy_ask(view);
     if (!ask) return std::nullopt;
     if (ask->extent) {
         auto [base, width] = *ask->extent;
         // (The console is lax: a view may begin past its buffer's end.)
         if (ask->at >= base && ask->at - base < std::max<uint64_t>(width, 1)) {
+            if (made_on && *made_on) return CopyBy{std::move(*made_on), ask->at, ask->len, base, width};
             if (mirror::ShadowRef shadow = mirror::shadow_find(base, width))
                 return CopyBy{std::move(shadow), ask->at, ask->len, base, width};
         }
@@ -869,21 +825,7 @@ std::string desc_text(const View& view) {
 
 // Whether the host supports typed unordered access views in `format`.
 bool typed_store(uint32_t format) {
-    static std::mutex lock;
-    static std::vector<std::pair<uint32_t, bool>> known;
-    std::lock_guard g(lock);
-    for (auto& [f, ok] : known)
-        if (f == format) return ok;
-    bool ok = false;
-    if (ID3D12Device* device = resource::host_device()) {
-        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
-        support.Format = DXGI_FORMAT(format);
-        // A plain query into a struct of its size.
-        ok = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof support)) &&
-             (support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) != 0;
-    }
-    known.emplace_back(format, ok);
-    return ok;
+    return (format_support(format) & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) != 0;
 }
 
 // Whether an unordered view in `format` can be made (any other view can): a
@@ -897,8 +839,8 @@ bool stores(uint32_t format, bool unordered) {
     return false;
 }
 
-// Whether the host can make a shader (or unordered access) view of
-// `texture` in `*format` (null or 0: the texture's own). The console allows
+// Whether the host can make a shader (or unordered access) view of a
+// texture of description `d` in `*format` (null or 0: the texture's own). The console allows
 // any view; the host refuses (and removes the device for) views without the
 // resource's permission, of typed depth, and in another format than a typed
 // resource's. A view in a format the texture was made castable to (`casts`,
@@ -906,9 +848,7 @@ bool stores(uint32_t format, bool unordered) {
 // family takes the texture's format. Such a view (sRGB of UNORM, say) reads
 // without its conversion; cast with castable formats if colors come out
 // wrong (counted by pair in the format views' line).
-bool fits(ID3D12Resource* texture, DXGI_FORMAT* format, bool unordered, const std::vector<uint32_t>* casts) {
-    // A live resource.
-    D3D12_RESOURCE_DESC d = texture->GetDesc();
+bool fits(const D3D12_RESOURCE_DESC& d, DXGI_FORMAT* format, bool unordered, const std::vector<uint32_t>* casts) {
     bool allowed = unordered ? (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0
                              : (d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0;
     uint32_t own = uint32_t(d.Format);
@@ -1052,27 +992,12 @@ std::optional<View> placed_texture_with(const View& view, bool making) {
     return View::shader(size_t(uintptr_t(texture)), desc);
 }
 
-// ---- the grey stand-in (`VICIOUS_GREY_STANDIN`) ----
+// ---- the grey stand-in ----
 
-// `VICIOUS_GREY_STANDIN` (on; `=0` as before): a slot written with a texture
-// view (1D, 2D, 3D, cube, their arrays) of a texture object that waits for its host copy reads a 1x1 grey
-// texture until the copy is made, instead of the null view's black: a
-// texture streamed in later fades from grey, not from black.
-bool grey_standin_on() {
-    static const bool on = [] {
-        std::string v = env("VICIOUS_GREY_STANDIN");
-        size_t a = v.find_first_not_of(" \t\r\n");
-        size_t b = v.find_last_not_of(" \t\r\n");
-        std::string trimmed = a == std::string::npos ? std::string() : v.substr(a, b - a + 1);
-        bool yes = trimmed != "0";
-        logf(Level::Info, TARGET,
-             "views: a 2D texture view waiting for its host copy reads a grey texel until it is made "
-             "(VICIOUS_GREY_STANDIN) on={}",
-             yes);
-        return yes;
-    }();
-    return on;
-}
+// A slot written with a texture view (1D, 2D, 3D, cube, their arrays) of a
+// texture object that waits for its host copy reads a 1x1 grey texture until
+// the copy is made, instead of the null view's black: a texture streamed in
+// later fades from grey, not from black.
 
 // `VICIOUS_STANDIN_OPAQUE` (on; `=0` half see-through as before): the grey
 // texel's alpha is whole, so a cut-out (hair, leaves, fences) waiting for its
@@ -1222,7 +1147,8 @@ std::array<uint32_t, 10> host_view_words(const void* desc, size_t bytes) {
     return words;
 }
 
-// Whether the mips and slices a view names are ones `texture` has. `words`
+// Whether the mips and slices a view names are ones a texture of description
+// `d` has. `words`
 // is the view's description in the host's layout, `at` the dword its union
 // starts on (4 for a shader view, 2 for an unordered access view),
 // `unordered` which of the two it is. The console takes a view of a mip its
@@ -1231,9 +1157,7 @@ std::array<uint32_t, 10> host_view_words(const void* desc, size_t bytes) {
 // (under vkd3d-proton an MMU fault and a submission that never ends;
 // breadcrumbs named a dispatch of CS_MinMaxDilate5x5 with seven unordered
 // access views of two 128x512 textures).
-bool host_in_texture(ID3D12Resource* texture, const uint32_t* words, size_t at, bool unordered) {
-    // A live resource.
-    D3D12_RESOURCE_DESC d = texture->GetDesc();
+bool host_in_texture(const D3D12_RESOURCE_DESC& d, const uint32_t* words, size_t at, bool unordered) {
     uint32_t mips = std::max<uint32_t>(d.MipLevels, 1);
     uint32_t depth = std::max<uint32_t>(d.DepthOrArraySize, 1);
     auto within = [](uint32_t first, uint32_t count, uint32_t of) {
@@ -1263,13 +1187,23 @@ bool host_in_texture(ID3D12Resource* texture, const uint32_t* words, size_t at, 
         }
     } else {
         switch (dimension) {
-            // Texture1D, Texture2D, Texture3D, a cube.
+            // Texture1D, Texture2D, Texture3D.
             case 2:
             case 4:
             case 8:
-            case 9:
                 ok = within(words[at], words[at + 1], mips);
                 break;
+            // A cube: six sides; an array of them: its first side inside the
+            // texture and whole cubes behind it.
+            case 9:
+                ok = within(words[at], words[at + 1], mips) && depth >= 6;
+                break;
+            case 10: {
+                const uint32_t first = words[at + 2], cubes = words[at + 3];
+                ok = within(words[at], words[at + 1], mips) && first < depth && depth - first >= 6 &&
+                     (cubes == UINT32_MAX ? (depth - first) % 6 == 0 : cubes > 0 && cubes <= (depth - first) / 6);
+                break;
+            }
             // Texture1D and Texture2D arrays.
             case 3:
             case 5:
@@ -1293,8 +1227,7 @@ bool host_in_texture(ID3D12Resource* texture, const uint32_t* words, size_t at, 
 
 // The resource `host_make` would make `view` on, fetched by the same calls in
 // the same order (each makes it on first use), with no descriptor written and
-// nothing counted. With its identity as `host_make` notes it
-// (`viewhold_fetched`). The grid buffer of a typed view off its copy's
+// nothing counted. The grid buffer of a typed view off its copy's
 // elements (`Shadow::on_element`, made once per grid line) is left to the
 // lock.
 std::optional<HostFetched> host_fetch_resource(const View& view) {
@@ -1302,7 +1235,6 @@ std::optional<HostFetched> host_fetch_resource(const View& view) {
         mirror::ShadowRef shadow = mirror::shadow_find(address, len);
         if (!shadow) return std::nullopt;
         HostFetched f;
-        f.id = size_t(uintptr_t(shadow.get()));
         f.shadow = std::move(shadow);
         return f;
     };
@@ -1313,7 +1245,6 @@ std::optional<HostFetched> host_fetch_resource(const View& view) {
             const Object* r = object_of(view.a);
             if (resource::HostRef copy = resource::resource_host_copy(r)) {
                 HostFetched f;
-                f.id = size_t(uintptr_t(copy.get()));
                 f.copy = std::move(copy);
                 return f;
             }
@@ -1330,7 +1261,6 @@ std::optional<HostFetched> host_fetch_resource(const View& view) {
                 return std::nullopt;
             }
             HostFetched f;
-            f.id = size_t(uintptr_t(*slot));
             f.texture = Com<ID3D12Resource>::share(*slot);
             // (Their twins, made on first use too.)
             (void)resource::resource_twin_resource(r);
@@ -1350,7 +1280,7 @@ std::optional<HostFetched> host_fetch_resource(const View& view) {
     }
 }
 
-// `VICIOUS_BUFFER_AHEAD`: the title buffer range `host_make` fetches the copy
+// The title buffer range `host_make` fetches the copy
 // of for a buffer view (the same asks: a constant view's, a buffer object's
 // bytes, a placed buffer view's extent).
 std::optional<std::pair<uint64_t, uint64_t>> host_ahead_range(const View& view) {
@@ -1381,12 +1311,6 @@ std::optional<std::pair<uint64_t, uint64_t>> host_ahead_range(const View& view) 
 // heap's table of shifts must say (`HostHeap::set_shift`); or none if it
 // cannot.
 std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE at) {
-    using resource::ViewHoldPart;
-    using resource::viewhold_fetched;
-    using resource::viewhold_mark;
-    // (`VICIOUS_VIEW_HOLD` / `VICIOUS_VIEW_OUTSIDE_LOCK`: what came before is
-    // the view's other work; off, each a cached load.)
-    viewhold_mark(ViewHoldPart::View);
     ID3D12Device* device = resource::host_device();
     if (!device) return std::nullopt;
     switch (view.kind) {
@@ -1395,8 +1319,6 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
             uint32_t size = view.constant_size();
             mirror::ShadowRef shadow = fetch_copy(address, size);
             if (!shadow) return std::nullopt;
-            viewhold_mark(ViewHoldPart::Fetch);
-            viewhold_fetched(size_t(uintptr_t(shadow.get())));
             uint64_t gpu = shadow->gpu(address);
             if (gpu % 256 != 0) {
                 VICIOUS_HOST_ONCE("constant view: not on 256 bytes on the host, not made address={:#x}", address);
@@ -1405,17 +1327,13 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
             D3D12_CONSTANT_BUFFER_VIEW_DESC desc{gpu, constant_bytes(size)};
             // A slot of our heap; the range lies in the host copy.
             device->CreateConstantBufferView(&desc, at);
-            viewhold_mark(ViewHoldPart::Device);
-            note_view(resource::VIEWHOLD_VK_CBV, resource::VIEWHOLD_SRC_BUFFER_COPY, 0, nullptr, size);
             shows_wrote(at, shadow->buffer.get(), "as a constant view");
             return HostMade{Com<ID3D12Resource>::share(shadow->buffer.get()), 0};
         }
         case ViewKind::Shader: {
             const Object* r = object_of(view.a);
             resource::HostRef copy = resource::resource_host_copy(r);
-            viewhold_mark(ViewHoldPart::Fetch);
             if (copy) {
-                viewhold_fetched(size_t(uintptr_t(copy.get())));
                 ID3D12Resource* texture = copy->texture.get();
 #ifdef VICIOUS_DIAGNOSTICS
                 // The title's views of textures with a stencil plane, as it
@@ -1443,15 +1361,12 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
 #endif
                 std::optional<D3D12_SHADER_RESOURCE_VIEW_DESC> desc;
                 if (view.has_desc()) desc = srv_desc(view.words.data());
-                if (!fits(texture, desc ? &desc->Format : nullptr, false, &copy->casts)) return std::nullopt;
-                if (desc && !host_in_texture(texture, host_view_words(&*desc, sizeof *desc).data(), 4, false))
+                const D3D12_RESOURCE_DESC own = texture->GetDesc();
+                if (!fits(own, desc ? &desc->Format : nullptr, false, &copy->casts)) return std::nullopt;
+                if (desc && !host_in_texture(own, host_view_words(&*desc, sizeof *desc).data(), 4, false))
                     return std::nullopt;
-                viewhold_mark(ViewHoldPart::View);
                 // A live texture and a slot of our heap.
                 device->CreateShaderResourceView(texture, desc ? &*desc : nullptr, at);
-                viewhold_mark(ViewHoldPart::Device);
-                note_view(resource::VIEWHOLD_VK_SRV_TEXTURE, resource::VIEWHOLD_SRC_TEXTURE_COPY,
-                          desc ? int32_t(desc->Format) : 0, texture, 0);
                 shows_wrote(at, texture, "as a shader view of an object");
                 return HostMade{Com<ID3D12Resource>::share(texture), 0};
             }
@@ -1464,7 +1379,6 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
             const Object* r = object_of(view.a);
             ID3D12Resource* const* slot = resource::resource_host_resource(r);
             ID3D12Resource* texture = slot ? *slot : nullptr;
-            viewhold_mark(ViewHoldPart::Fetch);
             if (!texture) {
                 auto bytes = resource::resource_buffer_bytes(r);
                 if (bytes && view.has_desc())
@@ -1472,7 +1386,6 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
                                       at);
                 return std::nullopt;
             }
-            viewhold_fetched(size_t(uintptr_t(texture)));
             // The first such views of depth textures are logged as the title
             // describes them (format, dimension, then mip, slices and plane):
             // they say which planes shaders write, and as what.
@@ -1498,20 +1411,16 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
                     if ((twin_desc = twin_uav(*t, desc ? &*desc : nullptr))) twin = *t;
                 }
             }
-            uint8_t source = twin ? resource::VIEWHOLD_SRC_TWIN : resource::VIEWHOLD_SRC_HOST_RESOURCE;
             if (twin) {
                 desc = twin_desc;
                 texture = twin;
             }
-            viewhold_mark(ViewHoldPart::Fetch);
-            if (!fits(texture, desc ? &desc->Format : nullptr, true, nullptr)) return std::nullopt;
-            if (desc && !host_in_texture(texture, host_view_words(&*desc, sizeof *desc).data(), 2, true))
+            const D3D12_RESOURCE_DESC own = texture->GetDesc();
+            if (!fits(own, desc ? &desc->Format : nullptr, true, nullptr)) return std::nullopt;
+            if (desc && !host_in_texture(own, host_view_words(&*desc, sizeof *desc).data(), 2, true))
                 return std::nullopt;
-            viewhold_mark(ViewHoldPart::View);
             // A live texture and a slot of our heap.
             device->CreateUnorderedAccessView(texture, nullptr, desc ? &*desc : nullptr, at);
-            viewhold_mark(ViewHoldPart::Device);
-            note_view(resource::VIEWHOLD_VK_UAV_TEXTURE, source, desc ? int32_t(desc->Format) : 0, texture, 0);
             shows_wrote(at, texture, "as an unordered view of an object");
             return HostMade{Com<ID3D12Resource>::share(texture), 0};
         }
@@ -1523,8 +1432,6 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
             desc = with_anisotropy(desc);
             // A slot of our sampler heap.
             device->CreateSampler(&desc, at);
-            viewhold_mark(ViewHoldPart::Device);
-            note_view(resource::VIEWHOLD_VK_SAMPLER, 0, 0, nullptr, 0);
             return HostMade{};
         }
         case ViewKind::ConsoleSampler: {
@@ -1536,8 +1443,6 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
             desc = with_anisotropy(desc);
             // A slot of our sampler heap.
             device->CreateSampler(&desc, at);
-            viewhold_mark(ViewHoldPart::Device);
-            note_view(resource::VIEWHOLD_VK_SAMPLER, 0, 0, nullptr, 0);
             return HostMade{};
         }
         case ViewKind::Placed: {
@@ -1549,13 +1454,8 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
                 return HostMade{std::move(made->resource), 0};
             }
             auto placed = placed_texture_with(view, true);
-            // (The texture made for the placed memory, or a cast: its fetch.)
-            viewhold_mark(ViewHoldPart::Fetch);
             if (placed) {
                 auto made = host_make(*placed, at);
-                // (The view `host_make` noted, its source the placed memory's
-                // texture.)
-                if (made && resource::viewhold_wants_view()) resource::viewhold_view_source(resource::VIEWHOLD_SRC_PLACED);
 #ifdef VICIOUS_DIAGNOSTICS
                 if (!made && placed->kind == ViewKind::Shader) {
                     ID3D12Resource* const* slot = resource::resource_host_resource(object_of(placed->a));
@@ -1621,24 +1521,8 @@ std::optional<HostMade> host_make_event_found(D3D12_CPU_DESCRIPTOR_HANDLE at, re
     }
     resource::TexHosted& hosted = *found.hosted;
     // (Made here if neither the texture thread nor a drain needed it yet;
-    // none: the host had no memory for it.) `VICIOUS_VIEW_HOLD` /
-    // `VICIOUS_TEX_BEFORE_LOCK`: under a view lock, an ask that makes (or
-    // waits for) the texture is timed; a texture made ahead of the lock is
-    // noted used. Off: one call.
-    resource::viewhold_mark(resource::ViewHoldPart::View);
-    ID3D12Resource* texture;
-    if (resource::viewhold_time_make(hosted.not_made_yet())) {
-        auto began = std::chrono::steady_clock::now();
-        auto [made, here] = hosted.texture_noting(resource::TexMaker::Slot);
-        uint64_t ns = uint64_t(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count());
-        resource::viewhold_under_make(ns, here, hosted.desc, hosted.bytes());
-        texture = made;
-    } else {
-        texture = hosted.texture(resource::TexMaker::Slot);
-    }
-    resource::viewhold_mark(resource::ViewHoldPart::Texture);
-    if (resource::viewhold_before_lock()) resource::viewhold_used(size_t(uintptr_t(found.hosted.get())));
+    // none: the host had no memory for it.)
+    ID3D12Resource* texture = hosted.texture(resource::TexMaker::Slot);
     if (!texture) {
 #ifdef VICIOUS_DIAGNOSTICS
         resource::nullviews_made(resource::NULLVIEWS_REFUSED);
@@ -1646,8 +1530,9 @@ std::optional<HostMade> host_make_event_found(D3D12_CPU_DESCRIPTOR_HANDLE at, re
         return std::nullopt;
     }
     D3D12_SHADER_RESOURCE_VIEW_DESC desc = srv_desc(found.words.data());
-    if (!fits(texture, &desc.Format, false, nullptr) ||
-        !host_in_texture(texture, host_view_words(&desc, sizeof desc).data(), 4, false)) {
+    const D3D12_RESOURCE_DESC own = texture->GetDesc();
+    if (!fits(own, &desc.Format, false, nullptr) ||
+        !host_in_texture(own, host_view_words(&desc, sizeof desc).data(), 4, false)) {
 #ifdef VICIOUS_DIAGNOSTICS
         resource::nullviews_made(resource::NULLVIEWS_REFUSED);
 #endif
@@ -1764,7 +1649,6 @@ bool host_grey_standin(const View& view, size_t texture, D3D12_CPU_DESCRIPTOR_HA
             // Buffers, multisampled and ray-tracing views keep the null view.
             return false;
     }
-    if (!grey_standin_on()) return false;
     ID3D12Resource* grey = grey_texture(wants);
     ID3D12Device* device = resource::host_device();
     if (!grey || !device) return false;
@@ -1782,14 +1666,14 @@ TextureSide TextureSide::of(const View& view, bool placed) {
         case ViewKind::Shader: {
             const Object* r = object_of(view.a);
             side.cast = placed && !resource::resource_made_for_views(r);
-            if (auto made = resource::resource_host_side(r)) side.copy = std::move(made->host);
+            if (auto made = resource::resource_host_side(r)) side.copy = made->host;
             if (const Object* source = resource::resource_alias_of(r)) side.alias = size_t(uintptr_t(source));
             break;
         }
         case ViewKind::Unordered:
             if (auto made = resource::resource_host_side(object_of(view.a))) {
-                side.copy = std::move(made->host);
-                side.twin = std::move(made->twin);
+                side.copy = made->host;
+                side.twin = made->twin;
             }
             break;
         default:

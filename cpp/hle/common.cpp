@@ -47,23 +47,6 @@ std::string hex_padded(uint64_t v, int width) {
     return b;
 }
 
-std::string utf8(std::wstring_view text) {
-    if (text.empty()) return {};
-    // Unpaired surrogates become U+FFFD, as a lossy read makes them.
-    const int n = WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0, nullptr, nullptr);
-    std::string out(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n, nullptr, nullptr);
-    return out;
-}
-
-std::wstring utf16(std::string_view text) {
-    if (text.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0);
-    std::wstring out(size_t(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n);
-    return out;
-}
-
 std::string narrow(const char* text) {
     // Invalid UTF-8 becomes U+FFFD, as a lossy read makes it.
     const std::string_view s(text);
@@ -120,13 +103,6 @@ bool equal_ignoring_ascii_case(std::string_view a, std::string_view b) {
     return true;
 }
 
-std::string ascii_lower(std::string_view s) {
-    std::string out(s);
-    for (char& c : out)
-        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-    return out;
-}
-
 bool matches(std::string_view pattern, std::string_view lower_dll) {
     if (!pattern.empty() && pattern.back() == '*') return lower_dll.starts_with(pattern.substr(0, pattern.size() - 1));
     return lower_dll == pattern;
@@ -154,17 +130,6 @@ __declspec(noinline) std::string callers() {
         out.append(name, len < sizeof name ? len : sizeof name);
     }
     return out;
-}
-
-std::string os_error_text(uint32_t code) {
-    wchar_t* text = nullptr;
-    const DWORD n = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
-                                       FORMAT_MESSAGE_IGNORE_INSERTS,
-                                   nullptr, code, 0, reinterpret_cast<wchar_t*>(&text), 0, nullptr);
-    std::wstring message = n && text ? std::wstring(text, n) : L"";
-    if (text) LocalFree(text);
-    while (!message.empty() && (message.back() == L'\n' || message.back() == L'\r' || message.back() == L' ')) message.pop_back();
-    return utf8(message) + " (os error " + std::to_string(code) + ")";
 }
 
 // Read from the process's environment, not the C runtime's copy of it: the

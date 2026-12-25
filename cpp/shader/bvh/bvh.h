@@ -49,8 +49,6 @@ inline constexpr uint32_t BOX_SORT = 1u << 31;
 // Descriptor dword 3: triangles return the numerators of I and J (clear: a
 // triangle id and a hit status, which nothing here makes).
 inline constexpr uint32_t RETURN_BARYCENTRICS = 1u << 24;
-// Descriptor dword 3, bits 31:28: a ray-tracing structure.
-inline constexpr uint32_t DESCRIPTOR_TYPE = 8;
 
 // TRIANGLE_VERTICES[k] in four bits each, vertex 0 lowest (0x210, 0x231,
 // 0x432, 0x042).

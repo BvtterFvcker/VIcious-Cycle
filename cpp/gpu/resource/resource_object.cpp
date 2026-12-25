@@ -9,6 +9,9 @@
 #include "bridge/gpumips.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
 #include <format>
 #include <map>
 #include <set>
@@ -35,7 +38,26 @@ std::map<uint64_t, size_t> targets_at;
 // (`resource_create_at_address`), by address while they live. A texture
 // leaves the table before it is freed.
 std::mutex addressed_lock;
+// The objects of `addressed` looked at outside its lock now, once for each
+// look (Looked); under that lock.
+std::vector<size_t> looked_at;
 std::map<uint64_t, std::vector<size_t>> addressed;
+
+// Per bucket of addresses: how many keys of
+// `targets_at` and `addressed` fall in it. Raised before a key goes in and
+// lowered after it leaves, each under that table's lock; a bucket at zero
+// means neither table holds the address, so `resource_object_at` answers
+// without taking either lock (most placed views are of streamed textures,
+// which lie where no object does).
+constexpr size_t OBJECT_BUCKETS = size_t(1) << 16;
+std::array<std::atomic<uint32_t>, OBJECT_BUCKETS> object_buckets{};
+
+size_t object_bucket(uint64_t address) { return size_t(((address >> 8) * 0x9E37'79B9'7F4A'7C15ull) >> 48); }
+
+void object_key_in(uint64_t address) { object_buckets[object_bucket(address)].fetch_add(1, std::memory_order_acq_rel); }
+void object_key_out(uint64_t address) {
+    object_buckets[object_bucket(address)].fetch_sub(1, std::memory_order_acq_rel);
+}
 
 // Textures the title placed in its own memory and views without a resource
 // object (device 0x230, the title's streamed and interface textures), by
@@ -169,14 +191,16 @@ HRESULT hand_out_resource(const ResourceDesc& desc, const HeapProperties& heap, 
         if (!resource_fills(desc)) {
             {
                 std::lock_guard g(targets_lock);
-                targets_at.insert_or_assign(uint64_t(uintptr_t(resource->data())), at);
+                const uint64_t where = uint64_t(uintptr_t(resource->data()));
+                if (!targets_at.count(where)) object_key_in(where);
+                targets_at.insert_or_assign(where, at);
             }
             object_changed(uint64_t(uintptr_t(resource->data())));
         }
     }
     // A buffer at a piece's address (`pieces`) is no title buffer:
     // binds there are the piece's buffer's.
-    if (desc.dimension == BUFFER && vicious_gpu_pieces_holds(uint64_t(uintptr_t(resource->data())), desc.width) == 0)
+    if (desc.dimension == BUFFER && vicious_gpu_pieces_holds(uint64_t(uintptr_t(resource->data()))) == 0)
         vicious_gpu_shadow_register(as_key(resource), uint64_t(uintptr_t(resource->data())), desc.width);
     return hand_out(RESOURCE, resource, iid, RESOURCE_IIDS, out);
 }
@@ -244,6 +268,7 @@ HRESULT at_handle(uint64_t handle, const ResourceDesc& desc, uint32_t layout, co
     Resource* resource = new_resource(desc, DEFAULT_HEAP, 0, std::move(backing), COMMON, clear, nullptr, 0);
     HostRef host(HostTexture::at_handle(Com<ID3D12Resource>(static_cast<ID3D12Resource*>(texture)), rest));
     resource->host.made = Made{std::move(host), TwinRef()};
+    resource->host.ready.store(true, std::memory_order_release);
     resource->host.host_written.store(true, std::memory_order_relaxed);
     // (Refused, the object is dropped here, and names the handle no more.)
     return hand_out(RESOURCE, resource, iid, RESOURCE_IIDS, out);
@@ -255,14 +280,22 @@ HRESULT resource_query(const void* self, const uint8_t* iid, const void** out) {
     return answer(RESOURCE, iid, is(iid, RESOURCE_IIDS) ? self : nullptr, out);
 }
 
-uint32_t resource_release(const void* self) { return release_boxed<Resource>(self); }
-
-void note_map_return(size_t at, size_t len) {
-    static constexpr std::string_view HERE = __FILE__;
-    if (vicious_gpu_titlewatch_on() != 0)
-        vicious_gpu_titlewatch_record(6 /* MapReturn */, at, len, reinterpret_cast<const uint8_t*>(HERE.data()),
-                                      HERE.size(), __LINE__);
+// The title keeps pointers to resources it has let go. A resource ends at its
+// last release, its memory and all it held with it; only the object's own few
+// hundred bytes stand empty until 8,192 others have gone, so such a pointer
+// finds a resource with nothing in it and never another one.
+void rest(Resource* r) {
+    static_assert(alignof(Resource) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__);
+    static std::array<std::atomic<void*>, 8192> resting{};
+    static std::atomic<uint32_t> next{0};
+    r->~Resource();
+    // (Its table and its count, 0, stay: another release of it does nothing.)
+    std::memset(reinterpret_cast<uint8_t*>(r) + sizeof(Object), 0, sizeof(Resource) - sizeof(Object));
+    const uint32_t at = next.fetch_add(1, std::memory_order_relaxed) % uint32_t(resting.size());
+    if (void* oldest = resting[at].exchange(r, std::memory_order_acq_rel)) ::operator delete(oldest, sizeof(Resource));
 }
+
+uint32_t resource_release(const void* self) { return release_boxed<Resource>(self, rest); }
 
 // Memory is always mapped (subresources are not told apart yet); a null
 // `out` only asks for residency.
@@ -279,10 +312,9 @@ HRESULT map(const void* self, uint32_t, const void* read, uint8_t** out) {
     if (out) {
         // A buffer at a piece's address (`pieces`): its system copy.
         uint8_t* data = r.data();
-        if (r.desc.dimension == BUFFER && vicious_gpu_pieces_holds(uint64_t(uintptr_t(data)), 1) != 0)
+        if (r.desc.dimension == BUFFER && vicious_gpu_pieces_holds(uint64_t(uintptr_t(data))) != 0)
             data = reinterpret_cast<uint8_t*>(
-                uintptr_t(vicious_gpu_pieces_readable(uint64_t(uintptr_t(data)), r.desc.width, 5 /* Map */)));
-        note_map_return(reinterpret_cast<size_t>(out), 8);
+                uintptr_t(vicious_gpu_pieces_readable(uint64_t(uintptr_t(data)), 5 /* Map */)));
         *out = data;
         // A texture's map opens (its Unmap is the event, `texevents`).
         if (r.desc.dimension != BUFFER) texevents_object_mapped(static_cast<const Object*>(self));
@@ -354,7 +386,7 @@ const Table<32>& resource_functions() {
         Table<32> t(RESOURCE, true);
         t.set(0, &resource_query);
         t.set(2, &resource_release);
-        t.set(8, vicious::core::calltimes::timed<&map, vicious::core::calltimes::Group::Resources>);  // 0x40
+        t.set(8, vicious::core::calltimes::method<&map, vicious::core::calltimes::Group::Resources>());  // 0x40
         t.set(9, &unmap);            // 0x48
         t.set(10, &resource_desc);   // 0x50
         t.set(11, &gpu_address);     // 0x58
@@ -400,13 +432,14 @@ Resource::~Resource() {
             auto it = targets_at.find(at);
             if (it != targets_at.end() && it->second == self) {
                 targets_at.erase(it);
+                object_key_out(at);
                 object_changed(at);
             }
         }
         // One the title created at an address (`addressed`; those
         // `resource_texture_at` makes are marked placed).
         if (backing.kind == Backing::Address && !host.placed.load(std::memory_order_relaxed)) {
-            std::lock_guard g(addressed_lock);
+            std::unique_lock g(addressed_lock);
             uint64_t at = uint64_t(uintptr_t(backing.address));
             auto it = addressed.find(at);
             if (it != addressed.end()) {
@@ -414,8 +447,17 @@ Resource::~Resource() {
                 objects.erase(std::remove(objects.begin(), objects.end(), self), objects.end());
                 if (objects.empty()) {
                     addressed.erase(it);
+                    object_key_out(at);
                     object_changed(at);
                 }
+            }
+            // Out of the table; whoever found it there is done with it first
+            // (some microseconds; no longer than 20 ms, should it be this
+            // thread itself).
+            for (int turn = 0; turn < 40 && std::ranges::find(looked_at, self) != looked_at.end(); turn++) {
+                g.unlock();
+                if (turn < 20) SwitchToThread(); else Sleep(1);
+                g.lock();
             }
         }
     }
@@ -448,10 +490,20 @@ Resource::~Resource() {
         }
     }
     // A running submission may still read the host copy (and a depth
-    // texture's colour twin).
+    // texture's colour twin), and a list not yet run name it: its memory is a
+    // piece of a heap of placed textures where it fits there. Counted at its bytes only where this is its last
+    // holder (a list not yet reset holds it as well).
     if (made) {
-        vicious_gpu_retire_with(&retire_host, made->host.take());
-        if (made->twin) vicious_gpu_retire_with(&retire_twin, made->twin.take());
+        const auto last = [](const HostTexture* t) {
+            return t && t->refs.load(std::memory_order_relaxed) == 1 ? t->bytes : uint64_t(0);
+        };
+        const uint64_t host_bytes = last(made->host.get());
+        vicious_gpu_retire_with_as(1, host_bytes, &retire_host, made->host.take());
+        if (made->twin) {
+            const uint64_t twin_bytes =
+                made->twin->refs.load(std::memory_order_relaxed) == 1 ? last(made->twin->colour.get()) : uint64_t(0);
+            vicious_gpu_retire_with_as(1, twin_bytes, &retire_twin, made->twin.take());
+        }
     }
     if (backing.kind == Backing::Address)
         vicious_gpu_resource_pool_gone(self, reinterpret_cast<size_t>(backing.address));
@@ -570,7 +622,7 @@ std::optional<CastAt> resource_cast_at(uint64_t address, const uint32_t* desc, u
     // after the table's lock is let go: the title releases a texture only
     // after the lists that name it ran, and rewrites the views placed at it.
     auto made = resource_hosted(written, true);
-    if (made && made->host->castable_to(format)) return CastAt{true, Left::Shape, written, std::move(made->host)};
+    if (made && made->host->castable_to(format)) return CastAt{true, Left::Shape, written, made->host};
     return CastAt{false, Left::NotCastable, nullptr, HostRef()};
 }
 
@@ -618,6 +670,7 @@ std::string resource_shape(const Object* self) {
 bool resource_host_waits(const Object* self) {
     if (!self) return false;
     Resource& r = resource_of(self);
+    if (r.host.ready.load(std::memory_order_acquire)) return false;
     if (r.desc.dimension == BUFFER || r.host.refused.load(std::memory_order_relaxed)) return false;
     std::lock_guard g(r.host.lock);
     return !r.host.made.has_value();
@@ -625,12 +678,13 @@ bool resource_host_waits(const Object* self) {
 
 // The host side of title texture `self`: made now if it is not there and
 // `make` says so. None for buffers and for textures the host refuses.
-std::optional<Made> resource_hosted(const Object* self, bool make) {
+const Made* resource_hosted(const Object* self, bool make) {
     Resource& r = resource_of(self);
-    if (r.desc.dimension == BUFFER) return std::nullopt;
+    if (r.host.ready.load(std::memory_order_acquire)) return &*r.host.made;
+    if (r.desc.dimension == BUFFER) return nullptr;
     std::lock_guard g(r.host.lock);
     if (!r.host.made) {
-        if (!make || r.host.refused.load(std::memory_order_relaxed)) return std::nullopt;
+        if (!make || r.host.refused.load(std::memory_order_relaxed)) return nullptr;
         const void* clear = r.host.clear ? static_cast<const void*>(r.host.clear->data()) : nullptr;
         // In the layout the title created it with, as the host has that
         // layout (`barriers`): the title's barriers of it start there.
@@ -643,7 +697,7 @@ std::optional<Made> resource_hosted(const Object* self, bool make) {
         auto texture = resource_host_texture(r.desc, layout, clear, &r.host.casts, at);
         if (!texture) {
             r.host.refused.store(true, std::memory_order_relaxed);
-            return std::nullopt;
+            return nullptr;
         }
         auto& [made_texture, casts] = *texture;
         // Over the name `resource_host_texture` gave it: the title's object,
@@ -683,8 +737,9 @@ std::optional<Made> resource_hosted(const Object* self, bool make) {
         // Slots the title wrote with views of it while it had no host copy
         // are made before the next submission runs.
         vicious_gpu_resource_texture_made(as_key(self));
+        r.host.ready.store(true, std::memory_order_release);
     }
-    return r.host.made;
+    return &*r.host.made;
 }
 
 // A statement of the title's said the memory of texture `resource` written
@@ -697,7 +752,7 @@ std::optional<Made> resource_hosted(const Object* self, bool make) {
 bool resource_host_copy_stated(const Object* self) {
     std::lock_guard g(textures_lock);
     return textures_alive.count(as_key(self)) != 0 && vicious_gpu_resource_waits(as_key(self)) != 0 &&
-           resource_host_waits(self) && resource_hosted(self, true).has_value();
+           resource_host_waits(self) && resource_hosted(self, true) != nullptr;
 }
 
 // The host copy of title texture `self` if it is made, without making it
@@ -729,15 +784,15 @@ ID3D12Resource* const* resource_host_resource(const Object* self) {
 // A title texture's host copy, shared, for a list to hold.
 HostRef resource_host_copy(const Object* self) {
     if (!self) return {};
-    auto made = resource_hosted(self, true);
-    return made ? std::move(made->host) : HostRef();
+    const Made* made = resource_hosted(self, true);
+    return made ? made->host : HostRef();
 }
 
 // A title texture's host copy and twin, made now if this is its first use,
 // in one ask: what a use passes down to the steps that need either. Asking
 // is a use.
-std::optional<Made> resource_host_side(const Object* self) {
-    if (!self) return std::nullopt;
+const Made* resource_host_side(const Object* self) {
+    if (!self) return nullptr;
     return resource_hosted(self, true);
 }
 
@@ -758,16 +813,15 @@ bool resource_note_host_written(const Object* self) {
 std::optional<bool> resource_host_copy_fed(const Object* self) {
     if (!self) return std::nullopt;
     Resource& r = resource_of(self);
-    std::lock_guard g(r.host.lock);
-    if (!r.host.made) return std::nullopt;
+    if (!r.host.ready.load(std::memory_order_acquire)) return std::nullopt;
     return r.host.made->host->is_fed();
 }
 
 // A title texture's host copy if it is made, without making it.
 HostRef resource_host_copy_made(const Object* self) {
     if (!self) return {};
-    auto made = resource_hosted(self, false);
-    return made ? std::move(made->host) : HostRef();
+    const Made* made = resource_hosted(self, false);
+    return made ? made->host : HostRef();
 }
 
 // A texture's console memory and description; none for buffers and for an
@@ -917,7 +971,7 @@ HRESULT resource_create_at_address(const Object* self, uint64_t address, const R
             // (The title gives an object at an address no castable list.)
             std::vector<uint32_t> casts;
             if (formatviews_casting()) casts = formatviews_casts_for(d.format, d.flags, d.sample_count, nullptr, 0);
-            // (VICIOUS_ALIAS_CLEARABLE: as its placed copy is described.)
+            // (As its placed copy is described.)
             vicious_gpu_resource_pool_clearable(&plain);
             vicious_gpu_resource_pool_member(object, size_t(address), size_t(address + title->size), &plain,
                                                   casts.data(), casts.size());
@@ -930,6 +984,7 @@ HRESULT resource_create_at_address(const Object* self, uint64_t address, const R
         size_t object = as_key(*out);
         {
             std::lock_guard g(addressed_lock);
+            if (!addressed.count(address)) object_key_in(address);
             addressed[address].push_back(object);
         }
         object_changed(address);
@@ -971,15 +1026,21 @@ HRESULT resource_create_placed(const Object*, const Object* heap, uint64_t offse
 // shown through (`resource_texture_at`, one per description). For the video
 // planes' write-back (`texevents`): draws sample a plane through a
 // view the title placed at its address, so through the second kind.
+Looked::~Looked() {
+    if (object_ == 0) return;
+    std::lock_guard g(addressed_lock);
+    if (auto it = std::ranges::find(looked_at, object_); it != looked_at.end()) {
+        *it = looked_at.back();
+        looked_at.pop_back();
+    }
+}
+
 std::vector<AtAddress> resource_textures_at(uint64_t address) {
     auto at = [](const Object* self, bool placed) {
         Resource& r = resource_of(self);
         HostRef host;
-        {
-            std::lock_guard g(r.host.lock);
-            if (r.host.made) host = r.host.made->host;
-        }
-        return AtAddress{self, placed, r.desc, std::move(host)};
+        if (r.host.ready.load(std::memory_order_acquire)) host = r.host.made->host;
+        return AtAddress{self, placed, r.desc, std::move(host), {}};
     };
     // Kept for the run (`placed_textures`).
     std::vector<AtAddress> found;
@@ -989,7 +1050,11 @@ std::vector<AtAddress> resource_textures_at(uint64_t address) {
         std::lock_guard g(addressed_lock);
         auto it = addressed.find(address);
         if (it != addressed.end())
-            for (size_t r : it->second) found.push_back(at(as_object(r), false));
+            for (size_t r : it->second) {
+                found.push_back(at(as_object(r), false));
+                looked_at.push_back(r);
+                found.back().look = Looked(r);
+            }
     }
     found.erase(std::remove_if(found.begin(), found.end(), [](const AtAddress& t) { return !resource_fills(t.desc); }),
                 found.end());
@@ -1002,6 +1067,8 @@ std::vector<AtAddress> resource_textures_at(uint64_t address) {
 // such memory shows that object's contents, whose events are the object's
 // (`texevents`).
 std::optional<ObjectAt> resource_object_at(uint64_t address) {
+    if (object_buckets[object_bucket(address)].load(std::memory_order_acquire) == 0)
+        return std::nullopt;
     {
         std::lock_guard g(targets_lock);
         if (targets_at.count(address)) return ObjectAt::HostWritten;
@@ -1118,7 +1185,9 @@ const Object* resource_texture_at(uint64_t address, const uint32_t* desc_in) {
     if (made != S_OK) return nullptr;
     placed_textures.insert({PlacedKey{address, key}, as_key(out)});
     const Object* object = static_cast<const Object*>(out);
+#ifdef VICIOUS_DIAGNOSTICS
     texture_placed_in_host_written(address, key.data());
+#endif
     resource_of(object).host.placed.store(true, std::memory_order_relaxed);
     // Views placed at the memory of the title's own object there show what
     // that object's events put there: so does this texture's host copy.

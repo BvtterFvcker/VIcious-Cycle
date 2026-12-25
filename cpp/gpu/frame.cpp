@@ -6,6 +6,13 @@
 // time-out" (starting its next frame at once) and is paced by a blocking
 // wait for the flip before each present.
 //
+// A blocking wait is even: it ends one interval after the last one for the
+// same kind ended, or at once if that has passed, never sooner. On fixed
+// ticks a frame that took too long was followed by one cut short. While the
+// frame cap holds the game's ticks (memory/framecap.cpp) the interval is a
+// hundredth less: after a late frame the waits come back to the ticks' beat
+// by that much a frame, and do not stay late with it.
+//
 // shortcut: event offsets are ignored (every event is at the tick); tie the
 // clock to presentation if a title paces by them.
 #include "gpu/common.h"
@@ -21,6 +28,8 @@
 #include "bridge/gpupresent.h"
 #include "bridge/gpustall.h"
 #include "core/calltimes.h"
+#include "gpu/clock.h"
+#include "gpu/memory/shared.h"
 #ifdef VICIOUS_TRACY
 #include "bridge/tracy.h"
 #endif
@@ -61,6 +70,8 @@ void title_thread_name(std::string_view name) {
 #endif
 // The frame-origin event: the one that starts frames and makes tokens.
 constexpr uint32_t ORIGIN = 0;
+// A flip of the title's shown.
+constexpr uint32_t FLIP = 2;
 // Make the frame's token even if the wait times out (the title starts the
 // frame early).
 constexpr uint32_t TOKEN_ON_TIMEOUT = 2;
@@ -76,17 +87,25 @@ struct Clock {
 std::mutex g_lock;
 std::optional<Clock> g_clock;
 
+// The kinds told apart (origin, vblank, flip and later ones).
+constexpr size_t KINDS = 3;
+size_t kind_of(uint32_t kind) { return std::min<size_t>(kind, KINDS - 1); }
+
+// When the last blocking wait for each kind ended (under g_ended_lock).
+std::mutex g_ended_lock;
+std::optional<clock_type::time_point> g_ended[KINDS];
+// One that ends this close past its time stays on the even schedule; later,
+// the schedule goes on from when it ended.
+constexpr auto EVEN_SLACK = std::chrono::milliseconds(2);
+
 std::atomic_ref<uint64_t> frames() {
     return std::atomic_ref<uint64_t>(vicious_gpu_frame_count);
 }
 
-// Per event kind (origin, vblank, flip and later kinds): the last tick a
-// wait for it ended on.
-std::atomic<uint64_t> g_last[3];
+// Per event kind: the last tick a wait for it ended on.
+std::atomic<uint64_t> g_last[KINDS];
 
-std::atomic<uint64_t>& last(uint32_t kind) {
-    return g_last[std::min<size_t>(kind, 2)];
-}
+std::atomic<uint64_t>& last(uint32_t kind) { return g_last[kind_of(kind)]; }
 
 // A duration as the lines write it
 // (16.667ms, 1s, 250µs).
@@ -121,12 +140,6 @@ HRESULT set_interval(const void*, const void*, uint32_t length, uint32_t, uint32
     return S_OK;
 }
 
-// The clock's interval now (a sixtieth before the title set one).
-uint64_t clock_interval() {
-    std::lock_guard hold(g_lock);
-    return g_clock ? g_clock->interval_ns : SIXTIETH_NS;
-}
-
 // Device method: events are scheduled at every tick.
 HRESULT schedule(const void*, uint32_t, uint32_t, const uint8_t*, uint32_t) {
     return S_OK;
@@ -134,8 +147,12 @@ HRESULT schedule(const void*, uint32_t, uint32_t, const uint8_t*, uint32_t) {
 
 // The next tick after now and after the last one a wait for `kind` ended
 // on (an event happens once per tick: a wait woken a little early must not
-// let the next one end on the same tick), and how long until it.
-std::pair<uint64_t, uint64_t> next_tick(uint32_t kind) {
+// let the next one end on the same tick), how long until it, and the
+// clock's interval.
+struct Next {
+    uint64_t tick, wait_ns, interval_ns;
+};
+Next next_tick(uint32_t kind) {
     std::lock_guard hold(g_lock);
     if (!g_clock) g_clock = Clock{clock_type::now(), SIXTIETH_NS, 0};
     const Clock& c = *g_clock;
@@ -144,13 +161,14 @@ std::pair<uint64_t, uint64_t> next_tick(uint32_t kind) {
     uint64_t interval = std::max<uint64_t>(c.interval_ns, 1);
     uint64_t tick = std::max(c.first + elapsed / interval + 1, last(kind).load(std::memory_order_relaxed) + 1);
     uint64_t at = (tick - c.first) * interval;
-    return {tick, at > elapsed ? at - elapsed : 0};
+    return {tick, at > elapsed ? at - elapsed : 0, interval};
 }
 
-// Device method: blocks until the next tick (or the time-out); an origin
-// wait then hands out the new frame's token. Other events keep the token
-// the title passes. Ticks are absolute (start plus whole intervals), so
-// lateness never accumulates.
+// Device method: blocks until its event (or the time-out); an origin wait
+// then hands out the new frame's token. Other events keep the token the
+// title passes. A poll (a time-out shorter than a tick) goes by the clock's
+// ticks (start plus whole intervals), a blocking wait by the last one of its
+// kind.
 HRESULT wait(const void*, uint32_t kind, uint32_t timeout_ms, const uint8_t*, uint32_t flags, uint64_t* token) {
 #ifdef VICIOUS_TRACY
     title_thread_name("title: waits for frame events");
@@ -160,29 +178,47 @@ HRESULT wait(const void*, uint32_t kind, uint32_t timeout_ms, const uint8_t*, ui
     vicious_gpu_zones_opened zones{};
     vicious_gpu_zones_enter(ZONE_FRAME_WAIT, &zones);
     bool origin = kind == ORIGIN;
-    auto [tick, wait_ns] = next_tick(kind);
-    uint64_t limit = uint64_t(timeout_ms) * 1'000'000;
-    // A poll: its time is up before the clock's next tick can come.
-    uint64_t timed = vicious_gpu_framewaits_call(limit < clock_interval() ? 4 : 5);
-    // A blocking wait for an event that has happened since the last wait
-    // for it ended (a frame took longer than a tick) ends at once, on the
-    // tick that passed: sleeping on to the next one cost 17 ms of every
-    // 730 ms frame (one run: "2.0 frame waits sleeping 16.8 ms"). Polls (a
-    // time-out shorter than a tick) answer as before.
-    if (limit >= wait_ns && tick > last(kind).load(std::memory_order_relaxed) + 1) {
+    auto [tick, wait_ns, interval_ns] = next_tick(kind);
+    const uint64_t limit = uint64_t(timeout_ms) * 1'000'000;
+    const bool blocking = limit >= interval_ns;
+    const uint64_t timed = vicious_gpu_framewaits_call(blocking ? 5 : 4);
+    clock_type::time_point due{};
+    if (blocking) {
+        due = clock_type::now();
+        const clock_type::time_point began = due;
+        const uint64_t least = memory::framecap_fps() != 0 ? interval_ns - interval_ns / 100 : interval_ns;
+        {
+            std::lock_guard hold(g_ended_lock);
+            if (const auto& ended = g_ended[kind_of(kind)])
+                due = std::max(due, *ended + std::chrono::nanoseconds(least));
+        }
+        wait_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(due - began).count());
+    } else if (limit >= wait_ns && tick > last(kind).load(std::memory_order_relaxed) + 1) {
+        // The event has come since the last wait for it ended.
         tick -= 1;
         wait_ns = 0;
     }
-    uint64_t slept_us = std::min(wait_ns, limit) / 1000;
+    const uint64_t slept_us = std::min(wait_ns, limit) / 1000;
     vicious_gpu_framewaits_slept(slept_us);
     HRESULT hr;
     if (wait_ns > limit) {
         precise_sleep(limit);
         hr = TIMEOUT;
     } else {
-        precise_sleep(wait_ns);
+        if (blocking && wait_ns > 0) {
+            // (for Reflex: the frame's work is sent, the rest is sleep)
+            if (kind == FLIP) vicious_gpu_reflex_sent();
+            sleep_until(due);
+        } else {
+            precise_sleep(wait_ns);
+        }
         uint64_t seen = last(kind).load(std::memory_order_relaxed);
         while (seen < tick && !last(kind).compare_exchange_weak(seen, tick, std::memory_order_relaxed)) {
+        }
+        if (blocking) {
+            const clock_type::time_point now = clock_type::now();
+            std::lock_guard hold(g_ended_lock);
+            g_ended[kind_of(kind)] = now - due < EVEN_SLACK ? due : now;
         }
         hr = S_OK;
     }
@@ -227,7 +263,7 @@ namespace vicious::gpu {
 void frame_methods(const void** table) {
     table[78] = reinterpret_cast<const void*>(&set_interval);  // 0x270
     table[79] = reinterpret_cast<const void*>(&schedule);      // 0x278
-    table[80] = reinterpret_cast<const void*>(vicious::core::calltimes::timed<&wait, vicious::core::calltimes::Group::FrameWait>);  // 0x280
+    table[80] = reinterpret_cast<const void*>(vicious::core::calltimes::method<&wait, vicious::core::calltimes::Group::FrameWait>());  // 0x280
     table[81] = reinterpret_cast<const void*>(&statistics);    // 0x288
 }
 

@@ -1,15 +1,17 @@
-// The title's job workers woken at the main thread's task-graph joins, and
-// its job pools' worker counts (jobwake.cpp).
+// The title's job workers woken when they are needed (jobwake.cpp).
 #pragma once
 
 #include <cstdint>
-#include <string>
+#include <string_view>
 
 namespace vicious::app::jobwake {
 
-// Places the join's hooks for the image at `base` whose BLAKE3 is `hash`
-// (VICIOUS_JOIN_WAKE), and the pool maker's for the worker count line
-// (VICIOUS_JOB_POOLS_LOG). Call once, at load, before title code runs.
-void install(const std::string& hash, uintptr_t base);
+// For the image at `base` whose BLAKE3 is `hash`. Call once, at load, before
+// title code runs.
+void install(std::string_view hash, uintptr_t base);
+
+// The title's render phases begin (true) and end (false), on the render
+// thread: job workers do not spin before sleeping meanwhile.
+void render_phases(bool on);
 
 }  // namespace vicious::app::jobwake

@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include "app/place.h"
 #include "bridge/loader.h"
 #include "hle/common.h"
 
@@ -115,23 +116,18 @@ void install(uintptr_t base) {
         if (RECORDS == 0) return;
     }
     BASE = base;
-    const auto same = [&](uintptr_t rva, const uint8_t (&bytes)[5]) {
-        return std::memcmp(reinterpret_cast<const void*>(base + rva), bytes, 5) == 0;
-    };
-    if (!same(LAID_OUT, LAID_OUT_CALL) || !same(TAKEN, TAKEN_CODE)) {
+    if (!place::same(base + LAID_OUT, LAID_OUT_CALL) || !place::same(base + TAKEN, TAKEN_CODE)) {
         hle::log(Level::Warn, TARGET, "record pool: another build of the title; its pool kept");
         return;
     }
-    uintptr_t stub = 0, value = 0;
-    if (vicious_loader_after_stub_c(base + LAID_OUT, LAID_OUT_CALL, &laid_out, 0, &stub) != 0)
+    uintptr_t after = 0;
+    if (vicious_loader_after_stub_c(base + LAID_OUT, LAID_OUT_CALL, &laid_out, 0, &after) != 0)
         hle::log(Level::Warn, TARGET, "record pool: the title's size kept (no stub)");
-    else if (const int32_t code = vicious_loader_call_site(base + LAID_OUT, LAID_OUT_CALL, stub, &value); code != 0)
-        hle::log(Level::Warn, TARGET, "record pool: the title's size kept (" + hle::detour_error_text(code, value) + ")");
+    else if (const std::string error = place::call(base + LAID_OUT, LAID_OUT_CALL, after); !error.empty())
+        hle::log(Level::Warn, TARGET, "record pool: the title's size kept (" + error + ")");
     const std::vector<uint8_t> taken = taken_stub(reinterpret_cast<uintptr_t>(&full), base + NONE);
-    if (const int32_t code =
-            vicious_loader_call_stub(base + TAKEN, TAKEN_CODE, sizeof TAKEN_CODE, taken.data(), taken.size(), &value);
-        code != 0)
-        hle::log(Level::Warn, TARGET, "record pool: its end not caught (" + hle::detour_error_text(code, value) + ")");
+    if (const std::string error = place::stub(base + TAKEN, TAKEN_CODE, taken); !error.empty())
+        hle::log(Level::Warn, TARGET, "record pool: its end not caught (" + error + ")");
 }
 
 }  // namespace vicious::app::recordpool

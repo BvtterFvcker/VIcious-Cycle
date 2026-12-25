@@ -33,7 +33,7 @@ uint32_t vicious_gpu_resource_state_layout(uint32_t state);
    reference of the caller's), 0 for none; hold; refused; member (a texture's
    host description, or a buffer's of `size` bytes); gone. */
 int32_t vicious_gpu_resource_pool_texture(size_t at, const void* desc, void** heap, uint64_t* offset);
-/* VICIOUS_ALIAS_CLEARABLE: gives a pool texture's description `desc` (a
+/* Gives a pool texture's description `desc` (a
    D3D12_RESOURCE_DESC) the render-target flag where a clear can then zero
    it (unordered access, no render-target or depth flag, one sample, a
    format drawn to as it is); whether the host draws to `format` (a
@@ -56,10 +56,7 @@ void vicious_gpu_resource_descriptor_forget(size_t resource);
 void vicious_gpu_resource_released(void* texture);
 void vicious_gpu_resource_stage_changed(uint64_t start, uint64_t end);
 
-/* HostList::uses of a title texture (`copy` its host copy's handle, a count
-   the callee takes over); diagnostics: HostList::note_op,
-   host::timing_run. */
-int32_t vicious_gpu_texture_list_uses(const void* list, const void* resource, const void* copy, uint32_t wanted);
+/* Diagnostics: HostList::note_op, host::timing_run. */
 void vicious_gpu_texture_note_op(const void* list, const char* text, size_t len);
 int32_t vicious_gpu_texture_timing_run(void);
 
@@ -73,11 +70,6 @@ int32_t vicious_gpu_formatviews_casting(void** device, int32_t* relaxed, int32_t
 void vicious_gpu_resource_host_layouts(const void* raw, void (*each)(void* ctx, const uint32_t* sub, uint32_t layout),
                                        void* ctx);
 
-int32_t vicious_gpu_resource_element(uint32_t format, uint64_t* element, uint64_t* block);
-int32_t vicious_gpu_resource_texture_desc_of(const void* desc, vicious_tex_texture_desc_t* out);
-int32_t vicious_gpu_resource_footprint_bytes(const void* footprint, uint64_t* out);
-void vicious_gpu_resource_placed_desc_key(const uint32_t* desc, uint32_t* out);
-uint32_t vicious_gpu_resource_first_mip(const uint32_t* view, size_t len);
 uint64_t vicious_gpu_resource_placed_filler_twins(void);
 
 /* Device methods (slots of the device's table). */
@@ -150,8 +142,6 @@ vicious_gpu_hresult vicious_gpu_object_set_private_data(const void* self, const 
 vicious_gpu_hresult vicious_gpu_object_set_name(const void* self, const uint16_t* name);
 vicious_gpu_hresult vicious_gpu_object_parent_device(const void* self, const uint8_t* iid, const void** out);
 vicious_gpu_hresult vicious_gpu_object_ignore(void);
-/* A table's slot no module fills was called: said once, E_NOTIMPL. */
-vicious_gpu_hresult vicious_gpu_object_missing(size_t kind, size_t slot);
 /* (vicious_gpu_table, vicious_gpu_answer and
    vicious_gpu_object_gone, declared in bridge/gpu.h, are object.cpp's
    too now.) */

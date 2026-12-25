@@ -4,10 +4,7 @@
 #include <windows.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <set>
 
 #include "bridge/hle.h"
@@ -15,6 +12,8 @@
 #include "bridge/core.h"
 #include "bridge/pe.h"
 #include "core/log.h"
+#include "core/paths.h"
+#include "core/text.h"
 #include "hle/common.h"
 
 namespace vicious::app::image {
@@ -109,7 +108,7 @@ void slot_result(int32_t code, uint32_t rva, uint32_t os_error) {
         case 3: fail("the pointer slot at " + hle::hex(rva) + " is not in a data section");
         case 4: fail(hle::hex(rva) + " is not in a code section");
         default:
-            fail("the page of the slot at " + hle::hex(rva) + " could not be made writable: " + wide_error(os_error));
+            fail("the page of the slot at " + hle::hex(rva) + " could not be made writable: " + core::os_error_text(os_error));
     }
 }
 
@@ -127,35 +126,18 @@ void write_if_changed(const fs::path& path, const std::vector<uint8_t>& bytes) {
                                                            reinterpret_cast<const uint16_t*>(beside.data()),
                                                            beside.size(), bytes.data(), bytes.size(), &step);
     if (error == 0) return;
-    if (step == 2) fail("renaming to " + utf8(path) + ": " + wide_error(error));
-    fail("writing " + utf8(tmp) + ": " + wide_error(error));
+    if (step == 2) fail("renaming to " + utf8(path) + ": " + core::os_error_text(error));
+    fail("writing " + utf8(tmp) + ": " + core::os_error_text(error));
 }
 
 // A DLL indexes its TLS properly; only an exe assumes index 0.
 void tls_redirect(uintptr_t base, const Info& info) {
     if (!info.tls) return;
-    constexpr uint32_t SCN_MEM_EXECUTE = 0x20000000;
     constexpr size_t TLS64_ADDRESS_OF_INDEX = 16;
     auto* index_at = *reinterpret_cast<uint32_t* const*>(base + info.tls->directory_rva + TLS64_ADDRESS_OF_INDEX);
-    std::vector<uint32_t> code;
-    for (const Section& s : info.sections) {
-        if (s.characteristics & SCN_MEM_EXECUTE) {
-            code.push_back(s.rva);
-            code.push_back(s.virtual_size);
-        }
-    }
-    size_t patched = 0;
-    uint32_t step = 0;
-    const uint32_t error =
-        vicious_loader_tls_redirect(base, info.size_of_image, index_at, code.data(), code.size() / 2, &patched, &step);
-    if (error == 0) return;
-    switch (step) {
-        case 1:
-            fail(info.size_of_image >= (1u << 30) ? "image too large for a page of ours within rel32 reach"
-                                                  : "no free page near the image");
-        case 2: fail("VirtualProtect(code) failed: " + wide_error(error));
-        default: fail("VirtualProtect(TLS thunks) failed: " + wide_error(error));
-    }
+    const char* why = "";
+    if (!vicious_loader_tls_redirect(base, index_at, &why))
+        fail(std::string("the title's thread-locals cannot be put in our own block: ") + why);
 }
 
 void register_image(const Loaded& image) {
@@ -179,7 +161,7 @@ void map_imports(const Info& info, const fs::path& title_dir, const fs::path& ca
 
 void map_dll(const std::string& name_in, const fs::path& title_dir, const fs::path& cache_dir, const Wanted& wanted,
              std::set<std::string>& seen, Named& loaded) {
-    const std::string name = lower(name_in);
+    const std::string name = core::lower(name_in);
     const fs::path path = title_dir / fs::path(name);
     std::error_code ec;
     if (!seen.insert(name).second || !wanted(name) || !fs::is_regular_file(path, ec)) return;
@@ -203,42 +185,11 @@ std::string_view text_of(const char* p, size_t n) { return p ? std::string_view(
 
 void fail(const std::string& text) { throw Error(text); }
 
-std::string wide_error(uint32_t code) {
-    wchar_t* text = nullptr;
-    const DWORD n = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
-                                       FORMAT_MESSAGE_IGNORE_INSERTS,
-                                   nullptr, code, 0, reinterpret_cast<wchar_t*>(&text), 0, nullptr);
-    std::wstring w = n && text ? std::wstring(text, n) : std::wstring();
-    if (text) LocalFree(text);
-    while (!w.empty() && (w.back() == L'\r' || w.back() == L'\n' || w.back() == L' ')) w.pop_back();
-    std::string out = utf8(fs::path(w));
-    return out + " (os error " + std::to_string(code) + ")";
-}
+std::string utf8(const fs::path& p) { return core::utf8(p.native()); }
 
-std::string utf8(const fs::path& p) {
-    const std::wstring& w = p.native();
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string out(size_t(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), out.data(), n, nullptr, nullptr);
-    return out;
-}
+fs::path path_of(std::string_view s) { return fs::path(core::utf16(s)); }
 
-fs::path path_of(std::string_view s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-    std::wstring out(size_t(n > 0 ? n : 0), L'\0');
-    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), out.data(), n);
-    return fs::path(out);
-}
-
-std::string lower(std::string_view s) {
-    std::string out(s);
-    for (char& c : out) c = char(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
-
-bool same_name(std::string_view a, std::string_view b) { return a.size() == b.size() && lower(a) == lower(b); }
+bool same_name(std::string_view a, std::string_view b) { return hle::equal_ignoring_ascii_case(a, b); }
 
 std::string hex(const uint8_t* bytes, size_t n) {
     static const char* digits = "0123456789abcdef";
@@ -255,6 +206,31 @@ std::string CodeView::symbol_key() const {
     char out[41] = {};
     const size_t n = vicious_pe_symbol_key(guid, age, out);
     return std::string(out, std::min<size_t>(n, 41));
+}
+
+const Function* Functions::holding(uint32_t rva) const {
+    const auto next = std::upper_bound(all.begin(), all.end(), rva,
+                                       [](uint32_t r, const Function& f) { return r < f.begin; });
+    if (next == all.begin() || rva >= std::prev(next)->end) return nullptr;
+    return &*std::prev(next);
+}
+
+Functions functions(uintptr_t base, const std::vector<Section>& sections) {
+    Functions out;
+    const Section* pdata = nullptr;
+    for (const Section& s : sections) {
+        if (same_name(s.name, ".text")) out.text_begin = s.rva, out.text_end = s.rva + s.virtual_size;
+        if (same_name(s.name, ".pdata")) pdata = &s;
+    }
+    if (!pdata) return out;
+    out.all.reserve(pdata->virtual_size / 12);
+    for (size_t o = 0; o + 12 <= pdata->virtual_size; o += 12) {
+        Function f;
+        std::memcpy(&f, reinterpret_cast<const void*>(base + pdata->rva + o), sizeof f);
+        if (f.end > f.begin && f.begin >= out.text_begin && f.end <= out.text_end) out.all.push_back(f);
+    }
+    std::sort(out.all.begin(), out.all.end(), [](const Function& a, const Function& b) { return a.begin < b.begin; });
+    return out;
 }
 
 size_t Info::import_count() const {
@@ -276,9 +252,9 @@ const char* Info::subsystem_name() const {
 Info parse(const std::vector<uint8_t>& data) {
     return call<Info>(vicious_pe_image_parse, data, [](Reader& r) {
         Info i;
-        i.machine = r.u16();
+        (void)r.u16();  // the machine
         i.characteristics = r.u16();
-        i.timestamp = r.u32();
+        (void)r.u32();  // the time stamp
         i.subsystem = r.u16();
         i.dll_characteristics = r.u16();
         i.image_base = r.u64();
@@ -328,25 +304,29 @@ Info parse(const std::vector<uint8_t>& data) {
     });
 }
 
-Library parse_library(const std::vector<uint8_t>& data) {
-    return call<Library>(vicious_pe_library_parse, data, [](Reader& r) {
-        Library lib;
-        lib.imports = r.list([&] {
-            LibImport i;
-            i.dll = r.str();
-            i.symbol = symbol_from(r);
-            r.u8();  // code, data or const
-            return i;
-        });
-        lib.other_members = r.u64();
-        return lib;
-    });
-}
-
 std::vector<uint8_t> read_file(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) fail("reading " + utf8(path) + ": " + wide_error(GetLastError()));
-    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    LARGE_INTEGER size{};
+    if (file == INVALID_HANDLE_VALUE || !GetFileSizeEx(file, &size)) {
+        const DWORD error = GetLastError();
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+        fail("reading " + utf8(path) + ": " + core::os_error_text(error));
+    }
+    std::vector<uint8_t> bytes(size_t(size.QuadPart));
+    size_t done = 0;
+    while (done < bytes.size()) {
+        DWORD got = 0;
+        const DWORD want = DWORD(std::min<size_t>(bytes.size() - done, 64u << 20));
+        if (!ReadFile(file, bytes.data() + done, want, &got, nullptr) || got == 0) {
+            const DWORD error = got == 0 ? DWORD(ERROR_HANDLE_EOF) : GetLastError();
+            CloseHandle(file);
+            fail("reading " + utf8(path) + ": " + core::os_error_text(error));
+        }
+        done += got;
+    }
+    CloseHandle(file);
+    return bytes;
 }
 
 Prepared prepare(const std::vector<uint8_t>& original) {
@@ -377,16 +357,7 @@ Prepared prepare(const std::vector<uint8_t>& original) {
 }
 
 Loaded load(const Prepared& prepared, const fs::path& dir) {
-    {
-        const std::string text = utf8(dir);
-        char why[1024];
-        size_t why_len = 0;
-        if (vicious_core_outside_repo(text.data(), text.size(), why, sizeof why, &why_len) != 1)
-            fail(std::string(why, why_len));
-    }
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    if (ec) fail("creating " + utf8(dir) + ": " + ec.message());
+    if (const std::string why = core::make_folder(dir); !why.empty()) fail(why);
     const fs::path path = dir / fs::path(prepared.file_name());
     write_if_changed(path, prepared.bytes);
     const std::wstring name = wide(path);
@@ -394,7 +365,7 @@ Loaded load(const Prepared& prepared, const fs::path& dir) {
     // The image has no entry point and no imports, so loading it runs no title code.
     const uint32_t error = vicious_loader_map(reinterpret_cast<const uint16_t*>(name.data()), name.size(), &base);
     if (error != 0) {
-        fail("LoadLibraryExW(" + utf8(path) + ") failed: " + wide_error(error) +
+        fail("LoadLibraryExW(" + utf8(path) + ") failed: " + core::os_error_text(error) +
              (prepared.info.has_relocations ? "" : " (image has no relocations; its preferred base may be taken)"));
     }
     Loaded loaded{base, path, prepared.info};
@@ -448,7 +419,7 @@ BindReport Loaded::bind_imports(const Resolver& resolver, Unimplemented policy) 
     if (!unresolved.empty()) {
         uint32_t error = 0;
         vicious_loader_thunks_t* block = vicious_loader_thunks_new(unresolved.size(), &error);
-        if (!block) fail("VirtualAlloc for import stubs failed: " + wide_error(error));
+        if (!block) fail("VirtualAlloc for import stubs failed: " + core::os_error_text(error));
         try {
             for (const Unresolved& u : unresolved) {
                 const std::string symbol = u.symbol->text();
@@ -465,7 +436,7 @@ BindReport Loaded::bind_imports(const Resolver& resolver, Unimplemented policy) 
         }
         if (const uint32_t sealed = vicious_loader_thunks_seal(block); sealed != 0) {
             vicious_loader_thunks_drop(block);
-            fail("VirtualProtect for import stubs failed: " + wide_error(sealed));
+            fail("VirtualProtect for import stubs failed: " + core::os_error_text(sealed));
         }
     }
     write_slots(slots);
@@ -474,9 +445,9 @@ BindReport Loaded::bind_imports(const Resolver& resolver, Unimplemented policy) 
 
 std::optional<std::pair<uint32_t, uintptr_t>> Loaded::bound_import(std::string_view dll,
                                                                     std::string_view symbol) const {
-    const std::string want = lower(dll);
+    const std::string want = core::lower(dll);
     for (const ImportModule& m : info.imports) {
-        if (lower(m.dll).find(want) == std::string::npos) continue;
+        if (core::lower(m.dll).find(want) == std::string::npos) continue;
         for (const ImportEntry& e : m.entries) {
             if (e.symbol.by_ordinal || e.symbol.name.find(symbol) == std::string::npos) continue;
             const uint64_t bound = vicious_loader_read_slot(base, e.iat_slot_rva);
@@ -514,7 +485,7 @@ void Loaded::write_slots(const std::vector<std::pair<uint32_t, uintptr_t>>& slot
     }
     uint32_t failed = 0;
     const uint32_t error = vicious_loader_write_slots(base, rvas.data(), values.data(), slots.size(), &failed);
-    if (error != 0) fail("VirtualProtect(IAT slot " + hle::hex(failed) + ") failed: " + wide_error(error));
+    if (error != 0) fail("VirtualProtect(IAT slot " + hle::hex(failed) + ") failed: " + core::os_error_text(error));
 }
 
 void Loaded::attach() const { attach_result(vicious_loader_attach(base)); }
@@ -596,7 +567,7 @@ std::optional<Provenance> classify(const Resolver& resolver, const std::string& 
 }
 
 bool hle_serves(std::string_view dll) {
-    const std::string want = lower(dll);
+    const std::string want = core::lower(dll);
     size_t count = 0;
     const vicious_hle_module* table = vicious_hle_modules(&count);
     for (size_t i = 0; i < count; ++i) {

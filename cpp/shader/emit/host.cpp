@@ -204,6 +204,23 @@ bool Host::root_signature_for(const std::vector<std::pair<const HostShader*, D3D
         p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         params.push_back(p);
     }
+    for (const auto& [s, vis] : stages) {
+        if (s->table_cbvs.empty()) continue;
+        D3D12_ROOT_PARAMETER1 p{};
+        p.ShaderVisibility = vis;
+        for (const auto& c : s->table_cbvs) {
+            p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+            p.Descriptor.ShaderRegister = std::get<0>(c);
+            p.Descriptor.RegisterSpace = TABLE_CBV_SPACE;
+            p.Descriptor.Flags = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
+            params.push_back(p);
+        }
+        p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        p.Constants.ShaderRegister = TABLE_CBV_ROWS;
+        p.Constants.RegisterSpace = TABLE_CBV_SPACE;
+        p.Constants.Num32BitValues = 1;
+        params.push_back(p);
+    }
     std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
     for (const auto& [s, vis] : stages) {
         for (size_t n = 0; n < s->static_samplers.size(); ++n) {
@@ -469,6 +486,13 @@ uint32_t host_device_vendor(void* device) {
     DXGI_ADAPTER_DESC1 desc{};
     if (FAILED(adapter->GetDesc1(&desc))) return 0;
     return desc.VendorId;
+}
+
+bool host_device_halves(void* device) {
+    if (!device) return false;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS4 o{};
+    return SUCCEEDED(static_cast<ID3D12Device*>(device)->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &o, sizeof o)) &&
+           o.Native16BitShaderOpsSupported;
 }
 
 }  // namespace vicious::shader::emit

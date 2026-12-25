@@ -18,16 +18,6 @@
 
 namespace vicious::gpu::rt {
 
-
-
-
-std::string trimmed(std::string v) {
-    while (!v.empty() && isspace(uint8_t(v.back()))) v.pop_back();
-    size_t from = 0;
-    while (from < v.size() && isspace(uint8_t(v[from]))) from++;
-    return v.substr(from);
-}
-
 std::optional<uint64_t> parse_u64(std::string_view text) {
     if (!text.empty() && text.front() == '+') text.remove_prefix(1);
     if (text.empty()) return std::nullopt;
@@ -100,11 +90,13 @@ bool is_positions_slot(uint8_t slot) { return slot == SLOT_POOL || instances_vie
 // ---- the counts ----
 
 std::atomic<uint64_t> TIER{0};
-std::atomic<uint64_t> C[C_ALL] = {};
+Count C[C_ALL] = {};
 std::atomic<uint64_t> MET_AT_OPEN{0};
-std::atomic<uint64_t> P[PROGRAMS][4] = {};
+Count P[PROGRAMS][4] = {};
+#ifdef VICIOUS_DIAGNOSTICS
 std::atomic<uint64_t> SCRATCH_MOST{0};
-std::atomic<uint64_t> POS[10] = {};
+#endif
+Count POS[10] = {};
 
 namespace {
 
@@ -157,12 +149,12 @@ std::optional<size_t> program_of(std::string_view hash) {
     return shader::emit::sites::program(h);
 }
 
-void count(std::string_view hash, size_t what) {
+void count([[maybe_unused]] std::string_view hash, [[maybe_unused]] size_t what) {
+#ifdef VICIOUS_DIAGNOSTICS
     if (const std::optional<size_t> k = program_of(hash); k && *k < PROGRAMS) {
         P[*k][what].fetch_add(1, std::memory_order_relaxed);
         return;
     }
-#ifdef VICIOUS_DIAGNOSTICS
     if (what < 3) {
         auto d = DECLARED.lock();
         auto e = std::find_if(d->begin(), d->end(), [&](const auto& x) { return x.first == hash; });
@@ -274,8 +266,8 @@ Range::~Range() {
 host::Locked<std::optional<Pool>>::Guard ranges() { return POOL.lock(); }
 
 std::shared_ptr<Range> allocate(uint64_t len, uint64_t triangles, bool array) {
-    // (VICIOUS_RT_STRUCT_CACHE=1: without room, what the cache keeps goes
-    // first, and the ask is made again)
+    // (without room, what the cache keeps goes first, and the ask is made
+    // again)
     std::shared_ptr<Range> r = allocate_once(len, triangles, array);
     if (!r && cache::relieve()) r = allocate_once(len, triangles, array);
     return r;
@@ -296,13 +288,6 @@ std::pair<uint64_t, uint64_t> copy_len(std::span<const D3D12_RAYTRACING_GEOMETRY
 }
 
 // ---- buffers ----
-
-// Whether ray-tracing structures are asked of the host's residency at high
-// (`VICIOUS_RT_RESIDENCY`, on unless 0).
-bool structures_resident_on() {
-    static const bool ON = trimmed(env("VICIOUS_RT_RESIDENCY")) != "0";
-    return ON;
-}
 
 Com<ID3D12Resource> buffer(uint64_t size, D3D12_RESOURCE_STATES state, std::string_view what, Here at) {
     const host::Host* h = host::host();
@@ -332,21 +317,17 @@ Com<ID3D12Resource> buffer(uint64_t size, D3D12_RESOURCE_STATES state, std::stri
     desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     ID3D12Resource* made = nullptr;
-    const HRESULT hr = h->device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
-                                                          __uuidof(ID3D12Resource), reinterpret_cast<void**>(&made));
+    const HRESULT hr = vicious_gpu_card_asked(width, [&] {
+        return h->device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
+                                                  IID_PPV_ARGS(&made));
+    });
     if (SUCCEEDED(hr) && made) {
         Com<ID3D12Resource> b(made);
         memory::committed(memory::Pool::RayTracing, heap, b.get());
         host::note_buffer(what, b.get(), size);
-        // Structures resident first, as in a heap of ours (VICIOUS_RT_RESIDENCY).
-        if (state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE && structures_resident_on()) {
-            Com<ID3D12Device1> device1;
-            if (SUCCEEDED(h->device->QueryInterface(IID_PPV_ARGS(device1.put())))) {
-                ID3D12Pageable* pageable = b.get();
-                const D3D12_RESIDENCY_PRIORITY high = D3D12_RESIDENCY_PRIORITY_HIGH;
-                device1->SetResidencyPriority(1, &pageable, &high);
-            }
-        }
+        // Structures resident first, as in a heap of ours.
+        if (state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)
+            vicious_gpu_card_rank(b.get(), VICIOUS_GPU_CARD_DRAWN);
         return b;
     }
     add(C_NO_MEMORY);
@@ -356,7 +337,8 @@ Com<ID3D12Resource> buffer(uint64_t size, D3D12_RESOURCE_STATES state, std::stri
 
 namespace {
 
-// Spare transient buffers (at most 32, 64 MiB).
+// Spare transient buffers (at most 32, 64 MiB; none while the card is past
+// where it is full).
 struct TransientSpares {
     std::vector<Transient> spare;
     uint64_t bytes = 0;
@@ -365,8 +347,25 @@ host::Locked<TransientSpares>& TRANSIENT_SPARES = *new host::Locked<TransientSpa
 constexpr size_t TRANSIENT_MOST = 32;
 constexpr uint64_t TRANSIENT_BYTES = 64ull << 20;
 
+void drop_spares() {
+    std::vector<Transient> gone;
+    auto s = TRANSIENT_SPARES.lock();
+    gone.swap(s->spare);
+    s->bytes = 0;
+    s.unlock();
+}
+
 void give_back(Transient* t) {
-    {
+    // The card refused memory somewhere: the spares go.
+    static std::once_flag listens;
+    std::call_once(listens, [] {
+        vicious_gpu_card_listen([](uint32_t event) {
+            if (event == VICIOUS_GPU_CARD_REFUSED) drop_spares();
+        });
+    });
+    if (vicious_gpu_figures f{}; vicious_gpu_cardmem_figures(&f) != 0 && f.full != 0 && f.used > f.full) {
+        drop_spares();
+    } else {
         auto s = TRANSIENT_SPARES.lock();
         if (s->spare.size() < TRANSIENT_MOST && s->bytes + t->cap <= TRANSIENT_BYTES) {
             s->bytes += t->cap;
@@ -388,14 +387,17 @@ struct ShapeHash {
     }
 };
 
+// The answers kept, in two parts: new ones and those used go in the first; when
+// it holds MEMO_MOST it becomes the second, and what the second held goes. A
+// long drive meets new shapes all the time, and the ones in use stay kept.
 struct Memo {
-    std::unordered_map<std::vector<uint64_t>, std::array<uint64_t, 3>, ShapeHash> answers;
-    bool full = false;
+    using Answers = std::unordered_map<std::vector<uint64_t>, std::array<uint64_t, 3>, ShapeHash>;
+    Answers answers, before;
 };
 host::Locked<Memo>& MEMO = *new host::Locked<Memo>();
 constexpr size_t MEMO_MOST = size_t(1) << 15;
 // The device's prebuild answers asked so far (shapes not kept, or new).
-std::atomic<uint64_t> PREBUILD_ASKS{0};
+Count PREBUILD_ASKS{};
 
 // The shape of `in`, all the prebuild reads but the addresses' values (only
 // whether each is set), false where it cannot be told (another layout, not
@@ -433,48 +435,47 @@ void prebuild_info(ID3D12Device5* device, const D3D12_BUILD_RAYTRACING_ACCELERAT
     static const bool on = trimmed(env("VICIOUS_RT_PREBUILD_MEMO")) != "0";
     thread_local std::vector<uint64_t> key;
     const bool keyed = on && shape_of(in, key);
+    // What goes is freed after the lock.
+    Memo::Answers gone;
+    // Under the lock: `answer` for `key` in the first part, made the second one
+    // first where it is full.
+    const auto keep = [&](Memo& m, const std::array<uint64_t, 3>& answer) {
+        if (m.answers.size() >= MEMO_MOST) {
+            gone = std::move(m.before);
+            m.before = std::move(m.answers);
+            m.answers = {};
+        }
+        m.answers.emplace(key, answer);
+    };
     if (keyed) {
         auto m = MEMO.lock();
-        if (!m->full)
-            if (auto e = m->answers.find(key); e != m->answers.end()) {
-                info->ResultDataMaxSizeInBytes = e->second[0];
-                info->ScratchDataSizeInBytes = e->second[1];
-                info->UpdateScratchDataSizeInBytes = e->second[2];
-                return;
-            }
+        std::optional<std::array<uint64_t, 3>> answer;
+        if (auto e = m->answers.find(key); e != m->answers.end()) {
+            answer = e->second;
+        } else if (auto o = m->before.find(key); o != m->before.end()) {
+            answer = o->second;
+            keep(*m, *answer);
+        }
+        if (answer) {
+            info->ResultDataMaxSizeInBytes = (*answer)[0];
+            info->ScratchDataSizeInBytes = (*answer)[1];
+            info->UpdateScratchDataSizeInBytes = (*answer)[2];
+            return;
+        }
     }
     device->GetRaytracingAccelerationStructurePrebuildInfo(&in, info);
     PREBUILD_ASKS.fetch_add(1, std::memory_order_relaxed);
     if (!keyed) return;
-    bool now_full = false;
-    {
-        auto m = MEMO.lock();
-        if (m->full) return;
-        if (m->answers.size() >= MEMO_MOST) {
-            m->full = true;
-            m->answers = {};
-            now_full = true;
-        } else {
-            m->answers.emplace(key, std::array<uint64_t, 3>{info->ResultDataMaxSizeInBytes, info->ScratchDataSizeInBytes,
-                                                            info->UpdateScratchDataSizeInBytes});
-        }
-    }
-    if (now_full)
-        logf(Level::Warn, TARGET,
-             "host ray tracing: the prebuild answers kept reached {} shapes; let go, the device asked each time",
-             MEMO_MOST);
+    auto m = MEMO.lock();
+    keep(*m, {info->ResultDataMaxSizeInBytes, info->ScratchDataSizeInBytes, info->UpdateScratchDataSizeInBytes});
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
 uint64_t prebuild_asks() { return PREBUILD_ASKS.load(std::memory_order_relaxed); }
+#endif
 
 std::shared_ptr<Transient> transient(uint64_t size, std::string_view what) {
     const uint64_t need = (std::max<uint64_t>(size, 256) + 255) / 256 * 256;
-    static const bool pooled = trimmed(env("VICIOUS_RT_TRANSIENT_POOL")) != "0";
-    if (!pooled) {
-        Com<ID3D12Resource> b = buffer(need, D3D12_RESOURCE_STATE_COMMON, what);
-        if (!b) return nullptr;
-        return std::make_shared<Transient>(Transient{std::move(b), need});
-    }
     {
         // The smallest spare that holds it, no more than four times its size.
         auto s = TRANSIENT_SPARES.lock();
@@ -485,8 +486,11 @@ std::shared_ptr<Transient> transient(uint64_t size, std::string_view what) {
                 (best == s->spare.size() || s->spare[i].cap < s->spare[best].cap))
                 best = i;
         if (best < s->spare.size()) {
+            // (The spares' order does not matter: the last one takes its
+            // place, with no shift of the rest.)
             Transient t = std::move(s->spare[best]);
-            s->spare.erase(s->spare.begin() + ptrdiff_t(best));
+            if (best + 1 != s->spare.size()) s->spare[best] = std::move(s->spare.back());
+            s->spare.pop_back();
             s->bytes -= t.cap;
             return std::shared_ptr<Transient>(new Transient(std::move(t)), give_back);
         }
@@ -617,27 +621,18 @@ std::optional<Ready> make_ready() {
     const uint32_t dwords = COUNTS_DWORDS;
     // Only diagnostics builds read the counts on the CPU; elsewhere they are
     // a root view the shaders add to, so they live in the card's own memory
-    // and the passes' atomics do not cross the bus
-    // (`VICIOUS_RT_COUNTS_SHARED=1`: the CPU-visible buffer, as before).
-    Com<ID3D12Resource> counts;
-    [[maybe_unused]] uint8_t* data = nullptr;
-#ifndef VICIOUS_DIAGNOSTICS
-    const bool shared_counts = trimmed(env("VICIOUS_RT_COUNTS_SHARED")) == "1";
-    logf(Level::Info, TARGET, "host ray tracing: the passes' counters in {} (VICIOUS_RT_COUNTS_SHARED)",
-         shared_counts ? "CPU-visible memory" : "the card's own memory");
-    if (!shared_counts) {
-        // (a committed buffer in the card's memory starts zeroed)
-        counts = h->uav_buffer(memory::Pool::RayTracing, uint64_t(dwords) * 4);
-        if (!counts) return std::nullopt;
-    } else
+    // and the passes' atomics do not cross the bus.
+#ifdef VICIOUS_DIAGNOSTICS
+    auto shared = h->shared_buffer(memory::Pool::RayTracing, uint64_t(dwords) * 4);
+    if (!shared) return std::nullopt;
+    Com<ID3D12Resource> counts = std::move(shared->first);
+    uint8_t* const data = shared->second;
+    std::memset(data, 0, size_t(dwords) * 4);
+#else
+    // (a committed buffer in the card's memory starts zeroed)
+    Com<ID3D12Resource> counts = h->uav_buffer(memory::Pool::RayTracing, uint64_t(dwords) * 4);
+    if (!counts) return std::nullopt;
 #endif
-    {
-        auto shared = h->shared_buffer(memory::Pool::RayTracing, uint64_t(dwords) * 4);
-        if (!shared) return std::nullopt;
-        counts = std::move(shared->first);
-        data = shared->second;
-        std::memset(data, 0, size_t(dwords) * 4);
-    }
     host::name(counts.get(), [] { return std::string("host ray tracing counts"); });
     Com<ID3D12Resource> empty = make_empty(*h, device.get());
     if (!empty) return std::nullopt;
@@ -678,12 +673,13 @@ const Ready* made() {
 
 }  // namespace vicious::gpu::rt
 
-// ---- the per-frame lines of the build queue and the cache (every build;
-// each only with its switch) ----
+// ---- the per-frame lines of the build queue and the cache (diagnostics) ----
 
-extern "C" void vicious_gpu_rt_log_switches(double frames) {
+extern "C" void vicious_gpu_rt_log_switches([[maybe_unused]] double frames) {
+#ifdef VICIOUS_DIAGNOSTICS
     vicious::gpu::rt::buildq::log(frames);
     vicious::gpu::rt::cache::log(frames);
+#endif
 }
 
 extern "C" int32_t vicious_gpu_rt_is_positions_slot(uint8_t slot) {

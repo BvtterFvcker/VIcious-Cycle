@@ -196,6 +196,7 @@
 //   pointer v33. The body reads the candidate instance's +52, +60 and +48 and its triangle's
 //   +48.
 
+#include "upper_product.hlsli"
 static uint _571;
 
 ByteAddressBuffer table_lists : register(t252, space1);
@@ -284,16 +285,9 @@ void comp_main()
     uint _218 = asuint(asfloat(raw_4_640.Load<uint>((_209 >> 2u) * 4 + 0)));
     uint _219 = _208 * _198;
     uint _222 = (_218 * _218) >> 5u;
-    precise float _226 = 1.0f / float(_219);
     precise float _228 = 1.0f / float(_208);
-    precise float _229 = 1.0f / float(_222);
-    precise float _230 = 4294966784.0f * _226;
-    precise float _235 = 4294966784.0f * _228;
     bool _236 = _228 == 0.0f;
-    precise float _238 = 4294966784.0f * _229;
-    uint _243 = uint(_230);
-    uint _244 = uint(_238);
-    uint _259 = uint((uint64_t(_82) * uint64_t(_244 + uint((uint64_t(_244) * uint64_t((-_222) * _244)) >> 32ull))) >> 32ull);
+    uint _259 = quotient(_82, _222);
     uint _262 = _82 - (_259 * _222);
     bool _263 = _222 <= _262;
     uint _264 = _263 ? (_259 + 1u) : _259;
@@ -305,11 +299,8 @@ void comp_main()
     Buffer<float4> buf_5_0 = heap_Buffer_float4(hslot_5_0);
     float4 _274 = buf_5_0.Load(min((_268 ? (_264 + 1u) : _264), 134217727u));
     uint _279 = _218 >> 3u;
-    precise float _282 = 1.0f / float(_279);
-    precise float _283 = 4294966784.0f * _282;
-    uint _287 = uint(_283);
     precise float _290 = 1.0f / float(_198);
-    uint _301 = uint((uint64_t(_271) * uint64_t(_287 + uint((uint64_t(_287) * uint64_t((-_279) * _287)) >> 32ull))) >> 32ull);
+    uint _301 = quotient(_271, _279);
     uint _303 = _271 - (_301 * _279);
     bool _305 = _279 <= _303;
     uint _306 = _305 ? (_303 - _279) : _303;
@@ -321,25 +312,22 @@ void comp_main()
     uint _327 = _326 & 268435455u;
     uint _329 = _326 >> 29u;
     uint64_t _331 = uint64_t(_327);
-    uint _335 = uint((_331 * uint64_t(_243 + uint((uint64_t(_243) * uint64_t((-_219) * _243)) >> 32ull))) >> 32ull);
+    uint _335 = quotient(uint(_331), _219);
     uint _338 = _327 - (_335 * _219);
     bool _339 = _219 <= _338;
     uint _340 = _339 ? (_335 + 1u) : _335;
-    uint _342 = uint(_235);
-    precise float _346 = 4294966784.0f * _290;
     bool _347 = _290 == 0.0f;
     uint _349 = (_219 <= (_339 ? (_338 - _219) : _338)) ? (_340 + 1u) : _340;
-    uint _362 = uint((_331 * uint64_t(_342 + uint((uint64_t(_342) * uint64_t((-_208) * _342)) >> 32ull))) >> 32ull);
+    uint _362 = quotient(uint(_331), _208);
     uint _364 = _327 - (_362 * _208);
     bool _366 = _208 <= _364;
     uint _367 = _366 ? (_362 + 1u) : _362;
-    uint _369 = uint(_346);
     uint _370 = _366 ? (_364 - _208) : _364;
     bool _372 = _208 <= _370;
     uint _374 = _372 ? (_367 + 1u) : _367;
     precise float _377 = 0.5f + float(_349);
     precise float _390 = _377 * _290;
-    uint _395 = _374 - (uint((uint64_t(_374) * uint64_t(_369 + uint((uint64_t(_369) * uint64_t((-_198) * _369)) >> 32ull))) >> 32ull) * _198);
+    uint _395 = _374 - (quotient(_374, _198) * _198);
     uint _401 = (_198 <= _395) ? (_395 - _198) : _395;
     uint _404 = (_198 <= _401) ? (_401 - _198) : _401;
     uint _407 = _372 ? (_370 - _208) : _370;
@@ -1111,14 +1099,25 @@ void comp_main()
                             if (_2381)
                             {
                                 uint _2409 = _2350.CommittedStatus();
-                                float _2411 = 0.0f; if (_2409 == 1u) { _2411 = _2350.CommittedRayT(); }
-                                bool _2412 = false; if (_2409 == 1u) { _2412 = _2350.CommittedTriangleFrontFace(); }
-                                float2 _2413 = float2(0.0f, 0.0f); if (_2409 == 1u) { _2413 = _2350.CommittedTriangleBarycentrics(); }
-                                float2 _2415 = float2(0.0f, 0.0f); if (_2409 == 1u) { _2415 = _2350.CommittedTriangleBarycentrics(); }
-                                uint _2417 = 0u; if (_2409 == 1u) { _2417 = _2350.CommittedInstanceContributionToHitGroupIndex(); }
-                                uint _2418 = 0u; if (_2409 == 1u) { _2418 = _2350.CommittedInstanceIndex(); }
-                                uint _2419 = 0u; if (_2409 == 1u) { _2419 = _2350.CommittedGeometryIndex(); }
-                                uint _2421 = 0u; if (_2409 == 1u) { _2421 = _2350.CommittedPrimitiveIndex(); }
+                                float _2411 = 0.0f;
+                                bool _2412 = false;
+                                float2 _2413 = float2(0.0f, 0.0f);
+                                float2 _2415 = float2(0.0f, 0.0f);
+                                uint _2417 = 0u;
+                                uint _2418 = 0u;
+                                uint _2419 = 0u;
+                                uint _2421 = 0u;
+                                if (_2409 == 1u)
+                                {
+                                    _2411 = _2350.CommittedRayT();
+                                    _2412 = _2350.CommittedTriangleFrontFace();
+                                    _2413 = _2350.CommittedTriangleBarycentrics();
+                                    _2415 = _2413;
+                                    _2417 = _2350.CommittedInstanceContributionToHitGroupIndex();
+                                    _2418 = _2350.CommittedInstanceIndex();
+                                    _2419 = _2350.CommittedGeometryIndex();
+                                    _2421 = _2350.CommittedPrimitiveIndex();
+                                }
                                 _2422 = _2409 == 1u;
                                 _2423 = _2411;
                                 _2424 = _2412;
@@ -2160,14 +2159,25 @@ void comp_main()
                                 if (_1950)
                                 {
                                     uint _1968 = _1919.CommittedStatus();
-                                    float _1970 = 0.0f; if (_1968 == 1u) { _1970 = _1919.CommittedRayT(); }
-                                    bool _1971 = false; if (_1968 == 1u) { _1971 = _1919.CommittedTriangleFrontFace(); }
-                                    float2 _1972 = float2(0.0f, 0.0f); if (_1968 == 1u) { _1972 = _1919.CommittedTriangleBarycentrics(); }
-                                    float2 _1974 = float2(0.0f, 0.0f); if (_1968 == 1u) { _1974 = _1919.CommittedTriangleBarycentrics(); }
-                                    uint _1976 = 0u; if (_1968 == 1u) { _1976 = _1919.CommittedInstanceContributionToHitGroupIndex(); }
-                                    uint _1977 = 0u; if (_1968 == 1u) { _1977 = _1919.CommittedInstanceIndex(); }
-                                    uint _1978 = 0u; if (_1968 == 1u) { _1978 = _1919.CommittedGeometryIndex(); }
-                                    uint _1980 = 0u; if (_1968 == 1u) { _1980 = _1919.CommittedPrimitiveIndex(); }
+                                    float _1970 = 0.0f;
+                                    bool _1971 = false;
+                                    float2 _1972 = float2(0.0f, 0.0f);
+                                    float2 _1974 = float2(0.0f, 0.0f);
+                                    uint _1976 = 0u;
+                                    uint _1977 = 0u;
+                                    uint _1978 = 0u;
+                                    uint _1980 = 0u;
+                                    if (_1968 == 1u)
+                                    {
+                                        _1970 = _1919.CommittedRayT();
+                                        _1971 = _1919.CommittedTriangleFrontFace();
+                                        _1972 = _1919.CommittedTriangleBarycentrics();
+                                        _1974 = _1972;
+                                        _1976 = _1919.CommittedInstanceContributionToHitGroupIndex();
+                                        _1977 = _1919.CommittedInstanceIndex();
+                                        _1978 = _1919.CommittedGeometryIndex();
+                                        _1980 = _1919.CommittedPrimitiveIndex();
+                                    }
                                     _1981 = _1968 == 1u;
                                     _1982 = _1970;
                                     _1983 = _1971;
@@ -3265,14 +3275,25 @@ void comp_main()
                                 if (_1164)
                                 {
                                     uint _1193 = _1133.CommittedStatus();
-                                    float _1195 = 0.0f; if (_1193 == 1u) { _1195 = _1133.CommittedRayT(); }
-                                    bool _1196 = false; if (_1193 == 1u) { _1196 = _1133.CommittedTriangleFrontFace(); }
-                                    float2 _1198 = float2(0.0f, 0.0f); if (_1193 == 1u) { _1198 = _1133.CommittedTriangleBarycentrics(); }
-                                    float2 _1200 = float2(0.0f, 0.0f); if (_1193 == 1u) { _1200 = _1133.CommittedTriangleBarycentrics(); }
-                                    uint _1202 = 0u; if (_1193 == 1u) { _1202 = _1133.CommittedInstanceContributionToHitGroupIndex(); }
-                                    uint _1203 = 0u; if (_1193 == 1u) { _1203 = _1133.CommittedInstanceIndex(); }
-                                    uint _1204 = 0u; if (_1193 == 1u) { _1204 = _1133.CommittedGeometryIndex(); }
-                                    uint _1206 = 0u; if (_1193 == 1u) { _1206 = _1133.CommittedPrimitiveIndex(); }
+                                    float _1195 = 0.0f;
+                                    bool _1196 = false;
+                                    float2 _1198 = float2(0.0f, 0.0f);
+                                    float2 _1200 = float2(0.0f, 0.0f);
+                                    uint _1202 = 0u;
+                                    uint _1203 = 0u;
+                                    uint _1204 = 0u;
+                                    uint _1206 = 0u;
+                                    if (_1193 == 1u)
+                                    {
+                                        _1195 = _1133.CommittedRayT();
+                                        _1196 = _1133.CommittedTriangleFrontFace();
+                                        _1198 = _1133.CommittedTriangleBarycentrics();
+                                        _1200 = _1198;
+                                        _1202 = _1133.CommittedInstanceContributionToHitGroupIndex();
+                                        _1203 = _1133.CommittedInstanceIndex();
+                                        _1204 = _1133.CommittedGeometryIndex();
+                                        _1206 = _1133.CommittedPrimitiveIndex();
+                                    }
                                     _1207 = _1193 == 1u;
                                     _1208 = _1195;
                                     _1209 = _1196;
@@ -3575,14 +3596,25 @@ void comp_main()
                                             if (_1293)
                                             {
                                                 uint _1312 = _1274.CommittedStatus();
-                                                float _1314 = 0.0f; if (_1312 == 1u) { _1314 = _1274.CommittedRayT(); }
-                                                bool _1315 = false; if (_1312 == 1u) { _1315 = _1274.CommittedTriangleFrontFace(); }
-                                                float2 _1316 = float2(0.0f, 0.0f); if (_1312 == 1u) { _1316 = _1274.CommittedTriangleBarycentrics(); }
-                                                float2 _1318 = float2(0.0f, 0.0f); if (_1312 == 1u) { _1318 = _1274.CommittedTriangleBarycentrics(); }
-                                                uint _1320 = 0u; if (_1312 == 1u) { _1320 = _1274.CommittedInstanceContributionToHitGroupIndex(); }
-                                                uint _1321 = 0u; if (_1312 == 1u) { _1321 = _1274.CommittedInstanceIndex(); }
-                                                uint _1322 = 0u; if (_1312 == 1u) { _1322 = _1274.CommittedGeometryIndex(); }
-                                                uint _1324 = 0u; if (_1312 == 1u) { _1324 = _1274.CommittedPrimitiveIndex(); }
+                                                float _1314 = 0.0f;
+                                                bool _1315 = false;
+                                                float2 _1316 = float2(0.0f, 0.0f);
+                                                float2 _1318 = float2(0.0f, 0.0f);
+                                                uint _1320 = 0u;
+                                                uint _1321 = 0u;
+                                                uint _1322 = 0u;
+                                                uint _1324 = 0u;
+                                                if (_1312 == 1u)
+                                                {
+                                                    _1314 = _1274.CommittedRayT();
+                                                    _1315 = _1274.CommittedTriangleFrontFace();
+                                                    _1316 = _1274.CommittedTriangleBarycentrics();
+                                                    _1318 = _1316;
+                                                    _1320 = _1274.CommittedInstanceContributionToHitGroupIndex();
+                                                    _1321 = _1274.CommittedInstanceIndex();
+                                                    _1322 = _1274.CommittedGeometryIndex();
+                                                    _1324 = _1274.CommittedPrimitiveIndex();
+                                                }
                                                 _1325 = _1312 == 1u;
                                                 _1326 = _1314;
                                                 _1327 = _1315;
@@ -4857,14 +4889,25 @@ void comp_main()
                                     if (_3017)
                                     {
                                         uint _3035 = _2986.CommittedStatus();
-                                        float _3037 = 0.0f; if (_3035 == 1u) { _3037 = _2986.CommittedRayT(); }
-                                        bool _3038 = false; if (_3035 == 1u) { _3038 = _2986.CommittedTriangleFrontFace(); }
-                                        float2 _3039 = float2(0.0f, 0.0f); if (_3035 == 1u) { _3039 = _2986.CommittedTriangleBarycentrics(); }
-                                        float2 _3041 = float2(0.0f, 0.0f); if (_3035 == 1u) { _3041 = _2986.CommittedTriangleBarycentrics(); }
-                                        uint _3043 = 0u; if (_3035 == 1u) { _3043 = _2986.CommittedInstanceContributionToHitGroupIndex(); }
-                                        uint _3044 = 0u; if (_3035 == 1u) { _3044 = _2986.CommittedInstanceIndex(); }
-                                        uint _3045 = 0u; if (_3035 == 1u) { _3045 = _2986.CommittedGeometryIndex(); }
-                                        uint _3047 = 0u; if (_3035 == 1u) { _3047 = _2986.CommittedPrimitiveIndex(); }
+                                        float _3037 = 0.0f;
+                                        bool _3038 = false;
+                                        float2 _3039 = float2(0.0f, 0.0f);
+                                        float2 _3041 = float2(0.0f, 0.0f);
+                                        uint _3043 = 0u;
+                                        uint _3044 = 0u;
+                                        uint _3045 = 0u;
+                                        uint _3047 = 0u;
+                                        if (_3035 == 1u)
+                                        {
+                                            _3037 = _2986.CommittedRayT();
+                                            _3038 = _2986.CommittedTriangleFrontFace();
+                                            _3039 = _2986.CommittedTriangleBarycentrics();
+                                            _3041 = _3039;
+                                            _3043 = _2986.CommittedInstanceContributionToHitGroupIndex();
+                                            _3044 = _2986.CommittedInstanceIndex();
+                                            _3045 = _2986.CommittedGeometryIndex();
+                                            _3047 = _2986.CommittedPrimitiveIndex();
+                                        }
                                         _3048 = _3035 == 1u;
                                         _3049 = _3037;
                                         _3050 = _3038;
@@ -5843,14 +5886,25 @@ void comp_main()
                                         if (_3541)
                                         {
                                             uint _3568 = _3510.CommittedStatus();
-                                            float _3570 = 0.0f; if (_3568 == 1u) { _3570 = _3510.CommittedRayT(); }
-                                            bool _3571 = false; if (_3568 == 1u) { _3571 = _3510.CommittedTriangleFrontFace(); }
-                                            float2 _3572 = float2(0.0f, 0.0f); if (_3568 == 1u) { _3572 = _3510.CommittedTriangleBarycentrics(); }
-                                            float2 _3574 = float2(0.0f, 0.0f); if (_3568 == 1u) { _3574 = _3510.CommittedTriangleBarycentrics(); }
-                                            uint _3576 = 0u; if (_3568 == 1u) { _3576 = _3510.CommittedInstanceContributionToHitGroupIndex(); }
-                                            uint _3577 = 0u; if (_3568 == 1u) { _3577 = _3510.CommittedInstanceIndex(); }
-                                            uint _3578 = 0u; if (_3568 == 1u) { _3578 = _3510.CommittedGeometryIndex(); }
-                                            uint _3580 = 0u; if (_3568 == 1u) { _3580 = _3510.CommittedPrimitiveIndex(); }
+                                            float _3570 = 0.0f;
+                                            bool _3571 = false;
+                                            float2 _3572 = float2(0.0f, 0.0f);
+                                            float2 _3574 = float2(0.0f, 0.0f);
+                                            uint _3576 = 0u;
+                                            uint _3577 = 0u;
+                                            uint _3578 = 0u;
+                                            uint _3580 = 0u;
+                                            if (_3568 == 1u)
+                                            {
+                                                _3570 = _3510.CommittedRayT();
+                                                _3571 = _3510.CommittedTriangleFrontFace();
+                                                _3572 = _3510.CommittedTriangleBarycentrics();
+                                                _3574 = _3572;
+                                                _3576 = _3510.CommittedInstanceContributionToHitGroupIndex();
+                                                _3577 = _3510.CommittedInstanceIndex();
+                                                _3578 = _3510.CommittedGeometryIndex();
+                                                _3580 = _3510.CommittedPrimitiveIndex();
+                                            }
                                             _3581 = _3568 == 1u;
                                             _3582 = _3570;
                                             _3583 = _3571;
@@ -6131,14 +6185,25 @@ void comp_main()
                                                     if (_3666)
                                                     {
                                                         uint _3683 = _3647.CommittedStatus();
-                                                        float _3685 = 0.0f; if (_3683 == 1u) { _3685 = _3647.CommittedRayT(); }
-                                                        bool _3686 = false; if (_3683 == 1u) { _3686 = _3647.CommittedTriangleFrontFace(); }
-                                                        float2 _3687 = float2(0.0f, 0.0f); if (_3683 == 1u) { _3687 = _3647.CommittedTriangleBarycentrics(); }
-                                                        float2 _3689 = float2(0.0f, 0.0f); if (_3683 == 1u) { _3689 = _3647.CommittedTriangleBarycentrics(); }
-                                                        uint _3691 = 0u; if (_3683 == 1u) { _3691 = _3647.CommittedInstanceContributionToHitGroupIndex(); }
-                                                        uint _3692 = 0u; if (_3683 == 1u) { _3692 = _3647.CommittedInstanceIndex(); }
-                                                        uint _3693 = 0u; if (_3683 == 1u) { _3693 = _3647.CommittedGeometryIndex(); }
-                                                        uint _3695 = 0u; if (_3683 == 1u) { _3695 = _3647.CommittedPrimitiveIndex(); }
+                                                        float _3685 = 0.0f;
+                                                        bool _3686 = false;
+                                                        float2 _3687 = float2(0.0f, 0.0f);
+                                                        float2 _3689 = float2(0.0f, 0.0f);
+                                                        uint _3691 = 0u;
+                                                        uint _3692 = 0u;
+                                                        uint _3693 = 0u;
+                                                        uint _3695 = 0u;
+                                                        if (_3683 == 1u)
+                                                        {
+                                                            _3685 = _3647.CommittedRayT();
+                                                            _3686 = _3647.CommittedTriangleFrontFace();
+                                                            _3687 = _3647.CommittedTriangleBarycentrics();
+                                                            _3689 = _3687;
+                                                            _3691 = _3647.CommittedInstanceContributionToHitGroupIndex();
+                                                            _3692 = _3647.CommittedInstanceIndex();
+                                                            _3693 = _3647.CommittedGeometryIndex();
+                                                            _3695 = _3647.CommittedPrimitiveIndex();
+                                                        }
                                                         _3696 = _3683 == 1u;
                                                         _3697 = _3685;
                                                         _3698 = _3686;
@@ -6952,7 +7017,7 @@ void comp_main()
                         float _8070 = asfloat(raw_4_640.Load<uint>((min(((_8063 < shift_4_640) ? _8062 : _8063), 2147483584u) >> 2u) * 4 + 0));
                         uint _8071 = _8020 + shift_4_640;
                         uint _4353 = _4352 + 1u;
-                        if (_4353 < 4096u)
+                        if (_4353 < 1048576u)
                         {
                             _4352 = _4353;
                             _4354 = _4355;
@@ -7284,7 +7349,7 @@ void comp_main()
                             }
                             uint _4478 = (_4645 + 1u) + 1u;
                             uint _4476 = _4475 + 1u;
-                            if ((_4478 == 8u) || (_4476 >= 4096u))
+                            if ((_4478 == 8u) || (_4476 >= 1048576u))
                             {
                                 break;
                             }
@@ -7452,7 +7517,7 @@ void comp_main()
                                         float _5334 = asfloat(raw_4_640.Load<uint>((min(((_5327 < shift_4_640) ? _5326 : _5327), 2147483584u) >> 2u) * 4 + 0));
                                         uint _5335 = _5284 + shift_4_640;
                                         uint _4969 = _4968 + 1u;
-                                        if (_4969 < 4096u)
+                                        if (_4969 < 1048576u)
                                         {
                                             _4968 = _4969;
                                             _4970 = _4971;
@@ -8654,7 +8719,7 @@ void comp_main()
                                 float _7879 = asfloat(raw_4_640.Load<uint>((min(((_7872 < shift_4_640) ? _7871 : _7872), 2147483584u) >> 2u) * 4 + 0));
                                 uint _7880 = _7829 + shift_4_640;
                                 uint _7419 = _7418 + 1u;
-                                if (_7419 < 4096u)
+                                if (_7419 < 1048576u)
                                 {
                                     _7418 = _7419;
                                     _7420 = _7421;
@@ -8963,7 +9028,7 @@ void comp_main()
                                     }
                                     uint _7541 = (_7743 + 1u) + 1u;
                                     uint _7539 = _7538 + 1u;
-                                    if ((_7541 == 8u) || (_7539 >= 4096u))
+                                    if ((_7541 == 8u) || (_7539 >= 1048576u))
                                     {
                                         break;
                                     }

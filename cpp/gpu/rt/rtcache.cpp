@@ -1,4 +1,4 @@
-// `VICIOUS_RT_STRUCT_CACHE=report|verify|1|0` (1 unless set): a rehydrate of a
+// A rehydrate of a
 // structure the layer has already built from the same inputs takes the built
 // one instead of a full build on the card.
 //
@@ -18,25 +18,17 @@
 // (an update would write the shared one), buffers in memory the GPU owns or in
 // a piece (their bytes are not in title memory), unreadable descriptions.
 //
-// `report`: keys are kept as `1` would keep them (same bound and age); the
-// rehydrates whose key was kept are counted with their MB (what `1` would not
-// build), and of them those whose buffers moved.
-// `verify`: as `report`, and each keyed rehydrate also hashes its buffers'
-// bytes in full; a kept key whose full hash differs is counted (must be zero:
-// the sampled key took two different inputs as one). Everything is still
-// built.
-// `1`: a rehydrate whose key is kept, and whose structure's build has been sent
+// A rehydrate whose key is kept, and whose structure's build has been sent
 // (the list that built it was submitted), maps the kept structure at its name:
 // the same slab range, positions copy and compacted size, no card work. A range
 // kept here is never built into again in place (Lease::cached).
 //
-// Bound: `VICIOUS_RT_STRUCT_CACHE_MB` (default 64) of slab ranges and positions
-// copies kept; an entry not used for `VICIOUS_RT_STRUCT_CACHE_SECS` (default 30)
-// goes, and the least recently used go past the bound. What it displaces: card
-// memory of structures the title no longer has loaded (the slabs are ray
-// tracing's card memory, the RayTracing pool; the copies hold tiles of the
-// reserved positions' pool). When the pool or a slab cannot be had, the whole
-// cache is let go first (`relieve`) and the ask made again.
+// Bound: 64 MB of slab ranges and positions copies kept; an entry not used for
+// 30 seconds goes, and the least recently used go past the bound. What it
+// displaces: card memory of structures the title no longer has loaded (the
+// slabs are ray tracing's card memory, the RayTracing pool; the copies hold
+// tiles of the reserved positions' pool). When the pool or a slab cannot be
+// had, the whole cache is let go first (`relieve`) and the ask made again.
 #include "gpu/rt/rt.h"
 
 #include <algorithm>
@@ -57,18 +49,10 @@ constexpr std::string_view CACHE_TARGET = "vicious_gpu::rt::cache";
 
 using Clock = std::chrono::steady_clock;
 
-// The kept bytes' bound (`VICIOUS_RT_STRUCT_CACHE_MB`, default 64).
-uint64_t bound() {
-    static const uint64_t MB = parse_u64(trimmed(env("VICIOUS_RT_STRUCT_CACHE_MB"))).value_or(64);
-    return MB << 20;
-}
-
-// An entry's age past which it goes (`VICIOUS_RT_STRUCT_CACHE_SECS`, default
-// 30).
-std::chrono::seconds age() {
-    static const uint64_t SECS = parse_u64(trimmed(env("VICIOUS_RT_STRUCT_CACHE_SECS"))).value_or(30);
-    return std::chrono::seconds(SECS);
-}
+// The kept bytes' bound, and an entry's age past which it goes, looked at once
+// a second.
+constexpr uint64_t BOUND = 64ull << 20;
+constexpr std::chrono::seconds AGE{30}, LOOK{1};
 
 // Two multiply-xorshift lanes over 64-bit words.
 struct Hasher {
@@ -124,9 +108,7 @@ constexpr size_t K_KEPT = 11;
 constexpr size_t K_EVICTED = 12;
 constexpr size_t K_AGED = 13;
 constexpr size_t K_RELIEVED = 14;
-constexpr size_t K_COMPARED = 15;
-constexpr size_t K_MISMATCH = 16;
-std::atomic<uint64_t> K[17] = {};
+Count K[15] = {};
 
 void add(size_t at, uint64_t n) { K[at].fetch_add(n, std::memory_order_relaxed); }
 
@@ -134,15 +116,15 @@ void add(size_t at, uint64_t n) { K[at].fetch_add(n, std::memory_order_relaxed);
 // the GPU owns or in a piece.
 std::optional<size_t> unreadable(uint64_t at, uint64_t len) {
     if (len == 0) return std::nullopt;
-    if (mirror::pieces_holds(at, len) || mirror::regions_owned(size_t(at), size_t(len))) return W_OWNED;
+    if (mirror::pieces_holds(at) || mirror::regions_owned(size_t(at), size_t(len))) return W_OWNED;
     return std::nullopt;
 }
 
-// `len` bytes at `at` into `h`: whole when `full` or up to 8 KiB, else sampled
+// `len` bytes at `at` into `h`: whole up to 8 KiB, else sampled
 // (the first and last 4 KiB, 32 runs of 256 bytes between), each run with its
 // offset.
-std::optional<size_t> content(Hasher& h, uint64_t at, uint64_t len, bool full) {
-    std::vector<uint8_t> buf;
+std::optional<size_t> content(Hasher& h, uint64_t at, uint64_t len) {
+    thread_local std::vector<uint8_t> buf;
     const auto take = [&](uint64_t from, uint64_t n) -> bool {
         buf.resize(size_t(n));
         if (!host::read_into(reinterpret_cast<const uint8_t*>(at + from), buf)) return false;
@@ -150,12 +132,8 @@ std::optional<size_t> content(Hasher& h, uint64_t at, uint64_t len, bool full) {
         h.bytes(buf);
         return true;
     };
-    if (full || len <= (8u << 10)) {
-        for (uint64_t from = 0; from < len;) {
-            const uint64_t n = std::min<uint64_t>(len - from, 64u << 10);
-            if (!take(from, n)) return W_UNREADABLE;
-            from += n;
-        }
+    if (len <= (8u << 10)) {
+        if (!take(0, len)) return W_UNREADABLE;
     } else {
         if (!take(0, 4u << 10)) return W_UNREADABLE;
         const uint64_t span = len - (8u << 10);
@@ -181,9 +159,7 @@ KeyedOr key_of(uint64_t d) {
     const Header& h = *ho.header;
     if (h.top) return no(W_TOP);
     if (h.flags & 0x1) return no(W_UPDATE);
-    const bool full = mode() == VERIFY;
     Hasher k(1);
-    Hasher f(2);
     Hasher places(3);
     k.word(uint64_t(h.flags));
     k.word(uint64_t(h.count));
@@ -214,9 +190,7 @@ KeyedOr key_of(uint64_t d) {
                 len += HEADER;
             }
             if (const auto w = unreadable(at, len)) return no(*w);
-            if (const auto w = content(k, at, len, false)) return no(*w);
-            if (full)
-                if (const auto w = content(f, at, len, true)) return no(*w);
+            if (const auto w = content(k, at, len)) return no(*w);
         }
         uint64_t indices = 0;
         switch (desc.index_format) {
@@ -235,36 +209,26 @@ KeyedOr key_of(uint64_t d) {
         if (desc.index_format != 0) {
             if (indices == 0) return no(W_UNREADABLE);
             if (const auto w = unreadable(desc.ib, indices)) return no(*w);
-            if (const auto w = content(k, desc.ib, indices, false)) return no(*w);
-            if (full)
-                if (const auto w = content(f, desc.ib, indices, true)) return no(*w);
+            if (const auto w = content(k, desc.ib, indices)) return no(*w);
         }
     }
     Keyed out;
     out.key = k.finish();
     out.places = places.finish().lanes[0];
-    if (full) out.full = f.finish();
     return KeyedOr{std::move(out), 0};
 }
 
-// What `1` keeps of a structure: what a hit maps, and whether the list that
-// built it was submitted.
-struct Kept {
+// A key kept: the bytes it stands for, when it was last used, its buffers'
+// places, what a hit maps, and whether the list that built it was submitted.
+struct Entry {
+    uint64_t bytes = 0;
+    Clock::time_point used;
+    uint64_t places = 0;
     std::shared_ptr<Lease> lease;
     std::shared_ptr<Range> range;
     std::optional<PostSlot> compacted;
     bool compactable = false;
     std::shared_ptr<std::atomic<bool>> sent;
-};
-
-// A key kept: the bytes it stands for, when it was last used, its buffers'
-// places, its full hash (`verify`), and in `1` the structure.
-struct Entry {
-    uint64_t bytes = 0;
-    Clock::time_point used;
-    uint64_t places = 0;
-    std::optional<Key> full;
-    std::optional<Kept> kept;
 };
 
 struct KeyHash {
@@ -274,17 +238,20 @@ struct KeyHash {
 struct Cache {
     std::unordered_map<Key, Entry, KeyHash> by_key;
     uint64_t bytes = 0;
+    Clock::time_point looked;
 };
 
 // (never destroyed: the process's end lets nothing go)
 std::mutex& CACHE_LOCK = *new std::mutex();
 Cache& CACHE = *new Cache();
 
-// The entries not used for `age()`, taken out.
+// The entries not used for AGE, taken out.
 std::vector<Entry> age_out(Cache& c, Clock::time_point now) {
     std::vector<Entry> gone;
+    if (now - c.looked < LOOK) return gone;
+    c.looked = now;
     for (auto e = c.by_key.begin(); e != c.by_key.end();) {
-        if (now - e->second.used > age()) {
+        if (now - e->second.used > AGE) {
             c.bytes -= e->second.bytes;
             add(K_AGED, 1);
             gone.push_back(std::move(e->second));
@@ -297,35 +264,6 @@ std::vector<Entry> age_out(Cache& c, Clock::time_point now) {
 }
 
 }  // namespace
-
-uint8_t mode() {
-    static const uint8_t MODE = [] {
-        const std::string text = trimmed(env("VICIOUS_RT_STRUCT_CACHE"));
-        uint8_t m = OFF;
-        if (text == "0" || text == "off") {
-            m = OFF;
-        } else if (text.empty()) {
-            m = LIVE;
-        } else if (text == "report") {
-            m = REPORT;
-        } else if (text == "verify") {
-            m = VERIFY;
-        } else if (text == "1" || text == "on") {
-            m = LIVE;
-        } else {
-            logf(Level::Warn, CACHE_TARGET, "VICIOUS_RT_STRUCT_CACHE={} is not report, verify or 1; off", text);
-            m = OFF;
-        }
-        if (m != OFF)
-            logf(Level::Info, CACHE_TARGET,
-                 "VICIOUS_RT_STRUCT_CACHE: rehydrated structures kept by their inputs mode={} mb={} secs={} (0: off)",
-                 host::debug_str(text.empty() ? std::string("1") : text), bound() >> 20, age().count());
-        else
-            logf(Level::Info, CACHE_TARGET, "VICIOUS_RT_STRUCT_CACHE=0: rehydrated structures built in full each time");
-        return m;
-    }();
-    return MODE;
-}
 
 std::optional<Keyed> key(uint64_t d) {
     KeyedOr made = key_of(d);
@@ -352,17 +290,10 @@ std::optional<Hit> look(const Keyed& keyed) {
             Entry& entry = e->second;
             entry.used = now;
             if (entry.places != keyed.places) add(K_HITS_MOVED, 1);
-            if (entry.full && keyed.full) {
-                add(K_COMPARED, 1);
-                if (!(*entry.full == *keyed.full)) add(K_MISMATCH, 1);
-            }
-            if (entry.kept) {
-                const Kept& k = *entry.kept;
-                if (k.sent->load(std::memory_order_acquire))
-                    hit = Hit{k.lease, k.range, k.compacted, k.compactable};
-                else
-                    add(K_UNSENT, 1);
-            }
+            if (entry.sent->load(std::memory_order_acquire))
+                hit = Hit{entry.lease, entry.range, entry.compacted, entry.compactable};
+            else
+                add(K_UNSENT, 1);
             add(K_HITS, 1);
             add(K_HIT_BYTES, entry.bytes);
         }
@@ -372,29 +303,30 @@ std::optional<Hit> look(const Keyed& keyed) {
     return hit;
 }
 
-void built(const host::HostList& l, uint64_t dest, Keyed keyed, uint64_t result_bytes) {
-    const Clock::time_point now = Clock::now();
-    std::optional<Kept> kept;
-    if (mode() == LIVE) {
+void built(const host::HostList& l, uint64_t dest, const Keyed& keyed) {
+    Entry entry;
+    {
         auto m = map();
         auto e = m->find(dest);
         if (e == m->end() || e->second.top || e->second.updatable) return;
         const Structure& s = e->second;
         if (!s.lease) return;
         s.lease->cached.store(true, std::memory_order_relaxed);
-        kept = Kept{s.lease, s.range, s.compacted, s.compactable, std::make_shared<std::atomic<bool>>(false)};
+        entry = Entry{s.lease->len + (s.range ? s.range->len : 0),
+                      Clock::now(),
+                      keyed.places,
+                      s.lease,
+                      s.range,
+                      s.compacted,
+                      s.compactable,
+                      std::make_shared<std::atomic<bool>>(false)};
     }
-    if (kept) {
-        std::shared_ptr<std::atomic<bool>> sent = kept->sent;
-        l.defer_host([sent] { sent->store(true, std::memory_order_release); });
-    }
-    const uint64_t bytes =
-        kept ? kept->lease->len + (kept->range ? kept->range->len : 0) : result_bytes;
+    l.defer_host([sent = entry.sent] { sent->store(true, std::memory_order_release); });
+    const uint64_t bytes = entry.bytes;
     std::vector<Entry> gone;
     {
         std::lock_guard lock(CACHE_LOCK);
         Cache& c = CACHE;
-        Entry entry{bytes, now, keyed.places, keyed.full, std::move(kept)};
         if (auto e = c.by_key.find(keyed.key); e != c.by_key.end()) {
             c.bytes -= e->second.bytes;
             gone.push_back(std::exchange(e->second, std::move(entry)));
@@ -403,7 +335,7 @@ void built(const host::HostList& l, uint64_t dest, Keyed keyed, uint64_t result_
         }
         c.bytes += bytes;
         add(K_KEPT, 1);
-        while (c.bytes > bound()) {
+        while (c.bytes > BOUND) {
             auto oldest = c.by_key.end();
             for (auto e = c.by_key.begin(); e != c.by_key.end(); ++e)
                 if (oldest == c.by_key.end() || e->second.used < oldest->second.used) oldest = e;
@@ -418,7 +350,6 @@ void built(const host::HostList& l, uint64_t dest, Keyed keyed, uint64_t result_
 }
 
 bool relieve() {
-    if (mode() != LIVE) return false;
     std::vector<Entry> gone;
     {
         std::unique_lock lock(CACHE_LOCK, std::try_to_lock);
@@ -428,17 +359,14 @@ bool relieve() {
         for (auto& [_, e] : c.by_key) gone.push_back(std::move(e));
         c.by_key.clear();
     }
-    const bool any = std::any_of(gone.begin(), gone.end(), [](const Entry& e) { return e.kept.has_value(); });
     add(K_RELIEVED, gone.size());
-    gone.clear();
-    return any;
+    return !gone.empty();
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
 void log(double frames) {
-    std::array<uint64_t, 17> k{};
-    for (size_t i = 0; i < 17; i++) k[i] = K[i].exchange(0, std::memory_order_relaxed);
-    const uint8_t m = mode();
-    if (m == OFF) return;
+    std::array<uint64_t, 15> k{};
+    for (size_t i = 0; i < k.size(); i++) k[i] = K[i].exchange(0, std::memory_order_relaxed);
     size_t entries = 0;
     uint64_t bytes = 0;
     {
@@ -448,17 +376,15 @@ void log(double frames) {
     }
     const auto f = [&](size_t i) { return double(k[i]) / std::max(frames, 1.0); };
     logf(Level::Info, CACHE_TARGET,
-         "VICIOUS_RT_STRUCT_CACHE={} per frame: rehydrates keyed {:.2f}, not keyed {:.2f} (top level {:.2f}, with "
-         "ALLOW_UPDATE {:.2f}, buffers in GPU-owned memory or pieces {:.2f}, unreadable {:.2f}); key kept (a rebuild "
-         "{} reuse) {:.2f}, {:.2f} MB, of them the buffers moved {:.2f}; reused {:.2f}, kept but its build not sent "
-         "yet {:.2f}; new {:.2f}; let go: past the bound {:.2f}, aged {:.2f}, for room {:.2f}; kept now {} ({:.1f} MB "
-         "of {} MB); full hashes compared {:.2f}; must be 0: same key, other inputs {}",
-         m == REPORT ? "report" : m == VERIFY ? "verify" : "1", f(K_KEYED),
-         f(K_UNKEYED) + f(K_UNKEYED + 1) + f(K_UNKEYED + 2) + f(K_UNKEYED + 3), f(K_UNKEYED + W_TOP),
-         f(K_UNKEYED + W_UPDATE), f(K_UNKEYED + W_OWNED), f(K_UNKEYED + W_UNREADABLE),
-         m == LIVE ? "taken as" : "that would", f(K_HITS), f(K_HIT_BYTES) / 1048576.0, f(K_HITS_MOVED), f(K_REUSED),
-         f(K_UNSENT), f(K_MISSES), f(K_EVICTED), f(K_AGED), f(K_RELIEVED), entries, double(bytes) / 1048576.0,
-         bound() >> 20, f(K_COMPARED), k[K_MISMATCH]);
+         "prebuilt structures kept by their inputs, per frame: keyed {:.2f}, not keyed {:.2f} (top level {:.2f}, with "
+         "ALLOW_UPDATE {:.2f}, buffers in GPU-owned memory or pieces {:.2f}, unreadable {:.2f}); key kept {:.2f}, "
+         "{:.2f} MB, of them the buffers moved {:.2f}; reused {:.2f}, kept but its build not sent yet {:.2f}; new "
+         "{:.2f}; let go: past the bound {:.2f}, aged {:.2f}, for room {:.2f}; kept now {} ({:.1f} MB of {} MB)",
+         f(K_KEYED), f(K_UNKEYED) + f(K_UNKEYED + 1) + f(K_UNKEYED + 2) + f(K_UNKEYED + 3), f(K_UNKEYED + W_TOP),
+         f(K_UNKEYED + W_UPDATE), f(K_UNKEYED + W_OWNED), f(K_UNKEYED + W_UNREADABLE), f(K_HITS),
+         f(K_HIT_BYTES) / 1048576.0, f(K_HITS_MOVED), f(K_REUSED), f(K_UNSENT), f(K_MISSES), f(K_EVICTED), f(K_AGED),
+         f(K_RELIEVED), entries, double(bytes) / 1048576.0, BOUND >> 20);
 }
+#endif
 
 }  // namespace vicious::gpu::rt::cache

@@ -5,11 +5,14 @@
 #include <windows.h>
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
 #include "app/cli.h"
 #include "core/log.h"
+#include "core/paths.h"
+#include "core/text.h"
 #include "tools/tools.h"
 
 // Read by the D3D12 loader: it loads this version of the Agility SDK runtime
@@ -23,76 +26,160 @@ __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\";
 namespace {
 
 namespace fs = std::filesystem;
-
-fs::path exe_path() {
-    std::wstring path(MAX_PATH, L'\0');
-    for (;;) {
-        const DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-        if (n == 0) {
-            return {};
-        }
-        if (n < path.size()) {
-            path.resize(n);
-            return path;
-        }
-        path.resize(path.size() * 2);
-    }
-}
-
-// PROJECT: the nearest folder at or above the exe's that holds the source
-// tree's marker, .vicious-root. Empty when the exe runs from elsewhere.
-fs::path project_folder() {
-    std::error_code ec;
-    for (fs::path dir = exe_path().parent_path(); !dir.empty(); dir = dir.parent_path()) {
-        if (fs::is_regular_file(dir / L".vicious-root", ec)) {
-            return dir;
-        }
-        if (dir == dir.root_path()) {
-            break;
-        }
-    }
-    return {};
-}
+using vicious::core::exe_path;
+using vicious::core::project_folder;
+using vicious::core::utf16;
 
 // Sets an environment variable that is unset or empty; one the user set is
 // left alone. The parts read the process environment, not the CRT's copy.
-void set_when_unset(const wchar_t* name, const fs::path& value) {
+void set_when_unset(const wchar_t* name, const std::wstring& value) {
     wchar_t probe[2];
     if (GetEnvironmentVariableW(name, probe, 2) == 0) {
         SetEnvironmentVariableW(name, value.c_str());
     }
 }
 
-// Whether the environment variable `name` is set to exactly `value`.
-bool env_is(const wchar_t* name, const wchar_t* value) {
-    wchar_t got[8];
-    const DWORD n = GetEnvironmentVariableW(name, got, 8);
-    return n > 0 && n < 8 && std::wstring(got, n) == value;
+// The settings this PC plays with, for a benchmark run whose harness handed
+// none: each title folder of this PC's saves gives the run's data folder its
+// settings.ini (the graphics settings and the layer's options),
+// storage\settings and the profile settings (saves\*\*\SettingsProfileSettings~*),
+// never a save. A title folder the harness filled (its settings.ini is there)
+// is left as it is.
+void bench_settings(const fs::path& data) {
+    const fs::path project = project_folder();
+    if (project.empty()) {
+        return;
+    }
+    std::error_code ec;
+    const fs::path saves = project / L"saves";
+    for (fs::directory_iterator it(saves, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory(ec) || !fs::exists(it->path() / L"settings.ini", ec)) {
+            continue;
+        }
+        const fs::path from = it->path();
+        const fs::path to = data / from.filename();
+        if (fs::exists(to / L"settings.ini", ec)) {
+            continue;
+        }
+        std::error_code step;
+        fs::create_directories(to, step);
+        fs::copy_file(from / L"settings.ini", to / L"settings.ini", step);
+        if (fs::is_directory(from / L"storage" / L"settings", step)) {
+            fs::create_directories(to / L"storage" / L"settings", step);
+            fs::copy(from / L"storage" / L"settings", to / L"storage" / L"settings",
+                     fs::copy_options::recursive | fs::copy_options::skip_existing, step);
+        }
+        for (fs::directory_iterator user(from / L"saves", step), done; !step && user != done; user.increment(step)) {
+            std::error_code inner;
+            for (fs::directory_iterator box(user->path(), inner), last; !inner && box != last; box.increment(inner)) {
+                std::error_code one;
+                for (fs::directory_iterator file(box->path(), one), stop; !one && file != stop; file.increment(one)) {
+                    if (!file->path().filename().wstring().starts_with(L"SettingsProfileSettings~")) {
+                        continue;
+                    }
+                    std::error_code put;
+                    const fs::path target = to / fs::relative(file->path(), from, put);
+                    if (put) {
+                        continue;
+                    }
+                    fs::create_directories(target.parent_path(), put);
+                    fs::copy_file(file->path(), target, fs::copy_options::skip_existing, put);
+                }
+            }
+        }
+    }
 }
 
-std::string utf8(const wchar_t* text) {
-    const int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+// A benchmark harness names its run's folder (BENCHMARK_RUN_DIR) and makes a
+// data folder in it: saves and the profile go there, so a measured run never
+// writes into this PC's saves. It starts from the settings the harness gave
+// it, or, given none, this PC's (bench_settings). A data folder named outright
+// elsewhere (VICIOUS_DATA_DIR) wins and is left as it is.
+void bench_saves() {
+    const DWORD n = GetEnvironmentVariableW(L"BENCHMARK_RUN_DIR", nullptr, 0);
     if (n <= 1) {
-        return {};
+        return;
     }
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), n, nullptr, nullptr);
-    out.pop_back();
-    return out;
+    std::wstring dir(n, L'\0');
+    dir.resize(GetEnvironmentVariableW(L"BENCHMARK_RUN_DIR", dir.data(), n));
+    if (dir.empty()) {
+        return;
+    }
+    std::error_code ec;
+    const fs::path data = fs::path(dir) / L"data";
+    fs::create_directories(data, ec);
+    if (ec) {
+        return;
+    }
+    const DWORD m = GetEnvironmentVariableW(L"VICIOUS_DATA_DIR", nullptr, 0);
+    if (m > 1) {
+        std::wstring named(m, L'\0');
+        named.resize(GetEnvironmentVariableW(L"VICIOUS_DATA_DIR", named.data(), m));
+        if (!fs::equivalent(fs::path(named), data, ec) || ec) {
+            return;
+        }
+    }
+    set_when_unset(L"VICIOUS_DATA_DIR", data);
+    bench_settings(data);
+}
+
+// A run started without the launcher (a benchmark harness starts vicious.exe
+// itself): the switches the launcher handed this build's last run, from
+// launch\last-env-<build>.txt (launch.ps1 writes it as it starts the game),
+// so the run has the same picks and finds the same translated shaders. A
+// switch already set wins. The launcher's folder and restart code are left
+// out: no picks are written back to it, and no restart is asked of a
+// launcher that is not there.
+void take_launcher_switches() {
+    wchar_t probe[2];
+    if (GetEnvironmentVariableW(L"VICIOUS_LAUNCH_DIR", probe, 2) != 0) {
+        return;
+    }
+    const fs::path exe_dir = exe_path().parent_path();
+    const fs::path file =
+        exe_dir.parent_path().parent_path() / L"launch" / (L"last-env-" + exe_dir.filename().wstring() + L".txt");
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        return;
+    }
+    std::string line;
+    for (bool first = true; std::getline(in, line); first = false) {
+        if (first && line.starts_with("\xEF\xBB\xBF")) {
+            line.erase(0, 3);
+        }
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos || eq == 0 || eq + 1 == line.size()) {
+            continue;
+        }
+        const std::string name = line.substr(0, eq);
+        const std::string low = vicious::core::lower(name);
+        if (!low.starts_with("vicious_") || low == "vicious_launch_dir" || low == "vicious_restart_code") {
+            continue;
+        }
+        set_when_unset(utf16(name).c_str(), utf16(line.substr(eq + 1)));
+    }
 }
 
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    // A run: a benchmark harness's own data folder, and, started without the
+    // launcher, the launcher's last switches; first, so everything below
+    // reads them.
+    if (argc >= 2 && std::wstring(argv[1]) == L"run") {
+        bench_saves();
+        take_launcher_switches();
+    }
+
     // Before any window: the process in the monitor's own pixels (per-monitor
     // DPI awareness, version 2). A process that declares nothing is given a
     // monitor and work area shrunk by Windows display scaling (125%, 150%), its
     // window is fitted to that, and the compositor stretches it back up: a
-    // blurry picture. VICIOUS_DPI_AWARE=0 leaves the process as Windows starts
-    // it; the window says which it got when it is made.
-    if (!env_is(L"VICIOUS_DPI_AWARE", L"0")) {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    }
+    // blurry picture. The window says which it got when it is made.
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     // Saves, caches and the replacement shaders live in PROJECT; set before
     // anything reads them, while this is the only thread.
@@ -114,7 +201,7 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<std::string> args;
     args.reserve(static_cast<size_t>(argc));
     for (int i = 0; i < argc; ++i) {
-        args.push_back(utf8(argv[i]));
+        args.push_back(vicious::core::utf8(argv[i]));
     }
     std::vector<const char*> pointers;
     pointers.reserve(args.size() + 1);

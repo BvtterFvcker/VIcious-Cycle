@@ -43,16 +43,10 @@
 // rl_fg_ms (frame generation's time from the driver's own call; empty without
 // it) and rl_fg_reported (1: the driver gave a frame-generation time above 0;
 // 0: it gave 0; empty: no driver call).
-//
-// Against VICIOUS_CARD_FRAME_MS=report (the card frame time, its columns come
-// before these): card_frame_ms (our timestamps, first to last list of the
-// frame on the graphics queue) is the counterpart of the span rl_gpu_end_ms -
-// rl_gpu_start_ms, and card_busy_ms of gpu_active_ms. Those are matched by the
-// card's frame (its own card_frame_lag), these by the Reflex number: a flight
-// with both compares the medians over a lap, not row by row.
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -70,6 +64,7 @@
 
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
+#include "core/text.h"
 #include "gpu/common.h"
 #include "gpu/host/sidecar.h"
 #include "gpu/present/floattext.h"
@@ -124,13 +119,7 @@ constexpr const char* HEADER =
 // Whether the switch is on; read once.
 bool on() {
     static const bool the = [] {
-        std::string text = vicious::gpu::env("VICIOUS_REFLEX_LATENCY");
-        std::string_view t = text;
-        while (!t.empty() && std::strchr(" \t\r\n\v\f", t.front())) t.remove_prefix(1);
-        while (!t.empty() && std::strchr(" \t\r\n\v\f", t.back())) t.remove_suffix(1);
-        std::string lower(t);
-        for (char& c : lower)
-            if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+        const std::string lower = core::trimmed_lower(vicious::gpu::env("VICIOUS_REFLEX_LATENCY"));
         if (lower.empty() || lower == "0" || lower == "off") return false;
         if (lower == "report") {
             vicious::gpu::logf(Level::Info, TARGET,

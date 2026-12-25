@@ -3,9 +3,7 @@
 #include "shader/emit/by_hash.h"
 
 #include <algorithm>
-#include <atomic>
 
-#include "core/steps.h"
 #include "shader/dxbc/dxbc.h"
 #include "shader/emit/env.h"
 #include "shader/emit/lower.h"
@@ -19,42 +17,9 @@ namespace {
 
 constexpr uint32_t S_NOP = 0xBF80'0000;
 
-// The programs of no_vignette_table, in its order: (name, the hash the
-// program is known by), for the run's line (no_vignette_summary).
-constexpr std::array<std::pair<const char*, const char*>, 12> NO_VIGNETTE_NAMES = {{
-    {"PS_Composite", "7c649c422f6208e4"},
-    {"PS_CompositeDM", "bfd618d6a92d6fbd"},
-    {"PS_CompositeNMB", "6318f669e4f17d65"},
-    {"PS_CompositeNMBDM", "04162eaed327d750"},
-    {"PS_CompositeNoise", "21da915f3071c7a5"},
-    {"PS_CompositeNoiseDM", "0d516ef9c316e80e"},
-    {"PS_CompositeNMBNoise", "5970ee6dbc47ec61"},
-    {"PS_CompositeNMBNoiseDM", "edc1d860ca8cdb6f"},
-    {"PS_CompositeMaskedLUTs", "be9c4e3519c1360a"},
-    {"PS_CompositeDMMaskedLUTs", "7e423c68e6346a24"},
-    {"PS_CompositeNMBMaskedLUTs", "31d25b75128c30a0"},
-    {"PS_CompositeNMBDMMaskedLUTs", "7a5b7c591df68abf"},
-}};
-
-// Per no_vignette_table entry: its program was looked up this run (a cache
-// key or a translation), and its code was patched by a translation this run
-// (not served from the cache).
-std::array<std::atomic<bool>, 12> vignette_seen{};
-std::array<std::atomic<bool>, 12> vignette_patched{};
-
-// Notes `rule` for the run's line when it is a no_vignette_table entry.
-void note_vignette(const Code* rule, bool patched) {
-    const auto& t = no_vignette_table();
-    if (t.empty() || rule < t.data() || rule >= t.data() + t.size()) return;
-    const size_t i = size_t(rule - t.data());
-    if (i >= vignette_seen.size()) return;
-    vignette_seen[i].store(true, std::memory_order_relaxed);
-    if (patched) vignette_patched[i].store(true, std::memory_order_relaxed);
-}
-
-// The rules of the code table (and, switched on, the no-vignette entries) for
-// a program's GFX10 code as stored, on this host, in the table's order: a
-// program may have several, each a stretch of its own.
+// The rules of the code tables for a program's GFX10 code as stored, on this
+// host, in the tables' order: a program may have several, each a stretch of
+// its own.
 std::vector<const Code*> code_rules(std::span<const uint8_t> code) {
     const size_t len = code.size();
     const uint64_t fnv = code_key(code);
@@ -64,9 +29,11 @@ std::vector<const Code*> code_rules(std::span<const uint8_t> code) {
             if ((r.every_host || host_uses_wave32()) && r.len == len && r.fnv == fnv) out.push_back(&r);
     };
     take(code_table());
-    if (no_vignette()) take(no_vignette_table());
-    if (atlas_layout_on()) take(atlas_layout_table());
-    if (water_resolve_full_on()) take(water_resolve_table());
+    take(atlas_layout_table());
+    take(water_resolve_table());
+    if (gi_tile_on()) take(gi_tile_table());
+    take(tile_lights_table());
+    take(gi_ultra_probes_table());
     return out;
 }
 
@@ -89,14 +56,7 @@ std::optional<uint64_t> key(const dxbc::Container& c) {
 
 bool listed(const std::vector<uint64_t>& l, uint64_t h) { return std::find(l.begin(), l.end(), h) != l.end(); }
 
-bool idle_lds_reads_of(uint64_t h) {
-    if (listed(idle_lds_reads_table(), h)) return true;
-    static const bool more = core::step_on(
-        "8.7r", "VICIOUS_LDS_IDLE_MORE",
-        "three more programs' group-memory reads by idle lanes kept under EXEC (TemporalResolve1_Alpha, "
-        "CS_CalcRTClassificationListCounts, TV_Tiled_LocalLights)");
-    return more && listed(idle_lds_reads_more_table(), h);
-}
+bool idle_lds_reads_of(uint64_t h) { return listed(idle_lds_reads_table(), h); }
 
 Lowering lowering_of(uint64_t h) {
     Lowering l;
@@ -116,6 +76,10 @@ Lowering lowering_of(uint64_t h) {
     l.rounded_points = listed(rounded_point_samples_table(), h);
     l.bounded_scalar_reads = listed(bounded_scalar_reads_table(), h);
     l.helper_cursors = listed(helper_cursors_table(), h);
+    // VICIOUS_GI_TILE: the resolve's 16x16 tile takes 1,025 dwords (gi_tile_table).
+    if (gi_tile_on() && h == 0x7188'3e40'620a'567aull) l.lds_dwords = 1025;
+    // 48 weights for each of the tile classifier's 64 lanes (tile_lights_table).
+    if (h == 0x2620'6188'6907'2a85ull) l.lds_dwords = 48 * 64;
     for (const auto& [k, place] : unsigned_views_table()) {
         if (k == h) {
             l.unsigned_view = place;
@@ -135,20 +99,13 @@ std::optional<Rule> rule_of(uint64_t h) {
     for (const auto& [k, r] : whole_table()) {
         if (k != h) continue;
         // VICIOUS_CASCADES_UNPAIRED: the six tiled cascade shadow programs
-        // (the table's LanePairs entries) take the forms every other program
-        // takes instead. With two console lanes to a host thread the
-        // wave-wide values they filter by came out tile by tile as dark
-        // blocks on foliage, fences and clothes.
-        if (r == Rule::LanePairs && cascades_unpaired_on()) return std::nullopt;
-        return r;
+        // take the forms every other program takes instead. With two console
+        // lanes to a host thread the wave-wide values they filter by came out
+        // tile by tile as dark blocks on foliage, fences and clothes.
+        if (r != Rule::CascadePairs) return r;
+        if (cascades_unpaired_on()) return std::nullopt;
+        return Rule::LanePairs;
     }
-    static const bool more = core::step_on(
-        "8.7r", "VICIOUS_WAVE_RULES_MORE",
-        "twelve more console wave64 programs taken as the console runs them on 32-lane cards (lane pairs, "
-        "wave-wide) before the forms that split a wave");
-    if (more)
-        for (const auto& [k, r] : whole_more_table())
-            if (k == h) return r;
     return std::nullopt;
 }
 
@@ -200,38 +157,10 @@ std::vector<std::pair<size_t, uint32_t>> effect_words(const dxbc::Container& c, 
     return {};
 }
 
-bool no_vignette() {
-    static const bool on = [] {
-        const auto v = env_var("VICIOUS_NO_VIGNETTE");
-        return v && *v == "1";
-    }();
-    return on;
-}
-
-std::optional<std::string> no_vignette_summary() {
-    if (!no_vignette()) return std::nullopt;
-    std::vector<std::string> met;
-    for (size_t i = 0; i < NO_VIGNETTE_NAMES.size(); ++i) {
-        if (!vignette_seen[i].load(std::memory_order_relaxed)) continue;
-        const char* how = vignette_patched[i].load(std::memory_order_relaxed) ? "translated" : "cached";
-        met.push_back(std::string(NO_VIGNETTE_NAMES[i].first) + " " + NO_VIGNETTE_NAMES[i].second + " (" + how + ")");
-    }
-    const size_t listed_n = no_vignette_table().size();
-    const size_t never = listed_n - met.size();
-    std::string joined;
-    for (size_t i = 0; i < met.size(); ++i) {
-        if (i) joined += ", ";
-        joined += met[i];
-    }
-    return "no vignette (VICIOUS_NO_VIGNETTE=1): composite programs matched and patched this run " +
-           std::to_string(met.size()) + " of " + std::to_string(listed_n) + ": [" + joined +
-           "]; listed never seen " + std::to_string(never);
-}
-
-void replace_code(std::span<uint8_t> code) {
+void replace_code(std::vector<uint8_t>& code) {
     const auto found = code_rules(code);
     for (const Code* rule : found) {
-        note_vignette(rule, true);
+        if (rule->from >= rule->len && code.size() < rule->to) code.resize(rule->to);
         size_t k = 0;
         for (size_t at = rule->from; at < rule->to; at += 4, ++k) {
             if (at + 4 > code.size()) throw ir::Panic{"a code rule past the program's code"};
@@ -324,7 +253,7 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
     bool any = false;
     // The Mirrors setting, in the key of the mirror's program alone: a change
     // of it makes that one again.
-    if (h == MIRROR_PROGRAM && mirror_sharpen_on()) {
+    if (h == MIRROR_PROGRAM) {
         any = true;
         f.u64(uint64_t(mirror_level()));
     }
@@ -337,7 +266,6 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
     }
     if (program) {
         for (const Code* rule : code_rules(program->code)) {
-            note_vignette(rule, false);
             f.u64(1);
             f.usize(rule->len);
             f.u64(rule->fnv);
@@ -348,7 +276,7 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
             any = true;
         }
     }
-    // the picture switches' words (effect_words)
+    // the words of the depth of field left out (effect_words)
     if (program && !program->effect_words.empty()) {
         f.u64(5);
         f.list(program->effect_words, [](Feed& g, const std::pair<size_t, uint32_t>& w) {
@@ -405,6 +333,11 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
         }
         // Likewise.
         if (l.helper_cursors) f.u64(13);
+        // Likewise.
+        if (l.lds_dwords) {
+            f.u64(14);
+            f.u32(*l.lds_dwords);
+        }
         any = true;
     }
     if (idle_lds_reads_of(h)) {

@@ -44,6 +44,7 @@
 #include <cstring>
 #include <string>
 
+#include "app/place.h"
 #include "app/title.h"
 #include "bridge/game.h"
 #include "bridge/gpumirror.h"
@@ -60,7 +61,7 @@ using hle::Level;
 constexpr std::string_view TARGET = "app_copyback";
 
 // Which reader a texture's buffer is for (the layer's own numbering).
-enum class Case : uint8_t { RegionMap = 0, QueryTarget = 1, WaterTarget = 2, Item = 3, ReadMap = 4 };
+enum class Case : uint8_t { RegionMap = 0, QueryTarget = 1, WaterTarget = 2 };
 
 const char* case_name(Case c) {
     switch (c) {
@@ -68,12 +69,8 @@ const char* case_name(Case c) {
             return "RegionMap";
         case Case::QueryTarget:
             return "QueryTarget";
-        case Case::WaterTarget:
-            return "WaterTarget";
-        case Case::Item:
-            return "Item";
         default:
-            return "ReadMap";
+            return "WaterTarget";
     }
 }
 
@@ -83,7 +80,6 @@ struct At {
     size_t base = 0;
 
     size_t f(size_t rva) const { return base + rva; }
-    size_t g(size_t rva) const { return base + rva; }
     uint64_t call0(size_t rva) const { return reinterpret_cast<uint64_t (*)()>(f(rva))(); }
     uint64_t call1(size_t rva, uint64_t a) const { return reinterpret_cast<uint64_t (*)(uint64_t)>(f(rva))(a); }
     // `d3dx_format_bits_per_element_q(format) -> bits`.
@@ -104,12 +100,9 @@ struct At {
 };
 
 At AT;
-std::atomic<bool> AT_SET{false};
 
-const At& at() {
-    if (!AT_SET.load(std::memory_order_acquire)) std::abort();  // set before the replacements are placed
-    return AT;
-}
+// (Set before the replacements are placed.)
+const At& at() { return AT; }
 
 // The layer could not give a texture or an item what the title reads: said,
 // then the process stops.
@@ -162,12 +155,12 @@ uint64_t views_setup(size_t query, size_t slots, float a, float b, float c) {
     // The title's functions of no argument, its globals, query and slot
     // views, as the title reads and writes them.
     t.call0(calls.fill_watersystemheightmap);
-    const bool first = get<uint64_t>(t.g(g.views[0])) != 0;
+    const bool first = get<uint64_t>(t.f(g.views[0])) != 0;
     t.call0(calls.fill_heightmap_bc7);
-    const bool both = get<uint64_t>(t.g(g.views[1])) != 0 && first;
+    const bool both = get<uint64_t>(t.f(g.views[1])) != 0 && first;
     t.call0(calls.fill_rgba8_256x128);
     put<uint32_t>(query + 0xC, 3);
-    bool ok = get<uint64_t>(t.g(g.views[2])) != 0 && both;
+    bool ok = get<uint64_t>(t.f(g.views[2])) != 0 && both;
     size_t k = 0;
     for (;;) {
         if (!ok || get<uint32_t>(slots + 8 + 16 * k) == 0) return 0;
@@ -177,7 +170,7 @@ uint64_t views_setup(size_t query, size_t slots, float a, float b, float c) {
         const size_t q = query + 32 * k;
         size_t texture = get<size_t>(get<size_t>(current + 0x10) + 8);
         if (texture != 0) {
-            put<uint64_t>(q + 0x28, get<uint64_t>(t.g(g.region_map_layout)));
+            put<uint64_t>(q + 0x28, get<uint64_t>(t.f(g.region_map_layout)));
             put<uint64_t>(q + 0x20, uint64_t(get<uint16_t>(texture + 0x3A)) << 32 | get<uint16_t>(texture + 0x38));
             uint64_t address = get<uint64_t>(current + 0x18);
             if (address == 0) address = buffer_of(get<size_t>(texture + 0x20), Case::RegionMap);
@@ -188,7 +181,7 @@ uint64_t views_setup(size_t query, size_t slots, float a, float b, float c) {
         if (texture == 0) {
             address = get<uint64_t>(q + 0x78);
         } else {
-            put<uint64_t>(q + 0x88, get<uint64_t>(t.g(g.region_map_layout)));
+            put<uint64_t>(q + 0x88, get<uint64_t>(t.f(g.region_map_layout)));
             put<uint64_t>(q + 0x80, uint64_t(get<uint16_t>(texture + 0x3A)) << 32 | get<uint16_t>(texture + 0x38));
             address = get<uint64_t>(previous + 0x18);
             if (address == 0) address = buffer_of(get<size_t>(texture + 0x20), Case::RegionMap);
@@ -202,8 +195,8 @@ uint64_t views_setup(size_t query, size_t slots, float a, float b, float c) {
         put<float>(query + 4, a);
         put<float>(query + 8, b);
         put<float>(query, c);
-        put<uint64_t>(query + 0xD0, t.g(g.query_sampler));
-        put<float>(query + 0xD8, get<float>(t.g(g.query_scale)));
+        put<uint64_t>(query + 0xD0, t.f(g.query_sampler));
+        put<float>(query + 0xD8, get<float>(t.f(g.query_scale)));
     }
     return ok ? 1 : 0;
 }
@@ -343,10 +336,10 @@ uint64_t set_b_sampled(uint64_t kind, uint64_t cells, uint64_t count, uint64_t o
     const vicious_game_hooks_water_set_b& b = t.c->set_b;
     // The title's globals in its mapped image; the records' pointers are
     // 8-byte fields.
-    const size_t slot = (size_t(get<uint32_t>(t.g(b.slot))) + 1) % 3;
+    const size_t slot = (size_t(get<uint32_t>(t.f(b.slot))) + 1) % 3;
     const vicious_game_usize_usize_usize& k = b.kinds[std::min<uint32_t>(uint32_t(kind), 2)];
     for (size_t r = 0; r < k.v2; r++) {
-        const size_t record = t.g(k.v0) + slot * k.v1 + r * b.record;
+        const size_t record = t.f(k.v0) + slot * k.v1 + r * b.record;
         const size_t cpus[2] = {get<size_t>(record + b.pointers[0]), get<size_t>(record + b.pointers[1])};
         vicious_gpu_copyback_check_read_water(1, cpus, 2, get<uint32_t>(record + b.written) == 1 ? 1 : 0);
     }
@@ -428,107 +421,56 @@ uint64_t item_block(size_t item, size_t resource, size_t layout) {
 // whose entries are not the code the table names, is an error that stops the
 // run. In diagnostics builds the check's read points are detoured. Call
 // before the title runs, after the mips' install.
-std::optional<std::string> install(std::string_view blake3_hex, size_t base) {
+std::string install(std::string_view blake3_hex, size_t base) {
     const vicious_game_hooks_hooks* h = hooks_for(blake3_hex);
     if (!h || !h->copy_back.some)
         return std::string(
             "no table of the copies back's functions for this build (copies back): the textures the card writes and "
             "the CPU reads by address are served only through their readback buffers");
     const vicious_game_hooks_copy_back& c = h->copy_back.value;
-    struct Replacement {
-        const char* name;
-        const vicious_game_hooks_function* f;
-        uintptr_t hook;
+    const place::Function replacements[] = {
+        {"tex_water_query_item_create", &c.query_item_create, &query_item_create},
+        {"tex_rtgt_cpu_view_init_q", &c.view_init, &view_init},
+        {"tex_water_query_cpu_views_setup_q", &c.views_setup, &views_setup},
+        {"tex_water_uav_target_create_cpu_view_q", &c.target_create, &target_create},
+        {"tex_water_targets_a_clear_cpu_q", &c.targets_a_clear, &targets_a_clear},
+        {"gctx_copy_from_texture_memory_q", &c.copy_from_texture, &copy_from_texture},
+        {"tex_readback_item_free_copy_dest_q", &c.free_copy_dest, &free_copy_dest},
     };
-    const Replacement replacements[7] = {
-        {"tex_water_query_item_create", &c.query_item_create, reinterpret_cast<uintptr_t>(&query_item_create)},
-        {"tex_rtgt_cpu_view_init_q", &c.view_init, reinterpret_cast<uintptr_t>(&view_init)},
-        {"tex_water_query_cpu_views_setup_q", &c.views_setup, reinterpret_cast<uintptr_t>(&views_setup)},
-        {"tex_water_uav_target_create_cpu_view_q", &c.target_create, reinterpret_cast<uintptr_t>(&target_create)},
-        {"tex_water_targets_a_clear_cpu_q", &c.targets_a_clear, reinterpret_cast<uintptr_t>(&targets_a_clear)},
-        {"gctx_copy_from_texture_memory_q", &c.copy_from_texture, reinterpret_cast<uintptr_t>(&copy_from_texture)},
-        {"tex_readback_item_free_copy_dest_q", &c.free_copy_dest, reinterpret_cast<uintptr_t>(&free_copy_dest)},
-    };
-    // The image is mapped at `base`; each entry's bytes are read.
-    for (const Replacement& r : replacements)
-        if (std::memcmp(reinterpret_cast<const void*>(base + r.f->rva), r.f->entry.ptr, r.f->entry.len) != 0)
-            return std::string(r.name) + " at title+" + hex(r.f->rva) +
-                   " is not the code the table names (copies back): the textures the card writes and the CPU reads "
-                   "by address are served only through their readback buffers";
+    if (const place::Function* f = place::other_code(base, replacements))
+        return place::at_text(f->name, f->title->rva) +
+               " is not the code the table names (copies back): the textures the card writes and the CPU reads by "
+               "address are served only through their readback buffers";
     const vicious_game_mips_call_site& site = c.query_read;
-    if (std::memcmp(reinterpret_cast<const void*>(base + site.rva), site.bytes, 5) != 0)
-        return "the water query step's call of tex_cpu_address_of_q at title+" + hex(site.rva) +
-               " is not the code the table names (copies back)";
-    if (!AT_SET.load(std::memory_order_acquire)) {
-        AT.c = &c;
-        AT.base = base;
-        AT_SET.store(true, std::memory_order_release);
-    }
-    // A direct call of this exact image, compared above; the hook has the
-    // called function's signature; no title code runs yet.
-    uintptr_t value = 0;
-    if (const int32_t code =
-            vicious_loader_call_site(base + site.rva, site.bytes, reinterpret_cast<uintptr_t>(&query_target), &value);
-        code != 0)
-        return "the water query step's call at title+" + hex(site.rva) + " not changed after it was compared: " +
-               hle::detour_error_text(code, value);
-    hle::log(Level::Debug, TARGET,
-             "hook: the water query step's call of tex_cpu_address_of_q at title+" + hex(site.rva) +
-                 " calls the layer (copies back)");
-    for (const Replacement& r : replacements) {
-        // The table is for this exact image (its hash), mapped at `base`, its
-        // entries compared above, and no title code runs yet.
-        if (const int32_t code = vicious_loader_replace(base + r.f->rva, r.f->entry.ptr, r.f->entry.len, r.hook, &value);
-            code != 0)
-            return std::string(r.name) + " at title+" + hex(r.f->rva) + " not replaced after its entry was compared: " +
-                   hle::detour_error_text(code, value) + "; the copies back would be half replaced";
-        hle::log(Level::Debug, TARGET,
-                 std::string("hook: ") + r.name + " at title+" + hex(r.f->rva) + " replaced (copies back)");
-    }
+    const std::string call = place::at_text("the water query step's call of tex_cpu_address_of_q", site.rva);
+    if (!place::same(base + site.rva, site.bytes)) return call + " is not the code the table names (copies back)";
+    AT.c = &c;
+    AT.base = base;
+    if (const std::string error = place::call(base, site, &query_target); !error.empty())
+        return call + " not changed after it was compared: " + error;
+    hle::log(Level::Debug, TARGET, "hook: " + call + " calls the layer (copies back)");
+    if (const std::string error = place::replace_all(base, replacements, TARGET, "copies back"); !error.empty())
+        return error + "; the copies back would be half replaced";
 #ifdef VICIOUS_DIAGNOSTICS
     // Diagnostics builds: the check's read points.
-    struct Detour {
+    const struct {
         const char* name;
         const vicious_game_hooks_function* f;
-        uintptr_t hook;
+        place::Hook hook;
         std::atomic<uintptr_t>* original;
+    } detours[] = {
+        {"tex_water_region_map_sample_q", &c.region_sample, &region_sampled, &REGION_SAMPLE},
+        {"tex_water_set_b_sample_cpu", &c.set_b_sample, &set_b_sampled, &SET_B_SAMPLE},
+        {"tex_water_query_sample_set_a_q", &c.set_a_sample, &set_a_sampled, &SET_A_SAMPLE},
     };
-    const Detour detours[3] = {
-        {"tex_water_region_map_sample_q", &c.region_sample, reinterpret_cast<uintptr_t>(&region_sampled), &REGION_SAMPLE},
-        {"tex_water_set_b_sample_cpu", &c.set_b_sample, reinterpret_cast<uintptr_t>(&set_b_sampled), &SET_B_SAMPLE},
-        {"tex_water_query_sample_set_a_q", &c.set_a_sample, reinterpret_cast<uintptr_t>(&set_a_sampled), &SET_A_SAMPLE},
-    };
-    for (const Detour& d : detours) {
-        // As above.
-        if (const int32_t code = vicious_loader_detour(base + d.f->rva, d.f->entry.ptr, d.f->entry.len,
-                                                       d.f->rip_relative.ptr, d.f->rip_relative.len, d.hook,
-                                                       reinterpret_cast<uintptr_t*>(d.original), &value);
-            code != 0)
-            hle::log(Level::Debug, TARGET,
-                     std::string("hook: ") + d.name + " at title+" + hex(d.f->rva) + " not placed: " +
-                         hle::detour_error_text(code, value) + " (copies back checked)");
-        else
-            hle::log(Level::Debug, TARGET,
-                     std::string("hook: ") + d.name + " at title+" + hex(d.f->rva) + " (copies back checked)");
+    for (const auto& d : detours) {
+        const std::string error = place::detour(base, *d.f, d.hook, *d.original);
+        hle::log(Level::Debug, TARGET,
+                 "hook: " + place::at_text(d.name, d.f->rva) + (error.empty() ? "" : " not placed: " + error) +
+                     " (copies back checked)");
     }
 #endif
-    return std::nullopt;
+    return {};
 }
 
 }  // namespace vicious::app::copyback
-
-extern "C" const char* vicious_app_copyback_install(const char* blake3_hex, size_t hex_len, size_t base, size_t* len) {
-    static std::string error;
-    std::optional<std::string> e = vicious::app::copyback::install(std::string_view(blake3_hex, hex_len), base);
-    if (!e) {
-        *len = 0;
-        return nullptr;
-    }
-    error = std::move(*e);
-    *len = error.size();
-    return error.data();
-}
-
-extern "C" uint64_t vicious_app_copyback_item_block(size_t item, size_t resource, size_t layout) {
-    return vicious::app::copyback::item_block(item, resource, layout);
-}

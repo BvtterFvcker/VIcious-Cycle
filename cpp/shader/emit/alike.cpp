@@ -6,7 +6,6 @@
 #include <optional>
 #include <string_view>
 
-#include "shader/emit/env.h"
 #include "shader/emit/lower.h"
 #include "shader/emit/wave.h"
 #include "shader/gfx10/isa.h"
@@ -41,7 +40,7 @@ bool implicit_level(std::string_view name) {
     return true;
 }
 
-// VICIOUS_ALIKE_STRICT: what else keeps a vector operation's result from
+// What else keeps a vector operation's result from
 // being alike in every lane, past its operands.
 template <class MaskAlike>
 bool valu_strict(const ir::Inst& inst, std::string_view name, const Alike& a, size_t b, const MaskAlike& mask_alike) {
@@ -79,6 +78,20 @@ bool valu_strict(const ir::Inst& inst, std::string_view name, const Alike& a, si
     return true;
 }
 
+// Whether an instruction writes 16 bits of its register and leaves the others:
+// the 16-bit operations but the packed ones, and the loads of one half.
+bool keeps_half(const ir::Inst& inst) {
+    const std::string_view name = inst.name;
+    if (name.starts_with("v_pk_") || name.starts_with("v_cmp")) return false;
+    if (name.find("_d16") != std::string_view::npos || name.starts_with("v_mad_mixlo") || name.starts_with("v_mad_mixhi") ||
+        name.starts_with("v_fma_mixlo") || name.starts_with("v_fma_mixhi"))
+        return true;
+    if (inst.fields.form != VICIOUS_GFX10_F_VALU || !name.starts_with("v_")) return false;
+    // (what a conversion makes is the first type of its name)
+    if (name.starts_with("v_cvt_")) return name.starts_with("v_cvt_f16_") || name.starts_with("v_cvt_u16_") || name.starts_with("v_cvt_i16_");
+    return name.ends_with("_f16") || name.ends_with("_i16") || name.ends_with("_u16") || name.ends_with("_b16");
+}
+
 // Whether instruction `i` of block `b` writes numbers alike in every lane of
 // the console wave, and (a compare, a carry) lane bits alike in every lane,
 // given what is alike so far.
@@ -108,11 +121,12 @@ std::pair<bool, bool> rule(const ir::Program& p, const structure::Structured& st
         return true;
     };
     // lanes outside EXEC keep the old value: alike only if every lane is
-    // outside or none is, and the old value is alike too
+    // outside or none is, and the old value is alike too; so is the half of
+    // its register a 16-bit write leaves
     const auto guard = [&] {
         const Bool g = st.guards[b][i];
-        if (g == structure::kNoBool) return true;
-        if (!bool_alike(a, g, b)) return false;
+        if (g == structure::kNoBool && !keeps_half(inst)) return true;
+        if (g != structure::kNoBool && !bool_alike(a, g, b)) return false;
         for (const auto& w : inst.writes) {
             if (!ir::is_v(w.first)) continue;
             const Value old = inst.read(w.first);
@@ -173,7 +187,7 @@ std::pair<bool, bool> rule(const ir::Program& p, const structure::Structured& st
             for (uint32_t s = 0; s < f.list_len; ++s)
                 if (f.list[s].kind == VICIOUS_GFX10_OP_SCALAR && (f.list[s].a == EXEC || f.list[s].a == EXEC + 1))
                     return {false, false};
-            if (alike_strict_on() && !valu_strict(inst, name, a, b, mask_alike)) return {false, false};
+            if (!valu_strict(inst, name, a, b, mask_alike)) return {false, false};
             const bool ops = operands();
             return {ops && guard(), ops};
         }
@@ -183,7 +197,7 @@ std::pair<bool, bool> rule(const ir::Program& p, const structure::Structured& st
             return {false, false};
         case VICIOUS_GFX10_F_IMAGE:
             if (name.starts_with("image_load") || name.starts_with("image_sample") || name.starts_with("image_gather")) {
-                if (alike_strict_on() && implicit_level(name)) return {false, false};
+                if (implicit_level(name)) return {false, false};
                 return {operands() && guard(), false};
             }
             return {false, false};

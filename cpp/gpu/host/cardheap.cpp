@@ -1,0 +1,133 @@
+// Card memory the CPU writes straight into (Resizable BAR), a heap at a time.
+//
+// Windows makes such heaps where it reports GPU upload heaps: from Windows 11
+// 24H2 on, with a card whose memory the CPU sees whole. Where it reports none,
+// NVIDIA's driver is asked: its own heap call takes a write-combined heap of
+// the PC's kind with a flag that puts it into the card's memory. The driver
+// may place such a heap in the PC's memory without a word, so its way counts
+// only once a first heap was seen to take room on the card.
+#include "gpu/host/host.h"
+
+#include "bridge/gpupresent.h"
+
+namespace vicious::gpu::host {
+
+// -1 not asked yet, 0 none, 1 Windows', 2 the driver's.
+std::atomic<int32_t> gpu_upload_heaps_{-1};
+
+namespace {
+
+constexpr uint64_t MB = 1 << 20;
+// The part of the card's memory the CPU sees without Resizable BAR: too
+// little for the title's graphics heap, and used by the driver itself.
+constexpr uint64_t SMALL_WINDOW = 256 * MB;
+// Left free there for the driver.
+constexpr uint64_t KEPT_FREE = 32 * MB;
+constexpr uint64_t FIRST = 64 * MB;
+
+struct HeapParams {
+    uint32_t version = uint32_t(sizeof(HeapParams)) | (1u << 16);
+    uint32_t flags = 1;  // in the card's memory the CPU sees
+};
+using Ask = void*(__cdecl*)(uint32_t);
+using Visible = int32_t(__cdecl*)(ID3D12Device*, uint64_t* total, uint64_t* free);
+using Make = int32_t(__cdecl*)(ID3D12Device*, const D3D12_HEAP_DESC*, const HeapParams*, REFIID, void**);
+Visible visible_ = nullptr;
+Make make_ = nullptr;
+
+// (A driver that takes these calls in another shape than the known one is
+// one without them.)
+bool visible(ID3D12Device* device, uint64_t& total, uint64_t& free) {
+    __try {
+        return visible_(device, &total, &free) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+int32_t make(ID3D12Device* device, const D3D12_HEAP_DESC* desc, const HeapParams* params, void** heap) {
+    __try {
+        return make_(device, desc, params, __uuidof(ID3D12Heap), heap);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+HRESULT drivers_heap(ID3D12Device* device, uint64_t bytes, Com<ID3D12Heap>& out) {
+    constexpr uint64_t PLACE = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    bytes = (bytes + PLACE - 1) / PLACE * PLACE;
+    uint64_t total = 0, free = 0;
+    if (!visible(device, total, free) || total <= SMALL_WINDOW || free < bytes + KEPT_FREE) return E_OUTOFMEMORY;
+    D3D12_HEAP_DESC desc{};
+    desc.SizeInBytes = bytes;
+    desc.Properties.Type = D3D12_HEAP_TYPE_CUSTOM;
+    desc.Properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+    desc.Properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+    desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+    const HeapParams params;
+    void* heap = nullptr;
+    if (make(device, &desc, &params, &heap) != 0 || !heap) return E_OUTOFMEMORY;
+    out = Com<ID3D12Heap>(static_cast<ID3D12Heap*>(heap));
+    return S_OK;
+}
+
+// Whether the driver has the calls, the CPU sees more of the card's memory
+// than the small window, and a first heap takes its room there.
+bool drivers_heaps(ID3D12Device* device, std::string& why) {
+    const auto ask = reinterpret_cast<Ask>(vicious_gpu_reflex_interface(nullptr, nullptr));
+    if (!ask) return why = "no NVIDIA driver", false;
+    visible_ = reinterpret_cast<Visible>(ask(0x26322BC3));
+    make_ = reinterpret_cast<Make>(ask(0x924BE9D6));
+    if (!visible_ || !make_) return why = "the driver is too old for its own", false;
+    uint64_t total = 0, before = 0, after = 0;
+    if (!visible(device, total, before)) return why = "the driver gave no figure", false;
+    if (total <= SMALL_WINDOW) return why = "Resizable BAR is off", false;
+    Com<ID3D12Heap> first;
+    if (FAILED(drivers_heap(device, FIRST, first))) return why = "the driver made none", false;
+    if (!visible(device, total, after) || after + FIRST / 2 > before)
+        return why = "the driver put it into the PC's memory", false;
+    why = std::format("the driver's own, {} MB of the card's memory seen by the CPU", total / MB);
+    return true;
+}
+
+}  // namespace
+
+void gpu_upload_heaps_ask(ID3D12Device* device) {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS16 options{};
+    const bool windows = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options, sizeof(options))) &&
+                         options.GPUUploadHeapSupported;
+    // VICIOUS_CARD_HEAPS=driver: the driver's way where Windows has one too;
+    // none: as on a PC without Resizable BAR.
+    const std::string asked = env("VICIOUS_CARD_HEAPS");
+    std::string how = asked == "none" ? "none, by VICIOUS_CARD_HEAPS" : "Windows'";
+    int32_t has = windows && asked != "none" ? 1 : 0;
+    if (asked == "driver" || (!windows && asked != "none")) has = drivers_heaps(device, how) ? 2 : has;
+    gpu_upload_heaps_.store(has, std::memory_order_release);
+    logf(Level::Info, TARGET,
+         "host device: card memory the CPU writes straight into (GPU upload heaps, Resizable BAR) supported={} by "
+         "Windows={} ({})",
+         has > 0, windows, how);
+}
+
+HRESULT card_heap(ID3D12Device* device, Pool pool, uint64_t bytes, Com<ID3D12Heap>& out) {
+    HRESULT hr = E_NOTIMPL;
+    switch (gpu_upload_heaps_.load(std::memory_order_acquire)) {
+    case 1: {
+        D3D12_HEAP_DESC desc{};
+        desc.SizeInBytes = bytes;
+        desc.Properties.Type = D3D12_HEAP_TYPE_GPU_UPLOAD;
+        desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+        hr = device->CreateHeap(&desc, IID_PPV_ARGS(out.put()));
+        break;
+    }
+    case 2: hr = drivers_heap(device, bytes, out); break;
+    default: break;
+    }
+    if (SUCCEEDED(hr) && !out) hr = E_OUTOFMEMORY;
+    if (SUCCEEDED(hr)) {
+        vicious_gpu_hostmem_card_heap(size_t(pool), out.get());
+        vicious_gpu_card_rank(out.get(), VICIOUS_GPU_CARD_WRITTEN);
+    }
+    return hr;
+}
+
+}  // namespace vicious::gpu::host

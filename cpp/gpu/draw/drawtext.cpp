@@ -15,6 +15,7 @@
 #include "bridge/gpumirror.h"
 #include "bridge/gpurender.h"
 #include "bridge/gpuresource.h"
+#include "core/text.h"
 #include "gpu/common.h"
 #include "gpu/draw/draw.h"
 #include "gpu/mirror/shared.h"
@@ -52,13 +53,6 @@ std::string heap_kind(ID3D12Resource* resource) {
 }
 
 // A title text's ASCII letters in lower case.
-std::string ascii_lower(std::string_view text) {
-    std::string out(text);
-    for (char& ch : out)
-        if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
-    return out;
-}
-
 // An optional text as the lines print it (`Some("...")` or `None`).
 std::string debug_option(const std::optional<std::string>& text) {
     return text ? std::format("Some({})", pipeline::debug_str(*text)) : "None";
@@ -381,7 +375,7 @@ void State::draw_bytes(const HostList& list, std::optional<ByteView> arguments) 
     // (The draw's line: the dump's own wait adds one.)
     const uint64_t op = vicious_gpu_capture_last_op();
     for (const auto& stage : p->stages) {
-        const std::string hash = ascii_lower(stage.shader->hash);
+        const std::string hash = core::lower(stage.shader->hash);
         std::vector<const Follow*> follows;
         bool any = false;
         for (const auto& w : wanted) {
@@ -481,7 +475,7 @@ std::pair<std::vector<std::string>, std::vector<ByteView>> State::bytes_of(
     for (const auto& u : t.used) {
         if (u.root != pipeline::ROOT_TABLE || u.kind == used_kind::SAMPLER) continue;
         const std::string name =
-            std::format("s{}+{} {}", u.slot, u.table_offset_dwords, ascii_lower(kind_name(u.kind)));
+            std::format("s{}+{} {}", u.slot, u.table_offset_dwords, core::lower(kind_name(u.kind)));
         if (u.slot >= roots.size() || roots[u.slot].kind != Root::Kind::Table) {
             notes.push_back(std::format("{}: table not set", name));
             continue;
@@ -503,7 +497,7 @@ std::pair<std::vector<std::string>, std::vector<ByteView>> State::bytes_of(
                 const uint64_t end = address + len;
                 const bool card = (vicious_gpu_host_late() != 0 && flights_write(a, end) && !s->fed &&
                                    flights_write_only(s, a, end)) ||
-                                  ((mirror::regions_owned(size_t(a), size) || mirror::pieces_holds(address, len)) &&
+                                  ((mirror::regions_owned(size_t(a), size) || mirror::pieces_holds(address)) &&
                                    s->owned_only());
                 if (!card) on_card = mirror::ShadowRef{};
             }

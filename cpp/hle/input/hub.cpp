@@ -4,8 +4,7 @@
 // The host's pads (host slots 0-3) come from SDL3 when its DLL is there and
 // starts (host_sdl.cpp: XInput's pads and the DualShock 4 and DualSense
 // too), else from XInput (below). Every poll they become the one gamepad
-// (the pad last moved, ActivePad; joined, merged, with VICIOUS_PAD_MERGE=1),
-// with the keyboard's and mouse's stand-in presses on top
+// (the pad last moved, ActivePad), with the keyboard's and mouse's stand-in presses on top
 // (kFallbackButtons, or bindings.cpp with a bindings file). The title is one
 // player's: which host slot a pad sits in, what else the host lists as a
 // pad ahead of it (a keyboard's analog-joystick interface, a virtual pad),
@@ -27,6 +26,7 @@
 #include <iterator>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <variant>
 
 #include "bridge/gpupick.h"
@@ -68,25 +68,6 @@ constexpr auto kPoll = std::chrono::milliseconds(8);
 // The oldest a host read may be when the title asks for its current
 // reading: older, the host is read again first (Hub::refresh).
 constexpr auto kFresh = std::chrono::milliseconds(1);
-
-// Whether the title's current reading call reads the host first when the
-// last read is older than kFresh: on unless VICIOUS_INPUT_ON_DEMAND=0.
-bool on_demand() {
-    static const bool on = [] {
-        const auto v = env_trimmed("VICIOUS_INPUT_ON_DEMAND");
-        return !v || *v != "0";
-    }();
-    return on;
-}
-
-// Whether short key taps are kept (Taps): on unless VICIOUS_KEY_TAPS=0.
-bool taps_on() {
-    static const bool on = [] {
-        const auto v = env_trimmed("VICIOUS_KEY_TAPS");
-        return !v || *v != "0";
-    }();
-    return on;
-}
 
 // A short key or mouse-button tap (bindings.ini) kept pressed until the
 // title reads the pad once. With polls 8 ms apart a press and its release can
@@ -174,40 +155,14 @@ PadState fallback(const Keys& keys) {
     return p;
 }
 
-// The host's pads as one: every button held on any of them, each trigger
-// its furthest press, each stick the one pushed furthest. It is how the
-// title itself joins the devices of one player, so a second pad in the
-// player's hands, or lying on the desk, acts as it would there.
-PadState merged(const Pads& pads) {
-    const auto reach = [](float x, float y) { return x * x + y * y; };
-    PadState all;
-    for (const std::optional<PadState>& pad : pads) {
-        if (!pad) continue;
-        all.buttons |= pad->buttons;
-        all.left_trigger = std::max(all.left_trigger, pad->left_trigger);
-        all.right_trigger = std::max(all.right_trigger, pad->right_trigger);
-        if (reach(pad->left_x, pad->left_y) > reach(all.left_x, all.left_y)) {
-            all.left_x = pad->left_x;
-            all.left_y = pad->left_y;
-        }
-        if (reach(pad->right_x, pad->right_y) > reach(all.right_x, all.right_y)) {
-            all.right_x = pad->right_x;
-            all.right_y = pad->right_y;
-        }
-    }
-    return all;
-}
-
-// Which of the host's pads the player is using. The title has one pad, and
-// merged gives each stick to the host pad pushed furthest: a device Windows
-// lists as a pad whose axes rest off centre (a flight stick, pedals, a
-// wheel, a virtual pad, a worn stick) then holds the title's sticks for good,
-// the character walks in circles and the pad in the player's hands does
-// nothing. Here the title's pad is the host pad last moved: a button
+// Which of the host's pads the player is using. The title has one pad, and a
+// device Windows lists as a pad may rest with its axes off centre (a flight
+// stick, pedals, a wheel, a virtual pad, a worn stick): joined with the
+// others it would hold the title's sticks for good. So the title's pad is the
+// host pad last moved: a button
 // changed, or a stick or trigger gone more than PAD_MOVE from where it was
 // when it last counted. A pad that only sits where it is, however far off
 // centre, never counts, and until one moves the title's pad is at rest.
-// VICIOUS_PAD_MERGE=1 joins them as before (merged).
 constexpr float PAD_MOVE = 0.15f;
 
 struct ActivePad {
@@ -262,25 +217,6 @@ struct ActivePad {
 private:
     bool slot_is(size_t s) const { return slot && *slot == s; }
 };
-
-// The host's pads as the title's one: the pad last moved (ActivePad), or all
-// of them joined with VICIOUS_PAD_MERGE=1. Said once.
-PadState one_pad(const Pads& pads) {
-    static const bool merge = [] {
-        const auto v = env_trimmed("VICIOUS_PAD_MERGE");
-        const bool m = v && *v == "1";
-        log(Level::Info, kTarget,
-            std::string("pad: the title's pad is ") +
-                (m ? "the host's pads joined, each stick the one pushed furthest" : "the host pad last moved") +
-                " (VICIOUS_PAD_MERGE=1 joins them) merge=" + (m ? "true" : "false"));
-        return m;
-    }();
-    if (merge) return merged(pads);
-    static std::mutex lock;
-    static ActivePad active;
-    std::lock_guard g(lock);
-    return active.pick(pads);
-}
 
 // A pad with the keyboard's stand-in state on top: its buttons added, and a
 // trigger or stick the keys drive taking the keys' value while held.
@@ -445,7 +381,6 @@ void menu_input(PadState& pad, Keys& keys) {
     const bool anything = !keys.empty() || pad.pressed();
     const bool taken = vicious_hle_options_input(held, anything ? 1 : 0) != 0;
     bindings::menu_open.store(taken, std::memory_order_relaxed);
-    keyboard_look_menu_open(taken);
     if (taken) {
         pad = PadState{};
         keys.clear();
@@ -549,22 +484,106 @@ struct State {
     Taps taps;
 };
 
+// The keyboard's keys held down. A look at every key is a call of Windows' for
+// each, 0.2 ms in all, on the thread the title asks from. So:
+// - Windows says when the last key, button or mouse move was. While that is
+//   the same as at a look that came well after it, no key has changed, and the
+//   last look's keys are the ones held.
+// - The title's own ask goes over the keys that were down and those that press
+//   the pad; the poll thread looks at every key.
+class Keyboard {
+public:
+    // The keys held while our process has the focus, none without it.
+    const Keys& look(bool every) {
+        if (!focused()) {
+            down_.clear();
+            settled_ = false;
+            return down_;
+        }
+        LASTINPUTINFO last{sizeof last, 0};
+        const bool told = GetLastInputInfo(&last) != 0;
+        const DWORD at = GetTickCount();
+        // (Whatever Windows says, every key is looked at a few times a second.)
+        if (told && settled_ && last.dwTime == input_ && !(every && at - looked_ >= kLongest)) return down_;
+        const auto asked = std::chrono::steady_clock::now();
+        Keys now_down;
+        const auto ask = [&](int vk) {
+            if (GetAsyncKeyState(vk) >= 0) return;
+            KeyState k;
+            k.scan_code = MapVirtualKeyW(UINT(vk), MAPVK_VK_TO_VSC_EX);
+            k.virtual_key = uint8_t(vk);
+            // shortcut: no characters (code point 0); the title reads scan
+            // codes and virtual keys only.
+            now_down.push_back(k);
+        };
+        // No mouse buttons (below 0x08), and Shift, Ctrl and Alt by side only,
+        // as devices report them.
+        if (every) {
+            for (int vk = 0x08; vk <= 0xFE; ++vk)
+                if (vk < 0x10 || vk > 0x12) ask(vk);
+            looked_ = at;
+        } else {
+            std::array<bool, 256> wanted{};
+            for (const KeyState& k : down_) wanted[k.virtual_key] = true;
+            for (const uint8_t vk : pad_keys()) wanted[vk] = true;
+            for (int vk = 0x08; vk <= 0xFE; ++vk)
+                if (wanted[size_t(vk)]) ask(vk);
+        }
+        settled_ = every && told && at - last.dwTime >= kSettled;
+        input_ = last.dwTime;
+        down_ = std::move(now_down);
+        counts::key_look(std::chrono::steady_clock::now() - asked);
+        return down_;
+    }
+
+private:
+    // Windows' time of the last input moves in steps of its tick, up to 16 ms:
+    // a look this long after it has seen all of that input.
+    static constexpr DWORD kSettled = 40;
+    static constexpr DWORD kLongest = 250;
+
+    // The keys that press the title's pad now.
+    static const std::vector<uint8_t>& pad_keys() {
+        if (bindings::enabled()) return bindings::keyboard_keys();
+        static const std::vector<uint8_t> stand_in = [] {
+            std::vector<uint8_t> out{'Z', 'C', 'A', 'D', 'W', 'S', 'J', 'L', 'I', 'K'};
+            for (const auto& [vk, bit] : kFallbackButtons) out.push_back(vk);
+            return out;
+        }();
+        static const std::vector<uint8_t> none;
+        return host_pad_used.load(std::memory_order_relaxed) ? none : stand_in;
+    }
+
+    Keys down_;
+    // Windows' time of the last input at the last look, and whether that look
+    // came long enough after it.
+    DWORD input_ = 0;
+    bool settled_ = false;
+    // When every key was last looked at.
+    DWORD looked_ = 0;
+};
+
 struct Hub {
     Object object;
     Device devices[kDevices];
-    // Apart from the state: XInput can be slow, and the title reads readings
-    // every frame.
-    std::mutex source_lock;
+    // The host's pads and keyboard (both under poll_lock).
     std::unique_ptr<Source> source;
+    Keyboard keyboard;
     // Sets motor speeds on the host; taken by the rumble thread alone.
     Rumbler rumbler;
     // The motor levels the title asked for last and the rumble thread has
     // not set yet: RUMBLE_SET, the left trigger's level << 40 and the right's
     // << 32 (8 bits each), the low motor's << 16, the high's.
     std::atomic<uint64_t> rumble{0};
+    // The rumble thread's alone: the levels the title holds, and whether a
+    // window of ours was in front the last time.
+    uint64_t rumble_held = 0;
+    bool rumble_front = true;
     // One host read at a time (the poll thread's, and the title's on
     // demand): a later read never lands in the state before an earlier one.
     std::mutex poll_lock;
+    // Which host pad is the title's (under poll_lock).
+    ActivePad active;
     // When the last host read began (steady clock ticks).
     std::atomic<int64_t> read_at{0};
     std::mutex state_lock;
@@ -587,13 +606,22 @@ struct Hub {
     }
 
     // Sets on the host the newest motor levels the title asked for since the
-    // last time, on every host pad: they are all the one pad's.
+    // last time, on every host pad: they are all the one pad's. Without a
+    // window of ours in front the motors rest, as the pads read untouched;
+    // back in front they run at what the title holds by then.
     void set_rumble() {
         const uint64_t wanted = rumble.exchange(0, std::memory_order_relaxed);
-        if (wanted & RUMBLE_SET)
-            for (size_t slot = 0; slot < kPads; ++slot)
-                rumbler(slot, Motors{uint16_t(wanted >> 16), uint16_t(wanted), uint16_t(uint8_t(wanted >> 40) * 257),
-                                     uint16_t(uint8_t(wanted >> 32) * 257)});
+        if (wanted & RUMBLE_SET) rumble_held = wanted;
+        const bool front = focused();
+        const bool turned = front != rumble_front;
+        rumble_front = front;
+        if (!turned && (!front || !(wanted & RUMBLE_SET))) return;
+        const uint64_t levels = front ? rumble_held : 0;
+        // Nothing held: nothing to stop or to start again.
+        if (turned && (rumble_held & ~RUMBLE_SET) == 0 && !(wanted & RUMBLE_SET)) return;
+        for (size_t slot = 0; slot < kPads; ++slot)
+            rumbler(slot, Motors{uint16_t(levels >> 16), uint16_t(levels), uint16_t(uint8_t(levels >> 40) * 257),
+                                 uint16_t(uint8_t(levels >> 32) * 257)});
     }
 
     // Reads the host once; device callbacks run on the calling thread.
@@ -601,7 +629,7 @@ struct Hub {
         std::vector<Event> events;
         {
             std::lock_guard p(poll_lock);
-            events = read_host();
+            events = read_host(true);
         }
         deliver(std::move(events));
     }
@@ -617,15 +645,15 @@ struct Hub {
     // than kFresh old, so the title's reading is at most about 1 ms old
     // instead of up to a poll period (kPoll). The callbacks this read finds
     // wait for the poll thread (state.pending): none runs inside the title's
-    // call.
+    // call. While the poll thread is reading the host the title does not wait
+    // for it: it takes the reading there is.
     void refresh() {
-        if (!on_demand() || !stale()) return;
+        if (!stale()) return;
         std::vector<Event> events;
         {
-            std::lock_guard p(poll_lock);
-            // A read that finished while this one waited is fresh enough.
-            if (!stale()) return;
-            events = read_host();
+            std::unique_lock p(poll_lock, std::try_to_lock);
+            if (!p || !stale()) return;
+            events = read_host(false);
         }
         if (events.empty()) return;
         std::lock_guard g(state_lock);
@@ -634,20 +662,13 @@ struct Hub {
     }
 
     // One host read into the state, under poll_lock: the events it makes.
-    std::vector<Event> read_host() {
+    // `every_key`: the keyboard's every key is looked at (Keyboard).
+    std::vector<Event> read_host(bool every_key) {
         read_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
         counts::poll_begins();
         Pads pads;
-        Keys keys;
-        {
-            const auto asked = std::chrono::steady_clock::now();
-            std::lock_guard g(source_lock);
-            const auto wait = std::chrono::steady_clock::now() - asked;
-            for (size_t slot = 0; slot < kPads; ++slot) pads[slot] = source->pad(slot);
-            const auto typed = std::chrono::steady_clock::now();
-            keys = source->keys();
-            counts::poll_host(wait, std::chrono::steady_clock::now() - typed);
-        }
+        for (size_t slot = 0; slot < kPads; ++slot) pads[slot] = source->pad(slot);
+        Keys keys = keyboard.look(every_key);
         counts::host_pads(pads, now());
         // Pads count only while a window of ours is in front: alt-tabbed away
         // they stay connected but read as untouched.
@@ -657,35 +678,29 @@ struct Hub {
         static const bool diagnostics = vicious_hle_diagnostics() != 0;
         if (diagnostics) keys = pick_keys(record_keys(std::move(keys)));
         keys = perf_key(std::move(keys));
-        PadState pad = one_pad(pads);
+        PadState pad = active.pick(pads);
         menu_input(pad, keys);
-        // VICIOUS_DRIVE_BENCH's presses (off: one load).
-        vicious_hle_bench_pad_hold(&pad.buttons, &pad.left_y, A);
-        std::vector<Event> events;
-        {
-            std::lock_guard g(state_lock);
-            events = poll_state(pad, std::move(keys));
-        }
-        counts::polled();
-        return events;
-    }
-
-    // A poll's state for the two devices: `pad` the host's pads joined,
-    // `keys` the keyboard's.
-    std::vector<Event> poll_state(const PadState& pad, Keys keys) {
-        const uint64_t at = now();
-        std::vector<Event> events = std::exchange(state.pending, {});
         // The keyboard's and mouse's presses on the pad: from bindings.ini
         // when it is on (bindings.cpp), with a host pad or without; else the
         // fixed table's keys until a host pad has pressed something (with a
         // pad in the user's hands the keyboard is a keyboard).
         PadState typed;
-        if (const std::optional<PadState> bound = bindings::sample(keys)) typed = *bound;
-        else if (!host_pad_used.load(std::memory_order_relaxed)) typed = keyboard_look_pad(fallback(keys));
-        // A tap shorter than a title frame stays pressed until the title reads it (Taps).
-        typed = state.taps.poll(typed, taps_on() && bindings::enabled(), at);
-        update(kPad, with_keys(pad, typed), at, events);
-        update(kKeyboard, std::move(keys), at, events);
+        if (const std::optional<PadState> bound = bindings::sample(keys)) {
+            typed = *bound;
+            bindings::title_keys(keys);
+        } else if (!host_pad_used.load(std::memory_order_relaxed)) typed = fallback(keys);
+        std::vector<Event> events;
+        {
+            // The title's reads take this lock: only the two states go in under it.
+            std::lock_guard g(state_lock);
+            const uint64_t at = now();
+            events = std::exchange(state.pending, {});
+            // A tap shorter than a title frame stays pressed until the title reads it (Taps).
+            typed = state.taps.poll(typed, bindings::enabled(), at);
+            update(kPad, with_keys(pad, typed), at, events);
+            update(kKeyboard, std::move(keys), at, events);
+        }
+        counts::polled();
         return events;
     }
 
@@ -771,8 +786,10 @@ void name_thread(const char* name) { vicious::hle::thread_name(name, std::strlen
 // A hub over the host's input, polled from now on.
 Hub* start(std::unique_ptr<Source> source) {
     Hub* hub = new_hub(std::move(source));
-    vicious_gpu_hostdev_on_every_report(&counts::report);
-    vicious_gpu_queue_on_present([](void*) { counts::presented(); }, nullptr);
+    if (vicious_hle_diagnostics() != 0) {
+        vicious_gpu_hostdev_on_every_report(&counts::report);
+        vicious_gpu_queue_on_present([](void*) { counts::presented(); }, nullptr);
+    }
     hub->poll();
     std::thread([hub] {
         name_thread("gameinput: poll");
@@ -870,8 +887,6 @@ public:
         packets_.read(slot, state.dwPacketNumber, down, pad);
         return pad;
     }
-
-    Keys keys() override { return host_keys(); }
 
     Rumbler rumbler() override {
         // XInput has no trigger motors.
@@ -1347,15 +1362,12 @@ void Packets::read(size_t slot, uint32_t number, uint32_t now_down, const PadSta
     // A line per press and release, with the log's own time: beside the
     // kernel's time for the same event (evtest on the pad) it gives the
     // delay below this read.
-    if (now_down != down[slot]) {
-        const uint32_t was = down[slot];
+    if (const uint32_t was = std::exchange(down[slot], now_down); was != now_down && enabled(Level::Debug, kTarget))
         log(Level::Debug, kTarget,
             "input edge: host slot " + std::to_string(slot) + " buttons " + hex_padded(was & 0xffff, 4) + " -> " +
                 hex_padded(now_down & 0xffff, 4) + ", triggers down (left, right) (" + std::to_string(was >> 16 & 1) +
                 ", " + std::to_string(was >> 17 & 1) + ") -> (" + std::to_string(now_down >> 16 & 1) + ", " +
                 std::to_string(now_down >> 17 & 1) + "), packet number up " + std::to_string(steps));
-        down[slot] = now_down;
-    }
     if (pad.pressed()) bindings::pad_pressed();
     if (!host_pad_used.load(std::memory_order_relaxed) && pad.pressed()) {
         host_pad_used.store(true, std::memory_order_relaxed);
@@ -1388,26 +1400,6 @@ uint16_t xinput_buttons(uint32_t buttons) {
     return out;
 }
 
-// Keys held down while our process has focus, none without it.
-Keys host_keys() {
-    Keys down;
-    if (!focused()) return down;
-    // Left/right modifier keys only, as devices report them; no mouse
-    // buttons (below 0x08).
-    for (int vk = 0x08; vk <= 0xFE; ++vk) {
-        if (vk >= 0x10 && vk <= 0x12) continue;
-        if (GetAsyncKeyState(vk) < 0) {
-            KeyState k;
-            k.scan_code = MapVirtualKeyW(UINT(vk), MAPVK_VK_TO_VSC_EX);
-            k.virtual_key = uint8_t(vk);
-            // shortcut: no characters (code point 0); the title reads scan
-            // codes and virtual keys only.
-            down.push_back(k);
-        }
-    }
-    return down;
-}
-
 // The foreground window is one of ours (the title's or our fallback).
 bool focused() {
     DWORD process = 0;
@@ -1433,7 +1425,6 @@ std::string pad_line(const PadState& p) {
 }
 
 std::string test_fallback(const Keys& keys) { return pad_line(fallback(keys)); }
-std::string test_merged(const Pads& pads) { return pad_line(merged(pads)); }
 
 std::string test_active_pad() {
     std::string out;
@@ -1450,8 +1441,6 @@ std::string test_active_pad() {
         ActivePad active;
         // Both show: neither has moved, the title's pad is at rest.
         expect(active.pick(two(stuck, rest)), rest, "both resting");
-        // The old join gave the stuck one's sticks.
-        if (merged(two(stuck, rest)).left_x != -1.0f) out += "the join; ";
         // The player's pad moves: it is the title's, whole, and stays so at rest.
         PadState walk = rest;
         walk.left_y = 0.6f;

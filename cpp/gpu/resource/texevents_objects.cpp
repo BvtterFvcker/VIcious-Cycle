@@ -39,20 +39,21 @@ struct ObjFilled {
     // write-back) has filled the memory: only then does a host copy made
     // later take its contents from it and count as fed.
     bool told = false;
-    // The first title level the last event showed (0: all), and the pieces
-    // of the memory that hold its levels (`texevents_runs`; none: all
-    // `size`).
+    // The first title level the last event showed (0: all).
     uint32_t from = 0;
+#ifdef VICIOUS_DIAGNOSTICS
+    // For the check: the pieces of the memory that hold its levels
+    // (`texevents_runs`; none: all `size`), the events at the address so far,
+    // the bytes the last event's textures take (the runs lie in them), the
+    // hash of the runs read, its frame, and the frame of the last check at a
+    // use.
     std::vector<TexRun> runs;
-    // Events at the address so far.
     uint64_t events = 0;
-    // The bytes the last event's textures take (the runs lie in them), the
-    // hash of the runs read (with the check), its frame, and the frame of
-    // the last check at a use.
     size_t size = 0;
     std::optional<std::array<uint8_t, 32>> hash;
     uint64_t frame = 0;
     uint64_t checked = 0;
+#endif
 };
 
 // How a title texture is detiled into its host copy: for the host copy it
@@ -176,18 +177,19 @@ std::string layouts_text(const std::vector<std::pair<std::array<uint32_t, 6>, ui
 // Nothing is read, so the check has no hash of this event.
 void objects_stated(uint64_t address, ObjFill fill, uint32_t from) {
     if (fill.kind == ObjFillKind::Made) return;
-    const uint64_t frame = frame_now();
     with_objects([&](ObjectsState& o) {
         ObjFilled& p = o.filled[address];
         p.fill = fill;
         p.told = true;
         p.from = from;
+#ifdef VICIOUS_DIAGNOSTICS
         p.runs.clear();
         p.events += 1;
         p.size = 0;
         p.hash = std::nullopt;
-        p.frame = frame;
+        p.frame = frame_now();
         p.checked = 0;
+#endif
     });
 }
 
@@ -204,7 +206,7 @@ struct ObjJob {
 
 // `objects_feed` of the textures that have a host copy; `unmade` takes
 // those that have none.
-size_t objects_feed_made(uint64_t address, std::vector<AtAddress> found, ObjFill fill, const ObjCounts& counts,
+size_t objects_feed_made(uint64_t address, std::vector<AtAddress>& found, ObjFill fill, const ObjCounts& counts,
                          uint32_t from, std::vector<const Object*>& unmade) {
     std::vector<ObjJob> jobs;
     jobs.reserve(found.size());
@@ -285,12 +287,13 @@ size_t objects_feed_made(uint64_t address, std::vector<AtAddress> found, ObjFill
         all.insert(all.end(), j.runs.begin(), j.runs.end());
     }
     const std::vector<TexRun> runs = texevents_union(std::move(all));
-    std::optional<std::array<uint8_t, 32>> hash;
     std::vector<std::pair<const Object*, HostRef>> fed;
     fed.reserve(jobs.size());
     [[maybe_unused]] uint64_t missing = 0;
     const uint8_t* tiled = texevents_read_runs(address, size, runs, TexReader::Object, &missing);
-    if (texevents_check_on()) hash = texevents_hash_runs(tiled, runs);
+#ifdef VICIOUS_DIAGNOSTICS
+    const std::array<uint8_t, 32> hash = texevents_hash_runs(tiled, runs);
+#endif
     for (ObjJob& j : jobs) {
         const TexFootprints& f = *j.footprints;
         // A host copy fed already that misses an event keeps the last one's
@@ -347,18 +350,19 @@ size_t objects_feed_made(uint64_t address, std::vector<AtAddress> found, ObjFill
         });
 #endif
     }
-    const uint64_t frame = frame_now();
     with_objects([&](ObjectsState& o) {
         ObjFilled& p = o.filled[address];
         p.fill = fill;
         p.told = p.told || fill.kind != ObjFillKind::Made;
         p.from = from;
+#ifdef VICIOUS_DIAGNOSTICS
         p.runs = runs;
         p.events += 1;
         p.size = size;
         p.hash = hash;
-        p.frame = frame;
+        p.frame = frame_now();
         p.checked = 0;
+#endif
     });
     return uploaded;
 }
@@ -386,7 +390,7 @@ size_t objects_feed_made(uint64_t address, std::vector<AtAddress> found, ObjFill
 size_t objects_feed(uint64_t address, std::vector<AtAddress> found, ObjFill fill, const ObjCounts& counts,
                     uint32_t from) {
     std::vector<const Object*> unmade;
-    const size_t uploaded = objects_feed_made(address, std::move(found), fill, counts, from, unmade);
+    const size_t uploaded = objects_feed_made(address, found, fill, counts, from, unmade);
     for (const Object* resource : unmade) {
         if (resource_host_copy_stated(resource)) {
 #ifdef VICIOUS_DIAGNOSTICS
@@ -478,21 +482,21 @@ void lock_written(const Object* resource, uint8_t mode, bool flagged, bool wrote
         return;
     }
     std::vector<AtAddress> t;
-    t.push_back(AtAddress{resource, false, memory->second, std::move(host)});
+    t.push_back(AtAddress{resource, false, memory->second, std::move(host), {}});
     (void)objects_feed(address, std::move(t), ObjFill{ObjFillKind::Unmap}, LOCK_COUNTS, 0);
 }
 
-// One plane of `texevents_video_written`, at window-B `address` (window-A
-// `at`).
-void video_plane(uint64_t address, size_t at, uint32_t plane, uint32_t set) {
+// One plane of `texevents_video_written`, at `address`.
+void video_plane(uint64_t address, uint32_t plane, uint32_t set) {
     std::vector<AtAddress> found = resource_textures_at(address);
     if (found.empty()) {
         texevents_add(AT_VIDEO_NO_TEXTURE, 1);
         static std::atomic<uint64_t> said{0};
         if (said.fetch_add(1, RELAXED) < 16)
             logf(Level::Warn, TEXEVENTS_TARGET,
-                 "texture events: a video plane written back with no texture the title fills at its address" " window_b={:#x} window_a={:#x} plane={} set={} object_at_window_a={}", address, at,
-                 plane, set, !resource_textures_at(uint64_t(at)).empty());
+                 "texture events: a video plane written back with no texture the title fills at its address "
+                 "address={:#x} plane={} set={}",
+                 address, plane, set);
         return;
     }
     if (objects_feed(address, std::move(found), ObjFill{ObjFillKind::Video, plane, set}, VIDEO_COUNTS, 0) > 0)
@@ -712,7 +716,7 @@ void texevents_object_unmapped(const Object* resource) {
     if (resource_addressed(resource))
         found = resource_textures_at(address);
     else
-        found.push_back(AtAddress{resource, false, memory->second, resource_host_copy_made(resource)});
+        found.push_back(AtAddress{resource, false, memory->second, resource_host_copy_made(resource), {}});
     if (objects_feed(address, std::move(found), ObjFill{ObjFillKind::Unmap}, UNMAP_COUNTS, 0) == 0)
         texevents_add(AT_UNMAP_NO_HOST, 1);
 }
@@ -744,7 +748,7 @@ void texevents_object_made(const Object* resource, HostTexture* host) {
     const Creation kind = resource_creation(resource);
     texevents_add(AT_OBJECT_MADE + size_t(kind), 1);
     std::vector<AtAddress> t;
-    t.push_back(AtAddress{resource, kind == Creation::PlacedView, memory->second, HostRef::share(host)});
+    t.push_back(AtAddress{resource, kind == Creation::PlacedView, memory->second, HostRef::share(host), {}});
     (void)objects_feed(address, std::move(t), ObjFill{ObjFillKind::Made}, MADE_COUNTS, *from);
 }
 
@@ -763,14 +767,13 @@ bool texevents_object_told(const Object* resource) {
 // The video player wrote back the set `set` of `player`
 // (`tex_bink_writeback_frame_planes` 0x14532F140, at the end of
 // `tex_bink_decode_frame` after the decode was waited for): `planes` are its
-// present planes, (index in the set, pointer in window A). Each plane is
-// read whole at its window-B address, where the title created its texture,
+// present planes, (index in the set, pointer). Each plane is
+// read whole at its address, where the title created its texture,
 // and detiled into upload memory for every title texture there that has a
 // host copy (the title's own object, and the textures placed views of its
 // memory show); the copies go ahead of the next submission's lists
 // (`texevents_take_objects`). No event is skipped as a repeat.
-void texevents_video_written(const vicious_gpu_streamed_windows& windows, size_t player, uint32_t set,
-                             std::span<const vicious_gpu_texevents_plane> planes) {
+void texevents_video_written(size_t player, uint32_t set, std::span<const vicious_gpu_texevents_plane> planes) {
     VICIOUS_GPU_ZONE("texture events: video planes written back");
     [[maybe_unused]] const auto began = std::chrono::steady_clock::now();
     texevents_add(AT_VIDEO_WRITEBACKS, 1);
@@ -781,12 +784,7 @@ void texevents_video_written(const vicious_gpu_streamed_windows& windows, size_t
         return was;
     });
     if (same) texevents_add(AT_VIDEO_SAME_SET, 1);
-    for (const vicious_gpu_texevents_plane& p : planes) {
-        // `at` in window B when it lies in window A; else `at`.
-        const size_t at = p.at;
-        const size_t bound = at >= windows.cpu && at - windows.cpu < windows.size ? at - windows.cpu + windows.gpu : at;
-        video_plane(uint64_t(bound), at, p.plane, set);
-    }
+    for (const vicious_gpu_texevents_plane& p : planes) video_plane(uint64_t(p.at), p.plane, set);
 #ifdef VICIOUS_DIAGNOSTICS
     texevents_add(AT_VIDEO_US, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                                             std::chrono::steady_clock::now() - began)
@@ -834,7 +832,7 @@ bool texevents_serves(const Object* resource) {
     HostRef host = resource_host_copy_made(resource);
     if (!host || !host->is_fed()) return false;
     texevents_add(AT_SERVED, 1);
-    if (texevents_check_on()) fed_check(resource);
+    fed_check(resource);
     return true;
 }
 

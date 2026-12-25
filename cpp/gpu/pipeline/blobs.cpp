@@ -23,14 +23,11 @@
 //   lookup, an insert or a removal and never over a disk call. What the
 //   queues hold when the process is killed is lost and compiled again by
 //   the next run.
-// - VICIOUS_BLOB_WRITERS (on unless =0): four writer threads, each taking
-//   the entries of its share of the 256 folders (an entry's name picks its
-//   writer, so one name never has two writers), and the queued map split in
-//   256 shards by the same first byte. A Prepare that compiles the whole set
-//   hands the writers about 95,000 entries (17 GB): one writer's file
-//   creations, writes and renames ran one at a time behind the 24 makers,
-//   and every entry queued meanwhile was a lookup under the one lock every
-//   maker took. =0: one writer and one map.
+// - Four writer threads, each taking the entries of its share of the 256
+//   folders (an entry's name picks its writer, so one name never has two
+//   writers), and the queued map split in 256 shards by the same first byte. A
+//   Prepare that compiles the whole set hands the writers some 100,000 entries
+//   (17 GB).
 // - The host refuses a blob of another adapter, driver or vkd3d-proton build
 //   (D3D12_ERROR_ADAPTER_NOT_FOUND, D3D12_ERROR_DRIVER_VERSION_MISMATCH, also
 //   for a blob it finds damaged) or of another description (E_INVALIDARG):
@@ -46,6 +43,8 @@
 //   first writer (at most every 20 s, from the sweep), and at the end.
 #include "gpu/pipeline/shared.h"
 
+#include <psapi.h>
+
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -54,7 +53,6 @@
 #include <unordered_map>
 
 #include "bridge/gpumirror.h"
-#include "core/steps.h"
 #include "bridge/gpu.h"
 #include "vicious_blake3_names.h"
 #include "blake3.h"
@@ -89,7 +87,8 @@ bool read_file(const std::filesystem::path& path, std::vector<uint8_t>& out, uin
     }
     bool ok = true;
     LARGE_INTEGER size{};
-    if (GetFileSizeEx(file, &size) != 0 && size.QuadPart > 0) out.resize(size_t(size.QuadPart));
+    // (one byte more than it holds, so that the read that meets its end has room)
+    if (GetFileSizeEx(file, &size) != 0 && size.QuadPart > 0) out.resize(size_t(size.QuadPart) + 1);
     size_t at = 0;
     for (;;) {
         if (at == out.size()) out.resize(out.size() + 4096);
@@ -375,7 +374,7 @@ std::filesystem::path path_of(const std::filesystem::path& dir, const std::strin
 thread_local std::pair<bool, bool> WARMING{false, false};
 
 // The bytes of the blob of the last pipeline blobs_pipeline created on this
-// thread (loaded with, or got after making), for VICIOUS_KEEP_DRAWN's counts.
+// thread (loaded with, or got after making).
 thread_local uint64_t BLOB_BYTES = 0;
 
 // What blobs_pipeline did on this thread since the last blobs_take_parts.
@@ -429,14 +428,8 @@ Counts COUNTS;
 std::mutex REFUSED_LOCK;
 std::map<int32_t, uint64_t> REFUSED;
 
-// VICIOUS_BLOB_WRITERS: several writers and a sharded queued map, unless =0.
-bool many_writers() {
-    static const bool on = !(env_set("VICIOUS_BLOB_WRITERS") && trim(env("VICIOUS_BLOB_WRITERS")) == "0");
-    return on;
-}
-
 constexpr size_t SHARDS = 256;
-constexpr size_t MANY_WRITERS = 4;
+constexpr size_t WRITERS = 4;
 
 // The first byte of an entry's name (its folder): the shard and the writer
 // it goes to.
@@ -453,7 +446,7 @@ size_t first_byte(const std::string& name) {
 
 // Blobs handed to the writers and not on disk yet, by name: a second
 // pipeline of the same name meanwhile is given this one. In SHARDS shards by
-// the name's first byte (one with VICIOUS_BLOB_WRITERS=0).
+// the name's first byte.
 struct Shard {
     std::mutex lock;
     std::unordered_map<std::string, std::shared_ptr<const std::vector<uint8_t>>> blobs;
@@ -461,7 +454,7 @@ struct Shard {
 
 Shard QUEUED[SHARDS];
 
-Shard& shard_of(const std::string& name) { return QUEUED[many_writers() ? first_byte(name) : 0]; }
+Shard& shard_of(const std::string& name) { return QUEUED[first_byte(name)]; }
 
 // Whether the entry named `name` is queued for a writer or on disk at its
 // full header's length (a damaged one is found when it is read).
@@ -476,59 +469,7 @@ bool on_disk(const std::string& name) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
     if (GetFileAttributesExW(path_of(*dir, name).c_str(), GetFileExInfoStandard, &data) == 0) return false;
     const uint64_t len = uint64_t(data.nFileSizeHigh) << 32 | data.nFileSizeLow;
-    const bool whole = len > HEADER;
-    // Its size for VICIOUS_FIRST_DRAW's sibling MB (first_warm_blob).
-    if (whole && first_on()) BLOB_BYTES = len - HEADER;
-    return whole;
-}
-
-// VICIOUS_BLOB_CHECK_AT_WARM (on unless `0`): a graphics pipeline the warm
-// makes only for its blob is passed over when its entry is on disk whole,
-// its length and hash checked as a load checks them (read), not by its
-// size alone (on_disk): a damaged entry is found at the warm and made
-// again there, not in play. An entry of no blob bytes is damaged too. The
-// index's passing over (blobs_pass_over_named) stays by size: it passes
-// over most of the warm, and reading every entry whole there would read the
-// whole cache (some 17 GB) at every start. Said once.
-bool blob_check_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_BLOB_CHECK_AT_WARM") != "0";
-        logf(Level::Info, TARGET,
-             "pipeline blobs: an entry the warm passes over is read and checked whole first, a damaged one made again "
-             "at the warm (VICIOUS_BLOB_CHECK_AT_WARM) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
-// VICIOUS_DRIVER_CACHE_OPEN (on unless `0`): once, at the first graphics
-// pipeline created from its blob (at the title's menu, where the pipelines
-// draws asked for in earlier runs are made), the same pipeline is also
-// compiled without its blob and let go, so that the driver opens its own
-// disk cache there. One driver maps that file (8 GB on the PC it was
-// measured on) and reads through it at the first creation that needs it: in
-// play that was one creation of 2.2 s, in another session five creations
-// held 3.7 s together. Done at the menu it took 1.9 s, and play had no hold
-// of seconds. Whether a compile without a blob is what makes the driver open
-// it is not known. Said once, with the compile's time.
-void open_driver_cache(const BlobCreate& create) {
-    static std::once_flag once;
-    std::call_once(once, [&] {
-        if (env("VICIOUS_DRIVER_CACHE_OPEN") == "0") {
-            logf(Level::Info, TARGET,
-                 "pipeline blobs: no pipeline compiled without its blob for the driver to open its disk cache "
-                 "(VICIOUS_DRIVER_CACHE_OPEN) on=false");
-            return;
-        }
-        const auto began = Clock::now();
-        resource::Com<ID3D12PipelineState> spare;
-        const HRESULT hr = create(std::nullopt, spare.put());
-        logf(Level::Info, TARGET,
-             "pipeline blobs: one pipeline compiled without its blob at the first load, for the driver to open its "
-             "disk cache before play (VICIOUS_DRIVER_CACHE_OPEN) on=true made={} ms={}",
-             SUCCEEDED(hr), us_since(began) / 1000);
-    });
+    return len > HEADER;
 }
 
 // What read found for a pipeline: the host's blob, no entry, or an entry
@@ -558,9 +499,8 @@ Found read(const std::string& name) {
         found.kind = not_found(error) ? Found::Absent : Found::Damaged;
     } else {
         const std::vector<uint8_t>& b = *bytes;
-        bool whole = b.size() >= HEADER && std::memcmp(b.data(), TAG.data(), 8) == 0;
-        // (VICIOUS_BLOB_CHECK_AT_WARM) No blob bytes: damaged.
-        if (whole && b.size() == HEADER && blob_check_on()) whole = false;
+        // (No blob bytes: damaged.)
+        bool whole = b.size() > HEADER && std::memcmp(b.data(), TAG.data(), 8) == 0;
         if (whole) {
             uint64_t len = 0;
             for (size_t i = 16; i-- > 8;) len = len << 8 | b[i];
@@ -659,21 +599,18 @@ void write(const std::string& name, std::span<const uint8_t> blob, bool replace)
 const std::vector<Writer*>& writers() {
     static const std::vector<Writer*> running = [] {
         std::vector<Writer*> out;
-        const size_t n = many_writers() ? MANY_WRITERS : 1;
-        for (size_t i = 0; i < n; i++) {
+        for (size_t i = 0; i < WRITERS; i++) {
             auto* w = new Writer;  // (for the run)
-            const std::string name =
-                n == 1 ? std::string("vicious-pipeline-blobs") : std::format("vicious-pipeline-blobs-{}", i);
             std::string error;
             const bool spawned = spawn_fn(
-                name,
-                [w, i, n] {
+                std::format("vicious-pipeline-blobs-{}", i),
+                [w, i] {
                     // Below the title's threads and ours that it waits for.
                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-                    // Off the fast cores where VICIOUS_BULK_CORES asks (bulk,
-                    // make.cpp); with after_warm at its first job after.
-                    if (i == 0) bulk_pool("pipeline blob writer", n);
-                    bulk_thread("pipeline blob writer");
+                    full_speed_thread();
+                    // Off a hybrid host's fast cores (bulk, make.cpp), from
+                    // its first job after the start.
+                    if (i == 0) bulk_pool("pipeline blob writer", WRITERS);
                     for (;;) {
                         Job job;
                         {
@@ -701,12 +638,6 @@ const std::vector<Writer*>& writers() {
                 delete w;
                 logf(Level::Warn, TARGET, "pipeline blobs: no thread to write them, pipelines are not kept error={}", error);
             }
-        }
-        if (!out.empty()) {
-            logf(Level::Info, TARGET,
-                 "pipeline blobs: entries written by {} (VICIOUS_BLOB_WRITERS) writers={}",
-                 out.size() == 1 ? "one writer thread" : "writer threads, each with its share of the folders",
-                 out.size());
         }
         return out;
     }();
@@ -902,12 +833,6 @@ void let_go_unused() {
     }
 }
 
-bool pipelines_once_on() {
-    static const bool on = core::step_on("8.7t", "VICIOUS_PIPELINES_ONCE",
-                                         "a host pipeline made once for every title pipeline of the same content");
-    return on;
-}
-
 void made_once_line() {
     uint64_t added, alive, let_go;
     {
@@ -932,7 +857,6 @@ HRESULT blobs_pipeline(const std::string& name, const char* kind, const BlobCrea
     // No name: a pipeline whose blob a later run could not take (a static
     // sampler outside the fixed order, pipeline/host.cpp): made, none saved.
     if (name.empty()) return create(std::nullopt, out.put());
-    if (!pipelines_once_on()) return made_from_blobs(name, kind, create, out);
     std::string key = std::string(kind) + '/' + name;
     {
         std::lock_guard g(MADE_LOCK);
@@ -961,15 +885,54 @@ HRESULT blobs_pipeline(const std::string& name, const char* kind, const BlobCrea
 
 namespace {
 
+// What a blob's load cost beside its time: this thread's processor time and
+// the whole process' page faults (Windows counts none by thread).
+struct LoadCost {
+    uint64_t cpu_us = 0;
+    uint64_t faults = 0;
+
+    static LoadCost now() {
+        LoadCost c;
+        FILETIME made{}, ended{}, kernel{}, user{};
+        if (GetThreadTimes(GetCurrentThread(), &made, &ended, &kernel, &user)) {
+            const auto ticks = [](const FILETIME& t) { return uint64_t(t.dwHighDateTime) << 32 | t.dwLowDateTime; };
+            c.cpu_us = (ticks(kernel) + ticks(user)) / 10;
+        }
+        PROCESS_MEMORY_COUNTERS m{};
+        m.cb = sizeof m;
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m)) c.faults = m.PageFaultCount;
+        return c;
+    }
+};
+
+// A pipeline that took SLOW_LOAD_US or more to come back from its blob, with
+// what tells the disk from the driver: the time in the file and in the
+// driver, and of the whole the processor's part (little of it: something was
+// waited for). The first SLOW_LOADS_SAID of a run, then every hundredth. Of
+// those before the title's first frame only the first: the driver starts up in
+// each worker's first load there, some 0.4 s in all of them at once.
+constexpr uint64_t SLOW_LOAD_US = 100'000;
+constexpr uint64_t SLOW_LOADS_SAID = 24;
+
+void say_slow_load(const char* kind, uint64_t read_us, uint64_t create_us, uint64_t bytes, const LoadCost& before) {
+    static std::atomic<uint64_t> at_start{0}, count{0};
+    const bool start = frame_now() == 0;
+    const uint64_t n = (start ? at_start : count).fetch_add(1, RELAXED) + 1;
+    if (start ? n > 1 : n > SLOW_LOADS_SAID && n % 100 != 0) return;
+    const LoadCost after = LoadCost::now();
+    // (a thread's times move in steps of a clock tick, 15.6 ms)
+    logf(Level::Info, TARGET,
+         "pipeline blobs: a slow load ms={} file_ms={} driver_ms={} processor_ms={} page_faults_of_the_process={} "
+         "blob_kb={} frame={} slow_loads={} at_the_start={} {} {}",
+         (read_us + create_us) / 1000, read_us / 1000, create_us / 1000, (after.cpu_us - before.cpu_us) / 1000,
+         uint32_t(after.faults - before.faults), bytes >> 10, frame_now(), count.load(RELAXED),
+         at_start.load(RELAXED), kind, LABEL);
+}
+
 HRESULT made_from_blobs(const std::string& name, const char* kind, const BlobCreate& create,
                         resource::Com<ID3D12PipelineState>& out) {
     index_asked(name);
-    const bool warm_only = WARMING.first && std::string_view(kind) != "compute";
-    if (warm_only && !blob_check_on() && on_disk(name)) {
-        WARMING = {true, true};
-        BLOBS_PASSED_OVER.fetch_add(1, RELAXED);
-        return E_ABORT;
-    }
+    const bool warm_only = WARMING.first && std::string_view(kind) != "compute" && !prepare_for_new_driver();
     size_t k = std::size(KINDS) - 1;
     for (size_t i = 0; i < std::size(KINDS); i++) {
         if (std::string_view(KINDS[i]) == kind) {
@@ -977,14 +940,18 @@ HRESULT made_from_blobs(const std::string& name, const char* kind, const BlobCre
             break;
         }
     }
+    const LoadCost before = LoadCost::now();
     const auto began = Clock::now();
     const Found read_found = read(name);
     const uint64_t read_us = us_since(began);
     PARTS.calls += 1;
     PARTS.read_us += read_us;
-    // VICIOUS_BLOB_CHECK_AT_WARM: whole on disk (or queued), passed over.
-    if (warm_only && blob_check_on() && read_found.kind == Found::Blob) {
-        if (first_on()) BLOB_BYTES = read_found.blob.size();
+    // Whole on disk (or queued), its length and hash checked as a load checks
+    // them: passed over. A damaged one is found here and made again, not in
+    // play. (The index's passing over, blobs_pass_over_named, stays by size:
+    // it passes over most of the warm, and reading every entry whole there
+    // would read the whole cache at every start.)
+    if (warm_only && read_found.kind == Found::Blob) {
         WARMING = {true, true};
         BLOBS_PASSED_OVER.fetch_add(1, RELAXED);
         return E_ABORT;
@@ -993,14 +960,16 @@ HRESULT made_from_blobs(const std::string& name, const char* kind, const BlobCre
     bool replace = false;
     switch (read_found.kind) {
         case Found::Blob: {
-            if (std::string_view(kind) != "compute") open_driver_cache(create);
             const auto created = Clock::now();
             HRESULT hr;
             {
                 const Call call("load", name);
                 hr = create(read_found.blob, out.put());
             }
-            PARTS.load_us += us_since(created);
+            const uint64_t create_us = us_since(created);
+            PARTS.load_us += create_us;
+            if (SUCCEEDED(hr) && read_us + create_us >= SLOW_LOAD_US)
+                say_slow_load(kind, read_us, create_us, read_found.blob.size(), before);
             PARTS.found = SUCCEEDED(hr) ? "blob" : "refused";
             PARTS.refused = SUCCEEDED(hr) ? 0 : int32_t(hr);
             PARTS.bytes = read_found.blob.size();
@@ -1024,9 +993,9 @@ HRESULT made_from_blobs(const std::string& name, const char* kind, const BlobCre
                      "pipeline blobs: the host refused a cached blob (another driver, adapter or vkd3d-proton build, or "
                      "a damaged blob), the pipeline is made without it and its entry replaced; the counts line has them "
                      "by code error={}",
-                     error_display(hr));
+                     core::error_text(hr));
             }
-            found = std::format("its blob refused: {}", error_display(hr));
+            found = std::format("its blob refused: {}", core::error_text(hr));
             replace = true;
             break;
         }
@@ -1081,7 +1050,7 @@ HRESULT made_from_blobs(const std::string& name, const char* kind, const BlobCre
         COUNTS.blob_failed.fetch_add(1, RELAXED);
     } else if (COUNTS.blob_failed.fetch_add(1, RELAXED) == 0) {
         logf(Level::Warn, TARGET, "pipeline blobs: the host gave none for a pipeline, it is compiled again by the next run error={}",
-             error_display(got));
+             core::error_text(got));
     }
     return S_OK;
 }
@@ -1094,7 +1063,7 @@ HRESULT made_from_blobs(const std::string& name, const char* kind, const BlobCre
 void blobs_save_soon() {
     static std::atomic<uint64_t> last{0};
     static std::atomic<uint64_t> written_then{0};
-    // VICIOUS_FIRST_DRAW's frame time sample and 20 s line.
+    // Whether the world is drawn, and the first draws' 20 s line (first.cpp).
     first_tick();
     const uint64_t now = vicious_gpu_host_now_ms();
     if (now < last.load(RELAXED) + 20000) return;

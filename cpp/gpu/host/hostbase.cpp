@@ -3,24 +3,37 @@
 // clock, the failure path and the making of the device.
 #include "gpu/host/host.h"
 #include "gpu/host/sendgather.h"
+#include "gpu/host/zeroprobe.h"
 
 #include <psapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <condition_variable>
 #include <deque>
 #include <map>
+#include <numeric>
+#include <set>
 #include <thread>
 #include <unordered_map>
 
 #include "bridge/gpupresent.h"
+
+namespace vicious::gpu::descriptor {
+std::pair<uint64_t, uint64_t> stage_list_watermark();
+}  // namespace vicious::gpu::descriptor
 
 namespace vicious::gpu::host {
 
 // ---- retired objects and the submission counts ----
 
 Locked<std::vector<std::pair<uint64_t, Retired>>> RETIRED;
+// Host resources (a reference each) that wait for a submission: most of what
+// is let go, some thousands a frame, so kept as plain pointers.
+static Locked<std::vector<std::pair<uint64_t, ID3D12Resource*>>> RETIRED_RESOURCES;
 std::atomic<uint64_t> STARTED{0};
 std::atomic<uint64_t> FINISHED{0};
 
@@ -37,11 +50,11 @@ void keep_copy(uint64_t number, Small copy) {
     COPY_LISTS.lock()->push_back(CopyList{number, std::move(copy.lease), std::move(copy.list)});
 }
 
-std::atomic<bool> COPIES_UNSIGNALLED{false};
-std::atomic<uint64_t> COPY_WAITS[2] = {};
-std::atomic<uint64_t> COPY_COUNTS[2 * COPY_CLASSES + 2] = {};
+#ifdef VICIOUS_DIAGNOSTICS
+std::atomic<uint64_t> COPY_COUNTS[2 * COPY_CLASSES + 1] = {};
+#endif
 
-// ---- the copy queue's runs ----
+// ---- the buffer copies' runs ----
 
 namespace {
 
@@ -86,6 +99,19 @@ struct Spans {
 }  // namespace
 
 std::vector<std::vector<size_t>> copy_runs(std::span<const std::tuple<size_t, uint64_t, uint64_t>> copies) {
+    // Nearly always no byte is written twice: one run of all of them, in order.
+    thread_local std::vector<std::tuple<size_t, uint64_t, uint64_t>> sorted;
+    sorted.assign(copies.begin(), copies.end());
+    std::sort(sorted.begin(), sorted.end());
+    const bool apart = std::adjacent_find(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+                           return std::get<0>(a) == std::get<0>(b) && std::get<1>(a) + std::get<2>(a) > std::get<1>(b);
+                       }) == sorted.end();
+    if (apart) {
+        std::vector<std::vector<size_t>> all(1);
+        all[0].resize(copies.size());
+        std::iota(all[0].begin(), all[0].end(), size_t(0));
+        return all;
+    }
     std::unordered_map<size_t, Spans> later;
     std::vector<bool> kept(copies.size(), false);
     for (size_t i = copies.size(); i-- > 0;) {
@@ -112,29 +138,28 @@ std::vector<std::vector<size_t>> copy_runs(std::span<const std::tuple<size_t, ui
     return runs;
 }
 
-void copy_line(double frames) {
-    // VICIOUS_UPLOAD_QUEUE: its own line beside this one (staging).
+void copy_line([[maybe_unused]] double frames) {
+#ifdef VICIOUS_DIAGNOSTICS
+    // The upload copy queue's own line beside this one (staging).
     vicious_gpu_upload_queue_line(frames);
-    uint64_t c[2 * COPY_CLASSES + 2];
+    uint64_t c[2 * COPY_CLASSES + 1];
     bool any = false;
     for (size_t i = 0; i < std::size(c); i++) {
         c[i] = COPY_COUNTS[i].exchange(0, std::memory_order_relaxed);
         any |= c[i] != 0;
     }
-    const uint64_t waits[2] = {COPY_WAITS[0].exchange(0, std::memory_order_relaxed),
-                               COPY_WAITS[1].exchange(0, std::memory_order_relaxed)};
-    if (!any && waits[0] == 0 && waits[1] == 0) return;
+    if (!any) return;
     auto n = [&](uint64_t v) { return double(v) / frames; };
     auto mb = [&](uint64_t v) { return double(v) / 1e6 / frames; };
     auto count = [&](CopyClass k) { return n(c[2 * size_t(k)]); };
     auto bytes = [&](CopyClass k) { return mb(c[2 * size_t(k) + 1]); };
     logf(Level::Debug, TARGET,
-         "the copy queue per frame: copies sent (MB) of the fed graphics heap {:.1f} ({:.2f}), of buffer objects {:.1f} "
-         "({:.2f}), of taken buffers {:.1f} ({:.2f}), of pieces {:.1f} ({:.2f}); {:.1f} lists, {:.1f} fence "
-         "signals; host submissions put behind it {:.1f}, of them {:.1f} it had not reached",
+         "buffer copies per frame: sent (MB) of the fed graphics heap {:.1f} ({:.2f}), of buffer objects {:.1f} "
+         "({:.2f}), of taken buffers {:.1f} ({:.2f}), of pieces {:.1f} ({:.2f}); {:.1f} lists",
          count(CopyClass::Heap), bytes(CopyClass::Heap), count(CopyClass::Object), bytes(CopyClass::Object),
          count(CopyClass::Taken), bytes(CopyClass::Taken), count(CopyClass::Pieces), bytes(CopyClass::Pieces),
-         n(c[COPY_LIST_COUNT]), n(c[COPY_SIGNAL_COUNT]), n(waits[0]), n(waits[1]));
+         n(c[COPY_LIST_COUNT]));
+#endif
 }
 
 // ---- clocks ----
@@ -216,27 +241,6 @@ void sweep() {
 uint64_t finished() { return FINISHED.load(std::memory_order_acquire); }
 
 uint64_t started() { return STARTED.load(std::memory_order_acquire); }
-
-// ---- what a reused collection keeps (VICIOUS_LIST_KEEP_KB) ----
-
-size_t keep_bytes() {
-    static const size_t bytes = [] {
-        size_t kb = 64;
-        const std::string v = env("VICIOUS_LIST_KEEP_KB");
-        if (!v.empty()) {
-            try {
-                kb = size_t(std::stoull(v));
-            } catch (...) {
-            }
-        }
-        const size_t b = kb > (SIZE_MAX >> 10) ? SIZE_MAX - 1 : kb << 10;
-        logf(Level::Info, TARGET,
-             "host lists: a reused collection keeps up to {} KiB of its memory (VICIOUS_LIST_KEEP_KB; 256 as before)",
-             kb);
-        return b;
-    }();
-    return bytes;
-}
 
 // ---- noted host objects (VICIOUS_NOTE_BUFFERS) ----
 
@@ -447,27 +451,16 @@ void shown_after_let_go(ID3D12Resource* texture, uint32_t slot, std::string_view
 
 namespace {
 
-// VICIOUS_OPT_RELEASE_HELD: host resources retired while a submission ran,
-// by the submission count they wait for (as RETIRED).
-Locked<std::vector<std::pair<uint64_t, Com<ID3D12Resource>>>> RETIRED_REAPED;
-
-// What is let go in one go: retired objects and host resources.
+// What is let go in one go: retired objects and host resources, with the
+// submission count each waited for.
 struct Bag {
-    std::vector<std::pair<uint64_t, Retired>> retired;
-    std::vector<Com<ID3D12Resource>> resources;
-    size_t size() const { return retired.size() + resources.size(); }
+    std::vector<std::pair<uint64_t, Retired>> objects;
+    std::vector<std::pair<uint64_t, ID3D12Resource*>> resources;
 };
 
-// VICIOUS_BURY_THREAD (on unless 0): what retire and bury let go is dropped
-// on a thread of its own, not on the thread that submits (where each drop
-// held up the next submission).
-bool bury_thread_on() {
-    static const bool on = env("VICIOUS_BURY_THREAD") != "0";
-    return on;
-}
-
-// The thread that drops the bags handed to it, in order. Made at the first
-// bag; never ended (it waits until the process exits).
+// The thread that drops the bags handed to it, in order, so that no drop holds
+// up a thread that submits or records. Made at the first bag; never ended (it
+// waits until the process exits).
 class Dropper {
 public:
     static Dropper& get() {
@@ -494,136 +487,177 @@ private:
                 bag = std::move(bags_.front());
                 bags_.pop_front();
             }
-            Dropping counted(bag.size());  // VICIOUS_RENDER_LOCKS=report
-            bag = Bag{};
+            drop(bag);
         }
+    }
+    // (D3D12 objects are free-threaded: their last release may run on any
+    // thread.)
+    static void drop(Bag& bag) {
+        using namespace commands;
+        if (hoststall_on()) {
+            // VICIOUS_HOST_STALL: each release timed, the other objects as one.
+            hoststall_set_role(C_REAPER);
+            hoststall_reaper_slice();
+            for (auto& [at, resource] : bag.resources) {
+                const HostStallTimed timed = hoststall_begin(Kind::ReaperRelease, 0);
+                resource->Release();
+            }
+            const HostStallTimed timed = hoststall_begin(Kind::InlineDrop, 0);
+            bag.objects.clear();
+            return;
+        }
+        for (auto& [at, resource] : bag.resources) resource->Release();
+        bag.objects.clear();
     }
     std::mutex lock_;
     std::condition_variable ready_;
     std::deque<Bag> bags_;
 };
 
-// Drops `bag`: on the drop thread, or here with VICIOUS_BURY_THREAD=0.
-void drop_bag(Bag bag) {
-    if (bag.size() == 0) return;
-    if (bury_thread_on()) {
+// Takes what waited for submissions up to `finished` out of `waiting`, whose
+// lock is held; the rest keeps its order.
+template <typename T>
+void take_finished(std::vector<std::pair<uint64_t, T>>& waiting, uint64_t finished,
+                   std::vector<std::pair<uint64_t, T>>& done) {
+    const auto due = [&](const auto& entry) { return entry.first <= finished; };
+    if (std::all_of(waiting.begin(), waiting.end(), due)) {
+        done.swap(waiting);
+        return;
+    }
+    size_t left = 0;
+    for (size_t i = 0; i < waiting.size(); ++i) {
+        if (due(waiting[i])) {
+            done.push_back(std::move(waiting[i]));
+        } else {
+            if (left != i) waiting[left] = std::move(waiting[i]);
+            ++left;
+        }
+    }
+    waiting.erase(waiting.begin() + ptrdiff_t(left), waiting.end());
+}
+
+// What waits for lists (retire_held_as), in the order of the stamps: the
+// last list serial given when it was let go, the bytes it is counted at.
+std::mutex g_retired_lists_lock;
+std::deque<std::tuple<uint64_t, uint64_t, Retired>> g_retired_lists;
+std::atomic<uint64_t> g_held[5] = {};
+enum { HELD_N, HELD_BYTES, HELD_PEAK, HELD_TOTAL_N, HELD_TOTAL_BYTES };
+// Bytes waiting for lists past which a warning is said, once: a list kept
+// live holds back every held object let go after it.
+constexpr uint64_t HELD_WARN_BYTES = uint64_t(512) << 20;
+// Entries past which the same is said, once.
+constexpr size_t HELD_WARN_ENTRIES = size_t(1) << 14;
+
+}  // namespace
+
+HeldForLists held_for_lists() {
+    return {g_held[HELD_N].load(std::memory_order_relaxed), g_held[HELD_BYTES].load(std::memory_order_relaxed),
+            g_held[HELD_PEAK].load(std::memory_order_relaxed), g_held[HELD_TOTAL_N].load(std::memory_order_relaxed),
+            g_held[HELD_TOTAL_BYTES].load(std::memory_order_relaxed)};
+}
+
+void retire_held_as(Retiring kind, uint64_t bytes, Retired object) {
+    if (kind == Retiring::Other) {
+        retire_held(std::move(object));
+        return;
+    }
+    const auto [stamp, oldest] = descriptor::stage_list_watermark();
+    if (oldest > stamp) {
+        retire_held(std::move(object));
+        return;
+    }
+    g_held[HELD_N].fetch_add(1, std::memory_order_relaxed);
+    g_held[HELD_TOTAL_N].fetch_add(1, std::memory_order_relaxed);
+    if (bytes != 0) {
+        g_held[HELD_TOTAL_BYTES].fetch_add(bytes, std::memory_order_relaxed);
+        const uint64_t now = g_held[HELD_BYTES].fetch_add(bytes, std::memory_order_relaxed) + bytes;
+        uint64_t before = g_held[HELD_PEAK].load(std::memory_order_relaxed);
+        while (before < now && !g_held[HELD_PEAK].compare_exchange_weak(before, now, std::memory_order_relaxed)) {
+        }
+        if (now > HELD_WARN_BYTES && before <= HELD_WARN_BYTES)
+            logf(Level::Warn, TARGET,
+                 "objects let go wait for a list live long ago: card memory held longer held_mb={} objects={}",
+                 now >> 20, g_held[HELD_N].load(std::memory_order_relaxed));
+    }
+    std::lock_guard g(g_retired_lists_lock);
+    g_retired_lists.emplace_back(stamp, bytes, std::move(object));
+}
+
+void retire_held(Retired object) {
+    const uint64_t started = STARTED.load(std::memory_order_acquire);
+    if (started <= FINISHED.load(std::memory_order_acquire)) {
+        Bag bag;
+        bag.objects.emplace_back(started, std::move(object));
         Dropper::get().add(std::move(bag));
         return;
     }
-    Dropping counted(bag.size());  // VICIOUS_RENDER_LOCKS=report
-    std::optional<commands::HostStallTimed> t;
-    t.emplace(commands::hoststall_begin(commands::Kind::InlineDrop, 0));  // VICIOUS_HOST_STALL
-    bag = Bag{};
+    RETIRED.lock()->emplace_back(started, std::move(object));
 }
 
-// Hands `resources` to the reaper (renderopt): those it did not take come
-// back.
-std::vector<Com<ID3D12Resource>> reap(std::vector<Com<ID3D12Resource>> resources, uint64_t waited, bool at_once) {
-    if (resources.empty()) return resources;
-    std::vector<void*> raw;
-    raw.reserve(resources.size());
-    for (const auto& r : resources) raw.push_back(r.get());
-    if (vicious_gpu_renderopt_reap(raw.data(), raw.size(), waited, at_once ? 1 : 0) != 0) {
-        // The reaper holds their references now.
-        for (auto& r : resources) r.detach();
-        return {};
-    }
-    return resources;
-}
-
-uint8_t release_held() { return uint8_t(vicious_gpu_renderopt_mode(2)); }
-
-// retire of a host resource with VICIOUS_OPT_RELEASE_HELD: to the reaper at
-// once if no submission runs, else when bury finds its submission finished.
-void retire_reaped(Com<ID3D12Resource> resource) {
+void retire_resource(ID3D12Resource* resource) {
+    if (!resource) return;
     const uint64_t started = STARTED.load(std::memory_order_acquire);
-    const uint64_t finished = FINISHED.load(std::memory_order_acquire);
-    if (started <= finished) {
-        RETIREMENTS[0].fetch_add(1, std::memory_order_relaxed);
-        std::vector<Com<ID3D12Resource>> one;
-        one.push_back(std::move(resource));
-        auto back = reap(std::move(one), started, true);
-        drop_bag(Bag{{}, std::move(back)});
+    if (started <= FINISHED.load(std::memory_order_acquire)) {
+        Bag bag;
+        bag.resources.emplace_back(started, resource);
+        Dropper::get().add(std::move(bag));
         return;
     }
-    RETIREMENTS[1].fetch_add(1, std::memory_order_relaxed);
-    RETIRED_REAPED.lock()->emplace_back(started, std::move(resource));
+    RETIRED_RESOURCES.lock()->emplace_back(started, resource);
+}
+
+namespace {
+
+// What waited for lists that have all run now waits for the submissions
+// running (or the next one). The watermark is read under the lock of the
+// list: an entry pushed after this read carries a stamp at or above a list
+// live then. That lock is let go before RETIRED is taken.
+void promote_held() {
+    std::vector<std::pair<uint64_t, Retired>> promoted;
+    {
+        std::lock_guard g(g_retired_lists_lock);
+        if (g_retired_lists.empty()) return;
+        const uint64_t oldest = descriptor::stage_list_watermark().second;
+        const uint64_t started = STARTED.load(std::memory_order_acquire);
+        const uint64_t at = started > FINISHED.load(std::memory_order_acquire) ? started : started + 1;
+        uint64_t n = 0, bytes = 0;
+        while (!g_retired_lists.empty() && std::get<0>(g_retired_lists.front()) < oldest) {
+            auto& [stamp, b, object] = g_retired_lists.front();
+            ++n;
+            bytes += b;
+            promoted.emplace_back(at, std::move(object));
+            g_retired_lists.pop_front();
+        }
+        if (n != 0) {
+            g_held[HELD_N].fetch_sub(n, std::memory_order_relaxed);
+            g_held[HELD_BYTES].fetch_sub(bytes, std::memory_order_relaxed);
+        }
+        if (g_retired_lists.size() > HELD_WARN_ENTRIES) {
+            static std::once_flag once;
+            const size_t waiting = g_retired_lists.size();
+            std::call_once(once, [&] {
+                logf(Level::Warn, TARGET,
+                     "retired objects wait for a list made live long ago waiting={}", waiting);
+            });
+        }
+    }
+    if (promoted.empty()) return;
+    auto retired = RETIRED.lock();
+    for (auto& p : promoted) retired->push_back(std::move(p));
 }
 
 }  // namespace
 
-std::atomic<uint64_t> RETIREMENTS[2] = {};
-
-Dropping::Dropping(size_t n) {
-    if (n == 0 || vicious_gpu_renderlocks_on() == 0) return;
-    began_ = vicious_gpu_renderlocks_dropping(n);
-    n_ = n;
-}
-
-Dropping::~Dropping() {
-    if (began_ != 0) vicious_gpu_renderlocks_dropped(began_, n_);
-}
-
-void retire_held(Retired object) {
-    // VICIOUS_SWEEP: what a pass of the sweep lets go may be kept by it.
-    std::optional<Retired> kept = sweepfree::taken(std::move(object));
-    if (!kept) return;
-    // VICIOUS_OPT_RELEASE_HELD: a host resource is let go by the reaper.
-    if (release_held() != 0 && kept->resource()) {
-        retire_reaped(kept->take_resource());
-        return;
-    }
-    const uint64_t started = STARTED.load(std::memory_order_acquire);
-    if (started <= FINISHED.load(std::memory_order_acquire)) {
-        RETIREMENTS[0].fetch_add(1, std::memory_order_relaxed);
-        Bag bag;
-        bag.retired.emplace_back(started, std::move(*kept));
-        kept.reset();
-        drop_bag(std::move(bag));
-        return;
-    }
-    RETIREMENTS[1].fetch_add(1, std::memory_order_relaxed);
-    RETIRED.lock()->emplace_back(started, std::move(*kept));
-}
-
 void bury(uint64_t finished) {
-    // VICIOUS_SWEEP=1: what the sweep let go behind flights.
-    sweepfree::bury(finished);
-    // VICIOUS_OPT_RELEASE_HELD: the resources whose submission finished go to
-    // the reaper (the most a slice of them waited for told it, for the check
-    // that none waited for more than has finished).
-    if (release_held() != 0) {
-        std::vector<std::pair<uint64_t, Com<ID3D12Resource>>> done;
-        {
-            auto retired = RETIRED_REAPED.lock();
-            if (!retired->empty()) {
-                std::vector<std::pair<uint64_t, Com<ID3D12Resource>>> keep;
-                for (auto& entry : *retired) (entry.first <= finished ? done : keep).push_back(std::move(entry));
-                *retired = std::move(keep);
-            }
-        }
-        uint64_t waited = 0;
-        std::vector<Com<ID3D12Resource>> resources;
-        resources.reserve(done.size());
-        for (auto& [at, r] : done) {
-            waited = std::max(waited, at);
-            resources.push_back(std::move(r));
-        }
-        auto back = reap(std::move(resources), waited, false);
-        drop_bag(Bag{{}, std::move(back)});
-    }
-    std::vector<std::pair<uint64_t, Retired>> done;
-    {
-        auto retired = RETIRED.lock();
-        if (retired->empty()) return;
-        std::vector<std::pair<uint64_t, Retired>> keep;
-        for (auto& entry : *retired) (entry.first <= finished ? done : keep).push_back(std::move(entry));
-        *retired = std::move(keep);
-    }
-    drop_bag(Bag{std::move(done), {}});
+    // What waited for lists that have all run.
+    promote_held();
+    Bag bag;
+    take_finished(*RETIRED_RESOURCES.lock(), finished, bag.resources);
+    take_finished(*RETIRED.lock(), finished, bag.objects);
+    if (!bag.resources.empty() || !bag.objects.empty()) Dropper::get().add(std::move(bag));
 }
 
-size_t retired_waiting() { return RETIRED.lock()->size(); }
+size_t retired_waiting() { return RETIRED.lock()->size() + RETIRED_RESOURCES.lock()->size(); }
 
 // ---- the trail said at a device removal ----
 
@@ -709,11 +743,9 @@ std::string removal_context() {
         card = std::format(" ({} submissions started and not finished)", open);
     }
     std::string text = std::format(
-        "the submitting thread was {}{}, of {} lists, for {:.1f} ms; {}; objects let go at once {} and after a running "
-        "submission {}; submissions started {} finished {}",
+        "the submitting thread was {}{}, of {} lists, for {:.1f} ms; {}; submissions started {} finished {}",
         phase_words(phase), card, SUBMITTING[1].load(std::memory_order_relaxed),
         ms(SUBMITTING[2].load(std::memory_order_relaxed)), pipeline_removal_note(),
-        RETIREMENTS[0].load(std::memory_order_relaxed), RETIREMENTS[1].load(std::memory_order_relaxed),
         STARTED.load(std::memory_order_relaxed), FINISHED.load(std::memory_order_relaxed));
     auto trail = TRAIL.lock();
     text += std::format("; the last {} things done, newest last:", trail->size());
@@ -980,9 +1012,9 @@ void limit_line() {
     std::string memory = "the card's memory not known";
     if (vicious_gpu_cardmem_figures(&f) != 0)
         memory = std::format("the card's memory {} MB in use of Windows' {} MB (our budget {} MB, the card's own {} "
-                             "MB){}",
+                             "MB; {} MB of ours really on it){}",
                              f.used >> 20, f.system >> 20, f.budget >> 20, vicious_gpu_cardmem_own() >> 20,
-                             f.used > f.system ? ", past Windows' figure" : "");
+                             f.on_card >> 20, f.used > f.full ? ", past where it is full for us" : "");
     logf(Level::Info, TARGET, "frame limit: {:.1f} fps over the last 5 s, held back by {}; {}", fps, held, memory);
 }
 
@@ -1095,6 +1127,7 @@ void fail(const std::string& what) {
         if (FAILED(reason)) {
             removed = true;
             text += std::format("; device removed: {}", error_text(reason));
+            text += h->removal_data({});
             log_removal_context();
         }
         if (auto first = h->log_messages()) {
@@ -1169,14 +1202,60 @@ std::optional<HostError> enhanced_barriers(ID3D12Device* device) {
     return std::nullopt;
 }
 
+// The runtime's background threads run only where nothing else wants the
+// processor: every one of them, looked for every 2 s as the driver makes them.
+void background_idle() {
+    std::thread([] {
+        SetThreadDescription(GetCurrentThread(), L"vicious driver threads");
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        std::set<DWORD> seen;
+        size_t idle = 0;
+        for (;; Sleep(2'000)) {
+            const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if (all == INVALID_HANDLE_VALUE) continue;
+            std::set<DWORD> now;
+            const size_t before = idle;
+            THREADENTRY32 e{};
+            e.dwSize = sizeof e;
+            for (BOOL more = Thread32First(all, &e); more; more = Thread32Next(all, &e)) {
+                if (e.th32OwnerProcessID != GetCurrentProcessId()) continue;
+                const HANDLE t = seen.contains(e.th32ThreadID)
+                                     ? nullptr
+                                     : OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE,
+                                                  e.th32ThreadID);
+                PWSTR name = nullptr;
+                // (One without a name yet is looked at again.)
+                bool named = t == nullptr;
+                if (t && SUCCEEDED(GetThreadDescription(t, &name)) && name) {
+                    named = *name != 0;
+                    if (std::wstring_view(name) == L"D3D Background Thread" &&
+                        SetThreadPriority(t, THREAD_PRIORITY_IDLE))
+                        idle++;
+                }
+                if (name) LocalFree(name);
+                if (t) CloseHandle(t);
+                if (named) now.insert(e.th32ThreadID);
+            }
+            CloseHandle(all);
+            seen = std::move(now);
+            if (idle != before)
+                logf(Level::Info, TARGET, "host device: the runtime's background shader threads at idle priority: {} so far",
+                     idle);
+        }
+    }).detach();
+}
+
 // The runtime's background work: the driver compiles shaders again on its
 // "D3D Background Thread"s for minutes after pipelines are made or loaded,
 // 30 to 150 ms of processor a frame in a heavy scene, on cores the title's
 // threads want. Switched off for the run (ID3D12Device6::
-// SetBackgroundProcessingMode); VICIOUS_D3D12_BACKGROUND=1 leaves it as the
-// runtime has it.
+// SetBackgroundProcessingMode), and where Windows refuses that, at idle
+// priority (background_idle). VICIOUS_D3D12_BACKGROUND=1 leaves it as the
+// runtime has it, =idle takes the second way at once.
 void background_work(ID3D12Device* device) {
-    if (env("VICIOUS_D3D12_BACKGROUND") == "1") {
+    const std::string asked = env("VICIOUS_D3D12_BACKGROUND");
+    if (asked == "idle") return background_idle();
+    if (asked == "1") {
         log(Level::Info, TARGET,
             "host device: the runtime's background shader work left on (VICIOUS_D3D12_BACKGROUND=1)");
         return;
@@ -1194,8 +1273,31 @@ void background_work(ID3D12Device* device) {
     else
         logf(Level::Info, TARGET,
              "host device: the runtime refused to turn its background shader work off (hr {:#010x}; Windows allows "
-             "it with Developer Mode on); it stays on",
+             "it with Developer Mode on); its threads get idle priority",
              uint32_t(hr));
+    if (FAILED(hr)) background_idle();
+}
+
+// Windows' own rule for a card that does not answer, where someone changed it:
+// a report of a frozen PC, a blue screen or a lost card reads otherwise then.
+// Read only.
+void card_timeout_said() {
+    const auto value = [](const wchar_t* name) -> std::optional<DWORD> {
+        DWORD v = 0, n = sizeof v;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, LR"(SYSTEM\CurrentControlSet\Control\GraphicsDrivers)", name, RRF_RT_REG_DWORD,
+                         nullptr, &v, &n) != ERROR_SUCCESS)
+            return std::nullopt;
+        return v;
+    };
+    const std::optional<DWORD> level = value(L"TdrLevel"), delay = value(L"TdrDelay"), ddi = value(L"TdrDdiDelay");
+    if (!level && !delay && !ddi) return;
+    const auto text = [](const std::optional<DWORD>& v) { return v ? std::to_string(*v) : std::string("Windows' own"); };
+    const bool odd = (level && *level < 3) || (delay && *delay < 2);
+    logf(odd ? Level::Warn : Level::Info, TARGET,
+         "host device: Windows' timeout for the graphics card was changed on this PC: TdrLevel={} TdrDelay={} "
+         "TdrDdiDelay={}{}",
+         text(level), text(delay), text(ddi),
+         odd ? " (a card that hangs may freeze the PC or end the game early)" : "");
 }
 
 std::unique_ptr<Host> create(HostError& error) {
@@ -1270,25 +1372,21 @@ std::unique_ptr<Host> create(HostError& error) {
         logf(Level::Info, TARGET, "host device: wave lanes min={} max={}", o1.WaveLaneCountMin, o1.WaveLaneCountMax);
         vicious_translator_set_host_max_wave(o1.WaveLaneCountMax);
     }
-    // GPU upload heaps (card memory the CPU writes straight into; Resizable
-    // BAR): asked once here, read by the fed graphics heap (VICIOUS_REBAR_HEAP,
-    // Hydrogen phase 8.1b.4b).
-    {
-        D3D12_FEATURE_DATA_D3D12_OPTIONS16 o16{};
-        const bool upload_heaps =
-            SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &o16, sizeof(o16))) &&
-            o16.GPUUploadHeapSupported;
-        gpu_upload_heaps_.store(upload_heaps ? 1 : 0, std::memory_order_release);
-        logf(Level::Info, TARGET,
-             "host device: GPU upload heaps (Resizable BAR, D3D12_OPTIONS16.GPUUploadHeapSupported) supported={}",
-             upload_heaps);
-    }
+    // Before any shader is translated: whether the card's float minimum and
+    // maximum order two zeros as the console's (VICIOUS_ORDERED_ZEROS).
+    zero_probe(device);
+    // Card memory the CPU writes straight into, read by the fed graphics heap
+    // (VICIOUS_REBAR_HEAP, Hydrogen phase 8.1b.4b).
+    gpu_upload_heaps_ask(device);
     // The vendor, for the translation: NVIDIA's user-data rows add the zero
     // dword.
     vicious_translator_set_host_device(device);
     logf(Level::Info, TARGET,
-         "host device: user-data rows read at index plus a zero dword (NVIDIA; VICIOUS_NV_USER_ZERO=0 is off) on={}",
+         "host device: user-data rows read at index plus a zero dword (NVIDIA) on={}",
          vicious_translator_nv_user_zero() != 0);
+    logf(Level::Info, TARGET,
+         "host device: vendor={:#06x}, shaders in the forms AMD's compiler takes (VICIOUS_AMD_FORMS) on={}",
+         vicious_translator_host_vendor(), vicious_translator_amd_forms() != 0);
     if (debug) {
         Com<ID3D12InfoQueue> messages;
         if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(messages.put())))) h->messages = std::move(messages);
@@ -1304,14 +1402,15 @@ std::unique_ptr<Host> create(HostError& error) {
     if (FAILED(hr = make_queue(D3D12_COMMAND_LIST_TYPE_DIRECT, h->queues[0])) ||
         FAILED(hr = make_queue(queues::compute_type(), h->queues[1])) || FAILED(hr = make_fence(h->fences[0])) ||
         FAILED(hr = make_fence(h->fences[1])) || FAILED(hr = make_queue(D3D12_COMMAND_LIST_TYPE_COPY, h->copy_queue)) ||
-        FAILED(hr = make_fence(h->copy_fence)) || FAILED(hr = make_fence(h->tiles_fence)) ||
-        FAILED(hr = make_fence(h->gcopy_fence))) {
+        FAILED(hr = make_fence(h->copy_fence)) || FAILED(hr = make_fence(h->gcopy_fence)) ||
+        FAILED(hr = make_fence(h->fresh_fence))) {
         return error = HostError{hr, {}}, nullptr;
     }
     h->queues[0] = gather_queue(device, std::move(h->queues[0]));
     h->event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!h->event) return error = HostError{HRESULT_FROM_WIN32(GetLastError()), {}}, nullptr;
     h->rtv_size = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    h->dsv_size = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
     Com<IDXGIFactory4> factory;
     if (SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.put())))) {
         Com<IDXGIAdapter3> adapter;
@@ -1320,6 +1419,7 @@ std::unique_ptr<Host> create(HostError& error) {
         }
     }
     log(Level::Info, TARGET, "host device: D3D12 device made");
+    card_timeout_said();
     return h;
 }
 

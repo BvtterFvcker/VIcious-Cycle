@@ -90,6 +90,8 @@ void repeat_checked(const HostList& list, const descriptor::Record& r, bool refr
 // The slot of the list's own, in the view heap `heap_key`, that reads zeros
 // as a raw view.
 std::optional<uint32_t> null_constants(size_t heap_key, descriptor::HostHeap& host);
+void direct_constants(const HostList& list, const descriptor::HostHeap& host, uint64_t table,
+                      const pipeline::TablePlan& plan, const Built& listed);
 // A single dynamic slot of the view heap `heap_key` for this list.
 std::optional<uint32_t> single(size_t heap_key, descriptor::HostHeap& host);
 #ifdef VICIOUS_DIAGNOSTICS

@@ -9,11 +9,12 @@
 // given no pad or keyboard input. Drawn by the graphics side's menu panel
 // (cpp\gpu\present\menu.cpp).
 //
-// A change takes effect as its setting allows: at once; at the title's
-// short reload of its renderer, made when the menu closes so a run through
-// the values costs one; or at the next launch. The settings the launcher
-// picks are written back to its files (the folder VICIOUS_LAUNCH_DIR
-// names), so the next launch keeps what was picked here.
+// A change takes card memory only at the next launch: every setting that can
+// take some is written to the files and waits for it (Opt::when), so no
+// change here can fill the card while the game runs. The ones that hold none
+// take effect at once. The settings the launcher picks are written back to
+// its files (the folder VICIOUS_LAUNCH_DIR names), so the next launch keeps
+// what was picked here.
 #include <windows.h>
 
 #include <algorithm>
@@ -28,6 +29,7 @@
 #include "hle/input/input.h"
 #include "hle/options/menu_words.h"
 #include "hle/options/options.h"
+#include "vicious_version.h"
 
 namespace vicious::hle::options {
 namespace {
@@ -39,17 +41,14 @@ constexpr uint32_t DIRECTIONS = UP | DOWN | LEFT | RIGHT;
 // A direction held repeats after this, then this often.
 constexpr auto REPEAT_AFTER = std::chrono::milliseconds(350);
 constexpr auto REPEAT_EVERY = std::chrono::milliseconds(90);
-// A display change goes back unless kept within this.
-constexpr auto CONFIRM_FOR = std::chrono::seconds(15);
 // Rows the list is taken to hold before the panel was first drawn.
 constexpr size_t FIT_BEFORE_DRAWN = 12;
-constexpr std::string_view kVersion = "VIcious v0.1.0";
 
 // What a click on a hint does.
-enum Act : uint8_t { NoAct = 0, CloseAct = 1, UndoAct = 2, ResetAct = 3, KeepAct = 4, RevertAct = 5 };
+enum Act : uint8_t { NoAct = 0, CloseAct = 1, UndoAct = 2, ResetAct = 3 };
 
 // When a change applies, as the panel's chip says it.
-enum Applies : uint8_t { NoChip = 0, Now = 1, Reload = 2, OnClose = 3, NextLaunch = 4, NotAvailable = 5 };
+enum Applies : uint8_t { NoChip = 0, Now = 1, NextLaunch = 2, NotAvailable = 3 };
 
 enum class Kind : uint8_t { Setting, Heading, Info };
 
@@ -70,13 +69,22 @@ struct Values {
     bool locked = false;
     std::string why;
     uint8_t when = NoChip;
-    // A change of it waits for the menu to close.
-    bool waiting = false;
     // This run's value, where a change waits for the next launch.
     std::string running;
 };
 
 bool diagnostics() { return vicious_hle_diagnostics() != 0; }
+
+// The pill beside the menu's name: a full release's number, and a diagnostics
+// build's word; no pill when there is neither.
+std::string version_pill() {
+    std::string out;
+#ifdef VICIOUS_RELEASE
+    out = "VIcious v" VICIOUS_RELEASE;
+#endif
+    if (diagnostics()) out += out.empty() ? "diagnostics build" : "  ·  diagnostics build";
+    return out;
+}
 
 // The pages shown: Developer in the diagnostics build alone.
 size_t page_count() { return diagnostics() ? size_t(w::PAGES) : size_t(w::PAGES) - 1; }
@@ -91,28 +99,14 @@ std::string env_text(const wchar_t* name) {
     wchar_t buf[512];
     const DWORD n = GetEnvironmentVariableW(name, buf, 512);
     if (n == 0 || n >= 512) return {};
-    std::string t = ascii_lower(utf8(std::wstring_view(buf, n)));
+    std::string t = core::lower(utf8(std::wstring_view(buf, n)));
     const auto first = t.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return {};
     return t.substr(first, t.find_last_not_of(" \t\r\n") - first + 1);
 }
 
-// A number of MB as GB with one decimal; a text that is no number as it is.
-// VICIOUS_MENU_GRAPHICS_LOCK (on unless `0`): the graphics settings are the
-// launcher's alone. The menu shows them and changes none: the quality preset,
-// ray tracing, the Ultra lock, every row a preset holds, and every row of the
-// Graphics, Ray tracing, Effects and Advanced pages.
-bool graphics_lock_on() {
-    static const bool on = [] {
-        const bool v = env_text(L"VICIOUS_MENU_GRAPHICS_LOCK") != "0";
-        out(std::string("settings       menu: graphics settings shown, set in the launcher alone "
-                        "(VICIOUS_MENU_GRAPHICS_LOCK) on=") + (v ? "true" : "false"));
-        return v;
-    }();
-    return on;
-}
-constexpr std::string_view GRAPHICS_LOCKED = "Set in the launcher (Quality, Graphics tabs) with the game closed.";
-
+// The quality settings: ray tracing, the Ultra lock, every row a preset holds,
+// and every row of the Graphics, Ray tracing, Effects and Advanced pages.
 bool graphics_row(const Setting& d) {
     const std::string_view key = key_of(d);
     if (key == "ray_tracing" || key == "graphics" || preset_held(d)) return true;
@@ -121,6 +115,7 @@ bool graphics_row(const Setting& d) {
     return e->page == w::Graphics || e->page == w::RayTracing || e->page == w::Effects || e->page == w::Advanced;
 }
 
+// A number of MB as GB with one decimal; a text that is no number as it is.
 std::string gb_text(const std::string& mb) {
     char* end = nullptr;
     const double v = std::strtod(mb.c_str(), &end);
@@ -137,7 +132,7 @@ std::string upper(std::string_view t) {
 
 // ---- the launcher's files ----
 
-enum class LaunchFile { LastRun, Options };
+enum class LaunchFile { LastRun, Options, Launcher };
 struct Synced {
     std::string_view key;
     LaunchFile file;
@@ -150,6 +145,7 @@ constexpr Synced SYNCED[] = {
     {"depth_of_field", LaunchFile::LastRun}, {"video_memory", LaunchFile::LastRun}, {"read_ahead", LaunchFile::LastRun},
     {"perf_panel", LaunchFile::LastRun},     {"graphics", LaunchFile::Options},
     {"ambient_occlusion", LaunchFile::LastRun}, {"vsync", LaunchFile::LastRun},
+    {"quality", LaunchFile::Launcher},       {"advanced", LaunchFile::Launcher},
 };
 
 std::optional<LaunchFile> synced(std::string_view key) {
@@ -167,7 +163,9 @@ void launcher_write(std::string_view key, std::string_view value) {
     const DWORD n = GetEnvironmentVariableW(L"VICIOUS_LAUNCH_DIR", dir, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return;
     const std::filesystem::path path =
-        std::filesystem::path(std::wstring(dir, n)) / (*file == LaunchFile::LastRun ? L"last-run.ini" : L"options.ini");
+        std::filesystem::path(std::wstring(dir, n)) / (*file == LaunchFile::LastRun   ? L"last-run.ini"
+                                                       : *file == LaunchFile::Options ? L"options.ini"
+                                                                                      : L"launcher.ini");
     std::string text;
     const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h != INVALID_HANDLE_VALUE) {
@@ -229,29 +227,7 @@ void put_next(State& s, std::string_view key, std::string value) {
 // own, the title's own value where a choice has it.
 std::optional<size_t> default_choice(const Opt& o) {
     const Setting& d = *o.def;
-    static constexpr std::pair<int32_t, std::string_view> LAYER[] = {
-        {VICIOUS_GAME_SETTINGS_TARGET_UPSCALER, "dlss"},        {VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE, "quality"},
-        {VICIOUS_GAME_SETTINGS_TARGET_SHARPENING, "off"},       {VICIOUS_GAME_SETTINGS_TARGET_REFLEX, "on"},
-        {VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATION, "off"}, {VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATOR, "dlss"},
-        {VICIOUS_GAME_SETTINGS_TARGET_RAY_TRACING, "full"},     {VICIOUS_GAME_SETTINGS_TARGET_GRAPHICS, "default"},
-        {VICIOUS_GAME_SETTINGS_TARGET_FULLSCREEN, "off"},       {VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCK, "off"},
-        {VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCKER, "on"},      {VICIOUS_GAME_SETTINGS_TARGET_MEMORY_SAVER, "auto"},
-        {VICIOUS_GAME_SETTINGS_TARGET_KEY_ICONS, "on"},         {VICIOUS_GAME_SETTINGS_TARGET_TEXTURE_DETAIL, "full"},
-        {VICIOUS_GAME_SETTINGS_TARGET_ANISOTROPY, "auto"},      {VICIOUS_GAME_SETTINGS_TARGET_SHARPENER, "nis"},
-        {VICIOUS_GAME_SETTINGS_TARGET_SCREEN_VIGNETTE, "on"},
-        {VICIOUS_GAME_SETTINGS_TARGET_FILM_GRAIN, "on"},        {VICIOUS_GAME_SETTINGS_TARGET_LENS_FLARE, "on"},
-        {VICIOUS_GAME_SETTINGS_TARGET_CROWD_DENSITY, "1"},      {VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DENSITY, "1"},
-        {VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW, "1"},      {VICIOUS_GAME_SETTINGS_TARGET_HDR, "off"},
-        {VICIOUS_GAME_SETTINGS_TARGET_HDR_PEAK, "auto"},        {VICIOUS_GAME_SETTINGS_TARGET_HDR_BLACK, "auto"},
-        {VICIOUS_GAME_SETTINGS_TARGET_HDR_MENU, "203"},
-        {VICIOUS_GAME_SETTINGS_TARGET_PAD_TRIGGERS, "on"},
-    };
-    for (const auto& [tag, text] : LAYER) {
-        if (d.target.tag != tag) continue;
-        for (size_t i = 0; i < d.choices.len; ++i)
-            if (choice_text(d, i) == text) return i;
-        return std::nullopt;
-    }
+    if (const auto own = own_default(d)) return own;
     if (o.title)
         for (size_t i = 0; i < d.choices.len; ++i)
             if (std::abs(choice_value(d, i) - *o.title) < 1e-4) return i;
@@ -301,11 +277,8 @@ Pick applied_pick(const Opt& o) {
     return o.wanted;
 }
 
-// The pick the menu shows: a change waiting, the next launch's, then the
-// one applied.
+// The pick the menu shows: the next launch's, then the one applied.
 Pick shown_pick(const State& s, size_t o) {
-    for (const auto& [i, p] : s.menu.waiting)
-        if (i == o) return p;
     const Opt& opt = s.opts[o];
     if (const std::string n = next_of(s, key_of(*opt.def)); !n.empty())
         if (const auto c = choice_by_text(*opt.def, n)) return Pick{c};
@@ -365,20 +338,12 @@ Values table_values(const State& s, size_t o) {
         v.running = v.words[index_of(l, now)];
     } else {
         const When wh = opt.when(s.live);
-        v.when = wh.kind == WhenKind::Now ? Now : wh.kind == WhenKind::Reset ? Reload : NextLaunch;
+        v.when = takes_now(wh) ? Now : NextLaunch;
         if (v.when == NextLaunch && opt.running != opt.wanted) v.running = v.words[index_of(l, opt.running)];
     }
-    for (const auto& [i, p] : s.menu.waiting)
-        if (i == o) v.waiting = true;
-    if (render_size_waits(d)) {
-        v.locked = true;
-        v.why = "Picked in the launcher before the game starts.";
-    } else if (gs::in_block(d.target) && !gs::at_launch(d) && !s.manager) {
+    if (gs::in_block(d.target) && !gs::at_launch(d) && !s.manager) {
         v.locked = true;
         v.why = "This version of the game can't change it.";
-    } else if (graphics_lock_on() && graphics_row(d)) {
-        v.locked = true;
-        v.why = GRAPHICS_LOCKED;
     } else if (d.target.tag == VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE && dlss_off(s)) {
         v.locked = true;
         v.why = "Turn DLSS on to pick a mode.";
@@ -390,8 +355,8 @@ Values table_values(const State& s, size_t o) {
 }
 
 // The file's value of option `o` becomes `to` (and the launch's value, if
-// one held it, gives way, `force`): written to the file at once, and given
-// to the title at once or at the next start.
+// one held it, gives way, `force`): written to the file at once, and taken
+// at once or at the next start.
 void change(State& s, size_t o, Pick to, bool force) {
     Opt& opt = s.opts[o];
     if (opt.wanted == to && !force) return;
@@ -413,23 +378,19 @@ void change(State& s, size_t o, Pick to, bool force) {
     const std::string saved = e ? "not written to " + path_text(s.path) + " (" + *e + ")" : "written to " + path_text(s.path);
     const When wh = opt.when(s.live);
     std::string when;
-    if (takes_now(wh) && !gs::in_block(def.target)) {
+    // Nothing of the title's own block is taken at once (Opt::holds_no_memory).
+    if (takes_now(wh)) {
         opt.running = to;
         ours(def.target.tag, to ? std::optional<double>(choice_value(def, *to)) : std::nullopt);
-        when = wh.kind == WhenKind::Now ? "at once, by the layer" : "at the title's frame reset, which the layer asks for";
-    } else if (takes_now(wh)) {
-        opt.queued = to;
-        queued.store(true, std::memory_order_release);
-        when = wh.kind == WhenKind::Now ? "at once" : "at once, by the title's frame reset";
+        when = "at once, by the layer";
     } else {
         when = "at the next start (" + std::string(wh.why) + ")";
     }
     out("settings       menu: " + std::string(key_of(def)) + " " + was + " -> " + opt.text(to) + ", " + when + "; " + saved);
 }
 
-// A change of option `o` made now: the launch's value gives way to it, the
-// launcher's file keeps it, and the ray tracing mode and the ultra lock give
-// the fields they hold again.
+// A change of option `o` made now: the launch's value gives way to it, and the
+// launcher's file keeps it.
 void apply_table(State& s, size_t o, Pick to) {
     Opt& opt = s.opts[o];
     const std::string key(key_of(*opt.def));
@@ -444,16 +405,10 @@ void apply_table(State& s, size_t o, Pick to) {
     change(s, o, to, had_env);
     if (synced(key))
         if (const std::string t = launcher_text(opt, to); !t.empty()) launcher_write(key, t);
-    // The fields these hold are given again at once only while changes take
-    // effect at once; at the next start they come with the rest.
-    if (!next_start_only()) {
-        if (key == "ray_tracing") give_again(s, true, false);
-        if (key == "graphics") give_again(s, false, true);
-    }
 }
 
-void set_table(State& s, size_t o, Pick to, bool confirmable) {
-    Opt& opt = s.opts[o];
+void set_table(State& s, size_t o, Pick to) {
+    const Opt& opt = s.opts[o];
     const Setting& d = *opt.def;
     const std::string key(key_of(d));
     if (gs::at_launch(d)) {
@@ -464,18 +419,7 @@ void set_table(State& s, size_t o, Pick to, bool confirmable) {
         out("settings       menu: " + key + " -> " + t + " at the next launch");
         return;
     }
-    const When wh = opt.when(s.live);
-    if (s.menu.open && wh.kind == WhenKind::Reset) {
-        // Taken when the menu closes; back to the value applied, nothing.
-        std::erase_if(s.menu.waiting, [&](const auto& x) { return x.first == o; });
-        if (choice_of(opt, to) != choice_of(opt, applied_pick(opt))) s.menu.waiting.emplace_back(o, to);
-        return;
-    }
-    const Pick was = shown_pick(s, o);
     apply_table(s, o, to);
-    if (confirmable && takes_now(wh) && d.target.tag == VICIOUS_GAME_SETTINGS_TARGET_FULLSCREEN &&
-        choice_of(opt, was) != choice_of(opt, to))
-        s.menu.confirm = Menu::Confirm{o, was, std::chrono::steady_clock::now() + CONFIRM_FOR, -1};
 }
 
 // ---- the presets ----
@@ -525,6 +469,61 @@ size_t preset_now(const State& s) {
     return kPresets;
 }
 
+std::string dof_now(const State& s);
+std::string ao_now(const State& s);
+void set_listed(State& s, std::string_view key, const std::vector<std::string>& list, size_t i);
+
+// A row the launcher shows under Custom alone: a preset sets it, or leaves it
+// at its default.
+bool custom_row(const Setting& d) {
+    const std::string_view key = key_of(d);
+    return key != "ray_tracing" && key != "graphics" && key != "frame_generator" && !gs::at_launch(d) &&
+           !w::dropped(key) && graphics_row(d);
+}
+
+// The launcher's Quality pick for the shown values: a preset, whose rows they
+// all are (with ray tracing on at its level, or off), else Custom, under
+// which the launcher keeps each row as it is.
+std::string_view quality_now(const State& s) {
+    if (dof_now(s) != "off" || ao_now(s) != "game") return "custom";
+    const auto text_now = [&](std::string_view key) -> std::string_view {
+        const auto o = opt_of(s, key);
+        if (!o) return {};
+        const auto c = choice_of(s.opts[*o], shown_pick(s, *o));
+        return c ? choice_text(*s.opts[*o].def, *c) : std::string_view{};
+    };
+    const std::string_view rays = text_now("ray_tracing"), lock = text_now("graphics");
+    for (size_t p = 0; p < kPresets; ++p) {
+        const std::string_view level = PRESETS[p][0].value == "off" ? "reduced" : PRESETS[p][0].value;
+        if (lock != PRESETS[p][1].value || (rays != level && rays != "off")) continue;
+        bool all = true;
+        for (size_t o = 0; all && o < s.opts.size(); ++o) {
+            const Setting& d = *s.opts[o].def;
+            if (!custom_row(d)) continue;
+            all = shows_value(s, o, preset_held(d) ? preset_value(p, d, default_choice(s.opts[o])) : "default");
+        }
+        if (all) return PRESET_KEYS[p];
+    }
+    return "custom";
+}
+
+// Written to the launcher's file where it is another than the last: a
+// preset's values are that preset, plain (Advanced off); any other values
+// turn the launcher's Advanced on over the preset it keeps, which takes what
+// the file holds beyond that preset as Advanced's changes at its next start.
+void keep_quality(const State& s) {
+    static std::string last;
+    const std::string now(quality_now(s));
+    if (now == last) return;
+    last = now;
+    if (now == "custom") {
+        launcher_write("advanced", "on");
+        return;
+    }
+    launcher_write("quality", now);
+    launcher_write("advanced", "off");
+}
+
 void apply_preset(State& s, size_t p) {
     if (p >= kPresets) return;
     for (const PresetValue& x : PRESETS[p]) {
@@ -534,7 +533,7 @@ void apply_preset(State& s, size_t p) {
         const auto c = choice_by_text(*opt.def, x.value);
         if (!c) continue;
         const Layout l = layout_of(opt);
-        set_table(s, *o, pick_at(l, index_of(l, Pick{c})), false);
+        set_table(s, *o, pick_at(l, index_of(l, Pick{c})));
     }
     // The quality settings as the file text the launcher's Quality writes
     // (a value given by name, never folded into the default), so the
@@ -547,9 +546,19 @@ void apply_preset(State& s, size_t p) {
         const Pick to = v == "default" ? Pick{} : choice_by_text(d, v);
         if (v != "default" && !to) continue;
         if (shown_pick(s, o) == to) continue;
-        set_table(s, o, to, false);
+        set_table(s, o, to);
         ++changed;
     }
+    // The other quality rows at their defaults, as the launcher puts them
+    // under a preset.
+    for (size_t o = 0; o < s.opts.size(); ++o) {
+        const Setting& d = *s.opts[o].def;
+        if (preset_held(d) || !custom_row(d) || !shown_pick(s, o)) continue;
+        set_table(s, o, Pick{});
+        ++changed;
+    }
+    if (dof_now(s) != "off") set_listed(s, "depth_of_field", {"off"}, 0);
+    if (ao_now(s) != "game") set_listed(s, "ambient_occlusion", {"game"}, 0);
     out("settings       menu: the " + std::string(PRESET_NAMES[p]) + " preset (" + std::to_string(changed) +
         " quality settings changed)");
 }
@@ -640,13 +649,9 @@ Values extra_values(const State& s, const w::Entry& e) {
         // High is the console's own settings.
         for (size_t p = 0; p < kPresets; ++p) v.words.push_back(std::string(PRESET_NAMES[p]) + (p == 3 ? " (console)" : ""));
         v.at = preset_now(s);
-        if (v.at == kPresets) v.words.emplace_back("Custom");
-        v.when = next_start_only() ? NextLaunch : Reload;
-        if (graphics_lock_on()) {
-            v.locked = true;
-            v.why = GRAPHICS_LOCKED;
-            v.when = NotAvailable;
-        }
+        // Values no preset holds: the launcher's Advanced, over its preset.
+        if (v.at == kPresets) v.words.emplace_back("Advanced");
+        v.when = NextLaunch;
         break;
     }
     case w::FrameCap: {
@@ -656,37 +661,24 @@ Values extra_values(const State& s, const w::Entry& e) {
             return x + " fps";
         };
         // Waiting for the next start: the next start's cap shown, this run's beside it.
-        const bool wait = next_start_only();
-        std::string at = cap_now();
-        if (wait)
-            if (std::string n = next_of(s, "frame_cap"); !n.empty()) at = n;
-        v = listed(cap_list(), at, 0, word);
-        v.when = wait ? NextLaunch : Now;
-        if (wait) v.running = word(cap_now());
+        const std::string next = next_of(s, "frame_cap");
+        v = listed(cap_list(), next.empty() ? cap_now() : next, 0, word);
+        v.when = NextLaunch;
+        v.running = word(cap_now());
         break;
     }
     case w::DepthOfField: {
-        v = listed({"on", "off"}, dof_now(s), 0,
+        v = listed({"on", "off"}, dof_now(s), 1,
                    [](const std::string& x) { return x == "on" ? std::string("On (console)") : std::string("Off (+2 fps)"); });
         v.when = NextLaunch;
         const bool off_now = env_text(L"VICIOUS_NO_DOF") == "1";
         v.running = off_now ? "Off (+2 fps)" : "On (console)";
-        if (graphics_lock_on()) {
-            v.locked = true;
-            v.why = GRAPHICS_LOCKED;
-            v.when = NotAvailable;
-        }
         break;
     }
     case w::AmbientOcclusion: {
         v = listed({"game", "rt"}, ao_now(s), 0, ao_word);
         v.when = NextLaunch;
         v.running = ao_word(env_text(L"VICIOUS_AO") == "rt" ? "rt" : "game");
-        if (graphics_lock_on()) {
-            v.locked = true;
-            v.why = GRAPHICS_LOCKED;
-            v.when = NotAvailable;
-        }
         break;
     }
     case w::VideoMemory: {
@@ -716,8 +708,8 @@ Values extra_values(const State& s, const w::Entry& e) {
         v.when = Now;
         break;
     case w::PerfPanel:
-        v.words = {"Off", "FPS", "GPU", "CPU", "Full"};
-        v.at = size_t(std::clamp(vicious_gpu_perf_mode(), 0, 4));
+        v.words = {"Off", "FPS", "GPU", "CPU", "Full", "Position"};
+        v.at = size_t(std::clamp(vicious_gpu_perf_mode(), 0, 5));
         v.dflt = 0;
         v.when = Now;
         break;
@@ -756,18 +748,7 @@ void set_listed(State& s, std::string_view key, const std::vector<std::string>& 
 void set_extra(State& s, const w::Entry& e, size_t i) {
     switch (e.extra) {
     case w::Preset: apply_preset(s, i); break;
-    case w::FrameCap: {
-        const auto list = cap_list();
-        if (i >= list.size()) return;
-        if (next_start_only()) {
-            set_listed(s, "frame_cap", list, i);
-            break;
-        }
-        SetEnvironmentVariableW(L"VICIOUS_FRAME_CAP", list[i] == "off" ? nullptr : utf16(list[i]).c_str());
-        launcher_write("frame_cap", list[i]);
-        out("settings       menu: frame cap " + list[i]);
-        break;
-    }
+    case w::FrameCap: set_listed(s, "frame_cap", cap_list(), i); break;
     case w::VSync:
         i = std::min<size_t>(i, 1);
         vicious_gpu_vsync_set(int32_t(i));
@@ -789,8 +770,8 @@ void set_extra(State& s, const w::Entry& e, size_t i) {
         break;
     }
     case w::PerfPanel: {
-        static constexpr std::string_view PANEL[] = {"off", "fps", "gpu", "cpu", "full"};
-        i = std::min<size_t>(i, 4);
+        static constexpr std::string_view PANEL[] = {"off", "fps", "gpu", "cpu", "full", "position"};
+        i = std::min<size_t>(i, 5);
         vicious_gpu_perf_set(int32_t(i));
         launcher_write("perf_panel", PANEL[i]);
         break;
@@ -819,8 +800,6 @@ std::vector<Item> items_of(const State& s, size_t page, bool advanced) {
         };
         v.push_back({Kind::Heading, nullptr, SIZE_MAX, "Keys of this build", {}});
         for (const auto& [k, what] : KEYS) v.push_back({Kind::Info, nullptr, SIZE_MAX, std::string(what), std::string(k)});
-        v.push_back({Kind::Heading, nullptr, SIZE_MAX, "Build", {}});
-        v.push_back({Kind::Info, nullptr, SIZE_MAX, "Diagnostics build", std::string(kVersion)});
         return v;
     }
     // The heading of a row left out goes to the next row shown.
@@ -833,11 +812,11 @@ std::vector<Item> items_of(const State& s, size_t page, bool advanced) {
             if (opt_of(s, e.key)) ++more;
             continue;
         }
-        // The title's render scale (a part of the resolution): left out while
-        // the render size is the launcher's pick (render_size_in_game); the
+        // The title's render scale (a part of the resolution) is left out: the
+        // render size is the launcher's pick (render_size_waits); the
         // brightness, the game's own, is not offered; the game's frame-rate
         // target follows the frame rate limit at each launch.
-        if ((e.key == "scaling_mode" && !render_size_in_game()) || e.key == "gamma" || e.key == "frame_rate") {
+        if (e.key == "scaling_mode" || e.key == "gamma" || e.key == "frame_rate") {
             if (!e.heading.empty()) carried = e.heading;
             continue;
         }
@@ -908,12 +887,15 @@ std::string key_of_item(const State& s, const Item& it) {
     return it.entry ? std::string(it.entry->key) : std::string();
 }
 
-void set_value(State& s, const Item& it, size_t i, bool confirmable) {
+void set_value(State& s, const Item& it, size_t i) {
     if (it.opt != SIZE_MAX) {
         const Layout l = layout_of(s.opts[it.opt]);
-        set_table(s, it.opt, pick_at(l, i), confirmable);
+        set_table(s, it.opt, pick_at(l, i));
+        if (graphics_row(*s.opts[it.opt].def)) keep_quality(s);
     } else if (it.entry) {
         set_extra(s, *it.entry, i);
+        if (it.entry->extra == w::Preset || it.entry->extra == w::DepthOfField || it.entry->extra == w::AmbientOcclusion)
+            keep_quality(s);
     }
 }
 
@@ -955,8 +937,6 @@ std::vector<std::pair<std::string, size_t>> snapshot(const State& s) {
 }
 
 void undo(State& s) {
-    s.menu.waiting.clear();
-    s.menu.confirm.reset();
     size_t n = 0;
     for (size_t p = 0; p < page_count(); ++p)
         for (const Item& it : items_of(s, p, true)) {
@@ -966,7 +946,7 @@ void undo(State& s) {
             if (was == s.menu.opened.end()) continue;
             const Values v = values_of(s, it);
             if (v.locked || v.at == was->second || was->second >= v.words.size()) continue;
-            set_value(s, it, was->second, false);
+            set_value(s, it, was->second);
             ++n;
         }
     s.menu.note = n == 0 ? "Nothing changed since the menu opened." : "Changes since the menu opened undone.";
@@ -978,29 +958,13 @@ void reset_page(State& s) {
         if (it.kind != Kind::Setting || derived(it)) continue;
         const Values v = values_of(s, it);
         if (!v.dflt || v.locked || v.at == *v.dflt) continue;
-        set_value(s, it, *v.dflt, false);
+        set_value(s, it, *v.dflt);
         ++n;
     }
     s.menu.note = n == 0 ? "This page is at its defaults." : "This page is back to its defaults.";
 }
 
-void keep(State& s) {
-    s.menu.confirm.reset();
-    s.menu.note = "Kept.";
-}
-
-void revert(State& s) {
-    if (!s.menu.confirm) return;
-    const Menu::Confirm c = *s.menu.confirm;
-    s.menu.confirm.reset();
-    apply_table(s, c.opt, c.was);
-    s.menu.note = "Put back as it was.";
-}
-
 void close(State& s) {
-    auto waiting = std::exchange(s.menu.waiting, {});
-    for (const auto& [o, p] : waiting) apply_table(s, o, p);
-    s.menu.confirm.reset();
     s.menu.open = false;
     s.menu.repeat.reset();
     s.menu.note.reset();
@@ -1023,7 +987,7 @@ void change_at(State& s, const Item& it, uint32_t act) {
     if (act & LEFT) to = v.at > 0 ? v.at - 1 : v.at;
     else if (act & RIGHT) to = v.at + 1 < n ? v.at + 1 : v.at;
     else if (act & CONFIRM) to = (v.at + 1) % n;
-    if (to != v.at) set_value(s, it, to, true);
+    if (to != v.at) set_value(s, it, to);
 }
 
 void turn_page(State& s, int dir) {
@@ -1032,11 +996,6 @@ void turn_page(State& s, int dir) {
 }
 
 void act_on(State& s, uint32_t act) {
-    if (s.menu.confirm) {
-        if (act & CONFIRM) keep(s);
-        else if (act & BACK) revert(s);
-        return;
-    }
     s.menu.note.reset();
     if (act & BACK) {
         close(s);
@@ -1105,10 +1064,8 @@ void show(const State& s) {
             if (v.dflt && *v.dflt == v.at) value += "  •";
             r.value = T(std::move(value));
             if (v.locked) r.flags |= VICIOUS_GPU_MENU_ROW_LOCKED;
-            if (v.waiting) r.flags |= VICIOUS_GPU_MENU_ROW_WAITING;
             if (v.at == 0) r.flags |= VICIOUS_GPU_MENU_ROW_AT_FIRST;
             if (v.at + 1 >= v.words.size()) r.flags |= VICIOUS_GPU_MENU_ROW_AT_LAST;
-            r.when = v.when;
             break;
         }
         }
@@ -1154,7 +1111,6 @@ void show(const State& s) {
                 if (const std::string st = status_line(*opt); !st.empty()) effect += (effect.empty() ? "" : " ") + st;
             if (s.menu.note) note = *s.menu.note;
             else if (v.locked) note = v.why;
-            else if (v.waiting) note = "Applies when you close the menu: the game reloads its renderer for a moment.";
             else if (!v.running.empty()) note = "This run: " + v.running + ". The new value applies at the next launch.";
         }
     } else if (s.menu.note) {
@@ -1165,26 +1121,13 @@ void show(const State& s) {
     m.cost = T(cost);
     m.effect = T(effect);
     m.note = T(note);
-    if (s.menu.confirm) {
-        const auto rest = std::chrono::duration<double>(s.menu.confirm->until - std::chrono::steady_clock::now()).count();
-        const int64_t left = std::max<int64_t>(int64_t(std::ceil(rest)), 0);
-        m.banner = T("Keep this display mode? It goes back in " + std::to_string(left) + " s.");
-    }
-    m.version = T(std::string(kVersion) + (diagnostics() ? "  ·  diagnostics build" : ""));
+    m.version = T(version_pill());
     // The hints.
     std::vector<vicious_gpu_menu_prompt_t> prompts;
     const auto hint = [&](uint8_t action, uint8_t style, std::string glyph, std::string text) {
         prompts.push_back({action, style, T(std::move(glyph)), T(std::move(text))});
     };
-    if (s.menu.confirm) {
-        if (s.menu.pad) {
-            hint(KeepAct, 1, "A", "Keep");
-            hint(RevertAct, 2, "B", "Go back");
-        } else {
-            hint(KeepAct, 0, "Enter", "Keep");
-            hint(RevertAct, 0, "Esc", "Go back");
-        }
-    } else if (s.menu.pad) {
+    if (s.menu.pad) {
         hint(NoAct, 5, "D-pad", "Move and change");
         hint(NoAct, 5, "LB RB", "Page");
         hint(UndoAct, 4, "Y", "Undo");
@@ -1207,8 +1150,6 @@ void open(State& s) {
     s.menu.open = true;
     s.menu.swallow = false;
     s.menu.note.reset();
-    s.menu.waiting.clear();
-    s.menu.confirm.reset();
     s.menu.opened = snapshot(s);
     if (s.menu.page >= page_count()) s.menu.page = 0;
     show(s);
@@ -1220,28 +1161,6 @@ void open(State& s) {
 int cursor_shown = 0;
 
 }  // namespace
-
-std::vector<std::string> wrap(std::string_view text, size_t width) {
-    std::vector<std::string> lines(1);
-    size_t i = 0;
-    const auto ws = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
-    while (i < text.size()) {
-        while (i < text.size() && ws(text[i])) ++i;
-        if (i >= text.size()) break;
-        size_t j = i;
-        while (j < text.size() && !ws(text[j])) ++j;
-        const std::string_view word = text.substr(i, j - i);
-        i = j;
-        std::string& line = lines.back();
-        if (!line.empty() && line.size() + 1 + word.size() > width) {
-            lines.emplace_back(word);
-        } else {
-            if (!line.empty()) line += ' ';
-            line += word;
-        }
-    }
-    return lines;
-}
 
 bool input(uint32_t held, bool anything) {
     auto g = lock_state();
@@ -1282,20 +1201,6 @@ bool input(uint32_t held, bool anything) {
     if (act != 0) {
         act_on(s, act);
         redraw = true;
-    }
-    // The display change's count down: back as it was at its end.
-    if (s.menu.open && s.menu.confirm) {
-        const auto left = s.menu.confirm->until - now;
-        if (left <= std::chrono::steady_clock::duration::zero()) {
-            revert(s);
-            redraw = true;
-        } else {
-            const int64_t secs = int64_t(std::ceil(std::chrono::duration<double>(left).count()));
-            if (secs != s.menu.confirm->shown) {
-                s.menu.confirm->shown = secs;
-                redraw = true;
-            }
-        }
     }
     if (s.menu.open && redraw) show(s);
     return true;
@@ -1353,8 +1258,7 @@ bool mouse(void* hwnd_ptr, uint32_t message, size_t wparam, intptr_t lparam, int
     size_t& c = s.menu.cursor[s.menu.page];
     switch (message) {
     case WM_MOUSEMOVE:
-        if (!s.menu.confirm && (hit == VICIOUS_GPU_MENU_HIT_ROW || hit == VICIOUS_GPU_MENU_HIT_LESS ||
-                                hit == VICIOUS_GPU_MENU_HIT_MORE) &&
+        if ((hit == VICIOUS_GPU_MENU_HIT_ROW || hit == VICIOUS_GPU_MENU_HIT_LESS || hit == VICIOUS_GPU_MENU_HIT_MORE) &&
             on_row(index) && c != size_t(index)) {
             c = size_t(index);
             redraw = true;
@@ -1367,13 +1271,9 @@ bool mouse(void* hwnd_ptr, uint32_t message, size_t wparam, intptr_t lparam, int
             case CloseAct: close(s); break;
             case UndoAct: undo(s); break;
             case ResetAct: reset_page(s); break;
-            case KeepAct: keep(s); break;
-            case RevertAct: revert(s); break;
             default: break;
             }
             redraw = true;
-        } else if (s.menu.confirm) {
-            break;
         } else if (hit == VICIOUS_GPU_MENU_HIT_TAB && index >= 0 && size_t(index) < page_count()) {
             s.menu.page = size_t(index);
             s.menu.note.reset();
@@ -1388,12 +1288,11 @@ bool mouse(void* hwnd_ptr, uint32_t message, size_t wparam, intptr_t lparam, int
         }
         break;
     case WM_RBUTTONDOWN:
-        if (s.menu.confirm) revert(s);
-        else close(s);
+        close(s);
         redraw = true;
         break;
     case WM_MOUSEWHEEL:
-        if (!s.menu.confirm && !items.empty()) {
+        if (!items.empty()) {
             const int16_t delta = int16_t((wparam >> 16) & 0xFFFF);
             c = step(items, settle(items, c), delta > 0 ? -1 : 1);
             keep_in_view(s, items);

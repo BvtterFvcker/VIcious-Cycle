@@ -22,9 +22,6 @@ struct ReadbackSpan {
     Com<ID3D12Resource> buffer;
     // The range copied, as offsets in the object.
     size_t from = 0, to = 0;
-    // VICIOUS_READBACK_LOCK on: the declared ranges inside it, as offsets in
-    // the object, sorted and joined (empty otherwise).
-    std::vector<std::pair<size_t, size_t>> ranges;
     std::optional<Verify> verify;
 };
 
@@ -35,7 +32,6 @@ struct ReadbackBack {
     ShadowRef shadow;
     Com<ID3D12Resource> buffer;
     size_t from = 0, to = 0;
-    std::vector<std::pair<size_t, size_t>> ranges;
     // The frame it was sent in.
     uint64_t frame = 0;
     std::optional<Verify> verify;

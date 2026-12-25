@@ -4,7 +4,6 @@
 #include <windows.h>
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -22,10 +21,16 @@
 #include "bridge/gpupresent.h"
 #include "bridge/gpustall.h"
 #include "bridge/tracy.h"
+#include "vicious_version.h"
 #include "core/log.h"
+#include "core/paths.h"
+#include "core/text.h"
 #include "hle/common.h"
 #include "vicious_blake3_names.h"
 #include "blake3.h"
+
+// cpp\app\allocator.cpp (in the exe itself).
+extern "C" void vicious_allocator_start();
 
 namespace vicious::app {
 
@@ -34,8 +39,12 @@ namespace {
 using image::fail;
 using image::utf8;
 
-// The workspace version the start line has always named.
-constexpr std::string_view VERSION = "0.1.0";
+// The name the log starts with; a full release's has its number.
+#ifdef VICIOUS_RELEASE
+constexpr std::string_view NAME = "VIcious " VICIOUS_RELEASE;
+#else
+constexpr std::string_view NAME = "VIcious";
+#endif
 
 std::string fmt(const char* format, ...) {
     char out[1024];
@@ -46,16 +55,8 @@ std::string fmt(const char* format, ...) {
     return out;
 }
 
-std::wstring wide(std::string_view s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-    std::wstring out(size_t(n > 0 ? n : 0), L'\0');
-    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), out.data(), n);
-    return out;
-}
-
 std::optional<std::string> env_var(const std::string& name) {
-    const std::wstring w = wide(name);
+    const std::wstring w = core::utf16(name);
     const DWORD n = GetEnvironmentVariableW(w.c_str(), nullptr, 0);
     if (n == 0) return std::nullopt;
     std::wstring value(n, L'\0');
@@ -64,69 +65,18 @@ std::optional<std::string> env_var(const std::string& name) {
     return utf8(fs::path(value));
 }
 
-std::string trimmed_lower(std::string_view s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
-    return image::lower(s);
-}
-
-std::string trimmed(std::string_view s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
-    return std::string(s);
-}
-
 // ---- the switch defaults: on for run and prepare, before the log starts ----
 
 // Switches on by default (VICIOUS_ added), each as a run measured it. A
 // switch set by hand stays as set; VICIOUS_DEFAULTS=off applies none.
 constexpr std::pair<std::string_view, std::string_view> DEFAULTS[] = {
-#ifdef VICIOUS_DIAGNOSTICS
-    {"COPY_SLABS", "verify"},
-#else
-    {"COPY_SLABS", "1"},  // the same without the sampled check of its pieces
-#endif
     {"HEAP_AHEAD", "1"},
-    {"BUFFER_AHEAD", "1"},
-    {"ONE_MAKER", "1"},
-    {"VIEW_SHAPES", "1"},
-    {"VIEW_FINISH_GUARD", "1"},
-    {"RECSET_GUARD", "1"},
 #ifdef VICIOUS_DIAGNOSTICS
     {"STALL_STACKS", "report"},  // stops threads for a look at long frames
 #endif
-    {"KEEP_DRAWN", "1"},
-    {"BULK_CORES", "after_warm"},
-    {"CARD_WAIT", "1"},
-    {"HOOK_CATCH", "1"},
-    {"FEED_ON_STALL", "1"},
-    {"PRESENT_SIZE", "output"},
-    {"SEND_AS_PREPARED", "1"},
-    {"FIRST_DRAW", "verify"},
-    {"RECORD_SIDE", "1"},
-    {"RECORD_SIDE_PARTS", "reserve"},
-    {"RECORD_SIDE_POOLS", "wide"},
     {"PATCH_CLZERO", "1"},
     {"PATCH_WAITS", "1"},
-    {"INTERP_HIGH_HALF", "1"},
-    {"MESH_EXACT", "1"},
-    {"AUDIO_PRIORITY", "1"},
-    {"AUDIO_BUFFER_MS", "1"},
-    {"XMA_HOLD_MS", "1"},
-    {"XMA_REFILL", "1"},
-    {"READBACK_LOCK", "1"},
-    {"FAST_HEAP_TABLES", "1"},
-    {"VIEW_STRIPES", "1"},
-    {"OPT_VIEW_MIRROR", "1"},
-    {"OPT_RELEASE_HELD", "1"},
-    {"TEX_MAKE", "ahead"},
-    {"TEX_RECYCLE_MB", "0"},
-};
-// Switches whose code reads them as on when set at all: a 0 or off set by
-// hand is unset, so that it means off.
-constexpr std::string_view QUIET_OFF[] = {
-    "VIEW_FINISH_GUARD", "KEEP_DRAWN", "BULK_CORES",        "CARD_WAIT",     "PRESENT_SIZE",     "SEND_AS_PREPARED",
-    "FIRST_DRAW",        "RECORD_SIDE", "RECORD_SIDE_POOLS", "READBACK_LOCK", "FAST_HEAP_TABLES",
+    {"PATCH_FIELDS", "1"},
 };
 
 std::string joined(const std::vector<std::string>& names) {
@@ -138,7 +88,7 @@ std::string joined(const std::vector<std::string>& names) {
 
 void set_env(const std::string& name, const std::string& value) {
     // The C runtime's copy and the process's both.
-    _wputenv_s(wide(name).c_str(), wide(value).c_str());
+    _wputenv_s(core::utf16(name).c_str(), core::utf16(value).c_str());
 }
 
 // The defaults' line, said once the log is up; nothing for other commands.
@@ -149,8 +99,8 @@ std::optional<std::string> apply_defaults(const std::vector<std::string>& args) 
     if (command == args.end() || (*command != "run" && *command != "prepare" && *command != "shader-pack"))
         return std::nullopt;
     const auto setting = env_var("VICIOUS_DEFAULTS");
-    const bool off = setting && (trimmed_lower(*setting) == "off" || trimmed_lower(*setting) == "0");
-    std::vector<std::string> defaulted, kept, cleared;
+    const bool off = setting && (core::trimmed_lower(*setting) == "off" || core::trimmed_lower(*setting) == "0");
+    std::vector<std::string> defaulted, kept;
     for (const auto& [name, value] : DEFAULTS) {
         const std::string var = "VICIOUS_" + std::string(name);
         const auto now = env_var(var);
@@ -160,14 +110,7 @@ std::optional<std::string> apply_defaults(const std::vector<std::string>& args) 
             defaulted.push_back(std::string(name) + "=" + std::string(value));
             continue;
         }
-        const std::string low = trimmed_lower(*now);
-        const bool quiet = std::find(std::begin(QUIET_OFF), std::end(QUIET_OFF), name) != std::end(QUIET_OFF);
-        if (!off && quiet && (low == "0" || low == "off")) {
-            set_env(var, "");
-            cleared.push_back(std::string(name) + "=" + *now);
-        } else {
-            kept.push_back(std::string(name) + "=" + *now);
-        }
+        kept.push_back(std::string(name) + "=" + *now);
     }
     const std::string count = std::to_string(std::size(DEFAULTS));
     if (off) {
@@ -175,10 +118,9 @@ std::optional<std::string> apply_defaults(const std::vector<std::string>& args) 
                "of the " +
                count + " default names, set by the user: " + joined(kept);
     }
-    return "defaults (VICIOUS_DEFAULTS=" + (setting ? trimmed(*setting) : std::string("unset")) + "): defaulted " +
+    return "defaults (VICIOUS_DEFAULTS=" + (setting ? core::trimmed(*setting) : std::string("unset")) + "): defaulted " +
            std::to_string(defaulted.size()) + " of " + count + ": " + joined(defaulted) +
-           "; left as the user set them: " + joined(kept) +
-           (cleared.empty() ? std::string() : "; set to 0/off by the user (unset, off): " + joined(cleared));
+           "; left as the user set them: " + joined(kept);
 }
 
 // ---- the start line ----
@@ -217,7 +159,7 @@ void say_start(const std::vector<std::string>& args) {
     }
     switches += "]";
     hle::log(hle::Level::Info, "app_main",
-             "start: VIcious build version=\"" + std::string(VERSION) + "\" args=" + list + " switches=" + switches);
+             "start: " + std::string(NAME) + " args=" + list + " switches=" + switches);
 }
 
 void tracy_start() {
@@ -238,7 +180,7 @@ void tracy_start() {
 #endif
 }
 
-// ---- inspect and lib-exports ----
+// ---- inspect ----
 
 std::string blake3_hex(const std::vector<uint8_t>& data) {
     blake3_hasher h;
@@ -317,21 +259,6 @@ void inspect(const fs::path& file, bool list_imports, bool list_exports) {
     }
 }
 
-void lib_exports(const fs::path& lib, bool list) {
-    const std::vector<uint8_t> data = image::read_file(lib);
-    const image::Library parsed = image::with_context("parsing " + utf8(lib), [&] { return image::parse_library(data); });
-    std::map<std::string, std::vector<std::string>> by_dll;
-    for (const image::LibImport& i : parsed.imports) by_dll[image::lower(i.dll)].push_back(i.symbol.text());
-    say(std::to_string(parsed.imports.size()) + " exports from " + std::to_string(by_dll.size()) + " DLLs (" +
-        std::to_string(parsed.other_members) + " other members)");
-    for (const auto& [dll, names] : by_dll) {
-        say(fmt("%-60s %5zu", dll.c_str(), names.size()));
-        if (list) {
-            for (const std::string& n : names) say("    " + n);
-        }
-    }
-}
-
 // ---- census ----
 
 bool looks_like_pe(const fs::path& path) {
@@ -386,7 +313,7 @@ void census(std::vector<fs::path> given, bool strict, bool list_missing) {
             ++images;
             for (const auto* list : {&info.imports, &info.delay_imports}) {
                 for (const image::ImportModule& m : *list) {
-                    const std::string key = image::lower(m.dll);
+                    const std::string key = core::lower(m.dll);
                     DllStats& stats = dlls[key];
                     stats.images.insert(path);
                     for (const image::ImportEntry& e : m.entries) {
@@ -431,6 +358,11 @@ void census(std::vector<fs::path> given, bool strict, bool list_missing) {
 // folder, whose files hold the shaders it names.
 void prepare(const std::optional<fs::path>& list, const std::optional<fs::path>& game) {
     const auto began = std::chrono::steady_clock::now();
+    // From the start here, as no title's image is placed: the translator asks
+    // for memory from every worker at once, and on the C runtime's one heap
+    // they wait for its lock most of the time (5 of 32 processors at work).
+    vicious_allocator_start();
+    hle::log(hle::Level::Info, "app_prepare", "prepare: the allocator with a heap of its own for each thread");
     const Config cfg = Config::load();
     const fs::path shaders = cfg.cache_subdir("shaders");
     const fs::path pipelines = cfg.cache_subdir("pipelines");
@@ -440,7 +372,7 @@ void prepare(const std::optional<fs::path>& list, const std::optional<fs::path>&
         std::fflush(stdout);
         vicious_gpu_pipeline_fill_lists(list->c_str(), game->c_str());
     }
-    uint64_t counts[2] = {};
+    uint64_t counts[4] = {};
     vicious_gpu_pipeline_prepare(
         [](void*, uint64_t made, uint64_t of) {
             const uint64_t percent = of == 0 ? 100 : made * 100 / of;
@@ -453,9 +385,13 @@ void prepare(const std::optional<fs::path>& list, const std::optional<fs::path>&
     say("");
     say(fmt("Prepare: done, %llu pipelines of %llu listed creations in %.1f s", static_cast<unsigned long long>(counts[1]),
             static_cast<unsigned long long>(counts[0]), s));
-    hle::log(hle::Level::Info, "app_prepare",
-             "prepare: every listed pipeline is made listed=" + std::to_string(counts[0]) +
-                 " made=" + std::to_string(counts[1]) + fmt(" s=%.1f", s));
+    if (counts[2] != 0)
+        say(fmt("Prepare: %llu of them could not be made, and what they draw is left out; prepare.log names them",
+                static_cast<unsigned long long>(counts[2])));
+    hle::log(counts[2] != 0 ? hle::Level::Warn : hle::Level::Info, "app_prepare",
+             "prepare: every listed pipeline is gone through listed=" + std::to_string(counts[0]) +
+                 " gone_through=" + std::to_string(counts[1]) + " not_made=" + std::to_string(counts[2]) +
+                 " no_quad_mask_variant=" + std::to_string(counts[3]) + fmt(" s=%.1f", s));
     // Everything Prepare keeps is written by now (the blobs drained, the
     // index, the sweep). The end-of-run lines, the log flushed, and the
     // process ends here with code 0: the C runtime's teardown would free its
@@ -486,7 +422,7 @@ void show_config() {
     all.push_back(cfg.cache_dir);
     all.push_back(cfg.data_dir);
     for (const fs::path& p : all) {
-        if (const auto why = inside_repo(p)) say("POLICY VIOLATION: " + *why);
+        if (const std::string why = core::refused(p); !why.empty()) say("POLICY VIOLATION: " + why);
     }
 }
 
@@ -502,7 +438,6 @@ constexpr const char* HELP =
     "Commands:\n"
     "  inspect      Print what a PE file holds: headers, sections, imports, exports\n"
     "  census       Count the imports of every PE under the paths, by where they would come from\n"
-    "  lib-exports  List the exports an import library declares, by DLL\n"
     "  prepare      Make every listed pipeline before a run (the launcher's step)\n"
     "  shader-pack  Pack a cache's translated shaders into one file (a package's shaders.pack)\n"
     "  run          Prepare, map, bind and start the title\n"
@@ -571,7 +506,7 @@ int command(const std::vector<std::string>& args) {
         return 0;
     }
     if (cmd == "-V" || cmd == "--version") {
-        say("vicious " + std::string(VERSION));
+        say(std::string(NAME));
         return 0;
     }
     auto one = [&](const Args& a, const char* what) -> fs::path {
@@ -586,9 +521,6 @@ int command(const std::vector<std::string>& args) {
         std::vector<fs::path> paths;
         for (const std::string& p : a.positional) paths.push_back(image::path_of(p));
         census(std::move(paths), a.flags.count("strict") != 0, a.flags.count("missing") != 0);
-    } else if (cmd == "lib-exports") {
-        const Args a = parse_args(args, 2, {"list"}, {});
-        lib_exports(one(a, "LIB"), a.flags.count("list") != 0);
     } else if (cmd == "prepare") {
         const Args a = parse_args(args, 2, {}, {"pipeline-list", "game"});
         if (!a.positional.empty()) throw Usage("unexpected argument '" + a.positional[0] + "' found");
@@ -623,16 +555,27 @@ int command(const std::vector<std::string>& args) {
             else
                 throw Usage("invalid value '" + it->second + "' for '--unimplemented' [possible values: trap, zero]");
         }
-        if (const auto it = a.values.find("console"); it != a.values.end()) {
-            if (it->second == "series-x")
+        // Without --console or --stream-budget: VICIOUS_CONSOLE (series-x,
+        // series-s) and VICIOUS_STREAM_BUDGET (MB), which the launcher sets
+        // with them; a run started by a benchmark harness takes both from the
+        // launcher's last run of this build (launch\last-env-<build>.txt).
+        std::optional<std::string> console;
+        if (const auto it = a.values.find("console"); it != a.values.end())
+            console = it->second;
+        else if (const auto v = env_var("VICIOUS_CONSOLE"); v && !core::trimmed(*v).empty())
+            console = core::trimmed_lower(*v);
+        if (console) {
+            if (*console == "series-x")
                 r.series_s = false;
-            else if (it->second == "series-s")
+            else if (*console == "series-s")
                 r.series_s = true;
             else
-                throw Usage("invalid value '" + it->second + "' for '--console' [possible values: series-x, series-s]");
+                throw Usage("invalid value '" + *console + "' for '--console' [possible values: series-x, series-s]");
         }
         if (const auto it = a.values.find("stream-budget"); it != a.values.end())
             r.stream_budget = number("stream-budget", it->second);
+        else if (const auto v = env_var("VICIOUS_STREAM_BUDGET"); v && !core::trimmed(*v).empty())
+            r.stream_budget = number("stream-budget", core::trimmed(*v));
         if (const auto it = a.values.find("card-budget"); it != a.values.end())
             r.card_budget = number("card-budget", it->second);
         r.title_args = a.last;

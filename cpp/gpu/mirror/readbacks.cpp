@@ -34,6 +34,7 @@
 #include <deque>
 #include <map>
 #include <shared_mutex>
+#include <thread>
 
 #pragma comment(lib, "bcrypt.lib")
 
@@ -49,9 +50,9 @@ struct Readback {
     bool coherent = false;
     // False once released: copies in the air are not written.
     std::atomic<bool> alive{true};
-    // VICIOUS_READBACK_LOCK=1: held by a landing from its alive check to the
+    // Held by a landing from its alive check to the
     // end of its write, and by the release while it clears alive, so a
-    // release cannot fall between the two (lock_mode).
+    // release cannot fall between the two.
     std::mutex land_lock;
     // Its copy on the card, once made (the check's compares): its destructor
     // clears it under copy_lock (readbacks_copy_gone).
@@ -154,7 +155,11 @@ constexpr size_t VERIFY_COPIES = 37;
 constexpr size_t VERIFY_EQUAL = 38;
 constexpr size_t VERIFY_DIFFERENT = 39;
 constexpr size_t VERIFY_SKIPPED = 40;
-constexpr size_t N = 41;
+// Uploads: a read made again for a landing
+// meanwhile; every try met one, so the last read went up as it was.
+constexpr size_t UPLOAD_RETRIED = 41;
+constexpr size_t UPLOAD_UNSETTLED = 42;
+constexpr size_t N = 43;
 
 std::atomic<uint64_t> ever_[N];
 
@@ -188,114 +193,11 @@ std::optional<Hash> title_hash(const Readback& rb) {
     return hash_bytes(scratch.data(), rb.len);
 }
 
-// ---- VICIOUS_READBACK_LOCK (the readback landing with an alive mutex held
-// across it, and sorted joined ranges per object)
-
-// What VICIOUS_READBACK_LOCK asks for:
-// - unset / 0: today's landing (an alive flag read, then the write of the
-//   whole span from the lowest to the highest declared byte).
-// - report: nothing changes; the declared ranges are kept beside the span and
-//   counted: bytes the span writes outside them (and of those, bytes where
-//   the card's copy differs from title memory at the landing), and landings
-//   whose object was released while the landing wrote (the race).
-// - 1: as report, and the landing holds the object's lock from its alive
-//   check to the end of its write; the release takes the same lock.
-// - 1,ranges (or ranges): as 1, and only the declared ranges are copied back
-//   and written.
-enum class LockMode { Off, Report, Lock, LockRanges };
-
-const char* lock_mode_name(LockMode m) {
-    switch (m) {
-    case LockMode::Off: return "Off";
-    case LockMode::Report: return "Report";
-    case LockMode::Lock: return "Lock";
-    case LockMode::LockRanges: return "LockRanges";
-    }
-    return "?";
-}
-
-LockMode lock_mode() {
-    static const LockMode mode = [] {
-        LockMode m = LockMode::Off;
-        if (env_set("VICIOUS_READBACK_LOCK")) {
-            std::string raw = env("VICIOUS_READBACK_LOCK");
-            size_t a = raw.find_first_not_of(" \t\r\n"), b = raw.find_last_not_of(" \t\r\n");
-            std::string v = a == std::string::npos ? std::string() : raw.substr(a, b - a + 1);
-            std::erase(v, ' ');
-            if (v.empty() || v == "0") m = LockMode::Off;
-            else if (v == "report") m = LockMode::Report;
-            else if (v == "1") m = LockMode::Lock;
-            else if (v == "1,ranges" || v == "ranges") m = LockMode::LockRanges;
-            else
-                logf(Level::Warn, TARGET,
-                     "readback lock: VICIOUS_READBACK_LOCK={} is none of report, 1 and 1,ranges; off", v);
-        }
-        if (m != LockMode::Off)
-            logf(Level::Info, TARGET,
-                 "readback lock (VICIOUS_READBACK_LOCK): {}; a line every 20 s while landings happen mode={}",
-                 m == LockMode::Report ? "report: declared ranges kept and counted, nothing changes"
-                 : m == LockMode::Lock ? "a landing holds its object's lock across the alive check and the write"
-                                       : "the lock, and only the declared ranges are copied back and written",
-                 lock_mode_name(m));
-        return m;
-    }();
-    return mode;
-}
-
-bool locking() { return lock_mode() == LockMode::Lock || lock_mode() == LockMode::LockRanges; }
-
-// The lock's counts since the start: landings judged; landings that found the
-// object released once they held the lock (races avoided); landings whose
-// object was released while they wrote (report: races that happened; must be
-// zero under 1); bytes the whole span wrote (or, under ranges, would have
-// written) outside the declared ranges; of them, bytes where the card's copy
-// differed from title memory at the landing (not judged under ranges);
-// landings with such bytes; landings by ranges and the ranges they wrote.
-std::atomic<uint64_t> lock_counts_[8];
-constexpr size_t L_JUDGED = 0;
-constexpr size_t L_RACE_AVOIDED = 1;
-constexpr size_t L_RELEASED_WHILE_WRITING = 2;
-constexpr size_t L_GAP_BYTES = 3;
-constexpr size_t L_GAP_DIFFERING = 4;
-constexpr size_t L_GAP_LANDINGS = 5;
-constexpr size_t L_RANGED = 6;
-constexpr size_t L_RANGES = 7;
-
-// The lock's line, every 20 s from a landing.
-void lock_line() {
-    static std::mutex last_lock;
-    static std::optional<std::chrono::steady_clock::time_point> last;
-    {
-        std::lock_guard g(last_lock);
-        auto now = std::chrono::steady_clock::now();
-        if (!last) {
-            last = now;
-            return;
-        }
-        if (now - *last < std::chrono::seconds(20)) return;
-        last = now;
-    }
-    std::array<uint64_t, 8> c{};
-    for (size_t i = 0; i < 8; i++) c[i] = lock_counts_[i].load(RELAXED);
-    logf(Level::Info, TARGET,
-         "readback lock (VICIOUS_READBACK_LOCK) since the start: released_while_writing must be zero under 1; "
-         "of_them_card_differs_from_title > 0 means today's whole-span write changes title bytes nothing declared "
-         "mode={} landings_judged={} races_avoided_under_lock={} released_while_writing={} "
-         "span_bytes_outside_declared={} of_them_card_differs_from_title={} landings_with_such_bytes={} "
-         "ranged_landings={} ranges_written={}",
-         lock_mode_name(lock_mode()), c[L_JUDGED], c[L_RACE_AVOIDED], c[L_RELEASED_WHILE_WRITING], c[L_GAP_BYTES],
-         c[L_GAP_DIFFERING], c[L_GAP_LANDINGS], c[L_RANGED], c[L_RANGES]);
-}
-
-// Clears alive: under VICIOUS_READBACK_LOCK=1 with the landing lock held, so
-// it waits for a landing that is writing (and none starts writing after).
+// Clears alive with the landing lock held, so it waits for a landing that is
+// writing (and none starts writing after).
 void release_alive(Readback& rb) {
-    if (locking()) {
-        std::lock_guard landing(rb.land_lock);
-        rb.alive.store(false, RELAXED);
-    } else {
-        rb.alive.store(false, RELAXED);
-    }
+    std::lock_guard landing(rb.land_lock);
+    rb.alive.store(false, RELAXED);
 }
 
 // A read-back buffer of its size that no submission in the air uses, noted as
@@ -324,36 +226,6 @@ std::optional<uint64_t> oldest_in_air(Readback& rb) {
     std::lock_guard g(rb.in_air_lock);
     if (rb.in_air.empty()) return std::nullopt;
     return rb.in_air.front();
-}
-
-// VICIOUS_READBACK_LOCK: the bytes of the span [from, to) outside the
-// declared ranges (offsets in the object), and with card (the mapped
-// read-back buffer, the whole span copied) those where the card's bytes
-// differ from title memory now, which today's whole-span write changes.
-void gaps(const Readback& rb, size_t from, size_t to, const std::vector<std::pair<size_t, size_t>>& ranges,
-          const uint8_t* card) {
-    thread_local std::vector<uint8_t> title;
-    size_t outside = 0;
-    uint64_t differing = 0;
-    size_t at = from;
-    auto gap = [&](size_t x, size_t y) {
-        if (x >= y) return;
-        outside += y - x;
-        if (!card) return;
-        title.resize(y - x);
-        if (read_title(reinterpret_cast<const uint8_t*>(rb.start + x), title.data(), y - x))
-            for (size_t i = 0; i < y - x; i++) differing += card[x + i] != title[i] ? 1 : 0;
-    };
-    for (auto [x, y] : ranges) {
-        gap(at, std::min(std::max(x, at), to));
-        at = std::max(at, y);
-    }
-    gap(at, to);
-    if (outside > 0) {
-        lock_counts_[L_GAP_BYTES].fetch_add(outside, RELAXED);
-        lock_counts_[L_GAP_DIFFERING].fetch_add(differing, RELAXED);
-        lock_counts_[L_GAP_LANDINGS].fetch_add(1, RELAXED);
-    }
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -520,31 +392,6 @@ void readbacks_copy_gone(Readback& rb, Shadow* copy) {
     if (rb.copy == copy) rb.copy = nullptr;
 }
 
-// Whether lists keep each readback object's declared ranges beside the span
-// (the host list's note_readback).
-bool readbacks_ranges_kept() { return lock_mode() != LockMode::Off; }
-
-// Adds [from, to) to sorted, joined ranges (n of them; room for n + 1)
-// (overlapping and touching ranges joined), as the newer tree's
-// Writes::insert: their count after.
-size_t readbacks_insert_range(std::pair<size_t, size_t>* ranges, size_t n, size_t from, size_t to) {
-    if (from >= to) return n;
-    auto end_before = [&](size_t i) { return ranges[i].second < from; };
-    auto start_within = [&](size_t i) { return ranges[i].first <= to; };
-    size_t first = 0;
-    while (first < n && end_before(first)) first++;
-    size_t after = first;
-    while (after < n && start_within(after)) after++;
-    if (first == after) {
-        std::memmove(ranges + first + 1, ranges + first, (n - first) * sizeof *ranges);
-        ranges[first] = {from, to};
-        return n + 1;
-    }
-    ranges[first] = {std::min(from, ranges[first].first), std::max(to, ranges[after - 1].second)};
-    std::memmove(ranges + first + 1, ranges + after, (n - after) * sizeof *ranges);
-    return n - (after - first - 1);
-}
-
 // ---- the copies
 
 // The ranges of readback objects the lists of runs declared written (the host
@@ -558,13 +405,12 @@ std::vector<ReadbackSpan> readbacks_copies(const void* const* runs, size_t n_run
         ShadowRef shadow;
         std::shared_ptr<Readback> rb;
         size_t from, to;
-        std::vector<std::pair<size_t, size_t>> ranges;
     };
     std::vector<Gathered> spans;
     for (size_t r = 0; r < n_runs; r++) {
         vicious_gpu_hostlist_readback_writes(
             runs[r],
-            [](void* ctx, const void* raw, size_t a, size_t b, const size_t* declared, size_t n_declared) {
+            [](void* ctx, const void* raw, size_t a, size_t b) {
                 auto& spans = *static_cast<std::vector<Gathered>*>(ctx);
                 Shadow* shadow = static_cast<Shadow*>(const_cast<void*>(raw));
                 if (!shadow || !shadow->readback) return;
@@ -578,20 +424,7 @@ std::vector<ReadbackSpan> readbacks_copies(const void* const* runs, size_t n_run
                     it->from = std::min(it->from, from);
                     it->to = std::max(it->to, to);
                 } else {
-                    spans.push_back(Gathered{ShadowRef(shadow), rb, from, to, {}});
-                    it = std::prev(spans.end());
-                }
-                // VICIOUS_READBACK_LOCK: the declared ranges, as offsets in the
-                // object.
-                for (size_t i = 0; i < n_declared; i++) {
-                    size_t x0 = declared[2 * i], y0 = declared[2 * i + 1];
-                    size_t x = std::max(x0, rb->start) - rb->start;
-                    size_t ytop = std::min(y0, rb->start + rb->len);
-                    size_t y = ytop > rb->start ? ytop - rb->start : 0;
-                    it->ranges.reserve(it->ranges.size() + 1);
-                    size_t len = it->ranges.size();
-                    it->ranges.resize(len + 1);
-                    it->ranges.resize(readbacks_insert_range(it->ranges.data(), len, x, y));
+                    spans.push_back(Gathered{ShadowRef(shadow), rb, from, to});
                 }
             },
             &spans);
@@ -605,7 +438,7 @@ std::vector<ReadbackSpan> readbacks_copies(const void* const* runs, size_t n_run
             add(NO_BUFFER, 1);
             continue;
         }
-        out.push_back(ReadbackSpan{s.rb, std::move(s.shadow), std::move(buffer), s.from, s.to, std::move(s.ranges), {}});
+        out.push_back(ReadbackSpan{s.rb, std::move(s.shadow), std::move(buffer), s.from, s.to, {}});
     }
 #ifdef VICIOUS_DIAGNOSTICS
     if (verify_waiting_.exchange(false, RELAXED)) {
@@ -636,7 +469,7 @@ std::vector<ReadbackSpan> readbacks_copies(const void* const* runs, size_t n_run
                 add(VERIFY_SKIPPED, 1);
                 continue;
             }
-            out.push_back(ReadbackSpan{rb, std::move(shadow), std::move(buffer), 0, rb->len, {}, v});
+            out.push_back(ReadbackSpan{rb, std::move(shadow), std::move(buffer), 0, rb->len, v});
         }
     }
 #endif
@@ -652,19 +485,9 @@ void readbacks_record(ID3D12GraphicsCommandList* list, const std::vector<Readbac
     D3D12_RESOURCE_BARRIER uav{};
     uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     list->ResourceBarrier(1, &uav);
-    bool ranged = lock_mode() == LockMode::LockRanges;
     for (const ReadbackSpan& c : copies) {
         ID3D12Resource* card = c.shadow->buffer.get();
-        if (ranged && !c.ranges.empty()) {
-            // VICIOUS_READBACK_LOCK=1,ranges: only what the lists declared.
-            for (auto [from, to] : c.ranges) {
-                list->CopyBufferRegion(c.buffer.get(), from, card, from, to - from);
-                busacct_read_back(to - from);  // VICIOUS_BUS_ACCOUNT
-            }
-        } else {
-            list->CopyBufferRegion(c.buffer.get(), c.from, card, c.from, c.to - c.from);
-            busacct_read_back(c.to - c.from);  // VICIOUS_BUS_ACCOUNT
-        }
+        list->CopyBufferRegion(c.buffer.get(), c.from, card, c.from, c.to - c.from);
     }
 }
 
@@ -688,7 +511,7 @@ void readbacks_recorded(const void* last, std::vector<ReadbackSpan> copies, uint
             c.rb->in_air.push_back(frame);
         }
         backs.push_back(new ReadbackBack{std::move(c.rb), std::move(c.shadow), std::move(c.buffer), c.from, c.to,
-                                         std::move(c.ranges), frame, c.verify});
+                                         frame, c.verify});
     }
     // The host list owns them from here (dropped through
     // vicious_gpu_readbacks_back_drop, or landed).
@@ -716,23 +539,14 @@ void readbacks_land(std::vector<std::unique_ptr<ReadbackBack>> backs) {
         uint64_t waited = frame > back.frame ? frame - back.frame : 0;
         add(LATENCY_FRAMES, waited);
         fetch_max(ever_[LATENCY_MOST], waited);
+        // Held from the alive check to the end of the write; a release waits
+        // for it (release_alive).
+        std::lock_guard landing(rb.land_lock);
         if (!rb.alive.load(RELAXED)) {
             add(GONE, 1);
             continue;
         }
-        LockMode mode = lock_mode();
-        // VICIOUS_READBACK_LOCK=1: held from the alive check to the end of the
-        // write; a release waits for it (release_alive).
-        std::unique_lock<std::mutex> landing;
-        if (mode == LockMode::Lock || mode == LockMode::LockRanges) {
-            landing = std::unique_lock(rb.land_lock);
-            if (!rb.alive.load(RELAXED)) {
-                lock_counts_[L_RACE_AVOIDED].fetch_add(1, RELAXED);
-                add(GONE, 1);
-                continue;
-            }
-        }
-        size_t len = back.to - back.from;
+        const size_t len = back.to - back.from;
         void* mapped = nullptr;
         D3D12_RANGE read{back.from, back.to};
         // Our read-back buffer, written by the submission that has run; the
@@ -743,33 +557,9 @@ void readbacks_land(std::vector<std::unique_ptr<ReadbackBack>> backs) {
             continue;
         }
         const uint8_t* data = static_cast<const uint8_t*>(mapped);
-        bool ranged = mode == LockMode::LockRanges && !back.ranges.empty();
-        if (mode != LockMode::Off) {
-            lock_counts_[L_JUDGED].fetch_add(1, RELAXED);
-            if (!back.ranges.empty()) gaps(rb, back.from, back.to, back.ranges, ranged ? nullptr : data);
-        }
         rb.seq.fetch_add(1, RELAXED);
-        if (ranged) {
-            len = 0;
-            for (auto [from, to] : back.ranges) {
-                size_t at = rb.start + from;
-                titlewatch_note(TitleSite::ReadbackRanged, at, to - from);
-                // A declared range inside the mapped span, copied by the card.
-                watch_our_write(at, to - from,
-                                [&] { write_mapped(reinterpret_cast<uint8_t*>(at), data + from, to - from); });
-                len += to - from;
-            }
-            lock_counts_[L_RANGED].fetch_add(1, RELAXED);
-            lock_counts_[L_RANGES].fetch_add(back.ranges.size(), RELAXED);
-        } else {
-            size_t at = rb.start + back.from;
-            titlewatch_note(TitleSite::ReadbackLanding, at, len);
-            watch_our_write(at, len, [&] { write_mapped(reinterpret_cast<uint8_t*>(at), data + back.from, len); });
-        }
-        if (mode != LockMode::Off && !rb.alive.load(RELAXED))
-            // Released while this landing wrote: a write over memory the title
-            // had handed back (must be zero under 1).
-            lock_counts_[L_RELEASED_WHILE_WRITING].fetch_add(1, RELAXED);
+        const size_t at = rb.start + back.from;
+        watch_our_write(at, len, [&] { write_mapped(reinterpret_cast<uint8_t*>(at), data + back.from, len); });
         D3D12_RANGE none{0, 0};
         back.buffer->Unmap(0, &none);
         // The whole object as the layer leaves it: what a lock's close and the
@@ -785,7 +575,35 @@ void readbacks_land(std::vector<std::unique_ptr<ReadbackBack>> backs) {
         add(LANDED, 1);
         add(LANDED_BYTES, len);
     }
-    if (lock_mode() != LockMode::Off) lock_line();
+}
+
+// An upload of a readback object reads title memory and publishes its hash as one snapshot under the
+// landings' sequence: a landing meanwhile (the sequence odd, or moved) makes
+// the read again, up to 8 tries, so bytes from before the landing do not go
+// up over it and their hash is not left for the next close to take for a
+// CPU write. Past the tries the last read goes up as it is; the next close
+// then sees title memory differ and sends it again.
+void readbacks_snapshot_up(Readback& rb, uint8_t* out, size_t len, const std::function<void(uint8_t*)>& read) {
+    constexpr int TRIES = 8;
+    for (int i = 0; i < TRIES; i++) {
+        const uint64_t seq = rb.seq.load(std::memory_order_acquire);
+        if (seq % 2 == 0) {
+            read(out);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const std::optional<Hash> h = hash_bytes(out, len);
+            std::lock_guard g(rb.hash_lock);
+            if (rb.seq.load(std::memory_order_acquire) == seq) {
+                rb.hash = h;
+                rb.seq.fetch_add(2, std::memory_order_release);
+                return;
+            }
+        }
+        add(UPLOAD_RETRIED, 1);
+        std::this_thread::yield();
+    }
+    add(UPLOAD_UNSETTLED, 1);
+    read(out);
+    readbacks_sent_up(rb, out, len);
 }
 
 // bytes, the object's title memory, went up to its card copy (shadow's
@@ -929,13 +747,14 @@ void readbacks_report(double frames) {
          "GPU never wrote it) {:.2f}; locks that may write {:.2f} (since the start {}); at a lock's close {:.2f}: "
          "title memory as the layer left it {:.2f}, a CPU write found and the object sent up whole {:.2f} ({:.3f} MB; "
          "of them with a copy in the air {:.2f}, before its card copy was made {:.2f}), not judged {:.2f}; the read "
-         "waits for no copy (0 ms); since the start {} read locks, {} with a copy in the air, {} CPU writes found",
+         "waits for no copy (0 ms); since the start {} read locks, {} with a copy in the air, {} CPU writes found; "
+         "uploads read again for a landing meanwhile {}, sent unsettled {}",
          per(READ_CURRENT) + per(READ_IN_AIR) + per(READ_IN_AIR + 1) + per(READ_IN_AIR + 2) + per(READ_NOTHING) +
              per(READ_NEVER),
          per(READ_CURRENT), per(READ_IN_AIR), per(READ_IN_AIR + 1), per(READ_IN_AIR + 2), per(READ_NOTHING),
          per(READ_NEVER), per(WRITE_LOCKS), ever[WRITE_LOCKS], per(CLOSES), per(CLOSE_UNCHANGED), per(CPU_WRITES),
          mb(CPU_WRITE_BYTES), per(CPU_WRITES_IN_AIR), per(CPU_WRITES_NO_COPY), per(CLOSE_NOT_JUDGED), reads_ever,
-         in_air_ever, ever[CPU_WRITES]);
+         in_air_ever, ever[CPU_WRITES], ever[UPLOAD_RETRIED], ever[UPLOAD_UNSETTLED]);
     for (const auto& [key, g] : groups) {
         auto [coherent, len] = key;
         logf(Level::Debug, TARGET,

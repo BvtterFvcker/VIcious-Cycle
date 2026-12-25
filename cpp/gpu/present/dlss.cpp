@@ -72,6 +72,7 @@
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
 #include "bridge/gpuresource.h"
+#include "core/text.h"
 #include "bridge/gputitlelist.h"
 #include "gpu/common.h"
 #include "gpu/host/frametiming.h"
@@ -329,38 +330,9 @@ std::pair<int32_t, int32_t> render_size(int32_t width, int32_t height) {
     return {side(width), side(height)};
 }
 
-// Whether DLSS is told the render size without the grid's padding past the
-// output's aspect (dlss::crop_grid_padding): on unless
-// VICIOUS_DLSS_CROP_PADDING=0.
-bool crop_padding() {
-    static const bool on = [] {
-        std::string v = vicious::gpu::env("VICIOUS_DLSS_CROP_PADDING");
-        std::string_view t = v;
-        while (!t.empty() && std::strchr(" \t\r\n\v\f", t.front())) t.remove_prefix(1);
-        while (!t.empty() && std::strchr(" \t\r\n\v\f", t.back())) t.remove_suffix(1);
-        return t != "0";
-    }();
-    return on;
-}
-
 // ---- loading NGX
 
-// A UTF-16 string, terminated.
-std::wstring wide(std::string_view s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-    std::wstring out(size_t(n > 0 ? n : 0), L'\0');
-    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), out.data(), n);
-    return out;
-}
-
-std::string narrow(const wchar_t* w, size_t n) {
-    if (n == 0) return {};
-    const int len = WideCharToMultiByte(CP_UTF8, 0, w, int(n), nullptr, 0, nullptr, nullptr);
-    std::string out(size_t(len > 0 ? len : 0), '\0');
-    if (len > 0) WideCharToMultiByte(CP_UTF8, 0, w, int(n), out.data(), len, nullptr, nullptr);
-    return out;
-}
+using core::utf16;
 
 // A text value under HKEY_LOCAL_MACHINE.
 std::optional<std::string> registry_text(const wchar_t* key, const wchar_t* value) {
@@ -370,7 +342,7 @@ std::optional<std::string> registry_text(const wchar_t* key, const wchar_t* valu
     const LSTATUS status = RegGetValueW(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_SZ, nullptr, buffer.data(), &bytes);
     if (status != 0) return std::nullopt;
     const size_t len = size_t(std::find(buffer.begin(), buffer.end(), L'\0') - buffer.begin());
-    return narrow(buffer.data(), len);
+    return core::utf8({buffer.data(), len});
 }
 
 // The folders the registry names for NGX's core, in the order NVIDIA's own
@@ -407,7 +379,7 @@ std::optional<Loaded> load_core(std::string& error) {
     paths.emplace_back("nvngx.dll");
     std::string tried;
     for (const std::string& path : paths) {
-        const std::wstring w = wide(path);
+        const std::wstring w = utf16(path);
         // A terminated path.
         if (HMODULE module = LoadLibraryW(w.c_str())) return Loaded{module, path};
         if (!tried.empty()) tried += ", ";
@@ -552,8 +524,8 @@ bool prepare(std::string& out) {
     const std::string& neural = neural_folder();
     if (model || !neural.empty()) {
         auto** list = new const wchar_t* [2] {};
-        if (model) list[path_count++] = (new std::wstring(wide(*model)))->c_str();
-        if (!neural.empty()) list[path_count++] = (new std::wstring(wide(neural)))->c_str();
+        if (model) list[path_count++] = (new std::wstring(utf16(*model)))->c_str();
+        if (!neural.empty()) list[path_count++] = (new std::wstring(utf16(neural)))->c_str();
         paths = list;
     }
     const bool log = vicious::gpu::env("VICIOUS_DLSS_LOG") == "1";
@@ -598,13 +570,11 @@ bool prepare(std::string& out) {
         return false;
     }
     const uint32_t p = preset();
-    const bool negate_jitter = vicious::gpu::env("VICIOUS_DLSS_JITTER") == "negate";
-    const Ngx* made = new Ngx{allocate, destroy, create, evaluate, release, *layout, p, negate_jitter};
+    const Ngx* made = new Ngx{allocate, destroy, create, evaluate, release, *layout, p};
     const Ngx* none = nullptr;
     if (!NGX.compare_exchange_strong(none, made, std::memory_order_acq_rel)) delete made;
-    out = std::format("NGX core {}, model folder {}, preset {}, parameter maps with {}{}", core,
-                      model ? *model : "none (the program's own)", preset_name(p), layout->name,
-                      negate_jitter ? ", jitter negated (VICIOUS_DLSS_JITTER=negate)" : "");
+    out = std::format("NGX core {}, model folder {}, preset {}, parameter maps with {}", core,
+                      model ? *model : "none (the program's own)", preset_name(p), layout->name);
     return true;
 }
 
@@ -629,12 +599,12 @@ std::atomic<uint64_t> NO_EXPOSURE{0};
 std::atomic<uint64_t> NOT_FINITE{0};
 std::atomic<uint64_t> QUERIES[4] = {};
 std::atomic<uint64_t> FRESH{0};
+#ifdef VICIOUS_DIAGNOSTICS
 // The last dispatch's render and output size.
 std::atomic<uint32_t> SIZES[4] = {};
 // The jitter passed since the last report: x and y, least and most.
 std::mutex JITTER_LOCK;
 std::optional<std::array<float, 4>> JITTER;
-#ifdef VICIOUS_DIAGNOSTICS
 // Diagnostics: the pre-exposure passed since the last report, least and
 // most, and how many were not finite.
 struct PreExposure {
@@ -666,6 +636,10 @@ struct Feature {
     ~Feature() {
         const Ngx* n = ngx();
         if (!n) return;
+        // On a lost card its driver half is gone: asked to clean up it can fail
+        // a second time and hide the first.
+        auto* device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
+        if (device && FAILED(device->GetDeviceRemovedReason())) return;
         std::lock_guard held(LOCK);
         // A handle and a map from the core, used by nothing that is still to
         // run (every list that evaluated it held a share).
@@ -838,6 +812,39 @@ void video_memory(std::string_view when) {
         vicious_gpu_log_video_memory_at(reinterpret_cast<const uint8_t*>(when.data()), when.size());
 }
 
+// DLSS's own textures and buffers (its history and the network's weights),
+// made for it here instead of by it: at the rank of our picture targets, since
+// one evaluation reads all of them, and in the memory account. A network whose
+// weights lie in the PC's memory takes many times as long.
+std::atomic<uint64_t> OWN_MADE{0}, OWN_BYTES{0};
+
+void own_made(D3D12_RESOURCE_DESC* desc, int state, D3D12_HEAP_PROPERTIES* heap, ID3D12Resource** out) {
+    if (!out) return;
+    *out = nullptr;
+    auto* device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
+    if (!device || !desc || !heap) return;
+    ID3D12Resource* made = nullptr;
+    const uint64_t bytes = device->GetResourceAllocationInfo(0, 1, desc).SizeInBytes;
+    const HRESULT hr = vicious_gpu_card_asked(bytes, [&] {
+        return device->CreateCommittedResource(heap, D3D12_HEAP_FLAG_NONE, desc, D3D12_RESOURCE_STATES(state), nullptr,
+                                               IID_PPV_ARGS(&made));
+    });
+    if (FAILED(hr) || !made) {
+        once_failed("making memory of DLSS's own", uint32_t(hr));
+        return;
+    }
+    constexpr size_t POOL_PICTURES = 8;
+    vicious_gpu_hostmem_committed(POOL_PICTURES, heap, made);
+    if (heap->Type == D3D12_HEAP_TYPE_DEFAULT) vicious_gpu_card_rank(made, VICIOUS_GPU_CARD_DRAWN);
+    OWN_MADE.fetch_add(1, std::memory_order_relaxed);
+    OWN_BYTES.fetch_add(bytes, std::memory_order_relaxed);
+    *out = made;
+}
+
+void own_let_go(IUnknown* made) {
+    if (made) made->Release();
+}
+
 // Makes a feature on `list` for a render size up to `render` and an output
 // of `output` (null: not made). Under LOCK.
 std::shared_ptr<Feature> make_feature(const Ngx& n, const Context& ctx, void* list, std::array<uint32_t, 2> render,
@@ -872,13 +879,15 @@ std::shared_ptr<Feature> make_feature(const Ngx& n, const Context& ctx, void* li
                              "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
                              "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality"})
         map.set_u32(hint, n.preset);
+    map.set_pointer("ResourceAllocCallback", reinterpret_cast<void*>(&own_made));
+    map.set_pointer("ResourceReleaseCallback", reinterpret_cast<void*>(&own_let_go));
     void* handle = nullptr;
-    // (What the feature takes of the card is in no pool of the account: the
-    // system's figures around its making say it.)
     video_memory("right before the DLSS feature is made");
     // An open host list, a map of the core's and its out pointer.
     result = n.create(list, NGX_FEATURE_SUPER_SAMPLING, params, &handle);
     video_memory("right after the DLSS feature is made");
+    vicious::gpu::logf(Level::Info, TARGET, "DLSS: {} pieces of its own memory made so far, {} MB, ranked with our targets",
+                       OWN_MADE.load(std::memory_order_relaxed), OWN_BYTES.load(std::memory_order_relaxed) >> 20);
     if (!succeeded(result) || !handle) {
         // A map from `allocate`.
         n.destroy(params);
@@ -931,10 +940,12 @@ void* output(const On& on, const void* resource) {
     return slot ? *slot : nullptr;
 }
 
-// The title's masks as one for DLSS (dlssinputs.cpp); null without any. A
-// mask still in the layout its maker wrote it in is taken to the shaders' and
-// back around our read.
-void* masks_for(const On& on, const void* const (&masks)[2], const uint32_t (&states)[2], void* colour) {
+// The pictures DLSS reads, made ready (dlssinputs.cpp): the colour and the
+// motion vectors clean, the title's masks as one (null without any). A mask
+// still in the layout its maker wrote it in is taken to the shaders' and back
+// around our read.
+dlssinputs::Pictures pictures_for(const On& on, const void* const (&masks)[2], const uint32_t (&states)[2], void* colour,
+                                  void* vectors) {
     constexpr uint32_t STATE_COMMON = 1, STATE_UNORDERED = 2, STATE_READ = 4 | 8;
     constexpr uint32_t LAYOUT_UNORDERED_ACCESS = 3, ACCESS_SHADER_RESOURCE = 0x80;
     constexpr uint32_t FIRST[6] = {0, 1, 0, 1, 0, 1};
@@ -945,11 +956,10 @@ void* masks_for(const On& on, const void* const (&masks)[2], const uint32_t (&st
                                "DLSS: the title's masks (said once) reactive={} state={:#x} transparent={} state={:#x}",
                                masks[0] != nullptr, states[0], masks[1] != nullptr, states[1]);
     }
-    if (!dlssinputs::mask_on()) return nullptr;
     void* found[2] = {};
     D3D12_TEXTURE_BARRIER around[2][2]{};
     bool moved[2] = {};
-    for (size_t i = 0; i < 2; i++) {
+    for (size_t i = 0; i < 2 && dlssinputs::mask_on(); i++) {
         if (!masks[i] || (i == 1 && masks[1] == masks[0])) continue;
         const bool readable = (states[i] & (STATE_COMMON | STATE_READ)) != 0;
         if (!readable && states[i] != STATE_UNORDERED) continue;
@@ -960,7 +970,7 @@ void* masks_for(const On& on, const void* const (&masks)[2], const uint32_t (&st
         moved[i] = true;
         vicious_gpu_barriers_record_textures(on.parts.list, &around[i][0], 1);
     }
-    void* const made = dlssinputs::mask(on.host, colour, found[0], found[1]);
+    const dlssinputs::Pictures made = dlssinputs::ready(on.host, colour, vectors, found[0], found[1]);
     for (size_t i = 0; i < 2; i++)
         if (moved[i]) vicious_gpu_barriers_record_textures(on.parts.list, &around[i][1], 1);
     return made;
@@ -1078,8 +1088,9 @@ void record(Dispatch& d, const void* host, void* state) {
     // evaluation, or 1 s and more since the last good one.
     const uint64_t now = steady_ns();
     const uint64_t last_good = ctx.last_good.load(std::memory_order_relaxed);
-    const bool fresh = !d.reset && (ctx.missed.load(std::memory_order_relaxed) ||
-                                    (last_good != 0 && now - last_good > HISTORY_STALE_NS));
+    const bool fresh = !d.reset &&
+                       (ctx.missed.load(std::memory_order_relaxed) ||
+                        (last_good != 0 && now - last_good > HISTORY_STALE_NS));
     if (fresh) {
         FRESH.fetch_add(1, std::memory_order_relaxed);
         static std::atomic<bool> said{false};
@@ -1089,19 +1100,24 @@ void record(Dispatch& d, const void* host, void* state) {
                                "evaluation is over 1 s old (said once; counted) ms_since={}",
                                last_good == 0 ? std::string("none") : float_fixed(double(now - last_good) / 1e6, 1));
     }
-    void* const mask = masks_for(on, d.masks, d.mask_states, color);
-    color = dlssinputs::clean(on.host, color, dlssinputs::Kind::Colour);
-    vectors = dlssinputs::clean(on.host, vectors, dlssinputs::Kind::Vectors);
+    const dlssinputs::Pictures read = pictures_for(on, d.masks, d.mask_states, color, vectors);
+    color = read.colour;
+    vectors = read.vectors;
+    // With sharpening on DLSS writes the texture the sharpening reads; neural
+    // rendering works on the output itself.
+    const int32_t linear = (ctx.flags & FFX_HDR) != 0 ? 1 : 0;
+    void* const unsharpened =
+        neural_folder().empty() ? vicious_gpu_sharpen_take(host, out, d.upscale.data(), linear) : nullptr;
     const Map map{feature->params, d.n->layout};
     uint32_t result;
     {
         std::lock_guard held(LOCK);
         map.set_resource("Color", color);
-        map.set_resource("Output", out);
+        map.set_resource("Output", unsharpened ? unsharpened : out);
         map.set_resource("Depth", depth);
         map.set_resource("MotionVectors", vectors);
         map.set_resource("ExposureTexture", exposure);
-        map.set_resource("DLSS.Input.Bias.Current.Color.Mask", mask);
+        map.set_resource("DLSS.Input.Bias.Current.Color.Mask", read.mask);
         map.set_f32("Jitter.Offset.X", d.jitter[0]);
         map.set_f32("Jitter.Offset.Y", d.jitter[1]);
         map.set_f32("MV.Scale.X", d.scale[0] == 0.0f ? 1.0f : d.scale[0]);
@@ -1139,7 +1155,7 @@ void record(Dispatch& d, const void* host, void* state) {
         if (neural_record(*d.n, LOCK, host, raw, neural)) vicious_gpu_draw_after_foreign(state, &on.parts);
         // A live host list and the output's host texture, borrowed for the
         // call.
-        if (vicious_gpu_sharpen_record(host, out, (ctx.flags & FFX_HDR) != 0 ? 1 : 0) != 0)
+        if (vicious_gpu_sharpen_record(host, out, linear) != 0)
             // The sharpening left the list in a state of its own.
             vicious_gpu_draw_after_foreign(state, &on.parts);
         // The frame's depth, motion vectors and camera, for the frame
@@ -1164,6 +1180,7 @@ void record(Dispatch& d, const void* host, void* state) {
         given.vectors_at_output = (ctx.flags & FFX_DISPLAY_RESOLUTION_MV) != 0 ? 1 : 0;
         vicious_gpu_dlssfg_dispatched(host, &on.parts, d.title_list, &given);
     } else {
+        vicious_gpu_sharpen_back();
         ctx.missed.store(true, std::memory_order_relaxed);
         once_failed("evaluating", result);
     }
@@ -1221,8 +1238,6 @@ extern "C" void vicious_gpu_dlss_not_used(const uint8_t* why, size_t len) {
 
 extern "C" int32_t vicious_gpu_dlss_unused(void) { return NOT_USED.get() != nullptr ? 1 : 0; }
 
-extern "C" int32_t vicious_gpu_dlss_live(void) { return live() ? 1 : 0; }
-
 extern "C" void vicious_gpu_dlss_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx) {
     const std::string text = status();
     sink(ctx, reinterpret_cast<const uint8_t*>(text.data()), text.size());
@@ -1258,6 +1273,12 @@ extern "C" void vicious_gpu_dlss_resetting(void) {
     vicious_gpu_poolheap_reset_line();
     const uint64_t asked = asked_for();
     const uint64_t was = TAKEN.exchange(asked, std::memory_order_relaxed);
+    // The picture targets of another size are made next: where they may find
+    // no room, what stands unused goes first.
+    constexpr uint64_t TARGETS_ROOM = 512ull << 20;
+    if (vicious_gpu_figures f{}; was != asked && vicious_gpu_cardmem_figures(&f) != 0 &&
+                                 f.used + TARGETS_ROOM > vicious_gpu_cardmem_target(&f))
+        vicious_gpu_card_warned();
     if (was != asked)
         vicious::gpu::logf(Level::Info, TARGET,
                            "upscaler: what is asked (the settings, or dynamic resolution's hold) taken at the title's frame "
@@ -1299,15 +1320,8 @@ extern "C" void vicious_gpu_dlss_mode_picked(uint32_t picked, uint32_t answered)
 // largest render and output sizes: on a list of ours run on the graphics
 // queue and waited for (at most 2 s), during the load. At the first dispatch
 // its making took some 250 ms on the title's recording thread in the first
-// frames in the world. A dispatch it does not fit makes its own, as before;
-// VICIOUS_DLSS_MAKE_AHEAD=0 leaves it all to the first dispatch.
+// frames in the world. A dispatch it does not fit makes its own.
 static void make_ahead(Context& ctx) {
-    static const bool ON = [] {
-        std::string v = vicious::gpu::env("VICIOUS_DLSS_MAKE_AHEAD");
-        std::erase_if(v, [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; });
-        return v != "0";
-    }();
-    if (!ON) return;
     const Ngx* n = ngx();
     if (!n || ctx.max_render[0] == 0 || ctx.max_render[1] == 0 || ctx.max_upscale[0] == 0 || ctx.max_upscale[1] == 0)
         return;
@@ -1345,8 +1359,7 @@ static void make_ahead(Context& ctx) {
     // Bounded: a removed device never signals.
     const uint64_t until = steady_ns() + 2'000'000'000;
     while (fence->GetCompletedValue() < 1 && steady_ns() < until) Sleep(1);
-    const bool ran = fence->GetCompletedValue() >= 1 && fence->GetCompletedValue() != UINT64_MAX;
-    if (!ran) {
+    if (!vicious::gpu::card_passed(fence.Get(), 1)) {
         vicious::gpu::logf(Level::Warn, TARGET,
                            "DLSS: the feature made ahead had not run after 2 s; made at the first dispatch");
         return;
@@ -1356,8 +1369,7 @@ static void make_ahead(Context& ctx) {
         ctx.feature = std::move(made);
     }
     vicious::gpu::logf(Level::Info, TARGET,
-                       "DLSS: feature made ahead, at the title's context, in {} ms (VICIOUS_DLSS_MAKE_AHEAD=0: at the "
-                       "first dispatch)",
+                       "DLSS: feature made ahead, at the title's context, in {} ms",
                        float_fixed(double(steady_ns() - started) / 1e6, 1));
 }
 
@@ -1489,6 +1501,7 @@ extern "C" uint32_t vicious_gpu_dlss_dispatch(void** context, const uint8_t* des
     // title destroys it.
     auto* ctx = static_cast<Context*>(*context);
     if (!ctx) return FFX_PARAMETER;
+    vicious_gpu_perf_camera();
     Dispatch d{};
     d.ctx = ctx;
     d.desc = desc;
@@ -1505,7 +1518,6 @@ extern "C" uint32_t vicious_gpu_dlss_dispatch(void** context, const uint8_t* des
         d.mask_states[i] = rd<uint32_t>(desc, at + 0x28);
     }
     d.jitter = {rd<float>(desc, 0x168), rd<float>(desc, 0x16C)};
-    if (const Ngx* n = ngx(); n && n->negate_jitter) d.jitter = {-d.jitter[0], -d.jitter[1]};
     d.scale = {rd<float>(desc, 0x170), rd<float>(desc, 0x174)};
     const std::array<uint32_t, 2> title_render = {rd<uint32_t>(desc, 0x178), rd<uint32_t>(desc, 0x17C)};
     d.upscale = {rd<uint32_t>(desc, 0x180), rd<uint32_t>(desc, 0x184)};
@@ -1520,6 +1532,7 @@ extern "C" uint32_t vicious_gpu_dlss_dispatch(void** context, const uint8_t* des
                                "DLSS: a dispatch has FidelityFX flags DLSS has no input for (said once) flags={:#x}",
                                dispatch_flags);
     }
+#ifdef VICIOUS_DIAGNOSTICS
     SIZES[0].store(title_render[0], std::memory_order_relaxed);
     SIZES[1].store(title_render[1], std::memory_order_relaxed);
     SIZES[2].store(d.upscale[0], std::memory_order_relaxed);
@@ -1531,6 +1544,7 @@ extern "C" uint32_t vicious_gpu_dlss_dispatch(void** context, const uint8_t* des
         j = {std::fmin(j[0], d.jitter[0]), std::fmax(j[1], d.jitter[0]), std::fmin(j[2], d.jitter[1]),
              std::fmax(j[3], d.jitter[1])};
     }
+#endif
     {
         static std::atomic<bool> said{false};
         if (!said.exchange(true, std::memory_order_relaxed))
@@ -1553,15 +1567,15 @@ extern "C" uint32_t vicious_gpu_dlss_dispatch(void** context, const uint8_t* des
     finite_inputs(d);
     d.n = ngx();
     if (!d.n) return FFX_ERROR;
-    // The feature and its subrect see only the lines the title draws
-    // (VICIOUS_DLSS_CROP_PADDING).
-    d.render = crop_padding() ? dlss::crop_grid_padding(title_render, d.upscale) : title_render;
+    // The feature and its subrect see only the lines the title draws: the
+    // render size without the grid's padding past the output's aspect.
+    d.render = dlss::crop_grid_padding(title_render, d.upscale);
     if (d.render != title_render) {
         static std::atomic<bool> said{false};
         if (!said.exchange(true, std::memory_order_relaxed))
             vicious::gpu::logf(Level::Info, TARGET,
                                "DLSS: the render size taken without the grid's padding past the output's aspect (said "
-                               "once; VICIOUS_DLSS_CROP_PADDING=0 keeps it) title={}x{} render={}x{} output={}x{}",
+                               "once) title={}x{} render={}x{} output={}x{}",
                                title_render[0], title_render[1], d.render[0], d.render[1], d.upscale[0], d.upscale[1]);
     }
     vicious_gpu_list_with_state(

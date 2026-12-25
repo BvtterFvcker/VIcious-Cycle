@@ -45,6 +45,9 @@ const vicious_simd_config_t* vicious_simd_config(void);
 size_t vicious_simd_common_prefix(const uint8_t* a, const uint8_t* b, size_t n, int kind);
 size_t vicious_simd_differing_prefix(const uint8_t* a, const uint8_t* b, size_t n, int kind);
 
+/* How many bytes up to the end `a` and `b` (both `n` long) have equal. */
+size_t vicious_simd_common_suffix(const uint8_t* a, const uint8_t* b, size_t n, int kind);
+
 /* The runs of bytes that differ between `now` and `was` (both `n` long):
    (start, length) pairs into `runs`, which holds n / 2 + 1 of them.
    Returns how many. */

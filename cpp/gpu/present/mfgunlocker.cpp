@@ -197,7 +197,7 @@ std::string now_status() {
         }
         return "Loaded: Frame generator dlss, then 3x and up in Frame generation. F7 opens its own menu.";
     case Start::Failed:
-        return std::format("{} did not load (Windows error {}); see play.log.", shown(START.at), START.code);
+        return std::format("{} did not load (Windows error {}); see the run's log.", shown(START.at), START.code);
     }
     return {};
 }

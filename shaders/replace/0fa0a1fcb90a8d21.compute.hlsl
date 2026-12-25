@@ -81,6 +81,7 @@
 // - the candidates come in another order than the console's walk visits them: the records the bodies keep
 //   and site 3's nearest front t depend on that order as the console's own do.
 
+#include "upper_product.hlsli"
 static uint _766;
 static bool _20098;
 
@@ -250,10 +251,7 @@ void comp_main()
     uint _361 = WaveReadLaneFirst(_357 ? 1u : 2u);
     uint _363 = WaveReadLaneFirst(_357 ? 2u : 4u);
     uint _364 = _361 * _363;
-    precise float _367 = 1.0f / float(_364);
-    precise float _369 = 4294966784.0f * _367;
-    uint _375 = WaveReadLaneFirst(uint((_367 == 0.0f) ? 0.0f : _369));
-    uint _389 = uint((uint64_t(_154) * uint64_t(_375 + uint((uint64_t(_375) * uint64_t((-_364) * _375)) >> 32ull))) >> 32ull);
+    uint _389 = quotient(_154, _364);
     uint _392 = _154 - (_389 * _364);
     bool _393 = _364 <= _392;
     uint _394 = _393 ? (_389 + 1u) : _389;
@@ -771,7 +769,6 @@ void comp_main()
                             else
                             {
                                 uint _6829 = _192 & 65535u;
-                                uint _6835 = uint((uint64_t(_191) | (uint64_t(_6829) << 32ull)) >> 8ull);
                                 // site 1 (console E 0x9B0, X 0x3788; path A): the walk as a host ray query of structure view 0 (t248).
                                 // Ray: origin (_6886, _6884, _6885) = o + 0 d, direction (_999, _1008, _1003), t min 0, t max 10000,
                                 // mask _973 (0xC5 on this path), back faces culled. Each non-opaque candidate runs the console's body
@@ -4049,7 +4046,7 @@ void comp_main()
                             float _12931 = asfloat(heap_ByteAddressBuffer(_12887).Load<uint>((min(((_12924 < _12896) ? _12923 : _12924), 2147483584u) >> 2u) * 4 + 0));
                             uint _12932 = _12881 + _12896;
                             uint _12533 = _12532 + 1u;
-                            if (_12533 < 4096u)
+                            if (_12533 < 1048576u)
                             {
                                 _12532 = _12533;
                                 _12534 = _12535;
@@ -4327,7 +4324,7 @@ void comp_main()
                                 }
                                 uint _12659 = (_12810 + 1u) + 1u;
                                 uint _12657 = _12656 + 1u;
-                                if ((_12659 == 8u) || (_12657 >= 4096u))
+                                if ((_12659 == 8u) || (_12657 >= 1048576u))
                                 {
                                     break;
                                 }
@@ -4911,7 +4908,7 @@ void comp_main()
                                     float _18053 = asfloat(heap_ByteAddressBuffer(_18009).Load<uint>((min(((_18046 < _18018) ? _18045 : _18046), 2147483584u) >> 2u) * 4 + 0));
                                     uint _18054 = _18003 + _18018;
                                     uint _14076 = _14075 + 1u;
-                                    if (_14076 < 4096u)
+                                    if (_14076 < 1048576u)
                                     {
                                         _14075 = _14076;
                                         _14077 = _14078;
@@ -5230,7 +5227,7 @@ void comp_main()
                                         }
                                         uint _14199 = (_14401 + 1u) + 1u;
                                         uint _14197 = _14196 + 1u;
-                                        if ((_14199 == 8u) || (_14197 >= 4096u))
+                                        if ((_14199 == 8u) || (_14197 >= 1048576u))
                                         {
                                             break;
                                         }
@@ -6082,7 +6079,7 @@ void comp_main()
             _18666 = 0u;
         }
         uint _18664 = _18663 + 1u;
-        if ((countbits(WaveActiveBallot(0u != _18666).x) != 0u) && (_18664 < 4096u))
+        if ((countbits(WaveActiveBallot(0u != _18666).x) != 0u) && (_18664 < 1048576u))
         {
             _18663 = _18664;
             _18665 = _18666;
@@ -6127,7 +6124,7 @@ void comp_main()
             _18727 = 0u;
         }
         uint _18725 = _18724 + 1u;
-        if ((countbits(WaveActiveBallot(0u != _18727).x) != 0u) && (_18725 < 4096u))
+        if ((countbits(WaveActiveBallot(0u != _18727).x) != 0u) && (_18725 < 1048576u))
         {
             _18724 = _18725;
             _18726 = _18727;

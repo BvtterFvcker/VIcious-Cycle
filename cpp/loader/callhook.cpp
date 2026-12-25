@@ -1,9 +1,8 @@
 // Small hooks in the title's code (cpp\bridge\loader.h): a `call rel32`
 // redirected to a thunk (call-site redirect), or a function entry turned
-// into a jump to one (entry hook). Same mechanism as the static TLS
-// redirect (tls.cpp): generated code on a page within rel32 reach of the
-// image, the title's bytes rewritten while no title code runs, after
-// checking them.
+// into a jump to one (entry hook): generated code on a page within rel32
+// reach of the image, the title's bytes rewritten while no title code runs,
+// after checking them.
 //
 // The thunk saves every volatile register, the flags and xmm0-5, calls a
 // routine of ours with a pointer to the saved general registers
@@ -203,23 +202,15 @@ extern "C" int32_t vicious_loader_patch_bytes(uintptr_t at, const uint8_t* expec
     return write_code(at, now, now_len, error);
 }
 
-// The address of a stub that calls `after`; one per routine, made once.
+// The address of a new stub that calls `after`.
 extern "C" int32_t vicious_loader_hook_after_stub(uintptr_t after, uintptr_t* stub, vicious_loader_error_t* error) {
     static std::mutex lock;
-    static std::vector<std::pair<uintptr_t, uintptr_t>> made;
-    static std::atomic<uintptr_t> last{0};
+    static uintptr_t last = 0;
     std::lock_guard<std::mutex> hold(lock);
-    for (const auto& [routine, at] : made)
-        if (routine == after) {
-            *stub = at;
-            return 0;
-        }
     // Anywhere does: the stub is reached by a return, not a rel32.
-    const uintptr_t n = last.load(std::memory_order_relaxed);
     uintptr_t at = 0;
-    if (place(n ? n : after, after_code(after), at, error)) return 1;
-    last.store(at, std::memory_order_relaxed);
-    made.emplace_back(after, at);
+    if (place(last ? last : after, after_code(after), at, error)) return 1;
+    last = at;
     *stub = at;
     return 0;
 }

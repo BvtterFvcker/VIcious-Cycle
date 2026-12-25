@@ -384,9 +384,23 @@ struct Tracer {
         return Sum{x.base != kNone ? x.base : y.base, x.offset + y.offset, x.dynamic != kNone ? x.dynamic : y.dynamic};
     }
 
+    // The two scalars `v` is one of, each read off a first lane: a program of
+    // two console lanes in one takes the first lane of the wave this way.
+    bool first_of_two(Value v, Term& a, Term& b) const {
+        static constexpr std::string_view kPick[] = {"s_cselect_b32"};
+        return sop2(v, kPick, a, b) && !a.constant && !b.constant && first_lane(a.x) != kNone &&
+               first_lane(b.x) != kNone;
+    }
+
     // For a join `v` whose every incoming value adds to an s_getpc_b64 low
-    // dword: the first of those (one level of joins only).
+    // dword: the first of those (one level of joins only). The same for the
+    // first lane of two.
     Value code_join(Value v) const {
+        Term one, other;
+        if (first_of_two(v, one, other)) {
+            const Value pc = code_base(one.x, 4);
+            return pc != kNone && code_base(other.x, 4) != kNone ? pc : kNone;
+        }
         const auto& ph = phis[at_value(v)];
         if (!ph) return kNone;
         Value base = kNone;
@@ -646,6 +660,8 @@ struct Tracer {
         }
         Value lane = first_lane(v);
         if (lane != kNone) return carried(vorigin(lane), high);
+        Term one, other;
+        if (first_of_two(v, one, other)) return carried(one, high) && carried(other, high);
         static constexpr std::string_view kAddc[] = {"s_addc_u32"};
         Term a, b;
         if (sop2(v, kAddc, a, b)) return carried(a, high) || carried(b, high);
@@ -733,7 +749,7 @@ struct Tracer {
             if (!r.ok()) return Res<Source>::fail(r.why);
             if (r.value) return Res<Source>::of(std::move(*r.value));
         }
-        auto read = [&](const Term& w) { return w.constant ? kNone : first_lane_source(w.x); };
+        auto read = [&](const Term& w) { return w.constant ? kNone : first_lane(w.x); };
         std::vector<Value> sources;
         bool all = true, any = false;
         for (const Term& w : words) {
@@ -1078,17 +1094,6 @@ struct Tracer {
 
     // ---- per-lane descriptors ------------------------------------------------------
 
-    // For a v_readfirstlane_b32 result: the VGPR value it reads.
-    Value first_lane_source(Value v) const {
-        const Inst* in = def(v);
-        if (!in || in->fields.form != VICIOUS_GFX10_F_VALU) return kNone;
-        const Fields& f = in->fields;
-        if (in->name != "v_readfirstlane_b32" || f.has_sdwa || f.dpp != VICIOUS_GFX10_DPP_NONE) return kNone;
-        std::vector<Operand> src = ir::ops(f);
-        if (src.empty() || src[0].kind != VICIOUS_GFX10_OP_VECTOR) return kNone;
-        return in->read(ir::V(src[0].a));
-    }
-
     // The v_readfirstlane_b32 result the scalar load at `load` adds to its
     // address as a table offset (the console's waterfall).
     Value first_lane_offset(Site load) const {
@@ -1099,7 +1104,7 @@ struct Tracer {
         read_first_lane = false;
         if (!a.ok() || a.value.dynamic == kNone) return kNone;
         Term t = origin(a.value.dynamic);
-        if (t.is_value() && first_lane_source(t.x) != kNone) return t.x;
+        if (t.is_value() && first_lane(t.x) != kNone) return t.x;
         return kNone;
     }
 
@@ -1125,7 +1130,7 @@ struct Tracer {
             Value v = in.read(S(uint8_t(op.a + k)));
             if (v == kNone) return std::nullopt;
             Term t = origin(v);
-            if (t.constant || first_lane_source(t.x) == kNone) return std::nullopt;
+            if (t.constant || first_lane(t.x) == kNone) return std::nullopt;
             out.push_back(t.x);
         }
         return out;
@@ -1583,7 +1588,7 @@ struct Tracer {
                     if (!d) return std::nullopt;
                     const size_t read = d->second;
                     if (std::find(reads.begin(), reads.end(), x) == reads.end() || read >= i) return std::nullopt;
-                    Value src = first_lane_source(x);
+                    Value src = first_lane(x);
                     if (src == kNone) return std::nullopt;
                     if (lane_term(Term::of_value(src)) != lane_term(Term::of_value(lane))) return std::nullopt;
                     xs.push_back(x);

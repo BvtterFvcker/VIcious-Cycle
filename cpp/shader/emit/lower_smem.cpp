@@ -7,6 +7,7 @@
 
 #include "shader/emit/env.h"
 #include "shader/emit/lower.h"
+#include "shader/emit/notes.h"
 #include "shader/spill/spill.h"
 
 namespace vicious::shader::emit {
@@ -18,6 +19,9 @@ using SK = resource::SourceKind;
 using native::ResourceKind;
 
 namespace {
+
+// A constant view's rows of 16 bytes on the host: 64 KiB.
+constexpr uint32_t CONSTANT_ROWS = 4096;
 
 const resource::RootParam* layout_at(const native::NativeProgram& n, size_t param) {
     return param < n.layout.size() ? &n.layout[param] : nullptr;
@@ -109,7 +113,7 @@ void Lower::smem(const ir::Inst& in, Site site) {
         const V zero = s.m.i32(0);
         const V is_buffer = s.m.cmp(cur, pred::NE, stride, zero);
         const auto at = begin_guarded(is_buffer);
-        const V h = handle(site, src, false, {11, 0});
+        const V h = handle(src, false, {11, 0});
         const auto shift = view_shift(src);
         std::vector<std::pair<V, V>> raw;
         for (uint32_t k = 0; k < count; ++k) {
@@ -128,7 +132,7 @@ void Lower::smem(const ir::Inst& in, Site site) {
         const auto raw2 = end_guarded(at, raw);
         const V other = s.m.cmp(cur, pred::EQ, stride, zero);
         const auto at2 = begin_guarded(other);
-        const V h2 = handle(site, src, false, {13, 0x10000});
+        const V h2 = handle(src, false, {13, 0x10000});
         std::vector<std::pair<V, V>> both;
         for (size_t k = 0; k < raw2.size(); ++k) {
             const size_t b = cur;
@@ -151,10 +155,9 @@ void Lower::smem(const ir::Inst& in, Site site) {
         // slot alone: the host binds a raw view with the title's bounds, and
         // D3D12 gives zero past it, also for single dwords of a wider load
         // across its end. A read at an offset fixed in the code keeps the
-        // heap form, as does every other program. (VICIOUS_BOUNDED_SCALAR_READS)
-        if (by_hash::current_lowering().bounded_scalar_reads && bounded_scalar_reads_on() && addr.kind != V::Const)
-            note_slot(src);
-        const V h = handle(site, src, false, {11, 0});
+        // heap form, as does every other program.
+        if (by_hash::current_lowering().bounded_scalar_reads && addr.kind != V::Const) note_slot(src);
+        const V h = handle(src, false, {11, 0});
         const auto shift = view_shift(src);
         for (uint32_t k = 0; k < count; ++k) {
             const V off = s.m.i32(4 * k);
@@ -172,6 +175,26 @@ void Lower::smem(const ir::Inst& in, Site site) {
     }
     std::optional<uint32_t> constant;
     if (addr.kind == V::Const && null_soffset(f.soffset) && !extra) constant = uint32_t(offset);
+    if (const auto* at = constant ? direct_at(src) : nullptr; at && uint64_t(*constant) + 4ull * count <= at->second) {
+        note_constants(src, *constant + 4 * count);
+        const auto [h, first] = s.table_cbv_handle(at->first);
+        std::unordered_map<uint32_t, V> rows;
+        for (uint32_t k = 0; k < count; ++k) {
+            const uint32_t byte = *constant + 4 * k;
+            V row;
+            if (const auto it = rows.find(byte >> 4); it != rows.end()) {
+                row = it->second;
+            } else {
+                const V n = s.m.i32(byte >> 4);
+                const V ri = s.m.bin(c, Bin::Add, first, n);
+                row = s.op(c, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, {h, ri});
+                rows[byte >> 4] = row;
+            }
+            const V xv = s.m.extract(c, row, (byte >> 2) & 3);
+            write(in, ir::S(code + k), xv, std::nullopt);
+        }
+        return;
+    }
     if (const auto tc = table_constants(src)) {
         const auto [h, at] = *tc;
         std::optional<uint32_t> end;
@@ -203,12 +226,16 @@ void Lower::smem(const ir::Inst& in, Site site) {
         }
         return;
     }
-    const V h = handle(site, src, false, {13, 0x10000});
+    const V h = handle(src, false, {13, 0x10000});
     std::unordered_map<uint32_t, V> rows;
     for (uint32_t k = 0; k < count; ++k) {
         V xv;
         if (constant) {
             const uint32_t byte = *constant + 4 * k;
+            if (byte >> 4 >= CONSTANT_ROWS) {
+                write(in, ir::S(code + k), s.m.i32(0), std::nullopt);
+                continue;
+            }
             V row;
             if (const auto it = rows.find(byte >> 4); it != rows.end()) {
                 row = it->second;
@@ -237,27 +264,15 @@ void Lower::descriptor_data(const ir::Inst& in, Site site) {
     if (!cnt) throw Refused{"a scalar memory read as data"};
     const uint32_t count = *cnt;
     const Program& p = x.p;
-    auto uses = [&](Site of) {
-        std::vector<std::pair<Site, uint8_t>> out;
-        for (const auto& d : x.res.descriptors) {
-            if (d.role != resource::Role::Resource) continue;
-            for (const Source* l : leaves(d.source))
-                if (l->kind == SK::Loaded && l->load == of) {
-                    out.emplace_back(d.site, l->first);
-                    break;
-                }
-        }
-        return out;
-    };
     auto by_scalar_load = [&](const std::pair<Site, uint8_t>& u) {
         return p.blocks[u.first.first].insts[u.first.second].fields.form == VICIOUS_GFX10_F_SMEM;
     };
     auto use_of = [&](Site of) -> std::optional<std::pair<Site, uint8_t>> {
-        const auto all = uses(of);
-        for (const auto& u : all)
+        const auto all = readers.loaded.find(of);
+        if (all == readers.loaded.end()) return std::nullopt;
+        for (const auto& u : all->second)
             if (!by_scalar_load(u)) return u;
-        if (!all.empty()) return all[0];
-        return std::nullopt;
+        return all->second.front();
     };
     std::optional<resource::Address> address;
     if (const auto a = scalar.find(site); a != scalar.end()) address = a->second;
@@ -378,7 +393,7 @@ void Lower::descriptor_data(const ir::Inst& in, Site site) {
         return;
     }
     note_slot(src);
-    const V h = handle(site, src, false, props);
+    const V h = size_handle(src, props, !image);
     const size_t c = cur;
     const Ty i32t = s.t.i32;
     const Ty dims = s.m.named_struct("dx.types.Dimensions", {i32t, i32t, i32t, i32t});
@@ -489,10 +504,16 @@ void Lower::code_smem(const ir::Inst& in, const resource::Address& a) {
     }
 }
 
+// The dword at byte `a` of a constant view, 0 past its end.
 V Lower::cbuffer_dword(V h, V a) {
     const size_t c = cur;
+    notes().constants_at = true;
     const V four = s.m.i32(4);
-    const V ri = s.m.bin(c, Bin::LShr, a, four);
+    V ri = s.m.bin(c, Bin::LShr, a, four);
+    const V rows = s.m.i32(CONSTANT_ROWS);
+    const V first = s.m.i32(0);
+    const V inside = s.m.cmp(c, pred::IULT, ri, rows);
+    ri = s.m.select(c, inside, ri, first);
     const V r = s.op(c, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, {h, ri});
     const V two = s.m.i32(2);
     const V three = s.m.i32(3);
@@ -505,6 +526,8 @@ V Lower::cbuffer_dword(V h, V a) {
         const V is = s.m.cmp(c, pred::EQ, comp, jc);
         xv = s.m.select(c, is, e, xv);
     }
+    const V zero = s.m.i32(0);
+    xv = s.m.select(c, inside, xv, zero);
     return xv;
 }
 
@@ -560,20 +583,30 @@ std::vector<V> Lower::format_load(V h, V off, uint8_t format, uint32_t channels)
             return s.m.bin(c, Bin::AShr, t, k);
         };
         const Ty f32t = s.t.f32;
+        // The whole number `fv` over 2^n - 1: q + q / (2^n - 1) of q = fv / 2^n,
+        // which is exact and whose sum rounds to the float nearest to the
+        // quotient, with the product rounded before it or not (every code of
+        // the fields up to 16 bits wide).
+        const auto over = [&](V fv, uint32_t n) {
+            const double most = double((uint64_t(1) << n) - 1);
+            if (n > 16)
+                return s.m.bin(c, Bin::SDiv, fv, s.m.f32(std::bit_cast<uint32_t>(float(most))));
+            const V q = s.m.bin(c, Bin::Mul, fv, s.m.f32(uint32_t(127 - n) << 23));
+            const V part = s.m.bin(c, Bin::Mul, q, s.m.f32(std::bit_cast<uint32_t>(float(1.0 / most))));
+            return s.m.bin(c, Bin::Add, q, part);
+        };
         V xv;
         switch (numeric) {
         case Numeric::Unorm: {
             const V fv = s.m.cast(c, Cast::UiToFp, field, f32t);
-            const V max = s.m.f32(std::bit_cast<uint32_t>(float((uint64_t(1) << w) - 1)));
-            const V q = s.m.bin(c, Bin::SDiv, fv, max);
+            const V q = over(fv, w);
             xv = as_int(q);
             break;
         }
         case Numeric::Snorm: {
             const V sv = is_signed();
             const V fv = s.m.cast(c, Cast::SiToFp, sv, f32t);
-            const V max = s.m.f32(std::bit_cast<uint32_t>(float((uint64_t(1) << (w - 1)) - 1)));
-            V q = s.m.bin(c, Bin::SDiv, fv, max);
+            V q = over(fv, w - 1);
             const V lo = s.m.f32(std::bit_cast<uint32_t>(-1.0f));
             q = binary(35, q, lo);
             xv = as_int(q);
@@ -671,8 +704,17 @@ const native::UsedResource* Lower::used_kind(const Source& src) const {
     return best;
 }
 
-V Lower::handle(Site site, const Source& src, bool sampler, std::pair<uint32_t, uint32_t> props) {
-    (void)site;
+// The handle a loaded view's size is asked through: for a buffer's, where AMD's
+// forms are on, one of its own (amd_forms, env.h).
+V Lower::size_handle(const Source& src, std::pair<uint32_t, uint32_t> props, bool buffer) {
+    if (!buffer || src.kind != SK::Loaded || !amd_forms() || has_load(x.res.waterfall.loads, src.load))
+        return handle(src, false, props);
+    V index = heap_index(src.load, src.first, false);
+    index = listed(src, index, false, props);
+    return s.heap_handle(cur, index, false, true, props);
+}
+
+V Lower::handle(const Source& src, bool sampler, std::pair<uint32_t, uint32_t> props) {
     switch (src.kind) {
     case SK::Loaded: {
         const auto key = std::tuple{cur, src.load, src.first, sampler, props};
@@ -891,6 +933,91 @@ V Lower::constants_dword(V h, V at, V a) {
     return as_int(xv);
 }
 
+namespace {
+thread_local bool NO_DIRECT = false;
+}  // namespace
+
+NoDirectConstants::NoDirectConstants() : was(std::exchange(NO_DIRECT, true)) {}
+NoDirectConstants::~NoDirectConstants() { NO_DIRECT = was; }
+
+// Which of the tables' constant views a compute program reads from root
+// CBVs: those at a fixed place of a table that it reads by scalar loads at
+// offsets fixed in its code, the ones read by the most loads first, as many
+// as a root signature has room for. Its reads of them at
+// offsets it computes, and every other view, go through the table's list. The
+// dwords read are the same ones either way: the list's word says where the
+// constants lie, and the host binds the root CBV there.
+void Lower::direct_plan() {
+    direct.clear();
+    if (NO_DIRECT || x.native.stage != native::HwStage::Cs) return;
+    struct Use {
+        uint32_t loads = 0, dwords = 0, end = 0;
+        uint32_t user = 0;  // the table's user-data dword
+    };
+    std::map<std::pair<uint8_t, uint32_t>, Use> uses;
+    for (const auto& [key, src] : descriptors) {
+        const auto& [site, sampler] = key;
+        if (sampler || !src || src->kind != SK::Loaded) continue;
+        const ir::Inst& in = x.p.blocks[site.first].insts[site.second];
+        const std::string_view name = in.name;
+        if (!ir::starts(name, "s_buffer_load_dword") || !null_soffset(in.fields.soffset)) continue;
+        if (const auto a = scalar.find(site); a != scalar.end() && (a->second.param == resource::kCode ||
+                                                                    a->second.param == resource::kMemory))
+            continue;
+        const auto count = load_count(name.substr(19));
+        const auto offset = int32_t(in.fields.offset);
+        if (!count || offset < 0 || offset % 4 != 0) continue;
+        const uint64_t end = uint64_t(offset) + 4ull * *count;
+        if (end > TABLE_CBV_REACH) continue;
+        const native::UsedResource* kind = used_kind(*src);
+        if (!kind || kind->kind.kind != native::ResourceKind::Cbv) continue;
+        if (has_load(x.res.waterfall.loads, src->load)) continue;
+        const auto place = table_place(*src);
+        if (!place || place->second % 8 != 0) continue;
+        Use& u = uses[*place];
+        u.loads += 1;
+        u.dwords += *count;
+        u.end = std::max(u.end, uint32_t(end));
+        u.user = uint32_t(x.native.layout[scalar.find(src->load)->second.param].user_data);
+    }
+    if (uses.empty()) return;
+    std::vector<std::pair<std::pair<uint8_t, uint32_t>, Use>> most(uses.begin(), uses.end());
+    std::stable_sort(most.begin(), most.end(), [](const auto& a, const auto& b) {
+        return std::pair(a.second.loads, a.second.dwords) > std::pair(b.second.loads, b.second.dwords);
+    });
+    // The room a root signature of 64 dwords leaves: the program's user data,
+    // its root descriptors, the host's own (two lists, the memory directory
+    // and its faults, four words) and the rows. What a program turns out to
+    // need beyond that is seen once it is lowered (emit).
+    uint32_t user = 0, views = 0;
+    for (const auto& p : x.native.layout) {
+        user = std::max(user, uint32_t(p.user_data) + p.sgprs);
+        views += p.root == RootType::Descriptor ? 1 : 0;
+    }
+    user -= std::min(user, user_first());
+    const uint32_t taken = (user + 3) / 4 * 4 + 2 * views + 13;
+    const size_t room = taken < 64 ? std::min<size_t>((64 - taken) / 2, TABLE_CBVS) : 0;
+    for (size_t n = 0; n < most.size() && n < room; ++n) {
+        const auto& [place, use] = most[n];
+        direct.emplace(place, std::pair{uint8_t(n), use.end});
+        // The table's user-data dword and lists stay declared, whatever else
+        // the program reads of the table: the host finds the view by them, and
+        // a replacement of the program reads it through them.
+        const uint32_t index = use.user - std::min(use.user, user_first());
+        if (!user_reads.contains(index)) user_reads[index] = UserData{index, place.first, RootType::Table, 0, 0};
+        s.user_data = std::max(s.user_data, index + 1);
+    }
+    if (!direct.empty()) s.root_srv_handle(SLOT_TABLES);
+}
+
+const std::pair<uint8_t, uint32_t>* Lower::direct_at(const Source& src) const {
+    if (direct.empty()) return nullptr;
+    const auto place = table_place(src);
+    if (!place || has_load(x.res.waterfall.loads, src.load)) return nullptr;
+    const auto it = direct.find(*place);
+    return it == direct.end() ? nullptr : &it->second;
+}
+
 void Lower::note_constants(const Source& src, std::optional<uint32_t> end) {
     const auto place = table_place(src);
     if (!place) return;
@@ -940,7 +1067,7 @@ V Lower::descriptor_phi(size_t block, const std::vector<Source>& args, bool samp
     return phi;
 }
 
-std::optional<std::pair<std::vector<V>, V>> Lower::chosen_samplers(Site site, const Source& src,
+std::optional<std::pair<std::vector<V>, V>> Lower::chosen_samplers(const Source& src,
                                                                   std::pair<uint32_t, uint32_t> props) {
     static constexpr Why WHY = "a descriptor chosen by control flow";
     if (src.kind != SK::Phi) return std::nullopt;
@@ -966,7 +1093,7 @@ std::optional<std::pair<std::vector<V>, V>> Lower::chosen_samplers(Site site, co
                 break;
             }
         if (n == kinds.size()) {
-            handles_.push_back(handle(site, arg, true, props));
+            handles_.push_back(handle(arg, true, props));
             kinds.push_back(&arg);
         }
         incoming.emplace_back(s.m.i32(uint32_t(n)), at);

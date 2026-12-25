@@ -59,15 +59,37 @@ void vicious_gpu_anisotropy_set(uint32_t taps);
 /* ---- fence.cpp ---- */
 
 uint64_t vicious_gpu_fence_value(const void* fence);
+// The title's own signal: the fence stands at `value`, below what it had too.
 void vicious_gpu_fence_set(const void* fence, uint64_t value);
+// A queue's signal of `value`, told when the work before it has run: raises the
+// fence, never lowers it (two queues' signals may be told the other way round).
+void vicious_gpu_fence_reached(const void* fence, uint64_t value);
+// `met` (a std::atomic<bool>) is set as soon as the fence stands at `value` or
+// above, though it be set back at once; until it is given back.
+void vicious_gpu_fence_watch(const void* fence, uint64_t value, void* met);
+void vicious_gpu_fence_unwatch(const void* fence, const void* met);
+// A queue signal of the title's for `value` stands behind the flights in the
+// air (the host's late_signal): the relay sets it once they land.
+void vicious_gpu_fence_asked(const void* fence, uint64_t value);
 // From here on a fence's move wakes the threads that wait on its value's
-// address (the title's fence wait, VICIOUS_FENCE_WAIT): false where Windows
+// address (the title's fence wait): false where Windows
 // has no address waits.
 bool vicious_gpu_fence_address_waits(void);
 // Waits up to `ms` while the 8 bytes at `value` still hold `observed`: 1
-// woken, 0 timed out, -1 no address waits.
+// woken, 0 timed out, -1 the wait could not be made.
 int32_t vicious_gpu_fence_wait_address(const void* value, uint64_t observed, uint32_t ms);
 vicious_gpu_hresult vicious_gpu_fence_signal(const void* fence, uint64_t value);
+
+/* ---- present/maincore.cpp ---- */
+
+// A call of a serial role on this thread (0 the render
+// thread's render phases, 1 an ExecuteCommandLists of the title's).
+void vicious_gpu_core_role_tick(uint32_t role);
+// The calling thread, a storage worker, kept to the
+// processors outside the frame's cache group, where the host has some.
+void vicious_gpu_loader_cores(void);
+// How many processors those are; 0: the storage workers keep every one.
+uint32_t vicious_gpu_loader_core_count(void);
 
 /* ---- root.cpp: the title's d3d12 exports ---- */
 

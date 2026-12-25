@@ -1,7 +1,5 @@
 // Host descriptor heaps (host.h): the heaps, their slots, locks and tables.
 
-// (structures aligned to a cache line each: the padding is the point)
-#pragma warning(disable : 4324)
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
@@ -21,7 +19,7 @@
 #include "gpu/resource/views.h"
 
 extern "C" {
-alignas(8) uint64_t vicious_gpu_host_counts[5] = {};
+alignas(8) uint64_t vicious_gpu_host_refused_views = 0;
 }
 
 namespace vicious::gpu::descriptor {
@@ -33,7 +31,6 @@ std::atomic<uint64_t> DEVICE_WRITES[2];
 namespace {
 
 constexpr std::string_view TARGET = HOST_TARGET;
-constexpr std::string_view RENDEROPT_TARGET = "vicious_gpu::renderopt";
 // hostmem's pool of the lists' binding memory.
 constexpr size_t POOL_BIND = 6;
 // The most samplers a host sampler heap takes, and what shaders clamp a
@@ -62,342 +59,12 @@ std::vector<GpuRange> g_gpu_ranges;
 // the run.
 std::shared_ptr<Shifts> g_region_shifts;
 
-std::chrono::steady_clock::time_point epoch() {
-    static const std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now();
-    return at;
-}
-
 uint64_t ns_since(std::chrono::steady_clock::time_point began) {
     return uint64_t(
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count());
 }
 
-// ---- the switches' counts (`renderopt`) ----
-
-enum class Opt : uint32_t {
-    MadeDiffers = 0,
-    MadeCompared = 1,
-    Sweeps = 2,
-    SweepNs = 3,
-    TwoStripes = 4,
-    WrongStripe = 5,
-    StrideWrites = 6,
-    StrideSkipped = 7,
-    BufferLockSkipped = 8,
-    StrideDiffers = 9,
-    BufferBitDiffers = 10,
-    MirrorChecked = 11,
-};
-void opt_add(Opt c, uint64_t n) { vicious_gpu_renderopt_add(uint32_t(c), n); }
-// `VICIOUS_VIEW_STRIPES` and `VICIOUS_OPT_VIEW_MIRROR`: 0 off, 1 on, 2
-// verify (read once, with its line).
-uint32_t view_stripes() {
-    static const uint32_t m = vicious_gpu_renderopt_mode(0);
-    return m;
-}
-uint32_t view_mirror() {
-    static const uint32_t m = vicious_gpu_renderopt_mode(1);
-    return m;
-}
-
-// Whether a sampler heap's slots past the title's keep their plain linear
-// sampler instead of being filled over with the null (point) one.
-bool linear_kept_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_SAMPLERS_LINEAR_KEPT") != "0";
-        logf(Level::Info, TARGET,
-             "samplers: the slots past the game's own keep a linear sampler, not a point one "
-             "(VICIOUS_SAMPLERS_LINEAR_KEPT) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
-// ---- the view lock (`renderlocks`) ----
-
-bool renderlocks_on() {
-    static const bool on = vicious_gpu_renderlocks_on() != 0;
-    return on;
-}
-
-// `m` (the view table's lock), taken at `site`; with `VICIOUS_RENDER_LOCKS`
-// on, the take counted and a contended one timed.
-std::unique_lock<std::mutex> view_lock(std::mutex& m, LockSite site) {
-    if (!renderlocks_on()) return std::unique_lock<std::mutex>(m);
-    std::unique_lock<std::mutex> g(m, std::try_to_lock);
-    if (g.owns_lock()) {
-        vicious_gpu_renderlocks_view_take(uint32_t(site), 0, 0);
-        return g;
-    }
-    auto began = std::chrono::steady_clock::now();
-    g.lock();
-    vicious_gpu_renderlocks_view_take(uint32_t(site), 1, ns_since(began));
-    return g;
-}
-
-// A hold of the view lock timed or watched (`VICIOUS_VIEW_HOLD`,
-// `VICIOUS_TEX_BEFORE_LOCK`; off, nothing). Declared after the lock's
-// holder, so it ends first.
-class Hold {
-public:
-    Hold(resource::ViewHoldSite site, uint32_t lock, uint64_t asked) {
-        on_ = resource::viewhold_held(site, lock, asked, &guard_);
-    }
-    ~Hold() {
-        if (on_) resource::viewhold_held_end(guard_);
-    }
-    Hold(const Hold&) = delete;
-    Hold& operator=(const Hold&) = delete;
-
-private:
-    vicious_gpu_viewhold_guard guard_{};
-    bool on_ = false;
-};
-
 }  // namespace
-
-// ---- view table stripes (`VICIOUS_VIEW_STRIPES`) ----
-
-// Locks a heap's record table is split into (a power of two).
-constexpr size_t OPT_STRIPES = 64;
-
-// A heap's record keys behind striped locks.
-class Striped {
-public:
-    // The table of `count` slots, all 0 (a slot that shows nothing), if the
-    // switch is on.
-    static std::unique_ptr<Striped> make(size_t count) {
-        uint32_t m = view_stripes();
-        if (m == 0) return nullptr;
-        auto s = std::unique_ptr<Striped>(new Striped());
-        s->locks = std::make_unique<Stripe[]>(OPT_STRIPES);
-        s->keys = std::make_unique<std::atomic<uint64_t>[]>(count);
-        s->count = count;
-        if (m == 2) s->shadow.emplace(count, 0);
-        return s;
-    }
-
-    std::mutex& stripe(uint32_t index) { return locks[index & (OPT_STRIPES - 1)].lock; }
-
-    // `verify`: once a second, every key compared with the old vector, all
-    // stripes held (taken in ascending order by a thread that holds none;
-    // every other path holds at most one, so none waits for this one while
-    // holding a stripe it wants).
-    void sweep_due() {
-        uint64_t now = uint64_t(
-            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - epoch()).count());
-        uint64_t last = sweep_ms.load(std::memory_order_relaxed);
-        if (now - std::min(now, last) < 1000 ||
-            !sweep_ms.compare_exchange_strong(last, now, std::memory_order_relaxed))
-            return;
-        if (!shadow) return;
-        auto began = std::chrono::steady_clock::now();
-        std::vector<std::unique_lock<std::mutex>> held;
-        held.reserve(OPT_STRIPES);
-        for (size_t i = 0; i < OPT_STRIPES; ++i) held.emplace_back(locks[i].lock);
-        uint64_t differs = 0;
-        {
-            std::lock_guard old(shadow_lock);
-            for (size_t i = 0; i < count; ++i)
-                if (keys[i].load(std::memory_order_relaxed) != (*shadow)[i]) ++differs;
-        }
-        held.clear();
-        opt_add(Opt::MadeDiffers, differs);
-        opt_add(Opt::MadeCompared, count);
-        opt_add(Opt::Sweeps, 1);
-        opt_add(Opt::SweepNs, ns_since(began));
-        if (differs > 0)
-            logf(Level::Error, RENDEROPT_TARGET,
-                 "VICIOUS_VIEW_STRIPES=verify: record keys differ from the old vector (must be zero) differs={}",
-                 differs);
-    }
-
-    // Slot `index`'s key read with no stripe held: a hint only.
-    std::optional<uint64_t> peek(uint32_t index) const {
-        if (index >= count) return std::nullopt;
-        return keys[index].load(std::memory_order_relaxed);
-    }
-
-    // Slot `index`'s key, under its stripe (diagnostics readers).
-    std::optional<uint64_t> key(uint32_t index) {
-        std::lock_guard g(stripe(index));
-        return peek(index);
-    }
-
-    struct alignas(64) Stripe {
-        std::mutex lock;
-    };
-    std::unique_ptr<Stripe[]> locks;
-    std::unique_ptr<std::atomic<uint64_t>[]> keys;
-    size_t count = 0;
-    // `verify`: the old vector, written with every key.
-    std::mutex shadow_lock;
-    std::optional<std::vector<uint64_t>> shadow;
-    // The last whole-table compare (ms since `epoch`).
-    static inline std::atomic<uint64_t> sweep_ms{0};
-
-private:
-    Striped() = default;
-};
-
-namespace {
-// The striped table this thread holds a stripe of (0: none), and its stripe
-// releases, for the 1-in-1,024 compare.
-thread_local uintptr_t t_stripe_held = 0;
-thread_local uint32_t t_stripe_releases = 0;
-}  // namespace
-
-// ---- the view mirror (`VICIOUS_OPT_VIEW_MIRROR`) ----
-
-namespace {
-thread_local uint32_t t_mirror_skips = 0;
-bool mirror_sampled() { return ++t_mirror_skips % 1024 == 0; }
-}  // namespace
-
-class Mirror {
-public:
-    // For a view heap of `slots` title slots and a stride table of `words`
-    // dwords (zeroed at its making), if the switch is on.
-    static std::unique_ptr<Mirror> make(size_t slots, size_t words) {
-        uint32_t m = view_mirror();
-        if (m == 0) return nullptr;
-        auto r = std::unique_ptr<Mirror>(new Mirror());
-        r->strides = std::make_unique<std::atomic<uint32_t>[]>(words);
-        r->words = words;
-        r->buffers = std::make_unique<std::atomic<uint64_t>[]>((slots + 63) / 64);
-        r->buffer_words = (slots + 63) / 64;
-        r->verify = m == 2;
-        return r;
-    }
-
-    // Whether the stride word `index` must be written with `value` (noted as
-    // written). `mapped`: the card-mapped word, read back only for a sampled
-    // check in `verify`. Called under the slot's lock.
-    bool stride_changes(uint32_t index, uint32_t value, const volatile uint32_t* mapped) {
-        if (index >= words) return true;
-        if (strides[index].exchange(value, std::memory_order_relaxed) != value) {
-            opt_add(Opt::StrideWrites, 1);
-            return true;
-        }
-        opt_add(Opt::StrideSkipped, 1);
-        if (verify && mirror_sampled()) {
-            opt_add(Opt::MirrorChecked, 1);
-            if (*mapped != value) opt_add(Opt::StrideDiffers, 1);
-        }
-        return false;
-    }
-
-    // Whether slot `index` is in the buffer set (by the bitmap).
-    bool is_buffer(uint32_t index) const {
-        size_t w = index >> 6;
-        return w < buffer_words && (buffers[w].load(std::memory_order_relaxed) & (uint64_t(1) << (index & 63))) != 0;
-    }
-
-    // The bitmap follows the buffer set (called under its lock).
-    void set_buffer(uint32_t index, bool on) {
-        size_t w = index >> 6;
-        if (w >= buffer_words) return;
-        uint64_t bit = uint64_t(1) << (index & 63);
-        if (on)
-            buffers[w].fetch_or(bit, std::memory_order_relaxed);
-        else
-            buffers[w].fetch_and(~bit, std::memory_order_relaxed);
-    }
-
-    // A buffer-set lock skipped for a slot; `verify`: sampled, the set
-    // asked under its lock by `in_set`.
-    template <typename F>
-    void skipped(F&& in_set) {
-        opt_add(Opt::BufferLockSkipped, 1);
-        if (verify && mirror_sampled()) {
-            opt_add(Opt::MirrorChecked, 1);
-            if (in_set()) opt_add(Opt::BufferBitDiffers, 1);
-        }
-    }
-
-private:
-    Mirror() = default;
-    std::unique_ptr<std::atomic<uint32_t>[]> strides;
-    size_t words = 0;
-    std::unique_ptr<std::atomic<uint64_t>[]> buffers;
-    size_t buffer_words = 0;
-    bool verify = false;
-};
-
-// ---- the lock over the record keys ----
-
-MadeLock::MadeLock(HostHeap& heap, std::unique_lock<std::mutex> lock) : heap_(heap), lock_(std::move(lock)) {}
-
-MadeLock::MadeLock(HostHeap& heap, Striped& striped, uint32_t index, LockSite site)
-    : heap_(heap), striped_(&striped), index_(index) {
-    uintptr_t me = reinterpret_cast<uintptr_t>(&striped);
-    bool verify = striped.shadow.has_value();
-    before_ = t_stripe_held;
-    if (verify) {
-        if (before_ == me)
-            opt_add(Opt::TwoStripes, 1);
-        else if (before_ == 0)
-            striped.sweep_due();
-    }
-    lock_ = view_lock(striped.stripe(index), site);
-    t_stripe_held = me;
-}
-
-MadeLock::~MadeLock() {
-    if (!striped_) return;
-    t_stripe_held = before_;
-    if (!striped_->shadow) return;
-    if (++t_stripe_releases % 1024 != 0) return;
-    // Still under the stripe (the lock goes after this).
-    auto key = striped_->peek(index_);
-    if (!key) return;
-    std::optional<uint64_t> old;
-    {
-        std::lock_guard g(striped_->shadow_lock);
-        if (index_ < striped_->shadow->size()) old = (*striped_->shadow)[index_];
-    }
-    opt_add(Opt::MadeCompared, 1);
-    if (old != key) opt_add(Opt::MadeDiffers, 1);
-}
-
-void MadeLock::check(size_t i) const {
-    if (striped_->shadow && (i & (OPT_STRIPES - 1)) != (index_ & (OPT_STRIPES - 1))) opt_add(Opt::WrongStripe, 1);
-}
-
-uint64_t MadeLock::get(size_t i) const {
-    if (!striped_) return heap_.made_[i];
-    check(i);
-    return striped_->keys[i].load(std::memory_order_relaxed);
-}
-
-void MadeLock::set(size_t i, uint64_t key) {
-    if (!striped_) {
-        heap_.made_[i] = key;
-        return;
-    }
-    check(i);
-    striped_->keys[i].store(key, std::memory_order_relaxed);
-    if (striped_->shadow) {
-        std::lock_guard g(striped_->shadow_lock);
-        if (i < striped_->shadow->size()) (*striped_->shadow)[i] = key;
-    }
-}
-
-std::optional<uint64_t> MadeLock::take(size_t i) {
-    if (!striped_) {
-        if (i >= heap_.made_.size()) return std::nullopt;
-        return std::exchange(heap_.made_[i], 0);
-    }
-    check(i);
-    if (i >= striped_->count) return std::nullopt;
-    uint64_t key = striped_->keys[i].exchange(0, std::memory_order_relaxed);
-    if (striped_->shadow) {
-        std::lock_guard g(striped_->shadow_lock);
-        if (i < striped_->shadow->size()) (*striped_->shadow)[i] = 0;
-    }
-    return key;
-}
 
 // ---- the raw view shifts ----
 
@@ -479,7 +146,10 @@ void host_probe_view_limit() {
             // Plain heap creation; the heap is released at once.
             return SUCCEEDED(device->CreateDescriptorHeap(&d, IID_PPV_ARGS(made.put())));
         };
-        uint32_t views = fits(UNCAPPED_VIEWS) ? UNCAPPED_VIEWS : PORTABLE_VIEWS;
+        // (AMD's driver takes the larger heap, and its compiler faults on the
+        // ray tracing programs translated for it: the portable size there)
+        const bool amd = vicious_translator_host_vendor() == 0x1002;
+        uint32_t views = !amd && fits(UNCAPPED_VIEWS) ? UNCAPPED_VIEWS : PORTABLE_VIEWS;
         logf(Level::Info, TARGET,
              "host view heaps: hold {} views, view indices are clamped to the null slot at the end from the first "
              "shader on views={}",
@@ -638,42 +308,29 @@ HostHeap* HostHeap::make(bool samplers, uint32_t title_count) {
         dynamic_base = end + 1;
     }
     uint32_t slots_end = samplers ? count : dynamic_base + SINGLES + STAGED;
-    // The dynamic slots that are never handed out (a view heap's first is
-    // the heap view's for good: `heap_view`; with the loop report its second
-    // is the report's, and with the mesh count report its third).
-    uint32_t fixed = 1;
-    if (vicious_gpu_meshreport_reserves_slot() != 0) {
-        fixed = 3;
-    }
-#ifdef VICIOUS_DIAGNOSTICS
-    else if (vicious_translator_loop_report() != 0) {
-        fixed = 2;
-    }
-#endif
     h->heap_ = std::move(heap);
-    h->heap = h->heap_.get();
     h->count = count;
     h->dynamic = dynamic;
     h->dynamic_base = dynamic_base;
     h->sampler = samplers ? 1 : 0;
-    // `VICIOUS_VIEW_STRIPES`, `VICIOUS_OPT_VIEW_MIRROR` (none when unset).
-    h->striped_ = Striped::make(count);
-    if (strides) h->mirror_ = Mirror::make(slots_end, SLOT_STRIDES_COUNT);
-    if (!h->striped_) h->made_.assign(count, 0);
-    h->kept_ = std::make_unique<Kept[]>(slots_end);
+    h->slots_ = std::make_unique<Slot[]>(slots_end);
     h->slots_end_ = slots_end;
-    h->taken_.assign(dynamic, false);
-    for (uint32_t at = 0; at < std::min(fixed, dynamic); ++at) h->taken_[at] = true;
-    h->free_.store(dynamic > fixed ? dynamic - fixed : 0, std::memory_order_relaxed);
+    h->buffers_.room(slots_end);
+    h->changed_.room(slots_end);
+    static_assert(SINGLES % 64 == 0);
+    h->free_bits_.assign(dynamic / 64, UINT64_MAX);
+    // (A view heap's first dynamic slot is never handed out: it is the heap
+    // view's for good, `heap_view`.)
+    if (dynamic != 0) h->free_bits_[0] &= ~uint64_t(1);
+    h->free_.store(dynamic != 0 ? dynamic - 1 : 0, std::memory_order_relaxed);
     if (strides) {
         h->strides_gpu = strides->GetGPUVirtualAddress();
-        h->strides = strides.get();
         h->strides_buffer_ = std::move(strides);
         h->strides_data_ = strides_data;
+        h->strides_held_ = std::make_unique<uint32_t[]>(SLOT_STRIDES_COUNT);
     }
     if (shifts) {
         h->shifts_gpu = shifts->GetGPUVirtualAddress();
-        h->shifts = shifts.get();
         h->shifts_ = std::make_shared<Shifts>(std::move(shifts), shifts_data);
     }
 #ifdef VICIOUS_DIAGNOSTICS
@@ -688,7 +345,7 @@ HostHeap* HostHeap::make(bool samplers, uint32_t title_count) {
     // sampler. Filled over, every shader that picks a sampler past the
     // title's count sampled with point filtering.
     auto started = std::chrono::steady_clock::now();
-    const uint32_t nulls = samplers && linear_kept_on() ? std::min(count, size) : size;
+    const uint32_t nulls = samplers ? std::min(count, size) : size;
     HRESULT filled = h->fill_null(kind, nulls);
     if (FAILED(filled))
         logf(Level::Warn, TARGET, "host descriptor heap: its slots not made null error={}",
@@ -701,16 +358,14 @@ HostHeap* HostHeap::make(bool samplers, uint32_t title_count) {
 #ifdef VICIOUS_DIAGNOSTICS
         const uint32_t bounds[3] = {dynamic_base, dynamic_base + SINGLES, slots_end};
         vicious_gpu_shows_heap(h->cpu, h->step, bounds);
-        vicious_gpu_loopreport_show(h.get(), dynamic_base);
 #endif
-        vicious_gpu_meshreport_show(h.get(), dynamic_base);
     }
     return h.release();
 }
 
 HostHeap::~HostHeap() {
     for (uint32_t i = 0; i < slots_end_; ++i)
-        if (kept_[i].resource) kept_[i].resource->Release();
+        if (slots_[i].resource) slots_[i].resource->Release();
 }
 
 // Makes the first `total` slots null: one null slot in a CPU-side heap,
@@ -762,29 +417,34 @@ void host_null_sampler(D3D12_CPU_DESCRIPTOR_HANDLE at) {
 
 std::optional<uint32_t> HostHeap::take_dynamic(uint32_t n) {
     VICIOUS_GPU_ZONE_FINE("tables: take dynamic slots");
-    if (sampler || n == 0 || n > dynamic) return std::nullopt;
+    if (sampler || n == 0 || n > dynamic || (n > 64 && n % 64 != 0)) return std::nullopt;
 #ifdef VICIOUS_DIAGNOSTICS
     auto started = std::chrono::steady_clock::now();
     mirror::copystat_add(mirror::CopyStat::DynamicAsked, 1);
 #endif
     std::lock_guard g(next_lock_);
     bool enough = free_.load(std::memory_order_relaxed) >= n && n < too_long_.load(std::memory_order_relaxed);
-    // Search from `next_` on, then from the start.
-    size_t run = 0;
+    // From `next_` on, then from the start: a run in one word, or a run of
+    // words all free.
     std::optional<size_t> found;
-    size_t last = SIZE_MAX;
-    if (enough) {
-        for (size_t k = 0; k < dynamic; ++k) {
-            size_t at = (size_t(next_) + k) % dynamic;
-            // A run cannot wrap past the end.
-            if (at != last + 1) run = 0;
-            last = at;
-            run = taken_[at] ? 0 : run + 1;
-            if (run == n) {
-                found = at + 1 - n;
-                break;
-            }
+    const size_t words = free_bits_.size();
+    for (size_t k = 0, whole = 0; enough && !found && k <= words; ++k) {
+        const size_t w = (next_ / 64 + k) % words;
+        if (n > 64) {
+            // (A run cannot wrap past the end.)
+            whole = free_bits_[w] != UINT64_MAX ? 0 : w == 0 ? 1 : whole + 1;
+            if (whole == n / 64) found = (w + 1) * 64 - n;
+            continue;
         }
+        uint64_t runs = free_bits_[w];
+        if (k == 0) runs &= UINT64_MAX << (next_ % 64);
+        // The bits a run of `n` free ones starts at.
+        for (uint32_t have = 1; have < n && runs != 0;) {
+            const uint32_t more = std::min(have, n - have);
+            runs &= runs >> more;
+            have += more;
+        }
+        if (runs != 0) found = w * 64 + size_t(std::countr_zero(runs));
     }
     if (!found) {
         if (enough) {
@@ -806,7 +466,8 @@ std::optional<uint32_t> HostHeap::take_dynamic(uint32_t n) {
     mirror::copystat_add(mirror::CopyStat::DynamicNs, ns_since(started));
 #endif
     size_t first = *found;
-    std::fill(taken_.begin() + ptrdiff_t(first), taken_.begin() + ptrdiff_t(first + n), true);
+    for (size_t w = first / 64; w < (first + n + 63) / 64; ++w)
+        free_bits_[w] &= n >= 64 ? 0 : ~(UINT64_MAX >> (64 - n) << (first % 64));
     free_.fetch_sub(n, std::memory_order_relaxed);
 #ifdef VICIOUS_DIAGNOSTICS
     drawstat::free_left(free_.load(std::memory_order_relaxed));
@@ -840,8 +501,6 @@ std::optional<uint32_t> HostHeap::heap_view(uint64_t address, uint32_t size) {
     uint64_t end = range_end.load(std::memory_order_acquire);
     uint64_t start = range_start.load(std::memory_order_acquire);
     if (end != 0) return within(start, end);
-    // (Tried and not made.)
-    if (start == UINT64_MAX) return std::nullopt;
     if (sampler || dynamic == 0) return std::nullopt;
     if (dynamic_base != vicious_translator_heap_view_slot()) {
         static std::once_flag once;
@@ -874,6 +533,10 @@ std::optional<uint32_t> HostHeap::heap_view(uint64_t address, uint32_t size) {
          "heap view: a raw view of {:#x}+{:#x} of the title's graphics heap fed in the card's memory at view heap "
          "slot {}; tables' constants there are read through it by offset",
          from, len, dynamic_base);
+    // (The length last: with it, the address is there; both before any offset
+    // in the view is given.)
+    heap_view_gpu_.store(buffer->GetGPUVirtualAddress(), std::memory_order_relaxed);
+    heap_view_len_.store(len, std::memory_order_release);
     range_start.store(from, std::memory_order_release);
     range_end.store(from + len, std::memory_order_release);
     return within(from, from + len);
@@ -883,7 +546,7 @@ std::optional<uint32_t> HostHeap::heap_view(uint64_t address, uint32_t size) {
 
 ID3D12Resource* HostHeap::kept_resource(uint32_t index) {
     if (index >= slots_end_) return nullptr;
-    Kept& k = kept_[index];
+    Slot& k = slots_[index];
     AcquireSRWLockShared(&k.lock);
     ID3D12Resource* r = k.resource;
     if (r) r->AddRef();
@@ -905,16 +568,11 @@ ID3D12Resource* HostHeap::kept_resource(uint32_t index) {
 // and the slot is made null only then: the decision and the null are one
 // step to every making.
 bool HostHeap::unmake_shown(uint32_t index, uint64_t handle, ID3D12Resource* texture) {
-    uint64_t asked = resource::viewhold_asking();
-    std::optional<MadeLock> made;
-    if (striped_)
-        made.emplace(*this, *striped_, index, LockSite::Unmake);
-    else
-        made.emplace(*this, view_lock(made_lock_, LockSite::Unmake));
-    Hold held(resource::ViewHoldSite::Unmake, resource::viewhold_lock_of(striped_ != nullptr, index), asked);
+    if (index >= count) return false;
+    Making made(slots_[index]);
     bool shows = false;
-    if (index < slots_end_) {
-        Kept& k = kept_[index];
+    {
+        Slot& k = slots_[index];
         AcquireSRWLockShared(&k.lock);
         shows = k.resource && k.resource == texture;
         ReleaseSRWLockShared(&k.lock);
@@ -938,13 +596,13 @@ bool HostHeap::unmake_shown(uint32_t index, uint64_t handle, ID3D12Resource* tex
         }
     }
 #endif
-    unmake(*made, index);
+    unmake(made, index);
     return true;
 }
 
 bool HostHeap::keeps(uint32_t index) {
     if (index >= slots_end_) return false;
-    Kept& k = kept_[index];
+    Slot& k = slots_[index];
     AcquireSRWLockShared(&k.lock);
     bool held = k.resource != nullptr;
     ReleaseSRWLockShared(&k.lock);
@@ -963,25 +621,17 @@ bool HostHeap::keeps(uint32_t index) {
 std::array<uint32_t, 2> HostHeap::unmake_released(const std::unordered_set<ID3D12Resource*>& gone) {
     std::array<uint32_t, 2> n{0, 0};
     if (sampler != 0 || gone.empty()) return n;
+    // (Its address alone is asked for: no lock, over every slot there is.)
     auto shows = [&](uint32_t index) {
-        Kept& k = kept_[index];
-        AcquireSRWLockShared(&k.lock);
-        const bool s = k.resource && gone.contains(k.resource);
-        ReleaseSRWLockShared(&k.lock);
-        return s;
+        ID3D12Resource* r = std::atomic_ref(slots_[index].resource).load(std::memory_order_acquire);
+        return r && gone.contains(r);
     };
     const uint32_t end = std::min(count, slots_end_);
     for (uint32_t index = 0; index < end; index++) {
         if (!shows(index)) continue;
-        uint64_t asked = resource::viewhold_asking();
-        std::optional<MadeLock> made;
-        if (striped_)
-            made.emplace(*this, *striped_, index, LockSite::Unmake);
-        else
-            made.emplace(*this, view_lock(made_lock_, LockSite::Unmake));
-        Hold held(resource::ViewHoldSite::Unmake, resource::viewhold_lock_of(striped_ != nullptr, index), asked);
+        Making made(slots_[index]);
         if (!shows(index)) continue;
-        unmake(*made, index);
+        unmake(made, index);
         if (shows(index)) {
             host_null_view(cpu_at(index));
             keep(index, {});
@@ -1005,7 +655,8 @@ std::vector<uint32_t> HostHeap::slots_placed_in(std::span<void* const> heaps) {
     std::unordered_map<ID3D12Resource*, bool> asked;
     const uint32_t end = std::min(count, slots_end_);
     for (uint32_t index = 0; index < end; index++) {
-        Kept& k = kept_[index];
+        Slot& k = slots_[index];
+        if (!std::atomic_ref(k.resource).load(std::memory_order_acquire)) continue;
         AcquireSRWLockShared(&k.lock);
         ID3D12Resource* r = k.resource;
         bool placed = false;
@@ -1040,26 +691,15 @@ std::optional<size_t> HostHeap::let_go_placed(uint32_t index, uint64_t handle, s
     void* in = vicious_gpu_poolheap_heap_of(before.get());
     auto at = std::find(heaps.begin(), heaps.end(), in);
     if (!in || at == heaps.end()) return std::nullopt;
-    bool buffer;
-    {
-        std::lock_guard g(buffers_lock_);
-        buffer = buffers_.contains(index);
-    }
-    if (buffer) {
+    if (buffers_.contains(index)) {
         (void)make_from(index, handle, By::Drain, true);
     } else {
-        uint64_t asked = resource::viewhold_asking();
-        std::optional<MadeLock> made;
-        if (striped_)
-            made.emplace(*this, *striped_, index, LockSite::Unmake);
-        else
-            made.emplace(*this, view_lock(made_lock_, LockSite::Unmake));
-        Hold held(resource::ViewHoldSite::Unmake, resource::viewhold_lock_of(striped_ != nullptr, index), asked);
-        Kept& k = kept_[index];
+        Making made(slots_[index]);
+        Slot& k = slots_[index];
         AcquireSRWLockShared(&k.lock);
         const bool shows = k.resource == before.get();
         ReleaseSRWLockShared(&k.lock);
-        if (shows) unmake(*made, index);
+        if (shows) unmake(made, index);
     }
     Com<ID3D12Resource> after(kept_resource(index));
     if (after.get() == before.get()) return std::nullopt;
@@ -1069,52 +709,18 @@ std::optional<size_t> HostHeap::let_go_placed(uint32_t index, uint64_t handle, s
 #ifdef VICIOUS_DIAGNOSTICS
 // The record key slot `index` was last made from, under its lock.
 std::optional<uint64_t> HostHeap::made_key(uint32_t index) {
-    if (striped_) return striped_->key(index);
-    std::lock_guard g(made_lock_);
-    if (index >= made_.size()) return std::nullopt;
-    return made_[index];
+    if (index >= count) return std::nullopt;
+    return Making(slots_[index]).key();
 }
 #endif
-
-// The lock `apart` holds over a write of a slot's record: the lock every
-// making holds over its read of the record and its judgement
-// (`descriptor_event_record`). With `VICIOUS_VIEW_STRIPES`, only the slot's
-// stripe is taken: makings of other slots read other records.
-HostHeap::Apart::Apart(HostHeap& heap, uint32_t index) {
-    uint64_t asked = resource::viewhold_asking();
-    if (heap.striped_) {
-        made_.emplace(heap, *heap.striped_, index, LockSite::Apart);
-        holding_ = resource::viewhold_held(resource::ViewHoldSite::Apart, resource::viewhold_lock_of(true, index),
-                                           asked, &held_);
-        return;
-    }
-    // `VICIOUS_RENDER_LOCKS=report`: counted and a contended take timed.
-    if (renderlocks_on()) {
-        made_.emplace(heap, view_lock(heap.made_lock_, LockSite::Apart));
-    } else {
-        std::unique_lock<std::mutex> g(heap.made_lock_, std::try_to_lock);
-        if (!g.owns_lock()) {
-#ifdef VICIOUS_DIAGNOSTICS
-            RECORDS[EVENT_WRITES_WAITED].fetch_add(1, std::memory_order_relaxed);
-#endif
-            g.lock();
-        }
-        made_.emplace(heap, std::move(g));
-    }
-    holding_ = resource::viewhold_held(resource::ViewHoldSite::Apart, resource::viewhold_lock_of(false, index), asked,
-                                       &held_);
-}
-
-HostHeap::Apart::~Apart() {
-    if (holding_) resource::viewhold_held_end(held_);
-}
 
 // Makes host slot `index` null again, as it is before its view is made: a
 // null view of the kind it held.
-void HostHeap::unmake(MadeLock& made, uint32_t index) {
-    auto key = made.take(index);
-    if (!key || *key == 0) return;
-    if (auto view = view_of_key(*key)) {
+void HostHeap::unmake(Making& made, uint32_t index) {
+    const uint64_t key = made.key();
+    if (key == 0) return;
+    made.set(0);
+    if (auto view = view_of_key(key)) {
         // Hydrogen phase 8.7i: a view of a texture that waits for its copy
         // again reads the grey stand-in, not black.
         const auto waits = view->waiting_texture();
@@ -1128,169 +734,94 @@ void HostHeap::unmake(MadeLock& made, uint32_t index) {
 // ---- the buffer slots ----
 
 std::vector<uint32_t> HostHeap::buffer_slots() {
-    std::lock_guard g(buffers_lock_);
-    return std::vector<uint32_t>(buffers_.begin(), buffers_.end());
+    return buffers_.list();
 }
 
 std::vector<uint32_t> HostHeap::buffer_changes() {
-    std::unordered_set<uint32_t> taken;
-    {
-        std::lock_guard g(changed_lock_);
-        taken.swap(changed_);
-    }
-    return std::vector<uint32_t>(taken.begin(), taken.end());
+    return changed_.take();
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
 std::vector<uint32_t> HostHeap::buffer_slots_from(uint32_t from, size_t most) {
-    std::lock_guard g(buffers_lock_);
-    std::vector<uint32_t> out;
-    for (auto it = buffers_.lower_bound(from); it != buffers_.end() && out.size() < most; ++it) out.push_back(*it);
-    return out;
+    return buffers_.list(from, most);
 }
 
 size_t HostHeap::buffer_slot_count() {
-    std::lock_guard g(buffers_lock_);
     return buffers_.size();
 }
 
 bool HostHeap::buffer_changed(uint32_t index) {
-    std::lock_guard g(changed_lock_);
     return changed_.contains(index);
 }
 #endif
 
-// The title gave title slot `index` back to its view pool
-// (`descriptor_view_slot_freed`): if the slot is among those holding buffer
-// views, the next `buffer_changes` gives it, as it does a slot written, and
-// whatever looks at it then finds no view there. Counted.
-// VICIOUS_SLOT_HOLD_BUFFERS (on unless `0`): a freed slot that held a buffer
-// view keeps that view and its stride until the slot goes back to the
-// title's pool (`slotfree`, after the lists that may pick it by its index
-// have run), and only then is made from its record for the next pass. Off:
-// the next pass makes it at once, while lists in flight may still pick it.
-static bool slot_hold_buffers_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_SLOT_HOLD_BUFFERS") != "0";
-        logf(Level::Info, TARGET,
-             "freed view slots: one that held a buffer view keeps it until it goes back to the title's pool "
-             "(VICIOUS_SLOT_HOLD_BUFFERS) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
-void HostHeap::buffer_slot_freed(uint32_t index) {
-    host_count(HOST_FREED_SLOTS).fetch_add(1, std::memory_order_relaxed);
-    bool held;
-    {
-        std::lock_guard g(buffers_lock_);
-        held = buffers_.contains(index);
-    }
-    if (held) {
-        host_count(HOST_FREED_BUFFER_SLOTS).fetch_add(1, std::memory_order_relaxed);
-        // (VICIOUS_SLOT_HOLD_BUFFERS: at its return, buffer_slot_returning.)
-        if (slot_hold_buffers_on()) return;
-        std::lock_guard g(changed_lock_);
-        changed_.insert(index);
-    }
-}
-
+// Title slot `index`, which the title freed, goes back to its view pool
+// (`slotfree`, after the lists that may pick it by its index have run): a
+// slot that held a buffer view kept it and its stride until now, and the next
+// `buffer_changes` gives it, as it does a slot written; whatever looks at it
+// then finds no view there.
 void HostHeap::buffer_slot_returning(uint32_t index) {
-    if (!slot_hold_buffers_on()) return;
-    bool held;
-    {
-        std::lock_guard g(buffers_lock_);
-        held = buffers_.contains(index);
-    }
-    if (!held) return;
-    std::lock_guard g(changed_lock_);
-    changed_.insert(index);
+    if (buffers_.contains(index)) changed_.mark(index);
 }
 
 // Records what title slot `index` now holds for shaders that pick buffers
 // from the heap: its element stride in the table, and whether it is a buffer
-// view at all.
-void HostHeap::note_buffer(uint32_t index, const View* view) {
+// view at all. The slot is named to the heap's next pass unless the pass made
+// it itself.
+void HostHeap::note_buffer(uint32_t index, const View* view, By by) {
     if (sampler) return;
-    // Counted: slots written with a placed texture view, and with a view of a
-    // texture object.
-    if (view) {
-        if (view->kind == ViewKind::Placed && !view->placed_unordered() && view->placed_resource()[0] != 1)
-            host_count(HOST_PLACED_TEXTURE_SLOTS).fetch_add(1, std::memory_order_relaxed);
-        else if (view->kind == ViewKind::Shader &&
-                 !resource::resource_buffer_bytes(reinterpret_cast<const Object*>(uintptr_t(view->a))))
-            host_count(HOST_OBJECT_TEXTURE_SLOTS).fetch_add(1, std::memory_order_relaxed);
-    }
-    std::optional<uint32_t> stride = view ? host_view_stride(*view) : std::nullopt;
+    const std::optional<uint32_t> stride = view ? host_view_stride(*view) : std::nullopt;
     if (strides_data_ && index < SLOT_STRIDES_COUNT) {
-        volatile uint32_t* word = strides_data_ + index;
-        // `VICIOUS_OPT_VIEW_MIRROR`: an unchanged word is not written again
-        // (the RAM copy says; calls for one slot are under its lock).
-        uint32_t value = stride.value_or(0);
-        // Inside the mapping; shaders read it while we write (a dword, either
-        // value is one the slot had).
-        if (!mirror_ || mirror_->stride_changes(index, value, word)) *word = value;
-    }
-    // `VICIOUS_OPT_VIEW_MIRROR`: a slot outside the buffer set that gets no
-    // buffer view leaves the set as it is: its lock is not taken. (The bit of
-    // a slot changes only here, under the slot's lock.)
-    if (!stride && mirror_ && !mirror_->is_buffer(index)) {
-        mirror_->skipped([&] {
-            std::lock_guard g(buffers_lock_);
-            return buffers_.contains(index);
-        });
-        return;
-    }
-    bool was;
-    {
-        std::lock_guard g(buffers_lock_);
-        if (stride) {
-            buffers_.insert(index);
-            if (mirror_) mirror_->set_buffer(index, true);
-            was = true;
-        } else {
-            if (mirror_) mirror_->set_buffer(index, false);
-            was = buffers_.erase(index) != 0;
+        const uint32_t value = stride.value_or(0);
+        if (strides_held_[index] != value) {
+            strides_held_[index] = value;
+            // Inside the mapping; shaders read it while we write (a dword,
+            // either value is one the slot had).
+            *static_cast<volatile uint32_t*>(strides_data_ + index) = value;
         }
-        if (was) {
-            std::lock_guard c(changed_lock_);
-            changed_.insert(index);
-        }
+    }
+    if (stride) {
+        buffers_.insert(index);
+        if (by != By::Pass) changed_.mark(index);
+    } else if (buffers_.erase(index) && by != By::Pass) {
+        changed_.mark(index);
     }
 }
 
-// Gives back `n` dynamic slots from `first` (an index `dynamic` returned).
-void HostHeap::release(uint32_t first, uint32_t n) {
-    if (first < dynamic_base) return;
-    uint32_t at = first - dynamic_base;
-    size_t end = std::min<size_t>(size_t(at) + n, dynamic);
-    {
-        std::lock_guard g(next_lock_);
-        if (at <= end && end <= taken_.size()) {
-            uint32_t given = 0;
-            for (size_t i = at; i < end; ++i) {
-                if (taken_[i]) ++given;
-                taken_[i] = false;
-            }
-            free_.fetch_add(given, std::memory_order_relaxed);
-            too_long_.store(UINT32_MAX, std::memory_order_relaxed);
-        }
-    }
+// Gives back the slots of `runs` (what `take_dynamic` returned).
+void HostHeap::release(std::span<const DynamicRun> runs) {
     // A list's slots keep nothing (the list holds what they show): what
     // another user of the slots kept goes here, not when the slot is next
-    // written.
-    size_t from = size_t(dynamic_base) + at;
-    size_t to = from + (end > at ? end - at : 0);
-    for (size_t i = from; i < to && i < slots_end_; ++i) {
-        Kept& k = kept_[i];
-        AcquireSRWLockExclusive(&k.lock);
-        ID3D12Resource* old = std::exchange(k.resource, nullptr);
-        ReleaseSRWLockExclusive(&k.lock);
-        // (The reference goes to the retire list, as the slot's.)
-        if (old) vicious_gpu_retire_resource(old);
+    // written, and before the slot is another's. (Until then it is the
+    // giver's alone: one that keeps nothing is passed over with no lock.)
+    for (const auto& [heap, first, n] : runs) {
+        for (uint32_t i = first; i < first + n && i < slots_end_; ++i) {
+            Slot& k = slots_[i];
+            if (!std::atomic_ref(k.resource).load(std::memory_order_relaxed)) continue;
+            AcquireSRWLockExclusive(&k.lock);
+            ID3D12Resource* old = std::exchange(k.resource, nullptr);
+            ReleaseSRWLockExclusive(&k.lock);
+            // (The reference goes to the retire list, as the slot's.)
+            if (old) vicious_gpu_retire_resource(old);
+        }
+#ifdef VICIOUS_DIAGNOSTICS
+        vicious_gpu_shows_given(cpu_at(first).ptr, step, n);
+#endif
     }
+    std::lock_guard g(next_lock_);
+    uint32_t given = 0;
+    for (const auto& [heap, first, n] : runs) {
+        if (first < dynamic_base) continue;
+        const uint32_t at = first - dynamic_base;
+        if (n == 0) continue;
+        const uint64_t mask = n >= 64 ? UINT64_MAX : UINT64_MAX >> (64 - n) << (at % 64);
+        for (size_t w = at / 64; w < (size_t(at) + n + 63) / 64 && w < free_bits_.size(); ++w) {
+            given += uint32_t(std::popcount(mask & ~free_bits_[w]));
+            free_bits_[w] |= mask;
+        }
+    }
+    free_.fetch_add(given, std::memory_order_relaxed);
+    too_long_.store(UINT32_MAX, std::memory_order_relaxed);
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1327,12 +858,9 @@ void HostHeap::make_null(uint32_t index) {
 // in its frame memory, so a slot can hold a sampler record left from earlier
 // use; D3D12 makes samplers only in sampler heaps, and on some cards the call
 // writes over another heap's entry and a later copy faults. A sampler is never
-// read through a view slot: the slot gets a null view instead
-// (VICIOUS_SAMPLER_IN_VIEWS=1: made as before).
+// read through a view slot: the slot gets a null view instead.
 bool sampler_in_views(const View& view, bool sampler_heap) {
     if (sampler_heap || (view.kind != ViewKind::Sampler && view.kind != ViewKind::ConsoleSampler)) return false;
-    static const bool make_anyway = env("VICIOUS_SAMPLER_IN_VIEWS") == "1";
-    if (make_anyway) return false;
     static std::atomic<bool> said{false};
     if (!said.exchange(true))
         log(Level::Warn, TARGET, "view heap: a sampler's record at a view slot gets a null view (said once)");
@@ -1366,7 +894,7 @@ void HostHeap::keep(uint32_t index, Com<ID3D12Resource> resource) {
     if (resource) host_shown_after_let_go(resource.get(), index, "kept by the slot");
 #endif
     if (index >= slots_end_) return;
-    Kept& k = kept_[index];
+    Slot& k = slots_[index];
     AcquireSRWLockExclusive(&k.lock);
     ID3D12Resource* old = std::exchange(k.resource, resource.detach());
     ReleaseSRWLockExclusive(&k.lock);
@@ -1384,7 +912,7 @@ void HostHeap::keep_shown(uint32_t index, ID3D12Resource* resource) {
     host_shown_after_let_go(resource, index, "kept by the slot");
 #endif
     if (index >= slots_end_) return;
-    Kept& k = kept_[index];
+    Slot& k = slots_[index];
     AcquireSRWLockExclusive(&k.lock);
     if (k.resource == resource) {
         ReleaseSRWLockExclusive(&k.lock);
@@ -1480,26 +1008,7 @@ void HostHeap::remake(uint32_t index, uint64_t handle, By by) {
 
 namespace {
 
-// `VICIOUS_PLACED_OUTSIDE_LOCK` (on; `=0` as before): a placed texture
-// view the title wrote has its texture's host copy fetched (made on first
-// use) before the making takes the view lock, which it then holds only to
-// write the slot (`placed_ahead`).
-bool placed_outside_lock() {
-    static const bool on = [] {
-        std::string v = env("VICIOUS_PLACED_OUTSIDE_LOCK");
-        size_t a = v.find_first_not_of(" \t\r\n");
-        size_t b = v.find_last_not_of(" \t\r\n");
-        std::string trimmed = a == std::string::npos ? std::string() : v.substr(a, b - a + 1);
-        bool yes = trimmed != "0";
-        logf(Level::Info, TARGET,
-             "views: a placed texture view written has its texture's host copy made before the view lock is taken "
-             "(VICIOUS_PLACED_OUTSIDE_LOCK) on={}",
-             yes);
-        return yes;
-    }();
-    return on;
-}
-
+#ifdef VICIOUS_DIAGNOSTICS
 const char* by_debug(By by) {
     switch (by) {
         case By::Write:
@@ -1508,21 +1017,20 @@ const char* by_debug(By by) {
             return "Draw";
         case By::Drain:
             return "Drain";
+        case By::Pass:
+            return "Pass";
     }
     return "Write";
 }
+#endif
 
-// The end of a making's watch of its registry texture made ahead
-// (`VICIOUS_TEX_BEFORE_LOCK`), and of a draw's account of its buffer
-// fetches (`VICIOUS_BUFFER_AHEAD`).
-struct AheadCheck {
-    bool on = false;
-    ~AheadCheck() {
-        if (on) resource::viewhold_ahead_check_end();
-    }
-};
+// A draw's making, for the copies made ahead of it (bufahead).
 struct Drawing {
-    bool on = false;
+    const bool on;
+    explicit Drawing(bool draw) : on(draw) {
+        if (on) vicious_gpu_bufahead_drawing();
+    }
+    Drawing(const Drawing&) = delete;
     ~Drawing() {
         if (on) vicious_gpu_bufahead_drawing_end();
     }
@@ -1530,82 +1038,19 @@ struct Drawing {
 
 }  // namespace
 
-// `VICIOUS_TEX_BEFORE_LOCK=1`, ahead of `make_from`'s lock, holding no lock
-// of ours: the record at `handle` read (a hint; the making reads it again
-// under the lock and judges as before), and if it names a texture of the
-// registry that is not made yet, its texture made now (`TexHosted::texture`,
-// the slot as its maker, as under the lock). Skipped when the slot's key
-// (read without its stripe, with `VICIOUS_VIEW_STRIPES`) says the making will
-// not change it. Lock order: the registry's lock is taken and let go here
-// with no view lock held (allowed: the order is view lock -> registry), and
-// the make runs with neither held, so no lock is added under another.
-void HostHeap::make_ahead(uint32_t index, uint64_t handle, bool again) {
-    auto [tag, i, generation] = read_record<3>(handle);
-    if (tag != VIEW_TAG) return;
-    uint64_t key = key_of(i, generation);
-    if (!again && striped_ && striped_->peek(index) == key) return;
-    auto view = descriptor_view_at(i, generation);
-    if (!view) return;
-    vicious_gpu_view_words words = view_words_of(*view);
-    if (!resource::texevents_takes(words)) return;
-    resource::TexHostedRef hosted = resource::texevents_unmade_for(words);
-    resource::viewhold_peeked(bool(hosted));
-    if (!hosted) return;
-    auto began = std::chrono::steady_clock::now();
-    auto [texture, here] = hosted->texture_noting(resource::TexMaker::Slot);
-    (void)texture;
-    resource::viewhold_ahead(size_t(uintptr_t(hosted.get())), ns_since(began), here);
-}
-
-// `VICIOUS_VIEW_OUTSIDE_LOCK=verify|1`, ahead of `make_from`'s lock, holding
-// no lock of ours: the record at `handle` read (a hint), and the resource
-// its view would be made on fetched as `host_make` fetches it, which makes it
-// on first use (`host_fetch_resource`). Under the lock `host_make` fetches
-// again and finds it made. Left to the lock as before: records whose slot
-// shows them already (by the stripe's key, with `VICIOUS_VIEW_STRIPES`),
-// registry textures (`VICIOUS_TEX_BEFORE_LOCK`), structure views, and for a
-// making that is not a draw's the buffer views and waiting textures that
-// making leaves for later. Lock order: every lock the fetch takes is taken
-// under the view lock too (view lock -> those); taken here with none held, no
-// edge is added.
-static std::optional<HostFetched> fetch_ahead(Striped* striped, uint32_t index, uint64_t handle, By by, bool again) {
+// For a making of the title's write or of a drain (a draw's finds the slot
+// made nearly always), a placed texture view's texture: the view of the
+// texture object at its memory found, and that texture's host copy fetched
+// (made on first use) with no lock of ours held, held until the making ends.
+// The making under the slot's lock then finds it made and only writes the
+// slot. Registry textures are left to the lock, and records the slot shows
+// already (`made`, its key read with no lock). Lock order: every lock the
+// fetch takes is taken under the slot's lock too; taken here with none held,
+// no edge is added.
+static std::optional<HostFetched> placed_ahead(uint64_t made, uint64_t handle, bool again) {
     auto [tag, i, generation] = read_record<3>(handle);
     if (tag != VIEW_TAG) return std::nullopt;
-    uint64_t key = key_of(i, generation);
-    if (!again && striped && striped->peek(index) == key) {
-        resource::viewhold_outside_skipped();
-        return std::nullopt;
-    }
-    // (This thread fetched this record ahead lately and found its resource:
-    // the making under the lock finds it as well, or fetches it as before if
-    // it was let go meanwhile.)
-    if (!again && resource::viewhold_ahead_seen(key)) return std::nullopt;
-    auto view = descriptor_view_at(i, generation);
-    if (!view) return std::nullopt;
-    if (resource::texevents_takes(view_words_of(*view)) || descriptor_structure_address(*view)) return std::nullopt;
-    if (by != By::Draw && (view->is_buffer() || view->waiting_texture())) return std::nullopt;
-    auto began = std::chrono::steady_clock::now();
-    vicious_gpu_viewhold_fetch timer{};
-    bool timed = resource::viewhold_fetch_timer(&timer);
-    auto fetched = host_fetch_resource(*view);
-    if (timed) resource::viewhold_fetch_end(timer);
-    resource::viewhold_outside_fetched(key, fetched ? fetched->id : 0, ns_since(began));
-    return fetched;
-}
-
-// `VICIOUS_PLACED_OUTSIDE_LOCK`: for a making of the title's write or of a
-// drain (a draw's making finds the slot made nearly always, and is left as
-// it was), a placed texture view's texture: the view of the texture object
-// at its memory found, and that texture's host copy fetched (made on first
-// use) with no lock of ours held, held until the making ends. The making
-// under the lock then finds it made and only writes the slot. Registry
-// textures are left to `VICIOUS_TEX_BEFORE_LOCK`, records the slot shows
-// already (by the stripe's key, with `VICIOUS_VIEW_STRIPES`) to the lock.
-// Lock order as `fetch_ahead`.
-static std::optional<HostFetched> placed_ahead(Striped* striped, uint32_t index, uint64_t handle, bool again) {
-    auto [tag, i, generation] = read_record<3>(handle);
-    if (tag != VIEW_TAG) return std::nullopt;
-    if (!again && striped && striped->peek(index) == key_of(i, generation)) return std::nullopt;
+    if (!again && made == key_of(i, generation)) return std::nullopt;
     auto view = descriptor_view_at(i, generation);
     if (!view || view->kind != ViewKind::Placed || view->placed_unordered() || view->placed_resource()[0] == 1)
         return std::nullopt;
@@ -1616,7 +1061,7 @@ static std::optional<HostFetched> placed_ahead(Striped* striped, uint32_t index,
 // `mirror_by`; `again`: the record is taken for changed whether it is or not
 // (`remake`).
 //
-// The record is read under the lock over the keys and judged under it to the
+// The record is read under the slot's lock and judged under it to the
 // end: a making that read it before the lock could make the slot from a
 // record older than the one a making on another thread made it from
 // meanwhile, and the layer's writes of a record the slot's own
@@ -1629,7 +1074,7 @@ static std::optional<HostFetched> placed_ahead(Striped* striped, uint32_t index,
 // and a record of no view makes it null.
 std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, bool again) {
     VICIOUS_GPU_ZONE_FINE("views: mirror a title slot");
-    bool for_draw = by == By::Draw;
+    const bool for_draw = by == By::Draw || by == By::Pass;
 #ifdef VICIOUS_DIAGNOSTICS
     // The title slots device calls write (they must lie below the host's own
     // regions).
@@ -1650,69 +1095,21 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
                  index, count, for_draw);
         return std::nullopt;
     }
-    // (`VICIOUS_RENDER_LOCKS=report`: counted and a contended take timed;
-    // off, a plain lock.) (`VICIOUS_VIEW_STRIPES`: the slot's stripe only,
-    // counted alike.)
-    LockSite site = for_draw ? LockSite::MakeDraw : LockSite::MakeOther;
-    // `VICIOUS_TEX_BEFORE_LOCK=1`: a registry texture this making will show
-    // made now, with no lock of ours held; checked at the end of the making
-    // that it was used (declared before the lock: it ends after it). Off:
-    // nothing.
-    AheadCheck ahead_check{resource::viewhold_ahead_check()};
-    if (ahead_check.on) make_ahead(index, handle, again);
-    // `VICIOUS_BUFFER_AHEAD`: a draw's making, for its buffer fetches'
-    // account. Off: none.
-    Drawing drawing{by == By::Draw && vicious_gpu_bufahead_drawing() != 0};
-    // `VICIOUS_VIEW_OUTSIDE_LOCK=verify|1`: the view's resource fetched (made
-    // on first use) now, with no lock of ours held, and held until the making
-    // is done (declared before the lock: it ends after it). Else
-    // `VICIOUS_PLACED_OUTSIDE_LOCK`: a placed texture's alike. Off: nothing.
+    // A draw's making: the buffer copies it fetches are drawn (bufahead).
+    Drawing drawing(for_draw);
+    // A placed texture's host copy fetched (made on first use) now, with no
+    // lock of ours held, and held until the making is done (declared before
+    // the lock: it ends after it).
     std::optional<HostFetched> fetched_ahead;
-    if (resource::viewhold_outside_ahead()) {
-        resource::viewhold_outside_clear();
-        fetched_ahead = fetch_ahead(striped_.get(), index, handle, by, again);
-    } else if (by != By::Draw && placed_outside_lock()) {
-        fetched_ahead = placed_ahead(striped_.get(), index, handle, again);
-    }
-    resource::ViewHoldSite hold_site = by == By::Draw    ? resource::ViewHoldSite::MakeDraw
-                                       : by == By::Write ? resource::ViewHoldSite::MakeWrite
-                                                         : resource::ViewHoldSite::MakeDrain;
-    uint64_t asked = resource::viewhold_asking();
-    std::optional<MadeLock> made;
-#ifndef VICIOUS_DIAGNOSTICS
-    if (striped_)
-        made.emplace(*this, *striped_, index, site);
-    else
-        made.emplace(*this, view_lock(made_lock_, site));
-#else
-    // For a draw, the wait is timed only when another thread holds the lock.
-    if (striped_) {
-        made.emplace(*this, *striped_, index, site);
-    } else {
-        std::unique_lock<std::mutex> free;
-        if (for_draw) {
-            drawstat::add(drawstat::LOOKED, 1);
-            free = std::unique_lock<std::mutex>(made_lock_, std::try_to_lock);
-        }
-        if (!free.owns_lock()) {
-            std::optional<drawstat::Span> blocked;
-            if (for_draw) blocked.emplace(drawstat::LOCK_WAITS, drawstat::LOCK_T);
-            free = std::unique_lock<std::mutex>(made_lock_);
-        }
-        made.emplace(*this, std::move(free));
-    }
+    if (!for_draw) fetched_ahead = placed_ahead(slots_[index].key.load(std::memory_order_relaxed), handle, again);
+#ifdef VICIOUS_DIAGNOSTICS
+    if (for_draw) drawstat::add(drawstat::LOOKED, 1);
 #endif
-    // (`VICIOUS_VIEW_HOLD` / `VICIOUS_TEX_BEFORE_LOCK`: the hold timed /
-    // watched, declared after the lock's holder so it ends first; off, none.)
-    Hold held(hold_site, resource::viewhold_lock_of(striped_ != nullptr, index), asked);
-    using resource::ViewHoldPart;
-    using resource::viewhold_mark;
+    Making made(slots_[index]);
     auto [tag, i, generation] = read_record<3>(handle);
     // Generations start at 1, so a made slot's key is never 0.
     uint64_t key = key_of(i, generation);
     std::optional<View> view = tag == VIEW_TAG ? descriptor_view_at(i, generation) : std::nullopt;
-    resource::viewhold_record_read(tag == VIEW_TAG ? key : 0);
-    viewhold_mark(ViewHoldPart::Record);
     // A slot the title freed while it showed a texture of the registry keeps
     // showing it until the title's pool has it back, for the lists that may
     // pick it by an index from before the free (`texevents_freed_held`; made
@@ -1720,7 +1117,7 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
     // slot.
     uint64_t current = view ? key : 0;
     bool freed = false;
-    if (again || made->get(index) != current) {
+    if (again || made.key() != current) {
         if (view) {
             vicious_gpu_view_words words = view_words_of(*view);
             freed = resource::texevents_freed_held(handle, &words, for_draw);
@@ -1728,23 +1125,15 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
             freed = resource::texevents_freed_held(handle, nullptr, for_draw);
         }
     }
-    viewhold_mark(ViewHoldPart::Freed);
-    if (freed) {
-        resource::viewhold_kept(2);
-        return view;
-    }
+    if (freed) return view;
     if (!view) {
         // Not a view of ours (never written, or of a resource the title
         // released): nothing to read.
-        if (made->get(index) != 0) {
+        if (made.key() != 0) {
 #ifdef VICIOUS_DIAGNOSTICS
             {
-                bool buffer;
-                {
-                    std::lock_guard g(buffers_lock_);
-                    buffer = buffers_.contains(index);
-                }
-                uint64_t was = made->get(index);
+                const bool buffer = buffers_.contains(index);
+                uint64_t was = made.key();
                 auto what = [&]() -> std::string {
                     if (was == REMADE_AWAY) return "a record that named another texture since";
                     auto v = view_of_key(was);
@@ -1807,7 +1196,7 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
                         *first_n = 0;
                         for (uint32_t k = 0; k < o->heap->slots_end_; ++k) {
                             if (k == o->index) continue;
-                            Kept& slot = o->heap->kept_[k];
+                            Slot& slot = o->heap->slots_[k];
                             AcquireSRWLockShared(&slot.lock);
                             bool same = slot.resource == o->texture;
                             ReleaseSRWLockShared(&slot.lock);
@@ -1822,23 +1211,22 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
                 }
             }
 #endif
-            made->set(index, 0);
+            made.set(0);
             make_null(index);
-            note_buffer(index, nullptr);
+            note_buffer(index, nullptr, by);
             resource::texevents_not_shown(handle);
         } else if (for_draw) {
             // Left for later and stale since: out of the sets and the stride
             // table.
-            note_buffer(index, nullptr);
+            note_buffer(index, nullptr, by);
         } else {
             // (A slot made null meanwhile whose record names no view now: a
             // hold of it is over; the title's write ends it, not a bind.)
             resource::texevents_not_held(handle);
         }
-        viewhold_mark(ViewHoldPart::Null);
         return std::nullopt;
     }
-    if (!again && made->get(index) == key) {
+    if (!again && made.key() == key) {
         // The title wrote back the view the slot shows: a hold of the slot for
         // another record is over.
         if (!for_draw) resource::texevents_record_as_made(handle);
@@ -1856,13 +1244,11 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
     if (event) {
         resource::TexHold hold = resource::texevents_hold(handle, key, words, for_draw);
         if (hold.keep) {
-            viewhold_mark(ViewHoldPart::Registry);
-            resource::viewhold_kept(1);
             // Made again and kept: the slot shows what it was made of from
             // this record, which names another texture now; the making that
             // ends the hold makes it (REMADE_AWAY).
-            if (again && made->get(index) == key) {
-                made->set(index, REMADE_AWAY);
+            if (again && made.key() == key) {
+                made.set(REMADE_AWAY);
 #ifdef VICIOUS_DIAGNOSTICS
                 RECORDS[REMADE_KEPT].fetch_add(1, std::memory_order_relaxed);
 #endif
@@ -1877,14 +1263,12 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
         // from here on, and a hold of it is over. (A buffer view in a slot made
         // from nothing, as buffer views written are, showed no texture: the
         // registry is not asked.)
-        if (view->is_buffer() && made->get(index) == 0)
+        if (view->is_buffer() && made.key() == 0)
             resource::texevents_not_held(handle);
         else
             resource::texevents_not_shown(handle);
     }
-    viewhold_mark(ViewHoldPart::Registry);
-    note_buffer(index, &*view);
-    viewhold_mark(ViewHoldPart::Buffers);
+    note_buffer(index, &*view, by);
     // A view of a texture object that has no host copy yet waits for it, as
     // buffer views wait for a draw: the slot is made when the texture gets
     // its copy (`descriptor_make_waiting`), or here when a draw reads the
@@ -1917,13 +1301,11 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
             descriptor_stated_late(*waiting);
     }
     bool later = !for_draw && (view->is_buffer() || waiting);
-    // `VICIOUS_BUFFER_AHEAD`: a buffer view written and left for the draw: its
-    // range noted (`1`: its copy made by the worker).
-    if (later && view->is_buffer() && vicious_gpu_bufahead_on() != 0) {
+    // A buffer view written and left for the draw: its copy made by the worker.
+    if (later && view->is_buffer()) {
         if (auto range = host_ahead_range(*view)) vicious_gpu_bufahead_written(range->first, range->second);
     }
-    made->set(index, later ? 0 : key);
-    viewhold_mark(ViewHoldPart::Waiting);
+    made.set(later ? 0 : key);
 #ifdef VICIOUS_DIAGNOSTICS
     std::optional<drawstat::Span> making_span;
     if (for_draw) {
@@ -1941,7 +1323,7 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
         // programs that pick it from the heap).
         void* shown = nullptr;
         if (vicious_gpu_rt_show(handle, *title, cpu_at(index).ptr, &shown) != 0)
-            kept = HostMade{Com<ID3D12Resource>(static_cast<ID3D12Resource*>(shown)), 0};
+            kept = HostMade{Com<ID3D12Resource>(static_cast<ID3D12Resource*>(shown)), SHOWS_STRUCTURE};
     } else if (judged) {
         // A placed texture of the registry (every such record was judged
         // above): the texture `texevents_hold` found for it, under which it
@@ -1955,7 +1337,7 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
             // so the record's event, which writes the same words, makes it.
             // (Or the texture could not be shown.) It shows nothing of the
             // registry.
-            made->set(index, 0);
+            made.set(0);
             resource::texevents_unshown(handle);
         } else if (making) {
             resource::texevents_slot_made(*making);
@@ -1966,10 +1348,9 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
     }
     if (!kept && !sampler) {
         // A 2D texture view waiting for its texture reads a grey stand-in
-        // (`VICIOUS_GREY_STANDIN`), else the null view of its kind.
+        // (`host_grey_standin`), else the null view of its kind.
         if (!(waiting && host_grey_standin(*view, *waiting, cpu_at(index)))) host_null_for(*view, cpu_at(index));
     }
-    viewhold_mark(ViewHoldPart::View);
 #ifdef VICIOUS_DIAGNOSTICS
     // A shader view the title placed at an object's memory, made at its write.
     if (by == By::Write && !event && view->kind == ViewKind::Placed && !view->placed_unordered() &&
@@ -1988,7 +1369,6 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
     }
 #endif
     keep(index, kept ? std::move(kept->resource) : Com<ID3D12Resource>());
-    viewhold_mark(ViewHoldPart::Keep);
     return view;
 }
 
@@ -1998,7 +1378,7 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
 // it).
 std::optional<bool> HostHeap::shows(uint32_t index, ID3D12Resource* buffer) {
     if (index >= slots_end_) return std::nullopt;
-    Kept& k = kept_[index];
+    Slot& k = slots_[index];
     AcquireSRWLockShared(&k.lock);
     ID3D12Resource* shown = k.resource;
     ReleaseSRWLockShared(&k.lock);
@@ -2045,7 +1425,7 @@ std::tuple<uint64_t, size_t, uint64_t, uint8_t> HostHeap::pick_key(uint32_t inde
     uint64_t made = made_key(index).value_or(0);
     size_t kept = 0;
     {
-        Kept& k = kept_[index];
+        Slot& k = slots_[index];
         AcquireSRWLockShared(&k.lock);
         kept = size_t(uintptr_t(k.resource));
         ReleaseSRWLockShared(&k.lock);

@@ -59,7 +59,7 @@ inline std::string resource_debug(shader::native::ResourceType k) {
 inline std::string debug(const shader::native::RootParam& p) {
     return "RootParam { root: " + root_debug(p.root, p.other) +
            ", table_offset_dwords: " + std::to_string(p.table_offset_dwords) + ", sgprs: " + std::to_string(p.sgprs) +
-           ", base_register: " + std::to_string(p.base_register) + ", user_data: " + std::to_string(p.user_data) +
+           ", user_data: " + std::to_string(p.user_data) +
            ", slot: " + std::to_string(p.slot) + " }";
 }
 

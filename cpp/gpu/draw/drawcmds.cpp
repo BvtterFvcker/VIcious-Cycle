@@ -12,10 +12,10 @@
 #include "bridge/gpupick.h"
 #include "bridge/gpurender.h"
 #include "bridge/gputitlelist.h"
-#include "gpu/burst.h"
 #include "gpu/commands/primitive.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/resource.h"
+#include "gpu/diag/flicker.h"
 
 namespace vicious::gpu::draw {
 
@@ -27,19 +27,6 @@ using vicious::shader::resource::RootType;
 
 const Object* obj(size_t p) { return reinterpret_cast<const Object*>(p); }
 
-// VICIOUS_RECT_RANGE_64 (on unless `0`): a rectangle draw's vertex range
-// `first..first + count` is checked in 64 bits. Added in 32, a `first` near
-// the top wrapped to a small sum and passed the check, handing the card a
-// short span for a draw whose vertices lie past the buffer's end.
-bool rect_range_64_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_RECT_RANGE_64") != "0";
-        logf(Level::Info, TARGET, "rectangles: vertex ranges checked in 64 bits (VICIOUS_RECT_RANGE_64) on={}", v);
-        return v;
-    }();
-    return on;
-}
-
 // Whether vertices `first..first + count` of `stride` bytes each fit `size`
 // bytes, the sum and the product taken without wrapping.
 bool vertices_fit(uint32_t first, uint32_t count, uint64_t stride, uint64_t size) {
@@ -48,9 +35,8 @@ bool vertices_fit(uint32_t first, uint32_t count, uint64_t stride, uint64_t size
     return last * stride <= size;
 }
 
-// indirect: what the host runs in one dimension, the parts a dispatch
-// with more groups is split in, and the bytes of a part's record.
-constexpr uint32_t SPLIT = 2;
+// indirect: what the host runs in one dimension, and the bytes of a record
+// of one part of a dispatch with more groups.
 constexpr uint32_t PART = 65535;
 constexpr uint64_t PART_BYTES = 12;
 
@@ -93,16 +79,44 @@ std::array<uint32_t, 3> groups_of(const HostPipeline& p, std::array<uint32_t, 3>
     return out;
 }
 
-// Where a compute pipeline's program takes the number of its first thread
-// group (USER_GROUP_BASE): the root parameter of its user data and the dword
-// in it.
-std::optional<std::pair<uint32_t, uint32_t>> group_base(const HostPipeline& p) {
-    if (!p.compute || p.stages.empty()) return std::nullopt;
-    const auto& stage = p.stages.front();
-    if (!stage.user_data) return std::nullopt;
-    for (const auto& u : stage.translated().host.user_data)
-        if (u.root == RootType::Other && u.other == emit::USER_GROUP_BASE) return std::make_pair(stage.user_data->first, u.index);
-    return std::nullopt;
+// What a dispatch asks of a compute pipeline's program, kept with the
+// pipeline (HostPipeline::facts).
+struct Facts {
+    static constexpr uint32_t KNOWN = 1u << 31, BASE = 1u << 30;
+    uint32_t bits;
+
+    // Where the program takes the number of its first thread group
+    // (USER_GROUP_BASE): the root parameter of its user data and the dword
+    // in it.
+    std::optional<std::pair<uint32_t, uint32_t>> group_base() const {
+        if ((bits & BASE) == 0) return std::nullopt;
+        return std::make_pair(bits & 0x3FF, bits >> 10 & 0x3FF);
+    }
+    // Its place among the programs whose records may ask for more groups
+    // than the host runs in one dimension (vicious_gpu_indirect_place).
+    uint32_t place() const { return bits >> 20 & 0xFF; }
+};
+
+Facts facts(const HostPipeline& p) {
+    uint32_t bits = p.facts.load(RELAXED);
+    if (bits != 0) return {bits};
+    bits = Facts::KNOWN;
+    if (p.compute && !p.stages.empty()) {
+        const auto& stage = p.stages.front();
+        if (stage.user_data) {
+            for (const auto& u : stage.translated().host.user_data) {
+                if (u.root != RootType::Other || u.other != emit::USER_GROUP_BASE) continue;
+                if (stage.user_data->first < 0x400 && u.index < 0x400)
+                    bits |= Facts::BASE | stage.user_data->first | uint32_t(u.index) << 10;
+                break;
+            }
+        }
+        const std::string& hash = stage.shader->hash;
+        bits |= vicious_gpu_indirect_place(hash.data(), hash.size()) << 20;
+    }
+    // (Every thread works out the same.)
+    p.facts.store(bits, RELAXED);
+    return {bits};
 }
 
 // The host command signature for one argument of `kind` with records
@@ -137,15 +151,19 @@ Com<ID3D12CommandSignature> host_signature_made(uint32_t kind, uint32_t stride) 
     return signature;
 }
 
-// Each thread keeps the ones it asked for: the lock is taken at a thread's
-// first ask of a kind only.
-Com<ID3D12CommandSignature> host_signature(uint32_t kind, uint32_t stride) {
-    thread_local std::vector<std::pair<std::pair<uint32_t, uint32_t>, Com<ID3D12CommandSignature>>> mine;
-    for (const auto& [k, s] : mine)
-        if (k == std::make_pair(kind, stride)) return s;
+// Each thread keeps the ones it asked for, for good: the lock is taken at a
+// thread's first ask of a kind only. Null if the host refused it.
+ID3D12CommandSignature* host_signature(uint32_t kind, uint32_t stride) {
+    struct Mine {
+        uint32_t kind, stride;
+        Com<ID3D12CommandSignature> signature;
+    };
+    thread_local std::vector<Mine> mine;
+    for (const Mine& m : mine)
+        if (m.kind == kind && m.stride == stride) return m.signature.get();
     Com<ID3D12CommandSignature> s = host_signature_made(kind, stride);
-    if (s) mine.emplace_back(std::make_pair(kind, stride), s);
-    return s;
+    if (!s) return nullptr;
+    return mine.emplace_back(Mine{kind, stride, std::move(s)}).signature.get();
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -168,28 +186,15 @@ void note_based(std::optional<int32_t> exempt, const HostPipeline* split) {
 }
 #endif
 
-// VICIOUS_WATER_RESOLVE_FULL (on unless `0` or `off`; the translator's part
-// of it is the code rule of the same program, by_hash_tables.cpp): the water
-// reflections' temporal resolve (CS_TemporalResolve2_Water) takes the water
-// tiling's two dispatch records, four groups a tile at full resolution and
-// one a tile at half. The title dispatches it from the half-resolution record
-// at either resolution, so at global illumination ultra (which traces the
-// water at the frame's size) it ran too few groups and the water had no
+// The water reflections' temporal resolve (CS_TemporalResolve2_Water) takes the
+// water tiling's two dispatch records, four groups a tile at full resolution
+// and one a tile at half. The title dispatches it from the half-resolution
+// record at either resolution, so at global illumination ultra (which traces
+// the water at the frame's size) it ran too few groups and the water had no
 // reflection. Its full-resolution record lies 64 bytes before. Taken there
 // when the traced reflection it reads (table entry 104 of slot 1) is as wide
-// as the target it writes (entry 128): its own test of full resolution.
-bool water_resolve_full_on() {
-    static const bool on = [] {
-        const std::string v = env("VICIOUS_WATER_RESOLVE_FULL");
-        const bool o = v != "0" && v != "off";
-        logf(Level::Info, TARGET,
-             "water reflections: at full resolution the temporal resolve is dispatched from its full-resolution "
-             "record (VICIOUS_WATER_RESOLVE_FULL) on={}",
-             o);
-        return o;
-    }();
-    return on;
-}
+// as the target it writes (entry 128): its own test of full resolution. (The
+// translator's part is the code rule of the same program, by_hash_tables.cpp.)
 
 // How far back the water resolve's dispatch record lies (64 bytes or 0) for
 // pipeline `p` with roots `rs`.
@@ -202,7 +207,6 @@ uint64_t water_resolve_back(const HostPipeline& p, const std::vector<Root>& rs) 
             return (a >= 'A' && a <= 'Z' ? char(a - 'A' + 'a') : a) == b;
         }))
         return 0;
-    if (!water_resolve_full_on()) return 0;
     const pipeline::Translated& t = p.stages.front().translated();
     const auto width = [&](uint32_t offset) -> std::optional<uint64_t> {
         for (const auto& u : t.used) {
@@ -273,13 +277,6 @@ void split_report(double frames) {
 // (`DispatchX` with the hardware's USE_THREAD_DIMENSIONS), else thread
 // groups.
 void State::dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, bool threads) {
-    if (pipeline::pipeline_is_skipped(obj(pipeline))) {
-        count_dropped();
-#ifdef VICIOUS_DIAGNOSTICS
-        pipeline::pipeline_note_drop(obj(pipeline));
-#endif
-        return;
-    }
     // The console's structure builder never runs (bvh): reached only
     // with its calls not hooked.
     if (pipeline::pipeline_is_builder(obj(pipeline))) {
@@ -312,6 +309,9 @@ void State::dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, b
         count_dropped();
         return;
     }
+#ifdef VICIOUS_DIAGNOSTICS
+    diag::flicker_draw(list.id(), p, p->name);
+#endif
     mirror::placeline_drawn();
     const std::array<uint32_t, 3> asked{x, y, z};
     const std::array<uint32_t, 3> groups = threads ? groups_of(*p, asked) : asked;
@@ -329,7 +329,9 @@ void State::dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, b
 #else
     list_note_program(list, [&] { return program_text("dispatch"); });
 #endif
-    const auto base = group_base(*p);
+    const auto base = facts(*p).group_base();
+    if (std::max({base ? 0 : x, y, z}) > PART)
+        VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET, "dispatch: {}x{}x{} groups, past what the host runs in one dimension", x, y, z));
     if (base && x > PART) {
         // More than the host runs in one dimension: in parts.
         const auto [param, dword] = *base;
@@ -344,24 +346,14 @@ void State::dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, b
     }
     // Hydrogen phase 8.7i: the room's light for the mirror (mirrorlight.cpp).
     if (mirror_role == pipeline::MIRROR_RADIANCE) radiance_after_dispatch(list, *p);
+    // The wait after its program, if it has one.
+    if (!p->stages.empty() && p->stages.front().shader)
+        commands::barriers_after_dispatch(list, p->stages.front().shader->hash);
 #ifdef VICIOUS_DIAGNOSTICS
     passrec_after(list, recorded);
     note_views(list, true, std::nullopt);
 #endif
     count_dispatched();
-}
-
-// VICIOUS_MESH_LIST_KEPT (on unless 0): a mesh dispatch goes through the
-// newer list interface the host list keeps, not one asked for and let go
-// at each dispatch. Read once; said at the first dispatch.
-bool mesh_list_kept_on() {
-    static const bool on = [] {
-        const std::string v = env("VICIOUS_MESH_LIST_KEPT");
-        const bool o = v != "0";
-        logf(Level::Info, TARGET, "draw: mesh dispatches through the host list's kept interface (VICIOUS_MESH_LIST_KEPT) on={}", o);
-        return o;
-    }();
-    return on;
 }
 
 void State::dispatch_mesh(const HostList& list, uint32_t x) {
@@ -371,7 +363,8 @@ void State::dispatch_mesh(const HostList& list, uint32_t x) {
 #endif
     bool ran = prepare_for(list, false, true);
     if (ran) {
-        ID3D12GraphicsCommandList6* const kept = mesh_list_kept_on() ? list.list7 : nullptr;
+        // The newer interface the host list keeps (asked for where it has none).
+        ID3D12GraphicsCommandList6* const kept = list.list7;
         ID3D12GraphicsCommandList6* l6 = kept;
         if (l6 || (SUCCEEDED(list.list->QueryInterface(IID_PPV_ARGS(&l6))) && l6)) {
 #ifdef VICIOUS_DIAGNOSTICS
@@ -394,7 +387,6 @@ void State::dispatch_mesh(const HostList& list, uint32_t x) {
             note_views(list, false, std::nullopt);
 #endif
             count_drawn();
-            burst_drawn();
         } else {
             ran = false;
         }
@@ -458,7 +450,7 @@ void State::draw(const HostList& list, uint32_t vertices, uint32_t instances, ui
     const bool rects = topology == RECTANGLES && !completes_rects() && !six;
     const bool ran = ready && (!rects || rectangles(list, vertices, first));
     // (the expansion set vertex buffers of its own on the host list)
-    if (rects) input_vertex.reset();
+    if (rects) vertex_lost();
     if (ran) {
         // Rectangles were expanded into their own vertex buffers.
         uint32_t count = vertices, from = first;
@@ -495,7 +487,6 @@ void State::draw(const HostList& list, uint32_t vertices, uint32_t instances, ui
         note_views(list, false, std::nullopt);
 #endif
         count_drawn();
-        burst_drawn();
     }
     queried(list, ran);
     if (!ran) {
@@ -511,12 +502,16 @@ void State::draw(const HostList& list, uint32_t vertices, uint32_t instances, ui
 // pipeline's depth, stencil and blend state and the targets it drew into
 // (diagnostics).
 void State::queried(const HostList& list, bool ran) const {
+#ifndef VICIOUS_DIAGNOSTICS
+    if (commands::query_open(list)) commands::query_drawn(list, ran, {});
+#else
     commands::query_drawn(list, ran, [&]() -> std::string {
         const HostPipeline* p = pipeline::pipeline_host_pipeline(obj(pipeline));
         if (!p || !ran) return "not drawn";
         return std::format("{}; {} colour targets, depth target {}", p->state.empty() ? std::string("no state") : p->state,
                            targets.size(), depth != 0);
     });
+#endif
 }
 
 // Whether the bound pipeline completes rectangles itself, in the geometry
@@ -548,11 +543,10 @@ bool State::rectangles(const HostList& list, uint32_t count, uint32_t first) {
         const uint64_t stride = v.stride;
         const uint64_t from_title = v.address + uint64_t(first) * stride;
         const uint64_t n_bytes = rects * 3 * stride;
-        const bool fits = rect_range_64_on() ? vertices_fit(first, count, stride, uint64_t(v.size))
-                                               : uint64_t(first + count) * stride <= uint64_t(v.size);
+        const bool fits = vertices_fit(first, count, stride, uint64_t(v.size));
         // The scratch's view gives its size in 32 bits: a larger one would be
-        // cut short there (with the 64-bit range check, refused).
-        const bool scratch_fits = !rect_range_64_on() || rects * 6 * stride <= uint64_t(UINT32_MAX);
+        // cut short there, and is refused.
+        const bool scratch_fits = rects * 6 * stride <= uint64_t(UINT32_MAX);
         if (v.address == 0 || stride == 0 || !fits || !scratch_fits ||
             !mirror::shadow_find(from_title, n_bytes)) {
             const uint32_t s = slot;
@@ -571,9 +565,9 @@ bool State::rectangles(const HostList& list, uint32_t count, uint32_t first) {
         uint8_t* to = scratch_at->second;
         // A piece's address is not memory: its system copy is read
         // (pieces).
-        const uint64_t from = mirror::pieces_readable(from_title, n_bytes, mirror::PieceReader::Rects);
+        const uint64_t from = mirror::pieces_readable(from_title, mirror::PieceReader::Rects);
         // No live piece behind a piece's address: nothing to read.
-        if (mirror::pieces_holds(from, 1)) {
+        if (mirror::pieces_holds(from)) {
             const uint32_t s = slot;
             VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET,
                                    "rectangles: vertices at a piece's address with no piece, not drawn slot={}", s));
@@ -617,40 +611,6 @@ bool State::rectangles(const HostList& list, uint32_t count, uint32_t first) {
     return true;
 }
 
-// VICIOUS_BURST_LOG: the draw counted by its title pipeline and bound
-// targets; its words (the pipeline's programs, the first target's and the
-// depth target's size and format) made the first time a thread draws them.
-void State::burst_drawn() const {
-    if (!burst::on() || burst::drawn_known(pipeline, targets_key)) return;
-    const auto described = [](size_t t) -> std::optional<D3D12_RESOURCE_DESC> {
-        ID3D12Resource* const* texture = t ? resource::resource_host_resource(obj(t)) : nullptr;
-        if (!texture || !*texture) return std::nullopt;
-        return (*texture)->GetDesc();
-    };
-    burst::What w;
-    const HostPipeline* p = pipeline::pipeline_host_pipeline(reinterpret_cast<const void*>(pipeline));
-    w.program = p ? std::string(p->name) : std::format("pipeline {:#x}", pipeline);
-    w.shape.colours = targets.size();
-    const std::optional<D3D12_RESOURCE_DESC> first = targets.empty() ? std::nullopt : described(targets.front());
-    if (first) {
-        w.shape.colour_w = uint32_t(first->Width);
-        w.shape.colour_h = first->Height;
-        w.targets = std::format("{}x{} f{}", first->Width, first->Height, uint32_t(first->Format));
-        if (targets.size() > 1) w.targets += std::format(" (+{} targets)", targets.size() - 1);
-    } else {
-        w.targets = "no target";
-    }
-    if (depth != 0) {
-        const std::optional<D3D12_RESOURCE_DESC> d = described(depth);
-        if (d) {
-            w.shape.depth_w = uint32_t(d->Width);
-            w.shape.depth_h = d->Height;
-        }
-        w.targets += d ? std::format(", depth {}x{} f{}", d->Width, d->Height, uint32_t(d->Format)) : ", depth ?";
-    }
-    burst::drawn_new(pipeline, targets_key, std::move(w));
-}
-
 void State::draw_indexed(const HostList& list, uint32_t indices, uint32_t instances, uint32_t first, int32_t base,
                          uint32_t first_instance) {
     if (masked_out()) return;
@@ -687,7 +647,6 @@ void State::draw_indexed(const HostList& list, uint32_t indices, uint32_t instan
         note_views(list, false, std::nullopt);
 #endif
         count_drawn();
-        burst_drawn();
     }
     queried(list, ran);
     if (!ran) {
@@ -706,13 +665,6 @@ void State::draw_indexed(const HostList& list, uint32_t indices, uint32_t instan
 // if it cannot run on the host.
 bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t stride, uint32_t max, uint64_t arguments,
                              uint64_t counter_at) {
-    // Skip before the argument clamp can mutate the indirect buffer.
-    if (pipeline::pipeline_is_skipped(obj(pipeline))) {
-#ifdef VICIOUS_DIAGNOSTICS
-        pipeline::pipeline_note_drop(obj(pipeline));
-#endif
-        return false;
-    }
     if (pipeline::pipeline_is_builder(obj(pipeline))) return false;
     constexpr uint32_t DRAW = 0, INDEXED = 1, DISPATCH = 2, MESH = 10;
     // (done: nothing of it exists)
@@ -758,7 +710,7 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
         why(std::format("pipeline mismatch (compute {}, mesh {}, topology {})", p->compute, p->mesh, topology));
         return false;
     }
-    // VICIOUS_WATER_RESOLVE_FULL: the water reflections' resolve at full
+    // The water reflections' resolve at full
     // resolution, from its record 64 bytes back (water_resolve_back).
     if (kind == DISPATCH && max == 1 && counter_at == 0) arguments -= water_resolve_back(*p, roots_ref(true));
     const uint64_t len = uint64_t(stride) * std::max<uint32_t>(max, 1);
@@ -775,7 +727,7 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
             return false;
         }
     }
-    Com<ID3D12CommandSignature> signature;
+    ID3D12CommandSignature* signature = nullptr;
     if (kind == DRAW || kind == INDEXED || kind == DISPATCH || kind == MESH) signature = host_signature(kind, stride);
     if (!signature) {
         why("no host signature");
@@ -787,14 +739,20 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
     // its program's record can pass that (indirect says no), else as
     // the title made it.
     std::optional<std::pair<uint32_t, uint32_t>> based;
-    if (kind == DISPATCH && max == 1 && counter_at == 0) based = group_base(*p);
     std::optional<int32_t> exempt;
-    if (based && !p->stages.empty()) {
-        const std::string& hash = p->stages.front().shader->hash;
-        const int32_t b = vicious_gpu_indirect_bounded(hash.data(), hash.size());
-        if (b >= 0) exempt = b;
+    if (kind == DISPATCH && max == 1 && counter_at == 0) {
+        const Facts f = facts(*p);
+        based = f.group_base();
+        if (based && vicious_gpu_indirect_in_parts(f.place()) == 0) {
+#ifdef VICIOUS_DIAGNOSTICS
+            const std::string& hash = p->stages.front().shader->hash;
+            exempt = vicious_gpu_indirect_bounded(hash.data(), hash.size());
+#else
+            exempt = 0;
+#endif
+        }
     }
-    Com<ID3D12CommandSignature> part_signature;
+    ID3D12CommandSignature* part_signature = nullptr;
     if (based && !exempt) part_signature = host_signature(DISPATCH, uint32_t(PART_BYTES));
     const bool parts = based && !exempt && part_signature;
     shadow_refresh(list, args.get(), arguments, len, ask_sized(mirror::Who::Indirect, len));
@@ -805,7 +763,8 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
     // title bounds nothing itself. Records executed in parts are clamped: a
     // clamp binds a compute pipeline of its own and copies clamped active
     // records into a place of a scratch buffer.
-    const bool unclamped = !parts && !six;
+    // (A rectangle draw's record may have been made with an earlier one's.)
+    bool unclamped = !parts && !six;
     const vicious_gpu_host_list h = c_list(list);
     // (A scratch buffer the clamp gives is a count of ours, held here; the
     // list holds it until it has run.)
@@ -813,16 +772,20 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
     ID3D12Resource* bounded = nullptr;
     uint64_t at = 0;
     bool ok = true;
+    uint32_t pieces = 0;
     if (parts) {
+        pieces = vicious_gpu_indirect_parts();
         void* dst = nullptr;
-        ok = vicious_gpu_indirect_bound_split(&h, args->buffer.get(), offset, &dst, &at) != 0;
+        ok = vicious_gpu_indirect_bound_split(&h, args->buffer.get(), offset, pieces, &dst, &at) != 0;
         clamped = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(dst));
         bounded = clamped.get();
     } else if (six) {
         void* dst = nullptr;
-        ok = vicious_gpu_indirect_six_rects(&h, args->buffer.get(), offset, stride, max,
-                                            counter ? counter->buffer.get() : nullptr,
-                                            counter ? counter_at - counter->start : 0, &dst, &at) != 0;
+        const int32_t made = vicious_gpu_indirect_six_rects(&h, args->buffer.get(), offset, stride, max,
+                                                            counter ? counter->buffer.get() : nullptr,
+                                                            counter ? counter_at - counter->start : 0, &dst, &at);
+        ok = made != 0;
+        unclamped = made == 2;
         clamped = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(dst));
         bounded = clamped.get();
     } else {
@@ -881,6 +844,9 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
     }
     if (kind == DISPATCH) mirror::placeline_drawn();
 #ifdef VICIOUS_DIAGNOSTICS
+    if (kind == DISPATCH) diag::flicker_draw(list.id(), p, p->name);
+#endif
+#ifdef VICIOUS_DIAGNOSTICS
     list.note_op([&] {
         return op_text(std::format("indirect kind {} max {} at {:#x}", kind, max, arguments), kind == DISPATCH);
     });
@@ -912,14 +878,14 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
 #endif
     if (parts) {
         const auto [param, dword] = *based;
-        for (uint32_t piece = 0; piece < SPLIT; piece++) {
+        for (uint32_t piece = 0; piece < pieces; piece++) {
             list.list->SetComputeRoot32BitConstant(param, piece * PART, dword);
-            list.list->ExecuteIndirect(part_signature.get(), 1, bounded, at + uint64_t(piece) * PART_BYTES, nullptr, 0);
+            list.list->ExecuteIndirect(part_signature, 1, bounded, at + uint64_t(piece) * PART_BYTES, nullptr, 0);
         }
         list.list->SetComputeRoot32BitConstant(param, 0, dword);
         sent.forget(true, param);
     } else {
-        list.list->ExecuteIndirect(signature.get(), max, bounded, at, counter ? counter->buffer.get() : nullptr,
+        list.list->ExecuteIndirect(signature, max, bounded, at, counter ? counter->buffer.get() : nullptr,
                                    counter ? counter_at - counter->start : 0);
     }
 #ifdef VICIOUS_DIAGNOSTICS
@@ -931,10 +897,12 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
                      : std::optional<std::optional<std::pair<uint64_t, uint64_t>>>(std::make_pair(arguments, len)));
 #endif
     if (kind == DISPATCH) {
+        // The wait after its program, if it has one.
+        if (!p->stages.empty() && p->stages.front().shader)
+            commands::barriers_after_dispatch(list, p->stages.front().shader->hash);
         count_dispatched();
     } else {
         count_drawn();
-        burst_drawn();
     }
     return true;
 }

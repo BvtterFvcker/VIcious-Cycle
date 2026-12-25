@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "gpu/resource/resource.h"
-#include "gpu/resource/mipdrop.h"
 
 namespace {
 
@@ -140,12 +139,32 @@ void test_sizes() {
     AllocationInfo info{};
     resource_allocation_info(&info, nullptr, 0, 2, buffers);
     check(info.size == 196608 && info.alignment == 65536, "resource: resources placed one after another");
-    ResourceDesc1 newer[2] = {{buffer(100), {}}, {buffer(70000), {}}};
+    const auto as_newer = [](const ResourceDesc& d) {
+        return ResourceDesc1{d.dimension, d.alignment, d.width, d.height, d.depth_or_array_size, d.mip_levels, d.format,
+                             d.sample_count, d.sample_quality, d.layout, d.flags, {}};
+    };
+    ResourceDesc1 newer[2] = {as_newer(buffer(100)), as_newer(buffer(70000))};
     AllocationInfo1 each[2]{};
     resource_allocation_info2(&info, nullptr, 0, 2, newer, each);
     check(each[1].offset == 65536 && each[1].alignment == 65536 && each[1].size == 131072 &&
               info.size == 196608,
           "resource: newer descriptions: where each goes");
+    D3D12_RESOURCE_DESC1 three[3]{};
+    for (auto& d : three) {
+        d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        d.Height = d.DepthOrArraySize = d.MipLevels = 1;
+        d.SampleDesc.Count = 1;
+        d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        d.SamplerFeedbackMipRegion = {7, 7, 7};
+    }
+    three[0].Width = 100;
+    three[1].Width = 70000;
+    three[2].Width = 200000;
+    AllocationInfo1 where[3]{};
+    resource_allocation_info2(&info, nullptr, 0, 3, reinterpret_cast<const ResourceDesc1*>(three), where);
+    check(where[1].offset == 65536 && where[1].size == 131072 && where[2].offset == 196608 && where[2].size == 262144 &&
+              info.size == 458752,
+          "resource: newer descriptions as the API lays them out, each read from its own place");
     ResourceDesc none[1] = {buffer(0)};
     resource_allocation_info(&info, nullptr, 0, 1, none);
     check(info.size == UINT64_MAX && info.alignment == 0, "resource: a resource of no size: the documented size");
@@ -179,9 +198,6 @@ void test_layout_desc() {
     check(resource_texture_desc(texture2d(64, 32, 3, 28, 0, 0, 0), d) && d.samples == 1 && d.width == 64 &&
               d.height == 32 && d.mips == 3 && d.format == 28,
           "resource: no samples is one");
-    vicious_tex_texture_desc_t out{};
-    check(vicious_gpu_resource_texture_desc_of(&line, &out) == 1 && out.dimension == VICIOUS_TEX_1D,
-          "resource: the C export's description of a layout");
 }
 
 void test_host_desc() {
@@ -216,9 +232,6 @@ void test_placed() {
     Words key = resource_placed_desc_key(noisy.data());
     check(key == resource_placed_desc_key(w.data()) && key[1] == 0 && key[13] == 0,
           "resource: the padding words do not key");
-    uint32_t out[14];
-    vicious_gpu_resource_placed_desc_key(noisy.data(), out);
-    check(std::memcmp(out, key.data(), sizeof out) == 0, "resource: the C export's key is the same");
 
     Words plain = words_of_desc(texture2d(256, 256, 1, 28, 7));
     check(resource_placed_bytes(plain.data()) == 262144u, "resource: a placed texture's bytes");
@@ -244,7 +257,6 @@ void test_placed() {
     view[1] = 9;
     view[4] = 2;
     check(resource_first_mip(view, 4) == 0 && resource_first_mip(view, 5) == 2, "resource: a short view has none");
-    check(vicious_gpu_resource_first_mip(view, 5) == 2, "resource: the C export's first level");
 }
 
 void test_texts() {
@@ -297,13 +309,10 @@ void test_counters() {
     check(vicious_gpu_resource_counter(9, 0, 2, 1) == 0 && vicious_gpu_resource_counter(2, 4, 2, 1) == 0 &&
               vicious_gpu_resource_counter(4, 1, 2, 1) == 0,
           "resource: no counter past the last");
-    uint64_t element = 0, block = 0;
-    check(vicious_gpu_resource_element(71, &element, &block) == 1 && element == 8 && block == 4 &&
-              vicious_gpu_resource_element(0, &element, &block) == 0,
-          "resource: the C export's element");
-    uint64_t bytes = 0;
-    vicious::gpu::resource::PlacedFootprint f{0, 28, 10, 4, 1, 256};
-    check(vicious_gpu_resource_footprint_bytes(&f, &bytes) == 1 && bytes == 808, "resource: the C export's bytes");
+    using namespace vicious::gpu::resource;
+    const auto element = resource_element(71);
+    check(element && element->first == 8 && element->second == 4 && !resource_element(0), "resource: a format's element");
+    check(resource_footprint_bytes(PlacedFootprint{0, 28, 10, 4, 1, 256}) == 808u, "resource: a footprint's bytes");
 }
 
 // ---- object, planes and texlevels (cpp\gpu\resource\object.cpp,
@@ -443,7 +452,7 @@ void test_planes() {
     check(planes_area(1281, 720, 1280, 720) && planes_area(1280, 721, 1280, 720) &&
               planes_area(2560, 360, 1280, 720),
           "planes: a plane larger either way is scaled down by area");
-    std::string e = planes_error_text(E_INVALIDARG);
+    std::string e = vicious::core::error_text(E_INVALIDARG);
     check(e == "0x80070057" || (e.size() > 13 && e.ends_with(" (0x80070057)")),
           "planes: an error reads as its message and code");
 }
@@ -504,9 +513,6 @@ void vicious_gpu_shows_wrote(size_t, void*, const uint8_t*, size_t) {}
 extern "C" {
 const void* vicious_gpu_device(void) { return nullptr; }
 int32_t vicious_gpu_device_is(const uint8_t*) { return 0; }
-int32_t vicious_gpu_heaptrack_on(void) { return 0; }
-void vicious_gpu_heaptrack_made(void*, size_t) {}
-void vicious_gpu_heaptrack_freed(void*, size_t) {}
 int32_t vicious_gpu_log_enabled(int32_t, const char*, size_t) { return 0; }
 void vicious_gpu_log(int32_t, const char*, size_t, const char*, size_t) {}
 void* vicious_gpu_host_device(void) { return nullptr; }
@@ -528,36 +534,13 @@ void vicious_gpu_resource_texture_made(size_t) {}
 int32_t vicious_gpu_resource_waits(size_t) { return 0; }
 void vicious_gpu_resource_descriptor_forget(size_t) {}
 void vicious_gpu_resource_stage_changed(uint64_t, uint64_t) {}
-int32_t vicious_gpu_texture_list_uses(const void*, const void*, const void*, uint32_t) { return 0; }
 void vicious_gpu_texture_note_op(const void*, const char*, size_t) {}
 int32_t vicious_gpu_texture_timing_run(void) { return 0; }
 int32_t vicious_gpu_formatviews_casting(void**, int32_t*, int32_t*) { return 0; }
 }
 
-// The mip drop's rule (mipdrop.h): which textures leave levels off, and how many.
-void test_mip_drop() {
-    using namespace vicious::gpu::resource;
-    constexpr uint32_t BC1 = 71, BC7 = 98, RGBA8 = 28;
-    check(mip_drop_levels(texture2d(2048, 2048, 12, BC1, 0), 1, 1024) == 1, "mip drop: a 2048x2048 BC1 loses one level");
-    check(mip_drop_levels(texture2d(2048, 2048, 12, BC7, 0), 3, 1024) == 3, "mip drop: three levels at most asked");
-    check(mip_drop_levels(texture2d(2048, 2048, 12, BC1, 0), 5, 1024) == 3, "mip drop: never more than three");
-    check(mip_drop_levels(texture2d(2048, 2048, 3, BC1, 0), 3, 1024) == 1, "mip drop: two levels always stay");
-    check(mip_drop_levels(texture2d(2048, 2048, 2, BC1, 0), 1, 1024) == 0, "mip drop: two levels keep both");
-    check(mip_drop_levels(texture2d(512, 512, 10, BC1, 0), 1, 1024) == 0, "mip drop: smaller than the side keeps all");
-    check(mip_drop_levels(texture2d(2048, 512, 12, BC1, 0), 1, 1024) == 0, "mip drop: both sides must be large");
-    check(mip_drop_levels(texture2d(2048, 2048, 12, RGBA8, 0), 1, 1024) == 0, "mip drop: plain colour keeps all");
-    check(mip_drop_levels(texture2d(2048, 2048, 12, BC1, 0, 0x1), 1, 1024) == 0, "mip drop: render targets keep all");
-    check(mip_drop_levels(texture2d(2048, 2048, 12, BC1, 0, 0x4), 1, 1024) == 0, "mip drop: UAV textures keep all");
-    check(mip_drop_levels(texture2d(2048, 2048, 12, BC1, 0, 0, 4), 1, 1024) == 0, "mip drop: multisampled keeps all");
-    check(mip_drop_levels(texture2d(2048, 2048, 12, BC1, 0), 0, 1024) == 0, "mip drop: 0 turns it off");
-    ResourceDesc volume = texture2d(2048, 2048, 12, BC1, 0);
-    volume.dimension = 4;
-    check(mip_drop_levels(volume, 1, 1024) == 0, "mip drop: 3D textures keep all");
-}
-
 int main() {
     test_formats();
-    test_mip_drop();
     test_sizes();
     test_layout_desc();
     test_host_desc();

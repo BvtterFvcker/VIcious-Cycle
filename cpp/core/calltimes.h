@@ -125,5 +125,10 @@ struct Timed<F, G> {
 };
 template <auto F, Group G>
 inline constexpr auto timed = &Timed<F, G>::call;
+// For a table made as the run starts: with the timing off, `F` itself.
+template <auto F, Group G>
+auto method() {
+    return on() ? timed<F, G> : F;
+}
 
 }  // namespace vicious::core::calltimes

@@ -5,7 +5,6 @@
 #include <bit>
 #include <variant>
 
-#include "shader/emit/interphigh.h"
 #include "shader/emit/lower.h"
 
 namespace vicious::shader::emit {
@@ -133,7 +132,7 @@ void Lower::interp(const ir::Inst& in, Site site) {
             if (!from) return std::nullopt;
             return total(from->first, from->second);
         };
-        auto to_f16 = [&](V fv) { return f16_narrow(fv, in.name.data(), false); };
+        auto to_f16 = [&](V fv) { return f16_narrow(fv, false); };
         const uint8_t h = uint8_t(2 * attribute.channel + (attribute.high ? 1 : 0));
         const size_t c = cur;
         if (name == "v_interp_p1ll_f16") {
@@ -144,7 +143,9 @@ void Lower::interp(const ir::Inst& in, Site site) {
             const auto got = half(h);
             if (!got) throw Refused{"a packed input half no element holds"};
             V fv = *got;
-            if (interphigh::interp_high_half() == interphigh::InterpHigh::Live && f.form == VICIOUS_GFX10_F_VALU) {
+            if (f.form == VICIOUS_GFX10_F_VALU) {
+                // The output modifier, then clamp, then one rounding to 16
+                // bits, into the half of the register op_sel[3] names.
                 if (f.omod != 0) {
                     static constexpr float FACTOR[4] = {1.0f, 2.0f, 4.0f, 0.5f};
                     const V k = s.m.f32(std::bit_cast<uint32_t>(FACTOR[f.omod & 3]));
@@ -155,9 +156,7 @@ void Lower::interp(const ir::Inst& in, Site site) {
                 write_half(in, lo, std::nullopt);
                 return;
             }
-            const V lo = to_f16(fv);
-            const bool high = f.form == VICIOUS_GFX10_F_VALU && (f.opsel >> 3 & 1) != 0;
-            xv = half_into(in, reg, lo, high);
+            xv = half_into(in, reg, to_f16(fv), false);
         } else if (eval.kind == Eval::Mode && eval.mode == 1) {
             const uint8_t h2 = uint8_t(2 * attribute.channel);
             const V z = s.m.i32(0);
@@ -220,12 +219,13 @@ V Lower::eval_channel(uint8_t row, uint8_t ch, const Eval& eval) {
 
 V Lower::vertex_input(size_t id, uint8_t col, uint8_t k) {
     SigElement& e = s.inputs[id];
+    if (e.gone) throw Refused{"an input left out"};
     e.usage |= uint8_t(1u << col);
     const bool int_ = e.comp != 9;
     const Ty ty = int_ ? s.t.i32 : s.t.f32;
     s.flags |= flags::BARYCENTRICS;
     const size_t entry = s.entry;
-    const V a0 = s.m.i32(uint32_t(id));
+    const V a0 = s.m.i32(kept_id(s.inputs, id));
     const V a1 = s.m.i32(0);
     const V a2 = s.m.i8(col);
     const V a3 = s.m.i8(k);

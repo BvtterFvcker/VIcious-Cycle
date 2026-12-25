@@ -23,8 +23,10 @@
 #include "bridge/gpurt.h"
 #include "gpu/commands/hoststall.h"
 #include "gpu/host/host.h"
+#include "gpu/memory/spares.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/resource.h"
+#include "gpu/share.h"
 #ifdef VICIOUS_TRACY
 #include "bridge/tracy.h"
 #endif
@@ -87,9 +89,19 @@ bool split_on() {
     return on;
 }
 
+uint8_t look_who_watches() {
+    uint8_t w = WATCH_KNOWN;
+    if (split_on() || commands::hoststall_on()) w |= WATCH_CALLS;
+    if (split_on() || vicious_gpu_cardzones_times() != 0) w |= WATCH_DRAWS;
+    if (vicious_gpu_buildq_watching() != 0) w |= WATCH_BUILDS;
+    LIST_WATCH.store(w, std::memory_order_relaxed);
+    return w;
+}
+
 SplitRec::SplitRec(const void* list, uint32_t kind) {
-    // (The split's timer sees the host stall's class first, as its own
-    // call does.)
+    if (!watched(WATCH_CALLS)) return;
+    // The split's timer sees the host stall's class first, as its own
+    // call does.
     if (!split_on()) {
         commands::hoststall_seen(0);
         return;
@@ -183,7 +195,7 @@ void move_on(List& list, OwnedHost fresh, std::vector<ValueWait> waits, bool at_
     // What the title set so far, on the new host list.
     if (list.host) {
         {
-            std::lock_guard<std::mutex> lock(list.state_lock);
+            std::lock_guard<core::SmallLock> lock(list.state_lock);
             list.state->replay(list.host.view());
         }
         vicious_gpu_query_take_over(list.host.c(), open);
@@ -208,8 +220,17 @@ namespace {
 // them).
 struct IdleLists {
     std::mutex lock;
-    std::vector<std::pair<OwnedHost, uint64_t>> lists;
+    // By the kind of their allocators, each with its upload memory; the last
+    // one given back is taken first, so those nothing needs lie at the front.
+    std::vector<std::pair<OwnedHost, uint64_t>> lists[3];
+    size_t count = 0;
     uint64_t bytes = 0;
+    // The fewest of each kind that lay here since the last look at them, and
+    // when the next one is (unneeded_lists).
+    size_t low[3] = {};
+    std::chrono::steady_clock::time_point look{};
+    // Lists that go: one with each submission given back.
+    std::vector<OwnedHost> going;
 };
 IdleLists& idle() {
     static IdleLists* const it = new IdleLists();
@@ -229,27 +250,71 @@ IdleLists& idle() {
 constexpr size_t IDLE_MOST_LISTS = 1024;
 constexpr uint64_t IDLE_MOST_BYTES = uint64_t(256) << 20;
 
+// Of the lists of a kind that lay idle through a whole minute, those that
+// stay: about what the flights of a frame in play take from the idle ones and
+// give back. A menu needs next to none, and play after it finds them here.
+constexpr size_t IDLE_STAY = 256;
+
 // Draw states of lists that have run, cleared (State::clear), for the
 // title's lists whose state goes with their submission (detach): a state
 // taken new there grew its vectors and maps again in every recording. At
-// most IDLE_MOST_LISTS of them.
+// most IDLE_MOST_LISTS of them, and past the first few within a number of
+// bytes (memory/spares.h): one keeps the room of the largest list it stood
+// for. The last one given back is taken first, so those nothing needs lie at
+// the front; once a minute they go.
 struct SpareStates {
     std::mutex lock;
-    std::vector<std::unique_ptr<draw::State>> states;
+    std::vector<std::pair<std::unique_ptr<draw::State>, size_t>> states;
+    uint64_t bytes = 0;
+    // The fewest that lay here since the last look, and when the next one is.
+    size_t low = 0;
+    std::chrono::steady_clock::time_point look{};
 };
 SpareStates& spare_states() {
     static SpareStates* const it = new SpareStates();
     return *it;
 }
 
+// Keeps `state`, cleared, of `bytes`, if there is room (under the lock);
+// else it stays the caller's, to be let go outside the lock.
+bool keep_state(SpareStates& s, std::unique_ptr<draw::State>& state, size_t bytes) {
+    if (!memory::spare_state_kept(s.states.size(), s.bytes, bytes, IDLE_MOST_LISTS)) return false;
+    s.bytes += bytes;
+    s.states.emplace_back(std::move(state), bytes);
+    return true;
+}
+
+// Once a minute, under the lock: the spare states nothing needed since the
+// last look join those that go. How many.
+size_t unneeded_states(SpareStates& s, std::vector<std::pair<std::unique_ptr<draw::State>, size_t>>& gone) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < s.look) return 0;
+    s.look = now + std::chrono::minutes(1);
+    const size_t n = memory::spare_states_unneeded(s.low);
+    for (size_t at = 0; at < n; at++) {
+        s.bytes -= s.states[at].second;
+        gone.push_back(std::move(s.states[at]));
+    }
+    s.states.erase(s.states.begin(), s.states.begin() + ptrdiff_t(n));
+    s.low = s.states.size();
+    return n;
+}
+
 // A cleared draw state, or a new one.
 std::unique_ptr<draw::State> spare_state() {
     auto& s = spare_states();
-    std::lock_guard<std::mutex> lock(s.lock);
-    if (s.states.empty()) return std::make_unique<draw::State>();
-    auto state = std::move(s.states.back());
-    s.states.pop_back();
-    return state;
+    {
+        std::lock_guard<std::mutex> lock(s.lock);
+        if (!s.states.empty()) {
+            auto state = std::move(s.states.back().first);
+            s.bytes -= s.states.back().second;
+            s.states.pop_back();
+            s.low = std::min(s.low, s.states.size());
+            return state;
+        }
+        s.low = 0;
+    }
+    return std::make_unique<draw::State>();
 }
 
 // A host list that has run and was given back, if one is kept, on an
@@ -257,16 +322,39 @@ std::unique_ptr<draw::State> spare_state() {
 OwnedHost idle_list(size_t kind) {
     auto& i = idle();
     std::lock_guard<std::mutex> lock(i.lock);
-    for (size_t at = i.lists.size(); at-- > 0;) {
-        if (alloc_kind(i.lists[at].first) != kind) continue;
-        OwnedHost list = std::move(i.lists[at].first);
-        i.bytes -= i.lists[at].second;
-        // (swap_remove)
-        if (at + 1 != i.lists.size()) i.lists[at] = std::move(i.lists.back());
-        i.lists.pop_back();
-        return list;
+    auto& lists = i.lists[kind];
+    if (lists.empty()) return OwnedHost();
+    OwnedHost list = std::move(lists.back().first);
+    i.bytes -= lists.back().second;
+    i.count -= 1;
+    lists.pop_back();
+    i.low[kind] = std::min(i.low[kind], lists.size());
+    return list;
+}
+
+// Once a minute, under the lock: the idle lists that nothing needed since the
+// last look, past IDLE_STAY of a kind, are put with those that go (a loading
+// burst takes several times what a frame in play does). How many.
+size_t unneeded_lists(IdleLists& i) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < i.look) return 0;
+    i.look = now + std::chrono::minutes(1);
+    size_t found = 0;
+    for (size_t kind = 0; kind < std::size(i.lists); kind++) {
+        auto& lists = i.lists[kind];
+        if (i.low[kind] > IDLE_STAY) {
+            const size_t n = i.low[kind] - IDLE_STAY;
+            for (size_t at = 0; at < n; at++) {
+                i.bytes -= lists[at].second;
+                i.going.push_back(std::move(lists[at].first));
+            }
+            lists.erase(lists.begin(), lists.begin() + ptrdiff_t(n));
+            i.count -= n;
+            found += n;
+        }
+        i.low[kind] = lists.size();
     }
-    return OwnedHost();
+    return found;
 }
 
 // A host list open for recording on one of this thread's allocators (for
@@ -274,11 +362,9 @@ OwnedHost idle_list(size_t kind) {
 OwnedHost fresh_list(size_t kind) {
     OwnedHost list = idle_list(kind);
     if (list) {
-        vicious_gpu_renderfast_list_taken(1);  // `VICIOUS_OPT_LIST_REUSE` (counts)
         host_op(list.get(), HostOp::Open);
         return list;
     }
-    vicious_gpu_renderfast_list_taken(0);
     return made_list(kind, false);
 }
 
@@ -287,35 +373,38 @@ OwnedHost fresh_list(size_t kind) {
 // opens it on the thread that records (reset). One that has run, or a new
 // one.
 OwnedHost spare_list(size_t kind) {
-    OwnedHost list = idle_list(kind);
-    vicious_gpu_renderfast_list_taken(list ? 1 : 0);  // `VICIOUS_OPT_LIST_REUSE` (counts)
-    if (list) return list;
+    if (OwnedHost list = idle_list(kind)) return list;
     return made_list(kind, true);
 }
 
 bool contains(std::span<const size_t> ran, size_t i) { return std::find(ran.begin(), ran.end(), i) != ran.end(); }
 
-// `VICIOUS_OPT_LIST_REUSE=1`: recycle with each pool lock taken once for all
-// the lists (the idle count read once, then the states and the lists given back
-// in one take each). Caps as before; a list over the cap is let go as before.
-void recycle_batched(std::vector<Detached> lists, std::span<const size_t> ran) {
+}  // namespace
+
+// The host sides of lists whose submission has run (submissions are waited
+// for; `ran` names the ones it ran, by their place in `lists`): what they
+// held is let go, and the host lists are given back (their allocators with
+// them) and kept for fresh_list and spare_list. Each pool's lock is taken
+// once for all the lists; a list past the pool's room is let go, and one of
+// those not needed for a minute with them, by an idle core (share_leave): the
+// driver and the system take its memory back there.
+void recycle(std::vector<Detached> lists, std::span<const size_t> ran) {
     const size_t count = lists.size();
-    std::vector<std::unique_ptr<draw::State>> states;
+    std::vector<std::pair<std::unique_ptr<draw::State>, size_t>> states;
     std::vector<std::pair<OwnedHost, uint64_t>> to_idle;
     states.reserve(count);
     to_idle.reserve(count);
-    uint64_t takes = 0;
     size_t projected = 0;
     if (std::any_of(ran.begin(), ran.end(), [&](size_t i) { return i < count; })) {
-        takes += 1;
         std::lock_guard<std::mutex> lock(idle().lock);
-        projected = idle().lists.size();
+        projected = idle().count;
     }
     for (size_t i = 0; i < count; i++) {
         Detached& d = lists[i];
         if (d.state) {
             d.state->clear();
-            states.push_back(std::move(d.state));
+            const size_t bytes = d.state->kept_bytes();
+            states.emplace_back(std::move(d.state), bytes);
         }
         std::vector<std::vector<uint8_t>>().swap(d.uploads);
         if (!contains(ran, i)) {
@@ -338,23 +427,29 @@ void recycle_batched(std::vector<Detached> lists, std::span<const size_t> ran) {
         projected += 1;
     }
     if (!states.empty()) {
-        takes += 1;
         auto& s = spare_states();
-        std::lock_guard<std::mutex> lock(s.lock);
-        const size_t room = IDLE_MOST_LISTS > s.states.size() ? IDLE_MOST_LISTS - s.states.size() : 0;
-        for (size_t k = 0; k < states.size() && k < room; k++) s.states.push_back(std::move(states[k]));
+        size_t go = 0;
+        {
+            std::lock_guard<std::mutex> lock(s.lock);
+            for (auto& [state, bytes] : states) go += keep_state(s, state, bytes) ? 0 : 1;
+            go += unneeded_states(s, states);
+            vicious_gpu_spare_states_now(s.states.size(), s.bytes, go);
+        }
+        // (An idle core ends them: each is many small pieces of memory.)
+        if (go != 0) share_leave([gone = std::make_shared<decltype(states)>(std::move(states))] {});
     }
-    // (States over the cap are dropped here, outside the lock.)
-    states.clear();
     if (!to_idle.empty()) {
-        takes += 1;
         std::vector<OwnedHost> over;
+        OwnedHost gone;
+        size_t unneeded = 0, kept = 0;
         {
             auto& i = idle();
             std::lock_guard<std::mutex> lock(i.lock);
             for (auto& [host, bytes] : to_idle) {
-                if (i.lists.size() < IDLE_MOST_LISTS && i.bytes + bytes <= IDLE_MOST_BYTES) {
-                    i.lists.emplace_back(std::move(host), bytes);
+                if (i.count < IDLE_MOST_LISTS && i.bytes + bytes <= IDLE_MOST_BYTES) {
+                    auto& of_kind = i.lists[alloc_kind(host)];
+                    of_kind.emplace_back(std::move(host), bytes);
+                    i.count += 1;
                     i.bytes += bytes;
                 } else {
 #ifdef VICIOUS_DIAGNOSTICS
@@ -363,85 +458,18 @@ void recycle_batched(std::vector<Detached> lists, std::span<const size_t> ran) {
                     over.push_back(std::move(host));
                 }
             }
-        }
-        // Lists over the cap are let go outside the lock.
-    }
-    vicious_gpu_renderfast_list_recycled(count, takes, takes);
-}
-
-}  // namespace
-
-// The host sides of lists whose submission has run (submissions are waited
-// for; `ran` names the ones it ran, by their place in `lists`): what they
-// held is let go, as before, and the host lists are given back (their
-// allocators with them) and kept for fresh_list and spare_list.
-void recycle(std::vector<Detached> lists, std::span<const size_t> ran) {
-    // `VICIOUS_OPT_LIST_REUSE` (port; off: the loop below as it was).
-    const uint32_t reuse = vicious_gpu_renderfast_list_reuse_mode();
-    if (reuse == 2) {
-        recycle_batched(std::move(lists), ran);
-        return;
-    }
-    const size_t count = lists.size();
-    // (`report`: pool-lock takes made, and what one take per pool needs.)
-    uint64_t takes = 0;
-    bool states = false, idled = false;
-    for (size_t i = 0; i < count; i++) {
-        Detached& d = lists[i];
-        // The descriptor slots and the upload memory its commands named (the
-        // state cleared as dropping it did, and kept for another).
-        if (d.state) {
-            d.state->clear();
-            takes += 1;
-            states = true;
-            auto& s = spare_states();
-            std::lock_guard<std::mutex> lock(s.lock);
-            if (s.states.size() < IDLE_MOST_LISTS) s.states.push_back(std::move(d.state));
-        }
-        d.state.reset();
-        std::vector<std::vector<uint8_t>>().swap(d.uploads);
-        if (!contains(ran, i)) {
-#ifdef VICIOUS_DIAGNOSTICS
-            mirror::copystat_add(mirror::CopyStat::HostListsNotRun, 1);
-#endif
-            continue;
-        }
-        takes += 1;
-        bool full;
-        {
-            std::lock_guard<std::mutex> lock(idle().lock);
-            full = idle().lists.size() >= IDLE_MOST_LISTS;
-        }
-        if (full) {
-#ifdef VICIOUS_DIAGNOSTICS
-            mirror::copystat_add(mirror::CopyStat::HostListsOver, 1);
-#endif
-            continue;
-        }
-        takes += 1;
-        idled = true;
-        // As the title's reset does: what the list kept for its commands
-        // goes; and its allocators' leases.
-        host_op(d.host.get(), HostOp::Release);
-        const uint64_t bytes = host_op(d.host.get(), HostOp::ScratchKept);
-        OwnedHost over;
-        {
-            auto& il = idle();
-            std::lock_guard<std::mutex> lock(il.lock);
-            if (il.lists.size() < IDLE_MOST_LISTS && il.bytes + bytes <= IDLE_MOST_BYTES) {
-                il.lists.emplace_back(std::move(d.host), bytes);
-                il.bytes += bytes;
-            } else {
-#ifdef VICIOUS_DIAGNOSTICS
-                mirror::copystat_add(mirror::CopyStat::HostListsOver, 1);
-#endif
-                over = std::move(d.host);
+            unneeded = unneeded_lists(i);
+            kept = i.count;
+            if (!i.going.empty()) {
+                gone = std::move(i.going.back());
+                i.going.pop_back();
             }
         }
-    }
-    if (reuse == 1) {
-        const bool any_ran = std::any_of(ran.begin(), ran.end(), [&](size_t i) { return i < count; });
-        vicious_gpu_renderfast_list_recycled(count, takes, uint64_t(states) + uint64_t(any_ran) + uint64_t(idled));
+        if (unneeded != 0)
+            logf(Level::Info, TARGET, "command lists: {} that have run were not needed for a minute and go, {} stay idle",
+                 unneeded, kept);
+        if (gone) share_leave([held = std::make_shared<OwnedHost>(std::move(gone))] {});
+        // Lists over the cap are let go outside the lock.
     }
 }
 
@@ -551,7 +579,7 @@ void cut(const void* self, ValueWait wait) {
 // defer_write into host list `h`.
 void defer_write_on(const OwnedHost& h, uint64_t address, Written what, size_t bytes) {
     // At a piece's address (pieces): not memory; refused (counted).
-    if (mirror::pieces_holds(address, bytes)) {
+    if (mirror::pieces_holds(address)) {
         mirror::pieces_refused(mirror::PieceRefused::ListWrite, address, bytes);
         return;
     }
@@ -699,7 +727,7 @@ void tables_done(std::span<const void* const> lists) {
         if (!self) continue;
         List& list = *list_of(self);
         if (!waits_in(list)) {
-            std::lock_guard<std::mutex> lock(list.state_lock);
+            std::lock_guard<core::SmallLock> lock(list.state_lock);
             list.state->tables_done();
         }
     }
@@ -726,7 +754,7 @@ std::vector<std::pair<std::vector<ValueWait>, Detached>> take_sides(List& list, 
     std::unique_ptr<draw::State> spare = spare_state();
     std::unique_ptr<draw::State> state;
     {
-        std::lock_guard<std::mutex> lock(list.state_lock);
+        std::lock_guard<core::SmallLock> lock(list.state_lock);
         state = std::exchange(list.state, std::move(spare));
     }
     pieces.reserve(earlier.size() + 1);
@@ -831,24 +859,19 @@ Parts detach_parts(std::span<const void* const> lists) {
 // ---- counts
 
 namespace {
-std::atomic<uint64_t> DRAWS{0}, DISPATCHES{0}, INDIRECT{0};
+std::atomic<uint64_t> INDIRECT{0};
 }
 
 std::atomic<uint64_t>& indirect_dropped() { return INDIRECT; }
 
 void count_draw() {
-    DRAWS.fetch_add(1, std::memory_order_relaxed);
+    if (!watched(WATCH_DRAWS)) return;
     vicious_gpu_framewaits_happened(0);  // framewaits::Then::Draw
     if (split_on()) vicious_gpu_split_drawn();  // `VICIOUS_SUBMIT_SPLIT`
 }
 
 void count_dispatch() {
-    DISPATCHES.fetch_add(1, std::memory_order_relaxed);
-    if (split_on()) vicious_gpu_split_drawn();  // `VICIOUS_SUBMIT_SPLIT`
-}
-
-std::pair<uint64_t, uint64_t> take_counts() {
-    return {DRAWS.exchange(0, std::memory_order_relaxed), DISPATCHES.exchange(0, std::memory_order_relaxed)};
+    if (watched(WATCH_DRAWS) && split_on()) vicious_gpu_split_drawn();  // `VICIOUS_SUBMIT_SPLIT`
 }
 
 // `VICIOUS_COMPUTE_QUEUE=compute`: a draw on a compute list (its host list
@@ -863,16 +886,16 @@ void draw_on_compute(const void* self) {
 StateLock::StateLock(const void* self) {
     host_ = host_of(self);
     if (!host_) return;
-    split_.emplace(self, 0);  // `VICIOUS_SUBMIT_SPLIT`
+    if (watched(WATCH_CALLS)) split_.emplace(self, 0);  // `VICIOUS_SUBMIT_SPLIT`
 #ifdef VICIOUS_DIAGNOSTICS
     started_ = std::chrono::steady_clock::now();
 #endif
     list_ = list_of(self);
-    lock_ = std::unique_lock<std::mutex>(list_->state_lock);
+    lock_ = std::unique_lock<core::SmallLock>(list_->state_lock);
     // `VICIOUS_RT_BUILD_QUEUE` (gpu/rt/buildq.cpp): the program set reads host
     // structures the compute queue may build: the list is cut here, the part
     // after behind a wait.
-    if (vicious_gpu_buildq_watching() != 0 && list_->state->traces_structures() &&
+    if (builds_watched() && list_->state->traces_structures() &&
         vicious_gpu_buildq_trace_needs_cut(reinterpret_cast<size_t>(self), host_->get()) != 0) {
         lock_.unlock();
         if (!rt_trace_cut(self)) vicious_gpu_buildq_uncut();
@@ -892,12 +915,6 @@ StateLock::~StateLock() {
     vicious_gpu_copystat_recorded(uint64_t(
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started_).count()));
 #endif
-}
-
-void with_state(const void* self, const std::function<void(const commands::HostList&, draw::State&)>& f) {
-    StateLock lock(self);
-    if (!lock) return;
-    f(lock.host(), lock.state());
 }
 
 // ---- `VICIOUS_RT_BUILD_QUEUE=compute`'s cuts
@@ -985,7 +1002,8 @@ bool with_recording(const void* self, const std::function<void(const OwnedHost&,
     List& list = *list_of(self);
     if (!list.host) return false;
     SplitRec split(self, 5);  // `VICIOUS_SUBMIT_SPLIT`
-    std::lock_guard<std::mutex> lock(list.state_lock);
+    std::lock_guard<core::SmallLock> lock(list.state_lock);
+    list.state->clean = false;
     f(list.host, *list.state);
     return true;
 }
@@ -1103,11 +1121,12 @@ HRESULT __stdcall reset(const void* self, const void* allocator, const void* pip
     list.taken.store(false, std::memory_order_relaxed);
     list.worked.store(false, std::memory_order_relaxed);
     list.syncs.store(0, std::memory_order_relaxed);
+    vicious_gpu_dlssfg_thrown_away(self);
     StateLock lock(self);
     if (lock) {
         host_op(lock.host().host, HostOp::Reset);
         vicious_gpu_draw_zone_own(lock.host().host, 0);  // cardzones START
-        lock.state().reset(reinterpret_cast<size_t>(pipeline));
+        lock.begin(reinterpret_cast<size_t>(pipeline));
     }
     return S_OK;
 }

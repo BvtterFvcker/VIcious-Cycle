@@ -11,9 +11,11 @@
 #include "shader/gfx10/isa.h"
 
 namespace vicious::shader::emit {
-// (lower_regions.cpp) The per-lane branches' regions: each branch block and
-// the blocks only some of its lanes reach.
+// (lower_regions.cpp; lower.h includes made.h.) The per-lane branches'
+// regions: each branch block and the blocks only some of its lanes reach. The
+// values an atom names.
 std::optional<std::vector<std::pair<size_t, std::vector<bool>>>> lane_regions(const structure::Structured& st);
+std::vector<ir::Value> atom_values(const structure::Atom& a);
 }  // namespace vicious::shader::emit
 
 namespace vicious::shader::emit::made {
@@ -95,19 +97,6 @@ std::optional<uint8_t> select_mask(const ir::Inst& inst) {
         v.list[2].kind == VICIOUS_GFX10_OP_SCALAR)
         return v.list[2].a;
     return std::nullopt;
-}
-
-// The values an atom names.
-std::vector<Value> atom_values(const Atom& a) {
-    switch (a.kind) {
-        case AtomKind::Opaque:
-            if (a.b != a.a) return {a.a, a.b};
-            return {a.a};
-        case AtomKind::Constant:
-            return {};
-        default:
-            return {a.a};
-    }
 }
 
 // Joins implied() takes apart one inside the other, and the steps it takes

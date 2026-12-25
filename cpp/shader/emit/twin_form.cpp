@@ -1,15 +1,14 @@
 // The twin form (twin_form.h).
 #include "shader/emit/twin_form.h"
 
-#include <algorithm>
 #include <cstdio>
 #include <map>
 #include <mutex>
+#include <span>
 #include <string_view>
 #include <unordered_set>
 
 #include "shader/emit/by_hash.h"
-#include "shader/emit/env.h"
 #include "shader/emit/front.h"
 #include "shader/emit/lower.h"
 #include "shader/twin/twin.h"
@@ -32,84 +31,13 @@ constexpr std::string_view kTwinnedByDefault[] = {
     "CS_HairTileClassify",
 };
 
-// Programs left out under VICIOUS_WAVE_FOLDED=1 while
-// VICIOUS_WAVE_FOLDED_SKIP is unset: those that cost less as two host waves
-// than in the twin form (the particle light atlas). The tiled shadow family
-// (CS_ShadowRenderTiled*) is folded: as two host waves its mask holds whole
-// tiles out of line around the player (F7 frames 9891, 10564);
-// VICIOUS_WAVE_FOLDED_SKIP=lightAtlas,CS_ShadowRenderTiled leaves it out again.
+// Programs the split forms keep: those that cost less as two host waves than
+// in the twin form (the particle light atlas).
 constexpr std::string_view kLeftOutByDefault[] = {"lightAtlas"};
 
-std::string trimmed(std::string_view v) {
-    const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; };
-    size_t a = 0, b = v.size();
-    while (a < b && space(v[a])) ++a;
-    while (b > a && space(v[b - 1])) --b;
-    return std::string(v.substr(a, b - a));
-}
-
-// The texts of a comma-separated list, trimmed, empty ones left out.
-std::vector<std::string> texts_of(const std::string& v) {
-    std::vector<std::string> out;
-    size_t start = 0;
-    for (;;) {
-        const size_t cut = v.find(',', start);
-        const std::string t =
-            trimmed(std::string_view(v).substr(start, cut == std::string::npos ? std::string::npos : cut - start));
-        if (!t.empty()) out.push_back(t);
-        if (cut == std::string::npos) break;
-        start = cut + 1;
-    }
-    return out;
-}
-
-struct Setting {
-    // VICIOUS_WAVE_FOLDED trimmed, if set.
-    std::optional<std::string> mode;
-    // The lists, if set (a list set to nothing but commas and spaces is set
-    // and empty), and their values as set.
-    std::optional<std::vector<std::string>> only, skip;
-    std::optional<std::string> only_text, skip_text;
-    // VICIOUS_WAVE_FOLDED_SPLIT is not 0: programs that would otherwise take
-    // a form splitting the console wave between two host waves are folded.
-    bool split = true;
-    std::optional<std::string> split_text;
-    // VICIOUS_WAVE_FOLDED_LAST is not 0: programs every other form leaves
-    // untranslated are folded, those of the default skip list too.
-    bool last = true;
-};
-
-const Setting& setting() {
-    static const Setting s = [] {
-        Setting out;
-        if (const auto v = env_var("VICIOUS_WAVE_FOLDED")) out.mode = trimmed(*v);
-        if (const auto v = env_var("VICIOUS_WAVE_FOLDED_ONLY")) {
-            out.only = texts_of(*v);
-            out.only_text = *v;
-        }
-        if (const auto v = env_var("VICIOUS_WAVE_FOLDED_SKIP")) {
-            out.skip = texts_of(*v);
-            out.skip_text = *v;
-        }
-        if (const auto v = env_var("VICIOUS_WAVE_FOLDED_SPLIT")) {
-            out.split_text = trimmed(*v);
-            out.split = !(*out.split_text == "0" || *out.split_text == "off");
-        }
-        if (const auto v = env_var("VICIOUS_WAVE_FOLDED_LAST")) {
-            const std::string t = trimmed(*v);
-            out.last = !(t == "0" || t == "off");
-        }
-        return out;
-    }();
-    return s;
-}
-
 // Whether a part of `c` holds one of `texts`.
-template <class Texts>
-bool container_holds(const dxbc::Container& c, const Texts& texts) {
-    for (const auto& t : texts) {
-        const std::string_view text(t);
-        if (text.empty()) continue;
+bool container_holds(const dxbc::Container& c, std::span<const std::string_view> texts) {
+    for (const std::string_view text : texts) {
         for (const dxbc::Part& p : c.parts) {
             const auto* at = reinterpret_cast<const char*>(p.data.data());
             const std::string_view data(at, p.data.size());
@@ -188,37 +116,9 @@ std::string hex16(uint64_t h) {
 
 }  // namespace
 
-bool twin_wanted(const dxbc::Container& c) {
-    const Setting& s = setting();
-    if (s.mode == "0") return false;
-    if (s.mode == "1") {
-        if (s.only && !container_holds(c, *s.only)) return false;
-        if (s.skip) return !container_holds(c, *s.skip);
-        return !container_holds(c, kLeftOutByDefault);
-    }
-    if (s.only) return container_holds(c, *s.only);
-    return container_holds(c, kTwinnedByDefault);
-}
+bool twin_wanted(const dxbc::Container& c) { return container_holds(c, kTwinnedByDefault); }
 
-bool twin_skipped(const dxbc::Container& c) {
-    const Setting& s = setting();
-    return s.skip && container_holds(c, *s.skip);
-}
-
-bool twin_for_split(const dxbc::Container& c) {
-    const Setting& s = setting();
-    if (s.mode == "0" || !s.split) return false;
-    if (s.only && !container_holds(c, *s.only)) return false;
-    if (s.skip) return !container_holds(c, *s.skip);
-    return !container_holds(c, kLeftOutByDefault);
-}
-
-bool twin_as_last(const dxbc::Container& c) {
-    const Setting& s = setting();
-    if (s.mode == "0" || !s.last) return false;
-    if (s.only && !container_holds(c, *s.only)) return false;
-    return !(s.skip && container_holds(c, *s.skip));
-}
+bool twin_for_split(const dxbc::Container& c) { return !container_holds(c, kLeftOutByDefault); }
 
 HostShader twin_form(const dxbc::Container& c, const native::NativeProgram& native) {
     const twin::Twinned twinned = twin::rewrite(native);
@@ -288,22 +188,6 @@ void note_twin(uint64_t hash, const ir::Error* refused) {
         if (refused) it->second.why = error_text(*refused);
     }
     if (!refused) it->second.taken = true;
-}
-
-TwinSetting twin_setting() {
-    const Setting& s = setting();
-    TwinSetting out;
-    if (!s.mode)
-        out.mode = "default";
-    else if (*s.mode == "0" || *s.mode == "1")
-        out.mode = *s.mode;
-    else
-        out.mode = "default (value \"" + *s.mode + "\" is not 0 or 1)";
-    out.only = s.only_text;
-    out.skip = s.skip_text;
-    out.split = s.split;
-    out.last = s.last;
-    return out;
 }
 
 std::optional<std::string> twin_summary() {

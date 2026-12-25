@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "bridge/gputitlelist.h"
+#include "core/text.h"
 #include "gpu/common.h"
 #include "gpu/host/sidecar.h"
 #include "gpu/memory/shared.h"
@@ -34,12 +35,7 @@ uint64_t micros_since(Clock::time_point at) {
     return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - at).count());
 }
 
-std::string trimmed(std::string v) {
-    while (!v.empty() && isspace(uint8_t(v.back()))) v.pop_back();
-    size_t from = 0;
-    while (from < v.size() && isspace(uint8_t(v[from]))) from++;
-    return v.substr(from);
-}
+using core::trimmed;
 
 // ---- counts ----
 
@@ -79,16 +75,18 @@ constexpr size_t N_CARD_READ = 22;
 // reached: the mode needs submissions sent ahead).
 constexpr size_t N_SYNC = 26;
 constexpr size_t COUNTS = 27;
-std::array<std::atomic<uint64_t>, COUNTS> N{};
+std::array<Count, COUNTS> N{};
 
 void add(size_t at, uint64_t n) { N[at].fetch_add(n, std::memory_order_relaxed); }
 
+#ifdef VICIOUS_DIAGNOSTICS
 // Title lists with a build call recorded and no trace seen since, and when
 // the first such call was recorded (`counted`, `trace_seen`).
 std::mutex OPEN_LOCK;
 // (never destroyed: the process's end lets nothing go)
 std::map<size_t, Clock::time_point>& OPEN = *new std::map<size_t, Clock::time_point>();
 std::atomic<bool> OPEN_ANY{false};
+#endif
 
 // ---- the queue ----
 
@@ -118,6 +116,34 @@ std::mutex LIFETIMES_LOCK;
 // (never destroyed: the process's end lets nothing go)
 std::map<const void*, Lifetime>& LIFETIMES = *new std::map<const void*, Lifetime>();
 constexpr size_t LIFETIMES_MOST = 4096;
+// The same by where their bytes start, each with the furthest end of those up
+// to it, so that the ones that meet a range are found with no look at the
+// rest; made again at the next ask after a buffer came or moved.
+struct Place {
+    uint64_t from = 0;
+    uint64_t furthest = 0;
+    Lifetime* life = nullptr;
+};
+std::vector<Place>& PLACES = *new std::vector<Place>();
+bool PLACES_OLD = false;
+
+void places_again() {
+    PLACES.clear();
+    for (auto& [_, l] : LIFETIMES) PLACES.push_back(Place{l.from, l.to, &l});
+    std::sort(PLACES.begin(), PLACES.end(), [](const Place& a, const Place& z) { return a.from < z.from; });
+    for (size_t i = 1; i < PLACES.size(); i++)
+        PLACES[i].furthest = std::max(PLACES[i].furthest, PLACES[i - 1].furthest);
+    PLACES_OLD = false;
+}
+
+// Calls `f` with each lifetime that meets [from, to), until it says false.
+template <class F>
+void meeting(uint64_t from, uint64_t to, F&& f) {
+    size_t i = size_t(std::partition_point(PLACES.begin(), PLACES.end(), [&](const Place& p) { return p.from < to; }) -
+                      PLACES.begin());
+    while (i-- > 0 && PLACES[i].furthest > from)
+        if (PLACES[i].life->to > from && !f(*PLACES[i].life)) return;
+}
 // How long a buffer is known as an input before builds that read it move.
 constexpr uint64_t KNOWN_MS = 500;
 
@@ -270,7 +296,7 @@ OwnList take_list() {
 // Gives back the host lists of launches the card has run (their stamps
 // read).
 void retire(const Queue& q) {
-    const uint64_t done = q.fence->GetCompletedValue();
+    const uint64_t done = card_reached(q.fence.get());
     std::vector<Running> ran;
     {
         std::lock_guard g(RUNNING_LOCK);
@@ -381,20 +407,24 @@ bool held(std::span<const uint64_t> vertices) {
     // The bytes of the buffer the last address lay in.
     uint64_t from = 0, to = 0;
     std::lock_guard g(LIFETIMES_LOCK);
+    if (PLACES_OLD) places_again();
     for (const uint64_t at : vertices) {
         if (at >= from && at < to) continue;
-        const auto in = std::find_if(LIFETIMES.begin(), LIFETIMES.end(),
-                                     [&](const auto& e) { return at >= e.second.from && at < e.second.to; });
-        if (in == LIFETIMES.end()) return false;
-        from = in->second.from;
-        to = in->second.to;
+        const Lifetime* in = nullptr;
+        meeting(at, at + 1, [&](const Lifetime& l) {
+            in = &l;
+            return false;
+        });
+        if (!in) return false;
+        from = in->from;
+        to = in->to;
         // Buffers may take turns in the same memory: which of them is alive
         // is not known here, so each is one the builds read.
-        for (auto& [object, l] : LIFETIMES) {
-            if (l.from >= to || l.to <= from) continue;
+        meeting(from, to, [&](Lifetime& l) {
             if (l.input_since == 0) l.input_since = now;
             if (now - l.input_since < KNOWN_MS) known = false;
-        }
+            return true;
+        });
     }
     return known;
 }
@@ -418,9 +448,19 @@ void title_barriers(size_t list, uint32_t count, const uint8_t* groups) {
             if (!bytes || bytes->second == 0) continue;
             const uint64_t from = reinterpret_cast<uint64_t>(bytes->first);
             std::lock_guard g(LIFETIMES_LOCK);
-            if (LIFETIMES.size() >= LIFETIMES_MOST && !LIFETIMES.contains(object)) LIFETIMES.clear();
-            Lifetime& l = LIFETIMES[object];
-            if (l.from != from || l.to != from + bytes->second) l = Lifetime{from, from + bytes->second, 0};
+            auto at = LIFETIMES.find(object);
+            if (at == LIFETIMES.end()) {
+                if (LIFETIMES.size() >= LIFETIMES_MOST) {
+                    LIFETIMES.clear();
+                    PLACES.clear();
+                }
+                at = LIFETIMES.emplace(object, Lifetime{}).first;
+            }
+            Lifetime& l = at->second;
+            if (l.from != from || l.to != from + bytes->second) {
+                l = Lifetime{from, from + bytes->second, 0};
+                PLACES_OLD = true;
+            }
             if (ended && l.input_since != 0) ends = true;
         }
     }
@@ -456,6 +496,7 @@ bool needs_wait(ID3D12CommandQueue* queue) {
     return q.value > (e != q.waited.end() ? e->second : 0);
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
 void counted(size_t list, std::span<const Job> jobs, bool rehydrate, size_t moves) {
     add(N_CALLS, 1);
     for (const Job& j : jobs) {
@@ -499,6 +540,7 @@ void trace_seen(size_t list) {
     }
     OPEN_ANY.store(false, std::memory_order_release);
 }
+#endif
 
 bool watching() {
     switch (mode()) {
@@ -506,13 +548,20 @@ bool watching() {
             return false;
         case COMPUTE:
             return true;
+#ifdef VICIOUS_DIAGNOSTICS
         default:
             return OPEN_ANY.load(std::memory_order_relaxed);
+#else
+        default:
+            return false;
+#endif
     }
 }
 
-bool trace_needs_cut(size_t list, const host::HostList& host) {
+bool trace_needs_cut([[maybe_unused]] size_t list, const host::HostList& host) {
+#ifdef VICIOUS_DIAGNOSTICS
     trace_seen(list);
+#endif
     return mode() == COMPUTE && !host.rt_waits_before();
 }
 
@@ -586,9 +635,13 @@ void boundary(ID3D12CommandQueue* queue, ID3D12Fence* fence, std::optional<uint6
         uint64_t value = 0;
         {
             std::lock_guard g(q->value_lock);
-            value = q->value;
+            const auto e = q->waited.find(queue);
+            // (A wait for what the queue waited for already, or for what the
+            // card has built by now, stops nothing and is not put: it would
+            // cut the queue's call in two.)
+            if (e == q->waited.end() || e->second < q->value) value = q->value;
         }
-        if (value > 0) {
+        if (value > 0 && q->fence->GetCompletedValue() < value) {
             // Our queue and fence; the value is signalled on the compute
             // queue by a launch already sent.
             const HRESULT hr = queue->Wait(q->fence.get(), value);
@@ -618,6 +671,7 @@ void sync_sent(ID3D12Fence* fence, uint64_t value, std::span<const vicious_gpu_b
     }
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
 void log(double frames) {
     std::array<uint64_t, COUNTS> n{};
     for (size_t i = 0; i < COUNTS; i++) n[i] = N[i].exchange(0, std::memory_order_relaxed);
@@ -643,6 +697,7 @@ void log(double frames) {
          f(N_CUT_BUILD), f(N_CUT_TRACE), f(N_WAITS), f(N_STAYED), ms(N_CARD_US, N_CARD_READ), n[N_CARD_READ],
          n[N_SYNC], n[TRACE_EARLY], n[TRACE_UNCUT], n[WRONG_QUEUE]);
 }
+#endif
 
 }  // namespace vicious::gpu::rt::buildq
 

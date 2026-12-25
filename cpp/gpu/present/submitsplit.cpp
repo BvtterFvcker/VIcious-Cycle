@@ -66,6 +66,7 @@
 
 #include "bridge/gpupresent.h"
 #include "bridge/gpustall.h"
+#include "core/text.h"
 #include "gpu/common.h"
 #include "gpu/host/sidecar.h"
 #include "gpu/present/floattext.h"
@@ -153,13 +154,7 @@ void at_exit();
 // 0 off, 1 report, 2 sample; read once.
 uint8_t mode() {
     static const uint8_t the = [] {
-        std::string text = vicious::gpu::env("VICIOUS_SUBMIT_SPLIT");
-        std::string_view t = text;
-        while (!t.empty() && std::strchr(" \t\r\n\v\f", t.front())) t.remove_prefix(1);
-        while (!t.empty() && std::strchr(" \t\r\n\v\f", t.back())) t.remove_suffix(1);
-        std::string lower(t);
-        for (char& c : lower)
-            if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+        const std::string lower = core::trimmed_lower(vicious::gpu::env("VICIOUS_SUBMIT_SPLIT"));
         if (lower.empty() || lower == "0" || lower == "off") return uint8_t(0);
         if (lower == "report" || lower == "sample") {
             vicious::gpu::log(Level::Info, TARGET,
@@ -754,12 +749,6 @@ std::string module_name(HMODULE module) {
     return cut == std::string::npos ? path : path.substr(cut + 1);
 }
 
-std::string ascii_lower(std::string text) {
-    for (char& c : text)
-        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-    return text;
-}
-
 // `address` as module+0x... (title for a title image of 64 MB or more,
 // vicious for the layer exe), for lines.
 std::string place_name(uint64_t address) {
@@ -775,7 +764,7 @@ std::string place_name(uint64_t address) {
     // A mapped image's headers.
     const uint64_t size = image_size(uintptr_t(base));
     const std::string name = module_name(module);
-    if (ascii_lower(name).starts_with("vicious-image-") && size >= 64ull << 20)
+    if (core::lower(name).starts_with("vicious-image-") && size >= 64ull << 20)
         return std::format("title+{:#x}", address - base);
     return std::format("{}+{:#x}", name, address - base);
 }
@@ -1435,7 +1424,7 @@ Module describe_module(HMODULE module) {
     // A mapped image's headers (PE32+).
     const auto size = uintptr_t(image_size(base));
     std::string name = module_name(module);
-    const std::string lower = ascii_lower(name);
+    const std::string lower = core::lower(name);
     // Our own executable's handle.
     const auto self = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     ModuleKind kind;
@@ -1919,7 +1908,7 @@ extern "C" int32_t vicious_gpu_split_on(void) { return on() ? 1 : 0; }
 
 extern "C" const char* vicious_gpu_split_extra_header(void) { return EXTRA_HEADER; }
 
-// For VICIOUS_TEX_MAKE (texheap.cpp) and the other class readers: the
+// For the class reader (hoststall.cpp): the
 // calling thread's class as this split has seen it (1 other title, 2 layer,
 // 3 recording, 4 render, 5 submit; 0: not seen, or the split is off). A
 // thread-local read only; registers nothing.
@@ -1946,11 +1935,10 @@ extern "C" uint64_t vicious_gpu_split_vm_begin(void) { return vm_begin(); }
 
 extern "C" void vicious_gpu_split_vm_end(uint64_t began) { vm_end(began); }
 
-// A VirtualQuery of `site` (0 the title's, 1-4 the watch's, 5 the host's
-// read_sparse, others the xmem fault handler's): its start, 0 when off.
+// A VirtualQuery's start, 0 when off (its end names the site: 0 the title's,
+// 1-4 the watch's, 5 the host's read_sparse, others the xmem fault handler's).
 // Does not register the thread (a layer thread stays unseen).
-extern "C" uint64_t vicious_gpu_split_vq_begin(uint32_t site) {
-    (void)site;
+extern "C" uint64_t vicious_gpu_split_vq_begin(void) {
     return on() ? std::max<uint64_t>(now(), 1) : 0;
 }
 

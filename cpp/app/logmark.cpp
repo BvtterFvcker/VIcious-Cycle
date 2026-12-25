@@ -1,9 +1,8 @@
 // Ctrl+F8 writes a numbered mark into the log, with a beep, so a moment worth
 // a look (a hitch, the start of a drive) can be found among the periodic lines
-// afterwards. In builds with diagnostics only (run.cpp starts it there), on
-// by default; VICIOUS_LOG_MARK=0 turns it off. A thread of its
-// own reads the keys' state 20 times a second and does nothing else; the
-// title still gets the keys.
+// afterwards. In builds with diagnostics only (run.cpp starts it there). A
+// thread of its own reads the keys' state 20 times a second and does nothing
+// else; the title still gets the keys.
 #include "app/logmark.h"
 
 #include <windows.h>
@@ -42,14 +41,13 @@ void watch() {
 }  // namespace
 
 void start() {
-    if (const auto v = hle::env_trimmed("VICIOUS_LOG_MARK"); v && *v == "0") return;
     try {
         std::thread(watch).detach();
     } catch (...) {
         hle::log(Level::Warn, TARGET, "log mark: its thread was not made");
         return;
     }
-    hle::log(Level::Info, TARGET, "log mark: Ctrl+F8 writes a numbered mark into the log (VICIOUS_LOG_MARK=0 turns it off)");
+    hle::log(Level::Info, TARGET, "log mark: Ctrl+F8 writes a numbered mark into the log");
 }
 
 }  // namespace vicious::app::logmark

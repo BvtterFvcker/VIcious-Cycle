@@ -32,6 +32,12 @@
 //     keep the title's order for the title's own slots. A computed view index
 //     is clamped to view_title_limit, the null slot that ends the title's
 //     slots in the host heap.
+//   - A compute program reads a table's constant view from a fixed place in
+//     the table, at offsets fixed in its code, straight from a root CBV
+//     (table_cbvs: b<n> in TABLE_CBV_SPACE), the
+//     TABLE_CBVS such views it reads most. The host binds each at the 256
+//     bytes its constants begin in and gives the rows past them in
+//     b<TABLE_CBV_ROWS>; the bytes read are those of the list's dword.
 // * Immediate samplers as static samplers s<n>, space 0, n the position in
 //   samplers (the console sampler words) and static_samplers (the same
 //   decoded into a D3D12 static sampler description). Comparison sampling:
@@ -110,45 +116,9 @@
 
 namespace vicious::shader::emit {
 
-// The loop limit without an override: 2^20.
-inline constexpr uint32_t DEFAULT_LOOP_LIMIT = LOOP_LIMIT;
-
-// The iteration count after which a translated loop is left, per lane and per
-// entry into the loop: DEFAULT_LOOP_LIMIT. In a diagnostics build
-// VICIOUS_SHADER_LOOP_LIMIT (decimal or 0x hex, at least 1) sets it instead.
-// A loop that hits the limit in every lane of a full-screen pass still runs
-// for seconds (2^20 times a 4K screen is about 10^13 iterations); a much
-// lower limit shows whether such loops are what makes a frame slow. The value
-// is part of the translation, so the shader cache keys on it.
-//   uint32_t loop_limit();   (declared in lower.h)
-//
-// Whether a lane stopped by the iteration limit says so: in a diagnostics
-// build with VICIOUS_LOOP_REPORT set (not 0), the back edge that stops it
-// stores the program's hash and the loop header's console offset into the
-// host's report buffer (loop_report_slot, Shader::report_loop), and the host
-// says each loop once. So one run names every program whose loop ends at the
-// limit and not by its own test. The store changes the translation, so the
-// switch is part of the shader cache's key (SWITCHES); a pixel program with
-// it writes a view, which the card may run without early depth tests.
-//   bool loop_report();      (declared in lower.h)
-//
 // The clean-up passes that run over a translated program before it is
-// written (opt): a set of pass bits. Every pass is exact, so the switch is
-// for telling a translator fault from a clean-up fault, and for measuring
-// what the clean-up is worth. VICIOUS_SHADER_OPT: unset every pass; 0 none;
-// a number (decimal or 0x hex) those passes (1 dead code, 2 constants and
-// identities, 4 one instruction for one value, 8 what a branch taken says
-// about its condition, 16 one read for one place within a block, 32 a
-// first-lane read of two host waves without the round that asks which half
-// has a lane, 64 one read for one place of a buffer the program cannot
-// change, over the blocks above it). Part of the translation: the shader
-// cache keys on it.
-//   uint32_t shader_opt();   (declared in shader.h)
-
-// VICIOUS_SHADER_OPT's value; every pass when it is unset or unreadable.
-uint32_t parse_shader_opt(const std::optional<std::string>& value);
-// VICIOUS_SHADER_LOOP_LIMIT's value; the default when unset, unreadable or 0.
-uint32_t parse_loop_limit(const std::optional<std::string>& value);
+// written are shader_opt() (shader.h): a set of pass bits (opt), every pass
+// exact.
 
 // The digest D3D12 checks in a DXBC container's header (bytes 4..20): the
 // hash of the container's bytes from 20 on, as translations carry it. For
@@ -211,6 +181,11 @@ struct HostShader {
     // lie in place of a view (BYTES_IN_HEAP): the program makes only raw
     // handles of it, which take the dword either way, or none.
     std::vector<std::pair<uint8_t, uint32_t>> slot_views;
+    // The tables' constant views read from root CBVs in TABLE_CBV_SPACE: the
+    // register, the root parameter of the table, the dword of the view in it
+    // and the end of the bytes read there. Their tables' lists and user-data
+    // dwords are declared beside them as without them.
+    std::vector<std::tuple<uint8_t, uint8_t, uint32_t, uint32_t>> table_cbvs;
 
     // Size of the user-data buffer the shader declares, in dwords (a multiple
     // of 4; 0 when it reads none). Root constants must cover it.
@@ -234,6 +209,19 @@ HostShader translate_quad_masked(std::span<const uint8_t> container);
 // kills the pixels whose bit of the USER_QUAD_MASK dword is clear and writes
 // no target.
 HostShader quad_mask_ps(std::span<const uint8_t> first);
+
+// The bytes of outputs a translated mesh program declares, of the host's 32 KiB.
+uint64_t outputs_size(std::span<const uint8_t> mesh);
+
+// What the host's 32 KiB of mesh outputs leave no room for: the outputs of the
+// translated mesh program `mesh` that the translated pixel program `pixel` it
+// draws with never reads, by name; empty where all of them fit.
+std::string outputs_unread(std::span<const uint8_t> mesh, std::span<const uint8_t> pixel);
+
+// translate, or translate_quad_masked, of a mesh or pixel program without the
+// outputs, or inputs, outputs_unread named: the two programs of such a
+// pipeline, made as a pair.
+HostShader translate_without(std::span<const uint8_t> container, bool quad_masked, const std::string& without);
 
 // Whether translate of `container` can differ between builds with and
 // without diagnostics: in a diagnostics build, for a program with a site with

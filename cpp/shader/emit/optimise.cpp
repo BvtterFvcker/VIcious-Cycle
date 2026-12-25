@@ -143,23 +143,74 @@ void Module::optimise(uint32_t passes) {
             if (passes & opt::FOLD) changed |= prune();
             if (!changed) break;
         }
-        // The legacy multiplies made plain where the product is the same (VICIOUS_PLAIN_MUL),
+        // The legacy multiplies made plain where the product is the same,
         // then one more round for what that leaves equal.
-        if ((passes & opt::FOLD) && plain_mul_on() && plain_muls()) {
+        if ((passes & opt::FOLD) && plain_muls()) {
             merge(passes);
             prune();
         }
-        // Neighbouring reads joined (VICIOUS_JOIN_READS), once equal ones
-        // are one.
-        if ((passes & opt::LOADS) && join_reads_on() && join_reads()) merge(passes);
+        // The console's sequences made the host's operations.
+        if ((passes & opt::FOLD) && pc_forms()) {
+            merge(passes);
+            prune();
+        }
+        // Neighbouring reads joined, once equal ones are one.
+        if ((passes & opt::LOADS) && join_reads()) merge(passes);
+        // Their offsets' bounds last: the joining knows an offset by its bound.
+        if ((passes & opt::FOLD) && drop_bounds()) merge(passes);
     }
-    if ((passes & opt::DEAD) && discard_dedup_on()) dedup_discards();
-    if (passes & opt::DEAD) drop_dead();
+    if (amd_forms()) plain_branches();
+    if (passes & opt::DEAD) {
+        dedup_discards();
+        drop_dead();
+    }
+}
+
+bool Module::plain_branches() {
+    bool changed = false;
+    const auto negated = [&](V v) -> std::optional<V> {
+        if (v.kind != V::Inst) return std::nullopt;
+        const Op& op = insts_[v.i].op;
+        if (op.kind != Op::Bin || emit::Bin(op.code) != emit::Bin::Xor) return std::nullopt;
+        const std::pair<uint32_t, uint64_t> one{1, 1};
+        if (int_k(op.b) == one) return op.a;
+        if (int_k(op.a) == one) return op.b;
+        return std::nullopt;
+    };
+    for (Block& b : blocks_) {
+        if (!b.term || b.term->kind != Term::CondBr || b.term->t == b.term->f) continue;
+        V cond = b.term->cond;
+        size_t t = b.term->t, f = b.term->f;
+        // (a block nothing reaches may define a value by itself)
+        for (int k = 0; k < 64; ++k) {
+            const auto inner = negated(cond);
+            if (!inner) break;
+            cond = *inner;
+            std::swap(t, f);
+            changed = true;
+        }
+        b.term = Term::cond_br(cond, t, f);
+    }
+    return changed;
+}
+
+std::vector<uint8_t> Module::heap_index_kinds() const {
+    std::vector<uint8_t> kinds(insts_.size(), 0);
+    for (const Block& b : blocks_)
+        for (const uint32_t id : b.body) {
+            const Op& op = insts_[id].op;
+            if (op.kind != Op::Call || op.args.size() != 4 || op.args[1].kind != V::Inst ||
+                !funcs_[op.n].name.starts_with("dx.op.createHandleFromHeap"))
+                continue;
+            const auto differs = int_k(op.args[3]);
+            kinds[op.args[1].i] |= differs && differs->second != 0 ? 2 : 1;
+        }
+    return kinds;
 }
 
 // A pixel program's second discard of the same condition in one block does nothing (a lane
 // discarded stays so), nor does a discard of false: both are dropped, every other call keeping
-// its place among the program's side effects (VICIOUS_DISCARD_DEDUP, step 8.7r). Only pixel
+// its place among the program's side effects. Only pixel
 // programs call discard.
 bool Module::dedup_discards() {
     uint32_t discard = UINT32_MAX;
@@ -607,6 +658,14 @@ struct Merger {
                     }
             }
         }
+        // An index a heap handle takes as alike in every lane is not made one
+        // with an index another takes as differing.
+        const std::vector<uint8_t> index_kinds = amd_forms() ? m.heap_index_kinds() : std::vector<uint8_t>{};
+        const auto kept_apart = [&](V first, uint32_t second) {
+            if (index_kinds.empty() || first.kind != V::Inst) return false;
+            const uint8_t a = index_kinds[first.i], b = index_kinds[second];
+            return a != 0 && b != 0 && a != b;
+        };
         std::unordered_map<Key, V, KeyHash> known, read;
         Facts facts;
         const V yes = m.bool_(true), no = m.bool_(false);
@@ -699,12 +758,15 @@ struct Merger {
                     if (auto key = key_of(m.insts_, m.types_, i)) {
                         auto it = known.find(*key);
                         if (it != known.end()) {
-                            repl[i] = it->second;
-                            changed = true;
-                            continue;
+                            if (!kept_apart(it->second, i)) {
+                                repl[i] = it->second;
+                                changed = true;
+                                continue;
+                            }
+                        } else {
+                            known.emplace(*key, V::inst(i));
+                            added.push_back(std::move(*key));
                         }
-                        known.emplace(*key, V::inst(i));
-                        added.push_back(std::move(*key));
                     }
                 }
                 if ((passes & opt::LOADS) && (cls == Effect::Reads || cls == Effect::Lanes)) {
@@ -912,8 +974,13 @@ void Module::drop_unused_functions() {
     funcs_ = std::move(kept);
     func_ids_.clear();
     for (size_t f = 0; f < funcs_.size(); ++f) func_ids_.emplace(funcs_[f].name, uint32_t(f));
+    // A call of a dropped function is in no block: its number points at
+    // nothing (UINT32_MAX) rather than at whichever function now has its old
+    // place, for a clean-up run again over the module (hoist.cpp)
+    // that looks at every instruction.
     for (Inst& inst : insts_)
-        if (inst.op.kind == Op::Call && used[inst.op.n]) inst.op.n = now[inst.op.n];
+        if (inst.op.kind == Op::Call && inst.op.n < used.size())
+            inst.op.n = used[inst.op.n] ? now[inst.op.n] : UINT32_MAX;
     for (MdDef& md : mds_)
         if (md.kind == MdDef::Value && md.v.kind == V::Func) md.v.i = now[md.v.i];
 }

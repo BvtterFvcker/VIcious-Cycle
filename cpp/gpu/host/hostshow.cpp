@@ -1,6 +1,6 @@
-// The window's picture: the swap chain made at the title's first present,
-// each present's copy or draw of the title's planes into a buffer of it (or
-// frame generation's own present), and the frame meter that counts what was
+// The window's picture: the swap chain made at the title's first present
+// and kept at the window's size, each present's copy or draw of the title's
+// planes into a buffer of it, and the frame meter that counts what was
 // presented, says the frame lines every second and every five, and keeps
 // the window's caption. The window itself: hostwindow.cpp.
 #include "gpu/host/hostshow.h"
@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "bridge/gpupick.h"
+#include "bridge/gpupipeline.h"
 #include "bridge/gpupresent.h"
 #include "bridge/gpudraw.h"
 #include "bridge/gpudrawtables.h"
@@ -36,9 +37,10 @@
 #include "bridge/gpurender.h"
 #include "bridge/gpuresource.h"
 #include "core/calltimes.h"
-#include "gpu/burst.h"
+#include "core/text.h"
 #include "gpu/host/frametiming.h"
 #include "gpu/mips/mips.h"
+#include "gpu/diag/flicker.h"
 #ifdef VICIOUS_TRACY
 #include "bridge/tracy.h"
 #endif
@@ -91,13 +93,8 @@ std::optional<DXGI_FORMAT> swap_format(DXGI_FORMAT format) {
     return std::nullopt;
 }
 
-// The swap chain's buffers: 2, or 3 with VICIOUS_SWAP_BUFFERS=3 (one more
-// frame queued behind the shown one; 4 breaks frame generation's pacing on
-// some cards, so it is not offered).
-UINT buffers() {
-    static const UINT n = env("VICIOUS_SWAP_BUFFERS") == "3" ? 3 : 2;
-    return n;
-}
+// The swap chain's buffers (4 break frame generation's pacing on some cards).
+constexpr UINT BUFFERS = 2;
 
 // Whether the swap chain was made to present without waiting for the
 // screen's refresh and with tearing allowed (the system says it can:
@@ -114,51 +111,8 @@ UINT swap_chain_flags() { return TEARING.load(RELAXED) ? DXGI_SWAP_CHAIN_FLAG_AL
 // What a host call that came back with nothing shows as its error.
 HostError empty_error() { return HostError{S_OK, {}}; }
 
-// The sizes as the lines write them: `(w, h)` and `[(w, h), ...]`.
+// A size as the lines write it: `(w, h)`.
 std::string debug_size(Size s) { return std::format("({}, {})", s.first, s.second); }
-std::string debug_sizes(const std::vector<Size>& sizes) {
-    std::string out = "[";
-    for (size_t i = 0; i < sizes.size(); i++) {
-        if (i > 0) out += ", ";
-        out += debug_size(sizes[i]);
-    }
-    return out + "]";
-}
-
-std::string wide_to_utf8(const wchar_t* text, size_t len) {
-    if (len == 0) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, text, int(len), nullptr, 0, nullptr, nullptr);
-    std::string out(size_t(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, text, int(len), out.data(), n, nullptr, nullptr);
-    return out;
-}
-
-// The system's text for `result`, trailing blanks cut (from ntdll's table for
-// a status code); empty if there is none.
-std::string result_message(HRESULT result) {
-    DWORD code = DWORD(result);
-    DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
-    HMODULE module = nullptr;
-    if ((code & 0x10000000) == 0x10000000) {
-        code ^= 0x10000000;
-        flags |= FORMAT_MESSAGE_FROM_HMODULE;
-        module = LoadLibraryExA("ntdll.dll", nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    }
-    wchar_t* buffer = nullptr;
-    DWORD size = FormatMessageW(flags, module, code, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
-    std::string message;
-    if (buffer && size > 0) {
-        while (size > 0 && (buffer[size - 1] == 32 || (buffer[size - 1] >= 9 && buffer[size - 1] <= 13))) size--;
-        message = wide_to_utf8(buffer, size);
-    }
-    if (buffer) LocalFree(buffer);
-    return message;
-}
-
-bool busacct_on() {
-    static const bool on = vicious_gpu_busacct_on() != 0;
-    return on;
-}
 
 bool hoststall_on() {
     static const bool on = vicious_gpu_hoststall_on() != 0;
@@ -188,10 +142,6 @@ private:
 };
 
 uint64_t frame_now() { return std::atomic_ref<uint64_t>(vicious_gpu_frame_count).load(RELAXED); }
-
-// One of the descriptor side's counts of the frame lines
-// (`vicious_gpu_host_counts`).
-std::atomic_ref<uint64_t> host_count(size_t i) { return std::atomic_ref<uint64_t>(vicious_gpu_host_counts[i]); }
 
 // The resource side's counters (`vicious_gpu_resource_counter`): 0 depth
 // textures with unordered access, 1 twins, 2 depth planes.
@@ -345,6 +295,7 @@ private:
 
     Clock::time_point since_;
     uint32_t frames_ = 0;
+    uint32_t since_code_room_ = 0;
 #ifdef VICIOUS_DIAGNOSTICS
     uint64_t copy_stats_frames_ = 0;
 #endif
@@ -392,7 +343,7 @@ void Meter::intervals_line() {
 
 void Meter::frame(HWND hwnd) {
     const Clock::time_point now = Clock::now();
-    // The streaming pressure's step (VICIOUS_STREAM_PRESSURE), once a frame.
+    // The streaming pressure's step (cardmem), once a frame.
     vicious_gpu_cardmem_pressure_tick();
     if (presented_) {
         const Clock::duration between = now - *presented_;
@@ -410,10 +361,8 @@ void Meter::frame(HWND hwnd) {
     const auto age = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - now).count());
     const bool staged = vicious_gpu_reflex_stages(age, stages.ms, std::size(stages.ms), &stages.n_values,
                                                   &stages.n_extras, &stages.wait_at) != 0;
-    if (busacct_on()) vicious_gpu_busacct_frame();      // VICIOUS_BUS_ACCOUNT: before the row takes its columns
     if (hoststall_on()) vicious_gpu_hoststall_frame();  // VICIOUS_HOST_STALL: the same
-    vicious_gpu_copyslab_frame();                       // VICIOUS_COPY_SLABS: per-frame counts, the worker's nudge
-    burst::frame();             // VICIOUS_BURST_LOG: the frame's draws by pipeline and targets
+    vicious_gpu_copyslab_frame();                       // the copies' standing heaps start at the first
     core::calltimes::frame();   // VICIOUS_CALL_TIMES: frames counted, the lines' thread started once
     memline::start();           // VICIOUS_MEMORY_LINE: the minute line's thread started once
     frametiming::frame();       // VICIOUS_FRAME_TIMING: the upscale and present pairs read, a line a real frame
@@ -430,6 +379,7 @@ void Meter::frame(HWND hwnd) {
 #ifdef VICIOUS_DIAGNOSTICS
     logf(Level::Trace, "vicious_gpu::frame", "present: counted token={}", frame_now());
     vicious_gpu_copystat_presented();
+    diag::flicker_frame();
 #endif
     frames_++;
 #ifdef VICIOUS_DIAGNOSTICS
@@ -438,8 +388,9 @@ void Meter::frame(HWND hwnd) {
     plots_.frame();
     vicious_gpu_perf_frame();
     if (cardzones::times()) vicious_gpu_cardzones_frame();
-    // VICIOUS_TITLE_WRITES, VICIOUS_BUCKET_CANARY, VICIOUS_ALIAS_SHARE=report|verify|textures.
-    vicious_gpu_titlewatch_frame();
+    // VICIOUS_ALIAS_SHARE=report|verify|textures.
+    vicious_gpu_poolheap_line();
+    if (++since_code_room_ % 256 == 0) vicious_gpu_pipeline_code_room_tick();
     const Clock::duration elapsed = Clock::now() - since_;
     if (elapsed < std::chrono::seconds(1)) return;
     const uint64_t drawn = vicious_gpu_draw_drawn();
@@ -465,52 +416,38 @@ void Meter::frame(HWND hwnd) {
     const double empty_lists = double(vicious_gpu_allocators_dropped_take()) / frames;
     plots_.taken(TAKEN_EACH_SECOND);
     const double indirect = double(vicious_gpu_list_take_indirect()) / frames;
-    const uint64_t mesh_largest = MESH_GROUPS[0].exchange(0, RELAXED);
-    const double mesh_groups = double(MESH_GROUPS[1].exchange(0, RELAXED)) / frames;
-    const uint64_t spent = BUDGET_SPENT[0].exchange(0, RELAXED);
-    const uint64_t full = BUDGET_SPENT[1].exchange(0, RELAXED);
-    logf(Level::Debug, TARGET,
-         "indirect mesh dispatches: the largest group count asked for {} (run: at most 65535), {:.0f} groups asked per "
-         "frame by records clamped for their own draw (alone or replayed); the most of a list's indirect budget one "
-         "run spent {:.2f}%, {} runs spent all of it (their later records ran empty)",
-         mesh_largest, mesh_groups, double(spent) * 100.0 / double(1u << 27), full);
-    {
-        const double n0 = double(CLAMP_NOTES[0].exchange(0, RELAXED)) / frames;
-        const double n1 = double(CLAMP_NOTES[1].exchange(0, RELAXED)) / frames;
-        logf(Level::Debug, TARGET,
-             "indirect records the clamp bounded per frame: for their own execution {:.1f}, the counts of {:.2f} of "
-             "them changed (bounds or budget)",
-             n1, n0);
+    // The lines below are a debug log's: a release works none of them out.
+    const bool debug = enabled(Level::Debug, TARGET);
+    if (debug) {
+        {
+            const auto m = [](size_t i) { return shadow_load(2, i); };
+            const auto c = [](size_t i) { return SCRATCH_ON_CARD[i].load(RELAXED); };
+            logf(Level::Debug, TARGET,
+                 "buffers in the card's memory that the CPU maps (GPU upload heaps), since the start: windows outside "
+                 "buffers {} MB alive ({} made, {} left in the PC's memory for room), {} declarations of shader writes to "
+                 "them (the CPU reads those over the bus); list scratch {} chunks {} MB",
+                 m(0) >> 20, m(1), m(2), m(3), c(0), c(1) >> 20);
+            double r[5];
+            for (size_t i = 0; i < 5; i++) r[i] = double(shadow_take(3, i)) / 1e6 / frames;
+            logf(Level::Debug, TARGET,
+                 "  read by the CPU from copies mapped in the card's memory (write-combined, over the bus; each megabyte "
+                 "costs some tens of milliseconds), MB per frame: snapshots of declared ranges {:.3f}, the compare after "
+                 "the card {:.3f}, the landing's merges {:.3f}, diagnostics {:.3f}",
+                 r[0], r[1], r[3], r[4]);
+        }
+        {
+            uint64_t r[8];
+            for (size_t i = 0; i < 8; i++) r[i] = shadow_take(4, i);
+            logf(Level::Debug, TARGET,
+                 "  shader-written bytes at risk since the last line (each kind warned the first 8 times): declared ranges "
+                 "released while a flight in the air still declared them {} (diagnostics builds), released twice by one "
+                 "landing {}, snapshots given back with parts not yet taken {}, compares or merges that found no snapshot "
+                 "{}, merges left with title memory not there {}; snapshot parts taken {}; 4 KiB pieces of our writes into "
+                 "title memory that failed {}",
+                 r[0], r[1], r[2], r[4], r[5], r[6], r[7]);
+        }
+        late_line(frames);
     }
-    vicious_gpu_indirect_guard_line(frames);
-    {
-        const auto m = [](size_t i) { return shadow_load(2, i); };
-        const auto c = [](size_t i) { return SCRATCH_ON_CARD[i].load(RELAXED); };
-        logf(Level::Debug, TARGET,
-             "buffers in the card's memory that the CPU maps (GPU upload heaps), since the start: windows outside "
-             "buffers {} MB alive ({} made, {} left in the PC's memory for room), {} declarations of shader writes to "
-             "them (the CPU reads those over the bus); list scratch {} chunks {} MB",
-             m(0) >> 20, m(1), m(2), m(3), c(0), c(1) >> 20);
-        double r[5];
-        for (size_t i = 0; i < 5; i++) r[i] = double(shadow_take(3, i)) / 1e6 / frames;
-        logf(Level::Debug, TARGET,
-             "  read by the CPU from copies mapped in the card's memory (write-combined, over the bus; each megabyte "
-             "costs some tens of milliseconds), MB per frame: snapshots of declared ranges {:.3f}, the compare after "
-             "the card {:.3f}, the landing's merges {:.3f}, diagnostics {:.3f}",
-             r[0], r[1], r[3], r[4]);
-    }
-    {
-        uint64_t r[8];
-        for (size_t i = 0; i < 8; i++) r[i] = shadow_take(4, i);
-        logf(Level::Debug, TARGET,
-             "  shader-written bytes at risk since the last line (each kind warned the first 8 times): declared ranges "
-             "released while a flight in the air still declared them {} (diagnostics builds), released twice by one "
-             "landing {}, snapshots given back with parts not yet taken {}, compares or merges that found no snapshot "
-             "{}, merges left with title memory not there {}; snapshot parts taken {}; 4 KiB pieces of our writes into "
-             "title memory that failed {}",
-             r[0], r[1], r[2], r[4], r[5], r[6], r[7]);
-    }
-    late_line(frames);
 #ifdef VICIOUS_DIAGNOSTICS
     vicious_gpu_queues_line(frames);
     vicious_gpu_safecopy_steps_line(frames);
@@ -523,13 +460,13 @@ void Meter::frame(HWND hwnd) {
     vicious_gpu_skinstat_line(frames);
     vicious_gpu_nullviews_line(frames);
 #endif
-    vicious_gpu_perf_second(card_clock_line(frames, ms), copy_mb);
+    vicious_gpu_perf_second(card_clock_line(frames, ms));
     if (vicious_gpu_hostmem_second() != 0) vicious_gpu_poolheap_reset_line();
-    vicious_gpu_heapfeed_line(frames);
+    if (debug) vicious_gpu_heapfeed_line(frames);
     copy_line(frames);
     presents_ahead_line();
     vicious_gpu_shadow_back_line(frames);
-    {
+    if (debug) {
         const double passes = double(CARD_PASSES[0].exchange(0, RELAXED)) / frames;
         const double pieces = double(CARD_PASSES[1].exchange(0, RELAXED)) / frames;
         const double compares = double(CARD_PASSES[2].exchange(0, RELAXED)) / frames;
@@ -545,7 +482,7 @@ void Meter::frame(HWND hwnd) {
         vicious_gpu_texture_unfed_line(frames);
 #endif
         uint64_t remaps[3] = {};
-        vicious_gpu_watch_remaps_take(remaps);
+        if (debug) vicious_gpu_watch_remaps_take(remaps);
         const double changes = double(remaps[0]) / 1.0 / frames;
         const double waiting = double(remaps[1]) / 1e3 / frames;
         const double under_way = double(remaps[2]) / 1e3 / frames;
@@ -612,7 +549,7 @@ void Meter::frame(HWND hwnd) {
              "{:.1f} ms",
              double(slow[0]) / frames, double(slow[1]) / 1e3 / frames, double(slow[2]) / 1e3);
 #endif
-        {
+        if (debug) {
             const double taken[2] = {double(shadow_take(1, 1)) / frames, double(shadow_take(1, 2)) / frames};
             double merge[4];
             for (size_t i = 0; i < 4; i++) merge[i] = double(shadow_take(6, i)) / frames;
@@ -624,7 +561,7 @@ void Meter::frame(HWND hwnd) {
                  "copies in the card's memory {:.2f}",
                  shadow_load(1, 0), taken[0], taken[1], merge[0], merge[1], merge[2], merge[3]);
         }
-        {
+        if (debug) {
             const auto per_frame = [&](size_t i) { return double(card[i]) / frames; };
             logf(Level::Debug, TARGET,
                  "host copies in the card's memory: {} copies {} MB, their bytes from before {} MB; per frame: {:.1f} "
@@ -633,15 +570,13 @@ void Meter::frame(HWND hwnd) {
                  card[7], card[8] >> 20, card[9] >> 20, per_frame(0) / 1e6, per_frame(1), per_frame(2), per_frame(3),
                  per_frame(4) / 1e6, per_frame(5), per_frame(6) / 1e3);
         }
-        vicious_gpu_made_log(frames);
-        vicious_gpu_allocators_log(frames);
+        if (debug) vicious_gpu_made_log(frames);
+        if (debug) vicious_gpu_allocators_log(frames);
         vicious_gpu_queues_log(frames);
         vicious_gpu_rt_log_switches(frames);
-        {
+        if (debug) {
             double why[5];
             for (size_t i = 0; i < 5; i++) why[i] = double(vicious_gpu_draw_heap_pass_why[i].exchange(0, RELAXED)) / frames;
-            const double freed[2] = {double(host_count(3).exchange(0, RELAXED)) / frames,
-                                     double(host_count(4).exchange(0, RELAXED)) / frames};
             // The sweep is a diagnostics build's (the draw side's pass).
 #ifdef VICIOUS_DIAGNOSTICS
             uint64_t found[5];
@@ -657,16 +592,14 @@ void Meter::frame(HWND hwnd) {
             logf(Level::Debug, TARGET,
                  "buffer views picked by index, looked at per frame by what named them: {:.0f} written, {:.0f} whose "
                  "view a release ended, {:.0f} whose memory's host copies changed, {:.0f} in a pass over all of them, "
-                 "{}; view slots the title freed per frame: {:.0f}, {:.0f} of them holding a buffer view (named as "
-                 "written)",
-                 why[0], why[1], why[2], why[3], sweep, freed[0], freed[1]);
+                 "{}",
+                 why[0], why[1], why[2], why[3], sweep);
         }
         logf(Level::Debug, TARGET,
              "heap buffer views picked by index per frame: {:.1f} passes, {:.1f} ms, {:.0f} buffer views looked at, "
-             "{:.0f} host copies refreshed; texture slots written so far: {} placed, {} of objects; buffer views left "
-             "null as the host would refuse them, so far: {}",
-             picked, picked_ms, picked_views, picked_copies, host_count(1).load(RELAXED), host_count(2).load(RELAXED),
-             host_count(0).load(RELAXED));
+             "{:.0f} host copies refreshed; buffer views left null as the host would refuse them, so far: {}",
+             picked, picked_ms, picked_views, picked_copies,
+             std::atomic_ref<uint64_t>(vicious_gpu_host_refused_views).load(RELAXED));
         logf(Level::Debug, TARGET,
              "depth textures with unordered access, so far: {} made, bound as depth {} times, cleared as depth {} "
              "times, unordered views refused {} times; depth twins: {} alive, {} depth textures left without one; per "
@@ -681,11 +614,11 @@ void Meter::frame(HWND hwnd) {
              fps, ms, cpu, copy_ms, copy_mb, gpu, back_ms, back_mb, draws, dropped, vicious_gpu_pipeline_making(),
              indirect, empty_lists);
         limit_line();  // VICIOUS_LIMIT_LINE
-        card_constant_pool_line();  // VICIOUS_CARD_CONSTANT_POOL
+        card_constant_pool_line();
+        scratch_line();             // VICIOUS_SCRATCH_SPARE_MB
         vicious_gpu_cardzones_report();
-        if (busacct_on()) vicious_gpu_busacct_report();    // VICIOUS_BUS_ACCOUNT
         if (hoststall_on()) vicious_gpu_hoststall_report();  // VICIOUS_HOST_STALL
-        vicious_gpu_copyslab_report();                       // VICIOUS_COPY_SLABS, VICIOUS_ONE_MAKER
+        mirror::ownedslab_line();                            // the owned slabs' empty heaps let go
         vicious_gpu_heaps_ahead_report();                    // VICIOUS_HEAP_AHEAD
         vicious_gpu_shadow_memory_line();
         if (auto report = ON_EVERY_REPORT.load()) report();
@@ -748,6 +681,13 @@ struct Presenter {
     std::vector<std::pair<OwnList, uint64_t>> ahead;
     HWND hwnd = nullptr;
     Meter meter;
+    // The window's client size as last seen, and since when it is that.
+    Size client{0, 0};
+    Clock::time_point client_since{};
+    // The buffers have the window's size, not the picture's.
+    bool windows_size = false;
+    // The window's size was tried and refused: the picture's from then on.
+    bool windows_size_refused = false;
 };
 
 // The swap chain and what goes with it, made at the first present. Never let
@@ -757,76 +697,67 @@ Locked<std::optional<Presenter>>& presenter_slot() {
     return *slot;
 }
 
-// VICIOUS_PRESENT_SIZE (read once): the size of the window's picture.
-// Unset: the largest of the planes the title presents, as it always was;
-// with the title's UI plane on at 3840x2160 for a 2560x1440 output that is
-// 4K, and the swap chain, the HUD-less copy and frame generation follow it,
-// and the desktop scales it back to the monitor. `output`: the first plane's
-// size, the title's back buffer, which is the output: the scene is copied
-// 1:1 and a larger plane (the UI) is drawn scaled down once with an area
-// filter (planes.cpp); swap chain, HUD-less copy and frame generation follow.
-// `report`: as unset, with the one line of sizes (said with `output` too).
-enum class PresentSize { Stock, Output, Report };
+// A rectangle of the window's buffers.
+struct Place {
+    uint32_t left = 0, top = 0, width = 0, height = 0;
+    bool operator==(const Place&) const = default;
+};
 
-PresentSize present_size() {
-    static const PresentSize mode = [] {
-        const std::string value = trim(env("VICIOUS_PRESENT_SIZE"));
-        if (value == "output") return PresentSize::Output;
-        if (value == "report") return PresentSize::Report;
-        if (value.empty()) return PresentSize::Stock;
-        logf(Level::Warn, TARGET, "VICIOUS_PRESENT_SIZE: not output or report; presented as unset value={}",
-             debug_str(value));
-        return PresentSize::Stock;
-    }();
-    return mode;
+// Where a picture of the size `picture` goes in buffers of the size
+// `buffers`: the largest rectangle of its shape, in the middle, on whole
+// pixels; all of them where the two shapes are within 1 % of each other.
+constexpr Place place_of(Size picture, Size buffers) {
+    const uint64_t wide = uint64_t(picture.first) * buffers.second, tall = uint64_t(picture.second) * buffers.first;
+    const uint64_t most = std::max(wide, tall), least = std::min(wide, tall);
+    if (least == 0 || (most - least) * 100 <= most) return {0, 0, buffers.first, buffers.second};
+    const auto part = [](uint64_t of, uint64_t by, uint64_t over) {
+        return uint32_t(std::max<uint64_t>((of * by + over / 2) / over, 1));
+    };
+    if (wide > tall) {
+        const uint32_t height = part(buffers.first, picture.second, picture.first);
+        return {0, (buffers.second - height) / 2, buffers.first, height};
+    }
+    const uint32_t width = part(buffers.second, picture.first, picture.second);
+    return {(buffers.first - width) / 2, 0, width, buffers.second};
+}
+static_assert(place_of({1280, 720}, {1920, 1080}) == Place{0, 0, 1920, 1080});
+static_assert(place_of({1280, 720}, {1366, 768}) == Place{0, 0, 1366, 768});
+static_assert(place_of({2560, 1440}, {1920, 1200}) == Place{0, 60, 1920, 1080});
+static_assert(place_of({1920, 1080}, {3440, 1440}) == Place{440, 0, 2560, 1440});
+
+// The picture's place in its window (vicious_gpu_hostdev_picture_place), in
+// 65,535ths of the client area: left, top, width, height.
+std::atomic<uint64_t> PICTURE_PLACE{0xFFFF'FFFF'0000'0000};
+
+void picture_placed(Place at, Size buffers) {
+    const auto part = [](uint32_t n, uint32_t of) { return of == 0 ? 0 : uint64_t(n) * 65535 / of; };
+    const uint64_t packed = part(at.left, buffers.first) | part(at.top, buffers.second) << 16 |
+                            part(at.width, buffers.first) << 32 | part(at.height, buffers.second) << 48;
+    if (PICTURE_PLACE.load(RELAXED) != packed) PICTURE_PLACE.store(packed, RELAXED);
 }
 
-// Whether the sizes line has been said.
-std::atomic<bool> PRESENT_SIZES_SAID{false};
-
-// Once a run, with VICIOUS_PRESENT_SIZE set: every stage's size as it is and
-// as it would be with the other setting. Waits for a frame that frame
-// generation got inputs of (for the render size), at most 600 presents.
-// `own` is the title's back buffer, `planes` the planes over it, `largest`
-// the largest of all.
-void say_present_sizes(PresentSize mode, HWND hwnd, Size own, const std::vector<Size>& planes, Size largest) {
-    static std::atomic<uint32_t> presents{0};
-    uint32_t last[4] = {};
-    const bool rendered = vicious_gpu_dlssfg_last_render(last) != 0;
-    if (!rendered && presents.fetch_add(1, RELAXED) < 600) return;
-    if (PRESENT_SIZES_SAID.exchange(true, RELAXED)) return;
-    const auto [client, monitor] = window_and_monitor(hwnd);
-    const auto wh = [](Size s) { return std::format("{}x{}", s.first, s.second); };
-    const Size now = mode == PresentSize::Output ? own : largest;
-    const Size other = mode == PresentSize::Output ? largest : own;
-    std::string ui;
-    if (planes.empty()) {
-        ui = "none";
-    } else {
-        for (size_t i = 0; i < planes.size(); i++) {
-            if (i > 0) ui += ",";
-            ui += wh(planes[i]);
-        }
+// The size the window's buffers are to have for a picture of the size
+// `picture`: the window's own, so that nothing is left for the desktop to
+// scale, once it has stood still for SETTLED. The picture's while frame
+// generation is on or asked for: it takes pictures of the size it was made
+// for. A minimized window, one under LEAST pixels, or one whose size still
+// changes keeps what there is.
+Size buffers_size(Presenter& p, Size picture) {
+    constexpr auto SETTLED = std::chrono::milliseconds(200);
+    constexpr uint32_t LEAST = 64;
+    p.windows_size = p.windows_size && !p.windows_size_refused && vicious_gpu_dlssfg_needs_reflex() == 0;
+    const Size kept = p.windows_size ? Size{p.width, p.height} : picture;
+    if (p.windows_size_refused || vicious_gpu_dlssfg_needs_reflex() != 0) return kept;
+    const std::optional<Size> client = client_size(p.hwnd);
+    if (!client || client->first < LEAST || client->second < LEAST) return kept;
+    const Clock::time_point now = Clock::now();
+    if (*client != p.client) {
+        p.client = *client;
+        p.client_since = now;
     }
-    std::string render = "unknown (no frame-generation inputs yet)";
-    std::string vectors = "unknown";
-    if (rendered) {
-        render = wh({last[0], last[1]});
-        vectors = wh({last[2], last[3]});
-    }
-    const uint32_t generating = vicious_gpu_dlssfg_generated_each();
-    const bool scaled =
-        std::any_of(planes.begin(), planes.end(), [&](Size p) { return p.first > now.first || p.second > now.second; });
-    const std::string line = std::format(
-        "VICIOUS_PRESENT_SIZE={}: render {}; upscaler output (the title's back buffer) {}; UI plane {}{}; window "
-        "picture {} (other setting {}); swap chain {} ({}); HUD-less copy {} as a {} ({}); frame generation extent {} "
-        "({}), depth {}, motion vectors {}, {} generated to each frame; window client {}; monitor {}{}",
-        mode == PresentSize::Output ? "output" : "report", render, wh(own), ui,
-        scaled ? " (drawn scaled down by the layer, area filter)" : "", wh(now), wh(other), wh(now), wh(other), wh(now),
-        now == own ? "copy" : "stretched draw", wh(other), wh(now), wh(other), render, vectors, generating,
-        client ? wh(*client) : std::string("unknown"), monitor ? wh(*monitor) : std::string("unknown"),
-        client && now != *client ? "; the desktop scales the picture to the window" : "");
-    logf(Level::Info, TARGET, "{}", line);
+    if (now - p.client_since < SETTLED) return kept;
+    p.windows_size = true;
+    return *client;
 }
 
 // The swap chain for a picture of `width` x `height` in `format`, in the
@@ -866,14 +797,16 @@ Result<Presenter> make_presenter(const Host& host, uint32_t width, uint32_t heig
     desc.SampleDesc.Count = 1;
     desc.SampleDesc.Quality = 0;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = buffers();
+    desc.BufferCount = BUFFERS;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.Flags = swap_chain_flags();
     Com<IDXGISwapChain1> made;
     {
-        const vicious_gpu_presentq_host parts = presentq::parts_of(host);
-        Com<ID3D12CommandQueue> queue(static_cast<ID3D12CommandQueue*>(vicious_gpu_presentq_swap_chain_queue(&parts)));
-        hr = factory->CreateSwapChainForHwnd(gather_real(queue.get()), hwnd, &desc, nullptr, nullptr, made.put());
+        // On the graphics queue: only the queue a swap chain is made on may
+        // run a list that writes its buffers, and the picture is put into them
+        // there.
+        ID3D12CommandQueue* const queue = host.queues[queues::GRAPHICS].get();
+        hr = factory->CreateSwapChainForHwnd(gather_real(queue), hwnd, &desc, nullptr, nullptr, made.put());
     }
     if (FAILED(hr)) return HostError{hr, {}};
     if (!made) return empty_error();
@@ -923,18 +856,25 @@ Result<Presenter> make_presenter(const Host& host, uint32_t width, uint32_t heig
 // The swap chain's Present, timed for the presents sent ahead.
 void present_call(const Host& host, IDXGISwapChain3* swap_chain, uint64_t flown, uint64_t air) {
     VICIOUS_GPU_ZONE("swap chain Present");
-    const vicious_gpu_presentq_host parts = presentq::parts_of(host);
-    vicious_gpu_presentq_before_present(&parts);
+    ID3D12CommandQueue* const queue = host.queues[queues::GRAPHICS].get();
+    const bool timed_on_card = frametiming::on();
+    if (timed_on_card) vicious_gpu_presentq_before_present(host.device.get(), queue);
     gather_flush();
+    vicious_gpu_infront_present(reinterpret_cast<void*>(SHOWN_IN.load(std::memory_order_acquire)));
     const Clock::time_point called = Clock::now();
     const PresentCallTimed timed;  // VICIOUS_STALL_STACKS: present_call_ms
     // V-sync (VICIOUS_VSYNC, the F3 menu's row): the present waits for the
-    // screen's refresh and does not tear; off: at once, tearing allowed.
-    const UINT interval = vicious_gpu_vsync_interval();
+    // screen's refresh, or for as many as a frame of the cap has
+    // (screenbeat.cpp), and does not tear; off: at once, tearing allowed.
+    const UINT interval = screen_beat(reinterpret_cast<HWND>(SHOWN_IN.load(std::memory_order_acquire)), swap_chain,
+                                      vicious_gpu_vsync_interval());
     presented(swap_chain->Present(interval, interval != 0 ? 0 : present_flags()));
     const Clock::duration took = Clock::now() - called;
     vicious_gpu_framecap_presented(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(took).count()));
-    vicious_gpu_presentq_after_present(&parts);
+    if (timed_on_card) {
+        vicious_gpu_presentq_after_present(queue);
+        gather_flush();
+    }
     if (flown != 0) present_ahead(flown, air, std::chrono::duration_cast<std::chrono::microseconds>(took));
 }
 
@@ -953,8 +893,10 @@ struct Over {
 
 // Shows `shown`, a title texture's host copy, as frame `frame` (saved if
 // captures are on), with the planes `given` laid over it in their order
-// (planes.cpp); the window's picture has the size of the largest of them (of
-// the first with VICIOUS_PRESENT_SIZE=output). The title has handed them to
+// (planes.cpp). The picture has the size of the first one, the title's back
+// buffer; a larger plane (the interface) is drawn scaled down once with an
+// area filter. It is drawn at the window's size, its shape kept
+// (buffers_size, place_of). The title has handed them to
 // the display, which on the host is the common layout: the copy and the
 // draws read them there, bracketed like any of the layer's own at a
 // submission if they are not. None if nothing was shown; else, in
@@ -980,8 +922,6 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
             given = reordered;
         }
     }
-    const vicious_gpu_presentq_host parts = presentq::parts_of(host);
-    vicious_gpu_presentq_title_frame(&parts);
     ID3D12Resource* texture = shown.texture->texture.get();
     const D3D12_RESOURCE_DESC desc = texture->GetDesc();
     const std::optional<DXGI_FORMAT> format = swap_format(desc.Format);
@@ -1004,27 +944,17 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
         }
         over.push_back(Over{plane, *viewed, uint32_t(of.Width), of.Height});
     }
-    std::vector<Size> sizes;
-    for (const Over& plane : over) sizes.emplace_back(plane.width, plane.height);
-    const Size own{uint32_t(desc.Width), desc.Height};
-    Size largest = own;
-    for (const Size& s : sizes) largest = {std::max(largest.first, s.first), std::max(largest.second, s.second)};
-    // VICIOUS_PRESENT_SIZE=output: the picture has the first plane's size (the
-    // title's back buffer, the output); larger planes are drawn into it
-    // scaled down once.
-    const PresentSize mode = present_size();
-    const Size picture = mode == PresentSize::Output ? own : largest;
-    const auto [width, height] = picture;
-    // The first plane is copied where it has the picture's size, and drawn
-    // stretched where it has not.
-    const bool whole = own == picture;
+    const Size picture{uint32_t(desc.Width), desc.Height};
     if (!over.empty()) {
         static std::atomic<bool> once{false};
-        if (!once.exchange(true, RELAXED))
+        if (!once.exchange(true, RELAXED)) {
+            std::string sizes;
+            for (const Over& plane : over) sizes += debug_size({plane.width, plane.height});
             logf(Level::Debug, TARGET,
                  "present: the title presents more than one plane; the later ones are blended over the first first={} "
-                 "over={} picture={} frame={}",
-                 debug_size(own), debug_sizes(sizes), debug_size(picture), frame);
+                 "over={} frame={}",
+                 debug_size(picture), sizes, frame);
+        }
     }
     auto held = presenter_slot().lock();
     std::optional<Presenter>& slot = *held;
@@ -1045,7 +975,7 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
         slot.reset();
     }
     if (!slot) {
-        Result<Presenter> made = make_presenter(host, width, height, *format);
+        Result<Presenter> made = make_presenter(host, picture.first, picture.second, *format);
         if (const HostError* e = std::get_if<HostError>(&made)) {
             logf(Level::Warn, TARGET, "swap chain: not made error={}", e->text());
             return std::nullopt;
@@ -1053,49 +983,69 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
         slot.emplace(std::move(std::get<Presenter>(made)));
     }
     Presenter& p = *slot;
-    if (mode != PresentSize::Stock && !PRESENT_SIZES_SAID.load(RELAXED)) say_present_sizes(mode, p.hwnd, own, sizes, largest);
-    if (p.width != width || p.height != height || p.format != *format) {
+    Size asked = buffers_size(p, picture);
+    if (p.width != asked.first || p.height != asked.second || p.format != *format) {
         // Presents sent ahead hold back buffers until they have run.
         settle_now(WHY_SYNC);
-        vicious_gpu_dlssfg_before_resize();
-        // (VICIOUS_PRESENT_QUEUE=1: the present queue's presents too.)
-        vicious_gpu_presentq_idle(&parts);
-        // No back buffer is held; every submission was waited for.
-        const HRESULT hr = p.swap_chain->ResizeBuffers(buffers(), width, height, *format, swap_chain_flags());
-        if (SUCCEEDED(hr)) {
-            p.width = width;
-            p.height = height;
-            p.format = *format;
-            vicious_gpu_hdr_swap_chain(p.swap_chain.get(), int32_t(*format));
-            logf(Level::Info, TARGET,
-                 "swap chain: buffers made again for another size or format width={} height={} format={} frame={}", width,
-                 height, int(*format), frame);
-            host.log_video_memory("right after the swap chain's buffers were made again");
-        } else {
-            logf(Level::Warn, TARGET, "swap chain: not resized error={} width={} height={}", error_text(hr), width, height);
+        // Frame generation that did not switch off still holds the buffers:
+        // this frame is not shown and the next one asks again.
+        static std::atomic<uint32_t> refused{0};
+        if (vicious_gpu_dlssfg_before_resize() == 0 && refused.fetch_add(1, RELAXED) < 120) {
+            if (refused.load(RELAXED) == 1)
+                log(Level::Warn, TARGET,
+                    "swap chain: frame generation did not switch off; the new size waits for it (120 frames at most)");
             return std::nullopt;
         }
+        refused.store(0, RELAXED);
+        // No back buffer is held; every submission was waited for.
+        const auto resize = [&] {
+            const HRESULT hr =
+                p.swap_chain->ResizeBuffers(BUFFERS, asked.first, asked.second, *format, swap_chain_flags());
+            if (FAILED(hr))
+                logf(Level::Warn, TARGET, "swap chain: not resized error={} width={} height={}", error_text(hr),
+                     asked.first, asked.second);
+            return SUCCEEDED(hr);
+        };
+        bool resized = resize();
+        if (!resized && p.windows_size) {
+            // The picture's size, and the window's never asked for again.
+            p.windows_size = false;
+            p.windows_size_refused = true;
+            asked = picture;
+            resized = resize();
+        }
+        if (!resized) return std::nullopt;
+        p.width = asked.first;
+        p.height = asked.second;
+        p.format = *format;
+        vicious_gpu_hdr_swap_chain(p.swap_chain.get(), int32_t(*format));
+        logf(Level::Info, TARGET,
+             "swap chain: buffers made again for another size or format width={} height={} format={} frame={} "
+             "picture={} the_windows={}",
+             p.width, p.height, int(*format), frame, debug_size(picture), p.windows_size);
+        host.log_video_memory("right after the swap chain's buffers were made again");
     }
-    // Frame generation shows the frame itself, behind the frames it generates
-    // before it, unless the frame is read back at once.
+    const uint32_t width = p.width, height = p.height;
+    const Size buffers{width, height};
+    const Place place = place_of(picture, buffers);
+    const bool filled = place == Place{0, 0, width, height};
+    picture_placed(place, buffers);
+    // The first plane is copied where the buffers have its size, and drawn
+    // where they have not; drawn too while a colour look is on (the draw
+    // lays it).
+    const bool whole = picture == buffers && vicious_gpu_planes_look_on() == 0;
+    // Frame generation is given the frame's inputs for the present below; none
+    // are generated to one that is read back at once.
     const bool read_now = vicious_gpu_capture_wanted(frame) != 0 || vicious_gpu_capture_listed(frame) != 0;
     {
-        const uint32_t size[2] = {own.first, own.second};
+        const uint32_t size[2] = {picture.first, picture.second};
         const uint32_t window_size[2] = {width, height};
-        const int32_t generated = vicious_gpu_dlssfg_present(&host, shown.texture, shown.texture->texture.get(), size,
-                                                             window_size, int32_t(*format), read_now ? 1 : 0);
-        if (generated != 0) {
-            p.meter.frame(p.hwnd);
-            return false;
-        }
+        vicious_gpu_dlssfg_present(&host, shown.texture, shown.texture->texture.get(), size, window_size,
+                                   int32_t(*format), read_now ? 1 : 0);
     }
-    // VICIOUS_PRESENT_QUEUE=1: the graphics queue goes behind the last present
-    // before a list of ours writes a buffer of the swap chain.
-    vicious_gpu_presentq_behind(&parts);
     const UINT index = p.swap_chain->GetCurrentBackBufferIndex();
     Com<ID3D12Resource> back;
     if (FAILED(p.swap_chain->GetBuffer(index, IID_PPV_ARGS(back.put()))) || !back) return std::nullopt;
-    vicious_gpu_presentq_back_buffer_written(&parts);
     // Sent ahead (`late`) unless the frame is to be read back at once (a
     // saved or listed frame): then a list of its own, one whose last flight
     // has finished or a new one.
@@ -1137,6 +1087,11 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
     // The picture: the first plane, then the others over it. With planes
     // drawn, a saved frame is read from the picture.
     const bool drawn = !whole || !over.empty();
+    const auto draw = [&](ID3D12Resource* into, const Place& at, const Shown& plane, DXGI_FORMAT viewed, bool blend) {
+        const uint32_t where[4] = {at.left, at.top, at.width, at.height};
+        return vicious_gpu_planes_record_in(&host, host.device.get(), list, into, where, int32_t(*format),
+                                            plane.texture->texture.get(), int32_t(viewed), blend ? 1 : 0) != 0;
+    };
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_PRESENT;
     const auto to = [&](D3D12_RESOURCE_STATES next) {
         const D3D12_RESOURCE_BARRIER b = transition(back.get(), state, next);
@@ -1149,19 +1104,46 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
     }
     if (drawn) {
         to(D3D12_RESOURCE_STATE_RENDER_TARGET);
-        if (!whole)
-            vicious_gpu_planes_record(&host, host.device.get(), list, back.get(), width, height, int32_t(*format), texture,
-                                      int32_t(*format), 0);
-        for (const Over& plane : over)
-            vicious_gpu_planes_record(&host, host.device.get(), list, back.get(), width, height, int32_t(*format),
-                                      plane.plane.texture->texture.get(), int32_t(plane.viewed), 1);
+        if (!filled) vicious_gpu_planes_black(&host, list, back.get());
+        // (With nothing to draw it with, the picture is copied from the next
+        // present on, in buffers of its size.)
+        if (!whole && !draw(back.get(), place, shown, *format, false)) p.windows_size_refused = true;
+        for (const Over& plane : over) draw(back.get(), place, plane.plane, plane.viewed, true);
     }
+    // What the list uses, kept until it has run.
+    std::vector<Com<ID3D12Resource>> panel;
     std::optional<std::pair<Com<ID3D12Resource>, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> capture;
     if (vicious_gpu_capture_wanted(frame) != 0) {
         ID3D12Resource* from = texture;
-        if (drawn) {
+        if (drawn && picture == buffers) {
             to(D3D12_RESOURCE_STATE_COPY_SOURCE);
             from = back.get();
+        } else if (drawn) {
+            // A saved frame has the picture's size, whatever the window's.
+            D3D12_RESOURCE_DESC of{};
+            of.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            of.Width = picture.first;
+            of.Height = picture.second;
+            of.DepthOrArraySize = 1;
+            of.MipLevels = 1;
+            of.Format = *format;
+            of.SampleDesc.Count = 1;
+            of.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+            Com<ID3D12Resource> saved;
+            if (SUCCEEDED(host.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &of,
+                                                               D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
+                                                               IID_PPV_ARGS(saved.put())))) {
+                const Place all{0, 0, picture.first, picture.second};
+                draw(saved.get(), all, shown, *format, false);
+                for (const Over& plane : over) draw(saved.get(), all, plane.plane, plane.viewed, true);
+                const D3D12_RESOURCE_BARRIER b =
+                    transition(saved.get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                list->ResourceBarrier(1, &b);
+                from = saved.get();
+                panel.push_back(std::move(saved));
+            }
         }
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
         if (void* buffer = vicious_gpu_capture_read_back(host.device.get(), list, from, &footprint))
@@ -1169,7 +1151,6 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
     }
     if (state != D3D12_RESOURCE_STATE_COPY_DEST) to(D3D12_RESOURCE_STATE_COPY_DEST);
     // The layer's panel over the frame, if one shows.
-    std::vector<Com<ID3D12Resource>> panel;
     if (vicious_gpu_overlay_shown() != 0)
         vicious_gpu_overlay_record(
             list, back.get(), int32_t(*format), width, height,
@@ -1207,9 +1188,6 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
         const HostList* runs[1] = {&copy};
         host.execute(runs);
     }
-    // The buffer is left in the present state (= common) above.
-    vicious_gpu_presentq_back_buffer_sent(&parts);
-    vicious_gpu_presentq_handed(D3D12_RESOURCE_STATE_PRESENT);
 #ifdef VICIOUS_DIAGNOSTICS
     vicious_gpu_passrec_rows_sent(rows ? 1 : 0, flown);
 #endif
@@ -1238,7 +1216,7 @@ UINT present_flags() { return TEARING.load(RELAXED) ? DXGI_PRESENT_ALLOW_TEARING
 // once for each result, since a swap chain that shows nothing says why only
 // there.
 void presented(HRESULT result) {
-    vicious_gpu_perf_presented();
+    if (SUCCEEDED(result)) vicious_gpu_perf_presented();
     if (stallstacks_on()) vicious_gpu_stallstacks_presented();  // VICIOUS_STALL_STACKS: frame lengths for the short captures
     if (result == 0) return;
     static auto* said = new Locked<std::vector<HRESULT>>();
@@ -1247,7 +1225,7 @@ void presented(HRESULT result) {
         results->push_back(result);
         logf(Level::Warn, TARGET,
              "swap chain: Present did not plainly succeed (said once per result) result={:#010x} message={}",
-             uint32_t(result), result_message(result));
+             uint32_t(result), core::system_message(DWORD(result)));
     }
 }
 
@@ -1270,6 +1248,11 @@ int32_t vicious_gpu_hostdev_show(const void* texture, const void* const* over, s
     const std::optional<bool> black = show::present(*h, shown, planes, frame);
     if (!black) return -1;
     return *black ? 1 : 0;
+}
+
+void vicious_gpu_hostdev_picture_place(float* place) {
+    const uint64_t at = show::PICTURE_PLACE.load(std::memory_order_relaxed);
+    for (int i = 0; i < 4; i++) place[i] = float((at >> (16 * i)) & 0xFFFF) / 65535.0f;
 }
 
 }  // extern "C"

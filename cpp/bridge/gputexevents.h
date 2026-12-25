@@ -49,7 +49,7 @@ typedef struct vicious_gpu_texevents_making {
     uint64_t old_address;
 } vicious_gpu_texevents_making;
 
-/* A present video plane: its index in the set and its window-A pointer. */
+/* A present video plane: its index in the set and its pointer. */
 typedef struct vicious_gpu_texevents_plane {
     uint32_t plane;
     uint32_t pad;
@@ -80,8 +80,7 @@ void vicious_gpu_texevents_ours(size_t at, size_t len);
 /* Texture objects: the lock `tex_unlock` is closing on this thread (0
  * none); the video write-back and why it did nothing. */
 void vicious_gpu_texevents_unlocking(uint8_t mode);
-void vicious_gpu_texevents_video_written(const vicious_gpu_streamed_windows* windows, size_t player, uint32_t set,
-                                         const vicious_gpu_texevents_plane* planes, size_t n);
+void vicious_gpu_texevents_video_written(size_t player, uint32_t set, const vicious_gpu_texevents_plane* planes, size_t n);
 /* why: 0 no plane textures, 1 not playing, 2 set index. */
 void vicious_gpu_texevents_video_skipped(uint32_t why);
 

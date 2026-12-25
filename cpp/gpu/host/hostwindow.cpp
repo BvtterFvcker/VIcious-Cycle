@@ -150,12 +150,12 @@ Result<HWND> make_window(uint32_t width, uint32_t height) {
                                       CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr,
                                       instance, nullptr);
     if (!hwnd) return last_error();
-    // The awareness the program set at its start (VICIOUS_DPI_AWARE,
-    // cpp/app/main.cpp): a window that is not per-monitor aware is stretched
-    // by Windows display scaling, a blurry picture.
+    // The awareness the program set at its start (cpp/app/main.cpp): a window
+    // that is not per-monitor aware is stretched by Windows display scaling, a
+    // blurry picture.
     const bool aware =
         GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd)) == DPI_AWARENESS_PER_MONITOR_AWARE;
-    logf(Level::Info, TARGET, "window: per-monitor DPI aware={} at {} dpi (VICIOUS_DPI_AWARE=0 leaves Windows' scaling)",
+    logf(Level::Info, TARGET, "window: per-monitor DPI aware={} at {} dpi",
          aware, GetDpiForWindow(hwnd));
     return hwnd;
 }
@@ -177,20 +177,33 @@ const DPI_AWARENESS_CONTEXT PER_MONITOR = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWAR
 
 bool window_alive(HWND hwnd) { return IsWindow(hwnd) != FALSE; }
 
+// The title's window: the largest shown one of this process that no other
+// window owns. (Overlays and trainers put small ones of their own in here.)
 std::optional<HWND> title_window() {
-    std::optional<HWND> found;
+    struct Found {
+        std::optional<HWND> window;
+        int64_t area = -1;
+    } found;
     EnumWindows(
         [](HWND hwnd, LPARAM out) -> BOOL {
             DWORD process = 0;
             GetWindowThreadProcessId(hwnd, &process);
-            if (process == GetCurrentProcessId() && IsWindowVisible(hwnd)) {
-                *reinterpret_cast<std::optional<HWND>*>(out) = hwnd;
-                return FALSE;
+            // (The performance panel's own window is a tool window.)
+            if (process == GetCurrentProcessId() && IsWindowVisible(hwnd) &&
+                (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) == 0 && !GetWindow(hwnd, GW_OWNER)) {
+                // (restored size: a minimised window's own is a few pixels)
+                WINDOWPLACEMENT placed{};
+                placed.length = sizeof placed;
+                RECT r{};
+                if (GetWindowPlacement(hwnd, &placed)) r = placed.rcNormalPosition;
+                const int64_t area = int64_t(r.right - r.left) * int64_t(r.bottom - r.top);
+                Found& best = *reinterpret_cast<Found*>(out);
+                if (area > best.area) best = {hwnd, area};
             }
             return TRUE;
         },
         reinterpret_cast<LPARAM>(&found));
-    return found;
+    return found.window;
 }
 
 Result<HWND> window(uint32_t width, uint32_t height) {
@@ -243,7 +256,7 @@ void send_fullscreen() {
     }
 }
 
-std::pair<std::optional<Size>, std::optional<Size>> window_and_monitor(HWND hwnd) {
+std::optional<Size> client_size(HWND hwnd) {
     // Plain queries of a window of this process; the thread's context is put
     // back as it was.
     const DPI_AWARENESS_CONTEXT was = SetThreadDpiAwarenessContext(PER_MONITOR);
@@ -251,15 +264,8 @@ std::pair<std::optional<Size>, std::optional<Size>> window_and_monitor(HWND hwnd
     RECT rect{};
     if (GetClientRect(hwnd, &rect) && rect.right > rect.left && rect.bottom > rect.top)
         client = Size{uint32_t(rect.right - rect.left), uint32_t(rect.bottom - rect.top)};
-    std::optional<Size> monitor;
-    MONITORINFO info{};
-    info.cbSize = sizeof info;
-    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info)) {
-        const RECT r = info.rcMonitor;
-        monitor = Size{uint32_t(r.right - r.left), uint32_t(r.bottom - r.top)};
-    }
     if (was) SetThreadDpiAwarenessContext(was);
-    return {client, monitor};
+    return client;
 }
 
 void keep_awake() {
@@ -335,6 +341,8 @@ bool alt_enter(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
 }
 
 std::optional<LRESULT> window_input(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    // A latency tool's ping, which the next game tick answers (reflex.cpp).
+    if (vicious_gpu_reflex_ping(message) != 0) return LRESULT(0);
     const InputHandler handler = WINDOW_INPUT.load(std::memory_order_acquire);
     if (!handler) return std::nullopt;
     intptr_t result = 0;

@@ -396,21 +396,13 @@ void Module::single_latches() {
 // outer loop.
 void Module::split_shared_latches() {
     const Analysis a = analyze();
-    const auto& idom = a.idom;
-    auto dominates = [&](size_t x, size_t b) {
-        while (true) {
-            if (x == b) return true;
-            if (b == 0 || idom[b] == SIZE_MAX) return false;
-            b = idom[b];
-        }
-    };
     for (size_t u : a.rpo) {
         const auto term = blocks_[u].term;
         if (!term || term->kind != Term::CondBr) continue;
         const V c = term->cond;
         const size_t t = term->t, f = term->f;
-        if (t == f || !dominates(t, u) || !dominates(f, u)) continue;
-        const bool outer_is_t = dominates(t, f);
+        if (t == f || !a.dominates(t, u) || !a.dominates(f, u)) continue;
+        const bool outer_is_t = a.dominates(t, f);
         const size_t outer = outer_is_t ? t : f;
         const size_t latch = new_block();
         terminate(latch, Term::br(outer));
@@ -427,18 +419,10 @@ void Module::split_shared_latches() {
 // through.
 void Module::unify_latches() {
     const Analysis a = analyze();
-    const auto& idom = a.idom;
-    auto dominates = [&](size_t x, size_t b) {
-        while (true) {
-            if (x == b) return true;
-            if (b == 0 || idom[b] == SIZE_MAX) return false;
-            b = idom[b];
-        }
-    };
     for (size_t h : a.rpo) {
         std::vector<size_t> back;
         for (size_t u : a.preds[h])
-            if (dominates(h, u)) back.push_back(u);
+            if (a.dominates(h, u)) back.push_back(u);
         std::sort(back.begin(), back.end());
         back.erase(std::unique(back.begin(), back.end()), back.end());
         if (back.size() < 2) continue;
@@ -543,6 +527,7 @@ std::vector<uint8_t> Module::write() const {
         switch (t.kind) {
         case TypeDef::Void: w.record(2, {}); break;
         case TypeDef::Float: w.record(3, {}); break;
+        case TypeDef::Half: w.record(10, {}); break;
         case TypeDef::Double: w.record(4, {}); break;
         case TypeDef::Int: w.record(7, {uint64_t(t.n)}); break;
         case TypeDef::Ptr: w.record(8, {uint64_t(t.of.id), uint64_t(t.n)}); break;

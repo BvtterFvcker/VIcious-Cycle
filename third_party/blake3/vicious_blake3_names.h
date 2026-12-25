@@ -1,9 +1,8 @@
 /* BLAKE3's C code under names of our own.
 
-   The Rust `blake3` crate links its own copy of the SIMD routines with the
-   upstream names (blake3_compress_in_place_sse41, blake3_hash_many_avx2 ...)
-   until the last Rust user goes. This build of the same C code gives every
-   global name a `vicious_` prefix, so the two copies never meet at the link.
+   Every global name of this build of it carries a `vicious_` prefix, so it
+   never meets another copy with the upstream names
+   (blake3_compress_in_place_sse41, blake3_hash_many_avx2 ...) at the link.
 
    Forced into every file of the library (/FI); C++ callers include it before
    blake3.h, so their calls take the same names. The types (blake3_hasher,

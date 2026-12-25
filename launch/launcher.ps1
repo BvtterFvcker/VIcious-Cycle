@@ -479,7 +479,7 @@ $progressFile = Join-Path $root 'logs\prepare-progress.txt'
                 <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanDlss">
                   <DockPanel x:Name="RowUp" Style="{StaticResource Row}"><ComboBox x:Name="CmbUp" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="DLSS" Style="{StaticResource Label}"/><Border x:Name="QUp" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <DockPanel x:Name="RowMode" Style="{StaticResource Row}"><ComboBox x:Name="CmbMode" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="DLSS mode" Style="{StaticResource Label}"/><Border x:Name="QMode" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
-                  <DockPanel x:Name="RowModel" Style="{StaticResource Row}"><ComboBox x:Name="CmbModel" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="DLSS model" Style="{StaticResource Label}"/><Border x:Name="QModel" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel Style="{StaticResource Row}"><ComboBox x:Name="CmbModel" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="DLSS model" Style="{StaticResource Label}"/><Border x:Name="QModel" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <TextBlock x:Name="TxtRender" Style="{StaticResource Hint}" Text="" Foreground="#9FF5FF"/>
                   <DockPanel x:Name="RowDlss5" Style="{StaticResource Row}"><ComboBox x:Name="CmbDlss5" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="DLSS 5 (opt-in)" Style="{StaticResource Label}"/><Border x:Name="QDlss5" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <DockPanel x:Name="RowReflex" Style="{StaticResource Row}"><ComboBox x:Name="CmbReflex" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="NVIDIA Reflex" Style="{StaticResource Label}"/><Border x:Name="QReflex" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
@@ -490,8 +490,8 @@ $progressFile = Join-Path $root 'logs\prepare-progress.txt'
                 <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanGraphics">
                   <DockPanel x:Name="RowPreset" Style="{StaticResource Row}"><ComboBox x:Name="CmbPreset" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Quality" Style="{StaticResource Label}"/><Border x:Name="QPreset" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <DockPanel x:Name="RowRt" Style="{StaticResource Row}"><ComboBox x:Name="CmbRt" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Ray tracing" Style="{StaticResource Label}"/><Border x:Name="QRt" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
-                  <CheckBox x:Name="ChkCustom" Style="{StaticResource Switch}" Content="Custom (experimental)" Margin="0,4,0,0"/>
-                  <TextBlock x:Name="TxtCustom" Style="{StaticResource Hint}" Text="Experimental: every graphics setting (Reflections, sun shadows and the rest) and the Ray tracing, Effects and Advanced tabs, to tweak yourself, starting from the console default of each. Untick to go back to High."/>
+                  <CheckBox x:Name="ChkCustom" Style="{StaticResource Switch}" Content="Advanced" Margin="0,4,0,0"/>
+                  <TextBlock x:Name="TxtCustom" Style="{StaticResource Hint}" Text="Every graphics setting and the Ray tracing, Effects and Advanced tabs, starting from the preset above. Unticked, the plain preset plays; ticking it again starts from the preset anew."/>
                   <DockPanel x:Name="RowDof" Style="{StaticResource Row}"><ComboBox x:Name="CmbDof" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Depth of field" Style="{StaticResource Label}"/><Border x:Name="QDof" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <DockPanel x:Name="RowAo" Style="{StaticResource Row}"><ComboBox x:Name="CmbAo" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Ambient occlusion" Style="{StaticResource Label}"/><Border x:Name="QAo" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                 </StackPanel></ScrollViewer>
@@ -505,8 +505,9 @@ $progressFile = Join-Path $root 'logs\prepare-progress.txt'
               <TabItem Header="Performance">
                 <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanPerformance">
                   <DockPanel x:Name="RowPanel" Style="{StaticResource Row}"><ComboBox x:Name="CmbPanel" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Performance overlay" Style="{StaticResource Label}"/><Border x:Name="QPanel" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
-                  <DockPanel x:Name="RowVram" Style="{StaticResource Row}"><ComboBox x:Name="CmbVram" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="VRAM limit" Style="{StaticResource Label}"/><Border x:Name="QVram" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
-                  <DockPanel x:Name="RowRead" Style="{StaticResource Row}"><ComboBox x:Name="CmbRead" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="RAM preload limit" Style="{StaticResource Label}"/><Border x:Name="QRead" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel Style="{StaticResource Row}"><ComboBox x:Name="CmbVram" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="VRAM limit" Style="{StaticResource Label}"/><Border x:Name="QVram" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <DockPanel Style="{StaticResource Row}"><ComboBox x:Name="CmbRead" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="RAM preload limit" Style="{StaticResource Label}"/><Border x:Name="QRead" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <CheckBox x:Name="ChkPanelWin" Style="{StaticResource Switch}" Content="Overlay in its own window" Margin="0,4,0,0"/>
                   <CheckBox x:Name="ChkCrash" Style="{StaticResource Switch}" Content="GPU crash reporting" Margin="0,4,0,0"/>
                 </StackPanel></ScrollViewer>
               </TabItem>
@@ -520,9 +521,17 @@ $progressFile = Join-Path $root 'logs\prepare-progress.txt'
                   <DockPanel x:Name="RowLook" Style="{StaticResource Row}"><ComboBox x:Name="CmbLook" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Mouse sensitivity" Style="{StaticResource Label}"/><Border x:Name="QLook" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <CheckBox x:Name="ChkInvert" Style="{StaticResource Switch}" Content="Invert Y-axis" Margin="0,6,0,6"/>
                   <TextBlock Style="{StaticResource Heading}" Text="Keys"/>
-                  <TextBlock Style="{StaticResource Hint}" Text="Click to bind (key, mouse button, or wheel). Right-click to clear."/>
+                  <TextBlock Style="{StaticResource Hint}" Text="Click to bind (key, mouse button, or wheel). Right-click to clear. What has no row under Driving or Menus keeps its key from On foot. In menus the move keys, left click (OK), right click (back) and the wheel always work too."/>
                   <StackPanel x:Name="PanKeys"/>
                 </StackPanel></ScrollViewer>
+              </TabItem>
+              <TabItem Header="Experimental">
+                <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanExperimental">
+                  <TextBlock Style="{StaticResource Hint}" Text="The newest changes, each one you can turn back. Each applies at the next start. Only what you change here is kept (experimental.ini)."/>
+                </StackPanel></ScrollViewer>
+              </TabItem>
+              <TabItem x:Name="TabAch" Header="Achievements">
+                <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanAchievements"/></ScrollViewer>
               </TabItem>
             </TabControl>
             <CheckBox x:Name="ChkMinimize" Style="{StaticResource Switch}" Content="Minimize launcher while playing" Margin="0,10,0,0"/>
@@ -605,10 +614,10 @@ $progressFile = Join-Path $root 'logs\prepare-progress.txt'
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 $ui = @{}
 foreach ($n in 'Root', 'TitleBar', 'BtnMin', 'BtnClose', 'Main', 'TxtVersion', 'BtnPlay', 'TxtPlayConsole', 'ChkConsole', 'RowBuild', 'CmbBuild', 'CmbRes',
-    'CmbUp', 'CmbMode', 'TxtRender', 'CmbRt', 'CmbDof', 'CmbAo', 'CmbCap', 'CmbVsync', 'CmbReflex', 'CmbFgCam', 'CmbVram', 'CmbRead', 'CmbPanel', 'ChkCrash', 'ChkLogo', 'ChkMinimize', 'TxtStatus', 'TxtWarn', 'BtnPrepare',
-    'RowPreset', 'CmbPreset', 'ChkCustom', 'TxtCustom', 'TabRt', 'TabFx', 'TabAdv', 'RowModel', 'CmbModel', 'QModel', 'CmbDlss5', 'QDlss5', 'RowVram', 'RowRead', 'Tabs', 'QPreset', 'QRes', 'QUp', 'QMode', 'QRt', 'QDof', 'QAo', 'QCap', 'QVsync', 'QReflex', 'QFgCam',
+    'CmbUp', 'CmbMode', 'TxtRender', 'CmbRt', 'CmbDof', 'CmbAo', 'CmbCap', 'CmbVsync', 'CmbReflex', 'CmbFgCam', 'CmbVram', 'CmbRead', 'CmbPanel', 'ChkPanelWin', 'ChkCrash', 'ChkLogo', 'ChkMinimize', 'TxtStatus', 'TxtWarn', 'BtnPrepare',
+    'RowPreset', 'CmbPreset', 'ChkCustom', 'TxtCustom', 'TabRt', 'TabFx', 'TabAdv', 'CmbModel', 'QModel', 'CmbDlss5', 'QDlss5', 'Tabs', 'QPreset', 'QRes', 'QUp', 'QMode', 'QRt', 'QDof', 'QAo', 'QCap', 'QVsync', 'QReflex', 'QFgCam',
     'QVram', 'QRead', 'QPanel', 'PanDisplay', 'PanDlss', 'PanGraphics', 'PanRaytracing', 'PanEffects', 'PanPerformance', 'PanAdvanced',
-    'PanControls', 'PanKeys', 'ChkKeyboard', 'CmbLayout', 'QLayout', 'CmbLook', 'QLook', 'ChkInvert',
+    'PanControls', 'PanKeys', 'PanExperimental', 'TabAch', 'PanAchievements', 'ChkKeyboard', 'CmbLayout', 'QLayout', 'CmbLook', 'QLook', 'ChkInvert',
     'BtnPath', 'BtnSaves', 'BtnLogs', 'BtnReport', 'BtnDefender', 'BtnNvidia', 'BtnWipe', 'BtnSetup', 'Setup', 'TxtStep', 'TxtSetupHead', 'TxtSetupBody', 'SetupAlt', 'SetupNext', 'Splash', 'SplashWrap',
     'SplashName', 'SplashSub', 'Backdrop', 'IntroWrap', 'Intro', 'LogoSoft', 'Land', 'SceneSea', 'SceneWaves', 'Glitter', 'SceneFar', 'Loading', 'RoadClip',
     'RoadLayer', 'SceneRoad', 'Leaf', 'SigA', 'SigB', 'Cop1', 'Cop2', 'Bike', 'HeadWell', 'Head', 'TxtLoad', 'LoadFill', 'FxRipples', 'FxDrops',
@@ -695,7 +704,7 @@ function Get-Pick($cmb) { if ($cmb.SelectedItem) { [string]$cmb.SelectedItem.Tag
 function Get-GbText([string]$mb) { ([double]$mb / 1024).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) + ' GB' }
 
 Fill-Pick $ui.CmbBuild $builds { param($v) $v }
-Fill-Pick $ui.CmbPreset ($presetList + 'custom') { param($v) @{ 'custom' = 'Custom (experimental)'; 'lowest' = 'Lowest'; 'low' = 'Low'; 'medium' = 'Medium'; 'high' = 'High (recommended)'; 'higher' = 'Higher (experimental)'; 'ultra' = 'Ultra (experimental)' }[$v] }
+Fill-Pick $ui.CmbPreset $presetList { param($v) @{ 'lowest' = 'Lowest'; 'low' = 'Low'; 'medium' = 'Medium'; 'high' = 'High (recommended)'; 'higher' = 'Higher (experimental)'; 'ultra' = 'Ultra (experimental)' }[$v] }
 Fill-Pick $ui.CmbRes $sizes { param($v) $v }
 Fill-Pick $ui.CmbUp $upscalers { param($v) @{ 'dlss' = 'On'; 'off' = 'Off (native)' }[$v] }
 Fill-Pick $ui.CmbMode $modeList { param($v) $modeNames[$v] }
@@ -710,7 +719,7 @@ Fill-Pick $ui.CmbFgCam @('on', 'off') { param($v) @{ 'on' = 'On'; 'off' = 'Off' 
 Fill-Pick $ui.CmbReflex $reflexList { param($v) @{ 'on' = 'On'; 'boost' = 'On + Boost'; 'off' = 'Off' }[$v] }
 Fill-Pick $ui.CmbVram $vramList { param($v) if ($v -eq 'windows') { 'No cap' } elseif ($v -eq 'auto') { "Windows' figure" } else { Get-GbText $v } }
 Fill-Pick $ui.CmbRead $readList { param($v) if ($v -eq 'off') { 'Off' } elseif ($v -eq 'nocap') { 'No cap' } else { Get-GbText $v } }
-Fill-Pick $ui.CmbPanel $panelList { param($v) @{ 'off' = 'Off'; 'fps' = 'FPS'; 'gpu' = 'GPU'; 'cpu' = 'CPU'; 'full' = 'Full' }[$v] }
+Fill-Pick $ui.CmbPanel $panelList { param($v) @{ 'off' = 'Off'; 'fps' = 'FPS'; 'gpu' = 'GPU'; 'cpu' = 'CPU'; 'full' = 'Full'; 'position' = 'Position' }[$v] }
 # The Controls tab's mouse look speeds (AimSensitivity as a part of the default) and sprint modes.
 $lookList = @('50', '75', '100', '125', '150', '200', '300')
 Fill-Pick $ui.CmbLayout @('standard', 'classic') { param($v) @{ standard = 'Standard'; classic = 'Classic' }[$v] }
@@ -758,7 +767,10 @@ function Show-Render {
     Show-Plugins
     $ui.TxtRender.Text = if ($up -eq 'off') { "Render resolution $size (native)" } else { "Render resolution $(Get-RenderSize $size $modes[(Get-Pick $ui.CmbMode)])" }
     $exe = Join-Path $root "build\$(Get-Pick $ui.CmbBuild)\vicious.exe"
-    $ui.TxtVersion.Text = if (Test-Path -LiteralPath $exe) { 'build ' + (Get-Item -LiteralPath $exe).LastWriteTime.ToString('MM-dd HH:mm') } else { 'not built' }
+    # A full release's number, from the exe; other builds have none, and the label goes.
+    $ver = if (Test-Path -LiteralPath $exe) { (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion } else { 'not built' }
+    $ui.TxtVersion.Text = if ($ver -and $ver -ne 'not built') { "v$ver" } else { "$ver" }
+    $ui.TxtVersion.Parent.Visibility = if ($ver) { 'Visible' } else { 'Collapsed' }
 }
 # Depth of field starts off on every preset. Picks saved before that hold the older default: both Xboxes'
 # are put to off once, so a player who turns it on keeps it.
@@ -795,7 +807,8 @@ function Load-Picks {
     Select-Pick $ui.CmbVram $p.video_memory
     Select-Pick $ui.CmbRead $p.read_ahead
     Select-Pick $ui.CmbPanel $p.perf_panel
-    $ui.ChkCrash.IsChecked = ($p.crash_report -ne 'off')
+    $ui.ChkPanelWin.IsChecked = ($p.panel_window -eq 'on')
+    $ui.ChkCrash.IsChecked = ($p.crash_report -eq 'on')
     $ui.ChkLogo.IsChecked = ($p.skip_logo -ne 'off')
     $ui.ChkMinimize.IsChecked = ((Get-LauncherSetting 'minimize') -ne 'off')
     Set-QualityRows
@@ -811,26 +824,124 @@ function Save-Picks {
         build = Get-Pick $ui.CmbBuild; console = $state.console; resolution = Get-Pick $ui.CmbRes; upscaler = Get-Pick $ui.CmbUp
         upscaler_mode = Get-Pick $ui.CmbMode; depth_of_field = Get-Pick $ui.CmbDof; ambient_occlusion = Get-Pick $ui.CmbAo; video_memory = Get-Pick $ui.CmbVram
         read_ahead = Get-Pick $ui.CmbRead; ray_tracing = Get-Pick $ui.CmbRt; frame_cap = Get-Pick $ui.CmbCap; reflex = Get-Pick $ui.CmbReflex; fg_camera = Get-Pick $ui.CmbFgCam
-        perf_panel = Get-Pick $ui.CmbPanel; crash_report = $(if ($ui.ChkCrash.IsChecked) { 'on' } else { 'off' })
+        perf_panel = Get-Pick $ui.CmbPanel; panel_window = $(if ($ui.ChkPanelWin.IsChecked) { 'on' } else { 'off' }); crash_report = $(if ($ui.ChkCrash.IsChecked) { 'on' } else { 'off' })
         skip_logo = $(if ($ui.ChkLogo.IsChecked) { 'on' } else { 'off' }); vsync = Get-Pick $ui.CmbVsync; dlss_model = Get-Pick $ui.CmbModel; dlss5 = $state.dlss5
     }
     Write-Picks $p
 }
 foreach ($c in 'CmbBuild', 'CmbRes', 'CmbUp', 'CmbMode', 'CmbModel', 'CmbRt', 'CmbDof', 'CmbAo', 'CmbCap', 'CmbVsync', 'CmbReflex', 'CmbFgCam', 'CmbVram', 'CmbRead', 'CmbPanel') {
-    $ui[$c].Add_SelectionChanged({ if (-not $state.loading) { Show-Render; Save-Picks; Show-Preset } })
+    $ui[$c].Add_SelectionChanged({
+        param($s, $e)
+        if ($state.loading) { return }
+        # Under Advanced, ray tracing and the two picks are kept as changes on top of the preset.
+        if (Get-Advanced) {
+            $k = @{ 'CmbRt' = 'ray_tracing'; 'CmbDof' = 'dof'; 'CmbAo' = 'ao' }[$s.Name]
+            if ($k) { Note-AdvValue $k (Get-Pick $s) (Get-AdvBase (Get-Quality) $k) }
+        }
+        Show-Render; Save-Picks; Show-Preset
+    })
 }
 $ui.CmbDlss5.Add_SelectionChanged({ if (-not $state.loading) { $state.dlss5 = Get-Pick $ui.CmbDlss5; Save-Picks } })
 # A file put in while the launcher is open wakes its row as the window comes back to the front.
 $win.Add_Activated({ Show-Plugins })
-# The Quality drop-down (launcher.ini's quality; Custom when none is kept): a preset sets ray tracing,
-# options.ini's graphics and the game's quality settings, and locks them; Custom puts in the High
-# preset's values (the console's own) and unlocks them. Resolution, DLSS and frame generation are never
-# a preset's.
+# The Quality drop-down (launcher.ini's quality, High when none is kept): a preset sets ray tracing,
+# options.ini's graphics and the game's quality settings, and locks them. Resolution, DLSS and frame
+# generation are never a preset's.
 function Get-Quality {
     $q = Get-LauncherSetting 'quality'
-    # (A preset, or Custom: the experimental choice that shows every quality row; anything else is High.)
-    if ($q -eq 'custom') { return 'custom' }
+    # (Custom, kept by an older launcher or game menu, was High with every row open: High, with Advanced.)
     if ($q -and $presets.ContainsKey($q)) { $q } else { 'high' }
+}
+# Advanced (launcher.ini's advanced): every graphics row open, starting from the preset's values, with the
+# player's changes on top (launcher.ini's advanced_values: setting=value, the ray tracing level as
+# ray_tracing, depth of field as dof, ambient occlusion as ao). Turning it on, or picking a preset under
+# it, starts again from that preset exactly as it is, so its rows show what the preset is made of. Off
+# plays the plain preset.
+function Get-Advanced {
+    $a = Get-LauncherSetting 'advanced'
+    if ($a) { return $a -eq 'on' }
+    (Get-LauncherSetting 'quality') -eq 'custom'
+}
+function Get-AdvValues {
+    $h = [ordered]@{}
+    $raw = Get-LauncherSetting 'advanced_values'
+    if ($raw -and $raw -ne 'none') {
+        foreach ($pair in ($raw -split ',')) {
+            $kv = $pair -split '=', 2
+            if ($kv.Count -eq 2 -and $kv[0]) { $h[[Uri]::UnescapeDataString($kv[0])] = [Uri]::UnescapeDataString($kv[1]) }
+        }
+    }
+    $h
+}
+function Save-AdvValues($h) {
+    $parts = @(foreach ($k in $h.Keys) { "$([Uri]::EscapeDataString([string]$k))=$([Uri]::EscapeDataString([string]$h[$k]))" })
+    Set-LauncherSetting 'advanced_values' $(if ($parts.Count) { $parts -join ',' } else { 'none' })
+}
+# A change under Advanced kept: dropped where it is the preset's own value again.
+function Note-AdvValue([string]$k, [string]$v, [string]$presetValue) {
+    $h = Get-AdvValues
+    if ($v -eq $presetValue) { if ($h.Contains($k)) { $h.Remove($k) } } else { $h[$k] = $v }
+    Save-AdvValues $h
+}
+# The preset's own ray tracing level, launcher picks and Ultra rows, as Advanced starts from them.
+function Get-AdvBase([string]$n, [string]$k) {
+    if (Test-UltraKey $k) { if ($n -eq 'ultra') { return '1' } else { return '0' } }
+    switch ($k) { 'ray_tracing' { $presets[$n].ray_tracing } 'dof' { 'off' } 'ao' { 'game' } }
+}
+# What the rows, ray tracing and the two picks now hold beyond preset `$n`: Advanced's changes (a change made
+# in the game's F3 menu comes in this way too).
+function Read-AdvValues([string]$n) {
+    $h = [ordered]@{}
+    foreach ($c in $gameSettings.combos) {
+        $r = $c.Tag
+        if ((Test-CustomRow $r) -and $r.now -ne (Get-PresetValue $n $r)) { $h[$r.key] = $r.now }
+    }
+    foreach ($pair in @('ray_tracing', $ui.CmbRt), @('dof', $ui.CmbDof), @('ao', $ui.CmbAo)) {
+        $v = Get-Pick $pair[1]
+        if ($v -and $v -ne (Get-AdvBase $n $pair[0])) { $h[$pair[0]] = $v }
+    }
+    foreach ($k in $ultraCombos.Keys) {
+        $v = Get-Pick $ultraCombos[$k]
+        if ($v -and $v -ne (Get-AdvBase $n $k)) { $h[$k] = $v }
+    }
+    $h
+}
+# Preset `$n` with Advanced's changes on top: rows, ray tracing, the two picks and settings.ini (one write),
+# every row open.
+function Use-Advanced([string]$n) {
+    $h = Get-AdvValues
+    $q = $presets[$n]
+    $was = $state.loading
+    $state.loading = $true
+    Set-RtRow 'custom'
+    $base = @{ 'ray_tracing' = $ui.CmbRt; 'dof' = $ui.CmbDof; 'ao' = $ui.CmbAo }
+    foreach ($k in $ultraCombos.Keys) { $base[$k] = $ultraCombos[$k] }
+    foreach ($k in $base.Keys) {
+        $v = if ($h.Contains($k)) { $h[$k] } else { Get-AdvBase $n $k }
+        Select-Pick $base[$k] $v
+        # (a kept value the pick no longer has: the preset's)
+        if ((Get-Pick $base[$k]) -ne $v) { Select-Pick $base[$k] (Get-AdvBase $n $k) }
+    }
+    if ((Get-GameOption 'graphics' 'default') -ne $q.graphics) { Set-GameOption 'graphics' $q.graphics }
+    $write = [ordered]@{}
+    foreach ($c in $gameSettings.combos) {
+        $r = $c.Tag
+        if (-not (Test-CustomRow $r)) { continue }
+        $v = Get-PresetValue $n $r
+        if ($h.Contains($r.key) -and @($r.values | Where-Object { $_[0] -eq $h[$r.key] }).Count) { $v = $h[$r.key] }
+        if ((Get-Pick $c) -ne $v) { Select-Pick $c $v }
+        $write[$r.key] = @($v, $r.section)
+        $r.now = $v
+        $c.IsEnabled = $true
+    }
+    if ($gameSettings.file) { $write['graphics'] = @($q.graphics, 'picture') }
+    foreach ($b in 'PanRaytracing', 'PanAdvanced') { if ($gameSettings.buttons[$b]) { $gameSettings.buttons[$b].IsEnabled = $true } }
+    $state.loading = $was
+    if ($write.Count -and -not (Set-GameSettings $write)) { $ui.TxtStatus.Text = 'Quality not saved: settings.ini could not be written.' }
+    Show-Render
+    Save-Picks
+    Show-Preset
+    Set-QualityRows
 }
 # The Ray tracing row: with a preset, On (the preset's own level; Medium's where the preset has none) or
 # Off, every ray-traced effect drawn the game's rasterized way; with Custom, each level. The pick stays.
@@ -853,27 +964,25 @@ function Show-Preset {
     $was = $state.loading
     $state.loading = $true
     $q = Get-Quality
+    $adv = Get-Advanced
     Select-Pick $ui.CmbPreset $q
-    $ui.CmbRt.IsEnabled = $true
-    Set-RtRow $q
-    $ui.ChkCustom.IsChecked = ($q -eq 'custom')
-    $ui.CmbPreset.IsEnabled = ($q -ne 'custom')
+    Set-RtRow $(if ($adv) { 'custom' } else { $q })
+    $ui.ChkCustom.IsChecked = $adv
     $state.loading = $was
 }
-# A preset: the Graphics tab shows the Quality pick, Ray tracing and the Custom box alone (the preset sets every
-# quality row: kept, not shown). Custom (experimental): every row and the Ray tracing, Effects and
-# Advanced tabs show.
+# A preset: the Graphics tab shows the Quality pick, Ray tracing and the Advanced box alone (the preset sets
+# every quality row: kept, not shown). Advanced: every row and the Ray tracing, Effects and Advanced tabs show.
 function Set-QualityRows {
-    $vis = if ((Get-Quality) -eq 'custom') { 'Visible' } else { 'Collapsed' }
+    $vis = if (Get-Advanced) { 'Visible' } else { 'Collapsed' }
     foreach ($c in @($ui.PanGraphics.Children)) { if ($c -ne $ui.RowPreset -and $c -ne $ui.RowRt -and $c -ne $ui.ChkCustom -and $c -ne $ui.TxtCustom) { $c.Visibility = $vis } }
     foreach ($n in 'TabRt', 'TabFx', 'TabAdv') { $ui[$n].Visibility = $vis }
 }
 function Use-Preset([string]$n) {
+    if (-not $presets.ContainsKey($n)) { $n = 'high' }
     Set-LauncherSetting 'quality' $n
-    # Custom starts from High, the console's own value of every quality setting, whichever preset was
-    # picked before it.
-    $from = if ($presets.ContainsKey($n)) { $n } else { 'high' }
-    $q = $presets[$from]
+    # Under Advanced: the new preset as it is, every row open to change from there.
+    if (Get-Advanced) { Save-AdvValues @{}; Use-Advanced $n; return }
+    $q = $presets[$n]
     $wasLoading = $state.loading
     $state.loading = $true
     Set-RtRow 'custom'
@@ -881,15 +990,15 @@ function Use-Preset([string]$n) {
     $state.loading = $wasLoading
     if ((Get-GameOption 'graphics' 'default') -ne $q.graphics) { Set-GameOption 'graphics' $q.graphics }
     [void](Reset-CustomPicks)
-    Set-PresetRows $from
-    if ($n -ne $from) { Set-PresetRows $n }
+    Set-PresetRows $n
     Show-Render
     Save-Picks
     Show-Preset
     Set-QualityRows
 }
-$ui.ChkCustom.Add_Checked({ if (-not $state.loading) { Use-Preset 'custom' } })
-$ui.ChkCustom.Add_Unchecked({ if (-not $state.loading) { Use-Preset 'high' } })
+# Advanced turned on: the preset as it is, every row open to change from there.
+$ui.ChkCustom.Add_Checked({ if (-not $state.loading) { Set-LauncherSetting 'advanced' 'on'; Save-AdvValues @{}; Use-Advanced (Get-Quality) } })
+$ui.ChkCustom.Add_Unchecked({ if (-not $state.loading) { Set-LauncherSetting 'advanced' 'off'; Use-Preset (Get-Quality) } })
 $ui.CmbPreset.Add_SelectionChanged({
     if ($state.loading) { return }
     Use-Preset (Get-Pick $ui.CmbPreset)
@@ -922,6 +1031,354 @@ function New-Tip([string]$about, [string]$meta) {
     }
     $tip
 }
+# --- the Experimental tab: the newest switches, one row each ----------------------------------------
+# experimental.ini beside these scripts holds only the switches set away from their default; launch.ps1
+# puts them in the game's environment before extra-env.txt (which wins). A switch of the shader translation
+# (shader = $true) changes which shaders the game needs: the next start makes them again first.
+$expFile = Join-Path $here 'experimental.ini'
+$expRows = @(
+    @{ head = 'Audio' }
+    @{ key = 'VICIOUS_REVERB_LEVEL'; label = 'Reverb level'; about = 'Volume of the convolution reverb (rooms, TVs, phone calls). 1x is the exact result of the convolution; 2x is 6 dB louder, as in earlier builds.'
+        values = @(@('default', '1x (default)'), @('2', '2x (+6 dB)')) }
+    @{ head = 'Speed' }
+    @{ key = 'VICIOUS_GEOMETRY_WHOLE'; label = 'Whole geometry buffers (14 GB+)'; dflt = 'off'; about = 'On cards with 14 GB+ of VRAM, geometry buffers get one whole allocation instead of chunks. Costs VRAM; does nothing on smaller cards.' }
+    @{ head = 'Shaders (a change rebuilds them at the next start)' }
+    @{ key = 'VICIOUS_HALF_SUM_PARTIAL'; label = 'Wave64 partial half sums'; dflt = 'on'; shader = $true; about = 'On wave64 GPUs (AMD), fp16 sums inside a branch use only the active lanes, as the console does.' }
+)
+$expKeys = @($expRows | Where-Object { $_.key } | ForEach-Object { $_.key })
+function Read-Experimental {
+    $h = @{}
+    if (Test-Path -LiteralPath $expFile) { foreach ($l in Get-Content -LiteralPath $expFile) { if ($l -match '^\s*(VICIOUS_\w+)\s*=\s*(.*?)\s*$') { $h[$Matches[1]] = $Matches[2] } } }
+    # A switch without a row here is built in or gone: its pick no longer counts.
+    foreach ($k in @($h.Keys)) { if ($expKeys -notcontains $k) { $h.Remove($k) } }
+    $h
+}
+function Save-Experimental($h) {
+    if (-not $h.Count) { Remove-Item -LiteralPath $expFile -ErrorAction SilentlyContinue; return }
+    $lines = @('# The launcher''s Experimental tab: the switches set away from their default.')
+    foreach ($k in ($h.Keys | Sort-Object)) { $lines += "$k=$($h[$k])" }
+    Set-Content -LiteralPath $expFile -Encoding ascii -Value $lines
+}
+function Add-ExperimentalRows {
+    $set = Read-Experimental
+    if (Test-Path -LiteralPath $expFile) { Save-Experimental $set }
+    $expCombos = New-Object Collections.ArrayList
+    foreach ($r in $expRows) {
+        if ($r.head) {
+            $h = New-Object Windows.Controls.TextBlock
+            $h.Text = $r.head
+            $h.Style = $win.FindResource('Heading')
+            [void]$ui.PanExperimental.Children.Add($h)
+            continue
+        }
+        # (ContainsKey: a hashtable's .values without that key is its own Values, every string of the row.)
+        $vals = if ($r.ContainsKey('values')) { $r['values'] } elseif ($r.dflt -eq 'on') { @(@('default', 'On (default)'), @('0', 'Off')) } else { @(@('default', 'Off (default)'), @('1', 'On')) }
+        $row = New-Object Windows.Controls.DockPanel
+        $row.Style = $win.FindResource('Row')
+        $cmb = New-Object Windows.Controls.ComboBox
+        $cmb.Style = $win.FindResource('Pick')
+        foreach ($v in $vals) {
+            $it = New-Object Windows.Controls.ComboBoxItem
+            $it.Content = $v[1]
+            $it.Tag = $v[0]
+            [void]$cmb.Items.Add($it)
+        }
+        Select-Pick $cmb $(if ($set.ContainsKey($r.key)) { $set[$r.key] } else { 'default' })
+        $cmb.Tag = $r
+        $cmb.Add_SelectionChanged({
+            param($s, $e)
+            $x = $s.Tag
+            $h = Read-Experimental
+            $v = Get-Pick $s
+            if ($v -eq 'default') { $h.Remove($x.key) } else { $h[$x.key] = $v }
+            Save-Experimental $h
+            $ui.TxtStatus.Text = "$($x.label): applies at the next start" + $(if ($x.shader) { ', which rebuilds the shaders first.' } else { '.' })
+        })
+        [void]$row.Children.Add($cmb)
+        [void]$expCombos.Add($cmb)
+        $left = New-Object Windows.Controls.StackPanel
+        $left.Orientation = 'Horizontal'
+        $lbl = New-Object Windows.Controls.TextBlock
+        $lbl.Style = $win.FindResource('Label')
+        $lbl.TextTrimming = 'CharacterEllipsis'
+        $lbl.MaxWidth = 290
+        [void]$lbl.Inlines.Add((New-Object Windows.Documents.Run -ArgumentList $r.label))
+        [void]$left.Children.Add($lbl)
+        $q = New-Object Windows.Controls.Border
+        $q.Style = $win.FindResource('Q')
+        $qm = New-Object Windows.Controls.TextBlock
+        $qm.Text = '?'
+        $qm.Style = $win.FindResource('QMark')
+        $q.Child = $qm
+        $q.ToolTip = New-Tip $r.about "Default: $($vals[0][1] -replace ' \(default\)', '')$(if ($r.shader) { '. Changing it rebuilds the shaders at the next start.' })"
+        [void]$left.Children.Add($q)
+        [void]$row.Children.Add($left)
+        [void]$ui.PanExperimental.Children.Add($row)
+    }
+    # Every row back to its default: experimental.ini removed.
+    $b = New-Object Windows.Controls.Button
+    $b.Content = 'Default settings'
+    $b.Style = $win.FindResource('Small')
+    $b.HorizontalAlignment = 'Right'
+    $b.Margin = '0,14,0,4'
+    $b.Tag = $expCombos
+    $b.Add_Click({
+        param($s)
+        Save-Experimental @{}
+        foreach ($c in $s.Tag) { Select-Pick $c 'default' }
+        $ui.TxtStatus.Text = 'Every experimental setting is back to its default.'
+    })
+    [void]$ui.PanExperimental.Children.Add($b)
+}
+Add-ExperimentalRows
+
+# --- Ultra's own fixes: the last rows of the Advanced tab ---------------------------------------------
+# On with the Ultra preset, off with the others. Under Advanced each can be changed, kept beside the preset
+# like every other row there (launcher.ini's advanced_values, by the switch's name, 1 or 0); launch.ps1
+# puts them in the game's environment.
+$ultraHint = 'Fixes for what only Ultra uses: on with the Ultra preset, off with the others. To run Ultra on a smaller card, keep DLSS on and take these down first: Global illumination quality (High traces a quarter of Ultra''s reflection rays), Sun shadow quality, Volumetrics quality, Water quality and Mirror quality for the GPU; Texture detail for VRAM; Object detail distance for the CPU.'
+$ultraRows = @(
+    @{ key = 'VICIOUS_REFL_DIRECT'; label = 'Full-size reflections direct'; about = 'At Ultra global illumination, reflections are traced at the full render size. This leaves out the upscale pass made for half-size ones, so it costs nothing. Off: flat, smeared reflections that trail in motion. With Global illumination quality below Ultra it does nothing.' }
+    @{ key = 'VICIOUS_GI_TILE'; label = 'Reflection filter tile'; about = 'Fixes the blue and yellow dots in full-size reflections (Ultra global illumination): the reflection filter keeps every pixel it reads. The next start makes one shader again.' }
+    @{ key = 'VICIOUS_SPLIT_GI_ULTRA'; label = 'Split lighting passes'; about = 'At Ultra global illumination, four large lighting passes go to the GPU in parts, as they are too big for one from a render size of 1440p up. Off: part of the light and shadows is left out at those sizes. With DLSS the render size is smaller, and below 1440p it does nothing.' }
+    @{ key = 'VICIOUS_ALIAS_POOL_FULL'; label = 'Full alias pool (4 GB)'; about = 'Ultra at native 4K needs more than the usual 2 GB pool for a frame''s temporary images; without this the game closes as it starts. It reserves addresses only, no VRAM. With DLSS or at a lower resolution it changes nothing.' }
+)
+$ultraCombos = @{}
+function Test-UltraKey([string]$k) { @($ultraRows | Where-Object { $_.key -eq $k }).Count -gt 0 }
+# The rows made (again) in the Advanced tab, each at its kept value or the preset's.
+function Add-UltraRows {
+    $n = Get-Quality
+    $kept = if (Get-Advanced) { Get-AdvValues } else { @{} }
+    $ultraCombos.Clear()
+    $panel = $ui.PanAdvanced
+    foreach ($t in @('Heading', 'Ultra'), @('Hint', $ultraHint)) {
+        $b = New-Object Windows.Controls.TextBlock
+        $b.Style = $win.FindResource($t[0])
+        $b.Text = $t[1]
+        [void]$panel.Children.Add($b)
+        $gameSettings.rows.Add(@($panel, $b))
+    }
+    foreach ($r in $ultraRows) {
+        $row = New-Object Windows.Controls.DockPanel
+        $row.Style = $win.FindResource('Row')
+        $cmb = New-Object Windows.Controls.ComboBox
+        $cmb.Style = $win.FindResource('Pick')
+        foreach ($v in @('1', 'On'), @('0', 'Off')) {
+            $it = New-Object Windows.Controls.ComboBoxItem
+            $it.Content = $v[1]
+            $it.Tag = $v[0]
+            [void]$cmb.Items.Add($it)
+        }
+        $now = $kept[$r.key]
+        Select-Pick $cmb $(if ($now -in '0', '1') { $now } else { Get-AdvBase $n $r.key })
+        $cmb.Tag = $r
+        $cmb.Add_SelectionChanged({
+            param($s, $e)
+            if ($state.loading) { return }
+            $x = $s.Tag
+            if (Get-Advanced) { Note-AdvValue $x.key (Get-Pick $s) (Get-AdvBase (Get-Quality) $x.key) }
+            $ui.TxtStatus.Text = "$($x.label): applies at the next start."
+        })
+        [void]$row.Children.Add($cmb)
+        $ultraCombos[$r.key] = $cmb
+        $left = New-Object Windows.Controls.StackPanel
+        $left.Orientation = 'Horizontal'
+        $lbl = New-Object Windows.Controls.TextBlock
+        $lbl.Style = $win.FindResource('Label')
+        $lbl.TextTrimming = 'CharacterEllipsis'
+        $lbl.MaxWidth = 290
+        [void]$lbl.Inlines.Add((New-Object Windows.Documents.Run -ArgumentList $r.label))
+        [void]$left.Children.Add($lbl)
+        $q = New-Object Windows.Controls.Border
+        $q.Style = $win.FindResource('Q')
+        $qm = New-Object Windows.Controls.TextBlock
+        $qm.Text = '?'
+        $qm.Style = $win.FindResource('QMark')
+        $q.Child = $qm
+        $q.ToolTip = New-Tip $r.about 'Default: On with the Ultra preset, Off with the others'
+        [void]$left.Children.Add($q)
+        [void]$row.Children.Add($left)
+        [void]$panel.Children.Add($row)
+        $gameSettings.rows.Add(@($panel, $row))
+    }
+}
+
+# --- Achievements: the ones earned on this PC (achievements.txt beside settings.ini, written by the game), with
+# names, lines and icons from loading\achievements. One without a way to earn it there stays hidden until it is.
+function Get-AchievementFolder {
+    if ($gameSettings.file) { return (Split-Path -Parent $gameSettings.file) }
+    $data = Get-GameUserDir 'VICIOUS_DATA_DIR' 'saves' 'data'
+    if (-not (Test-Path -LiteralPath $data)) { return $null }
+    $found = Get-ChildItem -LiteralPath $data -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'settings.ini') } | Select-Object -First 1
+    if ($found) { $found.FullName } else { $null }
+}
+function Read-AchievementLines([string]$file, [string]$pattern) {
+    $out = @{}
+    if (-not $file -or -not (Test-Path -LiteralPath $file)) { return $out }
+    foreach ($l in Get-Content -LiteralPath $file -Encoding UTF8) {
+        if ($l -match '^\s*#') { continue }
+        if ($l -match $pattern) { $out[[int64]$Matches[1]] = $Matches }
+    }
+    $out
+}
+$achievementArt = Join-Path $PSScriptRoot '..\loading\achievements'
+function New-AchievementText([string]$text, [string]$style) {
+    $l = New-Object Windows.Controls.TextBlock
+    $l.Text = $text
+    $l.Style = $win.FindResource($style)
+    $l.TextTrimming = 'CharacterEllipsis'
+    $l
+}
+function Add-Achievement($a) {
+    $row = New-Object Windows.Controls.DockPanel
+    $row.Style = $win.FindResource('Row')
+    $png = Join-Path $achievementArt "$($a.id).png"
+    if (-not $a.hidden -and (Test-Path -LiteralPath $png)) {
+        $bmp = New-Object Windows.Media.Imaging.BitmapImage
+        $bmp.BeginInit(); $bmp.CacheOption = 'OnLoad'; $bmp.UriSource = New-Object Uri ((Resolve-Path -LiteralPath $png).Path); $bmp.EndInit(); $bmp.Freeze()
+        $mark = New-Object Windows.Controls.Image
+        $mark.Source = $bmp
+        [Windows.Media.RenderOptions]::SetBitmapScalingMode($mark, 'HighQuality')
+    } else {
+        $mark = New-Object Windows.Controls.Border
+        $mark.CornerRadius = 8
+        $mark.BorderThickness = 1
+        $mark.BorderBrush = (New-Object Windows.Media.BrushConverter).ConvertFromString('#4A4066')
+        $q = New-AchievementText '?' 'Hint'
+        $q.HorizontalAlignment = 'Center'; $q.VerticalAlignment = 'Center'
+        $mark.Child = $q
+    }
+    $mark.Width = 48; $mark.Height = 48
+    $mark.Margin = New-Object Windows.Thickness 0, 0, 12, 0
+    if (-not $a.earned) { $mark.Opacity = 0.45 }
+    [void]$row.Children.Add($mark)
+    if ($a.right) {
+        $r = New-AchievementText $a.right 'Label'
+        $r.Foreground = (New-Object Windows.Media.BrushConverter).ConvertFromString('#9A9AB0')
+        $r.VerticalAlignment = 'Center'
+        [Windows.Controls.DockPanel]::SetDock($r, 'Right')
+        [void]$row.Children.Add($r)
+    }
+    $texts = New-Object Windows.Controls.StackPanel
+    $texts.VerticalAlignment = 'Center'
+    $name = New-AchievementText $a.name 'Label'
+    if (-not $a.earned) { $name.Foreground = (New-Object Windows.Media.BrushConverter).ConvertFromString('#B4B4C6') }
+    [void]$texts.Children.Add($name)
+    if ($a.line) { [void]$texts.Children.Add((New-AchievementText $a.line 'Hint')) }
+    # How far it is: a bar in the accent's colours over a track.
+    if ($null -ne $a.part) {
+        $track = New-Object Windows.Controls.Grid
+        $track.Height = 6
+        $track.Margin = New-Object Windows.Thickness 0, 5, 0, 0
+        foreach ($share in [Math]::Max($a.part, 0.0001), [Math]::Max(1 - $a.part, 0.0001)) {
+            $c = New-Object Windows.Controls.ColumnDefinition
+            $c.Width = New-Object Windows.GridLength $share, 'Star'
+            $track.ColumnDefinitions.Add($c)
+        }
+        $brushes = New-Object Windows.Media.BrushConverter
+        $under = New-Object Windows.Controls.Border
+        $under.CornerRadius = 3
+        $under.Background = $brushes.ConvertFromString('#332B4A')
+        [Windows.Controls.Grid]::SetColumnSpan($under, 2)
+        $bar = New-Object Windows.Controls.Border
+        $bar.CornerRadius = 3
+        $bar.Background = New-Object Windows.Media.LinearGradientBrush ([Windows.Media.Color]::FromRgb(0xFF, 0x2E, 0x97)), ([Windows.Media.Color]::FromRgb(0x00, 0xE5, 0xFF)), 0
+        [void]$track.Children.Add($under); [void]$track.Children.Add($bar)
+        [void]$texts.Children.Add($track)
+    }
+    [void]$row.Children.Add($texts)
+    [void]$ui.PanAchievements.Children.Add($row)
+}
+# The list back to nothing after two confirmations: the file is put aside as achievements-before.txt, so the game and
+# this tab begin a new one. The saves are not touched.
+function Reset-Achievements {
+    $dir = Get-AchievementFolder
+    $file = if ($dir) { Join-Path $dir 'achievements.txt' }
+    if (-not $file -or -not (Test-Path -LiteralPath $file)) { return }
+    # (The game holds the list while it runs, and would write it back.)
+    if (Get-Process vicious -ErrorAction SilentlyContinue) { [void][Windows.MessageBox]::Show($win, 'Close the game first.', 'Start over'); return }
+    $ask = "Start your achievements over?`n`nEverything you earned, all progress and your death count go back to zero.`n`nYour saves stay as they are. Loading one gives back what the game already counted in it; for a clean start, begin a new story."
+    if ([Windows.MessageBox]::Show($win, $ask, 'Start over', 'YesNo', 'Warning', 'No') -ne 'Yes') { return }
+    if ([Windows.MessageBox]::Show($win, 'Are you really sure? This empties the whole list.', 'Start over', 'YesNo', 'Warning', 'No') -ne 'Yes') { return }
+    try { Move-Item -LiteralPath $file -Destination (Join-Path $dir 'achievements-before.txt') -Force -ErrorAction Stop }
+    catch { [void][Windows.MessageBox]::Show($win, "Could not start over: $(Hide-Home $_.Exception.Message)", 'Start over', 'OK', 'Error') }
+    Show-Achievements
+}
+# The easter egg's own: its line goes into the list (while the game runs, the list is the game's).
+function Set-EggFound {
+    $dir = Get-AchievementFolder
+    if (-not $dir -or (Get-Process vicious -ErrorAction SilentlyContinue)) { return }
+    $file = Join-Path $dir 'achievements.txt'
+    try {
+        if ((Test-Path -LiteralPath $file) -and (Select-String -LiteralPath $file -Pattern '^\s*142\s*=\s*100' -Quiet)) { return }
+        [void][IO.Directory]::CreateDirectory($dir)
+        [IO.File]::AppendAllText($file, "142 = 100 $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))`r`n")
+        Show-Achievements
+    } catch {}
+}
+function Show-Achievements {
+    $ui.PanAchievements.Children.Clear()
+    $dir = Get-AchievementFolder
+    $kept = Read-AchievementLines $(if ($dir) { Join-Path $dir 'achievements.txt' }) '^\s*(\d+)\s*=\s*(\d+)\s*(\S*)'
+    $names = Read-AchievementLines (Join-Path $achievementArt 'names.txt') '^\s*(\d+)\s*=\s*([^|]+?)\s*(?:\|\s*([^|]*?)\s*(?:\|\s*(.*?)\s*)?)?$'
+    # How far the layer's own are ("count <id> = n of goal" in the same file); the game's say a percentage.
+    $counts = @{}
+    if ($dir -and (Test-Path -LiteralPath (Join-Path $dir 'achievements.txt'))) {
+        foreach ($l in Get-Content -LiteralPath (Join-Path $dir 'achievements.txt')) { if ($l -match '^\s*count\s+(\d+)\s*=\s*(\d+) of (\d+)') { $counts[[int64]$Matches[1]] = @([int64]$Matches[2], [int64]$Matches[3]) } }
+    }
+    $ids = New-Object Collections.Generic.SortedSet[int64]
+    foreach ($k in $kept.Keys) { [void]$ids.Add($k) }
+    foreach ($k in $names.Keys) { [void]$ids.Add($k) }
+    $all = foreach ($id in $ids) {
+        $p = if ($kept.ContainsKey($id)) { [int]$kept[$id][2] } else { 0 }
+        $n = $names[$id]; $how = if ($n) { $n[4] } else { '' }
+        $a = @{ id = $id; earned = $p -ge 100; hidden = $n -and -not $how -and $p -lt 100; right = ''; ours = $id -gt 100 }
+        $a.name = if ($a.hidden) { 'Hidden' } elseif ($n) { $n[2] } else { "Number $id" }
+        $a.line = if ($a.hidden) { 'It shows once you earn it.' } elseif (-not $a.earned) { $how } elseif ($n) { $n[3] } else { '' }
+        if ($a.earned) { if ($kept[$id][3] -match '^(\d{4}-\d{2}-\d{2})') { $a.right = $Matches[1] } }
+        elseif ($a.ours) {
+            $c = $counts[[int64]$id]
+            if ($c -and $c[1] -gt 0) { $a.part = [Math]::Min($c[0] / $c[1], 1); $a.right = '{0:N0} of {1:N0}' -f $c[0], $c[1] }
+        } elseif ($p) { $a.part = $p / 100; $a.right = "$p%" }
+        $a
+    }
+    $all = @($all)
+    # The one for all of the game's others counts them.
+    $whole = $all | Where-Object { $_.id -eq 0 -and -not $_.earned } | Select-Object -First 1
+    if ($whole) {
+        $had = @($all | Where-Object { $_.earned -and -not $_.ours }).Count
+        $whole.part = $had / 54; $whole.right = "$had of 54"
+    }
+    $top = New-Object Windows.Controls.DockPanel
+    if ($kept.Count -or $deaths) {
+        $over = New-Object Windows.Controls.Button
+        $over.Content = 'Start over'
+        $over.Style = $win.FindResource('Danger')
+        $over.VerticalAlignment = 'Center'
+        $over.Margin = New-Object Windows.Thickness 12, 0, 0, 0
+        $over.Add_Click({ Reset-Achievements })
+        [Windows.Controls.DockPanel]::SetDock($over, 'Right')
+        [void]$top.Children.Add($over)
+    }
+    $said = (New-AchievementText "$(@($all | Where-Object { $_.earned }).Count) of $($all.Count) earned on this PC. Each one shows in a box in the corner of the picture as you earn it." 'Hint')
+    $said.TextWrapping = 'Wrap'
+    $said.VerticalAlignment = 'Center'
+    [void]$top.Children.Add($said)
+    [void]$ui.PanAchievements.Children.Add($top)
+    $groups = @(
+        @{ head = 'Earned'; of = @($all | Where-Object { $_.earned }) },
+        @{ head = 'VIcious Cycle'; of = @($all | Where-Object { $_.ours -and -not $_.earned }) },
+        @{ head = 'The game'; of = @($all | Where-Object { -not $_.ours -and -not $_.earned -and -not $_.hidden }) },
+        @{ head = 'Hidden'; of = @($all | Where-Object { $_.hidden }) })
+    foreach ($g in $groups) {
+        if (-not $g.of.Count) { continue }
+        [void]$ui.PanAchievements.Children.Add((New-AchievementText $g.head 'Heading'))
+        foreach ($a in $g.of) { Add-Achievement $a }
+    }
+}
+# The list is read again each time its tab is opened (a tab has no event of its own: the tab control's).
+$ui.Tabs.Add_SelectionChanged({ param($src, $e) if ($e.OriginalSource -eq $ui.Tabs -and $ui.Tabs.SelectedItem -eq $ui.TabAch) { Show-Achievements } })
 # What each of the launcher's own options does, in its "?" tooltip (a switch: its own tooltip).
 $help = @{
     QPreset   = @'
@@ -931,8 +1388,8 @@ Low: no ray tracing, half the draw distance, and lighter textures, lighting, sha
 Medium: console textures and surfaces, with a shorter draw distance and lighter shadows, bounced light, fog, water and mirrors.
 High: matches the console, with slightly clearer reflections.
 Higher (experimental): about halfway between High and Ultra.
-Ultra (experimental): every setting at its maximum.
-Resolution and DLSS stay as you set them. Tick Custom to set every graphics setting yourself.
+Ultra (experimental): every setting at its maximum. For a strong card; Advanced says what to take down first on a smaller one.
+Resolution and DLSS stay as you set them. Tick Advanced to change any setting on top of the preset.
 '@
     QRes      = 'The size of the final picture on your screen. With DLSS on, the game renders smaller and DLSS builds the picture up to this size.'
     QCap      = 'The most frames shown each second, evenly spaced. Frames made by frame generation count too.'
@@ -945,21 +1402,22 @@ Resolution and DLSS stay as you set them. Tick Custom to set every graphics sett
     QRt       = 'Traces real light paths for lighting, reflections and shadows, at the level of the quality you picked. Off: the game draws them the normal way. Picking a quality sets this again: on for Medium and up, off for Low and Lowest.'
     QDof      = 'Blurs the background in cutscenes, while aiming and in the distance.'
     QAo       = 'Darkens corners and places where surfaces meet, like under cars. Screen-space works from the picture on screen. Ray-traced traces real rays and needs ray tracing on. Applies at the next start.'
-    QPanel    = 'Shows the stats panel (fps, frame times, memory) in the top left corner at the start. F1 shows and hides it in game.'
-    QVram     = 'The most graphics card memory the game can use. Past it, the game drops textures it isn''t using. Windows'' figure: what Windows gives the game. No cap: the whole card less 256 MB.'
+    QPanel    = 'Shows the stats panel in the top left corner at the start; F1 shows and hides it in game. Full shows: 1% low and 0.1% low, the fps of the slowest frames of the last minute (the closer to your fps, the smoother). Longest, the worst single frame of that minute. Median, the usual frame. Limit, what holds the fps back right now: your fps cap, the graphics card or the CPU. RAM, what the game takes of all your PC has. VRAM, what is in use of what Windows allows, and what fills it. Position shows where the camera is, which way it looks and the time scale: put it in a picture of a bug.'
+    QVram     = 'The most graphics card memory the game can use. Past it, the game drops textures it isn''t using. Windows'' figure: what Windows gives the game. No cap: the whole card less 256 MB. What other programs hold of the card comes off the figure when it is short.'
     QRead     = 'Loads what you played last time into RAM at the start, so going back there reads from RAM and not your drive. The number is the most RAM it fills. Windows takes it back whenever it is needed. No cap: up to all your RAM.'
+    ChkPanelWin = 'Shows the performance overlay in a small window next to the game, not over its picture. Drag it anywhere, also onto a second monitor; it stays where you leave it. F2 frees the mouse in game.'
     ChkCrash  = 'Records what the graphics card was doing, so the log can say what caused a crash.'
     ChkKeyboard = 'Lets you play with keyboard and mouse alongside a controller. Applies at the next start.'
     QModel    = 'Which DLSS model rebuilds the picture. K: the lighter one. M: newer, made for Performance mode. L: newer, made for Ultra Performance mode. Only used with DLSS on.'
     QDlss5    = 'NVIDIA''s neural rendering. It reworks light, surfaces and skin on the picture DLSS made. Needs DLSS on, an RTX 50 card and your own nvngx_dlssnr.dll in build\release\dlss5. Applies at the next start.'
-    ChkCustom = 'Unlocks every graphics setting and the Ray tracing, Effects and Advanced tabs so you can set each one yourself. Untick it to go back to High.'
+    ChkCustom = 'Opens every graphics setting and the Ray tracing, Effects and Advanced tabs, starting from the preset you picked. Untick it to play the plain preset: your changes are kept and come back when you tick it again.'
     QLayout   = 'The button layout the game itself is set to, in its Settings > Controls. If keys do the wrong thing, pick the other one; your keys move with it.'
     QLook     = 'How fast the mouse turns the camera, as a share of the game''s own speed.'
 }
 $helpMeta = @{
     QPreset = 'High'; QRes = '1920x1080'; QCap = 'Unlimited'; QVsync = 'Off'; ChkLogo = 'On'; QUp = 'On'; QMode = 'Quality'
     QModel = 'K'; QFgCam = 'On'; QReflex = 'On'; QDlss5 = 'Off'; QRt = 'On'; QDof = 'Off'; QAo = 'Screen-space'; QPanel = 'Off'
-    QVram = "Windows' figure"; ChkCrash = 'On'; ChkKeyboard = 'On'; ChkCustom = 'Off'; QLook = '100%'; QLayout = 'Standard'
+    QVram = "Windows' figure"; ChkPanelWin = 'Off'; ChkCrash = 'On'; ChkKeyboard = 'On'; ChkCustom = 'Off'; QLook = '100%'; QLayout = 'Standard'
     QRead = [string](@($ui.CmbRead.Items | Where-Object { $_.Tag -eq $readDefault })[0].Content)
 }
 foreach ($k in $help.Keys) { $ui[$k].ToolTip = New-Tip $help[$k] $(if ($helpMeta[$k]) { "Default: $($helpMeta[$k])" }) }
@@ -967,25 +1425,28 @@ foreach ($k in $help.Keys) { $ui[$k].ToolTip = New-Tip $help[$k] $(if ($helpMeta
 # The Controls tab: options.ini's keyboard switch, and the keys and mouse settings of bindings.ini, which
 # the game reads when it starts (launch.ps1 points it at the file). Each change rewrites the file.
 $bindFile = Join-Path $here 'bindings.ini'
-# The controls a key can press, in the tab's order: the file's name and what it does in the game, by the
-# button layout the game is set to (the layouts' keys: picks.ps1).
-$controlRowsOf = @{
-    standard = @(
-        @('MoveUp', 'Move forward'), @('MoveDown', 'Move back'), @('MoveLeft', 'Move left'), @('MoveRight', 'Move right'),
-        @('Sprint', 'Run, sprint'), @('A', 'Jump, menu OK (A)'), @('B', 'Crouch, back (B)'), @('X', 'Punch (X)'),
-        @('LT', 'Aim, lock on (LT)'), @('RT', 'Fire, grapple (RT)'), @('LB', 'Weapon wheel (LB)'), @('RB', 'Wheel pages (RB)'),
-        @('Y', 'Enter, exit vehicle (Y)'), @('DpadRight', 'Interact (d-pad right)'), @('Handbrake', 'Handbrake (driving)'), @('Horn', 'Horn (driving)'),
-        @('RS', 'Look behind (RS)'), @('LS', 'Left stick click (LS)'), @('View', 'Map (View)'), @('DpadUp', 'Phone (d-pad up)'),
-        @('DpadLeft', 'D-pad left'), @('DpadDown', 'D-pad down'), @('Menu', 'Pause (Menu)'),
-        @('LookLeft', 'Look left'), @('LookRight', 'Look right'), @('LookUp', 'Look up'), @('LookDown', 'Look down'))
-    classic  = @(
-        @('MoveUp', 'Move forward'), @('MoveDown', 'Move back'), @('MoveLeft', 'Move left'), @('MoveRight', 'Move right'),
-        @('Sprint', 'Sprint'), @('X', 'Jump (X)'), @('LS', 'Crouch, stealth (LS)'), @('RB', 'Cover (RB)'),
-        @('LT', 'Aim, lock on (LT)'), @('RT', 'Fire, melee (RT)'), @('B', 'Reload, melee, back (B)'), @('DpadLeft', 'Grenade (d-pad left)'),
-        @('LB', 'Weapon wheel (LB)'), @('Y', 'Enter, exit vehicle (Y)'), @('DpadRight', 'Interact, horn (d-pad right)'),
-        @('Handbrake', 'Handbrake (driving)'), @('RS', 'Look behind (RS)'), @('View', 'Camera view (View)'),
-        @('DpadUp', 'D-pad up'), @('DpadDown', 'D-pad down'), @('Menu', 'Pause (Menu)'), @('A', 'Menu OK (A)'),
-        @('LookLeft', 'Look left'), @('LookRight', 'Look right'), @('LookUp', 'Look up'), @('LookDown', 'Look down'))
+# The controls a key can press, in the tab's order: the file's name and what it does in the game, on foot by
+# the button layout the game is set to (the layouts' keys: picks.ps1). A row without a name is a heading.
+$footRows = @{
+    standard = @(@('A', 'Jump (A)'), @('B', 'Crouch (B)'), @('X', 'Reload, melee (X)'))
+    classic  = @(@('X', 'Jump (X)'), @('LS', 'Crouch (LS)'), @('B', 'Reload, melee (B)'))
+}
+$controlRowsOf = @{}
+foreach ($l in 'standard', 'classic') {
+    $controlRowsOf[$l] = @(@('', 'On foot'), @('MoveUp', 'Move forward'), @('MoveDown', 'Move back'), @('MoveLeft', 'Move left'),
+        @('MoveRight', 'Move right'), @('Sprint', 'Sprint')) + $footRows[$l] + @(
+        @('LT', 'Aim (LT)'), @('RT', 'Shoot, punch (RT)'), @('RB', 'Cover (RB)'),
+        @('LB', 'Weapon wheel (LB)'), @('SlowMo', 'Slow motion (both sticks)'), @('DpadRight', 'Interact, talk (d-pad right)'),
+        @('Y', 'Get in or out, swap weapon (Y)'), @('RS', 'Look behind (RS)'), @('DpadLeft', 'Switch shoulder (d-pad left)'),
+        @('DpadUp', 'Phone (d-pad up)'), @('DpadDown', 'Map size, drop weapon, camera (d-pad down)'), @('View', 'Map (View)'),
+        @('Menu', 'Pause (Menu)'), @('LookLeft', 'Look left'), @('LookRight', 'Look right'), @('LookUp', 'Look up'), @('LookDown', 'Look down'),
+        @('', 'Facing someone (aim held)'), @('Friendly', 'Friendly: greet, defuse (A)'), @('Hostile', 'Hostile: taunt (X)'),
+        @('', 'Phone'), @('PhoneOk', 'OK (A)'), @('PhoneBack', 'Back, put it away (B)'), @('PhoneUp', 'Up'), @('PhoneDown', 'Down'),
+        @('', 'Driving'), @('Gas', 'Gas (RT)'), @('Brake', 'Brake, reverse (LT)'), @('SteerLeft', 'Steer left'), @('SteerRight', 'Steer right'),
+        @('Handbrake', 'Handbrake (A)'), @('Horn', 'Horn (LS)'), @('Headlights', 'Headlights, duck (B)'), @('CarOption', 'Headlights, roof (d-pad right)'),
+        @('Radio', 'Radio (d-pad left)'), @('CarAim', 'Aim (LB)'), @('CarShoot', 'Shoot (RB)'),
+        @('', 'Menus'), @('MenuOk', 'OK (A)'), @('MenuBack', 'Back (B)'), @('PageLeft', 'Page left (LB)'), @('PageRight', 'Page right (RB)'),
+        @('MenuUp', 'Up'), @('MenuDown', 'Down'), @('MenuLeft', 'Left'), @('MenuRight', 'Right'))
 }
 $controlRows = $controlRowsOf.standard
 # The game's mouse look: 0.0015 radians a count at 100%.
@@ -1044,22 +1505,9 @@ function Set-LayoutKeys([string]$layout) {
 # The player's own keys taken to the other layout: each action keeps its keys and presses that layout's button.
 function Convert-Layout([string]$layout) {
     if ($binds.layout -eq $layout) { return }
-    $ok = { param($k) $k -eq 'Enter' }
-    $back = { param($k) $k -eq 'Backspace' }
     $a = @(Get-Keys 'A'); $b = @(Get-Keys 'B'); $x = @(Get-Keys 'X'); $ls = @(Get-Keys 'LS')
-    if ($layout -eq 'standard') {
-        $binds.keys['A'] = @(@($x) + @($a) | Select-Object -Unique)
-        $binds.keys['B'] = @(@($ls) + @($b | Where-Object { & $back $_ }) | Select-Object -Unique)
-        $binds.keys['X'] = @($b | Where-Object { -not (& $back $_) })
-        $binds.keys['LS'] = @()
-        $binds.keys['Horn'] = @(Get-Keys 'DpadRight' | Select-Object -First 1)
-    } else {
-        $binds.keys['X'] = @($a | Where-Object { -not (& $ok $_) })
-        $binds.keys['A'] = @($a | Where-Object { & $ok $_ })
-        $binds.keys['LS'] = @($b | Where-Object { -not (& $back $_) })
-        $binds.keys['B'] = @(@($x) + @($b | Where-Object { & $back $_ }) | Select-Object -Unique)
-        $binds.keys.Remove('Horn')
-    }
+    if ($layout -eq 'standard') { $binds.keys['A'] = $x; $binds.keys['B'] = $ls; $binds.keys['X'] = $b; $binds.keys['LS'] = @() }
+    else { $binds.keys['X'] = $a; $binds.keys['LS'] = $b; $binds.keys['B'] = $x; $binds.keys['A'] = @() }
     $binds.set['Layout'] = $layout
     $binds.set['SprintMode'] = $bindSprint[$layout]
     Set-ControlRows $layout
@@ -1082,7 +1530,7 @@ function Read-Bindings {
             $v = $Matches[2].Trim()
             $row = $controlRows | Where-Object { $_[0] -eq $k } | Select-Object -First 1
             if ($row) {
-                $binds.keys[$row[0]] = @(Get-Keys $row[0]) + @($v -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                $binds.keys[$row[0]] = @(Get-Keys $row[0]) + @($v -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne 'none' })
                 continue
             }
             $s = $bindSettingNames | Where-Object { $_ -eq $k } | Select-Object -First 1
@@ -1091,14 +1539,12 @@ function Read-Bindings {
     } else {
         Set-LayoutKeys 'standard'
     }
-    # The game's handbrake is Space when the file names none.
-    if (-not (Get-Keys 'Handbrake')) { $binds.keys['Handbrake'] = @('Space') }
 }
 function Write-Bindings {
     $lines = @($bindHead)
     foreach ($r in $controlRows) {
         $k = @(Get-Keys $r[0])
-        if ($k.Count) { $lines += "$($r[0]) = $($k -join ', ')" }
+        if ($k.Count) { $lines += "$($r[0]) = $($k -join ', ')" } elseif ($bindPlaces.Contains($r[0])) { $lines += "$($r[0]) = none" }
     }
     foreach ($s in $binds.set.Keys) { $lines += "$s = $($binds.set[$s])" }
     $lines += $binds.other
@@ -1110,7 +1556,16 @@ function Write-Bindings {
 function Add-KeyRows {
     $ui.PanKeys.Children.Clear()
     $binds.slots.Clear()
+    $place = ''
     foreach ($r in $controlRows) {
+        if (-not $r[0]) {
+            $place = $r[1]
+            $h = New-Object Windows.Controls.TextBlock
+            $h.Style = $win.FindResource('Heading')
+            $h.Text = $place
+            [void]$ui.PanKeys.Children.Add($h)
+            continue
+        }
         $row = New-Object Windows.Controls.DockPanel
         $row.Style = $win.FindResource('Row')
         $right = New-Object Windows.Controls.StackPanel
@@ -1119,7 +1574,7 @@ function Add-KeyRows {
         for ($i = 0; $i -lt 3; $i++) {
             $b = New-Object Windows.Controls.Button
             $b.Style = $win.FindResource('KeySlot')
-            $b.Tag = @{ out = $r[0]; i = $i; label = $r[1] }
+            $b.Tag = @{ out = $r[0]; i = $i; label = $r[1]; place = $place }
             $b.Add_Click({ param($s) Start-Capture $s })
             $b.Add_MouseRightButtonUp({ param($s, $e) $e.Handled = $true; Clear-Key $s })
             [void]$right.Children.Add($b)
@@ -1189,7 +1644,10 @@ function Set-Key($b, [string]$name) {
     }
     $binds.keys[$t.out] = @($new)
     if (-not (Write-Bindings)) { return }
-    $also = @(foreach ($r in $controlRows) { if ($r[0] -ne $t.out -and ((Get-Keys $r[0]) -contains $name)) { $r[1] } })
+    $place = ''
+    $also = @(foreach ($r in $controlRows) {
+        if (-not $r[0]) { $place = $r[1] } elseif ($place -eq $t.place -and $r[0] -ne $t.out -and ((Get-Keys $r[0]) -contains $name)) { $r[1] }
+    })
     $ui.TxtStatus.Text = "$($t.label): $(Get-KeyText $name $true)." + $(if ($also) { " Also on: $($also -join ', ')." } else { '' })
 }
 function Clear-Key($b) {
@@ -1198,12 +1656,7 @@ function Clear-Key($b) {
     $k = @(Get-Keys $t.out)
     if ($t.i -ge $k.Count) { return }
     $k = @(for ($j = 0; $j -lt $k.Count; $j++) { if ($j -ne $t.i) { $k[$j] } })
-    if ($t.out -eq 'Handbrake' -and -not $k.Count) {
-        $k = @('Space')
-        $ui.TxtStatus.Text = 'The handbrake needs a key: Space when none is set.'
-    } else {
-        $ui.TxtStatus.Text = "$($t.label): $(if ($k.Count) { ($k | ForEach-Object { Get-KeyText $_ $true }) -join ', ' } else { 'no key' })."
-    }
+    $ui.TxtStatus.Text = "$($t.label): $(if ($k.Count) { ($k | ForEach-Object { Get-KeyText $_ $true }) -join ', ' } else { 'no key' })."
     $binds.keys[$t.out] = $k
     [void](Write-Bindings)
     Show-Keys
@@ -1323,13 +1776,17 @@ function Get-SettingsList([bool]$console = $true) {
 # `key = value` in place of the key's line; a key the file lacks goes after its section's last setting (the
 # section added at the end when the file has none). Comments and the rest stay; UTF-8 with no byte-order mark.
 # `$pairs`: key -> @(value, section), all written at once.
+# Settings the game no longer has: left out of what is kept for an Xbox, and their lines dropped at a write.
+$goneSettings = @('frame_cap_counts', 'menu_font')
 function Set-GameSettings($pairs) {
     $path = $gameSettings.file
     if (-not $path) { return $false }
     $lines = New-Object Collections.Generic.List[string]
     if (Test-Path -LiteralPath $path) { foreach ($l in ([IO.File]::ReadAllText($path) -split "`r?`n")) { $lines.Add($l) } }
     while ($lines.Count -and $lines[$lines.Count - 1] -eq '') { $lines.RemoveAt($lines.Count - 1) }
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ($lines[$i] -match '^\s*(\w+)\s*=' -and $Matches[1] -in $goneSettings) { $lines.RemoveAt($i) } }
     foreach ($key in @($pairs.Keys)) {
+        if ($key -in $goneSettings) { continue }
         $value = $pairs[$key][0]
         $section = $pairs[$key][1]
         $fresh = "$key = $value"
@@ -1380,25 +1837,22 @@ function Reset-CustomPicks {
 # A preset's values put in its rows and settings.ini (one write) and the rows locked; Custom unlocks
 # them as they are.
 function Set-PresetRows([string]$preset) {
-    $locked = $presets.ContainsKey($preset)
     $write = [ordered]@{}
     $was = $state.loading
     $state.loading = $true
     foreach ($c in $gameSettings.combos) {
         $r = $c.Tag
         if (-not (Test-CustomRow $r)) { continue }
-        if ($locked) {
-            $v = Get-PresetValue $preset $r
-            if ((Get-Pick $c) -ne $v) { Select-Pick $c $v }
-            $write[$r.key] = @($v, $r.section)
-            $r.now = $v
-        }
-        $c.IsEnabled = -not $locked
+        $v = Get-PresetValue $preset $r
+        if ((Get-Pick $c) -ne $v) { Select-Pick $c $v }
+        $write[$r.key] = @($v, $r.section)
+        $r.now = $v
+        $c.IsEnabled = $false
     }
     # The Ultra lock is in settings.ini too (the game's F3 Ultra writes it there, and the game reads it
     # there): a preset sets it with its rows, or it holds every quality setting at ultra.
-    if ($locked -and $gameSettings.file) { $write['graphics'] = @($presets[$preset].graphics, 'picture') }
-    foreach ($n in 'PanRaytracing', 'PanAdvanced') { if ($gameSettings.buttons[$n]) { $gameSettings.buttons[$n].IsEnabled = -not $locked } }
+    if ($gameSettings.file) { $write['graphics'] = @($presets[$preset].graphics, 'picture') }
+    foreach ($n in 'PanRaytracing', 'PanAdvanced') { if ($gameSettings.buttons[$n]) { $gameSettings.buttons[$n].IsEnabled = $false } }
     $state.loading = $was
     if ($write.Count -and -not (Set-GameSettings $write)) { $ui.TxtStatus.Text = 'Quality not saved: settings.ini could not be written.' }
 }
@@ -1432,6 +1886,8 @@ function Add-SettingRow($panel, $r) {
         $v = Get-Pick $s
         $x.now = $v
         if (-not (Set-GameSetting $x.key $v $x.section)) { $ui.TxtStatus.Text = "$($x.label) not saved: settings.ini could not be written." }
+        # Under Advanced a quality row's change is kept beside the preset.
+        if ((Test-CustomRow $x) -and (Get-Advanced)) { Note-AdvValue $x.key $v (Get-PresetValue (Get-Quality) $x) }
     })
     [void]$row.Children.Add($cmb)
     $gameSettings.combos.Add($cmb)
@@ -1477,9 +1933,14 @@ function Load-GameSettings {
                 foreach ($pair in ($f[13] -split '\|')) { $kv = $pair -split '=', 2; if ($kv.Count -eq 2) { $held[$kv[0]] = $kv[1] } }
             }
             $list += [pscustomobject]@{ tab = $f[1]; heading = $f[2]; key = $f[3]; section = $f[4]; label = $f[5]; about = $f[6]
-                impact = $f[7]; memory = $f[8]; checked = $f[9]; now = $f[10]; dflt = $f[11]; values = $vals; presets = $held }
+                now = $f[10]; dflt = $f[11]; values = $vals; presets = $held }
         }
     }
+    # The game's own anti-aliasing is not a pick: it always runs at the console's value, so no row, and a value
+    # saved while it was one goes back to the default.
+    $aa = @($list | Where-Object { $_.key -eq 'taa' })
+    $list = @($list | Where-Object { $_.key -ne 'taa' })
+    if ($aa.Count -and $aa[0].now -ne 'default' -and $gameSettings.file) { [void](Set-GameSettings @{ taa = @('default', $aa[0].section) }) }
     # Async compute starts off here (the Xbox has it on): its default is off, written once, so a player who
     # turns it on keeps it.
     foreach ($a in $list) { if ($a.key -eq 'async_compute_enabled') { $a.dflt = 'off' } }
@@ -1504,6 +1965,7 @@ function Load-GameSettings {
             $panel = $ui[$settingPanels[$r.tab]]
             if ($panel) { Add-SettingRow $panel $r }
         }
+        Add-UltraRows
     }
     foreach ($n in $settingPanels.Values) { Add-DefaultButton $n }
     Show-Plugins
@@ -1512,14 +1974,34 @@ function Load-GameSettings {
     # The kept preset, if the file still holds its values (a change in the game's F3 menu makes it
     # Custom); else the preset the file's values make, or Custom. Then its locks.
     $q = Get-LauncherSetting 'quality'
+    # An older Custom: High with Advanced, its values kept as the changes.
+    if ($q -eq 'custom') {
+        $q = 'high'
+        Set-LauncherSetting 'quality' $q
+        Set-LauncherSetting 'advanced' 'on'
+    }
     Set-QualityRows
-    # Custom (experimental): the rows keep their values, unlocked.
-    if ($q -eq 'custom') { Set-PresetRows 'custom'; Show-Preset; return }
+    # Advanced: what the file holds beyond the preset is its changes (the game's F3 menu may have made some),
+    # kept and put back on top of the preset.
+    if (Get-Advanced) {
+        $q = Get-Quality
+        Save-AdvValues (Read-AdvValues $q)
+        Use-Advanced $q
+        return
+    }
     if (-not ($q -and $presets.ContainsKey($q) -and (Test-PresetHeld $q))) {
+        $kept = Get-Quality
         $q = $null
         foreach ($n in 'high', 'higher', 'medium', 'low', 'lowest', 'ultra') { if (Test-PresetHeld $n) { $q = $n; break } }
-        # Values no preset holds (an older Custom): High, set whole.
-        if (-not $q) { Use-Preset 'high'; return }
+        # Values no preset holds (changed in the game's F3 menu): the kept preset with Advanced, those values its
+        # changes.
+        if (-not $q) {
+            Set-LauncherSetting 'quality' $kept
+            Set-LauncherSetting 'advanced' 'on'
+            Save-AdvValues (Read-AdvValues $kept)
+            Use-Advanced $kept
+            return
+        }
         Set-LauncherSetting 'quality' $q
     }
     $changed = Reset-CustomPicks
@@ -1556,13 +2038,24 @@ function Reset-Tab([string]$panelName) {
     $tab = ($settingPanels.GetEnumerator() | Where-Object { $_.Value -eq $panelName } | Select-Object -First 1).Key
     # The game's list read again if it was not (the game folder set later, the game being built).
     if (-not $gameSettings.file -or -not $gameSettings.combos.Count) { Load-GameSettings }
+    # Under Advanced a quality tab goes back to the preset's values: its kept changes dropped.
+    if ((Get-Advanced) -and $tab -in 'graphics', 'raytracing', 'effects', 'advanced') {
+        $h = Get-AdvValues
+        foreach ($c in $gameSettings.combos) { $r = $c.Tag; if ($r.tab -eq $tab -and (Test-CustomRow $r) -and $h.Contains($r.key)) { $h.Remove($r.key) } }
+        if ($tab -eq 'graphics') { foreach ($k in 'ray_tracing', 'dof', 'ao') { if ($h.Contains($k)) { $h.Remove($k) } } }
+        if ($tab -eq 'advanced') { foreach ($r in $ultraRows) { if ($h.Contains($r.key)) { $h.Remove($r.key) } } }
+        Save-AdvValues $h
+        Use-Advanced (Get-Quality)
+        $ui.TxtStatus.Text = "This tab is back to the $((Get-Pick $ui.CmbPreset)) preset's values; your other changes stay."
+        return
+    }
     $state.loading = $true
     switch ($panelName) {
         'PanDisplay' { Select-Pick $ui.CmbRes '1920x1080'; Select-Pick $ui.CmbCap 'off'; Select-Pick $ui.CmbVsync 'off'; $ui.ChkLogo.IsChecked = $true }
         'PanDlss' { Select-Pick $ui.CmbUp 'dlss'; Select-Pick $ui.CmbMode 'quality'; Select-Pick $ui.CmbReflex 'on'; Select-Pick $ui.CmbFgCam 'on'; $state.dlss5 = 'off' }
         'PanGraphics' { Select-Pick $ui.CmbDof 'off'; Select-Pick $ui.CmbAo 'game'; if ((Get-GameOption 'graphics' 'default') -ne 'default') { Set-GameOption 'graphics' 'default' } }
         'PanControls' { Reset-Controls }
-        'PanPerformance' { $ui.ChkCrash.IsChecked = $true; Select-Pick $ui.CmbPanel 'off'; Select-Pick $ui.CmbVram $vramList[0]; Select-Pick $ui.CmbRead $readDefault }
+        'PanPerformance' { $ui.ChkCrash.IsChecked = $true; $ui.ChkPanelWin.IsChecked = $false; Select-Pick $ui.CmbPanel 'off'; Select-Pick $ui.CmbVram $vramList[0]; Select-Pick $ui.CmbRead $readDefault }
     }
     $write = [ordered]@{}
     foreach ($c in $gameSettings.combos) {
@@ -1615,7 +2108,7 @@ $profileFile = Join-Path $here 'profiles.ini'
 $profilePicks = @(@('upscaler', 'CmbUp'), @('upscaler_mode', 'CmbMode'), @('ray_tracing', 'CmbRt'), @('depth_of_field', 'CmbDof'),
     @('ambient_occlusion', 'CmbAo'), @('frame_cap', 'CmbCap'))
 $sharedSettings = @('fullscreen', 'key_icons', 'dualsense_triggers', 'memory_saver', 'mfg_unlocker', 'dlss_mfg_unlock', 'frame_generator', 'reflex', 'fg_camera', 'gamma',
-    'desired_fps', 'graphics_quality_preset', 'texture_quality', 'sharpen_intensity', 'hdr', 'hdr_peak', 'hdr_black', 'hdr_menu', 'field_of_view')
+    'desired_fps', 'graphics_quality_preset', 'texture_quality', 'sharpen_intensity', 'hdr', 'hdr_windows', 'hdr_peak', 'hdr_black', 'hdr_menu', 'field_of_view')
 function Show-Console {
     $was = $state.loading
     $state.loading = $true
@@ -1664,7 +2157,7 @@ function Get-ProfileSettings {
         $s = $l.Trim()
         if ($s -match '^\[(\w+)\]$') { $section = $Matches[1]; continue }
         if ($section -notin 'picture', 'untested') { continue }
-        if ($s -match '^([A-Za-z0-9_]+)\s*=\s*(.*?)$' -and $Matches[1] -notin $sharedSettings) { $out += , @($section, $Matches[1], $Matches[2]) }
+        if ($s -match '^([A-Za-z0-9_]+)\s*=\s*(.*?)$' -and $Matches[1] -notin $sharedSettings -and $Matches[1] -notin $goneSettings) { $out += , @($section, $Matches[1], $Matches[2]) }
     }
     $out
 }
@@ -1672,6 +2165,8 @@ function Save-Profile([string]$c) {
     $p = [ordered]@{}
     foreach ($pair in $profilePicks) { $p["pick.$($pair[0])"] = Get-Pick $ui[$pair[1]] }
     $p['quality'] = Get-Quality
+    $p['advanced'] = $(if (Get-Advanced) { 'on' } else { 'off' })
+    $p['advanced_values'] = $(if (Get-LauncherSetting 'advanced_values') { Get-LauncherSetting 'advanced_values' } else { 'none' })
     $p['graphics'] = Get-GameOption 'graphics' 'default'
     foreach ($kv in (Get-ProfileSettings)) { $p["setting.$($kv[0]).$($kv[1])"] = $kv[2] }
     Write-Profile $c $p
@@ -1687,6 +2182,9 @@ function Restore-Profile([string]$c) {
     if ($p) {
         foreach ($pair in $profilePicks) { $v = $p["pick.$($pair[0])"]; if ($v) { Select-Pick $ui[$pair[1]] $v } }
         $quality = if ($p['quality']) { $p['quality'] } else { 'custom' }
+        $advanced = if ($p['advanced']) { $p['advanced'] } elseif ($quality -eq 'custom') { 'on' } else { 'off' }
+        $advValues = if ($p['advanced_values']) { $p['advanced_values'] } else { 'none' }
+        if ($quality -eq 'custom') { $quality = 'high' }
         $graphics = if ($p['graphics'] -eq 'ultra') { 'ultra' } else { 'default' }
         foreach ($k in @($p.Keys)) { if ($k -match '^setting\.(\w+)\.(\w+)$') { $write[$Matches[2]] = @($p[$k], $Matches[1]) } }
     } else {
@@ -1694,11 +2192,15 @@ function Restore-Profile([string]$c) {
         Select-Pick $ui.CmbDof 'off'
         Select-Pick $ui.CmbAo 'game'
         $quality = 'high'
+        $advanced = 'off'
+        $advValues = 'none'
         $graphics = 'default'
         foreach ($kv in (Get-ProfileSettings)) { $write[$kv[1]] = @('default', $kv[0]) }
     }
     $state.loading = $false
     Set-LauncherSetting 'quality' $quality
+    Set-LauncherSetting 'advanced' $advanced
+    Set-LauncherSetting 'advanced_values' $advValues
     if ((Get-GameOption 'graphics' 'default') -ne $graphics) { Set-GameOption 'graphics' $graphics }
     if ($write.Count -and $gameSettings.file -and -not (Set-GameSettings $write)) { $ui.TxtStatus.Text = 'Settings not switched: settings.ini could not be written.' }
 }
@@ -1717,6 +2219,7 @@ function Switch-Console([string]$to) {
     $ui.TxtStatus.Text = "$to, with its own settings."
 }
 $ui.ChkConsole.Add_Click({ if (-not $state.loading) { Switch-Console $(if ($ui.ChkConsole.IsChecked) { 'Series X' } else { 'Series S' }) } })
+$ui.ChkPanelWin.Add_Click({ if (-not $state.loading) { Save-Picks } })
 $ui.ChkCrash.Add_Click({ if (-not $state.loading) { Save-Picks } })
 $ui.ChkLogo.Add_Click({ if (-not $state.loading) { Save-Picks } })
 $ui.ChkMinimize.Add_Click({ Set-LauncherSetting 'minimize' $(if ($ui.ChkMinimize.IsChecked) { 'on' } else { 'off' }) })
@@ -1725,11 +2228,12 @@ $ui.ChkMinimize.Add_Click({ Set-LauncherSetting 'minimize' $(if ($ui.ChkMinimize
 function Set-Busy([bool]$b, [string]$text) {
     if ($b -and $egg) { Stop-Egg }
     foreach ($n in 'BtnPlay', 'ChkConsole', 'BtnPrepare', 'BtnPath', 'BtnSetup', 'BtnWipe', 'BtnDefender', 'BtnNvidia') { $ui[$n].IsEnabled = -not $b }
-    foreach ($n in 'CmbBuild', 'CmbPreset', 'CmbRes', 'CmbUp', 'CmbMode', 'CmbRt', 'CmbDof', 'CmbAo', 'CmbCap', 'CmbVsync', 'CmbReflex', 'CmbFgCam', 'CmbVram', 'CmbRead', 'CmbPanel', 'ChkCrash', 'ChkLogo') { $ui[$n].IsEnabled = -not $b }
+    foreach ($n in 'CmbBuild', 'CmbPreset', 'CmbRes', 'CmbUp', 'CmbMode', 'CmbRt', 'CmbDof', 'CmbAo', 'CmbCap', 'CmbVsync', 'CmbReflex', 'CmbFgCam', 'CmbVram', 'CmbRead', 'CmbPanel', 'ChkPanelWin', 'ChkCrash', 'ChkLogo') { $ui[$n].IsEnabled = -not $b }
     # While the game runs, the settings rows wait: the game read settings.ini when it started, so a
     # change made here would only show at the next start.
     if ($b) {
         foreach ($c in $gameSettings.combos) { $c.IsEnabled = $false }
+        foreach ($c in $ultraCombos.Values) { $c.IsEnabled = $false }
         foreach ($k in @($gameSettings.buttons.Keys)) { $gameSettings.buttons[$k].IsEnabled = $false }
     } else { Set-RowLocks }
     if (-not $b) { Show-Render; Show-Preset }
@@ -1737,8 +2241,9 @@ function Set-Busy([bool]$b, [string]$text) {
 }
 # The setting rows and Default buttons open, but those the preset in force locks.
 function Set-RowLocks {
-    $locked = $presets.ContainsKey((Get-Quality))
+    $locked = -not (Get-Advanced)
     foreach ($c in $gameSettings.combos) { $c.IsEnabled = -not ($locked -and (Test-CustomRow $c.Tag)) }
+    foreach ($c in $ultraCombos.Values) { $c.IsEnabled = -not $locked }
     foreach ($k in @($gameSettings.buttons.Keys)) { $gameSettings.buttons[$k].IsEnabled = -not ($locked -and $k -in 'PanRaytracing', 'PanAdvanced') }
 }
 # The launcher above normal priority while its ride starts a run: the ride is drawn before the compile work
@@ -1847,6 +2352,8 @@ function Show-Progress($r) {
     $verb = if ($work) { 'Preparing shaders' } else { 'Checking shaders' }
     $ui.TxtLoad.Text = ('{0}: {1:N1}%  ({2:N0} of {3:N0}){4}{5}' -f $verb, (100 * $frac), $done, $total, $eta, $r.long)
 }
+# Said after a run that ended with the graphics card lost, and when the launcher opens after one (picks.ps1).
+$safeText = 'The game closed because the graphics card was lost. The next start uses safe settings; your own stay saved.'
 function Start-Game {
     Stop-Egg
     if (-not (Get-GameDir)) { if (-not (Browse-Game)) { return } }
@@ -1854,11 +2361,12 @@ function Start-Game {
     if (Get-Process vicious, game_scarlett_master -ErrorAction SilentlyContinue) { $ui.TxtStatus.Text = 'The game is already running.'; return }
     $console = $state.console
     Save-Picks
-    Set-Busy $true "Starting ($console)..."
+    Set-Busy $true $(if (Test-SafeStart) { "Starting ($console) with safe settings: frame generation and ray-traced shadows off, 1 GB less VRAM..." } else { "Starting ($console)..." })
     Start-Launch 'game' {
         param($code, $msg)
         if ($msg) { Set-Busy $false "Could not start: $msg" }
-        elseif ($code -ne 0) { Set-Busy $false "The game ended with exit $code (see logs\last-run.log)." }
+        elseif ($code -ne 0 -and (Test-SafeStart)) { Set-Busy $false $safeText }
+        elseif ($code -ne 0) { Set-Busy $false (Get-EndWords $code (Join-Path $logs 'last-run.log')) }
         else { Set-Busy $false 'Game closed. Ready to play again.' }
     }
 }
@@ -1883,6 +2391,33 @@ function Hide-Names([string]$t) {
 }
 # The lines of the last run's log that tell of a fault, each kind once, the newest last. The file is read
 # while the game may still write it.
+# How a run that ended badly ended, in words: the last unhandled exception its log names (the end code alone can be only
+# the way out of one), what the log knows of its place, or that the graphics card was lost.
+$endKinds = @{
+    'C0000005' = 'it read or wrote memory that is not there'; 'C000001D' = 'the processor met an instruction it does not have'
+    'C0000094' = 'a division by zero'; 'C00000FD' = 'a thread ran out of stack'; 'C0000374' = 'its memory was damaged'
+    'C0000409' = 'it stopped itself at once'; '80000003' = 'the game stopped itself'; 'E06D7363' = 'an error nothing took'
+    'C0000017' = 'the PC ran out of memory'; 'C000012D' = 'the PC ran out of memory'; 'C000013A' = 'it was closed from outside'
+    '887A0005' = 'the graphics card was lost'; '887A0006' = 'the graphics card stood still'; '887A0007' = 'the graphics driver was restarted'
+}
+function Get-EndWords([int]$code, [string]$file) {
+    $hex = '{0:X8}' -f $code; $place = ''; $known = ''; $card = ''
+    try {
+        $f = New-Object IO.FileStream($file, 'Open', 'Read', 'ReadWrite, Delete')
+        try {
+            [void]$f.Seek(-[Math]::Min(65536, $f.Length), 'End')
+            foreach ($l in (New-Object IO.StreamReader($f, [Text.Encoding]::UTF8)).ReadToEnd() -split "`r?`n") {
+                if ($l -match '^vicious: unhandled exception (?:0x)?([0-9A-Fa-f]{8}) at (\S+)') { $hex = $Matches[1].ToUpper(); $place = $Matches[2]; $known = '' }
+                elseif ($place -and $l -match '^\s+known: (.+)$') { $known = $Matches[1] }
+                elseif ($l -match 'device removed.*0x(887A000[5-7])') { $card = $Matches[1].ToUpper() }
+            }
+        } finally { $f.Dispose() }
+    } catch { }
+    if ($card -and -not $place) { $hex = $card }
+    $what = if ($known) { $known } elseif ($endKinds.ContainsKey($hex)) { $endKinds[$hex] } else { 'no known cause' }
+    $where = if ($place) { ", at $place" } else { '' }
+    "The game ended: $what (0x$hex$where; see logs\last-run.log)."
+}
 function Get-LogFaults([string]$file, [int]$most) {
     if (-not (Test-Path -LiteralPath $file)) { return @() }
     $seen = @{}; $found = New-Object Collections.Generic.List[string]
@@ -1890,7 +2425,7 @@ function Get-LogFaults([string]$file, [int]$most) {
     try {
         $r = New-Object IO.StreamReader($f, [Text.Encoding]::UTF8)
         while ($null -ne ($l = $r.ReadLine())) {
-            if (-not ($l.Contains(' ERROR ') -or $l.Contains(' WARN ') -or $l.StartsWith('crash') -or $l.StartsWith('panic'))) { continue }
+            if (-not ($l.Contains(' ERROR ') -or $l.Contains(' WARN ') -or $l.StartsWith('vicious: '))) { continue }
             $l = $l -replace '^\S+Z\s+', '' -replace 'ThreadId\(\d+\)\s*', ''
             $kind = $l.Substring(0, [Math]::Min(110, $l.Length)) -replace '[0-9]+', '#'
             if ($seen.ContainsKey($kind)) { $seen[$kind]++; continue }
@@ -1943,8 +2478,23 @@ function Get-GameUserDir([string]$var, [string]$projectSub, [string]$localSub) {
 }
 # --- PC checks: what on this PC costs the game speed or ends it, one line over the status (each in full in its
 # tooltip). Run off the window's thread at start; launcher.ini `pc_checks = off` turns them off.
+# How far Windows' memory limit (RAM + page file) can go, in GB: $limitGB now, and what each page file can
+# still grow by. $files: @{ drive; now (MB); most (MB, 0: Windows sizes it) }; $drives: by letter,
+# @{ size; free } in GB. One Windows sizes itself goes to three times the RAM (at least 4 GB), not past an
+# eighth of its drive; the last 5 GB of a drive are not counted on.
+$memoryReach = {
+    param([double]$ramGB, [double]$limitGB, $files, $drives)
+    $grow = 0.0
+    foreach ($p in $files) {
+        $d = $drives[$p.drive]
+        if (-not $d) { continue }
+        $most = if ($p.most -gt 0) { $p.most / 1024 } else { [Math]::Min([Math]::Max(3 * $ramGB, 4), $d.size / 8) }
+        $grow += [Math]::Max(0, [Math]::Min($most - $p.now / 1024, $d.free - 5))
+    }
+    [Math]::Floor($limitGB + $grow)
+}
 $pcChecks = {
-    param([string]$cacheDir, [string]$logFile)
+    param([string]$cacheDir, [string]$logFile, [string]$memoryReach)
     $say = New-Object Collections.Generic.List[object]
     function Add-Warn([string]$short, [string]$long) { $say.Add(@($short, $long)) }
     try {
@@ -1958,8 +2508,17 @@ $pcChecks = {
     } catch {}
     try {
         if (Test-Path -LiteralPath $logFile) {
-            $m = Select-String -LiteralPath $logFile -Pattern 'GPU upload heaps \(Resizable BAR.*supported=(true|false)' | Select-Object -First 1
-            if ($m -and $m.Matches[0].Groups[1].Value -eq 'false') { Add-Warn 'Resizable BAR off' 'Resizable BAR is off (the last run found no GPU upload heaps): turned on in the BIOS, the card takes the game''s uploads directly.' }
+            # Only the log's top (the line comes within its first hundred), read with the file left free to be
+            # moved: Play moves last-run.log aside as it starts, and a whole read of a long log held it.
+            $bar = $null
+            $f = New-Object IO.FileStream($logFile, 'Open', 'Read', 'ReadWrite, Delete')
+            try {
+                $r = New-Object IO.StreamReader($f, [Text.Encoding]::UTF8)
+                for ($i = 0; $i -lt 2000 -and $null -ne ($l = $r.ReadLine()); $i++) {
+                    if ($l -match 'GPU upload heaps \(Resizable BAR.*supported=(true|false)') { $bar = $Matches[1]; break }
+                }
+            } finally { $f.Dispose() }
+            if ($bar -eq 'false') { Add-Warn 'Resizable BAR off' 'Resizable BAR is off (the last run found no GPU upload heaps): turned on in the BIOS, the card takes the game''s uploads directly.' }
         }
     } catch {}
     try {
@@ -1978,16 +2537,33 @@ $pcChecks = {
     try {
         $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
         $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        # The RAM fitted (what Windows states is less: the processor's graphics keep a part of it).
+        $ram = $cs.TotalPhysicalMemory / 1GB
+        $fitted = (Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue | Measure-Object Capacity -Sum).Sum / 1GB
+        $has = [Math]::Round([Math]::Max($ram, $fitted))
+        if ($has -lt 16) { Add-Warn "$has GB of RAM" "This PC has $has GB of RAM. The game alone holds up to 9 GB of it, on top of Windows and everything else open: below 16 GB it stutters while Windows moves memory to the drive, and can close." }
         # TotalVirtualMemorySize: the commit limit (RAM + page file), in KB.
-        $limit = [Math]::Floor($os.TotalVirtualMemorySize / 1MB)
-        if (-not $cs.AutomaticManagedPagefile -and $limit -lt 48) { Add-Warn "memory limit $limit GB" "Windows' memory limit (RAM + page file) is $limit GB: the game can need over 40 GB at the world's load and closes when it runs out. A page file of 32768-65536 MB fixes it (System, Advanced system settings, Performance, Virtual memory)." }
+        $limit = $os.TotalVirtualMemorySize / 1MB
+        $set = @{}
+        if (-not $cs.AutomaticManagedPagefile) { foreach ($s in @(Get-CimInstance Win32_PageFileSetting -ErrorAction Stop)) { $set["$($s.Name)".Substring(0, 1).ToUpper()] = [int]$s.MaximumSize } }
+        $files = @(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop | ForEach-Object {
+            $l = "$($_.Name)".Substring(0, 1).ToUpper()
+            @{ drive = $l; now = [double]$_.AllocatedBaseSize; most = [double]$set[$l] }
+        })
+        $drives = @{}
+        foreach ($p in $files) { $i = New-Object IO.DriveInfo "$($p.drive):\"; $drives[$p.drive] = @{ size = $i.TotalSize / 1GB; free = $i.AvailableFreeSpace / 1GB } }
+        $reach = & ([scriptblock]::Create($memoryReach)) $ram $limit $files $drives
+        if ($reach -lt 48) {
+            $how = if ($cs.AutomaticManagedPagefile -and $files.Count) { "Windows sizes the page file itself, but its drive ($($files[0].drive):) has no room for it to grow: free some space there" } else { 'A page file of 32768-65536 MB fixes it (System, Advanced system settings, Performance, Virtual memory)' }
+            Add-Warn "memory limit $reach GB" "Windows' memory limit (RAM + page file) goes to $reach GB on this PC. When it runs out the game closes: a PC with 37 GB ran out while the world loaded. $how."
+        }
     } catch {}
     , $say.ToArray()
 }
 function Start-PcChecks {
     if ((Get-LauncherSetting 'pc_checks') -eq 'off') { return }
     $ps = [PowerShell]::Create()
-    [void]$ps.AddScript($pcChecks).AddArgument((Get-GameUserDir 'VICIOUS_CACHE_DIR' 'cache' 'cache')).AddArgument((Join-Path $root 'logs\last-run.log'))
+    [void]$ps.AddScript($pcChecks).AddArgument((Get-GameUserDir 'VICIOUS_CACHE_DIR' 'cache' 'cache')).AddArgument((Join-Path $root 'logs\last-run.log')).AddArgument("$memoryReach")
     $script:pcc = @{ ps = $ps; job = $ps.BeginInvoke() }
     $t = New-Object Windows.Threading.DispatcherTimer
     $t.Interval = [TimeSpan]::FromMilliseconds(300)
@@ -2181,10 +2757,10 @@ $ui.BtnSetup.Add_Click({ $setup.step = 0; $ui.Setup.Visibility = 'Visible'; Show
 
 # ------------------------------------------------------------------ the landscape, the splashes, the ride
 # The landscape's measures (the same as in loading\make\scene.ps1): the horizon, the stretch the ripples repeat
-# after, the road's length, the stretch it repeats while the game gets ready and its drawbridge's hinge, where it
+# after, the stretch the road repeats while the game gets ready and its drawbridge's hinge, where it
 # ends. Once the road has stopped, the hinge is at hingeAt on screen. The snake's head is shown headScale of the
 # window's units to one of the drawing's pixels. The backdrop is dimmed under the launcher.
-$land = @{ horizon = 429.6; wavesSlide = 420.0; roadLength = 2910.0; period = 1152.0; hinge = 2420.0; hingeAt = 470.0
+$land = @{ horizon = 429.6; wavesSlide = 420.0; period = 1152.0; hinge = 2420.0; hingeAt = 470.0
     headScale = 1.1; dim = 0.5 }
 $land.scrollEnd = $land.hinge - $land.hingeAt
 function Get-Bitmap([string]$path) {
@@ -2411,25 +2987,29 @@ function Start-Glints {
 }
 
 # ------------------------------------------------------------------ the opening: the name, the logo's intro, the landing
-# The name materializes and fades (about 5 s); the logo's intro plays in the middle (loading\intro, 30 frames a
-# second: a neon 6 coils into the ouroboros biting its tail, a sunset sun sinks into the boulder, Sisyphus comes in);
+# The name materializes and fades (about 5 s); the logo's intro plays in the middle (loading\intro, 60 frames a
+# second: a 6 rises out of the ripples of humming water, is struck seven times and flows open into the ouroboros,
+# which spins after its own tail and settles as the logo);
 # then the logo lifts a little, its disc fading into the window, the landscape comes up round it, and it drops
 # into the sea with a splash whose rings spread away; it stays there, behind the landscape, the boulder the
 # setting sun, and the launcher fades in over it. A click or a key skips to the end.
 $introDir = Join-Path $root 'loading\intro'
-$intro = @{ running = $true; frames = @(); timer = $null; sb = $null; clock = $null; shown = -1 }
+$intro = @{ running = $true; frames = @(); timer = $null; sb = $null; clock = $null; drawn = $null; shown = -1; pool = $null }
+$ahead = [hashtable]::Synchronized(@{ files = @(); ready = @(); shown = -1; stop = $true })
 $landing = @{ on = $false; t0 = 0.0; splashed = $false; behind = $false; menu = $false }
 function Finish-Opening {
     if (-not $intro.running) { return }
     $intro.running = $false; $landing.on = $false
-    if ($intro.timer) { $intro.timer.Stop() }
+    Stop-IntroFrames
     if ($intro.sb) { $intro.sb.Stop() }
     foreach ($el in $ui.Main, $ui.Splash, $ui.Backdrop, $ui.IntroWrap) { $el.BeginAnimation($opacityProp, $null) }
     $ui.Splash.Visibility = 'Collapsed'
     [Windows.Controls.Panel]::SetZIndex($ui.Backdrop.Parent, 0)
     $ui.Backdrop.Opacity = $land.dim
     $ui.IntroWrap.Opacity = 1; $ui.IntroWrap.RenderTransform.Y = 0; $ui.IntroWrap.Effect.Opacity = 0.12
-    $ui.Intro.Opacity = 0; $ui.LogoSoft.Opacity = 1
+    $ui.Intro.Opacity = 0; $ui.LogoSoft.Opacity = 1; $ui.Intro.Source = $null
+    # (Pictures the opening showed hold some 300 MB until the runtime tidies up, which nothing here makes it do.)
+    [void]$win.Dispatcher.BeginInvoke([Action]{ [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect() }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
     $ui.Land.Opacity = 1; $ui.SceneFar.RenderTransform.Y = 0
     $ui.Main.Opacity = 1; $ui.Main.IsHitTestVisible = $true
     # Setup on a first start: no setup done here, and no game folder or no picks yet.
@@ -2439,6 +3019,34 @@ function Finish-Opening {
         # The NVIDIA settings question, once (after the setup, when there is one).
         Request-NvidiaOnce
     }
+}
+# Three helpers decode the frames up to a second ahead of the one shown, from the moment the name comes in, so the
+# window's own thread only has to show them.
+function Start-IntroFrames {
+    $intro.frames = @(Get-ChildItem -LiteralPath $introDir -Filter '*.jpg' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.FullName })
+    if (-not $intro.frames.Count) { return }
+    $ahead.files = $intro.frames; $ahead.ready = New-Object object[] $intro.frames.Count; $ahead.shown = -1; $ahead.stop = $false
+    $intro.pool = [runspacefactory]::CreateRunspacePool(1, 3); $intro.pool.Open()
+    foreach ($w in 0..2) {
+        $ps = [powershell]::Create(); $ps.RunspacePool = $intro.pool
+        [void]$ps.AddScript({
+            param($ahead, $from)
+            for ($i = $from; $i -lt $ahead.files.Count -and -not $ahead.stop; $i += 3) {
+                while ($i - $ahead.shown -gt 60 -and -not $ahead.stop) { [Threading.Thread]::Sleep(4) }
+                if ($i -le $ahead.shown) { continue }
+                $b = New-Object Windows.Media.Imaging.BitmapImage
+                $b.BeginInit(); $b.CreateOptions = 'IgnoreImageCache'; $b.CacheOption = 'OnLoad'; $b.UriSource = New-Object Uri $ahead.files[$i]; $b.EndInit(); $b.Freeze()
+                $ahead.ready[$i] = $b
+            }
+        }).AddArgument($ahead).AddArgument($w)
+        [void]$ps.BeginInvoke()
+    }
+}
+function Stop-IntroFrames {
+    if ($intro.drawn) { [Windows.Media.CompositionTarget]::remove_Rendering($intro.drawn); $intro.drawn = $null }
+    if ($intro.timer) { $intro.timer.Stop() }
+    $ahead.stop = $true; $ahead.ready = @()
+    if ($intro.pool) { [void]$intro.pool.BeginClose($null, $null); $intro.pool = $null }
 }
 function Get-IntroFrame([int]$i) {
     $b = New-Object Windows.Media.Imaging.BitmapImage
@@ -2484,9 +3092,18 @@ function Start-Landing {
 }
 # The intro's frames, each at its time (a slow tick skips frames rather than slowing down); without frames, the
 # logo itself.
+function Step-Intro {
+    if (-not $intro.drawn) { return }
+    $i = [int][Math]::Floor($intro.clock.Elapsed.TotalSeconds * 60)
+    if ($i -ge $intro.frames.Count) { Stop-IntroFrames; $ui.Intro.Source = Get-IntroFrame ($intro.frames.Count - 1); Start-Landing; return }
+    if ($i -le $intro.shown) { return }
+    $b = $ahead.ready[$i]
+    for ($k = $intro.shown; $k -le $i; $k++) { $ahead.ready[$k] = $null }
+    $intro.shown = $i; $ahead.shown = $i
+    if ($b) { $ui.Intro.Source = $b }
+}
 function Start-Intro {
     if (-not $intro.running) { return }
-    $intro.frames = @(Get-ChildItem -LiteralPath $introDir -Filter '*.jpg' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.FullName })
     if (-not $intro.frames.Count) {
         $ui.Intro.Source = $logoBmp
         $ui.IntroWrap.BeginAnimation($opacityProp, (Get-Tween 0 1 500))
@@ -2499,15 +3116,14 @@ function Start-Intro {
     $ui.Intro.Source = Get-IntroFrame 0
     $intro.shown = 0
     $ui.IntroWrap.BeginAnimation($opacityProp, (Get-Tween 0 1 400))
+    # Asked for at every picture the window draws, and by a timer besides, should those come slowly.
     $intro.clock = [Diagnostics.Stopwatch]::StartNew()
+    $intro.drawn = [EventHandler]{ Step-Intro }
     $t = New-Object Windows.Threading.DispatcherTimer
-    $t.Interval = [TimeSpan]::FromMilliseconds(15)
-    $t.Add_Tick({
-        $i = [int][Math]::Floor($intro.clock.Elapsed.TotalSeconds * 30)
-        if ($i -ge $intro.frames.Count) { $this.Stop(); Start-Landing; return }
-        if ($i -ne $intro.shown) { $intro.shown = $i; $ui.Intro.Source = Get-IntroFrame $i }
-    })
+    $t.Interval = [TimeSpan]::FromMilliseconds(8)
+    $t.Add_Tick({ Step-Intro })
     $intro.timer = $t; $t.Start()
+    [Windows.Media.CompositionTarget]::add_Rendering($intro.drawn)
 }
 
 # ------------------------------------------------------------------ the ride while the game gets ready
@@ -2700,6 +3316,7 @@ function Start-Splash {
     Add-Key $ui.SplashSub 'Opacity' @(@(0, 0), @(2700, 0), @(3400, 1), @(4300, 1), @(4800, 0)) 'Linear'
     $sb.Add_Completed({ Start-Intro })
     $intro.sb = $sb
+    Start-IntroFrames
     $sb.Begin()
 }
 $win.Add_PreviewMouseLeftButtonDown({ if ($intro.running) { Finish-Opening; $_.Handled = $true } })
@@ -2829,6 +3446,7 @@ function Start-Egg {
     try { $beats = Read-EggBeats } catch { $beats = $false }
     if (-not $beats) { Set-EggSteady }
     $egg.length = $egg.first + $egg.count * $egg.period + 0.4
+    Set-EggFound
     $egg.on = $true; $egg.beatNo = -1; $egg.spinNo = 0; $egg.hopAt = -9.0; $egg.angle = 0.0; $egg.vel = 0.0
     $egg.swell = 0.0; $egg.glow = 0.0; $egg.hue = 0.0; $egg.word = ''
     $egg.player = $null; $egg.opened = $false; $egg.startAt = $egg.clock.Elapsed.TotalSeconds
@@ -2993,7 +3611,7 @@ $win.Add_Loaded({
     # The launcher shows under the opening: hidden and not clickable until it ends.
     $ui.Main.IsHitTestVisible = $false
     $g = Get-GameDir
-    $ui.TxtStatus.Text = if ($g) { "Game: $(Hide-Home $g)" } else { 'Game not set yet.' }
+    $ui.TxtStatus.Text = if (-not $g) { 'Game not set yet.' } elseif (Test-SafeStart) { $safeText } else { "Game: $(Hide-Home $g)" }
     if (-not $builds) { $ui.TxtStatus.Text = 'VIcious Cycle is not built yet (Build.cmd).'; $ui.BtnPlay.IsEnabled = $false }
     Start-Glints
     Start-Splash

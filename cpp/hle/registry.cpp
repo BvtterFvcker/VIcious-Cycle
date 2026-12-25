@@ -115,7 +115,7 @@ std::span<const vicious_hle_module> table() { return tables().modules; }
 const std::vector<std::vector<vicious_hle_interface>>& areas() { return tables().areas; }
 
 bool serves(const vicious_hle_module& m, std::string_view dll) {
-    const std::string lower = ascii_lower(dll);
+    const std::string lower = core::lower(dll);
     for (size_t i = 0; i < m.dll_count; ++i)
         if (matches(m.dlls[i], lower)) return true;
     return false;

@@ -2,6 +2,7 @@
 // (list.cpp, listcopy.cpp, listmethods.cpp).
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <chrono>
 #include <functional>
@@ -9,7 +10,9 @@
 #include <optional>
 
 #include "bridge/gpupresent.h"
+#include "bridge/gpurt.h"
 #include "bridge/gputitlelist.h"
+#include "core/smalllock.h"
 #include "gpu/draw/drawlist.h"
 #include "gpu/list/list.h"
 
@@ -46,6 +49,8 @@ struct ListPart {
 };
 
 struct List {
+    ~List() { vicious_gpu_dlssfg_thrown_away(this); }
+
     Console console;
     // Ours, after the console layout: memory handed out by
     // allocate_upload, kept until the list is reset; the host list the calls
@@ -53,7 +58,7 @@ struct List {
     std::mutex uploads_lock;
     std::vector<std::vector<uint8_t>> uploads;
     OwnedHost host;
-    std::mutex state_lock;
+    core::SmallLock state_lock;
     std::unique_ptr<draw::State> state;
     // The parts of the recording before `host`, in order, each closed: the
     // list is cut at its waits for memory values (cut).
@@ -105,8 +110,31 @@ private:
 };
 bool split_on();
 
+// Who watches the list calls (the measuring tools, the build queue), asked
+// once: a list call looks at this one word (a function's own static costs more
+// at each of the ~40,000 calls a frame).
+enum : uint8_t {
+    WATCH_KNOWN = 1,
+    WATCH_CALLS = 2,  // VICIOUS_SUBMIT_SPLIT or VICIOUS_HOST_STALL
+    WATCH_DRAWS = 4,  // VICIOUS_SUBMIT_SPLIT or VICIOUS_CARD_TIMES
+    WATCH_BUILDS = 8,  // VICIOUS_RT_BUILD_QUEUE=compute
+};
+inline std::atomic<uint8_t> LIST_WATCH{0};
+uint8_t look_who_watches();
+inline bool watched(uint8_t what) {
+    const uint8_t w = LIST_WATCH.load(std::memory_order_relaxed);
+    return ((w != 0 ? w : look_who_watches()) & what) != 0;
+}
+inline bool builds_watched() {
+#ifdef VICIOUS_DIAGNOSTICS
+    return vicious_gpu_buildq_watching() != 0;  // (its report: only while builds are open)
+#else
+    return watched(WATCH_BUILDS);
+#endif
+}
+
 // The draw state of a title list, locked while this lives, with the host
-// list it records into (`with_state`): none without a host list. Cut first
+// list it records into: none without a host list. Cut first
 // where `VICIOUS_RT_BUILD_QUEUE` needs it.
 class StateLock {
 public:
@@ -117,14 +145,19 @@ public:
     explicit operator bool() const { return host_ != nullptr && !done_; }
     const commands::HostList& host() const { return host_->view(); }
     const OwnedHost& owned() const { return *host_; }
-    draw::State& state() const { return *list_->state; }
+    draw::State& state() const {
+        list_->state->clean = false;
+        return *list_->state;
+    }
+    // The state as a new recording begins with it.
+    void begin(size_t pipeline) const { list_->state->reset(pipeline); }
 
 private:
     std::optional<SplitRec> split_;
     List* list_ = nullptr;
     const OwnedHost* host_ = nullptr;
     bool done_ = false;
-    std::unique_lock<std::mutex> lock_;
+    std::unique_lock<core::SmallLock> lock_;
 #ifdef VICIOUS_DIAGNOSTICS
     std::chrono::steady_clock::time_point started_{};
 #endif
@@ -132,7 +165,6 @@ private:
 
 // The functions of list.cpp the other files call.
 bool ours(const void* self);
-void with_state(const void* self, const std::function<void(const commands::HostList&, draw::State&)>& f);
 // The kind of title list `self` (D3D12_COMMAND_LIST_TYPE; 0 for none).
 uint32_t title_kind(const void* self);
 void count_draw();

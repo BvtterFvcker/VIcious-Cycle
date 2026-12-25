@@ -5,7 +5,7 @@
 #include <bit>
 #include <numbers>
 
-#include "shader/emit/f16native.h"
+#include "shader/emit/env.h"
 #include "shader/emit/lower.h"
 
 namespace vicious::shader::emit {
@@ -31,9 +31,10 @@ bool listed_in(const std::array<std::string_view, N>& l, std::string_view n) {
     return std::find(l.begin(), l.end(), n) != l.end();
 }
 
-bool exact_kind(std::string_view n) {
-    return std::find(f16native::EXACT_KINDS.begin(), f16native::EXACT_KINDS.end(), n) != f16native::EXACT_KINDS.end();
-}
+// Operations whose f32 result is always a half (or an infinity or a NaN) when
+// no output modifier scales it.
+constexpr std::array<std::string_view, 9> EXACT{"v_max_f16",   "v_min_f16",  "v_max3_f16",  "v_min3_f16", "v_med3_f16",
+                                                "v_trunc_f16", "v_floor_f16", "v_ceil_f16", "v_rndne_f16"};
 
 V fbits(Module& m, float v) { return m.f32(std::bit_cast<uint32_t>(v)); }
 
@@ -261,6 +262,7 @@ void Lower::write_half(const ir::Inst& in, V xv, std::optional<V> g) {
     const uint8_t reg = v.dst.a;
     bool high = (v.opsel >> 3 & 1) != 0;
     bool keep = true;
+    bool sign = false;  // the upper half filled with the result's bit 15
     if (v.has_sdwa) {
         const auto sel = v.dst_sel;
         const auto unused = v.dst_unused;
@@ -269,6 +271,7 @@ void Lower::write_half(const ir::Inst& in, V xv, std::optional<V> g) {
             high = true;
         } else if (sel == 4 || sel == 6) {
             keep = false;
+            sign = sel == 4 && unused == 1;
         } else if (sel == 5) {
             high = true;
             keep = false;
@@ -293,6 +296,9 @@ void Lower::write_half(const ir::Inst& in, V xv, std::optional<V> g) {
         const V o = s.m.bin(c, Bin::And, old, low);
         const V t = s.m.bin(c, Bin::Shl, xv, k16);
         r = s.m.bin(c, Bin::Or, o, t);
+    } else if (sign) {
+        const V t = s.m.bin(c, Bin::Shl, xv, k16);
+        r = s.m.bin(c, Bin::AShr, t, k16);
     } else {
         const V kv = s.m.i32(0xFFFF0000u);
         const V o = s.m.bin(c, Bin::And, old, kv);
@@ -314,7 +320,6 @@ void Lower::valu16_op(const ir::Inst& in, std::string_view name, std::optional<V
     const size_t c = cur;
     const Ty i32t = s.t.i32;
     const Ty f32t = s.t.f32;
-    const std::string kind(name);
     if (name == "v_cvt_f32_f16") {
         const V f = half_fsrc(in, 0);
         write_f(in, f, g);
@@ -327,8 +332,7 @@ void Lower::valu16_op(const ir::Inst& in, std::string_view name, std::optional<V
             f = s.m.bin(cur, Bin::Mul, f, k);
         }
         if (v.clamp) f = unary(7, f);
-        const bool exact = v.omod == 0 && exact_kind(name);
-        const V h = f16_narrow(f, kind.c_str(), exact);
+        const V h = f16_narrow(f, v.omod == 0 && listed_in(EXACT, name));
         write_half(in, h, g);
     };
     if (name == "v_cvt_f16_f32") {
@@ -336,6 +340,18 @@ void Lower::valu16_op(const ir::Inst& in, std::string_view name, std::optional<V
         return;
     }
     if (listed_in(FLOAT2, name)) {
+        // (a product with a sign changed may give a NaN of the other sign)
+        const bool product = name == "v_mul_f16";
+        if (f16_card() && v.omod == 0 && !v.clamp && mode16 != uint8_t(3) && !(product && (v.neg & 3) != 0) &&
+            (product || name == "v_add_f16" || name == "v_sub_f16" || name == "v_subrev_f16")) {
+            const V a = half_src(in, 0);
+            const V b = half_src(in, 1);
+            const bool turned = name == "v_subrev_f16";
+            const Bin op = product ? Bin::Mul : name == "v_add_f16" ? Bin::Add : Bin::Sub;
+            const auto two = [&](uint8_t m) { return uint8_t(turned ? (m >> 1 & 1) | (m & 1) << 1 : m & 3); };
+            write_half(in, f16_card_op(op, turned ? b : a, turned ? a : b, two(v.abs), two(v.neg)), g);
+            return;
+        }
         const V a = half_fsrc(in, 0);
         const V b = half_fsrc(in, 1);
         V r;
@@ -349,6 +365,26 @@ void Lower::valu16_op(const ir::Inst& in, std::string_view name, std::optional<V
         return;
     }
     if (listed_in(FLOAT3, name)) {
+        // The card's own multiply-add of halves rounds once, as the console's.
+        if ((name == "v_fma_f16" || name == "v_fmac_f16") && f16_card() && v.omod == 0 && !v.clamp &&
+            mode16 != uint8_t(3)) {
+            const bool into = name == "v_fmac_f16";
+            const V a = half_src(in, 0), b = half_src(in, 1);
+            V third;
+            if (into) {
+                if (!is_vector(v.dst)) throw Refused{"an accumulator"};
+                const auto av = read_of(in, ir::V(v.dst.a));
+                if (!av) throw Refused{"an accumulator"};
+                third = i32_of(*av);
+                if ((v.opsel >> 3 & 1) != 0) third = s.m.bin(c, Bin::LShr, third, s.m.i32(16));
+                third = s.m.bin(c, Bin::And, third, s.m.i32(0xFFFF));
+            } else {
+                third = half_src(in, 2);
+            }
+            const uint8_t which = into ? 3 : 7;
+            write_half(in, f16_card_fma({a, b, third}, uint8_t(v.abs & which), uint8_t(v.neg & which)), g);
+            return;
+        }
         const V a = half_fsrc(in, 0);
         const V b = half_fsrc(in, 1);
         V acc;
@@ -578,7 +614,19 @@ void Lower::packed16(const ir::Inst& in, std::string_view op, std::optional<V> g
     const size_t c = cur;
     const Ty f32t = s.t.f32;
     std::vector<V> halves_;
+    const bool card = is_float && (op == "add_f16" || op == "mul_f16") && f16_card() && !v.clamp && mode16 != uint8_t(3) &&
+                      !(op == "mul_f16" && ((v.neg | v.neg_hi) & 3) != 0);
     for (const bool high : {false, true}) {
+        if (card) {
+            const V a = packed_src(in, 0, high, true), b = packed_src(in, 1, high, true);
+            halves_.push_back(f16_card_op(op == "add_f16" ? Bin::Add : Bin::Mul, a, b, 0, high ? v.neg_hi : v.neg));
+            continue;
+        }
+        if (op == "fma_f16" && f16_card() && !v.clamp && mode16 != uint8_t(3)) {
+            const V a = packed_src(in, 0, high, true), b = packed_src(in, 1, high, true), third = packed_src(in, 2, high, true);
+            halves_.push_back(f16_card_fma({a, b, third}, 0, uint8_t((high ? v.neg_hi : v.neg) & 7)));
+            continue;
+        }
         std::vector<V> xs;
         for (size_t k = 0; k < n; ++k) {
             const V h = packed_src(in, k, high, is_float);
@@ -603,9 +651,7 @@ void Lower::packed16(const ir::Inst& in, std::string_view op, std::optional<V> g
             else if (op == "max_f16") f = max_min(true, xs[0], xs[1]);
             else f = fmad(xs[0], xs[1], xs[2]);
             if (v.clamp) f = unary(7, f);
-            const std::string kind = "v_pk_" + std::string(op);
-            const bool exact = exact_kind(kind);
-            r = f16_narrow(f, kind.c_str(), exact);
+            r = f16_narrow(f, op == "min_f16" || op == "max_f16");
         } else {
             const V k16 = s.m.i32(16);
             auto sext = [&](V t0) {

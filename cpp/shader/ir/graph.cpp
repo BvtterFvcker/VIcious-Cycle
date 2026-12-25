@@ -810,8 +810,8 @@ std::optional<Program> without_skips(const Program& p, bool deep, bool gone) {
                 if (q != b && !inside[q]) return false;
         }
         // Hydrogen phase 8.7i: kept where a wave with no lane would walk into
-        // a loop it never leaves (VICIOUS_EMPTY_WAVE_LOOPS, on unless 0).
-        if (empty_wave_loops_kept() && walks_into_endless_loop(p, b, target, first, inside)) return false;
+        // a loop it never leaves.
+        if (walks_into_endless_loop(p, b, target, first, inside)) return false;
         // the join sees no scalar the region changed
         const Block& join = p.blocks[target];
         for (const auto& phi : join.phis) {
@@ -851,16 +851,15 @@ std::vector<std::optional<Way>> ways(const Program& p) {
     for (size_t b = 0; b < n; ++b)
         for (size_t l = 0; l < all.size(); ++l)
             if (all[l].second[b] && (inner[b] == kMax || size[l] < size[inner[b]])) inner[b] = l;
-    constexpr size_t kNever = kMax;
     std::vector<std::optional<Way>> out(n);
     for (size_t l = 0; l < all.size(); ++l) {
         const size_t header = all[l].first;
         const std::vector<bool>& body = all[l].second;
         // blocks to the nearest block outside the loop, along edges that go on
-        std::vector<size_t> far(n, kNever);
+        std::vector<size_t> far(n, kMax);
         auto step = [&](size_t from, size_t to) -> size_t {
             if (!body[to]) return 0;
-            if (index[to] <= index[from]) return kNever;
+            if (index[to] <= index[from]) return kMax;
             return far[to];
         };
         for (auto it = order.rbegin(); it != order.rend(); ++it) {
@@ -868,12 +867,12 @@ std::vector<std::optional<Way>> ways(const Program& p) {
             if (!body[b]) continue;
             Successors s = p.blocks[b].exit.successors();
             if (s.size() == 0) {
-                far[b] = kNever;
+                far[b] = kMax;
                 continue;
             }
-            size_t nearest = kNever;
+            size_t nearest = kMax;
             for (size_t t : s) nearest = std::min(nearest, step(b, t));
-            far[b] = nearest == kNever ? kNever : nearest + 1;
+            far[b] = nearest == kMax ? kMax : nearest + 1;
         }
         for (size_t b = 0; b < n; ++b) {
             if (inner[b] != l) continue;
@@ -892,9 +891,9 @@ std::vector<std::optional<Way>> ways(const Program& p) {
                 own = not_taken, d_own = f, other = taken, d_other = t;
             }
             if (masked) {
-                if (d_own != kNever)
+                if (d_own != kMax)
                     out[b] = Way{own, header, false};
-                else if (d_other != kNever)
+                else if (d_other != kMax)
                     out[b] = Way{other, header, true};
                 else
                     out[b] = std::nullopt;

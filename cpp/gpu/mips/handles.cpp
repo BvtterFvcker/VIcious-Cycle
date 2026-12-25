@@ -54,17 +54,21 @@
 // it is the buffer (until every byte has landed) and each storage request
 // that names memory in it, from the request's enqueue, where its destination
 // is asked (`destination`, a Hold), to its end (`landed`, or the request
-// dropped unrun). It is freed with the last of them, so a request still to
-// start or still writing never writes memory that is gone; and while a
+// dropped unrun). Its block goes back to the pool of blocks with the last of
+// them, so a request still to start or still writing never writes memory that
+// is gone or another read's; and while a
 // request holds it no other buffer is made at its address, so a request's
 // end names its own buffer.
 #include "gpu/mips/table.h"
 
 #include <algorithm>
+#include <bit>
 #include <format>
+#include <iterator>
 
 #include "bridge/gpumem.h"
 #include "gpu/descriptor/descriptor.h"
+#include "gpu/share.h"
 
 namespace vicious::gpu::mips {
 
@@ -108,8 +112,7 @@ void open_change(Store& store, Record& r, uint32_t first, std::pair<uint32_t, ui
     } else if (shape) {
         hosted = for_handle(*shape);
     }
-    // `VICIOUS_TEX_MAKE=ahead`: its texture made by the worker from now (off:
-    // nothing). The worker holds it weakly.
+    // Its texture made by the worker from now, which holds it weakly.
     if (!was_found && hosted) vicious_gpu_texmake_ahead(new std::weak_ptr<const MipTexture>(hosted));
     if (!shape) {
         premise(PLACE, [&] {
@@ -140,6 +143,86 @@ uint32_t levels_of(const Record& r) {
     return s ? s->layout.l().desc.mips : 0;
 }
 
+// A handle whose shown texture lacks pieces
+// (a growth whose read failed, a first upload that lacked some) is mended
+// rather than its gaps copied on into every later texture of it:
+// - a 2D handle: the next read that holds the whole layout of a change
+//   (in place, not shifted, from its start) is detiled for every level from
+//   the change's first, not only those it brings, while the shown texture
+//   lacks pieces, is coarser than the levels the change brings, or an earlier
+//   change is still on its way; the change takes those levels as its own
+//   once every piece of them is in, so nothing is copied from the old one;
+// - a volume: its growth brings every level in the same cases, its read
+//   holding them all.
+// The first mend is said, then every 256th.
+std::atomic<uint64_t> g_mended{0};
+
+void say_mended(uint64_t handle, std::string_view how) {
+    const uint64_t n = g_mended.fetch_add(1, RELAXED) + 1;
+    if (n == 1 || n % 256 == 0)
+        logf(Level::Info, TARGET, "mips: handle {:#x}'s missing pieces mended ({}); {} so far",
+             handle, how, n);
+}
+
+// A change that would show a texture with pieces missing where a whole one is
+// shown now, or one the card had no memory for (`unmade`) where any other is:
+// the one shown stays, and the next read of the handle that holds its layout
+// brings every level (above). The first is said, then every 256th.
+std::atomic<uint64_t> g_stayed{0};
+
+bool stays_shown(uint64_t handle, const Record& r, bool whole, bool unmade) {
+    if (whole || !r.shown) return false;
+    if (!r.shown_whole && (!unmade || r.shown->hosted->hosted->unmade())) return false;
+    const uint64_t n = g_stayed.fetch_add(1, RELAXED) + 1;
+    if (n == 1 || n % 256 == 0)
+        logf(Level::Info, TARGET, "mips: handle {:#x} keeps showing the texture it has, the new one {}; {} so far", handle,
+             unmade ? "has no card memory" : "lacks pieces", n);
+    return true;
+}
+
+// Whether the shown texture of `r` needs the levels past `to` brought again:
+// it lacks pieces, its first level is coarser than `to`, or a change other
+// than `id` is still before it.
+bool shown_needs_more(const Record& r, uint32_t to, std::optional<uint64_t> id) {
+    if (!r.shown_whole || !r.shown || r.shown->first > to) return true;
+    if (id) return !r.changes.empty() && r.changes.front().id != *id;
+    for (const Change& c : r.changes)
+        if (c.first > to) return true;
+    return false;
+}
+
+// The levels a growth of `r` from `before` to `first` brings: those it did
+// not hold, or, a volume whose shown texture needs more,
+// every level from `first` on.
+std::pair<uint32_t, uint32_t> growth_brings(const Record& r, uint32_t first, uint32_t before) {
+    if (first < before) {
+        const TexShape* s = resource::texevents_handle_shape(r.key.data(), 0);
+        if (s && s->layout.l().desc.dimension == 2 && shown_needs_more(r, before, std::nullopt))
+            return {first, std::max(levels_of(r), first)};
+    }
+    return {first, std::max(before, first)};
+}
+
+// Whether `read_brings` may differ from the levels `c` brings.
+bool may_bring_more(const Record& r, const Change& c, uint64_t offset, size_t len) {
+    if (!c.shape || c.found) return false;
+    return offset == 0 && uint64_t(len) >= c.shape->layout.l().size && r.range.kind == Kind::InPlace &&
+           !r.range.shifted;
+}
+
+// The levels a landed read of change `c` of `r` is detiled for: those the
+// change brings, or every level from its first when the read holds the whole
+// 2D layout and the shown texture needs more.
+std::pair<uint32_t, uint32_t> read_brings(const Record& r, const Change& c, uint64_t offset, size_t len) {
+    if (!c.shape || c.found) return c.brings;
+    const vicious_tex_layout_t& layout = c.shape->layout.l();
+    if (offset == 0 && uint64_t(len) >= layout.size && r.range.kind == Kind::InPlace && !r.range.shifted &&
+        c.brings.first < c.brings.second && c.brings.second < layout.desc.mips && layout.desc.dimension == 1 &&
+        shown_needs_more(r, c.brings.second, c.id))
+        return {c.first, layout.desc.mips};
+    return c.brings;
+}
+
 // Adds [from, to) to `landed` (a buffer's pieces landed: disjoint ranges,
 // start to end), joined with those it meets or touches: the bytes it adds to
 // those covered, and whether it meets bytes already landed.
@@ -168,8 +251,9 @@ std::pair<size_t, bool> cover(std::map<size_t, size_t>& landed, size_t from, siz
 // the card from the texture the handle shows into its own, which the handle
 // shows from now on, and the drain makes the slots showing the handle again
 // after those copies. Its texture enters the store if it holds every piece
-// of its levels; the texture shown before is let go. A change found in the
-// store shows its texture with no copy.
+// of its levels; the texture shown before is let go. One that lacks pieces
+// does not take a whole one's place (stays_shown). A change found in the store
+// shows its texture with no copy.
 void complete(Store& store, uint64_t handle, Record& r, Change c) {
     if (!c.shape || !c.hosted) return;
     const TexShape* shape = c.shape;
@@ -209,7 +293,8 @@ void complete(Store& store, uint64_t handle, Record& r, Change c) {
     // The levels it holds already, with nothing brought: no change.
     if (c.brings.first == c.brings.second && r.shown && r.shown->first == c.first) return;
     // Whether it will hold every piece of its levels, and their hashes.
-    bool whole = missing == 0;
+    const bool unmade = hosted->hosted->unmade();
+    bool whole = missing == 0 && !unmade;
     Hashes hashes = std::move(c.hashes);
     std::vector<QueuedOp> ops;
     std::vector<uint32_t> kept;
@@ -270,10 +355,11 @@ void complete(Store& store, uint64_t handle, Record& r, Change c) {
             });
         }
     }
+    if (stays_shown(handle, r, whole, unmade)) return;
     exchange(handle, r, c.first, shape, hosted, std::move(ops));
     HashesRef kept_hashes = kept_check() ? std::make_shared<const Hashes>(std::move(hashes)) : nullptr;
     std::optional<Name> indexed;
-    if (c.name && whole && store.enter(*c.name, r.key, hosted, kept_hashes, r.range.slot)) indexed = *c.name;
+    if (c.name && whole && store.enter(*c.name, r.key, hosted, kept_hashes)) indexed = *c.name;
     if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted);
     r.shown = Shown{c.first, shape, hosted};
     r.shown_name = indexed;
@@ -285,6 +371,53 @@ void complete(Store& store, uint64_t handle, Record& r, Change c) {
 
 std::mutex& mips_lock() { return g_lock; }
 
+// The title's callers waiting for the table's lock now.
+static std::atomic<uint32_t> g_first_waits{0};
+static uint64_t ticks_of_us(uint64_t us) {
+    static const uint64_t each = [] {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        return uint64_t(f.QuadPart);
+    }();
+    return us * each / 1'000'000;
+}
+static uint64_t ticks_now() {
+    LARGE_INTEGER t{};
+    QueryPerformanceCounter(&t);
+    return uint64_t(t.QuadPart);
+}
+
+std::unique_lock<std::mutex> lock_mips_first() {
+    std::unique_lock g(mips_lock(), std::try_to_lock);
+    if (g.owns_lock()) return g;
+    // A sleep costs a trip through the scheduler with every core busy, a hold
+    // is a few microseconds.
+    g_first_waits.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t until = ticks_now() + ticks_of_us(150);
+    while (!g.try_lock()) {
+        if (ticks_now() >= until) {
+            g.lock();
+            break;
+        }
+        for (int i = 0; i < 8; i++) YieldProcessor();
+    }
+    g_first_waits.fetch_sub(1, std::memory_order_relaxed);
+    return g;
+}
+
+std::unique_lock<std::mutex> lock_mips_behind() {
+    std::unique_lock g(mips_lock(), std::defer_lock);
+    const uint64_t until = ticks_now() + ticks_of_us(100);
+    for (;;) {
+        if (g_first_waits.load(std::memory_order_relaxed) == 0 && g.try_lock()) return g;
+        if (ticks_now() >= until) break;
+        for (int i = 0; i < 32; i++) YieldProcessor();
+    }
+    // (The others get on meanwhile.)
+    g.lock();
+    return g;
+}
+
 Mips& mips_table() {
     if (!g_table) g_table = new Mips();
     return *g_table;
@@ -294,6 +427,27 @@ Mips& mips_table() {
 Mips* mips_made() { return g_table; }
 
 std::atomic<uint64_t> g_buffers{0};
+
+Told g_told;
+
+std::optional<Told::Word> told(uint64_t handle, size_t& why) {
+    const auto p = parts(handle);
+    if (!p || p->second == 0) {
+        why = UNKNOWN;
+        return std::nullopt;
+    }
+    const Told::Word w = g_told.of(p->first);
+    if (!w.lives() || w.generation() != p->second) {
+        why = STALE;
+        return std::nullopt;
+    }
+    return w;
+}
+
+Buffers& buffers() {
+    static auto* const b = new Buffers;
+    return *b;
+}
 
 std::mutex& ops_lock() { return g_ops_lock; }
 
@@ -384,6 +538,7 @@ uint64_t insert(Mips& m, Record rec) {
     }
     Slot& slot = m.slots[index];
     slot.record.emplace(std::move(rec));
+    g_told.made(index, slot.generation, slot.record->loaded != nullptr);
     return handle_of(index, slot.generation);
 }
 
@@ -396,7 +551,9 @@ void free_handle(Mips& m, uint64_t handle) {
     const uint32_t index = p->first;
     if (index >= m.slots.size()) return;
     Slot& slot = m.slots[index];
+    if (t_after_lock && slot.record) t_after_lock->records.push_back(std::move(*slot.record));
     slot.record.reset();
+    g_told.gone(index);
     slot.generation = std::max<uint16_t>(uint16_t(slot.generation + 1), 1);
     m.free.push_back(index);
     resource::texevents_handle_released(handle);
@@ -466,7 +623,9 @@ void set_levels(uint64_t handle, uint32_t first) {
         if (!r) return premise(why, [&] { return std::format("set_levels({:#x}, {})", handle, first); });
         const uint32_t before = r->target;
         add(first < before ? GROWN : SHRUNK, 1);
-        open_change(m.store, *r, first, {first, std::max(before, first)});
+        const std::pair<uint32_t, uint32_t> brings = growth_brings(*r, first, before);
+        if (brings.second > std::max(before, first)) say_mended(handle, "a volume's growth brings every level");
+        open_change(m.store, *r, first, brings);
     });
 }
 
@@ -483,38 +642,137 @@ bool wants_reads(uint64_t handle) {
 void not_read(uint64_t len) {
     add(READS_SAVED, 1);
     add(READ_BYTES_SAVED, len);
-    cap_add(C_READS_SAVED, 1);
-    cap_add(C_READ_BYTES_SAVED, len);
 }
 
-// VICIOUS_RELEASE_AFTER_LOCKS (on unless `0`): a read's buffer is made, and
-// zeroed, before the mips' lock is taken, not under it, so that zeroing
-// megabytes holds up no other thread.
-static bool buffer_before_lock() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_RELEASE_AFTER_LOCKS") != "0";
-        logf(Level::Info, TARGET,
-             "mips: a read's buffer is made before the mips' lock, not under it (VICIOUS_RELEASE_AFTER_LOCKS) on={}",
-             v);
-        return v;
-    }();
-    return on;
+thread_local AfterLock* t_after_lock = nullptr;
+
+void AfterLock::drop() {
+    auto held = std::make_shared<std::pair<std::vector<MipTextureRef>, std::vector<Record>>>(std::move(textures),
+                                                                                             std::move(records));
+    textures.clear();
+    records.clear();
+    share_leave([held] {
+        held->first.clear();
+        held->second.clear();
+    });
 }
 
+// ---- the blocks reads go into ----
+//
+// While textures stream in, reads bring tens of megabytes a frame. A new block
+// of that size has every page faulted in and zeroed by the system as its bytes
+// land, so a block whose read is done is kept and taken again by the next read
+// of its size, the one given back last first. At most BLOCKS_MOST idle bytes
+// are kept, each block for BLOCK_IDLE_MS at most and none while the PC is
+// short of memory. No block is made or freed under the pool's lock, and no
+// other lock is taken under it.
+
+namespace {
+
+constexpr uint64_t BLOCKS_MOST = 128ull << 20;
+constexpr uint64_t BLOCK_IDLE_MS = 5'000;
+// Blocks of other sizes are made and freed as they come: the C++ heap has the
+// small ones' pages at hand, and a larger one would be most of what is kept.
+constexpr size_t BLOCK_LEAST = 64 << 10, BLOCK_LARGEST = 32 << 20;
+
+struct IdleBlock {
+    std::unique_ptr<uint8_t[]> at;
+    uint64_t since_ms = 0;
+};
+struct Blocks {
+    std::mutex lock;
+    // By size, the one idle longest first.
+    std::map<size_t, std::vector<IdleBlock>> idle;
+    std::atomic<uint64_t> bytes{0};
+};
+// (Never ended: storage workers give blocks back until the process does.)
+Blocks& blocks() {
+    static auto* const b = new Blocks;
+    return *b;
+}
+
+// The size of the block a read of `len` bytes gets: rounded up to a quarter of
+// its power of two, so that reads of nearly the same size share blocks.
+size_t block_bytes(size_t len) {
+    const size_t step = std::max<size_t>(std::bit_floor(len) / 4, 4096);
+    return (len + step - 1) / step * step;
+}
+bool block_kept(size_t size) { return size >= BLOCK_LEAST && size <= BLOCK_LARGEST; }
+
+}  // namespace
+
+Memory::Memory(size_t bytes) : len(bytes) {
+    const size_t size = block_bytes(bytes);
+    if (block_kept(size)) {
+        Blocks& b = blocks();
+        const auto g = lock_soon(b.lock);
+        if (const auto it = b.idle.find(size); it != b.idle.end() && !it->second.empty()) {
+            at = std::move(it->second.back().at);
+            it->second.pop_back();
+            b.bytes.fetch_sub(size, RELAXED);
+        }
+    }
+    if (at) return;
+    add(BLOCKS_MADE, 1);
+    at = std::make_unique_for_overwrite<uint8_t[]>(size);
+}
+
+Memory::~Memory() {
+    const size_t size = block_bytes(len);
+    if (!block_kept(size)) return;
+    Blocks& b = blocks();
+    const uint64_t now = GetTickCount64();
+    const auto g = lock_soon(b.lock);
+    if (b.bytes.load(RELAXED) + size > BLOCKS_MOST) return;  // (freed after the lock, a member of this)
+    try {
+        b.idle[size].push_back(IdleBlock{std::move(at), now});
+        b.bytes.fetch_add(size, RELAXED);
+    } catch (const std::bad_alloc&) {
+        // (No memory to note it: freed.)
+    }
+}
+
+uint64_t blocks_idle() { return blocks().bytes.load(RELAXED); }
+
+void blocks_trim() {
+    Blocks& b = blocks();
+    if (b.bytes.load(RELAXED) == 0) return;
+    const uint64_t now = GetTickCount64();
+    const bool all = vicious_gpu_ram_short() != 0;
+    std::vector<IdleBlock> gone;
+    {
+        std::lock_guard g(b.lock);
+        for (auto& [size, idle] : b.idle) {
+            const auto stay = all ? idle.end() : std::find_if(idle.begin(), idle.end(), [&](const IdleBlock& i) {
+                return i.since_ms + BLOCK_IDLE_MS > now;
+            });
+            const auto n = size_t(stay - idle.begin());
+            if (n == 0) continue;
+            std::move(idle.begin(), stay, std::back_inserter(gone));
+            idle.erase(idle.begin(), stay);
+            b.bytes.fetch_sub(uint64_t(n) * size, RELAXED);
+        }
+    }
+    if (gone.empty()) return;
+    share_leave([held = std::make_shared<std::vector<IdleBlock>>(std::move(gone))] { held->clear(); });
+}
+
+// The buffer is made before the mips' lock is taken and put in under the
+// buffers' own, so that the memory's making holds up no other thread. Its
+// bytes are not zeroed: they are looked at only once every one of them landed,
+// and a buffer with a failed read never is (`landed`). The title's render
+// thread asks for these, hundreds of megabytes' worth in the frames that bring
+// many textures.
 uint8_t* read_into(uint64_t handle, uint64_t offset, uint64_t len) {
     // (A pointer that is not null and names no byte, as a dangling one.)
     if (len == 0) return reinterpret_cast<uint8_t*>(uintptr_t(1));
     add(READS, 1);
     add(READ_BYTES, len);
-    std::shared_ptr<Memory> before;
-    if (buffer_before_lock()) {
-        before = std::make_shared<Memory>();
-        before->len = size_t(len);
-        before->at = std::make_unique<uint8_t[]>(size_t(len));
-    }
-    return with_mips([&](Mips& m) {
-        std::unique_ptr<Check> check;
-        std::optional<uint64_t> change;
+    auto memory = std::make_shared<Memory>(size_t(len));
+    std::unique_ptr<Check> check;
+    std::optional<uint64_t> change;
+    std::optional<Buffer::Plan> plan;
+    with_mips([&](Mips& m) {
         size_t why = 0;
         Record* r = mip_record(m, handle, why);
         if (!r) {
@@ -551,30 +809,33 @@ uint8_t* read_into(uint64_t handle, uint64_t offset, uint64_t len) {
                 }
             } else if (c) {
                 c->open += 1;
+                g_told.reads(parts(handle)->first, 1);
                 change = c->id;
+                if (c->shape && c->hosted && !may_bring_more(*r, *c, offset, size_t(len)))
+                    plan = Buffer::Plan{c->shape,          c->hosted,         c->brings, r->range.kind,
+                                        r->range.cpu_read, r->range.shifted, c->first,  r->key};
             } else {
                 premise(NO_CHANGE, [&] {
                     return std::format("read_into({:#x}, {:#x}, {:#x}) with no change open", handle, offset, len);
                 });
             }
         }
-        std::shared_ptr<Memory> memory = std::move(before);
-        if (!memory) {
-            memory = std::make_shared<Memory>();
-            memory->len = size_t(len);
-            memory->at = std::make_unique<uint8_t[]>(size_t(len));
-        }
-        uint8_t* at = memory->at.get();
-        Buffer b;
-        b.handle = handle;
-        b.change = change;
-        b.offset = offset;
-        b.memory = std::move(memory);
-        b.check = std::move(check);
-        m.buffers.insert_or_assign(uintptr_t(at), std::move(b));
-        g_buffers.fetch_add(1, RELAXED);
-        return at;
     });
+    uint8_t* const at = memory->at.get();
+    Buffer b;
+    b.handle = handle;
+    b.change = change;
+    b.offset = offset;
+    b.memory = std::move(memory);
+    b.check = std::move(check);
+    b.plan = std::move(plan);
+    // (The caller asks for the read once it has `at`: no byte of it lands
+    // before the buffer is in.)
+    Buffers& all = buffers();
+    const auto g = lock_soon(all.lock);
+    all.by_address.insert_or_assign(uintptr_t(at), std::move(b));
+    g_buffers.fetch_add(1, RELAXED);
+    return at;
 }
 
 void issued(uint64_t handle) {
@@ -591,18 +852,14 @@ void issued(uint64_t handle) {
 }
 
 bool reads_pending(uint64_t handle) {
-    return with_mips([&](Mips& m) {
-        size_t why = 0;
-        Record* r = mip_record(m, handle, why);
-        if (!r) {
-            premise(why, [&] { return std::format("reads_pending({:#x})", handle); });
-            return false;
-        }
-        return std::any_of(r->changes.begin(), r->changes.end(), [](const Change& c) { return c.open > 0; });
-    });
+    size_t why = 0;
+    const std::optional<Told::Word> w = told(handle, why);
+    if (w && !w->loaded()) return w->reads() > 0;
+    premise(w ? OTHER_KIND : why, [&] { return std::format("reads_pending({:#x})", handle); });
+    return false;
 }
 
-void release(uint64_t handle) {
+static void release_now(uint64_t handle) {
     with_mips([&](Mips& m) {
         size_t why = 0;
         Record* r = mip_record(m, handle, why);
@@ -616,7 +873,58 @@ void release(uint64_t handle) {
         add(RELEASED, 1);
         let_go(m.store, *r);
         free_handle(m, handle);
-    });
+    }, true);
+}
+
+// The handles the title released and a helper has not let go yet. A handle's
+// slot is given out again only once it is let go, at another generation.
+struct LettingGo {
+    std::mutex lock;
+    std::vector<uint64_t> handles;
+    // A helper is at it.
+    bool running = false;
+};
+static LettingGo& letting_go() {
+    static auto* const l = new LettingGo;
+    return *l;
+}
+
+static void let_go_all() {
+    LettingGo& l = letting_go();
+    std::vector<uint64_t> now;
+    for (;;) {
+        now.clear();
+        {
+            std::lock_guard g(l.lock);
+            now.swap(l.handles);
+            if (now.empty()) {
+                l.running = false;
+                return;
+            }
+        }
+        for (const uint64_t handle : now) {
+            try {
+                release_now(handle);
+            } catch (const std::exception& e) {
+                logf(Level::Error, TARGET, "mips: handle {:#x} not let go: {}", handle, e.what());
+            }
+        }
+    }
+}
+
+// A helper lets the handle go (its
+// texture back to the store, its views ended, its registry entry removed).
+// The title's render thread releases hundreds in the frames that bring many
+// textures, and nothing it does next needs them gone.
+void release(uint64_t handle) {
+    LettingGo& l = letting_go();
+    bool start;
+    {
+        std::lock_guard g(l.lock);
+        l.handles.push_back(handle);
+        start = !std::exchange(l.running, true);
+    }
+    if (start) share_leave(let_go_all);
 }
 
 std::optional<CpuImage> cpu_image(uint64_t handle) {
@@ -633,10 +941,12 @@ std::optional<CpuImage> cpu_image(uint64_t handle) {
 
 // ---- views ----
 
-void view_of(const uint32_t* resource, const uint32_t* desc, uint64_t slot, bool via_device) {
+void view_of(const uint32_t* resource, const uint32_t* desc, uint64_t slot) {
     VICIOUS_GPU_ZONE_FINE("mips: a view of a handle");
+#ifdef VICIOUS_DIAGNOSTICS
+    // Diagnostics: the premises of a view.
     const uint64_t handle = uint64_t(desc[10]) | uint64_t(desc[11]) << 32;
-    add(via_device ? VIEWS_DEVICE : VIEWS, 1);
+    add(VIEWS_DEVICE, 1);
     const uint32_t first = resource::resource_first_mip(desc, 16);
     with_mips([&](Mips& m) {
         size_t why = 0;
@@ -666,6 +976,7 @@ void view_of(const uint32_t* resource, const uint32_t* desc, uint64_t slot, bool
             });
         }
     });
+#endif
     if (slot != 0) descriptor::descriptor_write_mip_view(slot, descriptor::View::placed(false, resource, desc));
 }
 
@@ -678,12 +989,15 @@ Into destination(size_t at, size_t len, std::optional<Hold>& hold) {
     }
     if (g_buffers.load(RELAXED) == 0) return Into::Title;
     const size_t end = at + len < at ? SIZE_MAX : at + len;
-    const std::optional<Into> found = with_mips([&](Mips& m) -> std::optional<Into> {
+    Buffers& all = buffers();
+    const std::optional<Into> found = [&]() -> std::optional<Into> {
+        const auto g = lock_soon(all.lock);
+        auto& in = all.by_address;
         // The buffer at or before `at` that reaches past it, and one that
         // starts inside (at, end).
         const Buffer* before = nullptr;
         uintptr_t before_at = 0;
-        if (auto it = m.buffers.upper_bound(at); it != m.buffers.begin()) {
+        if (auto it = in.upper_bound(at); it != in.begin()) {
             --it;
             if (it->first + it->second.memory->len > at) {
                 before = &it->second;
@@ -691,15 +1005,15 @@ Into destination(size_t at, size_t len, std::optional<Hold>& hold) {
             }
         }
         // (The first entry in [at, end), if it starts after `at`.)
-        const auto next = m.buffers.lower_bound(at);
-        const bool after = next != m.buffers.end() && next->first < end && next->first > at;
+        const auto next = in.lower_bound(at);
+        const bool after = next != in.end() && next->first < end && next->first > at;
         if (before && !after && end <= before_at + before->memory->len) {
             hold = Hold{before->memory, at - before_at, len};
             return Into::Buffer;
         }
         if (!before && !after) return Into::Title;
         return std::nullopt;
-    });
+    }();
     if (found) return *found;
     premise(OUTSIDE, [&] { return std::format("a read into {:#x}+{:#x} runs past a mip handle's buffer", at, len); });
     return Into::Refused;
@@ -724,14 +1038,16 @@ void landed(Hold hold, bool ok) {
     };
     std::optional<Buffer> b;
     Work work;
-    const bool complete_now = with_mips([&](Mips& m) -> bool {
+    const bool whole = [&]() -> bool {
+        Buffers& all = buffers();
+        const auto g = lock_soon(all.lock);
         // The hold keeps the memory, so no other buffer starts at its
         // address: the entry there, if any, is the hold's buffer. None: every
         // byte of it had landed before, all this request's among them.
         const uintptr_t start = uintptr_t(hold.memory->at.get());
         const size_t from = hold.from, len = hold.len;
-        auto it = m.buffers.find(start);
-        if (it == m.buffers.end()) {
+        auto it = all.by_address.find(start);
+        if (it == all.by_address.end()) {
             premise(OUTSIDE, [&] {
                 return std::format(
                     "a request of {:#x} bytes at {:#x} of a buffer at {:#x} landed after all its bytes had", len, from,
@@ -765,8 +1081,25 @@ void landed(Hold hold, bool ok) {
         }
         if (in.covered < size) return false;
         b.emplace(std::move(in));
-        m.buffers.erase(it);
+        all.by_address.erase(it);
         g_buffers.fetch_sub(1, RELAXED);
+        return true;
+    }();
+    if (!whole) return;
+    const auto planned = [&]() -> bool {
+        if (b->failed || b->check || !b->change || !b->plan) return false;
+        Buffer::Plan& p = *b->plan;
+        work.id = *b->change;
+        work.shape = p.shape;
+        work.hosted = std::move(p.hosted);
+        work.brings = p.brings;
+        work.cpu = p.cpu;
+        work.kind = p.kind;
+        work.shifted = p.shifted;
+        if (p.shifted && p.first > 0) work.image.emplace(shifted_layout(p.key, p.first), p.first);
+        return true;
+    };
+    const bool complete_now = planned() || with_mips([&](Mips& m) -> bool {
         const uint64_t handle = b->handle;
         if (b->failed) {
             premise(UNLANDED, [&] {
@@ -801,7 +1134,7 @@ void landed(Hold hold, bool ok) {
             work.id = id;
             work.shape = c->shape;
             work.hosted = c->hosted;
-            work.brings = c->brings;
+            work.brings = read_brings(*r, *c, b->offset, b->memory->len);
             work.cpu = r->range.cpu_read;
             work.kind = r->range.kind;
             work.shifted = r->range.shifted;
@@ -812,8 +1145,9 @@ void landed(Hold hold, bool ok) {
         c->open -= 1;
         b.reset();
         advance(m.store, handle, *r);
+        g_told.reads(parts(handle)->first, -1);
         return false;
-    });
+    }, true);
     if (!complete_now || !b) return;
     const uint64_t handle = b->handle;
     auto shifted_image = [&](std::optional<std::pair<std::optional<MipLayout>, uint32_t>>& image)
@@ -878,10 +1212,24 @@ void landed(Hold hold, bool ok) {
         auto c = std::find_if(r->changes.begin(), r->changes.end(), [&](const Change& x) { return x.id == work.id; });
         if (c == r->changes.end()) return;
         c->done.insert(d.done.begin(), d.done.end());
+        // The levels the whole read held become the
+        // change's once every piece of them is in.
+        if (work.brings.second > c->brings.second) {
+            const vicious_tex_layout_t& l = work.shape->layout.l();
+            const uint32_t slices = l.desc.dimension == 2 ? 1 : l.slices;
+            bool all = true;
+            for (uint32_t level = work.brings.first; all && level < work.brings.second; level++)
+                for (uint32_t slice = 0; all && slice < slices; slice++) all = c->done.contains({level, slice});
+            if (all) {
+                c->brings = work.brings;
+                say_mended(handle, "a whole read's levels taken");
+            }
+        }
         for (const auto& [piece, hash] : d.hashes) c->hashes[piece] = PieceHash{hash, work.kind, work.shifted};
         c->open -= 1;
         advance(m.store, handle, *r);
-    });
+        g_told.reads(parts(handle)->first, -1);
+    }, true);
 }
 
 }  // namespace vicious::gpu::mips

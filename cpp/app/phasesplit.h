@@ -1,10 +1,9 @@
-// The two longest render phases split in parts that record at once, and the
-// phases the frame waits on run first (phasesplit.cpp).
+// The longest render phases split in parts that record at once, and the phases
+// the frame waits on run first (phasesplit.cpp).
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 
 namespace vicious::app::phasesplit {
 
@@ -19,29 +18,37 @@ void frame_begin(uintptr_t list);
 // At its end (all the frame's phases have run).
 void frame_end();
 
-// For phaseorder.cpp, of a phase object (`rva`: its function's offset in the
-// image): the moving average's slot of a part, or of a phase split this
-// frame (500..505, past the others).
-std::optional<size_t> slot(uintptr_t phase, uintptr_t rva);
-// What stands for a part, or a phase split this frame, until it has been
-// timed, in microseconds.
-std::optional<uint32_t> first_weight(uintptr_t phase, uintptr_t rva);
-// Whether a phase may start now: phase 11's second part only once the first
-// has started (phase 11 may wait on another phase; the part does not).
-bool may_start(uintptr_t phase);
+// What a phase is to the split, this frame.
+enum class Part : uint8_t {
+    None,
+    A1, A2, B, C, D,  // lighting's, when it is split
+    P11_A, P11_B,  // phase 11's, when it is split
+    P69_A, P69_B, P69_C, P70_A, P70_B,  // the shares of phases 69 and 70's lists, when they are split
+    Lighting,      // lighting whole
+    RayTracing,    // phase 78
+};
+// The parts phases are split in.
+constexpr size_t PARTS_SPLIT = 12;
+
+// `phase`, a phase object whose function is at `rva` in the image, of id `id`.
+Part part_of(uintptr_t phase, uintptr_t rva, uint32_t id);
+// What stands for one of them until it has been timed, in microseconds.
+constexpr uint32_t first_weight(Part part) {
+    constexpr uint32_t US[1 + PARTS_SPLIT] = {0,     5'000, 6'000, 7'500, 5'500, 2'000, 4'800,
+                                                5'200, 8'000, 8'000, 8'000, 5'500, 5'500};
+    return US[size_t(part)];
+}
+// Whether it may start now: the added parts of phases 11, 69 and 70 only once
+// the first has started (the phase may wait on another; the parts do not), and
+// lighting's parts C and D only once A1 is done and A2 is past marker 0x47, D
+// also once B is done (each would hold its recording thread waiting for them:
+// 15 ms of a busy frame).
+bool may_start(Part part);
 
 // A recording thread's run of one phase, around the title's run of it
 // (phaseorder.cpp's hook): the part this thread plays, the waits that go
 // with it, its priority and the frame's heap pass left to other threads.
-struct Run {
-    uint8_t light = 0;  // 1 lighting's first part, 2 B, 3 C, 4 lighting whole, 5 A2
-    uint8_t p11 = 0;    // 1 phase 11's first part, 2 its second, 3 phase 11 whole
-    bool rt = false;    // phase 78 first
-    bool raised = false;
-    int priority = 0;  // the thread's priority before, when raised
-    bool deferred = false;
-};
-Run run_begin(uintptr_t phase);
-void run_end(const Run& run, uint64_t us);
+void run_begin(Part part);
+void run_end(Part part, uint64_t us);
 
 }  // namespace vicious::app::phasesplit

@@ -25,6 +25,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -84,13 +85,6 @@ inline constexpr uint32_t LINE_LOOP = 18;
 inline constexpr uint32_t QUADS = 19;
 inline constexpr uint32_t QUAD_STRIP = 20;
 
-// The pixel shaders of the title's decoration bake (the title:
-// `PS_BakeDecorations_*`), by the first 16 hex digits of their hash as the
-// frame listings print them. They draw into a 256x256 corner of 2048x2048
-// targets and name no texture in a table.
-inline constexpr const char* BAKE_PIXEL_SHADERS[4] = {"c0a7fe77b1862e10", "0d1575a396dfe513", "b7cfd8dda91ebb6b",
-                                                      "280967ad158cee0b"};
-
 // What the quad sample mask does to a draw (`State::quad_class`): every pixel
 // of the quad as the pipeline's own sample mask has it (drawn with the
 // pipeline), or bit `(x & 1) | (y & 1) << 1` set where the pixel at window
@@ -114,7 +108,7 @@ struct Live {
     uint64_t at = 0;
     // Its serial, given now if it is not live.
     uint64_t begin() {
-        if (at == 0) at = vicious_gpu_stage_live_begin(0);
+        if (at == 0) at = vicious_gpu_stage_live_begin();
         return at;
     }
     // Its serial, 0 if it is not live.
@@ -206,6 +200,8 @@ enum class Arg : uint8_t { Srv = 1, Cbv, Uav, Table, Constants };
 struct Had {
     uint8_t kind = 0;
     uint64_t value = 0;
+    // For a view read at its address: commands::barriers_recorded then.
+    uint64_t recorded = 0;
     std::vector<uint32_t> words;
 };
 
@@ -227,7 +223,7 @@ struct Sent {
     // root parameter `param`, unless the list has it there.
     void set(const HostList& list, bool compute, uint32_t param, Arg kind, uint64_t value);
     // Sets the constants `values` (`n` of them), the whole of root parameter
-    // `param`, unless the list has them there.
+    // `param`: those from the first to the last the list has not there.
     void constants(const HostList& list, bool compute, uint32_t param, const uint32_t* values, size_t n);
 };
 
@@ -275,23 +271,20 @@ struct Views {
 };
 #endif
 
-// What a recording of the vertex buffers or the index buffer on a host list
-// rests on, beside the title's own set calls (which empty the note): the list
-// and its refreshes (`HostList::refresh_key`), the count of changes and the
-// frame the host copies were found at (as `Memo` keeps its answers), and the
-// pipeline's vertex slots (0 for the index buffer).
+// What the host copies found for vertex buffers or the index buffer rest on,
+// beside the title's own set calls: the list and its refreshes
+// (`HostList::refresh_key`), the count of changes and the frame they were
+// found at (as `Memo` keeps its answers).
 struct InputKey {
     std::pair<uint64_t, uint64_t> list;
     uint64_t seq = 0;
     uint64_t frame = 0;
-    uint32_t slots = 0;
     bool operator==(const InputKey&) const = default;
 };
 
-// A host copy an input recording named: whether the index buffer's, the copy,
-// the address and the bytes asked.
+// The host copy of a vertex or index buffer (none for an empty one), the
+// address and the bytes asked.
 struct InputCopy {
-    bool index = false;
     mirror::ShadowRef shadow;
     uint64_t address = 0;
     uint64_t len = 0;
@@ -300,12 +293,15 @@ struct InputCopy {
 // A root SRV's dynamic slot in a list, and the host copy it shows.
 using RootSlot = std::pair<uint32_t, mirror::ShadowRef>;
 
-// `VICIOUS_FAST_HEAP_TABLES`' cache of a heap table: the host list, the
-// bound title heaps and the table's GPU address.
-struct FastCached {
+// A heap table found last: the host list, the bound title heaps and the
+// table's GPU address (0: none).
+struct FastTable {
     uint64_t id = 0;
     std::array<size_t, 2> heaps{};
     uint64_t gpu = 0;
+    bool answers(uint64_t list, const std::array<size_t, 2>& bound) const {
+        return gpu != 0 && id == list && heaps == bound;
+    }
 };
 
 // A root view inside a block the list handed out (`State::upload_view`): the
@@ -329,6 +325,9 @@ struct Ready {
 // What one title list has set, and what its host list was last given.
 struct State {
     size_t pipeline = 0;
+    // Whether that pipeline reads ray-tracing structures (`traces_structures`):
+    // not known yet, no, yes. Set back with the pipeline.
+    mutable uint8_t traces_known = 0;
     // View heap, sampler heap.
     std::array<size_t, 2> heaps{};
     std::vector<Root> graphics;
@@ -362,7 +361,7 @@ struct State {
     std::optional<uint32_t> stencil;
     std::optional<std::array<float, 2>> depth_bounds;
     // What of the fixed state above is set on the host list `sent_list` as
-    // the fields say (VICIOUS_STATE_FILTER): a set with the same values is
+    // the fields say: a set with the same values is
     // not sent to it again. A pass of ours that sets any of it clears its
     // bit (or calls set_again).
     static constexpr uint8_t SENT_TOPOLOGY = 1, SENT_VIEWPORTS = 2, SENT_SCISSORS = 4, SENT_BLEND = 8,
@@ -396,9 +395,9 @@ struct State {
     // The host list (`HostList::id`) and the view heap's table that
     // `heap_buffers` and `view_shifts` last asked the list about.
     std::array<std::pair<uint64_t, uint64_t>, 2> heap_tables{};
-    // VICIOUS_FAST_HEAP_TABLES only: the same two tables keyed by the host
-    // list and the bound title heaps, dropped when heaps are set.
-    std::array<FastCached, 2> fast_tables{};
+    // The same two tables by the host list and the bound title heaps, for the
+    // next draw to have with no heap looked up; dropped when heaps are set.
+    std::array<FastTable, 2> fast_tables{};
     // The dynamic slots the list holds: title heap, first, count.
     std::vector<std::tuple<size_t, uint32_t, uint32_t>> dynamic;
     // The host resources of the views made at single slots of the list's own
@@ -426,7 +425,39 @@ struct State {
     // The raw view of each scratch chunk that holds lists, by the title heap
     // and the chunk's buffer: its dynamic slot.
     std::unordered_map<std::pair<size_t, size_t>, uint32_t, KeyHash> list_views;
-    // VICIOUS_OWN_TABLE_CACHE only: the host list they are of, and the lists
+    // What is left of the block of scratch memory the lists of words are cut
+    // from (`place`), its chunk's view for `heap_key` among `list_views`.
+    struct WordRoom {
+        size_t heap_key = 0;
+        size_t chunk = 0;
+        uint64_t offset = 0;
+        uint32_t* to = nullptr;
+        size_t left = 0;
+    };
+    WordRoom word_room;
+    // Where the constants shown at the list's single slots lie: by slot, the
+    // card's address of their first byte, on 256, the bytes the slot's raw view
+    // shows, and whether they are the list's scratch memory.
+    struct ConstantSlot {
+        uint64_t gpu = 0;
+        uint64_t bytes = 0;
+        bool scratch = false;
+    };
+    std::unordered_map<uint32_t, ConstantSlot> constant_slots;
+#ifdef VICIOUS_DIAGNOSTICS
+    // For the line "what a bind could keep": hashes of the table lists put
+    // down for this list and of its own views; how often anything but root
+    // constants was set, and that count and the pipeline at the last bind.
+    std::unordered_set<uint64_t> seen_kept;
+    uint64_t sets_other = 1, bound_sets = 0;
+    const void* bound_as = nullptr;
+    void count_seen(size_t what, uint64_t hash);
+#endif
+    // What the bind in hand sets its stage's root CBVs of tables' constants to
+    // (`direct_constants`), by register, and their rows.
+    std::array<uint64_t, 8> direct_gpu{};
+    uint32_t direct_rows = 0;
+    // The host list they are of, and the lists
     // of their own that stages with one table had made in it, by the title
     // heap, the table copy's chunk and offset and the program's table plan:
     // the chunk, offset and words of the list made.
@@ -442,14 +473,24 @@ struct State {
     Scratch scratch;
     // Host copies the list's draws found by address.
     Memo memo;
-    // What the host list's vertex buffers and its index buffer were recorded
-    // from; none: the next draw that reads them records them.
-    std::optional<InputKey> input_vertex;
-    std::optional<InputKey> input_index;
-    // The host copies those recordings named.
-    std::vector<InputCopy> input_copies;
-    // VICIOUS_ENTRY_CACHE: entries `stand` resolved, by record.
+    // The vertex buffers: what their host copies were found at, the slots
+    // found at it that the title has not set to another since, and their
+    // copies; then the views the host list has, by slot, and the slots where
+    // that is known. A draw looks up what is not found and sets what the list
+    // does not have.
+    std::optional<InputKey> vertex_key;
+    uint32_t vertex_found = 0;
+    std::array<InputCopy, 32> vertex_copies;
+    std::array<D3D12_VERTEX_BUFFER_VIEW, 32> vertex_views{};
+    uint32_t vertex_known = 0;
+    // The index buffer, the same way.
+    std::optional<InputKey> index_key;
+    InputCopy index_copy;
+    std::optional<D3D12_INDEX_BUFFER_VIEW> index_view;
+    // Entries `stand` resolved, by record.
     EntryCache entry_cache;
+    // Of `own_cache_list` too.
+    SlotViews slot_views;
 
     State() = default;
     State(const State&) = delete;
@@ -457,13 +498,22 @@ struct State {
     ~State();
 
     // ---- draw.cpp
+    // Nothing was set since clear() (a state comes back to a list cleared).
+    bool clean = false;
+
     void reset(size_t pipeline);
     void clear();
+    // About the bytes a cleared state holds: itself and its containers' room.
+    size_t kept_bytes() const;
     void upload_block(uint64_t at, uint64_t len);
     bool in_upload_block(uint64_t address) const;
     std::optional<UploadView> upload_view(const HostList& list, uint64_t address);
     void set_topology(const HostList& list, uint32_t topology);
-    bool traces_structures() const;
+    // VICIOUS_RT_BUILD_QUEUE (gpu/rt/buildq.cpp): whether the pipeline set now
+    // has a stage that reads host ray-tracing structures. Every list call asks:
+    // the stages are gone through once for each pipeline set.
+    bool traces_structures() const { return traces_known != 0 ? traces_known == 2 : look_traces(); }
+    bool look_traces() const;
     void set_pipeline(size_t pipeline);
     void set_quad_mask(uint64_t mask);
     Quad quad_class(const HostPipeline& p);
@@ -479,14 +529,16 @@ struct State {
     void set_table(bool compute, uint32_t slot, uint64_t handle);
     void set_view(bool compute, uint32_t slot, uint64_t address, uint64_t size);
     void set_constants(bool compute, uint32_t slot, const uint32_t* values, size_t n, uint32_t offset);
+    void set_vertex_buffer(size_t slot, const VertexView& view);
     void set_vertex_buffers(uint32_t start, const VertexView* given, size_t n);
     void clear_vertex_buffers(uint32_t start, uint32_t count);
     void set_index_buffer(const IndexView* view);
+    void vertex_lost();
+    void inputs_lost();
+    void inputs_drop();
     void set_targets(const HostList& list, const uint64_t* handles, size_t n, uint64_t depth);
     void targets_viewed(const HostList& list);
     std::string targets_name() const;
-    // VICIOUS_BURST_LOG: the draw just recorded counted (drawcmds.cpp).
-    void burst_drawn() const;
     void set_viewports(const HostList& list, const D3D12_VIEWPORT* viewports, size_t n);
     void set_scissors(const HostList& list, const D3D12_RECT* rects, size_t n);
     void set_blend_factor(const HostList& list, const float* factor);
@@ -633,7 +685,7 @@ void depth_bounds(const HostList& list, float min, float max);
 // Root views and their biases (draw.cpp).
 std::optional<uint64_t> root_view(const HostList& list, Memo& memo, uint64_t address, uint64_t size);
 uint32_t view_bias(const std::vector<Root>& roots, const std::vector<UploadBlock>& blocks, uint8_t slot,
-                   const std::function<mirror::ShadowRef(uint64_t)>& find);
+                   Memo* memo);
 void refresh_root_srv(const HostList& list, mirror::Shadow* shadow, uint64_t address, uint64_t size, uint64_t len);
 bool root_srv_at(Sent& sent, const HostList& list, std::optional<uint64_t> gpu, uint32_t param, bool compute);
 

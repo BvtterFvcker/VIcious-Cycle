@@ -41,6 +41,8 @@
 #include <cstring>
 #include <string>
 
+#include "app/hooks.h"
+#include "app/place.h"
 #include "app/title.h"
 #include "bridge/game.h"
 #include "bridge/gpu.h"
@@ -57,6 +59,9 @@ using hle::Level;
 
 constexpr std::string_view TARGET = "app_pieces";
 
+using hooks::lock_at;
+using hooks::resource_at;
+
 // The table of the build and where the image is.
 struct At {
     const vicious_game_hooks_pieces* p = nullptr;
@@ -65,13 +70,6 @@ struct At {
     size_t f(size_t rva) const { return base + rva; }
     // A title global's value.
     uint64_t global(size_t rva) const { return get<uint64_t>(base + rva); }
-    // `x` moved from window B to window A where it lies in B, as the title's
-    // texture paths of `tex_lock` move it.
-    uint64_t b_to_a(uint64_t x) const {
-        const auto& g = p->globals;
-        const uint64_t a = global(g.window_a), size = global(g.window_size), b = global(g.window_b);
-        return x >= b && x < b + size ? x - b + a : x;
-    }
     // `rdev_check_hresult_fatal_q(hr)`.
     void check(int32_t hr) const {
         reinterpret_cast<uint64_t (*)(uint64_t)>(f(p->calls.check_hresult))(uint64_t(uint32_t(hr)));
@@ -79,39 +77,14 @@ struct At {
 };
 
 At AT;
-std::atomic<bool> AT_SET{false};
 
-const At& at() {
-    if (!AT_SET.load(std::memory_order_acquire)) std::abort();  // set before the replacements are placed
-    return AT;
-}
+// (Set before the replacements are placed.)
+const At& at() { return AT; }
 
 // Whether the write-combined heap's events of a lock and of a creation are
 // told (the hooks' wcheap_final placed the detours they go with).
 std::atomic<bool> WCHEAP_LOCKS{false};
 std::atomic<bool> WCHEAP_CREATES{false};
-
-// A title resource object as it is now (`rage_gpu_buffer` header).
-vicious_gpu_wcheap_resource resource_at(size_t r) {
-    vicious_gpu_wcheap_resource out{};
-    out.mem_flags = get<uint16_t>(r + 0x10);
-    out.bind = get<uint16_t>(r + 0xE);
-    out.memory = get<size_t>(r + 0x18);
-    out.len = size_t(get<uint32_t>(r + 8)) * size_t(get<uint16_t>(r + 0xC) & 0xFFF);
-    return out;
-}
-
-// A title lock as it is now (`rage_tex_lock`).
-vicious_gpu_wcheap_lock lock_at(size_t lock) {
-    vicious_gpu_wcheap_lock out{};
-    const size_t resource = get<size_t>(lock + 0x30);
-    out.ptr = get<size_t>(lock);
-    out.size = get<uint32_t>(lock + 0x18);
-    out.mode = get<uint8_t>(lock + 0x3C);
-    out.has_resource = resource != 0 ? 1 : 0;
-    if (resource != 0) out.resource = resource_at(resource);
-    return out;
-}
 
 // The title's `gbuf_create_resource`, with the GPU address taken from where
 // it is (a piece's for memory in the arena). `buf` is a live buffer object;
@@ -152,7 +125,7 @@ bool create_buffer(size_t buf, size_t init) {
     // Where the GPU reads the bytes, and where the CPU has them.
     bool has_piece = false;
     uint64_t piece = 0, gpu = 0, system = 0;
-    if (vicious_gpu_pieces_holds(memory, 1) != 0) {
+    if (vicious_gpu_pieces_holds(memory) != 0) {
         uint64_t copy = 0;
         gpu = memory;
         system = vicious_gpu_pieces_system(memory, &copy) != 0 ? copy : memory;
@@ -302,7 +275,6 @@ uint64_t bvh_geometry(size_t out, size_t geometry, uint64_t opaque, uint64_t own
         put<uint64_t>(out + 0x10, get<uint64_t>(get<size_t>(packed) + 0x38));
         put<uint8_t>(out + 0x19, 0x35);
     }
-    put<uint64_t>(out + 0x28, 0);
     return 0;
 }
 
@@ -399,12 +371,12 @@ bool lock_resource(size_t lock) {
         put<uint32_t>(lock + 0xC, slice_pitch);
         put<uint32_t>(lock + 0x18, uint32_t(size));
         put<size_t>(lock + 0x10, resource);
-        put<uint64_t>(lock, a.b_to_a(uint64_t(uint32_t(offset)) + get<uint64_t>(lock)));
+        put<uint64_t>(lock, uint64_t(uint32_t(offset)) + get<uint64_t>(lock));
         return true;
     }
     // Format 44 with memory: its memory and the subresource's offset.
     if (kind == 0x1600 && get<uint64_t>(r + 0x18) != 0) {
-        const uint64_t memory = a.b_to_a(get<uint64_t>(r + 0x18));
+        const uint64_t memory = get<uint64_t>(r + 0x18);
         put<uint64_t>(lock, memory + get<uint32_t>(lock + 0x38));
         put<uint64_t>(lock + 8, 0);
         put<uint32_t>(lock + 0x18, bytes);
@@ -455,80 +427,39 @@ void wcheap_hooked(bool creates) {
 
 // Reserves nothing (the range is reserved with the arena, the hooks'
 // pager_init). Call before the title runs.
-std::optional<std::string> install(std::string_view blake3_hex, size_t base) {
+std::string install(std::string_view blake3_hex, size_t base) {
     const vicious_game_hooks_hooks* h = hooks_for(blake3_hex);
     if (!h || !h->pieces.some)
         return std::string("no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound");
     const vicious_game_hooks_pieces& p = h->pieces.value;
-    struct Replacement {
-        const char* name;
-        const vicious_game_hooks_function* f;
-        uintptr_t hook;
+    const place::Function replacements[] = {
+        {"gbuf_create_resource", &p.create, &create},
+        {"tex_lock", &p.lock, &lock},
+        {"gctx_set_root_srv", &p.graphics_root_view, &graphics_root_view},
+        {"cctx_set_root_srv", &p.compute_root_view, &compute_root_view},
+        {"xmem_bvh_title_geometry_from_drawable_q", &p.bvh_geometry, &bvh_geometry},
+        {"gbuf_uav_alias_slot_create_q", &p.uav_alias, &uav_alias},
     };
-    const Replacement replacements[6] = {
-        {"gbuf_create_resource", &p.create, reinterpret_cast<uintptr_t>(&create)},
-        {"tex_lock", &p.lock, reinterpret_cast<uintptr_t>(&lock)},
-        {"gctx_set_root_srv", &p.graphics_root_view, reinterpret_cast<uintptr_t>(&graphics_root_view)},
-        {"cctx_set_root_srv", &p.compute_root_view, reinterpret_cast<uintptr_t>(&compute_root_view)},
-        {"xmem_bvh_title_geometry_from_drawable_q", &p.bvh_geometry, reinterpret_cast<uintptr_t>(&bvh_geometry)},
-        {"gbuf_uav_alias_slot_create_q", &p.uav_alias, reinterpret_cast<uintptr_t>(&uav_alias)},
-    };
-    // The image is mapped at `base`; each entry's bytes are read.
-    const auto same = [&](size_t rva, const uint8_t* bytes, size_t n) {
-        return std::memcmp(reinterpret_cast<const void*>(base + rva), bytes, n) == 0;
-    };
-    for (const Replacement& r : replacements)
-        if (!same(r.f->rva, r.f->entry.ptr, r.f->entry.len))
-            return std::string(r.name) + " at title+" + hex(r.f->rva) + " is not the code the table names (pieces)";
-    for (size_t i = 0; i < p.loads.len; i++) {
-        const vicious_game_hooks_load& l = p.loads.ptr[i];
-        if (!same(l.rva, l.old.ptr, l.old.len) || l.new_.len != l.old.len)
-            return "the load at title+" + hex(l.rva) + " is not the code the table names (pieces)";
-    }
-    if (!AT_SET.load(std::memory_order_acquire)) {
-        AT.p = &p;
-        AT.base = base;
-        AT_SET.store(true, std::memory_order_release);
-    }
+    if (const place::Function* f = place::other_code(base, replacements))
+        return place::at_text(f->name, f->title->rva) + " is not the code the table names (pieces)";
+    const std::span loads(p.loads.ptr, p.loads.len);
+    for (const vicious_game_hooks_load& l : loads)
+        if (!place::same(base + l.rva, {l.old.ptr, l.old.len}) || l.new_.len != l.old.len)
+            return place::at_text("the load", l.rva) + " is not the code the table names (pieces)";
+    AT.p = &p;
+    AT.base = base;
     vicious_gpu_pieces_classes(base + p.globals.placed_vtable, base + p.globals.vertex_vtable);
-    for (size_t i = 0; i < p.loads.len; i++) {
-        const vicious_game_hooks_load& l = p.loads.ptr[i];
-        // The table is for this exact image (its hash), mapped at `base`, the
-        // bytes compared above, the same length; no title code runs yet.
-        uintptr_t value = 0;
-        if (const int32_t code = vicious_loader_patch(base + l.rva, l.old.ptr, l.old.len, l.new_.ptr, l.new_.len, &value);
-            code != 0)
-            return "the load at title+" + hex(l.rva) + " not rewritten after it was compared: " +
-                   hle::detour_error_text(code, value);
-    }
+    for (const vicious_game_hooks_load& l : loads)
+        if (const std::string error = place::patch(base + l.rva, {l.old.ptr, l.old.len}, {l.new_.ptr, l.new_.len}); !error.empty())
+            return place::at_text("the load", l.rva) + " not rewritten after it was compared: " + error;
     hle::log(Level::Debug, TARGET,
-             "hook: " + std::to_string(p.loads.len) +
+             "hook: " + std::to_string(loads.size()) +
                  " loads of a buffer's memory as a root view's address read +0x38 (pieces)");
-    for (const Replacement& r : replacements) {
-        // As above, the entries compared above.
-        uintptr_t value = 0;
-        if (const int32_t code = vicious_loader_replace(base + r.f->rva, r.f->entry.ptr, r.f->entry.len, r.hook, &value);
-            code != 0)
-            return std::string(r.name) + " at title+" + hex(r.f->rva) + " not replaced after its entry was compared: " +
-                   hle::detour_error_text(code, value) + "; the pieces would be half placed";
-        hle::log(Level::Debug, TARGET, std::string("hook: ") + r.name + " at title+" + hex(r.f->rva) + " replaced (pieces)");
-    }
+    if (const std::string error = place::replace_all(base, replacements, TARGET, "pieces"); !error.empty())
+        return error + "; the pieces would be half placed";
     vicious_gpu_rootsize_hooked();
-    return std::nullopt;
+    return {};
 }
 
 }  // namespace vicious::app::pieces
 
-extern "C" const char* vicious_app_pieces_install(const char* blake3_hex, size_t hex_len, size_t base, size_t* len) {
-    static std::string error;
-    std::optional<std::string> e = vicious::app::pieces::install(std::string_view(blake3_hex, hex_len), base);
-    if (!e) {
-        *len = 0;
-        return nullptr;
-    }
-    error = std::move(*e);
-    *len = error.size();
-    return error.data();
-}
-
-extern "C" void vicious_app_pieces_wcheap_hooked(int32_t creates) { vicious::app::pieces::wcheap_hooked(creates != 0); }

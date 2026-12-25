@@ -14,8 +14,7 @@
 // module's), so no one host resource stands for it. The layer's own waits
 // become global barriers that name what follows them (Wait).
 //
-// Narrowed (VICIOUS_BARRIER_NARROW, Hydrogen phase 8.4c; on unless 0): of a
-// call's buffer entries, one whose accesses before and after are reads and
+// Narrowed (Hydrogen phase 8.4c): of a call's buffer entries, one whose accesses before and after are reads and
 // whose after names no read the before did not (SHADER_RESOURCE to
 // SHADER_RESOURCE, say) orders no write and makes no new kind of read see
 // one, so it is not passed: the card does not wait there. The entries kept
@@ -93,10 +92,14 @@
 #include <atomic>
 #include <format>
 #include <mutex>
+#include <set>
+#include <cctype>
+#include <cstdlib>
 #include <unordered_map>
 
 #include "bridge/gpuhost.h"
 #include "bridge/gpu.h"
+#include "bridge/gpucommands.h"
 #include "bridge/gpudescriptor.h"
 #include "bridge/gpumem.h"
 #include "bridge/gpuresource.h"
@@ -202,38 +205,33 @@ struct Side {
     uint32_t layout, access, sync;
 };
 
+uint32_t stages_taken(uint32_t sync, uint32_t access);
+
 // One side of a title texture entry on the host: the layout, access and
 // sync of the title's (the notes at the top say why each).
 // `depth_unordered`: the texture is a depth texture the title also asks
 // unordered access for.
-Side side_as_given(uint32_t layout, uint32_t access, uint32_t sync, bool depth_unordered);
-
-// The side as D3D12 takes it: ALL alone, and NONE only with no access; a
-// title scope that breaks either is widened to ALL, which waits on every
-// stage (VICIOUS_BARRIER_SYNC_WIDEN=0: as given).
 Side side(uint32_t layout, uint32_t access, uint32_t sync, bool depth_unordered) {
-    Side s = side_as_given(layout, access, sync, depth_unordered);
-    static const bool widen = env("VICIOUS_BARRIER_SYNC_WIDEN") != "0";
-    if (widen && ((s.sync & SYNC_ALL) != 0 || (s.sync == SYNC_NONE && s.access != ACCESS_NO_ACCESS))) s.sync = SYNC_ALL;
-    return s;
-}
-
-Side side_as_given(uint32_t layout, uint32_t access, uint32_t sync, bool depth_unordered) {
-    // (ALL names every stage: no other bit goes with it. NONE goes with no
-    // access.)
-    auto with_copy = [](uint32_t s) { return (s & SYNC_ALL) != 0 || s == SYNC_NONE ? s : s | SYNC_COPY; };
+    bool copied = false;
     if (layout == LAYOUT_DISPLAYED) return {LAYOUT_COMMON, ACCESS_COMMON, SYNC_ALL};
     if (layout == LAYOUT_UNORDERED_ACCESS && depth_unordered) {
-        if (access == ACCESS_NO_ACCESS) return {LAYOUT_COMMON, access, sync};
-        return {LAYOUT_COMMON, ACCESS_COMMON, with_copy(sync)};
+        layout = LAYOUT_COMMON;
+        if (access != ACCESS_NO_ACCESS) {
+            access = ACCESS_COMMON;
+            copied = true;
+        }
+    } else if (layout == LAYOUT_SHADER_RESOURCE || layout == LAYOUT_GENERIC_READ || layout == LAYOUT_DIRECT_GENERIC_READ) {
+        if (layout == LAYOUT_SHADER_RESOURCE) layout = LAYOUT_GENERIC_READ;
+        if (access != ACCESS_NO_ACCESS && (access & ACCESS_SHADER_RESOURCE) != 0) {
+            access |= ACCESS_COPY_SOURCE;
+            copied = true;
+        }
     }
-    if (layout == LAYOUT_SHADER_RESOURCE || layout == LAYOUT_GENERIC_READ || layout == LAYOUT_DIRECT_GENERIC_READ) {
-        const uint32_t l = layout == LAYOUT_SHADER_RESOURCE ? LAYOUT_GENERIC_READ : layout;
-        if (access != ACCESS_NO_ACCESS && (access & ACCESS_SHADER_RESOURCE) != 0)
-            return {l, access | ACCESS_COPY_SOURCE, with_copy(sync)};
-        return {l, access, sync};
-    }
-    return {layout, access, sync};
+    // As D3D12 takes them: ALL names every stage, no other bit goes with it;
+    // NONE goes with no access, and an access with no stage waits on ALL.
+    if ((sync & SYNC_ALL) != 0) return {layout, access, SYNC_ALL};
+    if (sync == SYNC_NONE) return {layout, access, access == ACCESS_NO_ACCESS ? SYNC_NONE : SYNC_ALL};
+    return {layout, access, stages_taken(copied ? sync | SYNC_COPY : sync, access)};
 }
 
 // Whether a texture in host layout `layout` may be used with `access` (one
@@ -269,14 +267,17 @@ bool orders_indirect_after(const Global& g) {
 // that this is the runtime's test is read from its two refusals,
 // DEPTH_STENCIL_WRITE to SHADER_RESOURCE and the rule for COMMON, not from
 // the specification). Any access before (COMMON) goes with any after
-// alone, and NO_ACCESS is no global barrier's.
+// alone, a depth write goes with the depth accesses only, and NO_ACCESS is
+// no global barrier's.
 bool global_takes(const Global& g) {
     const uint32_t before = uint32_t(g.AccessBefore), after = uint32_t(g.AccessAfter);
+    constexpr uint32_t DEPTH_WRITE = 0x20, DEPTH = 0x60;
+    if (((before | after) & DEPTH_WRITE) != 0 && (before == ACCESS_COMMON || after == ACCESS_COMMON || ((before | after) & ~DEPTH) != 0))
+        return false;
     if (before == ACCESS_COMMON || after == ACCESS_COMMON) return after == ACCESS_COMMON && before != ACCESS_NO_ACCESS;
     if (before == ACCESS_NO_ACCESS || after == ACCESS_NO_ACCESS) return false;
-    uint32_t all = 0;
-    for (uint32_t l : LAYOUTS) all |= l;
-    const uint32_t textures = (before | after) & all;
+    constexpr uint32_t ALL = LAYOUTS[0] | LAYOUTS[1] | LAYOUTS[2] | LAYOUTS[3] | LAYOUTS[4];
+    const uint32_t textures = (before | after) & ALL;
     return std::any_of(std::begin(LAYOUTS), std::end(LAYOUTS), [&](uint32_t l) { return (textures & ~l) == 0; });
 }
 
@@ -286,18 +287,72 @@ bool global_takes(const Global& g) {
 // SHADING_RATE_SOURCE.
 constexpr uint32_t ACCESS_READS = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x200 | 0x800 | 0x2000 | 0x4000 | 0x10000;
 
-// VICIOUS_BARRIER_NARROW (on unless 0): the title's barrier calls narrowed
-// (the notes at the top). Read once; said once.
-bool narrow_wanted() {
-    static const bool on = [] {
-        const bool v = vicious::gpu::env("VICIOUS_BARRIER_NARROW") != "0";
-        logf(Level::Info, TARGET,
-             "the title's barriers narrowed (VICIOUS_BARRIER_NARROW) on={}: entries that order only reads not passed, "
-             "a call's kept entries as one global barrier",
-             v);
-        return v;
-    }();
-    return on;
+// The single stages `sync` names: DRAW, ALL_SHADING and NON_PIXEL_SHADING
+// spelled out, ALL every bit.
+constexpr uint32_t stages(uint32_t sync) {
+    constexpr uint32_t INDEX = 0x4, VERTEX = 0x8, PIXEL = 0x10, DEPTH = 0x20, RENDER = 0x40, COMPUTE = 0x80, RAYS = 0x100;
+    if ((sync & SYNC_ALL) != 0) return ~0u;
+    if ((sync & 0x2) != 0) sync |= INDEX | VERTEX | PIXEL | DEPTH | RENDER;
+    if ((sync & SYNC_ALL_SHADING) != 0) sync |= 0x2000 | VERTEX | PIXEL | COMPUTE | RAYS;
+    if ((sync & 0x2000) != 0) sync |= VERTEX | COMPUTE | RAYS;
+    return sync;
+}
+
+// Whether every stage of `after` is one of `before`: a read there saw what
+// the reads before saw.
+constexpr bool same_stages(uint32_t before, uint32_t after) { return (stages(after) & ~stages(before)) == 0; }
+
+// The accesses each stage can make, as D3D12 takes them (asked of the
+// runtime itself, pair by pair).
+constexpr std::pair<uint32_t, uint32_t> STAGE_ACCESS[] = {
+    {0x2, 0x102ff},       // DRAW
+    {0x4, 0x4},           // INDEX_INPUT
+    {0x8, 0x93},          // VERTEX_SHADING
+    {0x10, 0x10092},      // PIXEL_SHADING
+    {0x20, 0x60},         // DEPTH_STENCIL
+    {0x40, 0x8},          // RENDER_TARGET
+    {0x80, 0xc092},       // COMPUTE_SHADING
+    {0x100, 0xc092},      // RAYTRACING
+    {0x200, 0xc00},       // COPY
+    {0x400, 0x3000},      // RESOLVE
+    {0x800, 0x200},       // EXECUTE_INDIRECT
+    {0x1000, 0x1c093},    // ALL_SHADING
+    {0x2000, 0xc093},     // NON_PIXEL_SHADING
+    {0x4000, 0x4010},     // EMIT_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO
+    {0x8000, 0x10},       // CLEAR_UNORDERED_ACCESS_VIEW
+    {0x800000, 0xc090},   // BUILD_RAYTRACING_ACCELERATION_STRUCTURE
+    {0x1000000, 0xc010},  // COPY_RAYTRACING_ACCELERATION_STRUCTURE
+};
+
+// `sync` as D3D12 takes it with `access`: every stage named makes one of the
+// accesses (any access goes with every stage but the clears'), or the list
+// is lost at its close. A side with a stage that makes none waits on ALL,
+// which goes with every access.
+uint32_t stages_taken(uint32_t sync, uint32_t access) {
+    if ((sync & (SYNC_ALL | 0x80000000u)) != 0 || sync == SYNC_NONE || (access & ACCESS_NO_ACCESS) != 0) return sync;
+    const uint32_t made = access == ACCESS_COMMON ? ~0x10u : access;
+    if (std::none_of(std::begin(STAGE_ACCESS), std::end(STAGE_ACCESS),
+                     [&](const auto& s) { return (sync & s.first) != 0 && (s.second & made) == 0; }))
+        return sync;
+#ifdef VICIOUS_DIAGNOSTICS
+    barrier_stats::add(barrier_stats::STAGES_WIDENED, 1);
+#endif
+    static std::once_flag once;
+    std::call_once(once, [&] {
+        logf(Level::Info, TARGET, "a barrier of the title's names a stage that makes none of its accesses: it waits on "
+             "every stage sync={:#x} access={:#x}", sync, access);
+    });
+    return SYNC_ALL;
+}
+
+// Whether a global barrier orders no write and makes no new kind of read, or
+// read of a new stage, see one: not passed (the notes at the top).
+bool orders_reads_alone(const Global& g) {
+    if (!same_stages(uint32_t(g.SyncBefore), uint32_t(g.SyncAfter))) return false;
+    const uint32_t before = uint32_t(g.AccessBefore), after = uint32_t(g.AccessAfter);
+    if (before == ACCESS_COMMON || after == ACCESS_COMMON) return false;
+    if (before == ACCESS_NO_ACCESS || after == ACCESS_NO_ACCESS) return false;
+    return ((before | after) & ~ACCESS_READS) == 0 && (after & ~before) == 0;
 }
 
 // Whether a global barrier's values are in the image of the title's
@@ -505,7 +560,8 @@ uint32_t layout_holds(uint32_t layout) {
 // One use counted: `said`, the layout the title's last barrier left the
 // whole texture in (none: it named a range), holds host state `wanted`,
 // does not, or is none, as `classes`.
-void count_move(std::optional<uint32_t> said, uint32_t wanted, Site site, const std::array<Moved, 3>& classes) {
+void count_move(size_t resource, std::string_view program, std::optional<uint32_t> said, uint32_t wanted, Site site,
+                const std::array<Moved, 3>& classes) {
     // (The common state, no bit: held by the common layouts alone.)
     auto holds_use = [&](uint32_t layout) {
         return wanted == 0 ? layout == 0 || layout == 18 : (layout_holds(layout) & wanted) == wanted;
@@ -516,6 +572,15 @@ void count_move(std::optional<uint32_t> said, uint32_t wanted, Site site, const 
         cls = classes[0];
     } else if (said) {
         MOVED_OTHER[{*said, wanted}] += 1;
+        // Each such texture and use named once, the first 24.
+        static std::set<std::pair<size_t, uint32_t>> named;
+        if (named.size() < 24 && named.emplace(resource, wanted).second) {
+            const auto at = resource::resource_texture_memory(reinterpret_cast<const Object*>(resource));
+            logf(Level::Info, TARGET, "a texture used in a layout that does not hold the use layout={} state={:#x} {} {} {}",
+                 layout_name(*said), wanted, classes[1] == Other ? "in its own list" : "from an earlier list",
+                 program,
+                 at ? resource::resource_desc_text(at->second) : std::string("no memory of the title's"));
+        }
         cls = classes[1];
     } else {
         cls = classes[2];
@@ -524,7 +589,6 @@ void count_move(std::optional<uint32_t> said, uint32_t wanted, Site site, const 
 }
 #endif
 
-// What a title call states, read.
 // Hydrogen phase 8.7i: textures the title discards. A texture entry from
 // UNDEFINED with the discard flag says what the texture holds no longer
 // matters; on the console the next reads of texels no pass wrote see zero,
@@ -533,20 +597,12 @@ void count_move(std::optional<uint32_t> said, uint32_t wanted, Site site, const 
 // texture is set to zero bits there, when the entry names every
 // subresource, the layout after is not one a pass fills whole (render
 // target, depth write, copy or resolve destination) and the texture is a
-// single-sample colour 2D or 3D one: the entry goes to COPY_DEST, a copy
-// from a zeroed texture of the same description follows, then a barrier to
-// the entry's layout. VICIOUS_DISCARD_ZERO=0: off.
-bool discard_zero_on() {
-    static const bool on = [] {
-        const bool v = vicious::gpu::env("VICIOUS_DISCARD_ZERO") != "0";
-        logf(Level::Info, TARGET,
-             "discarded textures (VICIOUS_DISCARD_ZERO) on={}: a texture the title discards whole into a layout "
-             "passes write in part is set to zero, as the console reads it",
-             v);
-        return v;
-    }();
-    return on;
-}
+// single-sample colour 2D or 3D one: a render target of a format it can be
+// drawn to as it is (not typeless) is cleared, mip by mip, on a direct list
+// (a clear of compressed memory writes little, a copy writes every byte;
+// the alias pool makes its textures render targets where it can for it);
+// any other gets a copy of a zeroed texture of its description. A barrier to
+// the entry's layout follows.
 
 // Layouts a pass fills whole, or a copy or resolve does.
 bool filled_whole(uint32_t layout) {
@@ -623,43 +679,7 @@ ID3D12Resource* zeroed_like(const D3D12_RESOURCE_DESC& d) {
     return r;
 }
 
-// VICIOUS_DISCARD_CLEAR (on unless `0`): a discarded texture to zero that
-// is a render target of a format it can be drawn to as it is (not
-// typeless), on a direct list, is cleared to zero as a render target, mip
-// by mip, instead of a copy of a zeroed texture of its size: a clear of
-// compressed memory writes little, a copy writes every byte. Alias pool
-// textures with unordered access are made render targets where they can be
-// (VICIOUS_ALIAS_CLEARABLE) for it.
-bool discard_clear_on() {
-    static const bool on = [] {
-        const bool v = vicious::gpu::env("VICIOUS_DISCARD_CLEAR") != "0";
-        logf(Level::Info, TARGET,
-             "discarded textures: a render target to zero is cleared, not copied over (VICIOUS_DISCARD_CLEAR) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
 constexpr uint32_t SYNC_RENDER_TARGET = 0x40, ACCESS_RENDER_TARGET = 0x8;
-
-// VICIOUS_BARRIER_REFINE (on unless `0`): a depth texture's colour twin gets
-// the entry's global barrier only where unordered or shader-visible common
-// access is on a side, and no copy where the entry discards; same-layout
-// read-to-read texture entries are not passed; the wait before a pure
-// render-target or depth write narrows to that stage. Each keeps what the
-// title's barriers order.
-bool barrier_refine_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_BARRIER_REFINE") != "0";
-        logf(Level::Info, TARGET,
-             "barrier refinements: twins' global barriers only where needed, same-layout read-to-read texture "
-             "entries not passed, render-target and depth waits narrowed (VICIOUS_BARRIER_REFINE) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
 
 constexpr uint32_t SYNC_PIXEL_SHADING = 0x10, SYNC_SPLIT = 0x80000000u;
 constexpr uint32_t ACCESS_DEPTH_STENCIL_READ = 0x40, ACCESS_RESOLVE_SOURCE = 0x2000;
@@ -676,125 +696,122 @@ bool twin_needs_global(const uint32_t layout[2], const uint32_t access[2], const
            common_shading(layout[1], access[1], sync[1]) || ((access[0] | access[1]) & ACCESS_UNORDERED_ACCESS) != 0;
 }
 
-// The texture entries to record (VICIOUS_BARRIER_REFINE): same-layout
-// read-to-read entries left out, pure render-target and depth writes' waits
-// narrowed; how many changed.
-uint32_t refine_textures(std::vector<D3D12_TEXTURE_BARRIER>& out) {
+// A texture entry as it is recorded: false, not at all, where it reads before
+// and after in one layout and no new stage reads after; the wait before a pure render-target or depth
+// write narrowed to that stage.
+bool refine(Texture& t) {
     constexpr uint32_t READ_ONLY = ACCESS_SHADER_RESOURCE | ACCESS_DEPTH_STENCIL_READ | ACCESS_COPY_SOURCE |
                                    ACCESS_RESOLVE_SOURCE;
-    uint32_t changed = 0;
-    std::erase_if(out, [&](D3D12_TEXTURE_BARRIER& t) {
-        const uint32_t l0 = uint32_t(t.LayoutBefore), l1 = uint32_t(t.LayoutAfter);
-        const uint32_t a0 = uint32_t(t.AccessBefore), a1 = uint32_t(t.AccessAfter);
-        const uint32_t s0 = uint32_t(t.SyncBefore), s1 = uint32_t(t.SyncAfter);
-        if (l0 == l1 && l0 != LAYOUT_UNDEFINED && uint32_t(t.Flags) == 0 && ((s0 | s1) & SYNC_SPLIT) == 0 &&
-            a0 != ACCESS_COMMON && a1 != ACCESS_COMMON && (a0 & ACCESS_NO_ACCESS) == 0 &&
-            (a1 & ACCESS_NO_ACCESS) == 0 && (a0 & ~READ_ONLY) == 0 && (a1 & ~READ_ONLY) == 0) {
-            changed += 1;
-            return true;
-        }
-        if ((s0 & SYNC_SPLIT) != 0) return false;
-        if (l0 == LAYOUT_RENDER_TARGET && a0 == ACCESS_RENDER_TARGET && s0 != SYNC_RENDER_TARGET &&
-            (s0 & (SYNC_ALL | SYNC_ALL_SHADING | SYNC_RENDER_TARGET)) != 0) {
-            t.SyncBefore = D3D12_BARRIER_SYNC(SYNC_RENDER_TARGET);
-            changed += 1;
-        } else if (l0 == LAYOUT_DEPTH_STENCIL_WRITE && a0 == ACCESS_DEPTH_STENCIL_WRITE && s0 != SYNC_DEPTH_STENCIL &&
-                   (s0 & (SYNC_ALL | SYNC_ALL_SHADING | SYNC_DEPTH_STENCIL)) != 0) {
-            t.SyncBefore = D3D12_BARRIER_SYNC(SYNC_DEPTH_STENCIL);
-            changed += 1;
-        }
+    const uint32_t l0 = uint32_t(t.LayoutBefore), l1 = uint32_t(t.LayoutAfter);
+    const uint32_t a0 = uint32_t(t.AccessBefore), a1 = uint32_t(t.AccessAfter);
+    const uint32_t s0 = uint32_t(t.SyncBefore), s1 = uint32_t(t.SyncAfter);
+    if (l0 == l1 && l0 != LAYOUT_UNDEFINED && uint32_t(t.Flags) == 0 && ((s0 | s1) & SYNC_SPLIT) == 0 &&
+        a0 != ACCESS_COMMON && a1 != ACCESS_COMMON && ((a0 | a1) & ~READ_ONLY) == 0 && same_stages(s0, s1))
         return false;
-    });
-    return changed;
+    if ((s0 & SYNC_SPLIT) != 0) return true;
+    if (l0 == LAYOUT_RENDER_TARGET && a0 == ACCESS_RENDER_TARGET &&
+        (s0 & (SYNC_ALL | SYNC_ALL_SHADING | SYNC_RENDER_TARGET)) != 0)
+        t.SyncBefore = D3D12_BARRIER_SYNC(SYNC_RENDER_TARGET);
+    else if (l0 == LAYOUT_DEPTH_STENCIL_WRITE && a0 == ACCESS_DEPTH_STENCIL_WRITE &&
+             (s0 & (SYNC_ALL | SYNC_ALL_SHADING | SYNC_DEPTH_STENCIL)) != 0)
+        t.SyncBefore = D3D12_BARRIER_SYNC(SYNC_DEPTH_STENCIL);
+    return true;
 }
 
-std::atomic<uint64_t> REFINED[3];  // texture entries changed, twins' globals left out, twins' copies left out
-
-// Whether `d` is cleared as a render target (discard_clear_on).
+// Whether a discarded texture of description `d` is cleared as a render
+// target.
 bool clears_as_target(const D3D12_RESOURCE_DESC& d) {
     if ((d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) == 0 || d.SampleDesc.Count > 1) return false;
     return vicious_gpu_resource_format_renders(uint32_t(d.Format)) != 0;
 }
 
-// Clears every subresource of `texture` (in RENDER_TARGET) to zero, one
-// render-target view per mip, from a heap of this thread's grown to the
-// most a call needs (a clear reads its view as it is recorded).
-void clear_to_zero(ID3D12GraphicsCommandList* list, ID3D12Resource* texture) {
-    struct Views {
-        resource::Com<ID3D12DescriptorHeap> heap;
-        uint32_t size = 0, step = 0;
-    };
-    thread_local Views views;
-    const D3D12_RESOURCE_DESC d = texture->GetDesc();
-    const uint32_t mips = std::max<uint32_t>(d.MipLevels, 1);
+// Clears every subresource of `copy` (of description `d`, in RENDER_TARGET)
+// to zero through its render-target views, one per mip, made at its first
+// clear and kept with it.
+void clear_to_zero(ID3D12GraphicsCommandList* list, resource::HostTexture& copy, const D3D12_RESOURCE_DESC& d) {
     auto* device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
     if (!device) return;
-    if (views.size < mips) {
+    static const uint32_t step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    const uint32_t mips = std::max<uint32_t>(d.MipLevels, 1);
+    std::call_once(copy.zero_once, [&] {
         D3D12_DESCRIPTOR_HEAP_DESC hd{};
         hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        hd.NumDescriptors = std::max<uint32_t>(mips, 16);
-        resource::Com<ID3D12DescriptorHeap> heap;
-        if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(heap.put())))) return;
-        views.heap = std::move(heap);
-        views.size = hd.NumDescriptors;
-        views.step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-    }
-    const float zero[4] = {0, 0, 0, 0};
-    D3D12_CPU_DESCRIPTOR_HANDLE at = views.heap->GetCPUDescriptorHandleForHeapStart();
-    for (uint32_t m = 0; m < mips; m++, at.ptr += views.step) {
-        D3D12_RENDER_TARGET_VIEW_DESC v{};
-        v.Format = d.Format;
-        if (d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) {
-            v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
-            v.Texture3D.MipSlice = m;
-            v.Texture3D.FirstWSlice = 0;
-            v.Texture3D.WSize = UINT(-1);
-        } else if (d.DepthOrArraySize > 1) {
-            v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
-            v.Texture2DArray.MipSlice = m;
-            v.Texture2DArray.FirstArraySlice = 0;
-            v.Texture2DArray.ArraySize = d.DepthOrArraySize;
-        } else {
-            v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-            v.Texture2D.MipSlice = m;
+        hd.NumDescriptors = mips;
+        if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(copy.zero_views.put())))) return;
+        D3D12_CPU_DESCRIPTOR_HANDLE at = copy.zero_views->GetCPUDescriptorHandleForHeapStart();
+        for (uint32_t m = 0; m < mips; m++, at.ptr += step) {
+            D3D12_RENDER_TARGET_VIEW_DESC v{};
+            v.Format = d.Format;
+            if (d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) {
+                v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
+                v.Texture3D.MipSlice = m;
+                v.Texture3D.FirstWSlice = 0;
+                v.Texture3D.WSize = UINT(-1);
+            } else if (d.DepthOrArraySize > 1) {
+                v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+                v.Texture2DArray.MipSlice = m;
+                v.Texture2DArray.FirstArraySlice = 0;
+                v.Texture2DArray.ArraySize = d.DepthOrArraySize;
+            } else {
+                v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+                v.Texture2D.MipSlice = m;
+            }
+            device->CreateRenderTargetView(copy.texture.get(), &v, at);
         }
-        device->CreateRenderTargetView(texture, &v, at);
-        list->ClearRenderTargetView(at, zero, 0, nullptr);
-    }
+    });
+    if (!copy.zero_views) return;
+    constexpr float ZERO[4] = {0, 0, 0, 0};
+    D3D12_CPU_DESCRIPTOR_HANDLE at = copy.zero_views->GetCPUDescriptorHandleForHeapStart();
+    for (uint32_t m = 0; m < mips; m++, at.ptr += step) list->ClearRenderTargetView(at, ZERO, 0, nullptr);
 }
 
+// What a title call states, read. (The host textures and twins it names are
+// the title's resources', which live through the call: lent, not counted.)
 struct Read {
-    // Entries kept, as global barriers, in the title's order.
+    // Entries kept, as global barriers, in the title's order; then joined
+    // (merge).
     std::vector<Global> kept;
     // Entries dropped: SyncBefore NONE; SyncAfter NONE (SyncBefore not).
     uint32_t dropped[2] = {0, 0};
     // Whether a kept entry orders execute-indirect after it.
     bool orders_indirect = false;
-    // Kept entries given the clamp's read (widen).
+    // Kept entries given the clamp's read; given any access (keep).
     uint32_t widened = 0;
-    // Kept entries given any access (host_access).
     uint32_t any_access = 0;
-    // The call's texture entries as barriers on the host textures, in the
-    // title's order (texture), and the host textures they borrow.
+    // The call's texture entries as they are recorded, in the title's order.
     std::vector<Texture> textures;
-    std::vector<resource::HostRef> copies;
-    // What each of `textures` says of its texture to the list (the host
-    // list's `stated`): its place in `copies`, and whether the entry goes
-    // to a layout the title writes it in.
-    std::vector<std::pair<size_t, bool>> says;
+    // What each entry says of its texture to the list (the host list's
+    // `stated`), recorded or not.
+    std::vector<vicious_gpu_stated> says;
     // The entries that take a depth texture with a colour twin into
-    // UNORDERED_ACCESS (true) or out of it: the texture's place in
-    // `copies`, its twin and the entry's subresource range. The twin is
-    // given what the depth texture holds behind the first kind, the depth
-    // texture what the twin holds ahead of the second (not where the other
-    // layout is UNDEFINED: nothing is held).
-    std::vector<std::tuple<bool, size_t, resource::TwinRef, Sub>> twins;
+    // UNORDERED_ACCESS (`into`) or out of it, with the entry's subresource
+    // range. The twin is given what the depth texture holds behind the first
+    // kind, the depth texture what the twin holds ahead of the second (not
+    // where the other layout is UNDEFINED: nothing is held).
+    struct TwinCopy {
+        bool into;
+        const resource::HostTexture* depth;
+        const resource::Twin* twin;
+        Sub sub;
+    };
+    std::vector<TwinCopy> twins;
     // Texture entries whose texture has no host texture (the host refused
     // it): not passed.
     uint32_t refused = 0;
-    // The entries of discarded textures to be zeroed (discard_zero_on): the
-    // place in `textures`, and the entry's own side after.
-    std::vector<std::pair<size_t, Side>> zeroes;
+    // Texture entries that went into the one before them (add).
+    uint32_t joined = 0;
+    // The entries of discarded textures to be zeroed: the place in
+    // `textures`, the entry's own side after, the texture; then what zeroes
+    // it (a clear if neither a source nor nothing).
+    struct Zero {
+        size_t at;
+        Side after;
+        resource::HostTexture* copy;
+        D3D12_RESOURCE_DESC desc;
+        ID3D12Resource* source = nullptr;
+        bool cleared = false;
+    };
+    std::vector<Zero> zeroes;
 #ifdef VICIOUS_DIAGNOSTICS
     // What the call's texture entries that name a whole texture state of
     // its layout, one entry a texture in the title's order: the resource
@@ -811,10 +828,10 @@ struct Read {
         widened = 0;
         any_access = 0;
         textures.clear();
-        copies.clear();
         says.clear();
         twins.clear();
         refused = 0;
+        joined = 0;
         zeroes.clear();
 #ifdef VICIOUS_DIAGNOSTICS
         told.clear();
@@ -822,42 +839,48 @@ struct Read {
 #endif
     }
 
-    void keep(const Global& g) {
+    // One entry that orders something, as D3D12 takes it, unless it orders
+    // only reads.
+    void keep(Global g) {
         orders_indirect |= orders_indirect_after(g);
-        kept.push_back(g);
-    }
-
-    // Narrowed (the notes at the top): entries that order only reads.
-    uint32_t reads_dropped = 0;
-    // Entries joined into another.
-    uint32_t merged = 0;
-
-    // The kept entries that order no write and no new kind of read: not
-    // passed. (Before host_access, which widens pairs D3D12 refuses.)
-    void drop_reads() {
-        reads_dropped = 0;
-        if (!narrow_wanted()) return;
-        auto only_reads = [](const Global& g) {
-            const uint32_t before = uint32_t(g.AccessBefore), after = uint32_t(g.AccessAfter);
-            if (before == ACCESS_COMMON || after == ACCESS_COMMON) return false;
-            if (before == ACCESS_NO_ACCESS || after == ACCESS_NO_ACCESS) return false;
-            return ((before | after) & ~ACCESS_READS) == 0 && (after & ~before) == 0;
-        };
-        const size_t was = kept.size();
-        kept.erase(std::remove_if(kept.begin(), kept.end(), only_reads), kept.end());
-        reads_dropped = uint32_t(was - kept.size());
+        // One that orders execute-indirect after it also orders the clamp's
+        // read of the record, a compute shader's (indirect.cpp) that stands
+        // between it and the fetch: SyncAfter EXECUTE_INDIRECT gets
+        // COMPUTE_SHADING, AccessAfter INDIRECT_ARGUMENT gets
+        // SHADER_RESOURCE. (vkd3d-proton's mapping of the two has both
+        // already; D3D12 does not promise it.)
+        const Global given = g;
+        if ((uint32_t(g.SyncAfter) & SYNC_EXECUTE_INDIRECT) != 0)
+            g.SyncAfter = D3D12_BARRIER_SYNC(uint32_t(g.SyncAfter) | SYNC_COMPUTE_SHADING);
+        if ((uint32_t(g.AccessAfter) & ACCESS_INDIRECT_ARGUMENT) != 0)
+            g.AccessAfter = D3D12_BARRIER_ACCESS(uint32_t(g.AccessAfter) | ACCESS_SHADER_RESOURCE);
+        widened += operator_eq(g, given) ? 0 : 1;
+        if (orders_reads_alone(g)) {
 #ifdef VICIOUS_DIAGNOSTICS
-        barrier_stats::add(barrier_stats::NARROW_READS, reads_dropped);
+            barrier_stats::add(barrier_stats::NARROW_READS, 1);
 #endif
+            return;
+        }
+        // An access pair D3D12 refuses in a global barrier (global_takes: the
+        // title states it of one buffer) keeps its syncs, which order, and
+        // names any access before and after.
+        if (!global_takes(g)) {
+            g.AccessBefore = g.AccessAfter = D3D12_BARRIER_ACCESS(ACCESS_COMMON);
+            any_access += 1;
+#ifdef VICIOUS_DIAGNOSTICS
+            barrier_stats::add(barrier_stats::ANY_ACCESS, 1);
+#endif
+        }
+        g.SyncBefore = D3D12_BARRIER_SYNC(stages_taken(uint32_t(g.SyncBefore), uint32_t(g.AccessBefore)));
+        g.SyncAfter = D3D12_BARRIER_SYNC(stages_taken(uint32_t(g.SyncAfter), uint32_t(g.AccessAfter)));
+        kept.push_back(g);
     }
 
     // The kept entries as one global barrier: syncs and accesses joined,
     // where D3D12 takes the joined pair, or of any access where an entry
-    // already has any access; left as they are otherwise. (After
-    // host_access.)
+    // already has any access; left as they are otherwise.
     void merge() {
-        merged = 0;
-        if (kept.size() < 2 || !narrow_wanted()) return;
+        if (kept.size() < 2) return;
         uint32_t sync[2] = {0, 0}, access[2] = {0, 0};
         bool any = false;
         for (const Global& g : kept) {
@@ -873,11 +896,56 @@ struct Read {
         Global one = any ? global(sync[0], sync[1], ACCESS_COMMON, ACCESS_COMMON)
                          : global(sync[0], sync[1], access[0], access[1]);
         if (!any && !global_takes(one)) return;
-        merged = uint32_t(kept.size() - 1);
-        kept.assign(1, one);
 #ifdef VICIOUS_DIAGNOSTICS
-        barrier_stats::add(barrier_stats::NARROW_MERGED, merged);
+        barrier_stats::add(barrier_stats::NARROW_MERGED, kept.size() - 1);
 #endif
+        kept.assign(1, one);
+    }
+
+    // Neighbouring texture entries that say the same of touching mips or
+    // slices of one texture, as one entry: the title names them one by one.
+    // The entries' order stays, and one that is a boundary of its own (from
+    // or to no layout or no access, half of a split barrier, with a flag)
+    // joins none. (Before `zeroes` is filled: an entry it names is a
+    // boundary.)
+    static bool joins(Texture& a, const Texture& b) {
+        if (a.pResource != b.pResource || a.LayoutBefore != b.LayoutBefore || a.LayoutAfter != b.LayoutAfter ||
+            a.SyncBefore != b.SyncBefore || a.SyncAfter != b.SyncAfter || a.AccessBefore != b.AccessBefore ||
+            a.AccessAfter != b.AccessAfter || uint32_t(a.Flags) != 0 || uint32_t(b.Flags) != 0)
+            return false;
+        if (uint32_t(a.LayoutBefore) == LAYOUT_UNDEFINED || uint32_t(a.LayoutAfter) == LAYOUT_UNDEFINED ||
+            ((uint32_t(a.AccessBefore) | uint32_t(a.AccessAfter)) & ACCESS_NO_ACCESS) != 0 ||
+            ((uint32_t(a.SyncBefore) | uint32_t(a.SyncAfter)) & 0x80000000u) != 0)
+            return false;
+        D3D12_BARRIER_SUBRESOURCE_RANGE& r = a.Subresources;
+        const D3D12_BARRIER_SUBRESOURCE_RANGE& s = b.Subresources;
+        // (A range of no mips is a subresource's number, or every one.)
+        if (r.NumMipLevels == 0 || s.NumMipLevels == 0 || r.NumPlanes == 0 || r.FirstPlane != s.FirstPlane ||
+            r.NumPlanes != s.NumPlanes)
+            return false;
+        const bool mips = r.IndexOrFirstMipLevel == s.IndexOrFirstMipLevel && r.NumMipLevels == s.NumMipLevels;
+        const bool slices = r.FirstArraySlice == s.FirstArraySlice && r.NumArraySlices == s.NumArraySlices;
+        if (slices && uint64_t(r.IndexOrFirstMipLevel) + r.NumMipLevels == s.IndexOrFirstMipLevel) {
+            r.NumMipLevels += s.NumMipLevels;
+            return true;
+        }
+        if (mips && uint64_t(r.FirstArraySlice) + r.NumArraySlices == s.FirstArraySlice) {
+            r.NumArraySlices += s.NumArraySlices;
+            return true;
+        }
+        return false;
+    }
+    void add(const Texture& t) {
+        if (textures.empty() || !joins(textures.back(), t)) {
+            textures.push_back(t);
+            return;
+        }
+        joined++;
+        // (Whole mip runs that now touch along the slices join too.)
+        while (textures.size() > 1 && joins(textures[textures.size() - 2], textures.back())) {
+            textures.pop_back();
+            joined++;
+        }
     }
 
     // One entry of a group: kept, dropped, or made FULL.
@@ -896,39 +964,6 @@ struct Read {
         }
     }
 
-    // The kept entries that order execute-indirect after them also order
-    // the clamp's read of the record, a compute shader's (indirect.cpp)
-    // that stands between them and the fetch: SyncAfter EXECUTE_INDIRECT
-    // gets COMPUTE_SHADING, AccessAfter INDIRECT_ARGUMENT gets
-    // SHADER_RESOURCE. (vkd3d-proton's mapping of the two has both
-    // already; D3D12 does not promise it.)
-    void widen() {
-        for (Global& g : kept) {
-            const Global before = g;
-            if ((uint32_t(g.SyncAfter) & SYNC_EXECUTE_INDIRECT) != 0)
-                g.SyncAfter = D3D12_BARRIER_SYNC(uint32_t(g.SyncAfter) | SYNC_COMPUTE_SHADING);
-            if ((uint32_t(g.AccessAfter) & ACCESS_INDIRECT_ARGUMENT) != 0)
-                g.AccessAfter = D3D12_BARRIER_ACCESS(uint32_t(g.AccessAfter) | ACCESS_SHADER_RESOURCE);
-            widened += operator_eq(g, before) ? 0 : 1;
-        }
-    }
-
-    // The kept entries whose access pair D3D12 refuses in a global barrier
-    // (global_takes: the title states them of one buffer) keep their syncs,
-    // which order, and name any access before and after.
-    void host_access() {
-        for (Global& g : kept) {
-            if (!global_takes(g)) {
-                g.AccessBefore = D3D12_BARRIER_ACCESS(ACCESS_COMMON);
-                g.AccessAfter = D3D12_BARRIER_ACCESS(ACCESS_COMMON);
-                any_access += 1;
-            }
-        }
-#ifdef VICIOUS_DIAGNOSTICS
-        barrier_stats::add(barrier_stats::ANY_ACCESS, any_access);
-#endif
-    }
-
     // One texture entry of a group, as a barrier on the texture's host
     // texture (made now if it is not: the notes at the top), with what it
     // says to the list and to the texture's twin.
@@ -936,11 +971,12 @@ struct Read {
         // `VICIOUS_ALIAS_SHARE=verify|textures`: the checks (poolheap.cpp;
         // D3D12_TEXTURE_BARRIER_FLAG_DISCARD is 1).
         const bool checking = poolheap_checking();
-        if (checking && r.resource != 0)
-            poolheap_barrier_texture(r.resource, r.layout[0] == LAYOUT_UNDEFINED, (r.flags & 1) != 0, r.layout[1]);
+        if (checking) {
+            if (r.resource != 0)
+                poolheap_barrier_texture(r.resource, r.layout[0] == LAYOUT_UNDEFINED, (r.flags & 1) != 0, r.layout[1]);
+        }
         const Object* resource = reinterpret_cast<const Object*>(r.resource);
-        std::optional<resource::Made> made;
-        if (resource) made = resource::resource_host_side(resource);
+        const resource::Made* made = resource ? resource::resource_host_side(resource) : nullptr;
         if (!made || !made->host) {
             refused += 1;
             return;
@@ -953,52 +989,53 @@ struct Read {
         const bool depth_unordered = resource::resource_depth_and_unordered(resource);
         const Side before = side(r.layout[0], r.access[0], r.sync[0], depth_unordered);
         const Side after = side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
-        size_t at = 0;
-        auto found = std::find_if(copies.begin(), copies.end(), [&](const resource::HostRef& c) { return c.get() == copy; });
-        if (found != copies.end()) {
-            at = size_t(found - copies.begin());
-        } else {
-            copies.push_back(std::move(made->host));
-            at = copies.size() - 1;
-        }
+        const Sub sub = {r.sub[0], r.sub[1], r.sub[2], r.sub[3], r.sub[4], r.sub[5]};
         if (made->twin) {
             // The shaders' unordered access is the twin's, a texture the
             // entry does not name: its sync and access also as a global
             // barrier, which orders the twin's writes and reads as the
-            // entry orders the depth texture's (VICIOUS_BARRIER_REFINE: only
-            // where the twin can be touched, and no copy of contents a
-            // discard leaves undefined).
-            const bool refine = barrier_refine_on();
-            if (!refine || twin_needs_global(r.layout, r.access, r.sync))
+            // entry orders the depth texture's, where the twin can be
+            // touched; and no copy of contents a discard leaves undefined.
+            if (twin_needs_global(r.layout, r.access, r.sync))
                 take(global(r.sync[0], r.sync[1], r.access[0], r.access[1]));
-            else
-                REFINED[1].fetch_add(1, std::memory_order_relaxed);
             const uint32_t from = r.layout[0], to = r.layout[1];
-            const Sub sub = {r.sub[0], r.sub[1], r.sub[2], r.sub[3], r.sub[4], r.sub[5]};
-            const bool discard = refine && (r.flags & 1) != 0;
-            if (discard && ((to == LAYOUT_UNORDERED_ACCESS && from != LAYOUT_UNORDERED_ACCESS) ||
-                            (from == LAYOUT_UNORDERED_ACCESS && to != LAYOUT_UNORDERED_ACCESS)))
-                REFINED[2].fetch_add(1, std::memory_order_relaxed);
-            else if (to == LAYOUT_UNORDERED_ACCESS && from != LAYOUT_UNORDERED_ACCESS && from != LAYOUT_UNDEFINED)
-                twins.emplace_back(true, at, std::move(made->twin), sub);
-            else if (from == LAYOUT_UNORDERED_ACCESS && to != LAYOUT_UNORDERED_ACCESS && to != LAYOUT_UNDEFINED)
-                twins.emplace_back(false, at, std::move(made->twin), sub);
+            const bool into = to == LAYOUT_UNORDERED_ACCESS;
+            if ((r.flags & 1) == 0 && into != (from == LAYOUT_UNORDERED_ACCESS) && from != LAYOUT_UNDEFINED &&
+                to != LAYOUT_UNDEFINED)
+                twins.push_back({into, copy, made->twin.get(), sub});
         }
         const uint32_t sync[2] = {before.sync, after.sync};
         const uint32_t access[2] = {before.access, after.access};
         const uint32_t layout[2] = {before.layout, after.layout};
-        textures.push_back(texture_barrier(sync, access, layout, copy->texture.get(),
-                                           {r.sub[0], r.sub[1], r.sub[2], r.sub[3], r.sub[4], r.sub[5]}, r.flags));
-        says.emplace_back(at, written_layout(r.layout[1]));
+        says.push_back({copy, {r.sub[0], r.sub[1], r.sub[2], r.sub[3], r.sub[4], r.sub[5]}, after.layout,
+                        written_layout(r.layout[1]) ? 1 : 0,
+                        (after.sync == SYNC_NONE ? 1u : 0u) | (before.sync == SYNC_NONE ? 2u : 0u)});
+        Texture t = texture_barrier(sync, access, layout, copy->texture.get(), sub, r.flags);
+        if (!refine(t)) return;
+        add(t);
+        // The call names a texture again that waits for its zeros: they are
+        // written behind this entry, or not at all where it leaves nothing
+        // to read or names a part.
+        if (!zeroes.empty()) {
+            const auto z = std::find_if(zeroes.begin(), zeroes.end(), [&](const Zero& w) { return w.copy == copy; });
+            if (z != zeroes.end()) {
+                if (r.layout[0] == LAYOUT_UNDEFINED || after.layout == LAYOUT_UNDEFINED || filled_whole(after.layout) ||
+                    after.sync == SYNC_NONE || !covers_all(r.sub, z->desc)) {
+                    zeroes.erase(z);
+                } else {
+                    z->at = textures.size() - 1;
+                    z->after = after;
+                }
+            }
+        }
         if (r.layout[0] == LAYOUT_UNDEFINED && (r.flags & 1) != 0 && !made->twin && !depth_unordered &&
-            !filled_whole(after.layout) && after.sync != SYNC_NONE && discard_zero_on()) {
+            !filled_whole(after.layout) && after.sync != SYNC_NONE) {
             const D3D12_RESOURCE_DESC d = copy->texture->GetDesc();
-            const uint32_t range[6] = {r.sub[0], r.sub[1], r.sub[2], r.sub[3], r.sub[4], r.sub[5]};
             if (d.SampleDesc.Count <= 1 && (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) == 0 &&
                 (d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
                  d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) &&
-                covers_all(range, d))
-                zeroes.emplace_back(textures.size() - 1, after);
+                covers_all(r.sub, d))
+                zeroes.push_back({textures.size() - 1, after, copy, d});
         }
     }
 };
@@ -1088,6 +1125,7 @@ void read_groups(uint32_t count, const uint8_t* groups, Read& read) {
     barrier_stats::add(barrier_stats::CALLS, 1);
     barrier_stats::add(barrier_stats::TEXTURES_PASSED, read.textures.size());
     barrier_stats::add(barrier_stats::TEXTURES_REFUSED, read.refused);
+    barrier_stats::add(barrier_stats::TEXTURES_JOINED, read.joined);
     if (read.kept.empty() && read.textures.empty()) barrier_stats::add(barrier_stats::EMPTY_CALLS, 1);
     if (read.orders_indirect) barrier_stats::add(barrier_stats::CALLS_ORDERING_INDIRECT, 1);
 #endif
@@ -1216,6 +1254,43 @@ bool compute_layout(uint32_t layout) {
     return std::any_of(std::begin(OK), std::end(OK), [&](D3D12_BARRIER_LAYOUT l) { return uint32_t(l) == layout; });
 }
 
+// One side of a texture entry as a compute list may name it. A layout of the
+// direct queue's own becomes the compute queue's of the same use; one only
+// graphics work has a use for (a target, depth, a resolve, a present) the
+// common layout with nothing waited for there, as no work of a compute list
+// touches the texture in it. False if the layout was not one it takes.
+bool compute_side(D3D12_BARRIER_LAYOUT& layout, D3D12_BARRIER_SYNC& sync, D3D12_BARRIER_ACCESS& access) {
+    const bool ok = compute_layout(uint32_t(layout));
+    if (!ok) {
+        switch (layout) {
+            case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_COMMON: layout = D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_COMMON; break;
+            case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ:
+                layout = D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_GENERIC_READ;
+                break;
+            case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS:
+                layout = D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS;
+                break;
+            case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_SHADER_RESOURCE:
+                layout = D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE;
+                break;
+            case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_COPY_SOURCE:
+                layout = D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_COPY_SOURCE;
+                break;
+            case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_COPY_DEST:
+                layout = D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_COPY_DEST;
+                break;
+            default:
+                layout = D3D12_BARRIER_LAYOUT_COMMON;
+                sync = D3D12_BARRIER_SYNC_NONE;
+                access = D3D12_BARRIER_ACCESS_NO_ACCESS;
+                return false;
+        }
+    }
+    sync = D3D12_BARRIER_SYNC(compute_sync(uint32_t(sync)));
+    access = D3D12_BARRIER_ACCESS(compute_access(uint32_t(access)));
+    return ok;
+}
+
 // `record` as it is given.
 void record_plain(ID3D12GraphicsCommandList7* list7, const Global* globals, size_t globals_n, const Texture* textures,
                   size_t textures_n) {
@@ -1236,6 +1311,7 @@ void record_plain(ID3D12GraphicsCommandList7* list7, const Global* globals, size
     // The barriers outlive the call, and the textures they borrow are held
     // by the caller.
     list7->Barrier(count, groups);
+    barriers_recorded++;
 }
 
 // One `Barrier` call of the global barriers `globals` and the texture
@@ -1252,29 +1328,22 @@ void record(ID3D12GraphicsCommandList7* list7, const Global* globals, size_t glo
             b.AccessBefore = D3D12_BARRIER_ACCESS(compute_access(uint32_t(b.AccessBefore)));
             b.AccessAfter = D3D12_BARRIER_ACCESS(compute_access(uint32_t(b.AccessAfter)));
         }
-        std::vector<Texture> kept;
-        kept.reserve(textures_n);
-        for (size_t i = 0; i < textures_n; i++) {
-            const Texture& t = textures[i];
-            if (!compute_layout(uint32_t(t.LayoutBefore)) || !compute_layout(uint32_t(t.LayoutAfter))) {
-                vicious_gpu_queues_guard(ILLEGAL_LAYOUT);
-                static std::once_flag once;
-                std::call_once(once, [&] {
-                    logf(Level::Warn, TARGET,
-                         "host queues: a texture barrier on a compute list from or to a layout of the direct queue "
-                         "only;                          left out (said once; must not happen) layouts=[{}, {}]",
-                         uint32_t(t.LayoutBefore), uint32_t(t.LayoutAfter));
-                });
-                continue;
-            }
-            Texture k = t;
-            k.SyncBefore = D3D12_BARRIER_SYNC(compute_sync(uint32_t(t.SyncBefore)));
-            k.SyncAfter = D3D12_BARRIER_SYNC(compute_sync(uint32_t(t.SyncAfter)));
-            k.AccessBefore = D3D12_BARRIER_ACCESS(compute_access(uint32_t(t.AccessBefore)));
-            k.AccessAfter = D3D12_BARRIER_ACCESS(compute_access(uint32_t(t.AccessAfter)));
-            kept.push_back(k);
+        std::vector<Texture> own(textures, textures + textures_n);
+        for (Texture& k : own) {
+            const uint32_t said[2] = {uint32_t(k.LayoutBefore), uint32_t(k.LayoutAfter)};
+            const bool before = compute_side(k.LayoutBefore, k.SyncBefore, k.AccessBefore);
+            const bool after = compute_side(k.LayoutAfter, k.SyncAfter, k.AccessAfter);
+            if (before && after) continue;
+            vicious_gpu_queues_guard(ILLEGAL_LAYOUT);
+            static std::once_flag once;
+            std::call_once(once, [&] {
+                logf(Level::Info, TARGET,
+                     "host queues: a texture barrier on a compute list from or to a layout of the direct queue only is "
+                     "given the layout a compute list has for it (said once) layouts=[{}, {}] given=[{}, {}]",
+                     said[0], said[1], uint32_t(k.LayoutBefore), uint32_t(k.LayoutAfter));
+            });
         }
-        if (!g.empty() || !kept.empty()) record_plain(list7, g.data(), g.size(), kept.data(), kept.size());
+        record_plain(list7, g.data(), g.size(), own.data(), own.size());
         return;
     }
     record_plain(list7, globals, globals_n, textures, textures_n);
@@ -1295,8 +1364,10 @@ resource::Com<ID3D12GraphicsCommandList7> list7_of(ID3D12GraphicsCommandList* li
 // The global barrier a wait of the layer's own is: from the accesses that
 // may have written what follows reads, to the access that follows.
 // - After the clamp: its compute writes before; the fetch after.
-// - Before a copy: shader accesses before (copies before it waited behind
-//   them already); the copy after, named by its sync alone.
+// - Before a copy (buffers alone): what may have written there before,
+//   shaders and copies (no list of ours clears a buffer, and targets and
+//   resolves write textures), and what may still read what the copy writes,
+//   as indices or an indirect record too; the copy after.
 // - Between the two copies through a list buffer: the first copy's read of
 //   a range the second writes.
 // - After a copy: its writes before; anything after.
@@ -1305,14 +1376,37 @@ resource::Com<ID3D12GraphicsCommandList7> list7_of(ID3D12GraphicsCommandList* li
 // A global barrier whose access before is any (COMMON) has any after:
 // D3D12 refuses another (the list does not close; vkd3d-proton takes it),
 // so such a wait names what follows by its sync.
+//
+// Each names its accesses: one of any access costs the card about 0.7 us
+// more than one that says which.
+constexpr uint32_t SYNC_INDEX_INPUT = 0x4;
+constexpr uint32_t ACCESS_VERTEX_BUFFER = 0x1, ACCESS_CONSTANT_BUFFER = 0x2, ACCESS_INDEX_BUFFER = 0x4;
+// Every access a buffer can be given on a list.
+constexpr uint32_t ACCESS_BUFFERS = ACCESS_VERTEX_BUFFER | ACCESS_CONSTANT_BUFFER | ACCESS_INDEX_BUFFER |
+                                    ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE | ACCESS_INDIRECT_ARGUMENT |
+                                    ACCESS_COPY_DEST | ACCESS_COPY_SOURCE;
 Global wait_global(Wait w) {
     switch (w) {
         case Wait::ClampAfter:
             return global(SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT, ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT);
-        case Wait::CopyBefore: return global(SYNC_ALL_SHADING, SYNC_COPY, ACCESS_COMMON, ACCESS_COMMON);
+        case Wait::CopyBefore:
+            return global(SYNC_ALL_SHADING | SYNC_COPY | SYNC_INDEX_INPUT | SYNC_EXECUTE_INDIRECT, SYNC_COPY,
+                          ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST | ACCESS_INDEX_BUFFER | ACCESS_INDIRECT_ARGUMENT,
+                          ACCESS_COPY_SOURCE | ACCESS_COPY_DEST);
         case Wait::CopyBetween: return global(SYNC_COPY, SYNC_COPY, ACCESS_COPY_SOURCE, ACCESS_COPY_DEST);
-        case Wait::CopyAfter: return global(SYNC_COPY, SYNC_ALL, ACCESS_COPY_DEST, ACCESS_COMMON);
+        case Wait::CopyAfter: return global(SYNC_COPY, SYNC_ALL, ACCESS_COPY_DEST, ACCESS_BUFFERS);
         case Wait::Dump: return global(SYNC_ALL, SYNC_COPY, ACCESS_COMMON, ACCESS_COMMON);
+        // Around the copy of constants out of a card copy into the list's
+        // own buffer: shaders' writes before; after it the constants are
+        // read, and shaders may write the copy again.
+        case Wait::ConstantsBefore:
+            return global(SYNC_ALL_SHADING, SYNC_COPY, ACCESS_UNORDERED_ACCESS, ACCESS_COPY_SOURCE);
+        case Wait::ConstantsAfter:
+            return global(SYNC_COPY, SYNC_ALL_SHADING, ACCESS_COPY_DEST | ACCESS_COPY_SOURCE,
+                          ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE | ACCESS_UNORDERED_ACCESS);
+        // After the window cull: its compute writes before; any access after
+        // (its list and counts are read by shaders and as indirect arguments).
+        case Wait::WindowCull: return global(SYNC_COMPUTE_SHADING, SYNC_ALL, ACCESS_UNORDERED_ACCESS, ACCESS_BUFFERS);
     }
     return FULL;
 }
@@ -1324,7 +1418,10 @@ const char* wait_name(Wait w) {
         case Wait::CopyBefore: return "before a copy on the card";
         case Wait::CopyBetween: return "between the copies through a list buffer";
         case Wait::CopyAfter: return "after a copy on the card";
+        case Wait::ConstantsBefore: return "before a copy of constants on the card";
+        case Wait::ConstantsAfter: return "after a copy of constants on the card";
         case Wait::Dump: return "before the dump's copies of the draw above";
+        case Wait::WindowCull: return "after the window cull";
     }
     return "";
 }
@@ -1335,7 +1432,11 @@ size_t wait_site(Wait w) {
         case Wait::CopyBefore: return barrier_stats::SITE_COPY_BEFORE;
         case Wait::CopyBetween: return barrier_stats::SITE_COPY_BETWEEN;
         case Wait::CopyAfter: return barrier_stats::SITE_COPY_AFTER;
+        case Wait::ConstantsBefore: return barrier_stats::SITE_COPY_BEFORE;
+        case Wait::ConstantsAfter: return barrier_stats::SITE_COPY_AFTER;
         case Wait::Dump: return barrier_stats::SITE_DUMP;
+        // (counted with the clamp's waits, the other wait after a dispatch)
+        case Wait::WindowCull: return barrier_stats::SITE_CLAMP_AFTER;
     }
     return barrier_stats::SITE_COPY_AFTER;
 }
@@ -1471,13 +1572,17 @@ void barriers_wait(const HostList& list, Wait wait) {
     record(list.list7, &g, 1, nullptr, 0);
 }
 
+void barriers_after_dispatch(const HostList& list, std::string_view hash) {
+    if (hash != "a1f6cdf8874960a9") return;
+    barriers_wait(list, Wait::WindowCull);
+    static std::once_flag first;
+    std::call_once(first, [] { logf(Level::Info, TARGET, "window cull: dispatched; its writes ordered before later work"); });
+}
+
 bool barriers_title_groups(const HostList& list, uint32_t count, const uint8_t* groups) {
     thread_local Read read;
     read_groups(count, groups, read);
     if (poolheap_checking()) poolheap_listed(list.id());
-    read.widen();
-    read.drop_reads();
-    read.host_access();
     read.merge();
 #ifdef VICIOUS_DIAGNOSTICS
     list.note_op([&] {
@@ -1486,7 +1591,7 @@ bool barriers_title_groups(const HostList& list, uint32_t count, const uint8_t* 
             recorded_text = "nothing recorded";
         } else {
             size_t in = 0, out = 0;
-            for (const auto& t : read.twins) (std::get<0>(t) ? in : out) += 1;
+            for (const auto& t : read.twins) (t.into ? in : out) += 1;
             recorded_text = std::format(
                 "one Barrier call of {} global and {} texture barriers ({} twins given their depth textures, {} depth "
                 "textures their twins)",
@@ -1497,110 +1602,64 @@ bool barriers_title_groups(const HostList& list, uint32_t count, const uint8_t* 
     stated(list, read);
 #endif
     // The list holds each texture it is told of (its own count).
-    for (size_t i = 0; i < read.textures.size(); i++) {
-        const auto [at, says] = read.says[i];
-        const Texture& t = read.textures[i];
-        const uint32_t sub[6] = {t.Subresources.IndexOrFirstMipLevel, t.Subresources.NumMipLevels,
-                                 t.Subresources.FirstArraySlice, t.Subresources.NumArraySlices,
-                                 t.Subresources.FirstPlane, t.Subresources.NumPlanes};
-        vicious_gpu_hostlist_stated(list.host, read.copies[at].get(), sub, uint32_t(t.LayoutAfter), says ? 1 : 0);
-    }
-    auto twin_copy = [&](bool in) {
-        for (const auto& [into, at, twin, sub] : read.twins) {
-            if (into != in) continue;
-            vicious_gpu_hostlist_twin(list.host, read.copies[at].get(), twin.get(), sub.data(), in ? 1 : 0);
-        }
+    if (!read.says.empty()) vicious_gpu_hostlist_stated(list.host, read.says.data(), read.says.size());
+    auto twin_copy = [&](bool into) {
+        for (const Read::TwinCopy& t : read.twins)
+            if (t.into == into) vicious_gpu_hostlist_twin(list.host, t.depth, t.twin, t.sub.data(), into ? 1 : 0);
     };
     twin_copy(false);
-    // Discarded textures to zero: their entries go to COPY_DEST (the list
-    // was told the entry's own layout above), each zeroed texture is copied
-    // in, then a barrier to the entry's own side.
-    std::vector<std::pair<ID3D12Resource*, ID3D12Resource*>> zero_copies;
-    // (VICIOUS_DISCARD_CLEAR: render targets cleared instead, on a direct
-    // list.)
-    std::vector<ID3D12Resource*> zero_clears;
-    const bool direct = list.list7->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT;
-    for (const auto& [i, after] : read.zeroes) {
-        Texture& t = read.textures[i];
-        const D3D12_RESOURCE_DESC d = t.pResource->GetDesc();
-        if (direct && discard_clear_on() && clears_as_target(d)) {
-            t.LayoutAfter = D3D12_BARRIER_LAYOUT(LAYOUT_RENDER_TARGET);
-            t.SyncAfter = D3D12_BARRIER_SYNC(SYNC_RENDER_TARGET);
-            t.AccessAfter = D3D12_BARRIER_ACCESS(ACCESS_RENDER_TARGET);
-            zero_clears.push_back(t.pResource);
-            continue;
+    // Discarded textures to zero: their entries go to the layout of a clear
+    // or a copy (the list was told the entry's own layout above).
+    if (!read.zeroes.empty()) {
+        const bool direct = list.list7->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT;
+        for (Read::Zero& z : read.zeroes) {
+            z.cleared = direct && clears_as_target(z.desc);
+            if (!z.cleared && !(z.source = zeroed_like(z.desc))) continue;
+            Texture& t = read.textures[z.at];
+            t.LayoutAfter = D3D12_BARRIER_LAYOUT(z.cleared ? LAYOUT_RENDER_TARGET : LAYOUT_COPY_DEST);
+            t.SyncAfter = D3D12_BARRIER_SYNC(z.cleared ? SYNC_RENDER_TARGET : SYNC_COPY);
+            t.AccessAfter = D3D12_BARRIER_ACCESS(z.cleared ? ACCESS_RENDER_TARGET : ACCESS_COPY_DEST);
         }
-        ID3D12Resource* source = zeroed_like(d);
-        if (!source) continue;
-        t.LayoutAfter = D3D12_BARRIER_LAYOUT(LAYOUT_COPY_DEST);
-        t.SyncAfter = D3D12_BARRIER_SYNC(SYNC_COPY);
-        t.AccessAfter = D3D12_BARRIER_ACCESS(ACCESS_COPY_DEST);
-        zero_copies.emplace_back(t.pResource, source);
+        std::erase_if(read.zeroes, [](const Read::Zero& z) { return !z.cleared && !z.source; });
     }
-    // VICIOUS_BARRIER_REFINE: the texture entries recorded (the list was
-    // told what each says above; a discarded texture's entry is never left
-    // out, and `read.textures` stays whole for the zeroes below).
-    thread_local std::vector<Texture> refined;
-    const Texture* textures = read.textures.data();
-    size_t texture_count = read.textures.size();
-    if (barrier_refine_on() && !read.textures.empty()) {
-        refined.assign(read.textures.begin(), read.textures.end());
-        const uint32_t n = refine_textures(refined);
-        if (n) {
-            REFINED[0].fetch_add(n, std::memory_order_relaxed);
-            textures = refined.data();
-            texture_count = refined.size();
-        }
-    }
-    if (!(read.kept.empty() && texture_count == 0)) {
+    if (!(read.kept.empty() && read.textures.empty())) {
 #ifdef VICIOUS_DIAGNOSTICS
         vicious_gpu_passes_by(barrier_stats::SITE_TITLE);
 #endif
-        record(list.list7, read.kept.data(), read.kept.size(), textures, texture_count);
+        record(list.list7, read.kept.data(), read.kept.size(), read.textures.data(), read.textures.size());
 #ifdef VICIOUS_DIAGNOSTICS
         recorded(list, barrier_stats::SITE_TITLE);
 #endif
     }
-    if (!zero_copies.empty() || !zero_clears.empty()) {
-        for (const auto& [target, source] : zero_copies) list.list7->CopyResource(target, source);
-        for (ID3D12Resource* target : zero_clears) clear_to_zero(list.list7, target);
-        std::vector<Texture> back;
-        for (const auto& [i, after] : read.zeroes) {
-            const Texture& t = read.textures[i];
-            const bool copied = uint32_t(t.LayoutAfter) == LAYOUT_COPY_DEST && uint32_t(t.SyncAfter) == SYNC_COPY;
-            const bool cleared =
-                uint32_t(t.LayoutAfter) == LAYOUT_RENDER_TARGET && uint32_t(t.SyncAfter) == SYNC_RENDER_TARGET;
-            if (!copied && !cleared) continue;
-            Texture b = t;
-            b.SyncBefore = D3D12_BARRIER_SYNC(copied ? SYNC_COPY : SYNC_RENDER_TARGET);
-            b.AccessBefore = D3D12_BARRIER_ACCESS(copied ? ACCESS_COPY_DEST : ACCESS_RENDER_TARGET);
-            b.LayoutBefore = D3D12_BARRIER_LAYOUT(copied ? LAYOUT_COPY_DEST : LAYOUT_RENDER_TARGET);
-            b.SyncAfter = D3D12_BARRIER_SYNC(after.sync);
-            b.AccessAfter = D3D12_BARRIER_ACCESS(after.access);
-            b.LayoutAfter = D3D12_BARRIER_LAYOUT(after.layout);
+    if (!read.zeroes.empty()) {
+        // (The call is recorded: its entries' room takes the ones back, each
+        // to the entry's own side.)
+        std::vector<Texture>& back = read.textures;
+        size_t n = 0;
+        for (const Read::Zero& z : read.zeroes) {
+            if (z.cleared)
+                clear_to_zero(list.list7, *z.copy, z.desc);
+            else
+                list.list7->CopyResource(z.copy->texture.get(), z.source);
+            Texture b = back[z.at];
+            b.SyncBefore = b.SyncAfter;
+            b.AccessBefore = b.AccessAfter;
+            b.LayoutBefore = b.LayoutAfter;
+            b.SyncAfter = D3D12_BARRIER_SYNC(z.after.sync);
+            b.AccessAfter = D3D12_BARRIER_ACCESS(z.after.access);
+            b.LayoutAfter = D3D12_BARRIER_LAYOUT(z.after.layout);
             b.Flags = D3D12_TEXTURE_BARRIER_FLAG_NONE;
-            back.push_back(b);
+            // (In order, and never past the one read.)
+            back[n++] = b;
         }
-        D3D12_BARRIER_GROUP group{};
-        group.Type = D3D12_BARRIER_TYPE_TEXTURE;
-        group.NumBarriers = uint32_t(back.size());
-        group.pTextureBarriers = back.data();
-        if (!back.empty()) list.list7->Barrier(1, &group);
-        static std::atomic<bool> said{false};
-        if (!said.exchange(true))
-            logf(Level::Info, TARGET,
-                 "discarded textures: the first zeroed at its discard ({} copied over, {} cleared in that call)",
-                 zero_copies.size(), zero_clears.size());
-        static std::atomic<bool> said_clear{false};
-        if (!zero_clears.empty() && !said_clear.exchange(true))
-            logf(Level::Info, TARGET, "discarded textures: the first cleared as a render target ({} in that call)",
-                 zero_clears.size());
+        record(list.list7, nullptr, 0, back.data(), n);
+        static std::atomic<bool> said[2];
+        for (const Read::Zero& z : read.zeroes)
+            if (!said[z.cleared].load(std::memory_order_relaxed) && !said[z.cleared].exchange(true))
+                logf(Level::Info, TARGET, "discarded textures: the first {}",
+                     z.cleared ? "cleared as a render target" : "copied over with zeroes");
     }
     twin_copy(true);
-    // (The list holds the textures from here: the host list's `stated`.)
-    read.textures.clear();
-    read.copies.clear();
-    read.twins.clear();
     return read.orders_indirect;
 }
 
@@ -1656,18 +1715,20 @@ void barriers_marks_drop(Marks* m) { delete m; }
 // ahead of them (`gctx_barrier_record_transition`'s first uses).
 void barriers_used(const HostList& list, size_t resource, uint32_t wanted, Site at) {
     if (!list.marks) return;
+    const std::string program = (barriers_program ? *barriers_program : std::string()) +
+                                (list.list7->GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE ? " (compute queue)" : "");
     std::optional<uint32_t> said;
     {
         std::unique_lock<std::mutex> held;
         Marks& m = marks_of(list, held);
         auto found = m.stated.find(resource);
         if (found == m.stated.end()) {
-            m.pending.emplace_back(resource, wanted, at);
+            m.pending.emplace_back(resource, wanted, at, program);
             return;
         }
         said = found->second;
     }
-    count_move(said, wanted, at, {Stated, Other, Ranged});
+    count_move(resource, program, said, wanted, at, {Stated, Other, Ranged});
 }
 
 // `list` is submitted, in the title's order. Its uses of textures no
@@ -1676,7 +1737,7 @@ void barriers_used(const HostList& list, size_t resource, uint32_t wanted, Site 
 // the lists after it (NAMED).
 void barriers_submitted(const HostList& list) {
     if (!list.marks) return;
-    std::vector<std::tuple<size_t, uint32_t, Site>> pending;
+    std::vector<std::tuple<size_t, uint32_t, Site, std::string>> pending;
     std::vector<std::pair<size_t, std::optional<uint32_t>>> said_here;
     {
         std::unique_lock<std::mutex> held;
@@ -1695,11 +1756,11 @@ void barriers_submitted(const HostList& list) {
         for (const auto& [r, s] : said_here) NAMED[r] = s;
     }
     for (size_t i = 0; i < pending.size(); i++) {
-        const auto& [resource, wanted, site] = pending[i];
+        const auto& [resource, wanted, site, program] = pending[i];
         if (said[i])
-            count_move(*said[i], wanted, site, {EarlierStated, EarlierOther, EarlierRanged});
+            count_move(resource, program, *said[i], wanted, site, {EarlierStated, EarlierOther, EarlierRanged});
         else
-            count_move(std::nullopt, wanted, site, {Never, Never, Never});
+            count_move(resource, program, std::nullopt, wanted, site, {Never, Never, Never});
     }
 }
 
@@ -1806,11 +1867,13 @@ void barriers_report(double frames) {
          "their host textures and {:.1f} not (the host refused the texture; must be 0); {:.1f} groups of an unknown type "
          "or count and {:.1f} entries with a value outside the title's mappings, each made a full barrier; of the buffer "
          "entries {}, {:.1f} name {} other objects; narrowed (VICIOUS_BARRIER_NARROW): {:.1f} kept entries ordering only "
-         "reads not passed, {:.1f} joined into another of their call",
+         "reads not passed, {:.1f} joined into another of their call; {:.1f} texture entries joined into the one before "
+         "them; {:.1f} sides with a stage that makes none of their accesses, waiting on every stage",
          c[CALLS], c[EMPTY_CALLS], c[CALLS_ORDERING_INDIRECT], c[BUFFER_ENTRIES], c[TEXTURE_ENTRIES], c[PASSED],
          c[ANY_ACCESS], c[DROPPED_BEFORE], c[DROPPED_AFTER], c[TEXTURES_PASSED], c[TEXTURES_REFUSED],
          c[UNKNOWN_GROUPS], c[UNKNOWN_VALUES], most, double(others) / frames,
-         objects.empty() ? size_t(0) : objects.size() - 1, c[NARROW_READS], c[NARROW_MERGED]);
+         objects.empty() ? size_t(0) : objects.size() - 1, c[NARROW_READS], c[NARROW_MERGED],
+         c[TEXTURES_JOINED], c[STAGES_WIDENED]);
     logf(Level::Debug, TARGET,
          "  the layer's own on title textures per frame: {:.1f} subresource ranges taken to a copy layout and back at a "
          "submission (uploads, the copy back, the capture, the present); at the title's barriers of depth textures "

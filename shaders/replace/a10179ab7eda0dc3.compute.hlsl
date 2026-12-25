@@ -121,6 +121,8 @@
 // - The LDS words where thread (0, 0) is not a lane of a copy: by_hash's values (above), not what the unpatched
 //   console code reads.
 
+#include "upper_product.hlsli"
+#include "finite.hlsli"
 #define P precise
 
 cbuffer UserData : register(b0, space0) { uint4 ud[2]; };
@@ -196,7 +198,7 @@ float h_lo(uint w) { return f16tof32(w); }
 float h_hi(uint w) { return f16tof32(w >> 16u); }
 float ubyte(uint w, uint n) { return float((w >> (8u * n)) & 0xffu); }
 uint mad_u24(uint a, uint b, uint c) { return (a & 0xffffffu) * (b & 0xffffffu) + c; }
-uint mulhi_u32(uint a, uint b) { return uint((uint64_t(a) * uint64_t(b)) >> 32u); }
+uint mulhi_u32(uint a, uint b) { return upper_product(a, b); }
 // v_sin_f32 / v_cos_f32: the argument in turns.
 float sin_c(float x) { P float f = x - round(x); f = x == 0.0f ? x : f; P float r = sin(f * 6.283185482025146484375f); return abs(f) == 0.5f ? 0.0f : r; }
 float cos_c(float x) { P float f = x - round(x); f = x == 0.0f ? x : f; P float r = cos(f * 6.283185482025146484375f); return abs(f) == 0.25f ? 0.0f : r; }
@@ -1944,12 +1946,14 @@ void light_one(uint L)
         og = lmul(og, q);
         P float ia = lmul(asfloat(0x3da2f983u), att);             // 0x47d4
         og = lmul(asfloat(0x3da2f983u), og);
-        accI.x = mad(ia, fx, accI.x);                             // 0x47e4
-        accI.y = mad(ia, fy, accI.y);
-        accI.z = mad(ia, fz, accI.z);
-        accP.x = mad(hx, og, accP.x);                             // 0x47f0
-        accP.y = mad(hy, og, accP.y);
-        accP.z = mad(hz, og, accP.z);
+        P float3 sumI, sumP;
+        sumI.x = mad(ia, fx, accI.x);                             // 0x47e4
+        sumI.y = mad(ia, fy, accI.y);
+        sumI.z = mad(ia, fz, accI.z);
+        sumP.x = mad(hx, og, accP.x);                             // 0x47f0
+        sumP.y = mad(hy, og, accP.y);
+        sumP.z = mad(hz, og, accP.z);
+        if (finite(sumI) && finite(sumP)) { accI = sumI; accP = sumP; }   // a light that comes out as no number gives nothing
     }
 }
 
@@ -2547,6 +2551,9 @@ void run_copy(bool inc, uint lx, uint ly)
             Tn.y = lmul(x95, T.y);
             Sn.z = mad(lz_, T.z, S.z);
             Dn = mad(t4, tw, D);                                  // 0x4988
+            // A step that comes out as no number is not taken: one lane's would be in the sums of all 64.
+            if (!(finite(Sn) && finite(Tn))) { Sn = S; Tn = T; }
+            if (!finite(Dn)) Dn = D;                              // infinite where no surface lies along the ray
         }
 
         // 0x4990-0x4c5c: the sums over the samples that took the step; 0x4c60-0x4d6c: the chosen lane's slices.
@@ -2569,9 +2576,11 @@ void run_copy(bool inc, uint lx, uint ly)
     if (go) {
         Texture2D<float4> t120 = ResourceDescriptorHeap[sB_120];
         float3 far = t120.SampleLevel(samp_c, float2(K.u, K.v), 0.0f).xyz;    // 0x5210
-        S.x = mad(a120_0, far.x, S.x);
-        S.y = mad(a120_0, far.y, S.y);
-        S.z = mad(a120_0, far.z, S.z);
+        P float3 past;
+        past.x = mad(a120_0, far.x, S.x);
+        past.y = mad(a120_0, far.y, S.y);
+        past.z = mad(a120_0, far.z, S.z);
+        if (finite(past)) S = past;
     }
     {
         Sums sg = group_sums(go, S, T);

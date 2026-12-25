@@ -73,6 +73,28 @@ struct Bc7 {
     Bc7Ix ix;
 };
 
+// The same as the fast blocks keep them (bc7_fast): 16 indices of 4 bits a set,
+// each at the top of its field.
+struct alignas(16) Bc7Fast {
+    uint16_t rows[3][8] = {};
+    uint64_t ix[2] = {};
+    size_t subsets = 0;
+};
+
+// What one BC7 control code settles for a block.
+struct Bc7Code {
+    alignas(16) uint16_t scale[8] = {}, mask[8] = {};  // the endpoints' residuals to the top of 16 bits; live bits
+    uint64_t ends[4] = {};      // each channel's stored bits, of two subsets, in the order written
+    uint64_t pbits = 0;         // and red's p-bits
+    uint64_t live[2] = {};      // each index set's live bits,
+    uint64_t kept[2] = {};      // and those written: an anchor's top bit is not
+    uint32_t head = 0;          // mode, partition, rotation, index choice
+    uint8_t head_bits = 0, subsets = 0, mode = 0;
+    uint8_t channel[4] = {};
+    uint8_t shift[2] = {};      // an index's place in its 4 bits
+    uint8_t first_set = 0, sets = 1;
+};
+
 // One model's decode tables together, for the AVX2 lanes: the bucket of each
 // 256-slot window's first slot (bit 7 set where a later bucket starts inside
 // the window, so the search goes on), each bucket's first slot, frequency,
@@ -108,6 +130,8 @@ struct vicious_bcpack_tables {
     Plain bc1[kDictionary], bc3[kDictionary], bc4[kDictionary], bc5[kDictionary];
     Bc6 bc6[kDictionary];
     Bc7 bc7[kDictionary];
+    Bc7Fast bc7_fast[kDictionary];
+    Bc7Code bc7_code[512];
     // Per BC7 dictionary entry: whether the two readings of its indices differ.
     bool bc7_differs[kDictionary];
 };
@@ -129,6 +153,8 @@ struct Reader {
         p += n;
     }
 };
+
+void bc7_ready(Tables& t);
 
 int parse(const uint8_t* bytes, size_t len, bool fixed, Tables& t) {
     if (len != kTablesSize) return VICIOUS_BCPACK_WRONG_SIZE;
@@ -210,10 +236,15 @@ int parse(const uint8_t* bytes, size_t len, bool fixed, Tables& t) {
         t.bc7_differs[k] = std::memcmp(old, words, sizeof words) != 0;
         std::memcpy(e.ix.ix, fixed ? words : old, sizeof words);
     }
+    bc7_ready(t);
     return VICIOUS_BCPACK_OK;
 }
 
 // ---- lanes ------------------------------------------------------------------------------
+
+// The packer starts a run's state at 2^24, so a run read right ends there; one
+// or two zero bytes left out at its end leave it at 2^16 or 2^8.
+inline bool ends_well(uint32_t x) { return x == kLow || x == kLow >> 8 || x == kLow >> 16; }
 
 struct Lane {
     uint8_t width = 0;  // symbol bits - 1 at the full alphabet
@@ -223,7 +254,7 @@ struct Lane {
     bool need = false;
     bool has_latch = false, has_out = false;
     uint8_t latch = 0, out = 0;
-    bool stalled = false;
+    bool stalled = false, ends_wrong = false;
     uint32_t x = 0, left = 0;
 
     // The bucket holding `slot` (below 65536): the last whose start is at or below it.
@@ -262,8 +293,10 @@ struct Lane {
             return;
         }
         uint32_t v = x;
+        bool read = false;
         if (v < kLow && has_latch) {
             has_latch = false;
+            read = true;
             --left;
             v = v << 8 | latch;
         }
@@ -292,43 +325,69 @@ struct Lane {
             x = (v >> 16) * f + rem;
             out = uint8_t(sym);
             has_out = true;
-        } else if (left != 0) {
+        } else if (left != 0 || (read && v < kLow)) {
             // At exactly 2^24 the lane neither reads nor decodes again; only a
-            // lane that has delivered its symbols may end up there.
+            // lane that has delivered its symbols may end up there. A run whose
+            // last byte came in this step ends in the next one: a header asked
+            // for now would be another lane's byte.
             x = v;
         } else {
-            // The fragment ends; a byte read in this step does not reach the carried state.
             phase = 0;
             need = !has_latch;
-            if (reset) x = 0;
+            if (reset) {
+                ends_wrong |= !ends_well(v);
+                x = 0;
+            }
         }
     }
+
+    // The step of a lane that has delivered its last symbol: the rest of its run
+    // is read, nothing is decoded and no header asked for.
+    void close() {
+        if (phase == 3 && x < kLow && has_latch) {
+            has_latch = false;
+            --left;
+            x = x << 8 | latch;
+        }
+        need = phase == 3 && left != 0 && !has_latch;
+    }
+    bool closed() const { return phase == 3 && left == 0 && ends_well(x); }
+};
+
+// Where a stream's lanes stand between two rounds.
+struct Lanes {
+    Lane lanes[16];
+    size_t next = 0, pos = 0;  // the next input byte, the position being filled
+    uint32_t done = 0, idle = 0;
 };
 
 // Decodes `per` symbols per block on every lane into `records` (one record
 // of `widths * per` symbols per block), taking input bytes in the order of
 // the schedule: each round the lanes step in order and take at most 8 bytes
-// between them.
-int lanes(const Tables& t, const uint8_t* widths, size_t nwidths, size_t per, size_t blocks, const uint8_t* src,
-          size_t src_len, uint8_t* records) {
-    Lane lanes[16];
-    for (size_t j = 0; j < nwidths; ++j) {
-        lanes[j].width = widths[j];
-        lanes[j].need = true;
-    }
-    size_t next = 0;
+// between them. From where `s` stands to the stream's end.
+int finish(const Tables& t, Lanes& s, size_t nwidths, size_t per, size_t blocks, const uint8_t* src, size_t src_len,
+           uint8_t* records) {
+    Lane* const lanes = s.lanes;
+    size_t next = s.next, pos = s.pos;
+    uint32_t done = s.done, idle = s.idle;
     const size_t stride = nwidths * per;
     const uint32_t full = (1u << nwidths) - 1;
-    size_t pos = 0, at = 0;
-    uint32_t done = 0, idle = 0;
-    while (pos < blocks * per) {
+    const size_t positions = blocks * per;
+    size_t at = pos / per * stride + pos % per;
+    const auto reading = [&] {
+        return std::any_of(lanes, lanes + nwidths, [](const Lane& l) { return l.phase == 3 && l.left != 0; });
+    };
+    // Past the last position the lanes read what is left of their runs.
+    while (pos < positions || reading()) {
+        const bool last = pos + 1 >= positions;
         uint32_t taken = 0;
         bool moved = false;
         for (size_t j = 0; j < nwidths; ++j) {
             Lane& lane = lanes[j];
             const uint32_t bit = 1u << j;
             const uint32_t before = taken;
-            if (!lane.stalled) lane.step(t);
+            if (last && (pos == positions || (done & bit) != 0)) lane.close();
+            else if (!lane.stalled) lane.step(t);
             const bool waiting = lane.has_out && (done & bit) != 0;
             // Past the end nothing arrives; in a valid stream only finished lanes ask there.
             if (lane.need && !waiting && taken < kRoundBytes && next < src_len) {
@@ -352,15 +411,28 @@ int lanes(const Tables& t, const uint8_t* widths, size_t nwidths, size_t per, si
         }
         // Nothing read and nothing delivered for a few rounds: no lane can go on.
         idle = taken > 0 || moved ? 0 : idle + 1;
-        if (idle > 3) return VICIOUS_BCPACK_ENDS_EARLY;
+        if (idle > 3) return pos < positions ? VICIOUS_BCPACK_ENDS_EARLY : VICIOUS_BCPACK_ENDS_WRONG;
     }
+    for (size_t j = 0; j < nwidths; ++j)
+        if (lanes[j].ends_wrong || !lanes[j].closed()) return VICIOUS_BCPACK_ENDS_WRONG;
     return VICIOUS_BCPACK_OK;
+}
+
+int lanes(const Tables& t, const uint8_t* widths, size_t nwidths, size_t per, size_t blocks, const uint8_t* src,
+          size_t src_len, uint8_t* records) {
+    Lanes s;
+    for (size_t j = 0; j < nwidths; ++j) {
+        s.lanes[j].width = widths[j];
+        s.lanes[j].need = true;
+    }
+    return finish(t, s, nwidths, per, blocks, src, src_len, records);
 }
 
 // ---- lanes on AVX2 ------------------------------------------------------------------------
 //
 // The same schedule as `lanes`, its output and its errors byte for byte
-// (formats_bcpack runs both on every stream). The lanes' flags are bit
+// (formats_bcpack runs both on every stream), up to the last position, which
+// `finish` does. The lanes' flags are bit
 // masks; while every lane is inside a fragment's payload with more than one
 // byte left, rounds skip the header and end checks; a round's input bytes
 // reach their lanes with one shuffle, and its symbols reach the records with
@@ -451,13 +523,13 @@ int lanes_avx2(const Tables& t, const uint8_t* widths, size_t blocks, const uint
     uint8_t kinds[16] = {};
     const Model* model[16];
     for (const Model*& m : model) m = &t.models[0];
-    uint32_t need = full, latched = 0, out = 0, stalled = 0, fast = 0, safe_rounds = 0, done = 0, idle = 0;
+    uint32_t need = full, latched = 0, out = 0, stalled = 0, fast = 0, safe_rounds = 0, done = 0, idle = 0, wrong = 0;
     size_t next = 0, pos = 0;
     auto drop_ending = [&] {
         for (size_t j = 0; j < N; ++j)
             if (lefts[j] <= 1) fast &= ~(1u << j);
     };
-    while (pos < positions) {
+    while (pos + 1 < positions) {
         const uint32_t active = full & ~stalled;
         if (fast == full) {
             // Every lane is in a payload with more than one byte left: for the
@@ -523,10 +595,12 @@ int lanes_avx2(const Tables& t, const uint8_t* widths, size_t blocks, const uint
                     continue;
                 }
                 uint32_t x = xs[j];
+                bool read = false;
                 if (x < kLow && (latched & bit)) {
                     --lefts[j];
                     x = x << 8 | latches[j];
                     latched &= ~bit;
+                    read = true;
                 }
                 if (lefts[j] != 0 && !(latched & bit)) {
                     need |= bit;
@@ -538,15 +612,17 @@ int lanes_avx2(const Tables& t, const uint8_t* widths, size_t blocks, const uint
                     xs[j] = x;
                     out |= bit;
                     fast = lefts[j] > 1 ? fast | bit : fast & ~bit;
-                } else if (lefts[j] != 0) {
+                } else if (lefts[j] != 0 || (read && x < kLow)) {
                     xs[j] = x;
                     fast = lefts[j] > 1 ? fast | bit : fast & ~bit;
                 } else {
-                    // The fragment ends; a byte read in this step does not reach the carried state.
                     phases[j] = 0;
                     fast &= ~bit;
                     need = (latched & bit) ? need & ~bit : need | bit;
-                    if (kinds[j] & 2) xs[j] = 0;
+                    if (kinds[j] & 2) {
+                        if (!ends_well(x)) wrong |= bit;
+                        xs[j] = 0;
+                    }
                 }
             }
         }
@@ -635,7 +711,30 @@ int lanes_avx2(const Tables& t, const uint8_t* widths, size_t blocks, const uint
         idle = took > 0 || moved ? 0 : idle + 1;
         if (idle > 3) return VICIOUS_BCPACK_ENDS_EARLY;
     }
-    return VICIOUS_BCPACK_OK;
+    Lanes s;
+    for (size_t j = 0; j < N; ++j) {
+        Lane& l = s.lanes[j];
+        const auto has = [&](uint32_t mask) { return ((mask >> j) & 1) != 0; };
+        l.width = widths[j];
+        l.phase = phases[j];
+        l.long_ = (kinds[j] & 1) != 0;
+        l.reset = (kinds[j] & 2) != 0;
+        l.model = uint8_t(model[j] - &t.models[0]);
+        l.need = has(need);
+        l.has_latch = has(latched);
+        l.has_out = has(out);
+        l.latch = latches[j];
+        l.out = outs[j];
+        l.stalled = has(stalled);
+        l.ends_wrong = has(wrong);
+        l.x = xs[j];
+        l.left = lefts[j];
+    }
+    s.next = next;
+    s.pos = pos;
+    s.done = done;
+    s.idle = idle;
+    return finish(t, s, N, PER, blocks, src, src_len, records);
 }
 
 // The lanes of a stream: on AVX2 where that is on, for the formats' three layouts.
@@ -1042,6 +1141,195 @@ int bc7(const uint8_t* records, size_t stride, uint8_t* out, size_t blocks, cons
     return VICIOUS_BCPACK_OK;
 }
 
+// ---- BC7, the fast blocks ------------------------------------------------------------------
+//
+// The same blocks as `bc7` gives, byte for byte (formats_bcpack runs both): a
+// block's 16 indices in one sum, an endpoint row in one, and each run of the
+// block's fields gathered at once. Where the CPU has BMI2 with a quick PEXT.
+
+constexpr uint64_t every4(uint64_t v) { return v * 0x1111111111111111ull; }
+constexpr uint64_t every16(uint64_t v) { return v * 0x0001000100010001ull; }
+
+void bc7_ready(Tables& t) {
+    for (size_t k = 0; k < 512; ++k) {
+        const uint16_t ctrl = t.ctrl7[k];
+        Bc7Code& c = t.bc7_code[k];
+        c = Bc7Code{};
+        if (ctrl == 0) continue;
+        const uint32_t mode = ctrl & 7, part = (ctrl >> 8) & 63, rot = (ctrl >> 3) & 3;
+        c.mode = uint8_t(mode);
+        c.subsets = uint8_t((ctrl & 0xff) >> 6);
+        uint8_t prec[4];
+        bc7_precision(ctrl, prec);
+        for (size_t i = 0; i < 8; ++i) {
+            const uint8_t p = prec[i / 2];
+            c.scale[i] = p ? uint16_t(1u << (16 - p)) : 0;
+            c.mask[i] = p ? uint16_t(0xffffu << (16 - p)) : 0;
+        }
+        Bits head;
+        head.put(uint64_t(1) << mode, mode + 1);
+        if (mode == 0) head.put(part, 4);
+        else if (mode <= 3 || mode == 7) head.put(part, 6);
+        else if (mode <= 5) head.put(rot, 2);
+        if (mode == 4) head.put((ctrl >> 5) & 1, 1);
+        c.head = uint32_t(head.lo);
+        c.head_bits = uint8_t(head.at);
+        for (uint8_t ch = 0; ch < 4; ++ch) c.channel[ch] = ch;
+        if (rot != 0) std::swap(c.channel[3], c.channel[rot - 1]);
+        for (size_t ch = 0; ch < 4; ++ch) {
+            const uint32_t p = prec[ch], lowest = p ? 1u << (16 - p) : 0;
+            const bool p_bit = ch == 0 && pbits(mode);
+            c.ends[ch] = every16(c.mask[2 * ch] & ~(p_bit ? lowest : 0u));
+            // (one a subset in mode 1, else one an endpoint)
+            if (p_bit) c.pbits = mode == 1 ? uint64_t(lowest) * 0x0000000100000001ull : every16(lowest);
+        }
+        uint32_t anchors = 1;
+        if (c.subsets == 2) anchors |= 1u << kAnchor2[part];
+        if (c.subsets == 3) anchors |= 1u << kAnchor3a[part] | 1u << kAnchor3b[part];
+        for (size_t set = 0; set < 2; ++set) {
+            const uint32_t bits = kBc7Index[mode][set];
+            c.shift[set] = uint8_t(4 - bits);
+            if (bits == 0) continue;
+            c.live[set] = every4((0xfu << (4 - bits)) & 0xf);
+            c.kept[set] = c.live[set];
+            for (size_t p = 0; p < 16; ++p)
+                if ((anchors >> p) & 1) c.kept[set] &= ~(uint64_t(8) << (4 * p));
+        }
+        c.first_set = mode == 4 ? 1 : 0;
+        c.sets = mode == 4 || mode == 5 ? 2 : 1;
+    }
+    for (size_t k = 0; k < kDictionary; ++k) {
+        const Bc7& e = t.bc7[k];
+        Bc7Fast& f = t.bc7_fast[k];
+        f = Bc7Fast{};
+        std::memcpy(f.rows, e.ep.rows, sizeof f.rows);
+        f.subsets = (e.ep.ctrl & 0xff) >> 6;
+        for (size_t set = 0; set < 2; ++set) {
+            const uint32_t bits = e.ix.bits[set];
+            if (bits == 0 || bits > 16) continue;
+            for (size_t p = 0; p < 16; ++p)
+                f.ix[set] |= uint64_t(uint16_t(uint16_t(e.ix.ix[set][p]) << (16 - bits)) >> 12) << (4 * p);
+        }
+    }
+}
+
+// The CPU has BMI2, and not the AMD kind before family 25, whose PEXT takes
+// hundreds of cycles.
+bool cpu_quick_pext() {
+    static const bool quick = [] {
+        int r[4];
+        __cpuid(r, 0);
+        if (r[0] < 7) return false;
+        const bool amd = r[1] == 0x68747541;  // "Auth"
+        __cpuid(r, 1);
+        const int family = ((r[0] >> 8) & 15) + ((r[0] >> 20) & 255);
+        __cpuidex(r, 7, 0);
+        return ((r[1] >> 8) & 1) != 0 && (!amd || family >= 25);
+    }();
+    return quick;
+}
+
+// Eight bytes of residuals, each the two 4-bit symbols of two neighbours, one
+// on the even bits and one on the odd: 16 signed residuals of 4 bits. The first
+// six bytes have the odd bits' symbol first, the last two the even bits'.
+inline uint64_t bc7_residuals(uint64_t w) {
+    constexpr uint64_t EVEN = 0x5555555555555555ull, LOW = 0x0f0f0f0f0f0f0f0full;
+    const uint64_t e = _pdep_u64(_pext_u64(w, EVEN), LOW), o = _pdep_u64(_pext_u64(w, ~EVEN), LOW);
+    constexpr uint64_t SIX = 0x0000ffffffffffffull;
+    const uint64_t v = ((o | e << 4) & SIX) | ((e | o << 4) & ~SIX);
+    return ((v >> 1) & every4(7)) ^ (v & every4(1)) * 15;
+}
+
+int bc7_fast(const uint8_t* records, size_t stride, uint8_t* out, size_t blocks, const Tables& t) {
+    std::vector<Bc7Fast> history(kHistory);
+    const Bc7Fast zero;
+    const __m128i one = _mm_set1_epi16(1);
+    for (size_t i = 0; i < blocks; ++i) {
+        const uint8_t* s = records + i * stride;
+        const size_t code = size_t(s[31] & 15) << 5 | size_t(s[30] & 31);
+        const Bc7Code& c = t.bc7_code[code];
+        if (c.head_bits == 0) return VICIOUS_BCPACK_BC7_CONTROL;
+        size_t ep_ref, ix_ref;
+        references(s, true, ep_ref, ix_ref);
+        const Bc7Fast& r = pick(i, ep_ref, history.data(), t.bc7_fast, zero);
+        const Bc7Fast& rx = pick(i, ix_ref, history.data(), t.bc7_fast, zero);
+        Bc7Fast cur;
+        cur.subsets = c.subsets;
+        // Rows the reference lacks build on its first row.
+        const size_t common = std::min<size_t>(c.subsets, r.subsets);
+        const __m128i scale = _mm_load_si128(reinterpret_cast<const __m128i*>(c.scale));
+        const __m128i mask = _mm_load_si128(reinterpret_cast<const __m128i*>(c.mask));
+        __m128i rows[3] = {};
+        const auto row = [&](size_t k, __m128i stored) {
+            const __m128i v = _mm_cvtepu8_epi16(stored);
+            const __m128i sign = _mm_sub_epi16(_mm_setzero_si128(), _mm_and_si128(v, one));
+            const __m128i residual = _mm_mullo_epi16(_mm_xor_si128(_mm_srli_epi16(v, 1), sign), scale);
+            const __m128i base = _mm_load_si128(reinterpret_cast<const __m128i*>(r.rows[k < common ? k : 0]));
+            rows[k] = _mm_add_epi16(_mm_and_si128(base, mask), residual);
+            _mm_store_si128(reinterpret_cast<__m128i*>(cur.rows[k]), rows[k]);
+        };
+        row(0, _mm_loadl_epi64(reinterpret_cast<const __m128i*>(s + 4)));
+        if (c.subsets > 1) row(1, _mm_loadl_epi64(reinterpret_cast<const __m128i*>(s + 12)));
+        if (c.subsets > 2) {
+            const uint8_t third[8] = {s[20], s[21], s[10], s[11], s[18], s[19], 0, 0};
+            row(2, _mm_loadl_epi64(reinterpret_cast<const __m128i*>(third)));
+        }
+        uint64_t w[2] = {};
+        std::memcpy(&w[0], s + 22, 8);
+        if (c.sets == 2) {
+            std::memcpy(&w[1], s + 12, 6);
+            std::memcpy(reinterpret_cast<uint8_t*>(&w[1]) + 6, s + 20, 2);
+        }
+        for (size_t set = 0; set < c.sets; ++set) {
+            constexpr uint64_t TOP = every4(8);
+            const uint64_t a = rx.ix[set], b = (bc7_residuals(w[set]) << c.shift[set]) & c.live[set];
+            cur.ix[set] = (((a & ~TOP) + (b & ~TOP)) ^ ((a ^ b) & TOP)) & c.live[set];
+        }
+
+        uint64_t lo = c.head, hi = 0;
+        uint32_t at = c.head_bits;
+        const auto put = [&](uint64_t v, uint64_t of) {
+            if (at < 64) {
+                lo |= v << at;
+                hi |= v >> 1 >> (63 - at);
+            } else if (at < 128) {
+                hi |= v << (at - 64);
+            }
+            at += uint32_t(std::popcount(of));
+        };
+        // Per channel, both ends of the first two subsets.
+        alignas(16) uint64_t ends[4];
+        _mm_store_si128(reinterpret_cast<__m128i*>(ends), _mm_unpacklo_epi32(rows[0], rows[1]));
+        _mm_store_si128(reinterpret_cast<__m128i*>(ends + 2), _mm_unpackhi_epi32(rows[0], rows[1]));
+        const uint64_t two = c.subsets > 1 ? ~uint64_t(0) : 0xffffffffull;
+        for (const uint8_t ch : c.channel) {
+            const uint64_t of = c.ends[ch] & two;
+            put(_pext_u64(ends[ch], of), of);
+            if (c.subsets > 2) {
+                uint32_t third;
+                std::memcpy(&third, cur.rows[2] + 2 * ch, 4);
+                put(_pext_u64(third, uint32_t(of)), uint32_t(of));
+            }
+        }
+        if (c.pbits) {
+            put(_pext_u64(ends[0], c.pbits & two), c.pbits & two);
+            if (c.subsets > 2) {
+                uint32_t third;
+                std::memcpy(&third, cur.rows[2], 4);
+                put(_pext_u64(third, uint32_t(c.pbits)), uint32_t(c.pbits));
+            }
+        }
+        for (size_t k = 0; k < c.sets; ++k) {
+            const size_t set = c.first_set ^ k;
+            put(_pext_u64(cur.ix[set], c.kept[set]), c.kept[set]);
+        }
+        history[i % kHistory] = cur;
+        std::memcpy(out + i * 16, &lo, 8);
+        std::memcpy(out + i * 16 + 8, &hi, 8);
+    }
+    return VICIOUS_BCPACK_OK;
+}
+
 // ---- BC6H ---------------------------------------------------------------------------------
 
 // Bits of endpoint 0, then of the other endpoints' R, G, B, per mode 1-14.
@@ -1263,6 +1551,8 @@ int decode(uint8_t bc, const uint8_t* src, size_t src_len, uint8_t* dst, size_t 
         case 6:
             return bc6(rec, stride, dst, blocks, t.bc6);
         default:
+            if (!counts && avx2_lanes().load(std::memory_order_relaxed) && cpu_quick_pext())
+                return bc7_fast(rec, stride, dst, blocks, t);
             return bc7(rec, stride, dst, blocks, t, counts);
     }
 }

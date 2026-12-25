@@ -1,0 +1,6 @@
+// A full release's number, from VICIOUS_RELEASE in CMakeLists.txt; not defined in any other build.
+#ifndef VICIOUS_VERSION_H
+#define VICIOUS_VERSION_H
+#cmakedefine VICIOUS_RELEASE "@VICIOUS_RELEASE@"
+#cmakedefine VICIOUS_RELEASE_NUMBERS @VICIOUS_RELEASE_NUMBERS@
+#endif

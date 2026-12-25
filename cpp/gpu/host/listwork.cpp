@@ -3,7 +3,7 @@
 // A title list the title closes with nothing in it still went to the queue
 // as a host list (100 to 200 a frame in a run, each one more list for the
 // host to turn into a command buffer and submit). A list with no work is
-// not sent (VICIOUS_DROP_EMPTY, on unless 0): the submission asks
+// not sent: the submission asks
 // HostList::holds_no_work, which takes this module's answer and the
 // list's own (no deferred step, no texture named).
 //
@@ -285,14 +285,6 @@ void STDMETHODCALLTYPE copy_structure(List* self, D3D12_GPU_VIRTUAL_ADDRESS to, 
     ORIGINAL[T].CopyRaytracingAccelerationStructure(self, to, from, mode);
 }
 
-bool wanted() {
-    static const bool on = [] {
-        const std::string v = vicious::gpu::env("VICIOUS_DROP_EMPTY");
-        return v != "0";
-    }();
-    return on;
-}
-
 // The interfaces of the list the layer or anyone else may call it through:
 // the list's own pointer and newest's (the List7 the host list holds). True
 // if every interface from List1 to List7 is one of the two (a list whose
@@ -419,8 +411,7 @@ bool install(void* list, void* newest) {
     TABLES[1].store(apart ? other : 0, std::memory_order_relaxed);
     INSTALLED.store(true, std::memory_order_relaxed);
     logf(Level::Info, TARGET,
-         "command lists: host lists that did no work are not sent (VICIOUS_DROP_EMPTY=0 sends them; method tables "
-         "{:#x}{})",
+         "command lists: host lists that did no work are not sent (method tables {:#x}{})",
          own, apart ? std::format(" and {:#x} (the newest interface is another object)", other) : std::string());
     return true;
 }
@@ -464,7 +455,7 @@ void free_slot(size_t slot) {
 // room). newest is the list's newest interface (List7), which may be another
 // object: work recorded through it counts for the list too.
 size_t listwork_watch(void* list, void* newest) {
-    if (!list || !wanted() || OFF.load(std::memory_order_relaxed)) return SIZE_MAX;
+    if (!list || OFF.load(std::memory_order_relaxed)) return SIZE_MAX;
     if (!install(list, newest)) return SIZE_MAX;
     const size_t slot = take_slot(reinterpret_cast<uintptr_t>(list));
     size_t alias = SIZE_MAX;

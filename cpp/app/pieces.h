@@ -4,7 +4,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <string_view>
 
@@ -16,14 +15,7 @@ void wcheap_hooked(bool creates);
 
 // Replaces the functions and rewrites the loads of the table for the build in
 // the image at `base`, all or none: the error's text when it cannot.
-std::optional<std::string> install(std::string_view blake3_hex, size_t base);
+// Empty when done, else the error that stops the run.
+std::string install(std::string_view blake3_hex, size_t base);
 
 }  // namespace vicious::app::pieces
-
-extern "C" {
-// For the run (cpp\app\run.cpp): null when installed, else the
-// error's text (`*len` bytes).
-const char* vicious_app_pieces_install(const char* blake3_hex, size_t hex_len, size_t base, size_t* len);
-// For cpp\app\hooks.cpp.
-void vicious_app_pieces_wcheap_hooked(int32_t creates);
-}

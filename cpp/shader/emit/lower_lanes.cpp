@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "shader/emit/lower.h"
+#include "shader/emit/notes.h"
 
 namespace vicious::shader::emit {
 
@@ -157,6 +158,33 @@ size_t Lower::ir_block(size_t block) const {
     return cur_ir;
 }
 
+// A first-lane read each half of the console wave answers for itself, noted
+// (notes.h) unless it cannot differ: every lane holds the value, or the lanes
+// then compare their own value with it (a loop that serves the lanes that hold
+// one value at a time, which each half may do in its own order).
+void Lower::half_first(const ir::Inst& in) {
+    if (in.writes.empty()) return;
+    if (x.native.stage != native::HwStage::Cs || !s.threads || (*s.threads)[0] * (*s.threads)[1] * (*s.threads)[2] <= 32)
+        return;
+    const auto& f = in.fields;
+    if (f.list_len == 0 || !is_vector(f.list[0])) return;
+    const Value src = in.read(ir::V(f.list[0].a)), got = in.writes[0].second;
+    if (src == ir::kNone) return;
+    if (!alike_noted) alike_noted = alike::find(x.p, x.st, x.res.waterfall.reads);
+    if (alike_noted && alike_noted->holds(src, cur_ir)) return;
+    for (const auto& b : x.p.blocks)
+        for (const auto& i : b.insts) {
+            if (!ir::starts(i.name, "v_cmp")) continue;
+            bool own = false, first = false;
+            for (const auto& [r, v] : i.reads) {
+                own = own || v == src;
+                first = first || v == got;
+            }
+            if (own && first) return;
+        }
+    notes().half_firsts.push_back(uint32_t(in.machine.offset));
+}
+
 std::pair<V, V> Lower::exchange_halves(size_t at, V mine) {
     if (!exchange || std::get<1>(*exchange)) {
         const V z = s.m.i32(0);
@@ -172,6 +200,9 @@ std::pair<V, V> Lower::exchange_halves(size_t at, V mine) {
         const V hi = s.m.select(at, upper, mine, z);
         return {lo, hi};
     }
+    if (loop_tests.empty()) loop_tests = own_loop_tests(x.st).value_or(std::vector<bool>(x.p.blocks.size()));
+    if (cur_ir < loop_tests.size() && loop_tests[cur_ir])
+        notes().loop_swaps.push_back(uint32_t(x.p.blocks[cur_ir].insts[cur_inst].machine.offset));
     const V pr = exchange_pair(slot);
     const V cl = console_lane();
     const V five = s.m.i32(5);

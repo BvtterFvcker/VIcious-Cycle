@@ -245,11 +245,9 @@ bool thread_edges(const Program& p, const std::vector<size_t>& edges /* triples 
 // the branches they leave out as marks.
 std::optional<Program> without_early_outs(const Program& p, bool gone);
 // As without_early_outs, and without the branches that only skip a region
-// when no lane is left for it.
+// when no lane is left for it; a skip stays whose region a wave with no lane
+// would walk into a loop it never leaves.
 std::optional<Program> without_skips(const Program& p, bool deep, bool gone);
-// VICIOUS_EMPTY_WAVE_LOOPS (on unless 0): without_skips keeps a skip whose
-// region a wave with no lane would walk into a loop it never leaves.
-bool empty_wave_loops_kept();
 
 // The way out of a loop for a lane that has no part in it.
 struct Way {

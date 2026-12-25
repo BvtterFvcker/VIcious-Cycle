@@ -94,14 +94,6 @@ void vicious_gpu_bvh_walker_bound(const char* hash, size_t len);
 void vicious_gpu_bvh_report(double frames);
 #endif
 
-/* ==== the mesh count report (meshreport.cpp, VICIOUS_MESH_EXACT) ==== */
-
-/* Whether the view heaps keep the report's slot out of the dynamic ones. */
-int32_t vicious_gpu_meshreport_reserves_slot(void);
-/* The report's view in the view heap `heap` (descriptor::HostHeap*, just
- * made), whose first dynamic slot is `first_dynamic`. */
-void vicious_gpu_meshreport_show(const void* heap, uint32_t first_dynamic);
-
 /* ==== the sun-tan textures (skinstat.cpp, diagnostics builds) ==== */
 
 #ifdef VICIOUS_DIAGNOSTICS

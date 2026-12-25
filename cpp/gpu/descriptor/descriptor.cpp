@@ -2,7 +2,6 @@
 // they name (descriptor.h says how the parts fit).
 #include <algorithm>
 #include <bit>
-#include <charconv>
 #include <format>
 #include <mutex>
 #include <shared_mutex>
@@ -15,19 +14,13 @@
 #include "bridge/gpumips.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gpumem.h"
-#include "bridge/hle.h"
 #include "gpu/descriptor/descriptor.h"
 #include "gpu/descriptor/host.h"
 #include "gpu/descriptor/stage.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/resource.h"
 #include "gpu/resource/texevents.h"
-
-// Where the runtime is not linked (a test that links the GPU side alone)
-// the title's image is not known; where it is (the game), the linker takes
-// the runtime's own.
-extern "C" uintptr_t vicious_gpu_descriptor_main_image_none(void) { return 0; }
-#pragma comment(linker, "/alternatename:vicious_hle_main_image=vicious_gpu_descriptor_main_image_none")
+#include "gpu/share.h"
 
 extern "C" {
 // The stripes over the layer's record writes (descriptor.h), one line of
@@ -116,7 +109,7 @@ void mirror(uint64_t handle, By by) {
     std::unique_lock pending(heap->pending_lock);
     state = heap->host_state.load(std::memory_order_acquire);
     if (state == 0) {
-        heap->pending.push_back(index);
+        heap->wait_with(index);
         return;
     }
     pending.unlock();
@@ -130,23 +123,11 @@ void mirror(uint64_t handle, By by) {
 // once the placed-view shapes are full (8.7 GB of table after 45 minutes,
 // and the index besides); a descriptor names the view it was written with
 // for a frame or a few, so the oldest of a million are long out of use.
-// `VICIOUS_OWNERLESS_VIEWS=<n>` keeps `n` (0: all).
-size_t ownerless_cap() {
-    static const size_t cap = [] {
-        std::string v = env("VICIOUS_OWNERLESS_VIEWS");
-        size_t a = v.find_first_not_of(" \t\r\n");
-        size_t b = v.find_last_not_of(" \t\r\n");
-        size_t n = 0;
-        if (a != std::string::npos) {
-            auto [end, ec] = std::from_chars(v.data() + a, v.data() + b + 1, n);
-            if (ec == std::errc() && end == v.data() + b + 1) return n;
-        }
-        return size_t(1) << 20;
-    }();
-    return cap;
-}
+constexpr size_t OWNERLESS_MOST = size_t(1) << 20;
 
-std::mutex g_views_lock;
+// (Shared by the threads that only read a record's view: every slot made and
+// every table read asks for one.)
+std::shared_mutex g_views_lock;
 Views g_views;
 
 // The shapes by number, in pages made as the numbers reach them. A shape is
@@ -180,16 +161,21 @@ static_assert((SHAPE_PLACES & (SHAPE_PLACES - 1)) == 0);
 std::atomic<uint32_t> g_shape_index[SHAPE_PLACES];
 
 // A shape's hash: its low bits place it in a thread's own list, its high
-// bits in the index.
+// bits in the index. Two words in a multiplication, in two chains of seven.
 uint64_t shape_hash(const Shape& shape) {
-    uint64_t h = shape.unordered ? 1 : 0;
-    auto mix = [&](uint32_t word) {
-        h = (h ^ uint64_t(word)) * 0x9E3779B97F4A7C15ull;
-        h ^= h >> 29;
-    };
-    for (uint32_t w : shape.resource) mix(w);
-    for (uint32_t w : shape.rest) mix(w);
-    return h;
+    static_assert(sizeof shape.resource == 56 && sizeof shape.rest == 56);
+    uint64_t w[14];
+    std::memcpy(w, shape.resource.data(), 56);
+    std::memcpy(w + 7, shape.rest.data(), 56);
+    uint64_t a = shape.unordered ? 0x243F6A8885A308D3ull : 0x13198A2E03707344ull, b = 0xA4093822299F31D0ull;
+    for (size_t k = 0; k < 14; k += 2) {
+        a = (a ^ w[k]) * 0x9E3779B97F4A7C15ull;
+        b = (b ^ w[k + 1]) * 0xD6E8FEB86659FD93ull;
+        a ^= a >> 32;
+        b ^= b >> 32;
+    }
+    const uint64_t h = (a ^ (b << 27 | b >> 37)) * 0x9E3779B97F4A7C15ull;
+    return h ^ (h >> 29);
 }
 
 // The number of `shape`, whose hash is `h`, from the index; the place for
@@ -231,53 +217,44 @@ std::optional<uint32_t> own_number(const Shape& shape, size_t at) {
     return std::nullopt;
 }
 
+// `n`, the number of `shape`, into the thread's own list.
+uint32_t own_number_put(const Shape& shape, size_t at, uint32_t n) {
+    if (t_shape_numbers.empty()) t_shape_numbers.resize(SHAPE_NUMBERS_KEPT);
+    t_shape_numbers[at] = std::make_pair(shape, n);
+    return n;
+}
+
+#ifdef VICIOUS_DIAGNOSTICS
+void numbered_by(size_t by) { g_shapes_numbered[by].fetch_add(1, std::memory_order_relaxed); }
+#else
+void numbered_by(size_t) {}
+#endif
+
 // The number of `shape`, whose hash is `h`, if it has one: from the
 // thread's own list or the index, with no lock and none numbered.
 std::optional<uint32_t> shape_known(const Shape& shape, uint64_t h) {
-    if (auto n = own_number(shape, size_t(h % SHAPE_NUMBERS_KEPT))) return n;
-    return shape_indexed(shape, h).first;
-}
-
-// The number of `shape` (`Views::shape`): from the thread's own list where
-// it is there, else from the index, and under the views' lock only for a
-// shape that has none yet.
-std::optional<uint32_t> shape_number(const Shape& shape, uint64_t address) {
-#ifdef VICIOUS_DIAGNOSTICS
-    auto had = [](size_t by) { g_shapes_numbered[by].fetch_add(1, std::memory_order_relaxed); };
-#endif
-    uint64_t h = shape_hash(shape);
-    size_t at = size_t(h % SHAPE_NUMBERS_KEPT);
+    const size_t at = size_t(h % SHAPE_NUMBERS_KEPT);
     if (auto known = own_number(shape, at)) {
-#ifdef VICIOUS_DIAGNOSTICS
-        had(0);
-#endif
+        numbered_by(0);
         return known;
     }
-    uint32_t n = 0;
     if (auto indexed = shape_indexed(shape, h).first) {
-#ifdef VICIOUS_DIAGNOSTICS
-        had(1);
-#endif
-        n = *indexed;
-    } else {
-#ifdef VICIOUS_DIAGNOSTICS
-        had(2);
-#endif
-        std::optional<std::pair<uint32_t, bool>> numbered;
-        {
-            std::lock_guard g(g_views_lock);
-            numbered = g_views.shape(shape, h);
-        }
-        if (!numbered) {
-            // (Full: counted as the shape it would have been.)
-            bound_would_shape(shape, h, address);
-            return std::nullopt;
-        }
-        if (numbered->second) bound_new_shape(shape, address);
-        n = numbered->first;
+        numbered_by(1);
+        return own_number_put(shape, at, *indexed);
     }
-    if (t_shape_numbers.empty()) t_shape_numbers.resize(SHAPE_NUMBERS_KEPT);
-    t_shape_numbers[at] = std::make_pair(shape, n);
+    return std::nullopt;
+}
+
+// The number of `shape`, which has none by `shape_known`: given now, under
+// the views' lock; none when the shapes are full.
+std::optional<uint32_t> shape_given(const Shape& shape, uint64_t h) {
+    numbered_by(2);
+    std::optional<uint32_t> n;
+    {
+        std::lock_guard g(g_views_lock);
+        n = g_views.shape(shape, h);
+    }
+    if (n) own_number_put(shape, size_t(h % SHAPE_NUMBERS_KEPT), *n);
     return n;
 }
 
@@ -360,15 +337,21 @@ std::array<uint32_t, 16> normalize_placed_desc(bool unordered, const uint32_t* d
     return out;
 }
 
-// A placed view's shape and its address.
-std::pair<Shape, uint64_t> shape_of(bool unordered, const uint32_t* resource14, const uint32_t* desc16) {
+// A placed view as the title describes it, without the words that say
+// nothing.
+View placed_view(bool unordered, const uint32_t* resource14, const uint32_t* desc16) {
+    return View::placed(unordered, resource::resource_placed_desc_key(resource14).data(),
+                        normalize_placed_desc(unordered, desc16).data());
+}
+
+// The shape of a placed view (`placed_view`'s).
+Shape shape_of(const View& view) {
     Shape shape;
-    shape.unordered = unordered;
-    shape.resource = resource::resource_placed_desc_key(resource14);
-    auto desc = normalize_placed_desc(unordered, desc16);
-    std::copy(desc.begin(), desc.begin() + 10, shape.rest.begin());
-    std::copy(desc.begin() + 12, desc.end(), shape.rest.begin() + 10);
-    return {shape, uint64_t(desc[10]) | uint64_t(desc[11]) << 32};
+    shape.unordered = view.placed_unordered();
+    std::copy_n(view.placed_resource(), 14, shape.resource.begin());
+    std::copy_n(view.placed_desc(), 10, shape.rest.begin());
+    std::copy_n(view.placed_desc() + 12, 4, shape.rest.begin() + 10);
+    return shape;
 }
 
 // The record words that name the view of placed memory at `address` with
@@ -384,12 +367,19 @@ std::array<uint32_t, 2> mip_words(uint32_t shape, uint64_t handle) {
     return kind_words(RECORD_MIP, uint64_t(shape) << PLACED_ADDRESS_BITS | mip_to_record(handle));
 }
 
+// Whether the record words `i`, `generation` name a view by the ring
+// (`setnames`).
+bool ring_named(uint32_t i, uint32_t generation) {
+    return generation >> KIND_SHIFT == RECORD_PLACED &&
+           uint32_t(payload_of(i, generation) >> PLACED_ADDRESS_BITS) == FRAMED_SHAPE;
+}
+
 // The view of placed memory `placed_words` named, or of a mip handle
 // `mip_words` named.
 std::optional<View> placed_of(uint32_t i, uint32_t generation) {
     uint64_t payload = payload_of(i, generation);
     uint64_t bits = payload & ((uint64_t(1) << PLACED_ADDRESS_BITS) - 1);
-    if (descriptor_is_ring_named(i, generation)) return setnames_view(bits);
+    if (ring_named(i, generation)) return setnames_view(bits);
     uint64_t address = generation >> KIND_SHIFT == RECORD_MIP ? mip_from_record(bits) : bits;
     const Shape* s = shape_at(size_t(payload >> PLACED_ADDRESS_BITS));
     if (!s) return std::nullopt;
@@ -399,65 +389,6 @@ std::optional<View> placed_of(uint32_t i, uint32_t generation) {
     desc[11] = uint32_t(address >> 32);
     std::copy(s->rest.begin() + 10, s->rest.end(), desc + 12);
     return View::placed(s->unordered, s->resource.data(), desc);
-}
-
-// (`VICIOUS_VIEW_SHAPES`, `setnames`) The record words of `view`, a placed
-// buffer view at `address` (below PLACED_ADDRESS_BITS) of shape `shape`: a
-// ring name for a view of per-frame memory whose shape has no number and
-// was not seen in an earlier frame (`1`), else the shape's number and the
-// address as today (`verify` also gives the ring name beside them, for its
-// binds to check).
-std::optional<std::array<uint32_t, 2>> named_words(const View& view, const Shape& shape, uint64_t address,
-                                                   NamesMode mode) {
-    uint64_t h = shape_hash(shape);
-    auto known = shape_known(shape, h);
-    auto numbered = [&](std::optional<uint32_t> n) -> std::optional<std::array<uint32_t, 2>> {
-        if (!n) return std::nullopt;
-        return placed_words(*n, address);
-    };
-    // A number of its own (not one `verify` gave only to keep the record as
-    // today): as today.
-    if (known && !(mode == NamesMode::Verify && setnames_shadow_only(*known)))
-        return numbered(shape_number(shape, address));
-    if (!stage_per_frame(view)) {
-        auto n = shape_number(shape, address);
-        if (!n) return std::nullopt;
-        if (mode == NamesMode::Verify) setnames_set_shadow_only(*n, false);
-        return placed_words(*n, address);
-    }
-    if (setnames_recurring(h)) {
-        bound_add(BoundCount::NamePromoted);
-        auto n = shape_number(shape, address);
-        if (!n) return std::nullopt;
-        if (mode == NamesMode::Verify) setnames_set_shadow_only(*n, false);
-        return placed_words(*n, address);
-    }
-    switch (mode) {
-        case NamesMode::On: {
-            if (auto name = setnames_name(view, 0)) {
-                bound_add(BoundCount::NameMade);
-                return placed_words(FRAMED_SHAPE, *name);
-            }
-            return numbered(shape_number(shape, address));
-        }
-        case NamesMode::Verify: {
-            auto n = shape_number(shape, address);
-            if (!n) return std::nullopt;
-            auto words = placed_words(*n, address);
-            if (!known) setnames_set_shadow_only(*n, true);
-            uint64_t old = uint64_t(words[1]) << 32 | uint64_t(words[0]);
-            if (auto name = setnames_name(view, old)) {
-                bound_add(BoundCount::NameMade);
-                setnames_map(old, *name);
-            }
-            return words;
-        }
-        case NamesMode::Report:
-        case NamesMode::Off:
-            bound_add(BoundCount::NameWould);
-            return numbered(shape_number(shape, address));
-    }
-    return std::nullopt;
 }
 
 // The two words that name `view` in a record: the view itself where its
@@ -471,20 +402,23 @@ std::array<uint32_t, 2> words_for(const View& view) {
             return *words;
         }
     } else if (view.kind == ViewKind::Placed) {
-        auto [shape, address] = shape_of(view.placed_unordered(), view.placed_resource(), view.placed_desc());
-        if (mip_is_handle(address)) {
-            if (auto n = shape_number(shape, address)) return mip_words(*n, address);
-        }
-        NamesMode mode = setnames_mode();
-        if (mode != NamesMode::Off && address >> PLACED_ADDRESS_BITS == 0 && view.placed_resource()[0] == 1) {
-            if (auto words = named_words(view, shape, address, mode)) return *words;
-        }
-        if (address >> PLACED_ADDRESS_BITS == 0) {
-            if (auto n = shape_number(shape, address)) {
+        const Shape shape = shape_of(view);
+        const uint64_t address = view.placed_address();
+        const bool mip = mip_is_handle(address);
+        if (mip || address >> PLACED_ADDRESS_BITS == 0) {
+            const uint64_t h = shape_hash(shape);
+            auto n = shape_known(shape, h);
+            // A buffer view of per-frame memory whose shape has no number and
+            // was not seen in enough earlier frames: named by the ring.
+            if (!n && !mip && view.placed_resource()[0] == 1 && stage_per_frame(view) && !setnames_recurring(h)) {
+                if (auto name = setnames_name(view)) return placed_words(FRAMED_SHAPE, *name);
+            }
+            if (!n) n = shape_given(shape, h);
+            if (n) {
 #ifdef VICIOUS_DIAGNOSTICS
-                g_named_whole[1].fetch_add(1, std::memory_order_relaxed);
+                if (!mip) g_named_whole[1].fetch_add(1, std::memory_order_relaxed);
 #endif
-                return placed_words(*n, address);
+                return mip ? mip_words(*n, address) : placed_words(*n, address);
             }
         }
     }
@@ -526,7 +460,6 @@ std::vector<size_t> g_stated_late;
 // them (`Record::carried`).
 void write_words(uint64_t handle, uint32_t i, uint32_t generation, const std::array<uint32_t, 5>* carried) {
     Writing writing(handle);
-    mirror::titlewatch_note(mirror::TitleSite::Descriptor, size_t(handle), carried ? 32 : 12);
     if (carried) {
         // The handle is a view's descriptor slot, 32 bytes.
         uint32_t w[8] = {VIEW_TAG, i, generation, (*carried)[0], (*carried)[1], (*carried)[2], (*carried)[3],
@@ -557,24 +490,17 @@ void record(uint64_t handle, const View& view) {
 }
 
 // Table entries whose view a release ended (`descriptor_forget`): the last
-// ENDED_LOG of them as (count after it, entry), and in the ended count how
-// many there were. For what keeps, from one frame to the next, what a
-// slot's view reads without a draw naming the slot (the draw state's pass
-// over the buffer views shaders pick by index): it hears of a release here.
-// A table's entry hears of it at once (`stage_forgot`).
-std::mutex g_ended_lock;
-std::deque<std::pair<uint64_t, uint32_t>> g_ended;
-// Entries the log keeps: after more releases than this between two asks,
-// the asker is told that it does not have them all.
+// ENDED_LOG of them, the one that made the ended count `n` at place
+// `n % ENDED_LOG`, and in the ended count how many there were. For what
+// keeps, from one frame to the next, what a slot's view reads without a draw
+// naming the slot (the draw state's pass over the buffer views shaders pick
+// by index): it hears of a release here (after more than ENDED_LOG between
+// two asks, that the log does not have them all). A table's entry hears of
+// it at once (`stage_forgot`).
 constexpr size_t ENDED_LOG = 1 << 15;
-
-// An entry ended: into the log, with its count (given under the log's
-// lock: the log's are in order).
-void ended_push(uint32_t i) {
-    std::lock_guard g(g_ended_lock);
-    if (g_ended.size() == ENDED_LOG) g_ended.pop_front();
-    g_ended.emplace_back(ended_count_ref().fetch_add(1, std::memory_order_seq_cst) + 1, i);
-}
+std::mutex g_ended_lock;
+uint32_t g_ended[ENDED_LOG];
+uint64_t g_ended_last = 0;
 
 // A description of `n` words, if the title passes one.
 template <size_t N>
@@ -648,16 +574,39 @@ std::optional<RtvRecord> tagged_record(uint64_t handle, uint32_t tag) {
 }
 
 // The description words as a host type, the format as the host has it.
-// Without one, a typeless host copy gets a 2D view (`dimension`) in the
-// title's format, which the host needs spelled out.
+// A typeless host copy needs the title's format spelled out: where the title
+// gave no description (then a view of the texture's own shape, `two` being this
+// kind of view's Texture2D, its array, multisampled and multisampled array
+// forms the three after it: the first level, every slice), and where the one it
+// gave leaves the format at 0, the texture's own.
 template <typename T>
-std::optional<T> host_desc(const RtvRecord& r, uint32_t dimension) {
+std::optional<T> host_desc(const RtvRecord& r, uint32_t two) {
     static_assert(sizeof(T) <= sizeof(r.desc));
     std::array<uint32_t, 6> words = r.desc;
+    const auto* const title = static_cast<const Object*>(r.resource);
     if (r.described == 0) {
-        auto format = resource::resource_view_format(static_cast<const Object*>(r.resource));
+        auto format = resource::resource_view_format(title);
         if (!format) return std::nullopt;
-        words = {*format, dimension, 0, 0, 0, 0};
+        // (a format was found, so the host texture is there)
+        const D3D12_RESOURCE_DESC of = (*resource::resource_host_resource(title))->GetDesc();
+        const bool many = of.SampleDesc.Count > 1;
+        const uint32_t slices = of.DepthOrArraySize;
+        // Where the kind's own words begin (a depth view has flags before them).
+        constexpr size_t at = std::is_same_v<T, D3D12_DEPTH_STENCIL_VIEW_DESC> ? 3 : 2;
+        words = {*format, two, 0, 0, 0, 0};
+        if (of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) {
+            // (a render target's only: its level, first slice and all behind it)
+            words[1] = two + 4;
+            words[at + 2] = UINT32_MAX;
+        } else if (many) {
+            words[1] = slices > 1 ? two + 3 : two + 2;
+            if (slices > 1) words[at + 1] = slices;
+        } else if (slices > 1) {
+            words[1] = two + 1;
+            words[at + 2] = slices;
+        }
+    } else if (words[0] == 0) {
+        if (auto format = resource::resource_view_format(title)) words[0] = *format;
     }
     // A target or depth view: of a target, in its stand-in format.
     words[0] = resource::resource_target_format(resource::resource_pc_format(words[0]));
@@ -698,7 +647,7 @@ const void* const* heap_functions() {
 }  // namespace
 
 #ifdef VICIOUS_DIAGNOSTICS
-std::atomic<uint64_t> RECORDS[6];
+std::atomic<uint64_t> RECORDS[5];
 std::atomic<uint64_t> MAKINGS[5];
 #endif
 
@@ -774,10 +723,6 @@ std::string view_debug(const View& v) {
     }
 }
 
-std::string view_option_debug(const std::optional<View>& v) {
-    return v ? "Some(" + view_debug(*v) + ")" : std::string("None");
-}
-
 std::optional<uint64_t> descriptor_structure_address(const View& view) {
     if (view.kind == ViewKind::Shader && view.has_desc() && view.words[1] == 11)
         return uint64_t(view.words[4]) | uint64_t(view.words[5]) << 32;
@@ -796,11 +741,25 @@ std::optional<D3D12_DEPTH_STENCIL_VIEW_DESC> RtvRecord::depth_desc() const {
 
 // ---- the heap ----
 
+// A slot written before there is a host heap (`pending_lock` held): once each
+// as soon as they are more than the heap has.
+void Heap::wait_with(uint32_t index) {
+    pending.push_back(index);
+    if (pending.size() < size_t(desc.count) * 2 + 1024) return;
+    std::sort(pending.begin(), pending.end());
+    pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
+}
+
 HostHeap* Heap::host() {
     uint32_t state = host_state.load(std::memory_order_acquire);
     if (state == 1) return host_heap.load(std::memory_order_relaxed);
     if (state == 2) return nullptr;
     if ((desc.flags & SHADER_VISIBLE) == 0 || !(desc.kind == VIEWS_KIND || desc.kind == SAMPLERS_KIND)) return nullptr;
+    // (One the card refused is asked for again a second later; what is written
+    // meanwhile waits with the rest.)
+    constexpr uint64_t AGAIN_MS = 1000;
+    const uint64_t refused = refused_at.load(std::memory_order_relaxed);
+    if (refused != 0 && GetTickCount64() - refused < AGAIN_MS) return nullptr;
     std::lock_guard g(pending_lock);
     // A recorder can take the fast path as soon as the state is published:
     // publish only after replaying the queued writes.
@@ -814,8 +773,12 @@ HostHeap* Heap::host() {
             pending.clear();
         }
     }
+    if (!h) {
+        refused_at.store(std::max<uint64_t>(GetTickCount64(), 1), std::memory_order_relaxed);
+        return nullptr;
+    }
     host_heap.store(h, std::memory_order_relaxed);
-    host_state.store(h ? 1 : 2, std::memory_order_release);
+    host_state.store(1, std::memory_order_release);
     return h;
 }
 
@@ -858,21 +821,6 @@ void descriptor_mirror_now(uint64_t handle) { mirror(handle, By::Drain); }
 // told before the free because the pool gives the slot to the next view
 // made on any thread.
 void descriptor_view_slot_freeing(uint64_t handle) { resource::texevents_slot_freed(handle); }
-
-// The title gave the view slot at `handle` back to its pool of single views
-// (`desc_view_pool_free`), with no device call, and the first word of the
-// slot's record, where our tag is, was cleared for it (`slotfree`, which
-// holds the slot back from the pool and lets the title's function store
-// the free list's link there later). The record names no view from there
-// on (`descriptor_view`), and this is the only word of it: what keeps, from
-// pass to pass, what a slot holding a buffer view reads (the draw state's
-// pass over the buffer views shaders pick by index) is told the slot
-// changed.
-void descriptor_view_slot_freed(uint64_t handle) {
-    auto slot = descriptor_shader_slot(handle);
-    if (!slot) return;
-    if (HostHeap* host = slot->first->made_host()) host->buffer_slot_freed(slot->second);
-}
 
 // `slotfree` is about to give the view slot at `handle` back to the title's
 // pool: a host slot that still holds a host resource is made from its
@@ -1042,24 +990,40 @@ std::vector<uint64_t> descriptor_remake_placed_in(std::span<const std::pair<Heap
     return let_go;
 }
 
-// Gives back dynamic slots of the host heap behind the title heap at
-// `heap`, if that heap still exists.
-void descriptor_release_dynamic(size_t heap, uint32_t first, uint32_t n) {
+// Gives back a list's dynamic slots, those of a heap that still exists.
+void descriptor_release_dynamic(std::span<const DynamicRun> runs) {
+    if (runs.empty()) return;
     std::shared_lock g(g_shader_heaps_lock);
-    bool registered = std::any_of(g_shader_heaps.begin(), g_shader_heaps.end(),
-                                  [&](const ShaderHeap& s) { return size_t(s.heap) == heap; });
-    if (!registered) return;
-    // Registered heaps are live (removed when dropped).
-    if (HostHeap* host = reinterpret_cast<Heap*>(heap)->made_host()) host->release(first, n);
+    while (!runs.empty()) {
+        const size_t heap = std::get<0>(runs.front());
+        const auto other = std::ranges::find_if(runs, [&](const DynamicRun& r) { return std::get<0>(r) != heap; });
+        const auto same = runs.first(size_t(other - runs.begin()));
+        runs = runs.subspan(same.size());
+        const bool registered = std::ranges::any_of(g_shader_heaps, [&](const ShaderHeap& s) { return size_t(s.heap) == heap; });
+        if (!registered) continue;
+        // Registered heaps are live (removed when dropped).
+        if (HostHeap* host = reinterpret_cast<Heap*>(heap)->made_host()) host->release(same);
+    }
 }
 
 // ---- the views table ----
 
-std::optional<std::pair<uint32_t, bool>> Views::shape(const Shape& s, uint64_t h) {
+// Says once each how full the shapes are, at a half, three quarters, nine
+// tenths and full: from there new shapes are table entries, kept for the run.
+void shapes_reached(size_t shapes) {
+    constexpr size_t CAP = FRAMED_SHAPE;
+    constexpr size_t PERCENTS[] = {50, 75, 90, 100};
+    for (const size_t percent : PERCENTS)
+        if (shapes == (percent == 100 ? CAP : CAP / 100 * percent))
+            logf(Level::Warn, TARGET, "placed views' shapes {} % of the most kept shapes={} most={} frame={}", percent,
+                 shapes, CAP, mirror::frame_current());
+}
+
+std::optional<uint32_t> Views::shape(const Shape& s, uint64_t h) {
     // (Another thread may have numbered it since the caller looked.)
     auto [n, place] = shape_indexed(s, h);
-    if (n) return std::make_pair(*n, false);
-    if (shapes >= bound_cap()) return std::nullopt;
+    if (n) return n;
+    if (shapes >= FRAMED_SHAPE) return std::nullopt;
     size_t at = shapes;
     std::atomic<ShapeSlot*>& page_ref = g_shape_pages[at / SHAPE_PAGE];
     ShapeSlot* page = page_ref.load(std::memory_order_acquire);
@@ -1074,187 +1038,11 @@ std::optional<std::pair<uint32_t, bool>> Views::shape(const Shape& s, uint64_t h
     }
     shapes += 1;
     g_shape_index[place].store(uint32_t(at) + 1, std::memory_order_release);
-    bound_shapes_reached(shapes);
-    return std::make_pair(uint32_t(at), true);
+    shapes_reached(shapes);
+    return uint32_t(at);
 }
 
-std::array<uint32_t, 2> Views::entry(const View& view) { return entry_kept(view, ownerless_cap()); }
-
-std::array<uint32_t, 2> Views::entry_kept(const View& view, size_t cap) {
-    return entry_kept_by(view, cap, [this](const View& v) { return entry_made(v); });
-}
-
-std::array<uint32_t, 2> Views::entry_made(const View& view) {
-    uint32_t guard = bound_guard();
-    if (guard == GUARD_OFF || view.kind != ViewKind::Placed) return entry_plain(view);
-    // A placed view under the guard: reused from its own free entries, and
-    // told to the bound.
-    uint32_t i = 0;
-    auto it = index.find(view);
-    if (it != index.end()) {
-        i = it->second;
-        placed_used(i, guard);
-    } else {
-        std::optional<uint32_t> freed;
-        if (!placed_free.empty()) {
-            freed = placed_free.front();
-            placed_free.pop_front();
-        }
-        i = entry_add(view, freed);
-        placed_made(i);
-    }
-    std::array<uint32_t, 2> words{i, list[i].second};
-    bound_placed(guard);
-    return words;
-}
-
-// (`VICIOUS_CAP_GUARD`) Entry `i`, of a placed view, is made: it stands and
-// waits in the queue the bound looks through.
-void Views::placed_made(uint32_t i) {
-    uint32_t generation = list[i].second;
-    if (used.size() < list.size()) used.resize(list.size(), 0);
-    if (made.size() < list.size()) made.resize(list.size(), 0);
-    used[i] = mirror::frame_current() + 1;
-    made[i] = mirror::frame_current() + 1;
-    placed_queue.emplace_back(i, generation);
-    placed_live += 1;
-    placed_all += 1;
-}
-
-// (`VICIOUS_CAP_GUARD`) Entry `i`, of a placed view, is written or read now.
-// One the bound marked (`verify`) stands again.
-void Views::placed_used(uint32_t i, uint32_t guard) {
-    if (i < used.size()) used[i] = mirror::frame_current() + 1;
-    if (guard == GUARD_VERIFY && bound_marked(i).first == list[i].second) {
-        bound_mark(i, 0);
-        placed_queue.emplace_back(i, list[i].second);
-        placed_live += 1;
-    }
-}
-
-// (`1`) The view entry `i` had at `generation` when the bound ended it, if
-// the grave has it still. A view found in the grave (not pinned yet) is
-// pinned: its record lives on. With the frames since its end (0 if pinned
-// before).
-std::optional<std::pair<View, uint64_t>> Views::grave_view(uint32_t i, uint32_t generation) {
-    uint64_t key = uint64_t(generation) << 32 | uint64_t(i);
-    if (pinned) {
-        auto p = pinned->find(key);
-        if (p != pinned->end()) return std::make_pair(p->second, uint64_t(0));
-    }
-    if (!grave_index) return std::nullopt;
-    auto g = grave_index->find(key);
-    if (g == grave_index->end()) return std::nullopt;
-    uint64_t seq = g->second;
-    if (seq < grave_base || seq - grave_base >= grave.size()) return std::nullopt;
-    const Buried& b = grave[size_t(seq - grave_base)];
-    if (b.i != i || b.generation != generation) return std::nullopt;
-    uint64_t now = mirror::frame_current() + 1;
-    uint64_t age = now > b.at ? now - b.at : 0;
-    View view = b.view;
-    if (!pinned) pinned.emplace();
-    pinned->insert_or_assign(key, view);
-    bound_add_now(BoundCount::GravePinned);
-    return std::make_pair(view, std::max<uint64_t>(age, 1));
-}
-
-// Entry `i`'s view of `generation`, ended by the bound in frame `now`, into
-// the grave; the oldest there leave once kept long enough.
-void Views::bury(uint32_t i, uint32_t generation, const View& view, uint64_t now) {
-    if (!grave_index) grave_index.emplace();
-    auto& gi = *grave_index;
-    uint64_t seq = grave_base + grave.size();
-    grave.push_back(Buried{i, generation, now, view});
-    gi.insert_or_assign(uint64_t(generation) << 32 | uint64_t(i), seq);
-    while (grave.size() > GRAVE_MIN) {
-        const Buried& front = grave.front();
-        if (front.at + GRAVE_FRAMES > now && grave.size() <= GRAVE) break;
-        uint64_t key = uint64_t(front.generation) << 32 | uint64_t(front.i);
-        auto found = gi.find(key);
-        if (found != gi.end() && found->second == grave_base) gi.erase(found);
-        grave.pop_front();
-        grave_base += 1;
-        bound_add(BoundCount::GraveLeft);
-    }
-}
-
-// (`VICIOUS_CAP_GUARD`) Past BOUND entries of placed views, looks at a few
-// of the oldest: one used in the last BOUND_AGE frames (a write, a read of
-// its view, a bind of its kept view) goes to the back (so the bound is
-// exceeded only by entries in use); any other ends as a released resource's
-// views do (its generation moved, its kept view told, `stage_forgot`), its
-// view kept in the grave for a record that still names it
-// (`Views::grave_view`, by the record's words; after the grave let it go a
-// record names no view, never another). `verify`: marked only.
-void Views::bound_placed(uint32_t guard) {
-    uint64_t now = mirror::frame_current() + 1;
-    int looked = 0;
-    while (placed_live > BOUND && looked < 16) {
-        if (placed_queue.empty()) break;
-        auto [i, generation] = placed_queue.front();
-        placed_queue.pop_front();
-        looked += 1;
-        if (i >= list.size()) continue;
-        const View& view = list[i].first;
-        if (list[i].second != generation || view.kind != ViewKind::Placed) continue;
-        uint64_t last = std::max({i < used.size() ? used[i] : uint64_t(0), stage_entry_used(i), bound_last_bind(i)});
-        // Used past its first frames: no view of one frame's memory, its
-        // records may be bound again long after (a level's views at each
-        // lap): kept for good, as a resource's view, out of the queue.
-        uint64_t made_at = i < made.size() ? made[i] : 0;
-        if (made_at != 0 && last > made_at + SPAN) {
-            placed_live -= 1;
-            placed_kept += 1;
-            bound_add(BoundCount::BoundLongLived);
-            continue;
-        }
-        if (last + BOUND_AGE > now) {
-            placed_queue.emplace_back(i, generation);
-            bound_add(BoundCount::BoundKept);
-            continue;
-        }
-        placed_live -= 1;
-        bound_mark(i, generation);
-        bound_add_now(BoundCount::BoundEnded);
-        if (guard != GUARD_ON) continue;
-        View ended = view;
-        index.erase(ended);
-        placed_all = placed_all > 0 ? placed_all - 1 : 0;
-        bury(i, generation, ended, now);
-        list[i].second = std::max<uint32_t>((generation + 1) & GENERATIONS, 1);
-        placed_free.push_back(i);
-        ended_push(i);
-        stage_forgot(i, generation);
-    }
-}
-
-std::optional<ViewsFigures> descriptor_views_figures(bool exit) {
-    std::unique_lock g(g_views_lock, std::defer_lock);
-    // (At exit a thread ended in it may hold the lock: then no line.)
-    if (exit) {
-        if (!g.try_lock()) return std::nullopt;
-    } else {
-        g.lock();
-    }
-    const Views& v = g_views;
-    constexpr uint64_t each = sizeof(std::pair<View, uint32_t>);
-    ViewsFigures f{};
-    f.shapes = v.shapes;
-    f.list = v.list.size();
-    f.index = v.index.size();
-    f.free = v.free.size();
-    f.placed = v.placed_live;
-    f.queued = v.placed_queue.size();
-    f.list_bytes = uint64_t(v.list.capacity()) * each + uint64_t(v.index.size()) * each * 3 / 2 +
-                   uint64_t(v.used.capacity()) * 8 + uint64_t(v.grave.size()) * sizeof(Views::Buried) +
-                   (v.grave_index ? uint64_t(v.grave_index->bucket_count()) * 24 : 0);
-    f.placed_all = v.placed_all;
-    f.grave = v.grave.size();
-    f.kept_good = v.placed_kept;
-    f.pinned = v.pinned ? v.pinned->size() : 0;
-    f.placed_free = v.placed_free.size();
-    return f;
-}
+std::array<uint32_t, 2> Views::entry(const View& view) { return entry_kept(view, OWNERLESS_MOST); }
 
 #ifdef VICIOUS_DIAGNOSTICS
 // The report's line of the shapes numbered.
@@ -1316,13 +1104,13 @@ void descriptor_makings_line() {
 
 // The report's line of RECORDS.
 void descriptor_records_line(double frames) {
-    double c[6];
-    for (size_t i = 0; i < 6; ++i) c[i] = double(RECORDS[i].exchange(0, std::memory_order_relaxed)) / frames;
+    double c[5];
+    for (size_t i = 0; i < 5; ++i) c[i] = double(RECORDS[i].exchange(0, std::memory_order_relaxed)) / frames;
     logf(Level::Debug, TARGET,
-         "  view records per frame: {:.2f} reads read again for a write under way; {:.1f} written by texture events, "
-         "{:.2f} of them after a making of their slot; {:.2f} ends of a linger refused at the null (the slot held, shown "
+         "  view records per frame: {:.2f} reads read again for a write under way; {:.1f} written by texture events; "
+         "{:.2f} ends of a linger refused at the null (the slot held, shown "
          "or made again since); {:.1f} slots made again whatever their record, {:.2f} of them kept on what they showed",
-         c[0], c[1], c[2], c[3], c[4], c[5]);
+         c[0], c[1], c[2], c[3], c[4]);
 }
 
 // What the record at `handle` names, for a reader of slot numbers the title
@@ -1419,17 +1207,23 @@ void descriptor_make_waiting() {
         std::lock_guard g(g_made_late_lock);
         made.swap(g_made_late);
     }
-    for (size_t resource : made) {
-        std::vector<uint64_t> handles;
-        {
-            std::lock_guard g(g_waiting_lock);
+    // Each slot that waited, with the texture it waited for.
+    std::vector<std::pair<uint64_t, size_t>> waited;
+    if (!made.empty()) {
+        std::lock_guard g(g_waiting_lock);
+        for (size_t resource : made) {
             auto it = g_waiting.find(resource);
-            if (it != g_waiting.end()) {
-                handles = std::move(it->second);
-                g_waiting.erase(it);
-            }
+            if (it == g_waiting.end()) continue;
+            for (uint64_t handle : it->second) waited.emplace_back(handle, resource);
+            g_waiting.erase(it);
         }
-        for (uint64_t handle : handles) {
+    }
+    // (Many are shared out over the team's threads, share.h: each is made
+    // under its own lock, in any order.)
+    constexpr size_t PIECE = 8;
+    share_out(waited.size(), waited.size() < 4 * PIECE ? waited.size() : PIECE, [&](size_t from, size_t to) {
+        for (size_t i = from; i < to; i++) {
+            const auto [handle, resource] = waited[i];
             // Only if the slot still holds a view of that texture: the title
             // may have written it since (and a view of another texture
             // without a host copy must go on waiting). (Looked up first: the
@@ -1442,7 +1236,7 @@ void descriptor_make_waiting() {
             if (!same) continue;
             if (HostHeap* host = slot->first->made_host()) host->mirror(slot->second, handle, true);
         }
-    }
+    });
 }
 
 // ---- the records ----
@@ -1456,13 +1250,9 @@ uint64_t descriptor_ended_count() { return ended_count_ref().load(std::memory_or
 std::optional<std::vector<uint32_t>> descriptor_ended_in(uint64_t after, uint64_t upto) {
     if (upto <= after) return std::vector<uint32_t>{};
     std::lock_guard g(g_ended_lock);
-    if (g_ended.empty() || g_ended.front().first > after + 1) return std::nullopt;
+    if (g_ended_last > after && g_ended_last - after > ENDED_LOG) return std::nullopt;
     std::vector<uint32_t> out;
-    for (auto it = g_ended.rbegin(); it != g_ended.rend(); ++it) {
-        if (it->first > upto) continue;
-        if (it->first <= after) break;
-        out.push_back(it->second);
-    }
+    for (uint64_t n = std::min(upto, g_ended_last); n > after; --n) out.push_back(g_ended[n % ENDED_LOG]);
     return out;
 }
 
@@ -1506,9 +1296,10 @@ void descriptor_forget(size_t resource) {
         // The view's other resource (a counter) keeps a stale entry, which
         // `descriptor_forget` of that resource skips.
         views.free.push_back(i);
-        if (g_ended.size() == ENDED_LOG) g_ended.pop_front();
-        // (The count is given under the log's lock: the log's are in order.)
-        g_ended.emplace_back(ended_count_ref().fetch_add(1, std::memory_order_seq_cst) + 1, i);
+        // (The count is raised under the log's lock alone, in order, and once
+        // the entry is in the log.)
+        g_ended[(g_ended_last + 1) % ENDED_LOG] = i;
+        g_ended_last = ended_count_ref().fetch_add(1, std::memory_order_seq_cst) + 1;
         // Under the lock: a staged view made of the entry after this asks
         // for its generation and finds the new one.
         stage_forgot(i, generation);
@@ -1518,27 +1309,10 @@ void descriptor_forget(size_t resource) {
 std::optional<View> descriptor_view_at(uint32_t i, uint32_t generation) {
     switch (generation >> KIND_SHIFT) {
         case 0: {
-            std::lock_guard g(g_views_lock);
-            Views& views = g_views;
-            if (i >= views.list.size()) return std::nullopt;
-            const auto& [view, current] = views.list[i];
-            if (current != generation) {
-                // A record of an entry of a placed view the bound ended: its
-                // view from the grave while it has it (`bound`).
-                if (bound_guard() == GUARD_ON && bound_marked(i).first != 0) {
-                    if (auto grave = views.grave_view(i, generation)) {
-                        bound_add_now(BoundCount::BoundRecovered);
-                        if (grave->second != 0) bound_age(Ages::GraveHit, grave->second);
-                        return grave->first;
-                    }
-                    bound_add_now(BoundCount::BoundRead);
-                }
-                return std::nullopt;
-            }
-            uint32_t guard = bound_guard();
-            View out = view;
-            if (guard != GUARD_OFF && out.kind == ViewKind::Placed) views.placed_used(i, guard);
-            return out;
+            std::shared_lock g(g_views_lock);
+            const Views& views = g_views;
+            if (i >= views.list.size() || views.list[i].second != generation) return std::nullopt;
+            return views.list[i].first;
         }
         case RECORD_CONSTANT:
             return constant_of(i, generation);
@@ -1558,18 +1332,10 @@ std::optional<View> descriptor_view(uint64_t handle) {
     return descriptor_view_at(i, generation);
 }
 
-// Whether the record words `i`, `generation` name a view by the ring of
-// `VICIOUS_VIEW_SHAPES` (`setnames`).
-bool descriptor_is_ring_named(uint32_t i, uint32_t generation) {
-    return generation >> KIND_SHIFT == RECORD_PLACED &&
-           uint32_t(payload_of(i, generation) >> PLACED_ADDRESS_BITS) == FRAMED_SHAPE &&
-           setnames_mode() == NamesMode::On;
-}
-
 // The address in the record words `i` and `generation`, if they name a
 // view of placed memory whole (`placed_words`).
 std::optional<uint64_t> descriptor_placed_address(uint32_t i, uint32_t generation) {
-    if (descriptor_is_ring_named(i, generation)) {
+    if (ring_named(i, generation)) {
         // (The ring's view holds it: none once its slot is taken again.)
         auto view = placed_of(i, generation);
         if (!view || view->kind != ViewKind::Placed) return std::nullopt;
@@ -1607,7 +1373,9 @@ void descriptor_event_record(uint64_t handle, const View& view) {
 
 // The record of `view`, a view of a mip handle, written at the title slot
 // `handle`, as a texture event's (`descriptor_event_record`).
-void descriptor_write_mip_view(uint64_t handle, const View& view) { descriptor_event_record(handle, view); }
+void descriptor_write_mip_view(uint64_t handle, const View& view) {
+    descriptor_event_record(handle, placed_view(view.placed_unordered(), view.placed_resource(), view.placed_desc()));
+}
 
 // The view recorded at `handle`, if one is.
 std::optional<RtvRecord> descriptor_rtv_record(uint64_t handle) { return tagged_record(handle, RTV_TAG); }
@@ -1627,7 +1395,6 @@ void descriptor_create_rtv(const void*, const void* resource, const uint32_t* de
     record.described = desc ? 1 : 0;
     record.resource = resource;
     if (desc) std::memcpy(record.desc.data(), desc, sizeof record.desc);
-    mirror::titlewatch_note(mirror::TitleSite::Descriptor, size_t(handle), sizeof(RtvRecord));
     // The handle is a descriptor slot, at least 112 bytes.
     std::memcpy(reinterpret_cast<void*>(uintptr_t(handle)), &record, sizeof record);
 }
@@ -1642,124 +1409,10 @@ void descriptor_create_dsv(const void* self, const void* resource, const uint32_
     }
 }
 
-namespace {
-
-// The title's constant buffer views of no address or no bytes (they read
-// zeros), by where it made them: the first two return addresses on the
-// stack past the layer's exe, as offsets in the title's image. The first
-// EMPTY_SITES sites, each with its count, the first description it passed,
-// and about how many views with bytes the same site made (one view with
-// bytes in EMPTY_SAMPLE has its stack read). A line at a site's first view
-// and at every tenfold count of all. Only the first EMPTY_CHAINS stacks of
-// either kind are read; after that views are only counted.
-constexpr size_t EMPTY_SITES = 16;
-constexpr uint64_t EMPTY_CHAINS = 4096;
-constexpr uint64_t EMPTY_SAMPLE = 64;
-
-struct EmptySite {
-    uint64_t at = 0, caller = 0;
-    uint64_t empty = 0, with_bytes = 0;
-    std::array<uint32_t, 4> desc{};
-};
-
-std::mutex g_empty_lock;
-std::array<EmptySite, EMPTY_SITES> g_empty_sites;
-std::atomic<size_t> g_empty_site_count{0};
-std::atomic<uint64_t> g_empty_views{0};
-std::atomic<uint64_t> g_empty_chains{0};
-std::atomic<uint64_t> g_bytes_views{0};
-std::atomic<uint64_t> g_empty_said_at{1};
-
-// The layer's exe: its base and end.
-std::pair<uintptr_t, uintptr_t> exe_range() {
-    static const auto range = [] {
-        const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + uintptr_t(dos->e_lfanew));
-        return std::pair<uintptr_t, uintptr_t>(base, base + nt->OptionalHeader.SizeOfImage);
-    }();
-    return range;
-}
-
-// The first two return addresses on this thread's stack past the layer's
-// exe, as offsets from the title's image base when above it (0: none).
-std::pair<uint64_t, uint64_t> title_callers() {
-    const auto [lo, hi] = exe_range();
-    const uintptr_t title = vicious_hle_main_image();
-    void* frames[16] = {};
-    const USHORT n = RtlCaptureStackBackTrace(1, 16, frames, nullptr);
-    uint64_t out[2] = {};
-    size_t k = 0;
-    for (USHORT i = 0; i < n && k < 2; i++) {
-        const auto f = reinterpret_cast<uintptr_t>(frames[i]);
-        if (f == 0 || (lo <= f && f < hi)) continue;
-        out[k++] = title != 0 && f >= title ? uint64_t(f - title) : uint64_t(f);
-    }
-    return {out[0], out[1]};
-}
-
-std::string site_text(const EmptySite& s) {
-    return std::format("title+{:#x} < title+{:#x}: {} empty, about {} with bytes", s.at, s.caller, s.empty,
-                       s.with_bytes * EMPTY_SAMPLE);
-}
-
-void cbv_site_note(const std::array<uint32_t, 4>& desc, bool empty) {
-    if (empty) {
-        const uint64_t n = g_empty_views.fetch_add(1, std::memory_order_relaxed) + 1;
-        std::string first_text;
-        if (g_empty_chains.fetch_add(1, std::memory_order_relaxed) < EMPTY_CHAINS) {
-            const auto [at, caller] = title_callers();
-            std::lock_guard g(g_empty_lock);
-            EmptySite* site = nullptr;
-            const size_t count = g_empty_site_count.load(std::memory_order_relaxed);
-            for (size_t i = 0; i < count; i++)
-                if (g_empty_sites[i].at == at && g_empty_sites[i].caller == caller) site = &g_empty_sites[i];
-            if (!site && count < EMPTY_SITES) {
-                site = &g_empty_sites[count];
-                g_empty_site_count.store(count + 1, std::memory_order_relaxed);
-                site->at = at;
-                site->caller = caller;
-                site->desc = desc;
-                first_text = std::format("title+{:#x} < title+{:#x}, description {:08x} {:08x} {:08x} {:08x}", at,
-                                         caller, desc[0], desc[1], desc[2], desc[3]);
-            }
-            if (site) site->empty++;
-        }
-        if (!first_text.empty())
-            logf(Level::Info, TARGET, "title constant view of no address or no bytes made at a new site: {}",
-                 first_text);
-        uint64_t said = g_empty_said_at.load(std::memory_order_relaxed);
-        if (n < said || !g_empty_said_at.compare_exchange_strong(said, said * 10, std::memory_order_relaxed)) return;
-        std::string sites;
-        {
-            std::lock_guard g(g_empty_lock);
-            const size_t count = g_empty_site_count.load(std::memory_order_relaxed);
-            for (size_t i = 0; i < count; i++) sites += (i ? "; " : "") + site_text(g_empty_sites[i]);
-        }
-        logf(Level::Info, TARGET,
-             "title constant views of no address or no bytes made: {} so far (sites of the first {}): {}", n,
-             EMPTY_CHAINS, sites);
-        return;
-    }
-    // A view with bytes: one in EMPTY_SAMPLE has its stack read, counted
-    // for its site when that site has made an empty one.
-    if (g_empty_site_count.load(std::memory_order_relaxed) == 0) return;
-    const uint64_t m = g_bytes_views.fetch_add(1, std::memory_order_relaxed);
-    if (m % EMPTY_SAMPLE != 0 || m / EMPTY_SAMPLE >= EMPTY_CHAINS) return;
-    const auto [at, caller] = title_callers();
-    std::lock_guard g(g_empty_lock);
-    const size_t count = g_empty_site_count.load(std::memory_order_relaxed);
-    for (size_t i = 0; i < count; i++)
-        if (g_empty_sites[i].at == at && g_empty_sites[i].caller == caller) g_empty_sites[i].with_bytes++;
-}
-
-}  // namespace
-
 void descriptor_create_cbv(const void*, const uint32_t* desc, uint64_t handle) {
     VICIOUS_GPU_ZONE_FINE("views: the title creates a view");
     if (auto w = words_of<4>(desc)) {
         uint64_t address = uint64_t((*w)[0]) | uint64_t((*w)[1]) << 32;
-        cbv_site_note(*w, address == 0 || (*w)[2] == 0);
         record(handle, View::constant(address, (*w)[2]));
     }
 }
@@ -1782,15 +1435,13 @@ void descriptor_create_placed_srv(const void*, const uint32_t* resource_words, c
                                   uint64_t handle) {
     VICIOUS_GPU_ZONE_FINE("views: the title creates a view");
     if (!resource_words || !desc_words) return;
-    auto res = resource::resource_placed_desc_key(resource_words);
-    auto desc = normalize_placed_desc(false, desc_words);
+    const View view = placed_view(false, resource_words, desc_words);
     // A mip handle where the address was: the view of the handle's texture
     // (cpp\gpu\mips; the title's view writers call it directly).
-    if (mip_is_handle(uint64_t(desc[10]) | uint64_t(desc[11]) << 32)) {
-        vicious_gpu_mips_view_of(res.data(), desc.data(), handle, 1);
+    if (mip_is_handle(view.placed_address())) {
+        vicious_gpu_mips_view_of(view.placed_resource(), view.placed_desc(), handle);
         return;
     }
-    View view = View::placed(false, res.data(), desc.data());
     // A texture of the texture events: its levels go up now, and the slot
     // is made after their copy, at the next submission.
     vicious_gpu_view_words words = view_words_of(view);
@@ -1807,9 +1458,7 @@ void descriptor_create_placed_uav(const void*, const uint32_t* resource_words, c
                                   uint64_t handle) {
     VICIOUS_GPU_ZONE_FINE("views: the title creates a view");
     if (!resource_words || !desc_words) return;
-    auto res = resource::resource_placed_desc_key(resource_words);
-    auto desc = normalize_placed_desc(true, desc_words);
-    placed_record(handle, View::placed(true, res.data(), desc.data()));
+    placed_record(handle, placed_view(true, resource_words, desc_words));
 }
 
 void descriptor_create_sampler(const void*, const uint32_t* desc, uint64_t handle) {
@@ -1834,11 +1483,21 @@ void descriptor_copy_simple(const void*, uint32_t count, uint64_t dst, uint64_t 
     for (uint64_t k = 0; k < count; ++k) {
         uint64_t at = (back ? uint64_t(count) - 1 - k : k) * step;
         Writing writing(dst + at);
-        // Both ranges are descriptor slots the title owns.
-        std::memmove(reinterpret_cast<void*>(uintptr_t(dst + at)), reinterpret_cast<const void*>(uintptr_t(src + at)),
-                     size_t(step));
+        // Both ranges are descriptor slots the title owns (a view's in one
+        // store).
+        auto* to = reinterpret_cast<uint8_t*>(uintptr_t(dst + at));
+        const auto* from = reinterpret_cast<const uint8_t*>(uintptr_t(src + at));
+        if (step == 32)
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(to),
+                                _mm256_loadu_si256(reinterpret_cast<const __m256i*>(from)));
+        else
+            std::memmove(to, from, size_t(step));
     }
-    for (uint64_t i = 0; i < count; ++i) mirror(dst + i * step, By::Write);
+    // Most copies go to the title's own tables, no heap shaders see: asked
+    // once for them all.
+    const std::vector<ShaderHeap>* heaps = g_shader_heaps_read.load(std::memory_order_acquire);
+    if (heaps && std::ranges::any_of(*heaps, [&](const ShaderHeap& s) { return dst < s.end && s.start < dst + len; }))
+        for (uint64_t i = 0; i < count; ++i) mirror(dst + i * step, By::Write);
     // The only writes into the title's persistent tables.
     if (kind == VIEWS_KIND) tablefill_written(dst, len);
 }

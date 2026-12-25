@@ -2,37 +2,23 @@
 // v_mad_legacy_f32: 0 times anything is +0, even an infinity or NaN) is
 // written select(a == 0 || b == 0, +0, a * b) (lower_ops.cpp legacy_mul).
 // Here each such select gives way to the plain a * b, or keeps one of its
-// two tests, where the plain product is the same bits for every input of
-// finite data:
+// two tests, where the plain product is shown to be the same bits for every
+// input, infinities and NaN included:
 //
 // - a == 0's test goes when b cannot be an infinity or NaN (0 times a finite
 //   number is a zero), and b == 0's when a cannot;
 // - and when the zero that product gives cannot be -0 where the console gives
 //   +0, or no later use tells -0 from +0.
 //
-// Finite data: what the program reads from constant buffers, buffers and
-// textures, its inputs and system values are finite numbers. From them, a
-// value is finite as far as its operations keep it so: a sum, product or
-// multiply-add only where bounds on its operands (powers of two: constants,
-// saturates, clamps, conversions from integers, sines) show it cannot reach
-// an infinity; a division only by a number bounded away from zero; square
-// root, logarithm and reciprocal square root only of numbers bounded at or
-// above zero. A value of no such kind (a group memory read, a derivative,
-// the bits of an integer sum...) counts as possibly infinite or NaN, and its
-// multiplies keep their tests. The multiply-adds stay unfused: only the
-// selects change.
-//
-// VICIOUS_PLAIN_MUL_WIDE (on unless 0 or off): sums, products and
-// multiply-adds of finite numbers count as finite without a bound (picture
-// data stays far from a float's limit), and so do derivatives. What can make
-// an infinity or NaN of ordinary numbers still counts: a division, square
-// root, logarithm or reciprocal square root of a number not shown safe, and
-// values of no known kind. Its multiplies keep their tests. And -0 counts as
-// +0 but where a use can show the difference (wide_use_ok). 0: only where
-// bounds show it, as above.
-//
-// VICIOUS_PLAIN_MUL (on unless 0 or off; one of the translator's switches):
-// 0 keeps every test as the console's rule writes it.
+// Nothing is taken as finite but what the program's own operations make so:
+// constants, saturates, clamps between constants, conversions from integers,
+// sines of such values, and the sums, products and multiply-adds of them
+// whose bounds (powers of two) show they cannot reach an infinity; a division
+// only by a number bounded away from zero; square root, logarithm and
+// reciprocal square root only of numbers bounded at or above zero. What the
+// program reads (constants, buffers, textures, group memory) and its inputs
+// may hold any bits, so a multiply by one of them keeps its test. The
+// multiply-adds stay unfused: only the selects change.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -42,7 +28,6 @@
 #include <limits>
 #include <optional>
 
-#include "shader/emit/env.h"
 #include "shader/emit/module.h"
 
 namespace vicious::shader::emit {
@@ -56,18 +41,11 @@ constexpr float MIN_POSITIVE = std::numeric_limits<float>::min();
 
 // DXIL operation codes read here.
 namespace dx {
-constexpr int64_t ATAN = 17, DERIV_FIRST = 83, DERIV_LAST = 86;
-constexpr int64_t LOAD_INPUT = 4, FABS = 6, SATURATE = 7, COS = 12, SIN = 13, EXP = 21, FRC = 22, LOG = 23,
+constexpr int64_t FABS = 6, SATURATE = 7, COS = 12, SIN = 13, EXP = 21, FRC = 22, LOG = 23,
                   SQRT = 24, RSQRT = 25, ROUND_NE = 26, ROUND_Z = 29, FMAX = 35, FMIN = 36, FMAD = 46,
-                  EVAL_CENTROID = 89, SAMPLE_INDEX = 90, COVERAGE = 91, WAVE_READ_AT = 117, WAVE_READ_FIRST = 118,
-                  QUAD_READ_AT = 122, QUAD_OP = 123, F32_TO_F16 = 130, F16_TO_F32 = 131, ATTRIBUTE_AT_VERTEX = 137;
+                  WAVE_READ_AT = 117, WAVE_READ_FIRST = 118, QUAD_READ_AT = 122, QUAD_OP = 123, F32_TO_F16 = 130,
+                  F16_TO_F32 = 131;
 }  // namespace dx
-
-// Reads of data the program takes as finite: CBufferLoadLegacy, the samples,
-// TextureLoad, BufferLoad, the gathers, RawBufferLoad.
-bool reads_data(int64_t code) {
-    return code == 59 || (code >= 60 && code <= 66) || code == 68 || code == 73 || code == 74 || code == 139;
-}
 
 // The least power-of-two exponent e with |k| <= 2^e, for a finite k.
 float pow2_ceil(float k) {
@@ -102,7 +80,6 @@ struct PlainMuls {
     const std::vector<Inst>& insts;
     const Module& m;
     std::vector<Finite> st;
-    bool with_st = false;
     // Bound caches by (instruction, depth): [0] joins with the finite facts,
     // [1] joins without them, [2] no joins and no facts; floor with the facts.
     std::vector<float> bound_memo[3], floor_memo;
@@ -144,9 +121,12 @@ struct PlainMuls {
         if (t.kind == TypeDef::Int) return t.n;
         return std::nullopt;
     }
-    // The operation code of a dx.op call.
+    // The operation code of a dx.op call. A call of a function an earlier
+    // clean-up dropped (in no block, its number past the list) has none.
     std::optional<int64_t> code_of(const Op& op) const {
-        if (op.kind != Op::Call || op.args.empty() || !funcs[op.n].name.starts_with("dx.op.")) return std::nullopt;
+        if (op.kind != Op::Call || op.args.empty() || op.n >= funcs.size() ||
+            !funcs[op.n].name.starts_with("dx.op."))
+            return std::nullopt;
         const auto k = int_k(op.args[0]);
         if (!k) return std::nullopt;
         return int64_t(k->second);
@@ -179,20 +159,6 @@ struct PlainMuls {
         if (v.kind == V::Inst) return v.i < st.size() && !st[v.i].bad16;
         if (v.kind == V::Const) return const_finite16(v);
         return false;
-    }
-
-    // A read of finite data, or an input (through bit casts).
-    bool loaded(V v) const {
-        v = strip(v);
-        if (v.kind != V::Inst) return false;
-        const Op& op = insts[v.i].op;
-        if (op.kind == Op::Extract) {
-            if (op.a.kind != V::Inst) return false;
-            const auto code = code_of(insts[op.a.i].op);
-            return code && reads_data(*code);
-        }
-        const auto code = code_of(op);
-        return code && (*code == dx::LOAD_INPUT || *code == dx::ATTRIBUTE_AT_VERTEX);
     }
 
     // A power-of-two exponent e < 126 with |v| <= 2^e for every input (with
@@ -228,30 +194,21 @@ struct PlainMuls {
             return std::nullopt;
         };
         const bool fl = is_float(inst.ty);
-        if (joins && !fl) {
-            if (op.kind == Op::Phi && !op.incoming.empty()) {
-                float most = -std::numeric_limits<float>::max();
-                for (const auto& [x, _] : op.incoming) {
-                    const auto b = of(x);
-                    if (!b) return std::nullopt;
-                    most = std::max(most, *b);
-                }
-                return most;
+        if (joins && op.kind == Op::Phi && !op.incoming.empty()) {
+            float most = -std::numeric_limits<float>::max();
+            for (const auto& [x, _] : op.incoming) {
+                const auto b = of(x);
+                if (!b) return std::nullopt;
+                most = std::max(most, *b);
             }
+            return most;
+        }
+        if (joins && !fl) {
             if (op.kind == Op::Cast && op.code == uint8_t(Cast::Bitcast) && is_float(m.type_of(op.a))) return of(op.a);
             if (op.kind == Op::Select) return max2(op.b, op.c);
             return std::nullopt;
         }
         if (joins) {
-            if (op.kind == Op::Phi && !op.incoming.empty()) {
-                float most = -std::numeric_limits<float>::max();
-                for (const auto& [x, _] : op.incoming) {
-                    const auto b = of(x);
-                    if (!b) return std::nullopt;
-                    most = std::max(most, *b);
-                }
-                return most;
-            }
             if (op.kind == Op::Cast && op.code == uint8_t(Cast::Bitcast))
                 if (const auto b = of(op.a)) return b;
         }
@@ -461,9 +418,6 @@ struct PlainMuls {
     }
 
     bool bounded_facts(V v) { return bound(v, DEPTH, true, true).has_value(); }
-    // A sum, product or multiply-add of finite numbers stays finite.
-    const bool wide = plain_mul_wide_on();
-    bool stays(V v) { return wide || bounded_facts(v); }
 
     Finite eval(size_t i) {
         const Inst& inst = insts[i];
@@ -514,9 +468,9 @@ struct PlainMuls {
                     const bool no_overflow = ge_one || (nonzero && bounded_facts(self));
                     return {bad32(op.a) || !no_overflow, true};
                 }
-                if (b == Bin::Add || b == Bin::Sub) return {bad32(op.a) || bad32(op.b) || !stays(self), true};
+                if (b == Bin::Add || b == Bin::Sub) return {bad32(op.a) || bad32(op.b) || !bounded_facts(self), true};
                 if (b == Bin::Mul) {
-                    bool no_overflow = stays(self);
+                    bool no_overflow = bounded_facts(self);
                     if (!no_overflow) {
                         const auto ea = bound(op.a, DEPTH, true, true);
                         no_overflow = ea && *ea <= 0.0f;
@@ -552,11 +506,6 @@ struct PlainMuls {
                 else if (ka && (ka->second & F16_EXP) == 0) n16 = bad16(op.b);
                 return {n32, n16};
             }
-            if (b == Bin::LShr) {
-                // The high half of a finite packed word read (`word >> 16`).
-                const bool high = kb && kb->second == 16 && loaded(op.a);
-                return {true, !high};
-            }
             return BAD;
         }
         case Op::Select:
@@ -570,24 +519,12 @@ struct PlainMuls {
             }
             return f;
         }
-        case Op::Extract: {
-            if (op.a.kind != V::Inst) return BAD;
-            const auto code = code_of(insts[op.a.i].op);
-            if (code && reads_data(*code)) return {false, false};
-            return BAD;
-        }
         case Op::Call: {
             const auto code = code_of(op);
             if (!code) return BAD;
             const size_t n = op.args.size() - 1;
             const V x = n >= 1 ? op.args[1] : V{};
             switch (*code) {
-            case dx::LOAD_INPUT:
-            case dx::ATTRIBUTE_AT_VERTEX:
-            case dx::EVAL_CENTROID:
-            case dx::SAMPLE_INDEX:
-            case dx::COVERAGE:
-                return {false, false};
             case dx::WAVE_READ_AT:
             case dx::WAVE_READ_FIRST:
             case dx::QUAD_READ_AT:
@@ -610,7 +547,7 @@ struct PlainMuls {
                 return BAD;
             case dx::FMAD:
                 if (n != 3) return BAD;
-                return {bad32(op.args[1]) || bad32(op.args[2]) || bad32(op.args[3]) || !stays(self), true};
+                return {bad32(op.args[1]) || bad32(op.args[2]) || bad32(op.args[3]) || !bounded_facts(self), true};
             case dx::SQRT: {
                 if (n != 1) return BAD;
                 const auto f = floor(x, DEPTH);
@@ -632,7 +569,6 @@ struct PlainMuls {
                 return BAD;
             default:
                 if (*code >= dx::ROUND_NE && *code <= dx::ROUND_Z && n == 1) return {bad32(x), true};
-                if (wide && *code >= dx::DERIV_FIRST && *code <= dx::DERIV_LAST && n == 1) return {bad32(x), true};
                 return BAD;
             }
         }
@@ -758,52 +694,6 @@ struct PlainMuls {
         return k && std::isfinite(*k) && std::fabs(*k) >= MIN_POSITIVE;
     }
 
-    bool is_void(Ty ty) const { return types[ty.id].kind == TypeDef::Void; }
-
-    // VICIOUS_PLAIN_MUL_WIDE: whether a use of t takes -0 as it takes +0, as
-    // numbers are compared. What tells them apart is a zero divided by (its
-    // infinity's sign), a reciprocal square root, an arc tangent, and
-    // arithmetic or a comparison on the number's bits. Written out, they are
-    // the same number.
-    bool wide_use_ok(const Op& op, bool fl, bool j_ins, bool no_result, V t) const {
-        switch (op.kind) {
-        case Op::Cmp:
-            return op.code <= pred::TRUE_;
-        case Op::Store:
-            return true;
-        case Op::Cast:
-            return op.code == uint8_t(Cast::FpToSi) || op.code == uint8_t(Cast::FpToUi) ||
-                   (op.code == uint8_t(Cast::Bitcast) && j_ins);
-        case Op::Bin: {
-            if (fl) {
-                if (op.code == uint8_t(Bin::SDiv) || op.code == uint8_t(Bin::UDiv)) return op.b != t && j_ins;
-                if (op.code == uint8_t(Bin::Add)) {
-                    if (op.a == t && op.b != t && get_nz(op.b)) return true;
-                    if (op.b == t && op.a != t && get_nz(op.a)) return true;
-                }
-                return j_ins;
-            }
-            // A mask that drops the sign; or the bits handed on whole but for it.
-            const auto k = int_k(op.a == t ? op.b : op.a);
-            if (!k || k->first != 32) return false;
-            if (op.code == uint8_t(Bin::And) && (k->second & 0x80000000u) == 0) return true;
-            return op.code == uint8_t(Bin::Xor) && k->second == 0x80000000u && j_ins;
-        }
-        case Op::Select:
-        case Op::Phi:
-            return op.a != t && j_ins;
-        case Op::Call: {
-            const auto code = code_of(op);
-            if (!code) return false;
-            if (*code == dx::RSQRT || *code == dx::ATAN) return false;
-            if (*code == dx::FABS || *code == dx::COS || *code == dx::EXP) return true;
-            return no_result || reads_data(*code) || j_ins;
-        }
-        default:
-            return false;
-        }
-    }
-
     // Per value: true where -0 in place of +0 changes nothing any use of it
     // ends in (worked back from the uses; a value with no use, or a branch's
     // condition, counts as telling them apart).
@@ -845,7 +735,6 @@ struct PlainMuls {
                     const bool j_ins = ins[j];
                     auto use_ok = [&](uint32_t target) -> bool {
                         const V t = V::inst(target);
-                        if (wide) return wide_use_ok(op, fl, j_ins, is_void(insts[j].ty), t);
                         switch (op.kind) {
                         case Op::Cmp:
                             return op.code <= pred::TRUE_;
@@ -934,7 +823,7 @@ bool Module::plain_muls() {
         V cmp_a{}, cmp_b{};
         int tests;  // 2: both; 1: a's alone; -1: b's alone
     };
-    PlainMuls p{types_, consts_, funcs_, insts_, *this, {}, false, {}, {}};
+    PlainMuls p{types_, consts_, funcs_, insts_, *this, {}, {}, {}};
     auto oeq_zero = [&](V v) -> std::optional<V> {
         if (v.kind != V::Inst) return std::nullopt;
         const Op& op = insts_[v.i].op;

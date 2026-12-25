@@ -7,7 +7,6 @@
 #include "pe/read.h"
 
 #include <algorithm>
-#include <iterator>
 #include <new>
 
 namespace vicious::pe {
@@ -26,7 +25,7 @@ constexpr size_t kMaxTlsCallbacks = 1024;
 enum Dir { kExport = 0, kImport = 1, kException = 3, kBaseReloc = 5, kDebug = 6, kTls = 9, kLoadConfig = 10, kDelay = 13 };
 
 // What kind of file the first bytes say this is; only a PE32+ goes on.
-// The names are the ones the old reader printed.
+// The names are the ones an error message gives.
 const char* file_kind(const uint8_t* data, size_t len) {
     if (len < 16) malformed("Could not read file magic");
     const uint8_t* m = data;
@@ -498,6 +497,54 @@ void parse_image(Blob& out, const uint8_t* data, size_t len) {
 }
 
 }  // namespace
+
+std::string lossy(const uint8_t* p, size_t n) {
+    static constexpr char kReplacement[] = "\xEF\xBF\xBD";
+    // Plain ASCII up to `i`, as nearly every name is throughout.
+    size_t i = 0;
+    while (i < n && p[i] < 0x80) ++i;
+    std::string s(reinterpret_cast<const char*>(p), i);
+    if (i == n) return s;
+    s.reserve(n);
+    while (i < n) {
+        const uint8_t b = p[i];
+        if (b < 0x80) {
+            s.push_back(char(b));
+            ++i;
+            continue;
+        }
+        // How long the sequence `b` starts is, and the range its second byte must be in.
+        size_t width = 0;
+        uint8_t lo = 0x80, hi = 0xBF;
+        if (b >= 0xC2 && b <= 0xDF) {
+            width = 2;
+        } else if (b >= 0xE0 && b <= 0xEF) {
+            width = 3;
+            if (b == 0xE0) lo = 0xA0;
+            if (b == 0xED) hi = 0x9F;
+        } else if (b >= 0xF0 && b <= 0xF4) {
+            width = 4;
+            if (b == 0xF0) lo = 0x90;
+            if (b == 0xF4) hi = 0x8F;
+        }
+        size_t good = 1;  // bytes of a valid start seen
+        if (width) {
+            while (good < width && i + good < n) {
+                const uint8_t c = p[i + good];
+                const bool fits = good == 1 ? (c >= lo && c <= hi) : (c >= 0x80 && c <= 0xBF);
+                if (!fits) break;
+                ++good;
+            }
+        }
+        if (width && good == width) {
+            s.append(reinterpret_cast<const char*>(p + i), width);
+        } else {
+            s += kReplacement;
+        }
+        i += good;
+    }
+    return s;
+}
 
 std::string hex(uint64_t v) {
     static constexpr char digits[] = "0123456789abcdef";

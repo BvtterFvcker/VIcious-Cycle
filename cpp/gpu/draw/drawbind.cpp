@@ -2,6 +2,7 @@
 // a draw or dispatch on the host list, and the pass over the buffer views
 // shaders pick from the view heap by index (draw.h).
 #include "gpu/draw/draw.h"
+#include "gpu/diag/cutcheck.h"
 
 #include <algorithm>
 #include <atomic>
@@ -11,20 +12,23 @@
 #include <cstring>
 #include <format>
 #include <functional>
-#include <map>
 #include <mutex>
-#include <set>
 #include <thread>
 #include <unordered_map>
 
 #include <windows.h>
+#include <immintrin.h>
 
+#include "bridge/gpucommands.h"
+#include "bridge/gpuhost.h"
 #include "bridge/gpurender.h"
 #include "bridge/gpurt.h"
 #include "gpu/commands/barriers.h"
+#include "gpu/draw/heappicks.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/resource.h"
 #include "gpu/resource/views.h"
+#include "gpu/share.h"
 
 namespace vicious::gpu::draw {
 
@@ -133,21 +137,6 @@ std::string_view pipeline_at(const HostPipeline& p, const State& state) {
     return name ? std::string_view(name) : std::string_view();
 }
 
-// `VICIOUS_BATCH_REFRESH` (on unless `0`): the heap pass sends its
-// refreshes in one batch. Read live; said at the first pass.
-bool batch_refresh_on() {
-    std::string v = env("VICIOUS_BATCH_REFRESH");
-    const auto b = v.find_first_not_of(" \t\r\n"), e = v.find_last_not_of(" \t\r\n");
-    v = b == std::string::npos ? std::string() : v.substr(b, e - b + 1);
-    const bool on = v != "0";
-    static std::once_flag said;
-    std::call_once(said, [&] {
-        logf(Level::Info, TARGET, "buffer views picked by index: the pass's refreshes go {} (VICIOUS_BATCH_REFRESH)",
-             on ? "in one batch" : "one call each");
-    });
-    return on;
-}
-
 #ifdef VICIOUS_DIAGNOSTICS
 // The diagnostics sweep's passes over all of a heap's buffer slots.
 constexpr size_t SWEEP_PASSES = 16;
@@ -167,140 +156,21 @@ bool heap_sweep_on() {
 }
 #endif
 
-// ---- the pass's kept slots
-
-// What the pass over the buffer views shaders pick by index
-// (`State::heap_buffers`) keeps of a title slot from pass to pass.
-struct Picked {
-    // The host copy the slot's view reads and the range `[from, to)` it reads
-    // there; none while its memory has no copy.
-    struct Copy {
-        mirror::ShadowRef shadow;
-        uint64_t from = 0, to = 0;
-    };
-    std::optional<Copy> copy;
-    // The title memory whose host copies decide `copy` (`buffer_copy_watched`).
-    std::pair<uint64_t, uint64_t> watch{};
-    // The view table's entry the slot's record names, if it names one.
-    std::optional<uint32_t> entry;
-};
-
-// The views of `Picks`' slots that read one host copy: where they begin and
-// end in title memory, each with the number of views there. The span they
-// cover is from the lowest beginning to the highest end.
-struct Span {
-    mirror::ShadowRef shadow;
-    std::map<uint64_t, uint32_t> from, to;
-};
-
-struct PairHash {
-    size_t operator()(const std::pair<uint64_t, uint64_t>& p) const {
-        return std::hash<uint64_t>()(p.first * 0x9E3779B97F4A7C15ull ^ p.second);
-    }
-};
-
-// The pass's slots of one host heap, with what names the ones to look at
-// again: a release by the entry of the view it ends, a change of host copies
-// by the memory it is told for.
-struct Picks {
-    uint64_t passes = 0;
-    // The counts of copy changes (`stage_seq`) and of ended views
-    // (`descriptor_ended_count`) the last pass began at.
-    uint64_t seq = 0;
-    uint64_t ended = 0;
 #ifdef VICIOUS_DIAGNOSTICS
-    // Where the sweep's next share begins.
-    uint32_t cursor = 0;
-#endif
-    std::unordered_map<uint32_t, Picked> slots;
-    // (entry, slot) of the slots whose record names a table entry.
-    std::set<std::pair<uint32_t, uint32_t>> by_entry;
-    // The slots of each watched range.
-    std::unordered_map<std::pair<uint64_t, uint64_t>, std::set<uint32_t>, PairHash> by_watch;
-    // Per host copy that slots' views read (by the copy's address): what they
-    // read of it (`Span`). Kept as slots are taken and put: a pass refreshes
-    // each copy over the span its views cover.
-    std::unordered_map<size_t, Span> spans;
-    // The slots whose view reads a copy.
-    uint32_t views = 0;
-
-    std::optional<Picked> take(uint32_t slot) {
-        auto it = slots.find(slot);
-        if (it == slots.end()) return std::nullopt;
-        Picked was = std::move(it->second);
-        slots.erase(it);
-        if (was.entry) by_entry.erase({*was.entry, slot});
-        if (was.copy) {
-            const size_t key = reinterpret_cast<size_t>(was.copy->shadow.get());
-            if (auto s = spans.find(key); s != spans.end()) {
-                auto drop = [](std::map<uint64_t, uint32_t>& ends, uint64_t at) {
-                    if (auto e = ends.find(at); e != ends.end() && --e->second == 0) ends.erase(e);
-                };
-                drop(s->second.from, was.copy->from);
-                drop(s->second.to, was.copy->to);
-                if (s->second.from.empty()) spans.erase(s);
-                views--;
-            }
-        }
-        if (auto w = by_watch.find(was.watch); w != by_watch.end()) {
-            w->second.erase(slot);
-            if (w->second.empty()) by_watch.erase(w);
-        }
-        return was;
-    }
-
-    void put(uint32_t slot, Picked picked) {
-        if (picked.entry) by_entry.insert({*picked.entry, slot});
-        if (picked.copy) {
-            const size_t key = reinterpret_cast<size_t>(picked.copy->shadow.get());
-            Span& span = spans[key];
-            if (!span.shadow) span.shadow = picked.copy->shadow;
-            span.from[picked.copy->from]++;
-            span.to[picked.copy->to]++;
-            views++;
-        }
-        by_watch[picked.watch].insert(slot);
-        slots[slot] = std::move(picked);
-    }
-
-#ifdef VICIOUS_DIAGNOSTICS
-    // What a look at a slot no event named found changed, as an index of
-    // `HEAP_SWEEP_FOUND`: `before` and `now` what was kept of the slot and
-    // what is, `alive` whether its record names a view now.
-    static std::optional<size_t> unheard(const Picked* before, bool alive, const Picked* now) {
-        const Picked::Copy* had = before && before->copy ? &*before->copy : nullptr;
-        const Picked::Copy* has = now && now->copy ? &*now->copy : nullptr;
-        if (!has && before && !alive) return 0;
-        if (had && !has) return 1;
-        if (!had && has) return 2;
-        if (had && has && had->shadow.get() != has->shadow.get()) return 3;
-        if (had && has && (had->from != has->from || had->to != has->to)) return 4;
-        return std::nullopt;
-    }
-#endif
-};
-
-// `ranges` in order, those that meet joined.
-std::vector<std::pair<uint64_t, uint64_t>> joined(std::vector<std::pair<uint64_t, uint64_t>> ranges) {
-    std::sort(ranges.begin(), ranges.end());
-    std::vector<std::pair<uint64_t, uint64_t>> out;
-    out.reserve(ranges.size());
-    for (const auto& [start, end] : ranges) {
-        if (!out.empty() && start <= out.back().second)
-            out.back().second = std::max(out.back().second, end);
-        else
-            out.emplace_back(start, end);
-    }
-    return out;
+// What a look at a slot no event named found changed, as an index of
+// `HEAP_SWEEP_FOUND`: `before` and `now` what was kept of the slot and what
+// is, `alive` whether its record names a view now.
+std::optional<size_t> unheard(const Picked* before, bool alive, const Picked* now) {
+    const Picked::Copy* had = before && before->copy ? &*before->copy : nullptr;
+    const Picked::Copy* has = now && now->copy ? &*now->copy : nullptr;
+    if (!has && before && !alive) return 0;
+    if (had && !has) return 1;
+    if (!had && has) return 2;
+    if (had && has && had->shadow.get() != has->shadow.get()) return 3;
+    if (had && has && (had->from != has->from || had->to != has->to)) return 4;
+    return std::nullopt;
 }
-
-// Whether one of the ranges of `joined` meets `[start, end)`.
-bool meets(const std::vector<std::pair<uint64_t, uint64_t>>& joined, std::pair<uint64_t, uint64_t> range) {
-    // The first that ends past `start`: they are apart, so in order by their
-    // ends too.
-    auto it = std::partition_point(joined.begin(), joined.end(), [&](const auto& r) { return r.second <= range.first; });
-    return it != joined.end() && it->first < range.second;
-}
+#endif
 
 // A buffer view's host copy as the bind path asks for it
 // (`buffer_copy_watched`): the copy and the title range the view reads there,
@@ -374,10 +244,23 @@ bool State::bind(const HostList& list, const HostPipeline& p, bool c) {
     // The pass that gave a depth plane what shaders wrote to its twin
     // (`HostList::twin_out`) left the list with state of its own.
     if (list_pass_state_left(list)) set_again(list);
+#ifdef VICIOUS_DIAGNOSTICS
+    commands::barriers_program = &p.name;
+    if (const pipeline::GraphicsState* g = p.of && !c ? p.of->state() : nullptr) {
+        const D3D12_DEPTH_STENCIL_DESC& d = g->depth;
+        commands::barriers_keeps_depth = (!d.DepthEnable || d.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ZERO) &&
+                                         (!d.StencilEnable || d.StencilWriteMask == 0);
+        // (targets_used names a target once for many pipelines.)
+        if (!commands::barriers_keeps_depth && depth != 0 && depth_state == DEPTH_WRITE)
+            commands::barriers_used(list, depth, DEPTH_WRITE, commands::Site{__FILE__, __LINE__});
+    }
+#endif
+    ID3D12PipelineState* const pso = p.in_use();
+    if (!pso) return false;
     if (c || vicious_gpu_cardzones_times() != 0) {
         // (`VICIOUS_CARD_TIMES=all`: a draw's kind is its pipeline and its
         // targets.)
-        const uint64_t key = vicious_gpu_cardzones_draw_key(uint64_t(reinterpret_cast<uintptr_t>(p.pso.get())), c ? 1 : 0,
+        const uint64_t key = vicious_gpu_cardzones_draw_key(uint64_t(reinterpret_cast<uintptr_t>(pso)), c ? 1 : 0,
                                                             targets_key);
         zone_mark(list, key, true, [&] { return pipeline_at(p, *this); });
     } else {
@@ -405,6 +288,13 @@ bool State::bind(const HostList& list, const HostPipeline& p, bool c) {
         host_roots = {};
     }
     const size_t root = reinterpret_cast<size_t>(p.root.get());
+#ifdef VICIOUS_DIAGNOSTICS
+    descriptor::drawstat::add(descriptor::drawstat::BINDS, 1);
+    descriptor::drawstat::add(descriptor::drawstat::ROOTS_CHANGED, host_roots[c ? 1 : 0] != root ? 1 : 0);
+    descriptor::drawstat::add(descriptor::drawstat::ONLY_CONSTANTS, bound_sets == sets_other && bound_as == &p ? 1 : 0);
+    bound_sets = sets_other;
+    bound_as = &p;
+#endif
     if (host_roots[c ? 1 : 0] != root) {
         if (c)
             l->SetComputeRootSignature(p.root.get());
@@ -415,17 +305,17 @@ bool State::bind(const HostList& list, const HostPipeline& p, bool c) {
     }
     // By host object: a title pipeline released and another made at its
     // address is another host pipeline (the list keeps the old one).
-    if (host_pipeline != reinterpret_cast<size_t>(p.pso.get())) {
-        l->SetPipelineState(p.pso.get());
-        host_pipeline = reinterpret_cast<size_t>(p.pso.get());
+    if (host_pipeline != reinterpret_cast<size_t>(pso)) {
+        if (!p.drawn.load(std::memory_order_relaxed) && !p.drawn.exchange(true, std::memory_order_relaxed))
+            pipeline::drawn_first(p);
+        pipeline::set_pipeline(l, pso, p.set);
+        host_pipeline = reinterpret_cast<size_t>(pso);
         // Hydrogen phase 8.7i: the mirror's indirect light (mirrorlight.cpp).
         mirror_role = 0;
         for (const auto& st : p.stages)
             if (st.shader && st.shader->mirror) mirror_role = st.shader->mirror;
-        list_used_pipeline(list, p.name);
         // The title may release the pipeline before it submits the list.
-        list_keep_object(list, p.pso.get());
-        list_keep_object(list, p.root.get());
+        list_drew_with(list, p.name, pso, p.root.get());
     }
     for (const auto& stage : p.stages) {
         const pipeline::Translated& t = stage.translated();
@@ -464,6 +354,22 @@ bool State::bind(const HostList& list, const HostPipeline& p, bool c) {
         std::vector<std::pair<uint8_t, uint32_t>> made = std::move(scratch.made);
         made.clear();
         std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> list_view;
+#ifdef VICIOUS_DIAGNOSTICS
+        if (diag::CUT_GROUP != 0) {
+            const std::string program = program_of(pipeline, &t);
+            diag::cut_note(program, diag::CUT_PIPELINE, 0, uint64_t(pipeline));
+            if (!c) {
+                for (uint32_t i = 0; i < targets.size(); i++)
+                    diag::cut_note(program, diag::CUT_TARGETS, i, uint64_t(targets[i]));
+                diag::cut_note(program, diag::CUT_TARGETS, 8, uint64_t(depth));
+                diag::cut_note(program, diag::CUT_STATE, 0, uint64_t(stencil.value_or(0)) + 1);
+                diag::cut_note(program, diag::CUT_STATE, 1,
+                               viewports.empty() ? 0 : uint64_t(viewports[0].Width) << 32 | uint32_t(viewports[0].Height));
+                diag::cut_note(program, diag::CUT_STATE, 2,
+                               scissors.empty() ? 0 : uint64_t(scissors[0].right) << 32 | uint32_t(scissors[0].bottom));
+            }
+        }
+#endif
         if (plan.lists) {
             list_view = table_lists(list, t, plan, c, made);
             if (!list_view) {
@@ -511,19 +417,22 @@ bool State::bind(const HostList& list, const HostPipeline& p, bool c) {
             for (const auto& u : t.host.user_data) {
                 if (u.index >= values.size()) continue;
                 if (u.root == RootType::Other && u.other == emit::USER_VIEW_BIAS) {
-                    values[u.index] = view_bias(roots_ref(c), upload_blocks, u.slot,
-                                                [&](uint64_t a) { return memo.find(a, 1, Asker::ViewBias); });
+                    values[u.index] = view_bias(roots_ref(c), upload_blocks, u.slot, &memo);
                     continue;
                 }
                 if (u.root == RootType::Other) {
                     values[u.index] = host_word(c, u.other, u.slot, u.dword, memory ? &*memory : nullptr);
                     continue;
                 }
-                auto listed = std::find_if(made.begin(), made.end(), [&](const auto& m) {
-                    return m.first == u.slot && u.root == RootType::Table;
-                });
-                values[u.index] =
-                    listed != made.end() ? listed->second : user_value(c, u.slot, uint32_t(u.root), u.dword);
+                if (u.root == RootType::Table) {
+                    const auto listed =
+                        std::find_if(made.begin(), made.end(), [&](const auto& m) { return m.first == u.slot; });
+                    if (listed != made.end()) {
+                        values[u.index] = listed->second;
+                        continue;
+                    }
+                }
+                values[u.index] = user_value(c, u.slot, uint32_t(u.root), u.dword);
             }
             sent.constants(list, c, param, values.data(), values.size());
             scratch.values = std::move(values);
@@ -594,9 +503,15 @@ bool State::bind(const HostList& list, const HostPipeline& p, bool c) {
                     VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET, "root view: a shader reads one the title did not set slot={}", s));
                     // A root view left unset is undefined: zeros.
                     if (srv && !root_srv_at(sent, list, std::nullopt, param, c)) return false;
+                    if (!srv)
+                        if (const auto zeros = mirror::shadow_zeros()) sent.set(list, c, param, Arg::Cbv, *zeros);
                     continue;
                 }
                 const uint64_t address = rs[slot].a, size = rs[slot].b;
+#ifdef VICIOUS_DIAGNOSTICS
+                if (diag::CUT_GROUP != 0)
+                    diag::cut_note(program_of(pipeline, &t), diag::CUT_ROOT, slot, address != 0 ? 1 : 0);
+#endif
                 if (srv) {
 #ifdef VICIOUS_DIAGNOSTICS
                     resource::nullviews_clear();
@@ -614,9 +529,20 @@ bool State::bind(const HostList& list, const HostPipeline& p, bool c) {
                 std::optional<uint64_t> gpu;
                 if (auto block = upload_view(list, address); block && block->gpu % 256 == 0) gpu = block->gpu;
                 if (!gpu) gpu = root_view(list, memo, address, size);
+                if (!gpu) {
+                    VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET, "root view: constants with no host copy, zeros read"));
+                    gpu = mirror::shadow_zeros();
+                }
                 if (!gpu) continue;
                 sent.set(list, c, param, Arg::Cbv, *gpu);
             }
+        }
+        // The tables' constants it reads from root CBVs (`direct_constants`, in
+        // `table_lists` above).
+        if (!stage.table_cbvs.empty()) {
+            for (const auto& [reg, param] : stage.table_cbvs)
+                sent.set(list, c, param, Arg::Cbv, direct_gpu[reg % direct_gpu.size()]);
+            sent.constants(list, c, stage.table_rows, &direct_rows, 1);
         }
         for (const auto& [slot, param] : stage.root_uavs) {
             if (vicious_gpu_rt_is_positions_slot(slot) != 0) {
@@ -678,7 +604,10 @@ bool State::bind(const HostList& list, const HostPipeline& p, bool c) {
 // shortcut: a root view has no size: the view, the refresh and the copy back
 // cover all that is left of the title's buffer.
 bool State::root_uav(const HostList& list, std::optional<uint64_t> address, uint32_t param, bool c, bool writes) {
-    auto find = [](uint64_t a) -> mirror::ShadowRef {
+    auto find = [writes](uint64_t a) -> mirror::ShadowRef {
+        // A buffer object of the uploaded class the shader writes leaves it
+        // before the lookup.
+        if (writes) resource::bufobj_shader_writable(size_t(a), 1);
         mirror::ShadowRef s = mirror::shadow_find(a, 1);
         if (!s) return s;
         if ((s->host_shape().second & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0) {
@@ -709,13 +638,12 @@ bool State::root_uav(const HostList& list, std::optional<uint64_t> address, uint
         if (address) shadow = it->second.second;
     } else {
         if (address) shadow = find(*address);
-        auto taken = host->take_dynamic(1);
+        const auto taken = single(std::get<0>(key), *host);
         if (!taken) return false;
         heap_slot = *taken;
 #ifdef VICIOUS_DIAGNOSTICS
         descriptor::drawstat::add(descriptor::drawstat::SLOTS_ROOT_UAVS, 1);
 #endif
-        dynamic.emplace_back(std::get<0>(key), heap_slot, 1u);
         if (shadow) {
             const uint64_t base = shadow->buffer->GetGPUVirtualAddress();
             const uint64_t offset = shadow->gpu(*address) - base;
@@ -799,33 +727,6 @@ std::optional<uint64_t> State::root_srv(const HostList& list, uint64_t address, 
 
 namespace {
 
-// `VICIOUS_FAST_HEAP_TABLES`: what the cache says before a heap table's
-// lookup (renderfast): off; ask (with the cache's answer to compare,
-// if it has one); or the cache's answer.
-struct Fast {
-    enum Kind { Off, Ask, Answer } kind = Off;
-    std::optional<uint64_t> value;
-};
-
-Fast fast_heap_table(const FastCached& cached, uint64_t id, const std::array<size_t, 2>& heaps) {
-    uint64_t answer = 0;
-    const uint32_t said = vicious_gpu_renderfast_heap_table(cached.id, cached.heaps[0], cached.heaps[1], cached.gpu, id,
-                                                            heaps[0], heaps[1], &answer);
-    switch (said) {
-        case 0: return Fast{};
-        case VICIOUS_GPU_FAST_ASK_HIT: return Fast{Fast::Ask, answer};
-        case VICIOUS_GPU_FAST_ANSWER: return Fast{Fast::Answer, answer};
-        default: return Fast{Fast::Ask, std::nullopt};
-    }
-}
-
-void fast_heap_table_fill(FastCached& slot, const Fast& fast, uint64_t id, const std::array<size_t, 2>& heaps,
-                          uint64_t gpu) {
-    if (fast.kind != Fast::Ask) return;
-    vicious_gpu_renderfast_heap_table_fill(fast.value ? 1 : 0, fast.value.value_or(0), id, gpu);
-    slot = FastCached{id, heaps, gpu};
-}
-
 // The bound view heap (not the sampler heap).
 descriptor::Heap* view_heap(const std::array<size_t, 2>& heaps) {
     for (size_t h : heaps) {
@@ -842,17 +743,14 @@ descriptor::Heap* view_heap(const std::array<size_t, 2>& heaps) {
 // view heap: the GPU address of the bound view heap's table of raw view
 // shifts by host slot (SLOT_SHIFTS), held by `list`.
 std::optional<uint64_t> State::view_shifts(const HostList& list) {
-    // `VICIOUS_FAST_HEAP_TABLES` (port; off: nothing): the last answer for
-    // this list and these heaps, before the heap lookup.
     const uint64_t id = list.id();
-    const Fast fast = fast_heap_table(fast_tables[1], id, heaps);
-    if (fast.kind == Fast::Answer) return fast.value;
+    if (fast_tables[1].answers(id, heaps)) return fast_tables[1].gpu;
     descriptor::Heap* heap = view_heap(heaps);
     if (!heap) return std::nullopt;
     descriptor::HostHeap* host = heap->host();
     if (!host || !host->shifts_resource()) return std::nullopt;
     const uint64_t gpu = host->shifts_gpu;
-    fast_heap_table_fill(fast_tables[1], fast, id, heaps, gpu);
+    fast_tables[1] = {id, heaps, gpu};
     const std::pair<uint64_t, uint64_t> asked{id, gpu};
     if (heap_tables[1] == asked) return gpu;
     heap_tables[1] = asked;
@@ -870,76 +768,58 @@ thread_local bool DEFER_PASS = false;
 // Lists of such threads that left the frame's pass to another.
 std::atomic<uint64_t> HEAP_PASSES_LEFT{0};
 
-// VICIOUS_HEAP_PASS_THREAD (on unless `0`): the pass over the heap's buffer
-// views (State::heap_buffers) on a thread of its own, not on the recording
-// thread that met it. What it asks of the list (refreshes, held copies) goes
-// into the list's deferred work, which runs at the submission; the list
-// waits for a pass still running before it is submitted, reset or dropped
-// (heap_pass_join). One pass at a time.
-bool heap_pass_thread_on() {
-    static const bool on = env("VICIOUS_HEAP_PASS_THREAD") != "0";
-    return on;
-}
-
 void heap_pass(const HostList& list, descriptor::Heap* heap, descriptor::HostHeap* host, uint64_t frame);
 
-// VICIOUS_HEAP_PASS_PRIORITY: the pass thread's priority.
-// - demand (unset): normal, raised only while a recording thread has waited
-//   for its pass longer than VICIOUS_HEAP_PASS_BOOST_AFTER_US (500 us; 0: at
-//   the wait's start), so a pass nobody waits on, or one that ends soon,
-//   never takes a core from the title's job and recording threads and costs
-//   no priority change; back to normal when the pass ends.
-// - normal / 0: normal at all times.
-// - above / 1: above normal at all times.
-// VICIOUS_HEAP_PASS_BOOST=highest raises a waited-on pass to highest instead
-// of above normal.
-enum class PassPriority { Demand, Normal, Above };
+// VICIOUS_SUBMIT_TIMES: the pass's time by part (heap_pass), since the pass
+// thread's last line of them.
+enum PassPart : size_t { FindSlots, FindMemory, MakeAhead, MakeView, FindCopy, PutBack, HoldCopies, AskItems, AskList, PASS_PARTS };
+std::array<std::atomic<uint64_t>, PASS_PARTS> PASS_PART_NS{};
+std::atomic<uint64_t> PASS_SLOTS{0}, PASS_COPIES{0}, PASS_CHANGED{0};
 
-PassPriority pass_priority() {
-    static const PassPriority p = [] {
-        const std::string v = env("VICIOUS_HEAP_PASS_PRIORITY");
-        PassPriority out = PassPriority::Demand;
-        if (v == "0" || v == "normal" || v == "off") out = PassPriority::Normal;
-        else if (v == "1" || v == "above" || v == "on" || v == "always") out = PassPriority::Above;
-        logf(Level::Info, TARGET, "buffer views picked by index: the pass thread's priority is {} "
-             "(VICIOUS_HEAP_PASS_PRIORITY=demand|normal|above)",
-             out == PassPriority::Demand ? "normal, raised while a list waits for it"
-             : out == PassPriority::Normal ? "normal" : "above normal");
-        return out;
-    }();
-    return p;
+// The time since the last call goes to `part`; nothing without the submit
+// times.
+struct PassClock {
+    const bool on = vicious_gpu_place_times() != 0;
+    std::chrono::steady_clock::time_point at = on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    std::array<uint64_t, PASS_PARTS> ns{};
+    void to(PassPart part) {
+        if (!on) return;
+        const auto now = std::chrono::steady_clock::now();
+        ns[part] += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now - at).count());
+        at = now;
+    }
+    ~PassClock() {
+        if (!on) return;
+        for (size_t i = 0; i < PASS_PARTS; i++) PASS_PART_NS[i].fetch_add(ns[i], std::memory_order_relaxed);
+    }
+};
+
+// The line of them: `passes` since the last one, and what lists waited.
+void say_pass_parts(uint64_t passes, uint64_t pass_us, uint64_t waits, uint64_t waited_us) {
+    if (vicious_gpu_place_times() == 0) return;
+    const double n = double(std::max<uint64_t>(1, passes));
+    std::array<double, PASS_PARTS> ms{};
+    for (size_t i = 0; i < PASS_PARTS; i++) ms[i] = double(PASS_PART_NS[i].exchange(0, std::memory_order_relaxed)) / 1e6 / n;
+    logf(Level::Info, "vicious_gpu::submittimes",
+         "the heap's buffer views pass (VICIOUS_SUBMIT_TIMES): {} passes, {:.2f} ms each, {:.0f} slots ({:.0f} changed) and {:.0f} copies: "
+         "slots found {:.2f} and by memory {:.2f}, made ahead {:.2f}, views {:.2f}, copies found {:.2f}, put back {:.2f}, "
+         "held {:.2f}, asks {:.2f}, given to the list {:.2f} (ms); lists waited {} times, {:.1f} ms in all",
+         passes, double(pass_us) / 1000.0 / n, double(PASS_SLOTS.exchange(0, std::memory_order_relaxed)) / n,
+         double(PASS_CHANGED.exchange(0, std::memory_order_relaxed)) / n,
+         double(PASS_COPIES.exchange(0, std::memory_order_relaxed)) / n, ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6],
+         ms[7], ms[8], waits, double(waited_us) / 1000.0);
 }
 
 // How long a recording thread waits for a pass before the pass thread is
-// raised (VICIOUS_HEAP_PASS_BOOST_AFTER_US, 0 to 100000; unset: 500). Raising
-// at every wait's start changed the thread's priority twice a pass, many
-// times a frame.
-std::chrono::microseconds pass_boost_after() {
-    static const std::chrono::microseconds after = [] {
-        const std::string v = env("VICIOUS_HEAP_PASS_BOOST_AFTER_US");
-        long long us = 500;
-        if (!v.empty()) {
-            char* end = nullptr;
-            const long long n = std::strtoll(v.c_str(), &end, 10);
-            if (end && *end == '\0' && n >= 0 && n <= 100000) us = n;
-            else logf(Level::Warn, TARGET, "VICIOUS_HEAP_PASS_BOOST_AFTER_US={} is not 0 to 100000; 500", v);
-        }
-        if (pass_priority() == PassPriority::Demand)
-            logf(Level::Info, TARGET,
-                 "buffer views picked by index: the pass thread raised once a recording thread has waited {} us for "
-                 "its pass (VICIOUS_HEAP_PASS_BOOST_AFTER_US, 0: at the wait's start)",
-                 us);
-        return std::chrono::microseconds(us);
-    }();
-    return after;
-}
+// raised above the title's threads, until the pass ends: a pass nobody waits
+// on, or one that ends soon, takes no core from them and changes no priority.
+constexpr std::chrono::microseconds PASS_BOOST_AFTER{500};
 
-int pass_boost_level() {
-    static const int level = env("VICIOUS_HEAP_PASS_BOOST") == "highest" ? THREAD_PRIORITY_HIGHEST
-                                                                         : THREAD_PRIORITY_ABOVE_NORMAL;
-    return level;
-}
-
+// The pass over the heap's buffer views (State::heap_buffers) on a thread of
+// its own, not on the recording thread that met it. What it asks of the list
+// (refreshes, held copies) goes into the list's deferred work, which runs at
+// the submission; the list waits for a pass still running before it is
+// submitted, reset or dropped (heap_pass_join). One pass at a time.
 class PassThread {
 public:
     static PassThread& get() {
@@ -961,17 +841,11 @@ public:
     void join(const void* list) {
         std::unique_lock g(lock_);
         if (!busy_ || (list && PENDING.load(std::memory_order_relaxed) != list)) return;
-        // A recording thread waits for this pass: once it has waited past the
-        // boost's delay, the pass thread runs above the title's threads until
-        // the pass ends.
         const auto from = std::chrono::steady_clock::now();
-        if (pass_priority() == PassPriority::Demand && !boosted_ && handle_) {
-            const auto after = pass_boost_after();
-            const bool ended = after.count() != 0 && done_.wait_for(g, after, [&] { return !busy_; });
-            if (!ended && busy_ && !boosted_ && SetThreadPriority(handle_, pass_boost_level())) {
-                boosted_ = true;
-                boosts_++;
-            }
+        if (!boosted_ && handle_ && !done_.wait_for(g, PASS_BOOST_AFTER, [&] { return !busy_; }) && busy_ &&
+            !boosted_ && SetThreadPriority(handle_, THREAD_PRIORITY_ABOVE_NORMAL)) {
+            boosted_ = true;
+            boosts_++;
         }
         done_.wait(g, [&] { return !busy_; });
         waits_++;
@@ -996,9 +870,6 @@ private:
                 std::lock_guard g(lock_);
                 handle_ = self;
             }
-            SetThreadPriority(GetCurrentThread(), pass_priority() == PassPriority::Above
-                                                      ? THREAD_PRIORITY_ABOVE_NORMAL
-                                                      : THREAD_PRIORITY_NORMAL);
         }
         auto last = std::chrono::steady_clock::now();
         uint64_t passes = 0, pass_us = 0;
@@ -1020,6 +891,8 @@ private:
             } catch (...) {
                 logf(Level::Error, TARGET, "buffer views picked by index: the pass on its thread failed");
             }
+            // The list was closed while its pass ran: its steps are all here.
+            if (const void* list = PENDING.load(std::memory_order_relaxed)) vicious_gpu_hostlist_sum_if_closed(list);
             const auto ended = std::chrono::steady_clock::now();
             passes++;
             pass_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(ended - began).count());
@@ -1041,12 +914,13 @@ private:
             done_.notify_all();
             if (ended - last >= std::chrono::seconds(5)) {
                 logf(Level::Info, TARGET,
-                     "buffer views picked by index, the pass on its own thread (VICIOUS_HEAP_PASS_THREAD=1) since "
+                     "buffer views picked by index, the pass on its own thread since "
                      "the last line: {} passes, {:.1f} ms each; lists that waited for one before their submission, "
                      "reset or drop {} ({:.1f} ms in all); lists of phases the frame waits on that left the pass "
                      "to another {}; passes raised while waited on {}",
                      passes, double(pass_us) / 1000.0 / double(std::max<uint64_t>(1, passes)), waits,
                      double(waited) / 1000.0, HEAP_PASSES_LEFT.exchange(0, RELAXED), boosts);
+                say_pass_parts(passes, pass_us, waits, waited);
                 last = ended;
                 passes = pass_us = 0;
             }
@@ -1072,6 +946,7 @@ void heap_pass_join(const void* list) {
     PassThread::get().join(list);
 }
 
+bool heap_pass_runs(const void* list) { return PassThread::PENDING.load(std::memory_order_acquire) == list; }
 
 // For a shader that picks buffers from the view heap by an index it computes
 // (SM 6.6 dynamic resources): the GPU address of the heap's table of element
@@ -1086,33 +961,24 @@ void heap_pass_join(const void* list) {
 std::optional<uint64_t> State::heap_buffers(const HostList& list) {
     VICIOUS_GPU_ZONE_FINE("draw: heap buffer views pass");
     const uint64_t id = list.id();
-    // `VICIOUS_FAST_HEAP_TABLES` (port; off: nothing): the last answer for
-    // this list and these heaps, before the heap lookup.
-    const Fast fast = fast_heap_table(fast_tables[0], id, heaps);
-    if (fast.kind == Fast::Answer) return fast.value;
+    if (fast_tables[0].answers(id, heaps)) return fast_tables[0].gpu;
     descriptor::Heap* heap = view_heap(heaps);
     if (!heap) return std::nullopt;
     descriptor::HostHeap* host = heap->host();
     if (!host || !host->strides_resource()) return std::nullopt;
     const uint64_t gpu = host->strides_gpu;
-    fast_heap_table_fill(fast_tables[0], fast, id, heaps, gpu);
+    fast_tables[0] = {id, heaps, gpu};
     const std::pair<uint64_t, uint64_t> asked{id, gpu};
     if (heap_tables[0] == asked) return gpu;
     heap_tables[0] = asked;
     ID3D12Resource* strides = host->strides_resource();
-    // `VICIOUS_FAST_HEAP_TABLES=1` (the strides tables' lifetime fix): every strides
-    // table bound in the list is kept until it has run, a second view heap's
-    // bound after the once-per-list pass included.
-    bool kept_early = false;
-    if (vicious_gpu_renderfast_heap_tables_mode() == 2) {
-        if (list_first_use(list, reinterpret_cast<size_t>(strides))) list.keep(strides);
-        kept_early = true;
-    }
+    // The list may outlive the title's heap object, which owns the table:
+    // every one bound in the list is kept until it has run, a second view
+    // heap's bound after the once-per-list pass included.
+    if (list_first_use(list, reinterpret_cast<size_t>(strides))) list.keep(strides);
     // One key per list, as textures have: no title resource is there.
     constexpr size_t ONCE = SIZE_MAX - 0x5e;
     if (!list_first_use(list, ONCE)) return gpu;
-    // The list may outlive the title's heap object, which owns the table.
-    if (!kept_early) list.keep(strides);
     // The pass itself once per frame: per list it ran up to 51 times a frame
     // over 81,000 views and 4,100 host copies, 18 s of every frame.
     // shortcut: what the title writes into such buffers between lists of one
@@ -1127,155 +993,76 @@ std::optional<uint64_t> State::heap_buffers(const HostList& list) {
         }
     }
     if (FRAME.exchange(frame, RELAXED) == frame) return gpu;
-    // VICIOUS_HEAP_PASS_THREAD (on unless `0`): on a thread of its own; the
-    // list waits for it before it is submitted, reset or dropped.
-    if (heap_pass_thread_on()) {
-        const HostList copy = list;
-        PassThread::get().run(list.host, [copy, heap, host, frame] { heap_pass(copy, heap, host, frame); });
-    } else {
-        heap_pass(list, heap, host, frame);
-    }
+    PassThread::get().run(list.host, [list, heap, host, frame] { heap_pass(list, heap, host, frame); });
     return gpu;
 }
 
-// ---- VICIOUS_HEAP_PASS_HELPERS: a burst of views made on helper threads ----
+// ---- a burst of views made on the team's threads ----
 //
-// Every thread that records a draw whose shader picks buffers from the heap
-// by index waits for the pass. When the title writes thousands of buffer
-// views at once (a weapon raised: its model and the arms'), the pass makes
-// each in turn. `heap_premake` makes the named slots ahead of the pass's own
-// loop on a few threads that stay (a thread that makes views keeps state of
-// its own for the run, so they are made once), the pass's thread taking its
-// share; the loop then finds them made. It changes nothing the pass decides:
-// the same slots are made the same way, before the loop rather than in it.
-// VICIOUS_HEAP_PASS_HELPERS=0 turns it off; a number sets the threads
-// (unset: half the logical threads, 2 to 6).
+// When the title writes thousands of buffer views at once (a weapon raised:
+// its model and the arms'), the pass makes each in turn. `heap_premake`
+// makes the named slots ahead of the pass's own loop on the shared team
+// (share_out), the pass's thread taking its share; the loop then finds them
+// made. It changes nothing the pass decides: the same slots are made the
+// same way, before the loop rather than in it.
 
 // Below this many named slots the pass makes them itself.
 constexpr size_t PREMAKE_MIN_SLOTS = 64;
 // Slots a thread takes at a time.
 constexpr size_t PREMAKE_CHUNK = 8;
 
-struct PremakeJob {
-    descriptor::Heap* heap;
-    descriptor::HostHeap* host;
-    std::vector<uint32_t> slots;
-    std::atomic<size_t> next{0};
-    std::atomic<size_t> done{0};
-    void work();
-};
-
-struct PremakePool {
-    std::mutex lock;
-    std::shared_ptr<PremakeJob> job;
-    std::condition_variable posted;
-    std::condition_variable finished;
-    size_t threads = 0;
-};
-
-size_t premake_helpers() {
-    static const size_t n = [] {
-        size_t out;
-        const std::string v = env("VICIOUS_HEAP_PASS_HELPERS");
-        if (v == "0" || v == "off" || v == "false" || v == "no") {
-            out = 0;
-        } else if (!v.empty() && std::all_of(v.begin(), v.end(), [](char c) { return c >= '0' && c <= '9'; })) {
-            out = std::min<size_t>(std::stoul(v.substr(0, 4)), 16);
-        } else {
-            const size_t cpus = std::max(1u, std::thread::hardware_concurrency());
-            out = std::clamp<size_t>(cpus / 2, 2, 6);
-        }
-        logf(Level::Info, TARGET, "heap buffer views pass: helper threads {} (VICIOUS_HEAP_PASS_HELPERS)", out);
-        return out;
-    }();
-    return n;
-}
-
-PremakePool& premake_pool() {
-    static PremakePool* p = [] {
-        auto* pool = new PremakePool;
-        pool->threads = premake_helpers();
-        return pool;
-    }();
-    return *p;
-}
-
-void PremakeJob::work() {
-    struct PhaseGuard {
-        uint8_t was;
-        ~PhaseGuard() { mirror::vm_back(was); }
-    } phase{mirror::vm_enter(mirror::Phase::HeapPass)};
-    const size_t total = slots.size();
-    for (;;) {
-        const size_t start = next.fetch_add(PREMAKE_CHUNK, std::memory_order_acq_rel);
-        if (start >= total) return;
-        const size_t end = std::min(start + PREMAKE_CHUNK, total);
-        for (size_t k = start; k < end; k++) {
-            const uint32_t index = slots[k];
-            if (const std::optional<uint64_t> handle = heap->handle(index)) host->mirror(index, *handle, true);
-        }
-        if (done.fetch_add(end - start, std::memory_order_acq_rel) + (end - start) == total) {
-            PremakePool& pool = premake_pool();
-            std::lock_guard g(pool.lock);
-            pool.finished.notify_all();
-        }
-    }
-}
-
-void premake_start() {
-    static std::once_flag started;
-    std::call_once(started, [] {
-        PremakePool& pool = premake_pool();
-        for (size_t n = 0; n < pool.threads; n++) {
-            std::thread([n] {
-                SetThreadDescription(GetCurrentThread(), std::format(L"vicious heap pass helper {}", n).c_str());
-                THREAD_POWER_THROTTLING_STATE keep{};
-                keep.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
-                keep.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
-                keep.StateMask = 0;
-                SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &keep, sizeof keep);
-                PremakePool& pool = premake_pool();
-                for (;;) {
-                    std::shared_ptr<PremakeJob> job;
-                    {
-                        std::unique_lock g(pool.lock);
-                        pool.posted.wait(g, [&] {
-                            return pool.job && pool.job->next.load(std::memory_order_acquire) < pool.job->slots.size();
-                        });
-                        job = pool.job;
-                    }
-                    job->work();
-                }
-            }).detach();
-        }
+// Makes the buffer views of `slots` of `host` (the host side of `heap`), and
+// returns once all are made.
+void heap_premake(descriptor::Heap* heap, descriptor::HostHeap* host, const std::vector<uint32_t>& slots) {
+    if (slots.size() < PREMAKE_MIN_SLOTS) return;
+    share_out(slots.size(), PREMAKE_CHUNK, [&](size_t from, size_t to) {
+        struct PhaseGuard {
+            uint8_t was;
+            ~PhaseGuard() { mirror::vm_back(was); }
+        } phase{mirror::vm_enter(mirror::Phase::HeapPass)};
+        for (size_t k = from; k < to; k++)
+            if (const std::optional<uint64_t> handle = heap->handle(slots[k]))
+                host->mirror_by(slots[k], *handle, descriptor::By::Pass);
     });
 }
 
-// Makes the buffer views of `slots` of `host` (the host side of `heap`) on
-// the helpers and this thread, and returns once all are made.
-void heap_premake(descriptor::Heap* heap, descriptor::HostHeap* host, const std::vector<uint32_t>& slots) {
-    if (slots.size() < PREMAKE_MIN_SLOTS || premake_helpers() == 0) return;
-    premake_start();
-    PremakePool& pool = premake_pool();
-    auto job = std::make_shared<PremakeJob>();
-    job->heap = heap;
-    job->host = host;
-    job->slots = slots;
-    {
-        std::lock_guard g(pool.lock);
-        pool.job = job;
-    }
-    pool.posted.notify_all();
-    job->work();
-    std::unique_lock g(pool.lock);
-    while (job->done.load(std::memory_order_acquire) < job->slots.size())
-        pool.finished.wait_for(g, std::chrono::milliseconds(2));
-    // Taken down under the lock: a helper looking for work sees none.
-    pool.job.reset();
-}
+#ifndef VICIOUS_DIAGNOSTICS
+// What the pass's loop asks of one named slot: its view, made, and what the
+// view reads (none: no view, or no buffer view).
+struct Looked {
+    std::optional<descriptor::View> view;
+    std::optional<Picked> now;
+};
 
-// The pass of State::heap_buffers itself (on the recording thread, or the
-// pass thread with VICIOUS_HEAP_PASS_THREAD).
+// `heap_premake` that also keeps each slot's view and finds its host copy:
+// the loop then only compares and puts back. (A copy made meanwhile by
+// another slot's making names this one at the next pass, as one made by a
+// recording thread during the pass does: the counts are read before it.)
+// Empty: the pass does it itself.
+std::vector<Looked> heap_look(descriptor::Heap* heap, descriptor::HostHeap* host, const std::vector<uint32_t>& slots) {
+    std::vector<Looked> looked;
+    if (slots.size() < PREMAKE_MIN_SLOTS) return looked;
+    looked.resize(slots.size());
+    share_out(slots.size(), PREMAKE_CHUNK, [&](size_t from, size_t to) {
+        struct PhaseGuard {
+            uint8_t was;
+            ~PhaseGuard() { mirror::vm_back(was); }
+        } phase{mirror::vm_enter(mirror::Phase::HeapPass)};
+        for (size_t k = from; k < to; k++) {
+            const std::optional<uint64_t> handle = heap->handle(slots[k]);
+            if (!handle) continue;
+            Looked& l = looked[k];
+            l.view = host->mirror_by(slots[k], *handle, descriptor::By::Pass);
+            if (!l.view) continue;
+            if (auto watched = buffer_copy_watched(*l.view))
+                l.now = Picked{std::move(watched->found), watched->watch, descriptor::descriptor_entry_at(*handle)};
+        }
+    });
+    return looked;
+}
+#endif
+
+// The pass of State::heap_buffers itself, on the pass thread.
 void heap_pass(const HostList& list, descriptor::Heap* heap, descriptor::HostHeap* host, uint64_t frame) {
     const auto started = std::chrono::steady_clock::now();
     // The pass is a phase of its own (vmcalls).
@@ -1293,6 +1080,7 @@ void heap_pass(const HostList& list, descriptor::Heap* heap, descriptor::HostHea
     static std::mutex KEPT_LOCK;
     static std::unordered_map<size_t, Picks> KEPT;
     std::unique_lock kept(KEPT_LOCK);
+    PassClock clock;
     Picks& picks = KEPT[reinterpret_cast<size_t>(host)];
     // The counts before anything is resolved: what this pass finds shows
     // every change and release up to them, and a later one names its slots
@@ -1306,15 +1094,12 @@ void heap_pass(const HostList& list, descriptor::Heap* heap, descriptor::HostHea
     bool all;
     if (picks.passes >= 1 && changes && entries) {
         const size_t written = slots.size();
-        for (uint32_t entry : *entries) {
-            for (auto it = picks.by_entry.lower_bound({entry, 0}); it != picks.by_entry.end() && it->first == entry; ++it)
-                slots.push_back(it->second);
-        }
+        for (uint32_t entry : *entries) picks.of_entry(entry, slots);
         const size_t released = slots.size();
         if (!changes->empty()) {
-            const auto told = joined(std::move(*changes));
-            for (const auto& [watch, at] : picks.by_watch)
-                if (meets(told, watch)) slots.insert(slots.end(), at.begin(), at.end());
+            clock.to(FindSlots);
+            picks.of_memory(joined(std::move(*changes)), slots);
+            clock.to(FindMemory);
         }
         why[0] = written;
         why[1] = released - written;
@@ -1323,7 +1108,7 @@ void heap_pass(const HostList& list, descriptor::Heap* heap, descriptor::HostHea
     } else {
         const auto every = host->buffer_slots();
         slots.insert(slots.end(), every.begin(), every.end());
-        for (const auto& [slot, _] : picks.slots) slots.push_back(slot);
+        picks.every(slots);
         all = true;
     }
     std::sort(slots.begin(), slots.end());
@@ -1355,10 +1140,17 @@ void heap_pass(const HostList& list, descriptor::Heap* heap, descriptor::HostHea
     bool alive = !GONE.load(RELAXED) && !descriptor::host_device_removed();
     // Many named slots (a burst of views the title wrote): made ahead on the
     // helper threads and this one, so the loop below finds them made.
+    clock.to(FindSlots);
+#ifdef VICIOUS_DIAGNOSTICS
     if (alive && slots.size() >= PREMAKE_MIN_SLOTS) heap_premake(heap, host, slots);
+#else
+    std::vector<Looked> looked;
+    if (alive) looked = heap_look(heap, host, slots);
+#endif
+    clock.to(MakeAhead);
+    size_t moved = 0;
     for (size_t n = 0; n < slots.size(); n++) {
         const uint32_t index = slots[n];
-        std::optional<Picked> before = picks.take(index);
 #ifdef VICIOUS_DIAGNOSTICS
         // For a slot of the sweep's share: whether the title wrote it since
         // the pass began, and the counts now. Taken before the look, which may
@@ -1373,8 +1165,15 @@ void heap_pass(const HostList& list, descriptor::Heap* heap, descriptor::HostHea
 #endif
         const std::optional<uint64_t> handle = heap->handle(index);
         std::optional<descriptor::View> view;
-        if (handle) view = host->mirror(index, *handle, true);
         std::optional<Picked> now;
+#ifndef VICIOUS_DIAGNOSTICS
+        if (n < looked.size()) {
+            view = std::move(looked[n].view);
+            now = std::move(looked[n].now);
+        } else
+#endif
+        if (handle) view = host->mirror_by(index, *handle, descriptor::By::Pass);
+        clock.to(MakeView);
         if (view && handle) {
             // Every 64 views while the device lives (a cheap query).
             if (alive && n % 64 == 63) {
@@ -1396,6 +1195,9 @@ void heap_pass(const HostList& list, descriptor::Heap* heap, descriptor::HostHea
             }
             // The copy the slot shows (`buffer_copy`), not the one the view's
             // range alone would find.
+#ifndef VICIOUS_DIAGNOSTICS
+            if (n >= looked.size())
+#endif
             if (auto watched = buffer_copy_watched(*view)) {
 #ifdef VICIOUS_DIAGNOSTICS
                 if (watched->found && host->shows(index, watched->found->shadow->buffer.get()) == false)
@@ -1405,8 +1207,9 @@ void heap_pass(const HostList& list, descriptor::Heap* heap, descriptor::HostHea
             }
         }
 #ifdef VICIOUS_DIAGNOSTICS
+        const std::optional<Picked> before = swept ? picks.kept(index) : std::nullopt;
         if (swept && !swept->written) {
-            if (auto what = Picks::unheard(before ? &*before : nullptr, view.has_value(), now ? &*now : nullptr)) {
+            if (auto what = unheard(before ? &*before : nullptr, view.has_value(), now ? &*now : nullptr)) {
                 // Named since the pass began, for the next pass: by a change
                 // of the copies of its memory, or by a release that ended its
                 // view. (A log that lost some counts as naming.)
@@ -1450,65 +1253,70 @@ void heap_pass(const HostList& list, descriptor::Heap* heap, descriptor::HostHea
             }
         }
 #endif
-        if (now) picks.put(index, std::move(*now));
+        clock.to(FindCopy);
+        if (picks.set(index, now ? &*now : nullptr)) moved++;
+        clock.to(PutBack);
     }
-    // Per host copy, the span its picked views cover (`Picks`' own).
-    const uint32_t views = picks.views;
-    struct SpanCopy {
-        mirror::ShadowRef shadow;
-        uint64_t from, to;
-    };
-    std::vector<SpanCopy> spans;
-    spans.reserve(picks.spans.size());
-    for (const auto& [_, span] : picks.spans) {
-        if (span.from.empty() || span.to.empty()) continue;
-        spans.push_back(SpanCopy{span.shadow, span.from.begin()->first, span.to.rbegin()->first});
-    }
-    kept.unlock();
-    uint64_t bytes = 0;
-    for (const auto& s : spans) bytes += s.to - s.from;
-    // Memory that is not write-watched is copied whole by every refresh. It
-    // was once refreshed only every 120 frames: streamed geometry then drew
-    // from stale buffers, and the garbage ended runs. The pass costs some
-    // 30 ms a frame this way.
-    static std::mutex WHOLE_LOCK;
-    static std::unordered_map<size_t, uint64_t> WHOLE;
-    std::unique_lock whole(WHOLE_LOCK);
-    // `VICIOUS_BATCH_REFRESH` (on unless `0`): the refreshes sent in one batch
-    // (one lock of the list's deferred work for the pass); off: a call each.
-    const bool batch = batch_refresh_on();
+    // The copies the views read, the list's until it has run: the kept ones
+    // are held together (`Picks::held`).
+    const uint32_t views = picks.views();
+    const std::shared_ptr<const mirror::HeldCopies> held = picks.held();
+    vicious_gpu_hostlist_hold_copies(list.host, &held);
+    clock.to(HoldCopies);
+    // One that is not the layer's own card buffer is brought up to date over
+    // the span its views cover, all of them in one batch: one lock of the
+    // list's deferred work. Of the layer's own, a buffer object with a write
+    // lock open is told (its bytes go up again with the list).
+    // Memory that is not write-watched is copied whole by every refresh, at
+    // most once a frame. (It was once refreshed only every 120 frames:
+    // streamed geometry then drew from stale buffers, and the garbage ended
+    // runs.)
+    static std::unordered_map<size_t, uint64_t> WHOLE;  // (under KEPT_LOCK)
     std::vector<vicious_gpu_shadow_refresh_item> refreshes;
-    std::vector<const void*> arcs;
-    if (batch) {
-        refreshes.reserve(spans.size());
-        arcs.reserve(spans.size());
-    }
-    for (const auto& s : spans) {
-        if (s.shadow->unwatched()) {
+    std::vector<Picks::Copy>& copies = picks.copies();
+    constexpr size_t AHEAD = 12;
+    for (size_t i = 0; i < copies.size(); i++) {
+        if (i + AHEAD < copies.size()) {
+            const Picks::Copy& next = copies[i + AHEAD];
+            if (next.shadow) _mm_prefetch(reinterpret_cast<const char*>(&next.shadow->place), _MM_HINT_T0);
+            if (next.object) _mm_prefetch(static_cast<const char*>(next.object), _MM_HINT_T0);
+        }
+        Picks::Copy& c = copies[i];
+        if (!c.shadow) continue;
+        if (c.owned) {
+#ifdef VICIOUS_DIAGNOSTICS
+            const bool told = true;  // (its reads of the fed heap are checked)
+#else
+            const bool told = c.object && static_cast<const resource::BufObject*>(c.object)->lock_open();
+            c.shadow->place.asked(mirror::Who::HeapViews);
+#endif
+            if (told) {
+                picks.settle(c);
+                shadow_refresh(list, c.shadow.get(), c.from, c.to - c.from, ask_sized(mirror::Who::HeapViews, c.to - c.from));
+            }
+            continue;
+        }
+        if (c.shadow->unwatched()) {
             // By the copy's number: a copy made where one let go was has
             // never been refreshed.
-            const size_t key = size_t(s.shadow->id);
-            // At most one whole refresh of it a frame.
-            constexpr uint64_t EVERY = 1;
-            auto it = WHOLE.find(key);
-            if (it != WHOLE.end() && frame < it->second + EVERY) continue;
-            WHOLE[key] = frame;
+            const auto [it, first] = WHOLE.try_emplace(size_t(c.shadow->id), frame);
+            if (!first && frame <= it->second) continue;
+            it->second = frame;
         }
-        const mirror::Ask ask = ask_sized(mirror::Who::HeapViews, s.to - s.from);
-        if (batch) {
-            const void* arc = mirror::shadow_arc(s.shadow.get());
-            arcs.push_back(arc);
-            refreshes.push_back(vicious_gpu_shadow_refresh_item{s.shadow.get(), arc, s.from, s.to - s.from, ask.declared,
-                                                                uint32_t(ask.who), 0});
-        } else {
-            shadow_refresh(list, s.shadow.get(), s.from, s.to - s.from, ask);
-        }
+        picks.settle(c);
+        const mirror::Ask ask = ask_sized(mirror::Who::HeapViews, c.to - c.from);
+        // (`picks` holds the copy until the call is over.)
+        refreshes.push_back(vicious_gpu_shadow_refresh_item{c.shadow.get(), c.from, c.to - c.from, ask.declared,
+                                                            uint32_t(ask.who), 0});
     }
-    whole.unlock();
+    clock.to(AskItems);
     if (!refreshes.empty()) vicious_gpu_shadow_refresh_many(list.host, refreshes.data(), refreshes.size());
-    for (const void* arc : arcs) mirror::shadow_arc_drop(arc);
+    clock.to(AskList);
+    PASS_SLOTS.fetch_add(slots.size(), RELAXED);
+    PASS_COPIES.fetch_add(picks.copy_count(), RELAXED);
+    PASS_CHANGED.fetch_add(moved, RELAXED);
     HEAP_PASS_VIEWS[0].fetch_add(slots.size(), RELAXED);
-    HEAP_PASS_VIEWS[1].fetch_add(spans.size(), RELAXED);
+    HEAP_PASS_VIEWS[1].fetch_add(refreshes.size(), RELAXED);
     HEAP_BUFFER_PASSES.fetch_add(1, RELAXED);
     const auto elapsed = std::chrono::steady_clock::now() - started;
     HEAP_BUFFER_MICROS.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()),
@@ -1519,12 +1327,11 @@ void heap_pass(const HostList& list, descriptor::Heap* heap, descriptor::HostHea
     if (uint64_t(views) > seen + seen / 2) {
         LOGGED.store(views, RELAXED);
         logf(Level::Debug, TARGET,
-             "buffer views picked by index: those of the heap made ready slots={} views={} copies={} mb={} ms={}",
-             slots.size(), views, spans.size(), bytes >> 20,
+             "buffer views picked by index: those of the heap made ready slots={} views={} copies={} ms={}",
+             slots.size(), views, picks.copy_count(),
              std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
     }
 }
-
 
 #ifdef VICIOUS_DIAGNOSTICS
 // For the frame listing, after a dropped dispatch's line: its group counts

@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <cctype>
+#include <cstdlib>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -18,25 +20,26 @@ using vicious::gpu::logf;
 
 constexpr const char* TARGET = "vicious_gpu::sampler";
 
-// Whether the description's second LOD bias is added to the first. The game
-// puts its upscaler's bias there (about -1.58 at two thirds of the output's
-// size, -2 at half); without it textures are softer under an upscaler.
-bool second_bias_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_SAMPLER_SECOND_BIAS") != "0";
-        logf(Level::Info, TARGET, "samplers: the second LOD bias added to the first (VICIOUS_SAMPLER_SECOND_BIAS) on={}", v);
-        return v;
-    }();
-    return on;
-}
+// The description's second LOD bias is added to the first: the game puts its
+// upscaler's there, and without it textures are softer under an upscaler. The title marks the samplers its upscaler
+// sharpens with a second bias below 0 and nothing in the first, and writes
+// there log2 of the render size over the output's, less one, held at -2: -1
+// at the output's size (its temporal filter's own, the consoles' at their
+// 1/1), -1.58 at two thirds (DLSS Quality), -2 at half and below. Fine
+// regular textures (shirts' weave, awnings, grilles, sand) then stand in
+// moire patterns under DLSS. Such a bias is held at the title's own of the
+// output's size, so every DLSS mode samples textures as the console's 1/1
+// render does; DLAA and the output's size are untouched.
+constexpr float UPSCALER_BIAS = -1.0f;
 
 // The host's LOD bias for the description's two: the second held to the
 // console field's range (-2 to 1.9375), the sum to the host's (-16 to
-// 15.99). A second that is not a number adds nothing.
+// 15.99). A second that is not a number adds nothing. A second below 0 is
+// the upscaler's (UPSCALER_BIAS).
 float level_bias(float first, float second) {
-    if (!second_bias_on()) return first;
     if (std::isnan(second)) second = 0.0f;
     second = std::clamp(second, -2.0f, 1.9375f);
+    second = std::max(second, UPSCALER_BIAS);
     if (second == 0.0f) return first;
     return std::clamp(first + second, -16.0f, 15.99f);
 }

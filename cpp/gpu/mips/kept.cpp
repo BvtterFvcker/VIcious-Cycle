@@ -66,11 +66,9 @@
 
 #include <algorithm>
 #include <format>
-#include <system_error>
-#include <thread>
 
 #include "bridge/gpumem.h"
-#include "bridge/gpustall.h"
+#include "core/text.h"
 
 namespace vicious::gpu::mips {
 
@@ -81,148 +79,110 @@ constexpr size_t CARDMEM_KEPT_DROPPED = 2, CARDMEM_KEPT_DROPPED_BYTES = 3;
 
 uint64_t saturating_sub(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
 
-void raise_to(std::atomic<uint64_t>& at, uint64_t value) {
-    uint64_t seen = at.load(RELAXED);
-    while (seen < value && !at.compare_exchange_weak(seen, value, RELAXED)) {
+// What is kept at most, so streamed-out mips do not hoard the card's memory
+// until it overflows and its heaps fragment.
+constexpr uint64_t KEPT_MOST = 1024ull << 20;
+
+// The card refused memory (cardrank.cpp): the next trim halves what is kept.
+std::atomic<bool> g_refused{false};
+
+// The age passes: as the card's use nears its
+// budget, kept textures are dropped by how long they have been kept, before
+// the budget's own trim has to drop many at once at the target: from 70 % of
+// the budget those kept 60 s and 1,800 frames or more, from 80 % 20 s and 600,
+// from 88 % 10 s, over the budget 5 s (a tier is left only 4 points under its
+// entry; over the budget is left at the target). Least recently kept first; a
+// pass takes at most the bytes back to 4 points under the tier's entry (over
+// the budget: to the target, at least to 84 %), and at most 8 textures and
+// 64 MB (16 and 128 MB, 32 and 256 MB, 64 and 512 MB going up), once a second
+// (twice from 80 %, four times from 88 %). A name dropped and made again
+// within 30 s counts back: 4 or more in 10 s, and a quarter of the drops,
+// double the ages (up to 4 times), 30 quiet seconds halve them; a texture
+// made again after such a drop waits 60 s (15 s over the budget) before it
+// goes again. Under the mips' lock, once a frame: no thread, no wait.
+struct AgeTier {
+    uint64_t entry_pct, idle_ms, idle_frames;
+    size_t most;
+    uint64_t most_bytes, every_ms;
+};
+constexpr uint64_t AGE_MB = uint64_t(1) << 20;
+constexpr AgeTier AGE_TIERS[5] = {
+    {0, 0, 0, 0, 0, 1000},
+    {70, 60'000, 1'800, 8, 64 * AGE_MB, 1000},
+    {80, 20'000, 600, 16, 128 * AGE_MB, 500},
+    {88, 5'000, 150, 32, 256 * AGE_MB, 250},
+    {100, 2'000, 60, 64, 512 * AGE_MB, 250},
+};
+constexpr uint64_t AGE_GAP = 4;
+constexpr uint64_t AGE_FLOOR_MS = 10'000, AGE_OVER_FLOOR_MS = 5'000;
+constexpr uint64_t AGE_PROTECT_MS = 60'000, AGE_PROTECT_FRAMES = 1'800;
+constexpr uint64_t AGE_OVER_PROTECT_MS = 15'000, AGE_OVER_PROTECT_FRAMES = 450;
+constexpr uint64_t AGE_STRETCH_MOST = 4, AGE_SOON_MS = 30'000, AGE_EASE_S = 30;
+constexpr size_t AGE_WINDOW_S = 10, AGE_DROPPED_MOST = 4096;
+
+// The kept textures that cost a
+// visible pop when dropped go last.
+// - The budget's trim frees at most the larger of a quarter of the textures'
+//   heaps and 256 MB a frame (the rest at the next frames), and drops kept
+//   textures of 256 KB or less only once no larger one is left.
+// - The age passes drop only fine textures: not the coarse levels
+//   (a name whose first level is 2 or more), not volumes, cubes and arrays
+//   (read off screen by reflections and probes), not those of 256 KB or less.
+constexpr uint64_t SMALL_BYTES = 256ull << 10;
+constexpr uint64_t FINE_STEP_LEAST = 256ull << 20;
+
+// Whether a kept texture over SMALL_BYTES is kept from the age passes.
+bool kept_not_fine(const Name& name, const Stored& s) {
+    if (name.first >= 2) return true;
+    if (!s.hosted || !s.hosted->hosted) return false;
+    const D3D12_RESOURCE_DESC& d = s.hosted->hosted->desc;
+    return d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D || d.DepthOrArraySize > 1;
+}
+
+// The trims drop first the kept textures no
+// handle took back, or taken back but kept more than HOT_MS ago; those taken
+// back and kept lately go after them, oldest first. The bytes kept are the
+// same; only which go first changes: a texture the title asks for again and
+// again is not dropped and made anew each time.
+constexpr uint64_t HOT_MS = 60'000;
+constexpr size_t HOT_SCAN = 512;
+
+// Of the bytes free in the textures' heaps, those the trim does not count as
+// room: free bytes spread over part-used heaps do not all hold the next
+// texture. Doubled when the card refused something (at most once a second),
+// halved after 20 s without.
+constexpr uint64_t ROOM_OFF_LEAST = 64ull << 20, ROOM_OFF_MOST = 1024ull << 20;
+constexpr uint64_t ROOM_RAISE_MS = 1'000, ROOM_EASE_MS = 20'000;
+
+uint64_t steady_ms() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count());
+}
+
+// The look this thread is at; none: its times are not taken.
+thread_local LookTimes* t_look = nullptr;
+
+// Adds the time it lives to a part of the look.
+class LookPart {
+public:
+    explicit LookPart(uint64_t LookTimes::*part) : part_(t_look ? &(t_look->*part) : nullptr) {
+        if (part_) from_ = std::chrono::steady_clock::now();
     }
-}
-
-// `VICIOUS_KEPT_MIPS_MB` (default 1024): a cap on what is kept, so streamed-out
-// mips do not hoard the card's memory until it overflows and its heaps
-// fragment. Read once.
-uint64_t kept_mips_cap() {
-    static const uint64_t CAP = (parse_u64(trim_ws(env("VICIOUS_KEPT_MIPS_MB"))).value_or(1024)) << 20;
-    return CAP;
-}
-
-// When `VICIOUS_KEPT_CAP_MB` was read (the report's start).
-std::mutex g_cap_start_lock;
-std::optional<std::chrono::steady_clock::time_point> g_cap_start;
-
-std::chrono::steady_clock::time_point cap_start_or(std::chrono::steady_clock::time_point now) {
-    std::lock_guard g(g_cap_start_lock);
-    if (!g_cap_start) g_cap_start = now;
-    return *g_cap_start;
-}
-
-void cap_line(bool exit);
-
-void cap_line_at_exit(void*) { cap_line(true); }
-
-void report_thread() {
-    SetThreadDescription(GetCurrentThread(), L"vicious-kept-report");
-    for (;;) {
-        precise_sleep(20'000'000'000ull);
-        cap_line(false);
+    ~LookPart() {
+        if (!part_) return;
+        const auto lasted = std::chrono::steady_clock::now() - from_;
+        *part_ += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(lasted).count());
     }
-}
+    LookPart(const LookPart&) = delete;
+    LookPart& operator=(const LookPart&) = delete;
 
-// The report's line: the window since the last line per minute, and the
-// totals at exit. At exit the store is read only if its lock is free.
-void cap_line(bool exit) {
-    using Clock = std::chrono::steady_clock;
-    using Counts = std::array<uint64_t, C_COUNTS>;
-    static std::mutex last_lock;
-    static std::optional<std::pair<Counts, Clock::time_point>> last;
-    const std::optional<KeptCap>& mode = kept_cap();
-    if (!mode) return;
-    const auto now = Clock::now();
-    const auto start = cap_start_or(now);
-    Counts counts{};
-    for (size_t i = 0; i < C_COUNTS; i++) counts[i] = g_cap[i].load(RELAXED);
-    Counts base{};
-    Clock::time_point since = start;
-    {
-        std::lock_guard g(last_lock);
-        if (!exit && last) {
-            base = last->first;
-            since = last->second;
-        }
-        last = std::pair{counts, now};
-    }
-    Counts w{};
-    for (size_t i = 0; i < C_COUNTS; i++) w[i] = saturating_sub(counts[i], base[i]);
-    const double seconds = now > since ? std::chrono::duration<double>(now - since).count() : 0.0;
-    const double minutes = std::max(seconds, 1.0) / 60.0;
-    auto per = [&](size_t i) { return double(w[i]) / minutes; };
-    auto mb = [&](size_t i) { return double(w[i]) / minutes / 1048576.0; };
-    struct Now {
-        size_t n;
-        uint64_t bytes;
-        size_t stored;
-    };
-    std::optional<Now> now_kept;
-    if (exit) {
-        std::unique_lock g(mips_lock(), std::try_to_lock);
-        if (g.owns_lock()) {
-            if (Mips* m = mips_made()) now_kept = Now{m->store.kept.size(), m->store.kept_bytes, m->store.by_name.size()};
-        }
-    } else {
-        now_kept = with_mips(
-            [](Mips& m) { return Now{m.store.kept.size(), m.store.kept_bytes, m.store.by_name.size()}; });
-    }
-    const std::string kept = now_kept ? std::format("{} textures, {} MB ({} shown)", now_kept->n,
-                                                    now_kept->bytes >> 20, now_kept->stored - now_kept->n)
-                                      : std::string("not read (store busy)");
-    const uint64_t answered = w[C_FROM_KEPT] + w[C_FROM_SHOWN] + w[C_NOT_FOUND];
-    auto pct = [&](uint64_t a) { return answered == 0 ? 0.0 : 100.0 * double(a) / double(answered); };
-    vicious_gpu_figures f{};
-    const std::string card =
-        vicious_gpu_cardmem_figures(&f) != 0
-            ? std::format("used {} MB, budget {} MB, target {} MB, reserve {} MB", f.used >> 20, f.budget >> 20,
-                          vicious_gpu_cardmem_target(&f) >> 20, vicious_gpu_cardmem_reserve(&f) >> 20)
-            : std::string("not reported");
-    uint64_t heap_bytes[2] = {0, 0};
-    const std::string heaps = vicious_gpu_texheap_bytes(heap_bytes) != 0
-                                  ? std::format("{} MB, {} MB free", heap_bytes[0] >> 20,
-                                                saturating_sub(heap_bytes[0], heap_bytes[1]) >> 20)
-                                  : std::string("none yet");
-    const std::string cap = mode->report ? std::string("report") : std::format("{}", mode->cap >> 20);
-    logf(Level::Info, TARGET,
-         "kept mip textures (VICIOUS_KEPT_CAP_MB={}){}: now {}; peak {} textures, {} MB; per minute{}: kept entered "
-         "{:.1f} ({:.1f} MB), dropped for the budget {:.1f} ({:.1f} MB), dropped_for_cap {:.1f} ({:.1f} MB), kept ones "
-         "replaced by a new texture of their name {:.1f}; changes answered from a kept texture {:.1f} ({:.1f} MB, "
-         "{:.1f} %), from a shown one {:.1f} ({:.1f} %), not found {:.1f} ({:.1f} %); reads not made {:.1f} ({:.1f} "
-         "MB); the card: {}; the host textures' heaps: {}",
-         cap, exit ? " at exit" : "", kept, g_cap_peak_count.load(RELAXED), g_cap_peak_bytes.load(RELAXED) >> 20,
-         exit ? " since the start" : "", per(C_ENTERED), mb(C_ENTERED_BYTES), per(C_DROPPED_BUDGET),
-         mb(C_DROPPED_BUDGET_BYTES), per(C_DROPPED_CAP), mb(C_DROPPED_CAP_BYTES), per(C_SUPERSEDED), per(C_FROM_KEPT),
-         mb(C_FROM_KEPT_BYTES), pct(w[C_FROM_KEPT]), per(C_FROM_SHOWN), pct(w[C_FROM_SHOWN]), per(C_NOT_FOUND),
-         pct(w[C_NOT_FOUND]), per(C_READS_SAVED), mb(C_READ_BYTES_SAVED), card, heaps);
-}
+private:
+    uint64_t* part_;
+    std::chrono::steady_clock::time_point from_{};
+};
 
 }  // namespace
-
-// ---- switch text ----
-
-std::string trim_ws(std::string_view text) {
-    constexpr std::string_view WS = " \t\n\r\f\v";
-    const size_t a = text.find_first_not_of(WS);
-    if (a == std::string_view::npos) return {};
-    const size_t b = text.find_last_not_of(WS);
-    return std::string(text.substr(a, b - a + 1));
-}
-
-std::string trimmed_lower(std::string_view text) {
-    std::string out = trim_ws(text);
-    for (char& c : out) {
-        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-    }
-    return out;
-}
-
-std::optional<uint64_t> parse_u64(std::string_view text) {
-    if (!text.empty() && text[0] == '+') text.remove_prefix(1);
-    if (text.empty()) return std::nullopt;
-    uint64_t value = 0;
-    for (char c : text) {
-        if (c < '0' || c > '9') return std::nullopt;
-        const uint64_t digit = uint64_t(c - '0');
-        if (value > (UINT64_MAX - digit) / 10) return std::nullopt;
-        value = value * 10 + digit;
-    }
-    return value;
-}
 
 std::string debug_str(std::string_view text) {
     std::string out = "\"";
@@ -248,12 +208,40 @@ std::string debug_str(std::string_view text) {
 
 // ---- the store ----
 
+// Drops kept textures until `enough`, given each one's bytes, says so or none
+// is left: the least recently kept cold one among the first HOT_SCAN, with
+// none there the least recently kept. One pass for all of them: what was
+// found hot is not looked at again for the next.
+template <typename F>
+void Store::drop_until(uint64_t frame, F&& enough) {
+    const uint64_t now = steady_ms();
+    const auto cold = [&](const Name& name) {
+        const auto s = by_name.find(name);
+        return s != by_name.end() && (!s->second.taken_back || saturating_sub(now, s->second.kept_ms) >= HOT_MS);
+    };
+    auto at = kept.begin();
+    size_t hot = 0;  // those before `at`, which stay so far
+    while (!kept.empty()) {
+        uint64_t since = 0;
+        if (at == kept.end() || hot == HOT_SCAN) {
+            since = kept.begin()->first;
+            hot--;
+        } else if (cold(at->second)) {
+            since = at->first;
+            ++at;
+        } else {
+            ++at;
+            hot++;
+            continue;
+        }
+        const auto bytes = drop_at(since, frame);
+        if (bytes && enough(*bytes)) return;
+    }
+}
+
 std::optional<std::pair<MipTextureRef, HashesRef>> Store::find(const Name& name, const Words& key, size_t texinfo) {
     auto miss = [&]() -> std::optional<std::pair<MipTextureRef, HashesRef>> {
         add(NOT_FOUND, 1);
-        cap_add(C_NOT_FOUND, 1);
-        vicious_gpu_texmake_kept_miss();
-        order::asked(name, false, 0);
         return std::nullopt;
     };
     auto it = by_name.find(name);
@@ -269,40 +257,40 @@ std::optional<std::pair<MipTextureRef, HashesRef>> Store::find(const Name& name,
     }
     if (s.hosted->hosted->unmade()) return miss();
     if (s.users == 0) {
-        kept.erase(s.since);
-        kept_bytes = saturating_sub(kept_bytes, s.bytes);
+        s.taken_back = true;
+        unkeep(s.since, s.bytes);
         add(FROM_KEPT, 1);
-        cap_add(C_FROM_KEPT, 1);
-        cap_add(C_FROM_KEPT_BYTES, s.bytes);
-        order::asked(name, true, s.bytes);
     } else {
         add(FROM_SHOWN, 1);
-        cap_add(C_FROM_SHOWN, 1);
     }
     s.users += 1;
     return std::pair{s.hosted, s.hashes};
 }
 
-bool Store::enter(const Name& name, const Words& key, const MipTextureRef& hosted, HashesRef hashes,
-                  std::optional<TitleSlot> slot) {
+bool Store::enter(const Name& name, const Words& key, const MipTextureRef& hosted, HashesRef hashes) {
     if (auto it = by_name.find(name); it != by_name.end()) {
         const Stored& s = it->second;
         if (s.users > 0) {
             add(NOT_INDEXED, 1);
             return false;
         }
-        kept.erase(s.since);
-        kept_bytes = saturating_sub(kept_bytes, s.bytes);
+        unkeep(s.since, s.bytes);
         add(SUPERSEDED, 1);
-        cap_add(C_SUPERSEDED, 1);
-        order::gone(name);
     }
     Stored s;
     s.hosted = hosted;
     s.key = key;
     s.users = 1;
     s.hashes = std::move(hashes);
-    s.slot = slot;
+    // A name the age passes dropped, made again (back soon within 30 s).
+    if (auto d = age.dropped.find(name); d != age.dropped.end()) {
+        if (steady_ms() - d->second <= AGE_SOON_MS) {
+            age.second[1] += 1;
+            age.minute[2] += 1;
+        }
+        age.dropped.erase(d);
+        s.back = true;
+    }
     by_name.insert_or_assign(name, std::move(s));
     return true;
 }
@@ -321,23 +309,12 @@ void Store::release(const Name& name, const MipTextureRef& hosted) {
     tick += 1;
     s.since = tick;
     s.bytes = *bytes;
+    s.kept_ms = steady_ms();
+    s.kept_frame = frame_now();
     kept[tick] = name;
+    if (*bytes > SMALL_BYTES) larger[s.taken_back ? 1 : 0].insert(tick);
     kept_bytes += *bytes;
     add(KEPT_ENTERED, 1);
-    order::kept(name, *bytes, s.slot, kept_bytes);
-    if (const std::optional<KeptCap>& cap = kept_cap()) {
-        g_cap[C_ENTERED].fetch_add(1, RELAXED);
-        g_cap[C_ENTERED_BYTES].fetch_add(*bytes, RELAXED);
-        // `VICIOUS_KEPT_CAP_MB=<n>`: least recently kept first while over the
-        // cap (with `VICIOUS_KEPT_ORDER=1`, in the title's order).
-        if (!cap->report && kept_bytes > cap->cap) {
-            const auto [dropped, n] = drop_for(kept_bytes - cap->cap, frame_now());
-            g_cap[C_DROPPED_CAP].fetch_add(n, RELAXED);
-            g_cap[C_DROPPED_CAP_BYTES].fetch_add(dropped, RELAXED);
-        }
-        raise_to(g_cap_peak_bytes, kept_bytes);
-        raise_to(g_cap_peak_count, kept.size());
-    }
     trim();
 }
 
@@ -345,110 +322,203 @@ void Store::release(const Name& name, const MipTextureRef& hosted) {
 // first call of it: a frame keeps tens of textures and sends tens of
 // submissions.
 void Store::trim() {
-    if (kept.empty()) return;
+    if (kept.empty()) {
+        vicious_gpu_cardmem_kept(0);
+        return;
+    }
     const uint64_t frame = frame_now();
     if (looked == frame) return;
     looked = frame;
-    while (kept_bytes > kept_mips_cap()) {
-        if (!drop_oldest(frame)) break;
+    vicious_gpu_cardmem_kept(kept_bytes);
+    const bool refused = g_refused.exchange(false, RELAXED);
+    const uint64_t now = steady_ms();
+    if (now - room_ms >= (refused ? ROOM_RAISE_MS : ROOM_EASE_MS)) {
+        room_ms = now;
+        room_off = std::clamp(refused ? room_off * 2 : room_off / 2, ROOM_OFF_LEAST, ROOM_OFF_MOST);
+    }
+    const uint64_t most = refused ? kept_bytes / 2 : KEPT_MOST;
+    {
+        const LookPart part(&LookTimes::drop_us);
+        if (kept_bytes > most) drop_until(frame, [&](uint64_t) { return kept_bytes <= most; });
     }
     vicious_gpu_figures f{};
-    if (vicious_gpu_cardmem_figures(&f) == 0) {
+    const bool told = [&] {
+        const LookPart part(&LookTimes::figures_us);
+        return vicious_gpu_cardmem_figures(&f) != 0;
+    }();
+    if (!told) {
         premise(KEPT_NO_BUDGET,
                 [] { return std::string("the system reports no budget for the card's memory: nothing is kept"); });
-        while (const auto bytes = drop_oldest(frame)) {
-            cap_add(C_DROPPED_BUDGET, 1);
-            cap_add(C_DROPPED_BUDGET_BYTES, *bytes);
-        }
+        drop_until(frame, [](uint64_t) { return false; });
         return;
     }
+    age_trim(frame, f.used, f.budget, vicious_gpu_cardmem_target(&f));
     const uint64_t finished = vicious_gpu_finished();
     std::erase_if(going, [&](const Going& g) { return !(finished < g.started || frame < g.frame + GOING_FRAMES); });
     uint64_t going_bytes = 0;
     for (const Going& g : going) going_bytes += g.bytes;
-    const uint64_t asked = saturating_sub(f.used + vicious_gpu_cardmem_reserve(&f), vicious_gpu_cardmem_target(&f));
+    // What is asked: room for the textures to come. The bytes over the target
+    // are not: a dropped texture's piece goes back to its heap, and the card
+    // gets it only once that heap is empty (move.cpp empties them). With the
+    // card full they are asked too, and few of the free bytes count.
+    const uint64_t reserve = vicious_gpu_cardmem_reserve(&f);
+    const bool full = vicious_gpu_cardmem_full(&f) != 0;
+    uint64_t asked = saturating_sub(f.used + reserve, vicious_gpu_cardmem_target(&f));
+    if (!full) asked = std::min(asked, reserve);
     if (asked == 0) return;
-    // At most `VICIOUS_TEX_ROOM_MB` of the heaps' free bytes count.
-    uint64_t room[2] = {0, 0};
-    if (vicious_gpu_texheap_room(room) == 0) return;
-    uint64_t free = room[1] + going_bytes;
-    // `VICIOUS_TEX_MAKE=recycle`: parked textures go before kept ones (a kept
-    // one saves a read and an upload, a parked one a make).
-    while (free < asked) {
-        const uint64_t bytes = vicious_gpu_texmake_evict_for_budget();
-        if (bytes == 0) break;
-        free += bytes;
+    uint64_t room[2] = {0, 0}, heaps[2] = {0, 0};
+    uint64_t step = FINE_STEP_LEAST;
+    {
+        const LookPart part(&LookTimes::figures_us);
+        if (vicious_gpu_texheap_room(room) == 0) return;
+        if (vicious_gpu_texheap_bytes(heaps) != 0) step = std::max(heaps[0] / 4, FINE_STEP_LEAST);
     }
-    if (free < asked) {
-        const auto [bytes, n] = drop_for(asked - free, frame);
-        cap_add(C_DROPPED_BUDGET, n);
-        cap_add(C_DROPPED_BUDGET_BYTES, bytes);
+    uint64_t free = (full ? room[1] : std::max(room[1], saturating_sub(room[0], room_off))) + going_bytes;
+    const uint64_t goal = std::min(asked, free + step);
+    if (free >= goal) return;
+    // Larger ones no handle took back lately first, then the other larger
+    // ones, then the small ones; least recently kept first in each.
+    const LookPart part(&LookTimes::drop_us);
+    while (free < goal && !kept.empty()) {
+        uint64_t since = kept.begin()->first;
+        if (const auto &never = larger[0], &back = larger[1]; !never.empty() || !back.empty()) {
+            const Stored* const oldest = back.empty() ? nullptr : kept_at(*back.begin());
+            const bool cold = oldest && saturating_sub(now, oldest->kept_ms) >= HOT_MS;
+            const bool take_back = never.empty() || (cold && *back.begin() < *never.begin());
+            since = take_back ? *back.begin() : *never.begin();
+        }
+        const auto bytes = drop_at(since, frame);
+        if (!bytes) continue;
+        free += *bytes;
     }
 }
 
-// In the title's order with `VICIOUS_KEPT_ORDER=1` and its signals, else (and
-// past the order's scan) least recently kept first.
-std::pair<uint64_t, uint64_t> Store::drop_for(uint64_t need, uint64_t frame) {
-    const auto from = order::begin();
-    uint64_t freed = 0, n = 0, ordered = 0, fell_back = 0, requested = 0;
-    if (const auto base = order::use_base()) {
-        auto at = kept.begin();
-        const auto victims = order::victims(
-            *base,
-            [&](order::Candidate& out) {
-                for (; at != kept.end(); ++at) {
-                    auto s = by_name.find(at->second);
-                    if (s == by_name.end()) continue;
-                    out = order::Candidate{at->first, s->second.bytes, s->second.slot, at->second.first};
-                    ++at;
-                    return true;
-                }
-                return false;
-            },
-            need);
-        for (const auto& [tier, since] : victims) {
-            if (freed >= need) break;
-            const auto bytes = drop_at(since, frame, tier);
-            if (!bytes) continue;
-            freed += *bytes;
-            n += 1;
-            ordered += 1;
-            requested += tier == order::TIER_REQUESTED ? 1 : 0;
+// One pass by age, when its time has come.
+void Store::age_trim(uint64_t frame, uint64_t used, uint64_t budget, uint64_t target) {
+    const uint64_t now = steady_ms();
+    AgeTrim& a = age;
+    // The back-off, once a second.
+    if (a.second_ms == 0) a.second_ms = now;
+    for (int k = 0; now - a.second_ms >= 1000 && k < int(AGE_WINDOW_S) + 1; ++k) {
+        a.second_ms += 1000;
+        const uint64_t back_now = a.second[1];
+        a.window.push_back({a.second[0], a.second[1]});
+        a.second[0] = a.second[1] = 0;
+        while (a.window.size() > AGE_WINDOW_S) a.window.pop_front();
+        uint64_t let_go = 0, back = 0;
+        for (const auto& w : a.window) {
+            let_go += w[0];
+            back += w[1];
+        }
+        a.quiet_s = back_now == 0 ? a.quiet_s + 1 : 0;
+        if (back >= 4 && back * 4 >= let_go) {
+            a.stretch = std::min(a.stretch * 2, AGE_STRETCH_MOST);
+        } else if (a.quiet_s >= AGE_EASE_S && a.stretch > 1) {
+            a.stretch = std::max<uint64_t>(a.stretch / 2, 1);
+            a.quiet_s = 0;
         }
     }
-    while (freed < need) {
-        const auto bytes = drop_oldest(frame);
-        if (!bytes) break;
-        freed += *bytes;
-        n += 1;
-        fell_back += ordered > 0 ? 1 : 0;
+    if (now - a.second_ms >= 1000) a.second_ms = now;
+    // The minute's line, when anything went.
+    if (a.minute_ms == 0) a.minute_ms = now;
+    if (now - a.minute_ms >= 60'000) {
+        if (a.minute[0] != 0 || a.minute[2] != 0)
+            logf(Level::Info, TARGET,
+                 "kept mip textures dropped by age over the last minute: {} ({} MB), {} of their "
+                 "names made again within 30 s; tier now {}, ages times {}",
+                 a.minute[0], a.minute[1] >> 20, a.minute[2], a.tier, a.stretch);
+        a.minute[0] = a.minute[1] = a.minute[2] = 0;
+        a.minute_ms = now;
     }
-    order::decided(from, n, ordered, fell_back, requested, kept_bytes);
-    return {freed, n};
+    // Names dropped long enough ago are forgotten.
+    if (a.dropped.size() > AGE_DROPPED_MOST)
+        std::erase_if(a.dropped, [&](const auto& d) { return now - d.second > AGE_SOON_MS; });
+    // The tier, left only AGE_GAP points under its entry.
+    if (budget == 0) {
+        a.tier = 0;
+        return;
+    }
+    const uint64_t pct = used * 100 / budget;
+    uint8_t tier;
+    if (used >= budget || (a.tier == 4 && used > target)) {
+        tier = 4;
+    } else {
+        tier = pct >= 88 ? 3 : pct >= 80 ? 2 : pct >= 70 ? 1 : 0;
+        const uint8_t held = std::min<uint8_t>(a.tier, 3);
+        if (tier < held && pct + AGE_GAP >= AGE_TIERS[held].entry_pct) tier = held;
+    }
+    a.tier = tier;
+    if (tier == 0 || kept.empty() || now < a.next_ms) return;
+    const AgeTier& t = AGE_TIERS[tier];
+    a.next_ms = now + t.every_ms;
+    auto line = [&](uint64_t p) { return saturating_sub(used, budget / 100 * p + budget % 100 * p / 100); };
+    const uint64_t goal = tier == 4 ? std::max(saturating_sub(used, target), line(AGE_TIERS[3].entry_pct - AGE_GAP))
+                                    : line(t.entry_pct - AGE_GAP);
+    if (goal == 0) return;
+    const bool over = tier == 4;
+    const uint64_t ms = t.idle_ms * a.stretch, frames = t.idle_frames * a.stretch;
+    const uint64_t floor_ms = over ? AGE_OVER_FLOOR_MS : AGE_FLOOR_MS;
+    const uint64_t protect_ms = over ? AGE_OVER_PROTECT_MS : AGE_PROTECT_MS;
+    const uint64_t protect_frames = over ? AGE_OVER_PROTECT_FRAMES : AGE_PROTECT_FRAMES;
+    std::vector<std::pair<uint64_t, Name>> chosen;
+    uint64_t bytes = 0;
+    const LookPart part(&LookTimes::drop_us);
+    // Least recently kept first: the first one not old enough ends the scan.
+    auto never = larger[0].begin(), back = larger[1].begin();
+    while (never != larger[0].end() || back != larger[1].end()) {
+        if (bytes >= goal || bytes >= t.most_bytes || chosen.size() >= t.most) break;
+        const bool take_back = never == larger[0].end() || (back != larger[1].end() && *back < *never);
+        const uint64_t since = take_back ? *back++ : *never++;
+        const Stored* const at = kept_at(since);
+        if (!at) continue;
+        const Stored& st = *at;
+        const Name& name = kept.find(since)->second;
+        const uint64_t age_ms = saturating_sub(now, st.kept_ms), age_frames = saturating_sub(frame, st.kept_frame);
+        if (age_ms < ms || age_frames < frames || age_ms < floor_ms) break;
+        if (st.back && (age_ms < protect_ms || age_frames < protect_frames)) continue;
+        if (kept_not_fine(name, st)) continue;
+        bytes += st.bytes;
+        chosen.emplace_back(since, name);
+    }
+    for (const auto& [since, name] : chosen) {
+        const auto dropped = drop_at(since, frame);
+        if (!dropped) continue;
+        a.dropped.insert_or_assign(name, now);
+        a.second[0] += 1;
+        a.minute[0] += 1;
+        a.minute[1] += *dropped;
+    }
 }
 
-std::optional<uint64_t> Store::drop_oldest(uint64_t frame) {
-    if (kept.empty()) return std::nullopt;
-    return drop_at(kept.begin()->first, frame, std::nullopt);
-}
-
-std::optional<uint64_t> Store::drop_at(uint64_t since, uint64_t frame, std::optional<uint8_t> tier) {
-    auto k = kept.find(since);
-    if (k == kept.end()) return std::nullopt;
-    const Name name = k->second;
-    kept.erase(k);
-    auto it = by_name.find(name);
+std::optional<uint64_t> Store::drop_at(uint64_t since, uint64_t frame) {
+    const auto k = kept.find(since);
+    const auto it = k == kept.end() ? by_name.end() : by_name.find(k->second);
+    unkeep(since, it == by_name.end() ? 0 : it->second.bytes);
     if (it == by_name.end()) return std::nullopt;
+    if (t_look) t_look->dropped++;
     const Stored s = std::move(it->second);
+    if (t_after_lock) t_after_lock->textures.push_back(s.hosted);
     by_name.erase(it);
-    kept_bytes = saturating_sub(kept_bytes, s.bytes);
     going.push_back(Going{vicious_gpu_started(), frame, s.bytes});
     add(DROPPED, 1);
     add(DROPPED_BYTES, s.bytes);
     vicious_gpu_cardmem_add(CARDMEM_KEPT_DROPPED, 1);
     vicious_gpu_cardmem_add(CARDMEM_KEPT_DROPPED_BYTES, s.bytes);
-    order::dropped(name, s.bytes, s.slot, tier);
     return s.bytes;
+}
+
+void Store::unkeep(uint64_t since, uint64_t bytes) {
+    kept.erase(since);
+    for (auto& l : larger) l.erase(since);
+    kept_bytes = saturating_sub(kept_bytes, bytes);
+}
+
+// The one kept at `since`; null: none.
+const Stored* Store::kept_at(uint64_t since) const {
+    const auto k = kept.find(since);
+    if (k == kept.end()) return nullptr;
+    const auto s = by_name.find(k->second);
+    return s == by_name.end() ? nullptr : &s->second;
 }
 
 uint64_t kept_bytes() {
@@ -462,65 +532,32 @@ std::optional<uint64_t> kept_bytes_now() {
     return m ? m->store.kept_bytes : 0;
 }
 
-void submission() {
-    // `VICIOUS_KEPT_ORDER`: the title's starved and pressure bytes, once a frame.
-    order::frame_sample(frame_now());
-    with_mips([](Mips& m) {
-        m.store.trim();
-        move_step(m);
-    });
-}
-
-// ---- `VICIOUS_KEPT_CAP_MB`: the kept textures measured, and capped ----
-//
-// Unset (or `0`, `off`): nothing here runs, the store is as it is.
-// `report`: an INFO line every 20 s and at exit, in every build, with the
-// kept textures now and at their peak, what entered and left the kept side
-// per minute (dropped for the budget and for the cap, counted apart), what
-// the keeping answered (changes answered from a kept texture, from a shown
-// one, not found; reads not made), and the card's figures and the host
-// textures' heaps. `<n>` (MB): the same, and while the kept bytes are over n
-// MB the least recently kept textures are dropped by the same path as the
-// budget's, as each texture is kept. A dropped texture's piece goes back to
-// its heap (texheap): the card's memory in use falls only when a heap
-// empties.
-
-std::array<std::atomic<uint64_t>, C_COUNTS> g_cap{};
-std::atomic<uint64_t> g_cap_peak_bytes{0};
-std::atomic<uint64_t> g_cap_peak_count{0};
-
-const std::optional<KeptCap>& kept_cap() {
-    static const std::optional<KeptCap> SET = []() -> std::optional<KeptCap> {
-        if (!env_set("VICIOUS_KEPT_CAP_MB")) return std::nullopt;
-        const std::string v = trimmed_lower(env("VICIOUS_KEPT_CAP_MB"));
-        KeptCap mode;
-        if (v.empty() || v == "0" || v == "off") return std::nullopt;
-        if (v == "report") {
-            mode.report = true;
-        } else {
-            const std::optional<uint64_t> mb = parse_u64(v);
-            if (!mb || *mb == 0 || *mb >= (uint64_t(1) << 20)) {
-                logf(Level::Warn, TARGET, "VICIOUS_KEPT_CAP_MB: not report, a number of MB or 0; off value={}", v);
-                return std::nullopt;
-            }
-            mode.cap = *mb << 20;
-        }
-        const std::string what =
-            mode.report ? std::string("report only")
-                        : std::format("kept textures capped at {} MB (least recently kept dropped first)", mode.cap >> 20);
-        (void)cap_start_or(std::chrono::steady_clock::now());
-        logf(Level::Info, TARGET, "kept mip textures (VICIOUS_KEPT_CAP_MB={}): {}; a line every 20 s and at exit", v,
-             what);
-        vicious_gpu_stall_on_exit(&cap_line_at_exit, nullptr);
-        try {
-            std::thread(report_thread).detach();
-        } catch (const std::system_error& e) {
-            logf(Level::Warn, TARGET,
-                 "kept mip textures: the report thread was not started (line at exit only) error={}", e.what());
-        }
-        return mode;
+LookTimes submission() {
+    static const bool listens = [] {
+        vicious_gpu_card_listen([](uint32_t event) {
+            if (event == VICIOUS_GPU_CARD_REFUSED) g_refused.store(true, RELAXED);
+        });
+        return true;
     }();
-    return SET;
+    (void)listens;
+    const uint64_t frame = frame_now();
+    // A frame's first submission looks (`trim` does nothing at the others).
+    static std::atomic<uint64_t> looked{UINT64_MAX};
+    LookTimes times;
+    if (looked.exchange(frame, RELAXED) == frame) return times;
+    t_look = &times;
+    {
+        std::optional<LookPart> lock(std::in_place, &LookTimes::lock_us);
+        with_mips([&](Mips& m) {
+            lock.reset();
+            times.kept = m.store.kept.size();
+            m.store.trim();
+        });
+    }
+    t_look = nullptr;
+    blocks_trim();
+    move_step(frame);
+    return times;
 }
 
 // Diagnostics builds with `VICIOUS_KEPT_CHECK=1` (read once): a change

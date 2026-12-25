@@ -79,16 +79,20 @@ void line(double frames) {
         size_t live = 0, buffers = 0;
         with_mips([&](Mips& m) {
             for (const Slot& s : m.slots) live += s.record ? 1 : 0;
-            buffers = m.buffers.size();
         });
+        {
+            Buffers& all = mips::buffers();
+            std::lock_guard g(all.lock);
+            buffers = all.by_address.size();
+        }
         logf(Level::Debug, TARGET,
              "mip handles per frame: handed out {:.2f} whole, {:.2f} in place; level sets grown {:.2f}, shrunk {:.2f}; "
-             "released {:.2f}; reads into transient buffers {:.2f}, {:.2f} MB; detiled {:.2f} MB (reads with no upload "
+             "released {:.2f}; reads into transient buffers {:.2f}, {:.2f} MB (new blocks {:.2f}, {:.1f} MB idle); detiled {:.2f} MB (reads with no upload "
              "memory {:.2f}, slices not detiled {:.2f}); card copies {:.1f} subresources, {:.2f} MB; views of handles "
              "{:.1f}, through device 0x230 {:.2f}; textures exchanged {:.2f}, slots made again {:.1f}; resource objects "
              "asked for at a handle {:.2f}; now {} handles, {} buffers waiting for bytes",
              c[HANDED_WHOLE], c[HANDED_IN_PLACE], c[GROWN], c[SHRUNK], c[RELEASED], c[READS], mb(READ_BYTES),
-             mb(DETILED_BYTES), c[NO_UPLOAD], c[NOT_DETILED], c[CARD_COPIES], mb(CARD_BYTES), c[VIEWS],
+             c[BLOCKS_MADE], double(blocks_idle()) / 1e6, mb(DETILED_BYTES), c[NO_UPLOAD], c[NOT_DETILED], c[CARD_COPIES], mb(CARD_BYTES), c[VIEWS],
              c[VIEWS_DEVICE], c[EXCHANGED], c[SLOTS_REMADE], c[OBJECTS_ASKED], live, buffers);
         const double images = std::max(c[IMAGES_CARD], std::numeric_limits<double>::min());
         logf(Level::Debug, TARGET,

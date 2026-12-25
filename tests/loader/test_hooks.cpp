@@ -6,7 +6,6 @@
 //   W <15 bytes> <len>                       clwb's length (0: not clwb)
 //   P <bytes|-> <found> <base> <limit> <len> a clwb write-back loop
 //   F <a> <b> <flags>                        cmp's flags
-//   S <seed> <8 bytes> <len> <256 bytes>     SSE4a on 16 XMM registers made from seed
 //   C <5 bytes> <site> <target> <0|1>        whether the bytes are a call to target
 //   B <before> <resume> <bytes|-> <code>     a hook thunk
 //   A <after> <code>                         an after stub
@@ -52,16 +51,6 @@ std::string hex(const uint8_t* b, size_t n) {
 uint64_t u64(const std::string& s) { return std::stoull(s, nullptr, 16); }
 
 // The same generator as the fixture writer's.
-struct Rng {
-    uint64_t s;
-    uint64_t next() {
-        s += 0x9E3779B97F4A7C15ull;
-        uint64_t z = s;
-        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-        return z ^ (z >> 31);
-    }
-};
 
 std::string memory_at(uintptr_t at) {
     char out[512];
@@ -91,7 +80,90 @@ uintptr_t address_of(const std::string& kind) {
 
 }  // namespace
 
+// A call with a routine of ours after it, made on two fibers of one thread and
+// finished on two threads, as the title's jobs do: each comes back to its own
+// caller, with its own argument told to the routine.
+struct Job {
+    void* fiber = nullptr;   // the job's own
+    void* runner = nullptr;  // where it goes back to
+    uint64_t (*call)(Job*, uint64_t) = nullptr;
+    uint64_t argument = 0, result = 0, told = 0;
+    bool done = false;
+};
+
+uint64_t halting(Job* job, uint64_t argument) {
+    SwitchToFiber(job->runner);  // comes back on whichever thread runs it next
+    return argument * 3 + 1;
+}
+
+void told_after(uintptr_t first, uintptr_t cookie) {
+    if (cookie == 7) reinterpret_cast<Job*>(first)->told++;
+}
+
+void WINAPI run_job(void* p) {
+    auto* job = static_cast<Job*>(p);
+    job->result = job->call(job, job->argument);
+    job->done = true;
+    for (;;) SwitchToFiber(job->runner);
+}
+
+void resume(Job& job) {
+    job.runner = GetCurrentFiber();
+    SwitchToFiber(job.fiber);
+}
+
+DWORD WINAPI other_thread(void* p) {
+    ConvertThreadToFiber(nullptr);
+    resume(*static_cast<Job*>(p));
+    ConvertFiberToThread();
+    return 0;
+}
+
+void check_after_on_fibers() {
+    checked++;
+    auto* page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!page) return fail("after-call: no page");
+    // sub rsp, 28h; call near; add rsp, 28h; ret ... near: jmp [halting]
+    const uint8_t code[] = {0x48, 0x83, 0xec, 0x28, 0xe8, 0x17, 0, 0, 0, 0x48, 0x83, 0xc4, 0x28, 0xc3};
+    const uint8_t go[] = {0xff, 0x25, 0, 0, 0, 0};
+    std::memcpy(page, code, sizeof code);
+    std::memcpy(page + 32, go, sizeof go);
+    const uint64_t to = uint64_t(uintptr_t(&halting));
+    std::memcpy(page + 32 + sizeof go, &to, 8);
+    const uintptr_t site = uintptr_t(page) + 4;
+    uint8_t old[5];
+    std::memcpy(old, page + 4, 5);
+    uintptr_t stub = 0, value = 0;
+    if (vicious_loader_after_stub_c(site, old, told_after, 7, &stub) != 0 ||
+        vicious_loader_call_site(site, old, stub, &value) != 0)
+        return fail("after-call: not placed");
+    ConvertThreadToFiber(nullptr);
+    Job jobs[3];
+    for (uint64_t i = 0; i < 3; i++) {
+        jobs[i].call = reinterpret_cast<uint64_t (*)(Job*, uint64_t)>(page);
+        jobs[i].argument = 100 + i;
+        jobs[i].fiber = CreateFiber(0, run_job, &jobs[i]);
+        resume(jobs[i]);
+    }
+    // The first two finish on other threads, the oldest first; the last here.
+    for (int i = 0; i < 2; i++) {
+        const HANDLE thread = CreateThread(nullptr, 0, other_thread, &jobs[i], 0, nullptr);
+        if (!thread) return fail("after-call: no thread");
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
+    }
+    resume(jobs[2]);
+    for (uint64_t i = 0; i < 3; i++) {
+        if (!jobs[i].done || jobs[i].result != (100 + i) * 3 + 1 || jobs[i].told != 1)
+            fail("after-call: job " + std::to_string(i) + " came back with " + std::to_string(jobs[i].result) + ", told " +
+                 std::to_string(jobs[i].told));
+        DeleteFiber(jobs[i].fiber);
+    }
+    ConvertFiberToThread();
+}
+
 int main(int argc, char** argv) {
+    check_after_on_fibers();
     if (argc < 2) {
         std::printf("usage: test_hooks <hooks.txt>\n");
         return 2;
@@ -129,24 +201,6 @@ int main(int argc, char** argv) {
             std::string a, b, flags;
             f >> a >> b >> flags;
             if (vicious_loader_cmp_flags(u64(a), u64(b)) != uint32_t(u64(flags))) fail(line);
-        } else if (tag == "S") {
-            std::string seed, code, after;
-            size_t len;
-            f >> seed >> code >> len >> after;
-            M128A xmm[16];
-            Rng r{u64(seed)};
-            for (M128A& x : xmm) {
-                x.Low = r.next();
-                x.High = LONGLONG(r.next());
-            }
-            const auto c = unhex(code);
-            const size_t got = vicious_loader_sse4a(c.data(), xmm);
-            uint8_t bytes[256];
-            for (int i = 0; i < 16; i++) {
-                std::memcpy(bytes + 16 * i, &xmm[i].Low, 8);
-                std::memcpy(bytes + 16 * i + 8, &xmm[i].High, 8);
-            }
-            if (got != len || hex(bytes, sizeof bytes) != after) fail(line.substr(0, 80));
         } else if (tag == "C") {
             std::string code, site, target;
             int yes;
@@ -195,7 +249,8 @@ int main(int argc, char** argv) {
             if (!want.empty() && want[0] == ' ') want.erase(0, 1);
             const uintptr_t at = address_of(kind);
             const std::string got = tag == "M" ? memory_at(at) : locate(at);
-            if (got != want) fail(line + "  (got: " + got + ")");
+            // A module's name as its file is spelled, or as the loader spells it.
+            if (_stricmp(got.c_str(), want.c_str()) != 0) fail(line + "  (got: " + got + ")");
         } else {
             checked--;
         }

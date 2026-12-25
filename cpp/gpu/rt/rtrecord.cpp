@@ -3,12 +3,13 @@
 #include "gpu/rt/rt.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
+#include <mutex>
 
 #include "bridge/gpudraw.h"
 #include "bridge/gpumem.h"
 #include "bridge/gpumirror.h"
-#include "bridge/gpuqueue.h"
 #include "bridge/gpurender.h"
 #include "bridge/gputitlelist.h"
 #include "bridge/gpuviews.h"
@@ -49,7 +50,8 @@ void uav_barriers(ID3D12GraphicsCommandList* list, std::vector<ID3D12Resource*> 
     std::erase(resources, nullptr);
     std::sort(resources.begin(), resources.end());
     resources.erase(std::unique(resources.begin(), resources.end()), resources.end());
-    std::vector<D3D12_RESOURCE_BARRIER> barriers;
+    thread_local std::vector<D3D12_RESOURCE_BARRIER> barriers;
+    barriers.clear();
     if (WIDE || resources.size() > 64) {
         barriers.push_back(uav_barrier());
     } else {
@@ -88,13 +90,11 @@ void zones_own(const host::HostList& l, std::string_view name) {
 // `len` bytes at `at` of the copy brought up to date when `list` is
 // submitted, the copy held until the list is reset (who: a structure's range).
 void refresh(const host::HostList& list, const mirror::ShadowRef& copy, uint64_t at, uint64_t len) {
-    mirror::Shadow* s = copy.get();
-    const void* arc = mirror::shadow_arc(s);
-    vicious_gpu_shadow_refresh(s, arc, &list, at, len, uint32_t(mirror::Who::RtRange), len);
-    mirror::shadow_arc_drop(arc);
+    vicious_gpu_shadow_refresh(copy.get(), &list, at, len, uint32_t(mirror::Who::RtRange), len);
 }
 
-// The jobs as the build queue takes them.
+#ifdef VICIOUS_DIAGNOSTICS
+// The jobs as the build queue counts them.
 std::vector<buildq::Job> jobs_c(const std::vector<Job>& jobs) {
     std::vector<buildq::Job> c;
     c.reserve(jobs.size());
@@ -108,6 +108,7 @@ std::vector<buildq::Job> jobs_c(const std::vector<Job>& jobs) {
     }
     return c;
 }
+#endif
 
 // Runs `f` with the host lists before and after a cut of the title's list
 // `list`, if it is one of ours. Whether it ran.
@@ -147,8 +148,7 @@ host::Locked<std::map<uint64_t, std::shared_ptr<Range>>>& ARRAYS =
 // capacity), and no less than this build's. A build of more instances than the
 // array holds gets a new one at another place (counted: must be 0; a list
 // recorded before then reads the old one, which is short of the new
-// structure's instances). None when the pool has no room (counted): the top
-// level gets no host structure.
+// structure's instances).
 std::shared_ptr<Range> instance_array(const Job& job) {
     const uint64_t len = uint64_t(job.count) * 4;
     {
@@ -163,8 +163,10 @@ std::shared_ptr<Range> instance_array(const Job& job) {
         auto asked = top_asks();
         for (auto e = asked->begin(); e != asked->end() && e->first <= given; ++e) most = std::max(most, e->second);
     }
-    std::shared_ptr<Range> made = allocate(uint64_t(std::max(most, job.count)) * 4, 0, true);
-    if (made) {
+    const uint64_t bytes = uint64_t(std::max(most, job.count)) * 4;
+    std::shared_ptr<Range> made =
+        insist("a top level's instance array", bytes, [&] { return allocate(bytes, 0, true); });
+    {
         std::shared_ptr<Range> old;
         {
             auto a = ARRAYS.lock();
@@ -172,9 +174,6 @@ std::shared_ptr<Range> instance_array(const Job& job) {
             old = std::exchange(at, made);
         }
         if (old) POS[X_ARRAYS_MOVED].fetch_add(1, std::memory_order_relaxed);
-    } else {
-        auto m = map();
-        gone(*m, job.dest);
     }
     return made;
 }
@@ -189,8 +188,6 @@ std::shared_ptr<Range> array_for(uint64_t dest) {
     job.top = true;
     return instance_array(job);
 }
-
-namespace {
 
 // A PostBuild of `qwords` qwords, zeroed; none (counted: no buffer) when it
 // cannot be made, and then the call's structures have no compacted size.
@@ -211,51 +208,95 @@ std::shared_ptr<PostBuild> post_build(uint64_t qwords) {
     return post;
 }
 
+namespace {
+
 // A build of `record_jobs`: its description, its job and its compacted size's
 // qword.
 struct Desc {
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc{};
     size_t k = 0;
     std::optional<uint32_t> slot;
-    // (VICIOUS_RT_OVERLAP_BARRIERS) the structure's size, the scratch the
-    // build uses, its level.
+    // The structure's size, the scratch the build uses, its level.
     uint64_t size = 0;
     uint64_t scratch = 0;
     bool top = false;
 };
 
-// VICIOUS_RT_OVERLAP_BARRIERS (on unless `0`): within a call's builds, a
-// barrier goes before a build whose structure or scratch overlaps what an
-// earlier build since the last barrier wrote, or whose level differs (a top
-// level reads the bottom levels built before it); builds that touch
-// disjoint memory still run together. Off: no barrier between a call's
-// builds, as before.
-bool overlap_barriers_on() {
-    static const bool on = [] {
-        const bool v = trimmed(env("VICIOUS_RT_OVERLAP_BARRIERS")) != "0";
-        logf(Level::Info, TARGET,
-             "host ray tracing: a barrier between a call's builds only where their memory overlaps or the level "
-             "changes (VICIOUS_RT_OVERLAP_BARRIERS) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-std::atomic<uint64_t> OVERLAP_BARRIERS{0};
+// What the builds since the last barrier wrote, kept sorted with ranges that
+// meet or touch joined, so that a build's check is a binary search and not a
+// look at every earlier range (each
+// range kept and looked at would answer the same). The answer is the same: a range [a, b)
+// meets the written ones exactly where it meets their union, and in a sorted
+// list of ranges apart from each other the last one starting before b has
+// the furthest end of those.
+struct Written {
+    std::vector<std::pair<uint64_t, uint64_t>> spans;
+    bool meets(uint64_t a, uint64_t b) const {
+        const auto after = std::partition_point(spans.begin(), spans.end(),
+                                                [&](const std::pair<uint64_t, uint64_t>& r) { return r.first < b; });
+        return after != spans.begin() && std::prev(after)->second > a;
+    }
+    void add(uint64_t a, uint64_t b) {
+        // (ends rise with starts: the first that ends at a or past it, and on
+        // through every one that starts at b or before)
+        auto from = std::partition_point(spans.begin(), spans.end(),
+                                         [&](const std::pair<uint64_t, uint64_t>& r) { return r.second < a; });
+        auto to = from;
+        for (; to != spans.end() && to->first <= b; ++to) {
+            a = std::min(a, to->first);
+            b = std::max(b, to->second);
+        }
+        if (from == to) {
+            spans.insert(from, {a, b});
+        } else {
+            *from = {a, b};
+            spans.erase(from + 1, to);
+        }
+    }
+};
 
-// VICIOUS_RT_BUILD_LINE (on unless 0): every 5 s a line of the structures
-// built since: bottom levels built whole and updated, top levels, the
-// triangles the bottom levels' builds took in, and the prebuild answers asked
-// of the device (shapes it had not answered before). Where the card's frame
-// grows with the scene, it shows whether the builds grow with it.
-bool build_line_on() {
-    static const bool on = [] {
-        const bool v = trimmed(env("VICIOUS_RT_BUILD_LINE")) != "0";
-        logf(Level::Info, TARGET, "host ray tracing: a line of the builds every 5 s (VICIOUS_RT_BUILD_LINE) on={}", v);
-        return v;
-    }();
-    return on;
+// A structure the title asked for that could not be built: rays pass through
+// where it stands. Said, the first 32 and then each doubling, by why.
+void left_out(uint64_t dest, bool top, std::string_view why) {
+    static std::atomic<uint64_t> n{0};
+    const uint64_t now = n.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (now <= 32 || std::has_single_bit(now))
+        logf(Level::Warn, TARGET, "host ray tracing: a structure was not built why={} at={:#x} level={} times={}", why,
+             dest, top ? "top" : "bottom", now);
 }
+
+// Scratch in the system's memory, for when the card has none: slower for the
+// card to build in, and still built.
+std::shared_ptr<Transient> system_scratch(uint64_t size) {
+    const host::Host* h = host::host();
+    if (!h) return nullptr;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_CUSTOM;
+    heap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+    heap.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = round_up(std::max<uint64_t>(size, 256), 256);
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc = {1, 0};
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    ID3D12Resource* made = nullptr;
+    if (FAILED(h->device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                                  nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&made))) ||
+        !made)
+        return nullptr;
+    return std::make_shared<Transient>(Transient{Com<ID3D12Resource>(made), desc.Width});
+}
+
+#ifdef VICIOUS_DIAGNOSTICS
+// Every 5 s a line of the structures built since: bottom levels built whole
+// and updated, top levels, the triangles the bottom levels' builds took in,
+// and the prebuild answers asked of the device (shapes it had not answered
+// before). Where the card's frame grows with the scene, it shows whether the
+// builds grow with it.
 struct BuildTally {
     std::atomic<uint64_t> whole{0}, updated{0}, tops{0}, triangles{0}, instances{0};
     std::atomic<uint64_t> asks_before{0};
@@ -266,9 +307,52 @@ BuildTally& build_tally() {
     return t;
 }
 
-// Notes one build of `in`, and every 5 s says the tally.
-void tally_build(const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in) {
-    if (!build_line_on()) return;
+// The triangles of the prebuilt structures streamed in (rehydrated: each built
+// whole here), frame by frame, against the 120,000 a frame streamed rebuilds
+// may take: the most of one frame, the frames over it, said with the tally.
+constexpr uint64_t STREAMED_A_FRAME = 120'000;
+struct StreamedTally {
+    std::mutex lock;
+    uint64_t frame = 0, tris = 0, builds = 0;
+    uint64_t frames = 0, over = 0, most = 0, most_builds = 0, total = 0;
+};
+StreamedTally& streamed_tally() {
+    static StreamedTally t;
+    return t;
+}
+void close_streamed_frame(StreamedTally& t) {
+    if (t.builds == 0) return;
+    t.frames++;
+    t.total += t.tris;
+    if (t.tris > STREAMED_A_FRAME) t.over++;
+    if (t.tris > t.most) {
+        t.most = t.tris;
+        t.most_builds = t.builds;
+    }
+    t.tris = t.builds = 0;
+}
+void tally_streamed(uint64_t tris) {
+    StreamedTally& t = streamed_tally();
+    const std::lock_guard held(t.lock);
+    const uint64_t frame = host::frame_now();
+    if (frame != t.frame) close_streamed_frame(t);
+    t.frame = frame;
+    t.tris += tris;
+    t.builds++;
+}
+void say_streamed() {
+    StreamedTally& t = streamed_tally();
+    const std::lock_guard held(t.lock);
+    logf(Level::Info, TARGET,
+         "host ray tracing: structures streamed in, the last 5 s: {} frames with any, {} of them over {} triangles; "
+         "the most in one frame {} triangles in {} structures; {} triangles in all",
+         t.frames, t.over, STREAMED_A_FRAME, t.most, t.most_builds, t.total);
+    t.frames = t.over = t.most = t.most_builds = t.total = 0;
+}
+
+// Notes one build of `in` (`streamed`: a prebuilt structure the title streamed
+// in), and every 5 s says the tally.
+void tally_build(const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in, bool streamed) {
     BuildTally& t = build_tally();
     if (in.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) {
         t.tops.fetch_add(1, std::memory_order_relaxed);
@@ -284,6 +368,7 @@ void tally_build(const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in)
                 tris += (g.Triangles.IndexBuffer != 0 ? g.Triangles.IndexCount : g.Triangles.VertexCount) / 3;
             }
         t.triangles.fetch_add(tris, std::memory_order_relaxed);
+        if (streamed) tally_streamed(tris);
     }
     const uint64_t now = GetTickCount64();
     uint64_t due = t.next_ms.load(std::memory_order_relaxed);
@@ -301,7 +386,9 @@ void tally_build(const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in)
          t.whole.exchange(0, std::memory_order_relaxed), t.updated.exchange(0, std::memory_order_relaxed),
          double(t.triangles.exchange(0, std::memory_order_relaxed)) / 1e6, t.tops.exchange(0, std::memory_order_relaxed),
          t.instances.exchange(0, std::memory_order_relaxed), asked);
+    say_streamed();
 }
+#endif
 
 // After the builds of `record_jobs` on `l` (their post-build information
 // written into `post`, in unordered access), each title ask for a compacted
@@ -337,7 +424,7 @@ void give_sizes(const host::HostList& l, const host::HostList& t, const std::sha
         const uint32_t slot = *d.slot;
         for (uint64_t dest : job.posts) {
             // At a piece's address (the pieces): not memory; refused.
-            if (mirror::pieces_holds(dest, 8)) {
+            if (mirror::pieces_holds(dest)) {
                 mirror::pieces_refused(mirror::PieceRefused::PostBuild, dest, 8);
                 continue;
             }
@@ -351,7 +438,7 @@ void give_sizes(const host::HostList& l, const host::HostList& t, const std::sha
                 const size_t from = reinterpret_cast<size_t>(post->data) + 8 * size_t(slot);
                 t.defer_write(reinterpret_cast<uint8_t*>(dest), commands::written(commands::WrittenKind::Mapped, from),
                               8);
-                slots()->insert_or_assign(dest, std::pair{post, from});
+                slots()->insert_or_assign(dest, SizeAnswer{post, from, job.info.ResultDataMaxSizeInBytes});
                 continue;
             }
             const mirror::ShadowRef copy = mirror::shadow_find(dest, 8);
@@ -360,11 +447,7 @@ void give_sizes(const host::HostList& l, const host::HostList& t, const std::sha
                 continue;
             }
             refresh(t, copy, dest, 8);
-            {
-                const void* arc = mirror::shadow_arc(copy.get());
-                vicious_gpu_shadow_gpu_writes(copy.get(), arc, &t, dest, 8);
-                mirror::shadow_arc_drop(arc);
-            }
+            vicious_gpu_shadow_gpu_writes(copy.get(), &t, dest, 8);
             // (an open list; both buffers live while the list holds them: the
             // copy is kept by its refresh)
             l.list->CopyBufferRegion(copy->buffer.get(), dest - copy->start, post->resource.get(), 8 * uint64_t(slot),
@@ -501,14 +584,10 @@ bool instance_passes(const Ready& ready, const host::HostList& l, std::vector<Jo
         if (job.top) job.array = instance_array(job);
         if (!job.instances) continue;
         const auto [source, bias] = *job.instances;
-        if (!job.array) {
-            // No room for its instance array: the top level gets no host
-            // structure.
-            continue;
-        }
         std::shared_ptr<Range> array = job.array;
-        std::shared_ptr<Transient> pooled = transient(uint64_t(job.count) * 64, "ray tracing instances");
-        if (!pooled) continue;
+        std::shared_ptr<Transient> pooled = insist("a top level's instances", uint64_t(job.count) * 64, [&] {
+            return transient(uint64_t(job.count) * 64, "ray tracing instances");
+        });
         Com<ID3D12Resource> made = pooled->resource;
         // (held by the list until it is reset)
         l.hold(host::Retired::of(pooled));
@@ -523,12 +602,13 @@ bool instance_passes(const Ready& ready, const host::HostList& l, std::vector<Jo
             offsets_gpu = lv->upload->gpu + lv->upload->offsets_at;
             l.hold(host::Retired::of(lv->upload));
         } else {
-            const auto table_at = l.scratch(std::max<uint64_t>(uint64_t(table.size()) * 8, 16));
-            if (!table_at) continue;
+            const auto scratch = [&](uint64_t bytes) {
+                return insist("a top level's table", bytes, [&] { return l.scratch(bytes); });
+            };
+            const auto table_at = scratch(std::max<uint64_t>(uint64_t(table.size()) * 8, 16));
             // (`bytes` of upload memory the list holds; the table fits)
             std::memcpy(table_at->second, table.data(), table.size() * 8);
-            const auto offsets_at = l.scratch(std::max<uint64_t>(uint64_t(offsets.size()) * 4, 16));
-            if (!offsets_at) continue;
+            const auto offsets_at = scratch(std::max<uint64_t>(uint64_t(offsets.size()) * 4, 16));
             std::memcpy(offsets_at->second, offsets.data(), offsets.size() * 4);
             table_gpu = table_at->first;
             offsets_gpu = offsets_at->first;
@@ -576,6 +656,24 @@ void passes_written(const Ready& ready, const host::HostList& l, const std::vect
     for (const Com<ID3D12Resource>& w : written) l.keep(w.get());
 }
 
+// The structures of one call, in the map from their recording on. Let go with
+// their list never sent, they name memory the card never wrote (said; none seen
+// yet).
+struct OnItsWay {
+    explicit OnItsWay(size_t n) : structures(n) {}
+    OnItsWay(const OnItsWay&) = delete;
+    ~OnItsWay() {
+        if (sent) return;
+        static std::atomic<uint32_t> said{0};
+        if (said.fetch_add(1, std::memory_order_relaxed) < 8)
+            logf(Level::Warn, TARGET,
+                 "host ray tracing: {} structures were recorded on a list that was never sent (the first 8 are said)",
+                 structures);
+    }
+    size_t structures;
+    bool sent = false;
+};
+
 // `record` on the host list `l` (`compute`: the layer's compute list of the
 // build queue; else the title's), the steps that go with the title's
 // submission on `t` (the title's host list, `l` itself when not `compute`).
@@ -587,6 +685,7 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
     ID3D12GraphicsCommandList4* raw4 = nullptr;
     if (FAILED(l.list->QueryInterface(IID_PPV_ARGS(&raw4))) || !raw4) return false;
     const Com<ID3D12GraphicsCommandList4> l4(raw4);
+    if (!rehydrate && std::any_of(jobs.begin(), jobs.end(), [](const Job& j) { return j.top; })) moves(l, l4.get());
     place_transforms(l, jobs);
     if (jobs.empty()) return false;
     const D3D12_RESOURCE_BARRIER uav = uav_barrier();
@@ -602,17 +701,18 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
     Com<ID3D12Resource> out;
     if (decoded > 0) {
         // (held by the list until it is reset)
-        if (std::shared_ptr<Transient> pooled = transient(decoded, "ray tracing decoded inputs")) {
-            out = pooled->resource;
-            l.hold(host::Retired::of(std::move(pooled)));
-        }
+        std::shared_ptr<Transient> pooled = insist("the decoded inputs of a build", decoded, [&] {
+            return transient(decoded, "ray tracing decoded inputs");
+        });
+        out = pooled->resource;
+        l.hold(host::Retired::of(std::move(pooled)));
     }
-    if (decoded > 0 && out) {
+    if (decoded > 0) {
         const uint64_t base = out->GetGPUVirtualAddress();
         uint64_t at = 0;
-        // VICIOUS_RT_DECODE_BOUNDS=0: the decodes read and write with no
-        // bounds and the positions are written as decoded (as before).
-        static const bool bounds = trimmed(env("VICIOUS_RT_DECODE_BOUNDS")) != "0";
+        // The passes read what the title's shaders wrote before its build call,
+        // whose own barriers stand before the builds only.
+        l.list->ResourceBarrier(1, &uav);
         if (std::any_of(jobs.begin(), jobs.end(), [](const Job& j) { return !j.decodes.empty(); }))
             ready.decode.bind(l.list.get());
         for (Job& job : jobs) {
@@ -620,8 +720,7 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
                 // (an open list, live buffers: the copy is held by the list)
                 const uint32_t vertices = job.geometries[d.geometry].Triangles.VertexCount;
                 const uint32_t constants[5] = {d.triangles, d.swap ? 1u : 0u, uint32_t(d.source.second),
-                                               bounds ? vertices : UINT32_MAX,
-                                               bounds ? d.ib_bytes : UINT32_MAX};
+                                               vertices, d.ib_bytes};
                 l.list->SetComputeRoot32BitConstants(0, 5, constants, 0);
                 l.list->SetComputeRootShaderResourceView(1, d.source.first);
                 l.list->SetComputeRootUnorderedAccessView(2, base + at);
@@ -636,7 +735,7 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
         for (Job& job : jobs) {
             for (const Positions& p : job.positions) {
                 // (an open list, live buffers: the copy is held by the list)
-                const uint32_t constants[4] = {p.vertices, p.stride, uint32_t(p.source.second), bounds ? 1u : 0u};
+                const uint32_t constants[4] = {p.vertices, p.stride, uint32_t(p.source.second), 1u};
                 l.list->SetComputeRoot32BitConstants(0, 4, constants, 0);
                 l.list->SetComputeRootShaderResourceView(1, p.source.first);
                 l.list->SetComputeRootUnorderedAccessView(2, base + at);
@@ -649,15 +748,6 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
         }
         passes = true;
         written.push_back(out);
-    } else if (decoded > 0) {
-        // No buffer: the structures with packed indices or quantised positions
-        // get none.
-        auto m = map();
-        std::erase_if(jobs, [&](const Job& j) {
-            if (j.decodes.empty() && j.positions.empty()) return false;
-            gone(*m, j.dest);
-            return true;
-        });
     }
     // Top levels: the instances with host addresses, and each instance's copy
     // in the top level's instance array; made already where a top level is
@@ -711,14 +801,9 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
                 instances = &tb;
                 break;
             }
-        if (job.top && job.count > 0 && !job.array) {
-            // No room for its instance array (counted).
-            auto m = map();
-            gone(*m, job.dest);
-            continue;
-        }
         if (job.top && job.count > 0 && !instances) {
             refused(Refusal::NoCopy);
+            left_out(job.dest, true, "its instances have no host copy");
             auto m = map();
             gone(*m, job.dest);
             continue;
@@ -727,31 +812,76 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
         // its size, buffer and address, its range of a slab): the map is not
         // locked over the host's calls below.
         struct Mapped {
+            bool updates = false;
             bool top = false;
-            bool updatable = false;
             uint64_t size = 0;
             Com<ID3D12Resource> resource;
             uint64_t gpu = 0;
             std::shared_ptr<Lease> lease;
+            // (until its record is replaced below no move takes its range)
+            std::optional<Writing> writing;
         };
         std::optional<Mapped> mapped;
+        std::shared_ptr<Holds> old_holds;
+        HeldRanges old_ranges;
         {
             auto m = map();
             if (auto e = m->find(job.dest); e != m->end()) {
                 const Structure& s = e->second;
-                mapped = Mapped{s.top, s.updatable, s.size, s.resource, s.gpu, s.lease};
+                mapped.emplace(Mapped{s.takes_update(job.shape), s.top, s.size, s.resource, s.gpu, s.lease,
+                                      std::nullopt});
+                if (s.lease && !s.lease->moving) mapped->writing.emplace(s.lease);
+                // (a list recorded after this one may run before it: it traces
+                // the level that stands there now, whose bottom levels stay
+                // until this one has run)
+                if (s.top) old_holds = s.holds, old_ranges = s.ranges;
             }
         }
+        if (old_holds) keep_holds(l, old_holds);
+        if (old_ranges) l.hold(host::Retired::of(std::move(old_ranges)));
         uint32_t flags = job.flags;
         const bool update = (flags & 0x20) != 0;
-        if (update && !(mapped && mapped->top == job.top && mapped->updatable)) {
+        // (one that stands in a range of the layer's own is not updated into the
+        // title's block: a full build there)
+        if (update && mapped && mapped->top == job.top && !mapped->updates) {
+            static std::atomic<uint32_t> said{0};
+            if (said.fetch_add(1, std::memory_order_relaxed) < 8)
+                logf(Level::Info, TARGET,
+                     "host ray tracing: an update whose geometry, counts or flags are not its structure's; built "
+                     "whole (the first 8 are said) at={:#x} top={} count={}",
+                     job.dest, job.top, job.count);
+        }
+        if (update && !(mapped && mapped->updates && (!job.block || mapped->gpu == job.dest))) {
             add(C_UPDATE_WITHOUT);
             flags &= ~0x20u;
+        }
+        // The bytes a build writes must fit the range the title gave its
+        // destination, in a reserved block or a whole buffer, and in a reserved
+        // block the span taken at the call (`built`) as well: an update the
+        // structure there no longer takes is a full build here, and may be
+        // larger than the range of a compacted structure, over the structures
+        // packed after it. One that does not fit is built in a range of the
+        // layer's own instead.
+        if (job.block) {
+            const bool in_place = (flags & 0x20) != 0;
+            const uint64_t writes_now = in_place ? mapped->size : job.info.ResultDataMaxSizeInBytes;
+            const uint64_t room = job.span ? std::min(job.span->second, job.range) : job.range;
+            if (writes_now > room) {
+                add(C_LARGER);
+                static std::atomic<uint32_t> said{0};
+                if (said.fetch_add(1, std::memory_order_relaxed) < 16)
+                    logf(Level::Warn, TARGET,
+                         "host ray tracing: a build writes more than the range the title gave it; built in a range of "
+                         "the layer's own (the first 16 are said) at={:#x} writes={} range={} span={} update={}",
+                         job.dest, writes_now, job.range, job.span ? job.span->second : 0, in_place);
+                job.block = {};
+                job.span.reset();
+                flags &= ~0x20u;
+            }
         }
         const uint64_t instance_descs = instances ? instances->out->GetGPUVirtualAddress() : 0;
         const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs =
             host_inputs(job.top, flags, job.count, job.geometries, instance_descs);
-        vicious_gpu_renderfast_rt_built(job.top ? 1 : 0, flags);  // `VICIOUS_RT_FAST_TRACE` (counts)
         const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = job.info;
         const bool updating = (flags & 0x20) != 0;
         const bool compactable = (flags & ALLOW_COMPACTION) != 0;
@@ -766,57 +896,26 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
         if (job.block) {
             into = std::tuple{job.block, job.dest, std::shared_ptr<Lease>()};
         } else if (mapped && mapped->top == job.top && mapped->size >= info.ResultDataMaxSizeInBytes &&
-                   mapped->lease && !mapped->lease->cached.load(std::memory_order_relaxed)) {
-            // (not into a range `VICIOUS_RT_STRUCT_CACHE=1` keeps: other names
-            // may map it)
+                   mapped->writing && !mapped->lease->cached.load(std::memory_order_relaxed)) {
+            // (not into a range the cache keeps: other names may map it; nor
+            // into one a move copies)
             add(C_IN_PLACE);
             into = std::tuple{mapped->resource, mapped->gpu, mapped->lease};
-        } else if (std::shared_ptr<Lease> lease = Lease::take(info.ResultDataMaxSizeInBytes)) {
+        } else {
+            std::shared_ptr<Lease> lease = insist("a structure", info.ResultDataMaxSizeInBytes, [&] {
+                return Lease::take(info.ResultDataMaxSizeInBytes);
+            });
             into = std::tuple{lease->resource, lease->gpu, lease};
         }
         auto m = map();
-        if (!into) {
-            gone(*m, job.dest);
-            continue;
-        }
         auto [resource, gpu, lease] = std::move(*into);
         built_into.push_back(resource.get());
-        // The bytes a build writes must fit the range the title gave its
-        // destination, in a reserved block or a whole buffer, and in a reserved
-        // block the span taken at the call (`built`) as well: an update the
-        // structure there no longer takes is a full build here, and may be
-        // larger than the range of a compacted structure, over the structures
-        // packed after it. VICIOUS_RT_RANGE_BOUND=0: the span alone bounds it.
-        static const bool range_bound = trimmed(env("VICIOUS_RT_RANGE_BOUND")) != "0";
-        const bool by_range = range_bound && job.block;
-        if (job.span || by_range) {
-            const uint64_t full = info.ResultDataMaxSizeInBytes;
-            uint64_t writes_now = full;
-            if (updating)
-                if (auto e = m->find(job.dest); e != m->end()) writes_now = e->second.size;
-            uint64_t room = job.span ? job.span->second : UINT64_MAX;
-            if (by_range) room = std::min(room, job.range);
-            if (writes_now > room) {
-                add(C_LARGER);
-                static std::atomic<uint32_t> said{0};
-                if (said.fetch_add(1, std::memory_order_relaxed) < 16)
-                    logf(Level::Warn, TARGET,
-                         "host ray tracing: a build writes more than the range the title gave it; refused (the "
-                         "first 16 are said) at={:#x} writes={} range={} span={} update={}",
-                         job.dest, writes_now, job.range, job.span ? job.span->second : 0, updating);
-                gone(*m, job.dest);
-                continue;
-            }
-        }
         const uint64_t need = updating ? info.UpdateScratchDataSizeInBytes : info.ScratchDataSizeInBytes;
-        if (job.scratch && !compute && need > job.scratch->second) {
-            // (an update the layer makes a full build needs the full build's
-            // scratch, more than the title gave it)
-            add(C_SCRATCH_SHORT);
-            gone(*m, job.dest);
-            continue;
-        }
-        if (job.scratch && !compute) {
+        // (an update the layer makes a full build needs the full build's
+        // scratch, more than the title gave it: the layer's own then)
+        const bool short_of = job.scratch && !compute && need > job.scratch->second;
+        if (short_of) add(C_SCRATCH_SHORT);
+        if (job.scratch && !compute && !short_of) {
             scratch_at.push_back(ScratchAt{true, job.scratch->first});
         } else {
             // (on the compute queue the layer's own: the title's is transient
@@ -894,13 +993,17 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
         s.span = std::move(span);
         s.top = job.top;
         s.updatable = (flags & 0x1) != 0;
+        s.shape = job.shape;
         s.holds = std::move(holds);
         s.range = std::move(range);
         s.ranges = std::move(ranges);
         s.compactable = compactable;
         s.compacted = std::move(compacted);
         s.updated = std::move(updated);
+        const bool moves_on = s.lease && s.compacted && !s.updatable && shrink_on();
+        if (moves_on) s.recorded = host::frame_now();
         put(*m, job.dest, std::move(s));
+        if (moves_on) moves_wait(job.dest);
         Desc d;
         d.desc.DestAccelerationStructureData = gpu;
         d.desc.Inputs = inputs;
@@ -927,24 +1030,39 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
 #endif
     }
     if (descs.empty()) return passes;
+    // (on the title's list: a compute list of ours runs no steps, and goes out
+    // ahead of it)
+    t.defer_host([way = std::make_shared<OnItsWay>(descs.size())] { way->sent = true; });
     // The layer's scratch, for a rehydrate call's builds.
+#ifdef VICIOUS_DIAGNOSTICS
     for (uint64_t was = SCRATCH_MOST.load(std::memory_order_relaxed);
          scratch_len > was && !SCRATCH_MOST.compare_exchange_weak(was, scratch_len, std::memory_order_relaxed);) {
     }
+#endif
     Com<ID3D12Resource> scratch;
     if (scratch_len != 0) {
-        if (std::shared_ptr<Transient> pooled = transient(scratch_len, "ray tracing scratch")) {
-            scratch = pooled->resource;
-            // (held by the list until it is reset)
-            l.hold(host::Retired::of(std::move(pooled)));
+        std::shared_ptr<Transient> pooled = transient(scratch_len, "ray tracing scratch");
+        if (!pooled) {
+            // No memory for all of them side by side: the builds take turns in
+            // the room of the largest, in the card's memory or in the
+            // system's.
+            uint64_t most = 0;
+            for (size_t i = 0; i < descs.size(); i++)
+                if (!scratch_at[i].title) most = std::max(most, descs[i].scratch);
+            pooled = insist("the scratch of a build", most, [&] {
+                std::shared_ptr<Transient> one = transient(most, "ray tracing scratch, one build after another");
+                return one ? one : system_scratch(most);
+            });
+            for (ScratchAt& at : scratch_at)
+                if (!at.title) at.value = 0;
+            logf(Level::Warn, TARGET,
+                 "host ray tracing: no card memory for the scratch of a call's builds; they take turns in the room "
+                 "of the largest builds={} asked={} largest={}",
+                 descs.size(), scratch_len, most);
         }
-        if (!scratch) {
-            // The structures stay mapped but unbuilt this time: they are taken
-            // out.
-            auto m = map();
-            for (const Desc& d : descs) gone(*m, jobs[d.k].dest);
-            return passes;
-        }
+        scratch = pooled->resource;
+        // (held by the list until it is reset)
+        l.hold(host::Retired::of(std::move(pooled)));
     }
     const uint64_t base = scratch ? scratch->GetGPUVirtualAddress() : 0;
     // One barrier for the builds and the copies of the positions: both read
@@ -964,38 +1082,32 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
     }
     // (a compute list of the build queue is timed by its own stamps)
     if (!compute) zones_own(l, "layer: ray-tracing structure builds");
-    // `VICIOUS_PRESENT_QUEUE` part own: counted only; the builds stay in this
-    // title list (they read what shaders wrote earlier on it).
-    vicious_gpu_presentq_rt_builds(descs.size());
     // (an open list; the structures, scratch and inputs live while the list
     // holds them; the geometry descriptions live through the calls)
     const uint64_t post_gpu = post ? post->resource->GetGPUVirtualAddress() : 0;
-    // (VICIOUS_RT_OVERLAP_BARRIERS) what the builds since the last barrier
-    // wrote, and their level.
-    const bool overlap_barriers = overlap_barriers_on();
-    std::vector<std::pair<uint64_t, uint64_t>> since;
+    // What the builds since the last barrier wrote, and their level: a barrier
+    // goes before a build whose structure or scratch overlaps it, or whose
+    // level differs (a top level reads the bottom levels built before it);
+    // builds that touch disjoint memory still run together.
+    Written since;
     std::optional<bool> since_level;
     for (size_t i = 0; i < descs.size(); i++) {
         Desc& d = descs[i];
         d.desc.ScratchAccelerationStructureData =
             scratch_at[i].title ? scratch_at[i].value : base + scratch_at[i].value;
-        if (overlap_barriers) {
-            const std::pair<uint64_t, uint64_t> mine[2] = {
-                {d.desc.DestAccelerationStructureData, d.desc.DestAccelerationStructureData + d.size},
-                {d.desc.ScratchAccelerationStructureData, d.desc.ScratchAccelerationStructureData + d.scratch}};
-            bool hazard = since_level && *since_level != d.top;
-            for (const auto& [a, b] : mine)
-                for (const auto& [c, e] : since)
-                    if (a < e && c < b) hazard = true;
-            if (hazard) {
-                l4->ResourceBarrier(1, &uav);
-                since.clear();
-                OVERLAP_BARRIERS.fetch_add(1, std::memory_order_relaxed);
-            }
-            since.insert(since.end(), std::begin(mine), std::end(mine));
-            since_level = d.top;
+        const std::pair<uint64_t, uint64_t> mine[2] = {
+            {d.desc.DestAccelerationStructureData, d.desc.DestAccelerationStructureData + d.size},
+            {d.desc.ScratchAccelerationStructureData, d.desc.ScratchAccelerationStructureData + d.scratch}};
+        if ((since_level && *since_level != d.top) || since.meets(mine[0].first, mine[0].second) ||
+            since.meets(mine[1].first, mine[1].second)) {
+            l4->ResourceBarrier(1, &uav);
+            since.spans.clear();
         }
-        tally_build(d.desc.Inputs);
+        for (const auto& [a, z] : mine) since.add(a, z);
+        since_level = d.top;
+#ifdef VICIOUS_DIAGNOSTICS
+        tally_build(d.desc.Inputs, rehydrate);
+#endif
         if (d.slot) {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC info{};
             info.DestBuffer = post_gpu + 8 * uint64_t(*d.slot);
@@ -1026,6 +1138,7 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
 // arrays of the top levels named there go (a list or record that holds one
 // keeps it until it is reset or replaced).
 void arrays_end(uint64_t at, uint64_t len) {
+    stream::given_back(at, len);
     std::vector<std::shared_ptr<Range>> ended;
     {
         auto a = ARRAYS.lock();
@@ -1036,10 +1149,6 @@ void arrays_end(uint64_t at, uint64_t len) {
         }
     }
 }
-
-// Records `jobs` on the host list of the title's list `list`: the decodes and
-// instance passes, then the builds and the compacted sizes.
-void record(size_t list, std::vector<Job> jobs, bool rehydrate) { record_then(list, std::move(jobs), rehydrate, {}); }
 
 namespace {
 
@@ -1094,7 +1203,9 @@ bool record_beside(size_t list, const Ready& ready, std::vector<Job>& jobs, std:
 // recorded before it, wherever that is built.
 void record_split(size_t list, const Ready& ready, std::vector<Job> jobs, std::vector<CopyRead> copies) {
     std::vector<Job> stays, bottoms, tops;
+#ifdef VICIOUS_DIAGNOSTICS
     const std::vector<buildq::Job> c = jobs_c(jobs);
+#endif
     for (Job& j : jobs) {
         if (j.top)
             tops.push_back(std::move(j));
@@ -1108,7 +1219,9 @@ void record_split(size_t list, const Ready& ready, std::vector<Job> jobs, std::v
     for (const CopyRead& cr : copies) held.push_back(cr.copy);
     if (std::any_of(stays.begin(), stays.end(), [](const Job& j) { return buildq::building(j.dest); }))
         buildq::reader(list);
+#ifdef VICIOUS_DIAGNOSTICS
     buildq::counted(list, c, false, bottoms.size() + tops.size());
+#endif
     if (!stays.empty()) record_here(list, ready, stays, false, copies, {}, nullptr, true);
     if (!bottoms.empty() && !record_beside(list, ready, bottoms, copies, held, nullptr)) {
         buildq::stayed();
@@ -1136,16 +1249,17 @@ void record_split(size_t list, const Ready& ready, std::vector<Job> jobs, std::v
 
 }  // namespace
 
-// `record`, then `then` with the title's host list the jobs' steps were put on
+// Records `jobs`, which read `copies`, on the host list of the title's list
+// `list`: the decodes and instance passes, then the builds and the compacted
+// sizes; then `then` with the title's host list the jobs' steps were put on
 // (whose submission sends their builds).
 //
 // `VICIOUS_RT_BUILD_QUEUE` (buildq.h): counted; with `compute`, a build call
 // on the graphics queue is split (record_split), and a call that stays whole
 // is cut before with a wait only where it builds over a structure the compute
 // queue may still be building.
-void record_then(size_t list, std::vector<Job> jobs, bool rehydrate,
+void record_with(size_t list, std::vector<Job> jobs, std::vector<CopyRead> copies, bool rehydrate,
                  std::function<void(const host::HostList&)> then) {
-    std::vector<CopyRead> copies = std::exchange(copies_read(), {});
     if (jobs.empty()) return;
     const Ready* ready = made();
     if (!ready) return;
@@ -1158,7 +1272,9 @@ void record_then(size_t list, std::vector<Job> jobs, bool rehydrate,
         // A top level reads host structures on the title's queue.
         if (std::any_of(jobs.begin(), jobs.end(), [](const Job& j) { return j.top || buildq::building(j.dest); }))
             buildq::reader(list);
+#ifdef VICIOUS_DIAGNOSTICS
         buildq::counted(list, jobs_c(jobs), rehydrate, 0);
+#endif
     }
     record_here(list, *ready, jobs, rehydrate, copies, then);
 }

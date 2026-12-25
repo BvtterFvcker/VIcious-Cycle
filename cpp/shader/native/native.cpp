@@ -125,7 +125,6 @@ constexpr size_t VS_OUTPUT_COUNT = 0x188;
 constexpr size_t CS_RSRC2 = 0x24;
 constexpr size_t CS_THREADS = 0x28;
 constexpr size_t RECORD_LDS = 0x4c;
-constexpr size_t MS_CLIP_CNTL = 0x194;
 constexpr size_t MS_INFO = 0x448;
 // Unpacked blobs are a few KiB; refuse to allocate for absurd sizes.
 constexpr uint64_t MAX_UNPACKED = uint64_t(16) << 20;
@@ -282,7 +281,6 @@ MeshIo ms_io(Bytes data, uint32_t lds_bytes) {
     if (MS_INFO + 8 > data.size()) throw malformed("stage data out of bounds");
     const uint8_t* info = data.data() + MS_INFO;
     const auto half = [&](size_t at) { return uint32_t(info[at]) | uint32_t(info[at + 1]) << 8; };
-    io.clip_cntl = u32_at(data, MS_CLIP_CNTL);
     io.threads = half(0);
     io.max_vertices = half(2);
     io.max_primitives = half(4);
@@ -324,7 +322,6 @@ std::vector<NativeProgram> programs(Bytes fssm) {
             std::tie(param.root, param.other) = root_from_raw(le32(e, 0));
             param.table_offset_dwords = le32(e, 4);
             param.sgprs = le32(e, 8);
-            param.base_register = le32(e, 12);
             param.user_data = e[16];
             param.slot = e[17];
             program.layout.push_back(param);
@@ -373,7 +370,7 @@ std::vector<NativeProgram> programs(Bytes fssm) {
     return out;
 }
 
-// ---- the tile list allocation (VICIOUS_TILE_ALLOC; native.h,
+// ---- the tile list allocation (native.h,
 // allocate_tiles_per_lane)
 
 constexpr uint32_t S_NOP = 0xBF80'0000;
@@ -575,7 +572,7 @@ bool allocate_tiles_per_lane(HwStage stage, bool wave64, std::vector<uint8_t>& c
 std::vector<uint8_t> NativeProgram::patched_code() const {
     std::vector<uint8_t> out = code;
     emit::by_hash::replace_code(out);
-    if (emit::tile_alloc_on() && emit::host_uses_wave32()) allocate_tiles_per_lane(stage, wave64, out);
+    if (emit::host_uses_wave32()) allocate_tiles_per_lane(stage, wave64, out);
     for (const auto& [at, word] : effect_words)
         for (size_t b = 0; b < 4; ++b) out.at(at + b) = uint8_t(word >> (8 * b));
     if (const auto* ps = std::get_if<PsIo>(&io)) {

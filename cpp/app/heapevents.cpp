@@ -7,17 +7,19 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "app/place.h"
 #include "app/title.h"
 #include "bridge/game.h"
 #include "bridge/gpu.h"
@@ -25,6 +27,7 @@
 #include "bridge/gpumirror.h"
 #include "bridge/gpupresent.h"
 #include "bridge/loader.h"
+#include "core/smalllock.h"
 #include "hle/common.h"
 
 namespace vicious::app::heap_events {
@@ -52,13 +55,28 @@ enum Event : uint8_t {
 bool on() { return vicious_gpu_heapfeed_on() != 0; }
 void written(size_t address, size_t len, Event event) { vicious_gpu_heapfeed_written(address, len, event); }
 
+// Ranges of one event, told together at the end of a walk: the feed writes
+// them on several threads while this one goes on.
+// (The lists keep their room for the thread's next batch; one batch at a
+// time uses them.)
+struct Ranges {
+    explicit Ranges(std::vector<size_t>& room) : at(room) { at.clear(); }
+    std::vector<size_t>& at;  // address and bytes, by turns
+    void add(size_t address, size_t len) {
+        at.push_back(address);
+        at.push_back(len);
+    }
+    void tell(Event event) const {
+        if (!at.empty()) vicious_gpu_heapfeed_written_many(at.data(), at.size() / 2, event);
+    }
+};
+
 // The build's table and the image's base, set before the first detour is
 // placed.
 const Table* TABLE = nullptr;
 size_t IMAGE = 0;
-std::atomic<bool> TABLE_SET{false};
 
-const Table* table() { return TABLE_SET.load(std::memory_order_acquire) ? TABLE : nullptr; }
+const Table* table() { return TABLE; }
 
 // The functions as they were, one per hook, by the indices below.
 std::atomic<uintptr_t> ORIGINALS[18];
@@ -114,7 +132,9 @@ T global(size_t address) {
 // bind ended while a setter of material instances ran on another thread, and
 // of those how often the setter was of the bound material, so that the bind
 // waited for it (setters_done).
+#ifdef VICIOUS_DIAGNOSTICS
 std::atomic<uint64_t> SEEN[8];
+#endif
 constexpr size_t WALK_STOPPED = 0;
 constexpr size_t OUTSIDE = 1;
 constexpr size_t STALE_MARK = 2;
@@ -124,11 +144,17 @@ constexpr size_t ASYNC_KICK_ALLOCATED = 5;
 constexpr size_t BIND_WHILE_SETTING = 6;
 constexpr size_t BIND_WAITED = 7;
 
-void seen(size_t what, uint64_t n) { SEEN[what].fetch_add(n, std::memory_order_relaxed); }
+void seen([[maybe_unused]] size_t what, [[maybe_unused]] uint64_t n) {
+#ifdef VICIOUS_DIAGNOSTICS
+    SEEN[what].fetch_add(n, std::memory_order_relaxed);
+#endif
+}
 
+#ifdef VICIOUS_DIAGNOSTICS
 // The flips between two lines of SEEN.
 constexpr uint64_t FLIPS_PER_LINE = 300;
 std::atomic<uint64_t> FLIPS{0};
+#endif
 
 // A walk's bound where the title gives none (the entries of a batch, and the
 // pages before the pool is known): a guard against a wrong offset on a title
@@ -140,15 +166,21 @@ constexpr size_t WALK_GUARD = size_t(1) << 16;
 struct Pool {
     size_t base = 0;
     size_t page = 0;
+    uint32_t shift = 0;
     std::unique_ptr<std::atomic<size_t>[]> marks;
     size_t count = 0;
 
     // The mark of the page at `memory`, if it is a page of the pool.
     std::atomic<size_t>* mark(size_t memory) const {
         const size_t offset = memory - base;
-        if (offset % page != 0) return nullptr;
-        const size_t i = offset / page;
+        // (A page is a power of two; `shift` is its bits.)
+        if ((offset & (page - 1)) != 0) return nullptr;
+        const size_t i = offset >> shift;
         return i < count ? &marks[i] : nullptr;
+    }
+    // No page has a mark: each next one goes up whole.
+    void forget() const {
+        for (size_t i = 0; i < count; i++) marks[i].store(0, std::memory_order_relaxed);
     }
 };
 
@@ -192,13 +224,14 @@ const Pool* pool(const Table& t, size_t image) {
     const size_t base = global<uint64_t>(image + tp.pool_base);
     const size_t page = global<uint32_t>(image + tp.page_size);
     const size_t count = global<uint32_t>(image + tp.page_count);
-    if (base == 0 || page == 0 || count == 0) return nullptr;
+    if (base == 0 || count == 0 || !std::has_single_bit(page)) return nullptr;
     std::lock_guard l(POOL_LOCK);
     if (const Pool* p = POOL.load(std::memory_order_acquire)) return p;
     // Kept for the process.
     Pool* p = new Pool();
     p->base = base;
     p->page = page;
+    p->shift = uint32_t(std::countr_zero(page));
     p->count = count;
     p->marks = std::make_unique<std::atomic<size_t>[]>(count);
     for (size_t i = 0; i < count; i++) p->marks[i].store(0, std::memory_order_relaxed);
@@ -206,6 +239,7 @@ const Pool* pool(const Table& t, size_t image) {
     return p;
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
 // The line of what the detours saw (SEEN).
 void print_seen() {
     const auto n = [](size_t i) { return std::to_string(SEEN[i].load(std::memory_order_relaxed)); };
@@ -218,14 +252,18 @@ void print_seen() {
                  "; material binds ended while a material setter ran " + n(BIND_WHILE_SETTING) +
                  ", waiting for a setter of the bound material " + n(BIND_WAITED));
 }
+#endif
 
 // In place of `xmem_cache_writeback_range(address, len)`: the range is
 // final; a range from the current base of a heap the job writes back is the
 // job's (no other writer starts there), and its end is that heap's mark.
-// Then the function.
+// The function itself writes the processor's caches back line by line, for a
+// card that reads past them. Here the card's bytes are copies the processor
+// makes, or are read through its caches: nothing is written back, and what
+// the function returns is the last byte's address, as its own first
+// instruction has it.
 uint64_t written_back(size_t address, size_t len) {
-    const auto f = original<uint64_t (*)(size_t, size_t)>(WRITEBACK);
-    if (!on()) return f(address, len);
+    if (!on()) return original<uint64_t (*)(size_t, size_t)>(WRITEBACK)(address, len);
     if (const Table* t = table()) {
         if (len > 0) written(address, len, WRITE_BACK);
         const auto& g = t->frame_heaps;
@@ -235,13 +273,13 @@ uint64_t written_back(size_t address, size_t len) {
             if (base != 0 && base == address) job_wrote(i, base, address + len);
         }
     }
-    return f(address, len);
+    return address + len - 1;
 }
 
-// The names of the frame heaps' buffers, by heap and buffer slot, for the
-// check's report.
-constexpr std::string_view FRAME_HEAP_BUFFERS[6][3] = {
-    {"frame heap 0, buffer 0", "frame heap 0, buffer 1", "frame heap 0, buffer 2"},
+#ifdef VICIOUS_DIAGNOSTICS
+// The names of the buffers of frame heaps 1 to 5, by heap and buffer slot,
+// for the check's report.
+constexpr std::string_view FRAME_HEAP_BUFFERS[5][3] = {
     {"frame heap 1, buffer 0", "frame heap 1, buffer 1", "frame heap 1, buffer 2"},
     {"frame heap 2, buffer 0", "frame heap 2, buffer 1", "frame heap 2, buffer 2"},
     {"frame heap 3, buffer 0", "frame heap 3, buffer 1", "frame heap 3, buffer 2"},
@@ -253,6 +291,7 @@ constexpr std::string_view GPUPOOL_NAME = "the gpupool region";
 vicious_gpu_heapfeed_region region(std::string_view name, size_t from, size_t to) {
     return {reinterpret_cast<const uint8_t*>(name.data()), name.size(), from, to};
 }
+#endif
 
 // `t` is the table of the image at `image`, whose frame heaps and pool are
 // laid out.
@@ -268,7 +307,8 @@ void flip_ranges(const Table& t, size_t image) {
         const size_t end = base + size_t(uint32_t(state));
         if (base != 0 && end > start) written(start, end - start, FLIP_EVENT);
     }
-    std::vector<size_t> cards;
+    static std::vector<size_t> cards;  // the flip has one thread
+    cards.clear();
     for (const size_t heap : f.cards) {
         // A u32 per heap each and the heap's buffer slots.
         const size_t count = std::min<size_t>(global<uint32_t>(image + f.counts + 4 * heap), f.buffer_slots);
@@ -282,6 +322,7 @@ void flip_ranges(const Table& t, size_t image) {
         }
     }
     vicious_gpu_heapfeed_cards_own(cards.data(), cards.size() / 2);
+#ifdef VICIOUS_DIAGNOSTICS
     // The heap's parts by name, for the check's report: every buffer of frame
     // heaps 1 to 5 and the gpupool region.
     std::vector<vicious_gpu_heapfeed_region> parts;
@@ -291,7 +332,7 @@ void flip_ranges(const Table& t, size_t image) {
         const size_t size = global<uint32_t>(image + f.sizes + 4 * heap);
         for (size_t slot = 0; slot < std::min<size_t>(count, 3); slot++) {
             const size_t buffer = global<uint64_t>(image + f.buffers + f.buffer_stride * heap + 8 * slot);
-            if (buffer != 0 && size != 0) parts.push_back(region(FRAME_HEAP_BUFFERS[heap][slot], buffer, buffer + size));
+            if (buffer != 0 && size != 0) parts.push_back(region(FRAME_HEAP_BUFFERS[heap - 1][slot], buffer, buffer + size));
         }
     }
     // The gpupool region's address and size.
@@ -299,11 +340,14 @@ void flip_ranges(const Table& t, size_t image) {
     const size_t bytes = global<uint64_t>(image + f.gpupool_size);
     if (gpupool != 0 && bytes != 0) parts.push_back(region(GPUPOOL_NAME, gpupool, gpupool + bytes));
     vicious_gpu_heapfeed_regions(parts.data(), parts.size());
+#endif
     const auto& tp = t.transient;
     const size_t transient = global<uint64_t>(image + tp.pool_base);
     const size_t transient_bytes = global<uint64_t>(image + tp.pool_size);
     vicious_gpu_heapfeed_transient_pool(transient, transient + transient_bytes);
+#ifdef VICIOUS_DIAGNOSTICS
     vicious_gpu_heapfeed_flipped();
+#endif
 }
 
 // In place of `frameheap_flip()`: before the function, the bottom-up ranges
@@ -314,16 +358,16 @@ uint64_t flipping() {
     const auto f = original<uint64_t (*)()>(FLIP);
     // The tick's frame is built: its number goes to the render thread.
     vicious_gpu_reflex_frame_built();
-    // The view finish guard's frame count and 5 s line (nothing when off).
-    view_guard::flipped();
     if (!on()) return f();
     if (const Table* t = table()) {
         // The table's globals of this image; the flip runs on the update
         // thread with the render thread idle, so each heap's base and cursors
         // are those of the ending frame.
         flip_ranges(*t, IMAGE);
+#ifdef VICIOUS_DIAGNOSTICS
         const uint64_t flips = FLIPS.fetch_add(1, std::memory_order_relaxed) + 1;
         if (flips % FLIPS_PER_LINE == 0) print_seen();
+#endif
     }
     return f();
 }
@@ -350,6 +394,8 @@ void walk_pages(const Table& t, size_t image, size_t batch, size_t head_at, size
         entries++;
         if (entries > WALK_GUARD) {
             seen(WALK_STOPPED, 1);
+            // (the pages not reached keep marks of what they held)
+            if (p) p->forget();
             return;
         }
         size_t record = load<uint64_t>(entry + head_at);
@@ -357,6 +403,7 @@ void walk_pages(const Table& t, size_t image, size_t batch, size_t head_at, size
             pages++;
             if (pages > most) {
                 seen(WALK_STOPPED, 1);
+                if (p) p->forget();
                 return;
             }
             each(p, size_t(load<uint64_t>(record + tp.page_memory_at)), page);
@@ -373,8 +420,8 @@ void walk_freed(const Table& t, size_t image, size_t batch, F each) {
     walk_pages(t, image, batch, t.transient.entry_freed_at, t.transient.page_next_at, each);
 }
 
-// One released page at `memory`, `page` bytes.
-void release_page(const Pool* p, size_t memory, size_t page) {
+// One released page at `memory`, `page` bytes: its range goes to `into`.
+void release_page(const Pool* p, size_t memory, size_t page, Ranges& into) {
     if (memory == 0) {
         seen(OUTSIDE, 1);
         return;
@@ -393,13 +440,19 @@ void release_page(const Pool* p, size_t memory, size_t page) {
             seen(STALE_MARK, 1);
         }
     }
-    if (top > memory) written(memory, top - memory, TRANSIENT_RELEASE);
+    if (top > memory) into.add(memory, top - memory);
 }
 
 // The pages on the freed chains of a batch's entries are final: each goes up
 // whole, or below its mark if it was kicked (the bytes above went up at the
 // kicks), and its mark is forgotten.
-void release_freed(const Table& t, size_t image, size_t batch) { walk_freed(t, image, batch, release_page); }
+void release_freed(const Table& t, size_t image, size_t batch) {
+    static thread_local std::vector<size_t> room;
+    Ranges released(room);
+    walk_freed(t, image, batch,
+               [&](const Pool* p, size_t memory, size_t page) { release_page(p, memory, page, released); });
+    released.tell(TRANSIENT_RELEASE);
+}
 
 // What a keep-enqueue's context holds at its nested enqueue: its kept page's
 // memory (0: none), and the page it kept at its keep-enqueue before with the
@@ -412,8 +465,13 @@ struct Held {
 // Per context (its page state's address): the page it kept at its last
 // keep-enqueue of the graphics queue and its cursor there, which is that
 // page's mark until the page is released.
-std::mutex LAST_KEPT_LOCK;
-std::map<size_t, std::pair<size_t, size_t>>& LAST_KEPT = *new std::map<size_t, std::pair<size_t, size_t>>();
+// (In parts by the context's address, each with a lock of its own: every
+// recording thread asks at each of its keep-enqueues.)
+struct alignas(64) LastKept {
+    core::SmallLock lock;
+    std::unordered_map<size_t, std::pair<size_t, size_t>> pages;
+};
+LastKept* const LAST_KEPT = new LastKept[16];
 
 // The pages a batch of the graphics queue names, at its enqueue. Its freed
 // pages are final (release_freed). So are the pages its context retired and
@@ -437,15 +495,21 @@ std::map<size_t, std::pair<size_t, size_t>>& LAST_KEPT = *new std::map<size_t, s
 // bytes no list of this lifetime reads. Its release later sends it again.
 void enqueue_pages(const Table& t, size_t image, size_t batch, const Held& held) {
     const auto& tp = t.transient;
-    std::vector<size_t> freed;
+    static thread_local std::vector<size_t> freed, room;
+    freed.clear();
+    Ranges released(room);
     walk_freed(t, image, batch, [&](const Pool* p, size_t memory, size_t page) {
         freed.push_back(memory);
-        release_page(p, memory, page);
+        release_page(p, memory, page, released);
     });
+    released.tell(TRANSIENT_RELEASE);
+    std::sort(freed.begin(), freed.end());
+    Ranges retired(room);
     walk_pages(t, image, batch, tp.entry_taken_at, tp.page_next_taken_at, [&](const Pool*, size_t memory, size_t page) {
-        if (memory != 0 && memory != held.kept && std::find(freed.begin(), freed.end(), memory) == freed.end())
-            written(memory, page, TRANSIENT_RETIRED);
+        if (memory != 0 && memory != held.kept && !std::binary_search(freed.begin(), freed.end(), memory))
+            retired.add(memory, page);
     });
+    retired.tell(TRANSIENT_RETIRED);
     // The page kept at the keep-enqueue before, left since and not released
     // with this batch (its mark is still that cursor).
     if (held.left) {
@@ -551,13 +615,14 @@ Held kept_at_enqueue(const Table& t, size_t image, const Keeping& keeping) {
     const std::optional<PageState> now = kept(t, image, keeping.cmdbuf);
     std::optional<std::pair<size_t, size_t>> before;
     {
-        std::lock_guard l(LAST_KEPT_LOCK);
+        LastKept& kept_here = LAST_KEPT[keeping.cmdbuf * 0x9E37'79B9'7F4A'7C15ull >> 60];
+        std::lock_guard l(kept_here.lock);
         if (!now) {
-            LAST_KEPT.erase(keeping.cmdbuf);
+            kept_here.pages.erase(keeping.cmdbuf);
             return Held{};
         }
-        if (auto e = LAST_KEPT.find(keeping.cmdbuf); e != LAST_KEPT.end()) before = e->second;
-        LAST_KEPT[keeping.cmdbuf] = {now->memory, now->cursor};
+        const auto [e, first] = kept_here.pages.try_emplace(keeping.cmdbuf, now->memory, now->cursor);
+        if (!first) before = std::exchange(e->second, {now->memory, now->cursor});
     }
     if (now->record == keeping.entry.record) {
         const size_t expected = trimmed(t, keeping.entry);
@@ -1102,8 +1167,7 @@ uint64_t view_finished(size_t vis) {
 }  // namespace
 
 void heap_events(std::string_view blake3_hex, size_t base) {
-    // The view finish guard (VICIOUS_VIEW_FINISH_GUARD=report|1; unset:
-    // nothing placed), whatever the heap events' table says. The image is
+    // The view finish guard, whatever the heap events' table says. The image is
     // mapped at `base` and no title code runs yet.
     view_guard::install(blake3_hex, base);
     const vicious_game_hooks_hooks* h = hooks_for(blake3_hex);
@@ -1111,92 +1175,52 @@ void heap_events(std::string_view blake3_hex, size_t base) {
         hle::log(Level::Warn, TARGET, "hook: none for this build (heap events); the graphics heap is not fed");
         return;
     }
-    if (!TABLE_SET.load(std::memory_order_acquire)) {
-        TABLE = &h->heap_events.value;
-        IMAGE = base;
-        TABLE_SET.store(true, std::memory_order_release);
-    }
+    TABLE = &h->heap_events.value;
+    IMAGE = base;
     const Table& e = *TABLE;
     struct Detour {
         const char* name;
         const vicious_game_hooks_function* f;
-        uintptr_t hook;
+        place::Hook hook;
         size_t row;
     };
     // The enqueues and the discard first, which take what the kicks note and
     // mark; the flip before the write-back, whose marks it takes. Until the
     // feed is told the hooks are in, each placed hook only calls the
     // function.
-    const Detour detours[17] = {
-        {"frame_gpuqueue_enqueue_lists", &e.enqueue_lists, reinterpret_cast<uintptr_t>(&enqueueing_lists), ENQUEUE_LISTS},
-        {"frame_gpuqueue_enqueue_batch", &e.enqueue_batch, reinterpret_cast<uintptr_t>(&enqueueing_batch), ENQUEUE_BATCH},
-        {"frame_gpuqueue_discard_batch_items_q", &e.discard_batch, reinterpret_cast<uintptr_t>(&discarding),
-         DISCARD_BATCH},
-        {"gctx_kick_q", &e.kick, reinterpret_cast<uintptr_t>(&kicking), KICK},
-        {"gctx_end_phase_submit", &e.end_phase_submit, reinterpret_cast<uintptr_t>(&phase_submitting),
-         END_PHASE_SUBMIT},
-        {"cctx_kick_async_q", &e.kick_async, reinterpret_cast<uintptr_t>(&kicking_async), KICK_ASYNC},
-        {"frameheap_flip", &e.flip, reinterpret_cast<uintptr_t>(&flipping), FLIP},
-        {"xmem_cache_writeback_range", &e.writeback, reinterpret_cast<uintptr_t>(&written_back), WRITEBACK},
-        {"gbuf_material_cb_instances_create_q", &e.material_create, reinterpret_cast<uintptr_t>(&material_created),
-         MATERIAL_CREATE},
-        {"gbuf_material_set_cb_param_q", &e.material_set_param, reinterpret_cast<uintptr_t>(&material_param_set),
-         MATERIAL_SET_PARAM},
-        {"gbuf_material_copy_param_q", &e.material_copy_param, reinterpret_cast<uintptr_t>(&material_param_copied),
-         MATERIAL_COPY_PARAM},
-        {"gbuf_material_set_texture_index_q", &e.material_set_texture,
-         reinterpret_cast<uintptr_t>(&material_texture_set), MATERIAL_SET_TEXTURE},
-        {"gbuf_material_rebuild_texture_indices_q", &e.material_rebuild_textures,
-         reinterpret_cast<uintptr_t>(&material_textures_rebuilt), MATERIAL_REBUILD_TEXTURES},
-        {"gbuf_material_bind_instances_q", &e.material_bind, reinterpret_cast<uintptr_t>(&material_binding),
-         MATERIAL_BIND},
-        {"gpupool_record48_rebuild_q", &e.record_rebuild, reinterpret_cast<uintptr_t>(&record_rebuilt), RECORD_REBUILD},
-        {"drawpacket_build", &e.drawpacket_build, reinterpret_cast<uintptr_t>(&drawpacket_built), DRAWPACKET_BUILD},
-        {"frameheap_view_finish_fill_items", &e.view_finish, reinterpret_cast<uintptr_t>(&view_finished), VIEW_FINISH},
+    const Detour detours[] = {
+        {"frame_gpuqueue_enqueue_lists", &e.enqueue_lists, &enqueueing_lists, ENQUEUE_LISTS},
+        {"frame_gpuqueue_enqueue_batch", &e.enqueue_batch, &enqueueing_batch, ENQUEUE_BATCH},
+        {"frame_gpuqueue_discard_batch_items_q", &e.discard_batch, &discarding, DISCARD_BATCH},
+        {"gctx_kick_q", &e.kick, &kicking, KICK},
+        {"gctx_end_phase_submit", &e.end_phase_submit, &phase_submitting, END_PHASE_SUBMIT},
+        {"cctx_kick_async_q", &e.kick_async, &kicking_async, KICK_ASYNC},
+        {"frameheap_flip", &e.flip, &flipping, FLIP},
+        {"xmem_cache_writeback_range", &e.writeback, &written_back, WRITEBACK},
+        {"gbuf_material_cb_instances_create_q", &e.material_create, &material_created, MATERIAL_CREATE},
+        {"gbuf_material_set_cb_param_q", &e.material_set_param, &material_param_set, MATERIAL_SET_PARAM},
+        {"gbuf_material_copy_param_q", &e.material_copy_param, &material_param_copied, MATERIAL_COPY_PARAM},
+        {"gbuf_material_set_texture_index_q", &e.material_set_texture, &material_texture_set, MATERIAL_SET_TEXTURE},
+        {"gbuf_material_rebuild_texture_indices_q", &e.material_rebuild_textures, &material_textures_rebuilt, MATERIAL_REBUILD_TEXTURES},
+        {"gbuf_material_bind_instances_q", &e.material_bind, &material_binding, MATERIAL_BIND},
+        {"gpupool_record48_rebuild_q", &e.record_rebuild, &record_rebuilt, RECORD_REBUILD},
+        {"drawpacket_build", &e.drawpacket_build, &drawpacket_built, DRAWPACKET_BUILD},
+        {"frameheap_view_finish_fill_items", &e.view_finish, &view_finished, VIEW_FINISH},
     };
-    for (const Detour& d : detours) {
-        // The table is for this exact image (its hash), mapped at `base`, and
-        // no title code runs yet.
-        uintptr_t value = 0;
-        if (const int32_t code = vicious_loader_detour(base + d.f->rva, d.f->entry.ptr, d.f->entry.len,
-                                                       d.f->rip_relative.ptr, d.f->rip_relative.len, d.hook,
-                                                       reinterpret_cast<uintptr_t*>(&ORIGINALS[d.row]), &value);
-            code != 0) {
-            hle::log(Level::Warn, TARGET,
-                     std::string("hook: ") + d.name + " at title+" + hex(d.f->rva) + " not placed: " +
-                         hle::detour_error_text(code, value) +
-                         "; the hooks after it are not placed and the graphics heap is not fed (heap events)");
+    for (const Detour& d : detours)
+        if (!place::hooked(TARGET, base, d.name, *d.f, d.hook, ORIGINALS[d.row], "heap events",
+                           "the hooks after it are not placed and the graphics heap is not fed (heap events)"))
             return;
-        }
-        hle::log(Level::Debug, TARGET, std::string("hook: ") + d.name + " at title+" + hex(d.f->rva) + " (heap events)");
-    }
 #ifdef VICIOUS_DIAGNOSTICS
     // Diagnostics: the hit records' builder, for the slots their material
     // tables name (vicious_gpu tableslots). Nothing rests on it.
-    {
-        const vicious_game_hooks_function& f = e.hit_record;
-        // As above.
-        uintptr_t value = 0;
-        if (const int32_t code = vicious_loader_detour(base + f.rva, f.entry.ptr, f.entry.len, f.rip_relative.ptr,
-                                                       f.rip_relative.len, reinterpret_cast<uintptr_t>(&hit_record_built),
-                                                       reinterpret_cast<uintptr_t*>(&ORIGINALS[HIT_RECORD]), &value);
-            code != 0)
-            hle::log(Level::Debug, TARGET,
-                     "hook: the hit records' builder at title+" + hex(f.rva) + " not placed: " +
-                         hle::detour_error_text(code, value));
-        else
-            hle::log(Level::Debug, TARGET,
-                     "hook: the hit records' builder at title+" + hex(f.rva) + " (material tables' slots)");
-    }
+    place::hooked(TARGET, base, "the hit records' builder", e.hit_record, &hit_record_built, ORIGINALS[HIT_RECORD],
+                  "material tables' slots", {}, Level::Debug);
 #endif
     vicious_gpu_heapfeed_hooked();
     hle::log(Level::Debug, TARGET,
-             "hook: heap events: all 17 hooks in; the title's statements that a range of the graphics heap is written "
+             "hook: heap events: all of its hooks in; the title's statements that a range of the graphics heap is written "
              "are heard");
 }
 
 }  // namespace vicious::app::heap_events
-
-extern "C" void vicious_app_heap_events(const char* blake3_hex, size_t hex_len, size_t base) {
-    vicious::app::heap_events::heap_events(std::string_view(blake3_hex, hex_len), base);
-}

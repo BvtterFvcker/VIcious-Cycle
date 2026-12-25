@@ -1,11 +1,12 @@
 // Panels of text the layer draws over the frame it presents: the performance
-// panel (perf.cpp) in the top left corner, and a panel in the middle of the
-// top, each shown and hidden on its own. Drawn on the host side, at the output size, after the
+// panel (perf.cpp) in the top left corner, a panel in the middle of the top
+// and the achievement box (earned.cpp) in the bottom right corner, each shown
+// and hidden on its own. Drawn on the host side, at the output size, after the
 // title's frame is copied into the swap chain's buffer.
 //
-// A panel is opaque. It is drawn into pixels on the processor once per
-// change of its content, into an upload buffer of its own, and each present
-// while it shows copies that buffer into the back buffer
+// A panel is opaque. It is drawn into pixels by a thread of the overlay's own
+// once per change of its content, into an upload buffer of its own, and each
+// present while it shows copies the buffer drawn last into the back buffer
 // (CopyTextureRegion), on either path a picture reaches the swap chain by
 // (the host's present, and frame generation's own presents). With none
 // shown, the present reads one flag and nothing else is done; nothing runs
@@ -14,6 +15,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -112,11 +114,46 @@ void hide_top();
 // Whether a panel is to be drawn.
 bool shown();
 
+// A panel drawn: `width` x `height` pixels, RGB, rows top to bottom.
+struct Picture {
+    uint32_t width = 0, height = 0;
+    std::vector<Rgb> pixels;
+};
+// `panel` drawn as the corner's is, for a monitor of `dpi`.
+Picture draw_panel(const Panel& panel, uint32_t dpi);
+
+// Draws a picture at `scale` pixels for one of a 96 DPI monitor's (none
+// where it cannot).
+using Paint = std::function<Picture(float scale)>;
+// Shows `paint`'s picture once in the bottom right corner, in place of the
+// one shown there: it slides up from the edge, stays a few seconds and slides
+// down again; it is drawn on the overlay's thread, again if the output
+// changes. `low_over`: it has gone (hide_low, then the next).
+void show_low(Paint paint);
+void hide_low();
+bool low_over();
+
+// ---- panelwindow.cpp ----
+
+// Whether the performance panel shows in a window of its own, not in the
+// corner of the picture (VICIOUS_PERF_WINDOW=1).
+bool panel_window_on();
+// Shows `panel` there, in place of the one shown (false: there is no window,
+// as it could not be made); hides it.
+bool show_in_window(Panel panel);
+void hide_window();
+
 // ---- buildnote.cpp ----
 
 // The note at the top while shaders or pipelines are built during play,
 // shown or hidden as the counts stand; called at each of the title's frames.
 void build_note();
+
+// ---- earned.cpp ----
+
+// The achievement box: the next one waiting is shown once the one before has
+// gone; called at each of the title's frames.
+void earned_box();
 
 // ---- font.cpp ----
 

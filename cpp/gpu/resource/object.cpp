@@ -99,6 +99,9 @@ using PrivateKey = std::pair<uintptr_t, std::array<uint8_t, 16>>;
 /// (Made once and never destroyed: objects are still let go while the program ends.)
 std::mutex& object_private_lock = *new std::mutex;
 std::map<PrivateKey, std::vector<uint8_t>>& OBJECT_PRIVATE = *new std::map<PrivateKey, std::vector<uint8_t>>;
+// Whether any object ever had private data: every object that goes asks this
+// before the lock.
+std::atomic<bool> object_private_any{false};
 
 PrivateKey private_key_of(const void* self, const uint8_t* id) {
     PrivateKey k{reinterpret_cast<uintptr_t>(self), {}};
@@ -223,6 +226,7 @@ HRESULT object_hand_out(size_t kind, const void* object, const uint8_t* iid, con
 }
 
 void object_forget(const void* self) {
+    if (!object_private_any.load(std::memory_order_acquire)) return;
     std::lock_guard g(object_private_lock);
     PrivateKey from{reinterpret_cast<uintptr_t>(self), {}};
     auto end = reinterpret_cast<uintptr_t>(self) == UINTPTR_MAX
@@ -250,6 +254,7 @@ HRESULT object_get_private_data(const Object* self, const uint8_t* id, uint32_t*
 
 HRESULT object_set_private_data(const Object* self, const uint8_t* id, uint32_t size, const uint8_t* data) {
     if (!id) return E_INVALIDARG;
+    if (data) object_private_any.store(true, std::memory_order_release);
     std::lock_guard g(object_private_lock);
     if (!data)
         OBJECT_PRIVATE.erase(private_key_of(self, id));
@@ -357,13 +362,5 @@ vicious_gpu_hresult vicious_gpu_object_parent_device(const void* self, const uin
 }
 
 vicious_gpu_hresult vicious_gpu_object_ignore(void) { return object_ignore(); }
-
-// The slots of `kind` at `slot` that no module fills (`object` `missing`):
-// the caller is three frames up from the report (the report, this, the
-// slot).
-__declspec(noinline) vicious_gpu_hresult vicious_gpu_object_missing(size_t kind, size_t slot) {
-    report_missing_slot(kind, slot, 3);
-    return E_NOTIMPL;
-}
 
 }  // extern "C"

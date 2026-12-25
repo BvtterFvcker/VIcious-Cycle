@@ -11,16 +11,27 @@
 // console's display lays them over each other.
 //
 // Here the window's back buffer is the screen: every plane is drawn over
-// all of it, stretched if it is of another size, in the order the title
-// gives them, the first as it is and each later one blended over what is
-// there by its alpha. The blend takes the plane's colours as already
-// weighted by its alpha (one, one minus alpha): that is what blending
-// interface elements into a cleared target leaves in it.
+// the picture's place in it (all of it, or, in a window of another shape
+// than the picture's, the largest rectangle of the picture's shape),
+// stretched if it is of another size, in the order the title gives them,
+// the first as it is and each later one blended over what is there by its
+// alpha. The blend takes the plane's colours as already weighted by its
+// alpha (one, one minus alpha): that is what blending interface elements
+// into a cleared target leaves in it.
 //
 // Not read in the title: the blend its own one-plane path uses for the
 // same picture. Under an HDR output mode `frame_end` gives the interface
 // first: the present puts the picture first (hostshow.cpp), and an 8-bit
 // plane drawn over an HDR10 picture is turned from SDR into PQ (`pq_of`).
+//
+// The colour look (the colour_look setting, off by default): with a look on
+// and an SDR picture, the present draws the first plane here instead of
+// copying it, and that draw lays the look over its colours (`graded`, one
+// pass that was a copy; colour and contrast only, nothing moved, the alpha
+// kept). Later planes (the interface of its own size, where the title gives
+// one) are drawn over it without the look. On an HDR10 picture no look is
+// laid (said once): its PQ values are not the SDR values the looks are made
+// for.
 #include "bridge/gpupresent.h"
 #include "gpu/resource/resource.h"
 
@@ -52,6 +63,33 @@ Corner corner(uint i : SV_VertexID) {
 }
 float4 texel(Corner c) : SV_Target {
     return plane.Sample(stretch, c.uv);
+}
+// The colour look LOOK on an SDR colour (as the target holds it): 1 vivid
+// (more saturation and contrast), 2 warm, 3 cool, 4 film (softer saturation,
+// a gentle S curve, cool shadows and warm highlights, black and white held
+// in a little), 5 black and white. Luminance by BT.709's weights.
+float3 graded(float3 c) {
+    float y = dot(c, float3(0.2126, 0.7152, 0.0722));
+#if LOOK == 1
+    c = lerp(y.xxx, c, 1.25);
+    c = (c - 0.5) * 1.08 + 0.5;
+#elif LOOK == 2
+    c = c * float3(1.06, 1.0, 0.92);
+    c = lerp(y.xxx, c, 1.05);
+#elif LOOK == 3
+    c = c * float3(0.94, 1.0, 1.07);
+#elif LOOK == 4
+    c = lerp(y.xxx, saturate(c), 0.85);
+    c = saturate(c);
+    c = c * c * (3.0 - 2.0 * c) * 0.35 + c * 0.65;
+    c = c * lerp(float3(0.97, 1.0, 1.03), float3(1.03, 1.0, 0.96), saturate(y));
+    c = c * 0.96 + 0.02;
+#elif LOOK == 5
+    float m = saturate(y);
+    m = m * m * (3.0 - 2.0 * m) * 0.3 + m * 0.7;
+    c = m.xxx;
+#endif
+    return saturate(c);
 }
 // A plane larger than the target: each target pixel is the average of the
 // plane's texels under its footprint, each weighted by how much of it is
@@ -100,25 +138,41 @@ float4 texel_pq(Corner c) : SV_Target {
 float4 area_pq(Corner c) : SV_Target {
     return pq_of(area(c));
 }
+float4 texel_look(Corner c) : SV_Target {
+    float4 t = texel(c);
+    return float4(graded(t.rgb), t.a);
+}
+float4 area_look(Corner c) : SV_Target {
+    float4 t = area(c);
+    return float4(graded(t.rgb), t.a);
+}
 )hlsl";
 
 /// Views of planes, in a heap of ours used as a ring: a view lasts until
 /// its list has run, and a present records one for each plane it draws.
-constexpr uint32_t PLANE_VIEWS = 64;
+constexpr uint32_t PLANE_VIEWS = 4096;
 
 /// What [`planes_record`] says a view it wrote is, to the descriptor
 /// watch (`shows`).
 constexpr std::string_view PLANE_VIEW_BY = "as a pass's view of a plane";
 
 /// One of the planes' pipelines: by target format, blending, area filter
-/// (else the stretch) and SDR turned into PQ; null: the host refused.
+/// (else the stretch), SDR turned into PQ and the colour look (0 none);
+/// null: the host refused.
 struct PlanePipeline {
     DXGI_FORMAT format;
     bool blend;
     bool area;
     bool pq;
+    int32_t look;
     ID3D12PipelineState* pipeline;
 };
+
+/// The colour look asked for (0 none), and whether one was refused on an
+/// HDR10 picture already (said once).
+std::atomic<int32_t> LOOK{0};
+std::atomic<bool> LOOK_HDR_SAID{false};
+constexpr int32_t LOOKS = 5;
 
 /// What the planes are drawn with: the heap of their views, the root
 /// signature, and a pipeline for each back buffer format, blending or not.
@@ -133,9 +187,10 @@ struct PlanePass {
     std::mutex lock;
     std::vector<PlanePipeline> made;
 
-    ID3D12PipelineState* pipeline(ID3D12Device* device, DXGI_FORMAT format, bool blend, bool area, bool pq);
-    bool make(ID3D12Device* device, DXGI_FORMAT format, bool blend, bool area, bool pq, ID3D12PipelineState** out,
-              HRESULT& error) const;
+    ID3D12PipelineState* pipeline(ID3D12Device* device, DXGI_FORMAT format, bool blend, bool area, bool pq,
+                                  int32_t look);
+    bool make(ID3D12Device* device, DXGI_FORMAT format, bool blend, bool area, bool pq, int32_t look,
+              ID3D12PipelineState** out, HRESULT& error) const;
 };
 
 /// White on an HDR10 target, in nits.
@@ -143,13 +198,14 @@ std::atomic<double> WHITE_NITS{203.0};
 
 /// One of our shaders of `SOURCE` compiled (`host::compile`, which
 /// says a refusal): its code, or the error's code.
-bool compile_plane_shader(const char* entry, const char* target, std::vector<uint8_t>& code, HRESULT& error) {
+bool compile_plane_shader(const char* entry, const char* target, std::vector<uint8_t>& code, HRESULT& error,
+                          int32_t look = 0) {
     int32_t e = 0;
     auto sink = [](void* ctx, const uint8_t* bytes, size_t len) {
         static_cast<std::vector<uint8_t>*>(ctx)->assign(bytes, bytes + len);
     };
-    const std::string source =
-        "#define WHITE " + std::to_string(WHITE_NITS.load(std::memory_order_relaxed)) + "\n" + std::string(SOURCE);
+    const std::string source = "#define WHITE " + std::to_string(WHITE_NITS.load(std::memory_order_relaxed)) +
+                               "\n#define LOOK " + std::to_string(look) + "\n" + std::string(SOURCE);
     if (vicious_gpu_planes_compile(source.data(), source.size(), entry, target, sink, &code,
                                         &e) != 0)
         return true;
@@ -236,7 +292,7 @@ PlanePass* plane_pass(ID3D12Device* device) {
         logf(Level::Warn, PLANES_TARGET,
              "present planes: nothing to draw them with, only the first is shown, if it has the window's size "
              "error={}",
-             planes_error_text(hr));
+             core::error_text(hr));
         return nullptr;
     }();
     return made;
@@ -245,28 +301,31 @@ PlanePass* plane_pass(ID3D12Device* device) {
 /// The pipeline that draws into a target of `format`, blending over it
 /// (`blend`) or not, with the area filter (`area`, for a plane larger
 /// than the target) or the stretch.
-ID3D12PipelineState* PlanePass::pipeline(ID3D12Device* device, DXGI_FORMAT format, bool blend, bool area, bool pq) {
+ID3D12PipelineState* PlanePass::pipeline(ID3D12Device* device, DXGI_FORMAT format, bool blend, bool area, bool pq,
+                                         int32_t look) {
     std::lock_guard g(lock);
     for (const PlanePipeline& m : made)
-        if (m.format == format && m.blend == blend && m.area == area && m.pq == pq) return m.pipeline;
+        if (m.format == format && m.blend == blend && m.area == area && m.pq == pq && m.look == look)
+            return m.pipeline;
     ID3D12PipelineState* state = nullptr;
     HRESULT error = S_OK;
-    if (!make(device, format, blend, area, pq, &state, error)) {
+    if (!make(device, format, blend, area, pq, look, &state, error)) {
         state = nullptr;
         logf(Level::Warn, PLANES_TARGET,
-             "present planes: no pipeline to draw one, it is not shown error={} format={} blend={} area={}",
-             planes_error_text(error), int32_t(format), blend, area);
+             "present planes: no pipeline to draw one, it is not shown error={} format={} blend={} area={} look={}",
+             core::error_text(error), int32_t(format), blend, area, look);
     }
-    made.push_back(PlanePipeline{format, blend, area, pq, state});
+    made.push_back(PlanePipeline{format, blend, area, pq, look, state});
     return state;
 }
 
-bool PlanePass::make(ID3D12Device* device, DXGI_FORMAT format, bool blend, bool area, bool pq,
+bool PlanePass::make(ID3D12Device* device, DXGI_FORMAT format, bool blend, bool area, bool pq, int32_t look,
                      ID3D12PipelineState** out, HRESULT& error) const {
     std::vector<uint8_t> vs, ps;
     if (!compile_plane_shader("corner", "vs_5_1", vs, error)) return false;
-    const char* entry = area ? (pq ? "area_pq" : "area") : (pq ? "texel_pq" : "texel");
-    if (!compile_plane_shader(entry, "ps_5_1", ps, error)) return false;
+    const char* entry = look != 0 ? (area ? "area_look" : "texel_look")
+                                  : area ? (pq ? "area_pq" : "area") : (pq ? "texel_pq" : "texel");
+    if (!compile_plane_shader(entry, "ps_5_1", ps, error, look)) return false;
     D3D12_BLEND_DESC blending{};
     D3D12_RENDER_TARGET_BLEND_DESC& t = blending.RenderTarget[0];
     t.BlendEnable = blend ? TRUE : FALSE;
@@ -298,46 +357,21 @@ bool PlanePass::make(ID3D12Device* device, DXGI_FORMAT format, bool blend, bool 
 
 }  // namespace
 
-std::string planes_error_text(HRESULT code) {
-    // As the host's own error text: the system's message for the code (a
-    // code with the NT bit from ntdll's), then the code.
-    DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
-    DWORD id = DWORD(code);
-    HMODULE module = nullptr;
-    if ((id & 0x10000000u) == 0x10000000u) {
-        id ^= 0x10000000u;
-        flags |= FORMAT_MESSAGE_FROM_HMODULE;
-        module = LoadLibraryExA("ntdll.dll", nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    }
-    wchar_t* buffer = nullptr;
-    DWORD size = FormatMessageW(flags, module, id, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
-    std::string message;
-    if (buffer && size > 0) {
-        while (size > 0 && (buffer[size - 1] == 32 || (buffer[size - 1] >= 9 && buffer[size - 1] <= 13))) size--;
-        int n = WideCharToMultiByte(CP_UTF8, 0, buffer, int(size), nullptr, 0, nullptr, nullptr);
-        if (n > 0) {
-            message.resize(size_t(n));
-            WideCharToMultiByte(CP_UTF8, 0, buffer, int(size), message.data(), n, nullptr, nullptr);
-        }
-    }
-    if (buffer) LocalFree(buffer);
-    std::string hex = std::format("0x{:08X}", uint32_t(code));
-    return message.empty() ? hex : std::format("{} ({})", message, hex);
-}
-
 bool planes_area(uint64_t plane_width, uint32_t plane_height, uint32_t width, uint32_t height) {
     return plane_width > uint64_t(width) || plane_height > height;
 }
 
-bool planes_record(const void* host, ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* back,
-                   uint32_t width, uint32_t height, DXGI_FORMAT format, ID3D12Resource* plane, DXGI_FORMAT viewed,
-                   bool blend) {
+namespace {
+
+/// `planes_record`, over the `width` x `height` pixels of `back` from
+/// (`left`, `top`) on.
+bool plane_draw(const void* host, ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* back,
+                uint32_t left, uint32_t top, uint32_t width, uint32_t height, DXGI_FORMAT format, ID3D12Resource* plane,
+                DXGI_FORMAT viewed, bool blend) {
     PlanePass* p = plane_pass(device);
     if (!p) return false;
-    // A plane larger than the target either way is scaled down with the
-    // area filter; any other with the stretch, as always (with the window's
-    // picture the size of the largest plane, as unless `VICIOUS_PRESENT_SIZE`
-    // is `output`, no plane is larger).
+    // A plane larger than its place either way is scaled down with the area
+    // filter; any other with the stretch.
     D3D12_RESOURCE_DESC of = plane->GetDesc();
     bool area = planes_area(of.Width, of.Height, width, height);
     // An 8-bit plane over an HDR10 picture: its SDR colours in PQ, read as
@@ -347,7 +381,19 @@ bool planes_record(const void* host, ID3D12Device* device, ID3D12GraphicsCommand
     const bool pq = blend && eight && format == DXGI_FORMAT_R10G10B10A2_UNORM && HDR10.load(std::memory_order_relaxed);
     if (pq && viewed == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) viewed = DXGI_FORMAT_R8G8B8A8_UNORM;
     if (pq && viewed == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) viewed = DXGI_FORMAT_B8G8R8A8_UNORM;
-    ID3D12PipelineState* pipeline = p->pipeline(device, format, blend, area, pq);
+    // The colour look on the picture (the first plane, drawn without
+    // blending), only on an SDR picture.
+    int32_t look = 0;
+    if (!blend) {
+        look = LOOK.load(std::memory_order_relaxed);
+        if (look != 0 && HDR10.load(std::memory_order_relaxed)) {
+            if (!LOOK_HDR_SAID.exchange(true, std::memory_order_relaxed))
+                logf(Level::Info, PLANES_TARGET,
+                     "colour look: not laid on an HDR10 picture (the looks are made for SDR) look={}", look);
+            look = 0;
+        }
+    }
+    ID3D12PipelineState* pipeline = p->pipeline(device, format, blend, area, pq, look);
     if (!pipeline) return false;
     uint32_t slot = p->next.fetch_add(1, std::memory_order_relaxed) % PLANE_VIEWS;
     D3D12_SHADER_RESOURCE_VIEW_DESC view{};
@@ -367,13 +413,21 @@ bool planes_record(const void* host, ID3D12Device* device, ID3D12GraphicsCommand
     list->SetPipelineState(pipeline);
     list->SetGraphicsRootDescriptorTable(0, gpu);
     list->OMSetRenderTargets(1, &target, FALSE, nullptr);
-    D3D12_VIEWPORT viewport{0.0f, 0.0f, float(width), float(height), 0.0f, 1.0f};
+    D3D12_VIEWPORT viewport{float(left), float(top), float(width), float(height), 0.0f, 1.0f};
     list->RSSetViewports(1, &viewport);
-    D3D12_RECT scissor{0, 0, LONG(width), LONG(height)};
+    D3D12_RECT scissor{LONG(left), LONG(top), LONG(left + width), LONG(top + height)};
     list->RSSetScissorRects(1, &scissor);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     list->DrawInstanced(3, 1, 0, 0);
     return true;
+}
+
+}  // namespace
+
+bool planes_record(const void* host, ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* back,
+                   uint32_t width, uint32_t height, DXGI_FORMAT format, ID3D12Resource* plane, DXGI_FORMAT viewed,
+                   bool blend) {
+    return plane_draw(host, device, list, back, 0, 0, width, height, format, plane, viewed, blend);
 }
 
 }  // namespace vicious::gpu::resource
@@ -386,6 +440,19 @@ void vicious_gpu_planes_white(double nits) { WHITE_NITS.store(nits, std::memory_
 
 void vicious_gpu_planes_hdr10(int32_t on) { HDR10.store(on != 0, std::memory_order_relaxed); }
 
+void vicious_gpu_planes_look(int32_t look) {
+    const int32_t v = look < 0 || look > LOOKS ? 0 : look;
+    if (LOOK.exchange(v, std::memory_order_relaxed) != v)
+        logf(Level::Info, PLANES_TARGET,
+             "colour look (the colour_look setting): {} from the next present (0 none, 1 vivid, 2 warm, 3 cool, 4 film, "
+             "5 black and white)",
+             v);
+}
+
+int32_t vicious_gpu_planes_look_on(void) {
+    return LOOK.load(std::memory_order_relaxed) != 0 && !HDR10.load(std::memory_order_relaxed) ? 1 : 0;
+}
+
 int32_t vicious_gpu_planes_record(const void* host, void* device, void* list, void* back, uint32_t width,
                                   uint32_t height, int32_t format, void* plane, int32_t viewed, int32_t blend) {
     return planes_record(host, static_cast<ID3D12Device*>(device), static_cast<ID3D12GraphicsCommandList*>(list),
@@ -393,6 +460,21 @@ int32_t vicious_gpu_planes_record(const void* host, void* device, void* list, vo
                          static_cast<ID3D12Resource*>(plane), DXGI_FORMAT(viewed), blend != 0)
                ? 1
                : 0;
+}
+
+int32_t vicious_gpu_planes_record_in(const void* host, void* device, void* list, void* back, const uint32_t* place,
+                                     int32_t format, void* plane, int32_t viewed, int32_t blend) {
+    return plane_draw(host, static_cast<ID3D12Device*>(device), static_cast<ID3D12GraphicsCommandList*>(list),
+                      static_cast<ID3D12Resource*>(back), place[0], place[1], place[2], place[3], DXGI_FORMAT(format),
+                      static_cast<ID3D12Resource*>(plane), DXGI_FORMAT(viewed), blend != 0)
+               ? 1
+               : 0;
+}
+
+void vicious_gpu_planes_black(const void* host, void* list, void* back) {
+    constexpr float BLACK[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    static_cast<ID3D12GraphicsCommandList*>(list)->ClearRenderTargetView(
+        D3D12_CPU_DESCRIPTOR_HANDLE{vicious_gpu_planes_target(host, back)}, BLACK, 0, nullptr);
 }
 
 }  // extern "C"

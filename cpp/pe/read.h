@@ -1,4 +1,4 @@
-// What the image and library readers share: a bounded byte cursor, the
+// What the image reader is made of: a bounded byte cursor, the
 // failure they unwind with, text decoding, and the result blob writer.
 #pragma once
 
@@ -79,7 +79,6 @@ struct Bytes {
         Bytes b = *this;
         return b.skip(offset) && b.string(out);
     }
-    std::string_view view() const { return {reinterpret_cast<const char*>(p), n}; }
 };
 
 // The file's `size` bytes at `offset`; nothing to read always succeeds.
@@ -98,7 +97,7 @@ inline std::string lossy(Bytes b) { return lossy(b.p, b.n); }
 std::string hex(uint64_t v);
 
 // The result blob, little-endian: u8 status, then on failure the message
-// (str), on success the image or library record (see the decoder in
+// (str), on success the image record (see the decoder in
 // cpp\app\image.cpp). str = u32 length + bytes.
 struct Blob {
     std::vector<uint8_t> bytes;

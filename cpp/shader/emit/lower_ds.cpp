@@ -4,8 +4,8 @@
 #include <string>
 
 #include "shader/emit/by_hash.h"
-#include "shader/emit/env.h"
 #include "shader/emit/lower.h"
+#include "shader/emit/notes.h"
 #include "shader/emit/sites.h"
 #include "shader/resource/resource.h"
 
@@ -121,7 +121,7 @@ std::optional<std::vector<std::pair<uint32_t, uint32_t>>> Lower::first_thread_in
         const auto [off, w] = elements[e];
         if (w != 1 || e >= f.list_len) return std::nullopt;
         const uint64_t bytes = uint64_t(*at) + off;
-        if (bytes % 4 != 0 || bytes / 4 >= cs->lds_bytes() / 4) return std::nullopt;
+        if (bytes % 4 != 0 || bytes / 4 >= group_dwords(*cs)) return std::nullopt;
         const auto value = constant(f.list[e]);
         if (!value) return std::nullopt;
         out.emplace_back(uint32_t(bytes), *value);
@@ -137,7 +137,8 @@ bool hands_slot(uint64_t hash) {
     return hash == 0x888af37a584acf98 ||  // CS_GenerateShadowMasksHairOnly_SampleHairScreenSpace
            hash == 0x47608b6c13152cd1 ||  // CS_GenerateShadowMasksCheckerboard_SampleHairScreenSpace
            hash == 0xeb9a057a81d18c42 ||  // CS_TraceShadowRays_ScreenSpaceOnlyFullRes
-           hash == 0xe6ac855a4cddb16d;    // CS_TraceShadowRays_ScreenSpaceOnlyCheckerboard
+           hash == 0xe6ac855a4cddb16d ||  // CS_TraceShadowRays_ScreenSpaceOnlyCheckerboard
+           hash == 0x5cf00dc39042edaf;    // CS_GenerateShadowMasks_Checkerboard_NoHair
 }
 
 // The first read of group memory behind a branch in which some lanes wrote it, in
@@ -258,8 +259,8 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
     // read is in a loop that not every lane of the group is in.
     std::optional<V> met;
     const uint64_t program = by_hash::current_hash();
-    if (slot_in_step_on() && ((name == "ds_read_b32" && hands_slot(program)) ||
-                              reads_behind_branch(program, name, uint32_t(f.offset0) | uint32_t(f.offset1) << 8))) {
+    if ((name == "ds_read_b32" && hands_slot(program)) ||
+        reads_behind_branch(program, name, uint32_t(f.offset0) | uint32_t(f.offset1) << 8)) {
         idle = g;
         const V in = g ? *g : s.m.bool_(true);
         const Ty i32t = s.t.i32;
@@ -271,10 +272,20 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
         const V z = s.m.i32(0);
         met = s.m.cmp(c, pred::NE, any, z);
         s.flags |= flags::WAVE_OPS;
-        const V fence = s.m.i32(8);
+        const V fence = s.m.i32(FENCE_MODE);
         s.op(c, "barrier", Attr::NoDuplicate, s.t.void_, 80, {fence});
     }
-    auto dword = [&](uint32_t bytes) {
+    // A dword past the program's own group memory reads as 0 and takes no write
+    // on the console; the host's is undefined there. `in`: whether the place
+    // lies inside, none where it always does; a place outside is the first one
+    // with `first_instead`, for a read whose value the caller then drops.
+    const uint32_t own_dwords = [&]() -> uint32_t {
+        if (const auto* cs = std::get_if<native::ComputeIo>(&x.native.io)) return group_dwords(*cs);
+        if (const auto* ms = std::get_if<native::MeshIo>(&x.native.io)) return group_dwords(*ms);
+        return 0;
+    }();
+    std::optional<V> in;
+    auto dword = [&](uint32_t bytes, bool first_instead) {
         const size_t c2 = cur;
         const V o = s.m.i32(bytes);
         const V at = s.m.bin(c2, Bin::Add, a, o);
@@ -288,6 +299,16 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
             // Never the second value: a lane at the ballot is in it.
             const V one = s.m.i32(1);
             index = s.m.select(c2, *met, index, one);
+        }
+        in.reset();
+        if (own_dwords != 0 && s.m.most_of(index).value_or(UINT32_MAX) >= own_dwords) {
+            const bool never = index.kind == V::Const;
+            const V size = s.m.i32(own_dwords);
+            in = never ? s.m.bool_(false) : s.m.cmp(c2, pred::IULT, index, size);
+            if (first_instead || never) {
+                const V z = s.m.i32(0);
+                index = never ? z : s.m.select(c2, *in, index, z);
+            }
         }
         const V lds_ = s.lds();
         return s.m.element(c2, lds_, index);
@@ -305,7 +326,7 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
         sub.reset();
     if (sub) {
         const uint32_t bits = *sub;
-        const V p = dword(offset);
+        const V p = dword(offset, ir::starts(name, "ds_read"));
         const V o = s.m.i32(offset);
         const V at = s.m.bin(c, Bin::Add, a, o);
         const V three = s.m.i32(3);
@@ -315,7 +336,11 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
         if (ir::starts(name, "ds_read")) {
             if (!dst_reg) throw Refused{"an LDS read result"};
             const uint8_t reg = *dst_reg;
-            const V w = s.m.load(c, p);
+            V w = s.m.load(c, p);
+            if (in) {
+                const V z = s.m.i32(0);
+                w = s.m.select(c, *in, w, z);
+            }
             V xv = s.m.bin(c, Bin::LShr, w, sh);
             if (ir::has(base, "_i")) {
                 const V k = s.m.i32(32 - bits);
@@ -355,8 +380,10 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
             const V ones = s.m.i32(UINT32_MAX);
             const V keep = s.m.bin(c, Bin::Xor, m, ones);
             const auto at2 = begin_guarded(g);
+            const auto held = begin_guarded(in);
             s.m.atomic(cur, Rmw::And, p, keep);
             s.m.atomic(cur, Rmw::Or, p, xv);
+            end_guarded(held, {});
             end_guarded(at2, {});
         }
         return;
@@ -371,8 +398,12 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
         uint8_t n = 0;
         for (const auto& [off, w] : elements)
             for (uint32_t k = 0; k < w; ++k) {
-                const V p = dword(off + 4 * k);
-                const V xv = s.m.load(cur, p);
+                const V p = dword(off + 4 * k, true);
+                V xv = s.m.load(cur, p);
+                if (in) {
+                    const V z = s.m.i32(0);
+                    xv = s.m.select(cur, *in, xv, z);
+                }
                 write(inst, ir::V(uint8_t(*dst_reg + n)), xv, g);
                 ++n;
             }
@@ -384,29 +415,28 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
         if (ir::starts(rest, "2")) elements = pair_of(name);
         else if (rest == "_b32" || rest == "_b64" || rest == "_b96" || rest == "_b128") elements = {{offset, width_of(name)}};
         else throw Refused{"an LDS write of bytes or halves"};
-        if (lds_first_thread_on())
-            if (const auto init = first_thread_init(inst, b, i, elements)) {
-                const size_t e0 = s.entry;
-                V flat;
-                if (console_lanes) {
-                    s.flags |= flags::WAVE_OPS;
-                    flat = console_thread();
-                } else {
-                    flat = s.op(e0, "flattenedThreadIdInGroup.i32", Attr::ReadNone, s.t.i32, 96, {});
-                }
-                const V z = s.m.i32(0);
-                const V first = s.m.cmp(cur, pred::EQ, flat, z);
-                const auto at = begin_guarded(first);
-                for (const auto& [bytes, value] : *init) {
-                    const V index = s.m.i32(bytes / 4);
-                    const V xv = s.m.i32(value);
-                    const V lds_ = s.lds();
-                    const V p = s.m.element(cur, lds_, index);
-                    s.m.store(cur, p, xv);
-                }
-                end_guarded(at, {});
-                return;
+        if (const auto init = first_thread_init(inst, b, i, elements)) {
+            const size_t e0 = s.entry;
+            V flat;
+            if (console_lanes) {
+                s.flags |= flags::WAVE_OPS;
+                flat = console_thread();
+            } else {
+                flat = s.op(e0, "flattenedThreadIdInGroup.i32", Attr::ReadNone, s.t.i32, 96, {});
             }
+            const V z = s.m.i32(0);
+            const V first = s.m.cmp(cur, pred::EQ, flat, z);
+            const auto at = begin_guarded(first);
+            for (const auto& [bytes, value] : *init) {
+                const V index = s.m.i32(bytes / 4);
+                const V xv = s.m.i32(value);
+                const V lds_ = s.lds();
+                const V p = s.m.element(cur, lds_, index);
+                s.m.store(cur, p, xv);
+            }
+            end_guarded(at, {});
+            return;
+        }
         std::vector<std::pair<uint32_t, V>> stores;
         for (size_t e = 0; e < elements.size(); ++e) {
             const auto [off, w] = elements[e];
@@ -416,8 +446,10 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
         }
         const auto at = begin_guarded(g);
         for (const auto& [off, xv] : stores) {
-            const V p = dword(off);
+            const V p = dword(off, false);
+            const auto held = begin_guarded(in);
             s.m.store(cur, p, xv);
+            end_guarded(held, {});
         }
         end_guarded(at, {});
         return;
@@ -455,15 +487,23 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
     } else {
         outside = s.m.i32(0);
     }
-    const V p = dword(offset);
+    const V p = dword(offset, false);
+    // (an atomic past the end gives 0)
+    const auto kept = [&](std::optional<std::pair<size_t, size_t>> held, V r0) {
+        if (!held) return r0;
+        const V z = s.m.i32(0);
+        return end_guarded(held, {{r0, z}})[0];
+    };
     if (op == "max_f32" || op == "min_f32") {
         const auto at = begin_guarded(g);
-        const V r0 = lds_float_min_max(p, v0, op == "max_f32");
+        const auto held = begin_guarded(in);
+        const V r0 = kept(held, lds_float_min_max(p, v0, op == "max_f32"));
         const V r = end_guarded(at, {{r0, outside}})[0];
         if (dst_reg) write(inst, ir::V(*dst_reg), r, std::nullopt);
         return;
     }
     const auto at = begin_guarded(g);
+    const auto held = begin_guarded(in);
     V r0;
     if (rmw == Rmw::Add && by_hash::current_lowering().exchanged_adds) {
         r0 = lds_exchanged_add(p, v0);
@@ -473,6 +513,7 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
         if (!v1) throw Refused{"an LDS compare"};
         r0 = s.m.cmpxchg(cur, p, v0, *v1);
     }
+    r0 = kept(held, r0);
     const V r = end_guarded(at, {{r0, outside}})[0];
     if (dst_reg) write(inst, ir::V(*dst_reg), r, std::nullopt);
 }
@@ -597,13 +638,23 @@ void Lower::inst(size_t b, size_t i) {
         const bool l = lds_left.reads.contains({b, i});
         lds_counts[l] += 1;
         lds_barrier = !l;
+    } else if (in_step.reads.contains({b, i})) {
+        lds_barrier = true;
+        notes().waits = true;
     }
-    if (!live || lds_barrier) close_span();
+    const bool fence = !lds_barrier && lds_fence.contains({b, i});
+    if (!live || lds_barrier || fence) close_span();
     if (lds_barrier) {
         meets.push_back(b);
         const V mode = s.m.i32(MEETING_MODE);
         const Ty void_ = s.t.void_;
         s.op(cur, "barrier", Attr::NoDuplicate, void_, 80, {mode});
+    }
+    if (fence) {
+        // Another lane of this host wave stored there, or still reads it.
+        const V mode = s.m.i32(FENCE_MODE);
+        s.op(cur, "barrier", Attr::NoDuplicate, s.t.void_, 80, {mode});
+        notes().fences = true;
     }
     auto missing_writes = [&](Why why) {
         for (const auto& [r, v] : in.writes) {

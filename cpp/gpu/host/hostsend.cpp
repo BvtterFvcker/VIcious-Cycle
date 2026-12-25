@@ -5,13 +5,23 @@
 #include "gpu/host/host.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <functional>
+#include <iterator>
+#include <mutex>
+#include <numeric>
 #include <set>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 #include "gpu/descriptor/descriptor.h"
+#include "gpu/descriptor/stage.h"
 #include "gpu/mips/mips.h"
 #include "gpu/resource/texevents.h"
+#include "gpu/share.h"
 
 namespace vicious::gpu::host {
 
@@ -23,25 +33,6 @@ T swap_remove(std::vector<T>& v, size_t i) {
     T out = std::move(v[i]);
     if (i + 1 != v.size()) v[i] = std::move(v.back());
     v.pop_back();
-    return out;
-}
-
-// A copy up the C++ modules hand over (its resources borrowed): with
-// references of its own; none if either resource is missing.
-std::optional<CopyUp> copy_up_of(const vicious_gpu_copy_up& c) {
-    if (!c.to || !c.from) return std::nullopt;
-    CopyUp out;
-    switch (c.cls) {
-        case 0: out.copy_class = CopyClass::Heap; break;
-        case 1: out.copy_class = CopyClass::Object; break;
-        case 2: out.copy_class = CopyClass::Taken; break;
-        default: out.copy_class = CopyClass::Pieces; break;
-    }
-    out.to = Com<ID3D12Resource>::share(static_cast<ID3D12Resource*>(c.to));
-    out.from = Com<ID3D12Resource>::share(static_cast<ID3D12Resource*>(c.from));
-    out.offset = c.offset;
-    out.at = c.at;
-    out.len = c.len;
     return out;
 }
 
@@ -70,8 +61,6 @@ void copy_footprint(ID3D12GraphicsCommandList* list, ID3D12Resource* texture, ui
     from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     from.PlacedFootprint = footprint;
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-    const auto& f = footprint.Footprint;
-    bus::texture(int32_t(f.Format), f.RowPitch, f.Height, f.Depth);  // VICIOUS_BUS_ACCOUNT
 }
 
 // The rows of bytes a footprint of `height` texel rows of `format` has: a
@@ -82,7 +71,7 @@ uint64_t footprint_rows(DXGI_FORMAT format, uint32_t height) {
     return blocks ? (uint64_t(height) + 3) / 4 : uint64_t(height);
 }
 
-// `VICIOUS_UPLOAD_QUEUE`: the uploads of `uploads` into the textures whose
+// The uploads of `uploads` into the textures whose
 // TexHosted addresses `up` holds, on the copy queue, in one list ahead of
 // submission `number`'s. Each of them (`textures`) is a texture the drain
 // fills for the first time: made in the copy-destination state, never
@@ -90,8 +79,7 @@ uint64_t footprint_rows(DXGI_FORMAT format, uint32_t height) {
 // readable by any list yet. The list leaves them in the common state, the
 // state a texture is handed over in from a copy queue; the caller moves them
 // to the shader-read state on the graphics queue behind the copy queue
-// (Host::behind_copies), and the copy queue's fence is signalled behind this
-// list there. The list is used again once submission `number` has finished;
+// (Host::behind_fills). The list is used again once submission `number` has finished;
 // the upload buffers are the caller's to keep until then. False, with
 // nothing sent, where no copy list was had.
 bool first_fills_up(const Host& h, uint64_t number, std::span<const resource::TexUpload> uploads,
@@ -99,7 +87,9 @@ bool first_fills_up(const Host& h, uint64_t number, std::span<const resource::Te
     auto spare = h.copy_list();
     if (!spare) return false;
     ID3D12GraphicsCommandList* list = spare->list.get();
+#ifdef VICIOUS_DIAGNOSTICS
     uint64_t copies = 0, bytes = 0;
+#endif
     HRESULT hr;
     {
         ZoneWithin zone(ZoneKind::Host);
@@ -114,9 +104,11 @@ bool first_fills_up(const Host& h, uint64_t number, std::span<const resource::Te
             for (const auto& c : upload.copies) {
                 const D3D12_PLACED_SUBRESOURCE_FOOTPRINT f = footprint_of(c);
                 copy_footprint(list, texture, c.subresource, upload.buffer.get(), f);
+#ifdef VICIOUS_DIAGNOSTICS
                 copies += 1;
                 bytes += uint64_t(f.Footprint.RowPitch) * footprint_rows(f.Footprint.Format, f.Footprint.Height) *
                          f.Footprint.Depth;
+#endif
             }
         }
         std::vector<D3D12_RESOURCE_BARRIER> handed;
@@ -133,12 +125,12 @@ bool first_fills_up(const Host& h, uint64_t number, std::span<const resource::Te
     }
     if (FAILED(hr)) fail(std::format("texture uploads could not be sent on the copy queue ({})", error_text(hr)));
     keep_copy(number, std::move(*spare));
-    COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, std::memory_order_relaxed);
-    COPIES_UNSIGNALLED.store(true, std::memory_order_relaxed);
+#ifdef VICIOUS_DIAGNOSTICS
     vicious_gpu_upload_queue_count(VICIOUS_GPU_UPLOAD_TEXTURES, textures.size());
     vicious_gpu_upload_queue_count(VICIOUS_GPU_UPLOAD_COPIES, copies);
     vicious_gpu_upload_queue_count(VICIOUS_GPU_UPLOAD_BYTES, bytes);
     vicious_gpu_upload_queue_count(VICIOUS_GPU_UPLOAD_LISTS, 1);
+#endif
     return true;
 }
 
@@ -150,32 +142,6 @@ HRESULT close_and_send(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* lis
     ID3D12CommandList* lists[] = {list};
     queue->ExecuteCommandLists(1, lists);
     return S_OK;
-}
-
-// VICIOUS_RENDER_LOCKS=report: whether the switch is on (read once).
-bool renderlocks_on() {
-    static const bool on = vicious_gpu_renderlocks_on() != 0;
-    return on;
-}
-
-// VICIOUS_RENDER_LOCKS=report: Host::copy_send of submission `number`: its
-// runs (indices into `copies`), before they are sent.
-void renderlocks_copies(uint64_t number, std::span<const std::vector<size_t>> runs, std::span<const CopyUp> copies) {
-    if (!renderlocks_on()) return;
-    // (destination, source, at, offset, len) of each copy, run by run.
-    std::vector<uint64_t> keys;
-    keys.reserve(copies.size() * 5);
-    std::vector<uint64_t> lens;
-    lens.reserve(runs.size());
-    for (const auto& run : runs) {
-        lens.push_back(run.size());
-        for (size_t i : run) {
-            const CopyUp& c = copies[i];
-            keys.insert(keys.end(), {uint64_t(reinterpret_cast<uintptr_t>(c.to.get())),
-                                     uint64_t(reinterpret_cast<uintptr_t>(c.from.get())), c.at, c.offset, c.len});
-        }
-    }
-    vicious_gpu_renderlocks_copies(number, keys.data(), lens.data(), lens.size());
 }
 
 // A named thread running `f`; the error if none could be made.
@@ -207,6 +173,15 @@ bool Host::mesh_shaders() const {
         const bool out = ok && options.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED &&
                          model.HighestShaderModel >= D3D_SHADER_MODEL_6_6;
         logf(Level::Info, TARGET, "host device: mesh shaders supported={}", out);
+        // The highest shader model the runtime and driver answer, asked from
+        // 6.10 (0x6A) down: whether a hit's triangle corners can be read from
+        // the structure itself (6.10) rather than the positions' pool.
+        D3D12_FEATURE_DATA_SHADER_MODEL highest{D3D_SHADER_MODEL(0x6A)};
+        if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &highest, sizeof(highest))))
+            logf(Level::Info, TARGET, "host device: highest shader model {}.{} (6.10 reads triangle corners in place)",
+                 (unsigned(highest.HighestShaderModel) >> 4) & 0xf, unsigned(highest.HighestShaderModel) & 0xf);
+        else
+            log(Level::Info, TARGET, "host device: the runtime does not know shader model 6.10");
         return out;
     }();
     return mesh;
@@ -307,12 +282,8 @@ Result<std::unique_ptr<HostList>> Host::counted_list(bool open, size_t kind, Her
 std::optional<Prelude> Host::own_pair(Here at) const {
     made_at("allocator and list", 0, at);
     Prelude pair;
-    HRESULT hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(pair.allocator.put()));
-    if (SUCCEEDED(hr)) {
-        hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, pair.allocator.get(), nullptr,
-                                       IID_PPV_ARGS(pair.list.put()));
-    }
-    if (SUCCEEDED(hr)) hr = pair.list->Close();
+    const HRESULT hr = vicious_gpu_allocators_pair(device.get(), reinterpret_cast<void**>(pair.allocator.put()),
+                                                   reinterpret_cast<void**>(pair.list.put()));
     if (FAILED(hr)) {
         logf(Level::Warn, TARGET, "copies in the card's memory: no allocator and list error={}", error_text(hr));
         return std::nullopt;
@@ -362,6 +333,8 @@ Result<std::unique_ptr<HostList>> Host::make_list(bool open, size_t alloc_kind) 
     Com<ID3D12GraphicsCommandList7> list7;
     const HRESULT hr = list->QueryInterface(IID_PPV_ARGS(list7.put()));
     if (FAILED(hr)) return HostError{hr, {}};
+    // Its name for the runtime's record of a lost card (removal_data).
+    if (dred_on()) name_text(list.get(), std::format("{:x}", reinterpret_cast<uint64_t>(list.get())));
     auto made = std::make_unique<HostList>(std::move(list), std::move(list7), alloc_kind);
     (*made->leases.lock())[LEASE_LIST] = std::move(lease);
     return made;
@@ -435,17 +408,18 @@ std::optional<Small> Host::small_list() const {
     return Small{std::move(lease), std::move(list)};
 }
 
-// A list of ours with the title's wait for earlier work as barriers'
-// sync_wait records it, for a title list submitted again with no reset since
-// (Repeat): one of the small lists, kept until submission `number` has
+// A list of ours with a barrier for everything, `name`d in the card's times:
+// the title's wait for earlier work, for a title list submitted again with
+// no reset since (Repeat), or the place between two lists that share a
+// texture's memory: one of the small lists, kept until submission `number` has
 // finished, so that no list is sent again while it may be on the card. Null
 // where no list could be had, the wait not be recorded or the list not be
 // closed.
-Com<ID3D12CommandList> Host::sync_list(uint64_t number) const {
+Com<ID3D12CommandList> Host::sync_list(uint64_t number, const char* name) const {
     auto spare = small_list();
     if (!spare) return {};
     ID3D12GraphicsCommandList* list = spare->list.get();
-    cardzones::layer(list, false, "layer: title's waits for earlier work, recorded again");
+    cardzones::layer(list, false, name);
     const bool recorded = commands::barriers_sync_on(list);
     // (A list not sent is not closed for the card's times: they are not
     // read.)
@@ -458,14 +432,27 @@ Com<ID3D12CommandList> Host::sync_list(uint64_t number) const {
     return out;
 }
 
+// The layer's own lists on their way to the graphics queue (texture_send,
+// sends_hold), this thread's.
+namespace {
+struct TexBatch {
+    bool on = false;
+    // Kept for the call that sends the title's lists (sends_hold).
+    bool keep = false;
+    std::vector<ID3D12CommandList*> lists;
+    std::vector<std::function<void()>> after;
+};
+thread_local TexBatch TEX_BATCH;
+}  // namespace
+
 // Ahead of submission `number`'s lists, and of the card's other copies
 // (Host::card_before): the bytes of taken buffers of the write-combined heap
 // and of buffer objects waiting to go up to their copies (shadow's
 // owned_sends, wcheap, bufobj).
 //
-// Buffer objects' and taken buffers' go to the copy queue (Host::copy_send),
-// in the order they were taken, and order neither host queue: every host
-// submission from this one on goes behind them (Host::behind_copies). Each
+// Buffer objects' and taken buffers' go to the graphics queue
+// (Host::copy_send), in the order they were taken: every host submission from
+// this one on runs behind them (Host::compute_behind_copies). Each
 // was taken at the title's event for its bytes (a write lock's close,
 // initial data, a use under an open lock), into a buffer of its own in the
 // card's memory. On the console a CPU write there is seen by all GPU work
@@ -492,18 +479,10 @@ void Host::zeros_send(uint64_t number) const {
     std::vector<CopyUp> copies;
     copies.reserve(zeros.size());
     for (auto& [buffer, len] : zeros) {
-        CopyUp c;
-        c.copy_class = CopyClass::Object;
-        // (the mirror's reference goes with `zeros`; this one is the copy's)
-        buffer.get()->AddRef();
-        c.to = Com<ID3D12Resource>(buffer.get());
-        source->AddRef();
-        c.from = Com<ID3D12Resource>(source);
-        c.len = len;
-        copies.push_back(std::move(c));
+        copies.push_back(CopyUp{CopyClass::Object, buffer.get(), source, 0, 0, len});
     }
     copy_send(number, copies);
-    for (auto& c : copies) retire(std::move(c.to));
+    for (auto& [buffer, len] : zeros) retire_resource(buffer.detach());
 }
 
 void Host::small_send(uint64_t number) const {
@@ -526,14 +505,12 @@ void Host::small_send(uint64_t number) const {
         std::vector<CopyUp> copies;
         copies.reserve(up.size());
         for (const auto& send : up) {
-            CopyUp c;
-            c.copy_class = send.copy->uploaded ? CopyClass::Object : CopyClass::Taken;
-            c.to = Com<ID3D12Resource>::share(send.copy->buffer.get());
-            c.from = Com<ID3D12Resource>::share(send.upload.get());
-            c.offset = send.offset;
-            c.at = 0;
-            c.len = send.len;
-            copies.push_back(std::move(c));
+            const CopyClass cls = send.copy->uploaded ? CopyClass::Object : CopyClass::Taken;
+            auto copy = [&](uint64_t at, uint64_t len) {
+                copies.push_back(CopyUp{cls, send.copy->buffer.get(), send.upload.get(), send.offset + at, at, len});
+            };
+            if (send.parts.empty()) copy(0, send.len);
+            for (const auto& [at, len] : send.parts) copy(at, len);
         }
         copy_send(number, copies);
         // Until this submission has finished (it is counted started), whose
@@ -541,11 +518,14 @@ void Host::small_send(uint64_t number) const {
         // upload buffers of their own (an arena's piece is kept by its arena
         // until then).
         for (auto& send : up) {
-            if (send.arena < 0) retire(Com<ID3D12Resource>(send.upload.detach()));
+            if (send.arena < 0) retire_resource(send.upload.detach());
             retire(std::move(send.copy));
         }
     }
     if (owned.empty()) return;
+    // The copies kept so far go first: a readback object's zeros among them
+    // are written before its bytes.
+    copies_gather_flush(number);
     graphics_send(queues::SEND_READBACK, [&](const Touch& t) {
         return std::any_of(owned.begin(), owned.end(),
                            [&](const mirror::OwnedSend& send) { return t.names(size_t(send.copy.get())); });
@@ -562,12 +542,11 @@ void Host::small_send(uint64_t number) const {
     // In the order they were made: a later one holds later bytes.
     for (const auto& send : owned) {
         list->CopyBufferRegion(send.copy->buffer.get(), 0, send.upload.get(), send.offset, send.len);
-        bus::other_up(send.len);  // VICIOUS_BUS_ACCOUNT
     }
     cardzones::layer_close(list);
-    const HRESULT hr = close_and_send(queues[queues::GRAPHICS].get(), list);
+    if (TEX_BATCH.keep) commands::barriers_sync_on(list);
+    const HRESULT hr = tex_send_graphics(list, [this] { card_sent(queues::GRAPHICS); });
     if (FAILED(hr)) fail(std::format("readback objects' bytes could not be sent up ({})", error_text(hr)));
-    card_sent(queues::GRAPHICS);
     std::vector<ShadowRef> held;
     for (auto& send : owned) {
         // Until this submission has finished (it is counted started); an
@@ -580,7 +559,7 @@ void Host::small_send(uint64_t number) const {
 
 // ---------------------------------------------------------------- the copy queue
 
-// A list of the copy queue's for Host::copy_send, open on one of this
+// A list of the copy queue's for first_fills_up, open on one of this
 // thread's copy allocators: one whose submission has finished, or a new one.
 // keep_copy keeps it once it is closed and sent.
 std::optional<Small> Host::copy_list() const {
@@ -611,200 +590,280 @@ std::optional<Small> Host::copy_list() const {
 }
 
 // Ahead of submission `number`'s lists, under the submission lock: `copies`
-// go to the copy queue in the order given, which is the order their bytes
+// go to the graphics queue in the order given, which is the order their bytes
 // were taken (copy_runs: a copy all of whose bytes later ones write is left
-// out; each run is a list of its own and an ExecuteCommandLists call of its
-// own, in order, its copies writing no byte another copy of the run writes;
-// a byte two runs write is written by the later run last, the calls
-// finishing in order on the queue). The copy queue's fence is signalled
-// behind them where the next host submission's queue goes behind them
-// (Host::behind_copies), so that one submission's sends of every class take
-// one signal. The lists are used again once submission `number` has
-// finished; what they read and write (the upload buffers and the
+// out; each run is a list of its own, in order, its copies writing no byte
+// another copy of the run writes; a byte two runs write is written by the
+// later run last, a barrier for everything or the end of a call standing
+// between them), in lists of their own: the title's lists
+// on that queue run behind them with no wait between queues, and the compute
+// queue goes behind them through a fence of their own
+// (Host::compute_behind_copies). The lists are used again once submission
+// `number` has finished; what they read and write (the upload buffers and the
 // destinations) is the caller's to keep until then.
-// VICIOUS_COPY_ON_GRAPHICS (on unless `0`): the buffer copies run on the
-// graphics queue, ahead of the submission's lists, in lists of their own:
-// the title's lists on that queue run behind them with no wait between
-// queues, and the compute queue waits for them through a fence of their own
-// (Host::behind_copies). With VICIOUS_FRAME_AHEAD=1 they stay on the copy
-// queue. Off: on the copy queue, as before.
-bool copy_on_graphics_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_COPY_ON_GRAPHICS") != "0";
-        logf(Level::Info, TARGET,
-             "copies: the buffer copies run on the graphics queue ahead of each submission, not on the copy queue "
-             "(VICIOUS_COPY_ON_GRAPHICS) on={}",
-             v);
-        return v;
-    }();
-    return on;
+//
+// A submission's buffer copies sent
+// ahead of its lists (the zeros of new copies, the pieces' uploads, taken
+// buffers' and buffer objects' bytes) go to the queue
+// in one send, where before each kind was a send of its own: its lists and an
+// ExecuteCommandLists call each. They keep their order (a byte two copies
+// write is written by the later one last, as copy_runs places them), and
+// they still go ahead of everything of the submission.
+// Copies of this many bytes go to the queue at once, ahead of the title's
+// lists' own call: the card copies while the rest of the submission is
+// prepared.
+constexpr uint64_t COPIES_NOW = 8 << 20;
+
+// The copies this thread keeps, from begin to end; none outside.
+struct Gathered {
+    bool on = false;
+    std::vector<CopyUp> copies;
+};
+thread_local Gathered GATHERED;
+
+void Host::copies_gather_begin() const { GATHERED.on = true; }
+
+void Host::copies_gather_flush(uint64_t number) const {
+    if (GATHERED.copies.empty()) return;
+    copy_send_now(number, GATHERED.copies);
+    GATHERED.copies.clear();
+}
+
+void Host::copies_gather_end(uint64_t number) const {
+    copies_gather_flush(number);
+    GATHERED.on = false;
 }
 
 void Host::copy_send(uint64_t number, std::span<const CopyUp> copies) const {
+    if (GATHERED.on)
+        GATHERED.copies.insert(GATHERED.copies.end(), copies.begin(), copies.end());
+    else
+        copy_send_now(number, copies);
+}
+
+void Host::copy_send_now(uint64_t number, std::span<const CopyUp> copies) const {
     VICIOUS_GPU_ZONE("copy_send");
     if (copies.empty()) return;
-    const bool on_graphics = copy_on_graphics_on() && !queue::ahead::on();
-    // VICIOUS_FRAME_AHEAD=1: after the title was let go of a frame whose card
-    // work may still run, the copy queue first waits on the card for that
-    // work (a queue wait; the title's memory that frame read may be
-    // rewritten now, and these copies may carry it over what it reads).
-    if (queue::ahead::on()) {
-        const auto completed = ahead_completed();
-        if (auto targets = queue::ahead::copy_barrier(completed)) {
-            for (size_t queue = 0; queue < 2; queue++) {
-                const uint64_t target = (*targets)[queue];
-                if (target > completed[queue]) {
-                    const HRESULT hr = copy_queue->Wait(fences[queue].get(), target);
-                    if (FAILED(hr)) {
-                        fail(std::format("the copy queue could not be told to wait for a host queue ({})",
-                                         error_text(hr)));
-                    }
-                }
-            }
-        }
-        queue::ahead::copy_sent(completed);
-    }
     std::vector<std::tuple<size_t, uint64_t, uint64_t>> places;
     places.reserve(copies.size());
-    for (const auto& c : copies) places.emplace_back(size_t(reinterpret_cast<uintptr_t>(c.to.get())), c.at, c.len);
+    for (const auto& c : copies) places.emplace_back(size_t(reinterpret_cast<uintptr_t>(c.to)), c.at, c.len);
     const auto runs = copy_runs(places);
-    renderlocks_copies(number, runs, copies);  // VICIOUS_RENDER_LOCKS=report
+    uint64_t bytes = 0;
     for (const auto& run : runs) {
-        auto spare = on_graphics ? small_list() : copy_list();
-        if (!spare) fail("no list for the copy queue");
+        auto spare = small_list();
+        if (!spare) fail("no list for the buffer copies");
         ID3D12GraphicsCommandList* list = spare->list.get();
         // The list's last submission finished; live buffers (the caller keeps
         // them until this one has).
         HRESULT hr;
         {
             ZoneWithin zone(ZoneKind::Host);
+            cardzones::layer(list, true, "layer: buffer copies up");
             for (size_t i : run) {
                 const CopyUp& copy = copies[i];
-                list->CopyBufferRegion(copy.to.get(), copy.at, copy.from.get(), copy.offset, copy.len);
+                list->CopyBufferRegion(copy.to, copy.at, copy.from, copy.offset, copy.len);
+                bytes += copy.len;
             }
-            hr = list->Close();
-            if (SUCCEEDED(hr)) {
-                ID3D12CommandList* lists[] = {list};
-                (on_graphics ? queues[queues::GRAPHICS] : copy_queue)->ExecuteCommandLists(1, lists);
-            }
+            // (The end of a call stood between two runs: a barrier does.)
+            if (TEX_BATCH.keep) commands::barriers_sync_on(list);
+            cardzones::layer_close(list);
         }
-        if (FAILED(hr)) fail(std::format("copies could not be sent on the copy queue ({})", error_text(hr)));
-        if (on_graphics) {
-            keep_small(number, std::move(*spare), {});
-            gcopy_unsignalled.store(true, std::memory_order_relaxed);
-        } else {
-            keep_copy(number, std::move(*spare));
-        }
+        hr = tex_send_graphics(list, [] {});
+        if (FAILED(hr)) fail(std::format("copies could not be sent ({})", error_text(hr)));
+        keep_small(number, std::move(*spare), {});
+        gcopy_unsignalled.store(true, std::memory_order_relaxed);
+#ifdef VICIOUS_DIAGNOSTICS
+        uint64_t sent[2 * COPY_CLASSES] = {};
         for (size_t i : run) {
-            const CopyUp& copy = copies[i];
-            const size_t cls = size_t(copy.copy_class);
-            COPY_COUNTS[2 * cls].fetch_add(1, std::memory_order_relaxed);
-            COPY_COUNTS[2 * cls + 1].fetch_add(copy.len, std::memory_order_relaxed);
-            bus::queued(cls, copy.len);  // VICIOUS_BUS_ACCOUNT
+            const size_t cls = size_t(copies[i].copy_class);
+            sent[2 * cls] += 1;
+            sent[2 * cls + 1] += copies[i].len;
         }
+        for (size_t i = 0; i < std::size(sent); i++)
+            if (sent[i] != 0) COPY_COUNTS[i].fetch_add(sent[i], std::memory_order_relaxed);
         COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, std::memory_order_relaxed);
-        if (!on_graphics) COPIES_UNSIGNALLED.store(true, std::memory_order_relaxed);
+#endif
     }
+    // Many bytes: the card starts on them now, not with the title's lists.
+    if (bytes >= COPIES_NOW) tex_batch_flush();
 }
 
-// Host queue `queue` runs nothing sent to it from here on before the copy
-// queue has run everything sent to it so far (Host::copy_send): the copy
-// queue's fence signalled behind what it was sent since its last signal, and
-// a wait on the queue for that value, unless the queue was told to wait for
-// that much before or the fence has reached it. Counted (COPY_WAITS) where
-// the queue was not behind it yet. Called under the submission lock, as
-// Host::copy_send is; taken under the lock of Host::copy_waited, so that
-// whatever any thread sends to the queue after it returns is behind the
-// copies.
-void Host::behind_copies(size_t queue) const {
-    // VICIOUS_FRAME_AHEAD=1: after a frame was let go of early, this queue
-    // first waits on the card for that frame's work on the other queue.
-    if (queue::ahead::on()) {
-        const auto completed = ahead_completed();
-        if (auto target = queue::ahead::queue_barrier(queue, completed)) {
-            const size_t other = queues::other(queue);
-            const HRESULT hr = queues[queue]->Wait(fences[other].get(), *target);
-            if (FAILED(hr)) {
-                fail(std::format("a host queue could not be told to wait for the other ({})", error_text(hr)));
-            }
-        }
-    }
-    // VICIOUS_COPY_ON_GRAPHICS: the compute queue goes behind the copies the
-    // graphics queue ran (the graphics queue runs its own in order).
-    if (queue == queues::COMPUTE) {
-        if (gcopy_unsignalled.exchange(false, std::memory_order_relaxed)) {
-            const uint64_t value = gcopy_sent.load(std::memory_order_acquire) + 1;
-            const HRESULT hr = queues[queues::GRAPHICS]->Signal(gcopy_fence.get(), value);
-            if (FAILED(hr)) fail(std::format("the graphics queue's copy fence could not be signalled ({})", error_text(hr)));
-            gcopy_sent.store(value, std::memory_order_release);
-        }
-        const uint64_t value = gcopy_sent.load(std::memory_order_acquire);
-        if (value > gcopy_waited.load(std::memory_order_relaxed)) {
-            gcopy_waited.store(value, std::memory_order_relaxed);
-            if (gcopy_fence->GetCompletedValue() < value) {
-                const HRESULT hr = queues[queue]->Wait(gcopy_fence.get(), value);
-                if (FAILED(hr)) fail(std::format("the compute queue could not be told to wait for copies ({})", error_text(hr)));
-                cardzones::behind(queue, cardzones::WAIT_COPY);
-            }
-        }
-    }
-    if (COPIES_UNSIGNALLED.exchange(false, std::memory_order_relaxed)) {
-        const uint64_t value = copy_sent.load(std::memory_order_acquire) + 1;
-        const HRESULT hr = copy_queue->Signal(copy_fence.get(), value);
-        if (FAILED(hr)) fail(std::format("the copy queue's fence could not be signalled ({})", error_text(hr)));
-        copy_sent.store(value, std::memory_order_release);
-        COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, std::memory_order_relaxed);
-    }
-    const uint64_t value = copy_sent.load(std::memory_order_acquire);
-    auto copies_waited = copy_waited.lock();
-    if (value <= (*copies_waited)[queue]) return;
-    (*copies_waited)[queue] = value;
-    COPY_WAITS[0].fetch_add(1, std::memory_order_relaxed);
+// The graphics queue runs nothing sent to it from here on before the copy
+// queue has run the first fills just sent to it (first_fills_up). Called
+// under the submission lock.
+void Host::behind_fills() const {
+    const uint64_t value = copy_sent.load(std::memory_order_relaxed) + 1;
+    HRESULT hr = copy_queue->Signal(copy_fence.get(), value);
+    if (FAILED(hr)) fail(std::format("the copy queue's fence could not be signalled ({})", error_text(hr)));
+    copy_sent.store(value, std::memory_order_release);
     if (copy_fence->GetCompletedValue() >= value) return;
-    const HRESULT hr = queues[queue]->Wait(copy_fence.get(), value);
+    hr = queues[queues::GRAPHICS]->Wait(copy_fence.get(), value);
     if (FAILED(hr)) {
-        fail(std::format("a host queue could not be told to wait for the copy queue ({})", error_text(hr)));
+        fail(std::format("the graphics queue could not be told to wait for the copy queue ({})", error_text(hr)));
     }
-    COPY_WAITS[1].fetch_add(1, std::memory_order_relaxed);
-    cardzones::behind(queue, cardzones::WAIT_COPY);
+    cardzones::behind(queues::GRAPHICS, cardzones::WAIT_COPY);
+}
+
+// The compute queue runs nothing sent to it from here on before the buffer
+// copies the graphics queue was sent so far (Host::copy_send) and the copy
+// queue's first fills have run: a wait for each fence, unless the queue was
+// told to wait for that much before or the fence has reached it. (The
+// graphics queue runs its own copies in order, and went behind the fills as
+// they were sent.) Called under the submission lock.
+void Host::compute_behind_copies() const {
+    if (gcopy_unsignalled.exchange(false, std::memory_order_relaxed)) {
+        const uint64_t value = gcopy_sent.load(std::memory_order_acquire) + 1;
+        const HRESULT hr = queues[queues::GRAPHICS]->Signal(gcopy_fence.get(), value);
+        if (FAILED(hr)) fail(std::format("the graphics queue's copy fence could not be signalled ({})", error_text(hr)));
+        gcopy_sent.store(value, std::memory_order_release);
+    }
+    const auto behind = [this](ID3D12Fence* fence, const std::atomic<uint64_t>& sent, std::atomic<uint64_t>& waited) {
+        const uint64_t value = sent.load(std::memory_order_acquire);
+        if (value <= waited.load(std::memory_order_relaxed)) return;
+        waited.store(value, std::memory_order_relaxed);
+        if (fence->GetCompletedValue() >= value) return;
+        const HRESULT hr = queues[queues::COMPUTE]->Wait(fence, value);
+        if (FAILED(hr)) fail(std::format("the compute queue could not be told to wait for copies ({})", error_text(hr)));
+        cardzones::behind(queues::COMPUTE, cardzones::WAIT_COPY);
+    };
+    behind(gcopy_fence.get(), gcopy_sent, gcopy_waited);
+    behind(copy_fence.get(), copy_sent, copy_waited);
+    behind(fresh_fence.get(), fresh_sent, fresh_waited);
+}
+
+// New pieces' bytes of fewer than this many go up with the other copies, on
+// the graphics queue: a wait between the queues would cost more than them.
+constexpr uint64_t FRESH_LEAST = 256 << 10;
+
+// The send of this submission's new pieces a thread of the team makes.
+thread_local std::shared_ptr<void> FRESH_POSTED;
+
+// Ahead of submission `number`, under the submission lock: `copies`, each into
+// bytes of its own (new pieces' first bytes, into memory no list sent so far
+// names; the graphics heap's, which the title writes again only once the card
+// is done with them), go up on the copy queue, beside what the card still
+// draws, in lists threads of the team make while the submission is prepared,
+// the last of them sending them all. The submission runs behind them
+// (graphics_behind_fresh, compute_behind_copies), so what they read and write
+// is kept with it. False, with nothing sent, where no copy list was had.
+bool Host::fresh_up(uint64_t number, std::vector<CopyUp> copies) const {
+    fresh_end();
+    // Copies of one list, about; the most lists.
+    constexpr size_t LIST = 256, MOST = 8;
+    struct Up {
+        std::vector<Small> lists;
+        std::vector<CopyUp> copies;
+        std::atomic<size_t> left{0};
+    };
+    auto up = std::make_shared<Up>();
+    for (size_t n = std::clamp<size_t>(copies.size() / LIST, 1, MOST); n != 0; n--) {
+        auto spare = copy_list();
+        if (!spare) break;
+        up->lists.push_back(std::move(*spare));
+    }
+    const size_t n = up->lists.size();
+    if (n == 0) return false;
+#ifdef VICIOUS_DIAGNOSTICS
+    for (const CopyUp& c : copies) {
+        COPY_COUNTS[2 * size_t(c.copy_class)].fetch_add(1, std::memory_order_relaxed);
+        COPY_COUNTS[2 * size_t(c.copy_class) + 1].fetch_add(c.len, std::memory_order_relaxed);
+    }
+    COPY_COUNTS[COPY_LIST_COUNT].fetch_add(n, std::memory_order_relaxed);
+#endif
+    up->copies = std::move(copies);
+    up->left.store(n, std::memory_order_relaxed);
+    const uint64_t value = fresh_sent.load(std::memory_order_relaxed) + 1;
+    auto make = [this, number, value, n, up](size_t from, size_t to) {
+        for (size_t i = from; i < to; i++) {
+            ID3D12GraphicsCommandList* list = up->lists[i].list.get();
+            const size_t all = up->copies.size();
+            for (size_t k = all * i / n; k < all * (i + 1) / n; k++) {
+                const CopyUp& c = up->copies[k];
+                list->CopyBufferRegion(c.to, c.at, c.from, c.offset, c.len);
+            }
+            HRESULT hr = list->Close();
+            if (SUCCEEDED(hr)) {
+                if (up->left.fetch_sub(1, std::memory_order_acq_rel) != 1) continue;
+                ID3D12CommandList* lists[MOST];
+                for (size_t k = 0; k < n; k++) lists[k] = up->lists[k].list.get();
+                copy_queue->ExecuteCommandLists(UINT(n), lists);
+                hr = copy_queue->Signal(fresh_fence.get(), value);
+            }
+            if (FAILED(hr)) fail(std::format("bytes could not be sent up on the copy queue ({})", error_text(hr)));
+            for (Small& sent : up->lists) keep_copy(number, std::move(sent));
+        }
+    };
+    fresh_sent.store(value, std::memory_order_release);
+    FRESH_POSTED = share_post(n, 1, std::move(make));
+    return true;
+}
+
+// The send fresh_up left to the team has been made. (Before the lists that
+// wait for it go to a queue, on the thread that called fresh_up.)
+void Host::fresh_end() const {
+    if (FRESH_POSTED) share_finish(std::exchange(FRESH_POSTED, nullptr));
+}
+
+// The graphics queue runs nothing sent to it from here on before the new
+// pieces' bytes sent so far are up; no wait where they are by now. Called
+// under the submission lock.
+void Host::graphics_behind_fresh() const {
+    const uint64_t value = fresh_sent.load(std::memory_order_relaxed);
+    if (std::exchange(fresh_behind, value) >= value || fresh_fence->GetCompletedValue() >= value) return;
+    const HRESULT hr = queues[queues::GRAPHICS]->Wait(fresh_fence.get(), value);
+    if (FAILED(hr)) fail(std::format("the graphics queue could not be told to wait for new pieces ({})", error_text(hr)));
+    cardzones::behind(queues::GRAPHICS, cardzones::WAIT_COPY);
 }
 
 // Ahead of submission `number`'s lists and of everything else of it: the
-// pieces' bytes waiting to go up (pieces), on the copy queue, as the title's
-// pager puts its page mappings on a copy queue of its own that nothing
-// orders against its other queues. Every host submission from this one on
-// goes behind them (Host::behind_copies).
+// pieces' bytes waiting to go up (pieces). The title's pager puts its page
+// mappings on a copy queue of its own that nothing orders against its other
+// queues; every host submission from this one on runs behind these copies
+// (Host::copy_send).
 //
 // A piece's memory is a chunk of a reserved buffer, mapped on the graphics
 // queue (sparse): the mappings of every chunk taken so far go out first
 // here, which holds those of every copy taken (a piece takes its chunks
-// before its bytes are queued), and the copy queue goes behind them
-// (Host::copies_behind_tiles).
+// before its bytes are queued), and the copies follow them on that queue. New
+// pieces in chunks mapped by now go up on the copy queue (fresh_up).
 void Host::pieces_send(uint64_t number) const {
     VICIOUS_GPU_ZONE("pieces_send");
-    std::vector<CopyUp> copies;
-    mirror::pieces_take(
-        [](void* ctx, const vicious_gpu_copy_up* taken, size_t n) {
-            auto* out = static_cast<std::vector<CopyUp>*>(ctx);
+    struct Taken {
+        std::vector<CopyUp> fresh, others;
+        uint64_t fresh_bytes = 0, bytes = 0;
+    } taken;
+    const bool again = mirror::pieces_take(
+        [](void* ctx, const vicious_gpu_copy_up* copies, size_t n) {
+            auto& out = *static_cast<Taken*>(ctx);
             for (size_t i = 0; i < n; i++) {
-                if (auto c = copy_up_of(taken[i])) out->push_back(std::move(*c));
+                const vicious_gpu_copy_up& c = copies[i];
+                (c.cls == mirror::PIECES_FRESH ? out.fresh : out.others)
+                    .push_back(CopyUp{CopyClass::Pieces, static_cast<ID3D12Resource*>(c.to),
+                                      static_cast<ID3D12Resource*>(c.from), c.offset, c.at, c.len});
+                (c.cls == mirror::PIECES_FRESH ? out.fresh_bytes : out.bytes) += c.len;
             }
         },
-        &copies);
-    if (copies.empty()) return;
+        &taken);
+    if (taken.fresh.empty() && taken.others.empty()) return;
+    // (A piece written again: behind its first bytes, wherever they went up.)
+    if (again) {
+        fresh_end();
+        graphics_behind_fresh();
+    }
     vicious_gpu_sparse_send();
-    copies_behind_tiles();
-    copy_send(number, copies);
-    uint64_t bytes = 0;
-    for (const auto& c : copies) bytes += c.len;
-    mirror::pieces_sent(copies.size(), bytes);
+    mirror::pieces_sent(taken.fresh.size() + taken.others.size(), taken.fresh_bytes + taken.bytes);
+    if (!taken.fresh.empty() && (taken.fresh_bytes < FRESH_LEAST || !fresh_up(number, taken.fresh)))
+        copy_send(number, taken.fresh);
+    if (!taken.others.empty()) copy_send(number, taken.others);
     // Until this submission has finished (it is counted started), whose
     // queue runs behind the copies: the upload memory, and the buffer written
     // (a piece's own buffer is let go when its piece's release has settled,
     // which can be before the copy has run).
-    for (auto& c : copies) {
-        retire(std::move(c.from));
-        retire(std::move(c.to));
+    for (const auto* copies : {&taken.fresh, &taken.others}) {
+        for (const CopyUp& c : *copies) {
+            retire_resource(c.from);
+            retire_resource(c.to);
+        }
     }
 }
 
@@ -819,54 +878,19 @@ void Host::pieces_send(uint64_t number) const {
 // made, but those held on what they showed (texevents' hold); then the held
 // slots whose texture's copy now runs before every list that may read them,
 // or whose texture left the registry.
-// VICIOUS_TEX_BATCH (on unless `0`): the mip handles' list and the texture
+// The mip handles' list and the texture
 // drain's list of one submission go to the graphics queue in one
 // ExecuteCommandLists, in their order; what follows each list's send on the
-// queue (the card clock's and the present queue's marks) follows the call.
-// A drain whose uploads go to the present queue's own queue sends the mip
-// list first, as before.
-bool tex_batch_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_TEX_BATCH") != "0";
-        logf(Level::Info, TARGET,
-             "texture send: the mip handles' and the drain's lists sent to the graphics queue in one call "
-             "(VICIOUS_TEX_BATCH) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
-// VICIOUS_SENDS_JOINED (on unless `0`): with one host queue, the layer's own
-// lists ahead of a submission's (the uploads into texture objects, the mip
-// handles' and the drain's) go to the graphics queue in the same
-// ExecuteCommandLists as the title's lists, ahead of them, and no fence
-// signal for the compute queue stands between. Each call of its own cost the
-// card about 0.15 ms between its work and the next one's, two to four times
-// a frame.
-bool sends_joined_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_SENDS_JOINED") != "0";
-        logf(Level::Info, TARGET,
-             "submissions: the layer's upload lists sent in one call with the title's lists (VICIOUS_SENDS_JOINED) "
-             "on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
-namespace {
-struct TexBatch {
-    bool on = false;
-    // Kept for the call that sends the title's lists (sends_hold).
-    bool keep = false;
-    std::vector<ID3D12CommandList*> lists;
-    std::vector<std::function<void()>> after;
-};
-thread_local TexBatch TEX_BATCH;
-}  // namespace
-
+// queue (the card clock's marks) follows the call.
+//
+// The layer's own lists ahead of a graphics submission's (the uploads into
+// texture objects, the mip handles' and the drain's, the buffer copies, the
+// readback objects' bytes) go to the graphics queue in the same
+// ExecuteCommandLists as the title's lists, ahead of them and in their
+// order; the sends to copies in the card's memory (card_before), which go to
+// the queue at once, take those kept so far with them. A compute
+// submission's go in calls of their own, a signal behind them. Each call of
+// its own costs the card about 0.15 ms between its work and the next one's.
 // Sends the lists the batch holds, then what follows each.
 void Host::tex_batch_flush() const {
     TexBatch& b = TEX_BATCH;
@@ -881,7 +905,7 @@ void Host::tex_batch_flush() const {
 }
 
 void Host::sends_hold(bool on) const {
-    TEX_BATCH.keep = on && sends_joined_on() && vicious_gpu_queues_for_kind(2) == queues::GRAPHICS;
+    TEX_BATCH.keep = on;
 }
 
 std::vector<ID3D12CommandList*> Host::held_lists() const { return std::exchange(TEX_BATCH.lists, {}); }
@@ -892,7 +916,7 @@ void Host::held_sent() const {
 }
 
 // Closes `list` and sends it to the graphics queue, or keeps it for the
-// batch (VICIOUS_TEX_BATCH) with `after` to run once it is sent; else runs
+// batch with `after` to run once it is sent; else runs
 // `after` at once.
 HRESULT Host::tex_send_graphics(ID3D12GraphicsCommandList* list, std::function<void()> after) const {
     if (TEX_BATCH.on || TEX_BATCH.keep) {
@@ -907,25 +931,129 @@ HRESULT Host::tex_send_graphics(ID3D12GraphicsCommandList* list, std::function<v
     return hr;
 }
 
+namespace {
+// The host slots a submission makes from their records. Each is made under
+// its own lock from its record as it is then, so in which order, and beside
+// what else, does not matter.
+struct SlotWork {
+    struct Slots {
+        // The mip handles' slots, made again; the others.
+        std::vector<uint64_t> again, now;
+    };
+    std::shared_ptr<Slots> slots;
+    std::shared_ptr<void> posted;
+    std::vector<uint64_t> due;
+    bool open = false;
+};
+thread_local SlotWork SLOT_WORK;
+
+// One submission's texture work by part, in microseconds; what was made and
+// copied in it.
+struct TexWork {
+    enum Part : size_t { Kept, Begun, Made, Lists, Taken, Sent, PARTS };
+    uint64_t us[PARTS] = {};
+    size_t made = 0, copies = 0;
+    mips::LookTimes look;
+    Part part = Kept;
+    std::chrono::steady_clock::time_point at{};
+
+    // What runs from here on is `next`'s.
+    void to(Part next) {
+        const auto now = std::chrono::steady_clock::now();
+        us[part] += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(now - at).count());
+        part = next;
+        at = now;
+    }
+    uint64_t all() const { return std::accumulate(std::begin(us), std::end(us), uint64_t(0)); }
+};
+thread_local TexWork TEX_WORK;
+
+// The submission's texture work is over. Those of LONG_US and more are
+// counted, and the longest of them is said by part, at most every 5 s.
+void tex_work_done() {
+    constexpr uint64_t LONG_US = 5'000;
+    TEX_WORK.to(TexWork::Kept);
+    const uint64_t us = TEX_WORK.all();
+    static std::mutex lock;
+    static TexWork longest;
+    static uint64_t longest_us = 0, count = 0;
+    static std::chrono::steady_clock::time_point said{};
+    if (us < LONG_US) return;
+    std::lock_guard held(lock);
+    count++;
+    if (us > longest_us) {
+        longest_us = us;
+        longest = TEX_WORK;
+    }
+    if (TEX_WORK.at - said < std::chrono::seconds(5)) return;
+    const auto ms = [](uint64_t n) { return double(n) / 1000.0; };
+    logf(Level::Info, TARGET,
+         "texture work of one submission: {} of {:.0f} ms or more since the last line, the longest {:.1f} ms: kept "
+         "textures looked at {:.1f} (the table's lock {:.1f}, the card's figures {:.1f}, {} of {} dropped {:.1f}), the "
+         "mips' list begun {:.1f}, {} textures made {:.1f}, {} copies written down {:.1f}, queued uploads taken {:.1f}, "
+         "lists sent {:.1f}",
+         count, ms(LONG_US), ms(longest_us), ms(longest.us[TexWork::Kept]), ms(longest.look.lock_us),
+         ms(longest.look.figures_us), longest.look.dropped, longest.look.kept, ms(longest.look.drop_us),
+         ms(longest.us[TexWork::Begun]), longest.made, ms(longest.us[TexWork::Made]), longest.copies,
+         ms(longest.us[TexWork::Lists]), ms(longest.us[TexWork::Taken]), ms(longest.us[TexWork::Sent]));
+    said = TEX_WORK.at;
+    longest_us = count = 0;
+}
+}  // namespace
+
 void Host::texture_send(uint64_t number) const {
     VICIOUS_GPU_ZONE("texture_send");
-    TEX_BATCH.on = tex_batch_on();
+    texture_slots_end();
+    SLOT_WORK.slots = std::make_shared<SlotWork::Slots>();
+    TEX_WORK = TexWork{};
+    TEX_WORK.at = std::chrono::steady_clock::now();
+    TEX_BATCH.on = true;
     // The mip handles' first: a handle's slots are made again after its
     // texture's copies, under the same holds.
     mips_send(number);
+    clock_to(ClockPart::TexReads);
+    TEX_WORK.to(TexWork::Taken);
     if (auto drained = resource::texevents_take()) texture_drain(number, std::move(*drained));
     TEX_BATCH.on = false;
+    TEX_WORK.to(TexWork::Sent);
     if (!TEX_BATCH.keep) tex_batch_flush();
-    const auto due = resource::texevents_due();
-    if (!due.empty()) {
-        const auto began = std::chrono::steady_clock::now();
-        for (uint64_t handle : due) {
-            descriptor::descriptor_mirror_now(handle);
-            resource::texevents_tried(handle);
+    tex_work_done();
+    // The slots this submission makes, those of holds that end among them, are
+    // made by the team (share.h) while the rest of it is prepared.
+    SlotWork& w = SLOT_WORK;
+    const std::shared_ptr<SlotWork::Slots> slots = std::exchange(w.slots, nullptr);
+    w.due = resource::texevents_due();
+    w.open = true;
+    slots->now.insert(slots->now.end(), w.due.begin(), w.due.end());
+    const size_t n = slots->again.size() + slots->now.size();
+    auto make = [slots](size_t from, size_t to) {
+        const size_t again = slots->again.size();
+        for (size_t i = from; i < to; i++) {
+            if (i < again)
+                descriptor::descriptor_remake(slots->again[i], descriptor::By::Drain);
+            else
+                descriptor::descriptor_mirror_now(slots->now[i - again]);
         }
-        resource::texevents_flips_took(uint64_t(
-            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count()));
-    }
+    };
+    constexpr size_t PIECE = 8;
+    if (n < PIECE)
+        make(0, n);
+    else
+        w.posted = share_post(n, PIECE, make);
+}
+
+// The slots texture_send left to the team are made: before the submission's
+// lists, which may read them, go to a queue.
+void Host::texture_slots_end() const {
+    SlotWork& w = SLOT_WORK;
+    if (!std::exchange(w.open, false)) return;
+    clock_to(ClockPart::TexSlots);
+    const auto began = std::chrono::steady_clock::now();
+    share_finish(std::exchange(w.posted, nullptr));
+    for (const uint64_t handle : w.due) resource::texevents_tried(handle);
+    w.due.clear();
+    resource::texevents_flips_took(uint64_t(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count()));
     // Last, so that a slot held on a released texture is flipped first: the
     // slots whose released texture no list reads any more.
     for (auto& [handle, hosted] : resource::texevents_lingered(finished())) {
@@ -935,8 +1063,8 @@ void Host::texture_send(uint64_t number) const {
 #ifdef VICIOUS_DIAGNOSTICS
             const std::string_view what = "a released texture of the registry";
             const std::string_view how = "by the end of a linger";
-            (void)vicious_gpu_slotfree_nulled(handle, 0, reinterpret_cast<const uint8_t*>(what.data()), what.size(),
-                                              reinterpret_cast<const uint8_t*>(how.data()), how.size());
+            vicious_gpu_slotfree_nulled(handle, reinterpret_cast<const uint8_t*>(what.data()), what.size(),
+                                        reinterpret_cast<const uint8_t*>(how.data()), how.size());
 #endif
             resource::texevents_nulled();
         }
@@ -963,26 +1091,26 @@ void Host::texture_drain(uint64_t number, resource::TexDrained drained) const {
         // a slot needed it yet; one the host had no memory for has no copy
         // and no state.)
         std::vector<std::pair<resource::TexHosted*, ID3D12Resource*>> textures;
+        clock_to(ClockPart::TexMakes);
+        TEX_WORK.to(TexWork::Made);
         for (const auto& u : drained.uploads) {
             resource::TexHosted* h = u.hosted.get();
-            if (!seen.insert(size_t(reinterpret_cast<uintptr_t>(h))).second) continue;
-            if (ID3D12Resource* texture = h->texture(resource::TexMaker::Drain)) textures.emplace_back(h, texture);
+            TEX_WORK.copies += u.copies.size();
+            if (seen.insert(size_t(reinterpret_cast<uintptr_t>(h))).second) textures.emplace_back(h, nullptr);
         }
+        // (Several are made at once on the team's threads, share.h.)
+        share_out(textures.size(), textures.size() < 4 ? textures.size() : 2, [&](size_t from, size_t to) {
+            for (size_t i = from; i < to; i++) textures[i].second = textures[i].first->texture(resource::TexMaker::Drain);
+        });
+        std::erase_if(textures, [](const auto& t) { return !t.second; });
+        vicious_gpu_place_to(uint32_t(ZonePlace::TextureSend));
+        TEX_WORK.made += textures.size();
+        TEX_WORK.to(TexWork::Lists);
         std::vector<D3D12_RESOURCE_BARRIER> to_copy;
         for (const auto& [h, texture] : textures) {
             if (h->ready()) to_copy.push_back(transition(texture, read, D3D12_RESOURCE_STATE_COPY_DEST));
         }
-        // VICIOUS_PRESENT_QUEUE part own: a drain whose every texture is
-        // filled for the first time (none readable yet: made in the copy
-        // state, in heap space no flight may still read) goes to the own
-        // queue, its textures handed back in the common state (presentq's
-        // own_send); the others stay here.
-        const auto pq = presentq::parts_of(*this);
-        const bool first_fill = to_copy.empty();
-        const bool moved = first_fill && !textures.empty() && vicious_gpu_presentq_own_moves(&pq) != 0;
-        const auto rest = moved ? D3D12_RESOURCE_STATE_COMMON : read;
-        // VICIOUS_UPLOAD_QUEUE: where the own queue does not take the drain,
-        // the uploads into textures filled for the first time go up on the
+        // The uploads into textures filled for the first time go up on the
         // copy queue (first_fills_up), beside the work the card still runs;
         // this list moves those textures from the common state to the
         // shader-read state, behind the copy queue. Textures readable before
@@ -990,18 +1118,16 @@ void Host::texture_drain(uint64_t number, resource::TexDrained drained) const {
         // does not take), are copied here as before.
         std::set<size_t> up;
         std::vector<ID3D12Resource*> up_textures;
-        if (!moved && vicious_gpu_upload_queue_on() != 0) {
-            for (const auto& [h, texture] : textures) {
-                if (h->ready() || h->first_state() != int32_t(D3D12_RESOURCE_STATE_COPY_DEST)) continue;
-                if ((h->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0 || h->desc.SampleDesc.Count > 1)
-                    continue;
-                up.insert(size_t(reinterpret_cast<uintptr_t>(h)));
-                up_textures.push_back(texture);
-            }
-            if (!up.empty() && !first_fills_up(*this, number, drained.uploads, up, up_textures)) {
-                up.clear();
-                up_textures.clear();
-            }
+        for (const auto& [h, texture] : textures) {
+            if (h->ready()) continue;
+            if ((h->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0 || h->desc.SampleDesc.Count > 1)
+                continue;
+            up.insert(size_t(reinterpret_cast<uintptr_t>(h)));
+            up_textures.push_back(texture);
+        }
+        if (!up.empty() && !first_fills_up(*this, number, drained.uploads, up, up_textures)) {
+            up.clear();
+            up_textures.clear();
         }
         std::vector<D3D12_RESOURCE_BARRIER> settled;
         settled.reserve(up_textures.size());
@@ -1011,17 +1137,12 @@ void Host::texture_drain(uint64_t number, resource::TexDrained drained) const {
         std::vector<D3D12_RESOURCE_BARRIER> to_read;
         for (const auto& [h, texture] : textures) {
             if (up.contains(size_t(reinterpret_cast<uintptr_t>(h)))) continue;
-            to_read.push_back(transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, rest));
+            to_read.push_back(transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, read));
         }
-        if (!moved) cardzones::layer(list, true, "layer: texture uploads");
-        const uint32_t own_kind = moved        ? presentq::OWN_TEXTURES_MOVED
-                                  : first_fill ? presentq::OWN_TEXTURES_FRESH
-                                               : presentq::OWN_TEXTURES_REFILL;
-        const int64_t stamp = vicious_gpu_presentq_own_begin(&pq, list, own_kind);
+        cardzones::layer(list, true, "layer: texture uploads");
         // The list's last submission finished; live textures and upload
         // buffers (retired below, held by the drain until then), footprints
         // inside them.
-        HRESULT hr = S_OK;
         // The textures the copy queue filled, in the common state once the
         // copy queue has run its list (this list runs behind it).
         if (!settled.empty()) list->ResourceBarrier(UINT(settled.size()), settled.data());
@@ -1036,35 +1157,11 @@ void Host::texture_drain(uint64_t number, resource::TexDrained drained) const {
             }
         }
         if (!to_read.empty()) list->ResourceBarrier(UINT(to_read.size()), to_read.data());
-        vicious_gpu_presentq_own_end(&pq, list, stamp);
-        if (moved) {
-            hr = list->Close();
-            if (SUCCEEDED(hr)) {
-                // (Checked again at the send: none readable yet.)
-                const bool refilled =
-                    std::any_of(textures.begin(), textures.end(), [](const auto& t) { return t.first->ready(); });
-                std::vector<void*> moving;
-                moving.reserve(textures.size());
-                for (const auto& [h, texture] : textures) moving.push_back(texture);
-                // (VICIOUS_TEX_BATCH: the mip list goes first.)
-                tex_batch_flush();
-                ZoneWithin zone(ZoneKind::Host);
-                vicious_gpu_presentq_own_send(&pq, list, moving.data(), moving.size(), int32_t(read),
-                                              refilled ? 1 : 0);
-            }
-            if (FAILED(hr)) fail(std::format("the texture events' uploads could not be sent ({})", error_text(hr)));
-            vicious_gpu_presentq_own_sent(&pq, stamp, own_kind, 1);
-        } else {
-            cardzones::layer_close(list);
-            // Behind every copy the copy queue was sent so far, the first
-            // fills among them.
-            if (!up.empty()) behind_copies(queues::GRAPHICS);
-            hr = tex_send_graphics(list, [this, pq, stamp, own_kind] {
-                vicious_gpu_presentq_own_sent(&pq, stamp, own_kind, 0);
-                card_sent(queues::GRAPHICS);
-            });
-            if (FAILED(hr)) fail(std::format("the texture events' uploads could not be sent ({})", error_text(hr)));
-        }
+        cardzones::layer_close(list);
+        // Behind the first fills on the copy queue.
+        if (!up.empty()) behind_fills();
+        const HRESULT hr = tex_send_graphics(list, [this] { card_sent(queues::GRAPHICS); });
+        if (FAILED(hr)) fail(std::format("the texture events' uploads could not be sent ({})", error_text(hr)));
         for (const auto& [h, texture] : textures) h->set_sent(number);
         keep_small(number, std::move(*spare), {});
     }
@@ -1072,11 +1169,11 @@ void Host::texture_drain(uint64_t number, resource::TexDrained drained) const {
     for (auto& upload : drained.uploads) {
         if (upload.buffer) retire(std::move(upload.buffer));
     }
-    for (uint64_t handle : drained.mirrors) descriptor::descriptor_mirror_now(handle);
-    // Slots showing a texture whose first level with bytes changed at the
-    // reads this drain sends (VICIOUS_FILLED_LEVELS): made again from their
-    // record, after the copy.
-    for (uint64_t handle : drained.remakes) descriptor::descriptor_mirror_now(handle);
+    // (Those showing a texture whose first level with bytes changed at the
+    // reads this drain sends are made again too.)
+    auto& now = SLOT_WORK.slots->now;
+    now.insert(now.end(), drained.mirrors.begin(), drained.mirrors.end());
+    now.insert(now.end(), drained.remakes.begin(), drained.remakes.end());
 }
 
 namespace {
@@ -1087,21 +1184,49 @@ struct MipSeen {
     resource::TexHostedRef hosted;
     ID3D12Resource* texture = nullptr;
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+    // The copy state it has in wave `wave`.
+    uint64_t wave = 0;
+    D3D12_RESOURCE_STATES role = D3D12_RESOURCE_STATE_COMMON;
+};
+// The list's textures in the order met, with where each is.
+struct MipsSeen : std::vector<MipSeen> {
+    static constexpr size_t NONE = SIZE_MAX;
+    std::unordered_map<const void*, size_t> at;
 };
 
 // (A texture the host had no memory for has no copy and no state.)
-std::optional<size_t> mip_find(std::vector<MipSeen>& seen, const resource::TexHostedRef& hosted) {
-    for (size_t i = 0; i < seen.size(); i++) {
-        if (seen[i].hosted.get() == hosted.get()) return i;
+std::optional<size_t> mip_find(MipsSeen& seen, const resource::TexHostedRef& hosted) {
+    const auto [it, first] = seen.at.try_emplace(hosted.get(), MipsSeen::NONE);
+    if (first) {
+        if (ID3D12Resource* texture = hosted->texture(resource::TexMaker::Drain)) {
+            const auto state = D3D12_RESOURCE_STATES(hosted->ready() ? hosted->rest : int32_t(D3D12_RESOURCE_STATE_COPY_DEST));
+            it->second = seen.size();
+            seen.push_back(MipSeen{hosted, texture, state});
+        }
     }
-    ID3D12Resource* texture = hosted->texture(resource::TexMaker::Drain);
-    if (!texture) return std::nullopt;
-    const auto state = D3D12_RESOURCE_STATES(hosted->ready() ? hosted->rest : hosted->first_state());
-    seen.push_back(MipSeen{hosted, texture, state});
-    return seen.size() - 1;
+    if (it->second == MipsSeen::NONE) return std::nullopt;
+    return it->second;
 }
 
-void mip_move(std::vector<MipSeen>& seen, size_t i, D3D12_RESOURCE_STATES state,
+// The textures of `ops` not made yet, made: several at once on the team's
+// threads (share.h).
+void mips_make(const std::vector<mips::Op>& ops) {
+    std::vector<resource::TexHosted*> unmade;
+    std::unordered_set<const void*> asked;
+    const auto ask = [&](const resource::TexHostedRef& hosted) {
+        if (hosted && !hosted->made() && asked.insert(hosted.get()).second) unmade.push_back(hosted.get());
+    };
+    for (const mips::Op& op : ops) {
+        if (op.kind == mips::OpKind::Copy) ask(op.from);
+        ask(op.into);
+    }
+    TEX_WORK.made += unmade.size();
+    share_out(unmade.size(), unmade.size() < 4 ? unmade.size() : 2, [&](size_t from, size_t to) {
+        for (size_t i = from; i < to; i++) (void)unmade[i]->texture(resource::TexMaker::Drain);
+    });
+}
+
+void mip_move(MipsSeen& seen, size_t i, D3D12_RESOURCE_STATES state,
               std::vector<D3D12_RESOURCE_BARRIER>& barriers) {
     if (seen[i].state != state) {
         barriers.push_back(transition(seen[i].texture, seen[i].state, state));
@@ -1128,24 +1253,15 @@ void flush_barriers(ID3D12GraphicsCommandList* list, std::vector<D3D12_RESOURCE_
 // handle_shows: exchanged while no drain had sent it), and the slots showing
 // the handle are made again (texevents' hold keeps each on its old texture
 // until the new one's copies run before every list that can read it).
-// VICIOUS_MIP_BARRIERS_JOINED (on unless `0`): every texture of the mip
-// handles' copies is moved to the state its first copy needs in one barrier
-// call ahead of the copies; a later copy that needs it in another state
-// moves it again where it comes, as before. Off: a barrier call ahead of
-// each copy that needs one.
-bool mip_barriers_joined_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_MIP_BARRIERS_JOINED") != "0";
-        logf(Level::Info, TARGET,
-             "mips: the handles' copies' first barriers in one call (VICIOUS_MIP_BARRIERS_JOINED) on={}", v);
-        return v;
-    }();
-    return on;
-}
+// Every texture of the mip handles' copies is moved to the state its first
+// copy needs in one barrier call ahead of the copies; a later copy that needs
+// it in another state moves it again where it comes.
+std::atomic<uint64_t> MIP_WAVES[2] = {};  // waves, ops in them
 
 void Host::mips_send(uint64_t number) const {
     // The kept textures' look at the card's memory, once a submission.
-    mips::submission();
+    TEX_WORK.look = mips::submission();
+    TEX_WORK.to(TexWork::Begun);
     std::vector<mips::Op> ops = mips::take();
     if (ops.empty()) return;
     VICIOUS_GPU_ZONE("mips: the handles' copies");
@@ -1154,17 +1270,18 @@ void Host::mips_send(uint64_t number) const {
     if (!spare) fail("no host list for the mip handles' copies");
     ID3D12GraphicsCommandList* list = spare->list.get();
     cardzones::layer(list, true, "layer: mip handles' copies");
-    // (VICIOUS_PRESENT_QUEUE part own: timed; stays on this queue.)
-    const auto pq = presentq::parts_of(*this);
-    const int64_t stamp = vicious_gpu_presentq_own_begin(&pq, list, presentq::OWN_MIPS);
-    std::vector<MipSeen> seen;
+    MipsSeen seen;
+    TEX_WORK.copies += ops.size();
+    TEX_WORK.to(TexWork::Made);
+    mips_make(ops);
+    TEX_WORK.to(TexWork::Lists);
     std::vector<std::pair<uint64_t, resource::TexHostedRef>> shows;
     std::vector<Com<ID3D12Resource>> buffers;
     // The list's last submission finished; live textures and upload buffers
     // (retired below, held until then), footprints and subresources inside
     // them.
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
-    if (mip_barriers_joined_on()) {
+    {
         std::unordered_set<const void*> asked;
         auto first = [&](const resource::TexHostedRef& hosted, D3D12_RESOURCE_STATES state) {
             if (!hosted || !asked.insert(hosted.get()).second) return;
@@ -1180,82 +1297,136 @@ void Host::mips_send(uint64_t number) const {
         }
         flush_barriers(list, barriers);
     }
-    for (const mips::Op& op : ops) {
-        switch (op.kind) {
-            case mips::OpKind::Upload: {
-                buffers.push_back(op.buffer);
-                auto i = mip_find(seen, op.into);
-                if (!i) break;
-                mip_move(seen, *i, D3D12_RESOURCE_STATE_COPY_DEST, barriers);
-                flush_barriers(list, barriers);
-                for (const auto& [sub, f] : op.copies) {
-                    copy_footprint(list, seen[*i].texture, sub, op.buffer.get(), f);
+    auto copy_subresources = [&](size_t f, size_t i, const mips::Op& op) {
+        for (const auto& [source, destination] : op.subresources) {
+            D3D12_TEXTURE_COPY_LOCATION to{};
+            to.pResource = seen[i].texture;
+            to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            to.SubresourceIndex = destination;
+            D3D12_TEXTURE_COPY_LOCATION from{};
+            from.pResource = seen[f].texture;
+            from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            from.SubresourceIndex = source;
+            list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        }
+    };
+    // The copies go in waves: a wave runs on while no texture of it needs another
+    // copy state than it has in the wave (destination, or source for a card
+    // copy), all of the wave's barriers in one call, then its copies in order.
+    // Each texture's copy state in the wave being planned.
+    uint64_t wave = 0;
+    auto role_of = [&](size_t i) -> std::optional<D3D12_RESOURCE_STATES> {
+        if (seen[i].wave == wave) return seen[i].role;
+        return std::nullopt;
+    };
+    auto take = [&](size_t i, D3D12_RESOURCE_STATES state) {
+        mip_move(seen, i, state, barriers);
+        if (role_of(i)) return;
+        seen[i].wave = wave;
+        seen[i].role = state;
+    };
+    size_t begin = 0;
+    while (begin < ops.size()) {
+        wave++;
+        size_t end = begin;
+        for (; end < ops.size(); end++) {
+            const mips::Op& op = ops[end];
+            if (op.kind == mips::OpKind::Upload) {
+                const auto i = mip_find(seen, op.into);
+                if (!i) continue;
+                if (const auto r = role_of(*i); r && *r != D3D12_RESOURCE_STATE_COPY_DEST) break;
+                take(*i, D3D12_RESOURCE_STATE_COPY_DEST);
+            } else if (op.kind == mips::OpKind::Copy) {
+                const auto f = mip_find(seen, op.from);
+                const auto i = mip_find(seen, op.into);
+                if (!f || !i) continue;
+                if (*f == *i) {
+                    // A copy inside one texture goes alone, its two moves as before.
+                    if (end == begin) {
+                        mip_move(seen, *f, D3D12_RESOURCE_STATE_COPY_SOURCE, barriers);
+                        mip_move(seen, *i, D3D12_RESOURCE_STATE_COPY_DEST, barriers);
+                        end++;
+                    }
+                    break;
                 }
-                break;
-            }
-            case mips::OpKind::Copy: {
-                auto f = mip_find(seen, op.from);
-                auto i = mip_find(seen, op.into);
-                if (!f || !i) break;
-                mip_move(seen, *f, D3D12_RESOURCE_STATE_COPY_SOURCE, barriers);
-                mip_move(seen, *i, D3D12_RESOURCE_STATE_COPY_DEST, barriers);
-                flush_barriers(list, barriers);
-                for (const auto& [source, destination] : op.subresources) {
-                    D3D12_TEXTURE_COPY_LOCATION to{};
-                    to.pResource = seen[*i].texture;
-                    to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-                    to.SubresourceIndex = destination;
-                    D3D12_TEXTURE_COPY_LOCATION from{};
-                    from.pResource = seen[*f].texture;
-                    from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-                    from.SubresourceIndex = source;
-                    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-                }
-                break;
-            }
-            case mips::OpKind::Shows: {
-                (void)mip_find(seen, op.into);
-                shows.emplace_back(op.handle, op.into);
-                break;
+                const auto rf = role_of(*f), ri = role_of(*i);
+                if ((rf && *rf != D3D12_RESOURCE_STATE_COPY_SOURCE) || (ri && *ri != D3D12_RESOURCE_STATE_COPY_DEST))
+                    break;
+                take(*f, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                take(*i, D3D12_RESOURCE_STATE_COPY_DEST);
             }
         }
+        flush_barriers(list, barriers);
+        MIP_WAVES[0].fetch_add(1, std::memory_order_relaxed);
+        MIP_WAVES[1].fetch_add(end - begin, std::memory_order_relaxed);
+        for (size_t k = begin; k < end; k++) {
+            const mips::Op& op = ops[k];
+            switch (op.kind) {
+                case mips::OpKind::Upload: {
+                    buffers.push_back(op.buffer);
+                    const auto i = mip_find(seen, op.into);
+                    if (!i) break;
+                    for (const auto& [sub, f] : op.copies) copy_footprint(list, seen[*i].texture, sub, op.buffer.get(), f);
+                    break;
+                }
+                case mips::OpKind::Copy: {
+                    const auto f = mip_find(seen, op.from);
+                    const auto i = mip_find(seen, op.into);
+                    if (!f || !i) break;
+                    copy_subresources(*f, *i, op);
+                    break;
+                }
+                case mips::OpKind::Shows: {
+                    (void)mip_find(seen, op.into);
+                    shows.emplace_back(op.handle, op.into);
+                    break;
+                }
+            }
+        }
+        begin = end;
     }
+    const uint64_t waves = MIP_WAVES[0].load(std::memory_order_relaxed);
+    if (waves == 1 || waves % 10000 == 0)
+        logf(Level::Info, TARGET, "mips: the handles' copies in {} waves so far, {} ops in them",
+             waves, MIP_WAVES[1].load(std::memory_order_relaxed));
     for (size_t i = 0; i < seen.size(); i++) {
         const auto rest = D3D12_RESOURCE_STATES(seen[i].hosted->rest);
         mip_move(seen, i, rest, barriers);
     }
     flush_barriers(list, barriers);
-    vicious_gpu_presentq_own_end(&pq, list, stamp);
     cardzones::layer_close(list);
-    // (VICIOUS_TEX_BATCH: kept for one call with the drain's list.)
+    // (Kept for one call with the drain's list.)
     // A loaded handle's upload is on the queue ahead of anything sent from
     // the send on (mips' level_image).
     std::vector<uint64_t> loaded;
     loaded.reserve(shows.size());
     for (const auto& [handle, hosted] : shows) loaded.push_back(handle);
-    const HRESULT hr = tex_send_graphics(list, [this, pq, stamp, loaded = std::move(loaded)] {
-        vicious_gpu_presentq_own_sent(&pq, stamp, presentq::OWN_MIPS, 0);
+    const HRESULT hr = tex_send_graphics(list, [this, loaded = std::move(loaded)] {
         card_sent(queues::GRAPHICS);
         for (const uint64_t handle : loaded) mips::sent(handle);
     });
     if (FAILED(hr)) fail(std::format("the mip handles' copies could not be sent ({})", error_text(hr)));
     for (const auto& s : seen) s.hosted->drained();
+    std::vector<uint64_t> another;
+    another.reserve(shows.size());
     for (const auto& [handle, hosted] : shows) {
         hosted->set_sent(number);
         // One exchanged with no drain's copies behind it waited behind the
         // handle's entry: it is the entry from here on, before the handle's
         // slots are made again below.
-        resource::texevents_handle_sent(handle, hosted.get());
+        if (resource::texevents_handle_sent(handle, hosted.get())) another.push_back(handle);
     }
+    descriptor::stage_handles_changed(another);
     keep_small(number, std::move(*spare), {});
     // Until this submission has finished (it is counted started).
     for (auto& buffer : buffers) retire(std::move(buffer));
     seen.clear();
     ops.clear();
+    std::vector<uint64_t>& again = SLOT_WORK.slots->again;
     for (const auto& [handle, hosted] : shows) {
         const auto slots = resource::texevents_slots_showing(handle);
         mips::remade(slots.size());
-        for (uint64_t slot : slots) descriptor::descriptor_remake(slot, descriptor::By::Drain);
+        again.insert(again.end(), slots.begin(), slots.end());
     }
 }
 
@@ -1287,9 +1458,6 @@ void Host::object_send(uint64_t number) const {
     if (!spare) fail("no host list for the texture events' uploads into texture objects");
     ID3D12GraphicsCommandList* list = spare->list.get();
     cardzones::layer(list, true, "layer: uploads into texture objects");
-    // (VICIOUS_PRESENT_QUEUE part own: timed; stays on this queue.)
-    const auto pq = presentq::parts_of(*this);
-    const int64_t stamp = vicious_gpu_presentq_own_begin(&pq, list, presentq::OWN_OBJECTS);
     // The list's last submission finished; live textures and upload buffers
     // (retired below, held until then), footprints inside them.
     commands::barriers_record_textures(list, to_copy);
@@ -1299,12 +1467,8 @@ void Host::object_send(uint64_t number) const {
         }
     }
     commands::barriers_record_textures(list, back);
-    vicious_gpu_presentq_own_end(&pq, list, stamp);
     cardzones::layer_close(list);
-    const HRESULT hr = tex_send_graphics(list, [this, pq, stamp] {
-        vicious_gpu_presentq_own_sent(&pq, stamp, presentq::OWN_OBJECTS, 0);
-        card_sent(queues::GRAPHICS);
-    });
+    const HRESULT hr = tex_send_graphics(list, [this] { card_sent(queues::GRAPHICS); });
     if (FAILED(hr)) {
         fail(std::format("the texture events' uploads into texture objects could not be sent ({})", error_text(hr)));
     }

@@ -2,27 +2,19 @@
 // cull distances and parameters, a mesh lane's vertex, primitive and indices
 // (see lower.h).
 #include <algorithm>
-#include <cstdlib>
 #include <set>
 #include <string>
 #include <tuple>
 
-#include "shader/emit/env.h"
 #include "shader/emit/lower.h"
+#include "shader/emit/notes.h"
 
 namespace vicious::shader::emit {
 
 using io::TargetKind;
 
-// The bits of each corner's index in a mesh `exp prim` dword (bits 9 of each
-// 10 an edge flag with `VICIOUS_MESH_EDGE_FLAGS=1`).
-uint32_t corner_index_mask() {
-    static const bool on = [] {
-        const auto v = env_var("VICIOUS_MESH_EDGE_FLAGS");
-        return v && *v == "1";
-    }();
-    return on ? 0x1FF : 0x3FF;
-}
+// The bits of each corner's index in a mesh `exp prim` dword.
+constexpr uint32_t CORNER_INDEX_MASK = 0x3FF;
 
 // The output element of each hardware color export slot (mrt0-7) of a pixel
 // program. The full-width export patches can number the exports densely
@@ -78,6 +70,7 @@ void Lower::export_(size_t b, size_t i) {
         if (!(s.pixel && (e.done || before_done()))) throw Refused{"a conditional export"};
         const V t = s.m.bool_(true);
         const V kill = s.m.bin(c, Bin::Xor, *g0, t);
+        notes().kills = true;
         s.op(c, "discard", Attr::NoUnwind, s.t.void_, 82, {kill});
     }
     if (mesh && e.target.kind == TargetKind::Primitive) {
@@ -148,20 +141,10 @@ void Lower::export_(size_t b, size_t i) {
         if (half_row) break;
         std::optional<std::pair<size_t, uint8_t>> found;
         switch (e.target.kind) {
-        case TargetKind::Color: {
-            // VICIOUS_COMPACT_COLOR_EXPORTS: the slot's output (color_outputs).
-            if (compact_color_exports_on()) {
-                if (e.target.n < color_outputs_.size() && color_outputs_[e.target.n])
-                    found = std::pair{*color_outputs_[e.target.n], ch};
-                break;
-            }
-            for (size_t id = 0; id < outputs.size(); ++id)
-                if (outputs[id].kind == 16 && outputs[id].row == std::optional<uint32_t>{e.target.n}) {
-                    found = std::pair{id, ch};
-                    break;
-                }
+        case TargetKind::Color:
+            if (e.target.n < color_outputs_.size() && color_outputs_[e.target.n])
+                found = std::pair{*color_outputs_[e.target.n], ch};
             break;
-        }
         case TargetKind::Position:
             if (e.target.n == 0) {
                 if (const auto id = by_kind(3)) found = std::pair{*id, ch};
@@ -242,16 +225,15 @@ void Lower::export_(size_t b, size_t i) {
         } else {
             mesh_guard = g0;
         }
-        // `VICIOUS_MESH_EXACT=1`: a lane at or past the program's own count
-        // writes nothing (a write past the count is undefined on the host).
-        if (mesh_counts && mesh_mode == meshexact::MeshExact::Live) {
+        // A lane at or past the program's own count writes nothing (a write
+        // past the count is undefined on the host).
+        if (mesh_counts) {
             const auto [v, p] = *mesh_counts;
             const V inside = s.m.cmp(cur, pred::IULT, flat, primitive ? p : v);
             if (mesh_guard) mesh_guard = s.m.bin(cur, Bin::And, *mesh_guard, inside);
             else mesh_guard = inside;
         }
         at = begin_guarded(mesh_guard);
-        if (e.target.kind == TargetKind::Position && e.target.n == 0) mesh_check_vertex(flat);
     }
     std::string_view name;
     uint32_t opcode;
@@ -270,11 +252,12 @@ void Lower::export_(size_t b, size_t i) {
             }
             const Ty f32t = s.t.f32;
             V f = s.op(c2, "legacyF16ToF32", Attr::ReadNone, f32t, 131, {xv});
-            // Hydrogen phase 8.7i: a colour's NaN scrubbed (VICIOUS_NAN_SCRUB).
+            // Hydrogen phase 8.7i: a colour's NaN scrubbed.
             if (colour) f = nan_scrub_colour(f);
             xv = as_int(f);
         }
         SigElement& el = elements()[id];
+        if (el.gone) continue;
         el.usage = uint8_t(el.usage | (1u << col));
         const uint8_t comp = el.comp;
         std::string_view suffix;
@@ -286,7 +269,7 @@ void Lower::export_(size_t b, size_t i) {
             const auto fl = floats.find(value);
             if (fl != floats.end()) out = fl->second;
             else out = as_float(xv);
-            // Hydrogen phase 8.7i: a colour's NaN scrubbed (VICIOUS_NAN_SCRUB).
+            // Hydrogen phase 8.7i: a colour's NaN scrubbed.
             if (colour) out = nan_scrub_colour(out);
             suffix = ".f32";
         } else {
@@ -294,7 +277,7 @@ void Lower::export_(size_t b, size_t i) {
             out = xv;
         }
         std::vector<V> args;
-        args.push_back(s.m.i32(uint32_t(id)));
+        args.push_back(s.m.i32(kept_id(elements(), id)));
         args.push_back(s.m.i32(0));
         args.push_back(s.m.i8(col));
         args.push_back(out);
@@ -304,7 +287,6 @@ void Lower::export_(size_t b, size_t i) {
         }
         const Ty void_t = s.t.void_;
         s.op(cur, std::string(name) + std::string(suffix), Attr::NoUnwind, void_t, opcode, args);
-        if (mesh) mesh_wrote(uint8_t(primitive));
     }
     end_guarded(at, {});
 }
@@ -326,16 +308,15 @@ void Lower::emit_indices(const io::Export& e, std::optional<V> g) {
             else gd = in_bounds;
         }
     }
-    // `VICIOUS_MESH_EXACT=1`: a lane at or past the program's own primitive
-    // count writes none.
-    if (mesh_counts && mesh_mode == meshexact::MeshExact::Live) {
+    // A lane at or past the program's own primitive count writes none.
+    if (mesh_counts) {
         const V p = mesh_counts->second;
         const V inside = s.m.cmp(cur, pred::IULT, flat, p);
         if (gd) gd = s.m.bin(cur, Bin::And, *gd, inside);
         else gd = inside;
     }
     const auto at = begin_guarded(gd);
-    size_t c = cur;
+    const size_t c = cur;
     const V z = s.m.i32(0);
     V culled = s.m.cmp(c, pred::SLT, xv, z);
     // A primitive that names a vertex past the declared count, or one no
@@ -346,7 +327,7 @@ void Lower::emit_indices(const io::Export& e, std::optional<V> g) {
     std::array<V, 3> indices{z, z, z};
     for (uint32_t k = 0; k < 3; ++k) {
         const V shift = s.m.i32(10 * k);
-        const V mask = s.m.i32(corner_index_mask());
+        const V mask = s.m.i32(CORNER_INDEX_MASK);
         V i = s.m.bin(c, Bin::LShr, xv, shift);
         i = s.m.bin(c, Bin::And, i, mask);
         if (written) {
@@ -356,10 +337,7 @@ void Lower::emit_indices(const io::Export& e, std::optional<V> g) {
         }
         indices[k] = i;
     }
-    // `VICIOUS_MESH_EXACT`: a primitive naming a vertex at or past the
-    // program's own vertex count is culled (live), or counted (verify).
-    culled = mesh_check_primitive(flat, culled, indices);
-    c = cur;
+    culled = mesh_check_primitive(culled, indices);
     std::vector<V> args{flat};
     for (const V i : indices) {
         const V picked = s.m.select(c, culled, z, i);
@@ -367,7 +345,6 @@ void Lower::emit_indices(const io::Export& e, std::optional<V> g) {
     }
     const Ty void_t = s.t.void_;
     s.op(c, "emitIndices", Attr::NoUnwind, void_t, 169, args);
-    mesh_wrote(2);
     end_guarded(at, {});
 }
 

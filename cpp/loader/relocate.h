@@ -16,6 +16,8 @@ namespace vicious::loader::relocate {
 struct Site {
     uint32_t field;
     size_t range;
+    // The field holds the distance taken off: it moves the other way.
+    bool taken = false;
 };
 
 struct Found {

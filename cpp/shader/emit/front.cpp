@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <variant>
 
-#include "shader/emit/env.h"
 #include "shader/emit/sites.h"
 #include "shader/spill/spill.h"
 
@@ -16,14 +15,6 @@ thread_local bool gone = false;
 
 bool gone_on() { return gone; }
 void set_gone(bool on) { gone = on; }
-
-bool empty_wave_loops_kept() {
-    static const bool on = [] {
-        const auto v = emit::env_var("VICIOUS_EMPTY_WAVE_LOOPS");
-        return !(v && (*v == "0" || *v == "off"));
-    }();
-    return on;
-}
 
 }  // namespace vicious::shader::ir
 

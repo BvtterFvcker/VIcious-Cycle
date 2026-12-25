@@ -50,8 +50,12 @@
 //   copy queue ahead of the next host submission, which runs behind them
 //   (Host::pieces_send, pieces_take). Upload bytes waiting are bounded
 //   (MOST): a making past the bound waits for a submission to take them, at
-//   most a second. The table's lock protects the table: upload memory is made
-//   with no lock held and installed under the lock afterwards (upload).
+//   most a second.
+// - The table's lock protects the table only. Under it a piece's place is
+//   taken (units of a large buffer, or slots); the buffer, the memory of the
+//   chunks and upload memory are driver calls and made with it let go, and
+//   put in the table under it afterwards (room, new_buffer, upload). What
+//   settles is let go after it (Gone), a buffer on the host's own thread.
 // - A piece lives as long as its buffer object. It is made where the title
 //   makes the object's resource (gbuf_create_resource) and released where the
 //   title ends it: gbuf_release, which every buffer class's destructor
@@ -63,11 +67,9 @@
 //   meets memory the streaming allocator takes back, a block or a small
 //   page's slots (pager, pieces_released), whatever the memory was handed out
 //   for. A released piece's space, and an own buffer's slots, are free again
-//   once the host submissions started before the release have finished. The
-//   title releases memory and waits for no GPU work, and nothing of its ties
-//   a release to the lists that name the buffer: a list it recorded before a
-//   release and sends after the rest reads what the space holds by then, as
-//   the console's card reads memory the title has freed.
+//   once every list recorded by then has run (LastUse): the title releases
+//   memory and waits for no GPU work, and nothing of its ties a release to the
+//   lists that name the buffer.
 // - Several buffer objects over the same bytes. The title makes more than one
 //   buffer object over one range, or over a part of another's (a geometry's
 //   vertex buffer and its meshlet descriptors' buffers; the instance lists of
@@ -109,6 +111,8 @@
 #include <unordered_map>
 #include <variant>
 
+#include "core/readerslock.h"
+
 namespace vicious::gpu::mirror {
 
 namespace {
@@ -128,28 +132,24 @@ constexpr uint32_t UNITS = uint32_t((LARGE - TAIL) / UNIT);
 constexpr uint64_t OWN = LARGE / 2;
 // The bytes of a large buffer that get their memory together: large enough
 // that the pieces made and released each frame map and unmap few of them (a
-// mapping is an operation on the graphics queue, which the copy queue then
-// waits for: Host::copies_behind_tiles), small against what a buffer holds.
+// mapping is an operation on the graphics queue), small against what a buffer
+// holds.
 constexpr uint64_t CHUNK = 4 << 20;
 
-// The chunk a large buffer's memory is mapped in: VICIOUS_GEOMETRY_CHUNK_MB
-// (1, 2 or 4), else 1 MiB. A chunk is held while any piece lies on it, so
-// smaller chunks hold less memory beyond the pieces alive (one drive at 4 MiB
-// held up to 537 MB of the geometry pool for 471 MB of pieces), at the cost
-// of more tile mappings. CHUNK is the largest. Said once.
+// The chunk a large buffer's memory is mapped in: 256 KiB where Windows gives this program under
+// 10 GiB of the card and 1 MiB on larger ones. A chunk is held while any piece
+// lies on it, so smaller chunks hold less memory beyond the pieces alive (one
+// drive's pieces lay on 968 MB in chunks of 4 MiB, 866 MB of 1 MiB, 776 MB of
+// 256 KiB), at the cost of more tile mappings. CHUNK is the largest. Said once.
 uint64_t chunk() {
     static const uint64_t chosen = [] {
-        const std::string v = env("VICIOUS_GEOMETRY_CHUNK_MB");
-        size_t a = 0, b = v.size();
-        while (a < b && (v[a] == ' ' || v[a] == '\t')) a++;
-        while (b > a && (v[b - 1] == ' ' || v[b - 1] == '\t')) b--;
-        const std::string t = v.substr(a, b - a);
-        const uint64_t mb = t == "1" ? 1 : t == "2" ? 2 : t == "4" ? 4 : 1;
-        const uint64_t c = std::min<uint64_t>(mb << 20, CHUNK);
+        constexpr uint64_t SMALL_CARD = 10ull << 30;
+        vicious_gpu_figures f{};
+        const bool known = vicious_gpu_cardmem_figures(&f) != 0 && f.budget != 0;
+        const uint64_t kb = known && f.budget < SMALL_CARD ? 256 : 1024;
+        const uint64_t c = std::min<uint64_t>(kb << 10, CHUNK);
         logf(Level::Info, TARGET,
-             "pieces: large geometry buffers get their card memory in chunks of {} MB (VICIOUS_GEOMETRY_CHUNK_MB: 1, 2 "
-             "or 4) value={}",
-             c >> 20, t.empty() ? std::string("unset") : t);
+             "pieces: large geometry buffers get their card memory in chunks of {} KB", c >> 10);
         return c;
     }();
     return chosen;
@@ -158,7 +158,7 @@ uint64_t chunk() {
 // gets a buffer of its own.
 constexpr uint64_t UPLOAD = 32 << 20;
 constexpr uint64_t OWN_UPLOAD = 8 << 20;
-// `VICIOUS_UPLOAD_QUEUE`: the most full upload buffers kept to be cut from
+// The most full upload buffers kept to be cut from
 // again.
 constexpr size_t KEPT_UPLOADS = 2;
 // The most upload bytes that wait for a submission before a making waits.
@@ -249,6 +249,8 @@ public:
     Span& operator=(const Span&) = delete;
     ~Span() { reset(); }
     explicit operator bool() const { return bool(sparse_); }
+    // The card has run the mappings of its chunks.
+    bool settled() const { return !sparse_ || vicious_gpu_sparse_settled(sparse_->id, first_, last_) != 0; }
 
 private:
     void reset() {
@@ -306,9 +308,8 @@ constexpr size_t REMADE = 50;
 constexpr size_t OVER_BYTES = 51;
 constexpr size_t ENDED = 52;
 constexpr size_t ENDED_NO_PIECE = 53;
-constexpr size_t COPY_WAITS = 54;
-constexpr size_t RECTS_GONE = 55;
-constexpr size_t COUNTS = 56;
+constexpr size_t RECTS_GONE = 54;
+constexpr size_t COUNTS = 55;
 
 [[maybe_unused]] std::atomic<uint64_t> frame_[COUNTS];
 
@@ -446,6 +447,8 @@ struct Piece {
 // A buffer of pieces: a large one (its free units) or one of its own.
 struct Buffer {
     Com<ID3D12Resource> resource;
+    // Its host copy object, over its slots' addresses.
+    ShadowRef shadow;
     // The slots it takes.
     uint32_t slots = 0;
     // A large buffer's free units: first unit -> units, apart.
@@ -459,10 +462,26 @@ struct Buffer {
 // large buffer, with the chunks the piece held (a list started before the
 // release may still read them), or an own buffer's slots.
 struct Rest {
-    uint64_t started = 0;
+    LastUse use;
     bool own = false;
     uint32_t slot = 0, first = 0, n = 0;
     std::optional<Span> span;
+};
+
+// What settled (State::settle), let go where this ends: after the table's
+// lock. Lists not yet run that still hold a buffer's host copy keep the buffer.
+struct Gone {
+    std::vector<Span> spans;
+    std::vector<Buffer> buffers;
+    Gone() = default;
+    Gone(const Gone&) = delete;
+    Gone& operator=(const Gone&) = delete;
+    ~Gone() {
+        for (Buffer& b : buffers) {
+            b.shadow = ShadowRef();
+            vicious_gpu_retire_resource(b.resource.detach());
+        }
+    }
 };
 
 struct Upload {
@@ -475,6 +494,11 @@ struct Upload {
 struct CopyUp {
     Com<ID3D12Resource> to, from;
     uint64_t offset = 0, at = 0, len = 0;
+    // A new piece's bytes, into memory mapped by now: no list the card has yet
+    // to run names it, so they may go up beside those lists.
+    bool fresh = false;
+    // The first bytes of its piece (not a filling again).
+    bool made = false;
 };
 
 // A cut of upload memory: the buffer, the offset in it, where the CPU writes
@@ -498,7 +522,7 @@ struct Made {
     Upload upload;
 };
 
-std::shared_mutex shadows_lock_;
+core::ReadersLock shadows_lock_;
 // The host copy object of each slot (an own buffer's in each of its slots),
 // read at every bind without the state's lock.
 std::vector<ShadowRef> shadows_;
@@ -550,15 +574,11 @@ struct State {
     // A buffer object's piece.
     std::unordered_map<size_t, uint64_t> by_object;
     std::deque<Rest> resting;
-    // Copies waiting for the next submission, and their bytes.
-    std::vector<CopyUp> copies;
-    uint64_t bytes = 0;
     std::optional<Upload> upload;
-    // `VICIOUS_UPLOAD_QUEUE`: full upload buffers kept to be cut from again
+    // Full upload buffers kept to be cut from again
     // once nothing holds a piece of them (at most KEPT_UPLOADS).
     std::vector<Upload> kept;
     uint64_t next_id = 0;
-    uint64_t large_made = 0, own_made = 0;
 
     // The piece holding address.
     const std::pair<const uint64_t, Piece>* at(uint64_t address) const {
@@ -589,163 +609,67 @@ struct State {
         return found;
     }
 
-    // What waited for submissions that have now finished is free again.
-    void settle() {
-        uint64_t finished = vicious_gpu_finished();
-        while (!resting.empty() && resting.front().started <= finished) {
+    // What waited for lists that have now run is free again; what held it goes
+    // to gone.
+    void settle(Gone& gone) {
+        if (resting.empty()) return;
+        const Progress at = Progress::now();
+        // (each takes its next step now; the first is the oldest)
+        for (Rest& r : resting) {
+            if (at.frame < r.use.frame() + LastUse::FRAMES) break;
+            r.use.over(at);
+        }
+        while (!resting.empty() && resting.front().use.over(at)) {
             Rest rest = std::move(resting.front());
             resting.pop_front();
             add(SETTLED, 1);
             if (!rest.own) {
                 auto b = buffers.find(rest.slot);
                 if (b != buffers.end() && b->second.free) give(*b->second.free, rest.first, rest.n);
-                rest.span.reset();
+                if (rest.span) gone.spans.push_back(std::move(*rest.span));
                 continue;
             }
             auto b = buffers.find(rest.slot);
             if (b == buffers.end()) continue;
-            uint32_t slots = b->second.slots;
-            {
-                std::unique_lock g(shadows_lock_);
-                for (uint32_t s = rest.slot; s < rest.slot + slots; s++) {
-                    taken[s] = false;
-                    if (s < shadows_.size()) shadows_[s] = ShadowRef();
-                }
-            }
-            // Views staged there answer no more.
-            uint64_t start = slot_address(rest.slot);
-            vicious_gpu_stage_changed(start, start + uint64_t(slots) * LARGE);
-            // Lists not yet run that still hold the host copy keep the
-            // buffer.
+            const uint32_t slots = b->second.slots;
+            answer(rest.slot, slots, ShadowRef());
+            give_slots(rest.slot, slots);
+            gone.buffers.push_back(std::move(b->second));
             buffers.erase(b);
         }
     }
 
-    // The first run of n free slots.
-    std::optional<uint32_t> free_slots(uint32_t n) const {
+    // The host copy the addresses of n slots answer with; views staged there
+    // answer no more.
+    static void answer(uint32_t slot, uint32_t n, const ShadowRef& shadow) {
+        std::unique_lock g(shadows_lock_);
+        for (uint32_t s = slot; s < slot + n && s < shadows_.size(); s++) shadows_[s] = shadow;
+        const uint64_t start = slot_address(slot);
+        vicious_gpu_stage_changed(start, start + uint64_t(n) * LARGE);
+    }
+
+    // The first run of n free slots, taken.
+    std::optional<uint32_t> take_slots(uint32_t n) {
+        if (taken.empty()) taken.assign(size_t(range_[1].load(RELAXED) / LARGE), false);
         uint32_t run = 0;
         for (size_t i = 0; i < taken.size(); i++) {
             run = taken[i] ? 0 : run + 1;
-            if (run == n) return uint32_t(i + 1 - n);
+            if (run < n) continue;
+            const uint32_t slot = uint32_t(i + 1 - n);
+            std::fill_n(taken.begin() + ptrdiff_t(slot), n, true);
+            return slot;
         }
         return std::nullopt;
     }
+    void give_slots(uint32_t slot, uint32_t n) { std::fill_n(taken.begin() + ptrdiff_t(slot), n, false); }
 
-    // A buffer of slots slots, size bytes, its host copy over its slots'
-    // addresses; large with all its units free.
-    std::optional<uint32_t> new_buffer(uint32_t slots, uint64_t size, bool large) {
-        if (taken.empty()) taken.assign(size_t(range_[1].load(RELAXED) / LARGE), false);
-        std::optional<uint32_t> found = free_slots(slots);
-        if (!found) {
-            add(NO_SLOT, 1);
-            VICIOUS_SAID_ONCE(
-                "pieces: their address range is full; buffers made from now on are served from title memory (said "
-                "once; counted)");
-            return std::nullopt;
-        }
-        uint32_t slot = *found;
-        if (!host_device()) return std::nullopt;
-        // A large buffer is a reserved one where the host can (the top of
-        // this file): in the common state, as a committed one is.
-        std::shared_ptr<Sparse> sparse;
-        if (large) {
-            sparse = sparse_new(size);
-            if (!sparse) vicious_gpu_sparse_whole(SPARSE_GEOMETRY);
-        }
-        Com<ID3D12Resource> resource;
-        if (sparse) {
-            static const char NOTE[] = "streamed geometry's pieces, reserved";
-            vicious_gpu_host_note_buffer(NOTE, sizeof NOTE - 1,
-                                              sparse->resource.get(), size);
-            resource = Com<ID3D12Resource>(sparse->resource.get(), true);
-        } else {
-            resource = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(vicious_gpu_host_uav_buffer(POOL_GEOMETRY, size)));
-        }
-        if (!resource) {
-            add(NO_BUFFER, 1);
-            VICIOUS_SAID_ONCE(
-                "pieces: no buffer on the card for more pieces; buffers made from now on are served from title memory "
-                "(said once; counted)");
-            return std::nullopt;
-        }
-        uint64_t start = slot_address(slot);
-        std::string name = std::format("pieces {:#x}+{:#x}, {}", start, size, large ? "large" : "a piece's own");
-        vicious_gpu_name(resource.get(), name.data(), name.size());
-        ShadowRef shadow = shadow_pieces(resource.get(), start, size);
-        {
-            std::unique_lock g(shadows_lock_);
-            for (uint32_t s = slot; s < slot + slots; s++) {
-                taken[s] = true;
-                if (s < shadows_.size()) shadows_[s] = shadow;
-            }
-            vicious_gpu_stage_changed(start, start + uint64_t(slots) * LARGE);
-        }
-        Buffer b;
-        b.resource = std::move(resource);
-        b.slots = slots;
-        if (large) b.free = std::map<uint32_t, uint32_t>{{0, UNITS}};
-        b.sparse = std::move(sparse);
-        buffers.emplace(slot, std::move(b));
-        if (large) {
-            large_made++;
-            add(LARGE_MADE, 1);
-        } else {
-            own_made++;
-            add(OWN_MADE, 1);
-        }
-        return slot;
-    }
-
-    // Room for a piece of len bytes: its slot and offset, and the chunks it
-    // holds of a reserved buffer. None too (counted with no buffer) where the
-    // card has no memory for a chunk it needs.
-    struct Room {
-        uint32_t slot;
-        uint64_t offset;
-        std::optional<Span> span;
-    };
-    std::optional<Room> room(uint64_t len) {
-        if (len > OWN) {
-            uint64_t size = round_up(len + TAIL, 1 << 16);
-            std::optional<uint32_t> slot = new_buffer(uint32_t((size + LARGE - 1) / LARGE), size, false);
-            if (!slot) return std::nullopt;
-            return Room{*slot, 0, std::nullopt};
-        }
-        uint32_t n = uint32_t(len / UNIT);
-        std::optional<std::pair<uint32_t, uint32_t>> found;
+    // n units of the first large buffer that has them: its slot and the first.
+    std::optional<std::pair<uint32_t, uint32_t>> take_room(uint32_t n) {
         for (auto& [slot, b] : buffers) {
             if (!b.free) continue;
-            if (auto first = take_units(*b.free, n)) {
-                found = {slot, *first};
-                break;
-            }
+            if (auto first = take_units(*b.free, n)) return std::pair{slot, *first};
         }
-        uint32_t slot = 0, first = 0;
-        if (found) {
-            std::tie(slot, first) = *found;
-        } else {
-            std::optional<uint32_t> made = new_buffer(1, LARGE, true);
-            if (!made) return std::nullopt;
-            slot = *made;
-            auto b = buffers.find(slot);
-            if (b == buffers.end() || !b->second.free) return std::nullopt;
-            std::optional<uint32_t> f = take_units(*b->second.free, n);
-            if (!f) return std::nullopt;
-            first = *f;
-        }
-        uint64_t offset = uint64_t(first) * UNIT;
-        auto b = buffers.find(slot);
-        if (b == buffers.end()) return std::nullopt;
-        std::optional<Span> span;
-        if (b->second.sparse) {
-            span = sparse_span(b->second.sparse, offset, len);
-            if (!span) {
-                if (b->second.free) give(*b->second.free, first, n);
-                add(NO_BUFFER, 1);
-                return std::nullopt;
-            }
-        }
-        return Room{slot, offset, std::move(span)};
+        return std::nullopt;
     }
 
     // The piece at address is released: its space rests until the
@@ -766,11 +690,9 @@ struct State {
         }
         auto o = by_object.find(p.object);
         if (o != by_object.end() && o->second == address) by_object.erase(o);
-        uint64_t started = vicious_gpu_started();
         auto b = buffers.find(p.slot);
         bool own = b != buffers.end() && !b->second.free;
-        Rest rest;
-        rest.started = started;
+        Rest rest{LastUse(frame_current())};
         rest.own = own;
         rest.slot = p.slot;
         if (!own) {
@@ -781,13 +703,12 @@ struct State {
         resting.push_back(std::move(rest));
     }
 
-    // `VICIOUS_UPLOAD_QUEUE`: a kept upload buffer that nothing holds a piece
+    // A kept upload buffer that nothing holds a piece
     // of any more, taken out of the kept ones to be cut from again from its
     // start. A piece holds its buffer until the copy out of it has run (the
     // submission that sends it retires it) or it is dropped, so a buffer held
     // here alone is one the card no longer reads.
     std::optional<Upload> kept_free() {
-        if (vicious_gpu_upload_queue_on() == 0) return std::nullopt;
         for (size_t i = 0; i < kept.size(); i++) {
             if (vicious_gpu_upload_unshared(kept[i].buffer.get()) == 0) continue;
             Upload u = std::move(kept[i]);
@@ -803,7 +724,7 @@ struct State {
     // len: a buffer of its own is taken; an upload buffer replaces the current
     // one only if that still lacks room. What is not used any more (the made
     // buffer, or the one it replaced) goes to spare, to be let go after the
-    // lock. With `VICIOUS_UPLOAD_QUEUE` a full upload buffer is kept instead
+    // lock. A full upload buffer is kept instead
     // (while fewer than KEPT_UPLOADS are), and a kept one nothing holds any
     // more is cut from again before a new one is asked for.
     std::variant<Cut, Want> cut(uint64_t len, std::optional<Made> made, std::optional<Upload>& spare) {
@@ -818,7 +739,7 @@ struct State {
             if (!again && (!made || made->own)) return Want{false, 0};
             std::optional<Upload> full = std::exchange(upload, std::nullopt);
             if (full) {
-                if (vicious_gpu_upload_queue_on() != 0 && kept.size() < KEPT_UPLOADS) {
+                if (kept.size() < KEPT_UPLOADS) {
                     kept.push_back(std::move(*full));
                 } else {
                     spare = std::move(full);
@@ -844,8 +765,140 @@ struct State {
 
 std::mutex state_lock_;
 State state_;
-// Signalled when a submission took what waited.
-std::condition_variable drained_;
+// The copies waiting for the next submission, and their bytes, under a lock of
+// their own, which is only taken after state_lock_, never before it: a
+// submission takes them however long the table is held.
+struct Waiting {
+    std::mutex lock;
+    std::vector<CopyUp> copies;
+    // The bytes counted against MOST: those of the copies, and those still
+    // being written for one (wait_for_room).
+    uint64_t bytes = 0;
+    // Signalled when bytes went down.
+    std::condition_variable drained;
+} waiting_;
+
+// One thread at a time makes a large buffer (under state_lock_); the others
+// short of room wait for it.
+bool making_large_ = false;
+std::condition_variable large_made_;
+
+// The buffer for the slots from slot, of size bytes, and its host copy over
+// their addresses; large, with all its units free. Called with no lock held:
+// a creation is a driver call.
+std::optional<Buffer> make_buffer(uint32_t slot, uint32_t slots, uint64_t size, bool large) {
+    if (!host_device()) return std::nullopt;
+    Buffer b;
+    b.slots = slots;
+    // A large buffer is a reserved one where the host can (the top of
+    // this file): in the common state, as a committed one is.
+    if (large) {
+        b.free = std::map<uint32_t, uint32_t>{{0, UNITS}};
+        b.sparse = sparse_new(size);
+        if (!b.sparse) vicious_gpu_sparse_whole(SPARSE_GEOMETRY);
+    }
+    if (b.sparse) {
+        static const char NOTE[] = "streamed geometry's pieces, reserved";
+        vicious_gpu_host_note_buffer(NOTE, sizeof NOTE - 1, b.sparse->resource.get(), size);
+        b.resource = Com<ID3D12Resource>(b.sparse->resource.get(), true);
+    } else {
+        b.resource = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(vicious_gpu_host_uav_buffer(POOL_GEOMETRY, size)));
+    }
+    if (!b.resource) {
+        add(NO_BUFFER, 1);
+        VICIOUS_SAID_ONCE(
+            "pieces: no buffer on the card for more pieces; buffers made from now on are served from title memory "
+            "(said once; counted)");
+        return std::nullopt;
+    }
+    const uint64_t start = slot_address(slot);
+    const std::string name = std::format("pieces {:#x}+{:#x}, {}", start, size, large ? "large" : "a piece's own");
+    vicious_gpu_name(b.resource.get(), name.data(), name.size());
+    b.shadow = shadow_pieces(b.resource.get(), start, size);
+    return b;
+}
+
+// A new buffer of slots slots, size bytes, in the table: its slot. g holds
+// state_lock_, let go while the buffer is made.
+std::optional<uint32_t> new_buffer(uint32_t slots, uint64_t size, bool large, std::unique_lock<std::mutex>& g) {
+    const std::optional<uint32_t> slot = state_.take_slots(slots);
+    if (!slot) {
+        add(NO_SLOT, 1);
+        VICIOUS_SAID_ONCE(
+            "pieces: their address range is full; buffers made from now on are served from title memory (said "
+            "once; counted)");
+        return std::nullopt;
+    }
+    g.unlock();
+    std::optional<Buffer> made = make_buffer(*slot, slots, size, large);
+    g.lock();
+    if (!made) {
+        state_.give_slots(*slot, slots);
+        return std::nullopt;
+    }
+    State::answer(*slot, slots, made->shadow);
+    state_.buffers.emplace(*slot, std::move(*made));
+    add(large ? LARGE_MADE : OWN_MADE, 1);
+    return slot;
+}
+
+// Room for a piece of len bytes: its slot and offset, and the chunks it
+// holds of a reserved buffer. None too (counted with no buffer) where the
+// card has no memory for a chunk it needs. g holds state_lock_, let go while
+// a buffer or a chunk's memory is made: the room is the caller's by then.
+struct Room {
+    uint32_t slot;
+    uint64_t offset;
+    std::optional<Span> span;
+};
+std::optional<Room> room(uint64_t len, std::unique_lock<std::mutex>& g) {
+    if (len > OWN) {
+        const uint64_t size = round_up(len + TAIL, 1 << 16);
+        const std::optional<uint32_t> slot = new_buffer(uint32_t((size + LARGE - 1) / LARGE), size, false, g);
+        if (!slot) return std::nullopt;
+        return Room{*slot, 0, std::nullopt};
+    }
+    const uint32_t n = uint32_t(len / UNIT);
+    std::optional<std::pair<uint32_t, uint32_t>> found;
+    while (!(found = state_.take_room(n))) {
+        if (making_large_) {
+            large_made_.wait(g, [] { return !making_large_; });
+            continue;
+        }
+        making_large_ = true;
+        // (Also where the making throws, which happens with g let go: the
+        // others would wait for good.)
+        struct Made {
+            std::unique_lock<std::mutex>& g;
+            ~Made() {
+                if (!g.owns_lock()) g.lock();
+                making_large_ = false;
+                large_made_.notify_all();
+            }
+        };
+        const bool made = [&] {
+            const Made over{g};
+            return new_buffer(1, LARGE, true, g).has_value();
+        }();
+        if (!made) return std::nullopt;
+    }
+    const auto [slot, first] = *found;
+    const uint64_t offset = uint64_t(first) * UNIT;
+    // (A large buffer stays in the table for good.)
+    Buffer& b = state_.buffers.find(slot)->second;
+    std::optional<Span> span;
+    if (b.sparse) {
+        g.unlock();
+        span = sparse_span(b.sparse, offset, len);
+        g.lock();
+        if (!span) {
+            give(*b.free, first, n);
+            add(NO_BUFFER, 1);
+            return std::nullopt;
+        }
+    }
+    return Room{slot, offset, std::move(span)};
+}
 
 // The upload memory want asks for. Called with no lock held: a creation is a
 // driver call.
@@ -864,8 +917,7 @@ std::optional<Made> make_upload(const Want& want) {
 // len bytes of upload memory: the buffer, the offset in it, where the CPU
 // writes them. state_lock_ protects the table only: memory to be made (a new
 // upload buffer, or a buffer of its own over OWN_UPLOAD) is made with the
-// lock let go (make_upload), so that a submission's take is not held up by a
-// creation; then the lock is taken again and the cut made with the new
+// lock let go (make_upload), so that nobody is held up by a creation; then the lock is taken again and the cut made with the new
 // memory, which replaces the current buffer only if that still lacks room
 // (another cut may have made one meanwhile; the spare is let go after the
 // lock).
@@ -894,30 +946,34 @@ std::optional<Cut> upload(uint64_t len) {
 // Waits, if upload bytes over the bound wait for a submission, until one took
 // them (at most a second, counted); then counts len with them.
 void wait_for_room(uint64_t len) {
-    std::unique_lock g(state_lock_);
-    auto busy = [&] { return state_.bytes > 0 && state_.bytes + len > MOST; };
+    std::unique_lock g(waiting_.lock);
+    auto busy = [&] { return waiting_.bytes > 0 && waiting_.bytes + len > MOST; };
     if (busy()) {
         add(WAITS, 1);
         auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         while (busy()) {
-            if (drained_.wait_until(g, until) == std::cv_status::timeout && busy()) {
+            if (waiting_.drained.wait_until(g, until) == std::cv_status::timeout && busy()) {
                 add(WAIT_TIMEOUTS, 1);
                 break;
             }
         }
     }
-    state_.bytes += len;
+    waiting_.bytes += len;
 }
 
+// len bytes counted by wait_for_room wait no more: taken, or never queued.
 void release_room(uint64_t len) {
-    std::lock_guard g(state_lock_);
-    state_.bytes = state_.bytes > len ? state_.bytes - len : 0;
+    {
+        std::lock_guard g(waiting_.lock);
+        waiting_.bytes -= len;
+    }
+    waiting_.drained.notify_all();
 }
 
 // len bytes of the system copy at system go up to at bytes into the piece id
 // at address, queued for the next submission; dropped if the piece is gone by
-// then.
-void go_up(uint64_t address, uint64_t id, size_t system, size_t len, uint64_t at) {
+// then. made: the piece's first bytes.
+void go_up(uint64_t address, uint64_t id, size_t system, size_t len, uint64_t at, bool made) {
     if (len == 0) return;
     wait_for_room(len);
     std::optional<Cut> cut = upload(len);
@@ -928,16 +984,19 @@ void go_up(uint64_t address, uint64_t id, size_t system, size_t len, uint64_t at
         return;
     }
     // The upload memory cut for these len bytes.
-    if (!read_title(reinterpret_cast<const uint8_t*>(system), cut->data, len)) add(UNREADABLE, 1);
+    // Bytes that cannot be read go up as zeros, not as what lay there before.
+    if (!read_title(reinterpret_cast<const uint8_t*>(system), cut->data, len)) {
+        std::memset(cut->data, 0, len);
+        add(UNREADABLE, 1);
+    }
     std::lock_guard g(state_lock_);
     auto p = state_.pieces.find(address);
     auto b = p != state_.pieces.end() && p->second.id == id ? state_.buffers.find(p->second.slot) : state_.buffers.end();
-    if (b == state_.buffers.end()) {
-        state_.bytes = state_.bytes > len ? state_.bytes - len : 0;
-        return;
-    }
-    state_.copies.push_back(CopyUp{Com<ID3D12Resource>(b->second.resource.get(), true), std::move(cut->buffer),
-                                   cut->offset, p->second.offset + at, uint64_t(len)});
+    if (b == state_.buffers.end()) return release_room(len);
+    CopyUp up{Com<ID3D12Resource>(b->second.resource.get(), true), std::move(cut->buffer), cut->offset,
+              p->second.offset + at, uint64_t(len), made && (!p->second.span || p->second.span->settled()), made};
+    std::lock_guard w(waiting_.lock);
+    waiting_.copies.push_back(std::move(up));
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1033,7 +1092,7 @@ void pieces_not_reserved(size_t len) {
 }
 
 // Whether [at, at + len) starts in the range of pieces' addresses.
-bool pieces_holds(uint64_t at, uint64_t) { return at - range_[0].load(RELAXED) < range_[1].load(RELAXED); }
+bool pieces_holds(uint64_t at) { return at - range_[0].load(RELAXED) < range_[1].load(RELAXED); }
 
 void pieces_classes(size_t placed, size_t vertex) {
     classes_[0].store(placed, RELAXED);
@@ -1069,9 +1128,10 @@ std::optional<uint64_t> pieces_make(size_t object, size_t vtable, size_t system,
     uint64_t plen = round_up(std::max<uint64_t>(len, 1), UNIT);
     uint64_t address = 0, id = 0;
     {
-        std::lock_guard g(state_lock_);
+        Gone gone;
+        std::unique_lock g(state_lock_);
         State& s = state_;
-        s.settle();
+        s.settle(gone);
         // The same object made again with no end between: its piece is not
         // the title's any more.
         auto old = s.by_object.find(object);
@@ -1079,6 +1139,7 @@ std::optional<uint64_t> pieces_make(size_t object, size_t vtable, size_t system,
             s.release(old->second);
             add(REMADE, 1);
         }
+#ifdef VICIOUS_DIAGNOSTICS
         std::vector<uint64_t> meeting = s.meeting(system, system + std::max<size_t>(len, 1));
         if (!meeting.empty()) {
             add(OVER_LIVE, 1);
@@ -1091,31 +1152,31 @@ std::optional<uint64_t> pieces_make(size_t object, size_t vtable, size_t system,
                 twice = std::max(twice, top > low ? top - low : size_t(0));
             }
             add(OVER_BYTES, twice);
-#ifdef VICIOUS_DIAGNOSTICS
             for (uint64_t a : meeting) {
                 auto p = s.pieces.find(a);
                 if (p != s.pieces.end()) made_over(a, p->second, s.next_id, object, vtable, system, len, bind);
             }
-#endif
         }
-        std::optional<State::Room> room = s.room(plen);
-        if (!room) {
+#endif
+        std::optional<Room> at = room(plen, g);
+        if (!at) {
             add(REFUSED, 1);
             return std::nullopt;
         }
-        address = slot_address(room->slot) + room->offset;
+        // (In the table from here: the lock is held since the room was had.)
+        address = slot_address(at->slot) + at->offset;
         id = ++s.next_id;
         Piece p;
         p.id = id;
-        p.slot = room->slot;
-        p.offset = room->offset;
+        p.slot = at->slot;
+        p.offset = at->offset;
         p.len = plen;
         p.system = system;
         p.used = len;
         p.object = object;
         p.bind = bind;
         p.kind = kind;
-        p.span = std::move(room->span);
+        p.span = std::move(at->span);
         s.pieces.insert_or_assign(address, std::move(p));
         size_t last = (system + std::max<size_t>(len, 1) - 1) / REACH;
         for (size_t part = system / REACH; part <= last; part++) s.by_system[part].push_back(address);
@@ -1125,7 +1186,7 @@ std::optional<uint64_t> pieces_make(size_t object, size_t vtable, size_t system,
 #ifdef VICIOUS_DIAGNOSTICS
     made_bind(bind, kind, vtable);
 #endif
-    go_up(address, id, system, len, 0);
+    go_up(address, id, system, len, 0, true);
     add(MADE_BYTES, len);
 #ifdef VICIOUS_DIAGNOSTICS
     add(MADE_US, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began)
@@ -1160,24 +1221,32 @@ void pieces_ended(size_t object, size_t system) {
 // ---- the copies
 
 // The copies waiting for the submission about to start (Host::pieces_send,
-// ahead of its lists), handed to sink (borrowed for the call).
-void pieces_take(void (*sink)(void*, const vicious_gpu_copy_up*, size_t), void* ctx) {
+// ahead of its lists), handed to sink with their references, which are the
+// sink's from then on. True where one of them writes bytes of a piece again:
+// none is said to be fresh then, so that they keep their order.
+bool pieces_take(void (*sink)(void*, const vicious_gpu_copy_up*, size_t), void* ctx) {
     std::vector<CopyUp> copies;
-    uint64_t had = 0;
+    // What is free again waits for the next submission where the table is held.
     {
-        std::lock_guard g(state_lock_);
-        state_.settle();
-        copies.swap(state_.copies);
-        had = state_.bytes;
-        state_.bytes = 0;
+        Gone gone;
+        if (std::unique_lock g(state_lock_, std::try_to_lock); g) state_.settle(gone);
     }
-    if (had != 0) drained_.notify_all();
+    {
+        std::lock_guard g(waiting_.lock);
+        copies.swap(waiting_.copies);
+    }
+    // The bytes of copies still being written stay counted.
+    uint64_t taken = 0;
+    for (const CopyUp& c : copies) taken += c.len;
+    if (taken != 0) release_room(taken);
     std::vector<vicious_gpu_copy_up> out;
     out.reserve(copies.size());
-    constexpr uint8_t CLASS_PIECES = 3;
-    for (const CopyUp& c : copies)
-        out.push_back(vicious_gpu_copy_up{CLASS_PIECES, c.to.get(), c.from.get(), c.offset, c.at, c.len});
+    constexpr uint8_t PIECES = 3;
+    const bool again = std::any_of(copies.begin(), copies.end(), [](const CopyUp& c) { return !c.made; });
+    for (CopyUp& c : copies)
+        out.push_back(vicious_gpu_copy_up{c.fresh && !again ? PIECES_FRESH : PIECES, c.to.detach(), c.from.detach(), c.offset, c.at, c.len});
     sink(ctx, out.data(), out.size());
+    return again;
 }
 
 // The title finished writing a vertex copy whose vertex buffer uses len bytes
@@ -1210,7 +1279,7 @@ void pieces_filled(size_t system, size_t len) {
     }
     if (found.empty()) add(FILLS_NO_PIECE, 1);
     for (const Found& f : found) {
-        go_up(f.address, f.id, f.from, f.n, f.at);
+        go_up(f.address, f.id, f.from, f.n, f.at, false);
         add(FILLS, 1);
         add(FILL_BYTES, f.n);
     }
@@ -1233,7 +1302,7 @@ void pieces_released(size_t system, size_t len) {
 // (shadow's found, before anything else); none outside the range or in a
 // slot with no buffer. file and line: the asker (diagnostics).
 ShadowRef pieces_answer(uint64_t address, [[maybe_unused]] std::string_view file, [[maybe_unused]] uint32_t line) {
-    if (!pieces_holds(address, 1)) return {};
+    if (!pieces_holds(address)) return {};
     ShadowRef shadow;
     {
         std::shared_lock g(shadows_lock_);
@@ -1264,19 +1333,19 @@ void pieces_arena_asked(uint64_t address, std::string_view file, uint32_t line) 
 // The system copy of piece address address: where the CPU finds the bytes the
 // piece was made from. None for an address with no live piece.
 std::optional<uint64_t> pieces_system(uint64_t address) {
-    if (!pieces_holds(address, 1)) return std::nullopt;
+    if (!pieces_holds(address)) return std::nullopt;
     std::lock_guard g(state_lock_);
     auto* e = state_.at(address);
     if (!e) return std::nullopt;
     return uint64_t(e->second.system) + (address - e->first);
 }
 
-// Where the layer reads [at, at + len) (an address it was given): a piece's
+// Where the layer reads the bytes at `at` (an address it was given): a piece's
 // system copy for a piece's address (counted by reader, and apart where a
 // program was declared to write the piece: its bytes on the card are not the
 // system copy's), else at.
-uint64_t pieces_readable(uint64_t at, uint64_t len, PieceReader reader) {
-    if (!pieces_holds(at, len)) return at;
+uint64_t pieces_readable(uint64_t at, PieceReader reader) {
+    if (!pieces_holds(at)) return at;
     std::lock_guard g(state_lock_);
     auto* e = state_.at(at);
     if (!e) {
@@ -1290,8 +1359,8 @@ uint64_t pieces_readable(uint64_t at, uint64_t len, PieceReader reader) {
 
 // pieces_readable for a piece no program was declared to write: none for the
 // address of one that was (its bytes on the card are not the system copy's).
-std::optional<uint64_t> pieces_readable_unwritten(uint64_t at, uint64_t len, PieceReader reader) {
-    if (!pieces_holds(at, len)) return at;
+std::optional<uint64_t> pieces_readable_unwritten(uint64_t at, PieceReader reader) {
+    if (!pieces_holds(at)) return at;
     std::lock_guard g(state_lock_);
     auto* e = state_.at(at);
     if (!e) {
@@ -1375,17 +1444,15 @@ std::optional<uint64_t> pieces_alias_source(size_t object, uint64_t size) {
 // The ray-tracing input reads the 32 bytes before the vertex buffer at vb
 // from header (rt): counted when vb is a piece's and the header lies outside
 // that piece (the format's header is shorter than the input reads).
-void pieces_header(uint64_t header, uint64_t vb) {
-    if (!pieces_holds(vb, 1)) return;
+void pieces_header([[maybe_unused]] uint64_t header, [[maybe_unused]] uint64_t vb) {
+#ifdef VICIOUS_DIAGNOSTICS
+    if (!pieces_holds(vb)) return;
     std::lock_guard g(state_lock_);
     auto* a = state_.at(header);
     auto* b = state_.at(vb);
     if (!(a && b && a->first == b->first)) add(HEADER_OUTSIDE, 1);
+#endif
 }
-
-// The copy queue was told to wait for tile mappings of the pieces' buffers
-// before a submission's copies (Host::copies_behind_tiles).
-void pieces_copies_waited() { add(COPY_WAITS, 1); }
 
 // The rectangle expansion found a piece's system copy gone at submission
 // (draw): its vertices were zeroed.
@@ -1417,7 +1484,10 @@ void pieces_report(double frames) {
         for (const auto& [a, p] : state_.pieces) live_bytes += p.len;
         for (const auto& [slot, b] : state_.buffers) (b.free ? large : own)++;
         resting = state_.resting.size();
-        waiting = state_.bytes;
+        {
+            std::lock_guard w(waiting_.lock);
+            waiting = waiting_.bytes;
+        }
         std::array<uint64_t, 4> next{};
         for (const auto& [address, p] : state_.pieces) {
             for (size_t i = 0; i < 4; i++) {
@@ -1453,10 +1523,10 @@ void pieces_report(double frames) {
     logf(Level::Debug, TARGET,
          "  pieces, the large buffers as reserved buffers with memory where pieces lie (tiled resources tier {}; from "
          "tier 2): {} alive ({:.0f} MB reserved, {:.1f} MB with memory in {} chunks mapped); per frame: chunks mapped "
-         "{:.2f}, unmapped {:.2f}, the copy queue told to wait for mappings {:.2f}; since the start: pieces refused for "
+         "{:.2f}, unmapped {:.2f}; since the start: pieces refused for "
          "want of a chunk's memory {} (expected 0), large buffers made whole instead {}; the live pieces lie on {:.0f} "
          "MB in steps of 64 KiB, {:.0f} of 256 KiB, {:.0f} of 1 MiB, {:.0f} of 4 MiB (own buffers with them)",
-         n[0], n[1], mib(n[2]), mib(n[3]), n[4], double(n[7]) / frames, double(n[8]) / frames, per(COPY_WAITS), n[6],
+         n[0], n[1], mib(n[2]), mib(n[3]), n[4], double(n[7]) / frames, double(n[8]) / frames, n[6],
          n[5], mib(on_steps[0]), mib(on_steps[1]), mib(on_steps[2]), mib(on_steps[3]));
     auto [answered, answerers] = answered_.take(frames);
     auto [arena, arena_askers] = arena_askers_.take(frames);
@@ -1539,7 +1609,7 @@ extern "C" {
 // The front end's, the host's and the other modules' calls.
 void vicious_gpu_pieces_open(size_t base, size_t len) { pieces_open(base, len); }
 void vicious_gpu_pieces_not_reserved(size_t len) { pieces_not_reserved(len); }
-int32_t vicious_gpu_pieces_holds(uint64_t at, uint64_t len) { return pieces_holds(at, len) ? 1 : 0; }
+int32_t vicious_gpu_pieces_holds(uint64_t at) { return pieces_holds(at) ? 1 : 0; }
 void vicious_gpu_pieces_classes(size_t placed, size_t vertex) { pieces_classes(placed, vertex); }
 // 1 with the piece's address in *out; 0 none.
 int32_t vicious_gpu_pieces_make(size_t object, size_t vtable, size_t system, size_t len, uint16_t bind, uint64_t* out) {
@@ -1557,8 +1627,8 @@ int32_t vicious_gpu_pieces_system(uint64_t address, uint64_t* out) {
     *out = *r;
     return 1;
 }
-uint64_t vicious_gpu_pieces_readable(uint64_t at, uint64_t len, uint8_t reader) {
-    return pieces_readable(at, len, PieceReader(reader));
+uint64_t vicious_gpu_pieces_readable(uint64_t at, uint8_t reader) {
+    return pieces_readable(at, PieceReader(reader));
 }
 void vicious_gpu_pieces_ours(size_t at, size_t len, uint8_t kind) { pieces_ours(at, len, PieceOurs(kind)); }
 int32_t vicious_gpu_pieces_alias_source(size_t object, uint64_t size, uint64_t* out) {

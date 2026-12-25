@@ -15,8 +15,13 @@
 # Flags: -O3 (dxc's default, stated); validation on, which also writes the
 # container's hash (native D3D12 refuses a container without one outside
 # developer mode); -Qstrip_reflect drops the reflection part, which no
-# runtime reads. Each output is written beside itself and renamed, so a
-# reader never sees half a file and a failed compile keeps the old one.
+# runtime reads; -Gis (IEEE strictness), so -O3 attaches no fast-math flags
+# (no NaN, no infinity, no signed zero) to float operations: the console's
+# legacy multiply (0 times infinity or NaN is 0) and signed-zero guards keep
+# their meaning. Left off a source that uses min16 types, since validation
+# refuses the precise mark on minimum-precision instructions. Each output is
+# written beside itself and renamed, so a reader never sees half a file and a
+# failed compile keeps the old one.
 #
 # This build's list: once they are made, each output's name and SHA-256
 # go into replacement_list.inc in the build folder (replacement-list.cmake),
@@ -88,6 +93,11 @@ function(vicious_replacement_shaders target)
     if(first MATCHES "^// build: (.+)$")
       separate_arguments(extra NATIVE_COMMAND "${CMAKE_MATCH_1}")
     endif()
+    file(STRINGS "${path}" min16 REGEX "min16" LIMIT_COUNT 1)
+    set(strict -Gis)
+    if(min16)
+      set(strict)
+    endif()
     if(stage STREQUAL "compute")
       set(profile cs_6_6)
     elseif(stage STREQUAL "pixel")
@@ -99,7 +109,7 @@ function(vicious_replacement_shaders target)
     endif()
     add_custom_command(OUTPUT "${out}/${name}.dxil"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${out}"
-      COMMAND "${dxc}" -nologo -T ${profile} -E main -HV 2021 -O3 -Qstrip_reflect ${extra} "${path}"
+      COMMAND "${dxc}" -nologo -T ${profile} -E main -HV 2021 -O3 -Qstrip_reflect ${strict} ${extra} "${path}"
               -Fo "${out}/${name}.dxil.part"
       COMMAND "${CMAKE_COMMAND}" -E rename "${out}/${name}.dxil.part" "${out}/${name}.dxil"
       DEPENDS "${path}" ${includes}
@@ -130,6 +140,19 @@ function(vicious_replacement_shaders target)
     DEPENDS ${made} "${generated}/replacement-names.txt" "${CMAKE_SOURCE_DIR}/cmake/replacement-list.cmake"
     COMMENT "replacement shaders: this build's list"
     VERBATIM)
-  add_custom_target(${target} ALL DEPENDS ${made} "${generated}/replacement_list.inc")
+  # The start probe of the host's float minimum and maximum for two zeros
+  # (shaders\probe\zeros.compute.hlsl, cpp\gpu\host\zeroprobe.cpp): its
+  # DXIL as a C array in a header of the build folder, written by dxc (-Fh).
+  set(probe "${shaders}/probe/zeros.compute.hlsl")
+  add_custom_command(OUTPUT "${generated}/zero_probe_dxil.h"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${generated}"
+    COMMAND "${dxc}" -nologo -T cs_6_0 -E main -HV 2021 -O3 -Qstrip_reflect "${probe}"
+            -Vn ZERO_PROBE_DXIL -Fh "${generated}/zero_probe_dxil.h.part"
+    COMMAND "${CMAKE_COMMAND}" -E rename "${generated}/zero_probe_dxil.h.part" "${generated}/zero_probe_dxil.h"
+    DEPENDS "${probe}"
+    COMMENT "dxc: the start probe of zeros"
+    VERBATIM)
+  add_custom_target(${target} ALL DEPENDS ${made} "${generated}/replacement_list.inc" "${generated}/zero_probe_dxil.h")
   set(VICIOUS_REPLACEMENT_LIST "${generated}/replacement_list.inc" PARENT_SCOPE)
+  set(VICIOUS_ZERO_PROBE_HEADER "${generated}/zero_probe_dxil.h" PARENT_SCOPE)
 endfunction()

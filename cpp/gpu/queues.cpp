@@ -6,6 +6,7 @@
 // submitted. The ordering itself is the host's (its order of submissions,
 // the reasons WHY_TITLE to WHY_FETCH); here are the switches that choose
 // the queues and the counts of the line about them.
+#include "core/text.h"
 #include "gpu/common.h"
 
 #include <algorithm>
@@ -19,13 +20,7 @@ constexpr size_t GRAPHICS = 0, COMPUTE = 1;
 // The allocator kinds (the allocators module's).
 constexpr size_t ALLOCATOR_DIRECT = 0, ALLOCATOR_COMPUTE = 2;
 
-std::string trimmed(std::string s) {
-    auto space = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-    while (!s.empty() && space(s.back())) s.pop_back();
-    size_t i = 0;
-    while (i < s.size() && space(s[i])) i++;
-    return s.substr(i);
-}
+using vicious::core::trimmed;
 
 // VICIOUS_ONE_QUEUE=1: the title's compute queues' submissions run on the
 // graphics host queue.
@@ -82,8 +77,14 @@ constexpr size_t SPLIT_WAITS = 6;  // + the queue that waited
 constexpr size_t WRONG_TYPE = 8, ILLEGAL_LAYOUT = 9, DRAW_ON_COMPUTE = 10, EARLY_USE = 11, WIDENED = 12,
                  ORDER_WAITS = 13;
 
+// Whether the compute-queue line is said.
+bool line_on() {
+    static const bool on = compute_queue() || async_report();
+    return on;
+}
+
 void bump(size_t at, uint64_t n) {
-    g_switch[at].fetch_add(n, std::memory_order_relaxed);
+    if (line_on()) g_switch[at].fetch_add(n, std::memory_order_relaxed);
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -161,9 +162,9 @@ void vicious_gpu_queues_split_wait(size_t queue) {
 }
 
 void vicious_gpu_queues_log(double frames) {
+    if (!line_on()) return;
     uint64_t c[14];
     for (int i = 0; i < 14; i++) c[i] = g_switch[i].exchange(0, std::memory_order_relaxed);
-    if (!compute_queue() && !async_report()) return;
     auto f = [&](size_t i) { return double(c[i]) / std::max(frames, 1.0); };
     logf(Level::Info, TARGET,
          "compute queue ({}; VICIOUS_ASYNC_COMPUTE line): per frame: lists of title submissions sent: graphics {:.1f}, "

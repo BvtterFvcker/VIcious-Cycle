@@ -1,6 +1,7 @@
 // The lowering's 32-bit integer vector operations and the vector compares
 // that make lane masks (see lower.h).
 #include <algorithm>
+#include <array>
 #include <bit>
 
 #include "shader/emit/lower.h"
@@ -8,6 +9,20 @@
 namespace vicious::shader::emit {
 
 using ir::Operand;
+
+namespace {
+
+// The host's one operation for "the value that compares so": IMax, IMin, UMax, UMin.
+uint32_t i32_order(uint8_t p) {
+    switch (p) {
+    case pred::SGT: return 37;
+    case pred::SLT: return 38;
+    case pred::IUGT: return 39;
+    default: return 40;
+    }
+}
+
+}  // namespace
 
 // TemporalResolve2_Opaque holds the reflections a group smooths in a shared block of 8 x 8
 // traced texels: the 4 x 4 the group covers at half-size tracing, and two on each side. Where
@@ -157,8 +172,7 @@ V Lower::integer(const ir::Inst& in, std::string_view name) {
                           : name == "v_min_i32" ? pred::SLT
                           : name == "v_max_u32" ? pred::IUGT
                                                 : pred::IULT;
-        const V t = s.m.cmp(c, p, a, b);
-        return s.m.select(c, t, a, b);
+        return s.op(c, "binary.i32", Attr::ReadNone, s.t.i32, i32_order(p), {a, b});
     }
     if (name == "v_mul_hi_u32" || name == "v_mul_hi_i32") {
         const V a = ss(0);
@@ -218,8 +232,7 @@ V Lower::integer(const ir::Inst& in, std::string_view name) {
         const uint8_t lt = is_signed ? pred::SLT : pred::IULT;
         const uint8_t gt = is_signed ? pred::SGT : pred::IUGT;
         auto pick = [&](uint8_t p, V xv, V y) {
-            const V t = s.m.cmp(c, p, xv, y);
-            return s.m.select(c, t, xv, y);
+            return s.op(c, "binary.i32", Attr::ReadNone, s.t.i32, i32_order(p), {xv, y});
         };
         const std::string_view kind = name.substr(2, 4);
         if (kind == "min3") {
@@ -229,6 +242,15 @@ V Lower::integer(const ir::Inst& in, std::string_view name) {
         if (kind == "max3") {
             const V t = pick(gt, a, b);
             return pick(gt, t, d);
+        }
+        // Between two constants: the clamp.
+        const std::array<V, 3> of{a, b, d};
+        for (size_t n = 0; n < 3; ++n) {
+            const auto k0 = s.m.int_value(of[(n + 1) % 3]), k1 = s.m.int_value(of[(n + 2) % 3]);
+            if (!k0 || !k1 || s.m.int_value(of[n])) continue;
+            const uint32_t u0 = uint32_t(*k0), u1 = uint32_t(*k1);
+            const bool up = is_signed ? int32_t(u0) <= int32_t(u1) : u0 <= u1;
+            return pick(lt, pick(gt, of[n], k(up ? u0 : u1)), k(up ? u1 : u0));
         }
         const V lo = pick(lt, a, b);
         const V hi = pick(gt, a, b);
@@ -379,9 +401,8 @@ V Lower::integer(const ir::Inst& in, std::string_view name) {
         V lane = console_lane();
         // A console wave32 pixel program on a card whose pixel waves are wider holds two console
         // waves in one host wave: its count of every lane below asks for the lane's number in its
-        // own console wave (VICIOUS_PIXEL_LANE_MASK, step 8.7r).
-        if (all_lanes && s.pixel && !x.native.wave64 && host_pixel_waves_wider() && pixel_lane_mask_on())
-            lane = m31(lane);
+        // own console wave.
+        if (all_lanes && s.pixel && !x.native.wave64 && host_pixel_waves_wider()) lane = m31(lane);
         V below;
         if (name == "v_mbcnt_lo_u32_b32") {
             below = lane;
@@ -416,6 +437,27 @@ void Lower::compare(const ir::Inst& in, std::string_view rest) {
     V r;
     if ((ty == "f32" || ty == "f16") && op == "class") {
         const bool f16 = ty == "f16";
+        // With the mask known, the questions the title asks are one compare of
+        // the bits without their sign (so a sign changed in front is nothing).
+        if (const auto known = f16 ? std::nullopt : s.m.int_value(src(in, 1))) {
+            uint8_t p = 0;
+            switch (uint32_t(*known) & 0x3FF) {
+            case 0x204: p = pred::EQ; break;    // infinite
+            case 0x003: p = pred::IUGT; break;  // not a number
+            case 0x1F8: p = pred::IULT; break;  // finite
+            case 0x207: p = pred::IUGE; break;  // not finite
+            default: break;
+            }
+            if (p != 0) {
+                ir::Inst bare = in;
+                bare.fields.abs &= uint8_t{0xFE};
+                bare.fields.neg &= uint8_t{0xFE};
+                const V bits = as_int(fsrc(bare, 0));
+                const V size = s.m.bin(c, Bin::And, bits, s.m.i32(0x7FFFFFFF));
+                lane_bits_for(in, s.m.cmp(c, p, size, s.m.i32(0x7F800000)));
+                return;
+            }
+        }
         V xv;
         if (f16) {
             const auto& v = in.fields;

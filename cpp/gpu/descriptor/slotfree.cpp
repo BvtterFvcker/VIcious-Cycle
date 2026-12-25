@@ -17,8 +17,10 @@
 //
 // So the push waits: `slotfree_defer` (from the detour of
 // `desc_view_pool_free`, on the title's thread) queues the slot, and it is
-// pushed (`slotfree_send`, and at each later free) when FRAMES frames have
-// begun since and every submission started by then has finished. The frames
+// pushed (`give_back`, on a thread of this module's, woken once a frame) when
+// three frames have begun since, every call handed to the submit thread by
+// then has run, and every submission started by then has finished
+// (`mirror::LastUse`). The frames
 // counted are the title's submit thread's (the frame count: the frame-begin
 // items it has processed), not its render thread's, and a frame's lists are
 // all submitted once the submit thread begins the next frame. While the
@@ -31,15 +33,14 @@
 // submitted. Until the
 // push no view can be written in the slot: the pool does not have it. The
 // layer's own state is as before: the detour tells it at the title's call
-// that the slot is freed (`descriptor_view_slot_freeing`,
-// `descriptor_view_slot_freed`), and its record reads as no view from then
+// that the slot is freed (`descriptor_view_slot_freeing`), and its record reads as no view from then
 // (`slotfree_defer` clears the word the push will overwrite with the list's
 // link; no title code reads a freed slot's record).
 //
 // The same wait keeps the host slot: a slot freed while it showed a texture
 // of the texture registry keeps showing it while the slot waits here
 // (`texevents_freed_held`), for the lists above, which may run up to the
-// push. Just before the push `slotfree_send` ends that hold, and the host
+// push. Just before the push `give_back` ends that hold, and the host
 // slot is made from its record, null (`texevents_slot_returning`): after the
 // push the pool may give the slot to a view on any thread at once, and that
 // view's making must find the hold over. So no record is ever written in a
@@ -54,9 +55,9 @@
 // compare-and-exchange loop on the pool's globals and may run on any
 // thread.
 #include <algorithm>
-#include <deque>
-#include <map>
+#include <atomic>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -73,44 +74,21 @@ namespace {
 
 constexpr std::string_view TARGET = "vicious_gpu::slotfree";
 
-// Frames the submit thread must have begun since a free before its stamp
-// is taken (the file's comment).
-constexpr uint64_t FRAMES = 3;
-
 // Slots waiting at most. The pool holds 327,680; a driven run frees up to
 // some 2,800 a frame.
 constexpr size_t LIMIT = 65'536;
 
 struct Waiting {
     uint64_t slot = 0;
-    // The frame of the free.
-    uint64_t frame = 0;
-    // The last submission started when FRAMES frames had begun since the
-    // free; 0 until then.
-    uint64_t stamp = 0;
+    mirror::LastUse use;
 };
 
+// The slots waiting, oldest first, from `g_front` on; and how many wait.
+// Under g_queue_lock.
 std::mutex g_queue_lock;
-std::deque<Waiting> g_queue;
-// How many at the queue's front have their stamp (they are stamped oldest
-// first, so these are a prefix): where the next stamp is looked for
-// (VICIOUS_SLOTFREE_CURSOR). Under g_queue_lock.
-size_t g_stamped = 0;
-
-// VICIOUS_SLOTFREE_CURSOR (on unless `0`): each send stamps from the first
-// slot without a stamp on, instead of walking the stamped ones from the front
-// again (up to LIMIT of them, under the queue's lock, at every submission).
-// Said once, at the first send.
-bool slotfree_cursor_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_SLOTFREE_CURSOR") != "0";
-        logf(Level::Info, TARGET,
-             "freed view slots: stamps taken from the first waiting slot without one (VICIOUS_SLOTFREE_CURSOR) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
+std::vector<Waiting> g_queue;
+size_t g_front = 0;
+std::atomic<size_t> g_waits{0};
 
 // `desc_view_pool_free` as it was (the front end's hooks), as an address;
 // 0 until the detour is placed.
@@ -145,6 +123,89 @@ std::mutex g_nulled_by_lock;
 std::unordered_map<std::string, uint64_t> g_nulled_by;
 #endif
 
+// Pushes the slots whose wait is over (the file's comment), each after the
+// layer's hold on its host slot is ended. The holds are ended outside the
+// queue's lock: ending one takes the registry's lock and makes the host slot.
+void give_back() {
+    size_t push = g_push.load(std::memory_order_relaxed);
+    if (push == 0) return;
+    const auto at = mirror::Progress::now();
+    std::vector<uint64_t> ready;
+    uint64_t early = 0;
+    {
+        std::lock_guard g(g_queue_lock);
+        // Every one is looked at, so that each takes its next step now; the
+        // steps rise along the queue, the oldest first.
+        size_t gone = g_front;
+        for (size_t i = g_front; i < g_queue.size(); i++) {
+            Waiting& w = g_queue[i];
+            if (at.frame < w.use.frame() + mirror::LastUse::FRAMES && g_queue.size() - i <= LIMIT) break;
+            const bool over = w.use.over(at);
+            if (gone != i || (!over && g_queue.size() - i <= LIMIT)) continue;
+            early += over ? 0 : 1;
+            g_frame[WAITED_FRAMES].fetch_add(at.frame > w.use.frame() ? at.frame - w.use.frame() : 0,
+                                             std::memory_order_relaxed);
+            ready.push_back(w.slot);
+            gone = i + 1;
+        }
+        g_front = gone;
+        // The places of those gone, once they are half of all.
+        if (g_front * 2 >= g_queue.size()) {
+            g_queue.erase(g_queue.begin(), g_queue.begin() + ptrdiff_t(g_front));
+            g_front = 0;
+        }
+        g_waits.store(g_queue.size() - g_front, std::memory_order_relaxed);
+    }
+    if (early > 0) {
+        g_frame[EARLY].fetch_add(early, std::memory_order_relaxed);
+        if (g_early_said.exchange(1, std::memory_order_relaxed) == 0) {
+            logf(Level::Warn, TARGET,
+                 "freed view slots: more than {} wait to go back to the title's pool; the oldest go back before their "
+                 "lists have finished (said once; counted in the periodic line)",
+                 LIMIT);
+        }
+    }
+    if (ready.empty()) return;
+    g_frame[PUSHED].fetch_add(ready.size(), std::memory_order_relaxed);
+    // `desc_view_pool_free(slot)` as it was, for a slot the title freed and
+    // nothing has taken since; a compare-and-exchange loop on the pool's
+    // list, on any thread.
+    using Push = uint64_t (*)(uint64_t);
+    auto title_push = reinterpret_cast<Push>(push);
+#ifdef VICIOUS_DIAGNOSTICS
+    {
+        std::lock_guard g(g_waiting_lock);
+        for (uint64_t slot : ready) g_waiting.erase(slot);
+    }
+#endif
+    // Before the push: once the pool has the slot, a view written there on
+    // another thread is made at once and must find no hold.
+    for (uint64_t slot : ready) {
+        resource::texevents_slot_returning(slot);
+        descriptor_view_slot_returning(slot);
+        title_push(slot);
+    }
+}
+
+// The thread that gives the slots back, begun at the first wake.
+std::atomic<uint32_t> g_woken{0};
+
+void wake() {
+    static std::once_flag started;
+    std::call_once(started, [] {
+        std::thread([] {
+            SetThreadDescription(GetCurrentThread(), L"vicious freed slots");
+            for (uint32_t seen = 0;;) {
+                g_woken.wait(seen, std::memory_order_acquire);
+                seen = g_woken.load(std::memory_order_acquire);
+                give_back();
+            }
+        }).detach();
+    });
+    g_woken.fetch_add(1, std::memory_order_release);
+    g_woken.notify_one();
+}
+
 }  // namespace
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -162,7 +223,7 @@ void slotfree_placed(size_t push) { g_push.store(push, std::memory_order_relaxed
 // The title freed the view slot at `slot` (its record's address), and the
 // layer has been told: the record reads as no view from here on, and the
 // slot goes back to the title's pool when no list in flight can name it
-// (the file's comment). The slots that can go back now do.
+// (the file's comment).
 void slotfree_defer(uint64_t slot) {
     // A write of the record, counted as the layer's writes are
     // (`descriptor_writing`).
@@ -182,84 +243,24 @@ void slotfree_defer(uint64_t slot) {
     }
 #endif
     uint64_t frame = mirror::frame_current();
+    size_t waits = 0;
     {
         std::lock_guard g(g_queue_lock);
-        g_queue.push_back(Waiting{slot, frame, 0});
-        mirror::atomic_raise(g_most, uint64_t(g_queue.size()));
+        g_queue.push_back(Waiting{slot, mirror::LastUse(frame)});
+        waits = g_queue.size() - g_front;
+        g_waits.store(waits, std::memory_order_relaxed);
     }
-    slotfree_send();
+    mirror::atomic_raise(g_most, uint64_t(waits));
+    if (waits > LIMIT) wake();
 }
 
-// Pushes the slots whose wait is over (the file's comment), each after the
-// layer's hold on its host slot is ended; from `slotfree_defer` and once a
-// submission (the host's submit). The holds are ended outside the queue's
-// lock: ending one takes the registry's lock and makes the host slot.
+// Has the slots whose wait is over go back, asked at each submission: once a
+// frame, on the thread that does it.
 void slotfree_send() {
-    size_t push = g_push.load(std::memory_order_relaxed);
-    if (push == 0) return;
-    uint64_t frame = mirror::frame_current();
-    uint64_t started = vicious_gpu_started();
-    uint64_t finished = vicious_gpu_finished();
-    std::vector<uint64_t> ready;
-    uint64_t early = 0;
-    {
-        std::lock_guard g(g_queue_lock);
-        if (g_queue.empty()) return;
-        // Oldest first, so the frames and the stamps rise along the queue.
-        if (slotfree_cursor_on()) {
-            for (size_t i = g_stamped; i < g_queue.size(); i++) {
-                Waiting& w = g_queue[i];
-                if (frame < w.frame + FRAMES) break;
-                w.stamp = std::max<uint64_t>(started, 1);
-                g_stamped = i + 1;
-            }
-        } else {
-            for (Waiting& w : g_queue) {
-                if (w.stamp != 0) continue;
-                if (frame < w.frame + FRAMES) break;
-                w.stamp = std::max<uint64_t>(started, 1);
-            }
-        }
-        while (!g_queue.empty()) {
-            const Waiting& w = g_queue.front();
-            bool over = g_queue.size() > LIMIT;
-            if (!over && (w.stamp == 0 || finished < w.stamp)) break;
-            early += over && (w.stamp == 0 || finished < w.stamp) ? 1 : 0;
-            g_frame[WAITED_FRAMES].fetch_add(frame > w.frame ? frame - w.frame : 0, std::memory_order_relaxed);
-            ready.push_back(w.slot);
-            if (w.stamp != 0 && g_stamped > 0) g_stamped--;
-            g_queue.pop_front();
-        }
-    }
-    if (early > 0) {
-        g_frame[EARLY].fetch_add(early, std::memory_order_relaxed);
-        if (g_early_said.exchange(1, std::memory_order_relaxed) == 0) {
-            logf(Level::Warn, TARGET,
-                 "freed view slots: more than {} wait to go back to the title's pool; the oldest go back before their "
-                 "lists have finished (said once; counted in the periodic line)",
-                 LIMIT);
-        }
-    }
-    if (ready.empty()) return;
-    g_frame[PUSHED].fetch_add(ready.size(), std::memory_order_relaxed);
-    // `desc_view_pool_free(slot)` as it was, for a slot the title freed and
-    // nothing has taken since; a compare-and-exchange loop on the pool's
-    // list, on any thread.
-    using Push = uint64_t (*)(uint64_t);
-    auto title_push = reinterpret_cast<Push>(push);
-    for (uint64_t slot : ready) {
-#ifdef VICIOUS_DIAGNOSTICS
-        {
-            std::lock_guard g(g_waiting_lock);
-            g_waiting.erase(slot);
-        }
-#endif
-        // Before the push: once the pool has the slot, a view written there
-        // on another thread is made at once and must find no hold.
-        resource::texevents_slot_returning(slot);
-        descriptor_view_slot_returning(slot);
-        title_push(slot);
-    }
+    if (g_waits.load(std::memory_order_relaxed) == 0) return;
+    static std::atomic<uint64_t> asked{UINT64_MAX};
+    const uint64_t frame = mirror::frame_current();
+    if (asked.exchange(frame, std::memory_order_relaxed) != frame) wake();
 }
 
 // Diagnostics: the host slot of the title slot at `handle` was made null;
@@ -315,7 +316,7 @@ void slotfree_line([[maybe_unused]] double frames) {
     size_t waiting = 0;
     {
         std::lock_guard g(g_queue_lock);
-        waiting = g_queue.size();
+        waiting = g_queue.size() - g_front;
     }
     if (c[DEFERRED] > 0.0 || waiting > 0) {
         logf(Level::Debug, TARGET,
@@ -364,13 +365,12 @@ void vicious_gpu_slotfree_send(void) { slotfree_send(); }
 void vicious_gpu_slotfree_frame_reset(void) { slotfree_frame_reset(); }
 void vicious_gpu_slotfree_line(double frames) { slotfree_line(frames); }
 
-// `nulled` (diagnostics builds): what and how as text;
-// 1 if it was counted as a texture or other view's.
-int32_t vicious_gpu_slotfree_nulled(uint64_t handle, int32_t buffer, const uint8_t* what, size_t what_len,
-                                    const uint8_t* how, size_t how_len) {
+// `nulled` (diagnostics builds): what and how as text.
+void vicious_gpu_slotfree_nulled(uint64_t handle, const uint8_t* what, size_t what_len, const uint8_t* how,
+                                 size_t how_len) {
     std::string w(reinterpret_cast<const char*>(what), what_len);
     std::string h(reinterpret_cast<const char*>(how), how_len);
-    return slotfree_nulled(handle, buffer != 0, [&] { return w; }, [&] { return h; }) ? 1 : 0;
+    (void)slotfree_nulled(handle, false, [&] { return w; }, [&] { return h; });
 }
 
 }  // extern "C"

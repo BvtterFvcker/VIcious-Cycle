@@ -196,7 +196,7 @@ PSOutput main(PSInput inp)
         float3 camOrigin = asfloat(camCb.Load3(min(camBase + 192u, RAW_MAX_OFFSET)));
         float3 relPos = inp.tc4 - camOrigin;
 
-        uint volCount = min(objVoxBuf.Load(raw_off(objVoxBase, objOff)), 128u);
+        uint volCount = objVoxBuf.Load(raw_off(objVoxBase, objOff));
         [branch]
         if (volCount > 0u)
         {

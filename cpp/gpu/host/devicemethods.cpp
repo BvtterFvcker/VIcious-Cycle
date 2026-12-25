@@ -40,9 +40,9 @@ extern "C" void vicious_gpu_device_methods(const void** table, size_t n) {
         {12, method(&vicious_gpu_list_create_list)},                    // 0x60
         {25, method(&vicious_gpu_resource_allocation_info)},            // 0xc8
         {26, method(&vicious_gpu_resource_custom_heap_properties)},     // 0xd0
-        {27, method(ct::timed<&vicious_gpu_resource_create_committed, ct::Group::Resources>)},           // 0xd8
-        {28, method(ct::timed<&vicious_gpu_resource_create_heap, ct::Group::Resources>)},                // 0xe0
-        {29, method(ct::timed<&vicious_gpu_resource_create_placed, ct::Group::Resources>)},              // 0xe8
+        {27, method(ct::method<&vicious_gpu_resource_create_committed, ct::Group::Resources>())},           // 0xd8
+        {28, method(ct::method<&vicious_gpu_resource_create_heap, ct::Group::Resources>())},                // 0xe0
+        {29, method(ct::method<&vicious_gpu_resource_create_placed, ct::Group::Resources>())},              // 0xe8
         {38, method(&vicious_gpu_resource_copyable_footprints)},        // 0x130
         {39, method(&vicious_gpu_query_create)},                        // 0x138
         {48, method(&vicious_gpu_queue_create_x)},                      // 0x180
@@ -55,11 +55,11 @@ extern "C" void vicious_gpu_device_methods(const void** table, size_t n) {
         // CreateCommittedResourceX: its description is PC's plus DCC
         // options, which we have no use for (the AMD upscaler's, on
         // Series S).
-        {76, method(ct::timed<&vicious_gpu_resource_create_committed, ct::Group::Resources>)},           // 0x260
+        {76, method(ct::method<&vicious_gpu_resource_create_committed, ct::Group::Resources>())},           // 0x260
         {86, method(ct::timed<&vicious_gpu_pipeline_create_stream, ct::Group::Pipelines>)},              // 0x2b0
         {108, method(&vicious_gpu_resource_allocation_info2)},          // 0x360
-        {127, method(ct::timed<&vicious_gpu_resource_create_committed3, ct::Group::Resources>)},         // 0x3f8
-        {133, method(ct::timed<&vicious_gpu_resource_create_at_address, ct::Group::Resources>)},         // 0x428
+        {127, method(ct::method<&vicious_gpu_resource_create_committed3, ct::Group::Resources>())},         // 0x3f8
+        {133, method(ct::method<&vicious_gpu_resource_create_at_address, ct::Group::Resources>())},         // 0x428
     };
     for (const Slot& s : slots)
         if (s.at < n) table[s.at] = s.method;

@@ -38,13 +38,7 @@ int vicious_gpu_shader_pack_write(const uint16_t* folder, size_t folder_len, con
 
 /* ---- drivercache.cpp ---- */
 
-/* Views, mapped bytes, resident at the last look, taken out since the
-   start, back since; 0 before a look. */
-int32_t vicious_gpu_drivercache_figures(uint64_t out[5]);
-/* Whether a mapped file (its path as the system gives it, UTF-16) is the
-   driver's shader cache. */
-int32_t vicious_gpu_drivercache_is_driver_cache(const uint16_t* name, size_t len);
-/* Starts the looks once, if VICIOUS_DRIVER_CACHE_TRIM asks. */
+/* Starts its thread, once. */
 void vicious_gpu_drivercache_start(void);
 
 /* ---- constcheck.cpp (diagnostics) ---- */
@@ -59,10 +53,7 @@ void vicious_gpu_constcheck_held_drop(void* held);
 /* The stage's program named, when a line needs it: given to `sink`. */
 void vicious_gpu_constcheck_line(double frames);
 
-/* Starts the RAM manager once, if VICIOUS_MEM asks. */
-void vicious_gpu_memman_start(void);
-
-/* ---- the pipelines (pipeline.cpp, host.cpp, make.cpp, first.cpp, warm.cpp,
+/* ---- the pipelines (pipeline.cpp, host.cpp, make.cpp, first.cpp,
    blobs.cpp, created.cpp, index.cpp, shapes.cpp) ---- */
 
 /* The rest of the layer, for the pipelines. */
@@ -75,9 +66,6 @@ void vicious_gpu_host_log_messages(void);
 void vicious_gpu_host_submitting_now(vicious_gpu_bytes_sink sink, void* ctx);
 /* cpp\gpu\rt\rtpool.cpp `is_positions_slot`. */
 int32_t vicious_gpu_rt_is_positions_slot(uint8_t slot);
-/* cullfirst::on, and cullfirst::of_container (the stage's name, the container). */
-int32_t vicious_gpu_cullfirst_on(void);
-int32_t vicious_gpu_cullfirst_of_container(const char* stage, size_t stage_len, const uint8_t* bytes, size_t len);
 /* indirect::own_pipeline: a pipeline of ours (ID3D12PipelineState*,
    borrowed for the run), or NULL. */
 void* vicious_gpu_indirect_own_pipeline(void);
@@ -122,22 +110,29 @@ void vicious_gpu_pipeline_render_phases_built(void);
 int32_t vicious_gpu_pipeline_warm_over(void);
 /* `vicious prepare` (with the writers' queues written after) and the load
    before the title starts: `progress(ctx, made, of)` about four times a
-   second; the creations listed and the pipelines made. */
+   second. Into `out`: the creations listed; the pipelines gone through (made,
+   or passed over with their blob on disk); of those the title's that could
+   not be made; and the quad mask variants there are none of. */
 typedef void (*vicious_gpu_pipeline_progress)(void* ctx, uint64_t made, uint64_t of);
-void vicious_gpu_pipeline_prepare(vicious_gpu_pipeline_progress progress, void* ctx, uint64_t out[2]);
+void vicious_gpu_pipeline_prepare(vicious_gpu_pipeline_progress progress, void* ctx, uint64_t out[4]);
 /* Before a Prepare: what the package's pipeline list in `folder` names and
    the cache's lacks joins the cache's, its shaders out of the game's files in
    `game`. */
 void vicious_gpu_pipeline_fill_lists(const wchar_t* folder, const wchar_t* game);
 /* The same load, of the compute pipelines and those earlier runs drew only:
    they are made and kept, the others left on disk. */
-void vicious_gpu_pipeline_load_drawn(vicious_gpu_pipeline_progress progress, void* ctx, uint64_t out[2]);
+void vicious_gpu_pipeline_load_drawn(vicious_gpu_pipeline_progress progress, void* ctx, uint64_t out[4]);
 /* Before the host device is made. */
 void vicious_gpu_pipeline_prepare_host(void);
 /* 1 in a Prepare (the pipelines made, no frames shown), else 0. */
 int32_t vicious_gpu_pipeline_prepare_only(void);
-// The title's static samplers made first, in a fixed order (NVIDIA; VICIOUS_SAMPLER_ORDER).
+// The title's static samplers made first, in a fixed order (NVIDIA).
 void vicious_gpu_pipeline_sampler_order(void* device);
+/* Looks after the driver's room for shader code, every 256 frames. */
+void vicious_gpu_pipeline_code_room_tick(void);
+/* At the end of a run: no other pipeline is begun, those being made are
+   finished, `most_ms` at most. */
+void vicious_gpu_pipeline_end(uint32_t most_ms);
 /* At the end of a run: the blobs still queued written, the lists saved. */
 void vicious_gpu_pipeline_save_pipeline_cache(void);
 

@@ -43,7 +43,6 @@
 namespace vicious::gpu::present {
 namespace {
 
-
 using Microsoft::WRL::ComPtr;
 
 constexpr std::string_view TARGET = "vicious_gpu::menu";
@@ -55,7 +54,7 @@ constexpr size_t POOL_UPLOAD = 9;
 // ---- the menu as the settings side gave it ----
 
 struct Row {
-    uint8_t kind = 0, flags = 0, when = 0, impact = 0;
+    uint8_t kind = 0, flags = 0;
     std::wstring label, value;
 };
 struct Prompt {
@@ -67,7 +66,7 @@ struct Model {
     size_t tab = 0;
     std::vector<Row> rows;
     size_t cursor = 0, top = 0;
-    std::wstring title, about, cost, effect, note, banner, version;
+    std::wstring title, about, cost, effect, note, version;
     std::vector<Prompt> prompts;
     uint8_t impact = 0, when = 0;
     bool pad = false;
@@ -87,7 +86,7 @@ Model model_of(const vicious_gpu_menu_t& m) {
     o.tab = m.tab;
     for (size_t i = 0; i < m.row_count; ++i) {
         const vicious_gpu_menu_row_t& r = m.rows[i];
-        o.rows.push_back(Row{r.kind, r.flags, r.when, r.impact, wide(r.label), wide(r.value)});
+        o.rows.push_back(Row{r.kind, r.flags, wide(r.label), wide(r.value)});
     }
     o.cursor = m.cursor;
     o.top = m.top;
@@ -96,7 +95,6 @@ Model model_of(const vicious_gpu_menu_t& m) {
     o.cost = wide(m.cost);
     o.effect = wide(m.effect);
     o.note = wide(m.note);
-    o.banner = wide(m.banner);
     o.version = wide(m.version);
     for (size_t i = 0; i < m.prompt_count; ++i) {
         const vicious_gpu_menu_prompt_t& p = m.prompts[i];
@@ -351,7 +349,7 @@ std::shared_ptr<Picture> Painter::draw(const Model& m, uint32_t width, uint32_t 
                                         .Get());
     rt->DrawRoundedRectangle(shape, brush(rt.Get(), rgba(0xFFFFFF, 0.15f)).Get(), 1.2f * k);
 
-    // The header: the menu's name and the version.
+    // The header: the menu's name, and the pill beside it.
     const float pad = 30 * k;
     {
         IDWriteTextFormat* big = font(30 * k, DWRITE_FONT_WEIGHT_BLACK);
@@ -359,12 +357,14 @@ std::shared_ptr<Picture> Painter::draw(const Model& m, uint32_t width, uint32_t 
              gradient(rt.Get(), D2D1::Point2F(x0 + pad, y0 + 14 * k), D2D1::Point2F(x0 + pad + 170 * k, y0 + 62 * k),
                       {{0.0f, rgba(PURPLE)}, {1.0f, rgba(PINK)}})
                  .Get());
-        // The version in a pill, as the launcher shows it.
-        IDWriteTextFormat* vf = font(12.5f * k, DWRITE_FONT_WEIGHT_NORMAL);
-        const float vw = width_of(layout(m.version, vf, 0, false).Get()) + 18 * k, vy = y0 + 38 * k;
-        const D2D1_RECT_F pill = D2D1::RectF(x1 - pad - vw, vy - 11 * k, x1 - pad, vy + 11 * k);
-        rt->FillRoundedRectangle(D2D1::RoundedRect(pill, 9 * k, 9 * k), brush(rt.Get(), rgba(PURPLE, 0.25f)).Get());
-        line(rt.Get(), m.version, vf, pill, brush(rt.Get(), rgba(LAVENDER)).Get(), 1);
+        // A full release's number, as the launcher shows it, or that this is a diagnostics build.
+        if (!m.version.empty()) {
+            IDWriteTextFormat* vf = font(12.5f * k, DWRITE_FONT_WEIGHT_NORMAL);
+            const float vw = width_of(layout(m.version, vf, 0, false).Get()) + 18 * k, vy = y0 + 38 * k;
+            const D2D1_RECT_F pill = D2D1::RectF(x1 - pad - vw, vy - 11 * k, x1 - pad, vy + 11 * k);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(pill, 9 * k, 9 * k), brush(rt.Get(), rgba(PURPLE, 0.25f)).Get());
+            line(rt.Get(), m.version, vf, pill, brush(rt.Get(), rgba(LAVENDER)).Get(), 1);
+        }
     }
 
     // The tabs, between the page keys' hints.
@@ -435,7 +435,6 @@ std::shared_ptr<Picture> Painter::draw(const Model& m, uint32_t width, uint32_t 
             const D2D1_RECT_F box = D2D1::RectF(lx0, ry + 2 * k, lx1, ry + rh - 2 * k);
             const bool selected = (r.flags & VICIOUS_GPU_MENU_ROW_SELECTED) != 0;
             const bool locked = (r.flags & VICIOUS_GPU_MENU_ROW_LOCKED) != 0;
-            const bool waiting = (r.flags & VICIOUS_GPU_MENU_ROW_WAITING) != 0;
             if (r.kind == VICIOUS_GPU_MENU_ROW_HEADING) {
                 const float w = line(rt.Get(), r.label, hf, D2D1::RectF(lx0 + 14 * k, ry + 8 * k, lx1, ry + rh), brush(rt.Get(), rgba(CYAN, 0.9f)).Get());
                 rt->DrawLine(D2D1::Point2F(lx0 + 24 * k + w, ry + rh / 2 + 4 * k), D2D1::Point2F(lx1 - 10 * k, ry + rh / 2 + 4 * k),
@@ -462,7 +461,7 @@ std::shared_ptr<Picture> Painter::draw(const Model& m, uint32_t width, uint32_t 
             const float aw = 22 * k;
             const D2D1_RECT_F right_arrow = D2D1::RectF(vr - aw, box.top, vr, box.bottom);
             const D2D1_RECT_F value_box = D2D1::RectF(lx0 + (lx1 - lx0) * 0.5f, box.top, vr - aw - 4 * k, box.bottom);
-            const D2D1_COLOR_F value_colour = locked ? rgba(DIM, 0.7f) : waiting ? rgba(LAVENDER) : rgba(VALUE);
+            const D2D1_COLOR_F value_colour = locked ? rgba(DIM, 0.7f) : rgba(VALUE);
             const float vw = line(rt.Get(), r.value, vf, value_box, brush(rt.Get(), value_colour).Get(), 2);
             const D2D1_RECT_F left_arrow = D2D1::RectF(value_box.right - vw - aw - 4 * k, box.top, value_box.right - vw - 4 * k, box.bottom);
             line(rt.Get(), r.label, lf, D2D1::RectF(box.left + 18 * k, box.top, left_arrow.left - 6 * k, box.bottom),
@@ -475,9 +474,6 @@ std::shared_ptr<Picture> Painter::draw(const Model& m, uint32_t width, uint32_t 
                 area(left_arrow, VICIOUS_GPU_MENU_HIT_LESS, int32_t(i));
                 area(right_arrow, VICIOUS_GPU_MENU_HIT_MORE, int32_t(i));
             }
-            if (waiting)
-                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(box.left + 9 * k, (box.top + box.bottom) / 2), 3 * k, 3 * k),
-                                brush(rt.Get(), rgba(LAVENDER)).Get());
         }
         // The scroll bar, when the page has more rows than fit.
         if (m.rows.size() > fit) {
@@ -497,15 +493,6 @@ std::shared_ptr<Picture> Painter::draw(const Model& m, uint32_t width, uint32_t 
         rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 16 * k, 16 * k), brush(rt.Get(), rgba(0xFFFFFF, 0.15f)).Get(), 1.0f * k);
         const float ix = dx0 + 20 * k, iw = dx1 - dx0 - 40 * k;
         float y = by0 + 18 * k;
-        if (!m.banner.empty()) {
-            IDWriteTextFormat* bf = font(15.5f * k, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            auto l = layout(m.banner, bf, iw - 24 * k, true);
-            const float h = height_of(l.Get()) + 20 * k;
-            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ix, y, ix + iw, y + h), 10 * k, 10 * k), brush(rt.Get(), rgba(PINK, 0.16f)).Get());
-            rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ix, y, ix + iw, y + h), 10 * k, 10 * k), brush(rt.Get(), rgba(PINK, 0.7f)).Get(), 1.2f * k);
-            if (l) rt->DrawTextLayout(D2D1::Point2F(ix + 12 * k, y + 10 * k), l.Get(), brush(rt.Get(), rgba(0xFFFFFF)).Get());
-            y += h + 16 * k;
-        }
         y += para(rt.Get(), m.title, font(23 * k, DWRITE_FONT_WEIGHT_SEMI_BOLD), ix, y, iw, brush(rt.Get(), rgba(0xFFFFFF)).Get()) + 10 * k;
         y += para(rt.Get(), m.about, font(15.5f * k, DWRITE_FONT_WEIGHT_NORMAL), ix, y, iw, brush(rt.Get(), rgba(0xC8C8D6)).Get()) + 14 * k;
         // The chips: what it costs, and when a change takes effect.
@@ -513,10 +500,9 @@ std::shared_ptr<Picture> Painter::draw(const Model& m, uint32_t width, uint32_t 
         static const wchar_t* IMPACT[4] = {L"", L"Low impact", L"Medium impact", L"High impact"};
         static const uint32_t IMPACT_RGB[4] = {0, VALUE, LAVENDER, SUNSET};
         if (m.impact >= 1 && m.impact <= 3) cx += chip(rt.Get(), IMPACT[m.impact], cx, y, k, rgba(IMPACT_RGB[m.impact])) + 8 * k;
-        static const wchar_t* WHEN[6] = {L"", L"Applies now", L"Applies after a short reload", L"Applies when you close the menu",
-                                         L"Applies at the next launch", L"Not available"};
-        static const uint32_t WHEN_RGB[6] = {0, CYAN, LAVENDER, PINK, GLOW, DIM};
-        if (m.when >= 1 && m.when <= 5) {
+        static const wchar_t* WHEN[4] = {L"", L"Applies now", L"Applies at the next launch", L"Not available"};
+        static const uint32_t WHEN_RGB[4] = {0, CYAN, GLOW, DIM};
+        if (m.when >= 1 && m.when <= 3) {
             const std::wstring t = WHEN[m.when];
             const float w = width_of(layout(t, font(12.5f * k, DWRITE_FONT_WEIGHT_SEMI_BOLD), 0, false).Get()) + 18 * k;
             if (cx + w > ix + iw && cx > ix) {

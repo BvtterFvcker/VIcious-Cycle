@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstdio>
 
-#include "core/steps.h"
 #include "bridge/gpu.h"
 #include "bridge/gpuhost.h"
 #include "bridge/gpumem.h"
@@ -33,6 +32,16 @@ std::mutex run_output_lock;
 std::pair<uint32_t, uint32_t> run_output{0, 0};
 // Called once with the run's output size at the first settings apply.
 std::atomic<void (*)(uint32_t, uint32_t)> on_output{nullptr};
+// Told the global illumination level the title is given (vicious_hle_options_on_gi).
+std::atomic<void (*)(double)> on_gi{nullptr};
+// The global illumination level last given to the title (-1: none yet), read
+// by the GPU side (vicious_hle_options_gi_level).
+std::atomic<int32_t> gi_level{-1};
+constexpr std::string_view GI_KEY = "global_illumination_quality";
+// The title's recording threads this run (vicious_hle_options_recorders): the
+// contexts of its asynchronous compute have room for its own five only.
+std::atomic<size_t> recorders_now{5};
+constexpr std::string_view ASYNC_KEY = "async_compute_enabled";
 
 bool diagnostics() { return vicious_hle_diagnostics() != 0; }
 
@@ -149,7 +158,9 @@ std::optional<std::pair<std::string, double>> env(const Setting& s) {
     case VICIOUS_GAME_SETTINGS_TARGET_SCREEN_VIGNETTE:
     case VICIOUS_GAME_SETTINGS_TARGET_FILM_GRAIN:
     case VICIOUS_GAME_SETTINGS_TARGET_LENS_FLARE:
-    case VICIOUS_GAME_SETTINGS_TARGET_HDR: {
+    case VICIOUS_GAME_SETTINGS_TARGET_CHROMATIC_ABERRATION:
+    case VICIOUS_GAME_SETTINGS_TARGET_HDR:
+    case VICIOUS_GAME_SETTINGS_TARGET_HDR_WINDOWS: {
         // 0 leaves the effect out (HDR: off), 1 keeps it (HDR: on), or off / on.
         if (t == "0") value = 0.0;
         else if (t == "1") value = 1.0;
@@ -218,8 +229,15 @@ std::optional<double> get(const uint8_t* block, const vicious_game_settings_targ
 // output's size); 4K for every other output, scaled onto it, so the UI keeps
 // the same size relative to the output at every resolution (the console's
 // own Series S settings: a 4K plane over a 1080p output).
+// VICIOUS_UI_PLANE_4K=1: at 4K too, so frame generation gets the picture
+// without the UI in it.
 std::pair<uint32_t, uint32_t> ui_plane_for(uint32_t w, uint32_t h) {
-    if (w == 3840 && h == 2160) return {0, 0};
+    static const bool at_4k = [] {
+        const bool on = env_trimmed("VICIOUS_UI_PLANE_4K") == "1";
+        if (on) out("ui layout      a UI plane at a 4K output too (VICIOUS_UI_PLANE_4K)");
+        return on;
+    }();
+    if (w == 3840 && h == 2160 && !at_4k) return {0, 0};
     return {3840, 2160};
 }
 
@@ -361,48 +379,56 @@ bool changes_render_size(const Setting& s) {
 // title makes every target again while the old ones still hold their card
 // memory (the alias pool's heaps twice over, about 1 GB more), and past the
 // card's room the game pages and falls to a few frames a second. So such a
-// change takes effect at the next launch; VICIOUS_RENDER_SIZE_IN_GAME=1 gives
-// it at the frame reset again.
-bool render_size_in_game() {
-    static const bool on = [] {
-        wchar_t v[8] = {};
-        const DWORD n = GetEnvironmentVariableW(L"VICIOUS_RENDER_SIZE_IN_GAME", v, 8);
-        return n == 1 && v[0] == L'1';
-    }();
-    return on;
+// change takes effect at the next launch.
+bool render_size_waits(const Setting& s) {
+    return changes_render_size(s) && when_of(s).kind == WhenKind::Reset;
 }
 
-bool render_size_waits(const Setting& s) {
-    return changes_render_size(s) && when_of(s).kind == WhenKind::Reset && !render_size_in_game();
-}
+// Sharpening was on when the run started: its picture is part of the run.
+std::atomic<bool> sharpened_at_start{false};
 
 // A change made while the game runs goes through the title's frame reset or
 // the layer's live paths; both have reset the title's frame and doubled its
-// alias pool. So the menu's changes wait for the next start.
-bool next_start_only() {
-    static const bool on = [] {
-        wchar_t v[8] = {};
-        const DWORD n = GetEnvironmentVariableW(L"VICIOUS_MENU_NEXT_START", v, 8);
-        const bool o = !(n == 1 && v[0] == L'0');
-        out(std::string("settings       menu: changes take effect at the next start (VICIOUS_MENU_NEXT_START) on=") +
-            (o ? "true" : "false"));
-        return o;
-    }();
-    return on;
+// alias pool. So the menu's changes wait for the next start, but for these,
+// which take no card memory: the layer's own effects on a picture that is
+// there with them or without, the camera's angle, the pad and the driver's
+// latency mode. Not the title's settings: its manager may make its targets
+// again for any of them. Not the crowds and the traffic: more of them are
+// more structures for the rays.
+bool Opt::holds_no_memory() const {
+    switch (def->target.tag) {
+    case VICIOUS_GAME_SETTINGS_TARGET_SCREEN_VIGNETTE:
+    case VICIOUS_GAME_SETTINGS_TARGET_FILM_GRAIN:
+    case VICIOUS_GAME_SETTINGS_TARGET_LENS_FLARE:
+    case VICIOUS_GAME_SETTINGS_TARGET_CHROMATIC_ABERRATION:
+    case VICIOUS_GAME_SETTINGS_TARGET_COLOUR_LOOK:
+    case VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW:
+    case VICIOUS_GAME_SETTINGS_TARGET_PAD_TRIGGERS:
+    case VICIOUS_GAME_SETTINGS_TARGET_REFLEX: return true;
+    case VICIOUS_GAME_SETTINGS_TARGET_SHARPENING: return sharpened_at_start.load(std::memory_order_relaxed);
+    default: return false;
+    }
+}
+
+// What the title makes at its start alone: the texture tinted, long and
+// particle shadows need, and the scene with as many lists of instances as
+// ray-traced local shadows have then. Changed in play, it reads past them.
+static bool made_at_start(std::string_view k) {
+    return k == "rt_local_shadows" || k == "shadow_alpha_tinted_shadows" || k == "shadow_long_shadows" ||
+           k == "shadow_particle_shadows";
 }
 
 When Opt::when(bool live) const {
     const When w = when_of(*def);
     if (takes_now(w) && !live && gs::in_block(def->target))
         return {WhenKind::Start, "no hook of the condition of the settings manager's update"};
-    if (w.kind == WhenKind::Reset &&
-        (def->target.tag == VICIOUS_GAME_SETTINGS_TARGET_UPSCALER ||
-         def->target.tag == VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE) &&
-        vicious_gpu_dlss_live() == 0)
-        return {WhenKind::Start, "DLSS is not there, or no hook of the title's frame reset"};
     if (render_size_waits(*def)) return {WhenKind::Start, "a render size change waits for the next launch"};
-    if (takes_now(w) && next_start_only())
-        return {WhenKind::Start, "a change made in the game waits for the next start"};
+    if (made_at_start(key_of(*def))) return {WhenKind::Start, "what it needs is made at the start alone"};
+    if (takes_now(w) && key_of(*def) == ASYNC_KEY && recorders_now.load(std::memory_order_relaxed) > 5)
+        return {WhenKind::Start,
+                "more recording threads than the title's five run: asynchronous compute changes at the next start"};
+    if (takes_now(w) && !holds_no_memory())
+        return {WhenKind::Start, "it can take card memory: a change made in the game waits for the next start"};
     return w;
 }
 
@@ -436,17 +462,18 @@ std::optional<Pick> parse(const Setting& s, std::string_view value) {
     return std::nullopt;
 }
 
+std::optional<std::string_view> layer_default(std::string_view key) {
+    if (key == "max_tex_upgrades_per_frame") return "20";
+    return std::nullopt;
+}
+
 std::optional<double> floor(std::string_view key, std::optional<double> written, uint8_t mode) {
+    if (!written)
+        if (const auto ours = layer_default(key)) return parse_f64(*ours);
     // Ray tracing: reduced turns the title's ray-traced shadows off, off
     // turns every one of its ray-traced switches off.
     if (mode == 0 && key.starts_with("rt_")) return 0.0;
     if (mode == 1 && key.starts_with("rt_") && key.ends_with("_shadows")) return 0.0;
-    // Ray-traced moving shadows: the console's own (on) where ray tracing is
-    // full (High and above); VICIOUS_RT_MOVING_SHADOWS=0 keeps them off unless
-    // the player sets them (step 8.9h).
-    if (key == "rt_dynamic_shadows" && !written &&
-        !core::step_on("8.9h", "VICIOUS_RT_MOVING_SHADOWS", "ray-traced moving shadows at the console's own level"))
-        return 0.0;
     return written;
 }
 
@@ -511,6 +538,9 @@ void ours(int32_t target, std::optional<double> value) {
     case VICIOUS_GAME_SETTINGS_TARGET_SCREEN_VIGNETTE: guards::screen_effect_set(guards::ScreenEffect::Vignette, value == 0.0); break;
     case VICIOUS_GAME_SETTINGS_TARGET_FILM_GRAIN: guards::screen_effect_set(guards::ScreenEffect::FilmGrain, value == 0.0); break;
     case VICIOUS_GAME_SETTINGS_TARGET_LENS_FLARE: guards::screen_effect_set(guards::ScreenEffect::LensFlare, value == 0.0); break;
+    case VICIOUS_GAME_SETTINGS_TARGET_CHROMATIC_ABERRATION: guards::screen_effect_set(guards::ScreenEffect::ChromaticAberration, value == 0.0); break;
+    // The colour look over the picture: 0 none, 1-5 the looks (planes.cpp).
+    case VICIOUS_GAME_SETTINGS_TARGET_COLOUR_LOOK: vicious_gpu_planes_look(int32_t(value.value_or(0.0))); break;
     // Crowd and traffic density: a share of the title's own (none: all of it).
     case VICIOUS_GAME_SETTINGS_TARGET_CROWD_DENSITY: guards::density_set(guards::Density::People, value ? *value : 1.0); break;
     case VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DENSITY: guards::density_set(guards::Density::Vehicles, value ? *value : 1.0); break;
@@ -518,12 +548,12 @@ void ours(int32_t target, std::optional<double> value) {
     case VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW: guards::field_of_view_set(value ? *value : 1.0); break;
     // HDR10: asked for at the start, when the title asks for its display mode.
     case VICIOUS_GAME_SETTINGS_TARGET_HDR: vicious_gpu_hdr_want(value == 1.0 ? 1 : 0); break;
+    case VICIOUS_GAME_SETTINGS_TARGET_HDR_WINDOWS: vicious_gpu_hdr_windows(value == 1.0 ? 1 : 0); break;
     case VICIOUS_GAME_SETTINGS_TARGET_HDR_PEAK: vicious_gpu_hdr_levels(0, value ? *value : 0.0); break;
     case VICIOUS_GAME_SETTINGS_TARGET_HDR_BLACK: vicious_gpu_hdr_levels(1, value ? *value : 0.0); break;
     case VICIOUS_GAME_SETTINGS_TARGET_HDR_MENU: vicious_gpu_hdr_levels(2, value ? *value : 0.0); break;
     // A DualSense's triggers: off (0) leaves them free, none or on runs them.
     case VICIOUS_GAME_SETTINGS_TARGET_PAD_TRIGGERS: input::triggers_set(value != 0.0); break;
-    // The settings menu's font, by its number (none: Segoe UI).
     case VICIOUS_GAME_SETTINGS_TARGET_FIELD:
     case VICIOUS_GAME_SETTINGS_TARGET_OUTPUT_SIZE: break;
     default: ours_gpu(target, value); break;
@@ -609,6 +639,9 @@ void load(std::filesystem::path path) {
         o.env = env(def);
         opts.push_back(std::move(o));
     }
+    // Settings there are no longer: their lines ask for nothing and go when the
+    // file is next written.
+    for (const std::string_view gone : {"frame_cap_counts", "menu_font"}) file.drop(gone);
     for (const size_t line : file.strays())
         log(Level::Warn, kTarget, "settings: " + shown + " line " + std::to_string(line) + ": not a `key = value` line, ignored");
     for (const auto& e : file.entries()) {
@@ -631,13 +664,13 @@ void load(std::filesystem::path path) {
                         std::string(env_of(*o->def).value_or("")) + "), not in this file; ignored");
             continue;
         }
-        if (key_of(*o->def) == "scaling_mode" && !render_size_in_game()) {
+        if (key_of(*o->def) == "scaling_mode") {
             // The render size is the launcher's pick before the launch: the
             // title's own render scale stays its own.
             if (!equal_ignoring_ascii_case(e.value, "default"))
                 log(Level::Info, kTarget,
                     "settings: " + shown + " line " + std::to_string(e.line) + ": scaling_mode " + e.value +
-                        " left out: the render size is the launcher's pick (VICIOUS_RENDER_SIZE_IN_GAME=1 reads it)");
+                        " left out: the render size is the launcher's pick");
             continue;
         }
         if (const auto pick = parse(*o->def, e.value))
@@ -649,6 +682,8 @@ void load(std::filesystem::path path) {
     }
     for (Opt& o : opts) {
         o.running = o.wanted;
+        if (o.def->target.tag == VICIOUS_GAME_SETTINGS_TARGET_SHARPENING)
+            sharpened_at_start.store(o.written().value_or(0.0) > 0.0, std::memory_order_relaxed);
         ours(o.def->target.tag, o.written());
     }
     std::string set, fixed_by;
@@ -667,10 +702,6 @@ void load(std::filesystem::path path) {
         (set_n == 0 ? std::string("every option at default (the title's own values)")
                     : std::to_string(set_n) + " of " + std::to_string(options_n) + " options set: " + set) +
         (fixed_by.empty() ? std::string() : "; fixed by the environment: " + fixed_by));
-    out(std::string("settings       render size changes in game (VICIOUS_RENDER_SIZE_IN_GAME) on=") +
-        (render_size_in_game() ? "true: DLSS, the DLSS mode and the render scale change at the title's frame reset"
-                               : "false: DLSS and the DLSS mode are the launcher's picks, shown in game but not "
-                                 "changed there; the title's render scale stays its own"));
     for (const Opt& o : opts) {
         if (o.def->target.tag != VICIOUS_GAME_SETTINGS_TARGET_OUTPUT_SIZE) continue;
         const std::string given = o.env ? o.number(o.env->second) + " from " + std::string(env_of(*o.def).value_or(""))
@@ -754,9 +785,11 @@ void applying(uint8_t* block) {
     s.applied = true;
     std::string ours_in;
     std::vector<std::pair<std::string, std::string>> console_values;
+    std::optional<double> gi_given;
     for (Opt& o : s.opts) {
         const auto was = get(block, o.def->target);
         if (!was) continue;
+        if (key_of(*o.def) == GI_KEY) gi_given = *was;
         if (first && o.def->target.tag == VICIOUS_GAME_SETTINGS_TARGET_FIELD) {
             std::string text = o.number(*was);
             for (size_t i = 0; i < o.def->choices.len; ++i)
@@ -771,6 +804,7 @@ void applying(uint8_t* block) {
         }
         if (first) o.title = *was;
         put(block, o.def->target, *v);
+        if (key_of(*o.def) == GI_KEY) gi_given = *v;
         if (first)
             ours_in += (ours_in.empty() ? "" : ", ") + std::string(key_of(*o.def)) + " " + o.number(*v) + " (the title's " +
                        o.number(*was) + ")";
@@ -779,29 +813,21 @@ void applying(uint8_t* block) {
                 " (VICIOUS_FRAME_RATE)");
     }
     ui_layout(block, first);
+    if (gi_given) gi_level.store(int32_t(*gi_given), std::memory_order_relaxed);
+    if (gi_given)
+        if (const auto f = on_gi.load(std::memory_order_acquire)) f(*gi_given);
     if (first) keep_console_values(s, console_values);
     if (first)
         out("settings       the title's first settings apply: " +
             (ours_in.empty() ? std::string("nothing of ours in it") : "ours put in: " + ours_in));
 }
 
-void give_again(State& s, bool rt, bool ultra_lock) {
-    if (!s.manager || !s.live) return;
-    bool any = false;
-    for (Opt& o : s.opts) {
-        if (!gs::in_block(o.def->target) || o.def->target.tag != VICIOUS_GAME_SETTINGS_TARGET_FIELD) continue;
-        const bool held = (rt && key_of(*o.def).starts_with("rt_")) ||
-                          (ultra_lock && o.def->page == VICIOUS_GAME_SETTINGS_PAGE_UNTESTED && o.def->choices.len > 0);
-        if (!held || o.queued) continue;
-        o.queued = o.running;
-        any = true;
-    }
-    if (any) queued.store(true, std::memory_order_release);
-}
-
 void asking(uintptr_t manager) {
     if (diagnostics()) count::asked.fetch_add(1, std::memory_order_relaxed);
     if (!queued.load(std::memory_order_acquire)) return;
+    // Not while the title still makes what its render phases use: a setting
+    // given in the first moments waits.
+    if (vicious_gpu_perf_frames() < 300) return;
     if (diagnostics()) count::waiting.fetch_add(1, std::memory_order_relaxed);
     auto g = lock_state();
     if (!the_state || !the_state->manager) return;
@@ -821,6 +847,7 @@ void asking(uintptr_t manager) {
     uint8_t* block = copy.data()->b;
     std::memcpy(block, reinterpret_cast<const void*>(manager + m.current_at), gs::kBlockSize);
     std::string given;
+    std::optional<double> gi_given;
     for (Opt& o : s.opts) {
         if (!o.queued) continue;
         const Pick pick = *o.queued;
@@ -836,11 +863,16 @@ void asking(uintptr_t manager) {
         if (o.trial) v = o.trial;
         if (!v) continue;
         put(block, o.def->target, *v);
+        if (key_of(*o.def) == GI_KEY) gi_given = *v;
         given += (given.empty() ? "" : ", ") + std::string(key_of(*o.def)) + "=" + o.number(*v);
     }
     queued.store(false, std::memory_order_release);
     g.unlock();
     if (given.empty()) return;
+    // Before the title's frame reset makes its targets for the new level.
+    if (gi_given) gi_level.store(int32_t(*gi_given), std::memory_order_relaxed);
+    if (gi_given)
+        if (const auto f = on_gi.load(std::memory_order_acquire)) f(*gi_given);
     // The manager's vtable and its set slot; the set reads the copy and does
     // not keep it.
     using Set = uint8_t (*)(uintptr_t, uintptr_t);
@@ -865,6 +897,23 @@ extern "C" void vicious_hle_options_load(const uint16_t* path, size_t len) {
     load(std::filesystem::path(std::wstring(reinterpret_cast<const wchar_t*>(path), len)));
 }
 
+// Whether the title's asynchronous compute runs from the start: the value
+// this run puts in (the file's, or a variable's), or the title's own, on,
+// where the file leaves it to the title.
+extern "C" int32_t vicious_hle_options_async_at_start(void) {
+    const auto held = lock_state();
+    const auto& st = state();
+    if (!st) return 1;
+    for (const Opt& o : st->opts) {
+        if (!o.def || key_of(*o.def) != ASYNC_KEY) continue;
+        const auto v = o.written();
+        return !v || *v != 0.0 ? 1 : 0;
+    }
+    return 1;
+}
+
+extern "C" void vicious_hle_options_recorders(size_t n) { recorders_now.store(n, std::memory_order_relaxed); }
+
 extern "C" int32_t vicious_hle_options_output_size(uint32_t* width, uint32_t* height) {
     const auto s = output_size();
     if (!s) return 0;
@@ -877,6 +926,13 @@ extern "C" void vicious_hle_options_ui_plane(uint32_t width, uint32_t height, ui
     const auto [w, h] = ui_plane_for(width, height);
     out[0] = w;
     out[1] = h;
+}
+
+extern "C" int32_t vicious_hle_options_gi_level(void) { return gi_level.load(std::memory_order_relaxed); }
+
+extern "C" void vicious_hle_options_on_gi(void (*f)(double level)) {
+    void (*none)(double) = nullptr;
+    on_gi.compare_exchange_strong(none, f, std::memory_order_acq_rel);
 }
 
 extern "C" void vicious_hle_options_on_output(void (*f)(uint32_t width, uint32_t height)) {

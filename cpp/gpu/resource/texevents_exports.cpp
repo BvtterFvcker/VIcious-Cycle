@@ -34,9 +34,9 @@ void vicious_gpu_texevents_ours(size_t at, size_t len) { texevents_ours(at, len)
 
 void vicious_gpu_texevents_unlocking(uint8_t mode) { texevents_unlocking(mode); }
 
-void vicious_gpu_texevents_video_written(const vicious_gpu_streamed_windows* windows, size_t player, uint32_t set,
+void vicious_gpu_texevents_video_written(size_t player, uint32_t set,
                                          const vicious_gpu_texevents_plane* planes, size_t n) {
-    texevents_video_written(*windows, player, set, std::span<const vicious_gpu_texevents_plane>(planes, n));
+    texevents_video_written(player, set, std::span<const vicious_gpu_texevents_plane>(planes, n));
 }
 
 void vicious_gpu_texevents_video_skipped(uint32_t why) { texevents_video_skipped(why); }

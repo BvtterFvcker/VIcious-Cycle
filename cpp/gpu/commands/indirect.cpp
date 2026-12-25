@@ -1,58 +1,62 @@
-// Indirect execution's arguments, bounded before the GPU reads them. The
-// title's own compute passes write most of them; a pass we drop or
-// translate wrongly leaves whatever the memory held, and a draw of four
-// billion vertices or a dispatch past the host's limits runs until the
-// host resets the display driver. So active records are copied and clamped
-// on the GPU into a device-local scratch buffer, just before execution, by a
-// compute shader of ours (HLSL compiled by the system's compiler; a 5.1
-// shader with its root signature apart), leaving the title's argument and
-// count buffers untouched.
+// Records of indirect execution the layer copies before the card reads them.
+// Every other record is executed where the title's passes wrote it. Two
+// kinds are copied, by a compute shader of ours (HLSL compiled by the
+// system's compiler; a 5.1 shader with its root signature apart), into a
+// scratch buffer of the list's on the card, the title's records and counts
+// left as they are:
+// - the record of a dispatch that may ask more groups in x than the host
+//   runs (bound_split), written as several of at most 65,535 groups each:
+//   only where the card, asked once a run (runs_wide), does not run such a
+//   record whole;
+// - the records of rectangle draws whose pipeline makes each rectangle from
+//   six vertices (six_rects), their counts made six for each three.
 //
-// Each clamp of a recording writes a place of the list's scratch buffer
-// of its own (`HostList::indirect_slot`), which stays in the common state
-// as the host copies do: what orders the record's write before the
-// clamp's read is the title's barrier to execute-indirect, widened to the
-// clamp's compute read (barriers.cpp's Read::widen), and the clamp's write
-// before the fetch one global barrier after it (Wait::ClampAfter). The
-// budget's words are touched by atomics only (in the source below),
-// between clamps unordered. The executions that read the scratch record no
-// barrier of their own.
+// Each copy of a recording goes to a place of the list's scratch buffer of
+// its own (`HostList::indirect_slot`), which stays in the common state as
+// the host copies do: what orders the record's write before our read is the
+// title's barrier to execute-indirect, widened to a compute read
+// (barriers.cpp's Read::widen), and our write before the fetch one global
+// barrier after it (Wait::ClampAfter). The executions that read the scratch
+// record no barrier of their own.
 //
-// When a count buffer is given, threads at or past `min(max, count)` return
-// immediately without charging the list's budget or reading uninitialized
-// tail slots. Each list has a budget (2^27 vertex instances or threads,
-// groups counted as 64 threads, mesh groups as 128): active records past it
-// run empty, saturating without 32-bit wraparound so a list of thousands of
-// garbage records cannot run for seconds either.
-//
-// shortcut: the bounds (2^24 vertices, 2^26 vertex instances, 65,535
-// groups per dimension and 2^20 per dispatch, one-dimensional mesh
-// dispatches, the budget) cut legitimate work beyond them; raise them if
-// the title needs more.
+// A record holds what the title wrote, so nothing it asks for is left out:
+// only a record no draw of the title's has (2^24 vertices or 2^26 vertex
+// instances, 2^20 groups) is bounded, each by itself.
 
 #include "gpu/commands/commands.h"
 
 #include <d3dcompiler.h>
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
+#include <thread>
 
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/resource.h"
+#include "gpu/pipeline/firstset.h"
 
 // What the frame line and the report read with no call (`GUARD_SEEN` and
 // `EXEMPT_ASKED`).
 extern "C" {
-// Records the guard found since the last frame line (from the lists' budget
-// words 3 and 4, a run late, read where words 5 and 6 are): draw records,
-// mesh records. Zero with the guard off.
-std::atomic<uint64_t> vicious_gpu_indirect_guard_seen[2];
-// Diagnostics, from the budget words of a list's last run (word 7: exempt
-// records that asked more than PART groups in a dimension; word 8: the
-// largest x one asked; word 9: the tag of a program one of them was of, its
-// hash's first eight digits), since the last report.
+#ifdef VICIOUS_DIAGNOSTICS
+// From the words the check noted in a list's last run (the records that
+// asked more than PART groups in a dimension; the largest x one asked; the
+// tag of a program one of them was of, its hash's first eight digits),
+// since the last report.
 std::atomic<uint64_t> vicious_gpu_indirect_exempt_asked[3];
+#endif
+// The global illumination level the title was given (bridge/hle.h); -1,
+// not known, where the settings side is not linked.
+int32_t vicious_hle_options_gi_level(void);
+int32_t vicious_gpu_options_gi_level_none(void) { return -1; }
+// The title's output size (bridge/hle.h); 0, not known, where the settings
+// side is not linked.
+int32_t vicious_hle_options_output_size(uint32_t* width, uint32_t* height);
+int32_t vicious_gpu_options_output_size_none(uint32_t*, uint32_t*) { return 0; }
 }
+#pragma comment(linker, "/alternatename:vicious_hle_options_output_size=vicious_gpu_options_output_size_none")
+#pragma comment(linker, "/alternatename:vicious_hle_options_gi_level=vicious_gpu_options_gi_level_none")
 
 namespace vicious::gpu::commands {
 
@@ -68,220 +72,82 @@ using resource::Com;
 // Root SRVs/UAVs take structured word buffers identically.
 constexpr std::string_view SOURCE = R"hlsl(
 cbuffer Record : register(b0) {
-    uint kind;
+    // 0: draw records of rectangles, their vertex count and first vertex
+    // made count / 3 * 6. Else one dispatch, written as this many records
+    // of at most 65,535 groups in x each.
+    uint parts;
+    // In words.
     uint stride;
     uint records;
-    uint args_offset;
-    // Bit 0: a count buffer bounds the records. Bit 2: one dispatch,
-    // written as SPLIT records of at most 65,535 groups in x each. Bit 3:
-    // the check below. Bit 4: draw records of rectangles drawn six
-    // vertices each, their vertex count and first vertex count / 3 * 6.
+    // Whether a count buffer bounds the records. (In the check: the
+    // program's tag.)
     uint has_count;
-    // (In the check: the program's tag.)
-    uint count_offset;
 };
-StructuredBuffer<uint> src_args : register(t0);
+StructuredBuffer<uint> src : register(t0);
 StructuredBuffer<uint> count_buf : register(t1);
-RWStructuredBuffer<uint> dst_args : register(u0);
-// The list's work so far (vertex instances, threads): past the budget,
-// records run empty.
-RWStructuredBuffer<uint> budget : register(u1);
-static const uint BUDGET = 1u << 27;
+RWStructuredBuffer<uint> dst : register(u0);
+#ifdef CHECK
+RWStructuredBuffer<uint> noted : register(u1);
+#endif
 // Groups of one dispatch; more run empty.
 static const uint GROUPS = 1u << 20;
-static const uint SPLIT = 2;
-// Each group charges the budget once: the costs of its records go here,
-// one thread charges their sum, saturating as each record would in lane
-// order, and every thread then reads whether its own record fitted. A
-// compare and swap per record, 64 threads racing for one word, cost a
-// round for each record, and in memory the CPU maps (where the
-// budget was) every atomic crosses the bus on a card of its own.
-groupshared uint costs[64];
-groupshared uint fits[64];
-groupshared uint largest_asked;
-groupshared uint all_asked;
 [numthreads(64, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
-    uint eff_count = records;
-    // Bit 3: the check of one dispatch record executed as made (one group,
-    // diagnostics): budget word 7 counts a record that asks more than
-    // 65,535 groups in a dimension, word 8 takes the largest x, word 9 the
-    // tag of a program whose record did. No record is active then: nothing
-    // else is charged or written.
-    if ((has_count & 8u) != 0) {
+void main(uint3 id : SV_DispatchThreadID) {
+#ifdef CHECK
+    // The check of one dispatch record executed as made: noted[0] counts a
+    // record that asks more than 65,535 groups in a dimension, noted[1]
+    // takes the largest x, noted[2] the tag of a program whose record did.
+    if (parts == 0xffffffffu) {
         if (id.x == 0) {
-            uint at = args_offset / 4u;
-            uint3 given = uint3(src_args[at], src_args[at + 1u], src_args[at + 2u]);
+            uint3 given = uint3(src[0], src[1], src[2]);
             uint was;
             if (max(given.x, max(given.y, given.z)) > 65535u) {
-                InterlockedAdd(budget[7], 1u, was);
-                InterlockedMax(budget[9], count_offset, was);
+                InterlockedAdd(noted[0], 1u, was);
+                InterlockedMax(noted[2], has_count, was);
             }
-            InterlockedMax(budget[8], given.x, was);
+            InterlockedMax(noted[1], given.x, was);
         }
-        eff_count = 0;
-    }
-    bool split = (has_count & 4u) != 0;
-    bool six = kind == 0 && (has_count & 16u) != 0;
-    if ((has_count & 1u) != 0) {
-        eff_count = min(eff_count, count_buf[count_offset / 4u]);
-    }
-    // Threads past the records take part in the group's charge (cost 0)
-    // and store nothing.
-    bool active = id.x < eff_count;
-    uint stride_words = stride / 4u;
-    uint src_at = (args_offset / 4u) + id.x * stride_words;
-    uint dst_at = id.x * stride_words;
-    uint rkind = kind;
-    uint cost = 0;
-    uint asked = 0;
-    uint2 draw_counts = uint2(0, 0);
-    uint3 groups = uint3(0, 0, 0);
-    if (gi == 0) {
-        largest_asked = 0;
-        all_asked = 0;
-    }
-    if (active && rkind <= 1) {
-        // Draws: vertex or index count, then instances.
-        uint2 want = uint2(src_args[src_at], src_args[src_at + 1u]);
-        if (six) {
-            want.x = (min(want.x, 1u << 24) / 3u) * 6u;
-        }
-        uint count = min(want.x, 1u << 24);
-        uint instances = min(want.y, (1u << 26) / max(count, 1u));
-        cost = count * instances;
-        draw_counts = uint2(count, instances);
-    } else if (active && rkind == 2) {
-        uint3 given = uint3(src_args[src_at], src_args[src_at + 1u], src_args[src_at + 2u]);
-        uint3 g = min(given, uint3(65535u, 65535u, 65535u));
-        // In parts: one dimension, and not the garbage of an argument
-        // nothing wrote.
-        if (split && g.y <= 1u && g.z <= 1u && given.x <= SPLIT * 65535u) {
-            g.x = given.x;
-        }
-        // x * y fits 32 bits; the whole count may not.
-        if (g.z != 0 && g.x * g.y > GROUPS / g.z) {
-            g = uint3(0, 0, 0);
-        }
-        cost = g.x * g.y * g.z * 64u;
-        groups = g;
-    } else if (active) {
-        // Mesh dispatches: the console's are one-dimensional.
-        uint3 g = uint3(src_args[src_at], src_args[src_at + 1u], src_args[src_at + 2u]);
-        asked = g.x;
-        g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));
-        cost = g.x * g.y * g.z * 128u;
-        groups = g;
-    }
-    costs[gi] = cost;
-    GroupMemoryBarrierWithGroupSync();
-    if (active && rkind > 2) {
-        // Diagnostics, in the budget buffer's next words (below): the
-        // largest group count a mesh record asked for, and the groups
-        // asked in all.
-        uint was;
-        InterlockedMax(largest_asked, asked, was);
-        InterlockedAdd(all_asked, min(asked, 1u << 24), was);
-    }
-    // The group's own records: none for a group past a count buffer's
-    // count (an execution may ask for thousands and count a few), which
-    // touches the budget not at all, as its threads did not before.
-    uint first = id.x - gi;
-    uint n = eff_count > first ? min(64u, eff_count - first) : 0u;
-    if (gi == 0 && n > 0) {
-        // What the records charge, from `before` on, in lane order: a
-        // record that does not fit whole runs empty and takes the rest.
-        // Only the group's own records are walked.
-        uint before;
-        InterlockedOr(budget[0], 0, before);
-        while (before < BUDGET) {
-            uint next = before;
-            for (uint j = 0; j < n; j++) {
-                uint c = costs[j];
-                if (c > 0 && next < BUDGET) {
-                    next = (BUDGET - next <= c) ? BUDGET : (next + c);
-                }
-            }
-            if (next == before) break;
-            uint prev;
-            InterlockedCompareExchange(budget[0], before, next, prev);
-            if (prev == before) break;
-            before = prev;
-        }
-        uint at = before;
-        for (uint k = 0; k < n; k++) {
-            uint c = costs[k];
-            uint fit = 1;
-            if (c > 0) {
-                fit = (at < BUDGET && BUDGET - at >= c) ? 1u : 0u;
-                at = (at >= BUDGET || BUDGET - at <= c) ? BUDGET : (at + c);
-            }
-            fits[k] = fit;
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (gi == 0 && n > 0) {
-        uint was;
-        InterlockedMax(budget[1], largest_asked, was);
-        InterlockedAdd(budget[2], all_asked, was);
-    }
-    if (!active) {
         return;
     }
-    bool over = fits[gi] == 0;
-    {
-        // Diagnostics, budget words 5 and 6: the records whose counts
-        // leave here other than the title wrote them (5), all (6).
-        bool changed;
-        if (rkind <= 1) {
-            uint2 out2 = over ? uint2(0, 0) : draw_counts;
-            uint asked_x = six ? (src_args[src_at] / 3u) * 6u : src_args[src_at];
-            changed = out2.x != asked_x || out2.y != src_args[src_at + 1u];
-        } else {
-            uint3 out3 = over ? uint3(0, 0, 0) : groups;
-            changed = out3.x != src_args[src_at] || out3.y != src_args[src_at + 1u] || out3.z != src_args[src_at + 2u];
-        }
-        uint noted;
-        InterlockedAdd(budget[6], 1u, noted);
-        if (changed) {
-            InterlockedAdd(budget[5], 1u, noted);
-        }
+#endif
+    uint n = has_count != 0 ? min(records, count_buf[0]) : records;
+    if (id.x >= n) {
+        return;
     }
-    if (rkind <= 1) {
-        if (over) {
-            draw_counts = uint2(0, 0);
+    uint at = id.x * stride;
+    if (parts == 0) {
+        // Vertices, instances, first vertex, first instance.
+        uint count = min((min(src[at], 1u << 24) / 3u) * 6u, 1u << 24);
+        dst[at] = count;
+        dst[at + 1u] = min(src[at + 1u], (1u << 26) / max(count, 1u));
+        dst[at + 2u] = (src[at + 2u] / 3u) * 6u;
+        for (uint off = 3u; off < stride; off += 1u) {
+            dst[at + off] = src[at + off];
         }
-        dst_args[dst_at] = draw_counts.x;
-        dst_args[dst_at + 1u] = draw_counts.y;
-        for (uint off = 2u; off < stride_words; off += 1u) {
-            dst_args[dst_at + off] = src_args[src_at + off];
-        }
-        if (six) {
-            dst_args[dst_at + 2u] = (src_args[src_at + 2u] / 3u) * 6u;
-        }
-    } else {
-        if (over) {
-            groups = uint3(0, 0, 0);
-        }
-        if (split) {
-            for (uint part = 0; part < SPLIT; part++) {
-                uint before = part * 65535u;
-                uint x = groups.x > before ? min(groups.x - before, 65535u) : 0u;
-                dst_args[dst_at + part * 3u] = x;
-                dst_args[dst_at + part * 3u + 1u] = groups.y;
-                dst_args[dst_at + part * 3u + 2u] = groups.z;
-            }
-            return;
-        }
-        dst_args[dst_at] = groups.x;
-        dst_args[dst_at + 1u] = groups.y;
-        dst_args[dst_at + 2u] = groups.z;
-        for (uint off = 3u; off < stride_words; off += 1u) {
-            dst_args[dst_at + off] = src_args[src_at + off];
-        }
+        return;
+    }
+    uint3 given = uint3(src[0], src[1], src[2]);
+    uint3 g = min(given, uint3(65535u, 65535u, 65535u));
+    // In parts: one dimension, and not the garbage of an argument nothing
+    // wrote.
+    if (g.y <= 1u && g.z <= 1u && given.x <= parts * 65535u) {
+        g.x = given.x;
+    }
+    // x * y fits 32 bits; the whole count may not.
+    if (g.z != 0 && g.x * g.y > GROUPS / g.z) {
+        g = uint3(0, 0, 0);
+    }
+    for (uint part = 0; part < parts; part++) {
+        uint before = part * 65535u;
+        dst[part * 3u] = g.x > before ? min(g.x - before, 65535u) : 0u;
+        dst[part * 3u + 1u] = g.y;
+        dst[part * 3u + 2u] = g.z;
     }
 }
 )hlsl";
+
+// Whether a list was given the clamp's pipeline before (pipeline::set_pipeline).
+std::atomic<pipeline::FirstSet> CLAMP_SET{pipeline::FirstSet::None};
 
 struct Clamp {
     Com<ID3D12RootSignature> root;
@@ -295,113 +161,21 @@ const Clamp* clamp() {
     return made ? &*made : nullptr;
 }
 
-// The mode of the guard (VICIOUS_INDIRECT_GUARD).
-enum class Guard { Off, Report, Live };
-
-// `VICIOUS_INDIRECT_GUARD`: unset or `0`, off (the clamp's source exactly as
-// it is); `report`, records from slots the title has not filled (all
-// ones) are counted but run as before; `1`, they are counted and run
-// empty. A draw record of 2^23 or more vertices or indices an instance, or
-// a mesh record over 65,535 groups, is no record of the title's; without
-// the guard they run clamped (2^24 vertices; 65,535 mesh groups that read
-// through the garbage beside them). Read once; an unknown value is said
-// once (off).
-Guard guard_mode() {
-    static const Guard mode = [] {
-        if (!env_set("VICIOUS_INDIRECT_GUARD")) return Guard::Off;
-        const std::string v = env("VICIOUS_INDIRECT_GUARD");
-        Guard m;
-        if (v == "report")
-            m = Guard::Report;
-        else if (v == "1")
-            m = Guard::Live;
-        else if (v == "0" || v.empty())
-            m = Guard::Off;
-        else {
-            logf(Level::Warn, TARGET, "VICIOUS_INDIRECT_GUARD: not report, 1 or 0; off value=\"{}\"", v);
-            m = Guard::Off;
-        }
-        if (m != Guard::Off)
-            logf(Level::Info, TARGET,
-                 "indirect guard (VICIOUS_INDIRECT_GUARD={}): draw records of 2^23 or more vertices an instance and "
-                 "mesh records over 65,535 groups (unfilled slots) {}; a line each second that saw one",
-                 m == Guard::Live ? "1" : "report", m == Guard::Live ? "run empty" : "are counted, and run as before");
-        return m;
-    }();
-    return mode;
-}
-
-// vicious_gpu_indirect_guard_seen since the start, for the line.
-std::atomic<uint64_t> GUARD_TOTAL[2];
-
-// Replaces the one place `at` occurs in `s` with `with`.
-void replace_once(std::string& s, std::string_view at, std::string_view with) {
-    size_t i = s.find(at);
-    if (i != std::string::npos) s.replace(i, at.size(), with);
-}
-
-size_t occurrences(std::string_view s, std::string_view at) {
-    size_t n = 0;
-    for (size_t i = s.find(at); i != std::string_view::npos; i = s.find(at, i + at.size())) n++;
-    return n;
-}
-
-// The clamp's source with the guard (budget word 3 counts draw records,
-// word 4 mesh records; live, they run empty), or none with it off: then
-// SOURCE as it is.
-std::optional<std::string> guarded_source() {
-    Guard mode = guard_mode();
-    if (mode == Guard::Off) return std::nullopt;
-    const char* live = mode == Guard::Live ? "true" : "false";
-    constexpr std::string_view draw_at = "        uint count = min(want.x, 1u << 24);\n";
-    constexpr std::string_view draw_with =
-        "        // VICIOUS_INDIRECT_GUARD: a record of MOST_DRAW vertices or indices an\n"
-        "        // instance, or more, is a slot the title has not filled.\n"
-        "        if (want.x >= MOST_DRAW) {\n"
-        "            uint guard_was;\n"
-        "            InterlockedAdd(budget[3], 1u, guard_was);\n"
-        "            if (GUARD_LIVE) {\n"
-        "                want = uint2(0, 0);\n"
-        "            }\n"
-        "        }\n"
-        "        uint count = min(want.x, 1u << 24);\n";
-    constexpr std::string_view mesh_at =
-        "        asked = g.x;\n        g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));\n";
-    constexpr std::string_view mesh_with =
-        "        // VICIOUS_INDIRECT_GUARD: over the most a dispatch runs is a slot the\n"
-        "        // title has not filled (all ones): live, empty and not counted as asked.\n"
-        "        if (g.x > 65535u) {\n"
-        "            uint guard_was;\n"
-        "            InterlockedAdd(budget[4], 1u, guard_was);\n"
-        "            if (GUARD_LIVE) {\n"
-        "                g = uint3(0, 0, 0);\n"
-        "            }\n"
-        "        }\n"
-        "        asked = g.x;\n"
-        "        g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));\n";
-    constexpr std::string_view consts_at = "static const uint GROUPS = 1u << 20;\n";
-    const std::string consts_with = std::format(
-        "static const uint GROUPS = 1u << 20;\nstatic const uint MOST_DRAW = 1u << 23;\nstatic const bool GUARD_LIVE = "
-        "{};\n",
-        live);
-    if (occurrences(SOURCE, draw_at) != 1 || occurrences(SOURCE, mesh_at) != 1 ||
-        occurrences(SOURCE, consts_at) != 1) {
-        logf(Level::Warn, TARGET, "indirect guard: the clamp's source did not have the places it goes; guard off");
-        return std::nullopt;
-    }
-    std::string s(SOURCE);
-    replace_once(s, consts_at, consts_with);
-    replace_once(s, draw_at, draw_with);
-    replace_once(s, mesh_at, mesh_with);
-    return s;
-}
-
-// Constants b0 (six words), SRVs t0..t1, and UAVs u0..u1.
+// Constants b0 (four words), SRVs t0 and t1, UAV u0 (the check's: u1 too).
+#ifdef VICIOUS_DIAGNOSTICS
+constexpr UINT PARAMS = 5;
+constexpr D3D_SHADER_MACRO MACROS[] = {{"CHECK", "1"}, {nullptr, nullptr}};
+// The `parts` of the check, and the words it notes.
+constexpr uint32_t CHECK = UINT32_MAX;
+#else
+constexpr UINT PARAMS = 4;
+constexpr D3D_SHADER_MACRO MACROS[] = {{nullptr, nullptr}};
+#endif
 HRESULT root_signature(ID3D12Device* device, Com<ID3D12RootSignature>& out) {
     D3D12_ROOT_PARAMETER params[5] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 0;
-    params[0].Constants.Num32BitValues = 6;
+    params[0].Constants.Num32BitValues = 4;
     const D3D12_ROOT_PARAMETER_TYPE kinds[4] = {D3D12_ROOT_PARAMETER_TYPE_SRV, D3D12_ROOT_PARAMETER_TYPE_SRV,
                                                D3D12_ROOT_PARAMETER_TYPE_UAV, D3D12_ROOT_PARAMETER_TYPE_UAV};
     const UINT registers[4] = {0, 1, 0, 1};
@@ -411,7 +185,7 @@ HRESULT root_signature(ID3D12Device* device, Com<ID3D12RootSignature>& out) {
     }
     for (D3D12_ROOT_PARAMETER& p : params) p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     D3D12_ROOT_SIGNATURE_DESC desc{};
-    desc.NumParameters = 5;
+    desc.NumParameters = PARAMS;
     desc.pParameters = params;
     desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
     Com<ID3DBlob> blob;
@@ -421,10 +195,10 @@ HRESULT root_signature(ID3D12Device* device, Com<ID3D12RootSignature>& out) {
     return device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(out.put()));
 }
 
-// The clamp compiled from `source`.
-HRESULT make_from(ID3D12Device* device, std::string_view source, Clamp& out) {
+// The clamp, compiled.
+HRESULT make_from(ID3D12Device* device, Clamp& out) {
     Com<ID3DBlob> code, errors;
-    HRESULT hr = D3DCompile(source.data(), source.size(), "clamp", nullptr, nullptr, "main", "cs_5_1", 0, 0,
+    HRESULT hr = D3DCompile(SOURCE.data(), SOURCE.size(), "clamp", MACROS, nullptr, "main", "cs_5_1", 0, 0,
                             code.put(), errors.put());
     if (FAILED(hr)) {
         if (errors) {
@@ -447,10 +221,7 @@ std::optional<Clamp> make() {
     ID3D12Device* device = resource::host_device();
     HRESULT hr = E_FAIL;
     Clamp c;
-    if (device) {
-        std::optional<std::string> guarded = guarded_source();
-        hr = guarded ? make_from(device, *guarded, c) : make_from(device, SOURCE, c);
-    }
+    if (device) hr = make_from(device, c);
     if (FAILED(hr)) {
         logf(Level::Warn, TARGET, "no argument clamp: indirect execution dropped error={:#x}", uint32_t(hr));
         return std::nullopt;
@@ -458,56 +229,217 @@ std::optional<Clamp> make() {
     return c;
 }
 
-// Minimum record byte stride for a supported PC indirect argument `kind`.
-std::optional<uint32_t> min_stride(uint32_t kind) {
-    switch (kind) {
-        case 0: return 16;
-        case 1: return 20;
-        case 2:
-        case 10: return 12;
-        default: return std::nullopt;
-    }
-}
-
-// Validates record alignment and returns the scratch byte size
-// `stride * records`.
-std::optional<uint64_t> validate_layout(uint32_t kind, uint32_t stride, uint32_t records, uint64_t src_offset,
-                                        std::optional<uint64_t> count_offset) {
-    std::optional<uint32_t> min = min_stride(kind);
-    if (!min) return std::nullopt;
-    if (stride < *min || stride % 4 != 0 || src_offset % 4 != 0) return std::nullopt;
-    if (count_offset && *count_offset % 4 != 0) return std::nullopt;
-    uint64_t bytes = uint64_t(stride) * uint64_t(records);
+// The bytes of `records` records `stride` apart, or none if they do not lie
+// as records do: words, at least `least` bytes each.
+std::optional<uint64_t> bytes_of(uint32_t least, uint32_t stride, uint32_t records, uint64_t src_offset,
+                                 uint64_t count_offset) {
+    if (stride < least || stride % 4 != 0 || src_offset % 4 != 0 || count_offset % 4 != 0) return std::nullopt;
+    const uint64_t bytes = uint64_t(stride) * records;
     if (bytes > UINT32_MAX) return std::nullopt;
     return bytes;
 }
 
-// Bits of the clamp's `has_count`.
-constexpr uint32_t IN_PARTS = 4;
-// Draw records of rectangles drawn six vertices each (six_rects).
-constexpr uint32_t SIX = 16;
-#ifdef VICIOUS_DIAGNOSTICS
-// The check of a record executed as made (record_check).
-constexpr uint32_t CHECK = 8;
-#endif
+// The most groups in a dimension every card runs in one dispatch.
+constexpr uint32_t PART = 65535;
 
-// The programs whose indirect dispatches are executed in parts
-// (bound_split): by their writer's arithmetic the record can pass PART
-// groups in x at a render size the layer gives. By hash, in order.
-constexpr std::string_view OVER[] = {
-    "0ea6fac38d096770",  // DenoiseShadowMaskLDSPacked: by content
-    "1f1fbd86759b3da2",  // ProjDecalReduceClassification_Scalarized: 129,600 at 2160p
-    "2dc364df5d3278b8",  // FinalGather_0_1_1_0: 115,200 at 1440p
-    "34992f2b65a789a5",  // TemporalResolve1_Alpha: 129,600 at 2160p
-    "559d9f0184e15fe3",  // TraceShadowRays_Checkerboard: by content
-    "71883e40620a567a",  // TemporalResolve2_Opaque_FrameStatistics: 129,600 at 2160p
-    "940c2635dc1312f4",  // FinalGather_1_1_1_0: 115,200 at 1440p
-    "b96880482a17f632",  // ProjDecalReduceClassification_Vectorized
-    "c4183d3cbee28e8e",  // ProjDecalResolve_Vectorized
-    "cad2edef5ecea3ba",  // Transmission: 129,600 at 2160p
-    "e4a9f58e3acfcf7b",  // ProjDecalResolve_Scalarized
+// Whether the card runs an indirect dispatch of more than PART groups in x
+// whole. The interface promises none past PART; most cards run what their
+// record says. Asked of the card itself with WIDE groups, more than any
+// record of the title's holds: each group counts itself, and adds, exclusive-
+// ors and compares its own number, so a group left out, run twice or given
+// another number shows.
+constexpr uint32_t WIDE = 1u << 20;
+constexpr std::string_view WIDE_SOURCE = R"hlsl(
+RWByteAddressBuffer said : register(u0);
+[numthreads(1, 1, 1)]
+void main(uint3 group : SV_GroupID) {
+    said.InterlockedAdd(0, 1);
+    said.InterlockedAdd(4, group.x);
+    said.InterlockedXor(8, group.x);
+    said.InterlockedMax(12, group.x);
+}
+)hlsl";
+
+Com<ID3D12Resource> small_buffer(ID3D12Device* device, D3D12_HEAP_TYPE type, D3D12_RESOURCE_FLAGS flags,
+                                 D3D12_RESOURCE_STATES state) {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = type;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = 256;
+    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = flags;
+    Com<ID3D12Resource> out;
+    if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
+                                               IID_PPV_ARGS(out.put()))))
+        out = {};
+    return out;
+}
+
+// The question put on a queue of kind `type`: none if it could not be asked.
+std::optional<bool> wide_on(ID3D12Device* device, D3D12_COMMAND_LIST_TYPE type) {
+    Com<ID3DBlob> code, errors, blob;
+    if (FAILED(D3DCompile(WIDE_SOURCE.data(), WIDE_SOURCE.size(), "wide", nullptr, nullptr, "main", "cs_5_1", 0, 0,
+                          code.put(), errors.put())))
+        return std::nullopt;
+    D3D12_ROOT_PARAMETER param{};
+    param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    D3D12_ROOT_SIGNATURE_DESC root_desc{};
+    root_desc.NumParameters = 1;
+    root_desc.pParameters = &param;
+    Com<ID3D12RootSignature> root;
+    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, blob.put(), nullptr)) ||
+        FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
+                                           IID_PPV_ARGS(root.put()))))
+        return std::nullopt;
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
+    pipeline.pRootSignature = root.get();
+    pipeline.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+    D3D12_INDIRECT_ARGUMENT_DESC argument{};
+    argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+    D3D12_COMMAND_SIGNATURE_DESC signature_desc{};
+    signature_desc.ByteStride = 12;
+    signature_desc.NumArgumentDescs = 1;
+    signature_desc.pArgumentDescs = &argument;
+    D3D12_COMMAND_QUEUE_DESC queue_desc{};
+    queue_desc.Type = type;
+    Com<ID3D12PipelineState> pso;
+    Com<ID3D12CommandSignature> signature;
+    Com<ID3D12CommandQueue> queue;
+    Com<ID3D12CommandAllocator> allocator;
+    Com<ID3D12GraphicsCommandList> list;
+    Com<ID3D12Fence> fence;
+    if (FAILED(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(pso.put()))) ||
+        FAILED(device->CreateCommandSignature(&signature_desc, nullptr, IID_PPV_ARGS(signature.put()))) ||
+        FAILED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(queue.put()))) ||
+        FAILED(device->CreateCommandAllocator(type, IID_PPV_ARGS(allocator.put()))) ||
+        FAILED(device->CreateCommandList(0, type, allocator.get(), pso.get(), IID_PPV_ARGS(list.put()))) ||
+        FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.put()))))
+        return std::nullopt;
+    const auto words = small_buffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                    D3D12_RESOURCE_STATE_COMMON);
+    const auto back = small_buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE,
+                                   D3D12_RESOURCE_STATE_COPY_DEST);
+    const auto record = small_buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
+                                     D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!words || !back || !record) return std::nullopt;
+    uint32_t* asked = nullptr;
+    if (FAILED(record->Map(0, nullptr, reinterpret_cast<void**>(&asked)))) return std::nullopt;
+    // The record, and the zeros the words start from.
+    const uint32_t start[8] = {WIDE, 1, 1, 0, 0, 0, 0, 0};
+    std::copy(std::begin(start), std::end(start), asked);
+    record->Unmap(0, nullptr);
+    D3D12_RESOURCE_BARRIER to{};
+    to.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    to.Transition.pResource = words.get();
+    to.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    to.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    list->CopyBufferRegion(words.get(), 0, record.get(), 16, 16);
+    list->ResourceBarrier(1, &to);
+    list->SetComputeRootSignature(root.get());
+    list->SetComputeRootUnorderedAccessView(0, words->GetGPUVirtualAddress());
+    list->ExecuteIndirect(signature.get(), 1, record.get(), 0, nullptr, 0);
+    to.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    to.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    list->ResourceBarrier(1, &to);
+    list->CopyBufferRegion(back.get(), 0, words.get(), 0, 16);
+    if (FAILED(list->Close())) return std::nullopt;
+    ID3D12CommandList* lists[] = {list.get()};
+    queue->ExecuteCommandLists(1, lists);
+    // (No event: the call returns once the card is there.)
+    if (FAILED(queue->Signal(fence.get(), 1)) || FAILED(fence->SetEventOnCompletion(1, nullptr))) return std::nullopt;
+    const uint32_t* read = nullptr;
+    if (FAILED(back->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint32_t**>(&read))))) return std::nullopt;
+    uint32_t sum = 0, crossed = 0;
+    for (uint32_t i = 0; i < WIDE; i++) sum += i, crossed ^= i;
+    const bool right = read[0] == WIDE && read[1] == sum && read[2] == crossed && read[3] == WIDE - 1;
+    back->Unmap(0, nullptr);
+    return right;
+}
+
+// The answer: no until the card has given it. Asked at the first use, on a
+// thread of its own.
+bool runs_wide() {
+    static std::atomic<bool> WIDE_RUNS{false};
+    static std::once_flag ONCE;
+    std::call_once(ONCE, [] {
+        const Com<ID3D12Device> device = Com<ID3D12Device>::share(resource::host_device());
+        if (!device) return;
+        std::thread([device] {
+            const std::optional<bool> direct = wide_on(device.get(), D3D12_COMMAND_LIST_TYPE_DIRECT);
+            const std::optional<bool> compute = wide_on(device.get(), D3D12_COMMAND_LIST_TYPE_COMPUTE);
+            const bool runs = direct.value_or(false) && compute.value_or(false);
+            logf(Level::Info, TARGET,
+                 "indirect: a record of {} groups in x {} by the card: records of more than {} are executed {}", WIDE,
+                 runs ? "is run whole" : direct && compute ? "is not run whole" : "could not be tried", PART,
+                 runs ? "as the title made them" : "in parts");
+            WIDE_RUNS.store(runs, std::memory_order_release);
+        }).detach();
+    });
+    return WIDE_RUNS.load(std::memory_order_acquire);
+}
+
+// The programs whose indirect dispatches are executed in parts (bound_split,
+// where the card does not run them whole) where the record can pass PART
+// groups in x: `per` groups
+// for each `tile` pixels square of the screen, by their writer's
+// arithmetic; tile 0: by what is on the screen, always in parts. By hash,
+// in order.
+struct Over {
+    std::string_view hash;
+    uint32_t tile = 0, per = 0;
+};
+constexpr Over OVER[] = {
+    {"0ea6fac38d096770"},        // DenoiseShadowMaskLDSPacked
+    {"1f1fbd86759b3da2", 8, 1},  // ProjDecalReduceClassification_Scalarized: 129,600 at 2160p
+    {"2dc364df5d3278b8", 16, 8}, // FinalGather_0_1_1_0: 115,200 at 1440p
+    {"34992f2b65a789a5", 8, 1},  // TemporalResolve1_Alpha: 129,600 at 2160p
+    {"559d9f0184e15fe3"},        // TraceShadowRays_Checkerboard
+    {"71883e40620a567a", 8, 1},  // TemporalResolve2_Opaque_FrameStatistics: 129,600 at 2160p
+    {"940c2635dc1312f4", 16, 8}, // FinalGather_1_1_1_0: 115,200 at 1440p
+    {"b96880482a17f632"},        // ProjDecalReduceClassification_Vectorized
+    {"c4183d3cbee28e8e"},        // ProjDecalResolve_Vectorized
+    {"cad2edef5ecea3ba", 8, 1},  // Transmission: 129,600 at 2160p
+    {"e4a9f58e3acfcf7b"},        // ProjDecalResolve_Scalarized
 };
 
+// The groups a dispatch of `per` for each `tile` pixels square asks for at
+// the title's output size (3840x2160 where it is not known); no pass of the
+// title's renders larger.
+uint64_t groups_at_output(uint32_t tile, uint32_t per) {
+    uint32_t w = 0, h = 0;
+    if (vicious_hle_options_output_size(&w, &h) == 0 || w == 0 || h == 0) w = 3840, h = 2160;
+    return uint64_t((w + tile - 1) / tile) * ((h + tile - 1) / tile) * per;
+}
+
+// The programs whose record passes PART groups in x only while global
+// illumination is ultra (their records grow with its finer tiles): at 1440p
+// and above. Executed in parts while it is ultra or its level is not known
+// (VICIOUS_SPLIT_GI_ULTRA, on unless 0); below ultra every one stays under
+// PART at the largest render the layer gives. By hash, in order.
+constexpr std::string_view OVER_GI_ULTRA[] = {
+    "0873f80dd84a3c5c",  // CS_RaytraceShadows_Mixed: 116,177 at 2160p
+    "09a73f5bcb3ee2e8",  // CS_RayBudgeting_Fill: 80,172 at 2160p
+    "4031c6c05fa7ec48",  // CS_TemporalResolveOpaque_FrameStatistics: 80,172 at 2160p
+    "f41afb810c1e29c6",  // CS_GenerateShaderBins_Tiled: 66,360 at 1440p, 160,344 at 2160p
+};
+
+bool split_gi_ultra_on() {
+    static const bool on = [] {
+        const std::string v = env("VICIOUS_SPLIT_GI_ULTRA");
+        const bool set = v != "0" && v != "off";
+        logf(Level::Info, TARGET,
+             "indirect: four ray-traced lighting programs whose records pass 65,535 groups at global illumination "
+             "ultra are executed in parts while it is ultra (VICIOUS_SPLIT_GI_ULTRA) on={}",
+             set);
+        return set;
+    }();
+    return on;
+}
+
+#ifdef VICIOUS_DIAGNOSTICS
 // Why an indirect dispatch of a program with a group base is executed as
 // the title made it (`Bound`, in its order).
 constexpr int32_t BOUND_CPU = 0, BOUND_WRITER = 1, BOUND_SCREEN = 2, BOUND_UNREAD = 3;
@@ -602,101 +534,72 @@ constexpr Bounded BOUNDED[] = {
     {"fc5e66f8f873d3bb", BOUND_CPU},  // BatchCullMeshlets_Prev
     {"ff6fdf23ce0b9048", BOUND_SCREEN},  // SpatialFilter
 };
+#endif
 
-// Records the clamp, the records written from `dst_at` bytes into `dst`,
-// with no barrier and no transition (record_passes). `how`: IN_PARTS, one
-// dispatch in parts (bound_split); 0, not. False, with nothing recorded, if
-// the layout or the addresses do not fit the clamp.
-bool record_clamp_at(const Clamp& c, ID3D12GraphicsCommandList* l, ID3D12Resource* dst, uint64_t dst_at,
-                     uint64_t budget, ID3D12Resource* src, uint64_t src_offset, ID3D12Resource* count_buffer,
-                     std::optional<uint64_t> count_offset, uint32_t kind, uint32_t stride, uint32_t records,
-                     uint32_t how) {
-    std::optional<uint64_t> bytes = validate_layout(kind, stride, records, src_offset, count_offset);
-    if (!bytes) return false;
-    uint64_t src_base = src->GetGPUVirtualAddress();
-    uint64_t dst_gpu = dst->GetGPUVirtualAddress() + dst_at;
-    if (src_base % 4 != 0 || dst_gpu % 4 != 0 || budget % 4 != 0) return false;
-    uint64_t src_gpu;
-    uint32_t args_offset;
-    if (src_offset <= UINT64_MAX - *bytes && src_offset + *bytes <= UINT32_MAX) {
-        src_gpu = src_base;
-        args_offset = uint32_t(src_offset);
-    } else {
-        if (src_base > UINT64_MAX - src_offset) return false;
-        src_gpu = src_base + src_offset;
-        args_offset = 0;
-    }
-    uint64_t count_gpu = src_gpu;
-    uint32_t has_count = 0, count_at = 0;
-    if (count_buffer && count_offset) {
-        uint64_t base = count_buffer->GetGPUVirtualAddress();
-        if (base % 4 != 0) return false;
-        uint64_t off = *count_offset;
-        if (off <= UINT64_MAX - 4 && off + 4 <= UINT32_MAX) {
-            count_gpu = base;
-            has_count = 1;
-            count_at = uint32_t(off);
-        } else {
-            if (base > UINT64_MAX - off) return false;
-            count_gpu = base + off;
-            has_count = 1;
-            count_at = 0;
-        }
-    }
-    const uint32_t constants[6] = {kind, stride, records, args_offset, has_count | how, count_at};
+// Records asked of the clamp: from `at` bytes into `src`, `stride` bytes
+// apart, bounded by the count at `count_at` of `count` if there is one;
+// `parts` as in the source above.
+struct Asked {
+    ID3D12Resource* src;
+    uint64_t at;
+    uint32_t stride, records, parts;
+    ID3D12Resource* count = nullptr;
+    uint64_t count_at = 0;
+};
+
+// The clamp's roots and one run of it; `notes`: the check's words.
+void run(ID3D12GraphicsCommandList* l, const Clamp& c, const Asked& a, uint64_t dst, [[maybe_unused]] uint64_t notes,
+         uint32_t last) {
+    const uint64_t src = a.src->GetGPUVirtualAddress() + a.at;
+    const uint32_t constants[4] = {a.parts, a.stride / 4, a.records, last};
+    // An open list; our root signature and pipeline; live buffers, which
+    // stay in the common state: reads are by promotion, and the scratch is
+    // written there as the host copies are.
+    l->SetComputeRootSignature(c.root.get());
+    pipeline::set_pipeline(l, c.pso.get(), CLAMP_SET);
+    l->SetComputeRoot32BitConstants(0, 4, constants, 0);
+    l->SetComputeRootShaderResourceView(1, src);
+    l->SetComputeRootShaderResourceView(2, a.count ? a.count->GetGPUVirtualAddress() + a.count_at : src);
+    l->SetComputeRootUnorderedAccessView(3, dst);
+#ifdef VICIOUS_DIAGNOSTICS
+    l->SetComputeRootUnorderedAccessView(4, notes);
+#endif
+    l->Dispatch((a.records + 63) / 64, 1, 1);
+}
+
+// The clamp of `a` into `bytes` of `list`'s scratch buffer that no earlier
+// one of the recording wrote: the buffer (a reference of the caller's) and
+// where in it. The scratch stays common, nothing orders our write after
+// earlier work (the title's barrier, widened, orders the record it reads),
+// and one global barrier orders it before the fetch.
+bool clamp_into_scratch(const HostList& list, const Asked& a, uint64_t bytes, Com<ID3D12Resource>& dst, uint64_t& at) {
+    const Clamp* c = clamp();
+    if (!c) return false;
+    void* buffer = nullptr;
+    if (vicious_gpu_hostlist_indirect_slot(list.host, bytes, &buffer, &at) == 0) return false;
+    dst = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(buffer));
+    if (a.records == 0) return true;
 #ifdef VICIOUS_DIAGNOSTICS
     // Diagnostics: counted.
     mirror::copystat_add(mirror::CopyStat::IndirectBounded, 1);
 #endif
-    // An open list; our root signature and pipeline; live source, count,
-    // scratch destination, and budget buffers. `src` and `count` stay in
-    // `COMMON` / `GENERIC_READ` via implicit buffer promotion, and the
-    // scratch destination stays `COMMON`, as the host copies do.
-    if (records == 0) return true;
-    l->SetComputeRootSignature(c.root.get());
-    l->SetPipelineState(c.pso.get());
-    l->SetComputeRootUnorderedAccessView(4, budget);
-    l->SetComputeRoot32BitConstants(0, 6, constants, 0);
-    l->SetComputeRootShaderResourceView(1, src_gpu);
-    l->SetComputeRootShaderResourceView(2, count_gpu);
-    l->SetComputeRootUnorderedAccessView(3, dst_gpu);
-    l->Dispatch((records + 63) / 64, 1, 1);
-    return true;
-}
-
-// The clamp into `list`'s scratch buffer `dst` from `at` bytes on, a place
-// no earlier clamp of the recording wrote (`HostList::indirect_slot`): the
-// scratch stays common, nothing orders the clamp's write after earlier
-// work (the title's barrier, widened, orders the record it reads), and one
-// global barrier orders it before the fetch.
-bool clamp_into_at(const HostList& list, const Clamp& c, ID3D12Resource* dst, uint64_t at, uint64_t budget,
-                   ID3D12Resource* src, uint64_t src_offset, ID3D12Resource* count_buffer,
-                   std::optional<uint64_t> count_offset, uint32_t kind, uint32_t stride, uint32_t records,
-                   uint32_t how) {
-    bool recorded = record_clamp_at(c, list.list, dst, at, budget, src, src_offset, count_buffer, count_offset, kind,
-                                    stride, records, how);
-    if (recorded) barriers_wait(list, Wait::ClampAfter);
-    return recorded;
-}
-
-// The list's budget words and a scratch place of `bytes` (a reference of
-// the caller's in `dst`).
-bool budget_and_slot(const HostList& list, uint64_t bytes, uint64_t& budget, Com<ID3D12Resource>& dst,
-                     uint64_t& at) {
-    if (vicious_gpu_hostlist_budget(list.host, &budget) == 0) return false;
-    void* buffer = nullptr;
-    if (vicious_gpu_hostlist_indirect_slot(list.host, bytes, &buffer, &at) == 0) return false;
-    dst = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(buffer));
+    const uint64_t to = dst->GetGPUVirtualAddress() + at;
+    run(list.list, *c, a, to, to, a.count ? 1 : 0);
+    barriers_wait(list, Wait::ClampAfter);
     return true;
 }
 
 }  // namespace
 
-// The parts bound_split makes of a dispatch, the most groups of each, and
-// the bytes between them.
-constexpr uint32_t SPLIT = 2;
-constexpr uint32_t PART = 65535;
+// The parts bound_split makes of a dispatch (indirect_parts: at least, at
+// most), and the bytes between them.
+constexpr uint32_t PARTS_LEAST = 2;
+constexpr uint32_t PARTS_MOST = 16;
 constexpr uint64_t PART_BYTES = 12;
+// The records one clamp of a rectangle draw takes (one group's threads), and
+// the bytes of a tile of a reserved buffer.
+constexpr uint32_t SIX_WINDOW = 64;
+constexpr uint64_t TILE = 64 << 10;
 
 // The clamp's pipeline: one of our own that any run can make, for what the
 // host says of itself in a pipeline's cached blob (borrowed), or null.
@@ -705,10 +608,18 @@ ID3D12PipelineState* indirect_own_pipeline() {
     return c ? c->pso.get() : nullptr;
 }
 
+// The parts a dispatch of OVER is executed in: enough for the most groups one
+// of them asks for at the title's output size (the final gather of indirect
+// light, 8 for each 16x16 tile: 115,200 at 2560x1440, 259,200 at 3840x2160).
+// The output size not known: enough for 3840x2160.
+uint32_t indirect_parts() {
+    return uint32_t(std::clamp<uint64_t>((groups_at_output(16, 8) + PART - 1) / PART, PARTS_LEAST, PARTS_MOST));
+}
+
 // Records, in `list`, the non-destructive clamp of the record at `src` of
 // one dispatch that a program with a group base runs
 // (`translator::emit::USER_GROUP_BASE`), one of OVER, into a
-// device-local scratch buffer (record_clamp_at): SPLIT records follow each
+// device-local scratch buffer: `parts` records follow each
 // other in the scratch buffer, of which the first has the first PART groups
 // in x and the next the ones after (empty if there are none). The console
 // runs 115,200 groups in one dispatch (the title's final gather of indirect
@@ -716,108 +627,109 @@ ID3D12PipelineState* indirect_own_pipeline() {
 // runs, the tiles at the bottom of the screen kept what they showed before.
 // The scratch buffer (a reference of the caller's), and where in it the
 // records are.
-bool indirect_bound_split(const HostList& list, ID3D12Resource* src, uint64_t src_offset,
+bool indirect_bound_split(const HostList& list, ID3D12Resource* src, uint64_t src_offset, uint32_t parts,
                           Com<ID3D12Resource>& dst, uint64_t& at) {
-    if (!validate_layout(2, 12, 1, src_offset, std::nullopt)) return false;
-    const Clamp* c = clamp();
-    if (!c) return false;
-    uint64_t budget = 0;
-    if (!budget_and_slot(list, uint64_t(SPLIT) * PART_BYTES, budget, dst, at)) return false;
-    return clamp_into_at(list, *c, dst.get(), at, budget, src, src_offset, nullptr, std::nullopt, 2, 12, 1,
-                         IN_PARTS);
+    if (!bytes_of(12, 12, 1, src_offset, 0)) return false;
+    return clamp_into_scratch(list, Asked{src, src_offset, 12, 1, parts}, uint64_t(parts) * PART_BYTES, dst, at);
 }
 
 // Records, in `list`, the copy of `records` draw records `stride` bytes
 // apart at `src` (and the count at `count`, if the title gives one) into a
-// device-local scratch buffer (record_clamp_at), each one's vertex count
+// device-local scratch buffer, each one's vertex count
 // and first vertex made six vertices for each three of the title's:
 // rectangles a pipeline draws without the geometry stage, its vertex
 // replacement making each from six triangle-list vertices
 // (`shader_replace::rects_six`). The title's records are left as
 // they are. The scratch buffer, and where in it the records are.
-bool indirect_six_rects(const HostList& list, ID3D12Resource* src, uint64_t src_offset, uint32_t stride,
+//
+// A frame draws some 170 single records of this kind, a few hundred bytes
+// apart in one buffer, between two of the title's barriers that order
+// records. The clamp's one group takes SIX_WINDOW records in the time it
+// takes one, so it is given those around the record asked for too, and the
+// list keeps where they went until the title orders records again
+// (`vicious_gpu_hostlist_six_forget`): without its order no record it
+// writes from there on is one a draw may read. A record of the window
+// nothing wrote yet is never drawn from it. The window stays in the 64 KiB
+// of the buffer the record is in, which the record's own bytes are mapped
+// in. What the CPU wrote of a later draw's record is in the buffer before
+// the list runs (`shadow_refresh`).
+//
+// 0: not made; 1: a clamp was recorded; 2: made by an earlier one.
+int32_t indirect_six_rects(const HostList& list, ID3D12Resource* src, uint64_t src_offset, uint32_t stride,
                         uint32_t records, ID3D12Resource* count, uint64_t count_offset, Com<ID3D12Resource>& dst,
                         uint64_t& at) {
-    std::optional<uint64_t> counted = count ? std::optional<uint64_t>(count_offset) : std::nullopt;
-    std::optional<uint64_t> bytes = validate_layout(0, stride, records, src_offset, counted);
-    if (!bytes) return false;
-    const Clamp* c = clamp();
-    if (!c) return false;
-    uint64_t budget = 0;
-    if (!budget_and_slot(list, *bytes, budget, dst, at)) return false;
-    return clamp_into_at(list, *c, dst.get(), at, budget, src, src_offset, count, counted, 0, stride, records, SIX);
+    std::optional<uint64_t> bytes = bytes_of(16, stride, records, src_offset, count ? count_offset : 0);
+    if (!bytes) return 0;
+    const bool window = records == 1 && !count;
+    if (window) {
+        void* made = nullptr;
+        if (vicious_gpu_hostlist_six_at(list.host, src, src_offset, stride, &made, &at) != 0) {
+            dst = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(made));
+            return 2;
+        }
+    }
+    uint64_t first = src_offset, back = 0;
+    if (window) {
+        const uint64_t start = src_offset / TILE * TILE;
+        const uint64_t end = std::min<uint64_t>(start + TILE, src->GetDesc().Width);
+        back = std::min<uint64_t>((src_offset - start) / stride, SIX_WINDOW / 2) * stride;
+        first = src_offset - back;
+        if (end > first) records = uint32_t(std::clamp<uint64_t>((end - first) / stride, back / stride + 1, SIX_WINDOW));
+        *bytes = uint64_t(stride) * records;
+    }
+    if (!clamp_into_scratch(list, Asked{src, first, stride, records, 0, count, count_offset}, *bytes, dst, at)) return 0;
+    if (window) vicious_gpu_hostlist_six_made(list.host, src, first, *bytes, stride, dst.get(), at);
+    at += back;
+    return 1;
 }
 
-// Whether an indirect dispatch of program `hash` is executed as the title
-// made it, and why (BOUND_*): every program but those of OVER (-1).
-int32_t indirect_bounded(std::string_view hash) {
-    if (std::binary_search(std::begin(OVER), std::end(OVER), hash)) return -1;
-    auto it = std::lower_bound(std::begin(BOUNDED), std::end(BOUNDED), hash,
-                               [](const Bounded& b, std::string_view h) { return b.hash < h; });
-    return it != std::end(BOUNDED) && it->hash == hash ? it->bound : BOUND_UNREAD;
+// The place of program `hash` among those whose records may ask for more
+// groups than PART: from 1 in OVER, from GI_PLACE in OVER_GI_ULTRA; 0: every
+// other program, whose dispatches are executed as the title made them.
+constexpr uint32_t GI_PLACE = 128;
+uint32_t indirect_place(std::string_view hash) {
+    for (size_t i = 0; i < std::size(OVER); i++)
+        if (OVER[i].hash == hash) return uint32_t(i) + 1;
+    for (size_t i = 0; i < std::size(OVER_GI_ULTRA); i++)
+        if (OVER_GI_ULTRA[i] == hash) return GI_PLACE + uint32_t(i);
+    return 0;
+}
+
+// Whether a program at `place` is executed in parts: its record can pass
+// PART at the output size and the lighting level set now, and the card does
+// not run such a record whole.
+bool indirect_in_parts(uint32_t place) {
+    if (place == 0 || runs_wide()) return false;
+    if (place >= GI_PLACE) {
+        if (!split_gi_ultra_on()) return false;
+        const int32_t gi = vicious_hle_options_gi_level();
+        return gi < 0 || gi >= 3;
+    }
+    const Over& over = OVER[place - 1];
+    return over.tile == 0 || groups_at_output(over.tile, over.per) > PART;
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
 // Diagnostics: in `list`, before the execution of the record at `src` of a
-// program indirect_bounded exempts, one group of the clamp's pipeline that
-// reads the record and notes in the list's budget words whether a dimension
-// passes PART (word 7) and the largest x (word 8). It writes no record and
-// charges no budget: no barrier after it. The title's barrier that orders
-// the clamp's read of a record (barriers.cpp's Read::widen) orders it.
-// Replaces the list's compute root signature and pipeline (callers bind
-// theirs after). False, with nothing recorded, if the record or the clamp
-// is not there.
+// program executed as made, one group of the clamp's pipeline that
+// reads the record and notes in the list's words (`HostList::check_words`)
+// whether a dimension passes PART and the largest x. It writes no record:
+// no barrier after it. The title's barrier that orders the clamp's read of
+// a record (barriers.cpp's Read::widen) orders it. Replaces the list's
+// compute root signature and pipeline (callers bind theirs after). False,
+// with nothing recorded, if the record or the clamp is not there.
+// Nor where the card runs any record whole: there is nothing to look for.
 bool indirect_record_check(const HostList& list, ID3D12Resource* src, uint64_t src_offset, uint32_t tag) {
-    std::optional<uint64_t> bytes = validate_layout(2, 12, 1, src_offset, std::nullopt);
-    if (!bytes) return false;
+    if (runs_wide()) return false;
+    if (!bytes_of(12, 12, 1, src_offset, 0)) return false;
     const Clamp* c = clamp();
-    uint64_t budget = 0;
-    if (!c || vicious_gpu_hostlist_budget(list.host, &budget) == 0) return false;
-    uint64_t base = src->GetGPUVirtualAddress();
-    uint64_t src_gpu;
-    uint32_t args_offset;
-    if (src_offset <= UINT64_MAX - *bytes && src_offset + *bytes <= UINT32_MAX) {
-        src_gpu = base;
-        args_offset = uint32_t(src_offset);
-    } else {
-        src_gpu = base + src_offset;
-        args_offset = 0;
-    }
-    if (src_gpu % 4 != 0 || budget % 4 != 0) return false;
+    uint64_t words = 0;
+    if (!c || vicious_gpu_hostlist_check_words(list.host, &words) == 0) return false;
     list.note_op("check (ours, the group counts of a record executed as made by its count's bound)");
-    const uint32_t constants[6] = {2u, 12, 1, args_offset, CHECK, tag};
-    // An open list; our root signature and pipeline; the record's buffer and
-    // the list's budget words, live. Nothing is written but the budget's
-    // words 7 and 8, by atomics.
-    ID3D12GraphicsCommandList* l = list.list;
-    l->SetComputeRootSignature(c->root.get());
-    l->SetPipelineState(c->pso.get());
-    l->SetComputeRootUnorderedAccessView(4, budget);
-    l->SetComputeRoot32BitConstants(0, 6, constants, 0);
-    l->SetComputeRootShaderResourceView(1, src_gpu);
-    l->SetComputeRootShaderResourceView(2, src_gpu);
-    // Not written in the check mode.
-    l->SetComputeRootUnorderedAccessView(3, budget);
-    l->Dispatch(1, 1, 1);
+    run(list.list, *c, Asked{src, src_offset, 12, 1, CHECK}, words, words, tag);
     return true;
 }
 #endif
-
-// The frame line's guard part (every second): taken and said when the
-// second saw a record, with the guard on.
-void indirect_guard_line(double frames) {
-    Guard mode = guard_mode();
-    if (mode == Guard::Off) return;
-    uint64_t seen[2], total[2];
-    for (size_t i = 0; i < 2; i++) seen[i] = vicious_gpu_indirect_guard_seen[i].exchange(0, std::memory_order_relaxed);
-    if (seen[0] == 0 && seen[1] == 0) return;
-    for (size_t i = 0; i < 2; i++) total[i] = GUARD_TOTAL[i].fetch_add(seen[i], std::memory_order_relaxed) + seen[i];
-    logf(Level::Info, TARGET,
-         "indirect guard (VICIOUS_INDIRECT_GUARD={}): unfilled records {} per frame: draws {:.1f}, mesh {:.1f} (since "
-         "start: draws {}, mesh {})",
-         mode == Guard::Live ? "1" : "report", mode == Guard::Live ? "run empty" : "that would be rejected",
-         double(seen[0]) / std::max(frames, 1.0), double(seen[1]) / std::max(frames, 1.0), total[0], total[1]);
-}
 
 }  // namespace vicious::gpu::commands
 
@@ -828,11 +740,13 @@ extern "C" {
 // The pipeline's blob check (gpupipeline.h): the clamp's pipeline, borrowed.
 void* vicious_gpu_indirect_own_pipeline(void) { return indirect_own_pipeline(); }
 
-int32_t vicious_gpu_indirect_bound_split(const vicious_gpu_host_list* list, void* src, uint64_t offset, void** dst,
-                                         uint64_t* at) {
+uint32_t vicious_gpu_indirect_parts(void) { return indirect_parts(); }
+
+int32_t vicious_gpu_indirect_bound_split(const vicious_gpu_host_list* list, void* src, uint64_t offset, uint32_t parts,
+                                         void** dst, uint64_t* at) {
     vicious::gpu::resource::Com<ID3D12Resource> out;
     uint64_t place = 0;
-    if (!indirect_bound_split(HostList::of(list), static_cast<ID3D12Resource*>(src), offset, out, place)) return 0;
+    if (!indirect_bound_split(HostList::of(list), static_cast<ID3D12Resource*>(src), offset, parts, out, place)) return 0;
     *dst = out.detach();
     *at = place;
     return 1;
@@ -843,15 +757,30 @@ int32_t vicious_gpu_indirect_six_rects(const vicious_gpu_host_list* list, void* 
                                        uint64_t* at) {
     vicious::gpu::resource::Com<ID3D12Resource> out;
     uint64_t place = 0;
-    if (!indirect_six_rects(HostList::of(list), static_cast<ID3D12Resource*>(src), offset, stride, records,
-                            static_cast<ID3D12Resource*>(count), count_offset, out, place))
-        return 0;
+    const int32_t made = indirect_six_rects(HostList::of(list), static_cast<ID3D12Resource*>(src), offset, stride,
+                                            records, static_cast<ID3D12Resource*>(count), count_offset, out, place);
+    if (made == 0) return 0;
     *dst = out.detach();
     *at = place;
-    return 1;
+    return made;
 }
 
-int32_t vicious_gpu_indirect_bounded(const char* hash, size_t len) { return indirect_bounded({hash, len}); }
+uint32_t vicious_gpu_indirect_place(const char* hash, size_t len) { return indirect_place({hash, len}); }
+
+int32_t vicious_gpu_indirect_in_parts(uint32_t place) { return indirect_in_parts(place) ? 1 : 0; }
+
+int32_t vicious_gpu_indirect_bounded(const char* hash, size_t len) {
+#ifdef VICIOUS_DIAGNOSTICS
+    const std::string_view name{hash, len};
+    if (indirect_place(name) != 0) return BOUND_SCREEN;
+    const auto it = std::lower_bound(std::begin(BOUNDED), std::end(BOUNDED), name,
+                                     [](const Bounded& b, std::string_view h) { return b.hash < h; });
+    return it != std::end(BOUNDED) && it->hash == name ? it->bound : BOUND_UNREAD;
+#else
+    (void)hash, (void)len;
+    return 0;
+#endif
+}
 
 int32_t vicious_gpu_indirect_record_check(const vicious_gpu_host_list* list, void* src, uint64_t offset,
                                           uint32_t tag) {
@@ -866,6 +795,11 @@ int32_t vicious_gpu_indirect_record_check(const vicious_gpu_host_list* list, voi
 #endif
 }
 
-void vicious_gpu_indirect_guard_line(double frames) { indirect_guard_line(frames); }
+// The clamp made, and the card asked about wide records, before a list needs
+// either.
+void vicious_gpu_indirect_programs(void) {
+    clamp();
+    runs_wide();
+}
 
 }  // extern "C"

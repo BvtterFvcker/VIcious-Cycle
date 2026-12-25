@@ -70,7 +70,14 @@ inline Written written(WrittenKind kind, uint64_t value = 0) { return Written{ki
 
 // ---- a host list ----
 
-struct OnList;
+// A host list's occlusion queries, what every draw and reset asks of them (the
+// rest: query.cpp).
+struct OnList {
+    // A title query is open on the list: its draws are told (query_drawn).
+    std::atomic<bool> open{false};
+    // Something of a query was recorded since the list's reset.
+    std::atomic<bool> touched{false};
+};
 struct Marks;
 
 namespace detail {
@@ -181,7 +188,9 @@ std::optional<std::pair<std::shared_ptr<Answers>, std::vector<uintptr_t>>> query
 uint64_t query_landed(uintptr_t at);
 OnList* query_on_list_new();
 void query_on_list_drop(OnList* q);
-bool query_open(const HostList& list);
+inline bool query_open(const HostList& list) {
+    return list.queries && list.queries->open.load(std::memory_order_relaxed);
+}
 void query_hold(const HostList& list, std::shared_ptr<Answers> answers);
 void query_begin(const HostList& list, const void* heap, uint32_t kind, uint32_t index);
 void query_end(const HostList& list, const void* heap, uint32_t kind, uint32_t index);
@@ -196,8 +205,17 @@ void query_report(double frames);
 // ---- barriers (barriers.cpp; barriers.h has the rest) ----
 
 // The layer's waits around its own copies.
-enum class Wait : uint32_t { ClampAfter = 0, CopyBefore = 1, CopyBetween = 2, CopyAfter = 3, Dump = 4 };
+enum class Wait : uint32_t { ClampAfter = 0, CopyBefore = 1, CopyBetween = 2, CopyAfter = 3, Dump = 4, WindowCull = 5,
+                             ConstantsBefore = 6, ConstantsAfter = 7 };
 void barriers_wait(const HostList& list, Wait wait);
+// After a dispatch of the program `hash`: the wait of the layer's own it has,
+// if any. CS_DistanceWindowEmissivesCulling (a1f6cdf8874960a9), the title's
+// cull of the lit windows of distant buildings, whose list and counts the
+// windows' draws (interior-mapped rooms at night) read as shader input and
+// indirect arguments: a global barrier after each of its dispatches, so what it wrote is all
+// there before later work reads it. Without it buildings' windows at night
+// flicker on and off, a building at a time, changing tint with it.
+void barriers_after_dispatch(const HostList& list, std::string_view hash);
 // A transition barrier of the title's on title texture `resource`.
 void barriers_title_transition(const HostList& list, size_t resource, uint32_t subresource, uint32_t before,
                                uint32_t after);

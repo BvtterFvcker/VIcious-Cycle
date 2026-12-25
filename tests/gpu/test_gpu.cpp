@@ -3,6 +3,8 @@
 // pacing, the memory modules' plain rules (cpp\gpu\memory\) and the title
 // memory mirror's (cpp\gpu\mirror\, its header only: the mirror's library
 // is not linked here), with the host's calls and the mirror stubbed.
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,9 +47,15 @@ F slot(const void* object, size_t at) {
 
 }  // namespace
 
+// (test_staging.cpp: the last submission finished, and its upload memory.)
+extern uint64_t test_finished;
+int32_t test_upload_buffer(void** buffer, uint8_t** data);
+
 // ---- the stubs of the host's calls ----
 extern "C" {
 void vicious_gpu_log(int32_t, const char*, size_t, const char*, size_t) {}
+// (gpu/share.cpp: a thread of the idle-core team starts.)
+void vicious_gpu_layer_thread_starts(void) {}
 int32_t vicious_gpu_log_enabled(int32_t, const char*, size_t) {
     return 0;
 }
@@ -70,8 +78,8 @@ int32_t vicious_gpu_host_late(void) {
 }
 void vicious_gpu_host_settle_for_fence(void) {}
 // The queues' release by a fence (2) is what a signal must cause.
-void vicious_gpu_queue_release_held(int32_t all, uint32_t by) {
-    if (all == 0 && by == 2) released_held++;
+void vicious_gpu_queue_release_held(uint32_t by) {
+    if (by == 2) released_held++;
 }
 void vicious_gpu_copystat_fence_asked(size_t) {}
 void vicious_gpu_copystat_fence_set(size_t) {}
@@ -82,6 +90,7 @@ void vicious_gpu_host_tick(void) {
 }
 void vicious_gpu_stall_start(void) {}
 void vicious_gpu_reflex_submit_begin(void) {}
+void vicious_gpu_reflex_sent(void) {}
 
 // The memory modules' calls into the host (cpp\bridge\gpumem.h): no host,
 // nothing timed, nothing kept.
@@ -94,7 +103,7 @@ void vicious_gpu_fail(const char* text, size_t len) {
     std::exit(1);
 }
 uint64_t vicious_gpu_finished(void) {
-    return 0;
+    return test_finished;
 }
 uint64_t vicious_gpu_started(void) {
     return 0;
@@ -108,8 +117,8 @@ void vicious_gpu_stall_end(void*) {}
 int32_t vicious_gpu_frame_thread(void) {
     return 0;
 }
-int32_t vicious_gpu_upload_buffer(size_t, uint64_t, void**, uint8_t**) {
-    return 0;
+int32_t vicious_gpu_upload_buffer(size_t, uint64_t, void** buffer, uint8_t** data) {
+    return test_upload_buffer(buffer, data);
 }
 int32_t vicious_gpu_video_memory(uint64_t*) {
     return 0;
@@ -130,15 +139,13 @@ uint64_t vicious_gpu_mips_given_up_bytes(void) {
 uint64_t vicious_gpu_place_line_for(uint64_t budget) {
     return budget;
 }
-void vicious_gpu_place_looked(uint64_t, uint64_t, uint64_t) {}
+void vicious_gpu_place_looked(uint64_t, uint64_t) {}
 void vicious_gpu_tablefill_report(double) {}
-void vicious_gpu_stage_ways_report(double) {}
 void vicious_gpu_retire_with(void (*f)(void*), void* ctx) {
     f(ctx);
 }
 void vicious_gpu_retire_resource(void*) {}
 void vicious_gpu_tiles_send(int32_t, void (*)(void*, void*), void*) {}
-void vicious_gpu_geometry_tiles_sent(void) {}
 uint64_t vicious_gpu_split_vm_begin(void) {
     return 0;
 }
@@ -152,28 +159,14 @@ int32_t vicious_gpu_regions_is_wc_heap(uint32_t, uint64_t, uint32_t) {
 void vicious_gpu_pipeline_kept(uint64_t out[4]) {
     for (int i = 0; i < 4; ++i) out[i] = 0;
 }
-void vicious_gpu_shadow_ram_figures(uint64_t out[10]) {
-    for (int i = 0; i < 10; ++i) out[i] = 0;
-}
 uint64_t vicious_gpu_regions_told(void) {
     return 0;
 }
-void vicious_gpu_regions_reservation_ranges(void (*)(void*, size_t, size_t), void*) {}
-int32_t vicious_gpu_drivercache_figures(uint64_t out[5]) {
-    for (int i = 0; i < 5; ++i) out[i] = 0;
-    return 0;
-}
-int32_t vicious_gpu_drivercache_is_driver_cache(const uint16_t*, size_t) {
-    return 0;
-}
 void vicious_gpu_drivercache_start(void) {}
-void vicious_gpu_memman_start(void) {}
-uint64_t vicious_gpu_shadow_ram_trim_pool(void) {
-    return 0;
-}
-int32_t vicious_gpu_mips_ahead_run(void*) {
-    return 0;
-}
+void vicious_gpu_indirect_programs(void) {}
+void vicious_gpu_draw_mirror_programs(void) {}
+void vicious_gpu_note_warning(const char*, const char*) {}
+void vicious_gpu_mips_ahead_run(void*) {}
 void vicious_gpu_mips_ahead_drop(void*) {}
 void vicious_gpu_pieces_released(size_t, size_t) {}
 void vicious_gpu_rt_window_opened(uint64_t, uint64_t) {}
@@ -276,6 +269,27 @@ void test_fence(const void* device) {
     vicious_gpu_fence_signal(fence, 9);
     check(vicious_gpu_fence_value(fence) == 9 && *reinterpret_cast<const uint64_t*>(at) == 9, "a signal moves it");
     check(released_held == 1, "a signal lets waiting queues run on");
+    // A queue's signal raises only; the title's own may set the value back.
+    std::atomic<bool> met{false}, met_below{false};
+    vicious_gpu_fence_watch(fence, 12, &met);
+    vicious_gpu_fence_watch(fence, 9, &met_below);
+    check(!met && met_below, "a watch knows whether the value is there already");
+    vicious_gpu_fence_reached(fence, 12);
+    vicious_gpu_fence_reached(fence, 11);
+    check(vicious_gpu_fence_value(fence) == 12, "a queue's signal never lowers it");
+    vicious_gpu_fence_set(fence, 3);
+    check(vicious_gpu_fence_value(fence) == 3 && met, "a watch keeps that the value was there");
+    vicious_gpu_fence_unwatch(fence, &met);
+    vicious_gpu_fence_unwatch(fence, &met_below);
+    // A wait without an event stands until the value is there.
+    using WaitFor = int32_t (*)(const void*, uint64_t, void*);
+    std::thread later([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        vicious_gpu_fence_reached(fence, 20);
+    });
+    check(slot<WaitFor>(fence, 9)(fence, 20, nullptr) == 0 && vicious_gpu_fence_value(fence) == 20,
+          "a wait without an event ends with the signal");
+    later.join();
     using Release = uint32_t (*)(const void*);
     check(slot<Release>(fence, 2)(fence) == 0 && gone == 1, "the last release frees it");
     const uint8_t other[16] = {1};
@@ -337,8 +351,11 @@ void test_frame(const void* device) {
     check(vicious_gpu_frame_count == 1 && frames_begun == 1, "the frame begun");
     uint64_t kept = 77;
     check(wait(device, 0, 0, nullptr, 0, &kept) == 1 && kept == 77, "a poll without the flag keeps its token");
-    // A blocking wait for the flip ends on the next tick.
-    check(wait(device, 2, 100, nullptr, 0, &kept) == 0, "a blocking wait ends on a tick");
+    // Blocking waits for the flip: one sixtieth from one's end to the next's.
+    check(wait(device, 2, 100, nullptr, 0, &kept) == 0, "a blocking wait ends on its event");
+    const auto first = std::chrono::steady_clock::now();
+    check(wait(device, 2, 100, nullptr, 0, &kept) == 0 && wait(device, 2, 100, nullptr, 0, &kept) == 0, "and the next two");
+    check(std::chrono::steady_clock::now() - first >= std::chrono::milliseconds(31), "two intervals on, no sooner");
     using Stats = int32_t (*)(const void*, uint64_t, uint32_t, uint32_t*, uint8_t*);
     uint32_t count = 9;
     check(slot<Stats>(device, 81)(device, 0, 0, &count, nullptr) == 0 && count == 0, "no statistics");
@@ -365,54 +382,75 @@ void test_memory() {
     vicious_gpu_memory_saver_set(0);
     check(vicious_gpu_memory_saver_enabled() == 0, "memory saver off when asked");
 
-    // The frame CSV's columns: each header names as many columns as it adds.
-    auto columns = [](const char* h) {
-        size_t n = 0;
-        for (const char* p = h; *p; p++) n += *p == ',';
-        return n;
-    };
-    check(columns(vicious_gpu_frametime_header()) == 7, "card frame-time header: 7 columns");
-    check(columns(vicious_gpu_busacct_header()) == 8, "bus header: 8 columns");
-    check(columns(vicious_gpu_texmake_header()) == 24, "texture-make header: 24 columns");
-
     // The pools keep their names.
     size_t len = 0;
     const char* first = vicious_gpu_hostmem_pool_name(0, &len);
     check(first && len > 0, "pool 0 has a name");
 }
 
-void test_mirror() {
-    using vicious::gpu::mirror::byaddr_idle_frames;
-    using vicious::gpu::mirror::byaddr_orphaned;
-    const uint64_t idle = byaddr_idle_frames();
-    // A numbered copy another holder still has (the table that hands it
-    // out, a list that reads it) keeps its number however long ago it was
-    // named: its pages stay as shaders reach them.
-    for (size_t holders : {size_t(2), size_t(3), size_t(64)}) {
-        check(!byaddr_orphaned(holders, 0, 0), "a copy with more holders, named this frame, keeps its number");
-        check(!byaddr_orphaned(holders, 0, idle), "a copy with more holders, idle, keeps its number");
-        check(!byaddr_orphaned(holders, 0, UINT32_MAX), "a copy with more holders, idle for a run, keeps its number");
+// The uploads that leave out the pages the card has: after each, the card's
+// bytes are the title's.
+void test_changed_pages() {
+    using vicious::gpu::mirror::LastUpload;
+    constexpr size_t PAGE = LastUpload::PAGE_BYTES, STEP = LastUpload::STEP;
+    uint64_t seed = 0x9E3779B97F4A7C15;
+    auto below = [&](size_t n) {
+        seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17;
+        return size_t(seed % n);
+    };
+    auto upload = [](LastUpload& last, const std::vector<uint8_t>& title, std::vector<uint8_t>& card) {
+        std::vector<uint8_t> staged(title.size(), 0xEE);
+        auto parts = last.take(staged.data(), title.size(),
+                               [&](size_t at, uint8_t* to, size_t n) { std::memcpy(to, title.data() + at, n); });
+        for (const auto& [at, n] : parts) std::memcpy(card.data() + at, staged.data() + at, size_t(n));
+        return parts;
+    };
+    for (size_t len : {size_t(1), size_t(100), PAGE, PAGE + 1, STEP - 1, STEP, STEP + PAGE + 7, 5 * STEP + 33}) {
+        std::vector<uint8_t> title(len, 7), card(len, 0);
+        LastUpload last;
+        bool same = true;
+        for (int round = 0; round < 200; round++) {
+            for (size_t k = below(4); k-- > 0;) {
+                const size_t at = below(len), n = 1 + below(std::min<size_t>(len - at, 9000));
+                std::memset(title.data() + at, int(below(256)), n);
+            }
+            upload(last, title, card);
+            same &= card == title;
+        }
+        check(same, "the card has the title's bytes after every upload");
     }
-    // One only the table holds goes once nothing named it for the idle
-    // frames, and not a frame earlier: the lists recorded while it was
-    // named have run by then.
-    const uint64_t used = 100;
-    for (uint64_t now = used; now < used + idle; now++) {
-        check(!byaddr_orphaned(1, used, now), "a copy only the table holds stays until idle");
+    if (!LastUpload::supported()) return;
+    const size_t len = 3 * STEP + PAGE + 100;
+    std::vector<uint8_t> title(len, 1), card(len, 0);
+    LastUpload last;
+    upload(last, title, card);
+    check(upload(last, title, card).size() == 1, "a buffer's second upload is whole, and kept");
+    check(upload(last, title, card).empty(), "nothing goes up where nothing changed");
+    for (size_t bit = 0; bit < 8 * PAGE; bit++) {
+        title[STEP + bit / 8] ^= uint8_t(1u << (bit % 8));
+        const auto parts = upload(last, title, card);
+        if (parts.size() == 1 && parts[0].first == STEP && parts[0].second == PAGE) continue;
+        check(false, "one changed bit takes its page up and no other");
+        break;
     }
-    check(byaddr_orphaned(1, used, used + idle), "a copy only the table holds goes once idle");
-    check(byaddr_orphaned(1, used, used + 10 * idle), "a copy only the table holds goes when long idle");
-    // Named in a frame after the one asked about (another thread moved the
-    // frame on): not idle.
-    check(!byaddr_orphaned(1, used, used - 1), "a copy named after the frame asked about stays");
+    last.others_write();
+    card[5] = 9;
+    upload(last, title, card);
+    check(card == title, "once shaders can write the buffer its uploads are whole");
+    upload(last, title, card);
+    card[PAGE] = 9;
+    upload(last, title, card);
+    check(card == title, "and stay whole");
 }
 
 // The pipeline, view and descriptor modules' checks (test_gpu_pipeline.cpp,
 // test_views.cpp, test_texevents.cpp, test_descriptors.cpp).
 void test_drivercache();
+void test_big_first();
+void test_likely();
+void test_faults();
 int test_gpu_pipeline_failures();
 void test_views_bufobj();
-void test_views_viewhold();
 void test_views_nullviews();
 void test_views_halves();
 int test_views_failures();
@@ -426,21 +464,19 @@ int test_texevents_failures();
 void test_descriptor_ownerless();
 void test_descriptor_layouts();
 int test_descriptors_failures();
-void test_cullfirst_names();
-void test_cullfirst_chain();
-int test_cullfirst_failures();
 void test_commands_layouts();
 void test_commands_numbers();
 void test_commands_barrier();
 int test_commands_failures();
-void test_renderfast_trace_flags();
-int test_renderfast_failures();
+void test_rt_build_flags();
+int test_rt_build_flags_failures();
 void test_stall_numbers();
 void test_stall_dates();
 int test_stall_failures();
-void test_queue_frame_end_waits();
-void test_queue_values_on_56_bits();
-int test_queue_failures();
+void test_spares_allocators();
+void test_spares_unneeded();
+void test_spares_states();
+int test_spares_failures();
 void test_rtparts_aligned_and_filtered();
 int test_rtparts_failures();
 void test_mfgparts_clamp_pattern();
@@ -448,6 +484,8 @@ void test_mfgparts_menu_key();
 int test_mfgparts_failures();
 void test_dlssparts_crop_grid_padding();
 int test_dlssparts_failures();
+void test_staging_arenas();
+int test_staging_failures();
 
 int main() {
     test_console();
@@ -459,11 +497,13 @@ int main() {
     test_rootsize();
     test_queues();
     test_memory();
-    test_mirror();
+    test_changed_pages();
     test_frame(device);
     test_drivercache();
+    test_big_first();
+    test_likely();
+    test_faults();
     test_views_bufobj();
-    test_views_viewhold();
     test_views_nullviews();
     test_views_halves();
     test_texevents_levels();
@@ -474,25 +514,25 @@ int main() {
     test_texevents_waits();
     test_descriptor_ownerless();
     test_descriptor_layouts();
-    test_cullfirst_names();
-    test_cullfirst_chain();
     test_commands_layouts();
     test_commands_numbers();
     test_commands_barrier();
-    test_renderfast_trace_flags();
+    test_rt_build_flags();
     test_stall_numbers();
     test_stall_dates();
-    test_queue_frame_end_waits();
-    test_queue_values_on_56_bits();
+    test_spares_allocators();
+    test_spares_unneeded();
+    test_spares_states();
     test_rtparts_aligned_and_filtered();
     test_mfgparts_clamp_pattern();
     test_mfgparts_menu_key();
     test_dlssparts_crop_grid_padding();
+    test_staging_arenas();
     const int all = failures + test_gpu_pipeline_failures() + test_views_failures() + test_texevents_failures() +
-                    test_descriptors_failures() + test_cullfirst_failures() +
-                    test_commands_failures() + test_renderfast_failures() +
-                    test_stall_failures() + test_queue_failures() + test_rtparts_failures() +
-                    test_mfgparts_failures() + test_dlssparts_failures();
+                    test_descriptors_failures() +
+                    test_commands_failures() + test_rt_build_flags_failures() +
+                    test_stall_failures() + test_spares_failures() + test_rtparts_failures() +
+                    test_mfgparts_failures() + test_dlssparts_failures() + test_staging_failures();
     if (all == 0) std::printf("gpu: all checks passed\n");
     return all == 0 ? 0 : 1;
 }

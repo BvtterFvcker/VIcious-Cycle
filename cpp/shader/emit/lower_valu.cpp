@@ -6,8 +6,8 @@
 #include <unordered_map>
 
 #include "shader/emit/by_hash.h"
-#include "shader/emit/env.h"
 #include "shader/emit/lower.h"
+#include "shader/emit/notes.h"
 
 namespace vicious::shader::emit {
 
@@ -26,7 +26,7 @@ bool all_free(const Lower& l, const ir::Inst& in) {
 
 V fbits(Module& m, float v) { return m.f32(std::bit_cast<uint32_t>(v)); }
 
-// ---- the rounded reciprocal (VICIOUS_RCP_ROUNDED)
+// ---- the rounded reciprocal
 
 // The largest exponent field rcp_rounded corrects: above it the reciprocal
 // is near or below the smallest normal, where a host that flushes denormals
@@ -770,7 +770,7 @@ void Lower::valu_op(const ir::Inst& in, std::optional<V> g) {
         const V a = fs(0);
         const V one = fbits(s.m, 1.0f);
         V r = s.m.bin(c, Bin::SDiv, one, a);
-        if (name == "v_rcp_f32" && rcp_rounded_on() && rcp_quantized(*this, in)) r = rcp_rounded(*this, a, r);
+        if (name == "v_rcp_f32" && rcp_quantized(*this, in)) r = rcp_rounded(*this, a, r);
         float_(r);
         return;
     }
@@ -794,7 +794,7 @@ void Lower::valu_op(const ir::Inst& in, std::optional<V> g) {
         if (op == 12 || op == 13) r = trig_turns(a, op == 12);
         else if (op == 22) r = fract(a, 1.0f, std::bit_cast<float>(0x3F7FFFFFu));
         else r = unary(op, a);
-        if (op == 26 && !trace_ratio && wide_reflections_on() &&
+        if (op == 26 && !trace_ratio &&
             (by_hash::current_hash() == 0x34992f2b65a789a5 || by_hash::current_hash() == RESOLVE_OPAQUE))
             trace_ratio = r;
         float_(r);
@@ -914,7 +914,7 @@ void Lower::valu_op(const ir::Inst& in, std::optional<V> g) {
             }
         }
         V old = oldv ? *oldv : s.m.i32(0);
-        V h = f16_narrow(r, in.name.data(), false);
+        V h = f16_narrow(r, false);
         uint32_t keep;
         if (name == "v_fma_mixhi_f16") {
             const V k16 = s.m.i32(16);
@@ -932,8 +932,8 @@ void Lower::valu_op(const ir::Inst& in, std::optional<V> g) {
     if (name == "v_cvt_pkrtz_f16_f32") {
         const V a = fs(0);
         const V bb = fs(1);
-        const V lo = f16_bits(a, true, "v_cvt_pkrtz_f16_f32", false);
-        V hi = f16_bits(bb, true, "v_cvt_pkrtz_f16_f32", false);
+        const V lo = f16_short(a, true, false);
+        V hi = f16_short(bb, true, false);
         const V sh = s.m.i32(16);
         hi = s.m.bin(c, Bin::Shl, hi, sh);
         int_(s.m.bin(c, Bin::Or, lo, hi));
@@ -941,7 +941,7 @@ void Lower::valu_op(const ir::Inst& in, std::optional<V> g) {
     }
     if (name == "v_cvt_f16_f32" && v.opsel == 0) {
         const V a = fs(0);
-        V r = f16_narrow(a, "v_cvt_f16_f32", false);
+        V r = f16_narrow(a, false);
         if (!is_vector(v.dst)) throw Refused{"a 16-bit result outside a VGPR"};
         r = low_half(in, v.dst.a, r);
         int_(r);
@@ -1129,6 +1129,7 @@ void Lower::valu_op(const ir::Inst& in, std::optional<V> g) {
                 return;
             }
         const V a = ss(0);
+        if (fv && halves && !(exchange && !std::get<1>(*exchange)) && !local) half_first(in);
         bool alike = true;
         if (fv) alike = first_read && (alike_ ? alike_->holds(*first_read, cur_ir) : uniform.contains(*first_read));
         if (alike && alike_) {
@@ -1140,6 +1141,7 @@ void Lower::valu_op(const ir::Inst& in, std::optional<V> g) {
         V r = mine;
         if (halves_ && !alike) {
             if (!all_lanes(cur_ir)) {
+                half_first(in);
                 int_(mine);
                 return;
             }

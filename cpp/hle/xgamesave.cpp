@@ -17,23 +17,39 @@
 // plus a hash of the exact name, so names differing only in case get
 // different folders. Offline there is no cloud copy, so nothing ever needs a
 // sync.
+//
+// An update is written by a thread of our own (the title's call
+// would last until the disk has it): one after another in the
+// order they were handed in, and the title's call is over only when its version
+// is on disk. Every other operation waits for the updates handed in before it,
+// so a save just made is what is read back, and so does the process's end.
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "hle/common.h"
+#include "hle/placement.h"
 #include "hle/registry.h"
 #include "hle/runtime.h"
 #include "hle/storage.h"
+#include "hle/threadname.h"
 #include "hle/xasync.h"
 #include "hle/xgameruntime.h"
 
@@ -70,8 +86,89 @@ constexpr size_t kReadable = 100;
 // The only user (as the user area gives it).
 constexpr uint64_t kXuid = 0x0009000000000001ull;
 
-// Every save operation, so none sees another's half-made version.
+// Every save operation, so none sees another's half-made version. Taken by
+// `Saves` but for the writing itself.
 std::mutex g_saves;
+
+// ---- the save thread ----
+
+// Runs what it is handed on one thread, in the order it came.
+class Writer {
+public:
+    void hand(void* context, void(__stdcall* run)(void*, bool)) {
+        std::unique_lock guard(lock_);
+        if (!started_) {
+            try {
+                std::thread([this] { work(); }).detach();
+                started_ = true;
+            } catch (const std::system_error&) {
+                // No thread to be had: here, as nothing is waiting before it.
+                guard.unlock();
+                run(context, false);
+                return;
+            }
+        }
+        waiting_.push_back({context, run});
+        ++handed_;
+        guard.unlock();
+        wake_.notify_one();
+    }
+    // Until what was handed in before this call is done, `ms` at most.
+    bool settled(uint32_t ms = UINT32_MAX) {
+        std::unique_lock guard(lock_);
+        const uint64_t all = handed_;
+        const auto over = [&] { return done_ >= all; };
+        if (over() || GetCurrentThreadId() == thread_) return true;
+        if (ms != UINT32_MAX) return rest_.wait_for(guard, std::chrono::milliseconds(ms), over);
+        rest_.wait(guard, over);
+        return true;
+    }
+
+private:
+    struct Work {
+        void* context;
+        void(__stdcall* run)(void*, bool);
+    };
+    void work() {
+        SetThreadDescription(GetCurrentThread(), L"vicious saves");
+        constexpr std::string_view name = "vicious saves";
+        thread_name(name.data(), name.size());
+        placement::bulk_thread("saves");
+        std::unique_lock guard(lock_);
+        thread_ = GetCurrentThreadId();
+        for (;;) {
+            wake_.wait(guard, [&] { return !waiting_.empty(); });
+            const Work next = waiting_.front();
+            waiting_.pop_front();
+            guard.unlock();
+            next.run(next.context, false);
+            guard.lock();
+            ++done_;
+            rest_.notify_all();
+        }
+    }
+    std::mutex lock_;
+    std::condition_variable wake_, rest_;
+    std::deque<Work> waiting_;
+    uint64_t handed_ = 0, done_ = 0;
+    bool started_ = false;
+    DWORD thread_ = 0;
+};
+
+Writer& writer() {
+    static Writer* w = new Writer;  // its thread outlives static destruction
+    return *w;
+}
+
+// The saves as they are with every update handed in before: for all but the
+// writing of one.
+struct Saves {
+    std::unique_lock<std::mutex> lock;
+    Saves() {
+        writer().settled();
+        lock = std::unique_lock(g_saves);
+    }
+};
 
 // ---- host files ----
 
@@ -149,10 +246,39 @@ std::vector<uint8_t> read_file(const fs::path& p) {
     return out;
 }
 
+// Other programs read the saves too: a virus scanner or the search indexer
+// opens each file just written, and Windows refuses to move or remove a
+// folder while any file in it is open, whatever its sharing. `step` (true: no
+// error) is tried again until the file is let go, 3 s at most.
+template <typename F>
+bool patiently(const fs::path& p, F step) {
+    for (uint32_t waited = 0, pause = 5;; waited += pause, pause = std::min<uint32_t>(pause * 2, 100)) {
+        if (step()) {
+            if (waited != 0)
+                log(Level::Info, kTarget,
+                    "saves: waited " + std::to_string(waited) + " ms for another program to let go of " + shown(p));
+            return true;
+        }
+        const DWORD e = GetLastError();
+        const bool held = e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION || e == ERROR_ACCESS_DENIED;
+        if (!held || waited >= 3000) {
+            SetLastError(e);
+            return false;
+        }
+        Sleep(pause);
+    }
+}
+
 // Created (or emptied), written whole and flushed to disk.
 void write_file(const fs::path& p, const uint8_t* data, size_t len) {
-    Handle f(CreateFileW(p.c_str(), GENERIC_WRITE, kShareAll, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (f.get() == INVALID_HANDLE_VALUE) fail_last();
+    HANDLE made = INVALID_HANDLE_VALUE;
+    if (!patiently(p, [&] {
+            made = CreateFileW(p.c_str(), GENERIC_WRITE, kShareAll, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                               nullptr);
+            return made != INVALID_HANDLE_VALUE;
+        }))
+        fail_last();
+    Handle f(made);
     size_t at = 0;
     while (at < len) {
         DWORD put = 0;
@@ -165,7 +291,12 @@ void write_file(const fs::path& p, const uint8_t* data, size_t len) {
 
 void remove_tree(const fs::path& p) {
     std::error_code ec;
-    fs::remove_all(p, ec);
+    patiently(p, [&] {
+        ec.clear();
+        fs::remove_all(p, ec);
+        if (ec) SetLastError(DWORD(ec.value()));
+        return !ec;
+    });
     check(ec);
 }
 void remove_all_quietly(const fs::path& p) {
@@ -180,7 +311,8 @@ void create_dirs(const fs::path& p) {
 }
 
 void move_replacing(const fs::path& from, const fs::path& to) {
-    if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING)) fail_last();
+    if (!patiently(to, [&] { return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) != 0; }))
+        fail_last();
 }
 
 struct Entry {
@@ -233,11 +365,9 @@ bool valid_utf8(const std::string& s) {
     size_t i = 0;
     while (i < s.size()) {
         const uint8_t c = uint8_t(s[i]);
-        size_t n = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : 9;
-        if (n == 9 || (n && c < 0xc2 && n == 1) || i + n >= s.size() + (n ? 0 : 1)) {
-            if (n == 9 || n == 1 && c < 0xc2) return false;
-        }
-        if (i + n >= s.size() && n) return false;
+        // The bytes that follow this one; 9: no byte a character starts with.
+        const size_t n = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : 9;
+        if (n == 9 || (n == 1 && c < 0xc2) || i + n >= s.size()) return false;
         uint32_t cp = n == 0 ? c : n == 1 ? c & 0x1f : n == 2 ? c & 0x0f : c & 0x07;
         for (size_t k = 1; k <= n; ++k) {
             const uint8_t d = uint8_t(s[i + k]);
@@ -296,9 +426,7 @@ std::optional<std::string> decode(const std::string& file) {
     std::string out;
     for (size_t i = 0; i < file.size(); ++i) {
         if (file[i] == '%') {
-            if (i + 2 >= file.size() + 0 && i + 2 > file.size() - 0) {
-                if (i + 2 >= file.size()) return std::nullopt;
-            }
+            if (i + 2 >= file.size()) return std::nullopt;
             const auto b = hex_byte(file[i + 1], file[i + 2]);
             if (!b) return std::nullopt;
             out += char(*b);
@@ -347,9 +475,9 @@ bool valid_container(std::string_view name) {
 struct Version {
     fs::path dir;
     uint64_t number = 0;
-    // The highest version number in the container, readable or not
-    // (VICIOUS_SAVE_NEWEST=1: a newer torn version keeps its number, so the
-    // next commit goes above it); `number` otherwise.
+    // The highest version number in the container, readable or not: a newer
+    // torn version keeps its number, so the next commit goes above it
+    // (VICIOUS_SAVE_NEWEST=0: `number`).
     uint64_t highest = 0;
     std::string name;
     std::string display;
@@ -401,27 +529,24 @@ std::optional<std::vector<std::string>> parse_manifest(const std::vector<uint8_t
     return out;
 }
 
-// VICIOUS_SAVE_NEWEST: unset / 0, today's rule (current(): the newest
-// numbered version is taken and every older one deleted first, so a torn
-// newest version loses the container); report, today's rule, and a line
-// before it when the newest version is not complete (what 1 would pick
-// instead); 1, the newest COMPLETE version is picked first and only versions
-// older than it are deleted (current_newest()). Never deletes anything
-// today's rule would keep.
+// VICIOUS_SAVE_NEWEST: unset / 1, the newest COMPLETE version is picked
+// first and only versions older than it are deleted (current_newest()); 0, by
+// number alone: the newest numbered version is taken and every older one
+// deleted first, so a torn newest version loses the container; report, by
+// number, and a line before it when the newest version is not complete (what
+// 1 would pick instead).
 enum class SaveNewest { Off, Report, On };
 
 SaveNewest save_newest() {
     static const SaveNewest mode = [] {
         const auto v = env_trimmed("VICIOUS_SAVE_NEWEST");
-        SaveNewest m = SaveNewest::Off;
-        if (!v || v->empty() || *v == "0") {
+        SaveNewest m = SaveNewest::On;
+        if (v && *v == "0") {
             m = SaveNewest::Off;
-        } else if (*v == "report") {
+        } else if (v && *v == "report") {
             m = SaveNewest::Report;
-        } else if (*v == "1") {
-            m = SaveNewest::On;
-        } else {
-            log(Level::Warn, kTarget, "saves: VICIOUS_SAVE_NEWEST=" + *v + " is none of report and 1; off");
+        } else if (v && !v->empty() && *v != "1") {
+            log(Level::Warn, kTarget, "saves: VICIOUS_SAVE_NEWEST=" + *v + " is none of 0, 1 and report; 1");
         }
         if (m == SaveNewest::On) {
             log(Level::Info, kTarget,
@@ -429,8 +554,8 @@ SaveNewest save_newest() {
                 "for every version passed over as incomplete mode=On");
         } else if (m == SaveNewest::Report) {
             log(Level::Info, kTarget,
-                "saves (VICIOUS_SAVE_NEWEST): report: a line when the newest version is not complete; today's rule is kept "
-                "mode=Report");
+                "saves (VICIOUS_SAVE_NEWEST): report: a line when the newest version is not complete; the version is taken "
+                "by its number alone mode=Report");
         }
         return m;
     }();
@@ -499,10 +624,11 @@ Complete complete_version(const fs::path& dir, uint64_t number) {
     return c;
 }
 
-// VICIOUS_SAVE_NEWEST=1: the newest complete committed version; versions
-// older than it, and unfinished ones (v<n>.new), are removed; newer versions
-// that are not complete are left on disk (a line for each) and keep their
-// number (Version::highest).
+// The newest complete committed version; versions older than it, and
+// unfinished ones (v<n>.new), are removed; newer versions that are not
+// complete are left on disk (a line for each) and keep their number
+// (Version::highest). With none complete, the newest whose manifest reads,
+// and nothing is removed: what is left of the save can still be read.
 std::optional<Version> current_newest(const fs::path& dir) {
     std::vector<uint64_t> committed;
     uint64_t highest = 0;
@@ -535,6 +661,19 @@ std::optional<Version> current_newest(const fs::path& dir) {
                        std::move(found.blobs)};
     }
     if (highest == 0) return std::nullopt;
+    for (const uint64_t number : committed) {
+        std::optional<std::vector<std::string>> names;
+        try {
+            names = parse_manifest(read_file(version_dir(dir, number) / kManifest));
+        } catch (const IoError&) {
+        }
+        if (!names) continue;
+        log(Level::Warn, kTarget,
+            "saves (VICIOUS_SAVE_NEWEST): no version is complete; the newest that names its parts is read container=" +
+                shown(dir) + " version=" + std::to_string(number));
+        return Version{version_dir(dir, number), number, highest, std::move((*names)[0]), std::move((*names)[1]),
+                       std::vector<std::string>(names->begin() + 2, names->end())};
+    }
     log(Level::Warn, kTarget, "saves (VICIOUS_SAVE_NEWEST): no complete committed version container=" + shown(dir));
     throw IoError::invalid_data("no complete committed save version");
 }
@@ -547,8 +686,9 @@ bool is_complete(const fs::path& dir, uint64_t number) {
     }
 }
 
-// VICIOUS_SAVE_NEWEST=report: before today's rule, says whether the newest
-// version is complete and, if not, which version 1 would read. Reads only.
+// VICIOUS_SAVE_NEWEST=report: before a version is taken by its number, says
+// whether the newest is complete and, if not, which version 1 would read.
+// Reads only.
 void report_newest(const fs::path& dir) {
     std::vector<uint64_t> committed;
     try {
@@ -566,11 +706,11 @@ void report_newest(const fs::path& dir) {
     for (size_t k = 1; k < committed.size() && !would; ++k)
         if (is_complete(dir, committed[k])) would = committed[k];
     log(Level::Warn, kTarget,
-        "saves (VICIOUS_SAVE_NEWEST=report): the newest version is not complete; today's rule reads it and deletes every "
-        "older one, VICIOUS_SAVE_NEWEST=1 would read would_read container=" +
+        "saves (VICIOUS_SAVE_NEWEST=report): the newest version is not complete; taken by its number it is read and every "
+        "older one deleted, VICIOUS_SAVE_NEWEST=1 would read would_read container=" +
             shown(dir) + " newest=" + std::to_string(newest) + " would_read=" +
             (would ? "Some(" + std::to_string(*would) + ")" : std::string("None")) +
-            " older_versions_today_deletes=" + std::to_string(committed.size() - 1));
+            " older_versions_deleted=" + std::to_string(committed.size() - 1));
 }
 
 // The container's newest committed version, if any. Removes what a crash
@@ -676,7 +816,11 @@ std::vector<std::pair<std::string, fs::path>> containers(const fs::path& root) {
         } else if (file.find('~') != std::string::npos) {
             try {
                 if (auto v = current(path)) out.emplace_back(std::move(v->name), path);
-            } catch (const IoError&) {
+            } catch (const IoError& e) {
+                // Left out of the title's list, and said once a folder.
+                static std::set<fs::path> said;  // (under g_saves)
+                if (said.insert(path).second)
+                    log(Level::Warn, kTarget, "saves: a save folder that cannot be read is left out dir=" + shown(path) + " e=" + e.shown());
             }
         } else if (const auto name = decode(file)) {
             if (const auto dir = migrate(root, *name, path)) out.emplace_back(*name, *dir);
@@ -772,8 +916,9 @@ struct Update {
     std::string name;
     fs::path dir;
     std::optional<std::string> display;
-    // Blob writes (data) and deletions (none), in order.
-    std::vector<std::pair<std::string, std::optional<std::vector<uint8_t>>>> changes;
+    // Blob writes (data) and deletions (none), in order. The data is never
+    // changed once here, so a copy of the update shares it.
+    std::vector<std::pair<std::string, std::shared_ptr<const std::vector<uint8_t>>>> changes;
 };
 
 // The provider for the only user and `config` (the service configuration
@@ -791,13 +936,13 @@ std::optional<Provider> open_provider(const fs::path& saves, const std::optional
         error = kNoAccess;
         return std::nullopt;
     }
-    std::lock_guard lock(g_saves);
+    const Saves saves_now;
     containers(root);  // converts old containers now
     return Provider{root};
 }
 
 uint64_t provider_remaining(const Provider& p) {
-    std::lock_guard lock(g_saves);
+    const Saves saves;
     return remaining(p.root);
 }
 
@@ -853,7 +998,7 @@ HRESULT submit(const Update& u) {
 
 // Deletes a container: renamed away (one step), then removed.
 HRESULT delete_container(const fs::path& root, const std::string& name) {
-    std::lock_guard lock(g_saves);
+    const Saves saves;
     const fs::path dir = container_dir(root, name);
     try {
         if (!current_named(dir, name)) return kOk;
@@ -876,7 +1021,7 @@ using Read = std::vector<std::pair<std::string, std::vector<uint8_t>>>;
 
 // Reads the named blobs (all of them for none) of a container.
 HRESULT read(const Container& c, std::optional<std::vector<std::string>> names, Read& out) {
-    std::lock_guard lock(g_saves);
+    const Saves saves;
     std::optional<Version> version;
     try {
         version = current_named(c.dir, c.name);
@@ -969,7 +1114,7 @@ void report(const fs::path& root, Keep keep, void* context, ContainerCallback ca
     };
     std::vector<Info> infos;
     {
-        std::lock_guard lock(g_saves);
+        const Saves saves;
         for (const auto& [name, dir] : containers(root)) {
             if (!keep(name)) continue;
             std::optional<Version> v;
@@ -1066,7 +1211,7 @@ HRESULT WINAPI enumerate_blobs(const Object*, const Container* c, const char* pr
     const std::string p = text(prefix).value_or("");
     std::vector<std::pair<std::string, uint64_t>> blobs;
     {
-        std::lock_guard lock(g_saves);
+        const Saves saves;
         try {
             if (const auto v = current_named(c->dir, c->name)) blobs = v->sizes();
         } catch (const IoError&) {
@@ -1139,19 +1284,50 @@ HRESULT WINAPI write_blob(const Object*, Update* update, const char* name, const
     if (!update || !n) return kInvalidArg;
     if (n->empty() || (!data && size > 0)) return kInvalidArg;
     if (size > kMaxUpdate) return kUpdateTooBig;
-    update->changes.emplace_back(*n, size == 0 ? std::vector<uint8_t>() : std::vector<uint8_t>(data, data + size));
+    update->changes.emplace_back(*n, size == 0 ? std::make_shared<const std::vector<uint8_t>>()
+                                               : std::make_shared<const std::vector<uint8_t>>(data, data + size));
     return kOk;
 }
 
 HRESULT WINAPI delete_blob(const Object*, Update* update, const char* name) {
     const auto n = text(name);
     if (!update || !n || n->empty()) return kInvalidArg;
-    update->changes.emplace_back(*n, std::nullopt);
+    update->changes.emplace_back(*n, nullptr);
     return kOk;
 }
 
+// `submit`, and a line of what it took.
+HRESULT written(const Update& u, std::chrono::steady_clock::time_point handed) {
+    using Ms = std::chrono::duration<double, std::milli>;
+    const auto from = std::chrono::steady_clock::now();
+    HRESULT hr = kNoAccess;
+    try {
+        hr = submit(u);
+    } catch (const IoError& e) {
+        hr = io_error(u.dir, e);
+    } catch (const std::exception& e) {
+        hr = io_error(u.dir, IoError::other(e.what()));
+    }
+    const auto to = std::chrono::steady_clock::now();
+    size_t bytes = 0;
+    for (const auto& [name, data] : u.changes)
+        if (data) bytes += data->size();
+    log(hr == kOk ? Level::Info : Level::Warn, kTarget,
+        std::string(hr == kOk ? "saves: a save is on disk" : "saves: a save was not written") + " container=" + as_quoted(u.name) +
+            " blobs=" + std::to_string(u.changes.size()) + " bytes=" + std::to_string(bytes) + " ms=" +
+            fixed(Ms(to - from).count(), 1) + " waited_ms=" + fixed(Ms(from - handed).count(), 1) +
+            (hr == kOk ? "" : " error=" + hex(uint32_t(hr))));
+    return hr;
+}
+
+// The update is the title's to close as soon as this returns: a copy of it
+// goes to the save thread.
 HRESULT WINAPI submit_async(const Object*, const Update* update, void* block) {
-    return xasync::finished(block, &kSubmit, update ? submit(*update) : kInvalidArg);
+    if (!update) return xasync::finished(block, &kSubmit, kInvalidArg);
+    const auto handed = std::chrono::steady_clock::now();
+    return xasync::pending_on(
+        block, &kSubmit, [u = *update, handed] { return xasync::Outcome{written(u, handed), {}}; },
+        [](void* context, void(__stdcall* run)(void*, bool)) { writer().hand(context, run); });
 }
 HRESULT WINAPI submit_result(const Object*, void* block) { return xasync::get_result(block, &kSubmit, 0, nullptr, nullptr); }
 
@@ -1196,6 +1372,12 @@ static_assert(sizeof kMethods / sizeof *kMethods == 30);
 const Object kObject{kMethods, "game save"};
 
 }  // namespace
+
+bool saves_written(uint32_t ms) {
+    if (writer().settled(ms)) return true;
+    log(Level::Warn, kTarget, "saves: the game ends with a save not on disk after " + std::to_string(ms) + " ms");
+    return false;
+}
 
 std::vector<vicious_hle_interface> xgamesave_interfaces() {
     return {{kProvider, kProvider, &kObject}, {kProvider, kIid2026, &kObject}};
@@ -1253,6 +1435,35 @@ std::string round(const fs::path& dir, const std::vector<Commit>& commits) {
     } catch (const IoError&) {
         return "current-error";
     }
+}
+// `count` updates of one container through the title's calls, each closed as
+// soon as it is handed in: every one writes the blob "a" and one of its own.
+// What is read back at once, how many blobs there are, and how many of the
+// calls came to a good end.
+std::string handed_in(const fs::path& root, uint32_t count) {
+    const Container c{"slot", container_dir(root, "slot")};
+    std::vector<xasync::AsyncBlock> blocks(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        Update* u = nullptr;
+        if (create_update(nullptr, &c, "Slot", &u) != kOk) return "no update";
+        const std::string value = std::to_string(i);
+        const auto* bytes = reinterpret_cast<const uint8_t*>(value.data());
+        write_blob(nullptr, u, "a", bytes, value.size());
+        write_blob(nullptr, u, ("own" + value).c_str(), bytes, value.size());
+        submit_async(nullptr, u, &blocks[i]);
+        close_update(nullptr, u);
+    }
+    Read a;
+    if (read(c, std::vector<std::string>{"a"}, a) != kOk) return "no blob";
+    std::string out = "a=" + std::string(a[0].second.begin(), a[0].second.end());
+    uint32_t blobs = 0;
+    enumerate_blobs(nullptr, &c, nullptr, &blobs, [](const BlobInfo*, void* n) {
+        ++*static_cast<uint32_t*>(n);
+        return true;
+    });
+    uint32_t good = 0;
+    for (auto& b : blocks) good += xasync::get_status(&b, true) == kOk ? 1 : 0;
+    return out + " blobs=" + std::to_string(blobs) + " good=" + std::to_string(good);
 }
 }  // namespace save_test
 

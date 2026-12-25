@@ -1,6 +1,7 @@
 // The title's life cycle. A console title is never told it is closing:
-// quitting it or launching a new game first suspends it (its suspend
-// routines run, and it has a second to save) and then ends the process.
+// quitting it or launching a new game first constrains it (another screen is
+// in front), then suspends it (its suspend routines run, and it has a second
+// to save) and then ends the process.
 // Closing the title's window does the same here; a new launch then starts
 // vicious again, which waits for this process to be gone.
 #include "hle/lifecycle.h"
@@ -27,11 +28,13 @@
 #include "hle/registry.h"
 #include "bridge/gpuhost.h"
 #include "bridge/gpupipeline.h"
+#include "hle/storage.h"
 #include "hle/threadname.h"
 
 namespace vicious::hle {
 
-// Set in a relaunched process to the process it waits for.
+// Set in the environment of a relaunched vicious: an inherited handle of the
+// process it replaces.
 constexpr const wchar_t* kRelaunchedFrom = L"VICIOUS_RELAUNCHED_FROM";
 namespace {
 
@@ -47,41 +50,56 @@ std::vector<Registered>& routines() {
     static std::vector<Registered> r;
     return r;
 }
+// Those told that the title is constrained, or in front again.
+std::vector<Registered>& constrained_routines() {
+    static std::vector<Registered> r;
+    return r;
+}
 
 // How long the console lets suspend routines run before it ends the title.
 constexpr auto kSuspendDeadline = std::chrono::seconds(1);
+// The most the constrained routines get before that second begins. The
+// title's suspend routine waits until its constrained one is through.
+constexpr auto kConstrainedDeadline = std::chrono::seconds(2);
+// The most the end takes after both: the suspended title has stopped threads
+// of its own, and one of them may hold a lock the end asks for.
+constexpr auto kEndDeadline = std::chrono::seconds(15);
 constexpr DWORD kInvalidParameter = 87;
 
-DWORD WINAPI register_app_state_change_notification(Routine routine, void* context, uintptr_t* registration) {
+DWORD register_in(std::vector<Registered>& list, Routine routine, void* context, uintptr_t* registration) {
     if (!routine || !registration) return kInvalidParameter;
     static std::atomic<uintptr_t> next{1};
     const uintptr_t id = next.fetch_add(1, std::memory_order_relaxed);
     {
         std::lock_guard lock(g_routines_lock);
-        routines().push_back({id, routine, context});
+        list.push_back({id, routine, context});
     }
     *registration = id;
     return 0;
 }
 
-void WINAPI unregister_app_state_change_notification(uintptr_t registration) {
+void unregister_in(std::vector<Registered>& list, uintptr_t registration) {
     std::lock_guard lock(g_routines_lock);
-    std::erase_if(routines(), [&](const Registered& r) { return r.id == registration; });
+    std::erase_if(list, [&](const Registered& r) { return r.id == registration; });
 }
 
-// The window procedure a title window had before ours.
-constexpr const wchar_t* kTitleProc = L"vicious.wndproc";
-
-// Kept here by window (VICIOUS_WNDPROC_PROPS=1: as a window property, as
-// before): a property takes an atom of the session's global table, and with
-// that table full SetPropW fails and the title's procedure is lost.
-bool procs_as_props() {
-    static const bool props = [] {
-        char v[4] = {};
-        return GetEnvironmentVariableA("VICIOUS_WNDPROC_PROPS", v, sizeof v) > 0 && v[0] == '1';
-    }();
-    return props;
+DWORD WINAPI register_app_state_change_notification(Routine routine, void* context, uintptr_t* registration) {
+    return register_in(routines(), routine, context, registration);
 }
+
+void WINAPI unregister_app_state_change_notification(uintptr_t registration) { unregister_in(routines(), registration); }
+
+DWORD WINAPI register_app_constrained_change_notification(Routine routine, void* context, uintptr_t* registration) {
+    return register_in(constrained_routines(), routine, context, registration);
+}
+
+void WINAPI unregister_app_constrained_change_notification(uintptr_t registration) {
+    unregister_in(constrained_routines(), registration);
+}
+
+// The window procedure each title window had before ours. (Not a window
+// property: that takes an atom of the session's global table, and with the
+// table full SetPropW fails and the title's procedure is lost.)
 std::shared_mutex g_procs_lock;
 std::unordered_map<HWND, WNDPROC>& procs() {
     static auto* p = new std::unordered_map<HWND, WNDPROC>();
@@ -203,11 +221,23 @@ void fit(HWND parent, int& x, int& y, int& width, int& height) {
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
-    // A user close (close button, Alt+F4, window or taskbar menu); a console
-    // title never sees one, nor a WM_CLOSE from it.
-    if (message == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_CLOSE) {
+    // A user close (close button, Alt+F4, window or taskbar menu), or another
+    // program asking for one (WM_CLOSE: the task manager, a console's
+    // taskkill); a console title never sees either, and would lose its window
+    // while it runs.
+    if ((message == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_CLOSE) ||
+        (message == WM_CLOSE && hwnd == g_title_window.load())) {
         keep_monitor(hwnd);
         end_title("window closed", [] {});
+        return 0;
+    }
+    // Windows shuts down, restarts or signs the user out: the title is
+    // suspended as at any end, so it saves. Windows waits while the reason
+    // stands, and goes on by itself once this process is gone.
+    if (hwnd == g_title_window.load() && (message == WM_QUERYENDSESSION || (message == WM_ENDSESSION && wparam))) {
+        ShutdownBlockReasonCreate(hwnd, L"The game is saving and closing.");
+        keep_monitor(hwnd);
+        end_title("Windows is ending the session", [] {});
         return 0;
     }
     // Dragged (or sized) somewhere: its monitor kept at once.
@@ -227,10 +257,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     intptr_t handled = 0;
     if (vicious_gpu_hostdev_window_input(hwnd, message, wparam, lparam, &handled) != 0) return handled;
     WNDPROC title = nullptr;
-    if (procs_as_props()) {
-        title = reinterpret_cast<WNDPROC>(GetPropW(hwnd, kTitleProc));
-        if (message == WM_NCDESTROY) RemovePropW(hwnd, kTitleProc);
-    } else if (message == WM_NCDESTROY) {
+    if (message == WM_NCDESTROY) {
         std::unique_lock lock(g_procs_lock);
         if (const auto it = procs().find(hwnd); it != procs().end()) {
             title = it->second;
@@ -264,9 +291,7 @@ void hook(HWND hwnd) {
     const LONG_PTR title = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
     // Hooked already: ours would be stored as the title's and call itself.
     if (title == reinterpret_cast<LONG_PTR>(window_proc)) return;
-    if (procs_as_props()) {
-        SetPropW(hwnd, kTitleProc, reinterpret_cast<HANDLE>(title));
-    } else {
+    {
         std::unique_lock lock(g_procs_lock);
         procs()[hwnd] = reinterpret_cast<WNDPROC>(title);
     }
@@ -274,15 +299,15 @@ void hook(HWND hwnd) {
     our_icon(hwnd);
 }
 
-// The awareness the program set at its start (VICIOUS_DPI_AWARE,
-// cpp/app/main.cpp), as the title's window has it: a window that is not
-// per-monitor aware is stretched by Windows display scaling, a blurry picture.
+// The awareness the program set at its start (cpp/app/main.cpp), as the title's
+// window has it: a window that is not per-monitor aware is stretched by Windows
+// display scaling, a blurry picture.
 void log_dpi(HWND hwnd) {
     const bool aware =
         GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd)) == DPI_AWARENESS_PER_MONITOR_AWARE;
     log(Level::Info, "lifecycle",
         std::string("window: per-monitor DPI aware=") + (aware ? "true" : "false") + " at " +
-            std::to_string(GetDpiForWindow(hwnd)) + " dpi (VICIOUS_DPI_AWARE=0 leaves Windows' scaling)");
+            std::to_string(GetDpiForWindow(hwnd)) + " dpi");
 }
 
 HWND WINAPI create_window_ex_w(DWORD ex_style, const wchar_t* cls, const wchar_t* name, DWORD style, int x, int y,
@@ -312,6 +337,17 @@ HWND WINAPI create_window_ex_a(DWORD ex_style, const char* cls, const char* name
 // The exit code the process ends with (a restart's, else 0).
 std::atomic<uint32_t> g_exit_code{0};
 
+// What a run leaves the next one: the monitor its window was on, the host
+// pipelines compiled and the list of those the title made. Done once,
+// whichever way the title ends first; a second one waits for it.
+void keep_for_next_run() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        keep_monitor(g_title_window.load());
+        vicious_gpu_pipeline_save_pipeline_cache();
+    });
+}
+
 // VICIOUS_RESTART_CODE as a whole number from 1 to 255, none when unset or
 // anything else.
 std::optional<uint32_t> restart_code() {
@@ -323,20 +359,21 @@ std::optional<uint32_t> restart_code() {
     return n;
 }
 
+// The most the process's end waits for saves the title handed in.
+constexpr uint32_t kSavesMs = 10'000;
+
 void end() {
-    // The window's monitor, for the next run (fix-17).
-    keep_monitor(g_title_window.load());
+    saves_written(kSavesMs);
+    // (The driver's compiler stands in no shader when the process goes.)
+    constexpr uint32_t PIPELINES_MS = 3'000;
+    vicious_gpu_pipeline_end(PIPELINES_MS);
     // The end-of-run summary lines (TerminateProcess runs no exit functions).
     vicious_hle_exit_summary();
-    // Compiled host pipelines kept for the next run.
-    vicious_gpu_pipeline_save_pipeline_cache();
+    keep_for_next_run();
+    core::log_flush();
     // Ends this process, as the console ends a suspended title.
     TerminateProcess(GetCurrentProcess(), g_exit_code.load(std::memory_order_relaxed));
 }
-
-// Set in the environment of a relaunched vicious: an inherited handle of
-// the process it replaces.
-
 
 // One argument as the Windows C runtime reads it back: quoted when it has
 // a space or a tab or is empty, backslashes before a quote doubled.
@@ -368,63 +405,142 @@ std::string debug_list(const std::vector<std::wstring>& args) {
     return out + "]";
 }
 
-std::string os_error(DWORD code) {
-    wchar_t* text = nullptr;
-    const DWORD n = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
-                                       FORMAT_MESSAGE_IGNORE_INSERTS,
-                                   nullptr, code, 0, reinterpret_cast<wchar_t*>(&text), 0, nullptr);
-    std::wstring message = n && text ? std::wstring(text, n) : L"";
-    if (text) LocalFree(text);
-    while (!message.empty() && (message.back() == L'\n' || message.back() == L'\r' || message.back() == L' '))
-        message.pop_back();
-    return utf8(message) + " (os error " + std::to_string(code) + ")";
+// The ending under way (end_title): what is left to do before the process
+// ends, done by whoever comes first (the suspend routines' end, the deadline,
+// the title ending itself). The others wait for it, so the process never
+// ends halfway through.
+struct Ending {
+    std::mutex lock;
+    std::function<void()> then;
+    // Set once the constrained routines have returned.
+    std::atomic<bool> constrained{false};
+};
+std::mutex g_ending_lock;
+std::shared_ptr<Ending> g_ending;
+
+void finish(Ending& ending, const char* how) {
+    std::lock_guard lock(ending.lock);
+    log(Level::Info, "lifecycle", std::string("title: ending (") + how + ")");
+    if (ending.then) {
+        auto run = std::move(ending.then);
+        ending.then = nullptr;
+        run();
+    }
+    end();
+}
+
+// The most the title's own end waits for what is kept for the next run.
+constexpr DWORD kKeepMs = 3000;
+
+// Runs `work` on a thread of its own and waits kKeepMs for it at most: the
+// title may hold a lock of ours where it ends itself.
+bool in_time(std::function<void()> work) {
+    HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!done) return false;
+    try {
+        std::thread([done, work = std::move(work)] {
+            work();
+            SetEvent(done);
+        }).detach();
+    } catch (...) {
+        return false;
+    }
+    return WaitForSingleObject(done, kKeepMs) == WAIT_OBJECT_0;
 }
 
 }  // namespace
+
+void title_exits(bool well) {
+    saves_written(kSavesMs);
+    if (env_trimmed("VICIOUS_EXIT_KEEP") == "0") return;
+    std::shared_ptr<Ending> ending;
+    {
+        std::lock_guard lock(g_ending_lock);
+        ending = g_ending;
+    }
+    // Being closed, the title ends itself from its suspend routines: that is
+    // the ending they were to reach.
+    if (ending) {
+        in_time([ending] { finish(*ending, "suspended, the title ended itself"); });
+        log(Level::Warn, "lifecycle", "title: its ending was not over in time, it ends by itself (VICIOUS_EXIT_KEEP)");
+        core::log_flush();
+        return;
+    }
+    if (!well) return;
+    const bool kept = in_time(keep_for_next_run);
+    log(kept ? Level::Info : Level::Warn, "lifecycle",
+        kept ? "title: its window's monitor and the pipelines it made are kept for the next run (VICIOUS_EXIT_KEEP)"
+             : "title: what the next run would use was not written in time (VICIOUS_EXIT_KEEP)");
+    core::log_flush();
+}
 
 // Suspends the title as the console does when it ends it, runs `then`
 // (once), then ends the process. Returns at once; later calls do nothing.
 void end_title(const char* why, std::function<void()> then) {
     static std::atomic<bool> ending{false};
     if (ending.exchange(true)) return;
-    std::vector<Registered> suspend;
+    std::vector<Registered> suspend, constrain;
     {
         std::lock_guard lock(g_routines_lock);
         suspend = routines();
+        constrain = constrained_routines();
     }
     log(Level::Info, "lifecycle",
-        std::string("title: suspending (") + why + ") routines=" + std::to_string(suspend.size()));
-    // Whoever comes first (the routines or the deadline) runs `then`; the
-    // other waits for it, so the process never ends halfway through.
-    struct Shared {
-        std::mutex lock;
-        std::function<void()> then;
-    };
-    auto shared = std::make_shared<Shared>();
+        std::string("title: suspending (") + why + ") routines=" + std::to_string(suspend.size()) +
+            " constrained_routines=" + std::to_string(constrain.size()));
+    auto shared = std::make_shared<Ending>();
     shared->then = std::move(then);
-    auto finish = [shared](const char* how) {
-        std::lock_guard lock(shared->lock);
-        log(Level::Info, "lifecycle", std::string("title: ending (") + how + ")");
-        if (shared->then) {
-            auto run = std::move(shared->then);
-            shared->then = nullptr;
-            run();
-        }
-        end();
-    };
+    {
+        std::lock_guard lock(g_ending_lock);
+        g_ending = shared;
+    }
     // Not on the calling thread: titles hand the suspend to their window
     // thread and wait for it inside the routine.
-    std::thread([finish, suspend] {
+    std::thread([shared, suspend, constrain] {
         constexpr std::string_view name = "vicious: title suspend routines";
         vicious::hle::thread_name(name.data(), name.size());
         placement::title_thread();
+        const auto began = std::chrono::steady_clock::now();
+        auto ms = [&] {
+            return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
+        };
+        for (const auto& r : constrain) r.routine(1, r.context);
+        const std::string constrained_ms = ms();
+        // With every thread of the title still running: what is kept for the
+        // next run asks for locks they hold now and then.
+        keep_for_next_run();
+        shared->constrained.store(true, std::memory_order_release);
         for (const auto& r : suspend) r.routine(1, r.context);
-        finish("suspended");
+        log(Level::Info, "lifecycle", "title: suspended ms=" + ms() + " constrained_ms=" + constrained_ms);
+        finish(*shared, "suspended");
     }).detach();
-    std::thread([finish] {
+    std::thread([shared] {
+        const auto latest = std::chrono::steady_clock::now() + kConstrainedDeadline;
+        while (!shared->constrained.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < latest)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         std::this_thread::sleep_for(kSuspendDeadline);
-        finish("did not finish suspending in time");
+        finish(*shared, "did not finish suspending in time");
     }).detach();
+    std::thread([] {
+        std::this_thread::sleep_for(kConstrainedDeadline + kSuspendDeadline + kEndDeadline);
+        TerminateProcess(GetCurrentProcess(), g_exit_code.load(std::memory_order_relaxed));
+    }).detach();
+}
+
+void close_if_frozen() {
+    // (the low bit: pressed since the last ask)
+    const bool f4 = GetAsyncKeyState(VK_F4) != 0;
+    const bool alt = GetAsyncKeyState(VK_MENU) != 0;
+    const HWND window = g_title_window.load();
+    if (!f4 || !alt || !window || !IsHungAppWindow(window)) return;
+    // (Windows lays a stand-in of its own over a window that does not answer.)
+    DWORD in_front = 0;
+    wchar_t kind[16]{};
+    const HWND front = GetForegroundWindow();
+    GetWindowThreadProcessId(front, &in_front);
+    GetClassNameW(front, kind, int(std::size(kind)));
+    if (in_front != GetCurrentProcessId() && std::wcscmp(kind, L"Ghost") != 0) return;
+    end_title("closed while it did not answer", [] {});
 }
 
 bool restart_offered() { return restart_code().has_value(); }
@@ -480,7 +596,7 @@ void relaunch(const std::vector<std::wstring>& args) {
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
     } else {
-        log(Level::Warn, "lifecycle", "relaunch: failed, the title just ends e=" + os_error(failure));
+        log(Level::Warn, "lifecycle", "relaunch: failed, the title just ends e=" + os_error_text(failure));
     }
 }
 
@@ -491,6 +607,8 @@ const Module& lifecycle_module() {
         {
             exported("RegisterAppStateChangeNotification", register_app_state_change_notification),
             exported("UnregisterAppStateChangeNotification", unregister_app_state_change_notification),
+            exported("RegisterAppConstrainedChangeNotification", register_app_constrained_change_notification),
+            exported("UnregisterAppConstrainedChangeNotification", unregister_app_constrained_change_notification),
             exported("CreateWindowExW", create_window_ex_w),
             exported("CreateWindowExA", create_window_ex_a),
         },

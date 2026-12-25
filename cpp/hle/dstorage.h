@@ -117,7 +117,7 @@ public:
     Wanted(const Key& key, const FileId* file) : key_(key), file_(file) {}
     // The stored result, checked, if there is one.
     std::optional<Stored> get() const;
-    // VICIOUS_DSTORAGE_HIT_DIRECT: the stored result read straight into
+    // The stored result read straight into
     // `out` (room for `room` bytes) and checked there: its length, or none
     // (not stored, longer than `room`, or bad; part of `out` may be written).
     std::optional<size_t> get_into(uint8_t* out, size_t room) const;
@@ -146,7 +146,7 @@ Key key_of(const FileId& file, const Request& request);
 std::string lower_path(const std::string& path);
 // FNV-1a, 64 bits.
 uint64_t fnv(const uint8_t* bytes, size_t len);
-// The store's identity: its format and the decoder's source and tables.
+// The store's identity: a name for its format and what the decoder gives.
 std::array<uint8_t, 32> identity();
 
 // The store's line of the diagnostics report.
@@ -160,20 +160,13 @@ void report();
 struct Builtin {
     const uint8_t* tables;
     size_t tables_len;
-    const uint8_t* source;
-    size_t source_len;
 };
 Builtin bcpack_builtin();
 int bc7_fix();
 bool bc7_fix_counts();
 
-// The order the workers start the reads of one priority class
-// (VICIOUS_DSTORAGE_ORDER, read once): true for the oldest batch first and its
-// costliest reads first (the default); false (fair) for the queue that has
-// started the fewest bytes first.
-bool oldest_first();
-// What a read is thought to cost a worker, in nanoseconds, for the order of a
-// batch's reads.
+// What a read is thought to cost a worker, in nanoseconds: a batch's
+// costliest reads start first.
 uint64_t read_cost(const Request& request);
 
 // xcrdapi.dll: DStorageGetFactory.

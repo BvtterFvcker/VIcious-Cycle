@@ -25,8 +25,10 @@ constexpr Word MEMORY_SAVER[] = {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}
 constexpr Word KEY_ICONS[] = {{"off", "Xbox"}, {"on", "Keyboard"}, {"playstation", "PlayStation"}};
 constexpr Word ANISOTROPY[] = {{"auto", "Default (console)"}, {"2x", "2x"}, {"4x", "4x"}, {"8x", "8x"}, {"16x", "16x"}};
 constexpr Word SHARPENER[] = {{"nis", "NVIDIA Image Scaling"}, {"cas", "AMD FidelityFX CAS"}};
+constexpr Word LOOKS[] = {{"off", "Off"}, {"vivid", "Vivid"}, {"warm", "Warm"}, {"cool", "Cool"}, {"film", "Film"},
+                          {"black and white", "Black and white"}};
 constexpr Word TEXTURE_DETAIL[] = {{"full", "Full"}, {"1 level down", "-1 step"}, {"2 levels down", "-2 steps"}};
-constexpr Word FRAME_RATE[] = {{"30", "30 fps"}, {"40", "40 fps"}, {"60", "60 fps"}};
+constexpr Word FRAME_RATE[] = {{"30", "30 fps"}, {"60", "60 fps"}};
 constexpr Word SCALING[] = {{"1/1", "100%"},  {"1/2", "50%"},   {"2/3", "67%"},   {"3/4", "75%"},
                             {"4/5", "80%"},   {"5/6", "83%"},   {"7/8", "88%"},   {"9/10", "90%"},
                             {"11/12", "92%"}, {"14/15", "93%"}, {"29/30", "97%"}};
@@ -125,6 +127,10 @@ constexpr Entry ENTRIES[] = {
     {.key = "hdr", .page = Display, .label = "HDR",
      .about = "Sends an HDR picture to your screen, with brighter highlights and deeper blacks. Needs an HDR screen "
               "with HDR on in Windows. Applies at the next start.",
+     .words = OFF_ON, .checked = false},
+    {.key = "hdr_windows", .page = Display, .label = "Turn on Windows HDR",
+     .about = "Turns HDR on in Windows for your main screen when the game starts, and off again when it ends. Only "
+              "does something with HDR on. Applies at the next start.",
      .words = OFF_ON, .checked = false},
     {.key = "hdr_peak", .page = Display, .label = "HDR peak brightness",
      .about = "How bright the brightest highlights get in HDR. Auto reads it from your screen. Applies at the next "
@@ -262,13 +268,19 @@ constexpr Entry ENTRIES[] = {
     {.key = "lens_flare", .page = Effects, .label = "Lens flare",
      .about = "Rings and streaks from the sun and bright lights.",
      .words = OFF_ON, .checked = false},
+    {.key = "chromatic_aberration", .page = Effects, .label = "Chromatic aberration",
+     .about = "Colour fringes at the picture's edges, as a camera lens makes.",
+     .words = OFF_ON, .checked = false},
+    {.key = "colour_look", .page = Effects, .label = "Colour look",
+     .about = "A colour filter over the finished picture. Off is the game's own picture; not on an HDR screen.",
+     .words = LOOKS, .checked = false},
     {.key = "lens_flares_screen_res_div_exponent", .page = Effects, .label = "Lens flare quality",
      .about = "How sharp lens flares are. Each step halves their size before they are drawn.", .words = FLARES, .impact = Low, .checked = false},
 
     // ---- Performance ----
     {.key = "perf_panel", .page = Performance, .extra = PerfPanel, .label = "Performance overlay",
      .about = "The stats panel in the top left corner. Shows the frame rate alone, with graphics card or processor "
-              "graphs, or everything. F1 shows and hides it in game."},
+              "graphs, or everything. Position shows where the camera is, for a picture of a bug. F1 shows and hides it in game."},
     {.key = "memory_saver", .page = Performance, .label = "Memory saver",
      .about = "Gives RAM the game isn't using back to Windows sooner. Auto: on with 32 GB of RAM or less.",
      .words = MEMORY_SAVER, .heading = "Memory"},

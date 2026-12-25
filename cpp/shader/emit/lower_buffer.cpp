@@ -3,7 +3,7 @@
 // through a buffer descriptor (see lower.h).
 #include <string>
 
-#include "shader/emit/env.h"
+#include "shader/emit/notes.h"
 #include "shader/emit/lower.h"
 
 namespace vicious::shader::emit {
@@ -42,8 +42,8 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
     else if (name == "buffer_load_ushort" || name == "buffer_store_short") narrow = std::pair{16u, false};
     else if (name == "buffer_load_sshort") narrow = std::pair{16u, true};
     const bool d16 = ir::starts(name, "buffer_") && ir::has(name, "_format_d16_");
-    // VICIOUS_TBUFFER_D16: a typed-format load's 16-bit form (below).
-    const bool typed_d16 = tbuffer_d16_on() && ir::starts(name, "tbuffer_") && ir::has(name, "_format_d16_");
+    // A typed-format load's 16-bit form (below).
+    const bool typed_d16 = ir::starts(name, "tbuffer_") && ir::has(name, "_format_d16_");
     std::string plain(name);
     for (size_t at = plain.find("_format_d16_"); at != std::string::npos; at = plain.find("_format_d16_", at))
         plain.replace(at, 12, "_format_");
@@ -125,7 +125,28 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
         const uint8_t reg = f.data.a;
         const auto placed = table_constants(src);
         if (placed) note_constants(src, std::nullopt);
-        const V h = placed ? placed->first : handle(site, src, false, {13, 0x10000});
+        const V h = placed ? placed->first : handle(src, false, {13, 0x10000});
+        if (narrow) {
+            // A byte or 16 bits: cut out of the dword, or the two, they lie in.
+            if (store) throw Refused{"a store to constants"};
+            notes().narrow_constants = true;
+            const auto [bits, is_signed] = *narrow;
+            auto dword = [&](V at) { return placed ? constants_dword(h, placed->second, at) : cbuffer_dword(h, at); };
+            const V k3 = s.m.i32(3);
+            const V within = s.m.bin(c, Bin::And, byte, k3);
+            V xv = s.m.bin(c, Bin::LShr, dword(byte), s.m.bin(c, Bin::Shl, within, k3));
+            if (bits == 16) {
+                const V next = dword(s.m.bin(c, Bin::Add, byte, k3));
+                const V high = s.m.bin(c, Bin::Shl, next, s.m.i32(8));
+                const V straddles = s.m.cmp(c, pred::EQ, within, k3);
+                xv = s.m.bin(c, Bin::Or, xv, s.m.select(c, straddles, high, s.m.i32(0)));
+            }
+            const V up = s.m.i32(32 - bits);
+            xv = s.m.bin(c, Bin::Shl, xv, up);
+            xv = s.m.bin(c, is_signed ? Bin::AShr : Bin::LShr, xv, up);
+            write(in, ir::V(reg), xv, g);
+            return;
+        }
         for (uint32_t k = 0; k < count; ++k) {
             const V four = s.m.i32(4 * k);
             const V a = s.m.bin(c, Bin::Add, byte, four);
@@ -147,7 +168,7 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
         const auto [bits, is_signed] = *narrow;
         if (index) throw Refused{"a byte or 16-bit buffer access by index"};
         const V byte = off;
-        const V h = handle(site, src, false, {11 | u, 0});
+        const V h = handle(src, false, {11 | u, 0});
         const V k3 = s.m.i32(3);
         const V within = s.m.bin(c, Bin::And, byte, k3);
         const V aligned = s.m.bin(c, Bin::Sub, byte, within);
@@ -214,7 +235,7 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
         const Operand& d = f.data;
         const auto vals_ = vgprs(in, d, op == UINT32_MAX ? 2 : 1);
         if (index) throw Refused{"a structured buffer of unknown stride"};
-        const V h = handle(site, src, false, {11 | u, 0});
+        const V h = handle(src, false, {11 | u, 0});
         const std::array<V, 3> coords{off, iu, iu};
         if (!is_vector(d)) throw Refused{"buffer atomic data"};
         const uint8_t reg = d.a;
@@ -274,7 +295,7 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
                 throw Refused{"a typed buffer store of some channels or at an offset"};
             if (scalar_uint) {
                 // (DXIL takes a full typed-store mask for a one-channel view too)
-                args.push_back(handle(site, src, false, {10 | u, 0x105}));
+                args.push_back(handle(src, false, {10 | u, 0x105}));
                 const V zero = s.m.i32(0);
                 args.push_back(index ? *index : zero);
                 args.push_back(iu);
@@ -283,14 +304,14 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
             } else if (half) {
                 half_views.insert(*half);
                 half_accesses += 1;
-                args.push_back(handle(site, src, false, {10 | u, 0x405}));
+                args.push_back(handle(src, false, {10 | u, 0x405}));
                 const V zero = s.m.i32(0);
                 args.push_back(index ? *index : zero);
                 args.push_back(iu);
                 args.insert(args.end(), vals_.begin(), vals_.end());
                 op = 69, nm = "bufferStore.i32";
             } else {
-                args.push_back(handle(site, src, false, {10 | u, 0x409}));
+                args.push_back(handle(src, false, {10 | u, 0x409}));
                 const V zero = s.m.i32(0);
                 args.push_back(index ? *index : zero);
                 args.push_back(iu);
@@ -299,7 +320,7 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
             }
         } else {
             if (index) throw Refused{"a structured buffer of unknown stride"};
-            args.push_back(handle(site, src, false, {11 | u, 0}));
+            args.push_back(handle(src, false, {11 | u, 0}));
             args.push_back(off);
             args.push_back(iu);
             args.insert(args.end(), vals_.begin(), vals_.end());
@@ -316,7 +337,7 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
     }
     if (f.has_format) {
         if (index) throw Refused{"a typed-format load by index"};
-        const V h = handle(site, src, false, {11 | u, 0});
+        const V h = handle(src, false, {11 | u, 0});
         if (!is_vector(f.data)) throw Refused{"a buffer result"};
         const uint8_t reg = f.data.a;
         const auto xs = format_load(h, off, f.format, count);
@@ -333,7 +354,7 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
                 for (uint32_t ch = std::min(2 * k + 2, count); ch-- > 2 * k;) {
                     if (ch >= xs.size()) throw Refused{"a channel"};
                     const V v = xs[ch];
-                    const V h16 = integer ? s.m.bin(c, Bin::And, v, low) : f16_bits(as_float(v), false, "tbuffer_d16", false);
+                    const V h16 = integer ? s.m.bin(c, Bin::And, v, low) : f16_short(as_float(v), false, false);
                     if (xv) {
                         const V hi = s.m.bin(c, Bin::Shl, *xv, k16);
                         xv = s.m.bin(c, Bin::Or, h16, hi);
@@ -359,19 +380,19 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
                 half_views.insert(*half);
                 half_accesses += 1;
             }
-            const V h = handle(site, src, false, {10 | u, scalar_uint ? 0x105u : 0x405u});
+            const V h = handle(src, false, {10 | u, scalar_uint ? 0x105u : 0x405u});
             const Ty i32t = s.t.i32;
             const Ty ret = s.m.named_struct("dx.types.ResRet.i32", {i32t, i32t, i32t, i32t, i32t});
             r = s.op(c, "bufferLoad.i32", Attr::ReadOnly, ret, 68, {h, idx, iu});
         } else {
-            const V h = handle(site, src, false, {10 | u, 0x409});
+            const V h = handle(src, false, {10 | u, 0x409});
             r = s.op(c, "bufferLoad.f32", Attr::ReadOnly, s.t.res_ret, 68, {h, idx, iu});
         }
     } else {
         const V mask = s.m.i8(uint8_t((1u << count) - 1));
         const V align = s.m.i32(4);
         if (index) throw Refused{"a structured buffer of unknown stride"};
-        const V h = handle(site, src, false, {11 | u, 0});
+        const V h = handle(src, false, {11 | u, 0});
         r = s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, s.t.res_ret, 139, {h, off, iu, mask, align});
     }
     if (!is_vector(f.data)) throw Refused{"a buffer result"};
@@ -387,7 +408,7 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
                     const V low = s.m.i32(0xffff);
                     h = s.m.bin(c, Bin::And, fv, low);
                 } else {
-                    h = f16_bits(fv, false, "buffer_d16", false);
+                    h = f16_short(fv, false, false);
                 }
                 if (xv) {
                     const V hi = s.m.bin(c, Bin::Shl, *xv, k16);

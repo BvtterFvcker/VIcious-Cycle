@@ -35,6 +35,7 @@
 #include <bit>
 #include <cstdlib>
 #include <cstring>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -181,7 +182,7 @@ void tiled(const vicious_tex_desc_t& d, uint32_t block_log2, vicious_tex_layout_
         // ComputeThinBlockDimension
         const uint32_t samples_log2 = uint32_t(std::countr_zero(d.samples));
         const uint32_t elements_log2 = block_log2 - element_log2 - samples_log2;
-        const bool wide = (samples_log2 & 1) == 0 || (block_log2 & 1) != 0;
+        const bool wide = (samples_log2 & 1) == 0;
         const uint32_t w = (elements_log2 + wide) / 2;
         block[0] = 1u << w;
         block[1] = 1u << (elements_log2 - w);
@@ -208,7 +209,6 @@ void tiled(const vicious_tex_desc_t& d, uint32_t block_log2, vicious_tex_layout_
             switch (block_log2 % 3) {
                 case 0: tail_max[1] >>= 1; break;
                 case 1: tail_max[0] >>= 1; break;
-                default: tail_max[2] >>= 1; break;
             }
         } else {
             tail_max[0] >>= 1;
@@ -263,13 +263,6 @@ void tiled(const vicious_tex_desc_t& d, uint32_t block_log2, vicious_tex_layout_
                 return v;
             };
             uint32_t x = bits(9), y = bits(8);
-            if (block_log2 & 1) {
-                std::swap(x, y);
-                if (element_log2 & 1) {
-                    y = (y << 1) | (x & 1);
-                    x >>= 1;
-                }
-            }
             vicious_tex_mip_t mm = mip_of(width(i), height(i), depth_of(i), pitch, rows,
                                           thick ? round_up(mip_depth(i), kBlock256_3d[element_log2][2]) : 1);
             mm.tail = 1;
@@ -323,12 +316,13 @@ void split(const vicious_tex_layout_t& l, uint32_t z, uint32_t& slice, uint32_t&
 // The part of an address that depends on the row (and depth in a thick block).
 uint64_t row(const vicious_tex_view_t& v, const vicious_tex_mip_t& m, uint32_t y, uint32_t z) {
     const vicious_tex_layout_t& l = *v.layout;
+    // (A tiled block's sides are powers of two.)
     const uint32_t bw = l.block[0], bh = l.block[1];
     const int log2 = std::countr_zero(l.alignment);
     // In the tail the pattern of the shifted position gives the mip's offset inside the tail block.
     y += m.tail ? m.tail_y : 0;
-    const uint64_t blocks = uint64_t(y / bh) * (m.pitch / bw);
-    return (blocks << log2) + (v.pattern[1][y % bh] | v.pattern[2][z]);
+    const uint64_t blocks = uint64_t(y >> std::countr_zero(bh)) * (m.pitch >> std::countr_zero(bw));
+    return (blocks << log2) + (v.pattern[1][y & (bh - 1)] | v.pattern[2][z]);
 }
 
 // The part of an address that depends on the column.
@@ -336,7 +330,7 @@ uint64_t column(const vicious_tex_view_t& v, const vicious_tex_mip_t& m, uint32_
     const vicious_tex_layout_t& l = *v.layout;
     const uint32_t bw = l.block[0];
     x += m.tail ? m.tail_x : 0;
-    return (uint64_t(x / bw) << std::countr_zero(l.alignment)) + v.pattern[0][x % bw];
+    return (uint64_t(x >> std::countr_zero(bw)) << std::countr_zero(l.alignment)) + v.pattern[0][x & (bw - 1)];
 }
 
 }  // namespace
@@ -468,6 +462,23 @@ void copy_runs(const uint8_t* src, uint8_t* dst, const Run* runs, size_t count, 
     }
 }
 
+// Four rows whose runs of 16 bytes lie one behind another in the tiled bytes,
+// as in the console's standard pattern: together one line of memory, which is
+// read once here and not once a row. (Two rows at a time, as the display
+// pattern would allow, measured slower than one.)
+void copy_four_rows(const uint8_t* src, uint8_t* dst, const Run* runs, size_t count, size_t tiled_row, size_t linear_row,
+                 size_t row_pitch, bool detile) {
+    for (size_t i = 0; i < count; ++i) {
+        const Run& r = runs[i];
+        const size_t t = tiled_row + r.tiled, l = linear_row + r.linear;
+        if (detile) {
+            for (size_t k = 0; k < 4; ++k) std::memcpy(dst + l + k * row_pitch, src + t + k * 16, 16);
+        } else {
+            for (size_t k = 0; k < 4; ++k) std::memcpy(dst + t + k * 16, src + l + k * row_pitch, 16);
+        }
+    }
+}
+
 }  // namespace
 
 // The threads one large detile runs on (1: the calling thread alone).
@@ -512,8 +523,11 @@ extern "C" int vicious_tex_walk(const vicious_tex_view_t* v, const uint8_t* src,
     const bool lin = l.desc.swizzle == 0;
     // The row and depth contribute one common base to every column, so the
     // same contiguous runs repeat on every row, including mip tails.
-    std::vector<Run> runs;
+    // (The list keeps its room for the thread's next texture.)
+    static thread_local std::vector<Run> kept_runs;
+    kept_runs.clear();
     if (!lin) {
+        std::vector<Run>& runs = kept_runs;
         size_t first_linear = 0, first_tiled = size_t(column(*v, m, 0));
         for (uint32_t x = 1; x < m.width; ++x) {
             const size_t offset = size_t(column(*v, m, x)), at = size_t(x) * n;
@@ -525,6 +539,7 @@ extern "C" int vicious_tex_walk(const vicious_tex_view_t* v, const uint8_t* src,
         }
         runs.push_back({first_tiled, first_linear, bytes - first_linear});
     }
+    const std::span<const Run> runs(kept_runs);
     // Every byte any copy touches lies inside both buffers (where it does
     // not, the answer is TooSmall).
     size_t tiled_reach = 0;
@@ -552,7 +567,9 @@ extern "C" int vicious_tex_walk(const vicious_tex_view_t* v, const uint8_t* src,
             const uint64_t tiled_row = base + row(*v, m, y, inner);
             if (tiled_row + tiled_reach > tiled_len) return false;
             const size_t t = size_t(tiled_row);
-            if (chunk == 8 && t % 8 == 0) {
+            if (chunk == 4 && t % 4 == 0) {
+                copy_runs<4>(src, dst, runs.data(), body, t, linear_row, detile != 0);
+            } else if (chunk == 8 && t % 8 == 0) {
                 copy_runs<8>(src, dst, runs.data(), body, t, linear_row, detile != 0);
             } else if (chunk == 16 && t % 16 == 0) {
                 copy_runs<16>(src, dst, runs.data(), body, t, linear_row, detile != 0);
@@ -562,6 +579,31 @@ extern "C" int vicious_tex_walk(const vicious_tex_view_t* v, const uint8_t* src,
                 copy_runs<0>(src, dst, runs.data(), body, t, linear_row, detile != 0);
             }
             copy_runs<0>(src, dst, runs.data() + body, 1, t, linear_row, detile != 0);
+        }
+        return true;
+    };
+    // Rows y0 to y1 of one depth slice, four together where they share lines
+    // of the tiled bytes.
+    auto copy_rows = [&](uint32_t z, uint32_t y0, uint32_t y1, uint64_t base, uint32_t inner) {
+        for (uint32_t y = y0; y < y1;) {
+            if (!lin && chunk == 16 && y % 4 == 0 && y1 - y >= 4) {
+                const uint64_t first_row = row(*v, m, y, inner);
+                uint32_t rows = 1;
+                while (rows < 4 && row(*v, m, y + rows, inner) == first_row + uint64_t(rows) * 16) ++rows;
+                if (rows == 4) {
+                    const uint64_t tiled_row = base + first_row;
+                    if (tiled_row + 3 * 16 + tiled_reach > tiled_len) return false;
+                    const size_t t = size_t(tiled_row);
+                    const size_t linear_row = size_t(z) * depth_pitch + size_t(y) * row_pitch;
+                    copy_four_rows(src, dst, runs.data(), body, t, linear_row, row_pitch, detile != 0);
+                    for (uint32_t k = 0; k < 4; ++k)
+                        copy_runs<0>(src, dst, runs.data() + body, 1, t + k * 16, linear_row + k * row_pitch, detile != 0);
+                    y += 4;
+                    continue;
+                }
+            }
+            if (!copy_row(z, y, base, inner)) return false;
+            ++y;
         }
         return true;
     };
@@ -587,8 +629,7 @@ extern "C" int vicious_tex_walk(const vicious_tex_view_t* v, const uint8_t* src,
                 uint32_t s, inner;
                 split(l, first + z, s, inner);
                 const uint64_t base = uint64_t(s) * l.slice_size + m.offset;
-                for (uint32_t y = y0; y < y1; ++y)
-                    if (!copy_row(z, y, base, inner)) return false;
+                if (!copy_rows(z, y0, y1, base, inner)) return false;
             }
             return true;
         };
@@ -616,8 +657,7 @@ extern "C" int vicious_tex_walk(const vicious_tex_view_t* v, const uint8_t* src,
         uint32_t s, inner;
         split(l, first + z, s, inner);
         const uint64_t base = uint64_t(s) * l.slice_size + m.offset;
-        for (uint32_t y = 0; y < m.height; ++y)
-            if (!copy_row(z, y, base, inner)) return VICIOUS_TEX_TOO_SMALL;
+        if (!copy_rows(z, 0, m.height, base, inner)) return VICIOUS_TEX_TOO_SMALL;
     }
     return VICIOUS_TEX_OK;
 }

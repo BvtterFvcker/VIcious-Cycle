@@ -15,7 +15,11 @@
 # last-run.ini as the window wrote them, Prepare's progress lines in logs\prepare-progress.txt for the
 # window's progress bar, an error written to logs\launcher-error.txt for the window to show.
 # -PrepareOnly: Prepare alone, no game.
-param([switch]$Window, [switch]$PrepareOnly)
+# -Harness <exe> <arguments>: started by bench.ps1: no menu, the picks of last-run.ini as for -Window,
+# everything a start has (switches, settings, Prepare), then the benchmark harness starts the game in
+# place of this script (--executable, --game and --title-settings added here), so a measured run has
+# what the launcher is set to, as Play does.
+param([switch]$Window, [switch]$PrepareOnly, [string[]]$Harness)
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $root = Split-Path -Parent $here
@@ -63,9 +67,12 @@ function Read-Choice($title, [string[]]$items, [int]$default, [switch]$OffLast) 
 }
 
 $art = Join-Path $here 'art.txt'
-if (Test-Path $art) { Get-Content $art | ForEach-Object { Write-Host $_ -ForegroundColor DarkMagenta } }
+# Neon purple by its own value (#B026FF): a colour by name is whatever the terminal's theme makes of it.
+$neon = if ($Host.UI.SupportsVirtualTerminal -and -not [Console]::IsOutputRedirected) { "$([char]27)[38;2;176;38;255m" } else { '' }
+$plain = if ($neon) { "$([char]27)[0m" } else { '' }
+if (Test-Path $art) { Get-Content $art | ForEach-Object { Write-Host "$neon$_$plain" } }
 Write-Host ''
-Write-Host '                              V I c i o u s   C y c l e' -ForegroundColor Magenta
+Write-Host "$neon                              V I c i o u s   C y c l e$plain"
 
 if (Get-Process -Name vicious, game_scarlett_master -ErrorAction SilentlyContinue) { throw 'the game is already running' }
 
@@ -74,7 +81,7 @@ if (Get-Process -Name vicious, game_scarlett_master -ErrorAction SilentlyContinu
 if (-not $builds) { throw "no build: build\<diag|release|tracy>\vicious.exe is missing (cmake --build --preset diag)" }
 # One key press, no Enter: 1 (or Enter) starts as the last run did, 2 asks for each.
 $pick = 1
-if ($Window) {
+if ($Window -or $Harness) {
     if (-not $lastOk) { throw 'the launcher''s picks (launch\last-run.ini) are missing or out of date: pick them again' }
     $pick = 0
 } elseif ($lastOk) {
@@ -136,7 +143,7 @@ if ($lastOk -and $pick -eq 0) {
     $rt = $rtList[(Read-Choice 'Ray tracing? (F3 can still change it in the game)' @("Full (console default)", 'Reduced (its ray-traced shadows off)', 'Off (every ray-traced switch off: faster, flatter lighting)') 1 -OffLast)]
     $cap = $capList[(Read-Choice 'Frame rate limit? (every frame shown at the same pace: pick one the game holds in busy places)' @('15 fps', '20 fps', '24 fps', '30 fps', '40 fps', '60 fps', 'Unlimited') 1 -OffLast)]
     $reflex = $reflexList[(Read-Choice 'NVIDIA Reflex? (less input lag; frame generation keeps it on)' @('On', 'Boost (also holds the card at its top clock: more heat, little gain when the processor is the limit)', 'Off (frame generation still turns it on)') 1 -OffLast)]
-    Set-Content -LiteralPath $lastFile -Encoding ascii -Value @("build = $build", "console = $console", "resolution = $size", "upscaler = $upscaler", "upscaler_mode = $upscalerMode", "depth_of_field = $dof", "ambient_occlusion = $ao", "video_memory = $vram", "read_ahead = $read", "ray_tracing = $rt", "frame_cap = $cap", "reflex = $reflex", "perf_panel = $panel", "crash_report = $crash", "skip_logo = $logo", "vsync = $vsync", "dlss_model = $model", "dlss5 = $lastDlss5", "fg_camera = $fgCam")
+    Set-Content -LiteralPath $lastFile -Encoding ascii -Value @("build = $build", "console = $console", "resolution = $size", "upscaler = $upscaler", "upscaler_mode = $upscalerMode", "depth_of_field = $dof", "ambient_occlusion = $ao", "video_memory = $vram", "read_ahead = $read", "ray_tracing = $rt", "frame_cap = $cap", "reflex = $reflex", "perf_panel = $panel", "panel_window = $lastPanelWindow", "crash_report = $crash", "skip_logo = $logo", "vsync = $vsync", "dlss_model = $model", "dlss5 = $lastDlss5", "fg_camera = $fgCam")
 }
 Write-Host ''
 Write-Host -ForegroundColor Magenta "Starting: $build, $console, $size, $(Get-UpscalerText $upscaler $upscalerMode), depth of field $dof, ambient occlusion $(if ($ao -eq 'rt') { 'ray-traced' } else { "the game's own" }), $(Get-VramText $vram), $(Get-ReadText $read), ray tracing $rt, $(Get-CapText $cap), $(Get-ReflexText $reflex)"
@@ -162,7 +169,7 @@ foreach ($item in 'D3D12', 'SDL3.dll', 'streamline', 'dlss') {
 
 # --- options.ini: `key = value` lines, `;` starts a comment ------------------------------------
 $ini = Join-Path $here 'options.ini'
-$opt = @{ stream_budget = 'default'; recording_threads = 'default'; keyboard = 'on'; ray_tracing = 'full'; graphics = 'default'; upscaler = 'default'; upscaler_mode = 'default' }
+$opt = @{ stream_budget = 'default'; recording_threads = 'default'; keyboard = 'on'; graphics = 'default' }
 if (Test-Path $ini) {
     foreach ($line in Get-Content $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -183,6 +190,21 @@ $opt['upscaler_mode'] = $upscalerMode
 
 # --- switches: only these, none taken over from the shell ---------------------------------------
 Get-ChildItem env:VICIOUS_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
+# The launcher's Experimental tab: only the switches set away from their default (extra-env.txt below wins).
+$experimental = Join-Path $here 'experimental.ini'
+if (Test-Path $experimental) { foreach ($ln in Get-Content $experimental) { if ($ln -match '^\s*(VICIOUS_\w+)\s*=\s*(.*?)\s*$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] } } }
+# Ultra's own fixes (the launcher's Advanced tab): on with the Ultra preset, off with the others; under
+# Advanced the player's changes, kept in launcher.ini beside the preset's.
+$ultraFixes = 'VICIOUS_REFL_DIRECT', 'VICIOUS_GI_TILE', 'VICIOUS_SPLIT_GI_ULTRA', 'VICIOUS_ALIAS_POOL_FULL'
+foreach ($k in $ultraFixes) { Set-Item -Path "env:$k" -Value $(if ($opt['graphics'] -eq 'ultra') { '1' } else { '0' }) }
+$kept = @{}
+$launcherIni = Join-Path $here 'launcher.ini'
+if (Test-Path -LiteralPath $launcherIni) { foreach ($ln in Get-Content -LiteralPath $launcherIni) { if ($ln -match '^\s*(\w+)\s*=\s*(.*?)\s*$') { $kept[$Matches[1]] = $Matches[2] } } }
+if ($kept['advanced'] -eq 'on') {
+    foreach ($pair in ("$($kept['advanced_values'])" -split ',')) {
+        if ($pair -match '^(VICIOUS_\w+)=([01])$' -and $Matches[1] -in $ultraFixes) { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
+    }
+}
 $extra = Join-Path $here 'extra-env.txt'
 if (Test-Path $extra) { foreach ($ln in Get-Content $extra) { if ($ln -match '^\s*(VICIOUS_\w+)\s*=\s*(.*?)\s*$') { Set-Item -Path "env:$($Matches[1])" -Value ([Environment]::ExpandEnvironmentVariables($Matches[2])) } } }
 # The game's own frame-rate target follows the frame rate limit: 30 under a limit of 30 or less, else 60.
@@ -197,12 +219,10 @@ if ($logo -ne 'off' -and -not $env:VICIOUS_SKIP_LOGO) { $env:VICIOUS_SKIP_LOGO =
 if ($vsync -eq 'on' -and -not $env:VICIOUS_VSYNC) { $env:VICIOUS_VSYNC = 'on' }
 # Frame generation without the camera's motion (cpp\gpu\present\dlssfg.cpp, VICIOUS_SLFG_STILL_CAMERA).
 if ($fgCam -eq 'off' -and -not $env:VICIOUS_SLFG_STILL_CAMERA) { $env:VICIOUS_SLFG_STILL_CAMERA = '1' }
-if (-not $env:VICIOUS_PERF_OVERLAY) { $env:VICIOUS_PERF_OVERLAY = @{ 'off' = '0'; 'fps' = 'fps'; 'gpu' = 'gpu'; 'cpu' = 'cpu'; 'full' = '1' }[$panel] }
+if (-not $env:VICIOUS_PERF_OVERLAY) { $env:VICIOUS_PERF_OVERLAY = @{ 'off' = '0'; 'fps' = 'fps'; 'gpu' = 'gpu'; 'cpu' = 'cpu'; 'full' = '1'; 'position' = 'place' }[$panel] }
+if (-not $env:VICIOUS_PERF_WINDOW) { $env:VICIOUS_PERF_WINDOW = $(if ($lastPanelWindow -eq 'on') { '1' } else { '0' }) }
 if ($opt['recording_threads'] -ne 'default') { $env:VICIOUS_SUBRENDER_WORKERS = $opt['recording_threads'] }
-# Intel Core Ultra freezes for seconds with the default 8 recording threads: 5 there, unless set.
-if ($opt['recording_threads'] -eq 'default' -and -not $env:VICIOUS_SUBRENDER_WORKERS -and
-    (Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name) -match 'Core\(TM\) Ultra') { $env:VICIOUS_SUBRENDER_WORKERS = '5' }
-# The keys: made where there are none; older default keys go onto the standard layout (picks.ps1).
+# The keys: made where there are none; an earlier version's own keys, unchanged, become the ones of now (picks.ps1).
 $bindFile = Join-Path $here 'bindings.ini'
 Update-BindFile $bindFile
 if ($opt['keyboard'] -eq 'on') { $env:VICIOUS_MNK_BINDINGS = $bindFile }
@@ -301,6 +321,11 @@ function Save-RunLog([string]$file, [datetime]$when, [string]$what) {
         $name = "$($when.ToString('yyyy-MM-dd HH-mm-ss')) $what".Trim() -replace '[\\/:*?"<>|]', ''
         Copy-Item -LiteralPath $file -Destination (Join-Path $runs "$name.log")
         Write-Host "kept: logs\runs\$name.log"
+        # The card times of that run beside it, when it wrote any.
+        $csv = Join-Path $root 'saves\card-times.csv'
+        if ((Test-Path -LiteralPath $csv) -and (Get-Item -LiteralPath $csv).LastWriteTime -ge $when) {
+            Copy-Item -LiteralPath $csv -Destination (Join-Path $runs "$name.csv")
+        }
     } catch { Write-Host "this run's log was not kept in logs\runs: $($_.Exception.Message)" }
 }
 # The diagnostics build saves the frame on screen and every target it drew into logs\capture when F7 is
@@ -318,10 +343,25 @@ if (-not $PrepareOnly) {
     # A run whose launcher was closed too never had its log masked: done here, before it moves.
     Hide-UserFolder @($log)
     if (Test-Path $log) { Save-RunLog $log (Get-Item -LiteralPath $log).LastWriteTime '' }
-    if (Test-Path $log) { Move-Item -LiteralPath $log -Destination (Join-Path $logs 'previous-run.log') -Force }
+    if (Test-Path $log) {
+        # A program reading the log (an editor, a viewer) can hold it a moment: tried for up to ten seconds.
+        for ($try = 1; ; $try++) {
+            try { Move-Item -LiteralPath $log -Destination (Join-Path $logs 'previous-run.log') -Force -ErrorAction Stop; break }
+            catch {
+                if ($try -ge 40) { throw }
+                if ($try -eq 1) { Write-Host 'logs\last-run.log is open in another program; waiting for it ...' }
+                Start-Sleep -Milliseconds 250
+            }
+        }
+    }
 }
 
 Set-Location $exeDir
+
+# The run before ended with the graphics card lost: this start is a safe one (picks.ps1), Prepare and game
+# alike, so that the list of pipelines Prepare writes is the game's. A benchmark run keeps the picks it measures.
+$safe = -not $Harness -and -not $PrepareOnly -and (Test-SafeStart)
+if ($safe) { Write-Host -ForegroundColor Yellow "the last run ended with the graphics card lost: safe settings for this start ($(Set-SafeSwitches $vram $experimental))" }
 
 # --- Prepare: everything compiled here, never in the game -----------------------------------------
 # A package's cache (cache-seed\ beside launch\) joins the cache once, before the first Prepare that has
@@ -363,9 +403,9 @@ $redirect = @{ RedirectStandardError = $prepLog }
 if ($Window) { $redirect.RedirectStandardOutput = Join-Path $logs 'prepare-progress.txt' }
 $p = Start-Process -FilePath $exe -ArgumentList @('prepare', '--pipeline-list', "`"$lists`"", '--game', "`"$($gameDir.TrimEnd('\'))`"") -NoNewWindow -PassThru @redirect
 $null = $p.Handle
-# Below normal priority, the driver's compile threads in it too: it takes every thread the launcher's
-# ride and other programs leave free, and none they want.
-try { $p.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
+# Above normal priority: the driver's compile threads in it run ahead of other programs, our compile
+# workers (one step below in the process, make.cpp) level with them.
+try { $p.PriorityClass = [Diagnostics.ProcessPriorityClass]::AboveNormal } catch { }
 $p.WaitForExit()
 $code = $p.ExitCode
 Hide-UserFolder @($prepLog, (Join-Path $logs 'prepare-progress.txt'))
@@ -376,6 +416,9 @@ if ($PrepareOnly) { exit 0 }
 $args_ = @('run', "`"$title`"", '--execute')
 if ($console -eq 'Series S') { $args_ += @('--console', 'series-s') }
 if ($opt['stream_budget'] -ne 'default') { $args_ += @('--stream-budget', $opt['stream_budget']) }
+# The same two as switches, so last-env below carries them to a run started without this script.
+$env:VICIOUS_CONSOLE = if ($console -eq 'Series S') { 'series-s' } else { 'series-x' }
+$env:VICIOUS_STREAM_BUDGET = if ($opt['stream_budget'] -ne 'default') { $opt['stream_budget'] } else { '' }
 $args_ += @('--', '-skipToIIS')
 Write-Host ''
 Write-Host "game: $(Hide-Home $title), as an Xbox $console, $size"
@@ -386,9 +429,24 @@ $restartCode = 75
 $env:VICIOUS_RESTART_CODE = "$restartCode"
 $started = Get-Date
 $preset = ''
-$launcherIni = Join-Path $PSScriptRoot 'launcher.ini'
 if (Test-Path -LiteralPath $launcherIni) {
     $preset = "$(Get-Content -LiteralPath $launcherIni | Where-Object { $_ -match '^\s*quality\s*=\s*(\S+)' } | ForEach-Object { $Matches[1] } | Select-Object -Last 1)"
+    # (the launcher's Advanced: the preset with the player's changes on top)
+    if (Get-Content -LiteralPath $launcherIni | Where-Object { $_ -match '^\s*advanced\s*=\s*on\b' }) { $preset = "$preset advanced" }
+}
+# This run's switches, for a run of this build started without this script (a benchmark harness starts
+# vicious.exe itself; main.cpp takes them then). Per PC, never packaged.
+$envLines = [string[]]@(Get-ChildItem Env: | Where-Object { $_.Name -like 'VICIOUS_*' } | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" })
+try { [IO.File]::WriteAllLines((Join-Path $here "last-env-$build.txt"), $envLines, (New-Object Text.UTF8Encoding $false)) } catch { }
+if ($Harness) {
+    # A benchmark run (bench.ps1): the harness starts this exe with the game itself, under every switch
+    # set above, with the settings file found above; the game's log goes to the harness's run folder.
+    $harnessArgs = @($Harness | Select-Object -Skip 1) + @('--executable', $exe, '--game', $title)
+    if ($mirrorFile) { $harnessArgs += @('--title-settings', $mirrorFile.DirectoryName) }
+    Write-Host ''
+    Write-Host 'bench: the harness starts the game'
+    & $Harness[0] @harnessArgs
+    exit $LASTEXITCODE
 }
 $p = Start-Process -FilePath $exe -ArgumentList $args_ -NoNewWindow -PassThru `
     -RedirectStandardOutput $log -RedirectStandardError "$log.err"
@@ -397,8 +455,12 @@ $p.WaitForExit()
 Get-Content "$log.err" | Add-Content $log
 Remove-Item -LiteralPath "$log.err"
 Hide-UserFolder @($log)
-Save-RunLog $log $started "$console $preset $build"
+Save-RunLog $log $started "$console $preset $build$(if ($safe) { ' safe' })"
 Write-Host "exit $($p.ExitCode)"
+# The mark of a lost card, for the next start; gone once a run ends without one.
+$loss = if ($p.ExitCode -ne 0) { Get-CardLoss $log } else { '' }
+if ($loss) { Set-Content -LiteralPath $hangFile -Encoding utf8 -Value @("$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", $loss) }
+else { Remove-Item -LiteralPath $hangFile -ErrorAction SilentlyContinue }
 if ($p.ExitCode -eq $restartCode) {
     # A restart from the game's menu: everything again from the picks as they are now (this run's log
     # becomes previous-run.log).

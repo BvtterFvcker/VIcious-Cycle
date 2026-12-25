@@ -1,6 +1,5 @@
-// The stall reports (stall.cpp, stallstacks.cpp, hoststall.cpp,
-// renderlocks.cpp): what they share among themselves. Nothing here is
-// called from outside the four; the other modules call the C exports of bridge/gpustall.h and hoststall.h.
+// The stall reports (stall.cpp, stallstacks.cpp, hoststall.cpp): what they
+// share among themselves. Nothing here is called from outside the three; the other modules call the C exports of bridge/gpustall.h and hoststall.h.
 #pragma once
 
 #include <atomic>
@@ -38,8 +37,6 @@ constexpr size_t DOINGS = 12;
 
 // Adds `f` to the end-of-run summaries (stall's list, in the order asked).
 void stall_on_exit(void (*f)());
-// Milliseconds on the stall report's clock (since its first read).
-uint64_t stall_now_ms();
 // What `thread`'s slot notes now (not nothing), and for how long.
 std::optional<std::string> stall_noted(uint32_t thread);
 // Every slot noting a wait now (not nothing, not idle), short.

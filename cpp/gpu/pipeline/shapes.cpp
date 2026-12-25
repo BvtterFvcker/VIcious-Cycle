@@ -25,25 +25,31 @@ void vicious_gpu_pipeline_render_phases_built(void) { make_render_phases_built()
 
 int32_t vicious_gpu_pipeline_warm_over(void) { return BULK_WARM_OVER.load(std::memory_order_relaxed) ? 1 : 0; }
 
-void vicious_gpu_pipeline_prepare(vicious_gpu_pipeline_progress progress, void* ctx, uint64_t out[2]) {
-    const auto [listed, made] = make_prepare([&](uint64_t done, uint64_t of) { progress(ctx, done, of); });
+static void counts_of(const Prepared& p, uint64_t out[4]) {
+    out[0] = p.listed;
+    out[1] = p.made;
+    out[2] = p.not_made;
+    out[3] = p.no_variant;
+}
+
+void vicious_gpu_pipeline_prepare(vicious_gpu_pipeline_progress progress, void* ctx, uint64_t out[4]) {
+    const Prepared p = make_prepare([&](uint64_t done, uint64_t of) { progress(ctx, done, of); });
     blobs_drain();
     blobs_end();
-    out[0] = listed;
-    out[1] = made;
+    counts_of(p, out);
 }
 
 void vicious_gpu_pipeline_fill_lists(const wchar_t* folder, const wchar_t* game) { created_fill(folder, game); }
 
-void vicious_gpu_pipeline_load_drawn(vicious_gpu_pipeline_progress progress, void* ctx, uint64_t out[2]) {
-    const auto [listed, made] = make_load_drawn([&](uint64_t done, uint64_t of) { progress(ctx, done, of); });
-    out[0] = listed;
-    out[1] = made;
+void vicious_gpu_pipeline_load_drawn(vicious_gpu_pipeline_progress progress, void* ctx, uint64_t out[4]) {
+    counts_of(make_load_drawn([&](uint64_t done, uint64_t of) { progress(ctx, done, of); }), out);
 }
 
 void vicious_gpu_pipeline_prepare_host(void) { blobs_prepare_host(); }
 
 int32_t vicious_gpu_pipeline_prepare_only(void) { return prepare_only() ? 1 : 0; }
+
+void vicious_gpu_pipeline_end(uint32_t most_ms) { make_end(most_ms); }
 
 void vicious_gpu_pipeline_save_pipeline_cache(void) {
     blobs_end();
@@ -52,13 +58,13 @@ void vicious_gpu_pipeline_save_pipeline_cache(void) {
 
 #ifdef VICIOUS_DIAGNOSTICS
 // The blobs' line, then the pixel stages with UAVs their console programs
-// do not have (VICIOUS_PS_UAV_CHECK), when there were any.
+// do not have, when there were any.
 void vicious_gpu_pipeline_blobs_report(void) {
     blobs_report();
     if (const uint64_t n = host_ps_uav_programs()) {
         logf(vicious::gpu::Level::Info, "vicious_gpu::pipeline::host",
              "pixel stage UAVs: programs whose translation binds root UAVs their console program does not have, "
-             "early depth off for each (VICIOUS_PS_UAV_CHECK) programs={}",
+             "early depth off for each programs={}",
              n);
     }
 }

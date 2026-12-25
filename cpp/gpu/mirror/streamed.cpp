@@ -31,21 +31,16 @@
 // to it (the pager, pieces).
 //
 // Where the GPU reads a chunk. A buffer placed in a chunk is read at its
-// piece's address (pieces), not in the chunk. The map names a chunk by its
-// address in the pager's CPU window (window A); the title's remaining
-// conversions move an address x with A <= x < A + size to x - A + B in the GPU
-// window (window B), reading xmem_pager_cpu_window_A (0x149E1DAC0),
-// xmem_pager_window_size (0x149E1DAC8) and xmem_pager_gpu_window_B
-// (0x149E1DAD0); the arena is published as both windows (the pager). The
-// registry holds ranges at the addresses the GPU is given (bound), for an
-// arena address that reaches the card with no piece; host copies are keyed by
-// the address bound.
+// piece's address (pieces), not in the chunk; anything else at the chunk's
+// own address: the arena is published as both of the pager's windows (the
+// pager), so the title's moves between them change nothing.
 //
 // Diagnostics builds count it in the frame lines (streamed_report);
 // VICIOUS_STREAMED_FINAL_CHECK=1 checks the title's statement (finals).
 #include "gpu/mirror/shadow.h"
 
 #include "bridge/gpumips.h"
+#include "bridge/gputexevents.h"
 
 namespace vicious::gpu::mirror {
 
@@ -58,69 +53,6 @@ constexpr auto RELAXED = std::memory_order_relaxed;
 constexpr uint8_t CLASS_STREAMED = 0;
 constexpr uint8_t ENDED_RELEASED = 1;
 constexpr uint8_t ENDED_RELEASED_IN_MAP = 2;
-
-// The address the GPU is given for title address at: moved from window A to
-// window B, as gctx_set_root_srv does; else itself.
-size_t bound(const vicious_gpu_streamed_windows& w, size_t at) {
-    return at >= w.cpu && at - w.cpu < w.size ? at - w.cpu + w.gpu : at;
-}
-
-// The windows last told (streamed_placed, streamed_released): our own writes
-// into window A are found in the registry through them.
-std::atomic<size_t> windows_[3];
-// Even while the three stand, odd while a change is written: a reader that
-// saw it move reads them again, so it never takes one window's base with
-// another's size (VICIOUS_WINDOWS_SEQLOCK, on unless `0`). Changes are rare
-// and come one at a time (the title's pager calls).
-std::atomic<uint64_t> windows_seq{0};
-std::mutex windows_write;
-
-bool windows_seqlock_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_WINDOWS_SEQLOCK") != "0";
-        logf(Level::Info, TARGET,
-             "streamed chunks: the pager's windows read whole, never half changed (VICIOUS_WINDOWS_SEQLOCK) on={}", v);
-        return v;
-    }();
-    return on;
-}
-
-std::optional<vicious_gpu_streamed_windows> windows() {
-    vicious_gpu_streamed_windows w{};
-    if (!windows_seqlock_on()) {
-        w = {windows_[0].load(RELAXED), windows_[1].load(RELAXED), windows_[2].load(RELAXED)};
-    } else {
-        for (;;) {
-            const uint64_t before = windows_seq.load(std::memory_order_acquire);
-            if (before & 1) {
-                YieldProcessor();
-                continue;
-            }
-            w = {windows_[0].load(RELAXED), windows_[1].load(RELAXED), windows_[2].load(RELAXED)};
-            std::atomic_thread_fence(std::memory_order_acquire);
-            if (windows_seq.load(RELAXED) == before) break;
-            YieldProcessor();
-        }
-    }
-    if (w.size == 0) return std::nullopt;
-    return w;
-}
-
-void note_windows(const vicious_gpu_streamed_windows& w) {
-    if (windows_[1].load(RELAXED) == w.size && windows_[0].load(RELAXED) == w.cpu && windows_[2].load(RELAXED) == w.gpu)
-        return;
-    std::lock_guard<std::mutex> hold(windows_write);
-    windows_seq.fetch_add(1, std::memory_order_acq_rel);
-    std::atomic_thread_fence(std::memory_order_release);
-    windows_[0].store(w.cpu, RELAXED);
-    windows_[2].store(w.gpu, RELAXED);
-    windows_[1].store(w.size, RELAXED);
-    windows_seq.fetch_add(1, std::memory_order_release);
-    logf(Level::Debug, TARGET,
-         "streamed chunks: the pager's windows (a chunk's range is kept at its window-B address, which the GPU is "
-         "given) cpu={:#x} gpu={:#x} size={:#x}",
-         w.cpu, w.gpu, w.size);
-}
 
 #ifdef VICIOUS_DIAGNOSTICS
 // Placements and releases told.
@@ -155,18 +87,8 @@ void give_up(const std::vector<std::pair<size_t, size_t>>& pages) {
 
 }  // namespace
 
-// The window-B address of title address at if it lies in window A (a write of
-// ours there meets a chunk's final range at that address).
-std::optional<size_t> streamed_alias(size_t at) {
-    auto w = windows();
-    if (!w) return std::nullopt;
-    size_t b = bound(*w, at);
-    if (b == at) return std::nullopt;
-    return b;
-}
-
-// The title placed a resource whose physical chunks are chunks (address in
-// window A as its map names it, bytes): each is final from now on, with a new
+// The title placed a resource whose physical chunks are chunks (address as
+// its map names it, bytes): each is final from now on, with a new
 // generation, in place of any final range it overlaps. Called by the front
 // end's detour of xmem_pager_writeback_ranges_if_unaliased_q, on the thread
 // whose place constructors ran.
@@ -183,9 +105,8 @@ std::optional<size_t> streamed_alias(size_t at) {
 // check, at such a copy); a piece's system copy (pieces) is a buffer's, and
 // the page holds no buffer's byte. A later hand-out of the range writes it as
 // ever.
-void streamed_placed(const vicious_gpu_streamed_windows& w, std::span<const std::pair<size_t, size_t>> told) {
+void streamed_placed(std::span<const std::pair<size_t, size_t>> told) {
     VICIOUS_GPU_ZONE_FINE("streamed: chunks placed");
-    note_windows(w);
 #ifdef VICIOUS_DIAGNOSTICS
     told_[0].fetch_add(1, RELAXED);
 #endif
@@ -193,7 +114,6 @@ void streamed_placed(const vicious_gpu_streamed_windows& w, std::span<const std:
     chunks.reserve(told.size());
     for (auto [title, size] : told)
         if (title != 0 && size != 0) chunks.emplace_back(title, size);
-    // In window A, where the title's memory is.
     std::vector<std::pair<size_t, size_t>> given;
     vicious_gpu_mips_placed_pages(
         reinterpret_cast<const size_t*>(chunks.data()), chunks.size(),
@@ -204,9 +124,8 @@ void streamed_placed(const vicious_gpu_streamed_windows& w, std::span<const std:
     vicious_gpu_mips_placed_arena_textures(reinterpret_cast<const size_t*>(chunks.data()), chunks.size());
     static constexpr std::string_view WHAT = "a placement";
     for (auto [title, size] : chunks) {
-        size_t start = bound(w, title);
-        if (start > SIZE_MAX - size) continue;
-        vicious_gpu_finals_make(CLASS_STREAMED, start, start + size, title,
+        if (title > SIZE_MAX - size) continue;
+        vicious_gpu_finals_make(CLASS_STREAMED, title, title + size, title,
                                      reinterpret_cast<const uint8_t*>(WHAT.data()), WHAT.size());
     }
     give_up(given);
@@ -216,30 +135,27 @@ void streamed_placed(const vicious_gpu_streamed_windows& w, std::span<const std:
 // vertex buffer is len bytes at memory (0 if the owner has no copy): its bytes
 // go up into the buffer's piece (pieces). Called by the front end's detours of
 // the three fill functions, after each returns.
-void streamed_filled(const vicious_gpu_streamed_windows& w, size_t memory, size_t len) {
+void streamed_filled(size_t memory, size_t len) {
     VICIOUS_GPU_ZONE_FINE("streamed: filled");
     if (memory == 0 || len == 0) return;
-    note_windows(w);
     pieces_filled(memory, len);
 }
 
-// The title gives the physical chunk at title (window A), size bytes, back to
+// The title gives the physical chunk at title, size bytes, back to
 // the pager: what is final there stops being so. in_map: a physical chunk of
 // a map xmem_resource_map_release_q releases other than through
 // xmem_stream_free_single_chunk_q. Called before the title's function runs,
 // so before the range can be handed out again.
-void streamed_released(const vicious_gpu_streamed_windows& w, size_t title, size_t size, bool in_map) {
+void streamed_released(size_t title, size_t size, bool in_map) {
     VICIOUS_GPU_ZONE_FINE("streamed: released");
     size_t len = std::max<size_t>(size, 1);
     // Textures the title placed there leave texevents.
-    vicious_gpu_texevents_released(bound(w, title), len);
-    note_windows(w);
+    vicious_gpu_texevents_released(title, len);
 #ifdef VICIOUS_DIAGNOSTICS
     told_[1].fetch_add(1, RELAXED);
 #endif
-    size_t start = bound(w, title);
-    size_t end = start > SIZE_MAX - len ? SIZE_MAX : start + len;
-    vicious_gpu_finals_end(start, end, in_map ? ENDED_RELEASED_IN_MAP : ENDED_RELEASED);
+    size_t end = title > SIZE_MAX - len ? SIZE_MAX : title + len;
+    vicious_gpu_finals_end(title, end, in_map ? ENDED_RELEASED_IN_MAP : ENDED_RELEASED);
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -294,23 +210,14 @@ using namespace vicious::gpu::mirror;
 extern "C" {
 
 // The front end's calls.
-// chunks: n pairs (address in window A, bytes).
-void vicious_gpu_streamed_placed(const vicious_gpu_streamed_windows* windows, const size_t* chunks, size_t n) {
-    streamed_placed(*windows, {reinterpret_cast<const std::pair<size_t, size_t>*>(chunks), n});
+// chunks: n pairs (address, bytes).
+void vicious_gpu_streamed_placed(const size_t* chunks, size_t n) {
+    streamed_placed({reinterpret_cast<const std::pair<size_t, size_t>*>(chunks), n});
 }
-void vicious_gpu_streamed_filled(const vicious_gpu_streamed_windows* windows, size_t memory, size_t len) {
-    streamed_filled(*windows, memory, len);
-}
+void vicious_gpu_streamed_filled(size_t memory, size_t len) { streamed_filled(memory, len); }
 // how: 0 a chunk (Release::Chunk), 1 in a map (Release::InMap).
-void vicious_gpu_streamed_released(const vicious_gpu_streamed_windows* windows, size_t title, size_t size, uint8_t how) {
-    streamed_released(*windows, title, size, how == 1);
-}
-// 1 with the window-B address in *bound if at lies in window A.
-int32_t vicious_gpu_streamed_alias(size_t at, size_t* out) {
-    auto b = streamed_alias(at);
-    if (!b) return 0;
-    *out = *b;
-    return 1;
+void vicious_gpu_streamed_released(size_t title, size_t size, uint8_t how) {
+    streamed_released(title, size, how == 1);
 }
 #ifdef VICIOUS_DIAGNOSTICS
 void vicious_gpu_streamed_report(double frames) { streamed_report(frames); }

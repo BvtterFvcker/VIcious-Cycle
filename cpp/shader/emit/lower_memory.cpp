@@ -1,6 +1,7 @@
 // The lowering's analyses of group memory and lane halves, the per-thread
 // switches, and the packing of 16-bit interpolants (see lower.h).
 #include <algorithm>
+#include <set>
 
 #include "core/steps.h"
 #include "shader/emit/by_hash.h"
@@ -17,15 +18,7 @@ using ir::Operand;
 
 std::atomic<uint32_t> HOST_MAX_WAVE{0};
 std::atomic<uint32_t> HOST_VENDOR{0};
-
-std::vector<size_t> succ_of(const Structured& st, size_t b) {
-    const LaneExit& e = st.exits[b];
-    switch (e.kind) {
-    case ir::ExitKind::Jump: return {e.taken};
-    case ir::ExitKind::Branch: return {e.taken, e.not_taken};
-    default: return {};
-    }
-}
+std::atomic<bool> HOST_HALVES{false};
 
 size_t find_root(std::vector<size_t>& region, size_t b) {
     while (region[b] != b) {
@@ -191,6 +184,195 @@ LdsLeft lds_left_out(const Program& p, const Structured& st, const std::vector<b
     return left;
 }
 
+// A group of one wave: the console's lanes run in step, so what one wrote
+// another reads with the next instruction, with no barrier in the code. The
+// host promises that only behind a barrier. A wait may stand only where every
+// lane comes as often as the others (`met`); the other blocks are taken as
+// regions, whose reads are waited for at the end of the block before them. A
+// write is waited for once, and not for a read of the very same address (a
+// lane's own place). What is written in a region and read there, or in a loop
+// each lane leaves on its own, has no place for a wait and stays.
+InStep in_step_waits(const Program& p, const Structured& st, const std::vector<bool>& met) {
+    using At = std::pair<Value, uint32_t>;  // the address's value, and its offset
+    const size_t n = std::min({p.blocks.size(), st.exits.size(), met.size()});
+    std::vector<std::unordered_set<size_t>> inside(n);
+    for (size_t b = 0; b < n; ++b)
+        for (const auto& [start, sec] : wave::sections(p, b))
+            for (size_t i = start + 1; i < sec.end; ++i) inside[b].insert(i);
+    const auto place = [](const ir::Inst& i) {
+        const auto& f = i.fields;
+        return At{is_vector(f.addr) ? i.read(ir::V(f.addr.a)) : ir::kNone, uint32_t(f.offset0) | uint32_t(f.offset1) << 8};
+    };
+    const auto another = [](const std::set<At>& written, const At& at) {
+        return std::any_of(written.begin(), written.end(), [&](const At& w) { return w != at; });
+    };
+    const auto reads_too = [](const ir::Inst& i) { return ir::has(i.name, "_rtn"); };
+    std::vector<size_t> region(n);
+    for (size_t b = 0; b < n; ++b) region[b] = b;
+    for (size_t b = 0; b < n; ++b)
+        for (size_t t : succ_of(st, b))
+            if (t < n && !met[b] && !met[t]) {
+                const size_t x = find_root(region, b), y = find_root(region, t);
+                region[x] = y;
+            }
+    std::vector<std::set<At>> read(n);  // (by region)
+    for (size_t b = 0; b < n; ++b) {
+        if (met[b]) continue;
+        for (const auto& i : p.blocks[b].insts) {
+            const LdsUse use = lds_use(i);
+            if (use == LdsUse::Read || (use == LdsUse::Write && reads_too(i))) read[find_root(region, b)].insert(place(i));
+        }
+    }
+    // What is written and not waited for, at each block's end.
+    std::vector<std::set<At>> out(n);
+    const auto walk = [&](size_t b, std::set<At> written, InStep* waits) {
+        const auto& insts = p.blocks[b].insts;
+        for (size_t i = 0; i < insts.size(); ++i) {
+            const LdsUse use = lds_use(insts[i]);
+            if (use == LdsUse::None) continue;
+            if (use == LdsUse::Barrier) {
+                written.clear();
+                continue;
+            }
+            const At at = place(insts[i]);
+            if (met[b] && !inside[b].contains(i) && (use == LdsUse::Read || reads_too(insts[i])) && another(written, at)) {
+                if (waits) waits->reads.insert({b, i});
+                written.clear();
+            }
+            if (use == LdsUse::Write) written.insert(at);
+        }
+        if (met[b] && !written.empty()) {
+            bool wait = false;
+            for (size_t t : succ_of(st, b))
+                if (t < n && !met[t])
+                    for (const At& at : read[find_root(region, t)]) wait |= another(written, at);
+            if (wait) {
+                if (waits) waits->exit[b] = true;
+                written.clear();
+            }
+        }
+        return written;
+    };
+    const auto in = [&](size_t b) {
+        std::set<At> written;
+        for (size_t q : p.blocks[b].preds)
+            if (q < n) written.insert(out[q].begin(), out[q].end());
+        return written;
+    };
+    for (bool again = true; again;) {
+        again = false;
+        for (size_t b = 0; b < n; ++b) {
+            const std::set<At> now = walk(b, in(b), nullptr);
+            const size_t before = out[b].size();
+            out[b].insert(now.begin(), now.end());
+            again |= out[b].size() != before;
+        }
+    }
+    InStep waits;
+    waits.exit.assign(n, false);
+    for (size_t b = 0; b < n; ++b) walk(b, in(b), &waits);
+    return waits;
+}
+
+// A group in one host wave has no `s_barrier` where the console's lanes run in
+// step: what one lane stores, the others read with the next instruction. The
+// host's wave runs in step too, but the driver orders a lane's accesses only as
+// far as that lane can tell: a read of another lane's place may go ahead of the
+// store. A fence keeps their order. It waits for no lane, so unlike the waits
+// above it may stand in a branch or loop only some lanes are in.
+//
+// One goes before each access that must not change places with one made since
+// the last fence, on any way from the program's start: any two of which one
+// writes, but two atomics of one kind that give nothing back.
+SiteSet lds_fences(const Program& p, const Structured& st, const InStep& waits) {
+    // What was written since the last fence: nothing, by atomics of the one
+    // kind `only`, or by anything.
+    struct Since {
+        bool reads = false, any = false;
+        std::string_view only;
+        bool wrote() const { return any || !only.empty(); }
+        bool operator==(const Since&) const = default;
+    };
+    const auto commutes = [](std::string_view name) {
+        static constexpr std::string_view KINDS[] = {"ds_add_u32", "ds_sub_u32", "ds_and_b32", "ds_or_b32",
+                                                     "ds_xor_b32", "ds_min_i32", "ds_max_i32", "ds_min_u32",
+                                                     "ds_max_u32"};
+        return std::find(std::begin(KINDS), std::end(KINDS), name) != std::end(KINDS);
+    };
+    const auto add_write = [](Since& s, bool any, std::string_view only) {
+        if (any || s.any || (!s.only.empty() && s.only != only)) {
+            s.any = true;
+            s.only = {};
+        } else {
+            s.only = only;
+        }
+    };
+    const size_t n = std::min(p.blocks.size(), st.exits.size());
+    // (a whole-wave section past its first instruction is not lowered one by
+    // one: a fence it needs stands before the next access)
+    std::vector<std::unordered_set<size_t>> inside(n);
+    for (size_t b = 0; b < n; ++b)
+        for (const auto& [start, sec] : wave::sections(p, b))
+            for (size_t i = start + 1; i < sec.end; ++i) inside[b].insert(i);
+    const auto walk = [&](size_t b, Since since, SiteSet* fences) {
+        const auto& insts = p.blocks[b].insts;
+        for (size_t i = 0; i < insts.size(); ++i) {
+            const LdsUse use = lds_use(insts[i]);
+            if (use == LdsUse::None) continue;
+            const bool lowered = !inside[b].contains(i);
+            if (use == LdsUse::Barrier) {
+                if (lowered) since = {};
+                continue;
+            }
+            if (waits.reads.contains({b, i})) since = {};
+            const std::string_view name = insts[i].name;
+            const bool same_kind = use == LdsUse::Write && commutes(name);
+            const bool ordered = use == LdsUse::Read ? since.wrote()
+                                 : same_kind         ? since.reads || (since.wrote() && since.only != name)
+                                                     : since.reads || since.wrote();
+            if (ordered && lowered) {
+                if (fences) fences->insert({b, i});
+                since = {};
+            }
+            if (use == LdsUse::Read) since.reads = true;
+            else add_write(since, !same_kind, name);
+        }
+        if (b < waits.exit.size() && waits.exit[b]) since = {};
+        return since;
+    };
+    std::vector<Since> in(n);
+    for (bool again = true; again;) {
+        again = false;
+        for (size_t b = 0; b < n; ++b) {
+            const Since out = walk(b, in[b], nullptr);
+            for (size_t t : succ_of(st, b)) {
+                if (t >= n) continue;
+                Since now = in[t];
+                now.reads |= out.reads;
+                if (out.wrote()) add_write(now, out.any, out.only);
+                again |= now != in[t];
+                in[t] = now;
+            }
+        }
+    }
+    SiteSet fences;
+    for (size_t b = 0; b < n; ++b) walk(b, in[b], &fences);
+    return fences;
+}
+
+uint32_t group_dwords(const native::ComputeIo& cs) {
+    // (what the lowering puts behind it stays within the host's 32 KiB)
+    static constexpr uint32_t BLOCK = 1024, MOST = 30 * 1024;
+    const uint32_t bytes = cs.lds_bytes(), whole = (bytes + BLOCK - 1) / BLOCK * BLOCK;
+    return (whole <= MOST ? whole : bytes) / 4;
+}
+
+uint32_t group_dwords(const native::MeshIo& ms) {
+    static constexpr uint32_t BLOCK = 1024, MOST = 26 * 1024;
+    const uint32_t bytes = (ms.lds_bytes + 3) / 4 * 4, whole = (bytes + BLOCK - 1) / BLOCK * BLOCK;
+    return (whole <= MOST ? whole : bytes) / 4;
+}
+
 std::optional<Value> half_lane(const Program& p, const native::NativeProgram& nat) {
     const auto* cs = std::get_if<native::ComputeIo>(&nat.io);
     if (!cs) return std::nullopt;
@@ -288,26 +470,31 @@ void set_host_max_wave(uint32_t lanes) { HOST_MAX_WAVE.store(lanes, std::memory_
 
 void set_host_vendor(uint32_t vendor) { HOST_VENDOR.store(vendor, std::memory_order_relaxed); }
 
+uint32_t host_vendor() { return HOST_VENDOR.load(std::memory_order_relaxed); }
+
+bool amd_forms() {
+    static const std::optional<bool> asked = [] () -> std::optional<bool> {
+        const auto v = env_var("VICIOUS_AMD_FORMS");
+        if (!v || v->empty()) return std::nullopt;
+        return *v != "0";
+    }();
+    return asked ? *asked : host_vendor() == 0x1002;
+}
+
+void set_host_halves(bool halves) { HOST_HALVES.store(halves, std::memory_order_relaxed); }
+
+bool f16_card() {
+    static const std::optional<bool> asked = []() -> std::optional<bool> {
+        const auto v = env_var("VICIOUS_F16_CARD");
+        if (!v || v->empty()) return std::nullopt;
+        return *v != "0";
+    }();
+    return asked ? *asked : host_vendor() == 0x10DE && HOST_HALVES.load(std::memory_order_relaxed);
+}
+
 bool host_pixel_waves_wider() { return HOST_MAX_WAVE.load(std::memory_order_relaxed) > 32; }
 
-bool pixel_lane_mask_on() {
-    static const bool on = core::step_on("8.7r", "VICIOUS_PIXEL_LANE_MASK",
-                                         "console wave32 pixel programs count their lanes within their own console "
-                                         "wave on cards with wider waves");
-    return on;
-}
-
-bool nv_user_zero() {
-    static const bool off = [] {
-        const auto v = env_var("VICIOUS_NV_USER_ZERO");
-        if (!v) return false;
-        const size_t a = v->find_first_not_of(" \t\r\n");
-        if (a == std::string::npos) return false;
-        const std::string t = v->substr(a, v->find_last_not_of(" \t\r\n") - a + 1);
-        return t == "0" || t == "off";
-    }();
-    return !off && HOST_VENDOR.load(std::memory_order_relaxed) == 0x10DE;
-}
+bool nv_user_zero() { return host_vendor() == 0x10DE; }
 
 bool implicit_derivatives(std::string_view name) {
     return name == "image_sample" || name == "image_sample_o" || name == "image_sample_cl" || name == "image_sample_b" ||

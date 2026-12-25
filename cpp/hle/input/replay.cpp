@@ -104,7 +104,7 @@ std::optional<F> parse_float(std::string_view s) {
     const auto r = std::from_chars(s.data(), s.data() + s.size(), v, std::chars_format::general);
     if (r.ec != std::errc() || r.ptr != s.data() + s.size()) {
         // "infinity" and "inf" are read too, in any case.
-        const std::string lower = ascii_lower(s[0] == '-' ? s.substr(1) : s);
+        const std::string lower = core::lower(s[0] == '-' ? s.substr(1) : s);
         if (lower == "inf" || lower == "infinity")
             return s[0] == '-' ? -std::numeric_limits<F>::infinity() : std::numeric_limits<F>::infinity();
         if (lower == "nan") return std::numeric_limits<F>::quiet_NaN();
@@ -247,7 +247,6 @@ public:
         advance();
         return over(host.value_or(PadState{}));
     }
-    Keys keys() override { return host_->keys(); }
     Rumbler rumbler() override { return host_->rumbler(); }
 
 private:

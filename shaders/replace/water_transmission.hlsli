@@ -116,6 +116,7 @@
 // - The LDS words where thread (0, 0) is not a lane of a copy: by_hash's values (above), not what the unpatched
 //   console code reads.
 
+#include "finite.hlsli"
 #define P precise
 
 #ifdef TV_TILED_LOCAL_LIGHTS
@@ -1972,12 +1973,14 @@ void light_one(uint L)
         og = lmul(og, q);
         P float ia = lmul(asfloat(0x3da2f983u), att);             // 0x4944
         og = lmul(asfloat(0x3da2f983u), og);
-        accI.x = mad(ia, fx, accI.x);                             // 0x4954
-        accI.y = mad(ia, fy, accI.y);
-        accI.z = mad(ia, fz, accI.z);
-        accP.x = mad(hx, og, accP.x);                             // 0x4960
-        accP.y = mad(hy, og, accP.y);
-        accP.z = mad(hz, og, accP.z);
+        P float3 sumI, sumP;
+        sumI.x = mad(ia, fx, accI.x);                             // 0x4954
+        sumI.y = mad(ia, fy, accI.y);
+        sumI.z = mad(ia, fz, accI.z);
+        sumP.x = mad(hx, og, accP.x);                             // 0x4960
+        sumP.y = mad(hy, og, accP.y);
+        sumP.z = mad(hz, og, accP.z);
+        if (finite(sumI) && finite(sumP)) { accI = sumI; accP = sumP; }   // a light that comes out as no number gives nothing
     }
 }
 
@@ -2575,6 +2578,9 @@ void run_copy(bool inc, uint lx, uint ly)
             Tn.y = lmul(x95, T.y);
             Sn.z = mad(lz_, T.z, S.z);
             Dn = mad(t4, tw, D);                                  // 0x4af0
+            // A step that comes out as no number is not taken: one lane's would be in the sums of all 64.
+            if (!(finite(Sn) && finite(Tn))) { Sn = S; Tn = T; }
+            if (!finite(Dn)) Dn = D;                              // infinite where no surface lies along the ray
         }
 
         // 0x4af8-0x4dc4: the sums over the samples that took the step; 0x4dc8-0x4ed4: the chosen lane's slices.
@@ -2597,9 +2603,11 @@ void run_copy(bool inc, uint lx, uint ly)
     if (go) {
         Texture2D<float4> t120 = ResourceDescriptorHeap[sB_120];
         float3 far = t120.SampleLevel(samp_c, float2(K.u, K.v), 0.0f).xyz;    // 0x5368
-        S.x = mad(a120_0, far.x, S.x);
-        S.y = mad(a120_0, far.y, S.y);
-        S.z = mad(a120_0, far.z, S.z);
+        P float3 past;
+        past.x = mad(a120_0, far.x, S.x);
+        past.y = mad(a120_0, far.y, S.y);
+        past.z = mad(a120_0, far.z, S.z);
+        if (finite(past)) S = past;
     }
     {
         Sums sg = group_sums(go, S, T);

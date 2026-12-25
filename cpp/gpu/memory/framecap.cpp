@@ -2,18 +2,18 @@
 //
 // VICIOUS_FRAME_CAP (the launcher's pick: 15, 20, 24, 30, 40shown, 60; unset,
 // 0 or off: none; any whole number from 5 to 240 is taken), read at each game
-// tick. The screen's refresh is held by V-sync (hostshow.cpp, VICIOUS_VSYNC).
-// Each of the title's game ticks starts at its slot, one cap interval after
-// the one before, held there by a high-resolution waitable timer and a short
-// spin at the end. A tick later than its slot by a whole interval or more (a
-// slow frame) starts the slots again from itself: the cap never hurries to
-// catch up, so the frames after a slow one are not bunched together. The
-// title moves its world by the time its frame before took, so even tick
-// starts are even motion. The hold is where the driver's Reflex sleep is
-// (before the title's simulation), just before it; one limiter for every
-// card, with Reflex on or off (Reflex's own limiter works only while its
-// sleep runs). The title's frame-rate cap (VICIOUS_FRAME_RATE: its frame
-// interval and least clock step) is not changed.
+// tick. Each of the title's game ticks starts at its slot, one cap interval
+// after the one before (sleep_until). A tick 2 ms late or more (a slow frame)
+// starts the slots again from itself: the cap never hurries to catch up, so
+// the frames after a slow one are not bunched together. The title moves its
+// world by the time its frame before took, so even tick starts are even
+// motion. With V-sync, a slot that is a whole number of the screen's
+// refreshes is held to those (cpp\gpu\host\screenbeat.cpp). The hold is
+// where the driver's Reflex sleep is (before the title's simulation), just
+// before it; one limiter for every card, with Reflex on or off (Reflex's own
+// limiter works only while its sleep runs). The title's frame-rate cap
+// (VICIOUS_FRAME_RATE: its frame interval and least clock step) is not
+// changed.
 //
 // The frame's parts, for the slow-frame lines (frametime.cpp): running sums
 // of the title's simulation (each tick from its start to its end, on the
@@ -34,11 +34,8 @@
 #include "bridge/gpumem.h"
 #include "bridge/gpupipeline.h"
 #include "bridge/hle.h"
+#include "gpu/clock.h"
 #include "gpu/memory/shared.h"
-
-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-#endif
 
 // Where xmem is not linked (a test that links the GPU side alone)
 // its time is none. Where it is (the game), the linker takes xmem's own.
@@ -59,33 +56,53 @@ constexpr std::string_view TARGET = "vicious_gpu::framecap";
 constexpr auto RELAXED = std::memory_order_relaxed;
 using Clock = std::chrono::steady_clock;
 
-// The last part of a hold is spun: a high-resolution timer wakes within
-// about half a millisecond of its time.
-constexpr auto SPIN = std::chrono::microseconds(800);
-
-// The cap in force (0: none), for the lines.
+// The cap in force (0: none), for the lines; its slot, and the one in the
+// screen's refreshes that takes its place (0: none), nanoseconds.
 std::atomic<uint32_t> cap_fps_{0};
+std::atomic<uint64_t> cap_slot_{0}, screen_slot_{0};
 
 // Running sums (microseconds) and counts.
 std::atomic<uint64_t> held_us_{0}, sim_us_{0}, present_us_{0};
 std::atomic<uint64_t> ticks_{0}, held_ticks_{0}, late_ticks_{0};
+// Called at each tick's start (vicious_gpu_framecap_watch).
+std::atomic<void (*)(void)> tick_watch_{nullptr};
 
 uint64_t micros(Clock::duration d) {
     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(d).count();
     return us > 0 ? uint64_t(us) : 0;
 }
 
+// The cap, counted as every frame shown, the generated ones too (40 with 2x
+// frame generation: the game at 20, 40 on the screen).
+struct Cap {
+    uint32_t shown = 0;  // frames shown a second, 0: none
+    uint32_t each = 1;   // the title's frame and those generated to it
+    bool operator==(const Cap&) const = default;
+    // The title's ticks a second, for the lines, and one tick's slot exactly
+    // (at least 5 ticks a second).
+    uint32_t ticks() const { return shown ? std::max<uint32_t>(shown / each, 5) : 0; }
+    Clock::duration slot() const {
+        return std::chrono::duration_cast<Clock::duration>(
+            std::chrono::nanoseconds(std::min<uint64_t>(1'000'000'000ull * each / shown, 200'000'000)));
+    }
+};
+
 // The ticking thread's own state (only the update thread ticks).
 struct Slots {
-    uint32_t cap = 0;
+    Cap cap;
     bool have = false;
     Clock::time_point next{};
     Clock::time_point began{};
     bool ticking = false;
-    HANDLE timer = nullptr;
-    bool timer_tried = false;
 };
 thread_local Slots t_;
+
+// A tick later than its slot by EVEN_SLACK or more starts the slots again
+// from itself: no tick starts less than one cap interval after the one
+// before, none is hurried to catch up (frame generation shows a hurried one
+// as a judder). On time, the slots stay as they were.
+constexpr auto EVEN_SLACK = std::chrono::milliseconds(2);
+std::atomic<uint64_t> evened_ticks_{0};
 
 // The frames generated to each of the title's (frame generation tells it).
 std::atomic<uint32_t> generated_{0};
@@ -94,109 +111,44 @@ std::atomic<uint32_t> generated_{0};
 // generated to them (a menu, the map, the loading screen: frames without its
 // inputs): after PLAIN_AFTER such frames in a row the title has the whole cap,
 // as with frame generation off; the first frame generated to again gives it
-// its share of the cap once more (VICIOUS_FRAME_CAP_FOLLOWS_GENERATION, on
-// unless 0).
+// its share of the cap once more.
 constexpr uint32_t PLAIN_AFTER = 8;
 std::atomic<uint32_t> plain_run_{0};
 
-bool follows_generation() {
-    static const bool on = [] {
-        wchar_t v[4] = {};
-        const DWORD n = GetEnvironmentVariableW(L"VICIOUS_FRAME_CAP_FOLLOWS_GENERATION", v, 4);
-        return !(n == 1 && v[0] == L'0');
-    }();
-    return on;
-}
-
 // The frames generated to each of the title's that the cap counts now.
 uint32_t generated_now() {
-    if (follows_generation() && plain_run_.load(RELAXED) >= PLAIN_AFTER) return 0;
+    if (plain_run_.load(RELAXED) >= PLAIN_AFTER) return 0;
     return generated_.load(RELAXED);
 }
 
-// The cap counts every frame shown, the generated ones too: the title's share
-// of the cap is the cap over 1 + the frames generated to each (with frame
-// generation off, the whole cap).
-std::atomic<bool> counts_shown_{true};
-
-// The title's share of a cap of `n` shown frames a second.
-uint32_t title_share(uint32_t n) {
-    if (!counts_shown_.load(std::memory_order_relaxed)) return n;
-    return std::max<uint32_t>(n / (1 + generated_now()), 5);
-}
-
-// VICIOUS_FRAME_CAP now: frames a second, 0 for none, counted as every frame
-// shown, the generated ones too (40 with 2x frame generation: the game at 20,
-// 40 on the screen); `<n>shown` says the same.
-uint32_t read_cap() {
+// VICIOUS_FRAME_CAP now; `<n>shown` says the same as `<n>`.
+Cap read_cap() {
     const std::string v = env("VICIOUS_FRAME_CAP");
-    if (v.empty() || v == "off" || v == "0") return 0;
+    if (v.empty() || v == "off" || v == "0") return {};
     char* end = nullptr;
     const unsigned long n = std::strtoul(v.c_str(), &end, 10);
-    if (end && *end == '\0' && n >= 5 && n <= 240) return title_share(uint32_t(n));
-    if (end && std::string_view(end) == "shown" && n >= 5 && n <= 240)
-        return std::max<uint32_t>(uint32_t(n) / (1 + generated_now()), 5);
+    if (end && (*end == '\0' || std::string_view(end) == "shown") && n >= 5 && n <= 240)
+        return {uint32_t(n), 1 + generated_now()};
     static std::atomic<bool> said{false};
     if (!said.exchange(true))
         logf(Level::Warn, TARGET, "frame cap: VICIOUS_FRAME_CAP={} is not off or a whole number from 5 to 240; no cap", v);
-    return 0;
+    return {};
 }
 
-// The thread's high-resolution timer, made at its first hold; null where the
-// system has none (then the hold yields until its time).
-HANDLE timer() {
-    if (!t_.timer_tried) {
-        t_.timer_tried = true;
-        t_.timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-        if (!t_.timer)
-            logf(Level::Warn, TARGET,
-                 "frame cap: no high-resolution timer (error {}); each hold yields the processor until its time",
-                 uint32_t(GetLastError()));
-    }
-    return t_.timer;
-}
-
-void wait_until(Clock::time_point at) {
-    for (;;) {
-        const Clock::duration left = at - Clock::now();
-        if (left <= Clock::duration::zero()) return;
-        if (left > SPIN) {
-            if (HANDLE h = timer()) {
-                LARGE_INTEGER due;
-                // Relative, in 100 ns units.
-                due.QuadPart = -std::max<int64_t>(
-                    1, int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(left - SPIN).count() / 100));
-                if (SetWaitableTimer(h, &due, 0, nullptr, nullptr, FALSE)) {
-                    WaitForSingleObject(h, INFINITE);
-                    continue;
-                }
-            }
-            SwitchToThread();
-            continue;
-        }
-        while (Clock::now() < at) YieldProcessor();
-        return;
-    }
-}
-
-void said_cap(uint32_t cap) {
-    if (cap == 0)
+void said_cap(const Cap& cap) {
+    if (cap.shown == 0)
         log(Level::Info, TARGET, "frame cap: off (VICIOUS_FRAME_CAP); the title's ticks start as soon as they can");
     else
         logf(Level::Info, TARGET,
              "frame cap: {} frames a second (VICIOUS_FRAME_CAP): each game tick starts at its slot, {:.1f} ms after the "
-             "one before (a high-resolution timer, then a spin of the last 0.8 ms); a tick a whole slot late starts the "
-             "slots again from itself, nothing is hurried",
-             cap, 1000.0 / cap);
+             "one before; a late tick starts the slots again from itself, nothing is hurried",
+             cap.ticks(), std::chrono::duration<double, std::milli>(cap.slot()).count());
 }
 
 void frame_generated(bool made) {
-    if (!follows_generation()) return;
     if (made) {
         if (plain_run_.exchange(0, RELAXED) >= PLAIN_AFTER)
-            log(Level::Info, TARGET,
-                "frame cap: frame generation makes frames again; the game has its share of the cap "
-                "(VICIOUS_FRAME_CAP_FOLLOWS_GENERATION)");
+            log(Level::Info, TARGET, "frame cap: frame generation makes frames again; the game has its share of the cap");
         return;
     }
     const uint32_t run = plain_run_.load(RELAXED);
@@ -204,8 +156,8 @@ void frame_generated(bool made) {
     plain_run_.store(run + 1, RELAXED);
     if (run + 1 == PLAIN_AFTER && generated_.load(RELAXED) > 0)
         logf(Level::Info, TARGET,
-             "frame cap: frame generation made no frames for the last {} (a menu, the map, a loading screen); the game "
-             "has the whole cap until it makes frames again (VICIOUS_FRAME_CAP_FOLLOWS_GENERATION)",
+             "frame cap: frame generation made no frames for the last {} (a menu, the map, a loading screen, or DLSS "
+             "shows none); the game has the whole cap until it makes frames again",
              PLAIN_AFTER);
 }
 
@@ -223,10 +175,11 @@ void framecap_parts(uint64_t out[FRAMECAP_PARTS]) {
     out[FRAMECAP_PIPELINES] = counts[0] + counts[1];
 }
 
-void framecap_ticks(uint64_t out[3]) {
+void framecap_ticks(uint64_t out[4]) {
     out[0] = ticks_.load(RELAXED);
     out[1] = held_ticks_.load(RELAXED);
     out[2] = late_ticks_.load(RELAXED);
+    out[3] = evened_ticks_.load(RELAXED);
 }
 
 }  // namespace vicious::gpu::memory
@@ -239,27 +192,45 @@ void vicious_gpu_framecap_generated(uint32_t each) {
 
 void vicious_gpu_framecap_frame_generated(int made) { vicious::gpu::memory::frame_generated(made != 0); }
 
+uint64_t vicious_gpu_framecap_slot(void) { return vicious::gpu::memory::cap_slot_.load(std::memory_order_relaxed); }
+
+void vicious_gpu_framecap_screen(uint64_t slot_ns) {
+    vicious::gpu::memory::screen_slot_.store(slot_ns, std::memory_order_relaxed);
+}
+
+void vicious_gpu_framecap_watch(void (*each_tick)(void)) {
+    vicious::gpu::memory::tick_watch_.store(each_tick, std::memory_order_release);
+}
+
 void vicious_gpu_framecap_tick_begin(void) {
     using namespace vicious::gpu::memory;
-    const uint32_t cap = read_cap();
+    if (void (*watch)(void) = tick_watch_.load(std::memory_order_acquire)) watch();
+    const Cap cap = read_cap();
     if (cap != t_.cap) {
         t_.cap = cap;
         t_.have = false;
-        cap_fps_.store(cap, RELAXED);
+        cap_fps_.store(cap.ticks(), RELAXED);
+        cap_slot_.store(cap.shown ? uint64_t(std::chrono::nanoseconds(cap.slot()).count()) : 0, RELAXED);
         said_cap(cap);
     }
     Clock::time_point now = Clock::now();
     ticks_.fetch_add(1, RELAXED);
-    if (cap != 0) {
-        const auto interval = std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(1'000'000'000ull / cap));
+    if (cap.shown != 0) {
+        Clock::duration interval = cap.slot();
+        if (const uint64_t screen = screen_slot_.load(RELAXED); screen != 0) interval = std::chrono::nanoseconds(screen);
         if (!t_.have || now >= t_.next + interval) {
             // The first tick, or one a whole slot late: the slots start here.
             if (t_.have) late_ticks_.fetch_add(1, RELAXED);
             t_.next = now;
             t_.have = true;
+        } else if (now >= t_.next + EVEN_SLACK) {
+            // Late by 2 ms or more, less than a whole slot: the slots start
+            // here too.
+            evened_ticks_.fetch_add(1, RELAXED);
+            t_.next = now;
         } else if (now < t_.next) {
             VICIOUS_GPU_ZONE("frame cap: holding the game tick to its slot");
-            wait_until(t_.next);
+            vicious::gpu::sleep_until(t_.next);
             const Clock::time_point after = Clock::now();
             held_us_.fetch_add(micros(after - now), RELAXED);
             held_ticks_.fetch_add(1, RELAXED);

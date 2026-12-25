@@ -52,13 +52,6 @@ HRESULT get_result(AsyncBlock* block, const void* identity, size_t size, void* b
 // completion port as usual.
 HRESULT finished(void* block, const void* identity, HRESULT hr, const void* data = nullptr, size_t len = 0);
 
-// Done with a value's bytes, or with an error.
-template <class T>
-HRESULT finished_value(void* block, const void* identity, std::optional<T> value, HRESULT error) {
-    if (!value) return finished(block, identity, error);
-    return finished(block, identity, kOk, &*value, sizeof(T));
-}
-
 // What `work` gives back: the result's bytes, or an error.
 struct Outcome {
     HRESULT hr = kOk;
@@ -67,6 +60,13 @@ struct Outcome {
 // Like `finished`, but the result comes from `work`, run on a thread of
 // ours; the call stays pending until it returns (a dialog, say).
 HRESULT pending(void* block, const void* identity, std::function<Outcome()> work);
+// The same with the work run where `on` puts it: `on` is called once, before
+// this returns, and has `run(context, false)` called once, on a thread that is
+// not the caller's (a queue of its own keeps the order of the calls). The call
+// is completed on a thread of ours, not on that one: the title's callback
+// never holds it up.
+using Runner = void (*)(void* context, void(__stdcall* run)(void*, bool));
+HRESULT pending_on(void* block, const void* identity, std::function<Outcome()> work, Runner on);
 
 inline HRESULT get_result(void* block, const void* identity, size_t size, void* out, size_t* used) {
     return get_result(static_cast<AsyncBlock*>(block), identity, size, out, used);

@@ -63,7 +63,7 @@ LONG CALLBACK on_fault(EXCEPTION_POINTERS* info) {
     DWORD code = info->ExceptionRecord->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR) return EXCEPTION_CONTINUE_SEARCH;
     CONTEXT* context = info->ContextRecord;
-    // (VICIOUS_SMALL_COPY: a fault in the AVX2 copy.)
+    // (A fault in the AVX2 copy.)
     if (context->Rip >= DWORD64(vicious_read_small_at) && context->Rip < DWORD64(vicious_read_small_end)) {
         context->Rip = DWORD64(vicious_read_small_fault);
         return EXCEPTION_CONTINUE_EXECUTION;
@@ -84,7 +84,7 @@ void install() {
 
 // Since the last frame-rate line, reads of title memory that went through
 // the kernel, by why, as (reads, bytes): 0 into title memory (a title buffer
-// copy), 1 unused, 2 the runtime was changing the range's mapping, 3 the
+// copy), 1 a page was not there (counted at 5 too), 2 the runtime was changing the range's mapping, 3 the
 // guards' lock was held, 4 view memory the guards know but do not hold
 // read-only now, 5 memory the guards do not keep.
 std::atomic<uint64_t> not_in_place_[6][2];
@@ -111,29 +111,12 @@ constexpr const char* STEP_FROM_NAMES[STEP_FROMS] = {
 std::atomic<uint64_t> steps_[STEP_FROMS][HOW_N][2];
 #endif
 
-// VICIOUS_SMALL_COPY (on unless `0`, where the processor has AVX2): reads
-// of 32 bytes to 4 KiB copied 32 bytes at a time with AVX2, not by
+// Reads of 32 bytes to 4 KiB are copied 32 bytes at a time with AVX2, not by
 // `rep movsb`, whose start-up costs more than such a copy; longer ones stay
 // with `rep movsb`.
 constexpr size_t SMALL_LEAST = 32, SMALL_MOST = 4096;
-bool small_on() {
-    static const bool on = [] {
-#ifndef PF_AVX2_INSTRUCTIONS_AVAILABLE
-        constexpr DWORD PF_AVX2_INSTRUCTIONS_AVAILABLE = 40;
-#endif
-        const bool avx2 = IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) != 0;
-        const bool v = avx2 && env("VICIOUS_SMALL_COPY") != "0";
-        logf(Level::Info, TARGET,
-             "title memory read in place: 32 bytes to 4 KiB copied with AVX2 (VICIOUS_SMALL_COPY) on={} avx2={}", v,
-             avx2);
-        return v;
-    }();
-    return on;
-}
-
-// The copy: AVX2 for a small one (VICIOUS_SMALL_COPY), else `rep movsb`.
 uint32_t read_in_place(uint8_t* dst, const uint8_t* src, size_t len) {
-    if (len >= SMALL_LEAST && len <= SMALL_MOST && small_on()) return vicious_read_small(dst, src, len);
+    if (len >= SMALL_LEAST && len <= SMALL_MOST) return vicious_read_small(dst, src, len);
     return vicious_read_in_place(dst, src, len);
 }
 
@@ -167,25 +150,36 @@ bool safecopy_copy_known(const uint8_t* src, uint8_t* dst, size_t len) {
     return read_in_place(dst, src, len) == 0;
 }
 
-// VICIOUS_READ_UNKEPT (on unless `0`; VICIOUS_SPEED_EXTRAS=0 holds it off):
-// memory the guards do not keep (write-watched heaps, windows) is read in
+// Memory the guards do not keep (write-watched heaps, windows) is read in
 // place too, about 5,500 small reads a frame that each went through the
 // kernel. A page that is not there faults to the failure return, as any read
-// here, and the kernel answers for it; after FAULTS_MOST such faults the
-// kernel reads them all again, as a fault costs far more than its call.
-bool read_unkept_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_READ_UNKEPT") != "0" && env("VICIOUS_SPEED_EXTRAS") != "0";
-        logf(Level::Info, TARGET,
-             "title memory read in place: memory the guards do not keep too (VICIOUS_READ_UNKEPT=0 or "
-             "VICIOUS_SPEED_EXTRAS=0 turns it off) on={}",
-             v);
-        return v;
-    }();
-    return on;
+// here, and the kernel answers for it. As a fault costs far more than its
+// call, the 64 KiB blocks of such a read are noted, and the kernel reads
+// what touches them until it finds one of them whole. A place a block (by
+// its number; 0 none): one that takes another's place costs a fault more.
+constexpr size_t MISSING = 8192;
+static std::atomic<uint32_t> g_missing[MISSING];
+
+template <class F>
+static void blocks_of(const uint8_t* src, size_t len, F&& f) {
+    for (size_t b = size_t(src) >> 16, last = (size_t(src) + len - 1) >> 16; b <= last; ++b)
+        f(g_missing[(b ^ b >> 13) % MISSING], uint32_t(b));
 }
-constexpr uint32_t FAULTS_MOST = 256;
-std::atomic<uint32_t> UNKEPT_FAULTS{0};
+
+static bool missing(const uint8_t* src, size_t len) {
+    bool any = false;
+    blocks_of(src, len, [&](const std::atomic<uint32_t>& at, uint32_t block) {
+        any |= at.load(std::memory_order_relaxed) == block;
+    });
+    return any;
+}
+
+void safecopy_there(const uint8_t* src, size_t len) {
+    if (len == 0) return;
+    blocks_of(src, len, [](std::atomic<uint32_t>& at, uint32_t block) {
+        if (at.load(std::memory_order_relaxed) == block) at.store(0, std::memory_order_relaxed);
+    });
+}
 
 bool safecopy_read(const uint8_t* src, uint8_t* dst, size_t len) {
     install();
@@ -213,13 +207,15 @@ bool safecopy_read(const uint8_t* src, uint8_t* dst, size_t len) {
     } else {
         // Known readable, asked while the mapping holds still.
         uint8_t why = watch_read_only_why(size_t(src), len);
-        if (why == 3 && len != 0 && read_unkept_on() &&
-            UNKEPT_FAULTS.load(std::memory_order_relaxed) < FAULTS_MOST) {
+        if (why == 3 && len != 0 && !missing(src, len)) {
             if (copy_counted(dst, src, len) == 0) {
                 safecopy_step_read(HOW_HEAPS);
                 return true;
             }
-            UNKEPT_FAULTS.fetch_add(1, std::memory_order_relaxed);
+            safecopy_not_in_place(1, len);
+            blocks_of(src, len, [](std::atomic<uint32_t>& at, uint32_t block) {
+                at.store(block, std::memory_order_relaxed);
+            });
         }
         if (why != 0) {
             safecopy_not_in_place(2 + size_t(why), len);

@@ -172,14 +172,15 @@ std::optional<Translated> untranslated(std::span<const uint8_t> container, std::
 }
 
 // The translation of `container`, or with `quad_masked` its quad mask variant.
-std::optional<Translated> translate(std::span<const uint8_t> container, bool quad_masked, std::string& error) {
+std::optional<Translated> translate(std::span<const uint8_t> container, bool quad_masked, const std::string& without,
+                                    std::string& error) {
     // The translation depends on it (a view index past a capped heap).
     vicious_gpu_descriptor_probe_view_limit();
     ProgramFacts f;
     if (!facts(container, f, error)) return std::nullopt;
     HostShader host;
-    const bool ok = quad_masked ? shader_cache_host_shader_quad_masked(container, host, error)
-                                : shader_cache_host_shader(container, host, error);
+    const bool ok = quad_masked ? shader_cache_host_shader_quad_masked(container, host, error, without)
+                                : shader_cache_host_shader(container, host, error, without);
     if (!ok) return std::nullopt;
     return native_half(std::move(host), std::move(f));
 }
@@ -220,19 +221,18 @@ bool of_builder(const std::vector<ShaderRef>& shaders) {
     if (shaders.size() != 1) return false;
     const Shader& shader = *shaders[0];
     if (std::string_view(shader.stage) != "compute") return false;
-    const Code c = shader.container.get(MemKind::Container);
+    const Code c = shader.container.get();
     return vicious_translator_spilled(c.data(), c.size()) != 0;
 }
 
 struct Pipeline {
     Object object;
     uint32_t packet[8] = {};
-    // Each used stage's container.
-    std::vector<ShaderRef> shaders;
     // Whether a list has bound it yet (its shaders are logged then).
     std::atomic<bool> bound{false};
-    // What its host pipeline is made from, and the host pipeline once made
-    // (by a worker: the title may release the pipeline meanwhile).
+    // What its host pipeline is made from (each used stage's container among
+    // it), and the host pipeline once made (by a worker: the title may release
+    // the pipeline meanwhile).
     std::shared_ptr<Pending> host;
     // Its quad mask variant's (quad_pipeline): the one queued at the
     // start if the list had it (make listed), else queued when a draw
@@ -249,48 +249,6 @@ constexpr const char* GRAPHICS_STAGES[5] = {"vertex", "pixel", "domain", "hull",
 Pipeline& pipeline_of(const void* self) {
     // The title passes one of our pipelines.
     return *static_cast<Pipeline*>(const_cast<void*>(self));
-}
-
-// Shader hashes as printed in the pipeline diagnostics.
-std::vector<std::string> parse_skip_hashes(std::string_view value) {
-    std::vector<std::string> out;
-    size_t at = 0;
-    while (at <= value.size()) {
-        const size_t comma = value.find(',', at);
-        const std::string_view hash = trim(value.substr(at, comma == std::string_view::npos ? std::string_view::npos : comma - at));
-        if (!hash.empty()) {
-            const bool ok = hash.size() == 16 && std::all_of(hash.begin(), hash.end(), [](char c) {
-                                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-                            });
-            if (ok) {
-                std::string lower(hash);
-                for (char& c : lower) {
-                    if (c >= 'A' && c <= 'F') c = char(c - 'A' + 'a');
-                }
-                out.push_back(std::move(lower));
-            } else {
-                logf(Level::Warn, TARGET, "VICIOUS_SKIP_PIPELINES: expects 16-digit shader hashes, this one is ignored hash={}",
-                     debug_str(hash));
-            }
-        }
-        if (comma == std::string_view::npos) break;
-        at = comma + 1;
-    }
-    return out;
-}
-
-const std::string* skipped_shader(const std::vector<ShaderRef>& shaders) {
-    static const std::vector<std::string> hashes = parse_skip_hashes(env("VICIOUS_SKIP_PIPELINES"));
-    if (hashes.empty()) return nullptr;
-    // (VICIOUS_CULL_FIRST) The culling chain is never skipped: draws would read another frame's counts.
-    if (vicious_gpu_cullfirst_on() != 0 &&
-        std::any_of(shaders.begin(), shaders.end(), [](const ShaderRef& s) { return s->cull; })) {
-        return nullptr;
-    }
-    for (const auto& s : shaders) {
-        if (std::find(hashes.begin(), hashes.end(), s->hash) != hashes.end()) return &s->hash;
-    }
-    return nullptr;
 }
 
 // Hydrogen phase 8.7i: the part a program plays for the mirror's indirect
@@ -321,9 +279,8 @@ ShaderRef shader_of(const char* stage, std::span<const uint8_t> bytes) {
         auto s = std::make_shared<Shader>();
         s->stage = stage;
         s->hash = hex(full).substr(0, 16);
-        s->cull = vicious_gpu_cullfirst_of_container(stage, std::strlen(stage), bytes.data(), bytes.size()) != 0;
         s->mirror = mirror_role_of_container(stage, bytes);
-        s->container = Spillable::keyed(std::vector<uint8_t>(bytes.begin(), bytes.end()), full);
+        s->container = Kept(std::vector<uint8_t>(bytes.begin(), bytes.end()));
         slot = std::move(s);
     }
     return slot;
@@ -352,23 +309,28 @@ const void* const* functions() {
     return table.slots;
 }
 
-HRESULT hand_out_pipeline(std::vector<ShaderRef> shaders, std::unique_ptr<GraphicsState> graphics, Record record,
-                          const uint8_t* iid, const void** out) {
+// `record`: what the title's description holds beside its shaders, for the
+// list; asked only for a pipeline it lacks.
+template <class F>
+HRESULT hand_out_pipeline(std::vector<ShaderRef> shaders, const KnownState* graphics, F&& record, const uint8_t* iid,
+                          const void** out) {
     if (enabled(Level::Trace, TARGET)) log(Level::Trace, TARGET, std::format("pipeline: created shaders={}", shaders_text(shaders)));
-    auto host = Pending::create(shaders, std::move(graphics));
     const bool builder = of_builder(shaders);
+    auto host = Pending::create(std::move(shaders), graphics);
     // The structure builder's are never made; every other is queued for
     // the workers now, and listed for the next start.
-    if (!builder && !shaders.empty()) {
-        for (const auto& s : shaders) record.shader(*s);
-        created_note(host->key(), record, shaders);
+    if (!builder && !host->shaders.empty()) {
+        if (!created_listed(host->key())) {
+            Record r = record();
+            for (const auto& s : host->shaders) r.shader(*s);
+            created_note(host->key(), r, host->shaders);
+        }
         host = make_created(std::move(host));
     }
     auto* p = new Pipeline;
     p->object.functions = functions();
     p->host = std::move(host);
     p->builder = builder;
-    p->shaders = std::move(shaders);
     return hand_out(resource::PIPELINE, p, iid, PIPELINE_IIDS, out);
 }
 
@@ -409,9 +371,26 @@ bool subobject(uint32_t kind, size_t& size, const char*& stage) {
     return true;
 }
 
-}  // namespace
+// Each subobject of a stream to `f`: its type, the stage it is a shader of
+// (null: none), its place and its size. Ends at one of a type not sized here:
+// that type and its place.
+template <class F>
+std::optional<std::pair<uint32_t, size_t>> each_subobject(const StreamDesc& desc, F&& f) {
+    size_t at = 0;
+    while (at + 8 <= desc.size) {
+        // Inside the stream the title passes.
+        uint32_t kind;
+        std::memcpy(&kind, desc.stream + at, 4);
+        size_t size = 0;
+        const char* stage = nullptr;
+        if (!subobject(kind, size, stage)) return std::pair{kind, at};
+        f(kind, stage, desc.stream + at, size);
+        at += size;
+    }
+    return std::nullopt;
+}
 
-bool pipeline_skipped_shaders(const std::vector<ShaderRef>& shaders) { return skipped_shader(shaders) != nullptr; }
+}  // namespace
 
 ShaderRef pipeline_shader(const char* stage, std::span<const uint8_t> container) { return shader_of(stage, container); }
 
@@ -419,19 +398,30 @@ ShaderRef pipeline_shader(const char* stage, std::span<const uint8_t> container)
 
 Code Translated::dxil() const {
     if (code.is_empty()) return Code::borrowed(host.dxil);
-    return code.get(MemKind::Dxil);
+    return code.get();
 }
 
-void Translated::seal() {
-    if (memman_tracks() && !host.dxil.empty()) {
-        code = Spillable::make(std::move(host.dxil));
-        host.dxil = {};
+void Translated::seal(Lent::Again again) {
+    // (a replacement's code comes from its file, not from the cache)
+    if (again && !replaced && !host.dxil.empty()) code = Kept(std::exchange(host.dxil, {}), std::move(again));
+}
+
+std::vector<uint8_t> Shader::code_again(bool quad_masked) const {
+    const Code container_code = (whole ? whole->container : container).get();
+    HostShader made;
+    std::string error;
+    const bool ok = quad_masked ? shader_cache_host_shader_quad_masked(container_code.span(), made, error, without)
+                                : shader_cache_host_shader(container_code.span(), made, error, without);
+    if (!ok) {
+        logf(Level::Error, TARGET, "shader code: not made again stage={} hash={} error={}", debug_str(stage), hash, error);
+        return {};
     }
+    return std::move(made.dxil);
 }
 
 const Translated* Shader::translated() const {
     return timed(translated_, [&]() -> std::optional<Translated> {
-        const Code container_code = container.get(MemKind::Container);
+        const Code container_code = (whole ? whole->container : container).get();
         const std::span<const uint8_t> c = container_code.span();
         std::string error;
         std::optional<Translated> done;
@@ -443,12 +433,12 @@ const Translated* Shader::translated() const {
                 vicious_tracy_zone_text(vicious_zone_.zone, text.data(), text.size());
             }
 #endif
-            done = translate(c, false, error);
+            done = translate(c, false, without, error);
         }
         // A program that does not translate, with a replacement whose interface is made
         // from the console layout (shader_replace_without_translation).
         bool without = false;
-        if (!done) {
+        if (!done && !plain) {
             if (auto t = untranslated(c, hash, stage)) {
                 logf(Level::Debug, TARGET,
                      "shader: does not translate, its replacement is used without a translation stage={} hash={} "
@@ -477,7 +467,9 @@ const Translated* Shader::translated() const {
         // Our own code for the program in place of the translation's, its bindings the
         // translation's (shader_replace); after the save, which keeps the translator's
         // output.
-        if (done) {
+        if (plain) {
+            if (done) done->replaced = false;
+        } else if (done) {
             const auto applied = shader_replace_apply(hash, stage, done->host);
             done->replaced = applied.has_value();
             if (without && !applied) {
@@ -544,24 +536,21 @@ const Translated* Shader::translated() const {
             }
         }
 #endif
-        if (done) done->seal();
+        if (done) done->seal([this] { return code_again(false); });
         return done;
     });
 }
 
+// A replaced pixel program's draws with a quad sample mask run the quad mask
+// variant of its translation (the replacement keeps the title's interface, so
+// the translation binds the same): objects fading between detail levels leave
+// out the masked pixels as on the console.
 const Translated* Shader::quad_translated() const {
     return timed(quad_, [&]() -> std::optional<Translated> {
         if (std::string_view(stage) != "pixel") return std::nullopt;
         const Translated* program = translated();
         if (!program) return std::nullopt;
-        if (program->replaced) {
-            logf(Level::Warn, TARGET,
-                 "quad mask variant: none for a replaced pixel program, its draws with a quad sample mask are drawn "
-                 "whole hash={}",
-                 hash);
-            return std::nullopt;
-        }
-        const Code container_code = container.get(MemKind::Container);
+        const Code container_code = (whole ? whole->container : container).get();
         const std::span<const uint8_t> c = container_code.span();
         std::string error;
         std::optional<Translated> done;
@@ -573,7 +562,7 @@ const Translated* Shader::quad_translated() const {
                 vicious_tracy_zone_text(vicious_zone_.zone, text.data(), text.size());
             }
 #endif
-            done = translate(c, true, error);
+            done = translate(c, true, without, error);
         }
         if (!done) {
             logf(Level::Warn, TARGET,
@@ -588,26 +577,82 @@ const Translated* Shader::quad_translated() const {
 #ifdef VICIOUS_DIAGNOSTICS
         vicious_gpu_draw_quad_variant_translated(first ? 1 : 0, stores ? 1 : 0);
 #endif
-        done->seal();
+        done->seal([this] { return code_again(true); });
         return done;
     });
 }
 
-std::array<std::optional<std::pair<MemKind, Slot*>>, 3> Shader::mem_parts() const {
-    std::array<std::optional<std::pair<MemKind, Slot*>>, 3> out;
-    auto code = [](const OnceCell<std::optional<Translated>>& cell) -> std::optional<std::pair<MemKind, Slot*>> {
-        const auto* t = cell.get();
-        if (!t || !t->has_value()) return std::nullopt;
-        Slot* s = (*t)->code.slot();
-        if (!s) return std::nullopt;
-        return std::pair<MemKind, Slot*>{MemKind::Dxil, s};
-    };
-    if (translated_.get()) {
-        if (Slot* s = container.slot()) out[0] = std::pair<MemKind, Slot*>{MemKind::Container, s};
+std::optional<std::pair<ShaderRef, ShaderRef>> trimmed_pair(const ShaderRef& mesh, const ShaderRef& pixel, bool quad) {
+    const Translated* m = mesh->translated();
+    const Translated* p = quad ? pixel->quad_translated() : pixel->translated();
+    if (!m || !p || m->replaced || p->replaced) return std::nullopt;
+    std::string without;
+    try {
+        const Code mesh_code = m->dxil(), pixel_code = p->dxil();
+        without = vicious::shader::emit::outputs_unread(mesh_code.span(), pixel_code.span());
+    } catch (const vicious::shader::ir::Error&) {
+        return std::nullopt;
     }
-    out[1] = code(translated_);
-    out[2] = code(quad_);
-    return out;
+    if (without.empty()) return std::nullopt;
+    // One of each for all the pipelines that ask for it.
+    static std::mutex lock;
+    static std::unordered_map<std::string, ShaderRef> made;
+    const auto form = [&](const ShaderRef& of) {
+        std::lock_guard g(lock);
+        auto& slot = made[of->hash + without];
+        if (!slot) {
+            slot = std::make_shared<Shader>();
+            slot->stage = of->stage;
+            slot->hash = of->hash;
+            slot->mirror = of->mirror;
+            slot->whole = of;
+            slot->without = without;
+        }
+        return slot;
+    };
+    std::pair<ShaderRef, ShaderRef> pair{form(mesh), form(pixel)};
+    if (!pair.first->translated() || !(quad ? pair.second->quad_translated() : pair.second->translated())) {
+        logf(Level::Warn, TARGET, "mesh pipeline: outputs past 32 KiB, and no form without the unread ones mesh={} pixel={}",
+             mesh->hash, pixel->hash);
+        return std::nullopt;
+    }
+    static std::atomic<uint64_t> pairs{0};
+    if (const uint64_t n = pairs.fetch_add(1, RELAXED) + 1; n == 1 || n % 100 == 0) {
+        logf(Level::Info, TARGET,
+             "mesh pipelines: mesh outputs past the host's 32 KiB, made without those the pixel program never reads "
+             "pipelines={} mesh={} pixel={} left_out={}",
+             n, mesh->hash, pixel->hash, without);
+    }
+    return pair;
+}
+
+std::vector<ShaderRef> plain_forms(std::span<const ShaderRef> shaders) {
+    // One of each for all the pipelines that ask for it.
+    static std::mutex lock;
+    static std::unordered_map<std::string, ShaderRef> made;
+    std::vector<ShaderRef> forms(shaders.begin(), shaders.end());
+    bool any = false;
+    for (ShaderRef& s : forms) {
+        const Translated* t = s->translated();
+        if (!t || !t->replaced) continue;
+        {
+            std::lock_guard g(lock);
+            ShaderRef& slot = made[s->hash];
+            if (!slot) {
+                slot = std::make_shared<Shader>();
+                slot->stage = s->stage;
+                slot->hash = s->hash;
+                slot->mirror = s->mirror;
+                slot->whole = s;
+                slot->plain = true;
+            }
+            s = slot;
+        }
+        if (!s->translated()) return {};
+        any = true;
+    }
+    if (!any) forms.clear();
+    return forms;
 }
 
 ShaderRef quad_mask_stage(const Shader& first) {
@@ -640,28 +685,30 @@ ShaderRef quad_mask_stage(const Shader& first) {
     s->stage = "pixel";
     // (not a program's hash: nothing is found by it)
     s->hash = first.hash + "-quad-mask";
-    s->cull = first.cull;
     s->mirror = first.mirror;
     s->translated_.set(std::optional<Translated>(std::move(made)));
     return s;
 }
 
-bool pipeline_mem_parts(std::vector<MemPart>& out) {
-    std::unique_lock g(SHADERS_LOCK, std::try_to_lock);
-    if (!g.owns_lock()) return false;
-    for (const auto& [key, shader] : SHADERS) {
-        const auto parts = shader->mem_parts();
-        for (size_t i = 0; i < parts.size(); i++) {
-            if (!parts[i]) continue;
-            MemPart p;
-            p.holder = std::shared_ptr<const void>(shader);
-            p.slot = parts[i]->second;
-            p.kind = parts[i]->first;
-            p.index = i;
-            out.push_back(std::move(p));
-        }
+void pipeline_lend_code() {
+    std::vector<ShaderRef> shaders;
+    {
+        std::lock_guard g(SHADERS_LOCK);
+        shaders.reserve(SHADERS.size());
+        for (const auto& [key, shader] : SHADERS) shaders.push_back(shader);
     }
-    return true;
+    const auto began = Clock::now();
+    lent_rest();
+    for (const auto& shader : shaders)
+        for (const auto* cell : {&shader->translated_, &shader->quad_}) {
+            const auto* t = cell->get();
+            if (t && t->has_value())
+                if (Lent* code = (*t)->code.lent()) code->offer();
+        }
+    logf(Level::Info, TARGET,
+         "shader code: {} MB of {} programs offered to the system until a pipeline is made of it ({} ms)",
+         lent_offered() >> 20, shaders.size(),
+         std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count());
 }
 
 std::array<uint64_t, 4> pipeline_kept() {
@@ -684,10 +731,10 @@ std::string hex(std::span<const uint8_t> bytes) {
 void pipeline_bound(const void* self) {
     if (!self) return;
     Pipeline& p = pipeline_of(self);
-    if (p.bound.exchange(true, RELAXED)) return;
+    if (p.bound.load(RELAXED) || p.bound.exchange(true, RELAXED)) return;
     if (!enabled(Level::Trace, TARGET)) return;
     const uint64_t frame = frame_now();
-    for (const auto& s : p.shaders) {
+    for (const auto& s : p.host->shaders) {
         log(Level::Trace, TARGET,
             std::format("pipeline: first bind pipeline={:#x} frame={} stage={} size={} hash={}", uintptr_t(self), frame,
                         debug_str(s->stage), s->container.len(), s->hash));
@@ -705,24 +752,11 @@ const HostPipeline* pipeline_quad_pipeline(const void* self) {
     return make_ready(p.quad.get_or_init([&] { return make_shared_pending(Pending::quad_of(p.host)); }));
 }
 
-bool pipeline_is_skipped(const void* self) { return self && skipped_shader(pipeline_of(self).shaders) != nullptr; }
-
 bool pipeline_is_builder(const void* self) { return self && pipeline_of(self).builder; }
 
 #ifdef VICIOUS_DIAGNOSTICS
 void pipeline_note_drop(const void* self) {
-    std::optional<std::string> why;
-    if (!self) {
-        why = "no pipeline set";
-    } else {
-        Pipeline& p = pipeline_of(self);
-        if (const std::string* hash = skipped_shader(p.shaders)) {
-            why = std::format("skipped shader {}", *hash);
-        } else {
-            why = make_missing(*p.host);
-            if (why && *why == "being made") make_note_dropped(*p.host);
-        }
-    }
+    std::optional<std::string> why = self ? make_missing(*pipeline_of(self).host) : "no pipeline set";
     if (why) pipeline_note_why_of(self, std::move(*why));
 }
 
@@ -738,7 +772,7 @@ void pipeline_note_why_of(const void* self, std::string why) {
             std::string text = std::format("DROPPED {}", *l->why);
             if (l->self) {
                 const Pipeline& p = pipeline_of(l->self);
-                for (const auto& s : p.shaders) {
+                for (const auto& s : p.host->shaders) {
                     text += " | ";
                     text += s->hash;
                     if (p.builder) text += " (the structure builder's)";
@@ -802,7 +836,7 @@ HRESULT pipeline_create_graphics(const void*, const void* desc, const uint8_t* i
     for (size_t i = 0; i < 5; i++) {
         if (auto s = copy(GRAPHICS_STAGES[i], d->stages[i])) shaders.push_back(std::move(s));
     }
-    return hand_out_pipeline(std::move(shaders), nullptr, Record::make(false), iid, out);
+    return hand_out_pipeline(std::move(shaders), nullptr, [] { return Record::make(false); }, iid, out);
 }
 
 HRESULT pipeline_create_compute(const void*, const void* desc, const uint8_t* iid, const void** out) {
@@ -811,7 +845,7 @@ HRESULT pipeline_create_compute(const void*, const void* desc, const uint8_t* ii
     const auto* d = static_cast<const ComputeHead*>(desc);
     std::vector<ShaderRef> shaders;
     if (auto s = copy("compute", d->stage)) shaders.push_back(std::move(s));
-    return hand_out_pipeline(std::move(shaders), nullptr, Record::make(false), iid, out);
+    return hand_out_pipeline(std::move(shaders), nullptr, [] { return Record::make(false); }, iid, out);
 }
 
 HRESULT pipeline_create_stream(const void*, const void* desc_in, const uint8_t* iid, const void** out) {
@@ -820,31 +854,28 @@ HRESULT pipeline_create_stream(const void*, const void* desc_in, const uint8_t* 
     const auto* desc = static_cast<const StreamDesc*>(desc_in);
     if (!desc->stream) return E_INVALIDARG;
     std::vector<ShaderRef> shaders;
-    auto graphics = std::make_unique<GraphicsState>();
-    Record record = Record::make(true);
-    size_t at = 0;
-    while (at + 8 <= desc->size) {
-        // Inside the stream the title passes.
-        uint32_t kind;
-        std::memcpy(&kind, desc->stream + at, 4);
-        size_t size = 0;
-        const char* stage = nullptr;
-        if (!subobject(kind, size, stage)) {
-            logf(Level::Warn, TARGET, "pipeline subobject: of unknown size, the rest of the description is ignored kind={} at={}",
-                 kind, at);
-            break;
-        }
+    GraphicsState graphics;
+    const auto unknown = each_subobject(*desc, [&](uint32_t kind, const char* stage, const uint8_t* at, size_t) {
         if (stage) {
             // A shader subobject has its bytecode at +8.
             Bytecode code;
-            std::memcpy(&code, desc->stream + at + 8, sizeof code);
+            std::memcpy(&code, at + 8, sizeof code);
             if (auto s = copy(stage, code)) shaders.push_back(std::move(s));
         }
-        // A whole subobject of this kind, `size` bytes, lies at `at`.
-        if (graphics->read(kind, desc->stream + at)) record.subobject(kind, desc->stream + at, size);
-        at += size;
-    }
-    return hand_out_pipeline(std::move(shaders), std::move(graphics), std::move(record), iid, out);
+        graphics.read(kind, at);
+    });
+    if (unknown)
+        logf(Level::Warn, TARGET, "pipeline subobject: of unknown size, the rest of the description is ignored kind={} at={}",
+             unknown->first, unknown->second);
+    const auto record = [&] {
+        Record r = Record::make(true);
+        GraphicsState read;
+        each_subobject(*desc, [&](uint32_t kind, const char*, const uint8_t* at, size_t size) {
+            if (read.read(kind, at)) r.subobject(kind, at, size);
+        });
+        return r;
+    };
+    return hand_out_pipeline(std::move(shaders), state_known(std::move(graphics)), record, iid, out);
 }
 
 }  // namespace vicious::gpu::pipeline

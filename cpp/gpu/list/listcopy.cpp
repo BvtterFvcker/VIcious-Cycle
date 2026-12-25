@@ -4,6 +4,8 @@
 #include "gpu/list/titlelist.h"
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cstring>
 #include <format>
 
@@ -77,8 +79,8 @@ D3D12_RESOURCE_BARRIER transition(ID3D12Resource* resource, D3D12_RESOURCE_STATE
 }
 
 // A buffer of the host's that shaders may write (hostmem pool `pool`).
-Com<ID3D12Resource> uav_buffer(uint32_t pool, uint64_t size) {
-    return Com<ID3D12Resource>(static_cast<ID3D12Resource*>(vicious_gpu_host_uav_buffer(pool, size)));
+Com<ID3D12Resource> uav_piece(uint32_t pool, uint64_t size) {
+    return Com<ID3D12Resource>(static_cast<ID3D12Resource*>(vicious_gpu_host_uav_piece(pool, size)));
 }
 
 // The barrier on host resources, or none if it names a resource the host
@@ -181,7 +183,7 @@ bool copy_owned(const commands::HostList& list, uint64_t dst, uint64_t src, uint
     // only.
     const bool owned_side = mirror::regions_owned(size_t(dst), n) || mirror::regions_owned(size_t(src), n) ||
                             mirror::heapfeed_holds(dst, len) || mirror::heapfeed_holds(src, len) ||
-                            mirror::pieces_holds(dst, len) || mirror::pieces_holds(src, len);
+                            mirror::pieces_holds(dst) || mirror::pieces_holds(src);
     if (len == 0 || !(owned_side || resource::bufobj_in_one(size_t(src), n))) {
         // Partly over a taken buffer (wcheap): made in title memory, whose
         // bytes there are not the GPU's (counted).
@@ -224,7 +226,7 @@ bool copy_owned(const commands::HostList& list, uint64_t dst, uint64_t src, uint
     commands::barriers_wait(list, commands::Wait::CopyBefore);
     if (from == to) {
         // One buffer: through one of the list's own.
-        Com<ID3D12Resource> through = uav_buffer(POOL_BIND, len);
+        Com<ID3D12Resource> through = uav_piece(POOL_BIND, len);
         if (!through) {
             mirror::regions_refused(mirror::RegionRefused::TitleCopy, size_t(dst), n);
             return true;
@@ -239,7 +241,6 @@ bool copy_owned(const commands::HostList& list, uint64_t dst, uint64_t src, uint
     } else {
         list.list->CopyBufferRegion(to->buffer.get(), into, from->buffer.get(), at, len);
     }
-    if (mirror::busacct_on()) vicious_gpu_busacct_add(18, len);  // busacct::card_copy (`VICIOUS_BUS_ACCOUNT`)
     commands::barriers_wait(list, commands::Wait::CopyAfter);
     return true;
 }
@@ -292,7 +293,7 @@ std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> owned_footprint_source(c
     commands::barriers_wait(list, commands::Wait::CopyBefore);
     if (at % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0)
         return std::make_pair(Com<ID3D12Resource>::share(shadow->buffer.get()), at);
-    Com<ID3D12Resource> through = uav_buffer(POOL_BIND, bytes);
+    Com<ID3D12Resource> through = uav_piece(POOL_BIND, bytes);
     if (!through) {
         mirror::regions_refused(mirror::RegionRefused::TitleCopy, size_t(data), size_t(bytes));
         return std::nullopt;
@@ -411,43 +412,6 @@ void uses(const commands::HostList& list, const void* resource, uint32_t state) 
         draw::list_uses(list, reinterpret_cast<size_t>(resource), made->host.get(), state);
 }
 
-// VICIOUS_NARROW_UAV=1: a title barrier on buffers waits only for the
-// shader writes to those buffers' host copies (a UAV barrier naming each
-// copy's buffer), not for every shader write before it, so the card's work
-// on either side may overlap. Off (the default): one barrier on every
-// resource. A missed wait shows as flicker.
-bool narrow_uav() {
-    static const bool on = env("VICIOUS_NARROW_UAV") == "1";
-    return on;
-}
-
-// The UAV barriers naming the host copies of the buffers in `given`, held
-// by the list until its reset; false (nothing added) where a buffer has no
-// copy to name.
-bool narrow_buffer_barriers(const commands::HostList& list, const Barrier* given, uint32_t count,
-                            std::vector<Barrier>& out) {
-    const auto* hl = static_cast<const host::HostList*>(list.host);
-    if (!hl) return false;
-    std::vector<mirror::ShadowRef> named;
-    for (uint32_t i = 0; i < count; i++) {
-        if (given[i].kind == 1 || !given[i].first) continue;
-        const auto bytes = resource::resource_buffer_bytes(obj(given[i].first));
-        if (!bytes) continue;
-        mirror::ShadowRef copy = mirror::shadow_find(reinterpret_cast<uint64_t>(bytes->first), bytes->second);
-        if (!copy || !copy->buffer) return false;
-        ID3D12Resource* buffer = copy->buffer.get();
-        if (std::any_of(named.begin(), named.end(), [&](const auto& c) { return c->buffer.get() == buffer; })) continue;
-        // A buffer no shader may write needs no wait for shader writes.
-        if ((buffer->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0) continue;
-        named.push_back(std::move(copy));
-    }
-    for (const auto& c : named) {
-        hl->hold_copy(c);
-        out.push_back(Barrier{2, 0, c->buffer.get(), 0, 0});
-    }
-    return true;
-}
-
 // Returns the console's barrier "actions" (none).
 uint32_t barrier(const void* self, uint32_t count, const void* barriers) {
     VICIOUS_GPU_ZONE_FINE("list: barrier");
@@ -466,15 +430,17 @@ uint32_t barrier(const void* self, uint32_t count, const void* barriers) {
     for (uint32_t i = 0; i < count && !buffer; i++)
         buffer = given[i].kind != 1 && given[i].first && resource::resource_buffer_bytes(obj(given[i].first));
     if (buffer) {
-        if (!narrow_uav() || !narrow_buffer_barriers(list, given, count, host)) host.push_back(UAV_BARRIER);
+        host.push_back(UAV_BARRIER);
 #ifdef VICIOUS_DIAGNOSTICS
         mirror::copystat_add(mirror::CopyStat::WaitsForBuffers, 1);
 #endif
     }
     if (!host.empty()) {
+        vicious_gpu_hostlist_six_forget(list.host);
 #ifdef VICIOUS_DIAGNOSTICS
         commands::barriers_other_barrier(list);
 #endif
+        commands::barriers_recorded++;
         // The same layout; borrowed resource pointers, never released through
         // this array.
         list.list->ResourceBarrier(UINT(host.size()), reinterpret_cast<const D3D12_RESOURCE_BARRIER*>(host.data()));
@@ -499,6 +465,29 @@ void copy_buffer_region(const void* self, const void* dst, uint64_t dst_offset, 
     defer_copy(h->view(), to, from, size_t(len), draw::StepFrom::CopyRegion);
 }
 
+// D3D12 copies between textures of one format family; another pair is said
+// (its first four, then as they double).
+void same_family(DXGI_FORMAT to, DXGI_FORMAT from) {
+    if (to == from || resource::resource_family(uint32_t(to)) == resource::resource_family(uint32_t(from))) return;
+    static std::atomic<uint64_t> times{0};
+    const uint64_t n = times.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 4 || std::has_single_bit(n))
+        logf(Level::Warn, TARGET, "copies: a texture copy between two format families, {} to {}: {} so far", uint32_t(from),
+             uint32_t(to), n);
+}
+
+// Whether a texture copy moves nothing, or puts texels where they are: no
+// effect on the console, an error in D3D12.
+bool nothing_to_copy(const CopyLocation& dst, uint32_t x, uint32_t y, uint32_t z, const CopyLocation& src,
+                     const D3D12_BOX* box) {
+    if (box && (box->left >= box->right || box->top >= box->bottom || box->front >= box->back)) return true;
+    // (a place that is no footprint begins with its subresource's number)
+    if (dst.kind == FOOTPRINT || src.kind == FOOTPRINT || dst.resource != src.resource ||
+        uint32_t(dst.footprint.offset) != uint32_t(src.footprint.offset))
+        return false;
+    return box ? x == box->left && y == box->top && z == box->front : (x | y | z) == 0;
+}
+
 void copy_resource(const void* self, const void* dst, const void* src) {
     VICIOUS_GPU_ZONE_FINE("list: copy resource");
     const OwnedHost* h = host_of(self);
@@ -506,8 +495,11 @@ void copy_resource(const void* self, const void* dst, const void* src) {
     const commands::HostList& list = h->view();
     ID3D12Resource* to = host_resource(dst);
     ID3D12Resource* from = host_resource(src);
+    // (onto itself: nothing to do, and D3D12 takes none)
+    if (to && to == from) return;
     if (to && from) {
         if (unlike(dst, src)) return;
+        same_family(to->GetDesc().Format, from->GetDesc().Format);
         note_used(from, src);
         uses(list, dst, COPY_DEST);
         uses(list, src, COPY_SOURCE);
@@ -567,6 +559,7 @@ void copy_texture_region(const void* self, const void* dst_at, uint32_t x, uint3
         return;
     }
     if (unlike(dst.resource, src.resource)) return;
+    if (nothing_to_copy(dst, x, y, z, src, reinterpret_cast<const D3D12_BOX*>(source_box))) return;
     CopyLocation from = src;
     Com<ID3D12Resource> upload;  // keeps the source alive while this call records it
 #ifdef VICIOUS_DIAGNOSTICS
@@ -601,6 +594,7 @@ void copy_texture_region(const void* self, const void* dst_at, uint32_t x, uint3
     } else {
         ID3D12Resource* texture = host_resource(src.resource);
         if (!texture) return;
+        same_family(to->GetDesc().Format, texture->GetDesc().Format);
         note_used(texture, src.resource);
         uses(list, src.resource, COPY_SOURCE);
         from.resource = texture;
@@ -674,6 +668,29 @@ bool copy_into_block(const void* self, const void* resource, uint32_t subresourc
     return true;
 }
 
+// The size of level `sub` of `d` (its array and plane places aside).
+std::pair<uint64_t, uint32_t> level_size(const D3D12_RESOURCE_DESC& d, uint32_t sub) {
+    const uint32_t mip = sub % std::max<uint32_t>(d.MipLevels, 1);
+    return {std::max<uint64_t>(d.Width >> mip, 1), std::max<uint32_t>(d.Height >> mip, 1)};
+}
+
+// Whether D3D12 takes a resolve of `b`'s `from` into `a`'s `to`: flat
+// textures, several samples into one, places both have. (One it does not take
+// ends the whole list.)
+bool resolves(const D3D12_RESOURCE_DESC& a, uint32_t to, const D3D12_RESOURCE_DESC& b, uint32_t from) {
+    const auto has = [](const D3D12_RESOURCE_DESC& d, uint32_t sub) {
+        // (at most two planes)
+        return d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+               sub < uint32_t(d.MipLevels) * uint32_t(d.DepthOrArraySize) * 2;
+    };
+    if (has(a, to) && has(b, from) && a.SampleDesc.Count == 1 && b.SampleDesc.Count > 1) return true;
+    VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET,
+                           "resolve: one D3D12 does not take is left out (said once): {}x{} samples {} place {} into "
+                           "{}x{} samples {} place {}",
+                           b.Width, b.Height, b.SampleDesc.Count, from, a.Width, a.Height, a.SampleDesc.Count, to));
+    return false;
+}
+
 void resolve(const void* self, const void* dst, uint32_t dst_sub, const void* src, uint32_t src_sub, uint32_t format) {
     VICIOUS_GPU_ZONE_FINE("list: resolve");
     const OwnedHost* h = host_of(self);
@@ -685,22 +702,26 @@ void resolve(const void* self, const void* dst, uint32_t dst_sub, const void* sr
     constexpr uint32_t RESOLVE_DEST = 0x1000;
     constexpr uint32_t RESOLVE_SOURCE = 0x2000;
     if (unlike(dst, src)) return;
+    // Live textures.
+    const D3D12_RESOURCE_DESC a = to->GetDesc(), b = from->GetDesc();
+    if (!resolves(a, dst_sub, b, src_sub)) return;
     uses(list, dst, RESOLVE_DEST);
     uses(list, src, RESOLVE_SOURCE);
     resource::texture_host_written(obj(dst));
 #ifdef VICIOUS_DIAGNOSTICS
     list.note_op([&] { return std::format("resolve {} to {} format {}", src, dst, format); });
 #endif
-    // Live textures; the region is inside both.
-    const D3D12_RESOURCE_DESC a = to->GetDesc(), b = from->GetDesc();
+    // The region is inside both.
+    const auto [aw, ah] = level_size(a, dst_sub);
+    const auto [bw, bh] = level_size(b, src_sub);
     const DXGI_FORMAT f = resource::resource_stands_in(obj(dst)) ? a.Format : DXGI_FORMAT(format);
-    if (a.Width == b.Width && a.Height == b.Height) {
+    if (aw == bw && ah == bh) {
         list.list->ResolveSubresource(to, dst_sub, from, src_sub, f);
     } else {
         Com<ID3D12GraphicsCommandList1> list1;
         if (SUCCEEDED(list.list->QueryInterface(IID_PPV_ARGS(list1.put())))) {
             // The console clips a larger source to the destination.
-            RECT rect{0, 0, LONG(std::min(a.Width, b.Width)), LONG(std::min(a.Height, b.Height))};
+            RECT rect{0, 0, LONG(std::min(aw, bw)), LONG(std::min(ah, bh))};
             list1->ResolveSubresourceRegion(to, dst_sub, 0, 0, from, src_sub, &rect, f, D3D12_RESOLVE_MODE_AVERAGE);
         }
     }
@@ -735,7 +756,7 @@ void clear_rtv(const void* self, uint64_t handle, const float* color, uint32_t c
 #endif
     constexpr uint32_t RENDER_TARGET = 0x4;
     const auto desc = record->target_desc();
-    const D3D12_CPU_DESCRIPTOR_HANDLE rtv{size_t(vicious_gpu_host_rtv(0, texture, desc ? &*desc : nullptr))};
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv{size_t(vicious_gpu_host_rtv(0, texture, desc ? &*desc : nullptr, list.id()))};
     // A fresh view of a live texture.
     uses(list, record->resource, RENDER_TARGET);
     list.list->ClearRenderTargetView(rtv, color, n, given);
@@ -748,6 +769,8 @@ void clear_dsv(const void* self, uint64_t handle, uint32_t flags, float depth, u
     VICIOUS_GPU_ZONE_FINE("list: clear");
     const OwnedHost* h = host_of(self);
     if (!h) return;
+    // (Neither part named: nothing to clear, and the host refuses the call.)
+    if ((flags & 3) == 0) return;
     auto record = descriptor::descriptor_dsv_record(handle);
     if (!record) return;
     ID3D12Resource* texture = host_resource(record->resource);
@@ -774,7 +797,7 @@ void clear_dsv(const void* self, uint64_t handle, uint32_t flags, float depth, u
     if (resource::resource_depth_and_unordered(obj(record->resource)))
         resource::DEPTH_UNORDERED[2].fetch_add(1, std::memory_order_relaxed);
     const auto desc = record->depth_desc();
-    const D3D12_CPU_DESCRIPTOR_HANDLE dsv{size_t(vicious_gpu_host_dsv(texture, desc ? &*desc : nullptr))};
+    const D3D12_CPU_DESCRIPTOR_HANDLE dsv{size_t(vicious_gpu_host_dsv(texture, desc ? &*desc : nullptr, list.id()))};
     // A fresh view of a live texture.
     list.list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAGS(flags & 3), depth, stencil, n, given);
 }
@@ -913,12 +936,12 @@ void barrier_groups(const void* self, uint32_t count, const uint8_t* groups) {
     vicious_gpu_buildq_barriers(reinterpret_cast<size_t>(self), count, groups);
     const OwnedHost* h = host_of(self);
     if (!h) return;
-    const bool orders = commands::barriers_title_groups(h->view(), count, groups);
+    if (commands::barriers_title_groups(h->view(), count, groups)) {
+        vicious_gpu_hostlist_six_forget(h->view().host);
 #ifdef VICIOUS_DIAGNOSTICS
-    if (orders) commands::barriers_title_ordered_indirect(h->view());
-#else
-    (void)orders;
+        commands::barriers_title_ordered_indirect(h->view());
 #endif
+    }
 }
 
 }  // namespace vicious::gpu::list

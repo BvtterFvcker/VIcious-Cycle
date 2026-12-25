@@ -14,7 +14,6 @@
 #include <string>
 #include <unordered_map>
 
-#include "bridge/game.h"
 #include "game/prompts/prompts.h"
 
 namespace vicious::game::prompts {

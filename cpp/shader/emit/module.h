@@ -45,7 +45,7 @@ struct Md {
 // LLVM binary opcodes (the same codes serve the float forms).
 enum class Bin : uint8_t { Add = 0, Sub = 1, Mul = 2, UDiv = 3, SDiv = 4, URem = 5, Shl = 7, LShr = 8, AShr = 9, And = 10, Or = 11, Xor = 12 };
 enum class Rmw : uint8_t { Xchg = 0, Add = 1, Sub = 2, And = 3, Or = 5, Xor = 6, Max = 7, Min = 8, UMax = 9, UMin = 10 };
-enum class Cast : uint8_t { Trunc = 0, ZExt = 1, SExt = 2, FpToUi = 3, FpToSi = 4, UiToFp = 5, SiToFp = 6, Bitcast = 11 };
+enum class Cast : uint8_t { Trunc = 0, ZExt = 1, SExt = 2, FpToUi = 3, FpToSi = 4, UiToFp = 5, SiToFp = 6, FpTrunc = 7, Bitcast = 11 };
 
 // Function attributes of a dx.op declaration (attribute list ids 1-4).
 enum class Attr : uint8_t { ReadNone = 1, NoUnwind = 2, ReadOnly = 3, NoDuplicate = 4 };
@@ -87,7 +87,7 @@ struct Usage {
 enum class Effect : uint8_t { Pure, Reads, Lanes, Writes };
 
 struct TypeDef {
-    enum Kind : uint8_t { Void, Int, Float, Double, Ptr, Struct, Array, Func };
+    enum Kind : uint8_t { Void, Int, Float, Double, Ptr, Struct, Array, Func, Half };
     Kind kind = Void;
     uint32_t n = 0;          // Int: bits; Ptr: address space; Array: count; Struct: 1 when named
     Ty of{};                 // Ptr: pointee; Array: element; Func: return
@@ -209,6 +209,7 @@ public:
     Ty int_(uint32_t bits) { return ty({TypeDef::Int, bits}); }
     Ty float_() { return ty({TypeDef::Float}); }
     Ty double_() { return ty({TypeDef::Double}); }
+    Ty half_() { return ty({TypeDef::Half}); }
     Ty ptr(Ty to) { return ty({TypeDef::Ptr, 0, to}); }
     Ty ptr_in(Ty to, uint32_t space) { return ty({TypeDef::Ptr, space, to}); }
     Ty array(uint32_t n, Ty of) { return ty({TypeDef::Array, n, of}); }
@@ -228,6 +229,12 @@ public:
     V aggregate(Ty ty, const std::vector<V>& fields);
     std::optional<int64_t> int_value(V v) const;
     void replace_const(V old, V now);
+    // The bits of a float constant, or of a 32-bit integer one read as a float.
+    std::optional<uint32_t> float_bits(V v) const;
+    // Whether `v` is a float the card worked out (a sum, product, divide,
+    // root, power, rounding, a number made from an integer), so that a NaN in
+    // it has the card's own bits, 0x7FFFFFFF.
+    bool worked_out(V v, uint32_t deep = 6) const;
 
     V function(std::string_view name, Ty ty, std::optional<Attr> attr, bool body);
     V global(std::string_view name, Ty ty, uint32_t space);
@@ -238,7 +245,6 @@ public:
         return blocks_.size() - 1;
     }
     size_t block_count() const { return blocks_.size(); }
-    size_t inst_count() const { return insts_.size(); }
     Ty type_of(V v) const;
 
     // Instructions, at the end of `block`.
@@ -265,6 +271,17 @@ public:
 
     // Every loop one latch, nothing else changed.
     void single_latches();
+    // hoist.cpp: reads of the host's tables that every
+    // pass of a loop makes, with what makes their address, moved to the block
+    // before the loop; whether any moved.
+    bool hoist();
+    // hoist.cpp: a read of those tables that a way through the program makes
+    // more than once, made once before; whether any was.
+    bool gather();
+    // quad_steps.cpp: a pixel program's texture reads behind a branch that the
+    // four pixels of a square take differently, given the steps their
+    // coordinates have before it; whether any was.
+    bool quad_steps();
     std::vector<uint8_t> write() const;
 
     // optimise.cpp
@@ -274,9 +291,22 @@ public:
     // where the plain product is the same for finite data; whether any changed.
     bool plain_muls();
     bool dedup_discards();
+    // A branch on a negated condition made the branch on the condition, its
+    // sides exchanged (amd_forms, env.h).
+    bool plain_branches();
+    // For each instruction, how the heap handles made with it as their index
+    // take it: 1 alike in every lane, 2 not, 0 no handle does.
+    std::vector<uint8_t> heap_index_kinds() const;
     // join_reads.cpp: neighbouring reads of raw buffers made one read of up
     // to four dwords; whether any was.
     bool join_reads();
+    // pc_forms.cpp: the console's sequences for a divide and a field of low
+    // bits made the host's one operation; then, once reads are joined, the
+    // bounds on values shown to be within them dropped. Whether any was.
+    bool pc_forms();
+    bool drop_bounds();
+    // The most an integer of up to 32 bits can be, where its making shows it.
+    std::optional<uint32_t> most_of(V v);
 
     // lane_pairs.cpp: rewrites a module written for waves of 64 lanes for host
     // waves of 32 whose threads each run console lanes n and n + 32; nullptr
@@ -288,6 +318,9 @@ private:
     friend struct Pairing;
     friend struct Merger;
     friend struct ReadJoiner;
+    friend struct PcForms;
+    friend struct Hoist;
+    friend struct QuadSteps;
     friend struct ModuleCheck;  // tests/shader/test_translator.cpp
 
     Ty ty(TypeDef def);
@@ -301,6 +334,14 @@ private:
         std::vector<size_t> rpo;
         std::vector<std::vector<size_t>> preds;
         std::vector<size_t> idom;
+        // Whether every way from the entry to block `b` passes block `x`.
+        bool dominates(size_t x, size_t b) const {
+            while (x != b) {
+                if (b == 0 || idom[b] == SIZE_MAX) return false;
+                b = idom[b];
+            }
+            return true;
+        }
     };
     Analysis analyze() const;
 
@@ -342,6 +383,10 @@ private:
 
 // The legacy multiplies seen, made plain, and left with one test, since the start (plain_mul.cpp).
 std::array<uint64_t, 3> plain_mul_counts();
+
+// The divides made one operation, the masks dropped, those made one, and the
+// bounds dropped, since the start (pc_forms.cpp).
+std::array<uint64_t, 6> pc_form_counts();
 
 // The reverse postorder from `root` of the graph `succ` and its immediate
 // dominators (SIZE_MAX for nodes not reached).

@@ -93,32 +93,24 @@ int main(int argc, char** argv) {
         expect(whole.finish() == pieces.finish(), "pieces");
     }
 
-    // Eight chunks at a time (AVX2) against one block at a time: sizes
-    // around the batch edges, after a lead that starts the input anywhere
-    // in a chunk (a cache key's id and version come first).
+    // Sizes around the edges of the batches hashed at once, after a lead that
+    // starts the input anywhere in a chunk (a cache key's id and version come
+    // first): the same key as for lead and input in one piece.
     {
         const auto input = input_of(310000);
         const size_t leads[] = {0, 1, 5, 63, 64, 1000, 1023, 1024, 4097};
         const size_t sizes[] = {0, 1, 1024, 8191, 8192, 8193, 9216, 9217, 16384, 16385, 17409, 24577,
                                 65536, 65537, 102400, 131073, 300000};
-        int compared = 0;
         for (size_t lead : leads) {
             for (size_t n : sizes) {
-                auto hash_with = [&](bool wide) {
-                    vicious::pipeline::hash_wide(wide);
-                    vicious::pipeline::Hasher h;
-                    h.update(input.data(), lead);
-                    h.update(input.data() + lead, n);
-                    return h.finish();
-                };
-                expect(hash_with(true) == hash_with(false),
-                       "eight at a time, lead " + std::to_string(lead) + " size " + std::to_string(n));
-                ++compared;
+                vicious::pipeline::Hasher whole, led;
+                whole.update(input.data(), lead + n);
+                led.update(input.data(), lead);
+                led.update(input.data() + lead, n);
+                expect(whole.finish() == led.finish(),
+                       "lead " + std::to_string(lead) + " size " + std::to_string(n));
             }
         }
-        const bool wide = vicious::pipeline::hash_wide(true);
-        std::printf("eight chunks at a time: %s, %d inputs compared with one block at a time\n",
-                    wide ? "on (AVX2)" : "off (no AVX2: not exercised)", compared);
     }
 
     // Publish: folder made, bytes whole under the final name, no temporary left.

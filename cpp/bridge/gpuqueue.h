@@ -32,7 +32,7 @@ vicious_gpu_hresult vicious_gpu_queue_create_x(const void* device, const void* d
 /* What waiting queues hold runs as far as their fences have been reached
  * (`all`: all of it); `by` the releaser (0 queue, 1 present, 2 fence,
  * 3 helper, 4 watcher). */
-void vicious_gpu_queue_release_held(int32_t all, uint32_t by);
+void vicious_gpu_queue_release_held(uint32_t by);
 /* What each waiting queue holds, for the stall report: one sink call a
  * line. */
 void vicious_gpu_queue_held_report(vicious_gpu_text_sink sink, void* ctx);
@@ -41,55 +41,21 @@ void vicious_gpu_queue_held_report(vicious_gpu_text_sink sink, void* ctx);
 void vicious_gpu_queue_written_write(const vicious_gpu_written* what, uint8_t* at, size_t bytes);
 /* What runs after each present, `hook(ctx)`; the first one given stays. */
 void vicious_gpu_queue_on_present(void (*hook)(void* ctx), void* ctx);
+/* Of the queue calls handed to the submit thread: [0] those it has run,
+   [1] those handed over so far (read in this order). */
+void vicious_gpu_queue_handed(uint64_t out[2]);
 #ifdef __cplusplus
 /* Frames presented so far, read with no call. */
 extern std::atomic<uint64_t> vicious_gpu_queue_frames;
 #endif
 
-/* ---- ahead.cpp (VICIOUS_FRAME_AHEAD) ---- */
+/* ---- presentq.cpp (VICIOUS_FRAME_TIMING) ---- */
 
-/* 0 off, 1 report, 2 verify, 3 one frame ahead (read once). */
-uint8_t vicious_gpu_ahead_mode(void);
-void vicious_gpu_ahead_image(size_t base);
-void vicious_gpu_ahead_frame_end_hooked(int32_t placed);
-void vicious_gpu_ahead_armed(uint64_t param);
-int32_t vicious_gpu_ahead_frame_end(uint64_t value);
-void vicious_gpu_ahead_our_wait(int32_t inside);
-void vicious_gpu_ahead_frame_end_returned(uint64_t value, int32_t early);
-void vicious_gpu_ahead_other_read(size_t which, uint64_t tagged);
-
-/* ---- presentq.cpp (VICIOUS_PRESENT_QUEUE) ---- */
-
-/* The host's device and its queues by queues::GRAPHICS and COMPUTE,
- * borrowed for the call. */
-typedef struct vicious_gpu_presentq_host {
-    void* device;
-    void* queues[2];
-} vicious_gpu_presentq_host;
-void vicious_gpu_presentq_title_frame(const vicious_gpu_presentq_host* host);
-void vicious_gpu_presentq_behind(const vicious_gpu_presentq_host* host);
-void vicious_gpu_presentq_back_buffer_written(const vicious_gpu_presentq_host* host);
-void vicious_gpu_presentq_handed(int32_t state);
-void vicious_gpu_presentq_back_buffer_sent(const vicious_gpu_presentq_host* host);
-void vicious_gpu_presentq_before_present(const vicious_gpu_presentq_host* host);
-void vicious_gpu_presentq_after_present(const vicious_gpu_presentq_host* host);
-void vicious_gpu_presentq_idle(const vicious_gpu_presentq_host* host);
-void vicious_gpu_presentq_fg_status(uint32_t status);
-void vicious_gpu_presentq_rt_builds(size_t builds);
-/* `list` an ID3D12GraphicsCommandList; `kind` presentq::Own by number (0
- * mips, 1 textures fresh, 2 textures refill, 3 objects, 4 textures moved).
- * The pair's slot, -1 for none. */
-int64_t vicious_gpu_presentq_own_begin(const vicious_gpu_presentq_host* host, void* list, uint32_t kind);
-void vicious_gpu_presentq_own_end(const vicious_gpu_presentq_host* host, void* list, int64_t slot);
-void vicious_gpu_presentq_own_sent(const vicious_gpu_presentq_host* host, int64_t slot, uint32_t kind, int32_t moved);
-int32_t vicious_gpu_presentq_own_moves(const vicious_gpu_presentq_host* host);
-/* `textures` ID3D12Resource pointers, borrowed. */
-void vicious_gpu_presentq_own_send(const vicious_gpu_presentq_host* host, void* list, void* const* textures, size_t n,
-                                   int32_t read, int32_t refilled);
-void vicious_gpu_presentq_title_send(const vicious_gpu_presentq_host* host, size_t queue);
-/* The queue the swap chain is made on: a new reference (the present queue,
- * or the host's graphics queue). */
-void* vicious_gpu_presentq_swap_chain_queue(const vicious_gpu_presentq_host* host);
+/* Right before and right behind the swap chain's Present: its timestamps on
+ * `queue`, the one it presents on (an ID3D12CommandQueue, and its device;
+ * borrowed for the call). */
+void vicious_gpu_presentq_before_present(void* device, void* queue);
+void vicious_gpu_presentq_after_present(void* queue);
 
 /* ---- framelog.cpp (VICIOUS_BENCH_CSV, frame times, VICIOUS_EXIT_*) ---- */
 
@@ -113,12 +79,6 @@ int32_t vicious_gpu_framelog_times_wanted(void);
 void vicious_gpu_framelog_times_line(const float* intervals, size_t n);
 void vicious_gpu_framelog_arm_exit(size_t hwnd);
 
-/* ---- defined by other C++ libraries with no header of theirs ---- */
-
-/* renderopt.cpp (renderopt's C exports). */
-int32_t vicious_gpu_renderopt_any(void);
-void vicious_gpu_renderopt_maybe_line(void);
-
 /* ==== what the queues ask of the host ==== */
 
 /* `Host::execute_late`: takes `n` list::Detached (ownership, as
@@ -134,10 +94,9 @@ int32_t vicious_gpu_host_late_signal(size_t fence, uint64_t value);
 /* `host::late_met` of a list::ValueWait: 1 with the values in
  * `out`. */
 int32_t vicious_gpu_host_late_met(const void* wait, uint64_t out[2]);
-/* `host::ahead_strict`: -1 none, else 0 or 1. */
-int32_t vicious_gpu_host_ahead_strict(size_t fence, uint64_t value);
-/* `host::ahead_completed`: the two host queues' values. */
-void vicious_gpu_host_ahead_completed(uint64_t out[2]);
+/* `host::late_signal_met`: 1 with the values in `out` when a signal of
+ * `fence` reaching `value` waits in the line. */
+int32_t vicious_gpu_host_late_signal_met(size_t fence, uint64_t value, uint64_t out[2]);
 /* `capture.cpp frame_drew`. */
 void vicious_gpu_capture_frame_drew(uint64_t frame, uint64_t drawn);
 /* Diagnostics builds: `capture.cpp dump_targets`; the recent levels as
@@ -155,8 +114,6 @@ void vicious_gpu_audiocsv_add(size_t column, uint64_t by);
 void vicious_gpu_audiocsv_max(size_t column, uint64_t value);
 void vicious_gpu_audiocsv_min(size_t column, uint64_t value);
 int32_t vicious_gpu_audiocsv_columns(float* out, size_t n);
-/* The loop report's line (cpp\gpu\diag\loopreport.cpp, diagnostics). */
-void vicious_gpu_loopreport_report(void);
 
 #ifdef __cplusplus
 }

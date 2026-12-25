@@ -12,9 +12,6 @@ constexpr auto RELAXED = std::memory_order_relaxed;
 
 Ask ask_of(uint32_t who, uint64_t declared) { return Ask{Who(who), declared}; }
 
-// VICIOUS_BUS_ACCOUNT: an ask for the copy, by who.
-void bus_asked(Shadow* s, Who who) { busacct_asked(s->id, s->len, s->bus_place(), who); }
-
 // Diagnostics: a list's use of a buffer object's copy while a write lock on
 // the object is open (the two watched rings).
 void rings_used([[maybe_unused]] const ObjectRef& object, [[maybe_unused]] uint64_t address,
@@ -25,16 +22,6 @@ void rings_used([[maybe_unused]] const ObjectRef& object, [[maybe_unused]] uint6
 }
 
 }  // namespace
-
-// The copy's handle: the copy itself, with a reference of the taker's. One
-// copy's handles are all the same pointer.
-const void* shadow_arc(Shadow* s) {
-    shadow_retain(s);
-    return s;
-}
-
-// A handle's reference goes.
-void shadow_arc_drop(const void* arc) { shadow_release(static_cast<Shadow*>(const_cast<void*>(arc))); }
 
 // host::retire: the copy goes once no running submission can
 // still read it (and at once if none runs).
@@ -122,8 +109,7 @@ Shadow* of(const void* s) { return static_cast<Shadow*>(const_cast<void*>(s)); }
 
 extern "C" {
 
-// ---- what a list asks of a copy (self_arc: the copy's handle, unused: the
-// list is the C++ object's address)
+// ---- what a list asks of a copy (`list` is the C++ object's address)
 
 // A use by list of len bytes at address of a copy it asked for already
 // (refresh) with nothing emptied since (the list's refresh_key): the list
@@ -131,13 +117,9 @@ extern "C" {
 // window's use noted (used_again) and, for a buffer object's copy, the list's
 // use of it while a write lock on it is open (a lock may open between two
 // uses).
-void vicious_gpu_shadow_used_by(const void* shadow, const void* self_arc, const void* list, uint64_t address,
-                                uint64_t len, uint32_t who, uint64_t declared) {
-    (void)self_arc;
-    (void)declared;
+void vicious_gpu_shadow_used_by(const void* shadow, const void* list, uint64_t address, uint64_t len, uint32_t who) {
     Shadow* s = of(shadow);
     s->place.asked(Who(who));
-    bus_asked(s, Who(who));
     s->used_again();
     if (s->uploaded && s->uploaded.lock_open() && vicious_gpu_hostlist_note_open_use(list, s->uploaded.get()))
         rings_used(s->uploaded, address, len, std::min(len, s->start + s->len - address), Who(who));
@@ -146,13 +128,11 @@ void vicious_gpu_shadow_used_by(const void* shadow, const void* self_arc, const 
 // Brings len bytes at address up to date when list is submitted, and keeps
 // the copy alive until the list is reset. who and declared: who asks, and
 // what the title declared (diagnostics, askwhy).
-void vicious_gpu_shadow_refresh(const void* shadow, const void* self_arc, const void* list, uint64_t address,
+void vicious_gpu_shadow_refresh(const void* shadow, const void* list, uint64_t address,
                                 uint64_t len, uint32_t who, uint64_t declared) {
-    (void)self_arc;  // the copy is `shadow`
     VICIOUS_GPU_ZONE_FINE("mirror: refresh asked");
     Shadow* s = of(shadow);
     s->place.asked(Who(who));
-    bus_asked(s, Who(who));
     // The layer's card buffer: only held.
     if (s->owned) {
         owned_use(s, list, address, len, ask_of(who, declared));
@@ -166,7 +146,7 @@ void vicious_gpu_shadow_refresh(const void* shadow, const void* self_arc, const 
 // copies that are not the layer's go to the list together, under one lock of
 // its deferred work. A copy that is the layer's is used where it stands in
 // the order, after the ranges before it are sent.
-static_assert(sizeof(vicious_gpu_shadow_refresh_item) == 48);
+static_assert(sizeof(vicious_gpu_shadow_refresh_item) == 40);
 static_assert(sizeof(vicious_gpu_list_refresh) == 40);
 void vicious_gpu_shadow_refresh_many(const void* list, const vicious_gpu_shadow_refresh_item* items, size_t n) {
     VICIOUS_GPU_ZONE_FINE("mirror: refreshes asked in a batch");
@@ -181,7 +161,6 @@ void vicious_gpu_shadow_refresh_many(const void* list, const vicious_gpu_shadow_
         const vicious_gpu_shadow_refresh_item& item = items[i];
         Shadow* s = of(item.shadow);
         s->place.asked(Who(item.who));
-        bus_asked(s, Who(item.who));
         if (s->owned) {
             send();
             owned_use(s, list, item.address, item.len, ask_of(item.who, item.declared));
@@ -197,18 +176,16 @@ void vicious_gpu_shadow_refresh_many(const void* list, const vicious_gpu_shadow_
 // address in list would push nothing now: the list asked it since its
 // refreshes were last emptied, or holds this copy whose card buffer is the
 // layer's.
-int32_t vicious_gpu_shadow_refresh_asked(const void* shadow, const void* self_arc, const void* list, uint64_t address,
+int32_t vicious_gpu_shadow_refresh_asked(const void* shadow, const void* list, uint64_t address,
                                          uint64_t len) {
-    (void)self_arc;  // the copy is `shadow`
     Shadow* s = of(shadow);
     if (s->owned) return vicious_gpu_hostlist_holds_copy(list, s);
     uint64_t n = std::min(len, s->start + s->len - address);
     return vicious_gpu_hostlist_refresh_asked(list, s, size_t(address), size_t(n));
 }
 
-int32_t vicious_gpu_shadow_owned_use(const void* shadow, const void* self_arc, const void* list, uint64_t address,
+int32_t vicious_gpu_shadow_owned_use(const void* shadow, const void* list, uint64_t address,
                                      uint64_t asked, uint32_t who, uint64_t declared) {
-    (void)self_arc;  // the copy is `shadow`
     return owned_use(of(shadow), list, address, asked, ask_of(who, declared)) ? 1 : 0;
 }
 
@@ -216,13 +193,11 @@ int32_t vicious_gpu_shadow_owned_use(const void* shadow, const void* self_arc, c
 // copied whole from title memory with nothing asked of the guards or the
 // write watch (take_exact): a root view read by the engine's size (rootsize).
 // Keeps the copy alive until the list is reset.
-void vicious_gpu_shadow_refresh_exact(const void* shadow, const void* self_arc, const void* list, uint64_t address,
+void vicious_gpu_shadow_refresh_exact(const void* shadow, const void* list, uint64_t address,
                                       uint64_t len, uint32_t who, uint64_t declared) {
-    (void)self_arc;  // the copy is `shadow`
     VICIOUS_GPU_ZONE_FINE("mirror: exact refresh asked");
     Shadow* s = of(shadow);
     s->place.asked(Who(who));
-    bus_asked(s, Who(who));
     if (s->owned) {
         owned_use(s, list, address, len, ask_of(who, declared));
         return;
@@ -240,12 +215,10 @@ void vicious_gpu_shadow_refresh_exact(const void* shadow, const void* self_arc, 
 // shortcut: what shaders wrote is found by keeping the range's bytes before
 // the submission (a copy per declared range and submission); a GPU-side dirty
 // mask would save that if big ranges make it slow.
-void vicious_gpu_shadow_gpu_writes(const void* shadow, const void* self_arc, const void* list, uint64_t address,
+void vicious_gpu_shadow_gpu_writes(const void* shadow, const void* list, uint64_t address,
                                    uint64_t len) {
-    (void)self_arc;  // the copy is `shadow`
     VICIOUS_GPU_ZONE_FINE("mirror: shader writes declared");
     Shadow* s = of(shadow);
-    s->place.wrote();
     // The fed heap: what shaders write stays in its card buffer, and nothing
     // comes back (the title's CPU reads none of it). The list holds it, as any
     // copy it uses.
@@ -304,15 +277,7 @@ void vicious_gpu_shadow_card_stats(uint64_t out[10]) {
     auto a = shadow_card_stats();
     std::copy(a.begin(), a.end(), out);
 }
-void vicious_gpu_shadow_ram_figures(uint64_t out[10]) {
-    auto a = shadow_ram_figures();
-    std::copy(a.begin(), a.end(), out);
-}
-uint64_t vicious_gpu_shadow_ram_trim_pool(void) { return shadow_ram_trim_pool(); }
 void vicious_gpu_shadow_back_line(double frames) { shadow_back_line(frames); }
-
-#ifdef VICIOUS_DIAGNOSTICS
-#endif
 
 // ---- the tables
 

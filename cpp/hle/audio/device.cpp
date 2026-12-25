@@ -1,6 +1,6 @@
 // The title's WASAPI stream, seen from inside the process (for
-// VICIOUS_AUDIO_REPORT=gaps, VICIOUS_AUDIO_LOCK and VICIOUS_AUDIO_DEVICE_MS;
-// nothing here runs unless one of them is set).
+// VICIOUS_AUDIO_REPORT=gaps and VICIOUS_AUDIO_LOCK; nothing here runs unless
+// one of them is set).
 //
 // The title reaches WASAPI through the host's COM (ole32 passes through), so
 // there is no wrapper of ours on its path. Instead, a thread of ours makes a
@@ -9,9 +9,8 @@
 // them, and points a few of their entries at ours; every client in the
 // process then calls through ours, which call the original at once:
 // - audio client: Release (the stream we watch is forgotten when freed),
-//   Initialize (logged once per client with what the title asked; with
-//   VICIOUS_AUDIO_DEVICE_MS=<ms> a shared-mode buffer asked shorter is asked
-//   that long), GetCurrentPadding (what the title sees queued), Start, Stop,
+//   Initialize (logged once per client with what the title asked),
+//   GetCurrentPadding (what the title sees queued), Start, Stop,
 //   GetService (the client a render service is taken from is the stream
 //   watched);
 // - render client: GetBuffer (the feeding thread; with VICIOUS_AUDIO_LOCK its
@@ -159,16 +158,8 @@ ULONG WINAPI h_release(Obj self) {
 
 HRESULT WINAPI h_initialize(Obj self, uint32_t mode, uint32_t flags, int64_t duration, int64_t period,
                             const void* format, const GUID* session) {
-    const auto f = original<InitFn>(hInitialize);
-    const int64_t raise_to = int64_t(tuning().device_ms) * 10'000;
     const bool shared = mode == 0;
-    const int64_t asked = shared && raise_to > duration ? raise_to : duration;
-    HRESULT hr = f(self, mode, flags, asked, period, format, session);
-    bool refused = false;
-    if (hr < 0 && asked != duration) {
-        hr = f(self, mode, flags, duration, period, format, session);
-        refused = true;
-    }
+    const HRESULT hr = original<InitFn>(hInitialize)(self, mode, flags, duration, period, format, session);
     if (hr < 0) {
         log(Level::Info, kTarget,
             "audio device: the title's Initialize failed hr=" + hex(uint32_t(hr)) + " mode=" + std::to_string(mode));
@@ -199,22 +190,14 @@ HRESULT WINAPI h_initialize(Obj self, uint32_t mode, uint32_t flags, int64_t dur
         if (g_clients.size() < 32) g_clients.push_back(client);
     }
     static std::atomic<uint32_t> said{0};
-    if (said.fetch_add(1, std::memory_order_relaxed) < 8) {
-        std::string how;
-        if (asked == duration)
-            how = "as asked";
-        else if (!refused)
-            how = "asked " + ms_from(double(asked)) + " ms instead (VICIOUS_AUDIO_DEVICE_MS)";
-        else
-            how = "the longer buffer (VICIOUS_AUDIO_DEVICE_MS) was refused: as asked";
+    if (said.fetch_add(1, std::memory_order_relaxed) < 8)
         log(Level::Info, kTarget,
             std::string("audio device: a client initialized: ") + (shared ? "shared" : "exclusive") + " mode, flags " +
                 hex(flags) + ", the title asked a buffer of " + ms_from(double(duration)) + " ms (period " +
-                ms_from(double(period)) + " ms), " + how + " (" + std::to_string(rate) + " Hz, " +
+                ms_from(double(period)) + " ms; " + std::to_string(rate) + " Hz, " +
                 std::to_string(channels) + " channels, " + std::to_string(block_align) +
                 " bytes a frame); buffer given " + fixed(double(given_us) / 1e3, 1) + " ms; device period " +
                 ms_from(double(default_period)) + " ms (least " + ms_from(double(min_period)) + " ms)");
-    }
     uint64_t zero = 0;
     period_us.compare_exchange_strong(zero, uint64_t(std::max<int64_t>(default_period, 0) / 10),
                                       std::memory_order_relaxed);

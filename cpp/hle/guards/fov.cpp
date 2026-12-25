@@ -14,8 +14,6 @@
 // flat picture stretches toward its edges until it seems to warp as the
 // camera turns. A view the game makes wider by itself is left as it is.
 // The upscaler is handed the field of view drawn (cpp\gpu\present\dlss.cpp).
-//
-// VICIOUS_FIELD_OF_VIEW_HOOK=0: nothing is placed (the row then does nothing).
 #include <intrin.h>
 
 #include <algorithm>
@@ -72,11 +70,6 @@ void field_of_view_set(double k) {
 }
 
 void field_of_view_install(uintptr_t base, size_t size, bool known_build) {
-    const auto raw = env_raw("VICIOUS_FIELD_OF_VIEW_HOOK");
-    if (raw && trimmed_copy(*raw) == "0") {
-        log(Level::Info, kTarget, "field of view (VICIOUS_FIELD_OF_VIEW_HOOK=0): off; the field of view row does nothing");
-        return;
-    }
     if (!known_build || size < SETTER + sizeof ENTRY ||
         std::memcmp(reinterpret_cast<const void*>(base + SETTER), ENTRY, sizeof ENTRY) != 0) {
         log(Level::Warn, kTarget,

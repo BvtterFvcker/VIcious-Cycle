@@ -1,8 +1,19 @@
 # VIcious Cycle
 
-An unofficial, free and open-source fan project for Windows PCs.
+My unofficial, free and open-source fan project for Windows PCs. I make it together with Claude.
 
-Nothing to run with it is included. You bring your own legally obtained files.
+I started it in Rust, as a megafork: the best of every build, merged into one, and beside that a lot of code that came from no other build, written from research alone. The merges held my code together, but they were bloat too, so I rewrote it all in pure Rust. Then I tried to merge larp, and that is why I translated everything to C++, piece by piece, which is what I build on now. The whole story, and my thanks, are in `CREDITS.md`.
+
+I include nothing to run with it. You bring your own legally obtained files.
+
+## What it does on my PC
+
+A laptop with a Ryzen 9 8940HX, an RTX 5060 with 8 GB, and 24 GB of RAM, on the High preset at 1280x720 with DLSS Quality:
+
+- Stability: my last 20 play sessions, one of them two hours long, ended because I closed them. Not one crashed.
+- Locked 30: with the limit at 30 and no frame generation it holds 30, with an average of 29.4 even on my test run across the map at 180 km/h.
+- No limit: 35 fps on average on that same run, still without frame generation. With frame generation 2x it shows 65.
+- Memory: on that run the game uses about 9 GB of RAM, 10 at most, and stays under 6.5 GB of the card's 8.
 
 ## Installing
 
@@ -10,7 +21,7 @@ You need Windows 10 or 11, 64-bit.
 
 ### The full release
 
-1. Download `VIcious-Cycle-12-19.zip` from the [releases page](https://github.com/BvtterFvcker/VIcious-Cycle/releases/latest).
+1. Download `VIcious-Cycle-12-25.zip` from the [releases page](https://github.com/BvtterFvcker/VIcious-Cycle/releases/latest).
 2. Unpack it anywhere.
 3. Double-click `VIcious Cycle.cmd`.
 
@@ -29,17 +40,21 @@ The launcher asks once for the folder with your own files, then gets everything 
 
 Everything is set in the launcher, and the "?" beside a setting says what it does.
 
-- **High** is the best tuned preset and the one to use.
+- **High** is the recommended preset: the one I tuned best and the one to use. You get the console's own picture quality with full ray tracing, even frames at a locked 30, and room above that if you take the limit off.
 - **Lowest, Low and Medium** are for weaker PCs.
 - **Higher, Ultra and Custom** are experimental and need much stronger PCs.
 
-A faster processor helps the most, then the graphics card. It was made and tested on a laptop with an 8 GB graphics card and 24 GB of RAM.
+A faster processor helps the most, then the graphics card.
 
 An option that reads "Needs your file" uses a file you bring yourself: `build\release\dlss5\nvngx_dlssnr.dll` or `build\release\mfg\MFGUnlocker.dll`.
 
+## Achievements
+
+They pop up in the corner of the picture as you earn them, each with its own icon. The launcher lists them all, with how to get them and a bar for the ones under way. Story ones stay hidden until you have them. 45 are my own, and Achievement guide.txt in the folder says how to get each of them.
+
 ## Add-ons you own
 
-No add-on content is included. If you own an add-on, turn it on like this:
+I include no add-on content. If you own an add-on, turn it on like this:
 
 1. In the `launch` folder, make a text file called `extra-env.txt`.
 2. Put this line in it, with the add-on's own Store ID: `VICIOUS_OWNED=<Store ID>`. The ID is in the address of its store page.
@@ -50,13 +65,13 @@ It stays off until you do this. Only list add-ons you have bought.
 ## Legal
 
 - VIcious Cycle is not affiliated with, endorsed by or sponsored by any company.
-- It includes nobody else's content, and no tools to get, copy or decrypt any. Don't ask for them here.
+- I include none of the files you have to bring, and no tools to get, copy or decrypt them. Don't ask me for them.
 - You need your own legally obtained copy of whatever you use with it, and you are responsible for following the laws where you live.
 - All product names and trademarks belong to their owners.
-- It comes with no warranty, as the license says.
+- I give no warranty, as the license says.
 
 ## License
 
 GNU General Public License, version 3: see `LICENSE`. Credits and outside code: see `CREDITS.md`.
 
-The language bar counts only the program's own code. The outside libraries (`third_party`) and the shader files (`shaders`) are in this repository too, but the bar leaves them out.
+The language bar counts only my own code. The outside libraries (`third_party`) and the shader files (`shaders`) are in this repository too, but the bar leaves them out.

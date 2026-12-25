@@ -1,5 +1,7 @@
-// The overlay's panels (overlay.h): where each shows, drawing one into
-// pixels, and the copy of the drawn panel into the back buffer (D3D12).
+// The overlay's panels and its box in the bottom right corner (overlay.h):
+// where each shows, drawing one into
+// pixels on a thread of the overlay's own, and the copy of the drawn panel
+// into the back buffer (D3D12).
 #include "gpu/present/overlay.h"
 
 #include <windows.h>
@@ -10,10 +12,13 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstring>
 #include <cmath>
 #include <mutex>
+#include <new>
 #include <string_view>
+#include <thread>
 #include <tuple>
 
 #include "bridge/gpuhost.h"
@@ -25,40 +30,94 @@ namespace vicious::gpu::present {
 namespace {
 
 // A place a panel is drawn at, each with a panel of its own: the output's
-// top left corner (show_in_corner) and the middle of its top (show_at_top).
-enum class Place : size_t { Corner = 0, Top = 1 };
+// top left corner (show_in_corner), the middle of its top (show_at_top) and
+// its bottom right corner (show_low).
+enum class Place : size_t { Corner = 0, Top = 1, Low = 2 };
 
-constexpr Place PLACES[2] = {Place::Corner, Place::Top};
+constexpr Place PLACES[3] = {Place::Corner, Place::Top, Place::Low};
 
-// A place's panel: whether it shows, and the panel with its number (one more
-// at each show, over all places).
+using Clock = std::chrono::steady_clock;
+// The bottom right corner's picture slides in and out over SLIDE seconds and
+// stays STAYS between; one that could not be drawn is given up after LOST.
+constexpr float SLIDE = 0.35f, STAYS = 6.0f, LOST = 20.0f;
+
+// What a place shows: a panel, or a picture its owner draws.
+struct Content {
+    Panel panel;
+    Paint paint;
+};
+
+// The output a panel is drawn for: the back buffer's width, height, format.
+using Output = std::tuple<uint32_t, uint32_t, DXGI_FORMAT>;
+
+// A drawn panel: an upload buffer laid out as a texture of the back buffer's
+// format, for one output. A changed panel is drawn into a new buffer; the one
+// before lives on with the lists that copy from it.
+struct Drawn {
+    Output output;
+    Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    // How far the picture stands in from the output's edges.
+    uint32_t inset = 0;
+};
+
+// A place's panel: whether it shows; and under the lock the newest panel with
+// its number (one more at each show, over all places), the output of the last
+// present, what the drawing thread looked at last (whether it could draw it
+// or not), the panel drawn last, when it was asked for, and when its first
+// copy went into a picture.
 struct Slot {
     std::atomic<bool> shown{false};
     std::mutex lock;
-    std::optional<std::pair<uint64_t, Panel>> panel;
+    std::optional<std::pair<uint64_t, Content>> content;
+    std::optional<Output> output;
+    std::pair<uint64_t, Output> looked_at{};
+    std::optional<Drawn> drawn;
+    Clock::time_point asked{}, first{};
 };
 
-Slot SLOTS[2];
+Slot SLOTS[3];
 // Whether any panel shows: the one thing the present reads while none does.
 std::atomic<bool> SHOWN{false};
 // Held while a place's flag and SHOWN change together, so that one place
-// hiding does not clear SHOWN while the other is being shown.
+// hiding does not clear SHOWN while another is being shown.
 std::mutex CHANGING;
 std::atomic<uint64_t> NUMBER{0};
+// One more at each piece of work for the drawing thread.
+std::atomic<uint32_t> WORK{0};
 
-void put(Place place, Panel panel) {
+void drawing_thread();
+void ask_drawing() {
+    static std::once_flag started;
+    std::call_once(started, [] { std::thread(drawing_thread).detach(); });
+    WORK.fetch_add(1, std::memory_order_release);
+    WORK.notify_one();
+}
+
+void put(Place place, Content content) {
     Slot& slot = SLOTS[size_t(place)];
     const uint64_t number = NUMBER.fetch_add(1, std::memory_order_relaxed) + 1;
     {
         std::lock_guard held(slot.lock);
-        slot.panel.emplace(number, std::move(panel));
+        slot.content.emplace(number, std::move(content));
+        slot.asked = Clock::now();
+        slot.first = {};
     }
-    std::lock_guard changing(CHANGING);
-    slot.shown.store(true, std::memory_order_release);
-    SHOWN.store(true, std::memory_order_release);
+    {
+        std::lock_guard changing(CHANGING);
+        slot.shown.store(true, std::memory_order_release);
+        SHOWN.store(true, std::memory_order_release);
+    }
+    ask_drawing();
 }
 
 void take_away(Place place) {
+    {
+        // The next show begins with its own panel, not with this one.
+        std::lock_guard held(SLOTS[size_t(place)].lock);
+        SLOTS[size_t(place)].content.reset();
+        SLOTS[size_t(place)].drawn.reset();
+    }
     std::lock_guard changing(CHANGING);
     SLOTS[size_t(place)].shown.store(false, std::memory_order_release);
     bool any = false;
@@ -143,12 +202,6 @@ std::pair<uint32_t, uint32_t> size_of(const Panel& panel, const Look& look) {
     for (const Row& r : panel.rows) height += row_height(r.band, look);
     return {width, height};
 }
-
-// A panel drawn: `width` x `height` pixels, RGB, rows top to bottom.
-struct Picture {
-    uint32_t width = 0, height = 0;
-    std::vector<Rgb> pixels;
-};
 
 // Draws `panel` as `look` has it. An edge is its place before scaling times
 // the look's scale, rounded to a pixel. A glyph's pixels are laid over the
@@ -344,43 +397,9 @@ void encode(const Picture& picture, Texel texel, uint8_t* to, size_t pitch) {
     }
 }
 
-// The panel to draw at `place`: its number, its picture and the look it was
-// drawn with (`look_of` gives it, or none if the panel does not fit), unless
-// it is the one numbered `drawn`. Drawn outside the place's lock, which show
-// takes.
-template <typename F>
-std::optional<std::tuple<uint64_t, Picture, Look>> picture(Place place, uint64_t drawn, F look_of) {
-    uint64_t number = 0;
-    Panel panel;
-    {
-        Slot& slot = SLOTS[size_t(place)];
-        std::lock_guard held(slot.lock);
-        if (!slot.panel) return std::nullopt;
-        if (slot.panel->first == drawn) return std::nullopt;
-        number = slot.panel->first;
-        panel = slot.panel->second;
-    }
-    const std::optional<Look> look = look_of(panel);
-    if (!look) return std::nullopt;
-    return std::tuple{number, raster(panel, *look), *look};
-}
-
-// ---- the copy of the drawn panel into the back buffer (D3D12) ----
+// ---- the drawn panel, and its copy into the back buffer (D3D12) ----
 
 using Microsoft::WRL::ComPtr;
-
-// A place's drawn panel: an upload buffer laid out as a texture of the back
-// buffer's format, for one output, and the number of the panel in it. A
-// changed panel is drawn into a new buffer; the one before lives on with the
-// lists that copy from it.
-struct Drawn {
-    std::tuple<uint32_t, uint32_t, int32_t> output;
-    std::optional<std::pair<ComPtr<ID3D12Resource>, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> buffer;
-    uint64_t number = 0;
-    // How far the picture stands in from the output's edges (the corner's
-    // panel).
-    uint32_t inset = 0;
-};
 
 // Between the corner's panel and the output's edges, before scaling.
 constexpr uint32_t CORNER_INSET = 16;
@@ -394,19 +413,19 @@ constexpr size_t POOL_UPLOAD = 9;
 // setting asks of text. At 96 DPI it is 3/4: the font's lines are 18
 // pixels, a little above the system's own text. In eighths, so that the
 // panel's edges fall the same from one drawing to the next.
+constexpr float AT_96_DPI = 0.75f;
+float text_scale(uint32_t dpi, float stretch) {
+    return std::clamp(std::round(float(dpi) / 96.0f * AT_96_DPI * stretch * 8.0f) / 8.0f, 0.5f, 4.0f);
+}
 float corner_scale(uint32_t back_height) {
-    constexpr float AT_96_DPI = 0.75f;
     uint32_t dpi = 96, client_height = back_height;
     if (vicious_gpu_hostdev_shown_dpi(&dpi, &client_height) == 0) {
         dpi = 96;
         client_height = back_height;
     }
     const float stretch = client_height > 0 ? float(back_height) / float(client_height) : 1.0f;
-    return std::clamp(std::round(float(dpi) / 96.0f * AT_96_DPI * stretch * 8.0f) / 8.0f, 0.5f, 4.0f);
+    return text_scale(dpi, stretch);
 }
-
-std::mutex DRAWN_LOCK[2];
-std::optional<Drawn> DRAWN[2];
 
 std::optional<Texel> texel_of(DXGI_FORMAT format) {
     switch (format) {
@@ -418,55 +437,126 @@ std::optional<Texel> texel_of(DXGI_FORMAT format) {
     }
 }
 
-// record for the panel at `place`: the buffer copied from (a reference of
-// its own), or null.
-ID3D12Resource* record_one(ID3D12GraphicsCommandList* list, ID3D12Resource* back, DXGI_FORMAT format, Texel texel,
-                           uint32_t width, uint32_t height, Place place) {
-    std::lock_guard held(DRAWN_LOCK[size_t(place)]);
-    std::optional<Drawn>& drawn = DRAWN[size_t(place)];
-    const std::tuple<uint32_t, uint32_t, int32_t> output{width, height, int32_t(format)};
-    if (drawn && drawn->output != output) drawn.reset();
-    if (!drawn) drawn = Drawn{output, std::nullopt, 0, 0};
-    Drawn& d = *drawn;
-    const auto look_of = [&](const Panel& panel) -> std::optional<Look> {
-        const Look look = Look::corner(corner_scale(height));
-        const auto [w, h] = size_of(panel, look);
-        if (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height) return look;
-        return std::nullopt;
-    };
-    if (auto made = picture(place, d.number, look_of)) {
-        auto& [number, pic, look] = *made;
-        const uint64_t align = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
-        const uint64_t pitch = (uint64_t(pic.width) * bytes_of(texel) + align - 1) / align * align;
-        void* resource = nullptr;
-        uint8_t* data = nullptr;
-        if (vicious_gpu_upload_buffer(POOL_UPLOAD, pitch * pic.height, &resource, &data) == 0 || !resource)
-            return nullptr;
-        ComPtr<ID3D12Resource> buffer;
-        buffer.Attach(static_cast<ID3D12Resource*>(resource));
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-        footprint.Offset = 0;
-        footprint.Footprint.Format = format;
-        footprint.Footprint.Width = pic.width;
-        footprint.Footprint.Height = pic.height;
-        footprint.Footprint.Depth = 1;
-        footprint.Footprint.RowPitch = uint32_t(pitch);
-        // The new buffer, mapped, is `pitch` bytes a row for the picture's
-        // rows, and nothing reads it yet.
-        encode(pic, texel, data, size_t(pitch));
-        d.buffer.emplace(std::move(buffer), footprint);
-        d.number = number;
-        d.inset = look.px(CORNER_INSET);
+// `content` drawn for `output` into a buffer of its own; none if it does not
+// fit there or there is no buffer for it.
+std::optional<Drawn> drawn_for(const Content& content, const Output& output) {
+    const auto [width, height, format] = output;
+    const std::optional<Texel> texel = texel_of(format);
+    if (!texel) return std::nullopt;
+    const Look look = Look::corner(corner_scale(height));
+    const uint32_t inset = look.px(CORNER_INSET);
+    Picture pic;
+    if (content.paint) {
+        pic = content.paint(look.scale / AT_96_DPI);
+        if (pic.pixels.empty()) return std::nullopt;
+    } else {
+        const auto [w, h] = size_of(content.panel, look);
+        if (look.px(w + 2 * CORNER_INSET) > width || look.px(h + 2 * CORNER_INSET) > height) return std::nullopt;
+        pic = raster(content.panel, look);
     }
-    if (!d.buffer) return nullptr;
-    const auto& [buffer, footprint] = *d.buffer;
+    if (pic.width + inset > width || pic.height + inset > height) return std::nullopt;
+    const uint64_t align = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+    const uint64_t pitch = (uint64_t(pic.width) * bytes_of(*texel) + align - 1) / align * align;
+    void* resource = nullptr;
+    uint8_t* data = nullptr;
+    if (vicious_gpu_upload_buffer(POOL_UPLOAD, pitch * pic.height, &resource, &data) == 0 || !resource)
+        return std::nullopt;
+    Drawn d{output, {}, {}, inset};
+    d.buffer.Attach(static_cast<ID3D12Resource*>(resource));
+    d.footprint.Footprint.Format = format;
+    d.footprint.Footprint.Width = pic.width;
+    d.footprint.Footprint.Height = pic.height;
+    d.footprint.Footprint.Depth = 1;
+    d.footprint.Footprint.RowPitch = uint32_t(pitch);
+    // The new buffer, mapped, is `pitch` bytes a row for the picture's rows,
+    // and nothing reads it yet.
+    encode(pic, *texel, data, size_t(pitch));
+    return d;
+}
+
+// Draws the newest panel of `slot`, if it is not drawn for the output it
+// shows on. Outside the slot's lock, which a show and a present take.
+void draw_newest(Slot& slot) {
+    Content content;
+    std::pair<uint64_t, Output> what;
+    {
+        std::lock_guard held(slot.lock);
+        if (!slot.content || !slot.output) return;
+        what = {slot.content->first, *slot.output};
+        if (slot.looked_at == what) return;
+        slot.looked_at = what;
+        content = slot.content->second;
+    }
+    std::optional<Drawn> made = drawn_for(content, what.second);
+    std::lock_guard held(slot.lock);
+    // (Hidden meanwhile: the picture is let go.)
+    if (made && slot.content) slot.drawn.swap(made);
+}
+
+// Draws the panels as they change, so that neither the title's frame nor the
+// present waits for it: a performance panel is some hundred letters, laid
+// over their pixels one by one, four times a second.
+void drawing_thread() {
+    SetThreadDescription(GetCurrentThread(), L"vicious overlay");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (uint32_t seen = 0;; WORK.wait(seen, std::memory_order_acquire)) {
+        seen = WORK.load(std::memory_order_acquire);
+        for (Slot& slot : SLOTS) {
+            try {
+                draw_newest(slot);
+            } catch (const std::bad_alloc&) {
+                // No memory for this one: the panel before it stays.
+            }
+        }
+    }
+}
+
+// How much of the bottom right corner's picture stands above the edge
+// `seconds` after its first copy: 0 to 1, up fast and slowing.
+float risen(float seconds) {
+    const float in = seconds / SLIDE, out = (2 * SLIDE + STAYS - seconds) / SLIDE;
+    const float left = 1 - std::clamp(std::min(in, out), 0.0f, 1.0f);
+    return 1 - left * left * left;
+}
+float seconds_since(Clock::time_point t) { return std::chrono::duration<float>(Clock::now() - t).count(); }
+
+// The panel at `place` copied into `back`: the buffer copied from (a
+// reference of its own), or null while none is drawn for this output.
+ID3D12Resource* record_one(ID3D12GraphicsCommandList* list, ID3D12Resource* back, DXGI_FORMAT format, uint32_t width,
+                           uint32_t height, Place place) {
+    Slot& slot = SLOTS[size_t(place)];
+    const Output output{width, height, format};
+    ComPtr<ID3D12Resource> buffer;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    uint32_t inset = 0;
+    float up = 1;
+    bool other_output = false;
+    {
+        std::lock_guard held(slot.lock);
+        other_output = slot.output != output;
+        slot.output = output;
+        if (slot.drawn && slot.drawn->output == output) {
+            buffer = slot.drawn->buffer;
+            footprint = slot.drawn->footprint;
+            inset = slot.drawn->inset;
+            if (slot.first == Clock::time_point{}) slot.first = Clock::now();
+            if (place == Place::Low) up = risen(seconds_since(slot.first));
+        }
+    }
+    if (other_output) ask_drawing();
+    if (!buffer) return nullptr;
     const D3D12_SUBRESOURCE_FOOTPRINT f = footprint.Footprint;
-    const uint32_t inset = d.inset;
-    if (f.Width + inset > width || f.Height + inset > height) return nullptr;
-    uint32_t x = 0, y = 0;
+    // Where it goes, and its rows that are inside the picture.
+    uint32_t x = 0, y = 0, rows = f.Height;
     switch (place) {
         case Place::Corner: x = inset, y = inset; break;
         case Place::Top: x = (width - f.Width) / 2, y = inset; break;
+        case Place::Low: {
+            const uint32_t lift = uint32_t(std::lround(up * float(f.Height + inset)));
+            if (lift == 0) return nullptr;
+            x = width - f.Width - inset, y = height - lift, rows = std::min(rows, lift);
+            break;
+        }
     }
     D3D12_TEXTURE_COPY_LOCATION from{};
     from.pResource = buffer.Get();
@@ -476,11 +566,11 @@ ID3D12Resource* record_one(ID3D12GraphicsCommandList* list, ID3D12Resource* back
     to.pResource = back;
     to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     to.SubresourceIndex = 0;
-    // An open list; the back buffer is a copy destination and holds the
-    // footprint at (x, y); the caller keeps the buffer until the list has run.
-    list->CopyTextureRegion(&to, x, y, 0, &from, nullptr);
-    buffer->AddRef();
-    return buffer.Get();
+    // An open list; the back buffer is a copy destination and holds these
+    // rows of the footprint at (x, y); the caller keeps the buffer until the list has run.
+    const D3D12_BOX part{0, 0, 0, f.Width, rows, 1};
+    list->CopyTextureRegion(&to, x, y, 0, &from, &part);
+    return buffer.Detach();
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -587,11 +677,19 @@ void reticle(ID3D12GraphicsCommandList* list, ID3D12Resource* back, DXGI_FORMAT 
 
 }  // namespace
 
-void show_in_corner(Panel panel) { put(Place::Corner, std::move(panel)); }
+void show_in_corner(Panel panel) { put(Place::Corner, Content{std::move(panel), {}}); }
 void hide_corner() { take_away(Place::Corner); }
-void show_at_top(Panel panel) { put(Place::Top, std::move(panel)); }
+void show_at_top(Panel panel) { put(Place::Top, Content{std::move(panel), {}}); }
 void hide_top() { take_away(Place::Top); }
+void show_low(Paint paint) { put(Place::Low, Content{{}, std::move(paint)}); }
+void hide_low() { take_away(Place::Low); }
+bool low_over() {
+    Slot& slot = SLOTS[size_t(Place::Low)];
+    std::lock_guard held(slot.lock);
+    return slot.first == Clock::time_point{} ? seconds_since(slot.asked) > LOST : seconds_since(slot.first) > 2 * SLIDE + STAYS;
+}
 bool shown() { return SHOWN.load(std::memory_order_acquire); }
+Picture draw_panel(const Panel& panel, uint32_t dpi) { return raster(panel, Look::corner(text_scale(dpi, 1.0f))); }
 
 }  // namespace vicious::gpu::present
 
@@ -618,8 +716,8 @@ int32_t vicious_gpu_overlay_record(void* list, void* back, int32_t format, uint3
     for (const Place place : PLACES) {
         if (!SLOTS[size_t(place)].shown.load(std::memory_order_acquire)) continue;
         if (ID3D12Resource* buffer = record_one(static_cast<ID3D12GraphicsCommandList*>(list),
-                                                static_cast<ID3D12Resource*>(back), DXGI_FORMAT(format), *texel, width,
-                                                height, place)) {
+                                                static_cast<ID3D12Resource*>(back), DXGI_FORMAT(format), width, height,
+                                                place)) {
             // The caller's sink takes the reference.
             each(ctx, buffer);
             any = true;

@@ -32,10 +32,8 @@ auto with_context(const std::string& what, F&& f) -> decltype(f()) {
     }
 }
 
-std::string wide_error(uint32_t code);  // the Windows text for an error code
 std::string utf8(const fs::path& p);
 fs::path path_of(std::string_view utf8_text);
-std::string lower(std::string_view s);
 bool same_name(std::string_view a, std::string_view b);  // ASCII, any case
 
 // Section: the five numbers first, as the loader and the PE reader read them
@@ -44,6 +42,20 @@ struct Section {
     uint32_t rva = 0, virtual_size = 0, file_offset = 0, file_size = 0, characteristics = 0;
     std::string name;
 };
+
+// The functions an image's exception table (.pdata) names inside its .text,
+// by start.
+struct Function {
+    uint32_t begin = 0, end = 0;
+};
+struct Functions {
+    uint32_t text_begin = 0, text_end = 0;  // .text; both 0 where there is none
+    std::vector<Function> all;
+    // The one that holds `rva`; nullptr where none is named.
+    const Function* holding(uint32_t rva) const;
+};
+Functions functions(uintptr_t base, const std::vector<Section>& sections);
+
 struct Symbol {
     bool by_ordinal = false;
     uint16_t hint = 0;
@@ -83,8 +95,7 @@ struct CodeView {
     std::string symbol_key() const;
 };
 struct Info {
-    uint16_t machine = 0, characteristics = 0;
-    uint32_t timestamp = 0;
+    uint16_t characteristics = 0;
     uint16_t subsystem = 0, dll_characteristics = 0;
     uint64_t image_base = 0;
     uint32_t size_of_image = 0, entry_rva = 0;
@@ -101,16 +112,6 @@ struct Info {
     const char* subsystem_name() const;
 };
 Info parse(const std::vector<uint8_t>& data);
-
-struct LibImport {
-    std::string dll;
-    Symbol symbol;
-};
-struct Library {
-    std::vector<LibImport> imports;
-    uint64_t other_members = 0;
-};
-Library parse_library(const std::vector<uint8_t>& data);
 
 std::vector<uint8_t> read_file(const fs::path& path);  // "reading X: ..." on failure
 std::string hex(const uint8_t* bytes, size_t n);

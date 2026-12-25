@@ -100,6 +100,8 @@
 // - The order of the wave sums: the console adds by DPP rows, here each host wave adds its 32 lanes and
 //   then the two are added (the translation's order).
 
+#include "upper_product.hlsli"
+#include "finite.hlsli"
 #define P precise
 
 cbuffer UserData : register(b0, space0) { uint4 ud[2]; };
@@ -181,7 +183,7 @@ float h_lo(uint w) { return f16tof32(w); }
 float h_hi(uint w) { return f16tof32(w >> 16u); }
 float ubyte(uint w, uint n) { return float((w >> (8u * n)) & 0xffu); }
 uint mad_u24(uint a, uint b, uint c) { return (a & 0xffffffu) * (b & 0xffffffu) + c; }
-uint mulhi_u32(uint a, uint b) { return uint((uint64_t(a) * uint64_t(b)) >> 32u); }
+uint mulhi_u32(uint a, uint b) { return upper_product(a, b); }
 
 // v_cvt_f16_f32 (round to nearest even), the bits.
 uint f16_bits(float f)
@@ -1681,9 +1683,11 @@ void light_one(uint L)
         og = lmul(og, q);
         P float hx = lmul(fx, att);
         og = lmul(asfloat(0x3da2f983u), og);
-        acc.x = mad(hx, og, acc.x);                               // 0x3d0c
-        acc.y = mad(hy, og, acc.y);
-        acc.z = mad(hz, og, acc.z);
+        P float3 sum;
+        sum.x = mad(hx, og, acc.x);                               // 0x3d0c
+        sum.y = mad(hy, og, acc.y);
+        sum.z = mad(hz, og, acc.z);
+        if (finite(sum)) acc = sum;                               // a light that comes out as no number gives nothing
     }
 }
 
@@ -2223,6 +2227,8 @@ void run_copy(bool inc, uint lx, uint ly)
             lz_ = lmul(lz_, r65);
             Sn.y = mad(ly_, T.y, S.y);
             Sn.z = mad(lz_, T.z, S.z);
+            // A step that comes out as no number is not taken: one lane's would be in the sums of all 64.
+            if (!(finite(Sn) && finite(Tn))) { Sn = S; Tn = T; }
         }
 
         // 0x3eac-0x415c: the sums over the samples that took the step; 0x4160-0x4270: the chosen lane's slices.
@@ -2243,9 +2249,11 @@ void run_copy(bool inc, uint lx, uint ly)
     if (inc) {
         Texture2D<float4> tc0 = ResourceDescriptorHeap[sB_c0];
         float3 far = tc0.SampleLevel(samp_c, float2(K.u, K.v), 0.0f).xyz;     // 0x46e0
-        S.x = mad(a120_0, far.x, S.x);
-        S.y = mad(a120_0, far.y, S.y);
-        S.z = mad(a120_0, far.z, S.z);
+        P float3 past;
+        past.x = mad(a120_0, far.x, S.x);
+        past.y = mad(a120_0, far.y, S.y);
+        past.z = mad(a120_0, far.z, S.z);
+        if (finite(past)) S = past;
     }
     {
         Sums m = meet_sums(inc, S, T);

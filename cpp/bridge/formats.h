@@ -89,7 +89,7 @@ int vicious_tex_texture_new(const vicious_tex_texture_desc_t* desc, vicious_tex_
 
 typedef struct vicious_bcpack_tables vicious_bcpack_tables_t;
 
-/* Errors: an index into these, the old decoder's messages. 0 is success. */
+/* Errors: an index into these, each with its message. 0 is success. */
 enum {
     VICIOUS_BCPACK_OK = 0,
     VICIOUS_BCPACK_WRONG_SIZE,       /* "table file has the wrong size" */
@@ -100,15 +100,14 @@ enum {
     VICIOUS_BCPACK_ENDS_EARLY,       /* "the stream ends early or is corrupt" */
     VICIOUS_BCPACK_BC7_CONTROL,      /* "unused BC7 control code" */
     VICIOUS_BCPACK_BC6_MODE,         /* "BC6H mode out of range" */
+    VICIOUS_BCPACK_ENDS_WRONG,       /* "a lane does not end where its run began: the stream is damaged" */
 };
 
 /* The table file (`fixed`: BC7 dictionary indices read the console's way). */
 int vicious_bcpack_tables_new(const uint8_t* bytes, size_t len, int fixed, vicious_bcpack_tables_t** out);
-/* The decoder's builtin bytes (bcpack-identity.cmake builds them in): the
-   tables it ships with (bcpack-tables.bin) and its own source (bcpack.cpp).
-   Together they decide its output: the storage's store of decoded results
-   is kept for them. */
-void vicious_bcpack_builtin(const uint8_t** tables, size_t* tables_len, const uint8_t** source, size_t* source_len);
+/* The tables the decoder ships with (bcpack-tables.bin, built in by
+   bcpack-tables.cmake). */
+void vicious_bcpack_builtin(const uint8_t** tables, size_t* tables_len);
 void vicious_bcpack_tables_free(vicious_bcpack_tables_t* t);
 /* BC7 dictionary entries the two readings give differently, and of how many. */
 void vicious_bcpack_bc7_differing(const vicious_bcpack_tables_t* t, size_t* differing, size_t* all);
@@ -205,12 +204,10 @@ int vicious_gfx_shape(uint16_t id, const uint8_t rgba[4], const vicious_gfx_cont
 
 enum { VICIOUS_XMA_PACKET_BYTES = 2048, VICIOUS_XMA_FRAME_SAMPLES = 512, VICIOUS_XMA_SUBFRAME_SAMPLES = 128 };
 
-/* Errors: an index into these, the old decoder's messages. 0 is success. */
+/* Errors: an index into these, each with its message. 0 is success. */
 enum {
     VICIOUS_XMA_OK = 0,
     VICIOUS_XMA_FRAME_OVERREAD,      /* "frame overread" */
-    VICIOUS_XMA_SUBFRAME_LENGTH,     /* "subframe length" */
-    VICIOUS_XMA_TOO_MANY_SUBFRAMES,  /* "too many subframes" */
     VICIOUS_XMA_CHANNEL_TOO_LONG,    /* "channel longer than a frame" */
     VICIOUS_XMA_TILE_HEADER,         /* "tile header" */
     VICIOUS_XMA_TRANSFORM_BIT,       /* "channel transform bit" */
@@ -221,7 +218,6 @@ enum {
     VICIOUS_XMA_NO_CHANNEL,          /* "no channel in subframe" */
     VICIOUS_XMA_RESERVED_BIT,        /* "reserved bit" */
     VICIOUS_XMA_VECTOR_COUNT,        /* "vector coefficient count" */
-    VICIOUS_XMA_SUBFRAME_OVERRUN,    /* "subframe overrun" */
     VICIOUS_XMA_SUBFRAME_OVERREAD,   /* "subframe overread" */
 };
 
@@ -230,6 +226,9 @@ typedef struct {
 } vicious_xma_packet_t;
 /* Packet `index`'s header; 0 when the data has no such packet. */
 int vicious_xma_packet(const uint8_t* data, size_t len, size_t index, vicious_xma_packet_t* out);
+/* The bit the stream's first frame starts at: in its first packet, or past
+   packets in which none begins. 0 where there is none. */
+int vicious_xma_first_frame(const uint8_t* data, size_t len, size_t* out);
 
 typedef struct {
     size_t bits, start, next;
@@ -250,6 +249,8 @@ void vicious_xma_decoder_reset(vicious_xma_decoder_t* d);
 int vicious_xma_decode(vicious_xma_decoder_t* d, const uint8_t* data, size_t len, size_t bits, int16_t* out);
 /* The overlap left after the last frame: FRAME_SAMPLES / 2 per channel. */
 void vicious_xma_flush(vicious_xma_decoder_t* d, int16_t* out);
+/* The same samples, the decoder left as it is: the next frame still joins on. */
+void vicious_xma_tail(const vicious_xma_decoder_t* d, int16_t* out);
 
 #ifdef __cplusplus
 }

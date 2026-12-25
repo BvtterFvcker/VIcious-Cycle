@@ -31,22 +31,32 @@ uint64_t piece_hash(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRIN
     return value;
 }
 
-// `layout` with the levels `pieces` names of slice `slice` placed where they
-// lie in a buffer that holds the range's image from `offset`, `len` bytes:
-// one slice of the buffer's size, those levels at their offsets in it (the
-// others at 0, never detiled from it). Its detiling of a level reads the
-// level's bytes where the full layout's would read them in the image.
-MipLayout relocated(const MipLayout& layout, uint32_t slice, uint64_t offset, uint64_t len,
-                    const std::vector<Piece>& pieces, uint32_t shift) {
+// One level of one slice to detile: its subresource and its footprint in the
+// upload memory.
+struct Part {
+    uint32_t level, slice, sub;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT f;
+    uint32_t rows;
+    uint64_t row_bytes;
+};
+
+// `layout` as one slice of a buffer that holds `len` bytes of the range's
+// image: `relocate` puts the levels where they lie in it.
+MipLayout one_slice(const MipLayout& layout, uint64_t len) {
     MipLayout r = layout;
     r.l.slices = 1;
     r.l.slice_size = len;
     r.l.size = len;
-    for (uint32_t level = 0; level < r.levels(); level++) {
-        const bool in = std::find(pieces.begin(), pieces.end(), Piece{level + shift, slice}) != pieces.end();
-        r.l.mips[level].offset = in ? place(layout, level, slice).first - offset : 0;
-    }
     return r;
+}
+
+// The levels of `parts`, all of one slice, at their offsets in the buffer,
+// which holds the image from `offset` (the others stay as they were, never
+// detiled from it). The detiling of a level by `r` reads the level's bytes
+// where the full layout's would read them in the image.
+void relocate(MipLayout& r, const MipLayout& layout, uint64_t offset, std::span<const Part> parts, uint32_t shift) {
+    for (const Part& p : parts)
+        r.l.mips[p.level - shift].offset = place(layout, p.level - shift, p.slice).first - offset;
 }
 
 }  // namespace
@@ -156,23 +166,24 @@ Detiled detile(const TexShape& shape, const MipTextureRef& hosted, std::pair<uin
         d.misplaced = true;
         return d;
     }
-    // Each piece's footprint in the upload memory, from its start.
-    struct Part {
-        uint32_t level, slice, sub;
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT f;
-        uint32_t rows;
-        uint64_t row_bytes;
-    };
+    // Each piece's footprint in the upload memory, from its start: one
+    // question to the device for a level, the same for each of its slices
+    // (the pieces go level by level).
     std::vector<Part> parts;
     parts.reserve(pieces.size());
     uint64_t total = 0;
+    std::optional<Footprint> f;
+    uint32_t f_of = UINT32_MAX;
     for (const auto& [level, slice] : pieces) {
         const auto sub = subresource(shape, *hosted, level, slice);
         if (!sub) {
             d.misplaced = true;
             continue;
         }
-        auto f = footprint(hosted->hosted->desc, *sub);
+        if (level != f_of) {
+            f = footprint(hosted->hosted->desc, *sub);
+            f_of = level;
+        }
         if (!f) {
             d.misplaced = true;
             continue;
@@ -192,43 +203,37 @@ Detiled detile(const TexShape& shape, const MipTextureRef& hosted, std::pair<uin
     const uint64_t at = cut->offset;
     std::vector<std::pair<uint32_t, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> copies;
     copies.reserve(parts.size());
-    std::set<uint32_t> in_slices;
-    for (const Part& p : parts) in_slices.insert(p.slice);
-    for (uint32_t slice : in_slices) {
-        // (The title's slice in the layout as it is; the one slice of a
-        // relocated one. Whole reads use the full layout as it is.)
-        MipLayout relocated_layout;
-        const MipLayout* r = &layout;
-        uint32_t in_layout = slice;
-        if (!whole) {
-            relocated_layout = relocated(layout, slice, offset, len, pieces, shift);
-            r = &relocated_layout;
-            in_layout = 0;
-        }
-        std::vector<const Part*> these;
-        for (const Part& p : parts) {
-            if (p.slice == slice) these.push_back(&p);
-        }
-        std::vector<resource::TexturePart> detile_parts;
-        detile_parts.reserve(these.size());
-        for (const Part* p : these) detile_parts.push_back(resource::TexturePart{p->level - shift, in_layout, p->f, p->rows});
-        const vicious_tex_view_t v = r->view();
+    // Slice by slice, each one's levels in their order.
+    std::stable_sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.slice < b.slice; });
+    // (The title's slice in the layout as it is; the one slice of a relocated
+    // one. Whole reads use the full layout as it is.)
+    MipLayout relocated;
+    if (!whole) relocated = one_slice(layout, len);
+    const MipLayout& r = whole ? layout : relocated;
+    std::vector<resource::TexturePart> detile_parts;
+    for (size_t from = 0, to = 0; from < parts.size(); from = to) {
+        const uint32_t slice = parts[from].slice;
+        while (to < parts.size() && parts[to].slice == slice) to++;
+        const std::span<const Part> these(parts.data() + from, to - from);
+        if (!whole) relocate(relocated, layout, offset, these, shift);
+        const uint32_t in_layout = whole ? slice : 0;
+        detile_parts.clear();
+        for (const Part& p : these) detile_parts.push_back(resource::TexturePart{p.level - shift, in_layout, p.f, p.rows});
+        const vicious_tex_view_t v = r.view();
         if (!resource::texture_detile_into(&v, bytes, len_bytes, data, detile_parts.data(), detile_parts.size())) {
             add(NOT_DETILED, 1);
             continue;
         }
-        for (const Part* p : these) {
-            d.done.emplace_back(p->level, p->slice);
+        for (const Part& p : these) {
+            d.done.emplace_back(p.level, p.slice);
             // The upload memory holds the footprint, written by the detiling
             // just now.
-            if (hashes) d.hashes.emplace_back(Piece{p->level, p->slice}, piece_hash(data, p->f, p->rows, p->row_bytes));
-            add(count, uint64_t(p->f.Footprint.RowPitch) * uint64_t(p->rows) * uint64_t(p->f.Footprint.Depth));
-            D3D12_PLACED_SUBRESOURCE_FOOTPRINT f = p->f;
-            f.Offset += at;
-            copies.emplace_back(p->sub, f);
+            if (hashes) d.hashes.emplace_back(Piece{p.level, p.slice}, piece_hash(data, p.f, p.rows, p.row_bytes));
+            add(count, uint64_t(p.f.Footprint.RowPitch) * uint64_t(p.rows) * uint64_t(p.f.Footprint.Depth));
+            copies.emplace_back(p.sub, p.f).second.Offset += at;
         }
         // The title's CPU reads level 0: a plain image of it, tight rows.
-        if (cpu && std::any_of(these.begin(), these.end(), [](const Part* p) { return p->level == 0; })) {
+        if (cpu && std::any_of(these.begin(), these.end(), [](const Part& p) { return p.level == 0; })) {
             const vicious_tex_mip_t& m = l.mips[0];
             const size_t row_bytes = size_t(m.width) * size_t(l.desc.element_bytes);
             std::vector<uint8_t> plain(row_bytes * size_t(m.height));

@@ -6,16 +6,20 @@
 // reads a copy in which each is 0. The title's textures are never written.
 //
 // The mask (VICIOUS_DLSS_MASK, on unless 0): the title tells its upscaler
-// which pixels show things the motion vectors do not follow (glass, smoke,
-// sparks, rain) in two masks, a reactive one and one of transparent things.
-// DLSS has one input for it, 1 where the new frame counts for more and 0
-// elsewhere: 1 where either is at least one half.
+// which pixels show things the motion vectors do not follow (surfaces whose
+// picture moves by itself) in two masks, a reactive one and one of transparent
+// things. DLSS has one input for it, 1 where the new frame counts for more and
+// 0 elsewhere: 1 where either is at least a quarter. (The title writes one half
+// or 0: one half lies between two values of its 8 bits, and may be held as the
+// lower one.)
 //
-// Each is one compute pass on the title's list right before DLSS's. Our
-// textures rest in the common layout, which holds the shaders' reads, and are
-// taken to the unordered access layout and back around the write. Root
-// signature, pipelines and the heap of views are ours; DLSS sets its own
-// after, and the title's next draw its own again.
+// Each is one compute pass on the title's list right before DLSS's; the
+// passes of a frame run beside each other between one group of barriers and
+// one back, so that the card waits for its work before them once and not once
+// for each. Our textures rest in the common layout, which holds the shaders'
+// reads, and are taken to the unordered access layout and back around the
+// writes. Root signature, pipelines and the heap of views are ours; DLSS sets
+// its own after, and the title's next draw its own again.
 //
 // A failure is said once and gives both up for the run: DLSS then reads the
 // title's textures, without a mask.
@@ -60,7 +64,7 @@ constexpr uint32_t VIEWS_A_PASS = 3, PASSES = 64;
 constexpr uint32_t MAKES = 64;
 
 constexpr std::string_view SOURCE = R"(
-cbuffer Pass : register(b0) { uint2 size; uint2 first_last; uint2 second_last; uint have; uint colour; };
+cbuffer Sizes : register(b0) { uint2 size; uint2 first_last; uint2 second_last; uint have; uint colour; };
 Texture2D<float4> first : register(t0);
 Texture2D<float4> second : register(t1);
 #if MASK
@@ -82,7 +86,7 @@ void main(uint3 id : SV_DispatchThreadID)
 #if MASK
     const float a = (have & 1) != 0 ? part(first, id.xy, first_last) : 0.0;
     const float b = (have & 2) != 0 ? part(second, id.xy, second_last) : 0.0;
-    made[id.xy] = max(a, b) >= 0.5 ? 1.0 : 0.0;
+    made[id.xy] = max(a, b) >= 0.25 ? 1.0 : 0.0;
 #else
     const float4 v = first.Load(int3(id.xy, 0));
     made[id.xy] = float4(number(v.x), number(v.y), number(v.z), number(v.w));
@@ -283,96 +287,101 @@ struct Read {
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
 };
 
-// One pass on `list`: `pipeline` reads the two, writes `to`.
-bool run(const void* list, ID3D12Device* device, Passes& p, uint32_t pipeline, const Read (&reads)[2],
-         ID3D12Resource* to, const Constants& c) {
+// A pass: `pipeline` (0 the clean copy's, 1 the mask's) reads the two, writes
+// `to`.
+struct Pass {
+    uint32_t pipeline = 0;
+    Read reads[2];
+    ComPtr<ID3D12Resource> to;
+    Constants c{};
+};
+
+// The first `n` of `todo` on `list`, beside each other. False if there was no
+// list to record into.
+bool run(const void* list, ID3D12Device* device, Passes& p, const Pass (&todo)[3], uint32_t n) {
     vicious_gpu_host_list parts{};
     vicious_gpu_hostlist_parts(list, &parts);
     auto* l = static_cast<ID3D12GraphicsCommandList*>(parts.list);
     if (!l) return false;
-    const uint32_t slot = p.next.fetch_add(1, std::memory_order_relaxed) % PASSES * VIEWS_A_PASS;
-    const auto cpu = [&](uint32_t at) { return D3D12_CPU_DESCRIPTOR_HANDLE{p.cpu + size_t(slot + at) * p.step}; };
-    constexpr std::string_view BY = "as a view of the passes before DLSS";
-    for (uint32_t i = 0; i < 2; i++) {
-        D3D12_SHADER_RESOURCE_VIEW_DESC read{};
-        read.Format = reads[i].texture ? reads[i].format : DXGI_FORMAT_R8_UNORM;
-        read.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        read.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        read.Texture2D.MipLevels = 1;
-        device->CreateShaderResourceView(reads[i].texture, &read, cpu(i));
-        if (reads[i].texture)
-            vicious_gpu_shows_wrote(cpu(i).ptr, reads[i].texture, reinterpret_cast<const uint8_t*>(BY.data()), BY.size());
+    D3D12_TEXTURE_BARRIER there[3]{}, back[3]{};
+    uint32_t slots[3] = {};
+    for (uint32_t k = 0; k < n; k++) {
+        const Pass& pass = todo[k];
+        slots[k] = p.next.fetch_add(1, std::memory_order_relaxed) % PASSES * VIEWS_A_PASS;
+        const auto cpu = [&](uint32_t at) {
+            return D3D12_CPU_DESCRIPTOR_HANDLE{p.cpu + size_t(slots[k] + at) * p.step};
+        };
+        constexpr std::string_view BY = "as a view of the passes before DLSS";
+        for (uint32_t i = 0; i < 2; i++) {
+            const Read& from = pass.reads[i];
+            D3D12_SHADER_RESOURCE_VIEW_DESC read{};
+            read.Format = from.texture ? from.format : DXGI_FORMAT_R8_UNORM;
+            read.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            read.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            read.Texture2D.MipLevels = 1;
+            device->CreateShaderResourceView(from.texture, &read, cpu(i));
+            if (from.texture)
+                vicious_gpu_shows_wrote(cpu(i).ptr, from.texture, reinterpret_cast<const uint8_t*>(BY.data()), BY.size());
+        }
+        ID3D12Resource* to = pass.to.Get();
+        D3D12_UNORDERED_ACCESS_VIEW_DESC write{};
+        write.Format = to->GetDesc().Format;
+        write.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        device->CreateUnorderedAccessView(to, nullptr, &write, cpu(2));
+        vicious_gpu_shows_wrote(cpu(2).ptr, to, reinterpret_cast<const uint8_t*>(BY.data()), BY.size());
+        there[k].SyncBefore = D3D12_BARRIER_SYNC_ALL;
+        there[k].SyncAfter = D3D12_BARRIER_SYNC_COMPUTE_SHADING;
+        there[k].AccessBefore = D3D12_BARRIER_ACCESS_COMMON;
+        there[k].AccessAfter = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS;
+        there[k].LayoutBefore = D3D12_BARRIER_LAYOUT_COMMON;
+        there[k].LayoutAfter = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
+        there[k].pResource = to;
+        there[k].Subresources = {0, 1, 0, 1, 0, 1};
+        back[k] = there[k];
+        std::swap(back[k].SyncBefore, back[k].SyncAfter);
+        std::swap(back[k].AccessBefore, back[k].AccessAfter);
+        std::swap(back[k].LayoutBefore, back[k].LayoutAfter);
     }
-    const DXGI_FORMAT format = to->GetDesc().Format;
-    D3D12_UNORDERED_ACCESS_VIEW_DESC write{};
-    write.Format = format;
-    write.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-    device->CreateUnorderedAccessView(to, nullptr, &write, cpu(2));
-    vicious_gpu_shows_wrote(cpu(2).ptr, to, reinterpret_cast<const uint8_t*>(BY.data()), BY.size());
-    D3D12_TEXTURE_BARRIER there{};
-    there.SyncBefore = D3D12_BARRIER_SYNC_ALL;
-    there.SyncAfter = D3D12_BARRIER_SYNC_COMPUTE_SHADING;
-    there.AccessBefore = D3D12_BARRIER_ACCESS_COMMON;
-    there.AccessAfter = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS;
-    there.LayoutBefore = D3D12_BARRIER_LAYOUT_COMMON;
-    there.LayoutAfter = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
-    there.pResource = to;
-    there.Subresources = {0, 1, 0, 1, 0, 1};
-    D3D12_TEXTURE_BARRIER back = there;
-    std::swap(back.SyncBefore, back.SyncAfter);
-    std::swap(back.AccessBefore, back.AccessAfter);
-    std::swap(back.LayoutBefore, back.LayoutAfter);
-    vicious_gpu_barriers_record_textures(l, &there, 1);
+    vicious_gpu_barriers_record_textures(l, there, n);
     ID3D12DescriptorHeap* heaps[] = {p.views.Get()};
     l->SetDescriptorHeaps(1, heaps);
     l->SetComputeRootSignature(p.root.Get());
-    l->SetPipelineState(p.pipelines[pipeline].Get());
-    l->SetComputeRoot32BitConstants(0, CONSTANTS, &c, 0);
-    l->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{p.gpu + uint64_t(slot) * p.step});
-    l->Dispatch((c.size[0] + BLOCK - 1) / BLOCK, (c.size[1] + BLOCK - 1) / BLOCK, 1);
-    vicious_gpu_barriers_record_textures(l, &back, 1);
-    vicious_gpu_list_keep(list, to);
+    for (uint32_t k = 0; k < n; k++) {
+        const Pass& pass = todo[k];
+        if (k == 0 || todo[k - 1].pipeline != pass.pipeline) l->SetPipelineState(p.pipelines[pass.pipeline].Get());
+        l->SetComputeRoot32BitConstants(0, CONSTANTS, &pass.c, 0);
+        l->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{p.gpu + uint64_t(slots[k]) * p.step});
+        l->Dispatch((pass.c.size[0] + BLOCK - 1) / BLOCK, (pass.c.size[1] + BLOCK - 1) / BLOCK, 1);
+    }
+    vicious_gpu_barriers_record_textures(l, back, n);
+    for (uint32_t k = 0; k < n; k++) vicious_gpu_list_keep(list, todo[k].to.Get());
     return true;
 }
 
-}  // namespace
-
-bool mask_on() {
-    static const bool on = switched("VICIOUS_DLSS_MASK",
-                                    "the title's masks of glass, smoke and sparks handed to DLSS as one");
-    return on;
-}
-
-void* clean(const void* list, void* texture, Kind kind) {
-    if (!texture || !clean_on() || GIVEN_UP.load(std::memory_order_acquire)) return texture;
-    auto* device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
-    auto* from = static_cast<ID3D12Resource*>(texture);
-    const D3D12_RESOURCE_DESC desc = from->GetDesc();
+// The clean copy of `texture` (`which`: 0 the colour, 1 the motion vectors)
+// as a pass. False where it is read as it is.
+bool cleaning(ID3D12Device* device, Passes& p, ID3D12Resource* texture, uint32_t which, Pass& out) {
+    if (!texture) return false;
+    const D3D12_RESOURCE_DESC desc = texture->GetDesc();
     const DXGI_FORMAT format = read_format(desc.Format);
-    if (!device || !plain(desc) || !holds_floats(format)) return texture;
-    Passes* p = passes(device);
-    if (!p) return texture;
-    const ComPtr<ID3D12Resource> to = ours(device, *p, size_t(kind), desc.Width, desc.Height, format);
-    if (!to) return texture;
-    Constants c{};
-    c.size[0] = uint32_t(desc.Width);
-    c.size[1] = desc.Height;
-    c.colour = kind == Kind::Colour ? 1 : 0;
-    const Read reads[2] = {{from, format}, {}};
-    return run(list, device, *p, 0, reads, to.Get(), c) ? to.Get() : texture;
+    if (!plain(desc) || !holds_floats(format)) return false;
+    out.to = ours(device, p, which, desc.Width, desc.Height, format);
+    if (!out.to) return false;
+    out.pipeline = 0;
+    out.reads[0] = {texture, format};
+    out.c.size[0] = uint32_t(desc.Width);
+    out.c.size[1] = desc.Height;
+    out.c.colour = which == 0 ? 1 : 0;
+    return true;
 }
 
-void* mask(const void* list, void* colour, void* reactive, void* transparent) {
-    if (!colour || (!reactive && !transparent) || !mask_on() || GIVEN_UP.load(std::memory_order_acquire)) return nullptr;
-    auto* device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
-    if (!device) return nullptr;
-    const D3D12_RESOURCE_DESC size = static_cast<ID3D12Resource*>(colour)->GetDesc();
-    Constants c{};
-    c.size[0] = uint32_t(size.Width);
-    c.size[1] = size.Height;
-    Read reads[2];
-    uint32_t* last[2] = {c.first_last, c.second_last};
-    void* const given[2] = {reactive, transparent};
+// The title's two masks as one, of the colour's size, as a pass. False
+// without a mask that can be read.
+bool masking(ID3D12Device* device, Passes& p, ID3D12Resource* colour, void* const (&given)[2], Pass& out) {
+    const D3D12_RESOURCE_DESC size = colour->GetDesc();
+    out.c.size[0] = uint32_t(size.Width);
+    out.c.size[1] = size.Height;
+    uint32_t* last[2] = {out.c.first_last, out.c.second_last};
     for (uint32_t i = 0; i < 2; i++) {
         auto* texture = static_cast<ID3D12Resource*>(given[i]);
         if (!texture) continue;
@@ -385,16 +394,44 @@ void* mask(const void* list, void* colour, void* reactive, void* transparent) {
                      int32_t(d.Format));
             continue;
         }
-        reads[i] = {texture, format};
+        out.reads[i] = {texture, format};
         last[i][0] = uint32_t(d.Width) - 1;
         last[i][1] = d.Height - 1;
-        c.have |= 1u << i;
+        out.c.have |= 1u << i;
     }
-    if (c.have == 0) return nullptr;
-    Passes* p = passes(device);
-    if (!p) return nullptr;
-    const ComPtr<ID3D12Resource> to = ours(device, *p, 2, size.Width, size.Height, DXGI_FORMAT_R8_UNORM);
-    return to && run(list, device, *p, 1, reads, to.Get(), c) ? to.Get() : nullptr;
+    if (out.c.have == 0) return false;
+    out.pipeline = 1;
+    out.to = ours(device, p, 2, size.Width, size.Height, DXGI_FORMAT_R8_UNORM);
+    return out.to != nullptr;
+}
+
+}  // namespace
+
+bool mask_on() {
+    static const bool on = switched("VICIOUS_DLSS_MASK",
+                                    "the title's masks of surfaces that move by themselves handed to DLSS as one");
+    return on;
+}
+
+Pictures ready(const void* list, void* colour, void* vectors, void* reactive, void* transparent) {
+    const Pictures as_given{colour, vectors, nullptr};
+    if (!colour || GIVEN_UP.load(std::memory_order_acquire)) return as_given;
+    const bool masked = (reactive || transparent) && mask_on();
+    if (!masked && !clean_on()) return as_given;
+    auto* device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
+    Passes* p = device ? passes(device) : nullptr;
+    if (!p) return as_given;
+    Pass todo[3];
+    uint32_t n = 0;
+    Pictures out = as_given;
+    if (clean_on()) {
+        if (cleaning(device, *p, static_cast<ID3D12Resource*>(colour), 0, todo[n])) out.colour = todo[n++].to.Get();
+        if (cleaning(device, *p, static_cast<ID3D12Resource*>(vectors), 1, todo[n])) out.vectors = todo[n++].to.Get();
+    }
+    void* const given[2] = {reactive, transparent};
+    if (masked && masking(device, *p, static_cast<ID3D12Resource*>(colour), given, todo[n])) out.mask = todo[n++].to.Get();
+    if (n == 0 || !run(list, device, *p, todo, n)) return as_given;
+    return out;
 }
 
 }  // namespace vicious::gpu::present::dlssinputs

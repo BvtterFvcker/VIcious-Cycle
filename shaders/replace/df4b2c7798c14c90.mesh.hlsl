@@ -23,6 +23,7 @@
 // Every name is a number of the decompile. VICIOUS_SHADER_REPLACE_OFF=df4b2c7798c14c90 runs the translation
 // instead.
 
+#include "upper_product.hlsli"
 ByteAddressBuffer table_lists : register(t252, space1);
 ByteAddressBuffer view_shifts : register(t253, space1);
 ByteAddressBuffer root_t3 : register(t3, space1);
@@ -193,19 +194,13 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
         uint _313 = spvBitfieldUExtract(_306, _310, min((7u & 31u), (32u - _310)));
         uint _314 = _307 + 1u;
         uint _319 = _313 + 1u;
-        precise float _321 = 1.0f / float(_314 & 255u);
-        precise float _323 = 4294966784.0f * _321;
-        uint _329 = WaveReadLaneFirst(uint(_323));
         uint64_t _339 = uint64_t(_157);
-        uint _343 = uint((_339 * uint64_t(_329 + uint((uint64_t(_329) * uint64_t((~_307) * _329)) >> 32ull))) >> 32ull);
+        uint _343 = quotient(uint(_339), _314);
         uint _346 = _157 - (_343 * _314);
         bool _347 = _314 <= _346;
         uint _348 = _347 ? (1u + _343) : _343;
         uint _353 = (_314 <= (_347 ? (_346 - _314) : _346)) ? (1u + _348) : _348;
-        precise float _356 = 1.0f / float(_319 & 255u);
-        precise float _357 = 4294966784.0f * _356;
-        uint _361 = WaveReadLaneFirst(uint(_357));
-        uint _372 = uint((_339 * uint64_t(_361 + uint((uint64_t(_361) * uint64_t((~_313) * _361)) >> 32ull))) >> 32ull);
+        uint _372 = quotient(uint(_339), _319);
         uint _375 = _157 - (_372 * _319);
         bool _376 = _319 <= _375;
         uint _377 = _376 ? (1u + _372) : _372;
@@ -215,10 +210,7 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
         _387 = (_319 <= (_376 ? (_375 - _319) : _375)) ? (1u + _377) : _377;
     }
     uint _388 = _205 & 131071u;
-    precise float _395 = 1.0f / float(_388);
-    precise float _396 = 4294966784.0f * _395;
-    uint _400 = WaveReadLaneFirst(uint(_396));
-    uint _412 = uint((uint64_t(_385) * uint64_t(_400 + uint((uint64_t(_400) * uint64_t((-_388) * _400)) >> 32ull))) >> 32ull);
+    uint _412 = quotient(_385, _388);
     uint _414 = _385 - (_412 * _388);
     bool _416 = _388 <= _414;
     uint _417 = _416 ? (1u + _412) : _412;
@@ -616,7 +608,7 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
         uint _1427 = 8u & 31u;
         float _1433 = float((_1407 >> 8u) & 255u);
         float _1436 = float((_1407 >> 16u) & 255u);
-        uint _1442 = uint((954437177ull * uint64_t(spvBitfieldUExtract(_1417, _1427, min((8u & 31u), (32u - _1427))))) >> 32ull) >> 4u;
+        uint _1442 = ((spvBitfieldUExtract(_1417, _1427, min((8u & 31u), (32u - _1427)))) / 72u);
         float _1448 = float((_1387 << 16u) >> 16u);
         float _1450 = float(_1387 >> 16u);
         float _1458 = float(_1407 & 255u);

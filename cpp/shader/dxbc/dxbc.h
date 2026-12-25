@@ -106,7 +106,6 @@ struct DxilProgram {
     ShaderKind kind = ShaderKind::Unknown;
     uint16_t raw_kind = 0;  // the kind's number (Unknown's too)
     std::pair<uint8_t, uint8_t> shader_model{};
-    uint32_t dxil_version = 0;
     Bytes bitcode;  // starts with BC C0 DE
     Bytes prefix;   // between the program header and the bitcode (empty on PC)
     Bytes trailer;  // after the bitcode, up to the program's size (empty on PC)

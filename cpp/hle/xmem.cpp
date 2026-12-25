@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -27,8 +28,8 @@
 
 #include "bridge/loader.h"
 #include "core/calltimes.h"
+#include "core/commit.h"
 #include "hle/common.h"
-#include "hle/heapkeep.h"
 #include "hle/registry.h"
 #include "hle/runtime.h"
 #include "hle/gpuside.h"
@@ -249,15 +250,38 @@ struct View {
     Slice slice;
 };
 
+// Page numbers, of 4 KiB pages, are opaque to titles; 0 stays unused. A title
+// keeps one as number >> 4 in 21 bits, so none from kNumbersEnd on (128 GiB
+// of pages handed out) comes back whole.
+constexpr uintptr_t kFirstNumber = 0x10'0000;
+constexpr uintptr_t kNumbersEnd = uintptr_t(1) << 25;
+
 struct Physical {
-    // Page numbers are opaque to titles; 0 stays unused.
-    uintptr_t next_page = 0x10'0000;
+    uintptr_t next_page = kFirstNumber;
     std::unordered_map<uintptr_t, Page> pages;
     // The title's reservations that take physical pages, by base: their length.
     std::map<uintptr_t, size_t> reservations;
     // Mapped views by address.
     std::map<uintptr_t, View> views;
     Placeholders placeholders;
+
+    // `n` pages' numbers in a row, none of them in use, from the last ones
+    // given on; past kNumbersEnd from the first again. The first of them.
+    uintptr_t numbers(size_t n) {
+        uintptr_t at = next_page;
+        for (bool again = false;;) {
+            if (at + n * kFrames > kNumbersEnd) {
+                // (More pages in use than there are numbers: past the end.)
+                if (again) return std::max(next_page, kNumbersEnd);
+                again = true;
+                at = kFirstNumber;
+            }
+            size_t k = 0;
+            while (k < n && !pages.contains(at + k * kFrames)) ++k;
+            if (k == n) return at;
+            at += (k + 1) * kFrames;
+        }
+    }
 
     // Where `page` lives. A page takes its place in its section the first time
     // it is asked for: `wanted` if free, else the first free one. With the place
@@ -341,10 +365,6 @@ bool split_placeholder(uintptr_t at, size_t len) {
            }) != 0;
 }
 
-// Whether a view shows `at` now (heap L's must-be-zero: a heap-L page mapped
-// where one is shown already).
-bool view_at(const Physical& physical, uintptr_t at) { return physical.view_holding(at) != physical.views.end(); }
-
 // Whether every page of `pages` is shown at `base` on, page after page, by the
 // views now: mapping them there again changes nothing.
 bool shown_already(const Physical& physical, uintptr_t base, const uintptr_t* pages, size_t n) {
@@ -370,7 +390,14 @@ bool commit(uintptr_t base, size_t len, const Slice& slice) {
     for (size_t i = first; i < last && all; ++i)
         all = (committed[i / 64].load(std::memory_order_acquire) >> (i % 64) & 1) != 0;
     if (all) return true;
-    if (VirtualAlloc(reinterpret_cast<void*>(base), len, MEM_COMMIT, PAGE_READWRITE)) {
+    // The title cannot go on without its pages: ten seconds, in which Windows
+    // makes its page file larger, are better than its end.
+    constexpr uint32_t PATIENCE_MS = 10'000;
+    uint32_t waited = 0;
+    if (core::commit(reinterpret_cast<void*>(base), len, PAGE_READWRITE, PATIENCE_MS, &waited)) {
+        if (waited != 0)
+            warn("physical pages: Windows had no memory for " + std::to_string(len) + " bytes at first; there after " +
+                 std::to_string(waited) + " ms");
         for (size_t i = first; i < last; ++i)
             committed[i / 64].fetch_or(uint64_t(1) << (i % 64), std::memory_order_release);
         return true;
@@ -432,6 +459,12 @@ void lift(Physical& physical, uintptr_t at) {
 bool map_joined(Physical& physical, uintptr_t base, size_t len, Slice slice) {
     const std::pair<uintptr_t, uintptr_t> fresh{base, base + len};
     size_t joined = 0;
+    // The neighbours taken away for the joined view, as they were.
+    struct {
+        uintptr_t at;
+        size_t len;
+        Slice slice;
+    } lifted[2]{};
     {
         auto it = physical.views.lower_bound(base);
         if (it != physical.views.begin()) {
@@ -442,6 +475,7 @@ bool map_joined(Physical& physical, uintptr_t base, size_t len, Slice slice) {
             if (at + size == base && size + len <= kViewMost && s.section == slice.section &&
                 s.index + size / kPage == slice.index) {
                 const Slice before = s;
+                lifted[joined] = {at, size, before};
                 lift(physical, at);
                 base = at;
                 len += size;
@@ -456,6 +490,7 @@ bool map_joined(Physical& physical, uintptr_t base, size_t len, Slice slice) {
             const size_t size = it->second.len;
             const Slice& s = it->second.slice;
             if (size + len <= kViewMost && s.section == slice.section && s.index == slice.index + len / kPage) {
+                lifted[joined] = {base + len, size, s};
                 lift(physical, base + len);
                 len += size;
                 ++joined;
@@ -467,7 +502,15 @@ bool map_joined(Physical& physical, uintptr_t base, size_t len, Slice slice) {
         // One placeholder under the view to be: `map` then maps at once.
         join(physical, base, len);
     }
-    return map(physical, base, len, slice, fresh);
+    if (map(physical, base, len, slice, fresh)) return true;
+    // Windows has no memory for the new pages: the neighbours show again what
+    // they showed, and only the new range stays unmapped.
+    // (Page by page: some may show already, where the mapping came that far.)
+    for (size_t k = 0; k < joined; ++k)
+        for (size_t at = 0; at < lifted[k].len; at += kPage)
+            if (const uintptr_t page = lifted[k].at + at; physical.view_holding(page) == physical.views.end())
+                map(physical, page, kPage, Slice{lifted[k].slice.section, lifted[k].slice.index + at / kPage}, {page, page});
+    return false;
 }
 
 // The bytes a mapping of [from, to) changes with the neighbours map_joined
@@ -613,6 +656,28 @@ void count_change(size_t n, bool mapping, uintptr_t caller) {
                                     mapping ? 1 : 0, n);
 }
 
+// A thread that ranks below normal (the title's streaming thread), raised
+// while it changes a mapping: it holds the physical table's lock, and views it
+// took away leave a gap that others wait at until they are mapped again, so
+// it must not lose its core in between. Its own rank comes back after, unless
+// somebody gave it another one meanwhile.
+class Raised {
+public:
+    Raised() : was_(GetThreadPriority(GetCurrentThread())) {
+        raised_ = was_ < THREAD_PRIORITY_NORMAL && SetThreadPriority(GetCurrentThread(), kRank);
+    }
+    ~Raised() {
+        if (raised_ && GetThreadPriority(GetCurrentThread()) == kRank) SetThreadPriority(GetCurrentThread(), was_);
+    }
+    Raised(const Raised&) = delete;
+    Raised& operator=(const Raised&) = delete;
+
+private:
+    static constexpr int kRank = THREAD_PRIORITY_ABOVE_NORMAL;
+    int was_;
+    bool raised_;
+};
+
 void* map_physical_pages(void* address, size_t n, const uintptr_t* pages, uintptr_t caller) {
     struct Ctx {
         void* address;
@@ -626,12 +691,10 @@ void* map_physical_pages(void* address, size_t n, const uintptr_t* pages, uintpt
         [](void* c) {
             Ctx& x = *static_cast<Ctx*>(c);
             const uintptr_t base = uintptr_t(x.address);
-            // VICIOUS_HEAPL_KEEP: timed by thread class (nothing when off).
-            heapkeep::Timed keep(base, x.n, x.pages == nullptr);
             if (vicious_hle_diagnostics()) count_change(x.n, x.pages != nullptr, x.caller);
+            const Raised raised;
             std::lock_guard guard(g_physical_lock);
             Physical& physical = g_physical;
-            if (keep.active()) heapkeep::change(base, x.n, x.pages, view_at(physical, base));
             // Pages already shown where the title maps them are left as they are:
             // nothing changes for the title or the GPU side.
             if (x.pages && x.n > 0 && shown_already(physical, base, x.pages, x.n)) {
@@ -647,8 +710,7 @@ void* map_physical_pages(void* address, size_t n, const uintptr_t* pages, uintpt
             struct Inner {
                 Ctx* x;
                 Physical* physical;
-                heapkeep::Timed* keep;
-            } inner{&x, &physical, &keep};
+            } inner{&x, &physical};
             gpu::title_memory_remapping(
                 from, to - from,
                 [](void* c) {
@@ -686,7 +748,6 @@ void* map_physical_pages(void* address, size_t n, const uintptr_t* pages, uintpt
                         if (!map_joined(physical, base + i * kPage, run * kPage, *first)) return;
                         i += run;
                     }
-                    if (in.keep->active()) heapkeep::mapped(base, x.n);
                     x.result = x.address;
                 },
                 &inner);
@@ -753,8 +814,6 @@ struct WorkingSet {
     uint32_t kernel_pool_limit;
 };
 
-namespace {
-
 // The console's GPU access bits of a protection (read-only, read-write,
 // execute, coherent): memory with none of them only the CPU reaches.
 constexpr uint32_t kGpuAccessBits = 0x3'f000;
@@ -809,16 +868,19 @@ const LargePages& large_pages() {
 }
 
 std::atomic<size_t> g_large_bytes{0}, g_large_regions{0};
-std::atomic<bool> g_large_refused_said{false};
+std::atomic<bool> g_large_refused{false};
 
 // A reservation of large pages for xmem_virtual_alloc, where `kind`,
 // `protect` and `size` qualify (large_pages()); null where they do not, or
-// the host refused (said once; the caller makes it of normal pages).
+// the host refused one (the caller makes it of normal pages).
 void* large_alloc(size_t size, uint32_t asked_kind, uint32_t asked_protect, uint32_t host_kind, uint32_t host_protect,
                   AddressRequirements requirements) {
     if ((asked_kind & (kPages2M | kPages64KBit)) != kPages2M) return nullptr;
     if ((asked_kind & (MEM_RESERVE | MEM_COMMIT)) != (MEM_RESERVE | MEM_COMMIT)) return nullptr;
     if ((asked_protect & kGpuAccessBits) != 0) return nullptr;
+    // (Refused once: the PC has none in one piece any more, and looking for
+    // them takes Windows long each time.)
+    if (g_large_refused.load(std::memory_order_relaxed)) return nullptr;
     const LargePages& pages = large_pages();
     if (!pages.on || size % pages.minimum != 0) return nullptr;
     requirements.alignment = std::max(requirements.alignment, pages.minimum);
@@ -828,10 +890,10 @@ void* large_alloc(size_t size, uint32_t asked_kind, uint32_t asked_protect, uint
                                 host_protect, &parameter, 1);
     if (!at) {
         const DWORD error = GetLastError();
-        if (!g_large_refused_said.exchange(true))
+        if (!g_large_refused.exchange(true))
             warn("large pages (VICIOUS_LARGE_PAGES=1): the host refused a reservation of " +
                  std::to_string(size / kMiB) + " MiB (error " + std::to_string(error) +
-                 "); it and any other refused are of normal pages (said once)");
+                 "); it and all after it are of normal pages");
         return nullptr;
     }
     const size_t regions = g_large_regions.fetch_add(1) + 1;
@@ -847,7 +909,42 @@ void* large_alloc(size_t size, uint32_t asked_kind, uint32_t asked_protect, uint
     return at;
 }
 
-}  // namespace
+// Address room for the title's largest block (6.5 GiB in one piece below
+// 2^40), reserved before the title runs, since DLLs other programs load into
+// this one may cut the free addresses up before the title asks. Addresses
+// only: no memory is taken. Handed over when a request that large is refused.
+constexpr size_t kRoom = size_t(8) << 30;
+std::atomic<void*> g_room{nullptr};
+
+// Gives the room back to the system for a refused request of `size` bytes:
+// whether there was any, and the request is worth asking again.
+bool let_room_go(size_t size) {
+    if (size < size_t(1) << 30) return false;
+    void* const room = g_room.exchange(nullptr);
+    if (!room) return false;
+    VirtualFree(room, 0, MEM_RELEASE);
+    log(Level::Info, kTarget,
+        "address room: no free range for " + std::to_string(size / kMiB) + " MiB; the " + std::to_string(kRoom / kMiB) +
+            " MiB kept aside since the start are given up for it");
+    return true;
+}
+
+// Address room below 4 GiB for the title's 32-bit graphics heap (some 185 MB
+// in one piece), kept the same way: overlays and drivers load down there, and
+// the title stops at its start where it finds none. Given up for the first
+// refused request that must lie there.
+constexpr size_t kLowRoom = size_t(256) << 20;
+std::atomic<void*> g_low_room{nullptr};
+
+bool let_low_room_go(size_t size) {
+    void* const room = g_low_room.exchange(nullptr);
+    if (!room) return false;
+    VirtualFree(room, 0, MEM_RELEASE);
+    log(Level::Info, kTarget,
+        "address room: " + std::to_string(size / kMiB) + " MiB below 4 GiB asked for and none free; the " +
+            std::to_string(kLowRoom / kMiB) + " MiB kept aside there since the start are given up for it");
+    return true;
+}
 
 void* WINAPI xmem_virtual_alloc(void* base, size_t size, uint32_t kind, uint64_t flags, uint32_t protect) {
     const uint32_t asked_kind = kind, asked_protect = protect;
@@ -885,22 +982,29 @@ void* WINAPI xmem_virtual_alloc(void* base, size_t size, uint32_t kind, uint64_t
     void* at = constrained && !placeholder && !on_demand
                    ? large_alloc(size, asked_kind, asked_protect, host_kind, host_protect, requirements)
                    : nullptr;
-    if (!at)
-        at = virtual_alloc2()(GetCurrentProcess(), base, size, host_kind, host_protect,
-                              constrained ? &parameter : nullptr, constrained ? 1 : 0);
+    const auto ask = [&] {
+        return virtual_alloc2()(GetCurrentProcess(), base, size, host_kind, host_protect,
+                                constrained ? &parameter : nullptr, constrained ? 1 : 0);
+    };
+    if (!at) at = ask();
+    if (!at && constrained && ((flags & kAddress32) ? let_low_room_go(size) : let_room_go(size))) at = ask();
     if (!base && debugging())
         debug("XMemVirtualAlloc: placed by the host size=" + std::to_string(size) + " kind=" + hex(host_kind) +
               " flags=" + hex(flags) + " at=" + hex(uintptr_t(at)));
-    if (at) {
-        vicious_gpu_regions_reserved(uintptr_t(at), size, asked_kind, flags, asked_protect, base ? 1 : 0);
-        // Heap L's reservation; the title's image for the keep lines' classes.
-        heapkeep::reserved(uintptr_t(at), size, asked_kind, flags, asked_protect);
-    }
+    if (at) vicious_gpu_regions_reserved(uintptr_t(at), size, asked_kind, flags, asked_protect, base ? 1 : 0);
     if (on_demand && at) vicious_gpu_wcdemand_reserved(uintptr_t(at), size, host_protect);
     // What physical pages are mapped into, for their places.
     if ((host_kind & kMemReservePlaceholder) && at) {
         std::lock_guard guard(g_physical_lock);
-        g_physical.reservations.insert_or_assign(uintptr_t(at), size);
+        // Those let go of since, whose addresses these are now, go: the title
+        // frees them past us.
+        auto& all = g_physical.reservations;
+        const uintptr_t from = uintptr_t(at);
+        auto it = all.upper_bound(from);
+        if (it != all.begin())
+            if (const auto held = std::prev(it); held->first + held->second > from) it = held;
+        while (it != all.end() && it->first < from + size) it = all.erase(it);
+        all.emplace(from, size);
     }
     return at;
 }
@@ -929,12 +1033,67 @@ BOOL WINAPI xmem_virtual_query(HANDLE process, const void* address, BasicInforma
         &ctx);
 }
 
+// A block of at least WATCHED_FROM from the system allocator comes from write-watched memory
+// below 2^40 instead of the host heap. The host heap is not write-watched,
+// so a title buffer in it was copied whole at every refresh; the title's
+// committed resources take their memory here (its allocation hook passes
+// the graphics allocator's blocks on), and one such buffer of 21 MB was
+// read whole about twice a frame for a fraction of a MB that had changed.
+// Such a block is not recorded as a reservation of the title's (it is the
+// allocator's, made and freed many times), and frees as it was made.
+
+// Blocks of 1 MiB and more come from write-watched memory, so a refresh
+// copies only their written pages.
+constexpr size_t WATCHED_FROM = size_t(1) << 20;
+
+// The blocks taken from write-watched memory, by address: their sizes as
+// counted.
+std::mutex g_watched_lock;
+std::unordered_map<uintptr_t, size_t> g_watched_blocks;
+
+void* watched_block(size_t size, size_t align) {
+    if (size < WATCHED_FROM || align > 2 * kMiB) return nullptr;
+    const VirtualAlloc2Fn alloc = virtual_alloc2();
+    if (!alloc) return nullptr;
+    const auto [lowest, highest] = xmem_address_range(0);
+    AddressRequirements requirements{reinterpret_cast<void*>(lowest), reinterpret_cast<void*>(highest),
+                                     align > kPage ? 2 * kMiB : 0};
+    ExtendedParameter parameter{1, &requirements};
+    void* at = alloc(GetCurrentProcess(), nullptr, size, MEM_RESERVE | MEM_COMMIT | kMemWriteWatch, PAGE_READWRITE,
+                     &parameter, 1);
+    if (!at) return nullptr;
+    {
+        std::lock_guard guard(g_watched_lock);
+        g_watched_blocks.emplace(uintptr_t(at), size);
+    }
+    return at;
+}
+
+// Whether `address` was a watched block, freed now.
+bool free_watched_block(void* address) {
+    // Watched blocks start on 64 KiB; most host-heap blocks do not.
+    if (uintptr_t(address) & (kPage - 1)) return false;
+    size_t size = 0;
+    {
+        std::lock_guard guard(g_watched_lock);
+        const auto it = g_watched_blocks.find(uintptr_t(address));
+        if (it == g_watched_blocks.end()) return false;
+        size = it->second;
+        g_watched_blocks.erase(it);
+    }
+    VirtualFree(address, 0, MEM_RELEASE);
+    return true;
+}
+
 // The system allocator behind XMemAlloc.
 void* WINAPI xmem_alloc_default(size_t size, uint64_t attributes) {
     if (attributes & kAlloc32)
         return xmem_virtual_alloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, kGraphics | kAddress32, PAGE_READWRITE);
     // An alignment of at least 16 leaves room for the header.
     const size_t align = size_t(1) << std::max<uint64_t>(attributes >> kAlignmentShift & 0x1f, 4);
+    // A big block from write-watched memory below 2^40 (zeroed, as committed
+    // pages are).
+    if (void* at = watched_block(size, align)) return at;
     if (size > SIZE_MAX - align) return nullptr;
     const size_t bytes = size + align;
     if (bytes > size_t(PTRDIFF_MAX) - (align - 1)) return nullptr;
@@ -942,7 +1101,6 @@ void* WINAPI xmem_alloc_default(size_t size, uint64_t attributes) {
     // seen builds ray-tracing structures in this memory.)
     auto* block = static_cast<uint8_t*>(_aligned_malloc(bytes, align));
     if (!block) return nullptr;
-    vicious_gpu_ramacct_title_default(intptr_t(bytes));
     uint8_t* user = block + align;
     const size_t header[2] = {bytes, align};
     std::memcpy(user - kHeader, header, sizeof header);
@@ -956,10 +1114,10 @@ void WINAPI xmem_free_default(void* address, uint64_t attributes) {
         VirtualFree(address, 0, MEM_RELEASE);
         return;
     }
+    if (free_watched_block(address)) return;
     auto* user = static_cast<uint8_t*>(address);
     size_t header[2];
     std::memcpy(header, user - kHeader, sizeof header);
-    vicious_gpu_ramacct_title_default(-intptr_t(header[0]));
     _aligned_free(user - header[1]);
 }
 
@@ -1009,8 +1167,17 @@ BOOL WINAPI xmem_allocate_physical_pages(uint64_t flags, size_t* count, uintptr_
     if (debugging()) debug("XMemAllocatePhysicalPages: allocated n=" + std::to_string(n) + " flags=" + hex(flags));
     auto section = std::make_shared<Section>(handle, size, whole, pool);
     std::lock_guard guard(g_physical_lock);
-    const uintptr_t first = g_physical.next_page;
-    g_physical.next_page += n * kFrames;
+    const uintptr_t first = g_physical.numbers(n);
+    // A line every 16 GiB handed out: how far a run gets through the numbers.
+    static uint64_t given = 0;
+    const uint64_t before = given / (uint64_t(16) << 30);
+    given += size;
+    if (given / (uint64_t(16) << 30) != before || first < g_physical.next_page)
+        log(Level::Info, kTarget,
+            "physical pages: handed out so far " + std::to_string(given >> 30) + " GiB, " +
+                std::to_string(g_physical.pages.size()) + " pages in use; the next numbers from " + std::to_string(first) +
+                " of " + std::to_string(kNumbersEnd));
+    g_physical.next_page = first + n * kFrames;
     for (size_t index = 0; index < n; ++index) {
         const uintptr_t number = first + index * kFrames;
         g_physical.pages.insert_or_assign(number, Page{section, std::nullopt});
@@ -1066,6 +1233,7 @@ BOOL WINAPI xmem_map_physical_pages_scatter(void* const* addresses, size_t n, co
                 Scattering() { t_in_scatter = true; }
                 ~Scattering() { t_in_scatter = false; }
             } scattering;
+            const Raised raised;
             // Pages shown already where the title maps them stay out of the runs
             // (a run with one inside would be taken away and mapped again whole).
             std::vector<bool> shown(x.n);
@@ -1115,10 +1283,11 @@ BOOL WINAPI xmem_get_working_set_statistics(uint32_t which, WorkingSet* out) {
     // is far over its limit.
     static std::atomic<uint64_t> asked{0};
     const uint64_t a = asked.fetch_add(1, std::memory_order_relaxed);
-    if (a % 1024 == 0 && debugging())
-        debug("title memory: the title asked how much it uses asked=" + std::to_string(a + 1) +
-              " which=" + std::to_string(which) + " limit_mb=" + std::to_string(stats.title_limit >> 20) +
-              " used_mb=" + std::to_string(stats.title_used >> 20));
+    if (a % 1024 == 0)
+        log(Level::Info, kTarget,
+            "title memory: the title asked how much it uses asked=" + std::to_string(a + 1) + " which=" +
+                std::to_string(which) + " limit_mb=" + std::to_string(stats.title_limit >> 20) + " used_mb=" +
+                std::to_string(stats.title_used >> 20));
     *out = stats;
     return TRUE;
 }
@@ -1184,11 +1353,97 @@ LONG WINAPI alias_pool_touched(EXCEPTION_POINTERS* info) {
 
 }  // namespace
 
+void* xmem_keep_room() {
+    if (void* const kept = g_room.load()) return kept;
+    {
+        AddressRequirements low{nullptr, reinterpret_cast<void*>(uintptr_t(UINT32_MAX)), 0};
+        ExtendedParameter parameter{1, &low};
+        g_low_room.store(virtual_alloc2()(GetCurrentProcess(), nullptr, kLowRoom, MEM_RESERVE, PAGE_NOACCESS, &parameter, 1));
+        if (!g_low_room.load())
+            warn("address room: no free range of " + std::to_string(kLowRoom / kMiB) + " MiB below 4 GiB at the start");
+    }
+    // At the top of the title's addresses, away from where the system places
+    // its requests; anywhere among them where that is taken.
+    for (const uintptr_t lowest : {uintptr_t(1) << 39, uintptr_t(1) << 32}) {
+        AddressRequirements requirements{reinterpret_cast<void*>(lowest),
+                                         reinterpret_cast<void*>((uintptr_t(1) << 40) - 1), 2 * kMiB};
+        ExtendedParameter parameter{1, &requirements};
+        if (void* const at = virtual_alloc2()(GetCurrentProcess(), nullptr, kRoom, MEM_RESERVE, PAGE_NOACCESS,
+                                              &parameter, 1)) {
+            g_room.store(at);
+            return at;
+        }
+    }
+    warn("address room: no free range of " + std::to_string(kRoom / kMiB) + " MiB for the title's largest block");
+    return nullptr;
+}
+
+// ---- the title's own frees of address space ----
+
+// Tells whether an address lies in memory of our allocator (none: not asked).
+std::atomic<int32_t (*)(uintptr_t)> g_own_memory{nullptr};
+
+// Whether [at, at + size) (0: the piece Windows has at `at`) holds memory of
+// our allocator. It lies in the same address space as what the title reserves
+// itself, so a range the title frees twice can be ours by the second time.
+bool holds_own_memory(uintptr_t at, size_t size) {
+    const auto own = g_own_memory.load(std::memory_order_acquire);
+    if (!own || !at) return false;
+    if (size == 0) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQuery(reinterpret_cast<void*>(at), &info, sizeof info) == 0 || info.State == MEM_FREE) return false;
+        size = info.RegionSize;
+    }
+    // Our allocator takes its memory in pieces of far more than 64 KiB.
+    const size_t step = std::max<size_t>(64u << 10, size / 1024);
+    for (size_t i = 0; i < size; i += step)
+        if (own(at + i)) return true;
+    return own(at + size - 1) != 0;
+}
+
+// The title's VirtualFree: passed on, but for a range that is our
+// allocator's, which is refused: Windows would take it away from under
+// objects of ours. Also names the release of a reservation of physical pages
+// that is in pieces by then, of which Windows lets go of the first only.
+BOOL WINAPI virtual_free(void* at, size_t size, DWORD kind) {
+    using F = BOOL(WINAPI*)(void*, size_t, DWORD);
+    static const F f = host<F>("kernel32.dll", "VirtualFree");
+    const uintptr_t from = uintptr_t(at);
+    if (holds_own_memory(from, size)) {
+        static std::atomic<uint64_t> times{0};
+        const uint64_t n = times.fetch_add(1, std::memory_order_relaxed) + 1;
+        if ((n & (n - 1)) == 0)
+            warn("VirtualFree: the title freed memory of ours, refused count=" + std::to_string(n) + " at=" + hex(from) +
+                 " size=" + std::to_string(size) + " kind=" + hex(kind));
+        SetLastError(ERROR_INVALID_ADDRESS);
+        return FALSE;
+    }
+    if (kind == MEM_RELEASE && size == 0) {
+        size_t whole = 0;
+        {
+            std::lock_guard guard(g_physical_lock);
+            const auto it = g_physical.reservations.find(from);
+            if (it != g_physical.reservations.end()) whole = it->second;
+        }
+        MEMORY_BASIC_INFORMATION info{};
+        if (whole != 0 && VirtualQuery(at, &info, sizeof info) != 0 && info.RegionSize < whole) {
+            static std::atomic<uint64_t> times{0};
+            const uint64_t n = times.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 8 || (n & (n - 1)) == 0)
+                log(Level::Info, kTarget, "VirtualFree: the title released a reservation that is in pieces count=" + std::to_string(n) +
+                          " at=" + hex(from) + " reserved=" + std::to_string(whole) +
+                          " first_piece=" + std::to_string(info.RegionSize) + " state=" + hex(info.State));
+        }
+    }
+    return f(at, size, kind);
+}
+
 const Module& xmem_module() {
     static const Module m{
         "xmem",
-        {"xmem.dll"},
+        {"xmem.dll", "api-ms-win-core-memory-*", "kernel32.dll", "kernelbase.dll"},
         {
+            exported("VirtualFree", virtual_free),
             exported("XMemAlloc", ct::timed<&xmem_alloc, ct::Group::Memory>),
             exported("XMemFree", ct::timed<&xmem_free, ct::Group::Memory>),
             exported("XMemAllocDefault", ct::timed<&xmem_alloc_default, ct::Group::Memory>),
@@ -1212,6 +1467,8 @@ const Module& xmem_module() {
 using namespace vicious::hle;
 
 extern "C" {
+
+void vicious_hle_xmem_own_memory(int32_t (*holds)(uintptr_t address)) { g_own_memory.store(holds, std::memory_order_release); }
 
 // For our own callers (the app's reservations, the GPU side's allocator).
 void* vicious_hle_xmem_virtual_alloc(void* base, size_t size, uint32_t kind, uint64_t flags, uint32_t protect) {

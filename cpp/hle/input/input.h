@@ -4,7 +4,7 @@
 // through SDL3; bindings.cpp the keyboard and mouse on the pad
 // (bindings.ini); menu_mouse.cpp the mouse in the title's menus;
 // replay.cpp VICIOUS_INPUT_SCRIPT; counts.cpp the input report lines;
-// look_*.cpp mouse look.
+// look_native.cpp mouse look.
 #pragma once
 
 #include <array>
@@ -68,9 +68,9 @@ struct Motors {
 // Sets a pad's motor speeds on the host, by its slot.
 using Rumbler = std::function<void(size_t, const Motors&)>;
 
-// At the title's exit: a DualSense's triggers go free again (an effect set on
-// them holds in the pad until the next).
-void free_triggers_at_exit();
+// At the title's exit: the pads' motors stop, and a DualSense's triggers go
+// free again (an effect set on them holds in the pad until the next).
+void let_pads_go_at_exit();
 // The DualSense triggers setting; a pad connected follows it at once.
 void triggers_set(bool on);
 // Whether Windows lists a DualSense (or its Edge) now, by USB or Bluetooth;
@@ -83,8 +83,6 @@ public:
     virtual ~Source() = default;
     // The pad in host slot `slot`, none when the slot is empty.
     virtual std::optional<PadState> pad(size_t slot) = 0;
-    // Keys held down; none while the title's window lacks focus.
-    virtual Keys keys() = 0;
     // Apart from the source: the host's call can block, and must not hold
     // up the readings.
     virtual Rumbler rumbler() = 0;
@@ -118,15 +116,12 @@ struct Packets {
 PadState from_xinput(uint16_t buttons, uint8_t left_trigger, uint8_t right_trigger, int16_t lx, int16_t ly,
                      int16_t rx, int16_t ry);
 uint16_t xinput_buttons(uint32_t buttons);
-// Keys held down while our process has focus, none without it.
-Keys host_keys();
 // The foreground window is one of ours (the title's or our fallback).
 bool focused();
 
 // For the test: the joins of pads and keys, each as one line.
 std::string pad_line(const PadState& p);
 std::string test_fallback(const Keys& keys);
-std::string test_merged(const Pads& pads);
 // The pad-last-moved pick's cases (hub.cpp ActivePad): empty when all hold.
 std::string test_active_pad();
 // For the test: keyboard driving's pad at the wheel and its bindings lines;
@@ -139,7 +134,7 @@ std::string test_with_keys(const PadState& pad, const PadState& keys);
 std::string test_taps();
 
 // ---- host_sdl.cpp ----
-// SDL3's pads with the keyboard as host_keys gives it, or why not.
+// SDL3's pads with the keyboard's keys (hub.cpp), or why not.
 std::unique_ptr<Source> sdl_start(std::string& why);
 
 // An environment variable's value as set, empty when unset (hub.cpp).
@@ -169,6 +164,13 @@ extern std::atomic<bool> menu_open;
 // The pad the keyboard and mouse press from bindings.ini this poll, none
 // when it is off.
 std::optional<PadState> sample(const Keys& keys);
+const std::vector<uint8_t>& keyboard_keys();
+// The title's own keyboard reading without the keys that pressed the pad at
+// the last sample: a bound key does one thing.
+void title_keys(Keys& keys);
+// For the test: which keys the title's keyboard keeps, on foot and at the
+// wheel; empty when all hold.
+std::string test_title_keys();
 // The windows' message handler: 1 with `result` set when it handled one.
 int32_t window_message(uintptr_t hwnd, uint32_t msg, uintptr_t wparam, intptr_t lparam, intptr_t* result);
 // A pad press read (hub.cpp): the arrow on the title's menus rests (hidden)
@@ -220,6 +222,8 @@ bool captured();
 void set_captured(void* hwnd, bool on);
 void window_message(void* hwnd, uint32_t message, intptr_t lparam);
 bool radial_wheel_active();
+// The phone is up in the world (kBuild only).
+bool phone_up();
 // Why the mouse is not the look's now, none in the world.
 const char* menu_or_paused();
 menu_mouse::UiMode ui_mode();
@@ -230,14 +234,7 @@ enum class Seat : uint8_t { None, Driver, AircraftPilot, Passenger };
 Seat seat();
 }  // namespace look
 
-// ---- look_keys.cpp: VICIOUS_KEYBOARD=1's mouse look ----
-// The settings menu takes the input, or has given it back.
-void keyboard_look_menu_open(bool open);
-// The keyboard's stand-in pad with the mouse's buttons and, while the
-// weapon wheel is held, its stick: unchanged while the look is off.
-PadState keyboard_look_pad(PadState pad);
-
-// ---- counts.cpp ----
+// ---- counts.cpp: nothing is counted in a release build ----
 namespace counts {
 // The reading functions the title may call, by the table's order.
 enum class Call { Current = 0, Next = 1, Previous = 2, Temporal = 3 };
@@ -247,7 +244,7 @@ void failed(std::optional<size_t> device, bool too_old);
 void timestamp();
 void pad_reading(size_t device, uint64_t sequence, uint64_t timestamp, uint64_t newest, bool current);
 void poll_begins();
-void poll_host(Duration wait, Duration keys);
+void key_look(Duration took);
 void polled();
 void get_state(Duration took, bool connected);
 void set_state(Duration took);

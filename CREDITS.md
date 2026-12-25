@@ -1,44 +1,40 @@
-# VIcious Cycle — credits
+# VIcious Cycle: credits
 
-VIcious Cycle is released under the GNU General Public License, version 3 (see `LICENSE`).
+Made by BvtterFvcker, together with Claude.
 
-**VIcious Cycle was never meant to triumph over anyone's build.** Its one aim is to run well on as many PCs as possible, whatever their specs. Every project named below is part of that same effort.
+## Thank you, CheeseMeese6 and Anarooo
 
-## Special thanks
-
-**CheeseMeese6** and **Anarooo**, for their help on the merge and, most of all, for the research they shared.
+You two come before everyone else on this page. You are my friends, you helped me with the merge, and the research you shared helped me immensely. A lot of the code here was never merged from anyone: it was written from research alone, and that is why yours means so much to me. I would not have gotten this far without you. Thank you, truly.
 
 ## How it came to be
 
-**Our 1.0** began as a merge of the work of:
+I started in Rust with VIctory. From there it grew into a megafork: the best of every build, merged into one. When I merged in HotScarlett, it became VIcious Scarlett. It was never only merging, though: a lot of the code came from no other build and was written working from the research alone.
 
-- Fox
-- Whiplash
+Those early merges held my code together, but they were bloat too, and that is what led me to rewrite it all in pure Rust.
+
+Then I tried to merge larp. It had its own way of handling memory, loading files and drawing, and so did mine, and one program can't run two engines. That is why I translated everything to C++, piece by piece, running the whole way, with larp rebuilt in my own code and logic. I called it Theseus's Code: every plank replaced, one at a time, while the ship kept sailing.
+
+No Rust is left. That C++ is what I build on now.
+
+## Thanks to
+
+- larp, the very first one: a big part of how VIcious Cycle works goes back to it
+- Kelvaroq, whose source code helped me immensely
+- vodka
 - Neptune
-- Belobug-AMD
+- Whiplash
 - trustno1
 - fxceless
 - clankenjoyer
-- XCL
-- CheeseMeese6
-- step4 staging
-
-Thank you all: without that start there would be nothing here. After 1.0, everything was rewritten from scratch.
-
-## Keyboard and mouse
-
-**OBERON-gg**, for the keyboard and mouse controls (GPL-3.0).
-
-## Ideas from
-
-- vodka
-- Kelvaroq
+- LarpCeption
 - SFL-Larp
 - cuddlyblanket
-- LarpCeption
-- the low-spec forks of 12-08
 
-## Outside code
+And to everyone who keeps their work open for others to learn from.
+
+## License and outside code
+
+VIcious Cycle is released under the GNU General Public License, version 3 (see `LICENSE`).
 
 Each under its own license; the notices are in the source.
 

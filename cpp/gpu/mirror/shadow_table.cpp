@@ -7,6 +7,8 @@
 
 #include <map>
 
+#include "core/readerslock.h"
+
 namespace vicious::gpu::mirror {
 
 namespace {
@@ -78,25 +80,22 @@ constexpr size_t RESOURCE_MOST = SIZE_MAX;
 // Title buffers by (start address, resource), with their copy once made.
 // Read by every lookup (shadow_find) of every recording thread; written where
 // an entry is registered, removed or reclassed, or its copy is made or let
-// go.
-std::shared_mutex buffers_lock_;
+// go: read some 10,000 times a frame by every recording thread, written some
+// 50 times.
+core::ReadersLock buffers_lock_;
 Buffers buffers_;
 
 // How often the table of title buffers was opened for a change.
 std::atomic<uint64_t> opened_{0};
 
-bool table_timed() {
-    static const bool on = vicious_gpu_viewhold_table_timed() != 0;
-    return on;
-}
+// The copies this thread made.
+thread_local uint64_t made_here_ = 0;
 
-// A take of the table: the guard, and with VICIOUS_VIEW_HOLD its site and the
-// moment it was had, so its holds of 100 us+ are named to a fetch that waited
-// behind them (viewhold's table_let_go). Off: the guard alone.
+// A take of the table.
 template <bool WRITE>
 class Table {
 public:
-    explicit Table(std::source_location at = std::source_location::current()) {
+    Table() {
         if constexpr (WRITE) {
             buffers_lock_.lock();
             // Under the lock, before anything changes: an answer a thread
@@ -106,12 +105,6 @@ public:
             buffers_lock_.lock_shared();
         }
         held_ = true;
-        if (table_timed()) {
-            file_ = at.file_name();
-            line_ = at.line();
-            took_ = std::chrono::steady_clock::now();
-            timed_ = true;
-        }
     }
     Table(const Table&) = delete;
     Table& operator=(const Table&) = delete;
@@ -119,26 +112,15 @@ public:
     void unlock() {
         if (!held_) return;
         held_ = false;
-        uint64_t ns = timed_ ? uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                            std::chrono::steady_clock::now() - took_)
-                                            .count())
-                             : 0;
         if constexpr (WRITE)
             buffers_lock_.unlock();
         else
             buffers_lock_.unlock_shared();
-        if (timed_)
-            vicious_gpu_viewhold_table_let_go(reinterpret_cast<const uint8_t*>(file_), std::strlen(file_),
-                                                   line_, WRITE ? 1 : 0, ns);
     }
     Buffers& map() const { return buffers_; }
 
 private:
     bool held_ = false;
-    bool timed_ = false;
-    const char* file_ = nullptr;
-    uint32_t line_ = 0;
-    std::chrono::steady_clock::time_point took_;
 };
 
 using TableRead = Table<false>;
@@ -200,7 +182,6 @@ void at_start(M& map, uint64_t start, F&& f) {
 struct KeptAnswer {
     uint64_t opened = 0, from = 0, until = 0, end = 0;
     ShadowRef copy;
-    const void* arc = nullptr;
     uint32_t lent = 0;
     bool dropped = false;
 };
@@ -212,7 +193,6 @@ void answer_free(KeptAnswer* k) {
         k->dropped = true;
         return;
     }
-    if (k->arc) shadow_arc_drop(k->arc);
     delete k;
 }
 
@@ -335,10 +315,6 @@ uint64_t cover(It first, It last) {
 // named were at 0 (lengths 0, 1, 32, 80, 96 and 480), at 2 (480) and at 7
 // (48).
 constexpr uint64_t NULL_PAGE = 0x10000;
-
-// Asks for a copy of memory in the first 64 KiB outside any buffer since the
-// start.
-std::atomic<uint64_t> null_asks_{0};
 
 #ifdef VICIOUS_DIAGNOSTICS
 // Asks in the first 64 KiB outside any buffer, by where in our code they were
@@ -512,6 +488,26 @@ std::atomic<bool> owned_waiting_{false};
 // each, then those that found no upload buffer.
 std::atomic<uint64_t> owned_uploads_[5];
 
+#ifdef VICIOUS_DIAGNOSTICS
+// Buffer objects' pages looked at and left out, the bytes of both, and the
+// uploads nothing of which went up, since the last line (changed.h).
+std::atomic<uint64_t> changed_[3];
+
+void changed_line() {
+    static std::atomic<uint64_t> next{0};
+    const uint64_t now = GetTickCount64();
+    uint64_t at = next.load(RELAXED);
+    if (now < at || !next.compare_exchange_strong(at, now + 30000, RELAXED) || at == 0) return;
+    const uint64_t all = changed_[0].exchange(0, RELAXED), up = changed_[1].exchange(0, RELAXED),
+                   none = changed_[2].exchange(0, RELAXED);
+    if (all == 0) return;
+    logf(Level::Info, TARGET,
+         "uploads of buffer objects, about 30 s: {:.1f} MB written by the title, {:.1f} MB of it changed and sent to "
+         "the card; {} uploads had nothing new",
+         double(all) / 1e6, double(up) / 1e6, none);
+}
+#endif
+
 void upload_memory_told(void*, int32_t arena, uint64_t bytes) { vicious_gpu_bufobj_upload_memory(arena, bytes); }
 
 // The upload memory of buffer objects and taken buffers (staging.cpp), made
@@ -553,33 +549,55 @@ void no_upload(Shadow* s) {
 }
 
 // The bytes of title memory under the copy (a taken buffer's, a buffer
-// object's), now, into the piece cut for them, queued for the next
-// submission: with sends_lock_ held (the same section that cut the piece).
-void upload_held(const vicious_gpu_piece& piece, const ShadowRef& s, Upload why) {
+// object's), now, into the piece cut for them: with the copy's upload_lock
+// held. What to queue for the next submission; nothing if the card has the
+// bytes already.
+std::optional<OwnedSend> upload_read(const vicious_gpu_piece& piece, const ShadowRef& s, Upload why) {
     size_t len = size_t(s->len);
     uint8_t* into = piece.data;
     const uint8_t* title = reinterpret_cast<const uint8_t*>(s->start);
+    UploadParts parts;
     if (s->uploaded) {
         uint32_t sent = why == Upload::First ? 0 : 1;
+        // The pages that differ from what the uploads before put on the card:
+        // no shader writes an object's copy and no copy of the title's lands
+        // there (it leaves the class then, and gets another copy), and one
+        // shaders reach by address goes up whole (shadow_reached_by_address).
 #ifdef VICIOUS_DIAGNOSTICS
         // Diagnostics builds' check hashes what goes up: read beside, not
         // from the upload memory (write-combined).
         std::vector<uint8_t> beside(len);
         if (!read_title(title, beside.data(), len)) std::fill(beside.begin(), beside.end(), uint8_t(0));
-        std::memcpy(into, beside.data(), len);
+        parts = s->last_upload.take(
+            into, len, [&](size_t at, uint8_t* to, size_t n) { std::memcpy(to, beside.data() + at, n); });
         vicious_gpu_bufobj_sent(s->uploaded.get(), sent, beside.data(), len);
 #else
-        if (!read_title(title, into, len)) std::memset(into, 0, len);
+        // (A page not readable reads as zeros.)
+        parts = s->last_upload.take(into, len, [&](size_t at, uint8_t* to, size_t n) {
+            if (!read_title(title + at, to, n)) std::memset(to, 0, n);
+        });
         vicious_gpu_bufobj_sent(s->uploaded.get(), sent, into, len);
 #endif
+#ifdef VICIOUS_DIAGNOSTICS
+        uint64_t up = 0;
+        for (const auto& [at, n] : parts) up += n;
+        changed_[0].fetch_add(len, RELAXED);
+        changed_[1].fetch_add(up, RELAXED);
+        if (parts.empty()) changed_[2].fetch_add(1, RELAXED);
+        changed_line();
+#endif
+        if (parts.empty()) return std::nullopt;
+        // (All of it: sent as one copy.)
+        if (parts.size() == 1 && parts[0].second == len) parts.clear();
     } else {
         // A readback object: what goes up is what the layer left on the card,
         // hashed beside (the upload memory is write-combined).
         if (s->readback) {
             std::vector<uint8_t> beside(len);
-            if (!read_title(title, beside.data(), len)) std::fill(beside.begin(), beside.end(), uint8_t(0));
+            readbacks_snapshot_up(*s->readback, beside.data(), len, [&](uint8_t* out) {
+                if (!read_title(title, out, len)) std::fill(out, out + len, uint8_t(0));
+            });
             std::memcpy(into, beside.data(), len);
-            readbacks_sent_up(*s->readback, beside.data(), len);
         } else if (!read_title(title, into, len)) {
             // A page not readable reads as zeros.
             std::memset(into, 0, len);
@@ -595,22 +613,35 @@ void upload_held(const vicious_gpu_piece& piece, const ShadowRef& s, Upload why)
     send.upload = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(piece.buffer));
     send.offset = piece.offset;
     send.len = len;
+    send.parts = std::move(parts);
     send.arena = piece.arena;
-    sends_.push_back(std::move(send));
-    owned_waiting_.store(true, std::memory_order_release);
+    return send;
 }
 
-// VICIOUS_COPY_SLABS: the first upload of a copy in a reused card piece of
+// What upload_read gave for the piece, queued, or the piece given back. With
+// sends_lock_ held.
+void queue_held(const vicious_gpu_piece& piece, std::optional<OwnedSend>&& send) {
+    if (send) {
+        sends_.push_back(std::move(*send));
+        owned_waiting_.store(true, std::memory_order_release);
+        return;
+    }
+    if (piece.arena >= 0) vicious_gpu_staging_taken(staging(), piece.arena, 0);
+    Com<ID3D12Resource> unused(static_cast<ID3D12Resource*>(piece.buffer));
+}
+
+// The first upload of a copy in a reused card piece of
 // bytes (cut in piece, bytes long): with title, the title's bytes for the
-// copy's length as upload_held sends them (its hashes and counts included),
-// then zeros to the piece's end; else zeros only. With sends_lock_ held.
+// copy's length as upload_read reads them (its hashes and counts included),
+// then zeros to the piece's end; else zeros only. With the copy's upload_lock
+// and sends_lock_ held.
 void slab_fill_held(const vicious_gpu_piece& piece, const ShadowRef& s, bool title, uint64_t bytes) {
     uint64_t len = std::min(s->len, bytes);
     if (title) {
-        size_t before = sends_.size();
-        upload_held(piece, s, Upload::First);
+        auto send = upload_read(piece, s, Upload::First);
         std::memset(piece.data + len, 0, size_t(bytes - len));
-        if (before < sends_.size()) sends_[before].len = bytes;
+        if (send) send->len = bytes;
+        queue_held(piece, std::move(send));
         return;
     }
     std::memset(piece.data, 0, size_t(bytes));
@@ -627,22 +658,26 @@ void slab_fill_held(const vicious_gpu_piece& piece, const ShadowRef& s, bool tit
 // The bytes of title memory under the copy, now, into upload memory that goes
 // to the copy on the card ahead of the next submission's lists
 // (shadow_owned_sends). The piece is cut, the bytes read and the upload queued
-// in one section of sends_lock_: a later upload holds later bytes, whichever
-// threads make them. Upload memory is made with the lock let go (staging):
-// the submitting thread waits for this lock.
+// under the copy's own lock; sends_lock_, which the submitting thread and the
+// other copies' uploads wait for, is held for the cut and for the queueing
+// only (the piece's arena is not used again before its upload is taken).
 void owned_upload(const ShadowRef& s, Upload why) {
+    std::lock_guard one(s->upload_lock);
     Made made;
     for (;;) {
-        std::unique_lock sends(sends_lock_);
         vicious_gpu_piece piece;
         uint64_t want[2] = {0, 0};
-        if (cut_from(s->len, made, piece, want)) {
-            upload_held(piece, s, why);
-            sends.unlock();
-            // (Made for another length: dropped unlocked.)
+        bool cut;
+        {
+            std::lock_guard sends(sends_lock_);
+            cut = cut_from(s->len, made, piece, want);
+        }
+        if (cut) {
+            auto send = upload_read(piece, s, why);
+            std::lock_guard sends(sends_lock_);
+            queue_held(piece, std::move(send));
             return;
         }
-        sends.unlock();
         made.reset();
         made.at = vicious_gpu_staging_make(staging(), want[0], int32_t(want[1]));
         if (!made.at) {
@@ -700,27 +735,21 @@ struct Seen {
     }
 };
 
-// VICIOUS_ONE_MAKER=1: an answer of lookup after a wait for another thread's
-// making (made: this thread made a copy after all), and whether it holds the
-// asked range (must; the fed heap's copy holds its heap).
-void waited_note(bool waited, Shadow* copy, uint64_t address, uint64_t end, bool made) {
-    if (waited) copyslab_after_wait(made, copy->fed || (copy->start <= address && end <= copy->start + copy->len));
+// An answer of lookup after a wait for another thread's making: whether it
+// holds the asked range (must; the fed heap's copy holds its heap).
+void waited_note(bool waited, Shadow* copy, uint64_t address, uint64_t end) {
+    if (waited) copyslab_after_wait(copy->fed || (copy->start <= address && end <= copy->start + copy->len));
 }
 
 // A copy lookup made and did not store, let go with no lock of the table held
 // (counted, diagnostics builds). The fed heap's copy is not lost: the feed
-// holds it. beaten: another thread stored a copy first (else the entry
-// changed).
-void lost(ShadowRef copy, bool beaten) {
+// holds it.
+void lost(ShadowRef copy) {
 #ifdef VICIOUS_DIAGNOSTICS
     if (!copy->fed) lost_.fetch_add(1, RELAXED);
 #endif
-    // VICIOUS_HOST_STALL / VICIOUS_ONE_MAKER: counted in release builds too,
-    // and the drop timed (a copy whose last reference this is goes now).
-    if (!copy->fed) {
-        vicious_gpu_hoststall_copy_lost();
-        copyslab_copy_lost(beaten);
-    }
+    // VICIOUS_HOST_STALL: counted in release builds too, and the drop timed (a copy whose last reference this is goes now).
+    if (!copy->fed) vicious_gpu_hoststall_copy_lost();
     constexpr uint32_t COPY_LOST = 11;
     uint64_t timed = vicious_gpu_hoststall_begin(COPY_LOST, copy->len);
     copy = {};
@@ -738,11 +767,7 @@ void lost(ShadowRef copy, bool beaten) {
 // size and the upload memory of its first fill.
 ShadowRef fed_for(uint64_t start, uint64_t len, uint64_t from, uint64_t to) {
     static std::mutex making_lock;
-    std::unique_lock<std::mutex> making;
-    {
-        ViewHoldSub t(ViewHold::FedLock);
-        making = std::unique_lock(making_lock);
-    }
+    std::unique_lock making(making_lock);
     if (!heapfeed_feeding(start, len)) return {};
     if (ShadowRef fed = heapfeed_holding(start, len)) return fed;
     if (heapfeed_made()) {
@@ -751,13 +776,13 @@ ShadowRef fed_for(uint64_t start, uint64_t len, uint64_t from, uint64_t to) {
     }
     // VICIOUS_REBAR_HEAP (Hydrogen phase 8.1b.4b): the heap in a GPU upload
     // heap, the title's bytes written into it at the title's announcements;
-    // where the device has none or it cannot be made, as before.
+    // where the device has none or it cannot be made, one of the two below.
     if (heapfeed_rebar_wanted()) {
         if (ShadowRef mapped = shadow_fed_copy(from, to - from, true); mapped && heapfeed_fill(mapped)) return mapped;
         heapfeed_rebar_failed();
     }
-    // VICIOUS_NATIVE_PLACE: the heap's own memory, in place, where it can be;
-    // nothing is fed then.
+    // The heap's own memory, in place, where the card has none of its own
+    // (VICIOUS_NATIVE_PLACE); nothing is fed then.
     if (ShadowRef placed = nativeplace_fed(from, to - from); placed && heapfeed_placed(placed)) return placed;
     ShadowRef fed = shadow_fed_copy(from, to - from);
     if (fed && heapfeed_fill(fed)) return fed;
@@ -802,7 +827,6 @@ ShadowRef missed(TableRead& table, uint64_t address, uint64_t end, uint64_t len,
 #ifdef VICIOUS_DIAGNOSTICS
         say_null_ask(address, len, file, line);
 #endif
-        null_asks_.fetch_add(1, RELAXED);
         return {};
     }
 #ifdef VICIOUS_DIAGNOSTICS
@@ -833,7 +857,7 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
     // Upload memory made for a copy's first upload (first_sends), carried to
     // the next try; what is left of it is dropped with no lock held.
     Made upload;
-    // VICIOUS_ONE_MAKER=1: this ask waited for another thread's making of the
+    // This ask waited for another thread's making of the
     // copy (its answer is then checked: copyslab's after_wait).
     bool waited = false;
     for (;;) {
@@ -845,15 +869,10 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
         Plan plan;
         KeptAnswer* to_keep = nullptr;
         {
-            std::optional<TableRead> table;
-            {
-                // (VICIOUS_VIEW_HOLD / VICIOUS_BUFFER_AHEAD: timed; off, none.)
-                ViewHoldSub t(ViewHold::TableRead);
-                table.emplace(std::source_location::current());
-            }
-            Buffers& map = table->map();
+            TableRead table;
+            Buffers& map = table.map();
             auto span = holding_span(map, address, end);
-            if (!span) return missed(*table, address, end, len, file, line);
+            if (!span) return missed(table, address, end, len, file, line);
             auto [k, from, until] = *span;
             key = k;
             Entry& entry = map.at(key);
@@ -885,9 +904,9 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
                 }
                 if (answer) {
                     ShadowRef out = entry.shadow;
-                    table->unlock();
+                    table.unlock();
                     if (to_keep) keep(to_keep);
-                    waited_note(waited, out.get(), address, end, false);
+                    waited_note(waited, out.get(), address, end);
                     return out;
                 }
             }
@@ -922,7 +941,7 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
         }
         if (to_keep) keep(to_keep);
         uint64_t bytes = seen.end - key.first;
-        // VICIOUS_ONE_MAKER: one maker per copy. With 1, a thread that plans a
+        // One maker per copy: a thread that plans a
         // copy another thread is making waits for that making to end and asks
         // again; the maker holds maker until its copy is stored or lost (the
         // end of this pass). The fed heap has a lock of its own (fed_for).
@@ -936,8 +955,8 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
         }
         // Made with no lock held.
         ShadowRef copy;
+        made_here_++;
         {
-            ViewHoldSub t(ViewHold::Create);
             switch (plan.kind) {
             case Plan::Uploaded: copy = shadow_uploaded_copy(plan.object); break;
             case Plan::Owned: copy = shadow_owned_copy(key.first, bytes, false); break;
@@ -959,20 +978,16 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
         bool again = false;
         // Stored under the write lock, the entry found again.
         for (;;) {
-            std::optional<TableWrite> table;
-            {
-                ViewHoldSub t(ViewHold::TableWrite);
-                table.emplace(std::source_location::current());
-            }
-            Buffers& map = table->map();
+            TableWrite table;
+            Buffers& map = table.map();
             Entry* entry = nullptr;
             if (auto k = holding(map, address, end); k && *k == key) {
                 Entry& e = map.at(key);
                 if (seen.holds(e)) entry = &e;
             }
             if (!entry) {
-                table->unlock();
-                lost(std::move(copy), false);
+                table.unlock();
+                lost(std::move(copy));
                 again = true;
                 break;
             }
@@ -982,10 +997,10 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
                                            shadow_place_stale(entry->shadow.get()));
             if (!stale && entry->shadow) {
                 ShadowRef shadow = entry->shadow;
-                table->unlock();
-                lost(std::move(copy), true);
+                table.unlock();
+                lost(std::move(copy));
                 note_small(shadow.get());
-                waited_note(waited, shadow.get(), address, end, true);
+                waited_note(waited, shadow.get(), address, end);
                 return shadow;
             }
             // A taken buffer whose title memory holds bytes the CPU wrote (read
@@ -993,7 +1008,7 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
             // object: their bytes go up once, ahead of the next submission,
             // queued before another thread can find the copy.
             bool title_first = bool(copy->uploaded) || (entry->taken && entry->upload && copy->taken);
-            // VICIOUS_COPY_SLABS: a reused card piece is filled whole by the
+            // A reused card piece is filled whole by the
             // first upload: the title's bytes where they go up, else zeros (a
             // committed copy starts zeroed).
             std::optional<uint64_t> fill = copy->slab_fill();
@@ -1017,12 +1032,15 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
             // under the upload lock takes the table's lock, waits for a thread
             // that holds it, or makes memory on the host. Its cost: the table's
             // write lock, which every recording thread's find waits for, is
-            // held while this waits for an upload under way on another thread
-            // (a cut and a read of title memory), at a copy's first use only;
+            // held while this waits for another thread's cut or queueing, or
+            // its first upload of another copy, at a copy's first use only;
             // this copy's own bytes are read with the table let go.
+            std::unique_lock<core::SmallLock> one;
             std::unique_lock<std::mutex> sends;
             vicious_gpu_piece piece{};
             if (first && !no_memory) {
+                // (Nobody else has the copy yet: no wait.)
+                one = std::unique_lock(copy->upload_lock);
                 sends = std::unique_lock(sends_lock_);
                 uint64_t want[2] = {0, 0};
                 if (cut_from(fill.value_or(copy->len), upload, piece, want)) {
@@ -1030,9 +1048,9 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
                 } else {
                     // Nothing stored: both locks let go while it is made.
                     sends.unlock();
-                    table->unlock();
+                    one.unlock();
+                    table.unlock();
                     upload.reset();
-                    ViewHoldSub t(ViewHold::UploadAlloc);
                     upload.at = vicious_gpu_staging_make(staging(), want[0], int32_t(want[1]));
                     if (!upload.at) no_memory = true;
                     continue;
@@ -1047,26 +1065,24 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
                 stage_changed(key.first, entry->end);
             }
             entry->shadow = copy;
-            table->unlock();
+            table.unlock();
             if (sends.owns_lock()) {
-                ViewHoldSub t(ViewHold::Copy);
                 if (fill) {
                     slab_fill_held(piece, copy, title_first, *fill);
                     sends.unlock();
-                    copyslab_card_filled(fill);
                 } else {
-                    upload_held(piece, copy, Upload::First);
+                    queue_held(piece, upload_read(piece, copy, Upload::First));
                     sends.unlock();
                 }
+                one.unlock();
             } else if (first) {
-                if (fill) copyslab_card_filled(std::nullopt);
+                if (fill) copyslab_card_fill_lost();
                 if (title_first) no_upload(copy.get());
             }
             if (old) shadow_retire(std::move(old));
             if (copy->card) shadow_carded_push(copy.get());
-            placeline_note(copy.get());
             note_small(copy.get());
-            waited_note(waited, copy.get(), address, end, true);
+            waited_note(waited, copy.get(), address, end);
             return copy;
         }
         if (again) continue;
@@ -1076,11 +1092,7 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
 // The window outside buffers for [address, end), made on first use.
 ShadowRef loose(uint64_t address, uint64_t end, bool unsized_ask, [[maybe_unused]] std::string_view file,
                 [[maybe_unused]] uint32_t line) {
-    std::unique_lock<std::mutex> map;
-    {
-        ViewHoldSub t(ViewHold::WindowsLock);
-        map = std::unique_lock(loose_lock_);
-    }
+    std::unique_lock map(loose_lock_);
     auto [start, len] = window_of(address, end, WINDOW);
     // A window that would begin in the first 64 KiB, for an ask above it
     // (NULL_PAGE): none either. One run refused every ask below 0x10000 and
@@ -1097,7 +1109,6 @@ ShadowRef loose(uint64_t address, uint64_t end, bool unsized_ask, [[maybe_unused
 #ifdef VICIOUS_DIAGNOSTICS
         say_null_ask(address, end - address, file, line);
 #endif
-        null_asks_.fetch_add(1, RELAXED);
         return {};
     }
     // Under the lock, with the handing out: see shadow_let_go_idle.
@@ -1125,10 +1136,12 @@ ShadowRef loose(uint64_t address, uint64_t end, bool unsized_ask, [[maybe_unused
         return s;
     }
     // Partly over a taken buffer (wcheap): mirrored as any window, its bytes
-    // there title memory's (counted, and said).
-    if (regions_touches_taken(size_t(start), size_t(len)))
+    // there title memory's. Counted and said where the ask itself meets the
+    // buffer; the rest of the window nobody asked for.
+    if (regions_touches_taken(size_t(address), size_t(end - address)))
         regions_window_over_taken(size_t(address), size_t(end - address), size_t(start), size_t(len), file, line);
     // Mapped in the card's memory, with room (WINDOW_MAPPED_MOST).
+    made_here_++;
     ShadowRef s = shadow_window_copy(start, len);
     if (!s) return {};
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1137,9 +1150,6 @@ ShadowRef loose(uint64_t address, uint64_t end, bool unsized_ask, [[maybe_unused
     note(s.get());
     loose_.emplace(std::make_pair(start, len), s);
     stage_changed(start, start + len);
-    // Not under the windows' lock: the mover's lock is taken before it.
-    map.unlock();
-    placeline_note(s.get());
     return s;
 }
 
@@ -1152,7 +1162,7 @@ ShadowRef found_impl(uint64_t address, uint64_t len, std::string_view file, uint
     if (address > UINT64_MAX - span) return {};
     uint64_t end = address + span;
     // A piece's address (pieces): its buffer's host copy object.
-    if (pieces_holds(address, len)) return pieces_answer(address, file, line);
+    if (pieces_holds(address)) return pieces_answer(address, file, line);
 #ifdef VICIOUS_DIAGNOSTICS
     // An address of the streaming allocator's arena reaching the card with no
     // piece: answered as any title memory, and counted with its asker.
@@ -1252,6 +1262,8 @@ ShadowRef shadow_find(uint64_t address, uint64_t len, std::string_view file, uin
     if (k) return k->copy;
     return s;
 }
+
+uint64_t shadow_made_here() { return made_here_; }
 
 std::optional<std::pair<uint64_t, uint64_t>> shadow_extent(uint64_t address) {
     TableRead table;
@@ -1550,11 +1562,43 @@ std::vector<OwnedSend> shadow_owned_sends(uint64_t number) {
     return out;
 }
 
+// (Waits for an upload being read: queued before this, it reaches the card
+// before a shader's store can.)
+void shadow_reached_by_address(Shadow* s) {
+    if (!s->uploaded) return;
+    std::lock_guard g(s->upload_lock);
+    s->last_upload.others_write();
+}
+
 std::array<uint64_t, 5> shadow_owned_uploads() {
     std::array<uint64_t, 5> out{};
     for (size_t i = 0; i < 5; i++) out[i] = owned_uploads_[i].load(RELAXED);
     return out;
 }
+
+namespace {
+
+// While the PC is short of memory: the arenas of upload memory nothing uses any
+// more go, but one spare. The host ends their buffers on its own thread: the
+// driver may take long over one, and this is the thread that submits.
+void give_back_arenas() {
+    if (vicious_gpu_ram_short() == 0) return;
+    size_t gone = 0;
+    for (;; gone++) {
+        void* buffer;
+        {
+            std::lock_guard sends(sends_lock_);
+            buffer = vicious_gpu_staging_give_back(staging());
+        }
+        if (!buffer) break;
+        vicious_gpu_retire_resource(buffer);
+    }
+    if (gone != 0)
+        logf(Level::Info, TARGET, "upload memory of buffer objects: {} blocks of 32 MB nothing used went back, the PC is "
+             "short of memory", gone);
+}
+
+}  // namespace
 
 // ---- the windows' life
 
@@ -1573,8 +1617,7 @@ std::array<uint64_t, 5> shadow_owned_uploads() {
 // The next read of that memory makes a new copy and copies the window again.
 // Called before a submission starts, by the thread that submits.
 void shadow_let_go_idle() {
-    // VICIOUS_PLACE_MOVE: once a frame, here (before a submission starts).
-    placeline_mover();
+    give_back_arenas();
     constexpr uint64_t IDLE_FRAMES = 4;
     std::vector<ShadowRef> gone;
     {
@@ -1582,7 +1625,7 @@ void shadow_let_go_idle() {
         // same lock, so none is handed out in between.
         std::lock_guard g(loose_lock_);
         if (loose_.empty()) return;
-        uint64_t idle_ms = vicious_gpu_cardmem_card_line_idle_ms(vicious_gpu_host_ram_idle_ms());
+        const uint64_t idle_ms = vicious_gpu_host_ram_idle_ms();
         for (auto it = loose_.begin(); it != loose_.end();) {
             Shadow* s = it->second.get();
             // A window of memory the GPU owns holds its bytes alone: kept.
@@ -1652,7 +1695,7 @@ void shadow_memory_line() {
     nativeplace_line();  // VICIOUS_NATIVE_PLACE
     std::array<uint64_t, 6> windows = windows_held();
     uint64_t kept_bytes = shadow_pool_figures().second;
-    std::array<uint64_t, 6> numbered = byaddr_held();
+    std::array<uint64_t, 4> numbered = byaddr_held();
     uint64_t started = vicious_gpu_started(), finished = vicious_gpu_finished();
     logf(Level::Info, TARGET,
          "memory: process {} MB private and resident; host copies of title memory {} alive {} MB; placed textures "
@@ -1668,26 +1711,14 @@ void shadow_memory_line() {
          windows[5] >> 20, shadow_let_go_[0].load(RELAXED), shadow_let_go_[1].load(RELAXED) >> 20);
     logf(Level::Info, TARGET,
          "  copies numbered for shaders that read title memory by address {} alive {} MB, {} of them {} MB named by "
-         "none lately, {} held by nothing else let go so far {} MB",
-         numbered[0], numbered[1] >> 20, numbered[2], numbered[3] >> 20, numbered[4], numbered[5] >> 20);
+         "none lately",
+         numbered[0], numbered[1] >> 20, numbered[2], numbered[3] >> 20);
+    vicious_gpu_spares_line();
+    uint64_t held[5] = {};
+    vicious_gpu_host_held_for_lists(held);
+    logf(Level::Info, TARGET,
+         "  held for lists: {} objects {} MB now, most {} MB, {} objects {} MB since the start", held[0], held[1] >> 20, held[2] >> 20, held[3], held[4] >> 20);
 }
-
-// For ramacct (VICIOUS_RAM_ACCOUNT) and ramkeep: host copies alive and the
-// title bytes they copy, small copies alive, mapped windows' bytes alive /
-// made / left in the PC's memory, windows let go and their bytes, and the
-// snapshot pool's buffers and bytes.
-std::array<uint64_t, 10> shadow_ram_figures() {
-    auto [pooled, pool_bytes] = shadow_pool_figures();
-    return {shadow_live_[0].load(RELAXED),    shadow_live_[1].load(RELAXED),    shadow_small_[0].load(RELAXED),
-            shadow_mapped_[0].load(RELAXED),  shadow_mapped_[1].load(RELAXED),  shadow_mapped_[2].load(RELAXED),
-            shadow_let_go_[0].load(RELAXED),  shadow_let_go_[1].load(RELAXED),  pooled,
-            pool_bytes};
-}
-
-// VICIOUS_RAM_TRIM=1 (ramkeep): the snapshot pool's buffers given back to the
-// system (taken out under the pool's lock, freed outside it); the next
-// snapshots allocate again. Returns the bytes given back.
-uint64_t shadow_ram_trim_pool() { return shadow_pool_trim(); }
 
 #ifdef VICIOUS_DIAGNOSTICS
 // For the alias pool's line (regions' log_pool): the copies of memory the GPU
@@ -1871,124 +1902,6 @@ void shadow_padded_report(double frames) {
          double(alive_bytes) / 1e6);
 }
 #endif
-
-// ---- VICIOUS_PLACE_MOVE (placeline): a copy left in the PC's memory let go
-// from its table, to be made again (on the card) at its next ask, as a copy
-// replaced is (lookup's stale copy, shadow_let_go_idle).
-
-// Whether a copy of bytes left in the PC's memory would now be made on the
-// card by its caps (CARD_MOST, WINDOW_MAPPED_MOST) and the host (the line is
-// the caller's); only plain mirrored copies and windows.
-bool shadow_place_can_move(Shadow* copy, uint64_t bytes) {
-    if (copy->owned || copy->fed || copy->card || copy->mapped || copy->uploaded || copy->readback) return false;
-    if (!vicious_gpu_host_present()) return false;
-    if (copy->window) return shadow_mapped_[0].load(RELAXED) + bytes <= WINDOW_MAPPED_MOST;
-    return bytes >= CARD_LEAST && bytes < (uint64_t(1) << 30) && vicious_gpu_host_card_ready() &&
-           shadow_card_bytes_[0].load(RELAXED) + bytes <= CARD_MOST;
-}
-
-// Lets copy go from its table if it is still the copy there: the next ask for
-// its memory makes another. Lists and views that hold it keep it (and bring it
-// up to date as they asked); the views made on it are made again at their
-// next use (stage changed, under the table's lock as lookup and loose call
-// it). Whether it was let go.
-bool shadow_place_move(Shadow* copy) {
-    uint64_t start = copy->start, len = copy->len;
-    ShadowRef gone;
-    if (copy->window) {
-        std::lock_guard g(loose_lock_);
-        auto it = loose_.find({start, len});
-        if (it == loose_.end() || it->second.get() != copy) return false;
-        gone = std::move(it->second);
-        loose_.erase(it);
-        stage_changed(start, start + len);
-        return true;
-    }
-    TableWrite table;
-    Entry* entry = nullptr;
-    at_start(table.map(), start, [&](const Key&, Entry& e) {
-        if (e.shadow.get() == copy) {
-            entry = &e;
-            return true;
-        }
-        return false;
-    });
-    if (!entry) return false;
-    gone = std::move(entry->shadow);
-    stage_changed(start, entry->end);
-    table.unlock();
-    return true;
-}
-
-// The copy that stands now for the memory of old (a moved copy), if one was
-// made: nothing is made here.
-ShadowRef shadow_place_peek(Shadow* old) {
-    uint64_t start = old->start, len = old->len;
-    if (old->window) {
-        std::lock_guard g(loose_lock_);
-        auto it = loose_.find({start, len});
-        return it == loose_.end() ? ShadowRef() : it->second;
-    }
-    TableRead table;
-    ShadowRef out;
-    at_start(table.map(), start, [&](const Key&, const Entry& e) {
-        if (e.shadow && e.shadow->start == start && e.shadow->len == len) {
-            out = e.shadow;
-            return true;
-        }
-        return false;
-    });
-    return out;
-}
-
-// The sampled compare of a moved copy old with its new copy: up to four pages
-// spread over the copy that both copied from title memory and that the title
-// wrote after neither copy took them (by the write watch's journal), byte for
-// byte (the new copy's CPU side: the staging buffer of a copy on the card,
-// the mapped window itself). None: no page can be compared yet (or the memory
-// is not write-watched); else (pages compared, pages that differ).
-std::optional<std::pair<uint64_t, uint64_t>> shadow_place_compare(Shadow* old, Shadow* fresh) {
-    if (old->unwatched() || fresh->unwatched() || !old->data || !fresh->data || fresh->writes_pending())
-        return std::nullopt;
-    size_t start = size_t(old->start), end = size_t(old->start + old->len);
-    size_t base = start / PAGE;
-    size_t pages = (end + PAGE - 1) / PAGE - base;
-    uint64_t compared = 0, differ = 0;
-    std::vector<size_t> sampled;
-    for (size_t k = 0; k < 4; k++) {
-        size_t page = base + (pages - 1) * k / 3;
-        if (sampled.empty() || sampled.back() != page) sampled.push_back(page);
-    }
-    std::vector<std::pair<size_t, uint64_t>> written;
-    for (size_t page : sampled) {
-        size_t from = std::max(page * PAGE, start), to = std::min((page + 1) * PAGE, end);
-        uint64_t a = 0, b = 0;
-        {
-            std::scoped_lock l(old->copied_lock, fresh->copied_lock);
-            if (page - base < old->copied.size()) a = old->copied[page - base];
-            if (page - base < fresh->copied.size()) b = fresh->copied[page - base];
-        }
-        if (a == 0 || b == 0) continue;
-        // The write watch, as every refresh asks it (the journal keeps what it
-        // finds for every copy).
-        written.clear();
-        if (!watch_writes(from, to, written)) continue;
-        uint64_t last = 0;
-        for (auto [p, w] : written)
-            if (p == page) {
-                last = w;
-                break;
-            }
-        if (last > std::min(a, b)) continue;
-        size_t at = from - start;
-        // Both map the whole copy; the CPU side is read, as the snapshot and
-        // the compare read it.
-        compared++;
-        if (std::memcmp(old->data + at, fresh->data + at, to - from) != 0) differ++;
-    }
-    if (compared == 0) return std::nullopt;
-    return std::make_pair(compared, differ);
-}
 
 // For device-removed reports: the copy of title memory whose host range
 // starts closest below host GPU address va, and where va is in it.

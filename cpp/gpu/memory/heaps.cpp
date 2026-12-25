@@ -1,20 +1,26 @@
-// Heaps of 128 MiB the layer places its buffers of up to 32 MiB in, by kind
-// (card, upload, read-back, shared), so a small buffer does not cost a
-// committed resource of its own. A buffer is a piece cut on 64 KiB from the
+// Heaps of 32 MiB (the card's of 128 MiB from 10 GiB up) the layer places its
+// buffers of up to 32 MiB in, by kind (card, upload, read-back, shared), so a
+// small buffer does not cost a committed resource of its own. A buffer is a piece cut on 64 KiB from the
 // fullest heap with room; the piece goes back when the host lets the buffer
 // go (a private-data object of the buffer's, `Piece`). An empty heap is let
 // go once another empty one of its kind is kept.
 //
 // `VICIOUS_HEAP_AHEAD=report` counts the makes of heaps by kind and thread;
 // `=1` also makes the next heap ahead on a worker when a kind's free room
-// falls under its line (its use over a second, 48 MB to two heaps) with
-// fewer empty heaps than its spares, one making of a kind at a time.
+// falls under its line (its use over a second, 48 MB at least, 128 MB for
+// upload memory, 256 MB at most) with fewer empty heaps than its spares, one
+// making of a kind at a time.
 
 #include <cctype>
 #include <condition_variable>
+#include <initializer_list>
 #include <map>
 #include <thread>
+#include <tuple>
 
+#include "bridge/gpupresent.h"
+#include "core/commit.h"
+#include "core/text.h"
 #include "gpu/memory/shared.h"
 
 #include "core/steps.h"
@@ -68,11 +74,16 @@ uint64_t card_heap_bytes() {
     return size;
 }
 
+// The PC's heaps of placed buffers: 32 MiB. Windows maps every page of a new one for the card before its maker
+// goes on, and no other thread gets memory for the card meanwhile: a heap of
+// 128 MiB made while the game streamed held whole frames up for 150 to 300 ms.
+uint64_t pc_heap_bytes() { return SMALL_CARD_HEAP; }
+
 uint64_t heap_bytes(size_t kind) {
     if (kind == size_t(HeapKind::Card)) return card_heap_bytes();
     if (kind == CARD_RT) return RT_HEAP;
     if (kind == CARD_GEOMETRY) return (card_heap_bytes() == SMALL_CARD_HEAP ? 16ull : 32ull) << 20;
-    return HEAP;
+    return pc_heap_bytes();
 }
 
 bool own_heaps_on() {
@@ -88,13 +99,14 @@ struct Heap {
     // Asked of the host's residency at high (it holds ray-tracing structures).
     bool high = false;
     uint64_t size = HEAP;  // its bytes (heap_bytes of its kind when made)
+    uint64_t empty_ms = 0;  // since when it is empty (ms_now)
     bool empty() const { return free_bytes == size; }
 };
 
 struct HeapPool {
     std::vector<std::optional<Heap>> heaps;
     bool refused = false;
-    // VICIOUS_HEAP_RETRY: no heap made before this (ms since the start)
+    // No heap made before this (ms since the start)
     // after the host had no memory for one; buffers of the kind are
     // committed meanwhile.
     uint64_t cool_until = 0;
@@ -117,36 +129,26 @@ constexpr uint64_t FIGHT_S = 10, HOLD_S = 30;
 uint64_t ms_now() { return ms_since_start(); }
 uint8_t ahead_mode();
 
-// VICIOUS_HEAP_RETRY (on unless `0`): a heap the host has no memory for
+// A heap the host has no memory for
 // (E_OUTOFMEMORY) stops the kind's heaps for 1 s, not for the run: a card
 // short of memory for a moment refused one heap of 128 MB, and every buffer
 // of the kind was committed from then on. Any other refusal still ends the
-// kind's heaps. Off: any refusal ends them.
+// kind's heaps.
 constexpr uint64_t HEAP_RETRY_MS = 1'000;
 std::atomic<uint64_t> g_heap_retries{0};
-
-bool heap_retry_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_HEAP_RETRY") != "0";
-        logf(Level::Info, TARGET,
-             "heaps of placed buffers: a heap the card has no memory for is tried again after {} ms, not given up "
-             "for the run (VICIOUS_HEAP_RETRY) on={}",
-             HEAP_RETRY_MS, v);
-        return v;
-    }();
-    return on;
-}
 
 // Whether the kind's heaps are stopped (refused, or cooling after no memory).
 // Under g_pools_lock.
 bool stopped(const HeapPool& pool) { return pool.refused || (pool.cool_until != 0 && ms_now() < pool.cool_until); }
 
 // VICIOUS_CARD_HEAP_TRIM (on unless `0`): while the card's memory in use is
-// within one heap of Windows' figure for this program, or over it, no empty
-// card heap is kept as a spare and none is made ahead; the ahead worker
-// releases the spares already kept (every 100 ms, `ahead_worker`). Over that
-// figure Windows moves memory of ours out to system memory, which the card
-// then reads over the bus; a spare heap is 128 MB of it doing nothing.
+// within one heap of where the card is full for us (Figures::full), no card
+// heap is made ahead and the ahead worker (every 100 ms) releases those empty
+// for EMPTY_KEPT_MS; past it every empty one goes at once. Past it Windows
+// moves memory of ours out to system memory, which the card then reads over
+// the bus. (One that a frame empties and the next one fills again stays while
+// there is room: making it costs 7 to 45 ms.)
+constexpr uint64_t EMPTY_KEPT_MS = 3'000;
 bool trim_on() {
     static const bool on = [] {
         const bool v = env("VICIOUS_CARD_HEAP_TRIM") != "0";
@@ -158,8 +160,9 @@ bool trim_on() {
     }();
     return on;
 }
-// Set by the ahead worker from the card's figures: in use + one heap > Windows' figure.
-std::atomic<bool> g_card_over{false};
+// Set by the ahead worker from the card's figures: in use + one heap past where
+// the card is full for us (Figures::full), and in use past it.
+std::atomic<bool> g_card_near{false}, g_card_over{false};
 // Empty card heaps released by the trim, card heaps not made ahead for it,
 // the worker's looks that found the card near or over: since the last 5 s
 // line [0] and the whole run [1].
@@ -170,36 +173,27 @@ void trim_add(size_t i) {
     g_trim[1][i].fetch_add(1, std::memory_order_relaxed);
 }
 bool card_trimmed(size_t kind) {
-    return kind == size_t(HeapKind::Card) && trim_on() && g_card_over.load(std::memory_order_relaxed);
+    return kind == size_t(HeapKind::Card) && trim_on() && g_card_near.load(std::memory_order_relaxed);
 }
+// Whether the PC is short of memory (vicious_gpu_ram_short), as the ahead
+// worker saw it last. Then heaps in the PC's memory that have been empty for
+// EMPTY_KEPT_MS go, one of each kind stays (ram_look), and none is made ahead
+// while an empty one is there.
+std::atomic<bool> g_pc_short{false};
 void ahead_start();
 void ahead_line(bool exit);
 
-uint64_t upload_bound() {
-    static const uint64_t b = [] {
-        uint64_t mb = 1024;
-        std::string v = env("VICIOUS_HEAP_AHEAD_UPLOAD_MB");
-        try {
-            if (!v.empty()) mb = std::stoull(v);
-        } catch (...) {
-        }
-        return std::clamp<uint64_t>(mb, 256, 8192) << 20;
+// Upload heaps made ahead: at the start, and the most of the PC's memory they
+// take in all; half of both on a PC with under 20 GB.
+bool small_pc() {
+    static const bool is = [] {
+        MEMORYSTATUSEX m{.dwLength = sizeof m};
+        return GlobalMemoryStatusEx(&m) && m.ullTotalPhys < 20ull << 30;
     }();
-    return b;
+    return is;
 }
-
-size_t upload_stock() {
-    static const size_t n = [] {
-        size_t s = 4;
-        std::string v = env("VICIOUS_HEAP_AHEAD_UPLOAD_HEAPS");
-        try {
-            if (!v.empty()) s = std::stoull(v);
-        } catch (...) {
-        }
-        return std::min<size_t>(s, 64);
-    }();
-    return n;
-}
+uint64_t upload_stock() { return (small_pc() ? 256ull : 512ull) << 20; }
+uint64_t upload_most() { return 2 * upload_stock(); }
 
 std::atomic<uint64_t> g_held[KINDS], g_held_max[KINDS], g_held_max_play[KINDS], g_idle_max[KINDS];
 std::atomic<uint64_t> g_play[2][KINDS][3];
@@ -221,6 +215,8 @@ std::atomic<bool> g_want[KINDS];
 std::mutex g_wake_lock;
 bool g_woken = false;
 std::condition_variable g_wake;
+// What was left to the worker (ahead_leave), under g_wake_lock.
+std::vector<std::function<void()>> g_left;
 std::atomic<uint64_t> g_prestock{0}, g_prestock_ns{0};
 
 uint64_t held_bytes(const HeapPool& pool) {
@@ -236,20 +232,13 @@ void note_held(const HeapPool& pool, size_t k) {
     uint64_t n = 0;
     for (auto& h : pool.heaps) n += h.has_value();
     g_held[k].store(n, std::memory_order_relaxed);
-    uint64_t was = g_held_max[k].load(std::memory_order_relaxed);
-    while (n > was && !g_held_max[k].compare_exchange_weak(was, n, std::memory_order_relaxed)) {
-    }
-    if (warm()) {
-        was = g_held_max_play[k].load(std::memory_order_relaxed);
-        while (n > was && !g_held_max_play[k].compare_exchange_weak(was, n, std::memory_order_relaxed)) {
-        }
-    }
+    fetch_max(g_held_max[k], n);
+    if (warm()) fetch_max(g_held_max_play[k], n);
 }
 
-void fetch_max(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t was = a.load(std::memory_order_relaxed);
-    while (v > was && !a.compare_exchange_weak(was, v, std::memory_order_relaxed)) {
-    }
+using Clock = std::chrono::steady_clock;
+uint64_t ns_since(Clock::time_point began) {
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - began).count());
 }
 
 void make_span(size_t k, uint64_t from) {
@@ -263,7 +252,9 @@ void make_span(size_t k, uint64_t from) {
 }
 
 uint64_t line_of(size_t k) {
-    return std::clamp<uint64_t>(g_rate[k].load(std::memory_order_relaxed) * LEAD_MS / 1000, AHEAD_LOW, 2 * HEAP);
+    // (A frame of streaming takes more than 48 MB of upload memory.)
+    const uint64_t low = k == size_t(HeapKind::Upload) ? HEAP : AHEAD_LOW;
+    return std::clamp<uint64_t>(g_rate[k].load(std::memory_order_relaxed) * LEAD_MS / 1000, low, 2 * HEAP);
 }
 
 size_t spares(size_t k) {
@@ -278,6 +269,12 @@ size_t spares(size_t k) {
     return twice || g_rate[k].load(std::memory_order_relaxed) * LEAD_MS / 1000 > HEAP ? 2 : 1;
 }
 
+// The empty heaps of a kind to have ahead, in bytes: as many as `spares`; of
+// the PC's small heaps what as many of 128 MiB hold for upload memory, of 64
+// MiB for the other two kinds, of which a second takes a few megabytes.
+uint64_t spare_size(size_t k) { return on_card(k) ? heap_bytes(k) : k == size_t(HeapKind::Upload) ? HEAP : HEAP / 2; }
+uint64_t spare_bytes(size_t k) { return spares(k) * spare_size(k); }
+
 void note_grown(size_t k) {
     std::lock_guard hold(g_grew_lock);
     g_grew[k][0] = g_grew[k][1];
@@ -285,32 +282,32 @@ void note_grown(size_t k) {
 }
 
 bool short_of_room(const HeapPool& pool, size_t k) {
-    uint64_t free = 0;
-    size_t empty = 0;
+    uint64_t free = 0, empty = 0;
     for (auto& h : pool.heaps)
         if (h) {
             free += h->free_bytes;
-            empty += h->empty();
+            if (h->empty()) empty += h->size;
         }
-    return free < line_of(k) && empty < spares(k);
+    if (!on_card(k) && empty != 0 && g_pc_short.load(std::memory_order_relaxed)) return false;
+    return free < line_of(k) && empty < spare_bytes(k);
 }
 
 void ahead_add(size_t k, size_t at, uint64_t n) {
     for (auto& w : g_ahead_counts) w[k][at].fetch_add(n, std::memory_order_relaxed);
 }
 
-// One making of a kind at a time while it lives (`kind` 4: none held).
+// One making of a kind at a time while it lives (`kind` KINDS: none held).
 struct Making {
-    size_t kind = 4;
+    size_t kind = KINDS;
     Making() = default;
     explicit Making(size_t k) : kind(k) {}
-    Making(Making&& o) noexcept : kind(o.kind) { o.kind = 4; }
+    Making(Making&& o) noexcept : kind(o.kind) { o.kind = KINDS; }
     Making& operator=(Making&& o) noexcept {
         std::swap(kind, o.kind);
         return *this;
     }
     ~Making() {
-        if (kind < 4) {
+        if (kind < KINDS) {
             {
                 std::lock_guard hold(g_making_lock);
                 g_making[kind] = false;
@@ -320,18 +317,22 @@ struct Making {
     }
 };
 
+// The turn to make a heap of `k` where no other thread has it. Under
+// g_making_lock.
+std::optional<Making> making_free(size_t k) {
+    if (std::exchange(g_making[k], true)) return std::nullopt;
+    return Making(k);
+}
+
 // The turn to make a heap of `k`: held, given up after a second (made
-// anyway, `kind` 4), or none when another made one meanwhile.
+// anyway, `kind` KINDS), or none when another made one meanwhile.
 std::optional<Making> making_turn(size_t k) {
     std::unique_lock m(g_making_lock);
-    if (!g_making[k]) {
-        g_making[k] = true;
-        return Making(k);
-    }
-    auto began = std::chrono::steady_clock::now();
-    while (g_making[k] && std::chrono::steady_clock::now() - began < std::chrono::seconds(1))
+    if (auto turn = making_free(k)) return turn;
+    const auto began = Clock::now();
+    while (g_making[k] && Clock::now() - began < std::chrono::seconds(1))
         g_made_cv.wait_for(m, std::chrono::milliseconds(50));
-    uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count());
+    const uint64_t ns = ns_since(began);
     if (!t_ahead_worker) {
         ahead_add(k, A_JOINED, 1);
         ahead_add(k, A_JOINED + 1, ns);
@@ -370,23 +371,14 @@ void ahead_want(size_t k) {
     g_wake.notify_one();
 }
 
-// VICIOUS_HEAP_NOT_ZEROED (default on; 0 off): heaps of placed buffers made
-// with D3D12_HEAP_FLAG_CREATE_NOT_ZEROED, so their making does not clear
+// Heaps of placed buffers are made
+// with D3D12_HEAP_FLAG_CREATE_NOT_ZEROED where the host takes it, so their making does not clear
 // 128 MiB each (the making's time is VICIOUS_HOST_STALL's pieces' heap).
 // A placed buffer never started zeroed (the heap's memory is handed out
 // again), so no taker reads bytes it did not write; only the first pieces of
 // a fresh heap held zeros before.
 std::atomic<bool> g_not_zeroed_refused{false};
-bool not_zeroed() {
-    static const bool on = [] {
-        bool yes = env("VICIOUS_HEAP_NOT_ZEROED") != "0";
-        logf(Level::Info, TARGET,
-             "heaps of placed buffers: {} (VICIOUS_HEAP_NOT_ZEROED{})",
-             yes ? "made without zeroing" : "zeroed at their making", yes ? "=0 zeroes them" : "=0");
-        return yes;
-    }();
-    return on && !g_not_zeroed_refused.load(std::memory_order_relaxed);
-}
+bool not_zeroed() { return !g_not_zeroed_refused.load(std::memory_order_relaxed); }
 
 D3D12_HEAP_DESC heap_desc(size_t kind) {
     D3D12_HEAP_DESC desc{};
@@ -418,7 +410,7 @@ D3D12_HEAP_DESC heap_desc(size_t kind) {
 // pieces' takers write every byte they read later, the top of heaps.cpp);
 // where the host refuses the flag, made zeroed and the flag left off from
 // then on (said once).
-HRESULT create_with(ID3D12Device* device, D3D12_HEAP_DESC& desc, ID3D12Heap** heap) {
+HRESULT create_with_(ID3D12Device* device, D3D12_HEAP_DESC& desc, ID3D12Heap** heap) {
     HRESULT hr = device->CreateHeap(&desc, IID_PPV_ARGS(heap));
     if (SUCCEEDED(hr) || !(desc.Flags & D3D12_HEAP_FLAG_CREATE_NOT_ZEROED)) return hr;
     g_not_zeroed_refused.store(true, std::memory_order_relaxed);
@@ -431,76 +423,57 @@ HRESULT create_with(ID3D12Device* device, D3D12_HEAP_DESC& desc, ID3D12Heap** he
     return device->CreateHeap(&desc, IID_PPV_ARGS(heap));
 }
 
-// ---- the PC's heaps for the RAM keeper (`memman`) ----
-
-constexpr uint64_t QUIET_MS = 120'000;
-std::atomic<uint64_t> g_pc_made{0}, g_remade{0};
-std::atomic<uint64_t> g_made_at[KINDS], g_freed_at[KINDS];
-
-uint64_t ram_ms() { return ms_since_start() + 1; }
-
-void ram_made(size_t kind) {
-    if (kind == size_t(HeapKind::Card)) return;
-    uint64_t now = ram_ms();
-    g_pc_made.fetch_add(1, std::memory_order_relaxed);
-    g_made_at[kind].store(now, std::memory_order_relaxed);
-    uint64_t freed = g_freed_at[kind].load(std::memory_order_relaxed);
-    if (freed != 0 && now - freed < 60'000) g_remade.fetch_add(1, std::memory_order_relaxed);
+// create_with_, its slow makings said in measuring runs (VICIOUS_FREEZE_LOOK).
+HRESULT create_with(ID3D12Device* device, D3D12_HEAP_DESC& desc, ID3D12Heap** heap) {
+    static const bool say = !env("VICIOUS_FREEZE_LOOK").empty();
+    if (!say) return create_with_(device, desc, heap);
+    const auto began = std::chrono::steady_clock::now();
+    const HRESULT hr = create_with_(device, desc, heap);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    if (ms >= 5.0)
+        logf(Level::Info, "vicious_gpu::host", "a heap of placed buffers ({}, {} MiB) took {:.1f} ms to make, {}",
+             desc.Properties.Type == D3D12_HEAP_TYPE_DEFAULT    ? "card"
+             : desc.Properties.Type == D3D12_HEAP_TYPE_UPLOAD   ? "upload"
+             : desc.Properties.Type == D3D12_HEAP_TYPE_READBACK ? "read-back"
+                                                                : "shared",
+             desc.SizeInBytes >> 20, ms, t_ahead_worker ? "ahead" : "on demand");
+    return hr;
 }
 
-std::vector<std::pair<size_t, size_t>> ram_extras() {
-    std::vector<std::pair<size_t, size_t>> out;
-    if (ahead_mode() != 0) return out;
-    uint64_t now = ram_ms();
-    for (size_t kind = 1; kind < 4; kind++) {
-        uint64_t made = g_made_at[kind].load(std::memory_order_relaxed);
-        if (made != 0 && now - made < QUIET_MS) continue;
-        bool first = true;
-        for (size_t i = 0; i < g_pools[kind].heaps.size(); i++) {
-            auto& h = g_pools[kind].heaps[i];
-            if (!h || !h->empty()) continue;
-            if (first)
-                first = false;
-            else
-                out.emplace_back(kind, i);
-        }
-    }
-    return out;
-}
-
-// A new heap of `kind` (counted and named), or null.
-ID3D12Heap* create_heap(ID3D12Device* device, size_t kind, const char* name_text) {
+// A new heap of `kind` (counted and named), or null and why. `needed`: a
+// buffer waits for it, so where the card has no memory what stands unused is
+// given back and it is tried once more.
+ID3D12Heap* create_heap(ID3D12Device* device, size_t kind, const char* name_text, bool needed = false,
+                        HRESULT* why = nullptr) {
     D3D12_HEAP_DESC desc = heap_desc(kind);
     const uint64_t bytes = desc.SizeInBytes;
     ID3D12Heap* heap = nullptr;
+    const auto make = [&] { return create_with(device, desc, &heap); };
     Stall timed(STALL_PIECES_HEAP, bytes);
-    HRESULT hr = create_with(device, desc, &heap);
+    const HRESULT hr = needed ? vicious_gpu_card_asked(bytes, make) : make();
     timed.end();
+    if (why) *why = hr;
     if (FAILED(hr) || !heap) return nullptr;
     static constexpr std::string_view WHAT = "heap of placed buffers", FILE = __FILE__;
     vicious_gpu_made_at(WHAT.data(), WHAT.size(), FILE.data(), FILE.size(), __LINE__, bytes);
     heap_of_pieces(place_of_kind(kind), bytes);
-    if (!on_card(kind)) ram_made(kind);
     name(heap, name_text);
     return heap;
 }
 
-// Puts a heap made whole into its pool (under the lock).
-void keep_whole(HeapPool& pool, size_t kind, ID3D12Heap* made) {
+// Puts a heap made whole into its pool (under the lock): its number there.
+size_t keep_whole(HeapPool& pool, size_t kind, ID3D12Heap* made) {
     Heap h;
     h.heap = made;
     h.size = made->GetDesc().SizeInBytes;
     h.free[0] = h.size;
     h.free_bytes = h.size;
-    bool put = false;
-    for (auto& slot : pool.heaps)
-        if (!slot) {
-            slot = std::move(h);
-            put = true;
-            break;
-        }
-    if (!put) pool.heaps.push_back(std::move(h));
+    h.empty_ms = ms_now();
+    const size_t number = size_t(std::find(pool.heaps.begin(), pool.heaps.end(), std::nullopt) - pool.heaps.begin());
+    if (number == pool.heaps.size()) pool.heaps.emplace_back();
+    pool.heaps[number] = std::move(h);
     note_held(pool, kind);
+    return number;
 }
 
 struct Took {
@@ -522,15 +495,14 @@ std::optional<Took> take(ID3D12Device* device, size_t kind, uint64_t len) {
             uint64_t best_free = UINT64_MAX, at = 0, n = 0;
             for (size_t i = 0; i < pool.heaps.size(); i++) {
                 auto& h = pool.heaps[i];
-                if (!h) continue;
+                // (Only a fuller one than the best so far is of use.)
+                if (!h || h->free_bytes < len || h->free_bytes >= best_free) continue;
                 for (auto [a, l] : h->free)
                     if (l >= len) {
-                        if (h->free_bytes < best_free) {
-                            best = i;
-                            best_free = h->free_bytes;
-                            at = a;
-                            n = l;
-                        }
+                        best = i;
+                        best_free = h->free_bytes;
+                        at = a;
+                        n = l;
                         break;
                     }
             }
@@ -552,30 +524,32 @@ std::optional<Took> take(ID3D12Device* device, size_t kind, uint64_t len) {
             }
             if (stopped(pool)) return std::nullopt;
         }
+        // (The heaps of tiles too: several threads short of room at once share
+        // the next one.)
         std::optional<Making> making;
-        if (ahead2) {
+        if (ahead2 || kind >= 4) {
             making = making_turn(kind);
             if (!making) continue;  // another made one: take again
+        }
+        if (ahead2) {
             g_cut[kind].fetch_add(len, std::memory_order_relaxed);
             note_grown(kind);
         }
-        auto began = std::chrono::steady_clock::now();
-        uint64_t frame = frame_now();
-        D3D12_HEAP_DESC desc = heap_desc(kind);
-        const uint64_t bytes = desc.SizeInBytes;
-        ID3D12Heap* heap = nullptr;
-        Stall timed(STALL_PIECES_HEAP, bytes);
-        HRESULT hr = create_with(device, desc, &heap);
-        timed.end();
+        const auto began = Clock::now();
+        const uint64_t frame = frame_now();
+        HRESULT hr = S_OK;
+        ID3D12Heap* heap = create_heap(device, kind,
+                                       kind == CARD_RT         ? "a heap of placed buffers (ray tracing)"
+                                       : kind == CARD_GEOMETRY ? "a heap of placed buffers (streamed geometry)"
+                                                               : "a heap of placed buffers",
+                                       true, &hr);
         if (ahead_any) {
-            ahead_made_on_demand(kind, uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                    std::chrono::steady_clock::now() - began)
-                                                    .count()));
+            ahead_made_on_demand(kind, ns_since(began));
             make_span(kind, frame);
         }
-        if (FAILED(hr) || !heap) {
+        if (!heap) {
             std::lock_guard pools(g_pools_lock);
-            if (hr == E_OUTOFMEMORY && heap_retry_on()) {
+            if (vicious_gpu_card_no_memory(hr) != 0) {
                 g_pools[kind].cool_until = ms_now() + HEAP_RETRY_MS;
                 const uint64_t n = g_heap_retries.fetch_add(1, std::memory_order_relaxed) + 1;
                 if (n <= 8 || n % 64 == 0)
@@ -592,31 +566,12 @@ std::optional<Took> take(ID3D12Device* device, size_t kind, uint64_t len) {
             }
             return std::nullopt;
         }
-        static constexpr std::string_view WHAT = "heap of placed buffers", FILE = __FILE__;
-        vicious_gpu_made_at(WHAT.data(), WHAT.size(), FILE.data(), FILE.size(), __LINE__, bytes);
-        heap_of_pieces(place_of_kind(kind), bytes);
-        if (!on_card(kind)) ram_made(kind);
-        name(heap, kind == CARD_RT         ? "a heap of placed buffers (ray tracing)"
-                   : kind == CARD_GEOMETRY ? "a heap of placed buffers (streamed geometry)"
-                                           : "a heap of placed buffers");
-        Heap h;
-        h.heap = heap;
-        h.size = bytes;
-        if (bytes > len) h.free[len] = bytes - len;
-        h.free_bytes = bytes - len;
         std::lock_guard pools(g_pools_lock);
-        HeapPool& pool = g_pools[kind];
-        size_t number = pool.heaps.size();
-        for (size_t i = 0; i < pool.heaps.size(); i++)
-            if (!pool.heaps[i]) {
-                number = i;
-                break;
-            }
-        if (number == pool.heaps.size())
-            pool.heaps.push_back(std::move(h));
-        else
-            pool.heaps[number] = std::move(h);
-        note_held(pool, kind);
+        const size_t number = keep_whole(g_pools[kind], kind, heap);
+        Heap& h = *g_pools[kind].heaps[number];
+        h.free.clear();
+        if (h.size > len) h.free[len] = h.size - len;
+        h.free_bytes = h.size - len;
         heap->AddRef();
         return Took{heap, number, 0};
     }
@@ -646,14 +601,18 @@ void put_back(size_t kind, size_t number, uint64_t at, uint64_t len) {
             h.free.erase(next);
         }
         h.free[at] = len;
-        size_t keep = ahead_mode() == 2 && kind < 4 ? spares(kind) : 1;
-        if (ahead_mode() == 2 && kind == size_t(HeapKind::Upload) && held_bytes(pool) <= upload_bound()) keep = SIZE_MAX;
-        const bool trimmed = card_trimmed(kind);
+        // In bytes of the other empty heaps. (Of the PC's small heaps twice
+        // what is made ahead, so none is let go and made again in turn.)
+        uint64_t keep = ahead_mode() == 2 && kind < 4 ? spare_bytes(kind) : h.size;
+        if (!on_card(kind)) keep = std::max(keep, spare_size(kind)) * 2;
+        if (ahead_mode() == 2 && kind == size_t(HeapKind::Upload) && held_bytes(pool) <= upload_most()) keep = UINT64_MAX;
+        const bool trimmed = on_card(kind) && trim_on() && g_card_over.load(std::memory_order_relaxed);
         if (trimmed) keep = 0;
         if (h.empty()) {
-            size_t others = 0;
+            h.empty_ms = ms_now();
+            uint64_t others = 0;
             for (size_t i = 0; i < pool.heaps.size(); i++)
-                if (i != number && pool.heaps[i] && pool.heaps[i]->empty()) others++;
+                if (i != number && pool.heaps[i] && pool.heaps[i]->empty()) others += pool.heaps[i]->size;
             if (others >= keep) {
                 released = h.heap;
                 released_bytes = h.size;
@@ -717,35 +676,23 @@ struct Tiles {
 
 // The heap `number` of `kind` (`heap`) holds ray-tracing structures: asked of
 // the host's residency at high, once, so that a card short of memory pages
-// textures and other buffers out before the structures every trace walks
-// (`VICIOUS_RT_RESIDENCY=0`: left normal).
+// textures and other buffers out before the structures every trace walks.
 void structures_resident(ID3D12Device* device, size_t kind, size_t number, ID3D12Heap* heap) {
-    static const bool ON = [] {
-        std::string v = env("VICIOUS_RT_RESIDENCY");
-        std::erase_if(v, [](unsigned char c) { return std::isspace(c) != 0; });
-        const bool on = v != "0";
-        logf(Level::Info, TARGET, "ray-tracing structures' heaps resident first (VICIOUS_RT_RESIDENCY) on={}", on);
-        return on;
-    }();
-    if (!ON || !device || !heap) return;
+    if (!device || !heap) return;
     {
         std::lock_guard pools(g_pools_lock);
         auto& slots = g_pools[kind].heaps;
         if (number >= slots.size() || !slots[number] || slots[number]->heap != heap || slots[number]->high) return;
         slots[number]->high = true;
     }
-    ID3D12Device1* device1 = nullptr;
-    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device1))) || !device1) return;
-    ID3D12Pageable* pageable = heap;
-    const D3D12_RESIDENCY_PRIORITY high = D3D12_RESIDENCY_PRIORITY_HIGH;
-    device1->SetResidencyPriority(1, &pageable, &high);
-    device1->Release();
+    vicious_gpu_card_rank(heap, VICIOUS_GPU_CARD_DRAWN);
 }
 
 // ---- the ahead worker ----
 
 void upload_prestock() {
-    uint64_t want = upload_stock();
+    const uint64_t size = heap_bytes(size_t(HeapKind::Upload));
+    const uint64_t want = upload_stock() / size;
     ID3D12Device* device = host_device();
     if (!device) return;
     for (uint64_t i = 0; i < want; i++) {
@@ -754,20 +701,18 @@ void upload_prestock() {
             std::lock_guard pools(g_pools_lock);
             held = held_bytes(g_pools[size_t(HeapKind::Upload)]);
         }
-        if (held / HEAP >= want || held + HEAP > upload_bound()) break;
-        Making making;
+        if (held / size >= want || held + size > upload_most() || vicious_gpu_ram_short() != 0) break;
+        std::optional<Making> making;
         {
             std::lock_guard m(g_making_lock);
-            if (g_making[size_t(HeapKind::Upload)]) break;
-            g_making[size_t(HeapKind::Upload)] = true;
-            making = Making(size_t(HeapKind::Upload));
+            making = making_free(size_t(HeapKind::Upload));
         }
-        auto began = std::chrono::steady_clock::now();
+        if (!making) break;
+        const auto began = Clock::now();
         ID3D12Heap* heap = create_heap(device, size_t(HeapKind::Upload), "a heap of placed buffers (upload, stocked at start)");
         if (!heap) break;
         g_prestock.fetch_add(1, std::memory_order_relaxed);
-        g_prestock_ns.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count()),
-                                std::memory_order_relaxed);
+        g_prestock_ns.fetch_add(ns_since(began), std::memory_order_relaxed);
         std::lock_guard pools(g_pools_lock);
         keep_whole(g_pools[size_t(HeapKind::Upload)], size_t(HeapKind::Upload), heap);
     }
@@ -784,10 +729,12 @@ bool ahead_make(size_t kind) {
         ahead_add(kind, A_HELD, 1);
         return false;
     }
+    uint64_t held = 0;
     {
         std::unique_lock pools(g_pools_lock);
         HeapPool& pool = g_pools[kind];
         if (stopped(pool)) return false;
+        held = held_bytes(pool);
         if (last.heap != 0 && now - last.at < FIGHT_S * 1000) {
             bool still = false;
             for (auto& h : pool.heaps)
@@ -820,37 +767,23 @@ bool ahead_make(size_t kind) {
         trim_add(T_REFUSED);
         return false;
     }
-    if (kind == size_t(HeapKind::Upload) &&
-        g_held[size_t(HeapKind::Upload)].load(std::memory_order_relaxed) * HEAP + HEAP > upload_bound())
-        return false;
-    Making making;
+    if (kind == size_t(HeapKind::Upload) && held + heap_bytes(kind) > upload_most()) return false;
+    std::optional<Making> making;
     {
         std::lock_guard m(g_making_lock);
-        if (g_making[kind]) return false;
-        g_making[kind] = true;
-        making = Making(kind);
+        making = making_free(kind);
     }
+    if (!making) return false;
     note_grown(kind);
     ID3D12Device* device = host_device();
     if (!device) return false;
-    auto began = std::chrono::steady_clock::now();
-    uint64_t from = frame_now();
-    D3D12_HEAP_DESC desc = heap_desc(kind);
-    const uint64_t bytes = desc.SizeInBytes;
-    ID3D12Heap* heap = nullptr;
-    Stall timed(STALL_PIECES_HEAP, bytes);
-    HRESULT hr = create_with(device, desc, &heap);
-    timed.end();
+    const auto began = Clock::now();
+    const uint64_t from = frame_now();
+    ID3D12Heap* heap = create_heap(device, kind, "a heap of placed buffers (made ahead)");
     make_span(kind, from);
-    if (FAILED(hr) || !heap) return false;
+    if (!heap) return false;
     ahead_add(kind, A_AHEAD, 1);
-    ahead_add(kind, A_AHEAD + 1,
-              uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count()));
-    static constexpr std::string_view WHAT = "heap of placed buffers", FILE = __FILE__;
-    vicious_gpu_made_at(WHAT.data(), WHAT.size(), FILE.data(), FILE.size(), __LINE__, bytes);
-    heap_of_pieces(place_of_kind(kind), bytes);
-    if (!on_card(kind)) ram_made(kind);
-    name(heap, "a heap of placed buffers (made ahead)");
+    ahead_add(kind, A_AHEAD + 1, ns_since(began));
     {
         std::lock_guard hold(g_last_ahead_lock);
         g_last_ahead[kind] = {size_t(heap), now, 0};
@@ -860,51 +793,157 @@ bool ahead_make(size_t kind) {
     return true;
 }
 
-// VICIOUS_CARD_HEAP_TRIM: whether the card is within one heap of Windows'
-// figure (or over it), noted for `put_back` and `ahead_make`; while it is,
-// the empty card heaps kept are released.
+// Releases the heaps of `kinds` empty since `before` (ms_now) or earlier, all
+// but `stay` empty ones of a kind, at most `most` of a kind: how many and their
+// bytes.
+std::pair<uint64_t, uint64_t> release_empty(std::initializer_list<size_t> kinds, uint64_t before, size_t stay = 0,
+                                            size_t most = SIZE_MAX) {
+    std::vector<std::tuple<ID3D12Heap*, uint64_t, size_t>> gone;
+    {
+        std::lock_guard pools(g_pools_lock);
+        for (const size_t kind : kinds) {
+            HeapPool& pool = g_pools[kind];
+            const size_t had = gone.size();
+            const size_t empty = size_t(
+                std::count_if(pool.heaps.begin(), pool.heaps.end(), [](const auto& h) { return h && h->empty(); }));
+            size_t go = empty > stay ? std::min(empty - stay, most) : 0;
+            for (auto& h : pool.heaps)
+                if (go != 0 && h && h->empty() && h->empty_ms <= before) {
+                    gone.emplace_back(h->heap, h->size, kind);
+                    h.reset();
+                    go -= 1;
+                }
+            if (gone.size() != had) note_held(pool, kind);
+        }
+    }
+    uint64_t sum = 0;
+    for (auto [heap, bytes, kind] : gone) {
+        heap_of_pieces_gone(place_of_kind(kind), bytes);
+        g_count[3].fetch_add(1, std::memory_order_relaxed);
+        heap->Release();
+        sum += bytes;
+    }
+    return {gone.size(), sum};
+}
+
+// The heaps that hold ray tracing's structures are ranked anew: what the system
+// moved out of the card while it was over its figure comes back for them first.
+void rank_again() {
+    std::vector<void*> heaps;
+    {
+        std::lock_guard pools(g_pools_lock);
+        for (auto& pool : g_pools)
+            for (auto& h : pool.heaps)
+                if (h && h->high) {
+                    h->heap->AddRef();
+                    heaps.push_back(h->heap);
+                }
+    }
+    vicious_gpu_card_ranks(heaps.data(), heaps.size(), VICIOUS_GPU_CARD_DRAWN);
+    for (void* h : heaps) static_cast<ID3D12Heap*>(h)->Release();
+}
+
+// VICIOUS_CARD_HEAP_TRIM: where the card stands against its full mark, noted
+// for `put_back` and `ahead_make`, and the empty card heaps released.
 void trim_look() {
     if (!trim_on()) return;
     const std::optional<Figures> f = figures();
-    const bool over = f && f->system != 0 && f->used + card_heap_bytes() > f->system;
-    g_card_over.store(over, std::memory_order_relaxed);
-    if (!over) return;
-    trim_add(T_LOOKS);
-    std::vector<std::pair<ID3D12Heap*, uint64_t>> gone;
-    {
-        std::lock_guard pools(g_pools_lock);
-        for (size_t kind : {size_t(HeapKind::Card), CARD_RT, CARD_GEOMETRY}) {
-            HeapPool& pool = g_pools[kind];
-            const size_t before = gone.size();
-            for (auto& h : pool.heaps)
-                if (h && h->empty()) {
-                    gone.emplace_back(h->heap, h->size);
-                    h.reset();
-                }
-            if (gone.size() != before) note_held(pool, kind);
-        }
+    const bool near_it = f && f->used + card_heap_bytes() > f->full();
+    const bool over = f && f->used > f->full();
+    g_card_near.store(near_it, std::memory_order_relaxed);
+    // The same once the game is in front again: behind another window what it
+    // has on the card may be moved out.
+    static bool was_front = true;
+    const bool front = game_in_front(), back = front && !std::exchange(was_front, front);
+    if ((g_card_over.exchange(over, std::memory_order_relaxed) || back) && !over) {
+        rank_again();
+        card_event(VICIOUS_GPU_CARD_ROOM_AGAIN);
     }
-    for (auto [heap, bytes] : gone) {
-        heap_of_pieces_gone(Place::Card, bytes);
-        g_count[3].fetch_add(1, std::memory_order_relaxed);
-        trim_add(T_RELEASED);
-        heap->Release();
+    if (!near_it) return;
+    trim_add(T_LOOKS);
+    const uint64_t now = ms_now(), kept = over ? 0 : EMPTY_KEPT_MS;
+    const uint64_t n =
+        release_empty({size_t(HeapKind::Card), CARD_RT, CARD_GEOMETRY}, now > kept ? now - kept : 0).first;
+    for (auto& window : g_trim) window[T_RELEASED].fetch_add(n, std::memory_order_relaxed);
+}
+
+// Windows is close to refusing memory with less than this left to promise (RAM
+// and page file together) at three looks a second apart: a page file that is
+// growing is over it again by then.
+constexpr uint64_t ALMOST_OUT = 3ull << 29;
+
+// Tells the player in the corner of the picture, at most every ten minutes: the
+// title waits some seconds for memory Windows refuses and ends without it.
+// Called by the ahead worker (ram_look), and on a thread of its own when
+// Windows refuses some (core::on_no_memory).
+void say_almost_out() {
+    static std::atomic<uint64_t> next{0};
+    const uint64_t now = GetTickCount64();
+    uint64_t at = next.load(std::memory_order_relaxed);
+    MEMORYSTATUSEX m{.dwLength = sizeof m};
+    // (Refused with much left to promise: for another reason.)
+    if (now < at || !GlobalMemoryStatusEx(&m) || m.ullAvailPageFile > 2 * ALMOST_OUT) return;
+    if (!next.compare_exchange_strong(at, now + 600'000, std::memory_order_relaxed)) return;
+    vicious_gpu_note_warning("Windows is almost out of memory", "Close other programs.");
+    logf(Level::Warn, TARGET, "Windows is almost out of memory: {} MB of RAM free, {} MB left to promise",
+         m.ullAvailPhys >> 20, m.ullAvailPageFile >> 20);
+}
+
+// While the PC is short of memory: the empty heaps in it are released, one of
+// a kind at each look, so no thread that asks the system for memory meanwhile
+// waits for all of them, and one of a kind stays, for the next buffers.
+void ram_look() {
+    static uint64_t gave = 0;  // since the PC was last short of it
+    static uint64_t next_look = 0;
+    static uint32_t looks = 0;  // that found Windows almost out, in a row
+    const bool is_short = vicious_gpu_ram_short() != 0;
+    if (g_pc_short.exchange(is_short, std::memory_order_relaxed) && !is_short) {
+        logf(Level::Info, TARGET, "the PC has memory again: {} MB of empty heaps went back meanwhile", gave >> 20);
+        gave = 0;
+    }
+    if (!is_short) {
+        looks = 0;
+        return;
+    }
+    const uint64_t now = ms_now();
+    if (now >= next_look) {
+        next_look = now + 1'000;
+        MEMORYSTATUSEX m{.dwLength = sizeof m};
+        looks = GlobalMemoryStatusEx(&m) && m.ullAvailPageFile < ALMOST_OUT ? looks + 1 : 0;
+        if (looks == 3) say_almost_out();
+    }
+    for (const HeapKind kind : {HeapKind::Upload, HeapKind::ReadBack, HeapKind::Shared}) {
+        const auto [n, bytes] =
+            release_empty({size_t(kind)}, now > EMPTY_KEPT_MS ? now - EMPTY_KEPT_MS : 0, 1, 1);
+        if (n == 0) continue;
+        if (gave == 0)
+            log(Level::Info, TARGET, "the PC has little memory left: empty heaps in it go back, all but one of a kind");
+        gave += bytes;
+        // (Else ahead_make would take it for a heap made for nothing and make
+        // none of the kind for HOLD_S.)
+        std::lock_guard hold(g_last_ahead_lock);
+        g_last_ahead[size_t(kind)] = {};
     }
 }
 
 void ahead_worker() {
     t_ahead_worker = true;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    core::on_no_memory(&say_almost_out);
     upload_prestock();
     auto last = std::chrono::steady_clock::now();
     uint64_t last_cut[4] = {};
     for (;;) {
+        std::vector<std::function<void()>> left;
         {
             std::unique_lock woken(g_wake_lock);
             if (!g_woken) g_wake.wait_for(woken, std::chrono::milliseconds(100));
             g_woken = false;
+            left.swap(g_left);
         }
+        for (const auto& f : left) f();
         trim_look();
+        ram_look();
         auto now = std::chrono::steady_clock::now();
         double dt = std::max(std::chrono::duration<double>(now - last).count(), 0.01);
         last = now;
@@ -931,9 +970,7 @@ void ahead_exit() { ahead_line(true); }
 
 uint8_t ahead_mode() {
     static const uint8_t m = [] {
-        std::string v = env("VICIOUS_HEAP_AHEAD");
-        while (!v.empty() && isspace(uint8_t(v.back()))) v.pop_back();
-        while (!v.empty() && isspace(uint8_t(v.front()))) v.erase(v.begin());
+        const std::string v = core::trimmed(env("VICIOUS_HEAP_AHEAD"));
         uint8_t mode = v == "report" ? 1 : v == "1" ? 2 : 0;
         if (mode != 0) {
             ms_now();  // the clock of "after warm" starts here
@@ -944,8 +981,8 @@ uint8_t ahead_mode() {
                     "{} ms, {} MB to two heaps) with fewer empty heaps than its spares (two for a kind that grew twice "
                     "in a minute); one making of a kind at a time (card heaps under the card target)",
                     LEAD_MS, AHEAD_LOW >> 20);
-            logf(Level::Info, TARGET, "VICIOUS_HEAP_AHEAD={}: makes of {} MiB heaps of placed buffers counted by kind and thread{}",
-                 mode == 1 ? "report" : "1", HEAP >> 20, more);
+            logf(Level::Info, TARGET, "VICIOUS_HEAP_AHEAD={}: makes of heaps of placed buffers counted by kind and thread{}",
+                 mode == 1 ? "report" : "1", more);
             on_exit(ahead_exit);
         }
         return mode;
@@ -1005,18 +1042,37 @@ void ahead_line(bool exit) {
     }
     uint64_t longest = get(g_ahead_longest[w]);
     logf(Level::Info, TARGET,
-         "heap ahead (VICIOUS_HEAP_AHEAD={}) {}: heaps of {} MiB {}; longest on demand {:.3f} ms; upload heaps stocked "
+         "heap ahead (VICIOUS_HEAP_AHEAD={}) {}: {}; longest on demand {:.3f} ms; upload heaps stocked "
          "at start {} ({:.1f} ms), kept while held is at most {} MB; card near or over Windows' figure "
          "(VICIOUS_CARD_HEAP_TRIM={}): worker looks that found it {}, empty card heaps released {}, card heaps not made "
          "ahead {}, now {}",
-         ahead_mode() == 2 ? "1" : "report", exit ? "at exit, the whole run" : "the last 5 s", HEAP >> 20,
+         ahead_mode() == 2 ? "1" : "report", exit ? "at exit, the whole run" : "the last 5 s",
          parts.empty() ? std::string("none made") : parts, double(longest) / 1e6, g_prestock.load(std::memory_order_relaxed),
-         double(g_prestock_ns.load(std::memory_order_relaxed)) / 1e6, upload_bound() >> 20, trim_on() ? "1" : "0",
+         double(g_prestock_ns.load(std::memory_order_relaxed)) / 1e6, upload_most() >> 20, trim_on() ? "1" : "0",
          get(g_trim[w][T_LOOKS]), get(g_trim[w][T_RELEASED]), get(g_trim[w][T_REFUSED]),
-         g_card_over.load(std::memory_order_relaxed) ? "near or over" : "under");
+         g_card_near.load(std::memory_order_relaxed) ? "near or over" : "under");
 }
 
 }  // namespace
+
+bool ahead_leave(std::function<void()> f) {
+    if (ahead_mode() != 2) return false;
+    ahead_start();
+    {
+        std::lock_guard hold(g_wake_lock);
+        g_left.push_back(std::move(f));
+        g_woken = true;
+    }
+    g_wake.notify_one();
+    return true;
+}
+
+uint64_t heaps_give_back() {
+    return release_empty({size_t(HeapKind::Card), size_t(HeapKind::Upload), size_t(HeapKind::ReadBack),
+                          size_t(HeapKind::Shared), CARD_RT, CARD_GEOMETRY},
+                         UINT64_MAX)
+        .second;
+}
 
 ID3D12Resource* heaps_buffer(ID3D12Device* device, HeapKind kind, Pool pool, uint64_t size, D3D12_RESOURCE_STATES state,
                              D3D12_RESOURCE_FLAGS flags, const char*, size_t, uint32_t) {
@@ -1056,14 +1112,16 @@ ID3D12Resource* heaps_buffer(ID3D12Device* device, HeapKind kind, Pool pool, uin
         });
         return nullptr;
     }
-    auto* p = new Piece(pool, size_t(kind), took->number, took->at, len);
-    if (FAILED(buffer->SetPrivateDataInterface(KEY, p))) {
-        // The piece stays out of its heap for the run: counted.
-        g_count[2].fetch_add(1, std::memory_order_relaxed);
-    } else {
-        p->Release();
-    }
+    // The buffer holds the piece from here; where it does not take it, both go.
     piece(pool, place_of_kind(size_t(kind)), len);
+    auto* p = new Piece(pool, size_t(kind), took->number, took->at, len);
+    const HRESULT held = buffer->SetPrivateDataInterface(KEY, p);
+    if (FAILED(held)) {
+        g_count[2].fetch_add(1, std::memory_order_relaxed);
+        release(buffer);
+    }
+    p->Release();
+    if (!buffer) return nullptr;
     g_count[0].fetch_add(1, std::memory_order_relaxed);
     return buffer;
 }
@@ -1074,11 +1132,12 @@ using namespace vicious::gpu::memory;
 
 extern "C" {
 
-void* vicious_gpu_heaps_tiles(void* device, size_t kind, size_t pool, uint64_t len) {
+void* vicious_gpu_heaps_tiles(void* device, size_t pool, uint64_t len) {
+    size_t kind = size_t(HeapKind::Card);
     if (len == 0 || len % STEP != 0 || len > MOST) return nullptr;
     // Tiles of chunks that never move: ray tracing's and streamed geometry's
     // in heaps of their own (step 8.7s).
-    if (kind == size_t(HeapKind::Card) && own_heaps_on()) {
+    if (own_heaps_on()) {
         if (Pool(pool) == Pool::RayTracing && len <= RT_HEAP && RT_HEAP % len == 0) kind = CARD_RT;
         else if (Pool(pool) == Pool::Geometry && len <= heap_bytes(CARD_GEOMETRY) && heap_bytes(CARD_GEOMETRY) % len == 0)
             kind = CARD_GEOMETRY;
@@ -1117,42 +1176,6 @@ void vicious_gpu_heaps_counts(uint64_t out[5]) {
     out[2] = g_count[2].load(std::memory_order_relaxed);
     out[3] = heaps;
     out[4] = g_count[3].load(std::memory_order_relaxed);
-}
-
-void vicious_gpu_heaps_ram_pc_made(uint64_t out[2]) {
-    out[0] = g_pc_made.load(std::memory_order_relaxed) * HEAP;
-    out[1] = g_remade.load(std::memory_order_relaxed);
-}
-
-int32_t vicious_gpu_heaps_ram_spare_pc(uint64_t* bytes) {
-    std::unique_lock pools(g_pools_lock, std::try_to_lock);
-    if (!pools.owns_lock()) return 0;
-    *bytes = ram_extras().size() * HEAP;
-    return 1;
-}
-
-int32_t vicious_gpu_heaps_ram_release_spare_pc(uint64_t out[2]) {
-    std::vector<std::pair<size_t, ID3D12Heap*>> taken;
-    {
-        std::unique_lock pools(g_pools_lock, std::try_to_lock);
-        if (!pools.owns_lock()) return 0;
-        for (auto [k, i] : ram_extras()) {
-            auto& h = g_pools[k].heaps[i];
-            if (!h) continue;
-            taken.emplace_back(k, h->heap);
-            h.reset();
-        }
-    }
-    uint64_t now = ram_ms();
-    for (auto [k, heap] : taken) {
-        g_freed_at[k].store(now, std::memory_order_relaxed);
-        heap_of_pieces_gone(Place::Pc, HEAP);
-        g_count[3].fetch_add(1, std::memory_order_relaxed);
-        heap->Release();
-    }
-    out[0] = taken.size() * HEAP;
-    out[1] = taken.size();
-    return 1;
 }
 
 void vicious_gpu_heaps_ahead_report(void) {

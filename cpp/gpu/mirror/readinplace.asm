@@ -35,7 +35,7 @@ vicious_read_in_place_fault::
         ret
 vicious_read_in_place ENDP
 
-; vicious_read_small(dst, src, len), len 32 or more (VICIOUS_SMALL_COPY): as
+; vicious_read_small(dst, src, len), len 32 or more: as
 ; vicious_read_in_place, 32 bytes at a time with AVX2, the last 32
 ; overlapping. No push and no stack use, so a fault at any of its loads and
 ; stores ([vicious_read_small_at, vicious_read_small_end)) goes on at

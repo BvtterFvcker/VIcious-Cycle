@@ -6,7 +6,6 @@
 
 #include <cstdint>
 #include <iterator>
-#include <optional>
 
 namespace vicious::core::pad {
 
@@ -55,36 +54,6 @@ constexpr uint8_t fallback_key(Control c) {
                                 'W',       'S',     'A',       'D',     'I', 'K', 'J',   'L'};
     static_assert(std::size(KEYS) == size_t(Control::Count));
     return uint32_t(c) < uint32_t(Control::Count) ? KEYS[uint32_t(c)] : 0;
-}
-
-// The letters the fallbacks use, by their place on the keyboard (the scan
-// code of a US layout): on another layout the key at the same place stands
-// for the control.
-struct LetterPosition {
-    uint32_t scan;
-    uint8_t letter;
-};
-constexpr LetterPosition LETTER_POSITIONS[] = {
-    {0x10, 'Q'}, {0x11, 'W'}, {0x12, 'E'}, {0x13, 'R'}, {0x15, 'Y'}, {0x17, 'I'}, {0x1E, 'A'}, {0x1F, 'S'}, {0x20, 'D'},
-    {0x21, 'F'}, {0x23, 'H'}, {0x24, 'J'}, {0x25, 'K'}, {0x26, 'L'}, {0x2C, 'Z'}, {0x2D, 'X'}, {0x2E, 'C'},
-};
-
-constexpr std::optional<uint32_t> letter_position(uint8_t vk) {
-    for (const LetterPosition& p : LETTER_POSITIONS)
-        if (p.letter == vk) return p.scan;
-    return std::nullopt;
-}
-
-// The letter key at `letter`'s place in the layout `scan_to_vk` maps
-// (MapVirtualKey's scan code to key); `letter` itself where that is not a
-// letter.
-template <typename F>
-uint8_t letter_in_layout(uint8_t letter, F scan_to_vk) {
-    if (const auto scan = letter_position(letter)) {
-        const uint32_t vk = scan_to_vk(*scan);
-        if (vk >= 0x41 && vk <= 0x5A) return uint8_t(vk);
-    }
-    return letter;
 }
 
 }  // namespace vicious::core::pad

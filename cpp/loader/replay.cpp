@@ -45,13 +45,11 @@
 namespace {
 
 // The most slots that can be added.
-constexpr size_t kMaxAdded = 16;
+constexpr size_t kMaxAdded = VICIOUS_LOADER_MAX_ADDED;
 
 // The index byte of each added slot's thread, and how many there are.
 std::atomic<uint8_t> added[kMaxAdded]{};
 std::atomic<size_t> added_count{0};
-// Calls that were run again (diagnostics).
-std::atomic<size_t> replayed{0};
 
 // Detoured functions under way on this thread with the flag 0, the index
 // byte the thread had before its first added run, and whether the thread's
@@ -125,7 +123,6 @@ void vicious_replay_pass(const Entry*, uint32_t left) {
     if (slot == 0) {
         index_was = *index;
         faked = true;
-        replayed.fetch_add(1, std::memory_order_relaxed);
     }
     *index = added[slot].load(std::memory_order_relaxed);
     *reinterpret_cast<uint8_t*>(b + vicious_replay_flag_at.load(std::memory_order_relaxed)) = 1;

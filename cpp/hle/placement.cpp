@@ -31,12 +31,15 @@
 #include <windows.h>
 
 #include <immintrin.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
 #include <cstdlib>
+#include <cstring>
+#include <format>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -125,18 +128,9 @@ Result<std::vector<std::pair<uint8_t, uint64_t>>> classed_cores() {
     return {std::move(found), NotTold{}};
 }
 
-// VICIOUS_ONE_CORE_GROUP=1 (off unset): a host whose cores are alike but stand in
-// groups, each under a shared cache of its own, gives the title's threads and the
-// frame threads one group: a line two of them share then stays in one cache. The
-// other threads keep every processor.
-bool one_core_group() {
-    const auto v = env_trimmed("VICIOUS_ONE_CORE_GROUP");
-    return v && *v == "1";
-}
-
 // The host's better cores, as a mask of their processors: of its fastest
 // class, those under the largest third-level cache where those caches differ
-// in size, else all of that class, or one group of them (above). None where the host does not describe its
+// in size, else all of that class. None where the host does not describe its
 // cores, or has several groups.
 std::optional<uint64_t> better() {
     // A cache's entry: its level at 8, its size at 12, its processors' mask
@@ -160,19 +154,7 @@ std::optional<uint64_t> better() {
     uint64_t under = 0;
     for (const auto& c : caches)
         if (largest && c.first == *largest) under |= c.second;
-    const uint64_t all = (under & fast) ? under & fast : fast;
-    if (!one_core_group()) return all;
-    // Several largest caches of one size: the cores under the first of them, when
-    // they are enough for the console's eight cores of two threads.
-    std::optional<uint64_t> first;
-    size_t groups = 0;
-    for (const auto& c : caches) {
-        const uint64_t mask = c.second & fast;
-        if (c.first != *largest || mask == 0) continue;
-        ++groups;
-        if (!first || (mask & (~mask + 1)) < (*first & (~*first + 1))) first = mask;
-    }
-    return groups > 1 && std::popcount(*first) >= 16 ? *first : all;
+    return (under & fast) ? under & fast : fast;
 }
 
 enum class Mode { Fast, Title, Free };
@@ -209,6 +191,14 @@ std::optional<size_t> chosen() {
              as_quoted(listed(allowed)));
         return std::nullopt;
     }
+    // Fewer than the console gives the title: bound to them, its threads
+    // would share those while the other cores stand empty.
+    if (const int n = std::popcount(wanted); size_t(n) < kConsoleProcessors) {
+        info("thread placement: the host has " + std::to_string(n) + " better processors, fewer than the console's " +
+             std::to_string(kConsoleProcessors) + "; nothing is bound better=" + as_quoted(listed(wanted)) + " all=" +
+             as_quoted(listed(allowed)));
+        return std::nullopt;
+    }
     info("thread placement: the title's threads and the layer's frame threads are bound to the host's better cores "
          "as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host "
          "libraries' threads) runs on all of the process's processors bound=" +
@@ -224,32 +214,8 @@ void bind(HANDLE thread, Side side) {
     if (const auto mask = bound_to()) bind_mask(thread, side, *mask);
 }
 
-// Binds `thread` of `class` where the record side's reserve puts it, or, where
-// that does not move it, as bind does for `side`.
-void bind_class(HANDLE thread, Side side, uint32_t klass) {
-    size_t mask = 0;
-    if (vicious_hle_record_live_mask(klass, &mask)) {
-        if (!bind_mask(thread, Side::Record, mask)) vicious_hle_record_bind_refused();
-    } else {
-        bind(thread, side);
-    }
-}
-
 // MXCSR's flush-to-zero (results) and denormals-are-zero (inputs) bits.
 constexpr uint32_t kFtzDaz = 0x8000 | 0x0040;
-
-// Whether title threads get the bits: on unless VICIOUS_DENORMALS=keep.
-bool flush_denormals() {
-    static const bool on = [] {
-        const auto v = env_trimmed("VICIOUS_DENORMALS");
-        const bool keep = v && equal_ignoring_ascii_case(*v, "keep");
-        info(std::string("title threads: denormal floats flushed to zero as on the console (VICIOUS_DENORMALS=keep "
-                         "turns it off) flush=") +
-             (keep ? "false" : "true"));
-        return !keep;
-    }();
-    return on;
-}
 
 // A title thread's start routine and parameter, for title_start.
 struct Start {
@@ -266,15 +232,12 @@ DWORD WINAPI title_start(void* start) {
     return s.start(s.parameter);
 }
 
-// title_thread for a layer thread that does a frame's work.
+// title_thread for a layer thread that does a frame's work: on the record
+// side's own processors or beside them (record_side.cpp), else as the title.
 void frame_thread() {
-    if (vicious_hle_record_on()) {
-        const uint32_t klass = vicious_hle_record_frame_thread_class();
-        vicious_hle_record_register(GetCurrentThread(), klass, 0, 0);
-        bind_class(GetCurrentThread(), Side::Layer, klass);
-        return;
-    }
-    bind(GetCurrentThread(), Side::Layer);
+    size_t mask = 0;
+    if (vicious_hle_record_frame_mask(&mask)) bind_mask(GetCurrentThread(), Side::Record, mask);
+    else bind(GetCurrentThread(), Side::Layer);
 }
 
 // The report's line, when threads were bound since the last one.
@@ -291,15 +254,6 @@ void report() {
 }
 
 bool warm_over() { return vicious_gpu_pipeline_warm_over() != 0; }
-
-const char* bulk_text(BulkMode m) {
-    switch (m) {
-        case BulkMode::Report: return "Report";
-        case BulkMode::On: return "On";
-        case BulkMode::AfterWarm: return "AfterWarm";
-        default: return "Off";
-    }
-}
 
 Result<std::array<uint64_t, kConsoleProcessors>> host_cores() {
     const auto found = classed_cores();
@@ -375,73 +329,64 @@ void said(uint64_t mask, std::optional<uint64_t> host, bool done) {
               as_quoted(listed(mask)));
 }
 
-// ---- The process's wake boost (VICIOUS_PRIORITY_BOOST) -------------------
-//
-// The title turns the host's wake boost off for the whole process at its
-// start (0x1421b5cf7), so the layer's threads lose it too. Unset: keep. 0 or
-// off: passed on as asked; report: counted and said, passed on; keep: a call
-// asking it off is answered done and not passed on (counted); one asking it
-// on is passed on.
-enum class Boost { Off, Report, Keep };
-
-Boost boost_mode() {
-    static const Boost m = [] {
-        const auto v = env_trimmed("VICIOUS_PRIORITY_BOOST");
-        if (!v) return Boost::Keep;
-        if (v->empty() || *v == "0" || *v == "off") return Boost::Off;
-        if (*v == "report") return Boost::Report;
-        if (*v == "keep") return Boost::Keep;
-        warn("priority boost: VICIOUS_PRIORITY_BOOST=" + *v + " is neither report nor keep; off");
-        return Boost::Off;
-    }();
-    return m;
-}
-
-const char* boost_text() {
-    switch (boost_mode()) {
-        case Boost::Report: return "report";
-        case Boost::Keep: return "keep";
-        default: return "unset";
-    }
-}
-
-// The title's SetProcessPriorityBoost calls: all, asking it off, not passed on.
-std::atomic<uint64_t> g_boost_calls[3];
-// What the title last asked: 0 nothing, 1 the boost on, 2 off.
-std::atomic<uint64_t> g_boost_asked{0};
-
-void boost_start() {
-    if (boost_mode() == Boost::Off) return;
-    info(std::string("priority boost (VICIOUS_PRIORITY_BOOST=") + boost_text() + "): " +
-         (boost_mode() == Boost::Keep
-              ? "the title's calls asking the wake boost off are answered done and not passed on"
-              : "the title's calls are counted and passed on as asked") +
-         "; the process's wake boost is " + boost_now_text() + " now; a line at each of the title's calls and at exit");
-    std::atexit([] {
-        info(std::string("priority boost (VICIOUS_PRIORITY_BOOST=") + boost_text() +
-             ", at exit): the title's SetProcessPriorityBoost calls " + std::to_string(g_boost_calls[0].load()) +
-             ", asking the boost off " + std::to_string(g_boost_calls[1].load()) + ", not passed on " +
-             std::to_string(g_boost_calls[2].load()) + "; the process's wake boost is " + boost_now_text() + " now");
-    });
-}
-
 // ---- The title's calls ----------------------------------------------------
 
 constexpr DWORD kCreateSuspended = 4;
 
 // The title's threads by id, in the order they were made (the first 256):
-// the thread sampler's list (cpp\app\simsample.cpp).
+// the thread sampler's list (cpp\app\simsample.cpp); and what each is for
+// (VICIOUS_HLE_THREAD_).
 constexpr size_t kTitleThreads = 256;
 std::atomic<uint32_t> g_title_threads[kTitleThreads];
+std::atomic<int32_t> g_title_kinds[kTitleThreads];
 std::atomic<size_t> g_title_thread_count{0};
 
-HANDLE noted(HANDLE thread) {
+HANDLE noted(HANDLE thread, int32_t kind) {
     if (!thread) return thread;
     if (const DWORD id = GetThreadId(thread)) {
         const size_t i = g_title_thread_count.fetch_add(1, std::memory_order_relaxed);
-        if (i < kTitleThreads) g_title_threads[i].store(id, std::memory_order_release);
+        if (i < kTitleThreads) {
+            g_title_kinds[i].store(kind, std::memory_order_relaxed);
+            g_title_threads[i].store(id, std::memory_order_release);
+        }
     }
     return thread;
+}
+
+// Whether `thread` is one of the title's job workers. (From the last one made
+// on: the system gives the id of a thread that ended to a new one.)
+bool job_worker(HANDLE thread) {
+    const DWORD id = GetThreadId(thread);
+    if (id == 0) return false;
+    for (size_t i = std::min(g_title_thread_count.load(std::memory_order_acquire), kTitleThreads); i-- > 0;)
+        if (g_title_threads[i].load(std::memory_order_acquire) == id)
+            return g_title_kinds[i].load(std::memory_order_relaxed) == VICIOUS_HLE_THREAD_JOBS;
+    return false;
+}
+
+// Whether the title's job workers are held at above normal (rank_given): on an
+// Intel processor with fast and slow cores. The title asks for the highest rank
+// for them. Its render, recording and submitting threads have processors of
+// their own there (record_side.cpp), but the layer's frame helpers and the
+// title's other threads share the job workers' and would wait behind them.
+// VICIOUS_JOB_CAP=0: as asked.
+bool jobs_held() {
+    static const bool held = [] {
+        size_t mask = 0;
+        int id[4];
+        __cpuid(id, 0);
+        const bool intel = id[1] == 0x756e6547 && id[3] == 0x49656e69 && id[2] == 0x6c65746e;
+        const char* off = nullptr;
+        if (!vicious_hle_record_mask(&mask)) off = "no fast processors kept for the threads a frame waits for";
+        else if (!intel) off = "not an Intel processor";
+        else if (env_trimmed("VICIOUS_JOB_CAP") == "0") off = "VICIOUS_JOB_CAP=0";
+        info(off ? "thread placement: the title's job workers get the rank they ask for (" + std::string(off) + ")"
+                 : std::string("thread placement: the title's job workers get above normal at most, so no frame waits "
+                               "behind them: an Intel processor with fast and slow cores (VICIOUS_JOB_CAP=0 turns it "
+                               "off)"));
+        return off == nullptr;
+    }();
+    return held;
 }
 
 // A title image's new thread, bound where the title's threads run before it
@@ -451,11 +396,10 @@ HANDLE WINAPI create_thread(SECURITY_ATTRIBUTES* attributes, SIZE_T stack, LPTHR
                             void* parameter, DWORD flags, DWORD* id) {
     const uintptr_t original_start = reinterpret_cast<uintptr_t>(start);
     const uintptr_t original_parameter = reinterpret_cast<uintptr_t>(parameter);
-    const bool sorted = vicious_hle_record_on() != 0;
     // The title's start routine behind ours, which sets the console's
     // floating point mode first.
     Start* wrapped = nullptr;
-    if (start && flush_denormals()) {
+    if (start) {
         wrapped = new Start{start, parameter};
         start = title_start;
         parameter = wrapped;
@@ -464,22 +408,15 @@ HANDLE WINAPI create_thread(SECURITY_ATTRIBUTES* attributes, SIZE_T stack, LPTHR
         if (!thread && wrapped) delete wrapped;
         return thread;
     };
-    if (!bound_to() && !sorted)
-        return noted(free_if_not_made(CreateThread(attributes, stack, start, parameter, flags, id)));
+    const int32_t kind = vicious_hle_record_title_kind(original_start, original_parameter);
+    if (!bound_to())
+        return noted(free_if_not_made(CreateThread(attributes, stack, start, parameter, flags, id)), kind);
     HANDLE thread = free_if_not_made(CreateThread(attributes, stack, start, parameter, flags | kCreateSuspended, id));
     if (!thread) return thread;
-    if (sorted) {
-        // (Before it runs: its priority under `1` too.)
-        uint32_t klass = 0;
-        size_t detail = 0;
-        vicious_hle_record_title_class(original_start, original_parameter, &klass, &detail);
-        vicious_hle_record_register(thread, klass, detail, 1);
-        vicious_hle_record_created(thread, klass);
-        bind_class(thread, Side::Title, klass);
-    } else {
-        bind(thread, Side::Title);
-    }
-    noted(thread);
+    size_t mask = 0;
+    if (vicious_hle_record_title_mask(kind, &mask)) bind_mask(thread, Side::Record, mask);
+    else bind(thread, Side::Title);
+    noted(thread, kind);
     if (!(flags & kCreateSuspended)) ResumeThread(thread);
     return thread;
 }
@@ -488,7 +425,6 @@ HANDLE WINAPI create_thread(SECURITY_ATTRIBUTES* attributes, SIZE_T stack, LPTHR
 // is the mask the thread is taken to have); otherwise the host's call.
 DWORD_PTR WINAPI set_thread_affinity_mask(HANDLE thread, DWORD_PTR mask) {
     static std::once_flag said_once;
-    if (vicious_hle_record_on()) vicious_hle_record_title_affinity(thread);
     if (const auto bound = bound_to()) {
         std::call_once(said_once, [&] {
             debug("thread placement: a title image places a thread with SetThreadAffinityMask; not passed on asked=" +
@@ -502,7 +438,6 @@ DWORD_PTR WINAPI set_thread_affinity_mask(HANDLE thread, DWORD_PTR mask) {
 // The title's placement of a thread: not passed on, or translated from the
 // console's processors to the host's, by the mode.
 BOOL WINAPI set_thread_group_affinity(HANDLE thread, const GROUP_AFFINITY* affinity, GROUP_AFFINITY* previous) {
-    if (vicious_hle_record_on()) vicious_hle_record_title_affinity(thread);
     if (!affinity) return SetThreadGroupAffinity(thread, affinity, previous);
     GROUP_AFFINITY asked;
     std::memcpy(&asked, affinity, sizeof asked);
@@ -523,41 +458,114 @@ BOOL WINAPI set_thread_group_affinity(HANDLE thread, const GROUP_AFFINITY* affin
     return GetThreadGroupAffinity(thread, previous);
 }
 
-// A title image's priority for a thread: the host's call as it is, unless
-// VICIOUS_RECORD_SIDE counts it by class (and may hold the render and
-// recording threads at their mapped level).
-BOOL WINAPI set_thread_priority(HANDLE thread, int priority) {
-    if (!vicious_hle_record_on()) return SetThreadPriority(thread, priority);
-    return vicious_hle_record_title_priority(thread, priority);
+// The title's rank for a thread (rank_given).
+BOOL WINAPI set_thread_priority(HANDLE thread, int asked) {
+    const bool held = asked > THREAD_PRIORITY_ABOVE_NORMAL && jobs_held();
+    const int rank = rank_given(asked, held && job_worker(thread), held);
+    // (The first few of each said.)
+    static std::atomic<uint32_t> raised{0}, lowered{0};
+    if (rank > asked && raised.fetch_add(1, std::memory_order_relaxed) < 8)
+        info("thread placement: a title thread asked for the rank " +
+             std::string(asked == THREAD_PRIORITY_IDLE ? "idle" : "lowest") +
+             "; it gets below normal thread=" + std::to_string(GetThreadId(thread)));
+    if (rank < asked && lowered.fetch_add(1, std::memory_order_relaxed) < 8)
+        info("thread placement: a job worker of the title asked for the rank " +
+             std::string(asked == THREAD_PRIORITY_HIGHEST ? "highest" : "time critical") +
+             "; it gets above normal thread=" + std::to_string(GetThreadId(thread)));
+    return SetThreadPriority(thread, rank);
 }
 
-BOOL WINAPI set_process_priority_boost(HANDLE process, BOOL disable) {
-    const Boost m = boost_mode();
-    if (m == Boost::Off && !vicious_hle_record_boost_cycle()) return SetProcessPriorityBoost(process, disable);
-    g_boost_calls[0].fetch_add(1, std::memory_order_relaxed);
-    if (disable) g_boost_calls[1].fetch_add(1, std::memory_order_relaxed);
-    g_boost_asked.store(disable ? 2 : 1, std::memory_order_relaxed);
-    const DWORD pid = GetProcessId(process);
-    const bool own = pid != 0 && pid == GetCurrentProcessId();
-    const bool arm = vicious_hle_record_boost_arm_now() != 0;
-    const std::string fields = " disable=" + std::to_string(disable) + " own_process=" + (own ? "true" : "false");
-    if (disable && (m == Boost::Keep || arm)) {
-        g_boost_calls[2].fetch_add(1, std::memory_order_relaxed);
-        if (arm) vicious_hle_record_boost_call_held();
-        info(std::string("priority boost (VICIOUS_PRIORITY_BOOST=") + boost_text() +
-             (arm ? ", the record-side cycle's boost arm" : "") +
-             "): the title's SetProcessPriorityBoost asks the wake boost off; answered done, not passed on" + fields +
-             " calls=" + std::to_string(g_boost_calls[0].load()) + " boost_now=" + as_quoted(boost_now_text()));
-        return 1;
+const char* rank_name(int rank) {
+    switch (rank) {
+        case THREAD_PRIORITY_IDLE: return "idle";
+        case THREAD_PRIORITY_LOWEST: return "lowest";
+        case THREAD_PRIORITY_BELOW_NORMAL: return "below normal";
+        case THREAD_PRIORITY_NORMAL: return "normal";
+        case THREAD_PRIORITY_ABOVE_NORMAL: return "above normal";
+        case THREAD_PRIORITY_HIGHEST: return "highest";
+        default: return rank > THREAD_PRIORITY_HIGHEST ? "time critical" : "unknown";
     }
-    const BOOL done = SetProcessPriorityBoost(process, disable);
-    info(std::string("priority boost (VICIOUS_PRIORITY_BOOST=") + boost_text() +
-         "): the title's SetProcessPriorityBoost, passed on as asked" + fields + " done=" + std::to_string(done) +
-         " calls=" + std::to_string(g_boost_calls[0].load()) + " boost_now=" + as_quoted(boost_now_text()));
-    return done;
+}
+
+// The title's threads of a kind as the system has them now.
+struct Seen {
+    size_t threads = 0;
+    // With over a tenth of a second of processor time.
+    size_t worked = 0;
+    double least_s = 0, most_s = 0;
+    int highest = THREAD_PRIORITY_IDLE;
+};
+
+Seen seen(int32_t kind) {
+    Seen out;
+    for (size_t i = 0; i < std::min(g_title_thread_count.load(std::memory_order_acquire), kTitleThreads); i++) {
+        const DWORD id = g_title_threads[i].load(std::memory_order_acquire);
+        if (id == 0 || g_title_kinds[i].load(std::memory_order_relaxed) != kind) continue;
+        const HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, id);
+        if (!thread) continue;
+        FILETIME made, ended, kernel, user;
+        DWORD code = 0;
+        const int rank = GetThreadPriority(thread);
+        if (GetExitCodeThread(thread, &code) && code == STILL_ACTIVE && rank != THREAD_PRIORITY_ERROR_RETURN &&
+            GetThreadTimes(thread, &made, &ended, &kernel, &user)) {
+            const auto ticks = [](const FILETIME& t) { return uint64_t(t.dwHighDateTime) << 32 | t.dwLowDateTime; };
+            const double s = double(ticks(kernel) + ticks(user)) / 1e7;
+            out.least_s = out.threads == 0 ? s : std::min(out.least_s, s);
+            out.most_s = std::max(out.most_s, s);
+            out.highest = std::max(out.highest, rank);
+            out.threads++;
+            if (s > 0.1) out.worked++;
+        }
+        CloseHandle(thread);
+    }
+    return out;
+}
+
+// In play, twice: the processor, and whether the title's recording threads and
+// job workers are what the choices for it (jobs_held, app\subrender.cpp) made
+// them. Looked at once a minute until then.
+void CALLBACK seen_in_play(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER timer) {
+    constexpr double kInPlay = 5;  // seconds of work of a recording thread
+    constexpr uint32_t kAgain = 5;
+    static std::atomic<uint32_t> minutes{0};
+    const Seen recorders = seen(VICIOUS_HLE_THREAD_RECORDER);
+    if (recorders.most_s < kInPlay) return;
+    const uint32_t minute = minutes.fetch_add(1, std::memory_order_relaxed);
+    if (minute != 0 && minute != kAgain) return;
+    if (minute == kAgain) SetThreadpoolTimer(timer, nullptr, 0, 0);
+    const Seen jobs = seen(VICIOUS_HLE_THREAD_JOBS);
+    const bool above = jobs.highest > THREAD_PRIORITY_ABOVE_NORMAL;
+    info(std::format("thread check in play: {}, {} threads; recording threads: {}, {} of them at work, {:.0f} to {:.0f} s "
+                     "of processor time each; job workers: {}, the highest rank among them {} ({})",
+                     processor_name(), GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), recorders.threads, recorders.worked,
+                     recorders.least_s, recorders.most_s, jobs.threads, rank_name(jobs.highest),
+                     !jobs_held() ? "not held on this processor"
+                     : above      ? "HELD AT ABOVE NORMAL, BUT IT DID NOT TAKE"
+                                  : "held at above normal, and it took"));
+}
+
+// The title turns the host's wake boost off for the whole process at its start
+// (0x1421b5cf7), and the layer's threads would lose it too: a call asking it
+// off is answered done and not passed on.
+BOOL WINAPI set_process_priority_boost(HANDLE process, BOOL disable) {
+    return disable ? 1 : SetProcessPriorityBoost(process, disable);
 }
 
 }  // namespace
+
+std::string processor_name() {
+    int r[4];
+    __cpuid(r, int(0x80000000));
+    if (uint32_t(r[0]) < 0x80000004) return {};
+    char text[49] = {};
+    for (int i = 0; i < 3; i++) {
+        __cpuid(r, int(0x80000002) + i);
+        std::memcpy(text + 16 * i, r, 16);
+    }
+    std::string_view name(text);
+    name.remove_prefix(std::min(name.find_first_not_of(' '), name.size()));
+    return std::string(name);
+}
 
 std::string listed(uint64_t mask) {
     std::string out;
@@ -593,42 +601,28 @@ bool bind_mask(HANDLE thread, Side side, size_t mask) {
 }
 
 void console_float_mode() {
-    if (!flush_denormals()) return;
     _mm_setcsr(_mm_getcsr() | kFtzDaz);
 }
 
 void title_thread() {
     console_float_mode();
-    if (vicious_hle_record_on()) {
-        // (The first is the title's main thread.)
-        vicious_hle_record_register(GetCurrentThread(), vicious_hle_record_title_thread_class(), 0, 0);
-    }
     bind(GetCurrentThread(), Side::Title);
 }
 
 void start() {
+    xmem_keep_room();
     if (bound_to()) {
         vicious_gpu_hostdev_on_frame_thread(frame_thread);
         if (vicious_hle_diagnostics()) vicious_gpu_hostdev_on_report(report);
-    } else if (vicious_hle_record_on()) {
-        // (Sorted and counted; nothing is bound.)
-        vicious_gpu_hostdev_on_frame_thread(frame_thread);
     }
-    vicious_hle_record_start();
-    boost_start();
-}
-
-BulkMode bulk_mode() {
-    static const BulkMode m = [] {
-        const auto v = env_trimmed("VICIOUS_BULK_CORES");
-        if (!v || v->empty() || *v == "0") return BulkMode::Off;
-        if (*v == "report") return BulkMode::Report;
-        if (*v == "1") return BulkMode::On;
-        if (*v == "after_warm") return BulkMode::AfterWarm;
-        warn("bulk cores: VICIOUS_BULK_CORES=" + *v + " is none of report, 1 and after_warm; off");
-        return BulkMode::Off;
-    }();
-    return m;
+    jobs_held();
+    if (const PTP_TIMER timer = CreateThreadpoolTimer(seen_in_play, nullptr, nullptr)) {
+        constexpr DWORD kMinute = 60'000;
+        ULARGE_INTEGER due;
+        due.QuadPart = uint64_t(-int64_t(kMinute) * 10'000);
+        FILETIME first{due.LowPart, due.HighPart};
+        SetThreadpoolTimer(timer, &first, kMinute, 1'000);
+    }
 }
 
 std::optional<size_t> slow_cores() {
@@ -652,30 +646,23 @@ std::optional<size_t> slow_cores() {
 }
 
 void bulk_pool(std::string_view pool, size_t threads) {
-    const BulkMode m = bulk_mode();
-    if (m == BulkMode::Off) return;
-    const std::string fields =
-        " pool=" + as_quoted(pool) + " threads=" + std::to_string(threads) + " mode=" + bulk_text(m);
+    const std::string fields = " pool=" + as_quoted(pool) + " threads=" + std::to_string(threads);
     if (const auto mask = slow_cores())
-        info(std::string("bulk cores (VICIOUS_BULK_CORES): this pool's workers ") +
-             (m == BulkMode::Report ? "would be bound (report: nothing bound)" : "are bound") + " to the slow cores" +
-             fields + " mask=" + hex(*mask) + " processors=" + as_quoted(listed(*mask)));
+        info("bulk cores: this pool's workers are bound to the slow cores after the start" + fields + " mask=" +
+             hex(*mask) + " processors=" + as_quoted(listed(*mask)));
     else
-        info("bulk cores (VICIOUS_BULK_CORES): the host has no slow cores apart from its fast ones (not hybrid); "
-             "nothing is bound" +
-             fields);
+        info("bulk cores: the host has no slow cores apart from its fast ones (not hybrid); nothing is bound" + fields);
 }
 
 void bulk_thread(std::string_view pool) {
     thread_local bool done = false;
     if (done) return;
-    const BulkMode m = bulk_mode();
     const auto mask = slow_cores();
-    if (!mask || !(m == BulkMode::On || m == BulkMode::AfterWarm)) {
+    if (!mask) {
         done = true;
         return;
     }
-    if (m == BulkMode::AfterWarm && !warm_over()) return;
+    if (!warm_over()) return;
     done = true;
     static std::atomic<uint64_t> bound{0}, refused{0};
     const DWORD_PTR before = SetThreadAffinityMask(GetCurrentThread(), *mask);
@@ -696,26 +683,6 @@ void bulk_thread(std::string_view pool) {
          " bulk_threads_bound_so_far=" + std::to_string(n));
 }
 
-bool boost_disabled_as_passed() {
-    return g_boost_asked.load(std::memory_order_relaxed) == 2 && boost_mode() != Boost::Keep;
-}
-
-std::optional<bool> boost_now() {
-    BOOL disabled = 0;
-    if (!GetProcessPriorityBoost(GetCurrentProcess(), &disabled)) return std::nullopt;
-    return disabled != 0;
-}
-
-const char* boost_now_text() {
-    const auto b = boost_now();
-    if (!b) return "not told";
-    return *b ? "off" : "on";
-}
-
-bool set_boost(int disable) {
-    return SetProcessPriorityBoost(GetCurrentProcess(), disable) != 0 && boost_now() == std::optional<bool>(disable != 0);
-}
-
 const Module& module() {
     static const Module m{
         "placement",
@@ -723,8 +690,8 @@ const Module& module() {
         {
             exported("SetThreadGroupAffinity", set_thread_group_affinity),
             exported("SetThreadAffinityMask", set_thread_affinity_mask),
-            exported("CreateThread", create_thread),
             exported("SetThreadPriority", set_thread_priority),
+            exported("CreateThread", create_thread),
             exported("SetProcessPriorityBoost", set_process_priority_boost),
         },
     };
@@ -762,15 +729,6 @@ int32_t vicious_hle_placement_bound_to(size_t* mask) {
     *mask = *m;
     return 1;
 }
-int32_t vicious_hle_placement_bind_mask(void* thread, uint32_t side, size_t mask) {
-    return placement::bind_mask(thread, placement::Side(side), mask) ? 1 : 0;
-}
-int32_t vicious_hle_placement_boost_disabled_as_passed(void) { return placement::boost_disabled_as_passed() ? 1 : 0; }
-int32_t vicious_hle_placement_set_boost(int32_t disable) { return placement::set_boost(disable) ? 1 : 0; }
-int32_t vicious_hle_placement_boost_kept(void) {
-    return vicious::hle::placement::boost_mode() == vicious::hle::placement::Boost::Keep ? 1 : 0;
-}
-const char* vicious_hle_placement_boost_now_text(void) { return placement::boost_now_text(); }
 size_t vicious_hle_placement_listed(uint64_t mask, char* out, size_t room) {
     const std::string s = placement::listed(mask);
     if (out && room >= s.size()) std::memcpy(out, s.data(), s.size());

@@ -44,19 +44,50 @@ Site sites[kMost];
 std::atomic<size_t> taken{0};
 std::mutex taking;
 
-// Returns met with no call entered on their thread (must be 0; the process ends).
+// Returns met with no call entered at their place (must be 0; the process ends).
 std::atomic<uint64_t> unpaired{0};
 // Routines that threw, caught (the hook guard's line: must be 0).
 std::atomic<uint64_t> routine_panics{0};
 
 struct Call {
+    uintptr_t slot;
     size_t site;
     uintptr_t back;
     uintptr_t first;
 };
 
-// The calls under way on this thread.
-thread_local std::vector<Call> under_way;
+// The calls under way, by the place on the stack their return address was
+// taken from. The title's jobs run on fibers: a call can return on another
+// thread than the one it was made on, with calls of other jobs made on either
+// thread in between. Its place on its own stack is no other call's until it
+// returns.
+struct alignas(64) Shard {
+    SRWLOCK lock = SRWLOCK_INIT;
+    std::vector<Call> calls;
+};
+constexpr unsigned kShardBits = 5;
+Shard under_way[size_t(1) << kShardBits];
+
+Shard& shard_of(uintptr_t slot) {
+    return under_way[size_t((uint64_t(slot) >> 3) * 0x9e3779b97f4a7c15ull >> (64 - kShardBits))];
+}
+
+// The call whose return address was at `slot`, taken out; false: none.
+bool take_call(uintptr_t slot, Call& call) {
+    Shard& s = shard_of(slot);
+    AcquireSRWLockExclusive(&s.lock);
+    bool found = false;
+    for (size_t i = s.calls.size(); i-- > 0;)
+        if (s.calls[i].slot == slot) {
+            call = s.calls[i];
+            s.calls[i] = s.calls.back();
+            s.calls.pop_back();
+            found = true;
+            break;
+        }
+    ReleaseSRWLockExclusive(&s.lock);
+    return found;
+}
 
 // A routine threw: counted, and named the first 16 times.
 __declspec(noinline) void routine_panicked(size_t site, const char* what) noexcept {
@@ -74,24 +105,28 @@ __declspec(noinline) void routine_panicked(size_t site, const char* what) noexce
 
 }  // namespace
 
-extern "C" uintptr_t vicious_loader_after_enter(size_t site, uintptr_t back, uintptr_t first) {
-    under_way.push_back({site, back, first});
+// `slot`: where the title's return address stands.
+extern "C" uintptr_t vicious_loader_after_enter(size_t site, const uintptr_t* slot, uintptr_t first) {
+    Shard& s = shard_of(uintptr_t(slot));
+    AcquireSRWLockExclusive(&s.lock);
+    s.calls.push_back({uintptr_t(slot), site, *slot, first});
+    ReleaseSRWLockExclusive(&s.lock);
     return sites[site].callee.load(std::memory_order_acquire);
 }
 
-extern "C" uintptr_t vicious_loader_after_leave() {
-    if (under_way.empty()) {
+// `slot`: where it stood when the function returned.
+extern "C" uintptr_t vicious_loader_after_leave(uintptr_t slot) {
+    Call call{};
+    if (!take_call(slot, call)) {
         // No return address to go back to: nothing can go on. Said, then ended.
         unpaired.fetch_add(1, std::memory_order_relaxed);
         const std::string text =
-            "vicious: after-call stub reached with no call entered on this thread (vicious-loader after); ending the "
+            "vicious: after-call stub reached with no call entered at its place (vicious-loader after); ending the "
             "process";
         std::fprintf(stderr, "%s\n", text.c_str());
         vicious::loader::log(vicious::loader::Level::Error, "after", text);
         std::abort();
     }
-    const Call call = under_way.back();
-    under_way.pop_back();
     const Site& s = sites[call.site];
     // Our routine only: the title's function has returned already. What it
     // throws is caught and named; the title goes on as if no routine ran.
@@ -113,21 +148,9 @@ extern "C" uint64_t vicious_loader_after_routine_panics(void) {
     return routine_panics.load(std::memory_order_relaxed);
 }
 
-namespace {
-
-int32_t take_site(uintptr_t target, const uint8_t old[5], uintptr_t after, uintptr_t cookie, uintptr_t* stub);
-
-}  // namespace
-
 extern "C" int32_t vicious_loader_after_stub_c(uintptr_t target, const uint8_t old[5],
                                                void (*after)(uintptr_t first, uintptr_t cookie), uintptr_t cookie,
                                                uintptr_t* stub) {
-    return take_site(target, old, reinterpret_cast<uintptr_t>(after), cookie, stub);
-}
-
-namespace {
-
-int32_t take_site(uintptr_t target, const uint8_t old[5], uintptr_t after, uintptr_t cookie, uintptr_t* stub) {
     constexpr size_t kStub = 24;
     int32_t rel;
     std::memcpy(&rel, old + 1, 4);
@@ -139,7 +162,7 @@ int32_t take_site(uintptr_t target, const uint8_t old[5], uintptr_t after, uintp
         if (site >= kMost) return 1;
         Site& s = sites[site];
         s.callee.store(callee, std::memory_order_release);
-        s.after.store(after, std::memory_order_release);
+        s.after.store(reinterpret_cast<uintptr_t>(after), std::memory_order_release);
         s.cookie.store(cookie, std::memory_order_release);
         // Published before the call is changed, with release order.
         taken.store(site + 1, std::memory_order_release);
@@ -165,5 +188,3 @@ int32_t take_site(uintptr_t target, const uint8_t old[5], uintptr_t after, uintp
     *stub = reinterpret_cast<uintptr_t>(page);
     return 0;
 }
-
-}  // namespace

@@ -85,8 +85,14 @@ inline void barriers_record_textures(ID3D12GraphicsCommandList* list, const std:
 // The title's wait for earlier work as barriers_sync_wait records it, into
 // `list`, a list of ours; false if the list has no ID3D12GraphicsCommandList7.
 bool barriers_sync_on(ID3D12GraphicsCommandList* list);
+// The barrier calls this thread recorded, in numbers no other thread has.
+inline thread_local uint64_t barriers_recorded = uint64_t(GetCurrentThreadId()) << 32;
 
 #ifdef VICIOUS_DIAGNOSTICS
+// The pipeline this thread is binding, for barriers_used.
+inline thread_local const std::string* barriers_program = nullptr;
+// Whether it leaves the depth target's bytes as they are.
+inline thread_local bool barriers_keeps_depth = false;
 // The two barriers around a copy out of the first subresource of title
 // texture `texture` where a command of the title's in the list just used it
 // with legacy state `last`; none where the layout holds the copy's read.
@@ -119,7 +125,7 @@ struct Marks {
     std::unordered_map<size_t, std::optional<uint32_t>> stated;
     // The uses in this list of textures no barrier of the list had named:
     // its texture, the host state the use needs and the use's place.
-    std::vector<std::tuple<size_t, uint32_t, Site>> pending;
+    std::vector<std::tuple<size_t, uint32_t, Site, std::string>> pending;
 };
 
 void barriers_used(const HostList& list, size_t resource, uint32_t wanted, Site at);
@@ -143,7 +149,7 @@ constexpr size_t CALLS = 0, BUFFER_ENTRIES = 1, TEXTURE_ENTRIES = 2, PASSED = 3,
                  SITE_SYNC = 20, BETWEEN_DRAWS = 21, SYNC_418 = 22, SYNC_420 = 23, SITE_CLAMP_AFTER = 24,
                  UNORDERED_INDIRECT = 25, UNORDERED_OTHER = 26, ANY_ACCESS = 27, TEXTURES_PASSED = 28,
                  TEXTURES_REFUSED = 29, BRACKETS = 30, TWINS_IN = 31, TWINS_OUT = 32, TWINS_NOT = 33,
-                 NARROW_READS = 34, NARROW_MERGED = 35, COUNTERS = 36;
+                 NARROW_READS = 34, NARROW_MERGED = 35, STAGES_WIDENED = 36, TEXTURES_JOINED = 37, COUNTERS = 38;
 void add(size_t c, uint64_t n);
 }  // namespace barrier_stats
 #endif

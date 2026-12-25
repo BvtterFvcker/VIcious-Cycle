@@ -235,6 +235,18 @@ Title from_manifest(std::string_view text) {
     return t;
 }
 
+Title or_known(Title t, std::wstring_view exe_file) {
+    constexpr std::wstring_view known = L"game_scarlett_master.exe";
+    if (t.id != 0 || exe_file.size() != known.size() ||
+        CompareStringOrdinal(exe_file.data(), int(exe_file.size()), known.data(), int(known.size()), TRUE) != CSTR_EQUAL)
+        return t;
+    t.id = 0x7952987A;
+    if (t.store_id.empty()) t.store_id = "9NL3WWNZLZZN";
+    if (t.storage_bytes == 0) t.storage_bytes = uint64_t(2048) << 20;
+    log(Level::Warn, "runtime", "the title's description (MicrosoftGame.config) is missing or has no id: the known build's id is used");
+    return t;
+}
+
 }  // namespace vicious::hle
 
 using namespace vicious::hle;
@@ -285,13 +297,17 @@ void vicious_hle_title_from_manifest(const char* text, size_t len, void (*each)(
 // with short waits (the title's audio mixer sleeps about 4 ms per 5.3 ms
 // block) and cannot tune the timer on the console; a desktop process waits
 // in 15.6 ms ticks unless it asks for finer ones, and Windows 11 drops that
-// request while the window is hidden unless the process opts out.
+// request while the window is hidden unless the process opts out. The same
+// for the clock: Windows may run a program whose window is not in front in
+// its power saving mode, unless the process says it wants the full speed.
 void vicious_hle_use_console_timers(void) {
     PROCESS_POWER_THROTTLING_STATE keep{};
     keep.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
-    keep.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    keep.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION | PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
     keep.StateMask = 0;
-    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &keep, sizeof keep);
+    const bool kept = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &keep, sizeof keep) != 0;
+    log(kept ? Level::Info : Level::Warn, "runtime",
+        std::string("the process runs at full speed with another window in front on=") + (kept ? "true" : "false"));
     timeBeginPeriod(1);
 }
 

@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "bridge/loader.h"
+#include "loader/crash.h"
 #include "loader/images.h"
 #include "loader/log.h"
 
@@ -155,8 +156,9 @@ void __cdecl detach_all() {
 // The TLS directory the linker emits for our image (the CRT's symbol).
 extern "C" const IMAGE_TLS_DIRECTORY64 _tls_used;
 
-// Our own image's static TLS block on this thread (our thread_local state
-// lives there), as copied before title code ran.
+// Our own thread_local state on this thread, as copied before title code
+// ran: our image's static TLS block from the end of the title's room on
+// (tls_home.cpp).
 struct OwnTls {
     uint8_t* block;
     std::vector<uint8_t> saved;
@@ -166,8 +168,10 @@ struct OwnTls {
         // Windows set up its block on this thread before calling TLS
         // callbacks.
         uint8_t* const* array = reinterpret_cast<uint8_t* const*>(__readgsqword(0x58));
-        uint8_t* block = array[*reinterpret_cast<const uint32_t*>(_tls_used.AddressOfIndex)];
-        const size_t len = size_t(_tls_used.EndAddressOfRawData - _tls_used.StartAddressOfRawData) + _tls_used.SizeOfZeroFill;
+        const size_t room = vicious_loader_tls_room();
+        uint8_t* block = array[*reinterpret_cast<const uint32_t*>(_tls_used.AddressOfIndex)] + room;
+        const size_t len =
+            size_t(_tls_used.EndAddressOfRawData - _tls_used.StartAddressOfRawData) + _tls_used.SizeOfZeroFill - room;
         return {block, std::vector<uint8_t>(block, block + len)};
     }
 
@@ -177,6 +181,10 @@ struct OwnTls {
 void NTAPI on_thread(PVOID, DWORD reason, PVOID) {
     if (reason != kThreadAttach && reason != kThreadDetach) return;
     if (exiting.load(std::memory_order_seq_cst)) return;  // our exit watchdog, or threads ending with the process
+    if (reason == kThreadAttach) {
+        vicious_loader_tls_home_thread();
+        keep_crash_stack();
+    }
     // A snapshot: title code may map and attach another DLL from here.
     std::vector<std::pair<std::shared_ptr<const ImageInfo>, bool>> notices;
     {

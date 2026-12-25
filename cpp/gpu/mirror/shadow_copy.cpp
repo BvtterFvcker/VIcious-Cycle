@@ -5,7 +5,9 @@
 
 #include "bridge/simd.h"
 
+#include <algorithm>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 
 namespace vicious::gpu::mirror {
@@ -43,19 +45,8 @@ constexpr uint64_t FED_LINE = uint64_t(1) << 16;
 // heap's first lines included.
 constexpr uint64_t FED_LEAD_LINES = 2;
 
-// The fed heap's bytes ahead of its copy's buffer: two lines, or none with
-// VICIOUS_FED_LEAD_LINES=0.
-uint64_t fed_lead() {
-    static const uint64_t lead = [] {
-        const bool v = env("VICIOUS_FED_LEAD_LINES") != "0";
-        logf(Level::Info, TARGET,
-             "fed graphics heap: two 64 KiB lines ahead of its copy, so typed views in its first lines are not "
-             "null (VICIOUS_FED_LEAD_LINES) on={}",
-             v);
-        return v ? FED_LEAD_LINES * FED_LINE : 0;
-    }();
-    return lead;
-}
+// The fed heap's bytes ahead of its copy's buffer.
+constexpr uint64_t FED_LEAD = FED_LEAD_LINES * FED_LINE;
 
 // Where in a fed copy's host heap a buffer begins for the copy's byte
 // `offset` to lie a whole number of `element`s into it: the heap byte the
@@ -79,11 +70,6 @@ std::optional<std::pair<uint64_t, uint64_t>> fed_grid_line(uint64_t offset, uint
 uint64_t micros_since(std::chrono::steady_clock::time_point from) {
     return uint64_t(
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from).count());
-}
-
-uint64_t nanos_since(std::chrono::steady_clock::time_point from) {
-    return uint64_t(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
 }
 
 // ---- the counters (shadow.h names them; their slots)
@@ -238,22 +224,15 @@ size_t common_prefix(const uint8_t* a, const uint8_t* b, size_t n) {
     return got;
 }
 
-// Fixed-size chunks compared with memcmp (two vector comparisons on x64);
-// only the last unequal chunk is searched byte by byte.
-constexpr size_t DIFF_CHUNK = 32;
-
-// Thread-local scratch reused across refreshes (extra 12): no allocation per
-// refresh once grown. VICIOUS_FLAT_NOTES=0 gives each use its own memory, as
-// before.
-bool flat_notes() {
-    static const bool on = env("VICIOUS_FLAT_NOTES") != "0";
-    return on;
-}
-
-template <typename V>
-void scratch_done(V& v) {
-    v.clear();
-    if (!flat_notes()) v.shrink_to_fit();
+size_t common_suffix(const uint8_t* a, const uint8_t* b, size_t n) {
+    const ByteKinds& k = byte_kinds();
+    size_t got = vicious_simd_common_suffix(a, b, n, k.kind);
+    if (k.verify && k.kind != 0) {
+        size_t want = vicious_simd_common_suffix(a, b, n, 0);
+        scan_differs("common_suffix", got != want);
+        return want;
+    }
+    return got;
 }
 
 }  // namespace
@@ -291,17 +270,9 @@ std::optional<size_t> shadow_first_difference(const uint8_t* a, const uint8_t* b
 }
 
 std::optional<size_t> shadow_last_difference(const uint8_t* a, const uint8_t* b, size_t n) {
-    size_t tail = n % DIFF_CHUNK;
-    for (size_t i = n; i > n - tail; i--)
-        if (a[i - 1] != b[i - 1]) return i - 1;
-    size_t chunks = n / DIFF_CHUNK;
-    for (size_t c = chunks; c > 0; c--) {
-        size_t at = (c - 1) * DIFF_CHUNK;
-        if (std::memcmp(a + at, b + at, DIFF_CHUNK) == 0) continue;
-        for (size_t i = at + DIFF_CHUNK; i > at; i--)
-            if (a[i - 1] != b[i - 1]) return i - 1;
-    }
-    return std::nullopt;
+    size_t same = common_suffix(a, b, n);
+    if (same >= n) return std::nullopt;
+    return n - same - 1;
 }
 
 void shadow_changed_runs(const uint8_t* now, const uint8_t* was, size_t n, std::vector<Range>& out) {
@@ -332,10 +303,6 @@ void shadow_changed_runs(const uint8_t* now, const uint8_t* was, size_t n, std::
     size_t count = vicious_simd_changed_runs(now, was, n, k.kind, pairs.data());
     out.reserve(count);
     for (size_t i = 0; i < count; i++) out.emplace_back(pairs[2 * i], pairs[2 * i + 1]);
-    if (!flat_notes()) {
-        pairs.clear();
-        pairs.shrink_to_fit();
-    }
 }
 
 void shadow_race(size_t kind, const std::function<std::string()>& what) {
@@ -347,7 +314,6 @@ void shadow_race(size_t kind, const std::function<std::string()>& what) {
 
 void shadow_mapped_read(size_t caller, size_t bytes) {
     shadow_mapped_read_[caller].fetch_add(bytes, RELAXED);
-    busacct_mapped_read(bytes);  // VICIOUS_BUS_ACCOUNT
 }
 
 std::vector<Range> shadow_joined(std::vector<Range> ranges) {
@@ -407,7 +373,7 @@ void merge_piece(const uint8_t* now, const uint8_t* was, uint8_t* title, size_t 
             runs.emplace_back(at + a, m);
         }
     }
-    scratch_done(changed);
+    changed.clear();
 }
 
 // Stores the runs of a merge into title memory: runs are (offset, bytes) in
@@ -426,16 +392,15 @@ void merge_piece(const uint8_t* now, const uint8_t* was, uint8_t* title, size_t 
 // anywhere waits for. A stretch of values the card changed in some bytes and
 // not others (floats whose high byte stays) is a run every few bytes. The
 // bytes stored.
-size_t store_runs(size_t start, const uint8_t* bytes, std::span<const Range> runs) {
+// Those that could not be written: write_mapped's `left`.
+size_t store_runs(size_t start, const uint8_t* bytes, std::span<const Range> runs, std::vector<Range>* left = nullptr) {
     if (runs.empty()) return 0;
     size_t first = runs.front().first;
     size_t last = runs.back().first, n = runs.back().second;
     size_t cover = last + n - first;
-    // VICIOUS_TITLE_WRITES: the cover (the runs lie inside it).
-    titlewatch_note(TitleSite::ShaderPutBack, start + first, cover);
     watch_our_write(start + first, cover, [&] {
         for (auto [a, m] : runs)
-            write_mapped(reinterpret_cast<uint8_t*>(start + a), bytes + a, m);
+            write_mapped(reinterpret_cast<uint8_t*>(start + a), bytes + a, m, left);
     });
     size_t stored = 0;
     for (auto [a, m] : runs) stored += m;
@@ -786,6 +751,7 @@ ID3D12Resource* card_for(uint64_t size, uint8_t& why) {
     // Only while the card has room by the layer's budget (cardmem's
     // may_place), and CARD_MOST at most.
     if (!vicious_gpu_cardmem_may_place(size)) {
+        vicious_gpu_cardmem_copy_refused(size);
         why = PLACE_WHY_LINE;
         return nullptr;
     }
@@ -824,6 +790,7 @@ ID3D12Resource* card_for(uint64_t size, uint8_t& why) {
 ID3D12Resource* window_mapped_for(uint64_t size, uint8_t& why, uint8_t*& data) {
     if (!vicious_gpu_host_present()) return nullptr;
     bool room = vicious_gpu_cardmem_may_place(size) != 0;
+    if (!room) vicious_gpu_cardmem_copy_refused(size);
     if (!room || shadow_mapped_[0].fetch_add(size, RELAXED) + size > WINDOW_MAPPED_MOST) {
         if (room) shadow_mapped_[0].fetch_sub(size, RELAXED);
         why = room ? PLACE_WHY_CAP : PLACE_WHY_LINE;
@@ -841,22 +808,15 @@ ID3D12Resource* window_mapped_for(uint64_t size, uint8_t& why, uint8_t*& data) {
     return made;
 }
 
-// mirrored's copy on a standing piece (VICIOUS_COPY_SLABS): the piece's
+// mirrored's copy on a standing piece: the piece's
 // buffer is of the copy's size on 64 KiB, as the host's shared buffer, zero
-// at hand-out, and in the PC's memory as today (or, with
-// VICIOUS_COPY_SLABS_MEM=card, in the card's memory the CPU maps: marked
-// mapped as a mapped window is).
+// at hand-out, and in the PC's memory.
 ShadowRef slab_copy(uint64_t start, uint64_t len, uint64_t size, std::unique_ptr<Slab> slab) {
     ID3D12Resource* buffer = slab->resource();
     buffer->AddRef();
     host_name(buffer, std::format("title buffer {:#x}+{:#x} (slab)", start, len));
     ShadowRef s(shadow_new(buffer, slab->data(), gpu_of(buffer), start, len), true);
-    if (slab->card()) {
-        s->mapped = true;
-    } else {
-        shadow_small_[0].fetch_add(1, RELAXED);
-        copyslab_alive(size, true);
-    }
+    shadow_small_[0].fetch_add(1, RELAXED);
     s->slab = std::move(slab);
     s->place.refused(0, size);
     return s;
@@ -868,9 +828,13 @@ ShadowRef slab_copy(uint64_t start, uint64_t len, uint64_t size, std::unique_ptr
 
 SnapBuf::SnapBuf(size_t n) : bytes(new uint8_t[n ? n : 1]), cap(n) {}
 
-void shadow_retain(Shadow* s) { s->refs.fetch_add(1, std::memory_order_relaxed); }
+void shadow_retain(Shadow* s) {
+    if (s->kept_for_run.load(std::memory_order_relaxed)) return;
+    s->refs.fetch_add(1, std::memory_order_relaxed);
+}
 
 bool shadow_try_retain(Shadow* s) {
+    if (s->kept_for_run.load(std::memory_order_relaxed)) return true;
     size_t r = s->refs.load(std::memory_order_relaxed);
     while (r != 0)
         if (s->refs.compare_exchange_weak(r, r + 1, std::memory_order_acquire, std::memory_order_relaxed)) return true;
@@ -878,6 +842,7 @@ bool shadow_try_retain(Shadow* s) {
 }
 
 void shadow_release(Shadow* s) {
+    if (s->kept_for_run.load(std::memory_order_relaxed)) return;
     if (s->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete s;
 }
 
@@ -902,7 +867,6 @@ Shadow::~Shadow() {
     if (in_carded) carded_remove(this);
     if (in_ahead.load(RELAXED)) bufahead_forget(this);
     if (readback) readbacks_copy_gone(*readback, this);
-    if (place.listed()) placeline_forget(this);
     // The buffer goes before the heap it is placed in (place_hold).
     if (in_place) {
         nativeplace_forget(this);
@@ -912,13 +876,10 @@ Shadow::~Shadow() {
     if (pieces) return;
     shadow_live_[0].fetch_sub(1, RELAXED);
     shadow_live_[1].fetch_sub(len, RELAXED);
-    // VICIOUS_COPY_SLABS: a slab in the card's memory is mapped but was not
-    // counted among the mapped windows' bytes; the piece goes back to the
-    // stock (after the running submissions, copyslab).
-    bool slab_card = slab && slab->card();
+    // The piece goes back to the stock (after the running submissions,
+    // copyslab).
     if (slab) copyslab_give_back(std::move(slab));
-    if (card_small) copyslab_card_gone(round64k(len));
-    if (mapped && !slab_card) shadow_mapped_[0].fetch_sub(len, RELAXED);
+    if (mapped) shadow_mapped_[0].fetch_sub(len, RELAXED);
     if (in_place) {
         // Not among the counted kinds (nativeplace counts them).
     } else if (uploaded) {
@@ -937,7 +898,6 @@ Shadow::~Shadow() {
         }
     } else if (!card && !window && !mapped && round64k(len) < CARD_LEAST) {
         shadow_small_[0].fetch_sub(1, RELAXED);
-        copyslab_alive(round64k(len), false);  // VICIOUS_COPY_SLABS
     }
     if (card) {
         shadow_card_bytes_[0].fetch_sub(card->size, RELAXED);
@@ -982,16 +942,11 @@ ShadowRef shadow_owned_copy(uint64_t start, uint64_t len, bool window) {
             static_cast<IUnknown*>(heap)->Release();
         }
     }
-    bool counting = copyslab_card_counting();
-    std::optional<uint64_t> card_made;
     std::unique_ptr<Slab> slab;
-    std::shared_ptr<void> owned_place;
-    if (buffer) {
-        if (counting) copyslab_card_not_served(false);
-    } else {
-        // VICIOUS_COPY_SLABS=verify|1: a standing card piece.
+    if (!buffer) {
+        // A standing card piece.
         if (!window) slab = copyslab_take_card(size);
-        // VICIOUS_OWNED_SLABS: placed in a heap shared by many, not a
+        // Placed in a heap shared by many (ownedslab), not a
         // committed buffer of its own (a kernel call of 1-3 ms); a small one
         // on 4 KiB pages where the device places buffers so (ownedslab_grain).
         std::optional<OwnedPlace> placed;
@@ -1023,13 +978,9 @@ ShadowRef shadow_owned_copy(uint64_t start, uint64_t len, bool window) {
         if (slab) {
             buffer = slab->resource();
             buffer->AddRef();
-        } else if (placed) {
-            owned_place = std::move(placed->place);
-        } else {
-            auto at = std::chrono::steady_clock::now();
+        } else if (!placed) {
             buffer = static_cast<ID3D12Resource*>(vicious_gpu_host_uav_buffer(POOL_COPIES, size));
             if (!buffer) return {};
-            if (counting) card_made = nanos_since(at);
         }
     }
     host_name(buffer, std::format("title memory {:#x}+{:#x}, the GPU's", start, len));
@@ -1038,17 +989,8 @@ ShadowRef shadow_owned_copy(uint64_t start, uint64_t len, bool window) {
     s->window = window;
     s->owned = true;
     s->slab = std::move(slab);
-    s->owned_place = std::move(owned_place);
     s->page_width = page_width;
     s->taken = !window && regions_in_taken(size_t(start), size_t(len));
-    if (card_made) {
-        if (window) {
-            copyslab_card_not_served(true);
-        } else {
-            CardKind kind = s->taken ? CardKind::Taken : CardKind::Owned;
-            s->card_small = copyslab_card_made(kind, size, *card_made);
-        }
-    }
     const uint64_t width = page_width ? page_width : size;
     shadow_owned_live_[0].fetch_add(1, RELAXED);
     shadow_owned_live_[1].fetch_add(width, RELAXED);
@@ -1080,7 +1022,7 @@ ShadowRef shadow_fed_copy(uint64_t start, uint64_t len, bool mapped) {
     if (!vicious_gpu_host_present()) return {};
     void* heap = nullptr;
     uint8_t* data = nullptr;
-    const uint64_t lead = fed_lead();
+    const uint64_t lead = FED_LEAD;
     auto* buffer = static_cast<ID3D12Resource*>(
         mapped ? vicious_gpu_host_mapped_buffer_in_heap(POOL_FED_HEAP, size, lead, &heap, &data)
                : vicious_gpu_host_uav_buffer_in_heap(POOL_FED_HEAP, size, lead, &heap));
@@ -1102,28 +1044,24 @@ ShadowRef shadow_fed_copy(uint64_t start, uint64_t len, bool mapped) {
 
 // The copy of a buffer object (bufobj): as shadow_owned_copy's, a buffer in
 // the card's memory of the object's size on 64 KiB, made zeroed (with
-// VICIOUS_SMALL_BUFFERS_PLACED a piece of a standing heap, not zeroed: the
+// a piece of a standing heap, not zeroed: the
 // whole object is uploaded into it before anything reads it), that no CPU
 // maps; counted apart from the copies of memory the GPU owns.
 ShadowRef shadow_uploaded_copy(const ObjectRef& object) {
     uint64_t start = object.start(), len = object.len();
     uint64_t size = round64k(len);
     if (!vicious_gpu_host_present()) return {};
-    // VICIOUS_COPY_SLABS=verify|1: a standing card piece, else committed.
+    // A standing card piece, else committed.
     std::unique_ptr<Slab> slab = copyslab_take_card(size);
     ID3D12Resource* buffer = nullptr;
-    std::optional<uint64_t> card_made;
     if (slab) {
         buffer = slab->resource();
         buffer->AddRef();
     } else {
-        bool counting = copyslab_card_counting();
-        auto at = std::chrono::steady_clock::now();
-        // A piece of a standing heap where one fits (VICIOUS_SMALL_BUFFERS_PLACED):
+        // A piece of a standing heap where one fits:
         // the whole object goes up before the first submission that reads it.
         buffer = static_cast<ID3D12Resource*>(vicious_gpu_host_uav_piece(POOL_COPIES, size));
         if (!buffer) return {};
-        if (counting) card_made = nanos_since(at);
     }
     host_name(buffer, std::format("buffer object {:#x}+{:#x}, uploaded", start, len));
     ShadowRef s(shadow_new(buffer, nullptr, gpu_of(buffer), start, len), true);
@@ -1131,7 +1069,6 @@ ShadowRef shadow_uploaded_copy(const ObjectRef& object) {
     s->owned = true;
     s->uploaded = object;
     s->slab = std::move(slab);
-    if (card_made) s->card_small = copyslab_card_made(CardKind::Uploaded, size, *card_made);
     shadow_uploaded_live_[0].fetch_add(1, RELAXED);
     shadow_uploaded_live_[1].fetch_add(size, RELAXED);
     return s;
@@ -1144,9 +1081,8 @@ ShadowRef shadow_uploaded_copy(const ObjectRef& object) {
 // PC's memory then the CPU's side (card_for).
 ShadowRef shadow_mirrored(uint64_t start, uint64_t len) {
     uint64_t size = round64k(len);
-    // VICIOUS_COPY_SLABS: under 1 MiB (never a copy on the card, card_for),
-    // counted, and with the slabs live a standing piece if one is in stock:
-    // no host call at all.
+    // Under 1 MiB (never a copy on the card, card_for) a standing piece if one
+    // is in stock: no host call at all.
     if (size < CARD_LEAST) {
         if (auto slab = copyslab_take(size)) return slab_copy(start, len, size, std::move(slab));
     }
@@ -1156,11 +1092,7 @@ ShadowRef shadow_mirrored(uint64_t start, uint64_t len) {
     if (!buffer) return {};
     host_name(buffer, std::format("title buffer {:#x}+{:#x}", start, len));
     uint8_t why = 0;
-    ID3D12Resource* on_card = nullptr;
-    {
-        ViewHoldSub t(ViewHold::Card);
-        on_card = card_for(size, why);
-    }
+    ID3D12Resource* on_card = card_for(size, why);
     std::unique_ptr<Card> card;
     ID3D12Resource* seen = buffer;
     if (on_card) {
@@ -1183,7 +1115,6 @@ ShadowRef shadow_mirrored(uint64_t start, uint64_t len) {
     // A small one in the PC's memory alone: counted alive until its drop.
     if (!card && size < CARD_LEAST) {
         shadow_small_[0].fetch_add(1, RELAXED);
-        copyslab_alive(size, true);  // VICIOUS_COPY_SLABS
     }
     s->card = std::move(card);
     s->place.refused(why, size);
@@ -1196,7 +1127,6 @@ ShadowRef shadow_window_copy(uint64_t start, uint64_t len) {
     ID3D12Resource* buffer = nullptr;
     bool is_mapped = false;
     {
-        ViewHoldSub t(ViewHold::Create);
         buffer = window_mapped_for(len, why, data);
         is_mapped = buffer != nullptr;
         if (!buffer) {
@@ -1371,17 +1301,6 @@ std::pair<uint64_t, uint64_t> shadow_pool_figures() {
     return {pool_.size(), bytes};
 }
 
-uint64_t shadow_pool_trim() {
-    std::vector<SnapBuf> taken;
-    {
-        std::lock_guard g(pool_lock_);
-        taken.swap(pool_);
-    }
-    uint64_t bytes = 0;
-    for (const SnapBuf& b : taken) bytes += b.cap;
-    return bytes;
-}
-
 // ---- the frame line's figures
 
 std::array<uint64_t, 10> shadow_card_stats() {
@@ -1498,12 +1417,9 @@ void Shadow::used_again() {
 // these, which D3D12 asks for of overlapping placed resources within one
 // submission: the host is taken to read a buffer's bytes where they lie.
 //
-// The heap has two lines ahead of the copy's buffer (fed_lead), so a view in
+// The heap has two lines ahead of the copy's buffer (FED_LEAD), so a view in
 // the copy's first lines has a line below it to start from too
-// (fed_grid_line). Without them (VICIOUS_FED_LEAD_LINES=0) a view in the
-// heap's first line (or its first two, where its bytes lie 8 past an element)
-// has no line below it to start from, and is left null: a 12-byte view 44,080
-// bytes in read nothing. Every other copy is a buffer of its own with no heap
+// (fed_grid_line). Every other copy is a buffer of its own with no heap
 // to place in: its views off its elements are left null.
 std::optional<std::tuple<ID3D12Resource*, uint64_t, uint64_t>> Shadow::on_element(uint64_t address,
                                                                                    uint64_t element) {
@@ -1660,8 +1576,8 @@ void Shadow::writing(size_t address, size_t n) {
     size_t base = size_t(data);
     for (auto [from, to] : parts)
         if (from < to) snaps_.emplace_back(base + from, at + from, to - from);
-    scratch_done(parts);
-    scratch_done(rest);
+    parts.clear();
+    rest.clear();
 }
 
 // After the submission ran: copies the bytes its shaders wrote back into
@@ -1712,8 +1628,8 @@ size_t Shadow::copy_back_with(size_t address, size_t n, std::vector<Range> found
             // Only the runs the GPU changed (merge_piece).
             written += store_runs(s + at + *first, title.data(), runs);
         }
-        scratch_done(title);
-        scratch_done(runs);
+        title.clear();
+        runs.clear();
         // Our write shows as a title write at the copy's next refresh, which
         // copies those pages once more (some dozens of MB a frame). Asking
         // about the whole range here, to note them current, cost more: 19-31
@@ -1791,9 +1707,19 @@ size_t Shadow::relay_merge(size_t at, size_t n, std::vector<uint8_t>& now, std::
     thread_local std::vector<Range> runs;
     runs.clear();
     merge_piece(now2, held2, title.data(), m, 0, runs);
-    std::memcpy(held2, now2, m);
-    size_t stored = store_runs(s + at2, title.data(), runs);
-    scratch_done(runs);
+    thread_local std::vector<Range> left;
+    left.clear();
+    size_t stored = store_runs(s + at2, title.data(), runs, &left);
+    runs.clear();
+    // The snapshot takes the card's bytes; what did not get into title memory
+    // keeps its old ones there, so that the next merge stores it again.
+    size_t from = 0;
+    for (auto [a, k] : left) {
+        const size_t to = a - (s + at2);
+        std::memcpy(held2 + from, now2 + from, to - from);
+        from = to + k;
+    }
+    std::memcpy(held2 + from, now2 + from, m - from);
     return stored;
 }
 
@@ -2021,13 +1947,15 @@ bool Shadow::merge_under_writes(size_t address, size_t n, size_t& runs_left) {
 
 size_t Shadow::update(size_t address, size_t n) {
     size_t bytes = update_body(address, n);
-    // VICIOUS_COPY_SLABS=verify: a sampled slab copy's first update compared
-    // with title memory.
+#ifdef VICIOUS_DIAGNOSTICS
+    // A sampled slab copy's first update compared with title memory.
     if (bytes > 0 && slab && copyslab_wants_compare(*slab)) slab_compare(address, n);
+#endif
     return bytes;
 }
 
-// VICIOUS_COPY_SLABS=verify: the copy's bytes of [address, address + len)
+#ifdef VICIOUS_DIAGNOSTICS
+// The copy's bytes of [address, address + len)
 // against two reads of title memory (a range shaders may be writing, or title
 // bytes changing between the reads, is not judged).
 void Shadow::slab_compare(size_t address, size_t n) {
@@ -2049,6 +1977,7 @@ void Shadow::slab_compare(size_t address, size_t n) {
     bool ok2 = read_title(reinterpret_cast<const uint8_t*>(from), again.data(), m);
     copyslab_compared(mine, ok1 ? first.data() : nullptr, ok2 ? again.data() : nullptr, any_busy);
 }
+#endif
 
 size_t Shadow::update_body(size_t address, size_t n) {
     VICIOUS_GPU_ZONE_FINE("mirror: bring a range up to date");
@@ -2079,7 +2008,7 @@ size_t Shadow::update_body(size_t address, size_t n) {
     if (finals_touches(from, to)) {
         auto gaps = shadow_outside(from, to, busy_ranges);
         if (auto bytes = update_final(gaps)) {
-            scratch_done(busy_ranges);
+            busy_ranges.clear();
             return *bytes;
         }
     }
@@ -2100,14 +2029,14 @@ size_t Shadow::update_body(size_t address, size_t n) {
         gaps_[0].fetch_add(1, RELAXED);
         gaps_[1].fetch_add(gaps.size(), RELAXED);
 #endif
-        scratch_done(busy_ranges);
+        busy_ranges.clear();
         // (update_free does not use gaps.)
         size_t bytes = 0;
         for (auto [a, b] : gaps) bytes += update_free(a, b);
-        scratch_done(gaps);
+        gaps.clear();
         return bytes;
     }
-    scratch_done(busy_ranges);
+    busy_ranges.clear();
     return update_free(from, to);
 }
 
@@ -2200,7 +2129,7 @@ size_t Shadow::update_pieces(std::span<const std::tuple<size_t, size_t, Range>> 
         // Not watched (or nothing asked): copied whole.
         for (auto [a, b] : group) bytes += update_free(a, b);
     }
-    scratch_done(written);
+    written.clear();
     return bytes;
 }
 
@@ -2274,7 +2203,7 @@ size_t Shadow::update_free(size_t from, size_t to) {
             askwhy_asked(from, to, us);
 #endif
             size_t got = copy_stale(from, to, *now, written);
-            scratch_done(written);
+            written.clear();
 #ifdef VICIOUS_DIAGNOSTICS
             copystat_add(CopyStat::Checked, to - from);
             copystat_add(CopyStat::Unchanged, (to - from) > got ? (to - from) - got : 0);
@@ -2332,20 +2261,6 @@ size_t Shadow::copy_stale(size_t from, size_t to, uint64_t now,
     // Cut to the range: next to it shaders may be writing the copy.
     if (run) bytes += copy(std::max(*run * PAGE, from), std::min((last + 1) * PAGE, to));
     return bytes;
-}
-
-// Hydrogen phase 8.7i: VICIOUS_CARD_WRITTEN_PAGES (on; =0 copies whole
-// pages as before): Card::written_pages.
-bool card_written_pages_on() {
-    static const bool on = [] {
-        const bool yes = env("VICIOUS_CARD_WRITTEN_PAGES") != "0";
-        logf(Level::Info, TARGET,
-             "host copy: pages of a card copy that shaders write get only the bytes the title changed at a refresh "
-             "(VICIOUS_CARD_WRITTEN_PAGES) on={}",
-             yes);
-        return yes;
-    }();
-    return on;
 }
 
 // Shaders are declared to write title memory [address, address + n): its
@@ -2415,7 +2330,7 @@ size_t Shadow::copy(size_t from, size_t to) {
     if (from >= to) return 0;
     // Hydrogen phase 8.7i: pages shaders write take only the bytes the title
     // changed; the others are copied whole.
-    if (card && card_any_written(from, to) && card_written_pages_on()) {
+    if (card && card_any_written(from, to)) {
         size_t bytes = 0;
         for (size_t lo = from; lo < to;) {
             const bool written = card_page_written(lo / PAGE);
@@ -2466,7 +2381,9 @@ std::tuple<size_t, size_t, size_t> Shadow::take_exact(std::span<const Range> ran
         // Final ranges there (finals): taken once per generation, then left
         // alone.
         auto once = [&](size_t a, size_t b) -> size_t {
+#ifdef VICIOUS_DIAGNOSTICS
             regions_why(a, b, RegionWhy::Final);
+#endif
             return copy(a, b);
         };
         std::vector<Range> plain;
@@ -2476,7 +2393,9 @@ std::tuple<size_t, size_t, size_t> Shadow::take_exact(std::span<const Range> ran
         else
             plain = {{lo, hi}};
         for (auto [a, b] : plain) {
+#ifdef VICIOUS_DIAGNOSTICS
             regions_why(a, b, RegionWhy::BySize);
+#endif
             copied_bytes += copy(a, b);
         }
     }
@@ -2601,7 +2520,7 @@ size_t Shadow::card_merge(size_t at, const uint8_t* gpu, size_t n, std::vector<u
         merge_piece(gpu2, old2, title.data(), m, 0, runs);
         std::memcpy(old2, title.data(), m);
         written = store_runs(s + at2, title.data(), runs);
-        scratch_done(runs);
+        runs.clear();
     } else {
         // Title memory is not mapped there: the copy keeps what the card
         // wrote, as before.
@@ -2671,7 +2590,7 @@ size_t Shadow::card_merge_relay(size_t at, const uint8_t* gpu, size_t n, uint64_
         });
     }
     size_t stored = is_mapped ? store_runs(s + at2, title.data(), runs) : 0;
-    scratch_done(runs);
+    runs.clear();
     return stored;
 }
 

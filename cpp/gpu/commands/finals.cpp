@@ -562,14 +562,10 @@ void vicious_gpu_finals_end_origin(uint8_t cls, size_t origin, uint8_t ended) {
 
 // A write of ours into title memory [at, at + len) is about to be made;
 // `copy_back`: it puts what shaders wrote back. What is final there stops
-// being so. Addresses in the streaming pager's window A are found at their
-// window-B address too.
+// being so.
 void vicious_gpu_finals_written(size_t at, size_t len, int32_t copy_back) {
     if (len == 0) return;
-    const Ended why = copy_back ? COPIED_BACK : WRITTEN;
-    end(at, end_of(at, len), why);
-    size_t bound = 0;
-    if (vicious_gpu_streamed_alias(at, &bound) != 0) end(bound, end_of(bound, len), why);
+    end(at, end_of(at, len), copy_back ? COPIED_BACK : WRITTEN);
 }
 
 // The runtime changed what title memory [at, at + len) shows: nothing final

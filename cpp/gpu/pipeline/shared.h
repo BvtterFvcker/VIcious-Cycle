@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <compare>
 #include <condition_variable>
 #include <deque>
 #include <format>
@@ -35,6 +36,7 @@
 #include "bridge/gpumem.h"
 #include "bridge/gpupipeline.h"
 #include "gpu/common.h"
+#include "gpu/pipeline/firstset.h"
 #include "gpu/resource/resource.h"
 #include "shader/emit/emit.h"
 #include "shader/emit/sites.h"
@@ -54,12 +56,9 @@ using HostShader = vicious::shader::emit::HostShader;
 
 // ---- what the pipeline files share ----
 
-// UTF-16 to UTF-8, each unpaired surrogate as U+FFFD.
-std::string utf8_lossy(std::wstring_view text);
 // A path as the log prints it.
-inline std::string display(const std::filesystem::path& p) { return utf8_lossy(p.native()); }
-// An OS error as the log prints it: "<message> (os error N)".
-std::string os_error_text(uint32_t code);
+inline std::string display(const std::filesystem::path& p) { return core::utf8(p.native()); }
+using core::os_error_text;
 // A text quoted and escaped, as the log prints a text field.
 std::string debug_str(std::string_view text);
 // An environment variable's value as the system holds it (UTF-16); nullopt
@@ -70,9 +69,8 @@ std::optional<uint64_t> parse_u64(std::string_view text);
 // The text with ASCII white space taken off both ends (str::trim on the
 // switches' values).
 std::string_view trim(std::string_view text);
-// Raises a to v when v is larger (fetch_max), lowers it when smaller (fetch_min).
+// Raises a to v when v is larger (fetch_max).
 uint64_t atomic_raise(std::atomic<uint64_t>& a, uint64_t v);
-uint64_t atomic_lower(std::atomic<uint64_t>& a, uint64_t v);
 // Starts `f` on a thread named `name` (std::thread::Builder's name); false
 // with the error's text when it could not be made.
 bool spawn(const char* name, void (*f)(), std::string* error = nullptr);
@@ -97,10 +95,14 @@ const std::array<uint8_t, 32>& shader_cache_translator();
 std::span<const uint8_t> shader_pack_find(const std::filesystem::path& root, const uint8_t* key);
 // The translation of a console shader container, from the cache when
 // there is one; false with `error` set when it does not translate.
-bool shader_cache_host_shader(std::span<const uint8_t> container, HostShader& out, std::string& error);
+// `without`: the outputs, or inputs, left out (emit::outputs_unread), an entry
+// of its own.
+bool shader_cache_host_shader(std::span<const uint8_t> container, HostShader& out, std::string& error,
+                              const std::string& without = {});
 // The quad mask variant of a pixel program's translation, from the cache
 // when there is one: an entry of its own, beside the program's translation.
-bool shader_cache_host_shader_quad_masked(std::span<const uint8_t> container, HostShader& out, std::string& error);
+bool shader_cache_host_shader_quad_masked(std::span<const uint8_t> container, HostShader& out, std::string& error,
+                                          const std::string& without = {});
 // The entry encoding (VSH1): little-endian words and length-prefixed lists.
 // Without `with_code` the code is left out (an empty code list).
 std::vector<uint8_t> shader_cache_encode(const HostShader& s, bool with_code = true);
@@ -108,9 +110,6 @@ std::optional<HostShader> shader_cache_decode(std::span<const uint8_t> bytes);
 
 // ---- drivercache (drivercache.cpp) ----
 
-// For the RAM account: views, mapped bytes, resident at the last look,
-// taken out since the start, back since; nullopt before a look.
-std::optional<std::array<uint64_t, 5>> drivercache_figures();
 // Whether a mapped file is the driver's shader cache, by its path as the
 // system gives it (\Device\HarddiskVolumeN\...\NVIDIA\DXCache\x.nvph).
 // Inline: the checks of tests\gpu\ read it without the library.
@@ -121,51 +120,17 @@ inline bool drivercache_is_driver_cache(std::wstring_view path) {
     }
     return lower.find(L"\\nvidia\\dxcache\\") != std::wstring::npos;
 }
-// Starts the thread once, if the switch asks (ramacct's second).
+// Starts its thread, once (ramacct's second).
 void drivercache_start();
-// The views of the driver's shader cache in the process: base and length.
-std::vector<std::pair<size_t, size_t>> drivercache_find();
-// Bytes of [base, base + len) in the working set.
-uint64_t drivercache_resident(size_t base, size_t len);
-// Takes [base, base + len) out of the working set; the pieces skipped
-// (must be 0).
-uint64_t drivercache_take_out(size_t base, size_t len);
 
-// ---- memman: the RAM manager's bytes (memman.cpp, spill.cpp) ----
+// ---- shaders' bytes kept for the run (lent.cpp) ----
 
-// What the bytes are (memman::Kind).
-enum class MemKind : size_t {
-    // A shader container the title gave (a pipeline's Shader).
-    Container = 0,
-    // The host code (DXIL) of a translation (a pipeline's Translated).
-    Dxil = 1,
-};
-// The spill pack's name for the kind.
-const char* mem_kind_ext(MemKind kind);
-// The kind's name as the log prints it.
-const char* mem_kind_name(MemKind kind);
+class Lent;
+// Ends a read of lent code.
+void lent_read(Lent* lent);
 
-// Bytes shared by count: made whole, never changed,
-// freed with the last count.
-class SharedBytes {
-public:
-    // One count, the caller's.
-    static SharedBytes* make(std::vector<uint8_t> bytes) { return new SharedBytes(std::move(bytes)); }
-    void retain() { refs_.fetch_add(1, std::memory_order_relaxed); }
-    void release() {
-        if (refs_.fetch_sub(1, std::memory_order_acq_rel) == 1) delete this;
-    }
-    // The counts held now.
-    size_t count() const { return refs_.load(std::memory_order_acquire); }
-    std::span<const uint8_t> bytes() const { return bytes_; }
-
-private:
-    explicit SharedBytes(std::vector<uint8_t> bytes) : bytes_(std::move(bytes)) {}
-    std::atomic<size_t> refs_{1};
-    std::vector<uint8_t> bytes_;
-};
-
-// Bytes borrowed (switch off) or shared (switch on); both read as a span.
+// Bytes borrowed, lent (a reader counted until this goes) or its own; all read
+// as a span.
 class Code {
 public:
     Code() = default;
@@ -174,191 +139,109 @@ public:
         c.view_ = bytes;
         return c;
     }
-    // Takes the count given.
-    static Code shared(SharedBytes* counted) {
+    static Code owned(std::vector<uint8_t> bytes) {
         Code c;
-        c.shared_ = counted;
-        c.view_ = counted->bytes();
+        c.own_ = std::move(bytes);
+        c.view_ = c.own_;
         return c;
     }
-    Code(Code&& o) noexcept : view_(std::exchange(o.view_, {})), shared_(std::exchange(o.shared_, nullptr)) {}
+    // Takes the reader counted.
+    static Code lent(Lent* from, std::span<const uint8_t> bytes) {
+        Code c;
+        c.lent_ = from;
+        c.view_ = bytes;
+        return c;
+    }
+    // (a vector moved keeps its bytes where they are)
+    Code(Code&& o) noexcept
+        : view_(std::exchange(o.view_, {})), own_(std::move(o.own_)), lent_(std::exchange(o.lent_, nullptr)) {}
     Code& operator=(Code&& o) noexcept {
         if (this != &o) {
-            if (shared_) shared_->release();
+            if (lent_) lent_read(lent_);
             view_ = std::exchange(o.view_, {});
-            shared_ = std::exchange(o.shared_, nullptr);
+            own_ = std::move(o.own_);
+            lent_ = std::exchange(o.lent_, nullptr);
         }
         return *this;
     }
     Code(const Code&) = delete;
     Code& operator=(const Code&) = delete;
     ~Code() {
-        if (shared_) shared_->release();
+        if (lent_) lent_read(lent_);
     }
     const uint8_t* data() const { return view_.data(); }
     size_t size() const { return view_.size(); }
     bool empty() const { return view_.empty(); }
     std::span<const uint8_t> span() const { return view_; }
-    // The count handed over (the seam), null for borrowed bytes.
-    SharedBytes* into_shared() {
-        view_ = {};
-        return std::exchange(shared_, nullptr);
-    }
 
 private:
     std::span<const uint8_t> view_;
-    SharedBytes* shared_ = nullptr;
+    std::vector<uint8_t> own_;
+    Lent* lent_ = nullptr;
 };
 
-// Why a release did not happen (spill::Skip).
-enum class Skip : uint8_t {
-    // A reader holds the slot's lock now.
-    Busy,
-    // A reader holds the bytes.
-    Held,
-    // Already let go.
-    Out,
-    // The spill file could not be written, or (verify) did not read back.
-    File,
-};
-
-// Bytes the manager may let go and read again: a shared count behind a
-// short lock, stamped at each read (last_s).
-class Slot {
+// Code in memory of its own the system may take while nobody reads it. It
+// outlives its readers: the shader that holds it does.
+class Lent {
 public:
-    // `bytes` (its count taken), whose BLAKE3 is `key`.
-    Slot(size_t len, const std::array<uint8_t, 32>& key, SharedBytes* bytes);
-    ~Slot();
-    Slot(const Slot&) = delete;
-    Slot& operator=(const Slot&) = delete;
-
-    uint64_t len() const { return len_; }
-    // Seconds since the start at its last read.
-    uint32_t last_s() const { return last_.load(std::memory_order_relaxed); }
-    // Whether the bytes are in memory now (a slot being read counts in).
-    bool resident();
-    // The manager's worker only: the bytes written to their spill file (if
-    // not there yet; verify reads it back and checks it) and let go. True
-    // with the bytes let go in `released`; false with why not in `why`.
-    bool release(MemKind kind, bool verify, uint64_t& released, Skip& why);
-    // The bytes, read back from the spill file first if they were let go.
-    Code get(MemKind kind);
+    // Makes the bytes again (the same ones, from the shader cache).
+    using Again = std::function<std::vector<uint8_t>()>;
+    // None where the bytes are under a page or there is no memory.
+    static std::unique_ptr<Lent> make(std::span<const uint8_t> bytes, Again again);
+    ~Lent();
+    Lent(const Lent&) = delete;
+    Lent& operator=(const Lent&) = delete;
+    size_t len() const { return len_; }
+    // The bytes, taken back and made again if the system took them.
+    Code get();
+    // Offers them now, unless somebody reads them.
+    void offer();
+    // A reader is done.
+    void read();
 
 private:
+    Lent(uint8_t* at, size_t len, const std::array<uint8_t, 32>& key, Again again);
+    void offer_held();
+
+    uint8_t* at_;
     size_t len_;
     std::array<uint8_t, 32> key_;
+    Again again_;
     std::mutex lock_;
-    // Under lock_; null once let go.
-    SharedBytes* bytes_;
-    // Seconds since the start (memman_now_s) at the last read, and at the
-    // last release (0: never let go).
-    std::atomic<uint32_t> last_;
-    std::atomic<uint32_t> out_at_{0};
+    // Under lock_.
+    uint32_t readers_ = 0;
+    bool offered_now_ = false;
+    bool taken_ = false;
 };
+inline void lent_read(Lent* lent) { lent->read(); }
+// From now on code nobody reads is offered as its last reader ends.
+void lent_rest();
+// Bytes offered now.
+uint64_t lent_offered();
 
-// Bytes kept for the run, which the manager may let go and read again.
-// With VICIOUS_MEM unset they are a plain vector, read by borrow: nothing
-// differs from before. With it set (any mode) they are in a Slot; in
-// verify and 1 the manager's worker may write them to a spill file keyed by
-// their BLAKE3 and drop them (Slot::release); the next read, on whatever
-// thread asks, reads the file back and checks its BLAKE3 against the key
-// before anything uses it (get).
-//
-// A release never takes bytes a reader holds: the worker only try-locks the
-// slot, and lets the bytes go only while the slot's count is the only one
-// (a reader takes a count under the lock, so none can appear meanwhile).
-class Spillable {
+// A shader's bytes kept for the run: plain, or lent.
+class Kept {
 public:
-    // Empty.
-    Spillable() = default;
-    // `bytes` whose BLAKE3 is `key`.
-    static Spillable keyed(std::vector<uint8_t> bytes, const std::array<uint8_t, 32>& key);
-    // `bytes`, keyed by their BLAKE3 when they go in a slot.
-    static Spillable make(std::vector<uint8_t> bytes);
-    Spillable(Spillable&&) noexcept = default;
-    Spillable& operator=(Spillable&&) noexcept = default;
+    Kept() = default;
+    explicit Kept(std::vector<uint8_t> bytes) : plain_(std::move(bytes)) {}
+    // Lent, made again by `again`; plain where they cannot be.
+    Kept(std::vector<uint8_t> bytes, Lent::Again again) : lent_(Lent::make(bytes, std::move(again))) {
+        if (!lent_) plain_ = std::move(bytes);
+    }
 
-    size_t len() const { return slot_ ? size_t(slot_->len()) : fixed_.size(); }
+    size_t len() const { return lent_ ? lent_->len() : plain_.size(); }
     bool is_empty() const { return len() == 0; }
-    // For the manager: the slot, when the bytes may be let go.
-    Slot* slot() const { return slot_.get(); }
-    // The fixed bytes (none with a slot).
-    std::span<const uint8_t> fixed() const { return fixed_; }
-    // The bytes; read back from the spill file first if they were let go
-    // (counted; on a frame thread counted apart, must be 0 in practice for
-    // containers). If the file cannot be read or its bytes are not the ones
-    // let go, the reader gets no bytes (counted, must be 0) and the next
-    // read tries again.
-    Code get(MemKind kind) const;
+    Lent* lent() const { return lent_.get(); }
+    Code get() const { return lent_ ? lent_->get() : Code::borrowed(plain_); }
 
 private:
-    std::vector<uint8_t> fixed_;
-    std::unique_ptr<Slot> slot_;
+    std::vector<uint8_t> plain_;
+    std::unique_ptr<Lent> lent_;
 };
 
-// Whether shader bytes are kept in slots (any mode on).
-bool memman_tracks();
-// Seconds since the start, from 1.
-uint32_t memman_now_s();
-// Starts the worker once, if VICIOUS_MEM asks (ramacct's second).
-void memman_start();
-
-// A part of a kept shader the manager may let go, with what keeps its slot
-// alive (the shader that holds it).
-struct MemPart {
-    std::shared_ptr<const void> holder;
-    Slot* slot = nullptr;
-    MemKind kind = MemKind::Container;
-    // The part: 0 the container, 1 the translation's host code, 2 the quad
-    // mask variant's.
-    size_t index = 0;
-};
-// For the manager: every part of every shader kept (the pipelines'
-// mem_shaders and Shader::mem_parts), without waiting for the shader
-// table: false while it is held (pipeline.cpp).
-bool pipeline_mem_parts(std::vector<MemPart>& out);
-
-// spill's counts, by kind (spill_stats).
-constexpr size_t S_RELEASED = 0;
-constexpr size_t S_RELEASED_BYTES = 1;
-constexpr size_t S_RESTORED = 2;
-constexpr size_t S_RESTORED_BYTES = 3;
-constexpr size_t S_RESTORE_US = 4;
-constexpr size_t S_RESTORE_US_MAX = 5;
-constexpr size_t S_WITHIN_30S_BYTES = 6;
-// Restores on a frame thread (records, renders or submits the title's frames).
-constexpr size_t S_ON_FRAME = 7;
-// Restores on any thread but the manager's.
-constexpr size_t S_OFF_WORKER = 8;
-// MUST BE ZERO: the file's bytes were not the ones let go.
-constexpr size_t S_DIFFER = 9;
-// MUST BE ZERO: a read after a release that got no bytes (no file).
-constexpr size_t S_NO_RESTORE = 10;
-// MUST BE ZERO: let go while another holder had the bytes.
-constexpr size_t S_HELD_AT_RELEASE = 11;
-// Releases not done because a reader held the bytes.
-constexpr size_t S_SKIP_HELD = 12;
-// Items written to the pack; writes that failed or (verify) did not read
-// back as written.
-constexpr size_t S_FILES = 13;
-constexpr size_t S_FILE_BAD = 14;
-constexpr size_t S_N = 15;
-
-std::array<uint64_t, S_N> spill_stats(MemKind kind);
-void spill_count(MemKind kind, size_t i, uint64_t n);
-// The calling thread is the manager's worker.
-void spill_worker_thread();
-// At the start: spill folders of earlier runs (one game at a time) removed;
-// the run's made. Its path, nullopt when it could not be made.
-std::optional<std::string> spill_prepare();
-// At exit: the packs closed and the run's spill folder removed.
-void spill_clean();
-// The bytes in their pack (appended unless there); verify: read back and
-// checked. Worker only (the only writer).
-bool spill_write(MemKind kind, const std::array<uint8_t, 32>& key, std::span<const uint8_t> bytes, bool verify);
-// The bytes read back from their pack and checked against their key; null
-// (counted) when they cannot be had.
-SharedBytes* spill_restore(MemKind kind, const std::array<uint8_t, 32>& key, size_t len, uint32_t out_at);
+// The start's pipelines are made: the code of every shader kept is offered to
+// the system.
+void pipeline_lend_code();
 
 // ---- constcheck (constcheck.cpp, diagnostics) ----
 
@@ -436,8 +319,6 @@ void constcheck_line(double frames);
 
 // ---- shader_replace (shader_replace.cpp): the translator's replacements ----
 
-// Reads the folder, once; the error, which names the folders looked for.
-std::optional<std::string> shader_replace_open();
 // What identifies the replacements a run would use.
 std::array<uint8_t, 32> shader_replace_fingerprint();
 // Puts the replacement for program `hash` of `stage` in place of `host`'s
@@ -462,16 +343,9 @@ std::vector<std::pair<std::string, uint8_t>> shader_replace_structure_sources();
 inline constexpr uint8_t SHADER_REPLACE_FROM_SLOT = 255;
 // Whether a replacement for program `hash` was not used this run, not being this build's.
 bool shader_replace_refused(std::string_view hash);
-// Programs replaced, files refused, files for programs that do not translate.
-std::array<uint64_t, 3> shader_replace_counts();
-#ifdef VICIOUS_DIAGNOSTICS
-// The diagnostics report's line.
-void shader_replace_report();
-#endif
-
 
 // ======== the pipelines: pipeline.cpp, host.cpp, make.cpp, first.cpp,
-// warm.cpp, blobs.cpp, created.cpp, index.cpp, shapes.cpp ========
+// blobs.cpp, created.cpp, index.cpp, shapes.cpp ========
 
 // Microseconds since the first call.
 inline uint64_t now_us() {
@@ -496,6 +370,31 @@ bool write_file(const std::filesystem::path& path, std::initializer_list<std::sp
 // Renames `from` over `to`.
 bool rename_file(const std::filesystem::path& from, const std::filesystem::path& to, std::string& error);
 
+// A pipeline's key (make_key_of, 32 hex digits), or a shader's hash (16), as
+// its bytes: what the lists of every pipeline of the title hold.
+struct Key {
+    uint64_t high = 0, low = 0;
+    auto operator<=>(const Key&) const = default;
+};
+// (their bytes are a hash already)
+struct KeyHash {
+    size_t operator()(const Key& k) const { return size_t(k.low ^ k.high); }
+};
+// None for a text of another length or with another character.
+std::optional<Key> key_bytes(std::string_view hex);
+
+// Keys looked up and never added to, in one block.
+class Keys {
+public:
+    Keys() = default;
+    explicit Keys(std::vector<Key> keys);
+    bool contains(const Key& k) const;
+    size_t size() const { return sorted_.size(); }
+
+private:
+    std::vector<Key> sorted_;
+};
+
 // A value set once, read without a lock after.
 template <typename T>
 class OnceCell {
@@ -506,6 +405,7 @@ public:
     const T* get() const { return ready_.load(std::memory_order_acquire) ? &*value_ : nullptr; }
     template <typename F>
     const T& get_or_init(F&& f) const {
+        if (const T* set = get()) return *set;
         std::call_once(once_, [&] {
             value_.emplace(f());
             ready_.store(true, std::memory_order_release);
@@ -579,12 +479,13 @@ struct Translated {
     std::optional<std::array<uint32_t, 3>> threads;
     // Taken from a replacement shader's file.
     bool replaced = false;
-    // The host code once sealed while the RAM manager tracks shaders (empty
-    // otherwise: the code stays in `host`).
-    Spillable code;
+    // The host code once sealed where it can be made again (empty otherwise:
+    // the code stays in `host`).
+    Kept code;
 
     Code dxil() const;
-    void seal();
+    // `again`: makes the code again (none: nothing can, it stays ours).
+    void seal(Lent::Again again = {});
 };
 
 // A shader container the title gave, shared by content and translated once,
@@ -593,23 +494,42 @@ struct Shader {
     const char* stage = "";
     // The first 16 hex digits of its BLAKE3.
     std::string hash;
-    // Part of the title's culling chain, by its program's name (cullfirst).
-    bool cull = false;
     // Hydrogen phase 8.7i: the part its program plays for the mirror's
     // indirect light, by its name (MIRROR_*; draw/mirrorlight.cpp).
     uint8_t mirror = 0;
-    Spillable container;
+    Kept container;
+    // The program this is a form of, and the outputs or inputs the form lacks
+    // (trimmed_pair).
+    std::shared_ptr<Shader> whole;
+    std::string without;
+    // This form is its program's translation, whatever replaces it
+    // (plain_forms).
+    bool plain = false;
     mutable OnceCell<std::optional<Translated>> translated_;
     mutable OnceCell<std::optional<Translated>> quad_;
+    // How far the workers are with each of the two: a worker that took a
+    // pipeline with it is the one to make it, while it makes that pipeline
+    // (make.cpp, under QUEUE_LOCK).
+    enum : uint8_t { NOT_BEGUN, BEING_MADE, BEGUN };
+    mutable uint8_t begun[2] = {NOT_BEGUN, NOT_BEGUN};
 
     const Translated* translated() const;
     // A pixel program's quad mask variant (none for other stages).
     const Translated* quad_translated() const;
-    // The parts the RAM manager may let go: the container, the
-    // translation's host code, the quad mask variant's.
-    std::array<std::optional<std::pair<MemKind, Slot*>>, 3> mem_parts() const;
+    // The code of its translation (or of the variant) from the shader cache
+    // again; nothing where it cannot be had.
+    std::vector<uint8_t> code_again(bool quad_masked) const;
 };
 using ShaderRef = std::shared_ptr<Shader>;
+// The two programs of a mesh pipeline whose mesh program writes more than the
+// host's 32 KiB, both without the outputs the pixel program never reads; none
+// where they fit, or where a program is replaced. `quad`: the pixel program's
+// quad mask variant.
+std::optional<std::pair<ShaderRef, ShaderRef>> trimmed_pair(const ShaderRef& mesh, const ShaderRef& pixel, bool quad);
+
+// `shaders` with each one a program of ours stands for as its translation
+// instead; none where nothing is replaced or one of those does not translate.
+std::vector<ShaderRef> plain_forms(std::span<const ShaderRef> shaders);
 
 // A vertex input element of a graphics pipeline.
 struct Input {
@@ -633,9 +553,23 @@ struct GraphicsState {
     D3D12_PRIMITIVE_TOPOLOGY_TYPE topology;
     D3D12_RT_FORMAT_ARRAY targets;
     DXGI_FORMAT depth_format;
+    // It draws into the console's 16-bit depth (formats 118-120), held in 24
+    // bits on the host.
+    bool depth_d16 = false;
     DXGI_SAMPLE_DESC samples;
 
     GraphicsState();
+    // The title's rasterizer state as the host takes it: on a depth buffer of
+    // N-bit unsigned normalized values D3D12 adds DepthBias * 2^-N, and the
+    // console's 16-bit depth is held in 24 bits here, where the title's
+    // constant bias would be 256 times too small (shadow acne, surfaces
+    // shadowing themselves), so it is scaled by 256. The slope-scaled bias and the clamp are in
+    // depth units and stay as they are.
+    D3D12_RASTERIZER_DESC host_rasterizer() const;
+    // The part of a blob's name on disk the host's own changes to the state
+    // add: a blob made before them is not taken for a pipeline made with
+    // them. Not part of describe, so the key a title pipeline has stays.
+    const char* host_changes() const;
     // Takes in a subobject of a stream (its type at `at`, its data at +4);
     // whether it is one this state reads.
     bool read(uint32_t kind, const uint8_t* at);
@@ -653,6 +587,16 @@ struct GraphicsState {
     std::vector<D3D12_INPUT_ELEMENT_DESC> input_descs() const;
 };
 
+// A graphics state with its text (describe) and its target set. The title's
+// 100,000 pipelines have some 1,700 different ones, each kept once here.
+struct KnownState {
+    GraphicsState state;
+    std::string text;
+    std::string targets;
+};
+// The one like `state`, kept for the run (make.cpp).
+const KnownState* state_known(GraphicsState state);
+
 // A descriptor table of a stage's root signature, as draws fill it.
 struct TablePlan {
     uint8_t slot = 0;
@@ -667,6 +611,9 @@ struct TablePlan {
     bool every_slot = false;
     // dword, end, computed.
     std::vector<std::array<uint32_t, 3>> constant_reads;
+    // The constant views a compute program reads from root CBVs: the entry, the
+    // register, the end of the bytes read.
+    std::vector<std::array<uint32_t, 3>> direct;
 };
 
 // What a stage's draws bind, worked out once from its translation.
@@ -674,6 +621,8 @@ struct Plan {
     bool lists = false;
     bool memory = false;
     bool structures = false;
+    // Some table has constants read from root CBVs.
+    bool direct = false;
     uint64_t biased[4] = {};
     std::array<std::optional<std::pair<uint8_t, uint32_t>>, vicious::shader::emit::sites::RTAS_VIEWS> structure_user;
     std::vector<UsedResource> table_used;
@@ -692,6 +641,10 @@ struct Stage {
     std::vector<std::pair<uint8_t, uint32_t>> root_cbvs;
     std::vector<std::pair<uint8_t, uint32_t>> root_srvs;
     std::vector<std::pair<uint8_t, uint32_t>> root_uavs;
+    // The root CBVs of its tables' constants (emit::TABLE_CBV_SPACE), and the
+    // root constant with their rows.
+    std::vector<std::pair<uint8_t, uint32_t>> table_cbvs;
+    uint32_t table_rows = 0;
     bool walks_listed = false;
     bool heap_structures = false;
     // It runs its program's quad mask variant.
@@ -700,6 +653,8 @@ struct Stage {
 
     const Translated& translated() const;
 };
+
+struct Pending;
 
 // A host pipeline and what its draws bind.
 // Hydrogen phase 8.7i: the parts programs play for the mirror's indirect
@@ -713,11 +668,25 @@ inline constexpr uint8_t MIRROR_RADIANCE = 3;
 uint8_t mirror_role_of_container(std::string_view stage, std::span<const uint8_t> bytes);
 
 struct HostPipeline {
+    // How far its first time on a list is (`set_pipeline`).
+    mutable std::atomic<FirstSet> set{FirstSet::None};
+    // Whether a thread that records the title's draws had it on a list.
+    mutable std::atomic<bool> drawn{false};
+    // The driver's code for it: its blob's bytes, 0 for one just compiled.
+    uint32_t code = 0;
+    // What it was made from, which holds it; when it was last on a list; and
+    // whether its state was let go (coderoom.cpp).
+    const Pending* of = nullptr;
+    mutable std::atomic<uint32_t> last{0};
+    mutable std::atomic<bool> gone{false};
     bool compute = false;
     bool mesh = false;
-    resource::Com<ID3D12PipelineState> pso;
+    mutable resource::Com<ID3D12PipelineState> pso;
     resource::Com<ID3D12RootSignature> root;
     std::vector<Stage> stages;
+    // What a dispatch asks of a compute pipeline's program, worked out at its
+    // first one (drawcmds.cpp's Facts); 0 until then.
+    mutable std::atomic<uint32_t> facts{0};
     uint32_t slots = 0;
     std::vector<Input> inputs;
     bool rects = false;
@@ -734,17 +703,28 @@ struct HostPipeline {
     HostPipeline() = default;
     HostPipeline(const HostPipeline&) = delete;
     HostPipeline& operator=(const HostPipeline&) = delete;
+    ~HostPipeline();
+    // Its state, for a list of this thread's; made again here if it was let go.
+    ID3D12PipelineState* in_use() const;
     // None if a shader does not translate or the host refuses it.
+    // (A pipeline the host refuses with a program of ours in it is made once
+    // more with that program's translation.)
     static std::unique_ptr<HostPipeline> make(std::span<const ShaderRef> shaders, const GraphicsState* g, bool quad);
+    static std::unique_ptr<HostPipeline> make_of(std::span<const ShaderRef> shaders, const GraphicsState* g, bool quad);
 };
+
+// `p` is drawn with for the first time: its code goes into the driver's room
+// for shader code from here on (coderoom.cpp).
+void drawn_first(const HostPipeline& p);
+// Looks after that room, every 256 frames; a line of what it holds.
+void code_room_tick();
+void code_room_say(std::string_view at);
 
 std::string f32_debug(float x);
 std::string utf8_lossy_bytes(std::string_view bytes);
-// A result code as the log prints it: "<message> (0xXXXXXXXX)".
-std::string error_display(HRESULT code);
 // "[vertex <hash>, pixel <hash>]".
 std::string shaders_text(std::span<const ShaderRef> shaders);
-// Pixel programs said by the UAV check (VICIOUS_PS_UAV_CHECK).
+// Pixel programs said by the UAV check.
 uint64_t host_ps_uav_programs();
 
 // ---- make.cpp ----
@@ -758,7 +738,7 @@ inline constexpr uint8_t MAKING = 3;
 // once made.
 struct Pending {
     std::vector<ShaderRef> shaders;
-    std::unique_ptr<GraphicsState> graphics;
+    const KnownState* graphics = nullptr;
     std::atomic<uint8_t> queue_state{NOT_QUEUED};
     // Made: the host pipeline, null if it cannot be made.
     OnceCell<std::unique_ptr<HostPipeline>> made;
@@ -767,39 +747,32 @@ struct Pending {
     std::atomic<uint64_t> asked{UINT64_MAX};
     // Made only for its blob and released: its first draw makes it.
     std::atomic<bool> warmed{false};
-#ifdef VICIOUS_DIAGNOSTICS
-    // Draws or dispatches dropped while it was made: count, first and last frame.
-    std::mutex dropped_lock;
-    std::optional<std::array<uint64_t, 3>> dropped;
-#endif
     // A quad mask variant's pipeline.
     std::shared_ptr<Pending> base;
     // Handed to the urgent threads at a creation in play: kept when made.
     std::atomic<bool> wanted{false};
-    // VICIOUS_FIRST_DRAW: created in play at (now_us), handed to the urgent
-    // threads at, its sibling class, counted.
+    // Loaded before any draw asked, as one likely to be drawn (make.cpp).
+    std::atomic<bool> ahead{false};
+    // Created in play at (now_us), handed to the urgent threads at.
     std::atomic<uint64_t> created_in_play{UINT64_MAX};
     std::atomic<uint64_t> urgent_at{UINT64_MAX};
-    std::atomic<uint8_t> sibling{UINT8_MAX};
-    std::atomic<bool> first_counted{false};
-    // VICIOUS_WARM: deferred, and the phase it was handed in.
-    std::atomic<bool> deferred{false};
-    std::atomic<uint8_t> later_phase{UINT8_MAX};
 
-    static std::shared_ptr<Pending> create(std::vector<ShaderRef> shaders, std::unique_ptr<GraphicsState> graphics);
+    static std::shared_ptr<Pending> create(std::vector<ShaderRef> shaders, const KnownState* graphics);
+    // The same with its key worked out before (Listed::key).
+    static std::shared_ptr<Pending> create(std::vector<ShaderRef> shaders, const KnownState* graphics, std::string key);
     static std::shared_ptr<Pending> quad_of(const std::shared_ptr<Pending>& base);
     const std::string& key() const { return key_; }
     bool computes() const;
-    // Whether what a draw or dispatch with it writes would be lost for good
-    // if dropped.
-    bool lasting() const;
     // Its graphics state (a variant's: its base's).
     const GraphicsState* state() const;
-    std::string named() const;
     void make_host();
 };
 
 struct MakeQueue {
+    // The queued compute pipelines, in the order
+    // `queued` would have had them: taken after the requested ones and ahead
+    // of the queued graphics ones.
+    std::deque<std::shared_ptr<Pending>> compute_queued;
     std::deque<std::shared_ptr<Pending>> queued;
     std::deque<std::shared_ptr<Pending>> requested;
     std::deque<std::shared_ptr<Pending>> urgent;
@@ -808,7 +781,6 @@ struct MakeQueue {
     // Whether it was added (true: newly queued); nothing if it was queued at
     // that priority or higher.
     std::optional<bool> push(const std::shared_ptr<Pending>& p, uint8_t priority);
-    std::shared_ptr<Pending> pop();
 };
 
 extern std::mutex QUEUE_LOCK;
@@ -822,45 +794,92 @@ inline std::atomic<uint64_t> TRANSLATION_NS[2]{};
 
 std::optional<std::string> make_entry_name(const Shader& s);
 std::string make_key_of(std::span<const std::pair<std::string_view, std::string_view>> shaders,
-                        const GraphicsState* graphics);
-std::string make_key_of(std::span<const ShaderRef> shaders, const GraphicsState* graphics);
+                        const KnownState* graphics);
+std::string make_key_of(std::span<const ShaderRef> shaders, const KnownState* graphics);
 std::string make_quad_key(const std::string& key);
 #ifdef VICIOUS_DIAGNOSTICS
-void make_note_dropped(Pending& p);
 std::optional<std::string> make_missing(const Pending& p);
 #endif
 uint64_t make_waiting();
 const HostPipeline* make_ready(const std::shared_ptr<Pending>& p);
 void make_feed_watchdog_at(size_t at);
 uint64_t make_making_now();
+void make_end(uint32_t most_ms);
 std::pair<std::shared_ptr<Pending>, bool> make_shared_new(std::shared_ptr<Pending> p);
 std::shared_ptr<Pending> make_shared_pending(std::shared_ptr<Pending> p);
 std::shared_ptr<Pending> make_created(std::shared_ptr<Pending> fresh);
 bool make_start_urgent(const std::shared_ptr<Pending>& p, bool at_creation);
 std::shared_ptr<Pending> make_next_urgent();
-std::condition_variable& make_urgent_signal();
+// Makes `p` on this thread; an exception out of it leaves the pipeline out.
+void make_caught(Pending& p);
 void make_finished();
-void make_start(const std::shared_ptr<Pending>& p, uint8_t priority);
-uint64_t make_in_wait();
 void make_render_phases_built();
-std::pair<size_t, uint64_t> make_prepare(const std::function<void(uint64_t, uint64_t)>& progress);
-std::pair<size_t, uint64_t> make_load_drawn(const std::function<void(uint64_t, uint64_t)>& progress);
+// What make_prepare and make_load_drawn did.
+struct Prepared {
+    // The title's creations on the list.
+    size_t listed = 0;
+    // The pipelines gone through: made, or passed over with their blob on disk.
+    uint64_t made = 0;
+    // Of those, the title's pipelines that could not be made, whose draws are left out.
+    uint64_t not_made = 0;
+    // And the quad mask variants there are none of, whose draws are drawn whole.
+    uint64_t no_variant = 0;
+};
+Prepared make_prepare(const std::function<void(uint64_t, uint64_t)>& progress);
+Prepared make_load_drawn(const std::function<void(uint64_t, uint64_t)>& progress);
 
-bool keep_kept_at_warm(const std::string& key);
+// Whether a draw of an earlier run asked for the graphics pipeline with `key`.
 bool keep_on_list(const std::string& key);
 size_t keep_drawn_listed();
 void keep_first_draw(const std::string& key);
 bool keep_unsaved();
 void keep_save();
-void keep_made_on_title(const std::string& key, bool warmed, std::chrono::steady_clock::duration took, uint64_t bytes);
 void keep_kept(uint64_t bytes);
-void keep_released(const std::string& key);
 void keep_say(std::string_view at);
 
 void bulk_pool(const char* pool, size_t threads);
 void bulk_thread(const char* pool);
+void full_speed_thread();
 
 // ---- blobs.cpp ----
+
+// The driver's shader compiler on a card of `vendor`, by its module's name,
+// where its faults are taken (`guard`: VICIOUS_COMPILER_GUARD, guarded.cpp);
+// null: they are not.
+constexpr const wchar_t* compiler_module(uint32_t vendor, std::string_view guard) {
+    if (guard == "0") return nullptr;
+    if (vendor == 0x1002) return L"amdxc64.dll";
+    if (vendor == 0x10DE && guard != "amd") return L"nvgpucomp64.dll";
+    return nullptr;
+}
+
+// The pipelines being compiled, noted where a run that ends badly leaves them
+// (journal.cpp). One of these stands while a pipeline of `key` is made.
+class Compiling {
+public:
+    explicit Compiling(const std::string& key);
+    ~Compiling();
+    Compiling(const Compiling&) = delete;
+    Compiling& operator=(const Compiling&) = delete;
+
+private:
+    size_t at = 0;
+};
+// Whether runs ended or stood still in the making of `key`: it is not made
+// ahead of a draw any more.
+bool compile_left_out(const std::string& key);
+// The pipelines being made now will not be done: named and noted as such; how
+// many.
+size_t compile_give_up();
+
+// A pipeline's creation, with the faults of the driver's shader compiler
+// inside it made a refusal (guarded.cpp). Where they are not taken only the
+// call.
+HRESULT compiler_guarded(const std::string& name, HRESULT (*make)(void*), void* with);
+template <class Make>
+HRESULT guarded_make(const std::string& name, Make make) {
+    return compiler_guarded(name, [](void* with) -> HRESULT { return (*static_cast<Make*>(with))(); }, &make);
+}
 
 // What blobs_pipeline did on this thread since the last blobs_take_parts:
 // what it found on disk for the last creation, and the times summed over
@@ -923,14 +942,11 @@ struct FirstBefore {
     uint64_t urgent = 0;
 };
 
-bool first_on();
-bool first_urgent_in_play();
+// Play began (the warm over and the world drawn).
+bool pipeline_in_play();
 void first_phases_built();
 void first_tick();
 FirstBefore first_before(bool on_title);
-void first_listed(const Pending& p);
-void first_warm_blob(const std::string& key, uint64_t bytes);
-void first_drawing();
 void first_created(Pending& p, bool is_new);
 void first_first_ask(Pending& p);
 void first_made_on_title(Pending& p, bool warmed, std::chrono::steady_clock::duration took, const BlobParts& parts,
@@ -938,22 +954,9 @@ void first_made_on_title(Pending& p, bool warmed, std::chrono::steady_clock::dur
 void first_worker_waited(std::chrono::steady_clock::duration took);
 uint64_t first_urgent_busy();
 void first_handed(Pending& p, bool at_creation);
-void first_urgent_waited(Pending& p, std::chrono::steady_clock::duration took);
+void first_urgent_waited(std::chrono::steady_clock::duration took);
 bool first_urgent_threads();
 void first_say(std::string_view at);
-
-// ---- warm.cpp ----
-
-bool warm_records();
-void warm_began();
-void warm_listed(size_t n);
-bool warm_defers(const std::shared_ptr<Pending>& p);
-std::optional<std::chrono::steady_clock::time_point> warm_ask_began(const Pending& p);
-void warm_ask_ended(std::optional<std::chrono::steady_clock::time_point> began);
-void warm_made_by_worker(const Pending& p, std::chrono::steady_clock::duration took);
-// Play began (first.cpp: the warm over and the world drawn).
-bool pipeline_in_play();
-void warm_warm_over(uint64_t made);
 
 // ---- created.cpp ----
 
@@ -973,17 +976,39 @@ struct Record {
     std::vector<uint8_t> body() const;
 };
 
-// One creation read back from the file.
+// One creation read back from the file (created_record).
 struct Listed {
     // Stage and container hash, as Shader has them.
     std::vector<std::pair<const char*, std::string>> shaders;
-    // A stream's subobjects, type and data; none if it was no stream.
-    std::optional<std::vector<std::pair<uint32_t, std::vector<uint8_t>>>> state;
+    // A stream's subobjects, type and data (in the record's bytes); none if it was no stream.
+    std::optional<std::vector<std::pair<uint32_t, std::span<const uint8_t>>>> state;
 
-    // The graphics state the title's call made of these subobjects.
-    std::unique_ptr<GraphicsState> graphics() const;
-    // The key the title pipeline has across runs (make_key_of).
-    std::string key() const;
+    // The graphics state the title's call made of these subobjects; none for no stream.
+    const KnownState* graphics() const;
+    // The key the title pipeline has across runs (make_key_of), `graphics` being what graphics() gave.
+    std::string key(const KnownState* graphics) const;
+};
+
+// The list's file, read whole: each record's body in `bytes`, and the length
+// up to the last whole one (0 for a file of another tag, or none).
+struct CreatedList {
+    std::vector<uint8_t> bytes;
+    std::vector<std::span<const uint8_t>> records;
+    uint64_t whole = 0;
+
+    CreatedList() = default;
+    CreatedList(CreatedList&&) = default;
+    CreatedList& operator=(CreatedList&&) = default;
+};
+// The stored containers by their shaders' hash, in `bytes`.
+struct CreatedContainers {
+    std::vector<uint8_t> bytes;
+    std::unordered_map<std::string, std::span<const uint8_t>> of;
+    uint64_t whole = 0;
+
+    CreatedContainers() = default;
+    CreatedContainers(CreatedContainers&&) = default;
+    CreatedContainers& operator=(CreatedContainers&&) = default;
 };
 
 struct CreatedSave {
@@ -993,13 +1018,23 @@ struct CreatedSave {
     std::string error;
 };
 
+// Whether the pipeline with `key` is on the list, its shaders stored, since
+// before this run (created_known): there is nothing to note of it.
+bool created_listed(const std::string& key);
 void created_note(const std::string& key, const Record& record, std::span<const ShaderRef> shaders);
 void created_note_quad(const std::string& key);
 bool created_waiting();
 std::optional<CreatedSave> created_save();
-std::unordered_map<std::string, std::vector<uint8_t>> created_containers();
+CreatedList created_list();
+CreatedContainers created_containers();
 std::unordered_set<std::string> created_quads();
-std::vector<Listed> created_list();
+// One record of the list; none if it does not read.
+std::optional<Listed> created_record(std::span<const uint8_t> body);
+// What the start read of the files, kept so that no save reads them again:
+// the keys of the records whose shaders are all stored and of the others, and
+// the stored shaders.
+void created_known(std::vector<Key> keys, const std::vector<std::string>& others, uint64_t whole,
+                   const CreatedContainers& stored, std::unordered_set<std::string> quads);
 // What the package's list in `folder` names and the cache's lacks joins the
 // cache's, the shaders out of the files in `game` (created.cpp).
 void created_fill(const std::filesystem::path& folder, const std::filesystem::path& game);
@@ -1014,18 +1049,29 @@ std::optional<std::unordered_map<std::string, std::vector<uint8_t>>> game_shader
 
 // ---- index.cpp ----
 
-const std::string* index_name_of(const std::string& key);
+// The name the last Prepare's index has for the pipeline with `key`, and
+// whether it has one.
+std::optional<std::string> index_name_of(const std::string& key);
+bool index_has(const std::string& key);
+// Whether it names no pipeline at this start: each is gone through again.
+bool index_none();
 void index_used();
 void index_making(const std::string& key);
 void index_asked(const std::string& name);
-void index_done();
+// `there`: the pipeline was made, or its entry is on disk.
+void index_done(bool there);
 void index_write();
+// Whether this is the first Prepare after a new graphics driver: no pipeline is passed over in it.
+// Each is created with its blob, and one the driver refuses is made again and its entry replaced
+// there, not in play.
+bool prepare_for_new_driver();
 // Whether this process is `vicious prepare` (make.cpp): nothing made is kept past its blob.
 bool prepare_only();
 // The cache sweep after a Prepare (index.cpp): the shader-cache and pipeline-blob entries this run
 // named are noted; a Prepare after an update of the translator (shader_cache_translator_update
 // other than the one the last sweep saved) that finished deletes every other entry, those of the
-// earlier translator. A switch or option that keys entries apart deletes nothing.
+// earlier translator; one after another update (a new build, other replacement shaders) the pipeline
+// entries it replaced. A switch or option that keys entries apart deletes nothing.
 void sweep_note_shader(std::string_view hex64);
 void sweep_note_blob(const std::string& name);
 bool sweep_wanted();
@@ -1042,7 +1088,6 @@ std::string shader_cache_translator_update();
 
 // ---- pipeline.cpp ----
 
-bool pipeline_skipped_shaders(const std::vector<ShaderRef>& shaders);
 ShaderRef pipeline_shader(const char* stage, std::span<const uint8_t> container);
 // The pixel stage of a quad mask variant of a pipeline without one, made
 // from its first stage.
@@ -1051,7 +1096,6 @@ std::array<uint64_t, 4> pipeline_kept();
 void pipeline_bound(const void* self);
 const HostPipeline* pipeline_host_pipeline(const void* self);
 const HostPipeline* pipeline_quad_pipeline(const void* self);
-bool pipeline_is_skipped(const void* self);
 bool pipeline_is_builder(const void* self);
 #ifdef VICIOUS_DIAGNOSTICS
 void pipeline_note_drop(const void* self);

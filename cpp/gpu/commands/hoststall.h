@@ -32,9 +32,9 @@ enum class Kind : uint8_t {
     PiecesHeap = 7,
     // ... and a buffer placed in one.
     PiecesPlaced = 8,
-    // The reaper: one release of a slice.
+    // The dropping thread: one release of a host resource.
     ReaperRelease = 9,
-    // retire / retire_reaped / bury: what is dropped where it is, as one batch.
+    // The dropping thread: a bag's other objects, as one batch.
     InlineDrop = 10,
     // The mirror's copy made and not stored, dropped.
     CopyLost = 11,
@@ -57,10 +57,10 @@ constexpr size_t HOSTSTALL_CLASSES = 8;
 
 // Whether the report is on (VICIOUS_HOST_STALL=report, or 1); read once.
 bool hoststall_on();
-// The calling thread is the reaper, the slab worker or the buffer-ahead
+// The calling thread is the dropping thread, the slab worker or the buffer-ahead
 // worker (C_*).
 void hoststall_set_role(uint8_t role);
-// The reaper: a slice of releases begins (the page-fault count its releases
+// The dropping thread: a bag of releases begins (the page-fault count its releases
 // are read against).
 void hoststall_reaper_slice();
 // A copy made and dropped by the mirror (counted whether or not the drop is
@@ -71,8 +71,6 @@ void hoststall_copy_lost();
 void hoststall_seen(uint8_t cls);
 // Whether the calling thread records, renders or submits the title's frames.
 bool hoststall_frame_thread();
-// Whether the calling thread is the buffer-ahead worker.
-bool hoststall_ahead_worker();
 
 // A timed call: recorded when it ends (destroyed); empty with the switch
 // off. Movable, not copyable.

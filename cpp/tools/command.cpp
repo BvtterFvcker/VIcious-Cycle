@@ -2,7 +2,6 @@
 // and errors the parts' command line had for them.
 #include <cstdio>
 #include <cstdlib>
-#include <cwchar>
 #include <string>
 
 #include "shader/emit/shader.h"

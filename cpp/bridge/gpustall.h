@@ -1,11 +1,10 @@
 /* The stall reports' C side (cpp\gpu\commands\: stall, stallstacks,
- * hoststall, renderlocks): their exports, and what they ask of the rest of
+ * hoststall): their exports, and what they ask of the rest of
  * the layer. Some of their names are declared where their callers include
  * them: vicious_gpu_stall_took (gpumirror.h); vicious_gpu_on_exit,
  * vicious_gpu_stall_begin, _end, vicious_gpu_frame_thread (gpumem.h);
  * vicious_gpu_hoststall_begin, _end, _copy_lost, _set_role, _frame_thread,
- * _ahead_worker (gpumirror.h); vicious_gpu_renderlocks_view_take
- * (gpudescriptor.h). */
+ * _ahead_worker (gpumirror.h). */
 #pragma once
 
 #include <stddef.h>
@@ -97,31 +96,6 @@ void vicious_gpu_hoststall_frame(void);
 int32_t vicious_gpu_hoststall_columns(float out[5]);
 /* Every 5 s with the frame-rate line. */
 void vicious_gpu_hoststall_report(void);
-
-/* ==== renderlocks.cpp ==== */
-
-/* VICIOUS_RENDER_LOCKS: 1 report, 0 off. */
-int32_t vicious_gpu_renderlocks_on(void);
-/* Submission `number`'s copies on the copy queue: `keys` holds five words
- * per copy (destination, source, at, offset, length), run after run;
- * `runs` the length of each of the `n_runs` runs. */
-void vicious_gpu_renderlocks_copies(uint64_t number, const uint64_t* keys, const uint64_t* runs, size_t n_runs);
-/* The release lock is about to be taken for releaser `by`. */
-void vicious_gpu_renderlocks_release_take(size_t by);
-/* The clock a contended take is timed by (ns). */
-uint64_t vicious_gpu_renderlocks_now_ns(void);
-/* A contended take for `by` that began at `began` got the lock: counted;
- * its wait in microseconds. */
-uint64_t vicious_gpu_renderlocks_release_waited(size_t by, uint64_t began);
-/* A speculative pass for `by` found the lock held and left. */
-void vicious_gpu_renderlocks_release_left(size_t by);
-/* A pass under the release lock begins (its start) and ends. */
-uint64_t vicious_gpu_renderlocks_pass_begin(void);
-void vicious_gpu_renderlocks_pass_end(uint64_t began);
-/* `n` retired objects are dropped: their start when under a pass (0: not
- * timed); and the drop ends. */
-uint64_t vicious_gpu_renderlocks_dropping(size_t n);
-void vicious_gpu_renderlocks_dropped(uint64_t began, uint64_t n);
 
 /* ==== what the stall reports ask of the rest of the layer ==== */
 

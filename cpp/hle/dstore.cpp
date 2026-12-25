@@ -26,10 +26,9 @@
 // store stops taking entries at VICIOUS_DSTORAGE_CACHE_GB of data (256 by
 // default).
 //
-// Plain zlib requests of kZlibLeast bytes and up are kept the same way
-// (VICIOUS_DSTORAGE_STORE_ZLIB, on unless 0), in a budget of their own:
-// VICIOUS_DSTORAGE_ZLIB_GB (8 by default), and none while the drive has less
-// than kZlibFree left.
+// Results of zlib alone are not kept: a stored one comes at 240 MB/s (read and
+// checked), the inflate itself at 270, and its source is read either way.
+// Entries of such results an older build wrote stay in the files, unused.
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
@@ -41,8 +40,8 @@
 
 #include "hle/common.h"
 #include "hle/dstorage.h"
+#include "hle/readagain.h"
 #include "hle/zlib.h"
-#include "pipeline/hash.h"
 
 namespace vicious::hle::dstorage::store {
 namespace {
@@ -50,8 +49,6 @@ namespace {
 constexpr std::string_view kTarget = "dstorage_store";
 
 constexpr uint8_t kMagic[16] = {'v', 'i', 'c', 'i', 'o', 'u', 's', ' ', 'd', 's', 't', 'o', 'r', 'e', 0, 0};
-// The layout of the two files.
-constexpr uint32_t kFormat = 1;
 // Magic and identity.
 constexpr uint64_t kHeader = 48;
 // Key, data offset, path length, decoded length, decoded CRC, own CRC.
@@ -61,11 +58,6 @@ constexpr uint32_t kRecordMagic = 'L' | 'D' << 8 | 'S' << 16 | uint32_t('R') << 
 constexpr size_t kRecordHead = 4 + 4 + kKey;
 // Decoded bytes waiting for the writer.
 constexpr uint64_t kQueueBytes = 256ull << 20;
-// Plain zlib requests: the least size kept, the drive space left alone, and
-// how many bytes are written between two looks at that space.
-constexpr uint32_t kZlibLeast = 16 * 1024;
-constexpr uint64_t kZlibFree = 4ull << 30;
-constexpr uint64_t kZlibLook = 64ull << 20;
 constexpr uint64_t kDefaultCapGb = 256;
 // Largest read or write buffer a thread keeps between requests.
 constexpr size_t kScratchRetainCap = 8u << 20;
@@ -82,9 +74,6 @@ std::atomic<uint8_t> g_state{kOff};
 // reached.
 std::atomic<bool> g_writing{true};
 std::atomic<bool> g_full{false};
-// The same for plain zlib requests alone.
-std::atomic<bool> g_zlib_full{false};
-std::atomic<uint64_t> g_zlib_bytes{0};
 std::atomic<uint64_t> g_pending{0};
 
 // Counts since the last report (the last two are the store's size).
@@ -130,14 +119,6 @@ uint32_t le32(const uint8_t* p) {
 // Whether a key is a plain zlib request's (its decoding bits, see key_of).
 bool plain_zlib(const Key& key) { return le32(key.bytes + 44) == uint32_t(kZlib); }
 
-bool zlib_kept() {
-    static const bool on = [] {
-        const auto v = env_trimmed("VICIOUS_DSTORAGE_STORE_ZLIB");
-        return !v || *v != "0";
-    }();
-    return on;
-}
-
 struct Entry {
     Key key;
     std::string path;
@@ -147,7 +128,6 @@ struct Entry {
 struct Store {
     std::wstring data;
     uint64_t cap;
-    uint64_t zlib_cap;
     // By the exact 48-byte request key: where the entry's data record is.
     std::shared_mutex index_lock;
     IndexMap index;
@@ -183,14 +163,16 @@ uint64_t parse_cap_bytes(const std::optional<std::string>& raw) {
 }
 
 bool read_all_at(HANDLE file, uint8_t* out, size_t len, uint64_t at, IoError* error = nullptr) {
+    ReadAgain again;
     while (len) {
         OVERLAPPED ov{};
         ov.Offset = DWORD(at);
         ov.OffsetHigh = DWORD(at >> 32);
         DWORD n = 0;
-        const DWORD want = len > 0xFFFFFFFFu ? 0xFFFFFFFFu : DWORD(len);
+        const DWORD want = again.size(len);
         if (!ReadFile(file, out, want, &n, &ov)) {
             const DWORD e = GetLastError();
+            if (again.after(e, want)) continue;
             if (e != ERROR_HANDLE_EOF) {
                 if (error) *error = IoError{e, nullptr};
                 return false;
@@ -319,7 +301,7 @@ bool load(Store& store, const std::wstring& dir, Files& files, IoError& error) {
     const size_t whole = size_t((index_len - kHeader) / kIndexRecord);
     IndexMap map;
     map.reserve(whole);
-    uint64_t data_end = kHeader, bad = 0;
+    uint64_t data_end = kHeader, bad = 0, unused = 0;
     std::vector<uint8_t> chunk((whole < kIndexChunkRecords ? (whole ? whole : 1) : kIndexChunkRecords) * kIndexRecord);
     size_t remaining = whole;
     uint64_t at = kHeader;
@@ -337,11 +319,15 @@ bool load(Store& store, const std::wstring& dir, Files& files, IoError& error) {
                 ++bad;
                 continue;
             }
+            if (end > data_end) data_end = end;
             Key key;
             std::memcpy(key.bytes, record, kKey);
+            if (plain_zlib(key)) {
+                unused += loc.record_len();
+                continue;
+            }
             // A later record of a key (one stored again after a bad read) wins.
             map[key] = loc;
-            if (end > data_end) data_end = end;
         }
         remaining -= take;
         at += bytes;
@@ -349,16 +335,12 @@ bool load(Store& store, const std::wstring& dir, Files& files, IoError& error) {
     const uint64_t index_end = kHeader + uint64_t(whole) * kIndexRecord;
     if (index_len > index_end && !set_len(files.index, index_end, error)) return false;
     if (data_len > data_end && !set_len(files.data, data_end, error)) return false;
-    uint64_t zlib_bytes = 0;
-    for (const auto& [key, loc] : map)
-        if (plain_zlib(key)) zlib_bytes += loc.record_len();
-    g_zlib_bytes.store(zlib_bytes, std::memory_order_relaxed);
     g_entries.store(map.size(), std::memory_order_relaxed);
     g_data_end.store(data_end, std::memory_order_relaxed);
     log(Level::Info, kTarget,
         "dstorage store: read dir=" + shown + " entries=" + std::to_string(map.size()) + " mb=" +
-            std::to_string(data_end >> 20) + " cap_gb=" + std::to_string(store.cap >> 30) + " zlib_mb=" +
-            std::to_string(zlib_bytes >> 20) + " zlib_cap_gb=" + std::to_string(zlib_kept() ? store.zlib_cap >> 30 : 0) +
+            std::to_string(data_end >> 20) + " cap_gb=" + std::to_string(store.cap >> 30) +
+            " unused_mb=" + std::to_string(unused >> 20) +
             " bad_records=" + std::to_string(bad) + " torn_index_bytes=" + std::to_string(index_len - index_end) +
             " unindexed_data_bytes=" + std::to_string(data_len - data_end));
     {
@@ -370,22 +352,7 @@ bool load(Store& store, const std::wstring& dir, Files& files, IoError& error) {
     return true;
 }
 
-enum class Outcome { Stored, Duplicate, OverCap, ZlibOverCap, Oversized, Failed };
-
-// Whether the drive has room for more plain zlib entries: looked at once every
-// kZlibLook bytes written. Called by the writing thread only.
-bool zlib_space(const Store& store, uint64_t len) {
-    static uint64_t since = kZlibLook;
-    static bool room = true;
-    since += len;
-    if (since >= kZlibLook) {
-        since = 0;
-        ULARGE_INTEGER left{};
-        const std::wstring dir = store.data.substr(0, store.data.find_last_of(L"\\/"));
-        room = !GetDiskFreeSpaceExW(dir.c_str(), &left, nullptr, nullptr) || left.QuadPart >= kZlibFree;
-    }
-    return room;
-}
+enum class Outcome { Stored, Duplicate, OverCap, Oversized, Failed };
 
 // Appends one entry to `files` and makes it visible in the index, reusing
 // `buf` across calls.
@@ -400,10 +367,6 @@ Outcome append_entry(Store& store, Files& files, const Entry& entry, std::vector
                   zlib::crc32(0, bytes.data(), bytes.size())};
     const uint64_t end = files.data_end + loc.record_len();
     if (end < files.data_end || end > store.cap) return Outcome::OverCap;
-    const bool plain = plain_zlib(entry.key);
-    if (plain && (g_zlib_bytes.load(std::memory_order_relaxed) + loc.record_len() > store.zlib_cap ||
-                  !zlib_space(store, loc.record_len())))
-        return Outcome::ZlibOverCap;
     const size_t head = kRecordHead + entry.path.size();
     const bool merge = bytes.size() <= kWriteMergeMax;
     buf.resize(merge ? head + bytes.size() : head);
@@ -425,7 +388,6 @@ Outcome append_entry(Store& store, Files& files, const Entry& entry, std::vector
     if (buf.capacity() > kScratchRetainCap) std::vector<uint8_t>().swap(buf);
     files.data_end = end;
     files.index_end += kIndexRecord;
-    if (plain) g_zlib_bytes.fetch_add(loc.record_len(), std::memory_order_relaxed);
     size_t entries;
     {
         std::unique_lock lock(store.index_lock);
@@ -475,13 +437,6 @@ void write(Store& store, Files files) {
                             std::to_string(store.cap >> 30));
                 g_over_cap.fetch_add(1, std::memory_order_relaxed);
                 break;
-            case Outcome::ZlibOverCap:
-                if (!g_zlib_full.exchange(true, std::memory_order_relaxed))
-                    log(Level::Info, kTarget,
-                        "dstorage store: no more plain zlib entries in this run (VICIOUS_DSTORAGE_ZLIB_GB, or the drive "
-                        "is nearly full) zlib_mb=" + std::to_string(g_zlib_bytes.load(std::memory_order_relaxed) >> 20));
-                g_over_cap.fetch_add(1, std::memory_order_relaxed);
-                break;
             case Outcome::Oversized:
                 g_dropped.fetch_add(1, std::memory_order_relaxed);
                 break;
@@ -524,18 +479,17 @@ Reader& reader() {
     return r;
 }
 
-
 }  // namespace
 
 std::string lower_path(const std::string& path) {
     bool ascii = true;
     for (const char c : path)
         if (static_cast<unsigned char>(c) >= 0x80) ascii = false;
-    if (ascii) return ascii_lower(path);
+    if (ascii) return core::lower(path);
     std::wstring wide = utf16(path);
     const int n = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, wide.data(), int(wide.size()), nullptr, 0,
                                 nullptr, nullptr, 0);
-    if (n <= 0) return ascii_lower(path);
+    if (n <= 0) return core::lower(path);
     std::wstring lower(size_t(n), L'\0');
     LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, wide.data(), int(wide.size()), lower.data(), n, nullptr,
                   nullptr, 0);
@@ -597,27 +551,22 @@ Key key_of(const FileId& file, const Request& request) {
     return key;
 }
 
+// What the decoder makes of a stream, by name: one for the console's BC7
+// reading (the default) and one for the old one (VICIOUS_BCPACK_FIX=0), so
+// neither is served the other's blocks. Kept while the decoder gives the same
+// bytes, however it is written; formats_bcpack fails when it does not, and
+// then, or with another form of these files, a new name goes here and the store
+// starts empty.
 std::array<uint8_t, 32> identity() {
-    pipeline::Hasher hash;
-    uint8_t word[8];
-    put32(word, kFormat);
-    hash.update(word, 4);
-    const Builtin b = bcpack_builtin();
-    const auto part = [&](const uint8_t* p, size_t n) {
-        put64(word, n);
-        hash.update(word, 8);
-        hash.update(p, n);
-    };
-    part(b.source, b.source_len);
-    part(b.tables, b.tables_len);
-    // The console's BC7 reading (the default; VICIOUS_BCPACK_FIX=0 the old
-    // one) decodes BC7 otherwise: a store of its own, so a switch between
-    // the two never serves the other's blocks.
-    if (bc7_fix() == 2) {
-        static constexpr char kMode[] = "VICIOUS_BCPACK_FIX=1: BC7 dictionary indices, 32 words";
-        part(reinterpret_cast<const uint8_t*>(kMode), sizeof kMode - 1);
-    }
-    return hash.finish();
+    static constexpr std::array<uint8_t, 32> kConsole = {
+        0x09, 0x8a, 0x63, 0xaa, 0xa7, 0x0c, 0xd6, 0xa8, 0xf8, 0xa4, 0x52, 0xb9,
+        0x49, 0x7d, 0xb3, 0xe4, 0x4a, 0x9c, 0xe3, 0x9a, 0x86, 0x6c, 0x79, 0xca,
+        0x9d, 0xff, 0xef, 0x94, 0x3c, 0xa4, 0x7e, 0x76};
+    static constexpr std::array<uint8_t, 32> kBefore = {
+        0x4f, 0x78, 0x84, 0xe7, 0x2a, 0x8a, 0xff, 0xad, 0xb9, 0x5c, 0xce, 0xc3,
+        0x28, 0xa8, 0x85, 0x30, 0xe3, 0x63, 0x79, 0x61, 0x53, 0xf3, 0xec, 0xa8,
+        0xe1, 0xc8, 0xaf, 0x82, 0xa4, 0xa8, 0x26, 0x14};
+    return bc7_fix() == 2 ? kConsole : kBefore;
 }
 
 void open(const std::wstring& dir) {
@@ -628,8 +577,6 @@ void open(const std::wstring& dir) {
     auto* store = new Store;
     store->data = joined(dir, L"data.bin");
     store->cap = parse_cap_bytes(env_trimmed("VICIOUS_DSTORAGE_CACHE_GB"));
-    const auto zlib_gb = env_trimmed("VICIOUS_DSTORAGE_ZLIB_GB");
-    store->zlib_cap = zlib_gb ? parse_cap_bytes(zlib_gb) : 8ull << 30;
     g_store.store(store, std::memory_order_release);
     g_state.store(kLoading, std::memory_order_release);
     try {
@@ -653,10 +600,7 @@ void open(const std::wstring& dir) {
 }
 
 std::optional<Wanted> wanted(const Request& request, const FileId* file) {
-    const bool packed = (request.options & kBcpack) != 0;
-    if (!packed && ((request.options & kZlib) == 0 || (request.options & kMemorySource) != 0 ||
-                    request.destination_size < kZlibLeast || !zlib_kept()))
-        return std::nullopt;
+    if ((request.options & kBcpack) == 0) return std::nullopt;
     const uint8_t state = g_state.load(std::memory_order_acquire);
     if (state != kLoading && state != kReady) return std::nullopt;
     if (request.options & kMemorySource) {
@@ -773,7 +717,7 @@ std::optional<size_t> Wanted::get_into(uint8_t* out, size_t room) const {
 std::optional<Kept> Wanted::keep(const uint8_t* bytes, size_t len) const {
     if (!g_writing.load(std::memory_order_acquire) || g_state.load(std::memory_order_acquire) == kFailed)
         return std::nullopt;
-    if (g_full.load(std::memory_order_relaxed) || (plain_zlib(key_) && g_zlib_full.load(std::memory_order_relaxed))) {
+    if (g_full.load(std::memory_order_relaxed)) {
         g_over_cap.fetch_add(1, std::memory_order_relaxed);
         return std::nullopt;
     }

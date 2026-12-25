@@ -108,6 +108,19 @@ void File::set(std::string_view key, std::string_view value, int32_t page) {
     lines_.insert(lines_.begin() + ptrdiff_t(after + 1), std::move(line));
 }
 
+void File::drop(std::string_view key) {
+    for (size_t i = lines_.size(); i-- > 0;) {
+        const auto e = entry(lines_[i]);
+        if (!e || e->first != key) continue;
+        size_t from = i;
+        while (from > 0 && !trim(lines_[from - 1]).empty() && trim(lines_[from - 1])[0] == ';') --from;
+        // (and the blank line that set them apart)
+        if (from > 0 && from < i && trim(lines_[from - 1]).empty()) --from;
+        lines_.erase(lines_.begin() + ptrdiff_t(from), lines_.begin() + ptrdiff_t(i + 1));
+        i = from;
+    }
+}
+
 std::string File::text() const {
     std::string out;
     for (size_t i = 0; i < lines_.size(); ++i) {

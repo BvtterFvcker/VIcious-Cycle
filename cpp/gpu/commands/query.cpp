@@ -299,15 +299,19 @@ struct Queries {
     }
 };
 
+namespace {
+
 // A host list's occlusion queries (`host::HostList::queries`).
-struct OnList {
+struct Recorded : OnList {
     std::mutex lock;
     Queries state;
-    // A title query is open on the list: its draws are told (query_drawn).
-    std::atomic<bool> open{false};
 };
-
-namespace {
+Recorded& of(const HostList& list) { return *static_cast<Recorded*>(list.queries); }
+// The same, written to by the caller: the list's reset empties them.
+Recorded& touch(const HostList& list) {
+    list.queries->touched.store(true, std::memory_order_relaxed);
+    return of(list);
+}
 
 // Query `q`, no longer open on `list`, is answered: the old answer if the
 // host could not count it.
@@ -377,16 +381,15 @@ uint64_t query_landed(uintptr_t at) {
     return value;
 }
 
-OnList* query_on_list_new() { return new OnList(); }
-void query_on_list_drop(OnList* q) { delete q; }
-
-bool query_open(const HostList& list) { return list.queries && list.queries->open.load(std::memory_order_relaxed); }
+OnList* query_on_list_new() { return new Recorded(); }
+void query_on_list_drop(OnList* q) { delete static_cast<Recorded*>(q); }
 
 // The list's steps name `answers` (a resolve's): held until its reset.
 void query_hold(const HostList& list, std::shared_ptr<Answers> answers) {
     if (!list.queries) return;
-    std::lock_guard g(list.queries->lock);
-    list.queries->state.hold(answers);
+    Recorded& r = touch(list);
+    std::lock_guard g(r.lock);
+    r.state.hold(answers);
 }
 
 // The title's `BeginQuery(heap, kind, index)` on host list `list`.
@@ -395,8 +398,8 @@ void query_begin(const HostList& list, const void* heap_in, uint32_t kind, uint3
     if (kind != OCCLUSION || !list.queries) return;
     const Heap* heap = occlusion(heap_in, index);
     if (!heap) return;
-    std::lock_guard g(list.queries->lock);
-    Queries& q = list.queries->state;
+    std::lock_guard g(touch(list).lock);
+    Queries& q = of(list).state;
     q.hold(heap->answers);
     q.end_segment(list);
     // Begun again while open: what it counted so far is not its answer.
@@ -433,8 +436,8 @@ void query_end(const HostList& list, const void* heap_in, uint32_t kind, uint32_
     const Heap* heap = occlusion(heap_in, index);
     if (!heap) return;
     {
-        std::lock_guard g(list.queries->lock);
-        Queries& q = list.queries->state;
+        std::lock_guard g(touch(list).lock);
+        Queries& q = of(list).state;
         q.hold(heap->answers);
         auto at = std::find_if(q.open.begin(), q.open.end(),
                                [&](const Open& o) { return o.answers == heap->answers && o.index == index; });
@@ -467,8 +470,8 @@ void query_end(const HostList& list, const void* heap_in, uint32_t kind, uint32_
 void query_drawn(const HostList& list, bool ran, const std::function<std::string()>& what) {
     if (!query_open(list)) return;
     {
-        std::lock_guard g(list.queries->lock);
-        Queries& q = list.queries->state;
+        std::lock_guard g(of(list).lock);
+        Queries& q = of(list).state;
         if (q.open.empty()) return;
         for (Open& o : q.open) {
             o.draws++;
@@ -495,12 +498,12 @@ void query_outside(const HostList& list, const std::function<void()>& work) {
         return;
     }
     {
-        std::lock_guard g(list.queries->lock);
-        list.queries->state.end_segment(list);
+        std::lock_guard g(of(list).lock);
+        of(list).state.end_segment(list);
     }
     work();
-    std::lock_guard g(list.queries->lock);
-    list.queries->state.begin_segment(list);
+    std::lock_guard g(of(list).lock);
+    of(list).state.begin_segment(list);
 }
 
 // `list` is closed where its title list waits for a memory value (the list module's
@@ -508,8 +511,8 @@ void query_outside(const HostList& list, const std::function<void()>& work) {
 // part (query_take_over).
 std::vector<Open> query_hand_over(const HostList& list) {
     if (!list.queries) return {};
-    std::lock_guard g(list.queries->lock);
-    Queries& q = list.queries->state;
+    std::lock_guard g(of(list).lock);
+    Queries& q = of(list).state;
     q.end_segment(list);
     list.queries->open.store(false, std::memory_order_relaxed);
     std::vector<Open> open = std::exchange(q.open, {});
@@ -523,8 +526,8 @@ std::vector<Open> query_hand_over(const HostList& list) {
 // The queries `open` of the part before `list` go on in it.
 void query_take_over(const HostList& list, std::vector<Open> open) {
     if (open.empty() || !list.queries) return;
-    std::lock_guard g(list.queries->lock);
-    Queries& q = list.queries->state;
+    std::lock_guard g(touch(list).lock);
+    Queries& q = of(list).state;
     for (const Open& o : open) q.hold(o.answers);
     q.open = std::move(open);
     q.begin_segment(list);
@@ -534,9 +537,9 @@ void query_take_over(const HostList& list, std::vector<Open> open) {
 // Before `list` closes: its open segment ends, queries still open get the
 // old answer, and the counts are resolved into the chunks' buffers.
 void query_close(const HostList& list) {
-    if (!list.queries) return;
-    std::lock_guard g(list.queries->lock);
-    Queries& q = list.queries->state;
+    if (!list.queries || !list.queries->touched.load(std::memory_order_relaxed)) return;
+    std::lock_guard g(of(list).lock);
+    Queries& q = of(list).state;
     if (q.used == 0 && q.open.empty()) return;
     q.end_segment(list);
     list.queries->open.store(false, std::memory_order_relaxed);
@@ -557,9 +560,10 @@ void query_close(const HostList& list) {
 
 // `list` is reset: its slots are free, the answers it held let go.
 void query_reset(const HostList& list) {
-    if (!list.queries) return;
-    std::lock_guard g(list.queries->lock);
-    Queries& q = list.queries->state;
+    if (!list.queries || !list.queries->touched.load(std::memory_order_relaxed)) return;
+    list.queries->touched.store(false, std::memory_order_relaxed);
+    std::lock_guard g(of(list).lock);
+    Queries& q = of(list).state;
     q.used = 0;
     q.segment.reset();
     q.open.clear();

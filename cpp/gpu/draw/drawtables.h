@@ -210,6 +210,8 @@ struct Built {
     // Empties the built list and drops oversized per-vector capacities so
     // idle command lists do not retain megabytes of descriptor-table scratch.
     void reuse();
+    // The bytes its vectors hold.
+    size_t room() const;
     // Sets `owed` and `owing` by the entries that are `OWED`.
     void owe();
     // Whether the entry at slot `k` of the table is owed.
@@ -322,7 +324,7 @@ struct Entry {
     Own own = Own::None;
 };
 
-// VICIOUS_ENTRY_CACHE (on unless `0`): the entries `State::stand` resolved
+// The entries `State::stand` resolved
 // anew, by their 32-byte record and class, found again for another slot or
 // fill of the same list with the same record. Only the words a list carries
 // by record from the list before at the same slot are kept (a staged view's
@@ -332,15 +334,17 @@ struct Entry {
 // again by the counts, as a carried entry's.
 struct EntryCache {
     static constexpr size_t SETS = 256;
-    struct Slot {
+    // One cache line.
+    struct alignas(64) Slot {
         std::array<uint64_t, 4> record{};
-        uint32_t epoch = 0;
-        uint32_t word = 0;
         uint64_t buffers = 0, textures = 0, objects = 0;
-        uint8_t kind = 0, own = 0, lasts = 0;
-        // 1: the word is bytes' place; 2: owed when found.
-        uint8_t flags = 0;
+        uint32_t word = 0;
+        // The epoch (24 bits), then the class, for how long its work lasts and
+        // whose the word is (2 bits each), whether the word is bytes' place
+        // and whether its work was owed.
+        uint32_t tag = 0;
     };
+    static constexpr uint32_t NAMED = 0xffffff03, LASTS_AT = 2, OWN_AT = 4, PLACE = 1u << 6, WAS_OWED = 1u << 7;
     struct Key {
         uint64_t list = 0, part = 0, live = 0;
         size_t heap = 0;
@@ -360,12 +364,35 @@ struct EntryCache {
     // The entry found for `record` of class `kind`: none if not kept, or if
     // the stage reads it (`read`) and its work no longer stands by the counts
     // `now`. Whether its word is bytes' place.
-    std::optional<std::pair<Entry, bool>> find(const std::array<uint64_t, 4>& record, uint8_t kind, const Counts& now,
-                                               bool read) const;
-    void keep(const std::array<uint64_t, 4>& record, uint8_t kind, const Entry& entry, bool bytes, const Counts& now);
+    // (`set`: `set_of` them.)
+    std::optional<std::pair<Entry, bool>> find(size_t set, const std::array<uint64_t, 4>& record, uint8_t kind,
+                                               const Counts& now, bool read) const;
+    void keep(size_t set, const std::array<uint64_t, 4>& record, uint8_t kind, const Entry& entry, bool bytes, const Counts& now);
 };
-bool entry_cache_on();
 void entry_cache_counted(uint64_t resolved, uint64_t found, uint64_t carried);
+
+// The slots of a host list's own that show bytes, found again by what they
+// show, as long as the list holds them: by the title record, those
+// `State::view_entry` made (bytes of the heap view, which lie there for the
+// run); by buffer, offset and size, the raw views of constants. One place for
+// each hash: what lost its place is made again when it comes back.
+struct SlotViews {
+    static constexpr size_t PLACES = 256;
+    struct Slot {
+        std::array<uint64_t, 4> record{};
+        size_t heap = 0;
+        uint32_t epoch = 0;
+        uint32_t index = 0;
+    };
+    uint32_t epoch = 1;
+    std::unique_ptr<std::array<Slot, PLACES>> slots;
+
+    void forget();
+    Slot& at(const std::array<uint64_t, 4>& record);
+    bool holds(const Slot& s, const std::array<uint64_t, 4>& record, size_t heap) const {
+        return s.epoch == epoch && s.heap == heap && s.record == record;
+    }
+};
 
 // Where a table's list is, for `State::built_mut`: in the root slot, or the
 // state's for a persistent table.
@@ -461,7 +488,7 @@ struct Seen {
     Bits texture;
     // Buffer views of a copy whose card buffer is the layer's, held by the
     // list: ready for a read, for any use (the fed heap's, whose shader
-    // writes stay in it).
+    // writes stay in it); a texture view with nothing to note at a read.
     Bits owned_read;
     Bits owned_write;
     // Buffer views of a buffer object's copy ready for a read.
@@ -539,10 +566,12 @@ struct Constants {
     uint32_t units = 0;
     Com<ID3D12Resource> buffer;
     uint64_t offset = 0;
+    // In the list's scratch memory, filled from title memory.
+    bool scratch = false;
 
-    static Constants in_heap(uint32_t units) { return Constants{InHeap, units, {}, 0}; }
+    static Constants in_heap(uint32_t units) { return Constants{InHeap, units, {}, 0, false}; }
     static Constants at(Com<ID3D12Resource> buffer, uint64_t offset) {
-        return Constants{InBuffer, 0, std::move(buffer), offset};
+        return Constants{InBuffer, 0, std::move(buffer), offset, false};
     }
 };
 
@@ -634,9 +663,6 @@ struct Staged {
     std::optional<std::pair<uint64_t, uint32_t>> bytes;
 };
 std::optional<Staged> staged_record(uint64_t handle);
-// The slot of the view the record names with no lookup; a table entry's
-// record notes its bind for the guard (`bound_touch`).
-std::optional<descriptor::Quick> quick(const Staged& r);
 
 // ---- helpers of both files
 

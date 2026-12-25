@@ -26,6 +26,7 @@
 #include <utility>
 
 #include "bridge/hle.h"
+#include "hle/common.h"
 #include "hle/placement.h"
 #include "hle/registry.h"
 #include "hle/threadname.h"
@@ -56,15 +57,6 @@ void name_thread(std::string_view name) { vicious::hle::thread_name(name.data(),
 
 // A pending call's work keeps its state while it runs and completes only the
 // call it was for; a delayed submission of a terminated queue runs canceled.
-// VICIOUS_XASYNC_SAFE=0: as before.
-bool safe_on() {
-    static const bool on = [] {
-        char v[8] = {};
-        const DWORD n = GetEnvironmentVariableA("VICIOUS_XASYNC_SAFE", v, sizeof v);
-        return n == 0 || n >= sizeof v || v[0] != '0';
-    }();
-    return on;
-}
 
 // A title callback and its context.
 struct Task {
@@ -113,22 +105,42 @@ private:
     T* p_ = nullptr;
 };
 
+// A worker thread that could not be started (Windows is short of memory or
+// threads): said for the first and each time the count doubles.
+void no_worker(const char* what) {
+    static std::atomic<uint64_t> times{0};
+    const uint64_t n = times.fetch_add(1, std::memory_order_relaxed) + 1;
+    if ((n & (n - 1)) == 0)
+        log(Level::Warn, "xasync", std::string("a worker thread could not be started: ") + what + " count=" + std::to_string(n));
+}
+
 // The thread pool behind thread-pool ports: idle workers are reused, and a
 // new one starts whenever more tasks wait than workers idle, so a callback
-// that blocks on another never starves it. Workers stay for reuse.
+// that blocks on another never starves it. Workers stay for reuse. A worker
+// that cannot be started leaves its task to those there are; with none, the
+// task runs on the caller's thread.
 class Pool {
 public:
     void submit(Task task) {
         std::unique_lock guard(lock_);
         tasks_.push_back(task);
-        if (tasks_.size() > idle_) {
+        if (tasks_.size() <= idle_) {
+            ready_.notify_one();
+            return;
+        }
+        try {
             std::thread([this] {
                 name_thread("xasync: worker");
                 placement::title_thread();
                 work();
             }).detach();
-        } else {
-            ready_.notify_one();
+            ++workers_;
+        } catch (...) {
+            const bool alone = workers_ == 0;
+            if (alone) tasks_.pop_back();
+            guard.unlock();
+            no_worker(alone ? "the task runs on the caller's thread" : "the task waits for the next free one");
+            if (alone) task.run(false);
         }
     }
 
@@ -151,7 +163,7 @@ private:
 
     std::mutex lock_;
     std::deque<Task> tasks_;
-    size_t idle_ = 0;
+    size_t idle_ = 0, workers_ = 0;
     std::condition_variable ready_;
 };
 
@@ -168,15 +180,25 @@ struct Port {
     std::mutex lock;
     std::deque<Task> tasks;
     std::condition_variable ready;
+    // A serialised port has its thread.
+    std::atomic<bool> served{false};
 
     explicit Port(Mode m) : mode(m) {}
 
     static Ref<Port> make(Mode mode) {
         Ref<Port> port = Ref<Port>::adopt(new Port(mode));
-        if (mode == Mode::Serialized) {
+        if (mode == Mode::Serialized) port->serve();
+        return port;
+    }
+
+    // Starts a serialised port's thread; where it cannot be started, the next
+    // submission tries again.
+    void serve() {
+        if (served.exchange(true, std::memory_order_acq_rel)) return;
+        try {
             // The worker ends once it holds the last reference (every queue
             // using the port is closed) and nothing is left to run.
-            std::thread([worker = port] {
+            std::thread([worker = Ref<Port>::share(this)] {
                 name_thread("xasync: serialized port");
                 placement::title_thread();
                 for (;;) {
@@ -186,8 +208,10 @@ struct Port {
                         break;
                 }
             }).detach();
+        } catch (...) {
+            served.store(false, std::memory_order_release);
+            no_worker("a serialised port waits for its next submission");
         }
-        return port;
     }
 
     void submit(Task task) {
@@ -204,6 +228,7 @@ struct Port {
                 tasks.push_back(task);
             }
                 ready.notify_one();
+                if (mode == Mode::Serialized && !served.load(std::memory_order_acquire)) serve();
                 break;
         }
     }
@@ -289,7 +314,7 @@ struct Due {
 void __stdcall deliver_due(void* context, bool) {
     const std::unique_ptr<Due> due(static_cast<Due*>(context));
     // Its queue was terminated meanwhile: it runs canceled, not queued.
-    if (safe_on() && due->queue->terminated.load(std::memory_order_acquire)) {
+    if (due->queue->terminated.load(std::memory_order_acquire)) {
         due->task.run(true);
         return;
     }
@@ -446,10 +471,16 @@ HRESULT WINAPI queue_submit_delayed(Queue* handle, uint32_t port, uint32_t delay
 
 // Cancels what is still queued (callbacks see `canceled`), refuses new
 // work, then calls `callback`.
-HRESULT WINAPI queue_terminate(Queue* handle, uint8_t, void* context, TerminatedCallback callback) {
+HRESULT WINAPI queue_terminate(Queue* handle, uint8_t wait, void* context, TerminatedCallback callback) {
     const Ref<Queue> q = queue(handle);
     if (!q) return kInvalidArg;
     q->terminated.store(true, std::memory_order_release);
+    // A port other queues use is emptied of their callbacks too, and none
+    // running is waited for: said, for a title that does either.
+    long shared = 0;
+    for (const auto& port : q->ports) shared = std::max(shared, port->refs.load(std::memory_order_relaxed) - 1);
+    log(Level::Info, "xasync",
+        "a task queue ends: other queues on its ports=" + std::to_string(shared) + " wait asked=" + (wait ? "true" : "false"));
     for (auto& port : q->ports) {
         std::deque<Task> pending;
         {
@@ -464,11 +495,10 @@ HRESULT WINAPI queue_terminate(Queue* handle, uint8_t, void* context, Terminated
     }
     // Its delayed submissions not yet due run canceled too, before the
     // callback: after it the title may free what they point to.
-    if (safe_on())
-        for (Due* d : timer().take_for(q.get())) {
-            const std::unique_ptr<Due> due(d);
-            due->task.run(true);
-        }
+    for (Due* d : timer().take_for(q.get())) {
+        const std::unique_ptr<Due> due(d);
+        due->task.run(true);
+    }
     if (callback) callback(context);
     return kOk;
 }
@@ -509,18 +539,68 @@ void WINAPI queue_set_process(Queue* handle) {
     process_set = true;
 }
 
+// Whether a provider is one of ours, whose clean-up frees nothing its own work
+// still uses.
+bool own_provider(Provider provider);
+
 // One call in flight, until its result is taken or it fails.
 struct Call {
     Provider provider;
     void* context;
     const void* identity;
+    // The queue it runs on, held from its begin on: the title may close its
+    // handle with the call under way.
+    Ref<Queue> queue;
     std::mutex lock;
+    // Its result is set (one wins) ...
+    bool over = false;
+    // ... and shown in the block.
     bool done = false;
+    // How many threads are inside the provider now, and whether its clean-up
+    // is to run (once the last of them has left) or has run.
+    uint32_t inside = 0;
+    bool cleanup_due = false, cleaned = false;
     std::condition_variable finished;
 
-    HRESULT run(uint32_t op, AsyncBlock* block, size_t size = 0, void* buffer = nullptr) const {
+    // Has the provider do `op`. A call whose clean-up is due does no more.
+    HRESULT run(uint32_t op, AsyncBlock* block, size_t size = 0, void* buffer = nullptr) {
+        {
+            std::lock_guard guard(lock);
+            if (cleanup_due || cleaned) return kAbort;
+            ++inside;
+        }
         const ProviderData data{block, size, buffer, context};
-        return provider(op, &data);
+        const HRESULT hr = provider(op, &data);
+        bool last = false;
+        {
+            std::lock_guard guard(lock);
+            if (--inside == 0 && cleanup_due && !cleaned) last = cleaned = true;
+        }
+        if (last) provider(kCleanup, &data);
+        return hr;
+    }
+
+    // Has the provider free what it keeps for the call: now, or, with a thread
+    // of the call still inside the provider (its work completed the call and
+    // goes on, or it was canceled under its work), when the last one leaves.
+    void cleanup(AsyncBlock* block) {
+        bool now = false;
+        {
+            std::lock_guard guard(lock);
+            if (cleanup_due || cleaned) return;
+            if (inside == 0) now = cleaned = true;
+            else cleanup_due = true;
+        }
+        if (now) {
+            const ProviderData data{block, 0, nullptr, context};
+            provider(kCleanup, &data);
+            return;
+        }
+        if (own_provider(provider)) return;
+        static std::atomic<uint64_t> times{0};
+        const uint64_t n = times.fetch_add(1, std::memory_order_relaxed) + 1;
+        if ((n & (n - 1)) == 0)
+            log(Level::Info, "xasync", "a call's clean-up waited for its own work to end count=" + std::to_string(n));
     }
 };
 
@@ -544,32 +624,43 @@ std::atomic_ref<uintptr_t> size_word(AsyncBlock* block) { return std::atomic_ref
 
 HRESULT status(AsyncBlock* block) { return HRESULT(uint32_t(status_word(block).load(std::memory_order_acquire))); }
 
-void release(AsyncBlock* block) {
-    // Unlocked before the provider runs: it may call back into us.
-    std::shared_ptr<Call> removed;
+// Ends `call`: the block is free for another one, the provider cleans up.
+void release(AsyncBlock* block, const std::shared_ptr<Call>& call) {
     {
         std::lock_guard guard(calls_lock);
         const auto it = calls().find(block);
-        if (it != calls().end()) {
-            removed = std::move(it->second);
-            calls().erase(it);
-        }
+        if (it == calls().end() || it->second != call) return;
+        calls().erase(it);
     }
-    if (removed) removed->run(kCleanup, block);
+    // Unlocked before the provider runs: it may call back into us.
+    call->cleanup(block);
 }
+
+void complete_call(AsyncBlock* block, const std::shared_ptr<Call>& call, HRESULT result, size_t required_size);
+
+// A call's work on its way through a queue. It names the call itself: the
+// block may be free, or hold another call, when its turn comes.
+struct Scheduled {
+    AsyncBlock* block;
+    std::shared_ptr<Call> call;
+};
 
 void __stdcall do_work(void* context, bool canceled) {
-    auto* block = static_cast<AsyncBlock*>(context);
-    const auto call = call_of(block);
-    if (!call) return;
-    const HRESULT hr = canceled ? kAbort : call->run(kDoWork, block);
-    if (hr != kPending) complete(block, hr, 0);
+    const std::unique_ptr<Scheduled> work(static_cast<Scheduled*>(context));
+    const HRESULT hr = canceled ? kAbort : work->call->run(kDoWork, work->block);
+    if (hr != kPending) complete_call(work->block, work->call, hr, 0);
 }
 
+// The completion routine of a call that is over, read before its status was
+// shown: from then on the block is the title's to free or use again.
+struct Completion {
+    AsyncBlock* block;
+    void(__stdcall* routine)(AsyncBlock*);
+};
+
 void __stdcall run_completion(void* context, bool) {
-    auto* block = static_cast<AsyncBlock*>(context);
-    // Read before the status was published; see complete.
-    if (block->callback) block->callback(block);
+    const std::unique_ptr<Completion> c(static_cast<Completion*>(context));
+    c->routine(c->block);
 }
 
 HRESULT __stdcall run_provider(uint32_t op, const ProviderData* data) {
@@ -586,55 +677,83 @@ HRESULT __stdcall run_provider(uint32_t op, const ProviderData* data) {
 }  // namespace
 
 HRESULT begin(AsyncBlock* block, void* context, const void* identity, const char*, Provider provider) {
-    if (!provider || !block || call_of(block)) return kInvalidArg;
+    if (!provider || !block) return kInvalidArg;
+    if (const auto before = call_of(block)) {
+        // A call under way keeps its block. One that is over and whose result
+        // the title never took ends here: the block, or another at the same
+        // address, is the title's to use again.
+        bool over;
+        {
+            std::lock_guard done(before->lock);
+            over = before->done;
+        }
+        if (!over) return kInvalidArg;
+        release(block, before);
+        static std::atomic<uint64_t> times{0};
+        const uint64_t n = times.fetch_add(1, std::memory_order_relaxed) + 1;
+        if ((n & (n - 1)) == 0)
+            log(Level::Debug, "xasync", "a call's result was never taken before its block's next call count=" + std::to_string(n));
+    }
     status_word(block).store(uintptr_t(uint32_t(kPending)), std::memory_order_release);
     size_word(block).store(0, std::memory_order_release);
     auto call = std::make_shared<Call>();
     call->provider = provider;
     call->context = context;
     call->identity = identity;
+    call->queue = queue(block->queue);
     {
         std::lock_guard guard(calls_lock);
         calls()[block] = call;
     }
     // A failed begin fails the call, so the completion routine still runs.
     const HRESULT hr = call->run(kBegin, block);
-    if (hr < 0) complete(block, hr, 0);
+    if (hr < 0) complete_call(block, call, hr, 0);
     return kOk;
 }
 
 // Queues the provider's DoWork on the block's work port.
 HRESULT schedule(AsyncBlock* block, uint32_t delay_ms) {
-    if (!block || !call_of(block)) return kInvalidArg;
-    const Ref<Queue> q = queue(block->queue);
+    if (!block) return kInvalidArg;
+    auto call = call_of(block);
+    if (!call) return kInvalidArg;
+    const Ref<Queue> q = call->queue;
     if (!q) return kInvalidArg;
-    return q->submit(kWork, delay_ms, {block, do_work});
+    auto work = std::make_unique<Scheduled>(Scheduled{block, std::move(call)});
+    const HRESULT hr = q->submit(kWork, delay_ms, {work.get(), do_work});
+    if (hr == kOk) work.release();
+    return hr;
 }
+
+namespace {
 
 // Records the result of `call` (the first one wins), wakes waiters and
 // queues the completion routine on the block's completion port. Nothing for
 // a call already over (its block may be free or hold a newer call).
-static void complete_call(AsyncBlock* block, const std::shared_ptr<Call>& call, HRESULT result,
-                          size_t required_size) {
+void complete_call(AsyncBlock* block, const std::shared_ptr<Call>& call, HRESULT result, size_t required_size) {
     if (!call || result == kPending) return;
-    std::unique_lock done(call->lock);
-    if (call->done) return;
-    // Read before publishing: once the status is set, the title may free
-    // the block.
-    Queue* const handle = block->queue;
-    const bool routine = block->callback != nullptr;
-    if (result < 0 || required_size == 0) release(block);
-    size_word(block).store(required_size, std::memory_order_release);
-    status_word(block).store(uintptr_t(uint32_t(result)), std::memory_order_release);
-    call->done = true;
-    call->finished.notify_all();
-    done.unlock();
-    if (routine) {
-        const Task task{block, run_completion};
-        const Ref<Queue> q = queue(handle);
-        if (!q || q->submit(kCompletion, 0, task) != kOk) task.run(true);
+    {
+        std::lock_guard guard(call->lock);
+        if (call->over) return;
+        call->over = true;
     }
+    // All of the block that is needed later, before the status is shown: from
+    // then on the title may free the block or use it again.
+    std::unique_ptr<Completion> completion;
+    if (block->callback) completion = std::make_unique<Completion>(Completion{block, block->callback});
+    if (result < 0 || required_size == 0) release(block, call);
+    {
+        std::lock_guard guard(call->lock);
+        size_word(block).store(required_size, std::memory_order_release);
+        status_word(block).store(uintptr_t(uint32_t(result)), std::memory_order_release);
+        call->done = true;
+        call->finished.notify_all();
+    }
+    if (!completion) return;
+    const Task task{completion.release(), run_completion};
+    if (!call->queue || call->queue->submit(kCompletion, 0, task) != kOk) task.run(true);
 }
+
+}  // namespace
 
 // The block's call's result.
 void complete(AsyncBlock* block, HRESULT result, size_t required_size) {
@@ -644,9 +763,16 @@ void complete(AsyncBlock* block, HRESULT result, size_t required_size) {
 HRESULT get_status(AsyncBlock* block, bool wait) {
     if (!block) return kInvalidArg;
     if (wait) {
-        if (const auto call = call_of(block)) {
-            std::unique_lock done(call->lock);
-            call->finished.wait(done, [&] { return call->done; });
+        // A call with no result to take leaves the list a moment before its
+        // status is written: waited for, a second at most.
+        for (uint32_t tries = 0; tries < 1000; ++tries) {
+            if (const auto call = call_of(block)) {
+                std::unique_lock done(call->lock);
+                call->finished.wait(done, [&] { return call->done; });
+                break;
+            }
+            if (status(block) != kPending) break;
+            Sleep(tries < 16 ? 0 : 1);
         }
     }
     return status(block);
@@ -666,7 +792,7 @@ HRESULT get_result_size(AsyncBlock* block, size_t* out) {
 void cancel(AsyncBlock* block) {
     if (const auto call = call_of(block)) {
         call->run(kCancel, block);
-        complete(block, kAbort, 0);
+        complete_call(block, call, kAbort, 0);
     }
 }
 
@@ -685,7 +811,7 @@ HRESULT get_result(AsyncBlock* block, const void* identity, size_t buffer_size, 
     if (buffer_size < size || !buffer) return kNotSufficientBuffer;
     const HRESULT got = call->run(kGetResult, block, buffer_size, buffer);
     if (used) *used = size;
-    release(block);
+    release(block, call);
     return got;
 }
 
@@ -721,11 +847,13 @@ HRESULT __stdcall done_provider(uint32_t op, const ProviderData* data) {
 }
 
 // The work's state: the work until it starts, then its bytes. Held by the
-// call and, while it runs, by the work (safe_on): the last to let go frees
+// call and, while it runs, by the work: the last to let go frees
 // it, so a call canceled under its running work frees nothing the work uses.
 struct Later {
     std::mutex lock;
     std::function<Outcome()> work;
+    // Where the work runs; none: the pool.
+    Runner on = nullptr;
     std::vector<uint8_t> bytes;
     std::atomic<uint32_t> refs{1};
     // Set when the call is cleaned up: the work completes nothing then.
@@ -737,12 +865,15 @@ struct Later {
 };
 
 // A pending call's work, run by the pool (its completion can run the
-// title's callback there); with safe_on, the call it completes.
+// title's callback there), and the call it completes.
 struct LaterRun {
     AsyncBlock* block;
     Later* state;
     std::function<Outcome()> work;
     std::shared_ptr<Call> call;
+    // What the work gave back, where it ran before (pending_on's).
+    std::optional<Outcome> made;
+    Outcome outcome() { return made ? std::move(*made) : work ? work() : Outcome{kAbort, {}}; }
 };
 
 void __stdcall run_later(void* context, bool) {
@@ -752,7 +883,7 @@ void __stdcall run_later(void* context, bool) {
             Later* state;
             ~Drop() { state->drop(); }
         } const drop{r->state};
-        Outcome result = r->work ? r->work() : Outcome{kAbort, {}};
+        Outcome result = r->outcome();
         // The call was canceled meanwhile: its block may be free or hold a
         // newer call.
         if (r->state->cleaned.load(std::memory_order_acquire)) return;
@@ -765,7 +896,7 @@ void __stdcall run_later(void* context, bool) {
         complete_call(r->block, r->call, hr, len);
         return;
     }
-    Outcome result = r->work ? r->work() : Outcome{kAbort, {}};
+    Outcome result = r->outcome();
     const HRESULT hr = result.hr < 0 ? result.hr : kOk;
     const size_t len = result.hr < 0 ? 0 : result.bytes.size();
     if (result.hr >= 0) {
@@ -775,16 +906,19 @@ void __stdcall run_later(void* context, bool) {
     complete(r->block, hr, len);
 }
 
+// pending_on's work, then the call's end on the pool.
+void __stdcall work_first(void* context, bool) {
+    auto* r = static_cast<LaterRun*>(context);
+    r->made = r->outcome();
+    pool().submit({r, run_later});
+}
+
 HRESULT __stdcall later_provider(uint32_t op, const ProviderData* data) {
     auto* state = static_cast<Later*>(data->context);
     switch (op) {
         case kCleanup:
-            if (safe_on()) {
-                state->cleaned.store(true, std::memory_order_release);
-                state->drop();
-            } else {
-                delete state;
-            }
+            state->cleaned.store(true, std::memory_order_release);
+            state->drop();
             break;
         case kBegin: {
             std::function<Outcome()> work;
@@ -794,9 +928,13 @@ HRESULT __stdcall later_provider(uint32_t op, const ProviderData* data) {
                 state->work = nullptr;
             }
             AsyncBlock* const block = data->block;
-            std::shared_ptr<Call> call = safe_on() ? call_of(block) : nullptr;
+            std::shared_ptr<Call> call = call_of(block);
             if (call) state->keep();
-            pool().submit({new LaterRun{block, state, std::move(work), std::move(call)}, run_later});
+            auto* run = new LaterRun{block, state, std::move(work), std::move(call), std::nullopt};
+            if (state->on)
+                state->on(run, work_first);
+            else
+                pool().submit({run, run_later});
             break;
         }
         case kGetResult: {
@@ -808,6 +946,10 @@ HRESULT __stdcall later_provider(uint32_t op, const ProviderData* data) {
             break;
     }
     return kOk;
+}
+
+bool own_provider(Provider provider) {
+    return provider == run_provider || provider == done_provider || provider == later_provider;
 }
 
 }  // namespace
@@ -824,8 +966,13 @@ HRESULT finished(void* block, const void* identity, HRESULT hr, const void* data
 }
 
 HRESULT pending(void* block, const void* identity, std::function<Outcome()> work) {
+    return pending_on(block, identity, std::move(work), nullptr);
+}
+
+HRESULT pending_on(void* block, const void* identity, std::function<Outcome()> work, Runner on) {
     auto* state = new Later;
     state->work = std::move(work);
+    state->on = on;
     const HRESULT began = begin(static_cast<AsyncBlock*>(block), state, identity, nullptr, later_provider);
     if (began < 0) delete state;
     return began;

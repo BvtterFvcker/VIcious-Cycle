@@ -1,9 +1,7 @@
 // Host pads through SDL3's gamepad API: XInput's pads, and those XInput
 // does not see, the DualShock 4 and the DualSense over USB and Bluetooth.
-// SDL3.dll is loaded at run time from the folder VICIOUS_SDL_PATH names,
-// else from beside the executable; without it, or when SDL's gamepads do
-// not start, the pads come from XInput (hub.cpp). The keyboard is read as
-// with XInput (host_keys).
+// SDL3.dll is loaded at run time from beside the executable; without it, or when SDL's gamepads do
+// not start, the pads come from XInput (hub.cpp).
 //
 // One thread owns SDL. It starts it, then every kTick updates the pads,
 // opens those that came and closes those that went, writes each slot's
@@ -117,7 +115,6 @@ struct Api {
     bool(__cdecl* get_gamepad_button)(Gamepad, int);
     int16_t(__cdecl* get_gamepad_axis)(Gamepad, int);
     bool(__cdecl* rumble_gamepad)(Gamepad, uint16_t, uint16_t, uint32_t);
-    bool(__cdecl* set_gamepad_led)(Gamepad, uint8_t, uint8_t, uint8_t);
     bool(__cdecl* send_gamepad_effect)(Gamepad, const void*, int);
     int(__cdecl* get_gamepad_type)(Gamepad);
 
@@ -142,34 +139,21 @@ struct Api {
 // A C string of SDL's, or "" for none.
 std::string text(const char* s) { return s ? std::string(s) : std::string(); }
 
-// A folder and a name joined: a separator added unless the folder ends in
-// one (or is empty).
-std::wstring joined(const std::wstring& folder, const wchar_t* file) {
-    if (folder.empty()) return file;
-    const wchar_t last = folder.back();
-    return folder + (last == L'\\' || last == L'/' ? L"" : L"\\") + file;
-}
-
-// SDL3.dll from VICIOUS_SDL_PATH's folder or the executable's, and its path;
-// why not, when it is not there or lacks a function.
+// SDL3.dll from the executable's folder, and its path; why not, when it is
+// not there or lacks a function.
 bool load(Api& api, std::wstring& path, std::string& why) {
-    std::wstring folder = env_wide(L"VICIOUS_SDL_PATH");
-    if (folder.empty()) {
-        std::wstring exe(32768, L'\0');
-        const DWORD n = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
-        if (n == 0) {
-            why = "no SDL3.dll: the executable's folder is not known (" + os_error_text(GetLastError()) + ")";
-            return false;
-        }
-        exe.resize(n);
-        const size_t cut = exe.find_last_of(L"\\/");
-        folder = cut == std::wstring::npos ? std::wstring() : exe.substr(0, cut == 2 && exe[1] == L':' ? 3 : cut);
+    path.assign(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
+    if (n == 0) {
+        why = "no SDL3.dll: the executable's folder is not known (" + os_error_text(GetLastError()) + ")";
+        return false;
     }
-    path = joined(folder, L"SDL3.dll");
+    path.resize(n);
+    path.resize(path.find_last_of(L"\\/") + 1);
+    path += L"SDL3.dll";
     const HMODULE module = LoadLibraryW(path.c_str());
     if (!module) {
-        why = "SDL3.dll not loaded from " + utf8(path) + " (" + os_error_text(GetLastError()) +
-              "; VICIOUS_SDL_PATH names its folder)";
+        why = "SDL3.dll not loaded from " + utf8(path) + " (" + os_error_text(GetLastError()) + ")";
         return false;
     }
     const auto bind = [&](auto& field, const char* name) {
@@ -199,7 +183,6 @@ bool load(Api& api, std::wstring& path, std::string& why) {
     bind(api.get_gamepad_button, "SDL_GetGamepadButton");
     bind(api.get_gamepad_axis, "SDL_GetGamepadAxis");
     bind(api.rumble_gamepad, "SDL_RumbleGamepad");
-    bind(api.set_gamepad_led, "SDL_SetGamepadLED");
     bind(api.send_gamepad_effect, "SDL_SendGamepadEffect");
     bind(api.get_gamepad_type, "SDL_GetRealGamepadType");
     return why.empty();
@@ -209,7 +192,7 @@ bool load(Api& api, std::wstring& path, std::string& why) {
 constexpr int kTypePs5 = 6;
 
 bool is_dualsense(const Api& api, Gamepad gamepad, const std::string& name) {
-    return api.get_gamepad_type(gamepad) == kTypePs5 || ascii_lower(name).find("dualsense") != std::string::npos;
+    return api.get_gamepad_type(gamepad) == kTypePs5 || core::lower(name).find("dualsense") != std::string::npos;
 }
 
 // The DualSense triggers setting (on unless off): the triggers resist lightly
@@ -252,35 +235,6 @@ bool set_triggers(const Api& api, Gamepad gamepad, uint8_t left, uint8_t right) 
     return api.send_gamepad_effect(gamepad, effects, int(sizeof effects));
 }
 
-// VICIOUS_DS_LIGHTBAR=RRGGBB sets a DualSense's lightbar.
-void dualsense_light(const Api& api, Gamepad gamepad) {
-    const std::wstring lightbar = env_wide(L"VICIOUS_DS_LIGHTBAR");
-    if (!lightbar.empty()) {
-        const std::string hex_text = utf8(lightbar);
-        std::string_view v = hex_text;
-        while (!v.empty() && std::isspace(uint8_t(v.front()))) v.remove_prefix(1);
-        while (!v.empty() && std::isspace(uint8_t(v.back()))) v.remove_suffix(1);
-        while (!v.empty() && v.front() == '#') v.remove_prefix(1);
-        // u32::from_str_radix: an optional '+', hex digits, no overflow.
-        if (!v.empty() && v.front() == '+') v.remove_prefix(1);
-        uint64_t rgb = 0;
-        bool ok = !v.empty();
-        for (const char c : v) {
-            const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
-                                                         : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
-            if (d < 0 || (rgb = rgb * 16 + uint64_t(d)) > UINT32_MAX) {
-                ok = false;
-                break;
-            }
-        }
-        if (ok) {
-            const bool set = api.set_gamepad_led(gamepad, uint8_t(rgb >> 16), uint8_t(rgb >> 8), uint8_t(rgb));
-            log(Level::Info, kTarget,
-                "host pads: DualSense lightbar " + hex_text + " ok=" + (set ? "true" : "false"));
-        }
-    }
-}
-
 // A slot's pad as the poll reads it.
 struct Snapshot {
     PadState state;
@@ -298,7 +252,7 @@ struct Shared {
     // not sent yet.
     std::mutex rumble_lock;
     std::optional<Motors> rumble[kPads];
-    // The title's exit asked for free triggers, and they were set.
+    // The title's exit asked for the pads to be let go, and they were.
     std::atomic<bool> leaving{false}, left{false};
     // The start's wait: how SDL's start went, and whether the start gave up.
     std::mutex start_lock;
@@ -307,7 +261,7 @@ struct Shared {
     bool abandoned = false;
 };
 
-// The source: SDL's pads, the keyboard as with XInput.
+// The source: SDL's pads.
 class Sdl final : public Source {
 public:
     explicit Sdl(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) {}
@@ -325,8 +279,6 @@ public:
         packets_.read(slot, pad->changes, pad->down, pad->state);
         return pad->state;
     }
-
-    Keys keys() override { return host_keys(); }
 
     // Leaves the speeds for the thread, which owns SDL.
     Rumbler rumbler() override {
@@ -415,7 +367,7 @@ public:
         api_.update_gamepads();
         plug();
         read();
-        if (shared_.leaving.load(std::memory_order_acquire)) return free_triggers();
+        if (shared_.leaving.load(std::memory_order_acquire)) return let_go();
         follow_setting();
         rumble();
     }
@@ -465,10 +417,7 @@ private:
             log(Level::Info, kTarget, "host pads: connected: " + name + " slot=" + std::to_string(slot));
             const Raw raw = Raw::read(api_, gamepad);
             pads_[slot] = Pad{id, gamepad, name, raw, std::nullopt, false, std::nullopt};
-            if (is_dualsense(api_, gamepad, name)) {
-                dualsense_light(api_, gamepad);
-                pads_[slot]->dualsense = true;
-            }
+            pads_[slot]->dualsense = is_dualsense(api_, gamepad, name);
             changes_[slot] += 1;
             std::lock_guard g(shared_.pads_lock);
             shared_.pads[slot] = Snapshot{raw.state(), raw.down(), changes_[slot]};
@@ -555,11 +504,15 @@ private:
         log(Level::Info, kTarget, "host pads: the title runs the triggers' motors; the DualSense's triggers shake");
     }
 
-    // The exit's: every DualSense's triggers free, once.
-    void free_triggers() {
+    // The exit's: every pad's motors stopped and every DualSense's triggers
+    // free, once.
+    void let_go() {
         if (shared_.left.load(std::memory_order_relaxed)) return;
-        for (std::optional<Pad>& pad : pads_)
-            if (pad && pad->triggers) set_triggers(api_, pad->gamepad, kFree, kFree);
+        for (std::optional<Pad>& pad : pads_) {
+            if (!pad) continue;
+            if (pad->rumble) api_.rumble_gamepad(pad->gamepad, 0, 0, 0);
+            if (pad->triggers && !set_triggers(api_, pad->gamepad, kFree, kFree)) set_triggers(api_, pad->gamepad, kFree, kFree);
+        }
         shared_.left.store(true, std::memory_order_release);
     }
 
@@ -668,7 +621,7 @@ bool dualsense_there() {
     return there;
 }
 
-void free_triggers_at_exit() {
+void let_pads_go_at_exit() {
     if (!g_shared) return;
     g_shared->leaving.store(true, std::memory_order_release);
     // (The thread may be gone by now: a tenth of a second at most.)

@@ -32,6 +32,7 @@
 // the 16 bytes at or below its start (the descriptor host's raw_window); the
 // count says so.
 #include "gpu/resource/views.h"
+#include "gpu/diag/flicker.h"
 
 #ifdef VICIOUS_DIAGNOSTICS
 
@@ -289,6 +290,7 @@ void nullviews_end(std::string_view stage, std::string_view hash) {
     constexpr uint64_t LOGGED = 64;
     constexpr uint64_t LOGGED_EACH = 3;
     std::string program = program_of(stage, hash);
+    for (const Seen& s : seen) diag::flicker_empty(program, s.slot, s.offset);
     std::lock_guard g(g_totals_lock);
     Totals& t = g_totals;
     std::array<bool, REASONS> any{};

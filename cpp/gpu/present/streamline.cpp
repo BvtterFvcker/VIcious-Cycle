@@ -58,7 +58,9 @@
 #include <utility>
 #include <vector>
 
+#include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
+#include "core/text.h"
 #include "gpu/common.h"
 
 // (the interposer's signature: WinVerifyTrust)
@@ -342,23 +344,7 @@ std::string WHY;
 
 const Api* api() { return STATE.load(std::memory_order_acquire) == 1 ? &API : nullptr; }
 
-std::wstring widen(std::string_view text) {
-    if (text.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0);
-    std::wstring out(size_t(n > 0 ? n : 0), L'\0');
-    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n);
-    return out;
-}
-
-std::string narrow(std::wstring_view text) {
-    if (text.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0, nullptr, nullptr);
-    std::string out(size_t(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n, nullptr, nullptr);
-    return out;
-}
-
-std::string shown(const std::filesystem::path& path) { return narrow(path.native()); }
+std::string shown(const std::filesystem::path& path) { return core::utf8(path.native()); }
 
 // The program's own path, or nothing.
 std::optional<std::filesystem::path> program_path() {
@@ -378,7 +364,7 @@ std::optional<std::filesystem::path> program_path() {
 // The folder of Streamline's files.
 std::optional<std::filesystem::path> folder() {
     const std::string dir = vicious::gpu::env("VICIOUS_STREAMLINE_DIR");
-    if (!dir.empty()) return std::filesystem::path(widen(dir));
+    if (!dir.empty()) return std::filesystem::path(core::utf16(dir));
     const auto exe = program_path();
     if (!exe || !exe->has_parent_path()) return std::nullopt;
     return exe->parent_path() / L"streamline";
@@ -419,6 +405,31 @@ std::optional<std::string> verify_signature(const std::filesystem::path& path) {
     return std::nullopt;
 }
 
+// The folder of downloaded plug-ins Streamline looks into at its start,
+// downloads or not, where Windows refuses this account a look into it:
+// Streamline stops the game over one. (One that is not there is as usual.)
+std::optional<std::string> refused_folder() {
+    std::filesystem::path at;
+    wchar_t text[1024];
+    DWORD size = sizeof text;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, LR"(SOFTWARE\NVIDIA Corporation\Global\NGXCore)", L"OTACachePath", RRF_RT_REG_SZ,
+                     nullptr, text, &size) == ERROR_SUCCESS && text[0]) {
+        at = text;
+    } else if (const DWORD n = GetEnvironmentVariableW(L"ProgramData", text, DWORD(std::size(text))); n > 0 && n < std::size(text)) {
+        at = std::filesystem::path(text) / L"NVIDIA" / L"NGX" / L"models";
+    } else {
+        return std::nullopt;
+    }
+    // The nearest folder above that is there.
+    for (;; at = at.parent_path()) {
+        std::error_code ec;
+        (void)std::filesystem::canonical(at, ec);
+        if (ec.value() == ERROR_ACCESS_DENIED)
+            return std::format("Windows does not let this account look into {}, which Streamline does at its start", shown(at));
+        if (!ec || !at.has_relative_path()) return std::nullopt;
+    }
+}
+
 // Streamline loaded and set up for `device`, or why not.
 std::pair<std::optional<Api>, std::string> load(ID3D12Device* device) {
     const auto dir = folder();
@@ -427,6 +438,7 @@ std::pair<std::optional<Api>, std::string> load(ID3D12Device* device) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(interposer, ec)) return {std::nullopt, std::format("no {}", shown(interposer))};
     if (auto bad = verify_signature(interposer)) return {std::nullopt, std::move(*bad)};
+    if (auto refused = refused_folder()) return {std::nullopt, std::move(*refused)};
     // Load the enabled unlocker before Streamline probes DLSS-G support.
     vicious_gpu_mfg_unlocker_ensure_started();
     HMODULE module = LoadLibraryW(interposer.c_str());
@@ -459,10 +471,10 @@ std::pair<std::optional<Api>, std::string> load(ID3D12Device* device) {
     static std::vector<const wchar_t*> paths;
     path_texts.push_back(dir->native());
     const std::string dlss = vicious::gpu::env("VICIOUS_DLSS_PATH");
-    if (!dlss.empty()) path_texts.push_back(widen(dlss));
+    if (!dlss.empty()) path_texts.push_back(core::utf16(dlss));
     // The player's own DLSS 5 file's, where it is asked for (neural.cpp).
     const std::string neural = vicious::gpu::env("VICIOUS_DLSS5_DIR");
-    if (!neural.empty()) path_texts.push_back(widen(neural));
+    if (!neural.empty()) path_texts.push_back(core::utf16(neural));
     for (const std::wstring& p : path_texts) paths.push_back(p.c_str());
     static constexpr uint32_t FEATURES[3] = {FEATURE_DLSS_G, FEATURE_REFLEX, FEATURE_PCL};
     Preferences preferences{};
@@ -481,6 +493,7 @@ std::pair<std::optional<Api>, std::string> load(ID3D12Device* device) {
     preferences.render_api = 1;
     const int32_t result = sl_init(&preferences, SDK_VERSION);
     if (result != 0) return {std::nullopt, std::format("slInit: result {} (sl_result.h)", result)};
+    vicious_gpu_infront_streamline();
     // From here Streamline is initialised: all of it is there, or it is shut
     // down again and the run goes on without it.
     const auto set_up = [&]() -> std::pair<std::optional<Api>, std::string> {
@@ -557,9 +570,11 @@ Viewport viewport() {
     return Viewport{base({0x171b6435, 0x9b3c, 0x4fc8, {0x99, 0x94, 0xfb, 0xe5, 0x25, 0x69, 0xaa, 0xa4}}, 1), 0};
 }
 
-// Results other than success, said once each per call.
+// Results other than success, said once each per call. The memory warning has
+// what stands unused on the card given back too.
 void said(std::string_view call, int32_t result) {
     if (result == 0) return;
+    if (result == WARN_OUT_OF_VRAM) vicious_gpu_card_warned();
     static std::mutex lock;
     static std::vector<std::pair<std::string_view, int32_t>> seen;
     std::lock_guard one(lock);
@@ -640,13 +655,13 @@ extern "C" int32_t vicious_gpu_streamline_status(void (*sink)(void* ctx, const u
     return 1;
 }
 
-extern "C" int32_t vicious_gpu_streamline_reflex_mode(uint32_t mode) {
+extern "C" int32_t vicious_gpu_streamline_reflex_mode(uint32_t mode, int32_t markers) {
     const Api* a = api();
     if (!a) return 0;
     ReflexOptions options{};
     options.base = base({0xf03af81a, 0x6d0b, 0x4902, {0xa6, 0x51, 0xc4, 0x96, 0x5e, 0x21, 0x54, 0x34}}, 1);
     options.mode = mode;
-    options.use_markers_to_optimize = true;
+    options.use_markers_to_optimize = markers != 0;
     const int32_t result = a->reflex_set_options(&options);
     said("slReflexSetOptions", result);
     return ok(result) ? 1 : 0;
@@ -772,15 +787,17 @@ extern "C" int32_t vicious_gpu_streamline_dlssg(int32_t on, uint32_t count) {
     if (on) count = vicious_gpu_mfg_unlock_allowed(count);
     const Api* a = api();
     if (!a) return 0;
+    // (Off with a count and off without are two states: a pause, and the end.)
     const uint32_t key = 1 + uint32_t(on != 0) * 8 + count;
     if (GIVEN.load(std::memory_order_relaxed) == key) return 1;
     DlssgOptions options{};
     options.base = base({0xfac5f1cb, 0x2dfd, 0x4f36, {0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5}}, 5);
     options.mode = uint32_t(on != 0);
     options.num_frames_to_generate = count > 1 ? count : 1;
-    options.flags = RETAIN_RESOURCES_WHEN_OFF;
+    options.flags = on || count != 0 ? RETAIN_RESOURCES_WHEN_OFF : 0;
     options.reserved15 = 2;
     const Viewport v = viewport();
+    vicious_gpu_reflex_changed();
     const int32_t result = a->dlssg_set_options(&v, &options);
     said("slDLSSGSetOptions", result);
     if (ok(result)) {

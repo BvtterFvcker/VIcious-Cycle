@@ -184,7 +184,6 @@ void texevents_settle(uint64_t frame) {
 void texevents_check(uint64_t frame) {
     VICIOUS_GPU_ZONE("texture events: check");
     constexpr uint64_t CHECK_BYTES_A_FRAME = uint64_t(64) << 20;
-    if (!texevents_check_on()) return;
     struct Item {
         uint64_t address;
         const TexShape* shape;
@@ -291,7 +290,7 @@ void texevents_report(double frames) {
                                          "{:.1f}; given up: the slot made null (its old texture released; made from its record then) {:.2f}, "
                                          "its record copied or of another texture now {:.2f}, of a view not the registry's {:.2f}, the "
                                          "texture left the registry {:.2f}, its record written back to the view shown {:.2f}, nothing made at "
-                                         "the drain {:.2f} (expected 0); held now {}; {:.3f} ms of the drain's makings of due slots", by(AT_SLOT_MADE, SHOWED_KINDS), by(AT_EXPOSED, SHOWED_KINDS),
+                                         "the drain {:.2f} (expected 0); held now {}; {:.3f} ms that submissions waited for their slots", by(AT_SLOT_MADE, SHOWED_KINDS), by(AT_EXPOSED, SHOWED_KINDS),
          by(AT_IDLE, SHOWED_KINDS), per(AT_HELD_NEWER), per(AT_FLIPS), double(c[AT_HELD_SUBMISSIONS]) / flips, most[0],
          double(c[AT_HELD_FRAMES]) / flips, most[1], per(AT_HELD_BINDS), per(AT_GIVEN_UP + GAVE_UP_NOTHING),
          per(AT_GIVEN_UP + GAVE_UP_OTHER), per(AT_GIVEN_UP + GAVE_UP_OTHER_VIEW),
@@ -385,7 +384,7 @@ void texevents_report(double frames) {
          per(AT_UNMAP_NOT_EVENTED), per(AT_UNMAP_TEXTURES + 1), mb(AT_UNMAP_BYTES + 1), per(AT_UNMAP_TEXTURES),
          mb(AT_UNMAP_BYTES), per(AT_UNMAP_NO_HOST), per(AT_UNMAP_LEFT + 1), per(AT_UNMAP_LEFT), per(AT_SERVED),
          per(AT_EVENT_LOST));
-    if (texevents_check_on()) {
+    {
         const std::array<uint64_t, 2> changed_all = texevents_changed_all();
         logf(Level::Debug, TEXEVENTS_TARGET, "  texture events checked per frame: {:.1f} MB hashed again in {:.2f} ms on the submitting thread "
                                              "and at uses of fed textures (the check's own cost); video planes checked at a use {:.2f}, changed "

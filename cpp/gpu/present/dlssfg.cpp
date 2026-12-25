@@ -1,10 +1,10 @@
 // Frame generation between the title's presented frames: NVIDIA's DLSS frame
 // generation, through NVIDIA Streamline (streamline.cpp). How many frames are
-// generated to each of the title's (none, or one, two or three: 2x to 4x) is
-// asked for at any time (ask, from the layer's settings: at the start and
-// from its menu), within what Streamline offers (offered: up to three); off
-// until asked. It goes with the layer's upscaler (DLSS, dlss.cpp), whose
-// answer to the title's upscaler dispatch gives frame generation its inputs.
+// generated to each of the title's (none, or one to five: 2x to 6x) is asked
+// for at any time (ask, from the layer's settings: at the start and from its
+// menu), within what Streamline offers (offered); off until asked. It goes
+// with the layer's upscaler (DLSS, dlss.cpp), whose answer to the title's
+// upscaler dispatch gives frame generation its inputs.
 //
 // Streamline shows the frames: the swap chain is its proxy, a frame's camera
 // and inputs are given to it (streamline_frame) and the title's present, made
@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -60,11 +61,11 @@
 #include "bridge/gpulist.h"
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
-#include "bridge/gpuqueue.h"
 #include "bridge/gpuresource.h"
 #include "bridge/gputitlelist.h"
 #include "gpu/common.h"
 #include "gpu/host/sidecar.h"
+#include "gpu/memory/shared.h"
 #include "gpu/present/floattext.h"
 
 #ifdef VICIOUS_TRACY
@@ -110,8 +111,10 @@ std::optional<std::array<uint32_t, 4>> sl_dlssg_state() {
     return out;
 }
 
-// The most frames generated to one of the title's (a 4x rate).
-constexpr uint32_t MOST_GENERATED = 3;
+// The most frames generated to one of the title's (a 6x rate), and the most
+// where only an unlock says that there are more than one.
+constexpr uint32_t MOST_GENERATED = 5;
+constexpr uint32_t MOST_UNLOCKED = 3;
 
 // The state our input copies are in between the lists that use them.
 constexpr D3D12_RESOURCE_STATES INPUT_REST = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -148,14 +151,15 @@ std::atomic<uint32_t> DLSS_MOST{0};
 
 // `offered`, what prepare found, or what Streamline has said since.
 uint32_t most_now(uint32_t offered) {
+    const uint32_t said = std::min(DLSS_MOST.load(RELAXED), MOST_GENERATED);
+    const uint32_t most = said == 0 ? offered : said;
     // Past what the card reports with the unlock (mfgunlock.cpp) or MFG
     // Unlocker loaded.
-    if (vicious_gpu_mfg_unlock_unlocked_now() != 0 || vicious_gpu_mfg_unlocker_loaded() != 0) return MOST_GENERATED;
-    const uint32_t said = DLSS_MOST.load(RELAXED);
-    return said == 0 ? offered : std::min(said, MOST_GENERATED);
+    const bool unlocked = vicious_gpu_mfg_unlock_unlocked_now() != 0 || vicious_gpu_mfg_unlocker_loaded() != 0;
+    return unlocked ? std::max(most, MOST_UNLOCKED) : most;
 }
 
-// The most frames DLSS can generate to one of the title's (1 to 3); or why
+// The most frames DLSS can generate to one of the title's (1 to 5); or why
 // there is no frame generation in this run (no upscaler of the layer's, no
 // camera hook, no Streamline, ...).
 Offered offered() {
@@ -189,6 +193,7 @@ uint32_t generated_each() { return GENERATED_EACH.load(RELAXED); }
 // elsewhere they go at once, and that is said once.
 std::atomic<int> VSYNC{-1};
 std::atomic<bool> SYNC_OK{false};
+std::atomic<bool> SYNC_KNOWN{false};
 
 bool vsync_wanted() {
     int v = VSYNC.load(RELAXED);
@@ -263,12 +268,6 @@ std::atomic<bool> PENDING_ANY{false};
 std::mutex SUBMITTED_LOCK;
 std::optional<Inputs> SUBMITTED;
 
-// The render size and the motion vectors' size of the last upscaler dispatch
-// seen with frame generation on (width in the high half; 0: none yet): for
-// the present's size report (VICIOUS_PRESENT_SIZE).
-std::atomic<uint64_t> LAST_RENDER{0};
-std::atomic<uint64_t> LAST_VECTORS{0};
-
 // Since the last report.
 std::atomic<uint64_t> GENERATED{0};
 std::atomic<uint64_t> TITLE_FRAMES{0};
@@ -281,6 +280,15 @@ std::atomic<uint64_t> COPIED{0};
 std::atomic<uint64_t> UNSUBMITTED{0};
 // Since the start.
 std::atomic<uint64_t> COPIES_MADE{0};
+
+// Why a frame was presented as it is with frame generation on, and dispatches
+// whose inputs a later one took the place of before a present came: since the
+// last running line.
+enum Aside : size_t { NoDispatch, NoCamera, NotGiven, ReadBack, MenuOpen, TakenOver, ASIDES };
+constexpr const char* ASIDE_TEXT[ASIDES] = {"no dispatch was submitted for it", "its camera is not one",
+                                            "its Reflex frame, constants, tags or list failed", "it is read back at once",
+                                            "the settings menu is over it", ""};
+std::array<std::atomic<uint64_t>, ASIDES> ASIDE{};
 
 std::pair<D3D12_RESOURCE_DESC, std::tuple<uint64_t, uint32_t, int32_t>> describe(ID3D12Resource* texture) {
     const D3D12_RESOURCE_DESC desc = texture->GetDesc();
@@ -306,6 +314,7 @@ ComPtr<ID3D12Resource> texture(const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_S
         device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&made));
     if (SUCCEEDED(hr) && made) {
         vicious_gpu_hostmem_committed(POOL_FRAME_GEN, &heap, made.Get());
+        vicious_gpu_card_rank(made.Get(), VICIOUS_GPU_CARD_DRAWN);
         return made;
     }
     if (SUCCEEDED(hr)) return nullptr;
@@ -409,12 +418,10 @@ void dispatched(const void* host, const vicious_gpu_host_list* parts, const void
     inputs.vectors_jittered = d.vectors_jittered != 0;
     inputs.camera = read_camera();
     const auto pack = [](const std::array<uint32_t, 2>& s) { return uint64_t(s[0]) << 32 | uint64_t(s[1]); };
-    LAST_RENDER.store(pack(inputs.render), RELAXED);
-    LAST_VECTORS.store(pack(inputs.vectors_size), RELAXED);
     const auto key = reinterpret_cast<uintptr_t>(title_list);
     std::lock_guard pending(PENDING_LOCK);
-    // A list recorded again without having been submitted, and lists the
-    // title threw away.
+    // One recording's last dispatch counts; of lists the title keeps without
+    // submitting them, the last eight.
     std::erase_if(PENDING, [&](const auto& p) { return p.first == key; });
     if (PENDING.size() >= 8) {
         PENDING.erase(PENDING.begin());
@@ -438,9 +445,20 @@ void submitted(const void* const* lists, size_t n) {
         PENDING.erase(at);
         std::lock_guard one(SUBMITTED_LOCK);
         // A dispatch no present took: its reset still counts.
+        if (SUBMITTED) ASIDE[TakenOver].fetch_add(1, RELAXED);
         inputs.reset = inputs.reset || (SUBMITTED && SUBMITTED->reset);
         SUBMITTED = std::move(inputs);
     }
+    PENDING_ANY.store(!PENDING.empty(), RELAXED);
+}
+
+// A title list begins a new recording, or goes: a dispatch recorded in it and
+// never submitted is no frame's.
+void thrown_away(const void* title_list) {
+    if (!PENDING_ANY.load(RELAXED)) return;
+    const auto key = reinterpret_cast<uintptr_t>(title_list);
+    std::lock_guard pending(PENDING_LOCK);
+    UNSUBMITTED.fetch_add(std::erase_if(PENDING, [&](const auto& p) { return p.first == key; }), RELAXED);
     PENDING_ANY.store(!PENDING.empty(), RELAXED);
 }
 
@@ -594,13 +612,11 @@ struct Side {
     // fence behind it. False if there was no list or it did not run.
     template <typename F>
     bool run(F&& record) {
-        const uint64_t finished = fence->GetCompletedValue();
+        const uint64_t finished = card_reached(fence.Get());
         // Frame generation reads what a frame's lists named at the present
         // after them, behind those lists: such a thing is kept until a list of
-        // ours sent after that present has finished (VICIOUS_FG_RETIRE_LATE=0:
-        // until the naming list has).
-        static const bool late = env("VICIOUS_FG_RETIRE_LATE") != "0";
-        std::erase_if(retiring, [&](const auto& r) { return late ? r.first < finished : r.first <= finished; });
+        // ours sent after that present has finished.
+        std::erase_if(retiring, [&](const auto& r) { return r.first < finished; });
         size_t index = lists.size();
         for (size_t i = 0; i < lists.size(); i++) {
             if (lists[i].sent <= finished) {
@@ -651,6 +667,9 @@ struct Side {
     void wait() const {
         const auto until = Clock::now() + std::chrono::seconds(2);
         while (fence->GetCompletedValue() < sent && Clock::now() < until) precise_sleep(200'000);
+        if (fence->GetCompletedValue() < sent)
+            logf(Level::Warn, TARGET, "frame generation: its own lists did not finish in 2 s: at {} of {}",
+                 fence->GetCompletedValue(), sent);
     }
 
     // Our texture for the title's picture of this size and format: the one
@@ -700,9 +719,62 @@ std::optional<View> SL_EARLIER;
 std::mutex SL_SIDE_LOCK;
 std::optional<Side> SL_SIDE;
 
-// Streamline's frame generation off, its resources kept.
+// Frame generation asked for and not coming: it is on, has its inputs, and
+// Streamline names no reason, yet its presents show one frame each. It is then
+// switched off for one frame and on again, which starts it anew: after QUIET
+// such presents in a row, QUICK_TRIES times at least APART from each other,
+// then every LATER for as long as it stays away. Behind another program's
+// window nothing is counted and no try is used up: the count starts at the
+// return. The tries are forgotten once it has shown frames LATER after the
+// last one, so one that comes and goes is not switched at every turn.
+// (Under SL_EARLIER_LOCK.)
+class Stall {
+public:
+    // A present showed `shown` frames; `fine`: no reason named. The number of
+    // the try that is due now, 0: none.
+    uint32_t presented(uint32_t shown, bool fine) {
+        const Clock::time_point now = Clock::now();
+        if (shown >= 2) {
+            quiet_ = 0;
+            if (now - last_ >= LATER) tries_ = 0;
+            return 0;
+        }
+        if (!fine) {
+            quiet_ = 0;
+            return 0;
+        }
+        if (!memory::game_in_front()) {
+            quiet_ = tries_ = 0;
+            return 0;
+        }
+        if (++quiet_ < QUIET || (tries_ != 0 && now - last_ < (tries_ < QUICK_TRIES ? APART : LATER))) return 0;
+        quiet_ = 0;
+        last_ = now;
+        return ++tries_;
+    }
+    // A frame it was not asked to generate to: the row ends.
+    void aside() { quiet_ = 0; }
+
+    static constexpr uint32_t QUIET = 90;
+
+private:
+    static constexpr uint32_t QUICK_TRIES = 3;
+    static constexpr Clock::duration APART = std::chrono::seconds(2);
+    static constexpr Clock::duration LATER = std::chrono::seconds(15);
+    uint32_t quiet_ = 0, tries_ = 0;
+    Clock::time_point last_{};
+};
+
+// Streamline's frame generation switched off, its resources let go.
 void streamline_off() {
-    vicious_gpu_streamline_dlssg(0, 1);
+    // What was sent for the frames before is run and shown first: the inputs
+    // and pictures it reads are let go behind the switch.
+    vicious_gpu_host_settle_for_fence();
+    {
+        std::lock_guard side(SL_SIDE_LOCK);
+        if (SL_SIDE) SL_SIDE->wait();
+    }
+    vicious_gpu_streamline_dlssg(0, 0);
     SL_EACH.store(0, RELAXED);
     GENERATED_EACH.store(0, RELAXED);
     vicious_gpu_framecap_generated(0);
@@ -779,18 +851,19 @@ void record_textures(ID3D12GraphicsCommandList* list, const std::vector<D3D12_TE
 
 // The title presents a frame with DLSS chosen, `count` frames to be generated
 // to each (0: off): its camera and inputs are given to Streamline for the
-// present the caller then makes as it always does (false: the caller
-// presents), which Streamline turns into the generated frames and this one,
-// each shown at its time. A frame without inputs (a menu, the loading screen,
-// one read back at once) has DLSS-G off for its present.
-bool streamline_frame(const void* host, const void* shown, ID3D12Resource* shown_texture,
+// present the caller then makes as it always does, which Streamline turns
+// into the generated frames and this one, each shown at its time. A frame
+// without inputs (a menu, the loading screen), one read back at once and one
+// with the layer's settings menu over it (its text would smear in the
+// generated ones) have DLSS-G off for their present.
+void streamline_frame(const void* host, const void* shown, ID3D12Resource* shown_texture,
                       const std::array<uint32_t, 2>& size, const std::array<uint32_t, 2>& window, DXGI_FORMAT format,
                       bool plain, uint32_t count) {
     VICIOUS_GPU_ZONE("frame generation: Streamline's inputs");
     if (count != SL_EACH.load(RELAXED)) {
         if (count == 0) {
             streamline_off();
-            return false;
+            return;
         }
         SL_EACH.store(count, RELAXED);
         GENERATED_EACH.store(count, RELAXED);
@@ -800,7 +873,7 @@ bool streamline_frame(const void* host, const void* shown, ID3D12Resource* shown
              "paces generated_each={}",
              count, count + 1, count);
     }
-    if (count == 0) return false;
+    if (count == 0) return;
     TITLE_FRAMES.fetch_add(1, RELAXED);
     std::optional<Inputs> inputs;
     {
@@ -810,17 +883,28 @@ bool streamline_frame(const void* host, const void* shown, ID3D12Resource* shown
     const uint64_t frame = vicious_gpu_reflex_presenting_frame();
     std::lock_guard earlier_lock(SL_EARLIER_LOCK);
     std::optional<View>& earlier = SL_EARLIER;
-    const auto off = [&](std::atomic<uint64_t>& counter) {
+    static Stall stall;
+    const auto off = [&](std::atomic<uint64_t>& counter, Aside why) {
         counter.fetch_add(1, RELAXED);
+        ASIDE[why].fetch_add(1, RELAXED);
+        // Right behind a generated frame: Streamline shows this one at once,
+        // ahead of what it still paces, so each such place is said.
+        if (earlier) {
+            static std::atomic<uint32_t> said{0};
+            if (said.fetch_add(1, RELAXED) < 64)
+                logf(Level::Info, TARGET, "DLSS frame generation: frame {} is presented as it is: {} (the first 64 said)",
+                     frame, ASIDE_TEXT[why]);
+        }
         earlier.reset();
+        stall.aside();
         vicious_gpu_streamline_dlssg(0, count);
         vicious_gpu_framecap_frame_generated(0);
-        return false;
     };
-    if (plain) return off(STEPPED_ASIDE);
-    if (!inputs) return off(NO_INPUTS);
+    if (plain) return off(STEPPED_ASIDE, ReadBack);
+    if (vicious_gpu_menu_shown() != 0) return off(STEPPED_ASIDE, MenuOpen);
+    if (!inputs) return off(NO_INPUTS, NoDispatch);
     const std::optional<View> seen = inputs->camera ? View::of(*inputs->camera, *inputs) : std::nullopt;
-    if (!seen) return off(NO_CAMERA);
+    if (!seen) return off(NO_CAMERA, NoCamera);
     const View& view = *seen;
     if (frame == 0) {
         // No Reflex marker carries this present: its constants would match
@@ -829,9 +913,24 @@ bool streamline_frame(const void* host, const void* shown, ID3D12Resource* shown
         if (!said.exchange(true, RELAXED))
             log(Level::Warn, TARGET,
                 "DLSS frame generation: a present without a Reflex frame; such frames are not generated to (said once)");
-        return off(FAILED);
+        return off(FAILED, NotGiven);
     }
-    const bool reset = inputs->reset || !earlier;
+    // Frame generation's history also starts anew when the render size or the
+    // motion vectors' size changed since the frame before (a DLSS mode or
+    // resolution change takes effect at the title's frame reset): no generated
+    // frame is made from two frames of different sizes. And when the frame
+    // before is more than GAP old (a hitch, a load): what moved in between is
+    // too far apart to be drawn in the middle. (Under SL_EARLIER_LOCK.)
+    constexpr Clock::duration GAP = std::chrono::milliseconds(500);
+    static std::array<uint32_t, 2> last_render{}, last_vectors{};
+    static Clock::time_point last_given{};
+    const bool resized = earlier && (inputs->render != last_render || inputs->vectors_size != last_vectors);
+    const Clock::time_point now = Clock::now();
+    const bool gap = now - last_given > GAP;
+    last_render = inputs->render;
+    last_vectors = inputs->vectors_size;
+    last_given = now;
+    const bool reset = inputs->reset || !earlier || resized || gap;
     const View before = earlier.value_or(view);
     const auto [right, up, forward, position] = view.axes();
     const auto scale = [](float v) { return v == 0.0f ? 1.0f : v; };
@@ -878,10 +977,10 @@ bool streamline_frame(const void* host, const void* shown, ID3D12Resource* shown
     constants.reset = reset ? 1 : 0;
     constants.motion_vectors_dilated = slfg_flag("VICIOUS_SLFG_DILATED", 0);
     constants.motion_vectors_jittered = slfg_flag("VICIOUS_SLFG_JITTERED", inputs->vectors_jittered ? 1 : 0);
-    if (vicious_gpu_streamline_set_constants(frame, &constants) == 0) return off(FAILED);
+    if (vicious_gpu_streamline_set_constants(frame, &constants) == 0) return off(FAILED, NotGiven);
     std::lock_guard side_lock(SL_SIDE_LOCK);
     if (!SL_SIDE) SL_SIDE = Side::make();
-    if (!SL_SIDE) return off(FAILED);
+    if (!SL_SIDE) return off(FAILED, NotGiven);
     Side& p = *SL_SIDE;
     // The HUD-less colour, at the back buffer's size: the title's picture
     // before its interface planes and our panel go over it (a copy where it
@@ -930,27 +1029,26 @@ bool streamline_frame(const void* host, const void* shown, ID3D12Resource* shown
     });
     p.retire(std::make_shared<std::pair<ComPtr<ID3D12Resource>, std::shared_ptr<InputCopies>>>(hudless,
                                                                                                inputs->copies));
-    if (!ran || !tagged) return off(FAILED);
+    if (!ran || !tagged) return off(FAILED, NotGiven);
     vicious_gpu_streamline_dlssg(1, count);
-    vicious_gpu_framecap_frame_generated(1);
     earlier = view;
     RESETS.fetch_add(reset ? 1 : 0, RELAXED);
     // How DLSS-G stands (as of the last present), each frame: a change of
-    // status is said at once, the rest every ten seconds or so. And when on,
-    // asked for 2 or more, yet showing one frame a present for SL_STUCK_AFTER
-    // presents in a row, it is switched off (on again at the next frame), at
-    // most SL_STUCK_TRIES times until it shows more again.
-    if (const auto state = sl_dlssg_state()) {
+    // status is said at once, the rest every ten seconds or so.
+    const auto state = sl_dlssg_state();
+    // The cap leaves room for generated frames only while they are shown (or
+    // that is not known): one that does not come costs the title no frames.
+    vicious_gpu_framecap_frame_generated(!state || (*state)[1] >= 2 ? 1 : 0);
+    if (state) {
         const auto [status, presented, most, sync_ok] = *state;
         SYNC_OK.store(sync_ok != 0, RELAXED);
+        SYNC_KNOWN.store(true, RELAXED);
         // The panel's shown rate (F1) counts the frames Streamline added to
         // the last present.
         vicious_gpu_perf_presented_more(presented > 0 ? presented - 1 : 0);
         // The generated count of the frame-rate line: those Streamline showed,
         // none when it showed one frame or fewer, whatever was asked.
         GENERATED.fetch_add(presented > 1 ? presented - 1 : 0, RELAXED);
-        // VICIOUS_PRESENT_QUEUE: presents with DLSS-G not fine, counted.
-        vicious_gpu_presentq_fg_status(status);
         // What the menu offers and a count asked for is held to.
         DLSS_MOST.store(most, RELAXED);
         static std::atomic<uint32_t> last_status{0};
@@ -959,36 +1057,34 @@ bool streamline_frame(const void* host, const void* shown, ID3D12Resource* shown
                  "DLSS frame generation: DLSS-G status changed (0 fine; bits: 1 resolution too low, 2 Reflex not "
                  "seen, 4 HDR format, 8 constants invalid, 16 GetCurrentBackBufferIndex not called) status={:#x}",
                  status);
-        static std::atomic<uint32_t> stuck_for{0};
-        static std::atomic<uint32_t> tries_made{0};
-        constexpr uint32_t SL_STUCK_AFTER = 90;
-        constexpr uint32_t SL_STUCK_TRIES = 3;
-        if (presented >= 2) {
-            stuck_for.store(0, RELAXED);
-            tries_made.store(0, RELAXED);
-        } else if (tries_made.load(RELAXED) < SL_STUCK_TRIES) {
-            const uint32_t stuck = stuck_for.fetch_add(1, RELAXED) + 1;
-            if (stuck >= SL_STUCK_AFTER) {
-                stuck_for.store(0, RELAXED);
-                const uint32_t tries = tries_made.fetch_add(1, RELAXED) + 1;
-                vicious_gpu_streamline_dlssg(0, count);
+        // Asked for and not coming: off for this present, on again with the
+        // next frame.
+        if (const uint32_t tried = stall.presented(presented, status == 0)) {
+            vicious_gpu_streamline_dlssg(0, count);
+            if (tried <= 4 || std::has_single_bit(tried))
                 logf(Level::Warn, TARGET,
-                     "DLSS frame generation: showed one frame a present that long; switched off to be switched on "
-                     "again presents={} tries={} status={:#x}",
-                     SL_STUCK_AFTER, tries, status);
-            }
+                     "DLSS frame generation: on, the game in front, yet at least {} presents in a row showed one frame "
+                     "each; switched off for one frame to start anew try={}",
+                     Stall::QUIET, tried);
         }
         static std::mutex last_lock;
         static std::optional<Clock::time_point> last;
         std::lock_guard one(last_lock);
         if (!last || Clock::now() - *last >= std::chrono::seconds(10)) {
             last = Clock::now();
+            std::array<uint64_t, ASIDES> n{};
+            for (size_t i = 0; i < ASIDES; i++) n[i] = ASIDE[i].exchange(0, RELAXED);
             logf(Level::Info, TARGET,
-                 "DLSS frame generation: running status={:#x} presented_each={} most_generated={} hudless={}", status,
-                 presented, most, hudless != nullptr);
+                 "DLSS frame generation: running status={:#x} presented_each={} most_generated={} hudless={} "
+                 "v_sync={}; since the last such line {} frames presented as they are ({} without a dispatch, {} "
+                 "without a camera, {} not given, {} read back, {} under the settings menu), {} dispatches a later one "
+                 "took the place of",
+                 status, presented, most, hudless != nullptr,
+                 !vsync_wanted() ? "off" : sync_ok != 0 ? "held to the refresh" : "cannot be held here",
+                 n[NoDispatch] + n[NoCamera] + n[NotGiven] + n[ReadBack] + n[MenuOpen], n[NoDispatch], n[NoCamera],
+                 n[NotGiven], n[ReadBack], n[MenuOpen], n[TakenOver]);
         }
     }
-    return false;
 }
 
 }  // namespace
@@ -1017,7 +1113,7 @@ void vicious_gpu_dlssfg_status(void (*sink)(void* ctx, const uint8_t* text, size
     const uint32_t count = std::min(a, o.most);
     std::string said = generated_each() != count
                            ? std::string("DLSS: taken at the title's next present.")
-                           : std::format("DLSS generates {} to each frame ({}x); Streamline shows and paces them.",
+                           : std::format("DLSS generates {} to each frame ({}x); it rests while this menu is open.",
                                          count, count + 1);
     if (a > o.most) said += std::format(" Its most is {}x.", o.most + 1);
     give(said);
@@ -1036,7 +1132,7 @@ uint32_t vicious_gpu_vsync_interval(void) {
     if (!vsync_wanted()) return 0;
     if (generated_each() == 0 || SYNC_OK.load(RELAXED)) return 1;
     static std::atomic<bool> said{false};
-    if (!said.exchange(true, RELAXED))
+    if (SYNC_KNOWN.load(RELAXED) && !said.exchange(true, RELAXED))
         logf(Level::Warn, TARGET,
              "V-sync: DLSS frame generation says it cannot hold its presents to this screen's refresh here; they go "
              "at once while it runs (said once)");
@@ -1079,30 +1175,21 @@ void vicious_gpu_dlssfg_submitted(const void* const* lists, size_t n) {
     submitted(lists, n);
 }
 
-int32_t vicious_gpu_dlssfg_last_render(uint32_t* out) {
-    const uint64_t render = LAST_RENDER.load(RELAXED), vectors = LAST_VECTORS.load(RELAXED);
-    if (render == 0) return 0;
-    out[0] = uint32_t(render >> 32);
-    out[1] = uint32_t(render);
-    out[2] = uint32_t(vectors >> 32);
-    out[3] = uint32_t(vectors);
-    return 1;
+void vicious_gpu_dlssfg_thrown_away(const void* title_list) { thrown_away(title_list); }
+
+void vicious_gpu_dlssfg_present(const void* host, const void* shown, void* texture, const uint32_t* size,
+                                const uint32_t* window, int32_t format, int32_t plain) {
+    if (!host || !shown || !texture) return;
+    streamline_frame(host, shown, static_cast<ID3D12Resource*>(texture), {size[0], size[1]}, {window[0], window[1]},
+                     DXGI_FORMAT(format), plain != 0, wanted());
 }
 
-int32_t vicious_gpu_dlssfg_present(const void* host, const void* shown, void* texture, const uint32_t* size,
-                                   const uint32_t* window, int32_t format, int32_t plain) {
-    if (!host || !shown || !texture) return 0;
-    return streamline_frame(host, shown, static_cast<ID3D12Resource*>(texture), {size[0], size[1]},
-                            {window[0], window[1]}, DXGI_FORMAT(format), plain != 0, wanted())
-               ? 1
-               : 0;
-}
-
-void vicious_gpu_dlssfg_before_resize(void) {
+int32_t vicious_gpu_dlssfg_before_resize(void) {
     if (vicious_gpu_streamline_active() != 0 && SL_EACH.load(RELAXED) != 0) {
         // Off for the resize (DLSS-G presents on a thread of its own while
-        // on); the next frame with inputs turns it on again.
-        vicious_gpu_streamline_dlssg(0, SL_EACH.load(RELAXED));
+        // on); the next frame with inputs turns it on again. Refused, it still
+        // holds the buffers.
+        if (vicious_gpu_streamline_dlssg(0, SL_EACH.load(RELAXED)) == 0) return 0;
         {
             std::lock_guard earlier(SL_EARLIER_LOCK);
             SL_EARLIER.reset();
@@ -1110,6 +1197,7 @@ void vicious_gpu_dlssfg_before_resize(void) {
         std::lock_guard side(SL_SIDE_LOCK);
         if (SL_SIDE) SL_SIDE->wait();
     }
+    return 1;
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1139,8 +1227,8 @@ void vicious_gpu_dlssfg_report(double frames) {
     logf(Level::Debug, TARGET,
          "  frame generation {}: per second {} frames generated by DLSS, {} of the title's frames; per frame of the "
          "title {} input copies, {} presented as they are for no submitted dispatch, {} for no camera, {} read back "
-         "at once, {} failed (Reflex frame, constants, tags or list), {} resets; {} inputs of lists never submitted; "
-         "since the start {} input copy pairs",
+         "at once or under the settings menu, {} failed (Reflex frame, constants, tags or list), {} resets; {} inputs "
+         "of lists never submitted; since the start {} input copy pairs",
          state, generated, title, copied, no_inputs, no_camera, stepped, failed, resets, UNSUBMITTED.exchange(0, RELAXED),
          COPIES_MADE.load(RELAXED));
 }

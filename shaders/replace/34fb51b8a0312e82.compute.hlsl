@@ -20,6 +20,8 @@
 //   prevExp 3x->1x, cbTonemap+672 3x->1x, expLut/cbTonemap+144 2x->1x).
 // - Unifies early-clear path and lazily skips view-ray alignment math unless specular/translucent blends.
 
+#include "finite.hlsli"
+
 cbuffer UserData : register(b0, space0)
 {
     uint4 ud[2];
@@ -98,14 +100,17 @@ uint pack_rgb9e5(float3 rgb)
     return ((e << 4u) + 268435456u) | (b << 18u) | (g << 9u) | r;
 }
 
+// The least step below 1: a bright colour's 1 - s * luma rounds to 0, and dividing by that is no colour.
+static const float LEAST_LEFT = 5.96046448e-08f;
+
 float3 tonemap_fwd(float3 c, float s)
 {
-    return c / mad(s, dot(c, LUMA_WEIGHTS), 1.0f);
+    return c / max(mad(s, dot(c, LUMA_WEIGHTS), 1.0f), LEAST_LEFT);
 }
 
 float3 tonemap_inv(float3 c, float s)
 {
-    return c / mad(-dot(c, LUMA_WEIGHTS), s, 1.0f);
+    return c / max(mad(-dot(c, LUMA_WEIGHTS), s, 1.0f), LEAST_LEFT);
 }
 
 float3 weighted_gather_rgb(float4 w, float4 gR, float4 gG, float4 gB)
@@ -211,7 +216,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float3 normRGB   = gbufNormTex.Load(int3(pix, 0)).xyz;
     uint   roughWord = asuint(gbufRoughTex.Load(int3(pix, 0)).x);
     uint   matFlags  = asuint(gbufMatTex.Load(int3(pix, 0)).y);
-    float3 curDiff   = curDiffTex.Load(int3(pix, 0)).xyz * expCur.x;
+    float3 curDiff   = known(curDiffTex.Load(int3(pix, 0)).xyz * expCur.x);
     float2 mv        = mvTex.SampleLevel(s0, uv, 0.0f).xy;
 
     float4 cam8    = asfloat(camBuf.Load4(raw_off(camBase, 8u)));
@@ -372,6 +377,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 gDiffG = prevDiffTex.GatherGreen(s1, gatherUV);
             float4 gDiffB = prevDiffTex.GatherBlue(s1, gatherUV);
             float3 prevDiff = weighted_gather_rgb(reprojW, gDiffR, gDiffG, gDiffB) * prevExp;
+            if (!finite(prevDiff)) prevDiff = curDiff;
 
             float3 cbMain512 = asfloat(cbMain.Load3(min(cbMainBase + 512u, RAW_MAX_OFFSET)));
             float  useRoughDisocc = asfloat(cbMain.Load(min(cbMainBase + 220u, RAW_MAX_OFFSET))); // +208 .w
@@ -434,7 +440,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     }
 
     // 6. Store diffuse GI, signed linear depth, octahedral normal, and packed history metadata.
-    float3 diffFinal = diffOut * expCur.y;
+    float3 diffFinal = light(diffOut * expCur.y);
     Texture2D<float4> giFlagsTex = ResourceDescriptorHeap[min(tab1_256.x, NULL_VIEW_SLOT)];
     uint giFlags = asuint(giFlagsTex.Load(int3(pix, 0)).y);
     bool hasSpec  = ((giFlags >> 2u) & 1u) != 0u;
@@ -494,7 +500,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (hasSpec)
     {
         Texture2D<float4> curSpecTex = ResourceDescriptorHeap[min(tab1_256.w, NULL_VIEW_SLOT)];
-        float3 curSpec = curSpecTex.Load(int3(pix, 0)).xyz * expCur.x;
+        float3 curSpec = known(curSpecTex.Load(int3(pix, 0)).xyz * expCur.x);
         float3 tmSpec  = tonemap_fwd(curSpec, tonemapScale);
 
         if (blendFactor > 0.0f)
@@ -504,11 +510,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
             float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
+            if (!finite(prevSpec)) prevSpec = curSpec;
             float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
             tmSpec = lerp(tmSpec, tmPrevSpec, (blendFactor * specHistFactor) * viewAlign);
         }
 
-        float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;
+        float3 specFinal = light(tonemap_inv(tmSpec, tonemapScale) * expCur.y);
 
         if (packSpecFlag != 0u)
         {
@@ -530,7 +537,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (hasTrans)
     {
         Texture2D<float4> curTransTex = ResourceDescriptorHeap[min(tab1_032.z, NULL_VIEW_SLOT)];
-        float3 transVal = curTransTex.Load(int3(pix, 0)).xyz * expCur.x;
+        float3 transVal = known(curTransTex.Load(int3(pix, 0)).xyz * expCur.x);
 
         if (blendFactor > 0.0f)
         {
@@ -543,7 +550,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             if (twSum > 0.0f)
             {
                 float3 prevTransRaw = weighted_gather_rgb(tw, gTR, gTG, gTB) / twSum;
-                if (any(prevTransRaw > 0.0f))
+                if (any(prevTransRaw > 0.0f) && finite(prevTransRaw))
                 {
                     float3 tmTrans     = tonemap_fwd(transVal, tonemapScale);
                     float3 tmPrevTrans = tonemap_fwd(prevTransRaw * prevExp, tonemapScale);
@@ -553,7 +560,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             }
         }
 
-        transFinal = transVal * expCur.y;
+        transFinal = light(transVal * expCur.y);
     }
 
     if (packSpecFlag != 0u)

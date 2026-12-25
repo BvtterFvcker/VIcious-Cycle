@@ -40,6 +40,7 @@
 //   positive denominator, a front face, is rejected: cull front faces. Force opaque,
 //   first hit and t min 0 as the near walk.
 
+#include "upper_product.hlsli"
 static uint _162;
 
 ByteAddressBuffer table_lists : register(t252, space1);
@@ -95,10 +96,7 @@ void comp_main()
             bool _150 = (_147 >> 31u) != 0u;
             uint _156 = min((_150 ? 606783u : _147), 999999u);
             uint _171 = asuint(asfloat(uint2(_162, heap_ByteAddressBuffer(_156).Load<uint>(((min(((_150 ? (_147 << 4u) : 0u) + 16u), 2147483584u) >> 2u) + 1u) * 4 + 0))).y);
-            precise float _174 = 1.0f / float(_171);
-            precise float _176 = 4294966784.0f * _174;
-            uint _182 = WaveReadLaneFirst(uint((_174 == 0.0f) ? 0.0f : _176));
-            uint _196 = uint((uint64_t(_137) * uint64_t(_182 + uint((uint64_t(_182) * uint64_t((-_171) * _182)) >> 32ull))) >> 32ull);
+            uint _196 = quotient(_137, _171);
             uint _199 = _137 - (_196 * _171);
             bool _200 = _171 <= _199;
             uint _202 = _200 ? (1u + _196) : _196;
@@ -129,21 +127,14 @@ void comp_main()
         precise float _313 = 0.699999988079071044921875f * _275;
         float _316 = (_275 == 0.0f) ? 0.0f : _313;
         precise float _319 = 1.0f / float(_266);
-        precise float _322 = 1.0f / float(_312);
         precise float _323 = _316 * _316;
         float _325 = (_316 == 0.0f) ? 0.0f : _323;
         precise float _327 = 1.0f / float(_256);
-        precise float _328 = 4294966784.0f * _319;
         bool _329 = _319 == 0.0f;
-        precise float _331 = 4294966784.0f * _322;
-        precise float _335 = 4294966784.0f * _327;
         bool _336 = _327 == 0.0f;
-        uint _338 = WaveReadLaneFirst(uint(_329 ? 0.0f : _328));
-        uint _342 = WaveReadLaneFirst(uint((_322 == 0.0f) ? 0.0f : _331));
-        uint _348 = WaveReadLaneFirst(uint(_336 ? 0.0f : _335));
         uint64_t _350 = uint64_t(_228);
-        uint _354 = uint((_350 * uint64_t(_338 + uint((uint64_t(_338) * uint64_t((-_266) * _338)) >> 32ull))) >> 32ull);
-        uint _372 = uint((_350 * uint64_t(_342 + uint((uint64_t(_342) * uint64_t((-_312) * _342)) >> 32ull))) >> 32ull);
+        uint _354 = quotient(uint(_350), _266);
+        uint _372 = quotient(uint(_350), _312);
         uint _376 = _228 - (_354 * _266);
         bool _378 = _266 <= _376;
         uint _380 = _228 - (_372 * _312);
@@ -156,7 +147,7 @@ void comp_main()
         precise float _403 = 0.5f + float(_386 ? (_382 - _266) : _382);
         precise float _405 = 0.5f + float((_312 <= (_383 ? (_380 - _312) : _380)) ? (1u + _387) : _387);
         precise float _406 = _403 * _319;
-        uint _410 = _390 - (uint((uint64_t(_390) * uint64_t(_348 + uint((uint64_t(_348) * uint64_t((-_256) * _348)) >> 32ull))) >> 32ull) * _256);
+        uint _410 = _390 - (quotient(_390, _256) * _256);
         precise float _411 = _405 * _327;
         uint _421 = (_256 <= _410) ? (_410 - _256) : _410;
         precise float _426 = 0.5f + float((_256 <= _421) ? (_421 - _256) : _421);

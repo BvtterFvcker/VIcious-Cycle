@@ -16,6 +16,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -53,6 +54,7 @@
 #include "bridge/gpustall.h"
 #include "bridge/gputitlelist.h"
 #include "bridge/gpuviews.h"
+#include "core/smalllock.h"
 #include "bridge/translator.h"
 #include "gpu/commands/barriers.h"
 #include "gpu/commands/commands.h"
@@ -72,9 +74,11 @@ struct TexDrained;
 }
 
 namespace vicious::gpu::draw {
-// VICIOUS_HEAP_PASS_THREAD: waits for the heap buffer views pass of `list`
+// Waits for the heap buffer views pass of `list`
 // (null: any) if it runs now (drawbind.cpp).
 void heap_pass_join(const void* list);
+// Whether that pass runs now for `list`.
+bool heap_pass_runs(const void* list);
 }
 
 namespace vicious::gpu::host {
@@ -97,20 +101,20 @@ class Batch;
 // ---- holders ----
 
 // A value and the lock it is taken under: taken through a const owner too.
-template <typename T>
+template <typename T, typename M = std::mutex>
 class Locked {
 public:
     class Guard {
     public:
-        Guard(std::unique_lock<std::mutex> lock, T* value) : lock_(std::move(lock)), value_(value) {}
+        Guard(std::unique_lock<M> lock, T* value) : lock_(std::move(lock)), value_(value) {}
         T& operator*() const { return *value_; }
         T* operator->() const { return value_; }
         // The lock, for a condition variable's wait.
-        std::unique_lock<std::mutex>& unique() { return lock_; }
+        std::unique_lock<M>& unique() { return lock_; }
         void unlock() { lock_.unlock(); }
 
     private:
-        std::unique_lock<std::mutex> lock_;
+        std::unique_lock<M> lock_;
         T* value_;
     };
 
@@ -119,18 +123,23 @@ public:
     Locked(const Locked&) = delete;
     Locked& operator=(const Locked&) = delete;
 
-    Guard lock() const { return Guard(std::unique_lock<std::mutex>(mutex_), &value_); }
+    Guard lock() const { return Guard(std::unique_lock<M>(mutex_), &value_); }
     // None if another thread holds it.
     std::optional<Guard> try_lock() const {
-        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        std::unique_lock<M> lock(mutex_, std::try_to_lock);
         if (!lock.owns_lock()) return std::nullopt;
         return Guard(std::move(lock), &value_);
     }
 
 private:
-    mutable std::mutex mutex_;
+    mutable M mutex_;
     mutable T value_{};
 };
+
+// What belongs to one list: its recording thread takes it over and over, and
+// another only once it is closed.
+template <typename T>
+using ListOwned = Locked<T, core::SmallLock>;
 
 // A value set once, the first time it is asked for.
 template <typename T>
@@ -221,7 +230,6 @@ struct KeyHash {
         return size_t(feed(0, v));
     }
 };
-using PairHash = KeyHash;
 
 template <typename K, typename V>
 using FastMap = std::unordered_map<K, V, KeyHash>;
@@ -229,14 +237,13 @@ template <typename K>
 using FastSet = std::unordered_set<K, KeyHash>;
 
 // What a collection keeps of its memory when it is emptied for reuse: up to
-// this much, else it gives it back. VICIOUS_LIST_KEEP_KB KiB (64 by default;
-// 256 as before): some 50 containers a list and many host lists alive put a
-// large bound at gigabytes held for the run.
-size_t keep_bytes();
+// this much, else it gives it back (some 50 containers a list and many host
+// lists alive put a large bound at gigabytes held for the run).
+inline constexpr size_t KEEP_BYTES = 64 << 10;
 
 template <typename T, typename A>
 void reuse(std::vector<T, A>& v) {
-    if (v.capacity() * sizeof(T) > keep_bytes()) {
+    if (v.capacity() * sizeof(T) > KEEP_BYTES) {
         v = std::vector<T, A>();
     } else {
         v.clear();
@@ -244,7 +251,7 @@ void reuse(std::vector<T, A>& v) {
 }
 template <typename K, typename V, typename H, typename E, typename A>
 void reuse(std::unordered_map<K, V, H, E, A>& m) {
-    if (m.bucket_count() * sizeof(std::pair<K, V>) > keep_bytes()) {
+    if (m.bucket_count() * sizeof(std::pair<K, V>) > KEEP_BYTES) {
         m = std::unordered_map<K, V, H, E, A>();
     } else {
         m.clear();
@@ -252,7 +259,7 @@ void reuse(std::unordered_map<K, V, H, E, A>& m) {
 }
 template <typename K, typename H, typename E, typename A>
 void reuse(std::unordered_set<K, H, E, A>& s) {
-    if (s.bucket_count() * sizeof(K) > keep_bytes()) {
+    if (s.bucket_count() * sizeof(K) > KEEP_BYTES) {
         s = std::unordered_set<K, H, E, A>();
     } else {
         s.clear();
@@ -417,6 +424,15 @@ enum class ClockPart : uint32_t {
     BufObjects = uint32_t(ZonePlace::FrameWait) + 1,
     // The buffer objects' check, when the submission sweeps it itself.
     Check,
+    // Of "textures sent": what the texture thread had not read, read here;
+    // textures made here; the slots that show them.
+    TexReads,
+    TexMakes,
+    TexSlots,
+    // Of "begin": the slots that waited for a texture's host copy, with the
+    // copies made for them; the title's freed slots given back to its pool.
+    WaitedSlots,
+    FreedSlots,
 };
 
 // A place's zone and the stage it interrupts, while it lives; with the
@@ -533,7 +549,7 @@ struct CopyList {
     Com<ID3D12GraphicsCommandList> list;
 };
 
-// What a copy on the copy queue sends up.
+// What a buffer copy sends up.
 enum class CopyClass : size_t {
     Heap = 0,
     Object = 1,
@@ -542,14 +558,15 @@ enum class CopyClass : size_t {
 };
 inline constexpr size_t COPY_CLASSES = 4;
 inline constexpr size_t COPY_LIST_COUNT = 2 * COPY_CLASSES;
-inline constexpr size_t COPY_SIGNAL_COUNT = 2 * COPY_CLASSES + 1;
 
-// A copy for the copy queue: `len` bytes from `from` at `offset` into `to`
+// A buffer copy: `len` bytes from `from` at `offset` into `to`
 // at `at`.
+// (Both buffers borrowed: who sends it keeps them until the submission it is
+// sent ahead of has finished.)
 struct CopyUp {
     CopyClass copy_class = CopyClass::Heap;
-    Com<ID3D12Resource> to;
-    Com<ID3D12Resource> from;
+    ID3D12Resource* to = nullptr;
+    ID3D12Resource* from = nullptr;
     uint64_t offset = 0;
     uint64_t at = 0;
     uint64_t len = 0;
@@ -573,36 +590,17 @@ public:
     }
 
     explicit operator bool() const { return held_ != nullptr; }
-    // The host resource it holds, if it is one (the reaper takes only those).
-    ID3D12Resource* resource() const { return held_ ? held_->resource() : nullptr; }
-    Com<ID3D12Resource> take_resource() { return held_ ? held_->take_resource() : Com<ID3D12Resource>(); }
     // The host copy it holds, if it is one (the sweep looks at those).
     ShadowRef* shadow() const { return held_ ? held_->shadow() : nullptr; }
 
 private:
     struct Base {
         virtual ~Base() = default;
-        virtual ID3D12Resource* resource() { return nullptr; }
-        virtual Com<ID3D12Resource> take_resource() { return {}; }
         virtual ShadowRef* shadow() { return nullptr; }
     };
     template <typename T>
     struct Held final : Base {
         explicit Held(T v) : value(std::move(v)) {}
-        ID3D12Resource* resource() override {
-            if constexpr (std::is_same_v<T, Com<ID3D12Resource>>) {
-                return value.get();
-            } else {
-                return nullptr;
-            }
-        }
-        Com<ID3D12Resource> take_resource() override {
-            if constexpr (std::is_same_v<T, Com<ID3D12Resource>>) {
-                return std::move(value);
-            } else {
-                return {};
-            }
-        }
         ShadowRef* shadow() override {
             if constexpr (std::is_same_v<T, ShadowRef>) {
                 return &value;
@@ -615,27 +613,43 @@ private:
     std::unique_ptr<Base> held_;
 };
 
-// Lets `object` go once the submissions started now have finished
-// (VICIOUS_SWEEP may keep it; VICIOUS_OPT_RELEASE_HELD gives host resources
-// to the reaper).
+// Lets `object` go once the submissions started now have finished, on a
+// thread of its own.
 void retire_held(Retired object);
+// The same for a host resource, whose reference it takes (none for null).
+void retire_resource(ID3D12Resource* resource);
 template <typename T>
 void retire(T object) {
-    retire_held(Retired::of(std::move(object)));
+    if constexpr (std::is_same_v<T, Com<ID3D12Resource>>) {
+        retire_resource(object.detach());
+    } else {
+        retire_held(Retired::of(std::move(object)));
+    }
 }
 
-// VICIOUS_RENDER_LOCKS=report: `n` objects dropped while it lives, counted.
-class Dropping {
-public:
-    explicit Dropping(size_t n);
-    Dropping(const Dropping&) = delete;
-    Dropping& operator=(const Dropping&) = delete;
-    ~Dropping();
-
-private:
-    uint64_t began_ = 0;
-    uint64_t n_ = 0;
+// What is let go, for the hold of heaps:
+// a host copy of a title texture or a texture object's texture (pieces of
+// the heaps of placed textures), a host copy of title memory (the small ones
+// pieces of shared heaps), ray tracing's structure memory, its views and what
+// a top level held, a slab of prebuilt structures. Each of
+// them waits until every command list live when it was let go has run, then
+// for the submissions running then: a list recorded but not submitted yet can
+// still name it, and freed sooner the card reads freed memory when that list
+// runs. Everything else (Other) goes as retire does.
+enum class Retiring : uint8_t { Other, PlacedTexture, CopyHeap, RtStructure, RtPrebuilt };
+// retire for an object of `kind`, counted at `bytes` while it waits for
+// lists (0 where another holder keeps it anyway).
+void retire_held_as(Retiring kind, uint64_t bytes, Retired object);
+template <typename T>
+void retire_as(Retiring kind, uint64_t bytes, T object) {
+    retire_held_as(kind, bytes, Retired::of(std::move(object)));
+}
+// What waits for lists: objects and bytes now, the most bytes, objects and
+// bytes since the start (for the memory line).
+struct HeldForLists {
+    uint64_t now = 0, bytes = 0, peak = 0, total = 0, total_bytes = 0;
 };
+HeldForLists held_for_lists();
 
 // ---- target views and the card's clock ----
 
@@ -643,10 +657,26 @@ private:
 // as a list binds at once.
 inline constexpr uint32_t TARGET_SLOTS = D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT;
 
-// A thread's own heaps of target views.
+// A thread's own heaps of target views: the slots written anew at every use,
+// behind them the views kept for the host list the thread records (`list`).
+// Each keeps its texture alive, so that its address names no other one.
 struct TargetViews {
+    template <typename Desc>
+    struct Kept {
+        Com<ID3D12Resource> texture;
+        Desc desc{};
+    };
+    // Four places for each slot of a list's set (two targets of one set never
+    // take one place), eight for depth views.
+    static constexpr uint32_t WAYS = 4, DEPTHS = 8;
     Com<ID3D12DescriptorHeap> rtvs;
     Com<ID3D12DescriptorHeap> dsvs;
+    uint64_t list = 0;
+    std::array<Kept<D3D12_RENDER_TARGET_VIEW_DESC>, TARGET_SLOTS * WAYS> colours;
+    std::array<Kept<D3D12_DEPTH_STENCIL_VIEW_DESC>, DEPTHS> depths;
+
+    // Host list `of` is recorded from here: another's views are let go.
+    void recording(uint64_t of);
 };
 extern thread_local std::optional<TargetViews> TARGET_VIEWS;
 
@@ -676,7 +706,7 @@ struct CardClock {
 // ---- a host list's parts ----
 
 // The most recent use places a list keeps.
-inline constexpr size_t HELD_LATELY = 8;
+inline constexpr size_t HELD_LATELY = 32;
 
 // An allocator and a list of its own.
 struct Prelude {
@@ -711,8 +741,44 @@ struct Named {
     uint32_t last = 0;
     uint32_t seen = 0;
     bool write = false;
+};
 
-    static Named of(const resource::HostRef& copy) { return Named{copy, 0, 0, false}; }
+// The textures a list names, by their host copies, and the same as rows in
+// order (the key, whether the list writes it), put in order once after the
+// last change: where the list closes.
+struct NamedTextures {
+    FastMap<size_t, Named> at;
+
+    // The entry of `copy`, made if it has none; `write`: the list writes it.
+    std::pair<Named*, bool> name(const resource::HostRef& copy, bool write) {
+        auto [it, first] = at.try_emplace(reinterpret_cast<size_t>(copy.get()));
+        Named& n = it->second;
+        if (first) n.copy = copy;
+        if (first || (write && !n.write)) {
+            n.write = n.write || write;
+            in_order_ = false;
+        }
+        return {&n, first};
+    }
+    const std::vector<std::pair<size_t, bool>>& in_order() {
+        if (!in_order_) {
+            rows_.clear();
+            rows_.reserve(at.size());
+            for (const auto& [key, n] : at) rows_.emplace_back(key, n.write);
+            std::sort(rows_.begin(), rows_.end());
+            in_order_ = true;
+        }
+        return rows_;
+    }
+    void clear() {
+        at.clear();
+        rows_.clear();
+        in_order_ = false;
+    }
+
+private:
+    std::vector<std::pair<size_t, bool>> rows_;
+    bool in_order_ = false;
 };
 
 // The texture states that write it.
@@ -746,7 +812,7 @@ float plane(float4 p : SV_Position) : SV_Depth {
 // shortcut: a view must last until its list has run; with a pass for each
 // command that writes a twin of a depth plane (a handful a frame) the ring is
 // far from coming round.
-inline constexpr uint32_t PLANE_VIEWS = 256;
+inline constexpr uint32_t PLANE_VIEWS = 4096;
 
 // ---- a list's scratch memory ----
 
@@ -763,11 +829,15 @@ struct Counted {
 
 // A scratch buffer and its persistent mapping.
 struct Chunk {
+    // The heap it is a piece of, if it is one (let go after the buffer).
+    Com<ID3D12Heap> heap;
     Com<ID3D12Resource> buffer;
     size_t data = 0;
     uint64_t gpu = 0;
     // In the card's memory (GPU upload heap).
     bool card = false;
+    // Of the reserve in the PC's memory (hostpass.cpp): goes back there.
+    bool reserve = false;
 };
 
 // A list's scratch chunks (and their sizes), the one it takes from, and the
@@ -839,6 +909,9 @@ uint64_t bind_spare_most(uint64_t usual);
 // Spares or buffers unused this long are let go on such a card (two of the
 // 5-second lines).
 inline constexpr uint64_t BIND_COLD_MS = 10'000;
+// The same of list scratch: made again it holds the recording threads, up to
+// 20 ms a chunk in a full scene, and all of it is some 80 MiB.
+inline constexpr uint64_t SCRATCH_COLD_MS = 120'000;
 // What was let go for it since the start: list scratch, list constants,
 // indirect arguments (counts and bytes).
 extern std::atomic<uint64_t> BIND_TRIMMED[6];
@@ -1305,6 +1378,69 @@ private:
     void* raw_ = nullptr;
 };
 
+// Bytes [at, end) of a host copy (`key`: its address).
+struct TouchRow {
+    size_t key = 0, at = 0, end = 0;
+
+    bool operator==(const TouchRow&) const = default;
+    bool operator<(const TouchRow& o) const {
+        return key != o.key ? key < o.key : at != o.at ? at < o.at : end < o.end;
+    }
+};
+
+// What a list's steps come to, worked out once: where the list closes, on
+// the thread that recorded it. The steps of a frame are thousands (14,000),
+// what they come to is a few hundred rows, and the sending thread goes over
+// these at every submission instead of the steps. (Its pointers are into the
+// list's steps.)
+struct StepSums {
+    // A copy the list refreshes: from the lowest to the highest byte of its
+    // plain refreshes (`from > to`: none), and of the exact ones too.
+    struct Span {
+        mirror::Shadow* copy;
+        size_t from, to, all_from, all_to;
+    };
+    // A copy the list's shaders may write: its ranges, [first, last) of
+    // `written`.
+    struct Writes {
+        const ShadowRef* copy;
+        uint32_t first, last;
+    };
+    // The steps in order, the plain refreshes of a copy that no write of it
+    // and no step that writes title memory parts taken as one ([from, to)).
+    struct Op {
+        const Step* step;
+        size_t from, to;
+    };
+
+    // In the order of the copies' addresses, ranges that meet joined: the
+    // plain refreshes, the exact ones, what shaders may write.
+    std::vector<TouchRow> reads;
+    std::vector<TouchRow> exact;
+    std::vector<TouchRow> writes;
+    std::vector<Span> spans;
+    // In the order the steps first name them, each range once.
+    std::vector<Writes> writers;
+    std::vector<Range> written;
+    // The host copies the list holds, in order.
+    std::vector<size_t> held;
+    // The steps that are no refresh of either kind and no shader's write.
+    std::vector<const Step*> others;
+    std::vector<Op> ops;
+    // One of them may read or write title memory anywhere (StepRun).
+    bool anywhere = false;
+
+    // The sums of `steps` and `copies_held`: made anew only if they are not
+    // those they were made of.
+    void sum(const std::vector<Step>& steps, const FastMap<size_t, ShadowRef>& copies_held);
+    void clear();
+
+private:
+    const Step* of_ = nullptr;
+    size_t steps_ = SIZE_MAX;
+    size_t held_ = 0;
+};
+
 // What a list does once its submission is prepared and after it has run:
 // its steps, the upload memory and objects it keeps, the copies and
 // textures it names, its bottom-of-pipe writes, its read-backs, and the
@@ -1316,6 +1452,8 @@ struct Deferred {
     std::vector<Com<IUnknown>> kept;
     FastSet<size_t> kept_ids;
     FastMap<size_t, ShadowRef> copies_held;
+    // Those it holds many at a time (`hold_copies`).
+    std::vector<std::shared_ptr<const mirror::HeldCopies>> sets_held;
     std::vector<Retired> held;
     FastSet<std::tuple<size_t, size_t, size_t>> refreshed;
     FastSet<size_t> textures;
@@ -1324,10 +1462,18 @@ struct Deferred {
     std::vector<std::tuple<Com<ID3D12Resource>, size_t, std::array<size_t, 3>>> backs;
     FastMap<size_t, resource::HostRef> wrote;
     std::vector<CopyBack> texture_backs;
-    std::vector<std::tuple<ShadowRef, size_t, size_t, std::vector<Range>>> readbacks;
+    std::vector<std::tuple<ShadowRef, size_t, size_t>> readbacks;
     std::vector<ReadbackBack> readback_backs;
-    bool budget_zeroed = false;
     uint64_t indirect_used = 0;
+    // Windows of draw records already made six vertices each (`six_at`).
+    struct Six {
+        const void* src = nullptr;
+        uint64_t from = 0, bytes = 0;
+        uint32_t stride = 0;
+        Com<ID3D12Resource> made;
+        uint64_t at = 0;
+    };
+    std::vector<Six> six;
     std::vector<resource::BufRef> open_uses;
     // The title's descriptors of table constant views that held no address
     // and no bytes at their draws (`note_empty_constants`).
@@ -1340,14 +1486,29 @@ struct Deferred {
     bool ends_at_write = false;
     Boundary rt_boundary;
 
+    // What the steps come to.
+    const StepSums& sums() {
+        sums_.sum(copies, copies_held);
+        return sums_;
+    }
+
     Deferred() = default;
     Deferred(const Deferred&) = delete;
     Deferred& operator=(const Deferred&) = delete;
     ~Deferred();
 
     void hold_upload(Com<ID3D12Resource> buffer, uint64_t size);
+    // Holds `object` until the list has run; false if it is held already.
+    bool keep(IUnknown* object) {
+        if (!kept_ids.insert(reinterpret_cast<size_t>(object)).second) return false;
+        kept.push_back(Com<IUnknown>::share(object));
+        return true;
+    }
     // Emptied for the list's reuse.
     void clear();
+
+private:
+    StepSums sums_;
 };
 
 // ---- the line of submissions sent ahead ----
@@ -1394,7 +1555,7 @@ struct Sent {
     std::vector<Closed> closed;
     std::vector<Range> backs;
     std::vector<std::tuple<size_t, commands::Written, size_t, uint64_t>> writes;
-    std::unique_ptr<Touch> touch;
+    std::shared_ptr<const Touch> touch;
     std::vector<CardLayer> layers;
     Sending sent_at{};
 };
@@ -1411,10 +1572,16 @@ struct Flight {
     std::vector<Declared> back;
     std::vector<Closed> closed;
     std::vector<Range> backs;
-    std::unique_ptr<Touch> touch;
+    std::shared_ptr<const Touch> touch;
     std::vector<CardLayer> layers;
     Sending sent_at{};
-    bool effects = false;
+};
+
+// A flight as another host queue's submission looks at it: its fence value,
+// and what it touches (null: not known).
+struct Flying {
+    uint64_t fence = 0;
+    std::shared_ptr<const Touch> touch;
 };
 
 // What a submission's preludes noted: textures they move and copies they
@@ -1430,15 +1597,132 @@ struct TexUse {
     bool bracket = false;
 };
 
+// Rows of several lists, each list's in order, put into one order: the parts
+// are merged two by two, not sorted anew.
+template <typename T>
+class Parts {
+public:
+    void start() {
+        rows_.clear();
+        starts_.clear();
+    }
+    void add(std::span<const T> in_order) {
+        if (in_order.empty()) return;
+        starts_.push_back(rows_.size());
+        rows_.insert(rows_.end(), in_order.begin(), in_order.end());
+    }
+    std::span<const T> merged() {
+        while (starts_.size() > 1) {
+            other_.resize(rows_.size());
+            next_.clear();
+            auto start_of = [&](size_t i) { return i < starts_.size() ? starts_[i] : rows_.size(); };
+            for (size_t i = 0; i < starts_.size(); i += 2) {
+                const T* const from = rows_.data();
+                const size_t a = start_of(i), b = start_of(i + 1), c = start_of(i + 2);
+                next_.push_back(a);
+                std::merge(from + a, from + b, from + b, from + c, other_.data() + a);
+            }
+            rows_.swap(other_);
+            starts_.swap(next_);
+        }
+        return rows_;
+    }
+
+private:
+    std::vector<T> rows_, other_;
+    std::vector<size_t> starts_, next_;
+};
+
+// Numbers filled in once and only read from then on: one row in order, each
+// number once. (A submission names thousands of host copies: a hash set of
+// them costs an allocation each.)
+class TouchKeys {
+public:
+    // From numbers in order.
+    void fill(std::span<const size_t> in_order) {
+        keys_.clear();
+        keys_.reserve(in_order.size());
+        std::unique_copy(in_order.begin(), in_order.end(), std::back_inserter(keys_));
+    }
+    void fill(std::vector<size_t>&& any_order) {
+        keys_ = std::move(any_order);
+        std::sort(keys_.begin(), keys_.end());
+        keys_.erase(std::unique(keys_.begin(), keys_.end()), keys_.end());
+    }
+    bool contains(size_t key) const { return std::binary_search(keys_.begin(), keys_.end(), key); }
+    bool empty() const { return keys_.empty(); }
+    auto begin() const { return keys_.begin(); }
+    auto end() const { return keys_.end(); }
+
+private:
+    std::vector<size_t> keys_;
+};
+
+// Ranges by number, filled in once and only read from then on: a number's
+// ranges side by side in order, those that meet joined, and the numbers in
+// order.
+class TouchRanges {
+public:
+    void fill(std::span<const TouchRow> in_order);
+    std::span<const Range> of(size_t key) const {
+        const auto it = std::lower_bound(keys_.begin(), keys_.end(), key, [](const Key& k, size_t want) { return k.key < want; });
+        return it == keys_.end() || it->key != key ? std::span<const Range>() : ranges_of(*it);
+    }
+    bool contains(size_t key) const { return !of(key).empty(); }
+
+    struct Iterator {
+        const TouchRanges* in;
+        size_t at;
+        std::pair<size_t, std::span<const Range>> operator*() const {
+            return {in->keys_[at].key, in->ranges_of(in->keys_[at])};
+        }
+        Iterator& operator++() {
+            at++;
+            return *this;
+        }
+        bool operator!=(const Iterator& other) const { return at != other.at; }
+    };
+    Iterator begin() const { return {this, 0}; }
+    Iterator end() const { return {this, keys_.size()}; }
+
+private:
+    struct Key {
+        size_t key;
+        uint32_t from, to;  // in `ranges_`
+    };
+    std::span<const Range> ranges_of(const Key& k) const { return {ranges_.data() + k.from, size_t(k.to - k.from)}; }
+    std::vector<Key> keys_;
+    std::vector<Range> ranges_;
+};
+
+// How lists use textures, one row a texture, in order.
+class TouchTextures {
+public:
+    using Row = std::pair<size_t, TexUse>;
+
+    void fill(std::span<const std::pair<size_t, bool>> written_in_order, std::vector<size_t>&& moved);
+    const TexUse* find(size_t key) const {
+        const auto it = std::lower_bound(rows_.begin(), rows_.end(), key, [](const Row& r, size_t want) { return r.first < want; });
+        return it == rows_.end() || it->first != key ? nullptr : &it->second;
+    }
+    bool contains(size_t key) const { return find(key) != nullptr; }
+    auto begin() const { return rows_.begin(); }
+    auto end() const { return rows_.end(); }
+
+private:
+    std::vector<Row> rows_;
+};
+
+// What a submission's lists touch, for the order between the host queues.
 // What a submission's lists touch, for the order between the host queues.
 struct Touch {
-    FastMap<size_t, TexUse> textures;
-    FastMap<size_t, std::vector<Range>> reads;
-    FastMap<size_t, std::vector<Range>> writes;
-    FastMap<size_t, std::vector<Range>> steps;
-    FastSet<size_t> held;
-    FastSet<size_t> card;
-    FastSet<size_t> fills;
+    TouchTextures textures;
+    TouchRanges reads;
+    TouchRanges writes;
+    TouchRanges steps;
+    TouchKeys held;
+    TouchKeys card;
+    TouchKeys fills;
     uint64_t from = 0;
 
     static Touch of(std::span<const HostList* const> runs, const CardPlan* card, const PreludeNotes& noted,
@@ -1469,6 +1753,10 @@ struct LateSignal {
     size_t fence = 0;
     uint64_t value = 0;
     FenceRef keep;
+    // Per host queue, the fence value signalled behind the last work sent to
+    // it when the signal went into the line: the card's work before it
+    // (late_signal_met).
+    std::array<uint64_t, 2> sent{};
 };
 using Late = std::variant<Flight, LateWrite, LateSignal>;
 
@@ -1590,20 +1878,25 @@ public:
     Com<ID3D12CommandQueue> copy_queue;
     Com<ID3D12Fence> copy_fence;
     mutable std::atomic<uint64_t> copy_sent{0};
-    Locked<std::array<uint64_t, 2>> copy_waited;
-    // VICIOUS_COPY_ON_GRAPHICS: the buffer copies run on the graphics queue;
-    // its fence for them, signalled behind them where the compute queue goes
+    // The value the compute queue waited for.
+    mutable std::atomic<uint64_t> copy_waited{0};
+    // New pieces' and the graphics heap's bytes on that queue (Host::fresh_up): their fence, the
+    // value signalled behind the last of them, those the graphics queue and
+    // the compute queue are behind.
+    Com<ID3D12Fence> fresh_fence;
+    mutable std::atomic<uint64_t> fresh_sent{0};
+    mutable uint64_t fresh_behind = 0;
+    mutable std::atomic<uint64_t> fresh_waited{0};
+    // The buffer copies run on the graphics queue: its fence for them, signalled behind them where the compute queue goes
     // behind them, the value signalled and the value the compute queue waited
     // for.
     Com<ID3D12Fence> gcopy_fence;
     mutable std::atomic<uint64_t> gcopy_sent{0};
     mutable std::atomic<uint64_t> gcopy_waited{0};
     mutable std::atomic<bool> gcopy_unsignalled{false};
-    Com<ID3D12Fence> tiles_fence;
-    mutable std::atomic<uint64_t> tiles_sent{0};
-    mutable std::atomic<uint64_t> tiles_waited{0};
     HANDLE event = nullptr;
     uint32_t rtv_size = 0;
+    uint32_t dsv_size = 0;
     Com<ID3D12InfoQueue> messages;
     Com<IDXGIAdapter3> adapter;
 
@@ -1628,18 +1921,29 @@ public:
     Result<std::unique_ptr<HostList>> make_list(bool open, size_t alloc_kind) const;
     CardClock* card_clock() const;
     std::optional<Small> small_list() const;
-    Com<ID3D12CommandList> sync_list(uint64_t number) const;
+    Com<ID3D12CommandList> sync_list(uint64_t number, const char* name) const;
     void small_send(uint64_t number) const;
     void zeros_send(uint64_t number) const;
     std::optional<Small> copy_list() const;
     void copy_send(uint64_t number, std::span<const CopyUp> copies) const;
-    void behind_copies(size_t queue) const;
+    void copy_send_now(uint64_t number, std::span<const CopyUp> copies) const;
+    // From begin to end, this thread's copy_send
+    // calls are kept and sent together at the end (or at a flush).
+    void copies_gather_begin() const;
+    void copies_gather_flush(uint64_t number) const;
+    void copies_gather_end(uint64_t number) const;
+    void behind_fills() const;
+    bool fresh_up(uint64_t number, std::vector<CopyUp> copies) const;
+    void fresh_end() const;
+    void graphics_behind_fresh() const;
+    void compute_behind_copies() const;
     void pieces_send(uint64_t number) const;
     void texture_send(uint64_t number) const;
+    void texture_slots_end() const;
     void texture_drain(uint64_t number, resource::TexDrained drained) const;
-    // VICIOUS_TEX_BATCH: the texture send's lists in one call.
+    // The texture send's lists in one call.
     void tex_batch_flush() const;
-    // VICIOUS_SENDS_JOINED: the layer's lists of a submission sent ahead to
+    // The layer's lists of a submission sent ahead to
     // the graphics queue are kept from here (`on`) for the call that sends
     // the title's lists: held_lists gives them, held_sent runs what follows
     // each one's send.
@@ -1655,7 +1959,7 @@ public:
     bool card_ready() const;
     Result<CardWork> make_card_work() const;
     std::optional<CardInflight> make_card_inflight(uint64_t results) const;
-    std::optional<CardPlan> card_before(std::span<const HostList* const> runs, bool flown) const;
+    std::optional<CardPlan> card_before(std::span<const Declared> written, bool flown) const;
     bool card_results_low() const;
     void card_done(CardPlan plan) const;
     std::optional<RelayFetch> make_relay_fetch() const;
@@ -1683,16 +1987,31 @@ public:
     Result<std::pair<std::vector<uint64_t>, uint64_t>> send_groups_rt(
         std::array<uint64_t, 2>& submitted, size_t queue, std::span<const Com<ID3D12CommandList>> lists,
         std::span<const size_t> ends, std::span<const std::pair<size_t, Boundary>> rt) const;
-    // `f` with the flights of host queue `of` in the air above `floor` (fence
-    // value, what they touch) and the value it last waited for; whether it
-    // was called.
-    bool flights(size_t of, uint64_t floor,
-                 const std::function<void(std::span<const std::pair<uint64_t, const Touch*>>, uint64_t)>& f) const;
-    void graphics_send(size_t kind, const std::function<bool(const Touch&)>& touches) const;
+    std::vector<Flying> in_the_air(size_t of, uint64_t floor, uint64_t& was) const;
+    // Before a send of the layer's to the graphics queue (title bytes,
+    // textures, tile mappings, copies on the card): behind every compute
+    // flight in the air, as what the title's shaders read through views
+    // picked from a heap is not tracked. Counted as a send if `touches` says
+    // a flight names what it writes, else as could not tell, by the send's
+    // `kind` (a SEND_ place of queues). The send is marked for the compute
+    // queue's lists (sends_signal).
+    template <typename Touches>
+    void graphics_send(size_t kind, Touches&& touches) const {
+        sends_made.store(true, std::memory_order_relaxed);
+        uint64_t was = 0, latest = 0;
+        bool named = false;
+        for (const Flying& f : in_the_air(queues::COMPUTE, 0, was)) {
+            if (f.fence <= was) continue;
+            latest = f.fence;
+            named = named || !f.touch || touches(*f.touch);
+        }
+        if (latest == 0) return;
+        if (order(queues::GRAPHICS, latest, named ? queues::WHY_SEND : queues::WHY_UNTOLD) && !named) {
+            vicious_gpu_queues_untold_send(kind);
+        }
+    }
     void sends_signal(std::array<uint64_t, 2>& submitted, bool late) const;
-    void tiles_send(bool unmaps, const std::function<void(ID3D12CommandQueue*)>& send) const;
-    void geometry_tiles_sent() const;
-    void copies_behind_tiles() const;
+    void tiles_send(bool unmaps, void (*send)(void* queue, void* ctx), void* ctx) const;
     uint64_t title_ordered(size_t queue, std::array<uint64_t, 2> after) const;
     void graphics_lists(const Touch& g, uint64_t floor) const;
     void compute_lists(const Touch& c, uint64_t title, uint64_t floor, bool setup) const;
@@ -1709,9 +2028,12 @@ public:
 
     // ---- views and buffers
     std::pair<D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE> target_views() const;
+    // `list`: the host list's recording the view is for, which finds it
+    // again (TargetViews); 0 for none.
     D3D12_CPU_DESCRIPTOR_HANDLE rtv(uint32_t slot, ID3D12Resource* resource,
-                                    const D3D12_RENDER_TARGET_VIEW_DESC* desc) const;
-    D3D12_CPU_DESCRIPTOR_HANDLE dsv(ID3D12Resource* resource, const D3D12_DEPTH_STENCIL_VIEW_DESC* desc) const;
+                                    const D3D12_RENDER_TARGET_VIEW_DESC* desc, uint64_t list = 0) const;
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv(ID3D12Resource* resource, const D3D12_DEPTH_STENCIL_VIEW_DESC* desc,
+                                    uint64_t list = 0) const;
     Com<ID3D12Resource> read_back_buffer(Pool pool, uint64_t size, Here at = Here::current()) const;
     std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> upload_buffer(Pool pool, uint64_t size,
                                                                          Here at = Here::current()) const;
@@ -1732,8 +2054,7 @@ public:
     // where there is room for one: for buffers made and let go in play, where
     // an allocation of their own now and then holds the calling thread for
     // tens of milliseconds. Not zeroed as a committed one is: the caller
-    // writes every byte that is read. VICIOUS_SMALL_BUFFERS_PLACED=0: always
-    // committed, as before.
+    // writes every byte that is read.
     Com<ID3D12Resource> uav_piece(Pool pool, uint64_t size, Here at = Here::current()) const;
     // `lead` (a multiple of 64 KiB) is room in the heap ahead of the buffer:
     // the heap is `lead + size` bytes and the buffer begins `lead` into it.
@@ -1755,9 +2076,15 @@ public:
                                                       Here at = Here::current()) const;
 };
 
-// Whether the host device has GPU upload heaps (D3D12_OPTIONS16, asked when
-// the device is made): -1 before, else 0 or 1.
+// ---- card memory the CPU writes straight into (cardheap.cpp) ----
+
+// Asked when the device is made: whether `card_heap` has such memory to give,
+// and whose way it takes.
+void gpu_upload_heaps_ask(ID3D12Device* device);
+// Above 0: there is such memory; 0: none; below: not asked yet.
 extern std::atomic<int32_t> gpu_upload_heaps_;
+// A heap of `bytes` of it for buffers, counted for `pool`.
+HRESULT card_heap(ID3D12Device* device, Pool pool, uint64_t bytes, Com<ID3D12Heap>& out);
 
 // ---- a host list ----
 
@@ -1780,21 +2107,19 @@ struct QuietWork {
     QuietWork& operator=(const QuietWork&) = delete;
 };
 
-// VICIOUS_CARD_CONSTANT_POOL: a list's copies read by its constant buffer
+// A list's copies read by its constant buffer
 // views, in slabs on the card: the first 256 KiB, then 1 MiB, up to 1 MiB
 // in all for a list. Once every submission of the list has run the slabs go
-// to a spare pool (VICIOUS_CARD_CONSTANT_SPARE_MB: unset, every slab kept)
-// that any list takes from, on either queue, instead of each list keeping a
-// 1 MiB buffer of its own for its life.
+// to a spare pool that any list takes from, on either queue.
 struct CardConstants {
     std::vector<std::pair<Com<ID3D12Resource>, uint64_t>> slabs;
     // Bytes taken in all the list's slabs, and the next free byte of the last.
     uint64_t used = 0;
     uint64_t end = 0;
-    // VICIOUS_CARD_CONSTANT_POOL=0: the one buffer of the list's own, kept for
-    // its life, and whether it was read since the list's last reset.
-    bool readable = false;
 };
+
+// The number of an ExecuteCommandLists call (HostList::letting_go).
+uint64_t next_call();
 
 class HostList {
 public:
@@ -1806,39 +2131,47 @@ public:
     Com<ID3D12GraphicsCommandList> list;
     Com<ID3D12GraphicsCommandList7> list7;
     size_t alloc_kind_ = 0;
-    Locked<Deferred> deferred_;
+    ListOwned<Deferred> deferred_;
     mutable std::atomic<size_t> held_lately[HELD_LATELY] = {};
-    Locked<Scratch> scratch_;
-    Locked<FastMap<size_t, Named>> named;
-    Locked<std::vector<std::tuple<resource::HostRef, std::array<uint32_t, 6>, uint32_t>>> entries;
-    Locked<std::vector<std::pair<resource::HostRef, uint32_t>>> away;
-    Locked<FastMap<size_t, resource::TwinRef>> twins;
+    ListOwned<Scratch> scratch_;
+    ListOwned<NamedTextures> named;
+    ListOwned<std::vector<std::tuple<resource::HostRef, std::array<uint32_t, 6>, uint32_t, uint32_t>>> entries;
+    ListOwned<std::vector<std::pair<resource::HostRef, uint32_t>>> away;
+    ListOwned<FastMap<size_t, resource::TwinRef>> twins;
     mutable std::atomic<bool> pass_state{false};
+    mutable std::atomic<bool> closed_{false};
     mutable std::atomic<uint64_t> uses_changed{0};
     mutable std::atomic<uint64_t> texture_writes_{0};
     size_t work_slot_ = SIZE_MAX;
     // The prelude list and the list behind (null: none could be made).
     Once<Com<ID3D12GraphicsCommandList>> prelude_;
     Once<Com<ID3D12GraphicsCommandList>> behind;
-    Locked<std::array<std::optional<Lease>, 3>> leases;
-    Locked<std::set<std::string>> pipelines;
-    Once<std::optional<std::pair<Com<ID3D12Resource>, size_t>>> budget_;
-    Once<Com<ID3D12Resource>> card_budget;
-    Locked<std::optional<std::pair<Com<ID3D12Resource>, uint64_t>>> indirect_args;
-    // When the indirect arguments were last asked for (ms since the start).
-    mutable std::atomic<uint64_t> indirect_seen_ms{0};
-    Locked<CardConstants> card_constants_;
-    Locked<std::vector<std::tuple<size_t, size_t, size_t>>> card_reads;
+    ListOwned<std::array<std::optional<Lease>, 3>> leases;
+    // The pipelines it drew with and the layer's own passes in it, by name, a
+    // line each (`pipeline_names`).
+    ListOwned<std::string> pipelines;
+#ifdef VICIOUS_DIAGNOSTICS
+    // Diagnostics (check_words): the words on the card, their copy in the
+    // PC's memory, and whether this recording noted any.
+    Once<std::optional<std::pair<Com<ID3D12Resource>, size_t>>> noted_;
+    Once<Com<ID3D12Resource>> noted_card_;
+    mutable std::atomic<bool> notes_{false};
+#endif
+    // The buffers this recording's indirect arguments lie in, the one taken
+    // from last, and their sizes: a shared stock's between recordings.
+    ListOwned<std::vector<std::pair<Com<ID3D12Resource>, uint64_t>>> indirect_args;
+    ListOwned<CardConstants> card_constants_;
+    ListOwned<std::vector<std::tuple<size_t, size_t, size_t>>> card_reads;
     mutable std::atomic<uint8_t> repeat_{0};
-    Locked<std::vector<std::tuple<Com<ID3D12Resource>, uint64_t, ShadowRef, uint64_t, uint64_t>>> card_fills;
-    Locked<std::vector<std::tuple<ShadowRef, size_t, size_t>>> card_declared;
-    Locked<std::vector<std::tuple<ShadowRef, size_t, size_t, ShadowRef>>> card_closed;
+    ListOwned<std::vector<std::tuple<Com<ID3D12Resource>, uint64_t, ShadowRef, uint64_t, uint64_t>>> card_fills;
+    ListOwned<std::vector<std::tuple<ShadowRef, size_t, size_t>>> card_declared;
+    ListOwned<std::vector<std::tuple<ShadowRef, size_t, size_t, ShadowRef>>> card_closed;
     mutable std::atomic<uint64_t> id_{0};
     mutable std::atomic<uint64_t> refresh_epoch{0};
     mutable Counted alive_;
     QueriesOnList queries_;
     ZonesOnList zones;
-    Locked<std::vector<Note>> notes;
+    ListOwned<std::vector<Note>> notes;
 #ifdef VICIOUS_DIAGNOSTICS
     Once<std::optional<std::pair<Com<ID3D12QueryHeap>, Com<ID3D12Resource>>>> stamps_;
     BarrierMarks barrier_marks_;
@@ -1857,6 +2190,9 @@ public:
     std::vector<std::pair<double, std::string>> slowest(uint64_t frequency, size_t n) const;
 #endif
     void close() const;
+    // What the list's steps and textures come to, worked out now if it is
+    // closed (StepSums, NamedTextures).
+    void sum_if_closed() const;
     void reset() const;
     void open() const;
     void release() const;
@@ -1873,9 +2209,13 @@ public:
     std::optional<uint32_t> last_use(const resource::HostRef& copy) const;
 #endif
     std::pair<uint64_t, uint64_t> uses_key() const;
-    void stated(const resource::HostRef& copy, const std::array<uint32_t, 6>& sub, uint32_t layout,
-                bool written) const;
+    void stated(std::span<const vicious_gpu_stated> said) const;
     void layouts_submitted() const;
+    // The ExecuteCommandLists call this list goes into behind the lists of
+    // `call`: `call`, or a new one where it begins a texture (SyncBefore NONE)
+    // that one of those let go (SyncAfter NONE), which Direct3D 12 does not
+    // allow in one call. Those it lets go are marked with it.
+    uint64_t letting_go(uint64_t call) const;
     void own_use(const resource::HostRef& copy, uint32_t wanted) const;
     void own_back() const;
     void holds_twin(const resource::TwinRef& twin) const;
@@ -1903,14 +2243,18 @@ public:
     bool untouched() const;
     // Hydrogen phase 8.4b: nothing to run -- no command that does work on
     // the card was recorded since the reset (listwork.cpp) and nothing
-    // untouched() looks for is held. VICIOUS_DROP_EMPTY=0: never.
+    // untouched() looks for is held.
     bool holds_no_work() const { return !listwork_did(work_slot_) && untouched(); }
     // Whether work was recorded since its reset, QuietWork's left out.
     bool did_work() const { return listwork_did(work_slot_); }
     void used_pipeline(std::string_view name) const;
+    // Draws with the pipeline `name`: holds it and its root signature until
+    // the list has run, and names it once.
+    void drew_with(std::string_view name, ID3D12PipelineState* pso, ID3D12RootSignature* root) const;
+    std::set<std::string> pipeline_names() const;
 
     // ---- deferred steps
-    Locked<Deferred>::Guard deferred() const { return deferred_.lock(); }
+    ListOwned<Deferred>::Guard deferred() const { return deferred_.lock(); }
     void defer_copy(uint8_t* dst, const uint8_t* src, size_t len, StepFrom from) const;
     std::optional<uint64_t> card_constants(mirror::Shadow& shadow, uint64_t address, uint64_t len) const;
     std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> card_constants_at(mirror::Shadow& shadow,
@@ -1928,7 +2272,7 @@ public:
     void fed_read(uint64_t address, uint64_t len, Ask ask) const;
 #endif
     void defer_refresh(const ShadowRef& shadow, size_t address, size_t len, Ask ask) const;
-    void defer_refresh_many(std::span<const std::tuple<ShadowRef, size_t, size_t, Ask>> items) const;
+    void defer_refresh_many(std::span<const vicious_gpu_list_refresh> items) const;
     void defer_exact(const ShadowRef& shadow, size_t address, size_t len, Ask ask) const;
     void defer_gpu_write(const ShadowRef& shadow, size_t address, size_t len) const;
     void defer_read_back(Com<ID3D12Resource> buffer, uint8_t* dst, std::array<size_t, 3> shape) const;
@@ -1937,7 +2281,7 @@ public:
     Com<ID3D12CommandList> record_behind(const std::function<void(ID3D12GraphicsCommandList*)>& record) const;
     void defer_texture_backs(std::vector<CopyBack> backs) const;
     void note_readback(const ShadowRef& shadow, size_t address, size_t len) const;
-    std::vector<std::tuple<ShadowRef, size_t, size_t, std::vector<Range>>> readback_writes() const;
+    std::vector<std::tuple<ShadowRef, size_t, size_t>> readback_writes() const;
     void defer_readback_backs(std::vector<ReadbackBack> backs) const;
     void defer_write(uint8_t* dst, commands::Written what, size_t bytes) const;
     void end_at_write() const;
@@ -1957,10 +2301,10 @@ public:
     std::optional<std::tuple<std::optional<std::pair<ID3D12Resource*, uint64_t>>, uint64_t, uint8_t*>> scratch_at(
         uint64_t len, bool place) const;
     uint64_t scratch_kept() const;
-    std::optional<uint64_t> budget() const;
-    Com<ID3D12Resource> make_card_budget() const;
-    void zero_card_budget(ID3D12Resource* card) const;
-    void card_budget_out() const;
+#ifdef VICIOUS_DIAGNOSTICS
+    std::optional<uint64_t> check_words() const;
+    void check_words_out() const;
+#endif
     Com<ID3D12Resource> indirect_scratch(uint64_t size) const;
     std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> indirect_slot(uint64_t size) const;
     bool note_open_use(const resource::BufRef& object) const;
@@ -1973,6 +2317,8 @@ public:
     bool refresh_asked(const ShadowRef& shadow, size_t address, size_t len) const;
 #endif
     bool hold_copy(const ShadowRef& shadow) const;
+    // All of `copies`, as `hold_copy` of each.
+    void hold_copies(std::shared_ptr<const mirror::HeldCopies> copies) const;
 #ifdef VICIOUS_DIAGNOSTICS
     bool holds_copy(const ShadowRef& shadow) const;
 #endif
@@ -1981,9 +2327,6 @@ public:
     void hold(Retired thing) const;
     commands::OnList* queries() const { return queries_.get(); }
     uint64_t id() const;
-#ifdef VICIOUS_DIAGNOSTICS
-    commands::Marks* barrier_marks() const { return barrier_marks_.get(); }
-#endif
     bool first_use(size_t key) const;
     void defer(std::function<void()> work) const;
     void defer_host(std::function<void()> work) const;
@@ -2015,7 +2358,6 @@ extern std::atomic<void (*)()> ON_EVERY_REPORT;
 extern Locked<std::vector<std::pair<uint64_t, Retired>>> RETIRED;
 extern std::atomic<uint64_t> STARTED;
 extern std::atomic<uint64_t> FINISHED;
-extern std::atomic<uint64_t> RETIREMENTS[2];
 uint64_t finished();
 uint64_t started();
 // Lets go of what was retired by submissions up to `finished`.
@@ -2026,9 +2368,9 @@ extern Locked<std::vector<SmallList>> SMALL_LISTS;
 extern Locked<std::vector<CopyList>> COPY_LISTS;
 void keep_small(uint64_t number, Small sent, std::vector<ShadowRef> held);
 void keep_copy(uint64_t number, Small copy);
-extern std::atomic<bool> COPIES_UNSIGNALLED;
-extern std::atomic<uint64_t> COPY_WAITS[2];
-extern std::atomic<uint64_t> COPY_COUNTS[2 * COPY_CLASSES + 2];
+#ifdef VICIOUS_DIAGNOSTICS
+extern std::atomic<uint64_t> COPY_COUNTS[2 * COPY_CLASSES + 1];
+#endif
 // The copy queue's runs of `copies` (buffer, offset, bytes): copies a later
 // one covers left out, a run ended before a copy that meets one in it.
 std::vector<std::vector<size_t>> copy_runs(std::span<const std::tuple<size_t, uint64_t, uint64_t>> copies);
@@ -2090,7 +2432,7 @@ void presents_ahead_line();
 double card_clock_line(double frames, double ms);
 // VICIOUS_LIMIT_LINE: what held the frames back over the last 5 s.
 void limit_line();
-// VICIOUS_CARD_CONSTANT_POOL: the pool's slabs made, taken and let go.
+// The list constants' slabs made, taken and let go.
 void card_constant_pool_line();
 
 // ---- counts for the memory line ----
@@ -2119,9 +2461,6 @@ void record_twin_copy(ID3D12GraphicsCommandList* list, const resource::HostTextu
 bool dred_on();
 // A lost card's mark for the next session (DRED on there once).
 void leave_dred_mark();
-extern std::atomic<uint64_t> MESH_GROUPS[2];
-extern std::atomic<uint64_t> BUDGET_SPENT[2];
-extern std::atomic<uint64_t> CLAMP_NOTES[2];
 #ifdef VICIOUS_DIAGNOSTICS
 bool timing();
 bool timing_run();
@@ -2141,6 +2480,8 @@ std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> scratch_buffer(
 std::optional<Chunk> take_chunk(const Host& host, uint64_t size,
                                 std::source_location at = std::source_location::current());
 void give_chunks(std::vector<std::pair<Chunk, uint64_t>> chunks);
+// Every 5 s: the scratch chunks made, let go, alive and spare.
+void scratch_line();
 
 extern Locked<std::optional<CardWork>> CARD_WORK;
 D3D12_ROOT_PARAMETER root_param_constants(uint32_t shader_register, uint32_t num_32bit_values);
@@ -2149,7 +2490,6 @@ std::variant<Com<ID3D12RootSignature>, HostError> root_signature_from_params(
     ID3D12Device* device, std::span<const D3D12_ROOT_PARAMETER> params);
 std::variant<Com<ID3D12RootSignature>, HostError> card_compare_root_signature(ID3D12Device* device);
 std::variant<Com<ID3D12RootSignature>, HostError> card_fetch_root_signature(ID3D12Device* device);
-bool inflight_fetch();
 uint32_t inflight_slots(uint64_t bytes);
 size_t inflight_piece_from(const mirror::CardSpan& span, uint32_t i);
 bool inflight_gets_slot(uint32_t k, uint32_t floor, uint32_t slots);
@@ -2165,23 +2505,18 @@ extern Locked<uint64_t> QUEUE_ORDER;
 extern Locked<std::optional<FetchMark>> RELAY_FETCH;
 extern std::atomic<uint64_t> RELAY_STATS[5];
 extern std::atomic<uint64_t> INFLIGHT_STATS[4];
-uint64_t fallback_fetched_mark(bool inflight, uint64_t after, std::optional<uint64_t> landed);
 uint32_t inflight_raise(uint32_t landed, uint32_t k);
 void inflight_tickets_landed(std::span<const CardPlan* const> plans);
 size_t landable(std::span<const std::optional<std::pair<size_t, uint64_t>>> line, std::array<uint64_t, 2> completed);
-std::unordered_set<std::pair<size_t, uint32_t>, PairHash> flagged_pieces(
-    std::span<const std::tuple<size_t, uint32_t, bool>> flags);
 std::vector<Closed> closed_ranges(std::span<const HostList* const> runs);
 std::vector<std::tuple<size_t, size_t, size_t>> closed_in_line(std::span<const Closed> closed);
 // What a landed flight declared and closed is done with.
 void release(const Flight& flight);
-bool flight_effects(const Sent& sent, std::span<const list::Detached> lists, std::span<const size_t> order);
 Shared meet(const Touch& a, const Touch& b);
 uint32_t untold(const Touch& t, const Touch& newest);
 uint32_t bracketed(const Touch& t, const Touch& f, uint64_t floor);
 std::pair<uint64_t, std::optional<std::pair<uint64_t, std::array<uint32_t, 2>>>> across(
-    size_t queue, const Touch& t, std::span<const std::pair<uint64_t, const Touch*>> flights, uint64_t waited,
-    uint64_t floor);
+    size_t queue, const Touch& t, std::span<const Flying> flights, uint64_t waited, uint64_t floor);
 bool ranges_meet(std::span<const Range> ranges, std::span<const Range> other);
 
 extern Locked<Line> LINE;
@@ -2200,8 +2535,10 @@ bool flights_write(size_t from, size_t to);
 bool flights_write_only(const mirror::Shadow* copy, size_t from, size_t to);
 bool fill_late();
 extern std::atomic<uint64_t> FILL_LATE[6];
+#ifdef VICIOUS_DIAGNOSTICS
 extern std::atomic<uint64_t> CONSTANTS_IN_PLACE;
 extern std::atomic<uint64_t> CARD_CONSTANTS[12];
+#endif
 bool copy_late();
 bool refresh_late();
 extern thread_local std::vector<CardCopy> CARD_COPIES;
@@ -2234,9 +2571,8 @@ std::optional<size_t> blocked_by(std::span<const Range> written,
 bool stale_under_flights(std::span<const HostList* const> runs);
 
 bool late_signal(size_t fence, uint64_t value);
-std::optional<bool> ahead_strict(size_t fence, uint64_t value);
-std::array<uint64_t, 2> ahead_completed();
 std::optional<std::array<uint64_t, 2>> late_met(const list::ValueWait& wait);
+std::optional<std::array<uint64_t, 2>> late_signal_met(size_t fence, uint64_t value);
 void settle_now(size_t why);
 void settle_for_fence();
 extern std::atomic<uint64_t> LAND_STATS[2];
@@ -2280,46 +2616,15 @@ bool on_wine();
 // The flights in a line, and said in the log with their lists' pipelines.
 std::vector<const Flight*> flights_of(const Line& line);
 void say_flights(std::span<const Flight* const> flights, std::string_view what, size_t noted, bool error);
-#ifdef VICIOUS_DIAGNOSTICS
+// The flights the card has not finished, said in the log.
 void unfinished_flights();
-void wait_long(HANDLE event, std::string_view what);
-#endif
-// Waits for `event`, set by the card (VICIOUS_CARD_WAIT may time or bound it).
-void wait_card(HANDLE event, const char* what);
-
-// VICIOUS_SWEEP (host/sweepfree.cpp, to be moved with the host): the forced
-// settle for the sweep timed, checked against a sweep behind the flights, or
-// replaced by it.
-namespace sweepfree {
-inline constexpr uint8_t OFF = 0;
-inline constexpr uint8_t REPORT = 1;
-inline constexpr uint8_t VERIFY = 2;
-inline constexpr uint8_t LIVE = 3;
-uint8_t mode();
-// From retire: `object` back if it is to be retired as usual.
-std::optional<Retired> taken(Retired object);
-struct Forced;
-Forced* forced_begins(uint8_t mode);
-void forced_settled(Forced* forced, std::chrono::nanoseconds settled);
-void live_sweep();
-void bury(uint64_t finished);
-void line_due();
-}  // namespace sweepfree
-
-// VICIOUS_SEND_AS_PREPARED (host/sendprep.cpp, to be moved with the host): a
-// submission's lists go to the queue in groups, each once prepared.
-namespace sendprep {
-bool execute(const Host& host, std::span<const void* const> lists, size_t queue, size_t title_queue);
-void begin();
-void prepared();
-void blocked();
-void sent(size_t queue, uint64_t fence, std::span<const HostList* const> runs);
-void title_signal(size_t title_queue);
-}  // namespace sendprep
+// Waits until the card has come to `value` on `fence`, on `event`; false where
+// the card is lost. A wait that lasts says what `slow` knows of it.
+bool wait_card(ID3D12Fence* fence, uint64_t value, HANDLE event, const char* what,
+               const std::function<void()>& slow = &unfinished_flights);
 
 // ---- the submission engine's pieces (hostsend.cpp, hostsendcard.cpp,
-// hostsendqueue.cpp, hostsendsubmit.cpp, hostbatch.cpp, sendprep.cpp,
-// sweepfree.cpp) ----
+// hostsendqueue.cpp, hostsendsubmit.cpp, hostbatch.cpp) ----
 
 // A submission's refreshes not done yet, merged per buffer copy into the
 // range that covers them: done before a step that writes title memory or
@@ -2443,54 +2748,6 @@ inline void landed(size_t queue, const HostList& list, Sending sent) {
     if (on()) vicious_gpu_cardzones_landed(queue, list.zones.get(), sent);
 }
 }  // namespace cardzones
-
-// VICIOUS_PRESENT_QUEUE (presentq.cpp): the host as its C side takes it, and
-// the parts of the layer's own work it times.
-namespace presentq {
-inline vicious_gpu_presentq_host parts_of(const Host& host) {
-    return vicious_gpu_presentq_host{host.device.get(),
-                                     {host.queues[queues::GRAPHICS].get(), host.queues[queues::COMPUTE].get()}};
-}
-inline constexpr uint32_t OWN_MIPS = 0;
-inline constexpr uint32_t OWN_TEXTURES_FRESH = 1;
-inline constexpr uint32_t OWN_TEXTURES_REFILL = 2;
-inline constexpr uint32_t OWN_OBJECTS = 3;
-inline constexpr uint32_t OWN_TEXTURES_MOVED = 4;
-}  // namespace presentq
-
-// VICIOUS_BUS_ACCOUNT (busacct): the bytes the sends move, by column.
-namespace bus {
-// A big copy's changed range sent up from its PC side.
-inline void sent_up(uint64_t bytes) {
-    if (mirror::busacct_on()) vicious_gpu_busacct_add(5, bytes);
-}
-// Other uploads from upload memory: read-back objects' bytes, list upload
-// buffers.
-inline void other_up(uint64_t bytes) {
-    if (mirror::busacct_on()) vicious_gpu_busacct_add(6, bytes);
-}
-// Bytes queued for the copy queue, by class.
-inline void queued(size_t cls, uint64_t bytes) {
-    if (mirror::busacct_on()) vicious_gpu_busacct_queued(cls, bytes);
-}
-// A texture upload of one placed footprint.
-inline void texture(int32_t format, uint32_t row_pitch, uint32_t height, uint32_t depth) {
-    if (mirror::busacct_on()) vicious_gpu_busacct_texture(format, row_pitch, height, depth);
-}
-// Big copies' pieces fetched from the card after a submission.
-inline void fetched(uint64_t bytes) {
-    if (mirror::busacct_on()) vicious_gpu_busacct_add(15, bytes);
-}
-// A refresh of `shadow` copied `bytes` of title memory into it.
-inline void refreshed(const mirror::Shadow& shadow, size_t bytes) {
-    if (mirror::busacct_on() && bytes > 0) vicious_gpu_busacct_add(shadow.bus_place() == 1 ? 7 : 19, bytes);
-}
-// A copy the card makes out of `shadow` into card memory: over the bus if
-// the copy is in the PC's memory, else on the card.
-inline void card_copy_from(const mirror::Shadow& shadow, uint64_t bytes) {
-    if (mirror::busacct_on()) vicious_gpu_busacct_add(shadow.bus_place() >= 2 ? 14 : 18, bytes);
-}
-}  // namespace bus
 
 // VICIOUS_RT_BUILD_QUEUE=compute (gpu/rt/buildq.cpp): the structure builds'
 // launches at a place in a submission's lists on `queue` (behind `mark` on

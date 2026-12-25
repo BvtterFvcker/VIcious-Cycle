@@ -5,6 +5,8 @@
 #include <optional>
 #include <unordered_map>
 
+#include "shader/native/native.h"
+
 namespace vicious::shader::io {
 
 namespace {
@@ -73,39 +75,6 @@ std::vector<std::pair<uint8_t, Input>> ps_vgprs(uint32_t addr) {
     }
     return out;
 }
-
-// COMPUTE_PGM_RSRC2's fields.
-uint8_t user_sgprs(uint32_t rsrc2) { return uint8_t((rsrc2 >> 1) & 0x1F); }
-
-// The SGPR of each enabled thread-group id component, in order after the user
-// SGPRs, then the thread-group info SGPR if enabled (-1: not enabled).
-void system_sgprs(uint32_t rsrc2, int (&ids)[3], int& info) {
-    uint8_t next = user_sgprs(rsrc2);
-    auto take = [&](uint32_t bit) -> int {
-        if (((rsrc2 >> bit) & 1) == 0) return -1;
-        next = uint8_t(next + 1);
-        return uint8_t(next - 1);
-    };
-    ids[0] = take(7);
-    ids[1] = take(8);
-    ids[2] = take(9);
-    info = take(10);
-}
-
-// SGPRs the hardware initializes: the user SGPRs, the enabled system ones,
-// then the scratch wave offset when scratch is enabled (bit 0).
-uint8_t initialized_sgprs(uint32_t rsrc2) {
-    int ids[3], info;
-    system_sgprs(rsrc2, ids, info);
-    int end = -1;
-    for (int s : ids)
-        if (s >= 0) end = std::max(end, int(uint8_t(s + 1)));
-    if (info >= 0) end = std::max(end, int(uint8_t(info + 1)));
-    uint8_t e = end < 0 ? 0 : uint8_t(end);
-    return uint8_t(std::max(e, user_sgprs(rsrc2)) + uint8_t(rsrc2 & 1));
-}
-
-uint8_t thread_id_vgprs(uint32_t rsrc2) { return uint8_t(((rsrc2 >> 11) & 3) + 1); }
 
 // An interpolation before its attribute is known: no barycentric when i or j
 // is computed.
@@ -249,13 +218,13 @@ bool raise(const Program& p, const StageData& stage, const SyntheticReads& synth
     } else if (stage.io == StageIoKind::Cs && stage.stage == Stage::Cs) {
         // Compute: thread ids in v0-v2, group ids and the group info in the
         // SGPRs after the user data.
-        int ids[3], info;
-        system_sgprs(stage.rsrc2, ids, info);
-        for (uint8_t c = 0; c < thread_id_vgprs(stage.rsrc2); ++c)
+        const native::ComputeIo cs{stage.rsrc2};
+        const auto [ids, info] = cs.system_sgprs();
+        for (uint8_t c = 0; c < cs.thread_id_vgprs(); ++c)
             loaded.push_back({V(c), Input{InputKind::ThreadIdInGroup, c}});
         for (uint8_t c = 0; c < 3; ++c)
-            if (ids[c] >= 0) loaded.push_back({S(uint8_t(ids[c])), Input{InputKind::GroupId, c}});
-        if (info >= 0) loaded.push_back({S(uint8_t(info)), Input{InputKind::GroupInfo}});
+            if (ids[c]) loaded.push_back({S(*ids[c]), Input{InputKind::GroupId, c}});
+        if (info) loaded.push_back({S(*info), Input{InputKind::GroupInfo}});
         ps_inputs = &kNoPs;
         params = &kNoParams;
     } else if (stage.io == StageIoKind::Ms && stage.stage == Stage::Ms) {
@@ -331,14 +300,13 @@ bool raise(const Program& p, const StageData& stage, const SyntheticReads& synth
             if (i.first == v) return i.second;
         return std::nullopt;
     };
-    auto attribute = [&](const Inst& in, const Operand& attr, Attribute& a) -> const char* {
+    auto attribute = [&](const Operand& attr, Attribute& a) -> const char* {
         if (attr.kind != VICIOUS_GFX10_OP_ATTR) return "an interpolation operand";
         for (const PsInput& i : *ps_inputs)
             if (i.attr == attr.a) {
                 a = Attribute{i.usage, i.row, attr.b, attr.high != 0};
                 return nullptr;
             }
-        (void)in;
         return "an interpolated attribute the stage data does not list";
     };
     // A VGPR value's barycentric kind and index, if it is one as loaded.
@@ -351,7 +319,7 @@ bool raise(const Program& p, const StageData& stage, const SyntheticReads& synth
 
     out = Io{};
     out.inputs = inputs;
-    if (stage.io == StageIoKind::Cs) out.initialized_sgprs = initialized_sgprs(stage.rsrc2);
+    if (stage.io == StageIoKind::Cs) out.initialized_sgprs = native::ComputeIo{stage.rsrc2}.initialized_sgprs();
     std::unordered_map<Value, Site> defs, phis;
     for (size_t b = 0; b < p.blocks.size(); ++b) {
         for (size_t i = 0; i < p.blocks[b].insts.size(); ++i)
@@ -369,7 +337,7 @@ bool raise(const Program& p, const StageData& stage, const SyntheticReads& synth
             const Fields& f = in.fields;
             if (f.form == VICIOUS_GFX10_F_VINTRP) {
                 Attribute attr;
-                if (const char* why = attribute(in, f.attr, attr)) return unsupported(at, why);
+                if (const char* why = attribute(f.attr, attr)) return unsupported(at, why);
                 if (name == "v_interp_mov_f32" && f.src.kind == VICIOUS_GFX10_OP_CONST) {
                     Interp interp;
                     interp.kind = InterpKind::Vertex;
@@ -394,7 +362,7 @@ bool raise(const Program& p, const StageData& stage, const SyntheticReads& synth
                     std::vector<Operand> src = ir::ops(f);
                     if (src.empty()) throw ir::Panic{"an f16 interpolation without operands"};
                     Attribute attr;
-                    if (const char* why = attribute(in, src[0], attr)) return unsupported(at, why);
+                    if (const char* why = attribute(src[0], attr)) return unsupported(at, why);
                     auto read = [&](size_t k) -> Value {
                         if (k < src.size() && src[k].kind == VICIOUS_GFX10_OP_VECTOR) return in.read(V(src[k].a));
                         return kNone;

@@ -1,4 +1,4 @@
-// The child guard (VICIOUS_CHILD_GUARD, on unless 0).
+// The child guard.
 //
 // On the supported build an entity made of parts keeps its children in an
 // array at +0x170 (their count at +0x16c). It hands its state on to each of
@@ -60,13 +60,8 @@ const Check kChecks[] = {
 }  // namespace
 
 void child_guard_install(uintptr_t base, size_t size, bool known_build) {
-    const auto raw = env_raw("VICIOUS_CHILD_GUARD");
-    if (raw && trimmed_copy(*raw) == "0") {
-        log(Level::Info, kTarget, "child guard (VICIOUS_CHILD_GUARD=0): off; nothing placed");
-        return;
-    }
     if (!known_build) {
-        log(Level::Warn, kTarget, "child guard (VICIOUS_CHILD_GUARD): not a build the hook tables know; nothing placed");
+        log(Level::Warn, kTarget, "child guard: not a build the hook tables know; nothing placed");
         return;
     }
     const auto bad = differences(base, size, kChecks);
@@ -74,7 +69,7 @@ void child_guard_install(uintptr_t base, size_t size, bool known_build) {
         std::string list;
         for (const auto& b : bad) list += (list.empty() ? "" : "; ") + b;
         say(Level::Error, kTarget,
-            "child guard (VICIOUS_CHILD_GUARD): the image's bytes differ from the known build's; nothing placed: " + list);
+            "child guard: the image's bytes differ from the known build's; nothing placed: " + list);
         return;
     }
     const auto place = [&](size_t at, std::span<const uint8_t> old, std::span<const uint8_t> stub) {
@@ -86,12 +81,12 @@ void child_guard_install(uintptr_t base, size_t size, bool known_build) {
     const std::string second = place(ASK, kAsk, kAskStub);
     if (!first.empty() || !second.empty()) {
         log(Level::Warn, kTarget,
-            "child guard (VICIOUS_CHILD_GUARD): not placed in full; state handed on: " + (first.empty() ? "placed" : first) +
+            "child guard: not placed in full; state handed on: " + (first.empty() ? "placed" : first) +
                 "; questions asked: " + (second.empty() ? "placed" : second));
         return;
     }
     log(Level::Info, kTarget,
-        "child guard (VICIOUS_CHILD_GUARD=1): image bytes as expected (" + std::to_string(std::size(kChecks)) +
+        "child guard: image bytes as expected (" + std::to_string(std::size(kChecks)) +
             " places); a child object that was given back is left out where its parent hands its state on and asks "
             "what it is");
 }

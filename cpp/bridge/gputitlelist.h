@@ -25,9 +25,9 @@ int32_t vicious_gpu_list_create_list_x(const void* device, const void* desc, con
 /* The host list a title list records into (a `HostList`), or null. */
 const void* vicious_gpu_list_host_list(const void* list);
 /* `f(ctx, host list, draw state)` with the title list's draw state locked,
- * cut first where a trace needs it (`with_state`). */
+ * cut first where a trace needs it. */
 void vicious_gpu_list_with_state(const void* list, void (*f)(void* ctx, const void* host, void* state), void* ctx);
-/* As `with_state` for a list of ours with a host list, without the trace
+/* As vicious_gpu_list_with_state for a list of ours with a host list, without the trace
  * cut; 1 if `f` ran. */
 int32_t vicious_gpu_list_with_recording(const void* list, void (*f)(void* ctx, const void* host, void* state),
                                         void* ctx);

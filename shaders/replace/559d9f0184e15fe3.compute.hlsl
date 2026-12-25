@@ -13,6 +13,7 @@
 // - group-shared bytes 2036-2051, which only the walk wrote, are set at the start.
 // The rest is the translation as it came: every name is a number of the decompile.
 
+#include "upper_product.hlsli"
 static int _6435;
 static bool _6441;
 static uint _6466;
@@ -2108,13 +2109,9 @@ void comp_main()
         uint _5710 = min((((_96 + 320u) >> 5u) << 2u), 2147483584u);
         precise float _5711 = 1.0f / _5284;
         uint _5712 = _5280 ? (2147483647u & _91) : _241;
-        precise float _5715 = 1.0f / float(_5704);
-        precise float _5716 = 4294966784.0f * _5715;
-        uint _5721 = WaveReadLaneFirst(uint((_5715 == 0.0f) ? 0.0f : _5716));
         float _5722 = float(_191);
         precise float _5724 = _5722 * _5711;
         uint _5729 = asuint(((_5722 == 0.0f) || (_5711 == 0.0f)) ? 0.0f : _5724);
-        uint _5735 = _5721 + uint((uint64_t(_5721) * uint64_t((-_5704) * _5721)) >> 32ull);
         uint _5739 = (4u & (~(_5272 << 2u))) + 4u;
         bool _5740 = _191 < 256u;
         uint _5799;
@@ -2127,7 +2124,7 @@ void comp_main()
         else
         {
             uint _5741 = _191 + 4294967040u;
-            uint _5747 = uint((uint64_t(_5741) * uint64_t(_5735)) >> 32ull);
+            uint _5747 = quotient(_5741, _5704);
             uint _5750 = _5741 - (_5747 * _5704);
             bool _5751 = _5704 <= _5750;
             uint _5752 = _5751 ? (_5747 + 1u) : _5747;
@@ -2161,7 +2158,7 @@ void comp_main()
         uint _5809 = min(asuint(asfloat(_47.Load<uint>((_104 >> 2u) * 4 + 0))), 999999u);
         float _5814 = asfloat(heap_srv_raw(_5809).Load<uint>(shifted(_5809, (_361 >> 2u) * 4 + 0)));
         uint _5820 = _5801 << 3u;
-        uint _5827 = uint((uint64_t(_5803) * uint64_t(_5735)) >> 32ull);
+        uint _5827 = quotient(_5803, _5704);
         uint _5828 = 1u + _5801;
         uint _5841 = (_94 + _5820) << 1u;
         uint _5845 = _5841 + 2052u;
@@ -2171,6 +2168,9 @@ void comp_main()
         InterlockedAnd(_67[_5846], ~(65535u << _5849), _5853);
         uint _5854;
         InterlockedOr(_67[_5846], 0u << _5849, _5854);
+        // Every lane has cleared its partner's depth before any reads the depths beside it. The console's wave runs in
+        // step; here a lane could still read the one it was about to find cleared.
+        GroupMemoryBarrierWithGroupSync();
         uint _5856 = _5841 + 2050u;
         uint _5867 = ((((7u < _5802) ? 7u : _5802) | _5820) << 1u) + 2052u;
         uint _5875 = _5841 + 2036u;

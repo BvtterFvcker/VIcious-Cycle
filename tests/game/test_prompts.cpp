@@ -253,11 +253,6 @@ int main(int argc, char** argv) {
             break;
         }
         case 'X': {
-            std::array<uint8_t, 26> printed;
-            for (int i = 0; i < 26; ++i) printed[i] = uint8_t('A' + i);
-            std::swap(printed[0], printed[16]);
-            std::swap(printed[22], printed[25]);
-            const bool letters = use_printed_letters(printed);
             const bool keys = use_bound_keys(bound_of({{C::A, {0x0E, 0x10, 0x0D}},
                                                        {C::B, {0x1B}},
                                                        {C::X, {0x20}},
@@ -277,9 +272,8 @@ int main(int argc, char** argv) {
                                                        {C::LeftStickLeft, {'A'}},
                                                        {C::LeftStickRight, {'D'}},
                                                        {C::LeftStick, {0x10}}}));
-            check("given once", "1 1", std::to_string(letters) + " " + std::to_string(keys));
-            check("given twice", "0 0",
-                  std::to_string(use_printed_letters(printed)) + " " + std::to_string(use_bound_keys({})));
+            check("given once", "1", std::to_string(keys));
+            check("given twice", "0", std::to_string(use_bound_keys({})));
             break;
         }
         default:
@@ -288,6 +282,57 @@ int main(int argc, char** argv) {
         }
     }
     settle(name);
+    // The keys with no short label of their own: taken only where a control
+    // has no other key, the number pad's in two rows, and beside others the
+    // key's own row alone; each drawn with the host's fonts.
+    {
+        name = "far keys";
+        const Bound far_keys = bound_of({{C::RightStickUp, {0x68}},
+                                         {C::RightStickLeft, {0x64}},
+                                         {C::RightStickDown, {0x62}},
+                                         {C::RightStickRight, {0x66}},
+                                         {C::A, {0x2E, 'E'}},
+                                         {C::B, {0x07, 0x70}},
+                                         {C::X, {0x07}},
+                                         {C::LeftShoulder, {0x0E}},
+                                         {C::View, {0xDC}}});
+        const auto text = [&](std::initializer_list<Control> list) {
+            const std::vector<Control> asked(list);
+            const auto got = labels_for(&far_keys, asked);
+            if (!got) return std::string("-");
+            std::string out;
+            for (const auto& l : *got) out += (out.empty() ? "" : " ") + std::string(l);
+            return out;
+        };
+        check("number pad key", "Num\n8", text({C::RightStickUp}));
+        check("number pad stick", "8 4 2 6", text({C::RightStickUp, C::RightStickLeft, C::RightStickDown, C::RightStickRight}));
+        check("own label first", "E", text({C::A}));
+        check("function key", "F1", text({C::B}));
+        check("no label", "-", text({C::X}));
+        check("wheel", "Whl\n\xE2\x86\x91", text({C::LeftShoulder}));
+        check("punctuation", "\\", text({C::View}));
+        size_t keys = 0;
+        for (int vk = 0; vk < 256; ++vk) {
+            const auto far_label = far_key_label(uint8_t(vk));
+            if (!far_label) continue;
+            ++keys;
+            check("one label each " + std::to_string(vk), "-", key_label(uint8_t(vk)) ? "two" : "-");
+            std::unordered_map<char32_t, Glyph> glyphs;
+            for (char32_t c : code_points(*far_label))
+                if (c != U'\n')
+                    if (auto g = fonts().glyph(c)) glyphs.emplace(c, std::move(*g));
+            const std::vector<std::string_view> one{*far_label};
+            const auto drawn = label(one, glyphs);
+            bool inside = drawn && !drawn->empty();
+            if (inside)
+                for (const auto& c : *drawn)
+                    c.each_point([&](const Point& p) {
+                        inside = inside && p.x >= 0 && p.y >= 0 && p.x <= kCellTwips && p.y <= kCellTwips;
+                    });
+            check("drawn in the cap " + std::string(*far_label), "yes", inside ? "yes" : "no");
+        }
+        check("keys", "63", std::to_string(keys));
+    }
     std::printf("%zu checked, %zu failed\n", checked, failed);
     return failed == 0 && checked > 0 ? 0 : 1;
 }

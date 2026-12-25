@@ -65,8 +65,6 @@
 // Per frame (frames.csv, three columns): the longest single card wait, all
 // card waits, and the present call, in ms (HEADER).
 
-// (structures aligned to a cache line each: the padding is the point)
-#pragma warning(disable : 4324)
 #include "gpu/commands/stall.h"
 
 #include <windows.h>
@@ -82,6 +80,7 @@
 #include <tuple>
 
 #include "bridge/gpustall.h"
+#include "core/text.h"
 #include "gpu/common.h"
 
 namespace vicious::gpu::commands {
@@ -97,13 +96,7 @@ using std::chrono::milliseconds;
 using std::chrono::nanoseconds;
 using std::chrono::seconds;
 
-std::string trimmed(std::string_view v) {
-    while (!v.empty() && (v.front() == ' ' || v.front() == '\t' || v.front() == '\r' || v.front() == '\n'))
-        v.remove_prefix(1);
-    while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r' || v.back() == '\n'))
-        v.remove_suffix(1);
-    return std::string(v);
-}
+using core::trimmed;
 
 std::string join(const std::vector<std::string>& parts, std::string_view with, size_t most = SIZE_MAX) {
     std::string out;
@@ -1131,7 +1124,7 @@ void crash_lines(vicious_gpu_text_sink sink, void* ctx) {
 // ------------------------------------------- short stalls (one long frame)
 
 // Captures a run at most.
-constexpr size_t SHORT_MOST = 40;
+constexpr size_t SHORT_MOST = 100;
 
 std::atomic<uint64_t> PRESENTS{0};
 std::atomic<uint64_t> LAST_PRESENT_US{0};

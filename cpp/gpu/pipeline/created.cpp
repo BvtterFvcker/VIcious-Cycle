@@ -29,14 +29,14 @@
 // which the title says only at the draw (created_note_quad). A run appends
 // what the files lack; creations are told apart by the key a title pipeline
 // has across runs (make_key_of: the title's bytes can differ in their
-// padding). The creating thread only puts its record aside (created_note);
-// the files are read and written by whoever saves (created_save: the blobs'
-// writer, and the end). A run's first save reads the files whole and works
-// out every record's key, on the saving thread. A file's reading ends at the
+// padding). A creation on the list since before the run (created_known) is
+// nothing to note; the thread that makes another only puts its record aside
+// (created_note), and whoever saves writes them (created_save: the blobs'
+// writer, and the end). Where the start has not read the files, a run's first
+// save does, and works out every record's key. A file's reading ends at the
 // first record that does not read (one a kill cut short), and the next
-// append writes over it. With VICIOUS_CREATED_LIST_CHECKS (on unless `0`):
-// a record whose body does not read but whose length does is passed over
-// and the reading goes on; the next append first checks the file is as this
+// append writes over it. A record whose body does not read but whose length
+// does is passed over and the reading goes on; the next append first checks the file is as this
 // run read it (never lengthened with zeros, never a file of another kind or
 // one that could not be read written over), and a cut-off tail is copied to
 // a file beside it (`<name>.incomplete-<time>`) before it is written over.
@@ -111,9 +111,25 @@ struct Reader {
     }
 };
 
-// This run's creations: their keys and their shaders' hashes, and what of
-// them is not looked up in the files yet (records by key, containers by
-// hash); and the pipelines a draw asked a quad mask variant of.
+// What the start read of the files (created_known), never changed after: the
+// keys of the records whose shaders are all stored, and the stored shaders'
+// hashes.
+struct Start {
+    Keys keys;
+    Keys shaders;
+};
+std::atomic<const Start*> START{nullptr};
+
+bool at_start(Keys Start::*of, const std::string& text) {
+    const Start* s = START.load(std::memory_order_acquire);
+    if (!s) return false;
+    const auto k = key_bytes(text);
+    return k && (s->*of).contains(*k);
+}
+
+// This run's creations that START lacks: their keys and their shaders'
+// hashes, and what of them is not looked up in the files yet (records by key,
+// containers by hash); and the pipelines a draw asked a quad mask variant of.
 struct Noted {
     std::unordered_set<std::string> keys;
     std::vector<std::pair<std::string, std::vector<uint8_t>>> fresh;
@@ -127,10 +143,12 @@ std::mutex NOTED_LOCK;
 std::optional<Noted> NOTED;
 
 // The files as the saves of this run know them: the keys of the list's
-// records, the hashes of the stored containers, each file's length up to
-// its last whole record, and the pipelines with a quad mask variant.
+// records and the hashes of the stored containers (those of START not among
+// them), how many are listed, each file's length up to its last whole record,
+// and the pipelines with a quad mask variant.
 struct Disk {
     std::unordered_set<std::string> keys;
+    size_t listed = 0;
     uint64_t whole = 0;
     std::unordered_set<std::string> shaders;
     uint64_t shaders_whole = 0;
@@ -139,19 +157,6 @@ struct Disk {
 
 std::mutex DISK_LOCK;
 std::optional<Disk> DISK;
-
-// VICIOUS_CREATED_LIST_CHECKS (on unless `0`): the module comment. Said once.
-bool list_checks_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_CREATED_LIST_CHECKS") != "0";
-        logf(Level::Info, TARGET,
-             "pipeline list: unreadable records passed over, the files checked before each append and a cut-off tail "
-             "set aside (VICIOUS_CREATED_LIST_CHECKS) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
 
 // Puts `file` (open to read and write) at `whole`, where the next records
 // go. Usually it ends there already. A file shorter than that, or one with
@@ -258,28 +263,18 @@ std::optional<uint64_t> append(const std::filesystem::path& path, uint64_t whole
         put32(out, uint32_t(body.size()));
         out.insert(out.end(), body.begin(), body.end());
     }
-    const bool checks = list_checks_on();
-    const HANDLE file =
-        CreateFileW(path.c_str(), checks ? GENERIC_READ | GENERIC_WRITE : GENERIC_WRITE,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                    nullptr);
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         error = os_error_text(GetLastError());
         return std::nullopt;
     }
-    bool ok = true;
-    if (checks) {
-        if (!position(file, path, whole, tag, error)) {
-            CloseHandle(file);
-            return std::nullopt;
-        }
-    } else {
-        FILE_END_OF_FILE_INFO end{};
-        end.EndOfFile.QuadPart = LONGLONG(whole);
-        LARGE_INTEGER zero{};
-        ok = SetFileInformationByHandle(file, FileEndOfFileInfo, &end, sizeof end) != 0 &&
-             SetFilePointerEx(file, zero, nullptr, FILE_END) != 0;
+    if (!position(file, path, whole, tag, error)) {
+        CloseHandle(file);
+        return std::nullopt;
     }
+    bool ok = true;
     size_t at = 0;
     while (ok && at < out.size()) {
         const DWORD chunk = DWORD(std::min<size_t>(out.size() - at, 1u << 30));
@@ -298,88 +293,20 @@ std::optional<uint64_t> append(const std::filesystem::path& path, uint64_t whole
     return whole + out.size();
 }
 
-// The stored containers of a file's bytes by their hash as logged, and the
-// length up to the last whole one.
-std::pair<std::unordered_map<std::string, std::vector<uint8_t>>, uint64_t> parse_shaders(std::span<const uint8_t> bytes) {
-    std::unordered_map<std::string, std::vector<uint8_t>> stored;
-    if (!starts_with(bytes, SHADERS_TAG)) return {std::move(stored), 0};
-    Reader at{bytes.subspan(SHADERS_TAG.size())};
-    size_t whole = SHADERS_TAG.size();
-    for (;;) {
-        const auto len = at.u32();
-        if (!len) break;
-        const auto container = at.bytes(*len);
-        if (!container) break;
-        whole += 4 + container->size();
-        stored.insert_or_assign(hex(blake3_hash(*container)).substr(0, 16),
-                                std::vector<uint8_t>(container->begin(), container->end()));
-    }
-    return {std::move(stored), whole};
-}
-
-// One record's body.
-std::optional<Listed> listed_of(std::span<const uint8_t> body) {
-    Reader at{body};
-    Listed out;
-    const auto count = at.u8();
-    if (!count) return std::nullopt;
-    for (uint8_t i = 0; i < *count; i++) {
-        const auto stage = at.u8();
-        if (!stage || *stage >= std::size(STAGES)) return std::nullopt;
-        const auto hash = at.u64();
-        if (!hash) return std::nullopt;
-        out.shaders.emplace_back(STAGES[*stage], std::format("{:016x}", *hash));
-    }
-    const auto stream = at.u8();
-    if (!stream) return std::nullopt;
-    // (VICIOUS_CREATED_LIST_CHECKS) 0 only at the body's end, 1 a stream:
-    // any other byte is no record this layer wrote.
-    if (list_checks_on() && !((*stream == 0 && at.rest.empty()) || *stream == 1)) return std::nullopt;
-    if (*stream != 0) {
-        std::vector<std::pair<uint32_t, std::vector<uint8_t>>> state;
-        while (!at.rest.empty()) {
-            const auto kind = at.u32();
-            if (!kind) return std::nullopt;
-            const auto len = at.u32();
-            if (!len) return std::nullopt;
-            const auto data = at.bytes(*len);
-            if (!data) return std::nullopt;
-            state.emplace_back(*kind, std::vector<uint8_t>(data->begin(), data->end()));
-        }
-        out.state = std::move(state);
-    }
-    return out;
-}
-
-// The records of a file's bytes, and the length up to the last whole one (0
-// for a file of another tag, or none).
-std::pair<std::vector<Listed>, uint64_t> parse(std::span<const uint8_t> bytes) {
-    std::vector<Listed> records;
-    if (!starts_with(bytes, TAG)) return {std::move(records), 0};
-    Reader at{bytes.subspan(TAG.size())};
-    size_t whole = TAG.size();
-    const bool checks = list_checks_on();
-    size_t skipped = 0;
-    for (;;) {
-        const auto len = at.u32();
-        if (!len) break;
+// The records of a file's bytes behind `tag`, each to `f`; the length up to
+// the last whole one (0 for a file of another tag, or none).
+template <class F>
+uint64_t each_record(std::span<const uint8_t> bytes, std::string_view tag, F&& f) {
+    if (!starts_with(bytes, tag)) return 0;
+    Reader at{bytes.subspan(tag.size())};
+    uint64_t whole = tag.size();
+    while (const auto len = at.u32()) {
         const auto body = at.bytes(*len);
         if (!body) break;
-        auto record = listed_of(*body);
-        if (!record) {
-            if (!checks) break;
-            // Its length reads: passed over, the reading goes on.
-            whole += 4 + size_t(*len);
-            skipped++;
-            continue;
-        }
-        whole += 4 + size_t(*len);
-        records.push_back(std::move(*record));
+        whole += 4 + uint64_t(*len);
+        f(*body);
     }
-    if (checks && (skipped != 0 || whole != bytes.size()))
-        logf(Level::Warn, TARGET, "pipeline list: records that do not read passed over skipped={} tail_bytes={}", skipped,
-             bytes.size() - whole);
-    return {std::move(records), whole};
+    return whole;
 }
 
 // An input layout's names and elements from a record's data.
@@ -505,9 +432,41 @@ std::vector<uint8_t> Record::body() const {
 
 // ---- Listed ----
 
-std::unique_ptr<GraphicsState> Listed::graphics() const {
+std::optional<Listed> created_record(std::span<const uint8_t> body) {
+    Reader at{body};
+    Listed out;
+    const auto count = at.u8();
+    if (!count) return std::nullopt;
+    for (uint8_t i = 0; i < *count; i++) {
+        const auto stage = at.u8();
+        if (!stage || *stage >= std::size(STAGES)) return std::nullopt;
+        const auto hash = at.u64();
+        if (!hash) return std::nullopt;
+        out.shaders.emplace_back(STAGES[*stage], std::format("{:016x}", *hash));
+    }
+    const auto stream = at.u8();
+    if (!stream) return std::nullopt;
+    // 0 only at the body's end, 1 a stream: any other byte is no record this
+    // layer wrote.
+    if (!((*stream == 0 && at.rest.empty()) || *stream == 1)) return std::nullopt;
+    if (*stream != 0) {
+        out.state.emplace();
+        while (!at.rest.empty()) {
+            const auto kind = at.u32();
+            if (!kind) return std::nullopt;
+            const auto len = at.u32();
+            if (!len) return std::nullopt;
+            const auto data = at.bytes(*len);
+            if (!data) return std::nullopt;
+            out.state->emplace_back(*kind, *data);
+        }
+    }
+    return out;
+}
+
+const KnownState* Listed::graphics() const {
     if (!state) return nullptr;
-    auto g = std::make_unique<GraphicsState>();
+    GraphicsState g;
     for (const auto& [kind, data] : *state) {
         if (kind == INPUT_LAYOUT) {
             std::vector<std::string> names;
@@ -518,7 +477,7 @@ std::unique_ptr<GraphicsState> Listed::graphics() const {
             // elements and their names.
             uint64_t subobject[3] = {kind, 0, 0};
             std::memcpy(reinterpret_cast<uint8_t*>(subobject) + 8, &layout, sizeof layout);
-            g->read(kind, reinterpret_cast<const uint8_t*>(subobject));
+            g.read(kind, reinterpret_cast<const uint8_t*>(subobject));
         } else {
             // The type, then the data as the title had it at +4; the room of
             // the largest subobject, so a short record reads zeros.
@@ -526,35 +485,34 @@ std::unique_ptr<GraphicsState> Listed::graphics() const {
             std::memcpy(subobject, &kind, 4);
             const size_t len = std::min<size_t>(data.size(), 336);
             if (len) std::memcpy(subobject + 4, data.data(), len);
-            g->read(kind, subobject);
+            g.read(kind, subobject);
         }
     }
-    return g;
+    return state_known(std::move(g));
 }
 
-std::string Listed::key() const {
+std::string Listed::key(const KnownState* graphics) const {
     std::vector<std::pair<std::string_view, std::string_view>> named;
     named.reserve(shaders.size());
     for (const auto& [stage, hash] : shaders) named.emplace_back(stage, hash);
-    const auto g = graphics();
-    return make_key_of(named, g.get());
+    return make_key_of(named, graphics);
 }
 
 // ---- the lists ----
+
+bool created_listed(const std::string& key) { return at_start(&Start::keys, key); }
 
 void created_note(const std::string& key, const Record& record, std::span<const ShaderRef> shaders) {
     if (!blobs_dir()) return;
     std::lock_guard g(NOTED_LOCK);
     if (!NOTED) NOTED.emplace();
     Noted& noted = *NOTED;
-    if (noted.keys.insert(key).second) {
-        noted.fresh.emplace_back(key, record.body());
-        for (const auto& s : shaders) {
-            if (noted.shaders.insert(s->hash).second) {
-                const Code c = s->container.get(MemKind::Container);
-                noted.fresh_shaders.emplace_back(s->hash, std::vector<uint8_t>(c.span().begin(), c.span().end()));
-            }
-        }
+    if (!noted.keys.insert(key).second) return;
+    noted.fresh.emplace_back(key, record.body());
+    for (const auto& s : shaders) {
+        if (at_start(&Start::shaders, s->hash) || !noted.shaders.insert(s->hash).second) continue;
+        const Code c = s->container.get();
+        noted.fresh_shaders.emplace_back(s->hash, std::vector<uint8_t>(c.span().begin(), c.span().end()));
     }
 }
 
@@ -591,23 +549,28 @@ std::optional<CreatedSave> created_save() {
     }
     if (fresh.empty() && fresh_shaders.empty() && fresh_quads.empty()) return std::nullopt;
     if (!DISK) {
-        auto [records, whole] = parse(read_or_empty(*dir / FILE_NAME));
-        auto [stored, shaders_whole] = parse_shaders(read_or_empty(*dir / SHADERS_FILE));
         Disk d;
-        for (const auto& r : records) d.keys.insert(r.key());
-        d.whole = whole;
-        for (auto& [hash, bytes] : stored) d.shaders.insert(hash);
-        d.shaders_whole = shaders_whole;
+        {
+            const CreatedList list = created_list();
+            for (const auto body : list.records) {
+                if (const auto r = created_record(body)) d.keys.insert(r->key(r->graphics()));
+            }
+            d.whole = list.whole;
+        }
+        d.listed = d.keys.size();
+        const CreatedContainers stored = created_containers();
+        for (const auto& [hash, bytes] : stored.of) d.shaders.insert(hash);
+        d.shaders_whole = stored.whole;
         d.quads = quads_of_disk();
         DISK = std::move(d);
     }
     Disk& disk = *DISK;
     std::vector<std::pair<std::string, std::vector<uint8_t>>> new_shaders, fresh_new;
     for (auto& e : fresh_shaders) {
-        if (!disk.shaders.contains(e.first)) new_shaders.push_back(std::move(e));
+        if (!disk.shaders.contains(e.first) && !at_start(&Start::shaders, e.first)) new_shaders.push_back(std::move(e));
     }
     for (auto& e : fresh) {
-        if (!disk.keys.contains(e.first)) fresh_new.push_back(std::move(e));
+        if (!disk.keys.contains(e.first) && !at_start(&Start::keys, e.first)) fresh_new.push_back(std::move(e));
     }
     std::vector<std::string> new_quads;
     for (auto& k : fresh_quads) {
@@ -642,7 +605,7 @@ std::optional<CreatedSave> created_save() {
         }
     }
     result.written = fresh_new.size();
-    for (auto& [key, body] : fresh_new) disk.keys.insert(key);
+    for (auto& [key, body] : fresh_new) disk.listed += disk.keys.insert(key).second ? 1 : 0;
     if (!new_quads.empty()) {
         std::string text;
         for (const auto& key : new_quads) text += key + "\n";
@@ -678,14 +641,53 @@ std::optional<CreatedSave> created_save() {
         }
     }
     result.ok = true;
-    result.listed = disk.keys.size();
+    result.listed = disk.listed;
     return result;
 }
 
-std::unordered_map<std::string, std::vector<uint8_t>> created_containers() {
+CreatedList created_list() {
+    CreatedList out;
     const auto* dir = blobs_dir();
-    if (!dir) return {};
-    return parse_shaders(read_or_empty(*dir / SHADERS_FILE)).first;
+    if (!dir) return out;
+    out.bytes = read_or_empty(*dir / FILE_NAME);
+    out.whole = each_record(out.bytes, TAG, [&](std::span<const uint8_t> body) { out.records.push_back(body); });
+    if (out.whole != 0 && out.whole != out.bytes.size())
+        logf(Level::Warn, TARGET, "pipeline list: its end does not read, the next record goes there tail_bytes={}",
+             out.bytes.size() - out.whole);
+    return out;
+}
+
+CreatedContainers created_containers() {
+    CreatedContainers out;
+    const auto* dir = blobs_dir();
+    if (!dir) return out;
+    out.bytes = read_or_empty(*dir / SHADERS_FILE);
+    out.whole = each_record(out.bytes, SHADERS_TAG, [&](std::span<const uint8_t> container) {
+        out.of.insert_or_assign(hex(blake3_hash(container)).substr(0, 16), container);
+    });
+    return out;
+}
+
+void created_known(std::vector<Key> keys, const std::vector<std::string>& others, uint64_t whole,
+                   const CreatedContainers& stored, std::unordered_set<std::string> quads) {
+    std::vector<Key> shaders;
+    shaders.reserve(stored.of.size());
+    for (const auto& [hash, bytes] : stored.of) {
+        if (const auto k = key_bytes(hash)) shaders.push_back(*k);
+    }
+    std::lock_guard held(DISK_LOCK);
+    if (START.load(std::memory_order_relaxed)) return;
+    const auto* start = new Start{Keys(std::move(keys)), Keys(std::move(shaders))};  // (for the run)
+    START.store(start, std::memory_order_release);
+    // (a save before this one read the files itself)
+    if (DISK) return;
+    Disk d;
+    d.keys.insert(others.begin(), others.end());
+    d.listed = start->keys.size() + d.keys.size();
+    d.whole = whole;
+    d.shaders_whole = stored.whole;
+    d.quads = std::move(quads);
+    DISK = std::move(d);
 }
 
 std::unordered_set<std::string> created_quads() { return quads_of_disk(); }
@@ -729,17 +731,20 @@ void created_fill(const std::filesystem::path& folder, const std::filesystem::pa
         for (const auto& [stage, hash] : r.shaders) wanted.insert(hash);
     };
     std::vector<std::pair<std::string, std::vector<uint8_t>>> records;
-    Reader at{std::span<const uint8_t>(bytes).subspan(TAG.size())};
-    while (const auto len = at.u32()) {
-        const auto body = at.bytes(*len);
-        if (!body) break;
-        const auto record = listed_of(*body);
-        if (!record) continue;
+    each_record(bytes, TAG, [&](std::span<const uint8_t> body) {
+        const auto record = created_record(body);
+        if (!record) return;
         want(*record);
-        records.emplace_back(record->key(), std::vector<uint8_t>(body->begin(), body->end()));
+        records.emplace_back(record->key(record->graphics()), std::vector<uint8_t>(body.begin(), body.end()));
+    });
+    {
+        const CreatedList list = created_list();
+        for (const auto body : list.records) {
+            if (const auto record = created_record(body)) want(*record);
+        }
+        const CreatedContainers stored = created_containers();
+        for (const auto& [hash, container] : stored.of) wanted.erase(hash);
     }
-    for (const Listed& r : created_list()) want(r);
-    for (const auto& [hash, container] : created_containers()) wanted.erase(hash);
     const size_t wanted_n = wanted.size(), records_n = records.size();
     std::unordered_map<std::string, std::vector<uint8_t>> found;
     if (!wanted.empty()) {
@@ -798,12 +803,6 @@ void created_fill(const std::filesystem::path& folder, const std::filesystem::pa
          "found_in_the_game={} ms={}",
          records_n, saved ? saved->written : 0, saved ? saved->listed : 0, wanted_n, found_n,
          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
-}
-
-std::vector<Listed> created_list() {
-    const auto* dir = blobs_dir();
-    if (!dir) return {};
-    return parse(read_or_empty(*dir / FILE_NAME)).first;
 }
 
 }  // namespace vicious::gpu::pipeline

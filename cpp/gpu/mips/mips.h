@@ -44,9 +44,8 @@ namespace vicious::gpu::mips {
 
 using resource::Com;
 
-// The log targets of the module and of its eviction order.
+// The module's log target.
 constexpr std::string_view TARGET = "vicious_gpu::mips";
-constexpr std::string_view ORDER_TARGET = "vicious_gpu::mips::keptorder";
 
 // The bit every handle has set and no address has.
 constexpr uint64_t HANDLE = VICIOUS_GPU_MIPS_HANDLE;
@@ -62,7 +61,7 @@ constexpr bool is_handle(uint64_t value) { return (value & HANDLE) != 0; }
 struct MipTexture {
     resource::TexHostedRef hosted;
     // The heap its texture is placed in and the bytes of its piece there,
-    // once looked up (`move_step`, under the table's lock).
+    // once looked up (move.cpp, under the table's lock).
     mutable void* heap = nullptr;
     mutable uint64_t heap_bytes = 0;
     mutable bool heap_known = false;
@@ -97,8 +96,13 @@ struct Op {
 
 // What waits for the submission about to start, in order.
 std::vector<Op> take();
-// The kept textures' look at the card's memory, once a submission.
-void submission();
+// The kept textures' look at the card's memory, at each frame's first
+// submission; what it took, in microseconds (all 0 at the others).
+struct LookTimes {
+    uint64_t lock_us = 0, figures_us = 0, drop_us = 0;
+    size_t kept = 0, dropped = 0;
+};
+LookTimes submission();
 // The drain sent the uploads queued ahead of `handle`'s exchange: a loaded
 // handle's levels are read on the card from here on, and its upload memory
 // goes.
@@ -108,9 +112,8 @@ void remade(uint64_t n);
 
 // The title's view of a handle: `resource` (14 words) the texture's
 // description, `desc` (16 words) the view's with the handle where the
-// address was (words 10 and 11), written at `slot` (0: none); `via_device`
-// for device method 0x230 called with a handle.
-void view_of(const uint32_t* resource, const uint32_t* desc, uint64_t slot, bool via_device);
+// address was (words 10 and 11), written at `slot` (0: none).
+void view_of(const uint32_t* resource, const uint32_t* desc, uint64_t slot);
 
 // The answer to a resource object asked for at a handle (device method
 // 0x428): a mip handle or one not known (success with no object), a loaded

@@ -1,32 +1,8 @@
-// A core of the host's own for the title's update thread, the thread that
-// runs the game tick (vicious_gpu_reflex_tick_begin): VICIOUS_MAIN_CORE, off
-// unless asked.
-//
-// In heavy scenes the game tick is the frame's bound, the update thread busy
-// for most of a hardware thread. On a host with two hardware threads a core
-// the scheduler then puts another busy thread beside it most of the time,
-// and a thread that shares its core runs slower than one alone. With CPU
-// sets (soft: the scheduler keeps to them, the system's own threads may
-// still run there) the update thread is given every hardware thread of one
-// core, and the process's default sets (every other thread of the process:
-// the title's, ours, the driver's) are all the others. The update thread is
-// the one that ran 120 ticks in a row; another thread that does so later
-// takes the core over.
-//
-// - VICIOUS_MAIN_CORE=1: the host's last core (the first is where the
-//   system's deferred work mostly runs); VICIOUS_MAIN_CORE=<n>, from 2: the
-//   host's core n (counted from 1).
-// - VICIOUS_MAIN_CORE_AB=<seconds> (10 to 600): the reservation is made and
-//   let go by turns, that long each, from the first, so that one run compares
-//   the two over the same play. Each turn is logged ("main core: on" /
-//   "off").
-//
-// A host with one hardware thread a core, or with fewer than four cores,
-// gets nothing; so does a failing call, said once.
-//
-// Whether the switch is on or not, a line a minute says how busy the process
-// kept the host's hardware threads and how busy the update thread was: the
-// numbers that tell whether the tick is the frame's bound.
+// Which of the PC's processor cores the layer's and the title's busiest
+// threads run on (the core roles and the loader cores, below), and a line a
+// minute that says how busy the process kept the PC's hardware threads and
+// how busy the title's update thread was: whether the game tick is the
+// frame's bound.
 
 #include "gpu/present/maincore.h"
 
@@ -51,7 +27,7 @@ namespace {
 
 constexpr std::string_view TARGET = "vicious_gpu::maincore";
 
-// Ticks in a row from one thread before it is taken for the update thread.
+// A role's calls in a row from one thread before it is taken for the role.
 constexpr uint32_t TAKE_AFTER = 120;
 
 using Clock = std::chrono::steady_clock;
@@ -60,36 +36,9 @@ struct Set {
     ULONG id = 0;
     uint8_t logical = 0;
     uint8_t core = 0;
+    uint8_t cache = 0;  // its last-level cache's index
+    uint8_t efficiency = 0;  // its core's class: higher is faster
 };
-
-// The core's CPU set ids and all the others'.
-struct Plan {
-    std::vector<ULONG> core;
-    std::vector<ULONG> rest;
-    // The core's logical processors, for the log.
-    std::vector<uint8_t> logical;
-    std::optional<std::chrono::seconds> every;
-};
-
-struct State {
-    std::optional<Plan> plan;
-    // The thread that ticks, and its ticks in a row.
-    DWORD candidate = 0;
-    uint32_t run = 0;
-    // The thread holding the core (its id and a handle), if any.
-    DWORD holder_id = 0;
-    HANDLE holder = nullptr;
-    // Whether the reservation is in effect now.
-    bool on = false;
-    // When the current turn began (VICIOUS_MAIN_CORE_AB).
-    std::optional<Clock::time_point> turn;
-    uint32_t turns = 0;
-    bool failed = false;
-};
-
-std::mutex LOCK;
-std::optional<State> STATE;
-std::atomic<bool> OFF{false};
 
 // The CPU line: when it is next due, and the times at the last one.
 std::atomic<int64_t> CPU_DUE{0};
@@ -102,34 +51,6 @@ struct CpuMark {
     bool set = false;
 };
 CpuMark CPU_MARK;
-
-std::string trimmed(std::string v) {
-    const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-    while (!v.empty() && space(v.back())) v.pop_back();
-    size_t first = 0;
-    while (first < v.size() && space(v[first])) first++;
-    return v.substr(first);
-}
-
-std::optional<uint64_t> number(const std::string& v) {
-    if (v.empty() || v.size() > 9) return std::nullopt;
-    uint64_t n = 0;
-    for (const char c : v) {
-        if (c < '0' || c > '9') return std::nullopt;
-        n = n * 10 + uint64_t(c - '0');
-    }
-    return n;
-}
-
-// The switch: none when off, else the core asked (0: the last).
-std::optional<size_t> asked() {
-    const std::string v = trimmed(env("VICIOUS_MAIN_CORE"));
-    if (v.empty() || v == "0") return std::nullopt;
-    if (v == "1") return size_t(0);
-    if (const std::optional<uint64_t> n = number(v); n && *n >= 2) return size_t(*n);
-    log(Level::Warn, TARGET, "VICIOUS_MAIN_CORE: 1, or a core number from 2; this value is ignored");
-    return std::nullopt;
-}
 
 // The host's CPU sets in processor group 0.
 std::vector<Set> cpu_sets() {
@@ -153,57 +74,15 @@ std::vector<Set> cpu_sets() {
             uint16_t group = 0;
             std::memcpy(&id, buffer.data() + at + 8, 4);
             std::memcpy(&group, buffer.data() + at + 12, 2);
-            if (group == 0) out.push_back({id, buffer[at + 14], buffer[at + 15]});
+            // LastLevelCacheIndex at 16, EfficiencyClass at 18.
+            if (group == 0 && size >= 20)
+                out.push_back({id, buffer[at + 14], buffer[at + 15], buffer[at + 16], buffer[at + 18]});
+            else if (group == 0)
+                out.push_back({id, buffer[at + 14], buffer[at + 15], 0, 0});
         }
         at += size;
     }
     return out;
-}
-
-// The core to keep and every other set, or why there is none.
-std::optional<Plan> pick(size_t which, std::string& why) {
-    const std::vector<Set> sets = cpu_sets();
-    std::vector<uint8_t> cores;
-    for (const Set& s : sets) cores.push_back(s.core);
-    std::sort(cores.begin(), cores.end());
-    cores.erase(std::unique(cores.begin(), cores.end()), cores.end());
-    if (cores.size() < 4) {
-        why = std::to_string(cores.size()) + " cores";
-        return std::nullopt;
-    }
-    if (sets.size() < cores.size() * 2) {
-        why = "one hardware thread a core";
-        return std::nullopt;
-    }
-    uint8_t core = cores.back();
-    if (which != 0) {
-        if (which > cores.size()) {
-            why = "no core " + std::to_string(which) + " of " + std::to_string(cores.size());
-            return std::nullopt;
-        }
-        core = cores[which - 1];
-    }
-    Plan plan;
-    if (const std::optional<uint64_t> s = number(trimmed(env("VICIOUS_MAIN_CORE_AB"))))
-        plan.every = std::chrono::seconds(std::clamp<uint64_t>(*s, 10, 600));
-    for (const Set& s : sets) {
-        if (s.core == core) {
-            plan.core.push_back(s.id);
-            plan.logical.push_back(s.logical);
-        } else {
-            plan.rest.push_back(s.id);
-        }
-    }
-    return plan;
-}
-
-// Puts the reservation in effect (`on`) or lets it go; false on a failing call.
-bool apply(const Plan& plan, HANDLE holder, bool on) {
-    const BOOL process = on ? SetProcessDefaultCpuSets(GetCurrentProcess(), plan.rest.data(), ULONG(plan.rest.size()))
-                            : SetProcessDefaultCpuSets(GetCurrentProcess(), nullptr, 0);
-    const BOOL thread = on ? SetThreadSelectedCpuSets(holder, plan.core.data(), ULONG(plan.core.size()))
-                           : SetThreadSelectedCpuSets(holder, nullptr, 0);
-    return process && thread;
 }
 
 std::string logical_list(const std::vector<uint8_t>& logical) {
@@ -244,74 +123,240 @@ void cpu_line() {
     CPU_MARK = {now, process, thread, me, true};
 }
 
-}  // namespace
+// ---- The core roles: the two serial threads of a
+// frame each on cores of their own.
+//
+// The render thread (the one that runs the title's render phases) and the
+// submitting thread (the one that calls ExecuteCommandLists) are the frame's
+// serial work: when one shares a core with a busy thread it runs slower, and
+// when the two share a core with each other both do. Each gets soft CPU
+// sets (the scheduler keeps to them, the system may still run there): the
+// first hardware thread of every other core of one cache group of the
+// host's fastest class, the render thread from the group's first core, the
+// submitting thread from its second, so the two never share a core and
+// neither shares its core's other hardware thread with the other. The group
+// is the one with the most such cores.
+// A thread takes a role after 120 of the role's calls in a row; one
+// thread that does both keeps the render role. Every other thread keeps all
+// of the process's processors (the layer's helpers already run below normal
+// priority). A host with fewer than six cores, no second hardware thread on
+// any core, or fewer than four cores in its best group gets nothing.
 
-void main_core_tick() {
-    cpu_line();
-    if (OFF.load(std::memory_order_relaxed)) return;
-    std::lock_guard guard(LOCK);
-    if (!STATE) {
-        State fresh;
-        if (const std::optional<size_t> which = asked()) {
-            std::string why;
-            fresh.plan = pick(*which, why);
-            if (!fresh.plan) log(Level::Warn, TARGET, "VICIOUS_MAIN_CORE: no core is kept (" + why + ")");
+constexpr size_t ROLES = 2;  // 0 the render thread, 1 the submitting thread
+constexpr const char* ROLE_NAME[ROLES] = {"render", "submitting"};
+
+struct RoleHold {
+    DWORD candidate = 0;
+    uint32_t run = 0;
+    DWORD holder_id = 0;
+    HANDLE holder = nullptr;
+};
+
+struct Roles {
+    std::vector<ULONG> sets[ROLES];
+    std::vector<uint8_t> logical[ROLES];
+    RoleHold hold[ROLES];
+    bool failed = false;
+};
+
+std::mutex ROLES_LOCK;
+std::optional<std::optional<Roles>> ROLES_STATE;  // outer: looked at yet; inner: a plan
+std::atomic<bool> ROLES_OFF{false};
+
+struct Core {
+    uint8_t index;
+    uint8_t cache;
+    uint8_t efficiency;
+    std::vector<std::pair<uint8_t, ULONG>> threads;  // logical processor, set id
+};
+
+std::vector<Core> cores_of(const std::vector<Set>& sets) {
+    std::vector<Core> cores;
+    for (const Set& s : sets) {
+        auto it = std::find_if(cores.begin(), cores.end(), [&](const Core& c) { return c.index == s.core; });
+        if (it == cores.end()) {
+            cores.push_back({s.core, s.cache, s.efficiency, {}});
+            it = cores.end() - 1;
         }
-        STATE = std::move(fresh);
+        it->threads.emplace_back(s.logical, s.id);
     }
-    State& s = *STATE;
-    if (!s.plan || s.failed) {
-        OFF.store(true, std::memory_order_relaxed);
-        return;
-    }
-    const DWORD me = GetCurrentThreadId();
-    if (me == s.candidate) {
-        if (s.run < UINT32_MAX) s.run++;
-    } else {
-        s.candidate = me;
-        s.run = 1;
-    }
-    const bool held_by_me = s.holder && s.holder_id == me;
-    if (!held_by_me && s.run >= TAKE_AFTER) {
-        // Another thread (or none) held it: let it go there, take it here.
-        if (s.holder) {
-            if (s.on) apply(*s.plan, s.holder, false);
-            CloseHandle(s.holder);
-            log(Level::Info, TARGET,
-                "main core: the update thread changed (" + std::to_string(s.holder_id) + " to " + std::to_string(me) +
-                    ")");
-            s.holder = nullptr;
-        }
-        const HANDLE handle = OpenThread(THREAD_SET_LIMITED_INFORMATION, FALSE, me);
-        if (!handle) {
-            log(Level::Warn, TARGET, "VICIOUS_MAIN_CORE: the update thread could not be opened; no core is kept");
-            s.failed = true;
-            return;
-        }
-        s.holder = handle;
-        s.holder_id = me;
-        s.on = false;
-        s.turn.reset();
-    }
-    if (!s.holder) return;
-    const Plan& plan = *s.plan;
-    bool want = true;
-    if (plan.every && s.turn) want = Clock::now() - *s.turn >= *plan.every ? !s.on : s.on;
-    if (want == s.on && s.turn) return;
-    if (!apply(plan, s.holder, want)) {
-        log(Level::Warn, TARGET, "VICIOUS_MAIN_CORE: the system refused the CPU sets; no core is kept");
-        apply(plan, s.holder, false);
-        s.failed = true;
-        return;
-    }
-    s.on = want;
-    s.turn = Clock::now();
-    s.turns++;
-    log(Level::Info, TARGET,
-        "main core: " + std::string(want ? "on" : "off") + " (VICIOUS_MAIN_CORE, turn " + std::to_string(s.turns) +
-            "): the update thread " + (want ? "alone on" : "shares again") + " logical processors " +
-            logical_list(plan.logical) +
-            (plan.every ? ", turns of " + std::to_string(plan.every->count()) + " s" : std::string()));
+    for (Core& c : cores) std::sort(c.threads.begin(), c.threads.end());
+    std::sort(cores.begin(), cores.end(),
+              [](const Core& a, const Core& b) { return a.threads.front().first < b.threads.front().first; });
+    return cores;
 }
 
+// The host's fastest class, the cache group with the most cores of that class
+// (the first of equals), and how many those are.
+struct Group {
+    uint8_t fastest = 0;
+    std::optional<uint8_t> cache;
+    size_t cores = 0;
+};
+Group best_group(const std::vector<Core>& cores) {
+    Group g;
+    for (const Core& c : cores) g.fastest = std::max(g.fastest, c.efficiency);
+    for (const Core& c : cores) {
+        if (c.efficiency != g.fastest) continue;
+        const size_t n = size_t(std::count_if(cores.begin(), cores.end(), [&](const Core& d) {
+            return d.efficiency == g.fastest && d.cache == c.cache;
+        }));
+        if (n > g.cores) {
+            g.cores = n;
+            g.cache = c.cache;
+        }
+    }
+    return g;
+}
+
+std::optional<Roles> roles_plan(std::string& why) {
+    std::vector<Core> cores = cores_of(cpu_sets());
+    if (cores.size() < 6) {
+        why = std::to_string(cores.size()) + " cores";
+        return std::nullopt;
+    }
+    if (std::none_of(cores.begin(), cores.end(), [](const Core& c) { return c.threads.size() >= 2; })) {
+        why = "one hardware thread a core";
+        return std::nullopt;
+    }
+    const auto [fastest, group, most] = best_group(cores);
+    if (!group || most < 4) {
+        why = std::to_string(most) + " cores in the best cache group";
+        return std::nullopt;
+    }
+    Roles plan;
+    size_t k = 0;
+    for (const Core& c : cores) {
+        if (c.efficiency != fastest || c.cache != *group) continue;
+        const size_t role = k++ % ROLES;
+        plan.sets[role].push_back(c.threads.front().second);
+        plan.logical[role].push_back(c.threads.front().first);
+    }
+    return plan;
+}
+
+// ---- The loader cores: the storage workers beside the
+// frame, not among it.
+//
+// A processor of two chips or more has a shared cache for each. The storage
+// workers unpack hundreds of megabytes in the frames that bring new places:
+// among the frame's threads they take the other half of their cores and wash
+// their cache out, and the render and recording threads then run at half
+// speed. So they are given (soft sets, as the roles') every processor outside
+// the cache group the roles above are in; the frame's threads may run
+// anywhere. A host with one cache group, or fewer than four cores outside the
+// best one, binds nothing.
+std::vector<ULONG> loader_sets(std::string& which) {
+    const std::vector<Core> cores = cores_of(cpu_sets());
+    const Group best = best_group(cores);
+    if (!best.cache || best.cores < 4) return {};
+    std::vector<ULONG> sets;
+    std::vector<uint8_t> logical;
+    size_t outside = 0;
+    for (const Core& c : cores) {
+        if (c.cache == *best.cache) continue;
+        outside++;
+        for (const auto& [l, id] : c.threads) {
+            logical.push_back(l);
+            sets.push_back(id);
+        }
+    }
+    if (outside < 4) return {};
+    which = logical_list(logical);
+    return sets;
+}
+
+const std::vector<ULONG>& loader_sets_now() {
+    static const std::vector<ULONG> sets = [] {
+        std::string which;
+        std::vector<ULONG> s = loader_sets(which);
+        log(Level::Info, TARGET,
+            s.empty() ? std::string("loader cores: the storage workers keep every core (one group of cores)")
+                      : "loader cores: the storage workers on logical processors " + which);
+        return s;
+    }();
+    return sets;
+}
+
+void loader_cores() {
+    const std::vector<ULONG>& sets = loader_sets_now();
+    if (!sets.empty()) SetThreadSelectedCpuSets(GetCurrentThread(), sets.data(), ULONG(sets.size()));
+}
+
+void core_role_tick(size_t role) {
+    if (ROLES_OFF.load(std::memory_order_relaxed)) return;
+    std::lock_guard guard(ROLES_LOCK);
+    if (!ROLES_STATE) {
+        std::string why;
+        std::optional<Roles> plan = roles_plan(why);
+        if (!plan)
+            log(Level::Warn, TARGET, "core roles: the serial threads get no cores of their own (" + why + ")");
+        else
+            log(Level::Info, TARGET,
+                "core roles: the render thread on logical processors " +
+                    logical_list(plan->logical[0]) + ", the submitting thread on " + logical_list(plan->logical[1]) +
+                    ", each taken by the thread that makes 120 of the role's calls in a row");
+        ROLES_STATE = std::move(plan);
+    }
+    if (!*ROLES_STATE || (*ROLES_STATE)->failed) {
+        ROLES_OFF.store(true, std::memory_order_relaxed);
+        return;
+    }
+    Roles& r = **ROLES_STATE;
+    RoleHold& h = r.hold[role];
+    const DWORD me = GetCurrentThreadId();
+    if (me == h.candidate) {
+        if (h.run < UINT32_MAX) h.run++;
+    } else {
+        h.candidate = me;
+        h.run = 1;
+    }
+    if ((h.holder && h.holder_id == me) || h.run < TAKE_AFTER) return;
+    // One thread doing both keeps the render role.
+    if (role == 1 && r.hold[0].holder && r.hold[0].holder_id == me) return;
+    if (h.holder) {
+        SetThreadSelectedCpuSets(h.holder, nullptr, 0);
+        CloseHandle(h.holder);
+        h.holder = nullptr;
+    }
+    if (role == 0 && r.hold[1].holder && r.hold[1].holder_id == me) {
+        // The submitting thread turned out to run the render phases too.
+        CloseHandle(r.hold[1].holder);
+        r.hold[1].holder = nullptr;
+        r.hold[1].holder_id = 0;
+    }
+    const HANDLE handle = OpenThread(THREAD_SET_LIMITED_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, me);
+    if (!handle || !SetThreadSelectedCpuSets(handle, r.sets[role].data(), ULONG(r.sets[role].size()))) {
+        log(Level::Warn, TARGET, "core roles: the system refused the CPU sets; the serial threads keep every core");
+        if (handle) CloseHandle(handle);
+        for (RoleHold& o : r.hold)
+            if (o.holder) {
+                SetThreadSelectedCpuSets(o.holder, nullptr, 0);
+                CloseHandle(o.holder);
+                o.holder = nullptr;
+            }
+        r.failed = true;
+        return;
+    }
+    h.holder = handle;
+    h.holder_id = me;
+    log(Level::Info, TARGET,
+        std::format("core roles: the {} thread is thread {} (logical processors {})", ROLE_NAME[role], me,
+                    logical_list(r.logical[role])));
+}
+
+}  // namespace
+
+void update_thread_tick() { cpu_line(); }
+
 }  // namespace vicious::gpu::present
+
+extern "C" void vicious_gpu_loader_cores(void) { vicious::gpu::present::loader_cores(); }
+
+extern "C" uint32_t vicious_gpu_loader_core_count(void) {
+    return uint32_t(vicious::gpu::present::loader_sets_now().size());
+}
+
+extern "C" void vicious_gpu_core_role_tick(uint32_t role) {
+    if (role < 2) vicious::gpu::present::core_role_tick(role);
+}

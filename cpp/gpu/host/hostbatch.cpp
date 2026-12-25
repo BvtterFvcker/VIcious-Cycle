@@ -176,7 +176,6 @@ void Batch::update(Gathered gathered) {
 #endif
         const auto started = std::chrono::steady_clock::now();
         const size_t copied = shadow->update(gathered.from, gathered.to - gathered.from);
-        bus::refreshed(*shadow, copied);  // VICIOUS_BUS_ACCOUNT
         const uint64_t us = micros_since(started);
 #ifdef VICIOUS_DIAGNOSTICS
         if (why) askwhy_end(shadow, gathered.from, gathered.to, gathered.members, false);
@@ -188,7 +187,6 @@ void Batch::update(Gathered gathered) {
     if (!gathered.exact.empty()) {
         const auto started = std::chrono::steady_clock::now();
         const auto [ranges, copied, busy] = shadow->take_exact(gathered.exact);
-        bus::refreshed(*shadow, copied);  // VICIOUS_BUS_ACCOUNT
         const uint64_t us = micros_since(started);
 #ifdef VICIOUS_DIAGNOSTICS
         vicious_gpu_rootsize_taken_exact(ranges, copied, busy, us);
@@ -219,7 +217,8 @@ void Batch::flush() {
     VmEntered phase(refreshes_.size() >= WIDE_FROM ? mirror::Phase::RefreshWide : mirror::Phase::RefreshSmall);
     // One write-watch asking for the copies that lie close together, not one
     // per copy.
-    const bool ahead = refreshes_.size() > 1;
+    // (While the submission's one asking stands it does nothing: skipped.)
+    const bool ahead = refreshes_.size() > 1 && !mirror::watch_kept();
     if (ahead) {
         const auto started = std::chrono::steady_clock::now();
         std::vector<Range> ranges;
@@ -338,7 +337,7 @@ void say_flights(std::span<const Flight* const> flights, std::string_view what, 
             const size_t n = f->order[k];
             if (n >= f->lists.size()) continue;
             const HostList* list = host_of(f->lists[n]);
-            const std::set<std::string> pipelines = *list->pipelines.lock();
+            const std::set<std::string> pipelines = list->pipeline_names();
 #ifdef VICIOUS_DIAGNOSTICS
             auto notes = list->notes.lock();
             const std::string count = std::format("{} commands noted, ", notes->size());
@@ -362,12 +361,10 @@ void say_flights(std::span<const Flight* const> flights, std::string_view what, 
     }
 }
 
-#ifdef VICIOUS_DIAGNOSTICS
-// Diagnostics: the flights the card has not finished, as the line holds them
-// now, each with its lists' pipelines and host queue, and the first one's
-// noted commands (each host queue runs its flights in order, so the card
-// stands in that one or in the first of the other queue's). Said when a wait
-// for the card does not end (wait_card).
+// The flights the card has not finished, as the line holds them now, each with
+// its lists' pipelines and host queue, and in diagnostics builds the first
+// one's noted commands (each host queue runs its flights in order, so the card
+// stands in that one or in the first of the other queue's).
 void unfinished_flights() {
     auto held = line();
     const std::vector<const Flight*> flights = flights_of(*held);
@@ -378,46 +375,10 @@ void unfinished_flights() {
     say_flights(flights, "unfinished", 1, false);
 }
 
-// Diagnostics: the rest of a wait for the card that already took long, in
-// 1 s slices; a removed host device ends the run here. With vkd3d-proton's
-// fault report or breadcrumbs on (VKD3D_CONFIG=fault, breadcrumbs) a removed
-// device's fences stay where they were (its command.c,
-// d3d12_device_removed_unblocks_fences), so the wait would never end.
-void wait_long(HANDLE event, std::string_view what) {
-    for (;;) {
-        if (WaitForSingleObject(event, 1000) != WAIT_TIMEOUT) return;
-        if (const Host* h = host(); h && FAILED(h->device->GetDeviceRemovedReason())) {
-            fail(std::format("host GPU device removed while {} waited for the card", what));
-        }
-    }
-}
-#endif
-
-// Waits for `event`, which the card sets at a fence value. With the
-// debugging aids, a wait of more than 10 s is said (once per wait, and again
-// when it ends): a title that stops making frames with no other line then
-// shows whether the card is what it waits for (a shader that does not end, a
-// fence nothing signals) or not; a removed device found after that ends the
-// run (wait_long).
-void wait_card(HANDLE event, const char* what) {
+bool wait_card(ID3D12Fence* fence, uint64_t value, HANDLE event, const char* what, const std::function<void()>& slow) {
     mirror::StallNote noted(mirror::Doing::CardWait, 0);
     CardWaitTimed timed;  // VICIOUS_STALL_STACKS: card_wait_*_ms
-#ifdef VICIOUS_DIAGNOSTICS
-    const auto started = std::chrono::steady_clock::now();
-    if (WaitForSingleObject(event, 10'000) != WAIT_TIMEOUT) return;
-    logf(Level::Warn, TARGET, "card wait: not ended after 10 s what={}", debug_str(what));
-    unfinished_flights();
-    wait_long(event, what);
-    logf(Level::Warn, TARGET, "card wait: ended after all what={} ms={}", debug_str(what),
-         uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
-                      .count()));
-#else
-    if (cardwait::mode() == 0) {
-        WaitForSingleObject(event, INFINITE);
-    } else if (cardwait::wait(event, what) == cardwait::Ended::Removed) {
-        fail(std::format("host GPU device removed while {} waited for the card", what));
-    }
-#endif
+    return cardwait::wait(fence, value, event, what, slow);
 }
 
 // ---- read-back and upload buffers

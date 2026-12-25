@@ -12,21 +12,25 @@ namespace vicious::gpu::host {
 
 namespace {
 
-// A UAV barrier on every resource: what was written before is done first.
-void uav_barrier(ID3D12GraphicsCommandList* list) {
+// What was written before, by shaders and by copies, is done first.
+void all_written(ID3D12GraphicsCommandList* list) {
+    if (commands::barriers_sync_on(list)) return;
     D3D12_RESOURCE_BARRIER uav{};
     uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     uav.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
     list->ResourceBarrier(1, &uav);
 }
 
-// The list sent to the host's graphics queue under the host zone.
+// The list sent to the host's graphics queue under the host zone, the lists
+// kept for the title's (Host::sends_hold) in the same call ahead of it; what
+// follows those stays for the title's own.
 HRESULT close_and_send(const Host& host, ID3D12GraphicsCommandList* list) {
     ZoneWithin zone(ZoneKind::Host);
     const HRESULT hr = list->Close();
     if (FAILED(hr)) return hr;
-    ID3D12CommandList* lists[] = {list};
-    host.queues[queues::GRAPHICS]->ExecuteCommandLists(1, lists);
+    std::vector<ID3D12CommandList*> lists = host.held_lists();
+    lists.push_back(list);
+    host.queues[queues::GRAPHICS]->ExecuteCommandLists(UINT(lists.size()), lists.data());
     return S_OK;
 }
 
@@ -71,16 +75,6 @@ Result<Com<ID3D12PipelineState>> compute_pipeline(ID3D12Device* device, ID3D12Ro
     const HRESULT hr = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(pso.put()));
     if (FAILED(hr)) return HostError{hr, {}};
     return pso;
-}
-
-// The waits of this file, each a zone of its own.
-void wait_level_read(HANDLE event) {
-    VICIOUS_GPU_ZONE("wait: the card (a level read back)");
-    WaitForSingleObject(event, INFINITE);
-}
-void wait_relay_fetch(HANDLE event) {
-    VICIOUS_GPU_ZONE("wait: the card (card copies fetched)");
-    WaitForSingleObject(event, INFINITE);
 }
 
 // The pieces' guards opened together, run by run of the same `key`, before
@@ -182,7 +176,7 @@ Result<CardWork> Host::make_card_work() const {
     work.differs = {std::move(differs), size_t(reinterpret_cast<uintptr_t>(data)), RESULTS};
     work.taken = 0;
     work.out = 0;
-    if (inflight_fetch()) work.inflight = make_card_inflight(RESULTS);
+    if (late()) work.inflight = make_card_inflight(RESULTS);
     return work;
 }
 
@@ -237,65 +231,22 @@ std::optional<CardInflight> Host::make_card_inflight(uint64_t results) const {
 // compare to run after its lists. None if there is nothing to do.
 //
 // `flown`: the submission is sent ahead with late. Its compare then stores
-// the hashes it makes (see flagged_pieces and shadow's notes on the relay).
-std::optional<CardPlan> Host::card_before(std::span<const HostList* const> runs, bool flown) const {
+// the hashes it makes (see PieceFlags and shadow's notes on the relay).
+// `written`: what the submission's lists may write (declared_writes).
+std::optional<CardPlan> Host::card_before(std::span<const Declared> written, bool flown) const {
     VICIOUS_GPU_ZONE("card_before: copies in the card's memory up");
-    // The ranges this submission's shaders may write, per copy.
-    std::vector<std::pair<ShadowRef, std::vector<Range>>> declared;
-    auto declare = [&](const ShadowRef& shadow, size_t address, size_t len) {
-        const Range range{address, address + len};
-        auto it = std::find_if(declared.begin(), declared.end(), [&](const auto& d) { return d.first == shadow; });
-        if (it != declared.end()) {
-            if (std::find(it->second.begin(), it->second.end(), range) == it->second.end()) {
-                it->second.push_back(range);
-            }
-        } else {
-            declared.emplace_back(shadow, std::vector<Range>{range});
-        }
-    };
-    for (const HostList* list : runs) {
-        {
-            auto deferred = list->deferred();
-            for (const Step& step : deferred->copies) {
-                if (const auto* w = std::get_if<StepGpuWrite>(&step); w && w->shadow->card) {
-                    declare(w->shadow, w->address, w->len);
-                }
-            }
-        }
-        // What the list's card copies write (copy_late).
-        auto card_declared = list->card_declared.lock();
-        for (const auto& [shadow, address, len] : *card_declared) {
-            if (!shadow->card) continue;
-            declare(shadow, address, len);
-        }
+    // Of the copies in the card's memory.
+    std::vector<const Declared*> declared;
+    for (const Declared& d : written) {
+        if (d.copy->card) declared.push_back(&d);
     }
     // The compute flights in the air the sends below go behind
-    // (Host::graphics_send): the newest, and the host copies they name (none:
-    // one of them is not known). Taken before the order of the queue is held,
-    // which the line's lock must not be taken under.
-    std::optional<std::pair<uint64_t, std::optional<FastSet<size_t>>>> air;
-    flights(queues::COMPUTE, 0, [&](std::span<const std::pair<uint64_t, const Touch*>> in_air, uint64_t waited) {
-        std::vector<const std::pair<uint64_t, const Touch*>*> live;
-        for (const auto& f : in_air) {
-            if (f.first > waited) live.push_back(&f);
-        }
-        if (live.empty()) return;
-        const uint64_t latest = live.back()->first;
-        std::optional<FastSet<size_t>> named(std::in_place);
-        for (const auto* f : live) {
-            const Touch* t = f->second;
-            if (t && named) {
-                named->insert(t->held.begin(), t->held.end());
-                for (const auto& [k, v] : t->reads) named->insert(k);
-                for (const auto& [k, v] : t->writes) named->insert(k);
-                for (const auto& [k, v] : t->steps) named->insert(k);
-                named->insert(t->card.begin(), t->card.end());
-            } else {
-                named.reset();
-            }
-        }
-        air.emplace(latest, std::move(named));
-    });
+    // (Host::graphics_send): the newest, and what they touch (null: one of
+    // them is not known). Taken before the order of the queue is held, which
+    // the line's lock must not be taken under.
+    uint64_t waited_for = 0;
+    std::vector<Flying> air = in_the_air(queues::COMPUTE, 0, waited_for);
+    std::erase_if(air, [&](const Flying& f) { return f.fence <= waited_for; });
     // With the relay: the order of the queue is held from here until what is
     // taken is on the queue, and the taking is numbered.
     std::optional<Locked<uint64_t>::Guard> queue_order;
@@ -312,8 +263,8 @@ std::optional<CardPlan> Host::card_before(std::span<const HostList* const> runs,
     // A copy whose shader writes are declared for the first time gets its
     // bytes from before, whole.
     std::vector<ShadowRef> whole;
-    for (const auto& entry : declared) {
-        const ShadowRef& shadow = entry.first;
+    for (const Declared* d : declared) {
+        const ShadowRef& shadow = d->copy;
         const bool made = shadow->card_make_before([this](uint64_t size) -> ID3D12Resource* {
             Com<ID3D12Resource> before = uav_buffer(Pool::Copies, mirror::shadow_card_hash_bytes(size));
             if (!before) return nullptr;
@@ -330,22 +281,18 @@ std::optional<CardPlan> Host::card_before(std::span<const HostList* const> runs,
     // The sends below behind the compute flights in the air, and marked for
     // the compute queue's lists (Host::sends_signal).
     if (!dirty.empty() || !copies.empty()) sends_made.store(true, std::memory_order_relaxed);
-    if (air && (!dirty.empty() || !copies.empty())) {
-        const uint64_t latest = air->first;
-        const std::optional<FastSet<size_t>>& named = air->second;
-        auto key = [](const ShadowRef& s) { return size_t(reinterpret_cast<uintptr_t>(s.get())); };
+    if (!air.empty() && (!dirty.empty() || !copies.empty())) {
+        auto named = [&](const ShadowRef& s) {
+            const size_t key = size_t(reinterpret_cast<uintptr_t>(s.get()));
+            return std::any_of(air.begin(), air.end(), [&](const Flying& f) { return !f.touch || f.touch->names(key); });
+        };
         const bool touching =
-            !named || std::any_of(dirty.begin(), dirty.end(), [&](const auto& d) { return named->contains(key(d.first)); }) ||
-            std::any_of(copies.begin(), copies.end(),
-                        [&](const CardCopy& c) { return named->contains(key(c.src)) || named->contains(key(c.dst)); });
+            std::any_of(air.begin(), air.end(), [](const Flying& f) { return !f.touch; }) ||
+            std::any_of(dirty.begin(), dirty.end(), [&](const auto& d) { return named(d.first); }) ||
+            std::any_of(copies.begin(), copies.end(), [&](const CardCopy& c) { return named(c.src) || named(c.dst); });
         const size_t why = touching ? queues::WHY_SEND : queues::WHY_UNTOLD;
-        if (this->order(queues::GRAPHICS, latest, why) && !touching) vicious_gpu_queues_untold_send(queues::SEND_COPIES);
+        if (this->order(queues::GRAPHICS, air.back().fence, why) && !touching) vicious_gpu_queues_untold_send(queues::SEND_COPIES);
     }
-    // A copy between host copies may write or read a buffer the copy queue
-    // was sent bytes for (a taken buffer's copy, a buffer object's): the
-    // graphics queue, which runs them, goes behind those first, as the
-    // submission's lists do.
-    if (!copies.empty()) behind_copies(queues::GRAPHICS);
     std::vector<std::pair<bool, Prelude>> used;
     // A list of the card work's, or a new one.
     auto take_list = [this](std::vector<Prelude>& from) -> std::optional<Prelude> {
@@ -380,7 +327,6 @@ std::optional<CardPlan> Host::card_before(std::span<const HostList* const> runs,
                 for (const auto& [a, b] : ranges) {
                     list->CopyBufferRegion(shadow->buffer.get(), a, sides->staging, a, b - a);
                     mirror::shadow_card_stats_[0].fetch_add(b - a, std::memory_order_relaxed);
-                    bus::sent_up(b - a);  // VICIOUS_BUS_ACCOUNT
                 }
                 mirror::shadow_card_stats_[1].fetch_add(ranges.size(), std::memory_order_relaxed);
                 if (sides->before && !ranges.empty()) {
@@ -452,7 +398,6 @@ std::optional<CardPlan> Host::card_before(std::span<const HostList* const> runs,
             cardzones::layer(list, true, "layer: copies between card copies");
             for (const CardCopy& c : copies) {
                 list->CopyBufferRegion(c.dst->buffer.get(), c.to, c.src->buffer.get(), c.from, c.len);
-                bus::card_copy_from(*c.src, c.len);  // VICIOUS_BUS_ACCOUNT
             }
             cardzones::layer_close(list);
             return close_and_send(*this, list);
@@ -476,8 +421,9 @@ std::optional<CardPlan> Host::card_before(std::span<const HostList* const> runs,
     // Each byte once, as the copy-back joins the declared ranges. The results
     // go behind those of plans still in the air.
     uint32_t at = work.taken;
-    for (const auto& [shadow, ranges] : declared) {
-        std::vector<Range> sorted = ranges;
+    for (const Declared* d : declared) {
+        const ShadowRef& shadow = d->copy;
+        std::vector<Range> sorted = d->ranges;
         std::sort(sorted.begin(), sorted.end());
         std::vector<Range> spans;
         for (const auto& [from, to] : sorted) {
@@ -511,8 +457,9 @@ std::optional<CardPlan> Host::card_before(std::span<const HostList* const> runs,
             if (SUCCEEDED(hr)) hr = list->Reset(allocator, nullptr);
             if (FAILED(hr)) return hr;
             cardzones::layer(list, false, "layer: compare of card copies");
-            // What the submission's shaders wrote, first.
-            uav_barrier(list);
+            // What the submission's lists wrote, first (a buffer the card
+            // copied into is compared as one its shaders wrote).
+            all_written(list);
             list->SetComputeRootSignature(work.root.get());
             list->SetPipelineState(work.pso.get());
             list->SetComputeRootUnorderedAccessView(3, std::get<0>(work.differs)->GetGPUVirtualAddress());
@@ -529,12 +476,12 @@ std::optional<CardPlan> Host::card_before(std::span<const HostList* const> runs,
                 list->Dispatch(r.span.pieces, 1, 1);
                 CARD_PASSES[2].fetch_add(1, std::memory_order_relaxed);
             }
-            // The fetch inside the flight (inflight_fetch): behind every
+            // The fetch inside the flight (relay_card_inflight): behind every
             // compare of the list, the pieces they flagged go to slots in the
             // PC's memory.
             if (flown && work.inflight) {
                 const CardInflight& inflight = *work.inflight;
-                uav_barrier(list);
+                all_written(list);
                 list->SetComputeRootSignature(inflight.root.get());
                 list->SetPipelineState(inflight.pso.get());
                 list->SetComputeRootUnorderedAccessView(2, std::get<0>(work.differs)->GetGPUVirtualAddress());
@@ -633,6 +580,8 @@ std::optional<std::vector<uint8_t>> Host::read_now(
         Com<ID3D12Fence> fence;
         HANDLE event = nullptr;
         uint64_t sent = 0;
+        // What the last read's copy uses, until the card has run it.
+        Com<ID3D12Resource> texture, buffer;
     };
     static Locked<std::optional<Own>> OWN;
     VICIOUS_GPU_ZONE("mips: a level read back");
@@ -644,17 +593,17 @@ std::optional<std::vector<uint8_t>> Host::read_now(
         if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.put())))) return std::nullopt;
         HANDLE done_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (!done_event) return std::nullopt;
-        own->emplace(Own{std::move(*list), std::move(fence), done_event, 0});
+        own->emplace(Own{std::move(*list), std::move(fence), done_event, 0, {}, {}});
     }
     Own& o = **own;
+    // (A read whose copy the card has not been seen to run is the last.)
+    if (!card_passed(o.fence.get(), o.sent)) return std::nullopt;
     Com<ID3D12Resource> buffer = read_back_buffer(Pool::ReadBack, total);
     if (!buffer) return std::nullopt;
-    o.sent += 1;
     ID3D12CommandAllocator* allocator = o.list.allocator.get();
     ID3D12GraphicsCommandList* list = o.list.list.get();
     ID3D12Fence* fence = o.fence.get();
-    const HANDLE done_event = o.event;
-    const uint64_t sent = o.sent;
+    const uint64_t sent = o.sent + 1;
     // The list's last run was waited for under this lock; a live texture and
     // buffer, footprints inside the buffer, subresources of the texture; the
     // fence and the event are ours.
@@ -675,21 +624,29 @@ std::optional<std::vector<uint8_t>> Host::read_now(
         }
         hr = list->Close();
         if (FAILED(hr)) return hr;
+        o.sent = sent;
+        o.texture = Com<ID3D12Resource>::share(texture);
+        o.buffer = buffer;
         ID3D12CommandQueue* graphics = queues[queues::GRAPHICS].get();
         ID3D12CommandList* lists[] = {list};
         graphics->ExecuteCommandLists(1, lists);
         hr = graphics->Signal(fence, sent);
         if (FAILED(hr)) return hr;
         card_sent(queues::GRAPHICS);
-        hr = fence->SetEventOnCompletion(sent, done_event);
-        if (FAILED(hr)) return hr;
-        wait_level_read(done_event);
-        return S_OK;
+        VICIOUS_GPU_ZONE("wait: the card (a level read back)");
+        return wait_card(fence, sent, o.event, "a level read back") ? S_OK : DXGI_ERROR_DEVICE_REMOVED;
     }();
     if (FAILED(ran)) {
         logf(Level::Warn, TARGET, "mips: a level could not be read back from the card error={}", error_text(ran));
+        // A list that was not sent may be left half recorded: a new one next.
+        if (o.sent != sent) {
+            CloseHandle(o.event);
+            own->reset();
+        }
         return std::nullopt;
     }
+    o.texture = {};
+    o.buffer = {};
     void* data = nullptr;
     const D3D12_RANGE read{0, size_t(total)};
     const D3D12_RANGE written{0, 0};
@@ -701,32 +658,83 @@ std::optional<std::vector<uint8_t>> Host::read_now(
     return bytes;
 }
 
+namespace {
+
+// The pieces of copies one plan's compare flagged. A piece flagged under one
+// of the plan's ranges is taken under every range that holds it.
+struct PieceFlags {
+    struct Piece {
+        const mirror::Shadow* copy;
+        uint32_t number;
+        uint32_t order;   // as found: the first of equal ones counts
+        uint32_t ticket;  // of its slot, with a flight's own fetch
+        uint32_t last;    // the stretch taken of it last (relay_card_inflight), ~0 for none
+        bool operator<(const Piece& o) const {
+            if (copy != o.copy) return std::less<>()(copy, o.copy);
+            return number != o.number ? number < o.number : order < o.order;
+        }
+    };
+    std::vector<Piece> pieces;
+
+    void clear() { pieces.clear(); }
+    void add(const mirror::Shadow* copy, uint32_t number, uint32_t ticket) {
+        pieces.push_back({copy, number, uint32_t(pieces.size()), ticket, ~0u});
+    }
+    // `f(range, place of the piece in the range, piece)` for every range of
+    // the plan and each flagged piece in it, in the plan's order.
+    template <typename F>
+    bool each(const CardPlan& plan, F&& f) {
+        if (pieces.empty()) return true;
+        std::sort(pieces.begin(), pieces.end());
+        pieces.erase(std::unique(pieces.begin(), pieces.end(),
+                                 [](const Piece& a, const Piece& b) { return a.copy == b.copy && a.number == b.number; }),
+                     pieces.end());
+        for (const CardRange& r : plan.ranges) {
+            const mirror::Shadow* copy = r.shadow.get();
+            for (auto at = std::lower_bound(pieces.begin(), pieces.end(), Piece{copy, r.span.first, 0, 0, 0});
+                 at != pieces.end() && at->copy == copy && at->number - r.span.first < r.span.pieces; ++at) {
+                if (!f(r, at->number - r.span.first, *at)) return false;
+            }
+        }
+        return true;
+    }
+};
+
+// A stretch of a copy a landing takes: offset and end in it, and where its
+// bytes are (an address, or a place in the fetched buffer).
+struct Landing {
+    mirror::Shadow* copy;
+    size_t lo, hi;
+    size_t at;
+    uint64_t after;  // fetched after this send
+};
+
+}  // namespace
+
 // late, on the thread that lands flights: for the plans of the flights being
 // landed (the card has run them), the pieces their compares flagged are
 // fetched, once each, with a list and a wait of this thread's own, and what
 // shaders wrote in them goes into title memory (Shadow::card_merge_relay). As
 // Host::card_back, but: no submission lock; a piece flagged under one range
-// of a plan is fetched under all (flagged_pieces); the fetch runs behind
+// of a plan is fetched under all (PieceFlags); the fetch runs behind
 // whatever was sent meanwhile, so it may bring a later flight's bytes, which
 // that flight's landing then finds merged already; and nothing is sent back
 // up.
 //
-// With inflight_fetch the pieces are first looked for where the flights' own
-// compare lists put them (Host::relay_card_inflight); only a landing that
-// cannot take them from there fetches, as here.
+// The pieces are first looked for where the flights' own compare lists put
+// them (Host::relay_card_inflight); only a landing that cannot take them from
+// there fetches, as here.
 void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional<RelayFetch>& fetch) const {
     VICIOUS_GPU_ZONE("relay: card copies back");
-    if (inflight_fetch()) {
-        const bool landed = relay_card_inflight(plans);
-        inflight_tickets_landed(plans);
-        if (landed) return;
-    }
+    const bool landed = relay_card_inflight(plans);
+    inflight_tickets_landed(plans);
+    if (landed) return;
     std::optional<std::pair<size_t, size_t>> results;
     {
         auto work = CARD_WORK.lock();
         if (*work) results.emplace(std::get<1>((*work)->differs), size_t(std::get<2>((*work)->differs) / 4));
     }
-    std::vector<std::tuple<ShadowRef, size_t, size_t, uint64_t>> pieces;
+    std::vector<Landing> pieces;
     uint64_t total = 0;
     if (results) {
         // The mapping of the results. The compares of these plans have run,
@@ -735,49 +743,36 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
         const uint32_t* differs = reinterpret_cast<const uint32_t*>(results->first);
         const size_t dwords = results->second;
         FastSet<std::tuple<size_t, size_t, size_t>> seen;
+        PieceFlags flags;
         for (const CardPlan* plan : plans) {
-            std::vector<std::tuple<size_t, uint32_t, bool>> flags;
+            flags.clear();
             for (const CardRange& r : plan->ranges) {
-                const size_t copy = size_t(reinterpret_cast<uintptr_t>(r.shadow.get()));
                 for (uint32_t p = 0; p < r.span.pieces; p++) {
                     const size_t i = size_t(r.at + p);
-                    const bool flagged = !r.compared || i >= dwords || differs[i] != 0;
-                    flags.emplace_back(copy, r.span.first + p, flagged);
-                }
-            }
-            const auto fetched = flagged_pieces(flags);
-            for (const CardRange& r : plan->ranges) {
-                const size_t copy = size_t(reinterpret_cast<uintptr_t>(r.shadow.get()));
-                for (uint32_t p = 0; p < r.span.pieces; p++) {
-                    if (!fetched.contains({copy, r.span.first + p})) continue;
-                    const auto [lo, hi] = r.shadow->card_piece(r.span, p);
-                    if (lo < hi && seen.insert({copy, lo, hi}).second) {
-                        pieces.emplace_back(r.shadow, lo, hi, total);
-                        total += hi - lo;
-                    }
+                    if (!r.compared || i >= dwords || differs[i] != 0) flags.add(r.shadow.get(), r.span.first + p, 0);
                 }
                 mirror::shadow_card_stats_[2].fetch_add(r.span.pieces, std::memory_order_relaxed);
             }
+            flags.each(*plan, [&](const CardRange& r, uint32_t p, const PieceFlags::Piece&) {
+                const auto [lo, hi] = r.shadow->card_piece(r.span, p);
+                if (lo < hi && seen.insert({size_t(reinterpret_cast<uintptr_t>(r.shadow.get())), lo, hi}).second) {
+                    pieces.push_back({r.shadow.get(), lo, hi, size_t(total), 0});
+                    total += hi - lo;
+                }
+                return true;
+            });
         }
     }
-    auto last_sent_as = [&]() -> std::optional<uint64_t> {
-        std::optional<uint64_t> last;
-        for (const CardPlan* p : plans) last = std::max(last.value_or(0), p->sent_as);
-        return last;
-    };
+    // The send the last of these plans went behind: only sends up to it are
+    // older than the next merge, which may be of a flight in the air now,
+    // with bytes from when it ran.
+    uint64_t last_sent_as = 0;
+    for (const CardPlan* p : plans) last_sent_as = std::max(last_sent_as, p->sent_as);
     if (pieces.empty()) {
-        if (inflight_fetch()) {
-            // The next merge may be of a flight in the air now, with bytes
-            // from when it ran: only sends up to these plans' are older than
-            // it.
-            if (auto last = last_sent_as()) mirror::shadow_relay_fetched(*last);
-            return;
-        }
-        // Nothing to fetch: every send so far is older than the next fetch.
-        mirror::shadow_relay_fetched(*QUEUE_ORDER.lock());
+        if (!plans.empty()) mirror::shadow_relay_fetched(last_sent_as);
         return;
     }
-    if (inflight_fetch()) INFLIGHT_STATS[3].fetch_add(1, std::memory_order_relaxed);
+    INFLIGHT_STATS[3].fetch_add(1, std::memory_order_relaxed);
     if (!fetch) fetch = make_relay_fetch();
     if (!fetch) fail("no list, fence or event to fetch what shaders wrote to the card's memory");
     RelayFetch& f = *fetch;
@@ -811,9 +806,7 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
         HRESULT hr = allocator->Reset();
         if (SUCCEEDED(hr)) hr = list->Reset(allocator, nullptr);
         if (FAILED(hr)) return hr;
-        for (const auto& [shadow, lo, hi, at] : pieces) {
-            list->CopyBufferRegion(buffer, at, shadow->buffer.get(), lo, hi - lo);
-        }
+        for (const Landing& p : pieces) list->CopyBufferRegion(buffer, p.at, p.copy->buffer.get(), p.lo, p.hi - p.lo);
         hr = list->Close();
         if (FAILED(hr)) return hr;
         ID3D12CommandList* lists[] = {list};
@@ -838,10 +831,8 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
             after = *queue_order;
         }
         card_sent(queues::GRAPHICS);
-        hr = fence->SetEventOnCompletion(sent, done_event);
-        if (FAILED(hr)) return hr;
-        wait_relay_fetch(done_event);
-        return S_OK;
+        VICIOUS_GPU_ZONE("wait: the card (card copies fetched)");
+        return wait_card(fence.get(), sent, done_event, "the relay's fetch") ? S_OK : DXGI_ERROR_DEVICE_REMOVED;
     }();
     if (FAILED(ran)) {
         fail(std::format("what shaders wrote to the card's memory could not be fetched ({})", error_text(ran)));
@@ -851,46 +842,41 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
     // (relay_card_inflight). Sends up to `after` are numbered, and the
     // submission numbered `after` may not have its lists on the queue yet;
     // every one before it has (the submission lock).
-    if (inflight_fetch() && after > 1) {
+    if (after > 1) {
         auto work = CARD_WORK.lock();
         if (*work && (*work)->inflight) {
             auto& brought = (*work)->inflight->brought;
-            for (const auto& [shadow, lo, hi, at] : pieces) brought.emplace_back(shadow, lo, hi, after - 1);
+            for (const Landing& p : pieces) brought.emplace_back(ShadowRef(p.copy), p.lo, p.hi, after - 1);
         }
     }
     const uint64_t us = micros_since(waiting);
     RELAY_STATS[3].fetch_add(us, std::memory_order_relaxed);
     mirror::shadow_card_stats_[3].fetch_add(pieces.size(), std::memory_order_relaxed);
     mirror::shadow_card_stats_[4].fetch_add(total, std::memory_order_relaxed);
-    bus::fetched(total);  // VICIOUS_BUS_ACCOUNT
     mirror::shadow_card_stats_[5].fetch_add(1, std::memory_order_relaxed);
     mirror::shadow_card_stats_[6].fetch_add(us, std::memory_order_relaxed);
     // The pieces' guards opened together, copy by copy, before any is put
     // back.
     open_runs(
-        pieces, [](const auto& p) { return std::get<0>(p).get(); },
-        [](const auto& p) -> const ShadowRef& { return std::get<0>(p); }, [](const auto& p) { return std::get<1>(p); },
-        [](const auto& p) { return std::get<2>(p); });
+        pieces, [](const Landing& p) { return p.copy; }, [](const Landing& p) { return p.copy; },
+        [](const Landing& p) { return p.lo; }, [](const Landing& p) { return p.hi; });
     std::vector<uint8_t> title;
     size_t written = 0;
-    for (const auto& [shadow, lo, hi, at] : pieces) {
+    for (const Landing& p : pieces) {
         // The mapping of the fetched bytes, `total` of them; the copy into it
         // has run.
-        const uint8_t* gpu = reinterpret_cast<const uint8_t*>(data + size_t(at));
-        written += shadow->card_merge_relay(lo, gpu, hi - lo, after, title);
+        const uint8_t* gpu = reinterpret_cast<const uint8_t*>(data + p.at);
+        written += p.copy->card_merge_relay(p.lo, gpu, p.hi - p.lo, after, title);
     }
     COPY_BACK[1].fetch_add(written, std::memory_order_relaxed);
-    // Sends up to `after` are of no use to any later merge; with the fetch
-    // inside flights only those up to these plans' are
-    // (fallback_fetched_mark).
-    mirror::shadow_relay_fetched(fallback_fetched_mark(inflight_fetch(), after, last_sent_as()));
+    mirror::shadow_relay_fetched(std::min(last_sent_as, after));
 }
 
-// Host::relay_card_back with inflight_fetch: the pieces these plans' compares
+// Host::relay_card_back's first way: the pieces these plans' compares
 // flagged are taken from the slots their own compare lists copied them to
 // (CARD_FETCH) and merged, plan by plan in the line's order, with no list or
 // wait of ours. False (nothing merged) if any plan cannot land so; the caller
-// then lands them all the old way, as without the switch.
+// then fetches them all.
 //
 // The merge's "fetched after" (Shadow::card_merge_relay) is the plan's own
 // sent_as. QUEUE_ORDER is raised only in Host::card_before, under the
@@ -919,8 +905,8 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
 // slots lands the old way for all its pieces, not only the ones left out.
 bool Host::relay_card_inflight(std::span<const CardPlan* const> plans) const {
     VICIOUS_GPU_ZONE("relay: card copies fetched in flight");
-    // (copy, offset, end, the slot's address there, fetched after)
-    std::vector<std::tuple<ShadowRef, size_t, size_t, size_t, uint64_t>> pieces;
+    std::vector<Landing> pieces;
+    uint64_t looked = 0;
     {
         auto held = CARD_WORK.lock();
         if (!*held) return false;
@@ -934,60 +920,66 @@ bool Host::relay_card_inflight(std::span<const CardPlan* const> plans) const {
         const uint32_t* differs = reinterpret_cast<const uint32_t*>(std::get<1>(work.differs));
         const uint32_t* table = reinterpret_cast<const uint32_t*>(std::get<1>(inflight.table)) + 1;
         const uint32_t slots = std::get<2>(inflight.fetched);
+        PieceFlags flags;
+        struct Taken {
+            size_t lo, hi;
+            uint32_t before;  // the stretch of the same piece taken before it
+        };
+        std::vector<Taken> taken;
+        std::vector<const std::tuple<ShadowRef, size_t, size_t, uint64_t>*> newer;
         for (const CardPlan* plan : plans) {
             if (plan->ranges.empty()) continue;
             if (!plan->inflight ||
                 std::any_of(plan->ranges.begin(), plan->ranges.end(), [](const CardRange& r) { return !r.compared; })) {
                 return false;
             }
-            // Pieces (copy, number) the compare flagged, with their ticket.
-            std::unordered_map<std::pair<size_t, uint32_t>, uint32_t, PairHash> tickets;
-            std::vector<std::tuple<size_t, uint32_t, bool>> flags;
+            flags.clear();
             for (const CardRange& r : plan->ranges) {
-                const size_t copy = size_t(reinterpret_cast<uintptr_t>(r.shadow.get()));
+                if (size_t(r.at) + r.span.pieces > dwords) return false;
+                looked += r.span.pieces;
                 for (uint32_t p = 0; p < r.span.pieces; p++) {
-                    const size_t at = size_t(r.at + p);
-                    if (at >= dwords) return false;
-                    const uint32_t flag = differs[at];
-                    const uint32_t entry = table[at];
-                    if (flag != 0) {
-                        if (entry == INFLIGHT_NONE) return false;
-                        if (!inflight_gets_slot(entry, plan->inflight_landed, slots)) {
-                            INFLIGHT_STATS[2].fetch_add(1, std::memory_order_relaxed);
-                            return false;
-                        }
-                        tickets.insert({{copy, r.span.first + p}, entry});
+                    if (differs[r.at + p] == 0) continue;
+                    const uint32_t entry = table[r.at + p];
+                    if (entry == INFLIGHT_NONE) return false;
+                    if (!inflight_gets_slot(entry, plan->inflight_landed, slots)) {
+                        INFLIGHT_STATS[2].fetch_add(1, std::memory_order_relaxed);
+                        return false;
                     }
-                    flags.emplace_back(copy, r.span.first + p, flag != 0);
+                    flags.add(r.shadow.get(), r.span.first + p, entry);
                 }
             }
-            const auto fetched = flagged_pieces(flags);
-            FastSet<std::tuple<size_t, size_t, size_t>> seen;
-            for (const CardRange& r : plan->ranges) {
-                const size_t copy = size_t(reinterpret_cast<uintptr_t>(r.shadow.get()));
-                for (uint32_t p = 0; p < r.span.pieces; p++) {
-                    const uint32_t piece = r.span.first + p;
-                    if (!fetched.contains({copy, piece})) continue;
-                    const auto [lo, hi] = r.shadow->card_piece(r.span, p);
-                    if (lo >= hi || !seen.insert({copy, lo, hi}).second) continue;
-                    const size_t from = inflight_piece_from(r.span, p);
-                    auto ticket = tickets.find({copy, piece});
-                    if (ticket == tickets.end()) return false;
-                    const uint32_t k = ticket->second;
-                    if (lo < from || uint64_t(hi - from) > INFLIGHT_SLOT) return false;
-                    const size_t slot = std::get<1>(inflight.fetched) + size_t(k % slots) * size_t(INFLIGHT_SLOT);
-                    // Bytes a fetch the old way brought after this flight ran.
-                    std::vector<Range> newer;
-                    for (const auto& [shadow, b_lo, b_hi, b_after] : inflight.brought) {
-                        if (b_after >= plan->sent_as && shadow == r.shadow && b_lo < hi && b_hi > lo) {
-                            newer.emplace_back(b_lo, b_hi);
-                        }
-                    }
-                    for (const auto& [a, b] : mirror::shadow_outside(lo, hi, std::move(newer))) {
-                        pieces.emplace_back(r.shadow, a, b, slot + (a - from), plan->sent_as);
-                    }
-                }
+            // What fetches brought after this flight ran.
+            newer.clear();
+            for (const auto& b : inflight.brought) {
+                if (std::get<3>(b) >= plan->sent_as) newer.push_back(&b);
             }
+            taken.clear();
+            const bool all = flags.each(*plan, [&](const CardRange& r, uint32_t p, PieceFlags::Piece& piece) {
+                const auto [lo, hi] = r.shadow->card_piece(r.span, p);
+                if (lo >= hi) return true;
+                // The same stretch under another range of the plan: once.
+                for (uint32_t t = piece.last; t != ~0u; t = taken[t].before) {
+                    if (taken[t].lo == lo && taken[t].hi == hi) return true;
+                }
+                taken.push_back({lo, hi, std::exchange(piece.last, uint32_t(taken.size()))});
+                const size_t from = inflight_piece_from(r.span, p);
+                if (lo < from || uint64_t(hi - from) > INFLIGHT_SLOT) return false;
+                const size_t slot = std::get<1>(inflight.fetched) + size_t(piece.ticket % slots) * size_t(INFLIGHT_SLOT);
+                std::vector<Range> left_out;
+                for (const auto* b : newer) {
+                    const auto& [shadow, b_lo, b_hi, b_after] = *b;
+                    if (shadow == r.shadow && b_lo < hi && b_hi > lo) left_out.emplace_back(b_lo, b_hi);
+                }
+                if (left_out.empty()) {
+                    pieces.push_back({r.shadow.get(), lo, hi, slot + (lo - from), plan->sent_as});
+                    return true;
+                }
+                for (const auto& [a, b] : mirror::shadow_outside(lo, hi, std::move(left_out))) {
+                    pieces.push_back({r.shadow.get(), a, b, slot + (a - from), plan->sent_as});
+                }
+                return true;
+            });
+            if (!all) return false;
         }
     }
     // Outside the lock: no slot of these plans is written over before their
@@ -995,18 +987,14 @@ bool Host::relay_card_inflight(std::span<const CardPlan* const> plans) const {
     std::vector<uint8_t> title;
     size_t written = 0;
     uint64_t bytes = 0;
-    for (const auto& [shadow, lo, hi, at, after] : pieces) {
+    for (const Landing& p : pieces) {
         // Inside the mapping of the slots (checked above); the copy into it
         // ran in the plan's flight, which the card has run.
-        const uint8_t* gpu = reinterpret_cast<const uint8_t*>(at);
-        written += shadow->card_merge_relay(lo, gpu, hi - lo, after, title);
-        bytes += hi - lo;
+        const uint8_t* gpu = reinterpret_cast<const uint8_t*>(p.at);
+        written += p.copy->card_merge_relay(p.lo, gpu, p.hi - p.lo, p.after, title);
+        bytes += p.hi - p.lo;
     }
-    for (const CardPlan* plan : plans) {
-        for (const CardRange& r : plan->ranges) {
-            mirror::shadow_card_stats_[2].fetch_add(r.span.pieces, std::memory_order_relaxed);
-        }
-    }
+    mirror::shadow_card_stats_[2].fetch_add(looked, std::memory_order_relaxed);
     COPY_BACK[1].fetch_add(written, std::memory_order_relaxed);
     INFLIGHT_STATS[0].fetch_add(pieces.size(), std::memory_order_relaxed);
     INFLIGHT_STATS[1].fetch_add(bytes, std::memory_order_relaxed);
@@ -1097,8 +1085,7 @@ void Host::relay_land(std::vector<Late> items, std::optional<RelayFetch>& fetch)
         } else if (LateWrite* w = std::get_if<LateWrite>(&item)) {
             queue::written_write(w->what, reinterpret_cast<uint8_t*>(w->at), w->bytes);
         } else if (LateSignal* s = std::get_if<LateSignal>(&item)) {
-            if (queue::ahead::on()) queue::ahead::fence_set(s->fence, s->value);
-            vicious_gpu_fence_set(reinterpret_cast<const void*>(s->fence), s->value);
+            vicious_gpu_fence_reached(reinterpret_cast<const void*>(s->fence), s->value);
         }
     }
     if (last > 0) {
@@ -1228,20 +1215,18 @@ void Host::card_back(const CardPlan& plan, std::array<uint64_t, 2>& values,
             card_sent(queues::GRAPHICS);
             auto value = signal(values, queues::GRAPHICS);
             if (auto* e = std::get_if<HostError>(&value)) return e->code;
-            hr = fences[queues::GRAPHICS]->SetEventOnCompletion(std::get<uint64_t>(value), event);
-            if (FAILED(hr)) return hr;
             const bool was_working = working(false);
-            wait_card(event, "a submission waited for at once");
+            const bool ran_here =
+                wait_card(fences[queues::GRAPHICS].get(), std::get<uint64_t>(value), event, "a submission waited for at once");
             stood(waiting);
             working(was_working);
-            return S_OK;
+            return ran_here ? S_OK : DXGI_ERROR_DEVICE_REMOVED;
         }();
         if (FAILED(ran)) {
             fail(std::format("what shaders wrote to the card's memory could not be fetched ({})", error_text(ran)));
         }
         mirror::shadow_card_stats_[3].fetch_add(pieces.size(), std::memory_order_relaxed);
         mirror::shadow_card_stats_[4].fetch_add(total, std::memory_order_relaxed);
-        bus::fetched(total);  // VICIOUS_BUS_ACCOUNT
         mirror::shadow_card_stats_[5].fetch_add(1, std::memory_order_relaxed);
         mirror::shadow_card_stats_[6].fetch_add(micros_since(waiting), std::memory_order_relaxed);
         // The pieces' guards opened together, copy by copy, before any is

@@ -30,6 +30,39 @@
 #include "hle/options/options.h"
 
 namespace vicious::hle::options {
+
+std::optional<size_t> own_default(const Setting& d) {
+    static constexpr std::pair<int32_t, std::string_view> LAYER[] = {
+        {VICIOUS_GAME_SETTINGS_TARGET_UPSCALER, "dlss"},        {VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE, "quality"},
+        {VICIOUS_GAME_SETTINGS_TARGET_SHARPENING, "off"},       {VICIOUS_GAME_SETTINGS_TARGET_REFLEX, "on"},
+        {VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATION, "off"}, {VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATOR, "dlss"},
+        {VICIOUS_GAME_SETTINGS_TARGET_RAY_TRACING, "full"},     {VICIOUS_GAME_SETTINGS_TARGET_GRAPHICS, "default"},
+        {VICIOUS_GAME_SETTINGS_TARGET_FULLSCREEN, "off"},       {VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCK, "off"},
+        {VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCKER, "on"},      {VICIOUS_GAME_SETTINGS_TARGET_MEMORY_SAVER, "auto"},
+        {VICIOUS_GAME_SETTINGS_TARGET_KEY_ICONS, "on"},         {VICIOUS_GAME_SETTINGS_TARGET_TEXTURE_DETAIL, "full"},
+        {VICIOUS_GAME_SETTINGS_TARGET_ANISOTROPY, "auto"},      {VICIOUS_GAME_SETTINGS_TARGET_SHARPENER, "nis"},
+        {VICIOUS_GAME_SETTINGS_TARGET_SCREEN_VIGNETTE, "on"},
+        {VICIOUS_GAME_SETTINGS_TARGET_FILM_GRAIN, "on"},        {VICIOUS_GAME_SETTINGS_TARGET_LENS_FLARE, "on"},
+        {VICIOUS_GAME_SETTINGS_TARGET_CROWD_DENSITY, "1"},      {VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DENSITY, "1"},
+        {VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW, "1"},      {VICIOUS_GAME_SETTINGS_TARGET_HDR, "off"},
+        {VICIOUS_GAME_SETTINGS_TARGET_HDR_PEAK, "auto"},        {VICIOUS_GAME_SETTINGS_TARGET_HDR_BLACK, "auto"},
+        {VICIOUS_GAME_SETTINGS_TARGET_HDR_MENU, "203"},         {VICIOUS_GAME_SETTINGS_TARGET_HDR_WINDOWS, "off"},
+        {VICIOUS_GAME_SETTINGS_TARGET_PAD_TRIGGERS, "on"},
+        {VICIOUS_GAME_SETTINGS_TARGET_CHROMATIC_ABERRATION, "on"},
+        {VICIOUS_GAME_SETTINGS_TARGET_COLOUR_LOOK, "off"},
+    };
+    if (const auto ours = layer_default(key_of(d)))
+        for (size_t i = 0; i < d.choices.len; ++i)
+            if (choice_text(d, i) == *ours) return i;
+    for (const auto& [tag, text] : LAYER) {
+        if (d.target.tag != tag) continue;
+        for (size_t i = 0; i < d.choices.len; ++i)
+            if (choice_text(d, i) == text) return i;
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
 namespace {
 
 namespace w = words;
@@ -78,36 +111,6 @@ ConsoleValues read_console_values(const std::filesystem::path& path) {
         for (const auto& [k, v] : known_console_values(x)) known.emplace(std::string(k), std::string(v));
     }
     return c;
-}
-
-// The choice an option has by default: the layer's default for one of its
-// own. (The title's own value is not known before it runs: such an option
-// is shown at the console's own value where console-settings.ini has it.)
-std::optional<size_t> default_choice(const Setting& d) {
-    static constexpr std::pair<int32_t, std::string_view> LAYER[] = {
-        {VICIOUS_GAME_SETTINGS_TARGET_UPSCALER, "dlss"},        {VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE, "quality"},
-        {VICIOUS_GAME_SETTINGS_TARGET_SHARPENING, "off"},       {VICIOUS_GAME_SETTINGS_TARGET_REFLEX, "on"},
-        {VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATION, "off"}, {VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATOR, "dlss"},
-        {VICIOUS_GAME_SETTINGS_TARGET_RAY_TRACING, "full"},     {VICIOUS_GAME_SETTINGS_TARGET_GRAPHICS, "default"},
-        {VICIOUS_GAME_SETTINGS_TARGET_FULLSCREEN, "off"},       {VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCK, "off"},
-        {VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCKER, "on"},      {VICIOUS_GAME_SETTINGS_TARGET_MEMORY_SAVER, "auto"},
-        {VICIOUS_GAME_SETTINGS_TARGET_KEY_ICONS, "on"},         {VICIOUS_GAME_SETTINGS_TARGET_TEXTURE_DETAIL, "full"},
-        {VICIOUS_GAME_SETTINGS_TARGET_ANISOTROPY, "auto"},      {VICIOUS_GAME_SETTINGS_TARGET_SHARPENER, "nis"},
-        {VICIOUS_GAME_SETTINGS_TARGET_SCREEN_VIGNETTE, "on"},
-        {VICIOUS_GAME_SETTINGS_TARGET_FILM_GRAIN, "on"},        {VICIOUS_GAME_SETTINGS_TARGET_LENS_FLARE, "on"},
-        {VICIOUS_GAME_SETTINGS_TARGET_CROWD_DENSITY, "1"},      {VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DENSITY, "1"},
-        {VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW, "1"},      {VICIOUS_GAME_SETTINGS_TARGET_HDR, "off"},
-        {VICIOUS_GAME_SETTINGS_TARGET_HDR_PEAK, "auto"},        {VICIOUS_GAME_SETTINGS_TARGET_HDR_BLACK, "auto"},
-        {VICIOUS_GAME_SETTINGS_TARGET_HDR_MENU, "203"},
-        {VICIOUS_GAME_SETTINGS_TARGET_PAD_TRIGGERS, "on"},
-    };
-    for (const auto& [tag, text] : LAYER) {
-        if (d.target.tag != tag) continue;
-        for (size_t i = 0; i < d.choices.len; ++i)
-            if (choice_text(d, i) == text) return i;
-        return std::nullopt;
-    }
-    return std::nullopt;
 }
 
 std::string word_of(const Setting& d, size_t i) {
@@ -165,7 +168,7 @@ std::string_view tab_of(w::Page p) {
 
 std::string row(std::string_view tab, std::string_view heading, const Setting& d, const File::Entry* in_file,
                  const w::Entry* e) {
-    const std::optional<size_t> dflt = default_choice(d);
+    const std::optional<size_t> dflt = own_default(d);
     // A title's setting: the console's own value is the "default" pick (the
     // title keeps its own), listed once at its level.
     std::optional<size_t> own;
@@ -340,7 +343,7 @@ bool preset_held(const Setting& d) {
 }
 
 std::string_view preset_value(size_t preset, const Setting& d, std::optional<size_t> own) {
-    const std::optional<size_t> dflt = default_choice(d);
+    const std::optional<size_t> dflt = own_default(d);
     const std::string_view fallback = dflt ? choice_text(d, *dflt) : std::string_view("default");
     // A value the setting does not have gives its default.
     auto has = [&](std::string_view v) {

@@ -19,6 +19,8 @@
 #include <shared_mutex>
 #include <unordered_map>
 
+#include "core/readerslock.h"
+
 namespace vicious::gpu::mirror {
 
 namespace {
@@ -134,7 +136,7 @@ enum class Owner : uint8_t {
 // reservation over its addresses, is what says it is gone
 // (regions_reserved). Taken buffers come and go with the title's creation
 // and release (regions_take, regions_untake).
-std::shared_mutex owned_lock;
+vicious::core::ReadersLock owned_lock;
 std::map<size_t, std::pair<size_t, Owner>> owned_;
 // Whether the owned table holds any range (asked first by regions_owned and
 // regions_touches_owned, which draws and copies call).
@@ -534,6 +536,18 @@ bool regions_owned(size_t at, size_t len) {
     return it != owned_.begin() && end <= std::prev(it)->second.first;
 }
 
+Owned regions_owned_of(size_t at, size_t len) {
+    if (!any_owned_.load(std::memory_order_relaxed)) return Owned::None;
+    const size_t end = end_of(at, len);
+    std::shared_lock g(owned_lock);
+    // The last range that begins before the end is the one, or the last of
+    // several, that meets the bytes.
+    auto it = owned_.lower_bound(end);
+    if (it == owned_.begin() || std::prev(it)->second.first <= at) return Owned::None;
+    it = std::prev(it);
+    return it->first <= at && end <= it->second.first ? Owned::All : Owned::Some;
+}
+
 bool regions_touches_owned(size_t at, size_t len) {
     if (!any_owned_.load(std::memory_order_relaxed)) return false;
     size_t end = end_of(at, len);
@@ -919,20 +933,16 @@ void regions_asked(size_t from, uint64_t us) {
 
 uint64_t regions_told() { return reserved_count_.load(std::memory_order_relaxed); }
 
-std::vector<std::pair<size_t, size_t>> regions_reservation_ranges() {
-    std::shared_lock g(regions_lock);
-    std::vector<std::pair<size_t, size_t>> out;
-    for (const auto& r : regions_) out.emplace_back(r.base, r.len);
-    return out;
-}
-
 bool regions_in_graphics_heap(size_t at, size_t end) {
-    auto regions = with_flags(GRAPHICS_HEAP);
-    std::sort(regions.begin(), regions.end());
-    size_t reached = at;
-    for (auto [base, len] : regions)
-        if (base <= reached && base + len > reached) reached = base + len;
-    return reached >= end;
+    std::shared_lock g(regions_lock);
+    // (The table is in no order: once more for each region that led on.)
+    for (size_t reached = at;;) {
+        const size_t before = reached;
+        for (const Region& r : regions_)
+            if (r.flags == GRAPHICS_HEAP && r.base <= reached && r.base + r.len > reached) reached = r.base + r.len;
+        if (reached >= end) return true;
+        if (reached == before) return false;
+    }
 }
 
 std::vector<std::pair<uint64_t, uint64_t>> regions_graphics_heap() {
@@ -1174,9 +1184,6 @@ int32_t vicious_gpu_regions_pool_range_of(size_t address, size_t* start, size_t*
 }
 void vicious_gpu_regions_pool_ranges(void (*f)(void*, size_t, size_t), void* ctx) {
     for (auto [s, e] : regions_pool_ranges()) f(ctx, s, e);
-}
-void vicious_gpu_regions_reservation_ranges(void (*f)(void*, size_t, size_t), void* ctx) {
-    for (auto [s, e] : regions_reservation_ranges()) f(ctx, s, e);
 }
 void vicious_gpu_regions_graphics_heap(void (*f)(void*, size_t, size_t), void* ctx) {
     for (auto [s, e] : regions_graphics_heap()) f(ctx, size_t(s), size_t(e));

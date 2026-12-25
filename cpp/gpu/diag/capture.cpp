@@ -3,7 +3,8 @@
 // whatever its switches): with `VICIOUS_CAPTURE=<folder>`, the frame asked
 // for on demand (the capture key, F7; or a file named `now` in the folder)
 // and the frames `VICIOUS_CAPTURE_FRAMES` lists are saved as
-// `frame-<n>.png`, at half size, with their target dumps, operations, cells
+// `frame-<n>.png`, at half size (full with `VICIOUS_CAPTURE_FULL=1`), with
+// their target dumps, operations, cells
 // and bytes (`VICIOUS_DUMP_TARGETS` for the listed frames' targets).
 //
 // The pictures are compressed and written by a thread of their own, through
@@ -269,14 +270,16 @@ void capture_save_as(const std::string& name, uint32_t width, uint32_t height, s
                      const uint8_t* rows) {
     const fs::path* f = capture_folder();
     if (!f || width == 0 || height == 0) return;
-    const uint32_t w = std::max(width / 2, 1u), h = std::max(height / 2, 1u);
-    // BGR of every other pixel of every other row (the encoder's order).
+    // Every pixel with VICIOUS_CAPTURE_FULL=1, else every other pixel of every other row.
+    static const uint32_t step = env("VICIOUS_CAPTURE_FULL") == "1" ? 1 : 2;
+    const uint32_t w = std::max(width / step, 1u), h = std::max(height / step, 1u);
+    // BGR (the encoder's order).
     std::vector<uint8_t> bgr;
     bgr.reserve(size_t(w) * 3 * h);
     for (uint32_t y = 0; y < h; ++y) {
-        const uint8_t* row = rows + size_t(std::min(2 * y, height - 1)) * pitch;
+        const uint8_t* row = rows + size_t(std::min(step * y, height - 1)) * pitch;
         for (uint32_t x = 0; x < w; ++x) {
-            const uint8_t* p = row + size_t(std::min(2 * x, width - 1)) * 4;
+            const uint8_t* p = row + size_t(std::min(step * x, width - 1)) * 4;
             if (bgra)
                 bgr.insert(bgr.end(), {p[0], p[1], p[2]});
             else
@@ -787,6 +790,14 @@ void dump_one(const host::Host& h, const resource::HostTexture& copy, uint64_t f
         const std::string name =
             std::format("frame-{}-{:02}-{:#x}-{}x{}-f{}", frame, i, resource, d.Width, d.Height, uint32_t(d.Format));
         capture_save_as(name, f.Width, f.Height, size_t(f.Width) * 4, false, rgba->data());
+        // A target of one to four bytes a texel with a texel or so for each tile of the screen
+        // (masks, lamp numbers): its bytes too, row by row, beside the picture.
+        const size_t texel = fmt >= 53 && fmt <= 59 ? 2 : fmt >= 60 && fmt <= 65 ? 1 : fmt >= 23 && fmt <= 47 ? 4 : 0;
+        if (const fs::path* folder = capture_folder(); folder && texel != 0 && size_t(f.Width) * f.Height <= 1 << 19) {
+            std::ofstream raw(*folder / (name + ".raw"), std::ios::binary | std::ios::trunc);
+            for (size_t y = 0; y < f.Height; ++y)
+                raw.write(reinterpret_cast<const char*>(rows + y * pitch), std::streamsize(f.Width * texel));
+        }
     } else {
         logf(Level::Debug, TARGET, "capture: a target not dumped, for its format format={} resource={:#x}",
              uint32_t(f.Format), resource);

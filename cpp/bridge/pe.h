@@ -1,6 +1,6 @@
-/* The PE32+ image and import-library reader (cpp/pe), called by our C++.
+/* The PE32+ image reader (cpp/pe), called by our C++.
    Plain C: nothing thrown crosses it. A parse hands back one result blob
-   the caller decodes and frees; its layout is in cpp/pe/blob.h. */
+   the caller decodes and frees; its layout is Blob in cpp/pe/read.h. */
 #pragma once
 
 #include <stddef.h>
@@ -22,9 +22,8 @@ typedef struct {
     size_t len;
 } vicious_pe_blob_t;
 
-/* A whole image file / a whole .lib file. Never fails to return a blob. */
+/* A whole image file. Never fails to return a blob. */
 vicious_pe_blob_t vicious_pe_image_parse(const uint8_t* data, size_t len);
-vicious_pe_blob_t vicious_pe_library_parse(const uint8_t* data, size_t len);
 void vicious_pe_free(vicious_pe_blob_t blob);
 
 /* The file offset backing `rva`, through `count` section records `stride`

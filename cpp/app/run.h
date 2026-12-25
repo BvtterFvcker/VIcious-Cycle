@@ -28,8 +28,6 @@ struct Config {
     fs::path cache_subdir(const std::string& sub) const;
     fs::path data_subdir(const std::string& sub) const;
 };
-// The error text when `p` lies inside the source tree, or nothing.
-std::optional<std::string> inside_repo(const fs::path& p);
 
 // Our shader caches and replacement shaders opened (run and prepare).
 void open_shaders(const fs::path& shaders);
@@ -49,6 +47,6 @@ void run(const RunArgs& args);
 // `vicious settings`: the settings file of the title `exe` and its settings,
 // as the launcher lists them, on standard output. `console`: the console
 // whose own values are the defaults (1 Series S, 0 Series X, -1 the last run's).
-void list_settings(const fs::path& exe, int32_t console = -1);
+void list_settings(const fs::path& exe, int32_t console);
 
 }  // namespace vicious::app

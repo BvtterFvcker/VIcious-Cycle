@@ -17,17 +17,20 @@
 // its own cards (DLSS runs on no other), compiled by D3DCompile at the first
 // pass (the host's compile, cs_5_1; NIS's HLSL 5 path takes both compilers it
 // may be, Microsoft's and Wine's vkd3d-shader). NIS reads one texture and
-// writes another; DLSS wrote the title's output, so the output's first
-// subresource is copied into a texture of ours (made for its size and
-// format, again when they change) and NIS writes from that back into the
-// output. The output stands in the unordered access layout the title hands
-// it in (dlss.cpp `output`): it is taken to the copy's layout and back around
-// the copy, and NIS writes it there. Our texture rests in the common layout,
-// which holds the shader's read, and is taken to the copy's layout and back
-// around the copy; those barriers order the copy after the previous pass's
-// read and before this one's. Root signature, pipeline and the
-// shader-visible heap of the two views are ours; the title's next draw or
-// dispatch sets its own again (the caller's draw state, as after NGX).
+// writes another: DLSS writes a texture of ours (made for the output's size
+// and format, again when they change; vicious_gpu_sharpen_take) and NIS
+// writes from that into the title's output. Where DLSS wrote the output
+// itself (its picture is not the whole of it, or neural rendering ran behind
+// it), the output's first subresource is copied into our texture and NIS
+// writes from that back into it. The output stands in the unordered access
+// layout the title hands it in (dlss.cpp `output`): NIS writes it there; for
+// the copy it is taken to the copy's layout and back. Our texture rests in
+// the common layout, which holds the shader's read, and is taken to the
+// layout of what writes it and back around that; those barriers order the
+// write after the previous pass's read and before this one's. Root
+// signature, pipeline and the shader-visible heap of the two views are ours;
+// the title's next draw or dispatch sets its own again (the caller's draw
+// state, as after NGX).
 //
 // The mode follows the context's FFX_HDR. With it the upscaler's output is
 // linear and scene-referred (the title's tone mapping comes after it): NIS's
@@ -59,6 +62,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "bridge/gpu.h"
@@ -415,7 +419,7 @@ struct Pass {
         made_desc.MipLevels = 1;
         made_desc.Alignment = 0;
         made_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        made_desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+        made_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         ComPtr<ID3D12Resource> made_texture;
@@ -436,7 +440,7 @@ struct Pass {
         vicious_gpu_hostmem_committed(POOL_SHARPEN, &heap, made_texture.Get());
         MADE.fetch_add(1, std::memory_order_relaxed);
         logf(Level::Info, TARGET,
-             "sharpening: NVIDIA Image Scaling on DLSS's picture; a copy of the output made for its size and format "
+             "sharpening: DLSS's picture; a texture made for the output's size and format "
              "size={}x{} format={} mode={} strength={}",
              desc.Width, desc.Height, int32_t(desc.Format), host::debug_str(hdr ? "linear HDR" : "SDR"),
              float_text(strength()));
@@ -510,6 +514,66 @@ void zones_own(const void* list, ID3D12GraphicsCommandList* l, std::string_view 
     if (key != 0) vicious_gpu_cardzones_marked(l, zones, key, name.data(), name.size(), 1);
 }
 
+// What a pass runs with, all of it there: nothing is left that can fail.
+struct Ready {
+    Pass* pass = nullptr;
+    ID3D12Device* device = nullptr;
+    ID3D12GraphicsCommandList* list = nullptr;
+    ID3D12PipelineState* pipeline = nullptr;
+    // Our texture, which the list keeps.
+    ID3D12Resource* texture = nullptr;
+    D3D12_RESOURCE_DESC desc{};
+    float strength = 0.0f;
+    bool by_cas = false;
+    bool hdr = false;
+};
+
+// The pass this thread's evaluation runs with where DLSS writes our texture,
+// from vicious_gpu_sharpen_take to vicious_gpu_sharpen_record or _back.
+thread_local Ready TAKEN;
+
+// What a pass over `output` runs with now; false: none is asked for, or it
+// cannot run.
+bool ready(const void* list, ID3D12Resource* output, bool hdr, Ready& r) {
+    r.strength = strength();
+    if (r.strength <= 0.0f || GIVEN_UP.load(std::memory_order_acquire)) return false;
+    if (!output || !list) return false;
+    r.device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
+    if (!r.device) return false;
+    r.pass = pass(r.device);
+    if (!r.pass) return false;
+    r.by_cas = cas();
+    r.hdr = hdr;
+    r.pipeline = r.by_cas ? r.pass->cas_pipeline(r.device, hdr) : r.pass->pipeline(r.device, hdr);
+    if (!r.pipeline) return false;
+    vicious_gpu_host_list parts{};
+    vicious_gpu_hostlist_parts(list, &parts);
+    r.list = static_cast<ID3D12GraphicsCommandList*>(parts.list);
+    if (!r.list) return false;
+    // (a live resource)
+    r.desc = output->GetDesc();
+    const ComPtr<ID3D12Resource> texture = r.pass->copy(r.device, r.desc, hdr);
+    if (!texture) return false;
+    vicious_gpu_list_keep(list, texture.Get());
+    r.texture = texture.Get();
+    return true;
+}
+
+// Our texture taken to the layout DLSS writes it in (`there`), or back to the
+// one it rests in and is read in.
+void written_around(ID3D12GraphicsCommandList* list, ID3D12Resource* texture, bool there) {
+    constexpr uint32_t REST = LAYOUT_COMMON, WRITE = LAYOUT_UNORDERED_ACCESS;
+    D3D12_TEXTURE_BARRIER b{};
+    b.SyncBefore = b.SyncAfter = D3D12_BARRIER_SYNC_ALL;
+    b.AccessBefore = there ? D3D12_BARRIER_ACCESS_COMMON : D3D12_BARRIER_ACCESS_UNORDERED_ACCESS;
+    b.AccessAfter = there ? D3D12_BARRIER_ACCESS_UNORDERED_ACCESS : D3D12_BARRIER_ACCESS_COMMON;
+    b.LayoutBefore = D3D12_BARRIER_LAYOUT(there ? REST : WRITE);
+    b.LayoutAfter = D3D12_BARRIER_LAYOUT(there ? WRITE : REST);
+    b.pResource = texture;
+    b.Subresources = {0, 1, 0, 1, 0, 1};
+    vicious_gpu_barriers_record_textures(list, &b, 1);
+}
+
 #ifdef VICIOUS_DIAGNOSTICS
 void note_text(void* ctx, vicious_gpu_text_sink sink, void* sink_ctx) {
     const auto* text = static_cast<const std::string_view*>(ctx);
@@ -536,93 +600,100 @@ void vicious_gpu_sharpen_ask(double s) {
     ASKED.store(std::bit_cast<uint32_t>(v), std::memory_order_relaxed);
 }
 
-int32_t vicious_gpu_sharpen_record(const void* list, void* output_raw, int32_t hdr_in) {
-    const bool hdr = hdr_in != 0;
+void* vicious_gpu_sharpen_take(const void* list, void* output, const uint32_t* size, int32_t hdr) {
+    TAKEN = Ready{};
+    Ready r;
+    if (!ready(list, static_cast<ID3D12Resource*>(output), hdr != 0, r)) return nullptr;
+    // (The pass writes all of the output: DLSS's picture is all of it.)
+    if (r.desc.Width != size[0] || r.desc.Height != size[1]) return nullptr;
+    written_around(r.list, r.texture, true);
+    TAKEN = r;
+    return r.texture;
+}
+
+void vicious_gpu_sharpen_back(void) {
+    if (!TAKEN.texture) return;
+    written_around(TAKEN.list, TAKEN.texture, false);
+    TAKEN = Ready{};
+}
+
+int32_t vicious_gpu_sharpen_record(const void* list, void* output_raw, int32_t hdr) {
     const uint64_t frame = std::atomic_ref<uint64_t>(vicious_gpu_frame_count).load(std::memory_order_relaxed);
     LAST_DLSS.store(std::max<uint64_t>(frame, 1), std::memory_order_relaxed);
-    HDR.store(hdr, std::memory_order_relaxed);
-    const float s = strength();
-    if (s <= 0.0f || GIVEN_UP.load(std::memory_order_acquire)) return 0;
+    HDR.store(hdr != 0, std::memory_order_relaxed);
     // The host texture of the title's output, alive while the title's
     // resource is, through this call.
     auto* output = static_cast<ID3D12Resource*>(output_raw);
-    if (!output || !list) return 0;
-    auto* device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
-    if (!device) return 0;
-    Pass* p = pass(device);
-    if (!p) return 0;
-    const bool by_cas = cas();
-    ID3D12PipelineState* pipeline = by_cas ? p->cas_pipeline(device, hdr) : p->pipeline(device, hdr);
-    if (!pipeline) return 0;
-    // (a live resource)
-    const D3D12_RESOURCE_DESC desc = output->GetDesc();
-    const ComPtr<ID3D12Resource> copy = p->copy(device, desc, hdr);
-    if (!copy) return 0;
-    vicious_gpu_host_list parts{};
-    vicious_gpu_hostlist_parts(list, &parts);
-    auto* l = static_cast<ID3D12GraphicsCommandList*>(parts.list);
-    if (!l) return 0;
-    const uint32_t width = uint32_t(desc.Width), height = desc.Height;
-    const Config constants = config(s, width, height, hdr);
+    Ready r = std::exchange(TAKEN, Ready{});
+    const bool taken = r.texture != nullptr;
+    if (!taken && !ready(list, output, hdr != 0, r)) return 0;
+    Pass* const p = r.pass;
+    ID3D12GraphicsCommandList* const l = r.list;
+    const uint32_t width = uint32_t(r.desc.Width), height = r.desc.Height;
     const uint32_t slot = p->next.fetch_add(1, std::memory_order_relaxed) % (VIEWS / 2) * 2;
     const auto cpu = [&](uint32_t at) { return D3D12_CPU_DESCRIPTOR_HANDLE{p->cpu + size_t((slot + at) * p->step)}; };
     D3D12_SHADER_RESOURCE_VIEW_DESC read{};
-    read.Format = desc.Format;
+    read.Format = r.desc.Format;
     read.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     read.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     read.Texture2D.MostDetailedMip = 0;
     read.Texture2D.MipLevels = 1;
     D3D12_UNORDERED_ACCESS_VIEW_DESC write{};
-    write.Format = desc.Format;
+    write.Format = r.desc.Format;
     write.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     write.Texture2D = {0, 0};
-    const auto location = [](ID3D12Resource* texture) {
-        D3D12_TEXTURE_COPY_LOCATION at{};
-        at.pResource = texture;
-        at.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        at.SubresourceIndex = 0;
-        return at;
-    };
-    D3D12_TEXTURE_BARRIER output_around[2]{};
-    D3D12_TEXTURE_BARRIER copy_around[2]{};
-    vicious_gpu_barriers_around(output, FIRST.data(), LAYOUT_UNORDERED_ACCESS, ACCESS_COPY_SOURCE, output_around);
-    vicious_gpu_barriers_around(copy.Get(), FIRST.data(), LAYOUT_COMMON, ACCESS_COPY_DEST, copy_around);
-    zones_own(list, l, by_cas ? "layer: CAS sharpening of DLSS's picture" : "layer: NIS sharpening of DLSS's picture");
+    zones_own(list, l, r.by_cas ? "layer: CAS sharpening of DLSS's picture" : "layer: NIS sharpening of DLSS's picture");
 #ifdef VICIOUS_DIAGNOSTICS
     {
-        std::string_view what = "NIS sharpening (ours): DLSS's output copied, sharpened back into it";
+        std::string_view what = taken ? "sharpening (ours): DLSS wrote our texture, sharpened into its output"
+                                      : "sharpening (ours): DLSS's output copied, sharpened back into it";
         vicious_gpu_hostlist_note_made(list, note_text, &what, 0, 0);
     }
 #endif
     // (an open list; slots of our heap; the output, live, and our texture,
     // which the list keeps; our heap, root signature and pipeline, live as
     // long as the process; constants of the root signature's count)
-    device->CreateShaderResourceView(copy.Get(), &read, cpu(0));
-    constexpr std::string_view BY_COPY = "as NIS's view of its copy of the upscaled picture";
-    vicious_gpu_shows_wrote(cpu(0).ptr, copy.Get(), reinterpret_cast<const uint8_t*>(BY_COPY.data()), BY_COPY.size());
-    device->CreateUnorderedAccessView(output, nullptr, &write, cpu(1));
-    constexpr std::string_view BY_OUTPUT = "as NIS's view of the upscaled picture";
+    r.device->CreateShaderResourceView(r.texture, &read, cpu(0));
+    constexpr std::string_view BY_COPY = "as the sharpening's view of the upscaled picture it reads";
+    vicious_gpu_shows_wrote(cpu(0).ptr, r.texture, reinterpret_cast<const uint8_t*>(BY_COPY.data()), BY_COPY.size());
+    r.device->CreateUnorderedAccessView(output, nullptr, &write, cpu(1));
+    constexpr std::string_view BY_OUTPUT = "as the sharpening's view of the upscaled picture";
     vicious_gpu_shows_wrote(cpu(1).ptr, output, reinterpret_cast<const uint8_t*>(BY_OUTPUT.data()), BY_OUTPUT.size());
-    const D3D12_TEXTURE_BARRIER there[2] = {output_around[0], copy_around[0]};
-    const D3D12_TEXTURE_BARRIER back[2] = {output_around[1], copy_around[1]};
-    vicious_gpu_barriers_record_textures(l, there, 2);
-    const D3D12_TEXTURE_COPY_LOCATION to = location(copy.Get()), from = location(output);
-    l->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-    vicious_gpu_barriers_record_textures(l, back, 2);
+    if (taken) {
+        written_around(l, r.texture, false);
+    } else {
+        const auto location = [](ID3D12Resource* texture) {
+            D3D12_TEXTURE_COPY_LOCATION at{};
+            at.pResource = texture;
+            at.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            at.SubresourceIndex = 0;
+            return at;
+        };
+        D3D12_TEXTURE_BARRIER output_around[2]{};
+        D3D12_TEXTURE_BARRIER copy_around[2]{};
+        vicious_gpu_barriers_around(output, FIRST.data(), LAYOUT_UNORDERED_ACCESS, ACCESS_COPY_SOURCE, output_around);
+        vicious_gpu_barriers_around(r.texture, FIRST.data(), LAYOUT_COMMON, ACCESS_COPY_DEST, copy_around);
+        const D3D12_TEXTURE_BARRIER there[2] = {output_around[0], copy_around[0]};
+        const D3D12_TEXTURE_BARRIER back[2] = {output_around[1], copy_around[1]};
+        vicious_gpu_barriers_record_textures(l, there, 2);
+        const D3D12_TEXTURE_COPY_LOCATION to = location(r.texture), from = location(output);
+        l->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        vicious_gpu_barriers_record_textures(l, back, 2);
+    }
     ID3D12DescriptorHeap* heaps[] = {p->views.Get()};
     l->SetDescriptorHeaps(1, heaps);
     l->SetComputeRootSignature(p->root.Get());
-    l->SetPipelineState(pipeline);
+    l->SetPipelineState(r.pipeline);
     l->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{p->gpu + uint64_t(slot) * p->step});
-    if (by_cas) {
-        const CasConstants c = cas_constants(s, width, height);
+    if (r.by_cas) {
+        const CasConstants c = cas_constants(r.strength, width, height);
         l->SetComputeRoot32BitConstants(0, sizeof c / 4, &c, 0);
         l->Dispatch((width + CAS_BLOCK - 1) / CAS_BLOCK, (height + CAS_BLOCK - 1) / CAS_BLOCK, 1);
     } else {
-        l->SetComputeRoot32BitConstants(0, CONSTANTS, &constants, 0);
+        const Config c = config(r.strength, width, height, r.hdr);
+        l->SetComputeRoot32BitConstants(0, CONSTANTS, &c, 0);
         l->Dispatch((width + BLOCK - 1) / BLOCK, (height + BLOCK - 1) / BLOCK, 1);
     }
-    vicious_gpu_list_keep(list, copy.Get());
     PASSES.fetch_add(1, std::memory_order_relaxed);
     return 1;
 }

@@ -18,9 +18,16 @@
 //   sum). Fused on the card (FMA) they differ where a rounded product is subtracted, which shows as dark
 //   patches on skin and cloth.
 //
+// Then changed for the picture: the four road layers read their maps (surface, colour, normal, detail) in a branch
+// each, where neighbouring pixels may go different ways and the card then picks the mip from coordinates one of
+// them never made (single dark pixels flashing on asphalt under headlights). The steps of the coordinates are
+// taken above the branches, for all four reads of each layer and for the four detail reads of the layer laid over
+// them (SampleGrad).
+//
 // Every name is a number of the decompile. VICIOUS_SHADER_REPLACE_OFF=d4f7cbbbf181e452 runs the translation
 // instead.
 
+#include "upper_product.hlsli"
 ByteAddressBuffer table_lists : register(t252, space1);
 ByteAddressBuffer view_shifts : register(t253, space1);
 cbuffer UserData : register(b0, space0)
@@ -297,6 +304,8 @@ void frag_main()
     bool _631 = _628 == 0.0f;
     float _632 = _630;
     float _634 = mad(-0.001953125f, _629, 1.0f);
+    // Its steps from pixel to pixel, for the detail reads of the layer over the ground below.
+    const float2 land_dx = ddx_fine(float2(_632, _634)), land_dy = ddy_fine(float2(_632, _634));
     bool _637 = _602 == 2.0f;
     bool _639 = _602 == 1.0f;
     bool _644 = _605 == 2.0f;
@@ -2545,7 +2554,7 @@ void frag_main()
                 precise float _5495 = _5489 * _5470;
                 bool _5497 = _5470 == 0.0f;
                 precise float _5500 = _5494 * _5470;
-                float4 _5516 = heap_Texture2DArray_float4(min(min(((_5333 << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(min(75u, 2047u)), float3(((_5489 == 0.0f) || _5497) ? 0.0f : _5495, ((_5494 == 0.0f) || _5497) ? 0.0f : _5500, round(asfloat(heap_ByteAddressBuffer(_5118).Load<uint>((min(((_5138 < _5114) ? _5137 : _5138), 2147483584u) >> 2u) * 4 + 0)))));
+                float4 _5516 = heap_Texture2DArray_float4(min(min(((_5333 << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(min(75u, 2047u)), float3(((_5489 == 0.0f) || _5497) ? 0.0f : _5495, ((_5494 == 0.0f) || _5497) ? 0.0f : _5500, round(asfloat(heap_ByteAddressBuffer(_5118).Load<uint>((min(((_5138 < _5114) ? _5137 : _5138), 2147483584u) >> 2u) * 4 + 0)))), land_dx * float2(asfloat(_5474 ? asuint(_5448.x) : 1115684864u) * _5322, asfloat(_5474 ? asuint(_5448.y) : 1115684864u) * _5323) * _5470, land_dy * float2(asfloat(_5474 ? asuint(_5448.x) : 1115684864u) * _5322, asfloat(_5474 ? asuint(_5448.y) : 1115684864u) * _5323) * _5470);
                 float _5521 = mad(_5516.y, 2.0f, -1.0f);
                 float _5522 = mad(_5516.x, 2.0f, -1.0f);
                 precise float _5523 = _5375 * _5521;
@@ -2659,7 +2668,7 @@ void frag_main()
                 precise float _5794 = _5788 * _5769;
                 bool _5796 = _5769 == 0.0f;
                 precise float _5799 = _5793 * _5769;
-                float4 _5812 = heap_Texture2DArray_float4(min(min(((_5333 << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(min(75u, 2047u)), float3(((_5788 == 0.0f) || _5796) ? 0.0f : _5794, ((_5793 == 0.0f) || _5796) ? 0.0f : _5799, round(asfloat(heap_ByteAddressBuffer(_5118).Load<uint>((min(((_5242 < _5114) ? _5241 : _5242), 2147483584u) >> 2u) * 4 + 0)))));
+                float4 _5812 = heap_Texture2DArray_float4(min(min(((_5333 << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(min(75u, 2047u)), float3(((_5788 == 0.0f) || _5796) ? 0.0f : _5794, ((_5793 == 0.0f) || _5796) ? 0.0f : _5799, round(asfloat(heap_ByteAddressBuffer(_5118).Load<uint>((min(((_5242 < _5114) ? _5241 : _5242), 2147483584u) >> 2u) * 4 + 0)))), land_dx * float2(asfloat(_5773 ? asuint(_5740.x) : 1115684864u) * _5631, asfloat(_5773 ? asuint(_5740.y) : 1115684864u) * _5632) * _5769, land_dy * float2(asfloat(_5773 ? asuint(_5740.x) : 1115684864u) * _5631, asfloat(_5773 ? asuint(_5740.y) : 1115684864u) * _5632) * _5769);
                 float _5817 = mad(_5812.y, 2.0f, -1.0f);
                 float _5818 = mad(_5812.x, 2.0f, -1.0f);
                 precise float _5819 = _5672 * _5817;
@@ -2778,7 +2787,7 @@ void frag_main()
                 precise float _6095 = _6089 * _6070;
                 bool _6097 = _6070 == 0.0f;
                 precise float _6100 = _6094 * _6070;
-                float4 _6113 = heap_Texture2DArray_float4(min(min(((_5333 << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(min(75u, 2047u)), float3(((_6089 == 0.0f) || _6097) ? 0.0f : _6095, ((_6094 == 0.0f) || _6097) ? 0.0f : _6100, round(asfloat(heap_ByteAddressBuffer(_5118).Load<uint>((min(((_5208 < _5114) ? _5207 : _5208), 2147483584u) >> 2u) * 4 + 0)))));
+                float4 _6113 = heap_Texture2DArray_float4(min(min(((_5333 << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(min(75u, 2047u)), float3(((_6089 == 0.0f) || _6097) ? 0.0f : _6095, ((_6094 == 0.0f) || _6097) ? 0.0f : _6100, round(asfloat(heap_ByteAddressBuffer(_5118).Load<uint>((min(((_5208 < _5114) ? _5207 : _5208), 2147483584u) >> 2u) * 4 + 0)))), land_dx * float2(asfloat(_6074 ? asuint(_6041.x) : 1115684864u) * _5931, asfloat(_6074 ? asuint(_6041.y) : 1115684864u) * _5932) * _6070, land_dy * float2(asfloat(_6074 ? asuint(_6041.x) : 1115684864u) * _5931, asfloat(_6074 ? asuint(_6041.y) : 1115684864u) * _5932) * _6070);
                 float _6118 = mad(_6113.y, 2.0f, -1.0f);
                 float _6119 = mad(_6113.x, 2.0f, -1.0f);
                 precise float _6120 = _5975 * _6118;
@@ -2897,7 +2906,7 @@ void frag_main()
                 precise float _6396 = _6390 * _6371;
                 bool _6398 = _6371 == 0.0f;
                 precise float _6401 = _6395 * _6371;
-                float4 _6414 = heap_Texture2DArray_float4(min(min(((_5333 << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(min(75u, 2047u)), float3(((_6390 == 0.0f) || _6398) ? 0.0f : _6396, ((_6395 == 0.0f) || _6398) ? 0.0f : _6401, round(asfloat(heap_ByteAddressBuffer(_5118).Load<uint>((min(((_5167 < _5114) ? _5166 : _5167), 2147483584u) >> 2u) * 4 + 0)))));
+                float4 _6414 = heap_Texture2DArray_float4(min(min(((_5333 << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(min(75u, 2047u)), float3(((_6390 == 0.0f) || _6398) ? 0.0f : _6396, ((_6395 == 0.0f) || _6398) ? 0.0f : _6401, round(asfloat(heap_ByteAddressBuffer(_5118).Load<uint>((min(((_5167 < _5114) ? _5166 : _5167), 2147483584u) >> 2u) * 4 + 0)))), land_dx * float2(asfloat(_6375 ? asuint(_6349.x) : 1115684864u) * _6232, asfloat(_6375 ? asuint(_6349.y) : 1115684864u) * _6233) * _6371, land_dy * float2(asfloat(_6375 ? asuint(_6349.x) : 1115684864u) * _6232, asfloat(_6375 ? asuint(_6349.y) : 1115684864u) * _6233) * _6371);
                 float _6419 = mad(_6414.y, 2.0f, -1.0f);
                 float _6420 = mad(_6414.x, 2.0f, -1.0f);
                 precise float _6421 = _6276 * _6419;
@@ -3065,7 +3074,7 @@ void frag_main()
         bool _6808 = IsHelperLane();
         uint _6809 = WaveReadFirstLane(_6807, _6808);
         uint _6810 = _6798 ? _6807 : _6809;
-        uint _6826 = _6679 - (uint((uint64_t(_6679) * uint64_t(_6810 + uint((uint64_t(_6810) * uint64_t((-_6799) * _6810)) >> 32ull))) >> 32ull) * _6799);
+        uint _6826 = _6679 - (quotient(_6679, _6799) * _6799);
         bool _6829 = _874 || _821;
         uint _6831 = ((_6799 <= _6826) && _6829) ? (_6826 - _6799) : _6826;
         uint _6833 = (_6715 << 24u) >> 24u;
@@ -3122,7 +3131,7 @@ void frag_main()
             bool _6948 = IsHelperLane();
             uint _6949 = WaveReadFirstLane(_6947, _6948);
             uint _6950 = _6939 ? _6947 : _6949;
-            uint _6964 = _6936 - (uint((uint64_t(_6936) * uint64_t(_6950 + uint((uint64_t(_6950) * uint64_t((-_6940) * _6950)) >> 32ull))) >> 32ull) * _6940);
+            uint _6964 = _6936 - (quotient(_6936, _6940) * _6940);
             bool _6967 = _6933 && _6829;
             uint _6969 = ((_6940 <= _6964) && _6967) ? (_6964 - _6940) : _6964;
             precise float _6974 = 0.0037037036381661891937255859375f * _6758;
@@ -3151,7 +3160,7 @@ void frag_main()
             precise float _7071 = gl_FragCoord.y * _7029;
             uint _7076 = 1u + (((1048320u & (uint(float(int(uint(int(mad(_6916, (_6776 >= 1.0f) ? 0.999999940395355224609375f : _6776, float(int(spvBitfieldUExtract(_6715, _6869, min((12u & 31u), (32u - _6869))) >> _6909)))))))) << 8u)) | (uint(float(int(uint(int(mad(_6916, mad(0.015625f, _628, _6781), float(int((_6715 >> 20u) >> _6909)))))))) << 20u)) | (255u & _6930));
             precise float _7077 = gl_FragCoord.x * _7068;
-            heap_RWTexture2D_float4(min(min(((asuint(_791.x) << 5u) >> 5u), 606782u), 999999u))[uint2(uint(((gl_FragCoord.x == 0.0f) || (_7068 == 0.0f)) ? 0.0f : _7077), uint(((gl_FragCoord.y == 0.0f) || (_7029 == 0.0f)) ? 0.0f : _7071))] = ((((_7076 & 2147483647u) == 2143289344u) || (_7076 == 2147483647u)) ? 0.0f : asfloat(_7076)).xxxx;
+            heap_RWTexture2D_float4(min(min(((asuint(_791.x) << 5u) >> 5u), 606782u), 999999u))[uint2(uint(((gl_FragCoord.x == 0.0f) || (_7068 == 0.0f)) ? 0.0f : _7077), uint(((gl_FragCoord.y == 0.0f) || (_7029 == 0.0f)) ? 0.0f : _7071))] = asfloat(_7076).xxxx;
         }
     }
     precise float _7099 = (-0.800000011920928955078125f) + _828;
@@ -3487,6 +3496,9 @@ void frag_main()
         _7937 = _558;
         _7938 = _560;
     }
+    // The steps of both coordinate pairs from pixel to pixel, for the four layers' reads below.
+    const float4 road_uv = asfloat(uint4(_7935, _7936, _7937, _7938));
+    const float4 road_dx = ddx_fine(road_uv), road_dy = ddy_fine(road_uv);
     uint _7946;
     uint _7947;
     if (_606 <= 1.0f)
@@ -3650,7 +3662,7 @@ void frag_main()
         float _8257 = asfloat(heap_ByteAddressBuffer(_473).Load<uint>((min((_472 + 352u), 2147483584u) >> 2u) * 4 + 0));
         float _8258 = asfloat(_7104 ? _7935 : _7937);
         float _8259 = asfloat(_7104 ? _7936 : _7938);
-        float4 _8261 = heap_Texture2D_float4(_7116).Sample(heap_sampler(_7119), float2(_8258, _8259));
+        float4 _8261 = heap_Texture2D_float4(_7116).SampleGrad(heap_sampler(_7119), float2(_8258, _8259), _7104 ? road_dx.xy : road_dx.zw, _7104 ? road_dy.xy : road_dy.zw);
         float _8263 = _8261.y;
         float _8265 = _8261.z;
         float _8267 = _8261.w;
@@ -3694,7 +3706,7 @@ void frag_main()
         float _8409 = _8408.x;
         float _8410 = _8408.y;
         uint _8416 = min(75u, 2047u);
-        float4 _8420 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_305 < _174) ? _272 : _305), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(_8416), float2(_8258, _8259));
+        float4 _8420 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_305 < _174) ? _272 : _305), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_8416), float2(_8258, _8259), _7104 ? road_dx.xy : road_dx.zw, _7104 ? road_dy.xy : road_dy.zw);
         float _8422 = _8420.x;
         float _8424 = _8420.y;
         float _8426 = _8420.z;
@@ -3844,7 +3856,7 @@ void frag_main()
             precise float _8700 = _8696 * _8699;
             bool _8702 = _8699 == 0.0f;
             precise float _8705 = _8691 * _8699;
-            float4 _8715 = heap_Texture2DArray_float4(min(min((_364 >> 5u), 606782u), 999999u)).Sample(heap_sampler(_8416), float3(((_8696 == 0.0f) || _8702) ? 0.0f : _8700, ((_8691 == 0.0f) || _8702) ? 0.0f : _8705, round(_8078.x)));
+            float4 _8715 = heap_Texture2DArray_float4(min(min((_364 >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_8416), float3(((_8696 == 0.0f) || _8702) ? 0.0f : _8700, ((_8691 == 0.0f) || _8702) ? 0.0f : _8705, round(_8078.x)), (_7104 ? road_dx.xy : road_dx.zw) * float2(_8102, _8103) * _8699, (_7104 ? road_dy.xy : road_dy.zw) * float2(_8102, _8103) * _8699);
             uint _8727 = asuint(asfloat(table_lists.Load<uint>((min(((_458 >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
             bool _8729 = (_8727 >> 31u) != 0u;
             uint _8732 = _8729 ? (_8727 << 4u) : 0u;
@@ -3898,7 +3910,7 @@ void frag_main()
         precise float _8837 = (-0.0f) - _8836;
         float _8838 = mad(_8837, _8836, mad(_8834, _8833, 1.0f));
         uint _8839 = asuint(_8838);
-        float4 _8854 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_346 < _174) ? _314 : _346), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(_8416), float2(_8258, _8259));
+        float4 _8854 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_346 < _174) ? _314 : _346), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_8416), float2(_8258, _8259), _7104 ? road_dx.xy : road_dx.zw, _7104 ? road_dy.xy : road_dy.zw);
         precise float _8858 = (-1.0f) + sqrt((((953267991u | _8839) & 2147483647u) == 0u) ? asfloat(953267991u & _8839) : max(9.9999997473787516355514526367188e-05f, _8838));
         float _8859 = mad(_8858, _8221, 1.0f);
         float _8860 = mad(_8854.y, 2.0f, -1.0f);
@@ -4036,7 +4048,7 @@ void frag_main()
         float _9094 = _9093.y;
         float _9095 = asfloat(_7105 ? _7935 : _7937);
         float _9096 = asfloat(_7105 ? _7936 : _7938);
-        float4 _9098 = heap_Texture2D_float4(_7130).Sample(heap_sampler(_7119), float2(_9095, _9096));
+        float4 _9098 = heap_Texture2D_float4(_7130).SampleGrad(heap_sampler(_7119), float2(_9095, _9096), _7105 ? road_dx.xy : road_dx.zw, _7105 ? road_dy.xy : road_dy.zw);
         float _9100 = _9098.y;
         float _9102 = _9098.z;
         float _9104 = _9098.w;
@@ -4084,7 +4096,7 @@ void frag_main()
         float _9266 = _9265.x;
         float _9267 = _9265.y;
         uint _9273 = min(75u, 2047u);
-        float4 _9277 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_241 < _174) ? _228 : _241), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(_9273), float2(_9095, _9096));
+        float4 _9277 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_241 < _174) ? _228 : _241), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_9273), float2(_9095, _9096), _7105 ? road_dx.xy : road_dx.zw, _7105 ? road_dy.xy : road_dy.zw);
         float _9279 = _9277.x;
         float _9281 = _9277.y;
         float _9283 = _9277.z;
@@ -4238,7 +4250,7 @@ void frag_main()
             precise float _9581 = _9577 * _9580;
             bool _9583 = _9580 == 0.0f;
             precise float _9586 = _9572 * _9580;
-            float4 _9596 = heap_Texture2DArray_float4(min(min((_364 >> 5u), 606782u), 999999u)).Sample(heap_sampler(_9273), float3(((_9577 == 0.0f) || _9583) ? 0.0f : _9581, ((_9572 == 0.0f) || _9583) ? 0.0f : _9586, round(_8078.y)));
+            float4 _9596 = heap_Texture2DArray_float4(min(min((_364 >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_9273), float3(((_9577 == 0.0f) || _9583) ? 0.0f : _9581, ((_9572 == 0.0f) || _9583) ? 0.0f : _9586, round(_8078.y)), (_7105 ? road_dx.xy : road_dx.zw) * float2(_8123, _8124) * _9580, (_7105 ? road_dy.xy : road_dy.zw) * float2(_8123, _8124) * _9580);
             uint _9612 = min((_9558 + 32u), 2147483584u) >> 2u;
             float2 _9619 = asfloat(heap_ByteAddressBuffer(_9559).Load2(_9612 * 4 + 0));
             precise float _9622 = (-0.5f) + _9596.z;
@@ -4288,7 +4300,7 @@ void frag_main()
         precise float _9700 = (-0.0f) - _9699;
         float _9701 = mad(_9700, _9699, mad(_9697, _9696, 1.0f));
         uint _9702 = asuint(_9701);
-        float4 _9717 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_186 < _174) ? _110 : _186), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(_9273), float2(_9095, _9096));
+        float4 _9717 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_186 < _174) ? _110 : _186), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_9273), float2(_9095, _9096), _7105 ? road_dx.xy : road_dx.zw, _7105 ? road_dy.xy : road_dy.zw);
         precise float _9721 = (-1.0f) + sqrt((((953267991u | _9702) & 2147483647u) == 0u) ? asfloat(953267991u & _9702) : max(9.9999997473787516355514526367188e-05f, _9701));
         float _9722 = mad(_9717.y, 2.0f, -1.0f);
         float _9723 = mad(_9717.x, 2.0f, -1.0f);
@@ -4406,7 +4418,7 @@ void frag_main()
         float _9935 = _9934.z;
         float _9936 = asfloat(_7106 ? _7935 : _7937);
         float _9937 = asfloat(_7106 ? _7936 : _7938);
-        float4 _9939 = heap_Texture2D_float4(_7141).Sample(heap_sampler(_7119), float2(_9936, _9937));
+        float4 _9939 = heap_Texture2D_float4(_7141).SampleGrad(heap_sampler(_7119), float2(_9936, _9937), _7106 ? road_dx.xy : road_dx.zw, _7106 ? road_dy.xy : road_dy.zw);
         float _9941 = _9939.y;
         float _9943 = _9939.z;
         float _9945 = _9939.w;
@@ -4454,7 +4466,7 @@ void frag_main()
         float _10107 = _10106.x;
         float _10108 = _10106.y;
         uint _10114 = min(75u, 2047u);
-        float4 _10118 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_337 < _174) ? _294 : _337), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(_10114), float2(_9936, _9937));
+        float4 _10118 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_337 < _174) ? _294 : _337), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_10114), float2(_9936, _9937), _7106 ? road_dx.xy : road_dx.zw, _7106 ? road_dy.xy : road_dy.zw);
         float _10120 = _10118.x;
         float _10122 = _10118.y;
         float _10124 = _10118.z;
@@ -4610,7 +4622,7 @@ void frag_main()
             precise float _10429 = _10425 * _10428;
             bool _10431 = _10428 == 0.0f;
             precise float _10434 = _10420 * _10428;
-            float4 _10444 = heap_Texture2DArray_float4(min(min((_364 >> 5u), 606782u), 999999u)).Sample(heap_sampler(_10114), float3(((_10425 == 0.0f) || _10431) ? 0.0f : _10429, ((_10420 == 0.0f) || _10431) ? 0.0f : _10434, round(_8078.z)));
+            float4 _10444 = heap_Texture2DArray_float4(min(min((_364 >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_10114), float3(((_10425 == 0.0f) || _10431) ? 0.0f : _10429, ((_10420 == 0.0f) || _10431) ? 0.0f : _10434, round(_8078.z)), (_7106 ? road_dx.xy : road_dx.zw) * float2(_8144, _8145) * _10428, (_7106 ? road_dy.xy : road_dy.zw) * float2(_8144, _8145) * _10428);
             uint _10451 = min((_10399 + 64u), 2147483584u) >> 2u;
             float4 _10458 = asfloat(uint4(heap_ByteAddressBuffer(_10400).Load<uint>(_10451 * 4 + 0), _4002, _4002, heap_ByteAddressBuffer(_10400).Load<uint>((_10451 + 3u) * 4 + 0)));
             precise float _10461 = (-0.5f) + _10444.z;
@@ -4660,7 +4672,7 @@ void frag_main()
         precise float _10539 = (-0.0f) - _10538;
         float _10540 = mad(_10539, _10538, mad(_10536, _10535, 1.0f));
         uint _10541 = asuint(_10540);
-        float4 _10556 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_219 < _174) ? _206 : _219), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(_10114), float2(_9936, _9937));
+        float4 _10556 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_219 < _174) ? _206 : _219), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_10114), float2(_9936, _9937), _7106 ? road_dx.xy : road_dx.zw, _7106 ? road_dy.xy : road_dy.zw);
         precise float _10560 = (-1.0f) + sqrt((((953267991u | _10541) & 2147483647u) == 0u) ? asfloat(953267991u & _10541) : max(9.9999997473787516355514526367188e-05f, _10540));
         float _10561 = mad(_10556.y, 2.0f, -1.0f);
         float _10562 = mad(_10556.x, 2.0f, -1.0f);
@@ -4781,7 +4793,7 @@ void frag_main()
         float _10784 = _10783.w;
         float _10785 = asfloat(_7107 ? _7935 : _7937);
         float _10786 = asfloat(_7107 ? _7936 : _7938);
-        float4 _10788 = heap_Texture2D_float4(_7155).Sample(heap_sampler(_7119), float2(_10785, _10786));
+        float4 _10788 = heap_Texture2D_float4(_7155).SampleGrad(heap_sampler(_7119), float2(_10785, _10786), _7107 ? road_dx.xy : road_dx.zw, _7107 ? road_dy.xy : road_dy.zw);
         float _10790 = _10788.y;
         float _10792 = _10788.z;
         float _10794 = _10788.w;
@@ -4826,7 +4838,7 @@ void frag_main()
         bool _10948 = _8031 == 0.0f;
         float _10950 = (_10936 || _10948) ? 0.0f : _10947;
         uint _10956 = min(75u, 2047u);
-        float4 _10960 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_263 < _174) ? _250 : _263), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(_10956), float2(_10785, _10786));
+        float4 _10960 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_263 < _174) ? _250 : _263), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_10956), float2(_10785, _10786), _7107 ? road_dx.xy : road_dx.zw, _7107 ? road_dy.xy : road_dy.zw);
         float _10962 = _10960.x;
         float _10964 = _10960.y;
         float _10966 = _10960.z;
@@ -4985,7 +4997,7 @@ void frag_main()
             precise float _11290 = _11182 * _11289;
             bool _11292 = _11289 == 0.0f;
             precise float _11295 = _11187 * _11289;
-            float4 _11305 = heap_Texture2DArray_float4(min(min((_364 >> 5u), 606782u), 999999u)).Sample(heap_sampler(_10956), float3(((_11182 == 0.0f) || _11292) ? 0.0f : _11290, ((_11187 == 0.0f) || _11292) ? 0.0f : _11295, round(_8078.w)));
+            float4 _11305 = heap_Texture2DArray_float4(min(min((_364 >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_10956), float3(((_11182 == 0.0f) || _11292) ? 0.0f : _11290, ((_11187 == 0.0f) || _11292) ? 0.0f : _11295, round(_8078.w)), (_7107 ? road_dx.xy : road_dx.zw) * float2(_8165, _8166) * _11289, (_7107 ? road_dy.xy : road_dy.zw) * float2(_8165, _8166) * _11289);
             precise float _11310 = (-0.5f) + _11305.z;
             float _11311 = mad(_11305.x, 2.0f, -1.0f);
             float _11312 = mad(_11305.y, 2.0f, -1.0f);
@@ -5030,7 +5042,7 @@ void frag_main()
         precise float _11376 = (-0.0f) - _11375;
         float _11377 = mad(_11376, _11375, mad(_11373, _11372, 1.0f));
         uint _11378 = asuint(_11377);
-        float4 _11393 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_328 < _174) ? _283 : _328), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).Sample(heap_sampler(_10956), float2(_10785, _10786));
+        float4 _11393 = heap_Texture2D_float4(min(min(((asuint(asfloat(heap_ByteAddressBuffer(_156).Load<uint>((min(((_328 < _174) ? _283 : _328), 2147483584u) >> 2u) * 4 + 0))) << 5u) >> 5u), 606782u), 999999u)).SampleGrad(heap_sampler(_10956), float2(_10785, _10786), _7107 ? road_dx.xy : road_dx.zw, _7107 ? road_dy.xy : road_dy.zw);
         precise float _11397 = (-1.0f) + sqrt((((953267991u | _11378) & 2147483647u) == 0u) ? asfloat(953267991u & _11378) : max(9.9999997473787516355514526367188e-05f, _11377));
         float _11398 = mad(_11397, _8239, 1.0f);
         float _11399 = mad(_11393.y, 2.0f, -1.0f);

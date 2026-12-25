@@ -6,37 +6,35 @@
 // one buffer in the card's memory, which shaders bind and which is the
 // layer's only copy of it (shadow: the fed heap). Its whole range goes up once
 // when it is made (heapfeed_fill). After that the title-side hooks call
-// heapfeed_written with each range the title announces: the bytes are taken
-// from title memory into upload memory at once, on the caller's thread, and a
-// copy of them into the card buffer is queued. Ahead of every host submission
-// the copies queued so far go to the copy queue (the host's copy_send), and
-// the submission's queue waits for them. Nothing comes back from the card and
-// nothing is compared: the card's own writes live in the card buffer alone,
-// and the ranges the card alone writes (the title's frame heaps 4 and 5,
-// heapfeed_cards_own) are never a copy's destination.
+// heapfeed_written with each range the title announces, and its bytes are
+// written at once, on the caller's thread or the team's (heapfeed_written_many),
+// to where the card reads them:
+//
+// - In a GPU upload heap (VICIOUS_REBAR_HEAP, on unless 0; where the device has
+//   them: Resizable BAR): the card buffer is card memory the CPU writes
+//   straight into, mapped for the run. No copy queue, no submission waiting.
+// - Without: into an upload buffer of the heap's size that lies beside the card
+//   buffer, byte for byte in the same places, and the range is noted. Ahead of
+//   every host submission the ranges noted since the last one, joined where
+//   they meet, go up on the copy queue in one copy each, in lists the team
+//   makes (heapfeed_send, Host::fresh_up); the submission's queue runs behind
+//   them. (One drive: every range's bytes in a piece of upload memory of its own
+//   and a copy of its own on the drawing queue took the submitting thread 9 to 12 ms a frame.)
+// - Where the card has no memory of its own the heap is in place and nothing
+//   is fed (nativeplace_fed, heapfeed_placed).
+//
+// Either way a later write of the same bytes holds later bytes (the block
+// locks), and a range is only written again once the card is done with what it
+// held, as the title sees to for its own memory. Nothing comes back from the
+// card and nothing is compared: the card's own writes live in the card buffer
+// alone, and the ranges the card alone writes (the title's frame heaps 4 and
+// 5, heapfeed_cards_own) are never written by the CPU.
 //
 // The feed knows nothing of the title's structures: the hooks turn the
 // title's calls into byte ranges.
 //
-// In a GPU upload heap (VICIOUS_REBAR_HEAP, Hydrogen phase 8.1b.4b; on unless
-// 0, where the device has them: Resizable BAR): the card buffer is card
-// memory the CPU writes straight into, mapped for the run. Each region keeps
-// its rule: the card's own ranges are never written by the CPU (as above);
-// every range the title announces, the transient pool and the views' instance
-// lists each frame as the material constants and the record pool now and
-// then, is written from title memory into the card buffer at the
-// announcement, on the caller's thread under the feed's lock (so a later
-// write of the same bytes holds later bytes): no upload memory, no copy
-// queue, no submission waiting behind copies. The card reads the heap at its
-// own memory's speed. Without GPU upload heaps the heap is in place as before
-// (or fed through the copy queue with VICIOUS_NATIVE_PLACE=off).
-//
-// The feed's lock protects what the feed holds; upload memory is made with no
-// lock held, since every submission takes the lock, and the range it was made
-// for is worked out again under the lock before it is cut (Feed).
-//
 // Diagnostics builds, VICIOUS_HEAP_CHECK=1: the feed keeps a model in the PC's
-// memory of every byte it queued, the first fill's included, and at each flip
+// memory of every byte it wrote, the first fill's included, and at each flip
 // (heapfeed_flipped) compares title memory with it over the heap's range but
 // the transient pool (heapfeed_transient_pool), whose pages of contexts still
 // recording differ rightly. A difference is a CPU write no announcement
@@ -61,8 +59,11 @@
 // it carried the bytes the list was sent beside, or never within FOLLOW_FLIPS
 // flips.
 #include "gpu/mirror/shadow.h"
+#include "gpu/share.h"
 
 #include <map>
+#include <mutex>
+#include <shared_mutex>
 
 namespace vicious::gpu::mirror {
 
@@ -124,16 +125,6 @@ std::atomic<bool> not_fed_{false};
 struct Region {
     std::string_view name;
     size_t from = 0, to = 0;
-};
-
-// A copy queued: len bytes from offset of upload buffer buffer (cut from arena
-// arena, -1 a buffer of its own), to offset at of the card buffer.
-struct Queued {
-    Com<ID3D12Resource> buffer;
-    uint64_t offset = 0;
-    int64_t arena = -1;
-    uint64_t at = 0;
-    uint64_t len = 0;
 };
 
 // The card buffer and what it is of.
@@ -291,7 +282,7 @@ std::vector<std::pair<OutcomeKey, std::array<uint64_t, OUTCOMES>>> settled_;
 std::atomic<uint64_t> unfollowed_{0};
 
 // The differing ranges being followed, under the feed's lock: a range is added
-// at its list's submission (compare), every announcement queued marks the
+// at its list's submission (compare), every announcement written marks the
 // runs whose first byte it covers (Follow::stated), and at each flip the
 // ranges whose runs are all stated, or whose FOLLOW_FLIPS flips have passed,
 // are settled (Follow::flipped).
@@ -347,7 +338,7 @@ struct Follow {
         return id;
     }
 
-    // An announcement event of [from, to) was queued, its bytes now in model
+    // An announcement event of [from, to) was written, its bytes now in model
     // (the heap's from start): each followed run whose first byte it covers and
     // that nothing stated yet is stated by it.
     void stated(size_t from, size_t to, Event event, const std::vector<uint8_t>& model, size_t start) {
@@ -406,40 +397,41 @@ struct Follow {
 };
 #endif
 
-// What the feed holds, under one lock: an announcement takes its bytes and
-// queues its copy under it, so the copies are queued in the order the bytes
-// were taken, whatever threads announce.
-//
-// The lock protects what the feed holds; the host's calls that make memory
-// (upload memory, staging) are made with no lock held, since every submission
-// takes this lock (heapfeed_send). Where a range needs upload memory not yet
-// made, the announcement lets the lock go, has it made, takes the lock again
-// and goes on from that range (heapfeed_written, heapfeed_fill).
+// What the feed holds. Its lock is held shared by announcements, which change
+// nothing of it (the block locks below order them), and whole by what does.
 struct Feed {
     std::optional<Heap> heap;
-    std::vector<Queued> queued;
     // The ranges the card alone writes, [from, to), sorted and apart
     // (heapfeed_cards_own).
     std::vector<std::pair<size_t, size_t>> cards_own;
-    // In a GPU upload heap: the card buffer's first byte for the CPU, where
-    // queue writes the bytes; null when fed through the copy queue.
+    // Where the CPU writes the heap's bytes, from its first on: the card
+    // buffer itself in a GPU upload heap, else the upload buffer beside it.
     uint8_t* mapped = nullptr;
 #ifdef VICIOUS_DIAGNOSTICS
     // The heap's named parts (heapfeed_regions), for the check's report.
     std::vector<Region> regions;
-    // With the check: the heap's bytes as the feed queued them, from the
+    // With the check: the heap's bytes as the feed wrote them, from the
     // heap's start.
     std::optional<std::vector<uint8_t>> model;
     // With the check: the differing ranges of lists' reads being followed to
     // the announcements that cover them.
     Follow follow;
 #endif
-
-    bool queue(size_t start, size_t from, size_t to, StagingMade& made, uint64_t want[2]);
 };
 
-std::mutex feed_lock_;
+std::shared_mutex feed_lock_;
 Feed feed_;
+
+// Each block of the heap, 2^BLOCK_SHIFT bytes, is written under its own lock,
+// so a later write of the same bytes holds later bytes while threads that
+// announce other blocks write at the same time.
+constexpr size_t BLOCK_SHIFT = 16, BLOCK_LOCKS = 64;
+struct alignas(64) BlockLock {
+    std::mutex lock;
+};
+BlockLock block_locks_[BLOCK_LOCKS];
+// Fewer bytes than these of one call are written by the caller itself.
+constexpr size_t POST_LEAST = size_t(2) << BLOCK_SHIFT;
 
 // The transient pool's title range [from, to) (heapfeed_transient_pool).
 std::atomic<uint64_t> transient_[2];
@@ -448,49 +440,52 @@ std::atomic<uint64_t> transient_[2];
 // before): asked with no lock. Set once, under the feed's lock.
 std::atomic<uint64_t> range_[2];
 
-// Whether copies are queued (asked at every submission).
-std::atomic<bool> queued_{false};
+// hostmem's pool of upload memory (memory/shared.h Pool).
+constexpr size_t UPLOAD_POOL = 9;
 
-// Since the last frame line: per Event, copies queued and their bytes; then
+// The upload buffer beside the card buffer, kept for the run; null in a GPU
+// upload heap. Set once, at the fill, before the range.
+std::atomic<ID3D12Resource*> beside_{nullptr};
+
+// The ranges written into it since the last submission took them, [from, to)
+// from the heap's start, noted once their bytes are in; whether there are any
+// (asked at every submission).
+std::mutex up_lock_;
+std::vector<std::pair<uint64_t, uint64_t>> up_;
+std::atomic<bool> up_any_{false};
+
+void up_note(uint64_t from, uint64_t to) {
+    std::lock_guard g(up_lock_);
+    if (!up_.empty() && up_.back().second == from)
+        up_.back().second = to;
+    else
+        up_.emplace_back(from, to);
+    up_any_.store(true, std::memory_order_release);
+}
+
+// Since the last frame line: per Event, ranges written and their bytes; then
 // ranges refused (in the card's own memory) and their bytes; ranges dropped
 // before the card buffer was made and their bytes; reads of title memory that
-// faulted and went through the kernel; microseconds the feed's lock was held
-// by announcements.
-constexpr size_t COUNTS = 2 * EVENTS + 6;
+// faulted and went through the kernel.
+constexpr size_t COUNTS = 2 * EVENTS + 5;
 std::atomic<uint64_t> counts_[COUNTS];
 constexpr size_t REFUSED = 2 * EVENTS;
 constexpr size_t DROPPED = 2 * EVENTS + 2;
 constexpr size_t FAULTED = 2 * EVENTS + 4;
-constexpr size_t HELD_US = 2 * EVENTS + 5;
 
-void count(size_t at, uint64_t n) { counts_[at].fetch_add(n, RELAXED); }
-
-// Upload buffers made for the feed since the start: arenas, buffers of their
-// own; and their bytes.
-std::atomic<uint64_t> made_[4];
-
-// The staging's note of an upload buffer made.
-void uploads_made(void*, int32_t arena, uint64_t bytes) {
-    size_t i = arena != 0 ? 0 : 1;
-    made_[i].fetch_add(1, RELAXED);
-    made_[2 + i].fetch_add(bytes, RELAXED);
-}
-
-// The feed's upload memory (staging.cpp), made at the first cut.
-void* staging() {
-    static const char NAME[] = "upload memory of the fed graphics heap";
-    static void* handle = vicious_gpu_staging_new(NAME, sizeof NAME - 1, uploads_made, nullptr);
-    return handle;
+// (Their line is a diagnostics build's.)
+void count([[maybe_unused]] size_t at, [[maybe_unused]] uint64_t n) {
+#ifdef VICIOUS_DIAGNOSTICS
+    counts_[at].fetch_add(n, RELAXED);
+#endif
 }
 
 // The fed heap's copy once its card buffer is made, with no lock: it is made
 // once and never let go (the feed holds it for the run), so what is made on
-// its buffer or answers with it needs no count of its own. Its handle, made
-// at the first ask, is kept for the run too.
+// its buffer or answers with it needs no count of its own.
 std::atomic<Shadow*> fed_{nullptr};
-std::atomic<const void*> fed_arc_{nullptr};
 
-// Copies len bytes of title memory at src into dst (upload memory of ours).
+// Copies len bytes of title memory at src into dst (memory of ours).
 // The source lies in the heap's range, which the runtime's views showed whole
 // when the card buffer was made and which stays reserved for the run, so it is
 // read where it is; a fault all the same goes to the kernel's read, and a
@@ -501,64 +496,7 @@ void take(size_t src, uint8_t* dst, size_t len) {
     if (!read_title(reinterpret_cast<const uint8_t*>(src), dst, len)) std::memset(dst, 0, len);
 }
 
-// Title bytes [from, to) of the heap into upload memory, and their copy
-// queued, in this one section of the feed's lock. made: upload memory made for
-// this range's want with the lock let go, taken first; what of it is not used
-// stays there for the caller to drop with the lock let go. False: the range
-// needs upload memory not yet made (want filled), and nothing was taken or
-// queued.
-bool Feed::queue(size_t start, size_t from, size_t to, StagingMade& made, uint64_t want[2]) {
-    uint64_t len = to - from;
-    // In a GPU upload heap: straight into the card buffer (write-combined:
-    // written once, never read back), nothing queued.
-    if (mapped) {
-        uint8_t* into = mapped + (from - start);
 #ifdef VICIOUS_DIAGNOSTICS
-        if (model) {
-            uint8_t* beside = model->data() + (from - start);
-            take(from, beside, len);
-            std::memcpy(into, beside, len);
-            return true;
-        }
-#endif
-        take(from, into, len);
-        return true;
-    }
-    vicious_gpu_piece piece{};
-    if (!staging_cut_from(staging(), len, made, piece, want)) return false;
-    Queued q;
-    q.buffer = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(piece.buffer));
-    q.offset = piece.offset;
-    q.arena = piece.arena;
-    q.at = from - start;
-    q.len = len;
-#ifdef VICIOUS_DIAGNOSTICS
-    // With the check: taken into the model, and from there into the upload
-    // memory (write-combined: not read back).
-    if (model) {
-        uint8_t* beside = model->data() + (from - start);
-        take(from, beside, to - from);
-        std::memcpy(piece.data, beside, to - from);
-        queued.push_back(std::move(q));
-        queued_.store(true, std::memory_order_release);
-        return true;
-    }
-#endif
-    take(from, piece.data, to - from);
-    queued.push_back(std::move(q));
-    queued_.store(true, std::memory_order_release);
-    return true;
-}
-
-// No upload memory could be made for a range of the heap: it did not go up
-// (said once).
-void no_upload_memory() {
-    static std::once_flag said;
-    std::call_once(said, [] {
-        logf(Level::Warn, TARGET, "the fed graphics heap: no upload memory; a range did not go up (said once)");
-    });
-}
-
 // [from, to) without the ranges in skip (sorted and apart), in order.
 std::vector<std::pair<size_t, size_t>> outside(size_t from, size_t to, const std::vector<std::pair<size_t, size_t>>& skip) {
     std::vector<std::pair<size_t, size_t>> out;
@@ -572,69 +510,6 @@ std::vector<std::pair<size_t, size_t>> outside(size_t from, size_t to, const std
     return out;
 }
 
-// How the copies of the sends since the last line lie in the card buffer
-// (lie): sends, their copies; of the copies, sorted by where they go in their
-// send and each held against the furthest byte those before it reach, those
-// that begin before it, at it (and of these, those whose upload piece also
-// begins where that copy's ends), within LIE_NEAR bytes behind it and those
-// bytes, within LIE_CLOSE and those bytes, and further.
-std::atomic<uint64_t> lie_[10];
-constexpr uint64_t LIE_NEAR = 64;
-constexpr uint64_t LIE_CLOSE = 4096;
-
-// Counts how the copies of one send lie in the card buffer (lie_), for what
-// fewer and larger copies could be: copies that touch are one copy if their
-// upload pieces touch as well; copies with a gap between are one only by a
-// copy that writes the gap too.
-void lie(const std::vector<Queued>& queued) {
-    std::vector<const Queued*> order;
-    order.reserve(queued.size());
-    for (const Queued& q : queued) order.push_back(&q);
-    std::sort(order.begin(), order.end(), [](const Queued* a, const Queued* b) { return a->at < b->at; });
-    std::array<uint64_t, 10> c{};
-    c[0] = 1;
-    c[1] = order.size();
-    // The copy before that reaches furthest.
-    const Queued* reach = nullptr;
-    for (const Queued* q : order) {
-        if (reach) {
-            uint64_t end = reach->at + reach->len;
-            if (q->at < end) {
-                c[2]++;
-            } else if (q->at == end) {
-                c[3]++;
-                if (q->buffer.get() == reach->buffer.get() && q->offset == reach->offset + reach->len) c[4]++;
-            } else if (uint64_t gap = q->at - end; gap <= LIE_NEAR) {
-                c[5]++;
-                c[6] += gap;
-            } else if (gap <= LIE_CLOSE) {
-                c[7]++;
-                c[8] += gap;
-            } else {
-                c[9]++;
-            }
-            if (q->at + q->len <= end) continue;
-        }
-        reach = q;
-    }
-    for (size_t i = 0; i < 10; i++) lie_[i].fetch_add(c[i], RELAXED);
-}
-
-// Behind heapfeed_line, where sends were counted (lie).
-void lie_line(double frames) {
-    std::array<double, 10> c{};
-    for (size_t i = 0; i < 10; i++) c[i] = double(lie_[i].exchange(0, RELAXED)) / frames;
-    if (c[0] == 0.0) return;
-    logf(Level::Info, TARGET,
-         "the fed graphics heap's copies by where they lie (VICIOUS_CARD_TIMES), per frame: {:.1f} sends of {:.1f} "
-         "copies; sorted by where they go in their send, each against the furthest byte those before it reach: "
-         "{:.1f} begin before it, {:.1f} at it ({:.1f} of them with their upload pieces touching too), {:.1f} within "
-         "{} bytes behind it ({:.0f} bytes between), {:.1f} within {} ({:.1f} KB between), {:.1f} further; the first "
-         "of each send and those further make {:.1f} blocks",
-         c[0], c[1], c[2], c[3], c[4], c[5], LIE_NEAR, c[6], c[7], LIE_CLOSE, c[8] / 1e3, c[9], c[0] + c[9]);
-}
-
-#ifdef VICIOUS_DIAGNOSTICS
 // With the check: the program whose stage this thread binds (Binding).
 thread_local std::optional<Program> program_;
 // With the check: the submission this thread prepares: its host queue
@@ -956,7 +831,7 @@ public:
         }
     }
 
-    // At the list's submission, before the copies queued are sent: each
+    // At the list's submission, before the ranges noted go up: each
     // range's bytes in title memory against the model, the submission as this
     // thread prepares it (Submitting, Released).
     void check() {
@@ -997,9 +872,6 @@ namespace {
 // The heap is title memory in place (heapfeed_placed): nothing is fed, every
 // announcement is only counted.
 std::atomic<bool> in_place_{false};
-// The card buffer is in a GPU upload heap, written at the announcements
-// (VICIOUS_REBAR_HEAP); set once, at the fill.
-std::atomic<bool> mapped_{false};
 // The GPU upload heap could not be made or filled (heapfeed_rebar_failed).
 std::atomic<bool> rebar_failed_{false};
 std::atomic<uint64_t> in_place_told_{0};
@@ -1072,70 +944,62 @@ bool heapfeed_check_on() {
 
 // The fed heap shadow (Shadow::fed) is made: it is registered, and its whole
 // range goes up from title memory, under the feed's lock (an announcement is
-// then either before it, and inside it, or after it, and queued). Its upload
-// memory is made first with no lock held (Feed); the lock is then taken
-// again, and if another fill came first what was made is dropped with the
-// lock let go. False if no upload memory could be had for it (the heap is then
-// not fed), or if another fill came first.
+// then either before it, and inside it, or after it, and written behind it).
+// The upload buffer beside it, where its own memory is not the CPU's to write,
+// is made first with no lock held. False if none could be had (the heap is
+// then not fed), or if another fill came first.
 bool heapfeed_fill(const ShadowRef& shadow) {
-    size_t start = size_t(shadow->start), end = size_t(shadow->start + shadow->len);
-    StagingMade made;
-    for (;;) {
-        std::unique_lock g(feed_lock_);
-        Feed& feed = feed_;
-        if (feed.heap) {
-            g.unlock();
-            made.reset();
+    const size_t start = size_t(shadow->start), end = size_t(shadow->start + shadow->len);
+    uint8_t* mapped = shadow->lines ? shadow->lines->mapped : nullptr;
+    Com<ID3D12Resource> beside;
+    if (!mapped) {
+        void* made = nullptr;
+        if (!vicious_gpu_upload_buffer(UPLOAD_POOL, end - start, &made, &mapped) || !made) {
+            logf(Level::Warn, TARGET, "the title's graphics heap: no upload buffer of its size ({} MB)",
+                 (end - start) >> 20);
             return false;
         }
+        beside = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(made));
+        beside->SetName(L"the title's graphics heap, the bytes on their way up");
+    }
+    const bool straight = !beside;
+    {
+        std::lock_guard g(feed_lock_);
+        Feed& feed = feed_;
+        if (feed.heap) return false;
 #ifdef VICIOUS_DIAGNOSTICS
-        if (heapfeed_check_on()) feed.model.emplace(end - start, uint8_t(0));
-#endif
-        feed.mapped = shadow->lines ? shadow->lines->mapped : nullptr;
-        uint64_t want[2] = {};
-        if (!feed.queue(start, start, end, made, want)) {
-            feed.mapped = nullptr;
-#ifdef VICIOUS_DIAGNOSTICS
-            feed.model.reset();
-#endif
-            g.unlock();
-            made.reset();
-            made.at = vicious_gpu_staging_make(staging(), want[0], int32_t(want[1]));
-            if (!made.at) {
-                no_upload_memory();
-                return false;
-            }
-            continue;
-        }
-#ifdef VICIOUS_DIAGNOSTICS
-        if (heapfeed_check_on())
+        if (heapfeed_check_on()) {
+            feed.model.emplace(end - start, uint8_t(0));
+            take(start, feed.model->data(), end - start);
+            std::memcpy(mapped, feed.model->data(), end - start);
             logf(Level::Debug, TARGET,
                  "the fed graphics heap's check (VICIOUS_HEAP_CHECK=1): title memory against what went up, at each "
                  "flip and at each list's submission over the ranges its binds read");
+        } else
 #endif
+            take(start, mapped, end - start);
+        feed.mapped = mapped;
+        if (!straight) beside_.store(beside.detach(), std::memory_order_release);
         feed.heap = Heap{start, end, shadow};
         // (Before the range: a caller that finds the range finds the copy.)
         Shadow* none = nullptr;
-        if (fed_.compare_exchange_strong(none, shadow.get(), std::memory_order_acq_rel)) shadow_retain(shadow.get());
+        if (fed_.compare_exchange_strong(none, shadow.get(), std::memory_order_acq_rel)) {
+            shadow_retain(shadow.get());
+            shadow->kept_for_run.store(true, std::memory_order_relaxed);
+        }
+        // (Behind the copy: a submission that finds the range noted sends to it.)
+        if (!straight) up_note(0, end - start);
         range_[0].store(start, std::memory_order_release);
         range_[1].store(end, std::memory_order_release);
-        const bool mapped = feed.mapped != nullptr;
-        mapped_.store(mapped, std::memory_order_release);
-        g.unlock();
-        made.reset();
-        if (mapped)
-            logf(Level::Info, TARGET,
-                 "the title's graphics heap {:#x}+{:#x}: one buffer in a GPU upload heap (VICIOUS_REBAR_HEAP), the "
-                 "title's bytes written into card memory at the title's announcements; no upload memory, no copy "
-                 "queue; the card's own ranges never written by the CPU",
-                 start, end - start);
-        else
-            logf(Level::Info, TARGET,
-                 "the title's graphics heap {:#x}+{:#x}: one buffer in the card's memory, fed from title memory at the "
-                 "title's announcements through the copy queue; nothing compared, nothing fetched back, no guards",
-                 start, end - start);
-        return true;
     }
+    logf(Level::Info, TARGET,
+         "the title's graphics heap {:#x}+{:#x}: one buffer in {}; the card's own ranges never written by the CPU",
+         start, end - start,
+         straight ? "a GPU upload heap (VICIOUS_REBAR_HEAP), the title's bytes written into card memory at the title's "
+                    "announcements"
+                  : "the card's memory, the title's bytes written into an upload buffer beside it at the title's "
+                    "announcements, their ranges up on the copy queue ahead of each submission");
+    return true;
 }
 
 // The heap's copy is title memory in place (nativeplace_fed, Hydrogen phase
@@ -1152,7 +1016,10 @@ bool heapfeed_placed(const ShadowRef& shadow) {
         in_place_.store(true, std::memory_order_release);
         feed.heap = Heap{start, end, shadow};
         Shadow* none = nullptr;
-        if (fed_.compare_exchange_strong(none, shadow.get(), std::memory_order_acq_rel)) shadow_retain(shadow.get());
+        if (fed_.compare_exchange_strong(none, shadow.get(), std::memory_order_acq_rel)) {
+            shadow_retain(shadow.get());
+            shadow->kept_for_run.store(true, std::memory_order_relaxed);
+        }
         range_[0].store(start, std::memory_order_release);
         range_[1].store(end, std::memory_order_release);
     }
@@ -1172,7 +1039,7 @@ bool heapfeed_rebar_wanted() {
         const int32_t has = vicious_gpu_host_gpu_upload_heaps();
         logf(Level::Info, TARGET,
              "the title's graphics heap in a GPU upload heap (VICIOUS_REBAR_HEAP) on={} device has GPU upload heaps={}{}",
-             on, has == 1, on && has != 1 ? "; in place as before" : "");
+             on, has == 1, on && has != 1 ? "; fed through the copy queue" : "");
         return on && has == 1;
     }();
     return wanted && !rebar_failed_.load(std::memory_order_acquire);
@@ -1181,8 +1048,8 @@ bool heapfeed_rebar_wanted() {
 void heapfeed_rebar_failed() {
     if (rebar_failed_.exchange(true, std::memory_order_acq_rel)) return;
     logf(Level::Warn, TARGET,
-         "the title's graphics heap: its GPU upload heap could not be made or filled (VICIOUS_REBAR_HEAP); in place "
-         "as before");
+         "the title's graphics heap: its GPU upload heap could not be made or filled (VICIOUS_REBAR_HEAP); fed "
+         "through the copy queue");
 }
 
 // Whether title memory [at, at + len) lies in the fed heap (two loads).
@@ -1207,94 +1074,167 @@ Shadow* heapfeed_copy_holding(uint64_t at, uint64_t len) {
     return fed_.load(std::memory_order_acquire);
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
+// heapfeed_written with the check: under the whole lock, by way of the model.
+void written_checked(size_t address, size_t end, Event event) {
+    std::lock_guard g(feed_lock_);
+    Feed& feed = feed_;
+    if (!feed.heap) {
+        count(DROPPED, 1);
+        count(DROPPED + 1, end - address);
+        return;
+    }
+    const size_t start = feed.heap->start;
+    const size_t from = std::max(address, start), to = std::min(end, feed.heap->end);
+    if (from >= to) return;
+    size_t kept = 0;
+    for (auto [a, b] : outside(from, to, feed.cards_own)) {
+        uint8_t* model = feed.model->data() + (a - start);
+        take(a, model, b - a);
+        std::memcpy(feed.mapped + (a - start), model, b - a);
+        if (beside_.load(RELAXED)) up_note(a - start, b - start);
+        // The differing runs this covers are stated.
+        feed.follow.stated(a, b, event, *feed.model, start);
+        kept += b - a;
+        count(2 * size_t(event), 1);
+    }
+    count(2 * size_t(event) + 1, kept);
+    if (kept < to - from) {
+        count(REFUSED, 1);
+        count(REFUSED + 1, to - from - kept);
+    }
+}
+#endif
+
 // These bytes of title memory, [address, address + len), are final now (event:
-// what the title's announcement was). Cut to the heap's range: their copy into
-// the card buffer is queued, with the bytes as they are now, ahead of the next
-// host submission (in a GPU upload heap: written into the card buffer now); what lies in the card's own ranges (heapfeed_cards_own) is
-// refused (counted). Before the card buffer is made they are dropped
-// (counted): its first fill carries them. Called from any title thread.
-//
-// Where a range needs upload memory not yet made, the feed's lock is let go
-// while it is made (Feed) and the announcement goes on from that range with
-// the lock taken again, the ranges worked out again with the card's own ranges
-// as they are then. Each range's bytes are taken and its copy queued in one
-// section of the lock, so a later copy of the same bytes holds later bytes.
+// what the title's announcement was). Cut to the heap's range they are written
+// to where the card reads them, or goes on to have them (the head of this
+// file), as they are now; what lies in the card's own ranges
+// (heapfeed_cards_own) is refused (counted). Before the card buffer is made
+// they are dropped (counted): its first fill carries them. Called from any
+// title thread.
 void heapfeed_written(size_t address, size_t len, uint8_t event_value) {
     if (len == 0 || !heapfeed_on() || event_value >= EVENTS) return;
     // In place: the card reads these bytes where the title wrote them.
     if (in_place_.load(std::memory_order_acquire)) {
+#ifdef VICIOUS_DIAGNOSTICS
         in_place_told_.fetch_add(1, RELAXED);
+#endif
         return;
     }
-    Event event = Event(event_value);
-    size_t end = address > SIZE_MAX - len ? SIZE_MAX : address + len;
+    const Event event = Event(event_value);
+    const size_t end = address > SIZE_MAX - len ? SIZE_MAX : address + len;
     // Outside the heap, once its range is known: no lock.
-    size_t start = size_t(range_[0].load(std::memory_order_acquire));
-    size_t stop = size_t(range_[1].load(std::memory_order_acquire));
+    const size_t start = size_t(range_[0].load(std::memory_order_acquire));
+    const size_t stop = size_t(range_[1].load(std::memory_order_acquire));
     if (stop != 0 && (address >= stop || end <= start)) return;
-    // Where the bytes not yet queued begin, and upload memory made for the
-    // range there.
-    size_t at = address;
-    StagingMade made;
-    // Whether this announcement is counted among those refused in part.
-    bool refused = false;
-    for (;;) {
-        std::unique_lock g(feed_lock_);
-        Feed& feed = feed_;
-        auto held = std::chrono::steady_clock::now();
-        if (!feed.heap) {
-            g.unlock();
-            made.reset();
-            count(DROPPED, 1);
-            count(DROPPED + 1, len);
-            return;
-        }
-        size_t heap_start = feed.heap->start;
-        size_t from = std::max(at, heap_start), to = std::min(end, feed.heap->end);
-        // The range that wants upload memory, and where it begins.
-        std::optional<std::pair<std::array<uint64_t, 2>, size_t>> wanted;
-        if (from < to) {
-            auto pieces = outside(from, to, feed.cards_own);
-            size_t kept = 0;
-            for (auto [a, b] : pieces) {
-                uint64_t want[2] = {};
-                if (feed.queue(heap_start, a, b, made, want)) {
-                    kept += b - a;
-                    count(2 * size_t(event), 1);
-                    count(2 * size_t(event) + 1, b - a);
 #ifdef VICIOUS_DIAGNOSTICS
-                    // With the check: the differing runs this covers are stated.
-                    if (feed.model) feed.follow.stated(a, b, event, *feed.model, heap_start);
+    if (heapfeed_check_on()) return written_checked(address, end, event);
 #endif
-                } else {
-                    wanted = std::make_pair(std::array<uint64_t, 2>{want[0], want[1]}, a);
-                    break;
-                }
-            }
-            // The card's own bytes passed over in this section.
-            size_t passed = (wanted ? wanted->second : to) - from;
-            if (kept < passed) {
-                if (!refused) {
-                    count(REFUSED, 1);
-                    refused = true;
-                }
-                count(REFUSED + 1, passed - kept);
-            }
-        }
+    std::shared_lock g(feed_lock_);
+    const Feed& feed = feed_;
+    if (!feed.heap) {
         g.unlock();
-        count(HELD_US, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-                                    std::chrono::steady_clock::now() - held)
-                                    .count()));
-        // Made for a range that came out otherwise: dropped unlocked.
-        made.reset();
-        if (!wanted) return;
-        made.at = vicious_gpu_staging_make(staging(), wanted->first[0], int32_t(wanted->first[1]));
-        if (!made.at) {
-            no_upload_memory();
-            return;
-        }
-        at = wanted->second;
+        count(DROPPED, 1);
+        count(DROPPED + 1, len);
+        return;
     }
+    const size_t heap_start = feed.heap->start;
+    const size_t from = std::max(address, heap_start), to = std::min(end, feed.heap->end);
+    if (from >= to) return;
+    const bool beside = beside_.load(RELAXED) != nullptr;
+    uint64_t kept = 0, copies = 0;
+    // Outside the card's own ranges, block by block.
+    const auto write = [&](size_t a, size_t b) {
+        kept += b - a;
+        copies++;
+        for (size_t at = a; at < b;) {
+            const size_t block = (at - heap_start) >> BLOCK_SHIFT;
+            const size_t until = std::min(b, heap_start + ((block + 1) << BLOCK_SHIFT));
+            std::lock_guard one(block_locks_[block % BLOCK_LOCKS].lock);
+            take(at, feed.mapped + (at - heap_start), until - at);
+            at = until;
+        }
+        if (beside) up_note(a - heap_start, b - heap_start);
+    };
+    size_t begin = from;
+    // (The card's own ranges are sorted and apart.)
+    auto own = std::partition_point(feed.cards_own.begin(), feed.cards_own.end(),
+                                    [&](const auto& r) { return r.second <= from; });
+    for (; own != feed.cards_own.end() && own->first < to; ++own) {
+        if (own->first > begin) write(begin, own->first);
+        begin = std::max(begin, own->second);
+    }
+    if (begin < to) write(begin, to);
+    g.unlock();
+    count(2 * size_t(event), copies);
+    count(2 * size_t(event) + 1, kept);
+    if (kept < to - from) {
+        count(REFUSED, 1);
+        count(REFUSED + 1, to - from - kept);
+    }
+}
+
+// Announcements of whole pages left to the team (share.h) and not known to be
+// all written yet: a submission's lists go to the card behind them
+// (heapfeed_settle).
+std::mutex posted_lock_;
+std::vector<std::shared_ptr<void>> posted_;
+std::atomic<size_t> posted_n_{0};
+
+// Several ranges (address, bytes) of one event, final until the lists the
+// title enqueues next have run. They are written by the team while the caller,
+// the title's render thread most often, goes on:
+// the megabytes a frame's pages hold are only needed when the lists that read
+// them are sent. A piece takes the bytes under its block's lock, so an
+// announcement of the same bytes in between is never undone by an older copy.
+void heapfeed_written_many(std::span<const std::pair<size_t, size_t>> ranges, uint8_t event) {
+    if (!heapfeed_on() || event >= EVENTS) return;
+    size_t bytes = 0;
+    for (const auto& r : ranges) bytes += r.second;
+    bool post = heapfeed_made() && !in_place_.load(std::memory_order_acquire) && bytes >= POST_LEAST;
+#ifdef VICIOUS_DIAGNOSTICS
+    post = post && !heapfeed_check_on();
+#endif
+    if (!post) {
+        for (const auto& [at, len] : ranges) heapfeed_written(at, len, event);
+        return;
+    }
+    // Pieces of a block each, none across two blocks of the address space.
+    constexpr size_t BLOCK = size_t(1) << BLOCK_SHIFT;
+    std::vector<std::pair<size_t, size_t>> pieces;
+    pieces.reserve(bytes / BLOCK + 2 * ranges.size());
+    for (auto [at, len] : ranges) {
+        while (len != 0) {
+            const size_t n = std::min(len, BLOCK - at % BLOCK);
+            pieces.emplace_back(at, n);
+            at += n;
+            len -= n;
+        }
+    }
+    const size_t n = pieces.size();
+    std::shared_ptr<void> posted = share_post(n, 1, [pieces = std::move(pieces), event](size_t from, size_t to) {
+        for (; from < to; from++) heapfeed_written(pieces[from].first, pieces[from].second, event);
+    });
+    if (!posted) return;
+    std::lock_guard g(posted_lock_);
+    posted_.push_back(std::move(posted));
+    posted_n_.fetch_add(1, std::memory_order_release);
+}
+
+// Ahead of a submission's lists: every range left to the team so far is
+// written when this returns (what of it is not begun, by this thread).
+void heapfeed_settle() {
+    if (posted_n_.load(std::memory_order_acquire) == 0) return;
+    std::vector<std::shared_ptr<void>> now;
+    {
+        std::lock_guard g(posted_lock_);
+        now = posted_;
+    }
+    for (const auto& p : now) share_finish(p);
+    std::lock_guard g(posted_lock_);
+    for (const auto& p : now)
+        if (std::erase(posted_, p) != 0) posted_n_.fetch_sub(1, std::memory_order_relaxed);
 }
 
 // The layer itself wrote title memory [at, at + len) on the CPU (a value a
@@ -1327,11 +1267,11 @@ void heapfeed_cards_own(std::span<const std::pair<size_t, size_t>> ranges) {
     feed_.cards_own = std::move(joined);
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
 // The heap's named parts are now named (the title's frame heaps' buffers and
 // pools, as the hooks know them): the check reports the bytes that differ by
 // them. The hooks tell it at each frame flip.
-void heapfeed_regions([[maybe_unused]] std::span<const vicious_gpu_heapfeed_region> named) {
-#ifdef VICIOUS_DIAGNOSTICS
+void heapfeed_regions(std::span<const vicious_gpu_heapfeed_region> named) {
     if (!heapfeed_check_on()) return;
     std::lock_guard g(feed_lock_);
     bool same = feed_.regions.size() == named.size();
@@ -1341,7 +1281,6 @@ void heapfeed_regions([[maybe_unused]] std::span<const vicious_gpu_heapfeed_regi
     feed_.regions.clear();
     for (const auto& r : named)
         feed_.regions.push_back({std::string_view(reinterpret_cast<const char*>(r.name), r.name_len), r.from, r.to});
-#endif
 }
 
 // The title's frame heaps flipped (after the flip's own heapfeed_written
@@ -1349,7 +1288,6 @@ void heapfeed_regions([[maybe_unused]] std::span<const vicious_gpu_heapfeed_regi
 // is counted (FLIPS), and the differing ranges of lists' reads that are
 // followed far enough are settled (Follow::flipped).
 void heapfeed_flipped() {
-#ifdef VICIOUS_DIAGNOSTICS
     vicious_gpu_passrec_flip();
     if (heapfeed_check_on() && heapfeed_on()) {
         check();
@@ -1361,8 +1299,8 @@ void heapfeed_flipped() {
         }
         for (const std::string& line : lines) logf(Level::Debug, TARGET, "{}", line);
     }
-#endif
 }
+#endif
 
 // The card buffer (a reference of the caller's), with the title range it is of
 // (start, bytes), once it is made.
@@ -1376,10 +1314,9 @@ bool heapfeed_card_buffer(ID3D12Resource*& buffer, uint64_t& start, uint64_t& le
     return true;
 }
 
-// For the frame line, when the heap is fed: per frame, the copies queued and
-// their megabytes by Event, the ranges refused and dropped, and the
-// microseconds announcements held the feed's lock. (What the copy queue was
-// sent, and the submissions put behind it: the host's copy line.)
+// For the frame line, when the heap is fed: per frame, the ranges written and
+// their megabytes by Event, and the ranges refused and dropped. (What the copy
+// queue was sent: the host's copy line.)
 void heapfeed_line(double frames) {
     std::array<uint64_t, COUNTS> c{};
     for (size_t i = 0; i < COUNTS; i++) c[i] = counts_[i].exchange(0, RELAXED);
@@ -1389,7 +1326,6 @@ void heapfeed_line(double frames) {
         logf(Level::Debug, TARGET,
              "the title's graphics heap in place per frame: {:.1f} announcements of the title's, nothing copied",
              n(in_place_told_.exchange(0, RELAXED)));
-        lie_line(frames);
         return;
     }
     auto mb = [&](uint64_t v) { return double(v) / 1e6 / frames; };
@@ -1408,55 +1344,41 @@ void heapfeed_line(double frames) {
          "flip {:.1f} ({:.2f}), transient releases {:.1f} ({:.2f}), transient kicks {:.1f} ({:.2f}), retired transient "
          "pages still held at an enqueue {:.1f} ({:.2f}), the material constants {:.1f} ({:.2f}), the record pool "
          "{:.1f} ({:.2f}), views' instance lists {:.1f} ({:.2f}), writes of ours {:.1f} ({:.2f}); ranges refused in "
-         "the card's own memory {:.2f} ({:.3f} MB), dropped before the card buffer was made {:.2f} ({:.3f} MB); the "
-         "feed's lock held by announcements {:.0f} microseconds; reads of title memory that faulted {:.2f}",
-         mapped_.load(std::memory_order_acquire) ? "written into card memory (GPU upload heap)" : "copies queued", w, wm, f, fm, r, rm, k, km, t, tm, m, mm, p, pm, i, im, l, lm, n(c[REFUSED]), mb(c[REFUSED + 1]),
-         n(c[DROPPED]), mb(c[DROPPED + 1]), n(c[HELD_US]), n(c[FAULTED]));
-    lie_line(frames);
+         "the card's own memory {:.2f} ({:.3f} MB), dropped before the card buffer was made {:.2f} ({:.3f} MB); reads "
+         "of title memory that faulted {:.2f}",
+         beside_.load(RELAXED) ? "written into the upload buffer beside it" : "written into card memory (GPU upload heap)", w, wm, f, fm, r, rm, k, km, t, tm, m, mm, p, pm, i, im, l, lm, n(c[REFUSED]), mb(c[REFUSED + 1]),
+         n(c[DROPPED]), mb(c[DROPPED + 1]), n(c[FAULTED]));
 }
 
-// Whether copies wait for a submission (heapfeed_send).
-bool heapfeed_queued() { return queued_.load(std::memory_order_acquire); }
+// Whether written ranges wait for a submission (heapfeed_send).
+bool heapfeed_queued() { return up_any_.load(std::memory_order_acquire); }
 
-// Ahead of host submission number's lists: every copy queued so far goes to
-// the copy queue (the host's copy_send), in the order queued, the staging
-// pieces taken by number. The submission's queue goes behind them where its
-// lists are sent.
+// Ahead of host submission number's lists: the ranges written beside the card
+// buffer so far go up on the copy queue, those that meet as one copy. The
+// submission's queue goes behind them where its lists are sent.
 void heapfeed_send(uint64_t number) {
-    std::vector<Queued> queued;
-    Com<ID3D12Resource> buffer;
+    thread_local std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    ranges.clear();
     {
-        std::lock_guard g(feed_lock_);
-        queued_.store(false, std::memory_order_release);
-        queued.swap(feed_.queued);
-        for (const Queued& q : queued)
-            if (q.arena >= 0) vicious_gpu_staging_taken(staging(), q.arena, number);
-        if (!feed_.heap) return;
-        buffer = Com<ID3D12Resource>(feed_.heap->shadow->buffer.get(), true);
+        std::lock_guard g(up_lock_);
+        up_any_.store(false, std::memory_order_release);
+        ranges.swap(up_);
     }
-    if (queued.empty()) return;
-    if (vicious_gpu_cardzones_times()) lie(queued);
-    // VICIOUS_FEED_MERGE (on unless 0): a copy that goes on where the one
-    // queued just before it ends, from where that one's upload piece ends,
-    // is one copy with it (the same bytes in the same order).
-    static const bool merge = env("VICIOUS_FEED_MERGE") != "0";
+    if (ranges.empty()) return;
+    std::sort(ranges.begin(), ranges.end());
+    ID3D12Resource* const to = fed_.load(std::memory_order_acquire)->buffer.get();
+    ID3D12Resource* const from = beside_.load(std::memory_order_acquire);
     std::vector<vicious_gpu_copy_up> copies;
-    copies.reserve(queued.size());
-    for (const Queued& q : queued) {
-        if (merge && !copies.empty()) {
+    copies.reserve(ranges.size());
+    for (const auto& [at, end] : ranges) {
+        if (!copies.empty() && at <= copies.back().at + copies.back().len) {
             vicious_gpu_copy_up& last = copies.back();
-            if (last.from == q.buffer.get() && last.at + last.len == q.at && last.offset + last.len == q.offset) {
-                last.len += q.len;
-                continue;
-            }
+            last.len = std::max(last.at + last.len, end) - last.at;
+        } else {
+            copies.push_back(vicious_gpu_copy_up{0, to, from, at, at, end - at});
         }
-        copies.push_back(vicious_gpu_copy_up{0, buffer.get(), q.buffer.get(), q.offset, q.at, q.len});
     }
-    vicious_gpu_host_copy_send(number, copies.data(), copies.size());
-    // A buffer of its own is kept until this submission has finished (its
-    // queue ran behind the copy); an arena's piece by its arena.
-    for (Queued& q : queued)
-        if (q.arena < 0) vicious_gpu_retire_resource(q.buffer.detach());
+    vicious_gpu_host_copy_up(number, copies.data(), copies.size());
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1549,13 +1471,22 @@ void vicious_gpu_heapfeed_hooked(void) { heapfeed_hooked(); }
 int32_t vicious_gpu_heapfeed_on(void) { return heapfeed_on() ? 1 : 0; }
 // event: the hooks' Event by value (WriteBack 0 ... Layer 8).
 void vicious_gpu_heapfeed_written(size_t address, size_t len, uint8_t event) { heapfeed_written(address, len, event); }
+// ranges: n pairs (address, bytes).
+void vicious_gpu_heapfeed_written_many(const size_t* ranges, size_t n, uint8_t event) {
+    heapfeed_written_many({reinterpret_cast<const std::pair<size_t, size_t>*>(ranges), n}, event);
+}
+void vicious_gpu_heapfeed_settle(void) { heapfeed_settle(); }
 // ranges: n pairs (from, to).
 void vicious_gpu_heapfeed_cards_own(const size_t* ranges, size_t n) {
     heapfeed_cards_own({reinterpret_cast<const std::pair<size_t, size_t>*>(ranges), n});
 }
+#ifdef VICIOUS_DIAGNOSTICS
 void vicious_gpu_heapfeed_regions(const vicious_gpu_heapfeed_region* named, size_t n) { heapfeed_regions({named, n}); }
+#endif
 void vicious_gpu_heapfeed_transient_pool(size_t from, size_t to) { heapfeed_transient_pool(from, to); }
+#ifdef VICIOUS_DIAGNOSTICS
 void vicious_gpu_heapfeed_flipped(void) { heapfeed_flipped(); }
+#endif
 
 // The layer's own callers (draw, descriptors, lists, queues, passrec, host).
 void vicious_gpu_heapfeed_layer_wrote(size_t at, size_t len) { heapfeed_layer_wrote(at, len); }

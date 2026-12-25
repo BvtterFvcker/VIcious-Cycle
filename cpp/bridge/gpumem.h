@@ -47,9 +47,16 @@ typedef struct vicious_gpu_account {
 
 const char* vicious_gpu_hostmem_pool_name(size_t pool, size_t* len);
 void vicious_gpu_hostmem_committed(size_t pool, const void* heap_properties, void* resource);
+/* What the host says a resource of `desc` (a D3D12_RESOURCE_DESC, or the same
+   fields at the start of a D3D12_RESOURCE_DESC1), castable to the `count`
+   formats at `casts`, takes: its bytes and its alignment. The answer is kept;
+   0, and both 0, where the host gives none. Any thread. */
+int32_t vicious_gpu_host_room(const void* desc, const uint32_t* casts, size_t count, uint64_t out[2]);
 /* The read-back pool's number (memory::Pool::ReadBack). */
 #define VICIOUS_GPU_POOL_READ_BACK ((size_t)10)
 void vicious_gpu_hostmem_heap(size_t pool, void* heap);
+/* The same for a heap in the card's memory whatever its description says. */
+void vicious_gpu_hostmem_card_heap(size_t pool, void* heap);
 void vicious_gpu_hostmem_now(vicious_gpu_account* out);
 uint64_t vicious_gpu_hostmem_total(const vicious_gpu_account* a, size_t place);
 /* The pools on `place` that hold bytes, largest first: their number. */
@@ -78,15 +85,13 @@ int32_t vicious_gpu_staging_cut(void* staging, uint64_t len, vicious_gpu_piece* 
 /* With what `vicious_gpu_staging_make` made (taken): 1 cut; 0 not fit, `made` kept. */
 int32_t vicious_gpu_staging_cut_with(void* staging, uint64_t len, void** made, vicious_gpu_piece* out);
 void vicious_gpu_staging_taken(void* staging, int64_t arena, uint64_t number);
+/* The buffer of an arena nothing uses any more, to be let go once the caller's
+   lock is; NULL where one spare arena or none is left. */
+void* vicious_gpu_staging_give_back(void* staging);
 /* Makes what a want asked: an opaque made, or NULL. */
 void* vicious_gpu_staging_make(void* staging, uint64_t len, int32_t own);
 void vicious_gpu_staging_made_drop(void* made);
 
-/* `VICIOUS_UPLOAD_QUEUE` (on unless 0): textures filled for the first time
-   go up on the copy queue, and the texture events' and the pieces' full
-   upload buffers are kept and cut from again once every copy out of them
-   has finished. Read once. */
-int32_t vicious_gpu_upload_queue_on(void);
 /* 1 when the caller's reference is the only one `buffer` has (every piece
    cut from it was let go, the copies out of it among them). */
 int32_t vicious_gpu_upload_unshared(void* buffer);
@@ -111,11 +116,15 @@ void vicious_gpu_upload_queue_line(double frames);
 int32_t vicious_gpu_allocators_open(size_t kind, void* list, void** lease);
 int32_t vicious_gpu_allocators_create(size_t kind, void* device, void** lease, void** list);
 int32_t vicious_gpu_allocators_closed_list(size_t kind, void* device, void** list);
+int32_t vicious_gpu_allocators_pair(void* device, void** allocator, void** list);
 void vicious_gpu_allocators_lease_closed(void* lease);
 void vicious_gpu_allocators_lease_drop(void* lease);
 void vicious_gpu_allocators_ram_figures(uint64_t out[3]);
-uint64_t vicious_gpu_allocators_ram_trim_free(size_t keep);
 void vicious_gpu_allocators_skipped(void);
+/* The spare draw states kept now, their bytes, and how many were let go since the last call. */
+void vicious_gpu_spare_states_now(size_t count, uint64_t bytes, uint64_t let_go);
+/* What is kept spare, a line. */
+void vicious_gpu_spares_line(void);
 // Hydrogen phase 8.4b: a host list not sent as it did no work.
 void vicious_gpu_allocators_dropped(void);
 // Host lists with no work not sent since the last call (the fps line's count).
@@ -123,15 +132,8 @@ uint64_t vicious_gpu_allocators_dropped_take(void);
 void vicious_gpu_allocators_sent_untouched(void);
 void vicious_gpu_allocators_log(double frames);
 
-/* ---- heaptrack.cpp ---- */
-
-int32_t vicious_gpu_heaptrack_on(void);
-void vicious_gpu_heaptrack_made(void* at, size_t size);
-void vicious_gpu_heaptrack_freed(void* at, size_t size);
-void vicious_gpu_heaptrack_start(void);
-
 /* A run of 64 KiB tiles; NULL for none. */
-void* vicious_gpu_heaps_tiles(void* device, size_t kind, size_t pool, uint64_t len);
+void* vicious_gpu_heaps_tiles(void* device, size_t pool, uint64_t len);
 void* vicious_gpu_heaps_tiles_heap(const void* tiles);
 // Dynamic resolution (cpp\gpu\memory\dynres.cpp): the scale the render is
 // held to (1: no limit); whether a step can be taken and the scale the
@@ -144,15 +146,14 @@ void vicious_gpu_heaps_tiles_structures(void* device, const void* tiles);
 uint64_t vicious_gpu_heaps_tiles_at(const void* tiles);
 void vicious_gpu_heaps_tiles_drop(void* tiles);
 void vicious_gpu_heaps_counts(uint64_t out[5]);
-void vicious_gpu_heaps_ram_pc_made(uint64_t out[2]);
-int32_t vicious_gpu_heaps_ram_spare_pc(uint64_t* bytes);
-int32_t vicious_gpu_heaps_ram_release_spare_pc(uint64_t out[2]);
 void vicious_gpu_heaps_ahead_report(void);
 
 /* ---- cardmem.cpp ---- */
 
 typedef struct vicious_gpu_figures {
     uint64_t budget, system, used;
+    /* Where the card is full for us; what of ours lies on it (0: not known). */
+    uint64_t full, on_card;
 } vicious_gpu_figures;
 
 void vicious_gpu_cardmem_ask(uint64_t budget);
@@ -161,38 +162,62 @@ int32_t vicious_gpu_cardmem_figures(vicious_gpu_figures* out);
 uint64_t vicious_gpu_cardmem_own(void);
 uint64_t vicious_gpu_cardmem_target(const vicious_gpu_figures* f);
 uint64_t vicious_gpu_cardmem_reserve(const vicious_gpu_figures* f);
+/* Whether the card is full for us, or memory of ours was moved off it. */
+int32_t vicious_gpu_cardmem_full(const vicious_gpu_figures* f);
 void vicious_gpu_cardmem_ask_texture_drop(uint32_t levels);
-uint32_t vicious_gpu_cardmem_texture_drop(void);
-/* VICIOUS_STREAM_PRESSURE: the levels below the title's choice for a
-   streamed texture in `band` (0 the coarsest, 3 the nearest): the texture
-   detail's, or the streaming pressure's where that asks for more; and the
-   pressure's step, once a presented frame. */
-uint32_t vicious_gpu_cardmem_band_drop(uint32_t band);
+/* The kept textures' bytes, told once a frame before their trim. */
+void vicious_gpu_cardmem_kept(uint64_t bytes);
+/* The streaming pressure's level (0: none) with the texture detail's drop at
+   `drop`, for a choice of bands that moves the far ones nearer. */
+uint32_t vicious_gpu_cardmem_band_level(uint32_t* drop);
+/* The step-down ladder's level now (0: nothing given up; cpp/gpu/memory/cardmem.cpp). */
+uint32_t vicious_gpu_cardmem_ladder_level(void);
+/* The pressure's step, once a presented frame. */
 void vicious_gpu_cardmem_pressure_tick(void);
 void vicious_gpu_cardmem_texture_drop_placed(void);
 /* The texture detail's menu line (static): empty when it takes effect. */
 const char* vicious_gpu_cardmem_texture_drop_status(void);
 int32_t vicious_gpu_cardmem_may_grow(uint64_t bytes);
 int32_t vicious_gpu_cardmem_may_place(uint64_t bytes);
+/* A title buffer's copy was refused by it and lies in the PC's memory: the textures make room for a while. */
+void vicious_gpu_cardmem_copy_refused(uint64_t bytes);
+
+/* What a full card keeps longest (cpp\gpu\memory\cardrank.cpp), for a heap or
+   a resource with memory of its own. */
+enum vicious_gpu_card_rank_of {
+    VICIOUS_GPU_CARD_READ = 0,
+    VICIOUS_GPU_CARD_NORMAL = 1,
+    VICIOUS_GPU_CARD_WRITTEN = 2,
+    VICIOUS_GPU_CARD_DRAWN = 3
+};
+void vicious_gpu_card_rank(void* object, uint32_t rank);
+void vicious_gpu_card_ranks(void* const* objects, size_t n, uint32_t rank);
+/* Told on whichever thread meets it, with no lock of the memory modules held:
+   memory was refused (let go of what stands unused); the card is under the
+   system's figure again after it was over it (rank anew what must stay). */
+enum vicious_gpu_card_event { VICIOUS_GPU_CARD_REFUSED = 0, VICIOUS_GPU_CARD_ROOM_AGAIN = 1 };
+void vicious_gpu_card_listen(void (*f)(uint32_t event));
+/* Whether `hr` says there was no memory (E_OUTOFMEMORY, ERROR_NOT_ENOUGH_MEMORY,
+   ERROR_COMMITMENT_LIMIT): a refusal of the moment, not of the kind. */
+int32_t vicious_gpu_card_no_memory(int32_t hr);
+/* The same for `bytes` just refused: what stands unused was given back then,
+   and the maker asks once more. */
+int32_t vicious_gpu_card_refused(int32_t hr, uint64_t bytes);
+/* A library says the card is nearly full: the same give-back, at most once a
+   second. */
+void vicious_gpu_card_warned(void);
 int32_t vicious_gpu_cardmem_share_pool(void);
-/* VICIOUS_ALIAS_SHARE_BY_NEED: whether a placement of the alias pool may
+/* Whether a placement of the alias pool may
    still share by its need, and whether one of `own` bytes (members with
    memory of their own each) does (`own` 0: whether one did). */
 int32_t vicious_gpu_cardmem_may_share_by_need(void);
 int32_t vicious_gpu_cardmem_share_by_need(uint64_t own);
 /* 0 auto, 1 on, 2 off, 3 report, 4 verify, 5 textures. */
 int32_t vicious_gpu_cardmem_alias_mode(void);
-uint64_t vicious_gpu_cardmem_placed_since(void);
 void vicious_gpu_cardmem_add(size_t what, uint64_t n);
-/* `VICIOUS_CARD_LINE`: the idle time of loose copies, `ms` as asked. */
-uint64_t vicious_gpu_cardmem_card_line_idle_ms(uint64_t ms);
 
 /* ---- frametime.cpp ---- */
 
-int32_t vicious_gpu_frametime_on(void);
-/* The frame CSV's columns it adds (static). */
-const char* vicious_gpu_frametime_header(void);
-int32_t vicious_gpu_frametime_columns(float out[7]);
 /* Each present: the slow-frame lines (VICIOUS_LONG_FRAMES). */
 void vicious_gpu_frametime_present(uint64_t interval_us, const uint64_t sums[4]);
 
@@ -201,16 +226,22 @@ void vicious_gpu_frametime_present(uint64_t interval_us, const uint64_t sums[4])
 /* At each game tick's start (before the driver's Reflex sleep): held to its
    slot while VICIOUS_FRAME_CAP is set; at its end: the simulation's time. */
 void vicious_gpu_framecap_tick_begin(void);
-// The frames generated to each of the title's now (0: none), told by frame
-// generation at each change, for the cap at the screen's refresh.
-void vicious_gpu_framecap_generated(uint32_t each);
-// Whether frame generation made frames for the title's frame just presented
-// (0: shown as it is): the cap gives the title the whole cap while none are
-// made (VICIOUS_FRAME_CAP_FOLLOWS_GENERATION).
-void vicious_gpu_framecap_frame_generated(int made);
-/* What the frame cap counts: 1 every frame shown (frame generation's too),
-   0 the title's frames. */
 void vicious_gpu_framecap_tick_end(void);
+/* A function called at each game tick's start, before the cap's hold, on
+   the update thread (the 60 fps check, app/sixty.cpp); null: none. */
+void vicious_gpu_framecap_watch(void (*each_tick)(void));
+/* The frames generated to each of the title's now (0: none), told by frame
+   generation at each change: the cap counts them too. */
+void vicious_gpu_framecap_generated(uint32_t each);
+/* Whether frame generation made frames for the title's frame just presented
+   (0: shown as it is): the cap gives the title the whole cap while none are
+   made. */
+void vicious_gpu_framecap_frame_generated(int made);
+/* The cap's slot, nanoseconds (0: no cap), and the slot to hold the ticks to
+   in its place, a whole number of the screen's refreshes (0: the cap's own;
+   cpp\gpu\host\screenbeat.cpp). */
+uint64_t vicious_gpu_framecap_slot(void);
+void vicious_gpu_framecap_screen(uint64_t slot_ns);
 /* Each swap chain Present call: its time. */
 void vicious_gpu_framecap_presented(uint64_t us);
 
@@ -276,6 +307,7 @@ int32_t vicious_gpu_sparse_new(uint64_t size, uint64_t chunk, int32_t state, siz
                                uint64_t* width);
 void vicious_gpu_sparse_drop(uint64_t id);
 int32_t vicious_gpu_sparse_span(uint64_t id, uint64_t at, uint64_t len, uint32_t* first, uint32_t* last);
+int32_t vicious_gpu_sparse_settled(uint64_t id, uint32_t first, uint32_t last);
 void vicious_gpu_sparse_release(uint64_t id, uint32_t first, uint32_t last);
 void vicious_gpu_sparse_send(void);
 /* tier, buffers, reserved, held, mapped, whole, refused, maps, unmaps. */
@@ -285,51 +317,30 @@ void vicious_gpu_retire_with(void (*f)(void* ctx), void* ctx);
 /* As host::retire of a resource: its reference is let go once the
    submissions sent so far have finished. */
 void vicious_gpu_retire_resource(void* resource);
+/* As the two above for what the hold of heaps holds (host::Retiring: 1 a
+ * placed texture, 2 a host copy of title memory, 3 ray tracing's structure
+ * memory, 4 a slab of prebuilt structures), counted at `bytes` while it waits
+ * for the lists live now (0 where another holder keeps it anyway). */
+void vicious_gpu_retire_with_as(uint32_t kind, uint64_t bytes, void (*f)(void* ctx), void* ctx);
+/* A placed texture. */
+void vicious_gpu_retire_resource_as(uint64_t bytes, void* resource);
 /* Calls `f(queue, ctx)` with the queue tile mappings go on (`unmap`: the
    unmapping pass), under the lock that orders them against submissions. */
 void vicious_gpu_tiles_send(int32_t unmap, void (*f)(void* queue, void* ctx), void* ctx);
-void vicious_gpu_geometry_tiles_sent(void);
 
-/* ---- 6.3: the title's write-combined memory on demand, thread classes
+/* ---- 6.3: the title's write-combined memory on demand
    (cpp\gpu\memory\wcdemand.cpp) ---- */
 void vicious_gpu_wcdemand_arm(size_t allocator);
 int32_t vicious_gpu_wcdemand_on_demand(uint32_t kind, uint64_t flags, uint32_t protect);
 void vicious_gpu_wcdemand_reserved(size_t base, size_t len, uint32_t protect);
 void vicious_gpu_wcdemand_allocated(size_t allocator, size_t at, size_t len);
 void vicious_gpu_wcdemand_freeing(size_t allocator, size_t at);
-int32_t vicious_gpu_wcdemand_ram_figures(uint64_t out[6]);
-void vicious_gpu_wcdemand_title_image(size_t base);
-void vicious_gpu_wcdemand_set_thread_class(size_t cls);
-size_t vicious_gpu_wcdemand_thread_class(void);
 
-/* ---- 6.3: bytes over the bus (cpp\gpu\memory\busacct.cpp) ---- */
-int32_t vicious_gpu_busacct_on(void);
-/* The frame CSV's columns it adds (static). */
-const char* vicious_gpu_busacct_header(void);
-void vicious_gpu_busacct_add(size_t at, uint64_t bytes);
-void vicious_gpu_busacct_queued(size_t cls, uint64_t bytes);
-void vicious_gpu_busacct_texture(int32_t format, uint32_t row_pitch, uint32_t height, uint32_t depth);
-/* `cls`: -1 none, 0 geometry, 1 constants, 2 shader. */
-void vicious_gpu_busacct_asked(uint64_t id, uint64_t len, uint8_t place, int32_t cls);
-void vicious_gpu_busacct_frame(void);
-int32_t vicious_gpu_busacct_columns(float out[8]);
-void vicious_gpu_busacct_report(void);
-
-/* ---- 6.3: the process's RAM by owner (cpp\gpu\memory\ramacct.cpp) ---- */
-void vicious_gpu_ramacct_title_default(intptr_t bytes);
+/* ---- 6.3: the process's memory (cpp\gpu\memory\ramacct.cpp) ---- */
 void vicious_gpu_ramacct_process(uint64_t out[5]);
-void vicious_gpu_ramacct_system(uint64_t out[3]);
-/* The figures the account takes from the other modules: the pipelines
-   kept, the driver's cache (drivercache.cpp), the texture pages given up,
-   the copies' memory and the regions told of. */
-typedef struct vicious_gpu_ram_others {
-    uint64_t kept[4];
-    int32_t has_driver;
-    uint64_t driver[5];
-    uint64_t given_up;
-    uint64_t shadow[10];
-    uint64_t told;
-} vicious_gpu_ram_others;
+/* 1 while the PC is short of memory: under 1 GiB of RAM free or 2 GiB left to
+   promise, until there are twice both. */
+int32_t vicious_gpu_ram_short(void);
 
 /* ---- 6.3: the streamed textures' heaps and makes (cpp\gpu\memory\texheap.cpp);
    `desc` is a D3D12_RESOURCE_DESC. ---- */
@@ -339,34 +350,18 @@ void* vicious_gpu_texheap_texture(const void* desc, int32_t state, const char* f
 int32_t vicious_gpu_texheap_bytes(uint64_t out[2]);
 /* The heaps' free bytes, and the most of them the trim counts as room. */
 int32_t vicious_gpu_texheap_room(uint64_t out[2]);
-/* VICIOUS_TEXTURE_RESIDENCY: 1 when textures the card only reads get the low
-   residency priority (the default), 0 for the system's default. */
-int32_t vicious_gpu_texheap_textures_low(void);
-int32_t vicious_gpu_texmake_report_on(void);
-void vicious_gpu_texmake_begin(uint8_t maker, uint8_t kind);
-void vicious_gpu_texmake_end(int32_t made, const void* desc);
-int32_t vicious_gpu_texmake_frame_makes(uint64_t* n, uint64_t* ns);
-void vicious_gpu_texmake_kept_miss(void);
-void vicious_gpu_texmake_let_go(const void* desc);
-const char* vicious_gpu_texmake_header(void);
-int32_t vicious_gpu_texmake_frame_columns(float out[24]);
-void vicious_gpu_texmake_ahead(void* weak);
-int32_t vicious_gpu_texmake_on_worker(void);
-void vicious_gpu_texmake_ahead_made(void);
-void vicious_gpu_texmake_ahead_wasted(void);
-/* 1: the parked texture was taken over (the caller lets its reference go). */
-int32_t vicious_gpu_texmake_park(uint8_t kind, const void* desc, void* texture, uint64_t bytes,
-                                 int32_t state, uint32_t queued);
-/* A parked texture (the caller owns the reference), or NULL. */
-void* vicious_gpu_texmake_take(uint8_t kind, const void* desc, uint64_t* bytes, int32_t* state);
-uint64_t vicious_gpu_texmake_evict_for_budget(void);
+/* The size of one heap of placed textures. */
+uint64_t vicious_gpu_texheap_block(void);
+/* A mip handle's texture handed to the worker that makes them ahead (the
+   job is taken over; vicious_gpu_mips_ahead_run). */
+void vicious_gpu_texmake_ahead(void* job);
 /* Submissions started so far. */
 uint64_t vicious_gpu_started(void);
 
 /* ---- 6.3: the title's paged memory (cpp\gpu\memory\pager.cpp) ---- */
 typedef struct vicious_gpu_pager_title {
     size_t lock, lock_fn, unlock_fn, used, budget, starved, peak, categories;
-    /* The title's pause reasons byte (VICIOUS_STREAM_LOAN); 0: not known. */
+    /* The title's pause reasons byte (the pager's loan); 0: not known. */
     size_t pause;
 } vicious_gpu_pager_title;
 int32_t vicious_gpu_pager_meets_window(uint64_t at, uint64_t len);
@@ -377,7 +372,6 @@ void vicious_gpu_pager_open(size_t base, size_t len);
 void vicious_gpu_pager_not_reserved(size_t len);
 int32_t vicious_gpu_pager_alloc_map(uint8_t* map);
 void vicious_gpu_pager_free_map(uint8_t* map);
-int32_t vicious_gpu_pager_ram_figures(uint64_t out[5]);
 /* The streamed pool for the streaming pressure: hand-outs refused since the
    start, the pool's use and its budget in bytes; 0 before the pool is open. */
 int32_t vicious_gpu_pager_pressure_sample(uint64_t out[3]);
@@ -386,9 +380,15 @@ void vicious_gpu_pager_line(double frames);
  * at [at, at + len) end (after the pieces' release); the arena's window opened. */
 void vicious_gpu_rt_released(size_t at, size_t len);
 void vicious_gpu_rt_window_opened(uint64_t base, uint64_t len);
-void vicious_gpu_texevents_unmapped(size_t at, size_t len);
-void vicious_gpu_texevents_placed_in(uint64_t base, uint64_t len, uint64_t out[3]);
 
 #ifdef __cplusplus
+}
+
+/* `make`'s answer, asked once more where memory was refused. */
+template <typename F>
+auto vicious_gpu_card_asked(uint64_t bytes, F&& make) {
+    auto hr = make();
+    if (hr < 0 && vicious_gpu_card_refused(int32_t(hr), bytes) != 0) hr = make();
+    return hr;
 }
 #endif

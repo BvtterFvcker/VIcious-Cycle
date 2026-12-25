@@ -67,11 +67,9 @@ V Lower::user_at(uint32_t index) {
 }
 
 bool Lower::computed_with(Value v, uint32_t depth) const {
-    for (const auto& block : x.p.blocks)
-        for (const auto& i : block.insts) {
-            bool reads = false;
-            for (const auto& r : i.reads) reads |= r.second == v;
-            if (!reads) continue;
+    if (const auto at = readers.insts.find(v); at != readers.insts.end())
+        for (const Site& site : at->second) {
+            const ir::Inst& i = x.p.blocks[site.first].insts[site.second];
             const std::string_view name = i.name;
             const bool moves = name == "s_mov_b32" || name == "s_mov_b64" || name == "v_mov_b32" ||
                                name == "v_readfirstlane_b32" || name == "v_readlane_b32" ||

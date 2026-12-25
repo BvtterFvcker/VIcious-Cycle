@@ -748,14 +748,25 @@ void comp_main()
                                 if (_767)
                                 {
                                     uint _796 = _736.CommittedStatus();
-                                    float _798 = 0.0f; if (_796 == 1u) { _798 = _736.CommittedRayT(); }
-                                    bool _799 = false; if (_796 == 1u) { _799 = _736.CommittedTriangleFrontFace(); }
-                                    float2 _801 = float2(0.0f, 0.0f); if (_796 == 1u) { _801 = _736.CommittedTriangleBarycentrics(); }
-                                    float2 _803 = float2(0.0f, 0.0f); if (_796 == 1u) { _803 = _736.CommittedTriangleBarycentrics(); }
-                                    uint _805 = 0u; if (_796 == 1u) { _805 = _736.CommittedInstanceContributionToHitGroupIndex(); }
-                                    uint _806 = 0u; if (_796 == 1u) { _806 = _736.CommittedInstanceIndex(); }
-                                    uint _807 = 0u; if (_796 == 1u) { _807 = _736.CommittedGeometryIndex(); }
-                                    uint _809 = 0u; if (_796 == 1u) { _809 = _736.CommittedPrimitiveIndex(); }
+                                    float _798 = 0.0f;
+                                    bool _799 = false;
+                                    float2 _801 = float2(0.0f, 0.0f);
+                                    float2 _803 = float2(0.0f, 0.0f);
+                                    uint _805 = 0u;
+                                    uint _806 = 0u;
+                                    uint _807 = 0u;
+                                    uint _809 = 0u;
+                                    if (_796 == 1u)
+                                    {
+                                        _798 = _736.CommittedRayT();
+                                        _799 = _736.CommittedTriangleFrontFace();
+                                        _801 = _736.CommittedTriangleBarycentrics();
+                                        _803 = _801;
+                                        _805 = _736.CommittedInstanceContributionToHitGroupIndex();
+                                        _806 = _736.CommittedInstanceIndex();
+                                        _807 = _736.CommittedGeometryIndex();
+                                        _809 = _736.CommittedPrimitiveIndex();
+                                    }
                                     _810 = _796 == 1u;
                                     _811 = _798;
                                     _812 = _799;

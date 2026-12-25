@@ -1,5 +1,4 @@
-// VICIOUS_SENDS_GATHER (on unless `0`; VICIOUS_SPEED_EXTRAS=0 holds it off):
-// each ExecuteCommandLists costs the card about 0.15 ms between its work and
+// Each ExecuteCommandLists costs the card about 0.15 ms between its work and
 // the next one's, however far ahead it was sent, and a frame makes about
 // thirteen. While the card still has two whole sends to run, a send to the
 // graphics queue is held with the fence signals behind it and goes with the
@@ -38,18 +37,6 @@ constexpr const char* TARGET = "vicious_gpu::host";
 constexpr size_t HELD_MOST = 4;
 // How long a send is held at most, in ns.
 constexpr uint64_t HELD_NS = 700'000;
-
-bool gather_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_SENDS_GATHER") != "0" && env("VICIOUS_SPEED_EXTRAS") != "0";
-        logf(Level::Info, TARGET,
-             "submissions: up to {} sent in one call while the card has two to run (VICIOUS_SENDS_GATHER=0 or "
-             "VICIOUS_SPEED_EXTRAS=0 turns it off) on={}",
-             HELD_MOST, v);
-        return v;
-    }();
-    return on;
-}
 
 class Queue final : public ID3D12CommandQueue {
 public:
@@ -120,7 +107,7 @@ public:
                                               const D3D12_TILE_RANGE_FLAGS* flags, const UINT* offsets,
                                               const UINT* counts, D3D12_TILE_MAPPING_FLAGS how) override {
         std::lock_guard held(lock_);
-        send();
+        send(TILES);
         real_->UpdateTileMappings(resource, regions, starts, sizes, heap, ranges, flags, offsets, counts, how);
     }
     void STDMETHODCALLTYPE CopyTileMappings(ID3D12Resource* dst, const D3D12_TILED_RESOURCE_COORDINATE* dst_start,
@@ -136,8 +123,12 @@ public:
         if (sends_ != 0) lists_.push_back(between_[sends_ - 1].get());
         lists_.insert(lists_.end(), lists, lists + count);
         sends_++;
-        if (sends_ >= HELD_MOST || !busy()) {
-            send();
+        if (!busy()) {
+            send(FREE);
+            return;
+        }
+        if (sends_ >= HELD_MOST) {
+            send(FULL);
             return;
         }
         if (sends_ == 1) {
@@ -178,7 +169,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence* fence, UINT64 value) override {
         std::lock_guard held(lock_);
-        send();
+        send(WAIT);
         return real_->Wait(fence, value);
     }
     HRESULT STDMETHODCALLTYPE GetTimestampFrequency(UINT64* frequency) override {
@@ -213,8 +204,12 @@ private:
         at_++;
     }
 
-    void send() {
+    // Why what is held goes.
+    enum Why { FREE, FULL, LONG, WAIT, TILES, OTHER, WHYS };
+
+    void send(Why why = OTHER) {
         if (sends_ == 0) return;
+        whys_[why]++;
         real_->ExecuteCommandLists(UINT(lists_.size()), lists_.data());
         calls_made_++;
         sends_made_ += sends_;
@@ -228,9 +223,13 @@ private:
         signals_.clear();
         sends_ = 0;
         if (calls_made_ >= 20'000) {
-            logf(Level::Info, TARGET, "submissions: {} sends of the last ones went in {} calls (VICIOUS_SENDS_GATHER)",
-                 sends_made_, calls_made_);
+            logf(Level::Info, TARGET,
+                 "submissions: {} sends of the last ones went in {} calls: {} with the card short of work, {} full, {} "
+                 "held long enough, {} at a wait, {} at tile mappings, {} at a present or another use",
+                 sends_made_, calls_made_, whys_[FREE], whys_[FULL], whys_[LONG], whys_[WAIT], whys_[TILES],
+                 whys_[OTHER]);
             calls_made_ = sends_made_ = 0;
+            whys_ = {};
         }
     }
 
@@ -246,7 +245,7 @@ private:
             }
             precise_sleep(HELD_NS);
             std::lock_guard held(lock_);
-            if (holds_ == seen) send();
+            if (holds_ == seen) send(LONG);
         }
     }
 
@@ -269,6 +268,7 @@ private:
     size_t at_ = 0;
     bool unsignalled_ = false;
     uint64_t calls_made_ = 0, sends_made_ = 0;
+    std::array<uint64_t, WHYS> whys_{};
 };
 
 // The one made (the host's graphics queue).
@@ -277,7 +277,7 @@ std::atomic<Queue*> GATHERED{nullptr};
 }  // namespace
 
 Com<ID3D12CommandQueue> gather_queue(ID3D12Device* device, Com<ID3D12CommandQueue> queue) {
-    if (!queue || !gather_on()) return queue;
+    if (!queue) return queue;
     // Kept for the program's life, as the host is.
     auto* made = new Queue(queue);
     if (!made->start(device)) {

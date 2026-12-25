@@ -45,6 +45,8 @@ const Module& media_module();
 const Module& gameinput_module();
 // The addresses XMem flags allow, first and last (xmem.cpp).
 std::pair<uintptr_t, uintptr_t> xmem_address_range(uint64_t flags);
+// Keeps address room for the title's largest block aside: where (xmem.cpp).
+void* xmem_keep_room();
 
 // The runtime areas of ours.
 std::vector<vicious_hle_interface> xsystem_interfaces();

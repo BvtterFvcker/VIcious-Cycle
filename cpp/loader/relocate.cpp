@@ -28,10 +28,15 @@
 
 #include <windows.h>
 
+#include <emmintrin.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <format>
 #include <optional>
+#include <system_error>
+#include <thread>
 #include <tuple>
 
 #include "loader/decode.h"
@@ -113,6 +118,40 @@ std::optional<size_t> holder(const Ranges& ranges, uint32_t rva) {
     return std::nullopt;
 }
 
+// Whether the 32-bit field at code[i] can be the displacement of an operand
+// with a base or an index: the byte before it is a ModRM with a 32-bit
+// displacement (mod 2), or a SIB byte behind a ModRM that has one or no base
+// (mod 0, base 5).
+bool displaces(const uint8_t* code, size_t i) {
+    if (i < 2) return i == 1 && (code[0] & 0xC0) == 0x80;
+    const uint8_t last = code[i - 1], before = code[i - 2];
+    return ((last & 0xC0) == 0x80 && (last & 7) != 4) || (before & 0xC7) == 0x84 ||
+           ((before & 0xC7) == 0x04 && (last & 7) == 5);
+}
+
+// Whether one of the 16 fields that begin at `code` to `code` + 15 (offset
+// `at` in the image) is, as a displacement or as an offset, anywhere near the
+// `span` bytes from `lowest` on. No for nearly all of the code, which is a
+// hundred million such fields: 16 are looked at in one go.
+bool near_any(const uint8_t* code, uint32_t at, uint32_t lowest, uint32_t span) {
+    // (a below b, unsigned: the signed compare of both with the top bit turned)
+    const __m128i top = _mm_set1_epi32(INT32_MIN);
+    const __m128i value_span = _mm_set1_epi32(int32_t(span ^ 0x80000000u));
+    const __m128i next_span = _mm_set1_epi32(int32_t((span + 4) ^ 0x80000000u));
+    const __m128i from = _mm_set1_epi32(int32_t(lowest));
+    // What a displacement at each place is taken from, less the range's first
+    // place (4 below it: up to 4 bytes of an immediate may follow).
+    __m128i after = _mm_add_epi32(_mm_set1_epi32(int32_t(at + 4 - (lowest - 4))), _mm_setr_epi32(0, 4, 8, 12));
+    __m128i any = _mm_setzero_si128();
+    for (size_t k = 0; k < 4; ++k) {
+        const __m128i value = _mm_loadu_si128(reinterpret_cast<const __m128i*>(code + k));
+        any = _mm_or_si128(any, _mm_cmplt_epi32(_mm_xor_si128(_mm_sub_epi32(value, from), top), value_span));
+        any = _mm_or_si128(any, _mm_cmplt_epi32(_mm_xor_si128(_mm_add_epi32(value, after), top), next_span));
+        after = _mm_add_epi32(after, _mm_set1_epi32(1));
+    }
+    return _mm_movemask_epi8(any) != 0;
+}
+
 // Decodes [begin, end) of the image and calls `each` with every
 // instruction. Padding between functions is skipped, and after bytes that
 // are no instruction the decoding goes on one byte further (code outside the
@@ -176,25 +215,38 @@ bool search(uintptr_t base, const vicious_loader_moved* moved, size_t count, Fou
 
     // Candidates: fields that as a RIP-relative displacement (with the 0,
     // 1, 2 or 4 bytes of an immediate behind them) or as an offset from the
-    // image base land in a range.
+    // image base land in a range. A displacement from the instruction has the
+    // byte that says so right before it (mod 0, r/m 5); without that byte
+    // it is bytes that look like one, and there are tens of thousands of
+    // those, each a function to decode.
     std::vector<uint32_t> candidates;
     for (const auto& [start, end] : lay.code) {
         const uint8_t* code = reinterpret_cast<const uint8_t*>(base + start);
         const size_t len = end - start;
-        for (size_t i = 0; i + 4 <= len; ++i) {
+        const auto look = [&](size_t i) {
             uint32_t value;
             std::memcpy(&value, code + i, 4);
             const uint32_t next = start + uint32_t(i) + 4 + value;
-            // One compare for the common case: nowhere near.
-            if (next - (lowest - 4) >= highest - lowest + 4 && value - lowest >= highest - lowest) continue;
-            bool hit = holder(ranges, value).has_value();
-            for (const uint32_t tail : {0u, 1u, 2u, 4u}) hit = hit || holder(ranges, next + tail).has_value();
+            bool hit = displaces(code, i) && holder(ranges, value);
+            if (i >= 1 && (code[i - 1] & 0xC7) == 0x05)
+                for (const uint32_t tail : {0u, 1u, 2u, 4u}) hit = hit || holder(ranges, next + tail);
             if (hit) candidates.push_back(start + uint32_t(i));
-        }
+        };
+        size_t i = 0;
+        for (; i + 19 <= len; i += 16)
+            if (near_any(code + i, start + uint32_t(i), lowest, highest - lowest))
+                for (size_t k = 0; k < 16; ++k) look(i + k);
+        for (; i + 4 <= len; ++i) look(i);
     }
 
-    // The instructions around them, function by function.
-    std::vector<uint32_t> counts(count, 0);
+    // The functions around them, each once.
+    struct Around {
+        uint32_t begin, end;
+        std::vector<Site> sites;
+        // An operand that carries a range's offset from the image base.
+        std::optional<std::pair<uint32_t, size_t>> image_relative;
+    };
+    std::vector<Around> around;
     uint32_t done_until = 0;
     for (size_t c = 0; c < candidates.size(); ++c) {
         const uint32_t at = candidates[c];
@@ -213,8 +265,13 @@ bool search(uintptr_t base, const vicious_loader_moved* moved, size_t count, Fou
             begin = i > 0 ? std::max(lay.functions[i - 1].second, section->first) : section->first;
             end = i < lay.functions.size() ? std::min(lay.functions[i].first, section->second) : section->second;
         }
-        std::optional<std::pair<uint32_t, size_t>> image_relative;
-        decode_range(base, begin, end, [&](const Insn& ins) {
+        around.push_back({begin, end, {}, {}});
+        done_until = end;
+    }
+
+    // Their instructions, on all of the PC's threads.
+    const auto read = [&](Around& a) {
+        decode_range(base, a.begin, a.end, [&](const Insn& ins) {
             const uint32_t rva = uint32_t(ins.ip - base);
             const ZydisDecodedOperand* m = ins.memory();
             if (!m) return;
@@ -223,21 +280,40 @@ bool search(uintptr_t base, const vicious_loader_moved* moved, size_t count, Fou
                 if (to <= UINT32_MAX)
                     if (const auto range = holder(ranges, uint32_t(to)))
                         if (ins.disp_size() == 4) {
-                            found.sites.push_back({rva + uint32_t(ins.disp_offset()), *range});
-                            ++counts[*range];
+                            a.sites.push_back({rva + uint32_t(ins.disp_offset()), *range});
                         }
             } else if (m->mem.base != ZYDIS_REGISTER_NONE || m->mem.index != ZYDIS_REGISTER_NONE) {
                 const uint64_t displacement = uint64_t(m->mem.disp.value);
                 if (ins.disp_size() == 4)
                     if (const auto range = holder(ranges, uint32_t(displacement)))
-                        if (!image_relative) image_relative = std::pair{rva, *range};
+                        if (!a.image_relative) a.image_relative = std::pair{rva, *range};
             }
         });
-        if (image_relative) {
-            fail(error, VICIOUS_LOADER_MOVE_IMAGE_RELATIVE, image_relative->first, image_relative->second);
+    };
+    {
+        std::atomic<size_t> next{0};
+        const auto work = [&] {
+            constexpr size_t AT_ONCE = 32;
+            for (size_t i; (i = next.fetch_add(AT_ONCE, std::memory_order_relaxed)) < around.size();)
+                for (size_t k = i; k < std::min(i + AT_ONCE, around.size()); ++k) read(around[k]);
+        };
+        std::vector<std::jthread> threads;
+        try {
+            const size_t most = std::min<size_t>(std::thread::hardware_concurrency(), around.size() / 64);
+            while (threads.size() + 1 < most) threads.emplace_back(work);
+        } catch (const std::system_error&) {
+            // (Fewer threads than there could be: this one goes on all the same.)
+        }
+        work();
+    }
+    std::vector<uint32_t> counts(count, 0);
+    for (const Around& a : around) {
+        if (a.image_relative) {
+            fail(error, VICIOUS_LOADER_MOVE_IMAGE_RELATIVE, a.image_relative->first, a.image_relative->second);
             return false;
         }
-        done_until = end;
+        for (const Site& s : a.sites) ++counts[s.range];
+        found.sites.insert(found.sites.end(), a.sites.begin(), a.sites.end());
     }
 
     for (size_t i = 0; i < count; ++i)
@@ -269,7 +345,7 @@ bool search(uintptr_t base, const vicious_loader_moved* moved, size_t count, Fou
                 fail(error, VICIOUS_LOADER_MOVE_EXTRA, field, range);
                 return false;
             }
-            outside.push_back({field, range});
+            outside.push_back({field, range, k + m.taken_count >= m.field_count});
         }
     }
     found.sites.insert(found.sites.end(), outside.begin(), outside.end());
@@ -284,8 +360,7 @@ using vicious::loader::Insn;
 
 // Moves each range of `moved` to memory of ours near the image and aims the
 // code that addresses it there; where each range now is in `homes`. On an
-// error nothing was changed, but for PROTECT: a code section that cannot be
-// made writable after others were, which leaves those aimed.
+// error nothing was changed.
 extern "C" int32_t vicious_loader_move_data(uintptr_t base, const vicious_loader_moved* moved, size_t count,
                                             uintptr_t* homes, vicious_loader_move_error* error) {
     Found found;
@@ -317,7 +392,7 @@ extern "C" int32_t vicious_loader_move_data(uintptr_t base, const vicious_loader
         const int64_t delta = int64_t(homes[s.range]) - int64_t(base + moved[s.range].rva);
         int32_t old;
         std::memcpy(&old, reinterpret_cast<const void*>(base + s.field), 4);
-        const int64_t now = int64_t(old) + delta;
+        const int64_t now = int64_t(old) + (s.taken ? -delta : delta);
         if (now < INT32_MIN || now > INT32_MAX) {
             *error = {VICIOUS_LOADER_MOVE_REACH, s.field, 0, 0, 0, 0};
             return error->kind;
@@ -325,23 +400,34 @@ extern "C" int32_t vicious_loader_move_data(uintptr_t base, const vicious_loader
         aimed.emplace_back(s.field, int32_t(now));
     }
 
-    // The image's code, made writable section by section for the fields
-    // found in it and given its protection back; the ranges' bytes copied
-    // before any instruction can address the block; no title code runs.
+    // The image's code, all of it made writable before the first field is
+    // aimed (half of them aimed would leave the title with two tables), then
+    // given its protection back; the ranges' bytes copied before any
+    // instruction can address the block; no title code runs.
     for (size_t i = 0; i < count; ++i)
         std::memcpy(reinterpret_cast<void*>(homes[i]), reinterpret_cast<const void*>(base + moved[i].rva), moved[i].len);
-    for (const auto& [start_rva, end_rva] : found.code) {
-        void* start = reinterpret_cast<void*>(base + start_rva);
-        const size_t len = end_rva - start_rva;
-        DWORD old = 0;
-        if (VirtualProtect(start, len, PAGE_EXECUTE_READWRITE, &old) == 0) {
-            *error = {VICIOUS_LOADER_MOVE_PROTECT, start_rva, 0, 0, 0, 0};
-            return error->kind;
+    std::vector<DWORD> before(found.code.size());
+    for (size_t k = 0; k < found.code.size(); ++k) {
+        const auto [begin, end] = found.code[k];
+        if (VirtualProtect(reinterpret_cast<void*>(base + begin), end - begin, PAGE_EXECUTE_READWRITE, &before[k]) != 0)
+            continue;
+        while (k-- > 0) {
+            const auto [b, e] = found.code[k];
+            DWORD now = 0;
+            VirtualProtect(reinterpret_cast<void*>(base + b), e - b, before[k], &now);
         }
-        for (const auto& [field, now] : aimed)
-            if (field >= start_rva && field < end_rva) std::memcpy(reinterpret_cast<void*>(base + field), &now, 4);
-        VirtualProtect(start, len, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), start, len);
+        *error = {VICIOUS_LOADER_MOVE_PROTECT, begin, 0, 0, 0, 0};
+        return error->kind;
+    }
+    for (const auto& [field, now] : aimed)
+        if (std::any_of(found.code.begin(), found.code.end(),
+                        [f = field](const auto& c) { return f >= c.first && f < c.second; }))
+            std::memcpy(reinterpret_cast<void*>(base + field), &now, 4);
+    for (size_t k = 0; k < found.code.size(); ++k) {
+        const auto [begin, end] = found.code[k];
+        DWORD now = 0;
+        VirtualProtect(reinterpret_cast<void*>(base + begin), end - begin, before[k], &now);
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(base + begin), end - begin);
     }
     vicious::loader::log(vicious::loader::Level::Debug, "relocate",
                          std::format("title data: moved ranges={} references={} block={:#x} bytes={}", count,

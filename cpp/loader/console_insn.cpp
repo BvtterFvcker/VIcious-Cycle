@@ -20,11 +20,15 @@
 // instruction address (Answers). Nothing on the path of every exception
 // allocates or blocks.
 //
-// Off by default, the busiest ones can be replaced in the title's code the
-// first time they fault, so that they never fault again: `monitorx` and
-// `mwaitx` by a no-op and `pause` (VICIOUS_PATCH_WAITS=report|1), the zeroing
+// The busiest ones are replaced in the title's code the first time they
+// fault, so that they never fault again: `monitorx` and `mwaitx` by a no-op
+// and `pause` (VICIOUS_PATCH_WAITS=report|1), the zeroing
 // loop by a jump to the same loop with plain stores (VICIOUS_PATCH_CLZERO=
-// report|1). Unset: emulated each time. See vicious_loader_patches_start.
+// report|1), `extrq` and `insertq` with immediates by a jump to the same field
+// move in SSE2 code (VICIOUS_PATCH_FIELDS=report|1). 0: emulated each time.
+// On a processor without the console's waits but with its own (WAITPKG), both
+// waits are replaced by those before title code runs (VICIOUS_OWN_WAITS=0:
+// not). See vicious_loader_patches_start.
 #include "loader/console_insn.h"
 
 #include <intrin.h>
@@ -37,6 +41,7 @@
 #include <format>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "bridge/loader.h"
@@ -396,8 +401,11 @@ bool query(uint64_t at, Why why, MEMORY_BASIC_INFORMATION& info) {
 // The end of the writable region that holds `at`, or false if `at` may not
 // be written. Writable: committed, read-write or execute-read-write (a
 // caching modifier aside; a guard page is not). Asks Windows only when the
-// thread remembers no such region.
-bool writable_end(uint64_t at, uint64_t& end) {
+// thread remembers no such region. `held` is set when Windows says that `at`
+// is reserved, or committed without write access: memory another handler may
+// open at a write to it (zero_held).
+bool writable_end(uint64_t at, uint64_t& end, bool& held) {
+    held = false;
     if (regions.find(at, end)) return true;
     // (Diagnostics: a remembered region that holds `at` with no uses left.)
     bool ran_out = false;
@@ -406,12 +414,30 @@ bool writable_end(uint64_t at, uint64_t& end) {
     MEMORY_BASIC_INFORMATION info;
     if (!query(at, ran_out ? RanOut : First, info)) return false;
     const DWORD protect = info.Protect & ~DWORD(PAGE_NOCACHE | PAGE_WRITECOMBINE);
-    if (info.State != MEM_COMMIT || (protect != PAGE_READWRITE && protect != PAGE_EXECUTE_READWRITE)) return false;
+    if (info.State != MEM_COMMIT || (protect != PAGE_READWRITE && protect != PAGE_EXECUTE_READWRITE)) {
+        held = info.State == MEM_RESERVE || (info.State == MEM_COMMIT && (protect & PAGE_GUARD) == 0);
+        return false;
+    }
     const uint64_t start = uint64_t(uintptr_t(info.BaseAddress));
     const uint64_t size = uint64_t(info.RegionSize);
     end = start + size < start ? ~0ull : start + size;
     regions.remember(start, end);
     return true;
+}
+
+// Zeroes the line at `line`, in memory held back from writes on purpose: a
+// block whose writes are watched, or one committed when it is first touched.
+// The fault of the store goes to the handlers that open such memory, as the
+// `clzero`'s own does on a processor that has it, and the store then goes
+// through. False when none opens it: nothing is written.
+bool zero_held(uint64_t line) {
+    __try {
+        volatile uint64_t* const words = reinterpret_cast<volatile uint64_t*>(line);
+        for (size_t i = 0; i < kLine / sizeof(uint64_t); ++i) words[i] = 0;
+        return true;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
 }
 
 // Whether the page after the one holding `rip` is readable, asked once per
@@ -466,8 +492,8 @@ bool jump_over(uint64_t at, size_t len) {
 }
 
 // ---------------------------------------------------------------------------
-// VICIOUS_PATCH_CLZERO and VICIOUS_PATCH_WAITS. Off by default: unset,
-// nothing below runs but two relaxed loads per exception (and one in
+// VICIOUS_PATCH_CLZERO, VICIOUS_PATCH_WAITS and VICIOUS_PATCH_FIELDS (1 for
+// all three). At 0 nothing below runs but relaxed loads per exception (and in
 // classify for a short or near jump, a `pause` or a 3-byte no-op, which
 // never fault of themselves).
 // ---------------------------------------------------------------------------
@@ -475,19 +501,21 @@ bool jump_over(uint64_t at, size_t len) {
 // The switch's values, read once by vicious_loader_patches_start before
 // title code runs.
 constexpr uint8_t kOff = 0, kReport = 1, kLive = 2;
-std::atomic<uint8_t> patch_clzero_mode{kOff}, patch_waits_mode{kOff};
+std::atomic<uint8_t> patch_clzero_mode{kOff}, patch_waits_mode{kOff}, patch_fields_mode{kOff};
 
-// Whether either switch patches: only then can an exception find what a
-// patch writes where an instruction faulted (Kind::Replaced).
+// Whether a switch patches: only then can an exception find what a patch
+// writes where an instruction faulted (Kind::Replaced).
 bool patches_live() {
     return patch_clzero_mode.load(std::memory_order_relaxed) == kLive ||
-           patch_waits_mode.load(std::memory_order_relaxed) == kLive;
+           patch_waits_mode.load(std::memory_order_relaxed) == kLive ||
+           patch_fields_mode.load(std::memory_order_relaxed) == kLive;
 }
 
-// Whether either switch is set (the handler is timed and counted).
+// Whether a switch is set (the handler is timed and counted).
 bool patches_counting() {
     return patch_clzero_mode.load(std::memory_order_relaxed) != kOff ||
-           patch_waits_mode.load(std::memory_order_relaxed) != kOff;
+           patch_waits_mode.load(std::memory_order_relaxed) != kOff ||
+           patch_fields_mode.load(std::memory_order_relaxed) != kOff;
 }
 
 // The kinds of Op, in kind_info's bit order.
@@ -511,17 +539,17 @@ void count_exception(Kind k, uint64_t ticks) {
     }
 }
 
-// Distinct places seen, per kind of site (zeroing loops, waits): an address
+// Distinct places seen, per kind of site (zeroing loops, waits, field moves): an address
 // each, bit 63 set when it can be replaced. Open addressing, no lock, no
 // allocation; full tables stop counting new places.
-constexpr size_t kSitesZero = 0, kSitesWait = 1, kSiteSlots = 512;
-std::atomic<uint64_t> sites[2][kSiteSlots]{};
+constexpr size_t kSitesZero = 0, kSitesWait = 1, kSitesField = 2, kSiteKinds = 3, kSiteSlots = 512;
+std::atomic<uint64_t> sites[kSiteKinds][kSiteSlots]{};
 // Per kind of site: seen, could be replaced (report) or replaced (1).
-std::atomic<uint64_t> site_counts[2][3]{};
+std::atomic<uint64_t> site_counts[kSiteKinds][3]{};
 
 // Notes `at` as a place of `kind` (once per place); `ok`: it can be replaced.
 void site_seen(size_t kind, uint64_t at, bool ok) {
-    if (kind >= 2) return;
+    if (kind >= kSiteKinds) return;
     const uint64_t key = at | (uint64_t(ok) << 63);
     size_t i = size_t((at * 0x9e3779b97f4a7c15ull) >> 55) % kSiteSlots;
     for (size_t n = 0; n < kSiteSlots; ++n) {
@@ -548,7 +576,7 @@ std::atomic<uint64_t> refused[kRefusals]{};
 std::atomic<uint64_t> refused_at[8]{};
 std::atomic<size_t> refused_taken{0};
 // The first place replaced, per kind of site (for the line).
-std::atomic<uint64_t> first_patched[2]{};
+std::atomic<uint64_t> first_patched[kSiteKinds]{};
 
 void refuse(size_t kind, size_t reason, uint64_t at) {
     site_seen(kind, at, false);
@@ -564,12 +592,12 @@ void patched(size_t kind, uint64_t at) {
     first_patched[kind].compare_exchange_strong(none, at, std::memory_order_relaxed);
 }
 
-// Room for clzero_stubs within a near jump of the title's code: its address
+// Room for the stubs within a near jump of the title's code: its address
 // (0: none) and the bytes handed out.
 std::atomic<uint64_t> room_at{0}, room_used{0};
 constexpr uint64_t kRoomLen = 256 << 10;
-// Bytes a stub takes in the room (the stub is 87).
-constexpr uint64_t kStubSlot = 96;
+// (A stub takes kStubSlot bytes of it: a zeroing loop's is 87, a field
+// move's at most 80, its constant included.)
 
 bool has_cx16() {
     int r[4];
@@ -651,6 +679,185 @@ bool clzero_stub(uint64_t at, uint64_t stub, const uint8_t cmp[3], uint8_t code[
     if (!jump(end, at + 12, j)) return false;
     put({j[0], j[1], j[2], j[3], j[4]});  // on to after the loop
     return n <= kStubSlot;
+}
+
+}  // namespace
+
+bool field_stub(const Op& op, uint64_t stub, uint64_t after, uint8_t code[kStubSlot], size_t& n) {
+    if (op.kind != Kind::Extrq && op.kind != Kind::Insertq) return false;
+    const uint32_t len = (op.field.len & 63) == 0 ? 64 : op.field.len & 63, index = op.field.index & 63;
+    if (!op.field.immediate || op.dst < 0 || op.dst > 15 || op.src < 0 || op.src > 15 || len + index > 64 || (stub & 15) != 0)
+        return false;
+    std::memset(code, 0xcc, kStubSlot);
+    n = 0;
+    auto put = [&](std::initializer_list<uint32_t> bytes) {
+        for (uint32_t b : bytes) {
+            if (n < kStubSlot) code[n] = uint8_t(b);
+            ++n;
+        }
+    };
+    // `prefix [REX] 0f op ModRM`, the registers by number.
+    auto sse = [&](uint32_t prefix, uint32_t opcode, uint32_t reg, uint32_t rm, uint32_t mode) {
+        put({prefix});
+        if (reg > 7 || rm > 7) put({0x40 | (reg > 7 ? 4u : 0u) | (rm > 7 ? 1u : 0u)});
+        put({0x0f, opcode, mode | (reg & 7) << 3 | (rm & 7)});
+    };
+    const uint32_t d = uint32_t(op.dst), from = uint32_t(op.src);
+    if (op.kind == Kind::Extrq) {
+        sse(0x66, 0x73, 6, d, 0xc0), put({64 - len - index});  // psllq d, what lies above the field
+        sse(0x66, 0x73, 2, d, 0xc0), put({64 - len});          // psrlq d, down to bit 0
+        sse(0xf3, 0x7e, d, d, 0xc0);                           // movq d, d (the high quadword zeroed)
+    } else {
+        uint32_t s = 0;  // a scratch register, kept on the stack
+        while (s == d || s == from) ++s;
+        put({0x48, 0x8d, 0x64, 0x24, 0xf0});                       // lea rsp, [rsp - 16]
+        sse(0xf3, 0x7f, s, 4, 0x00), put({0x24});                  // movdqu [rsp], s
+        sse(0x66, 0x6f, s, from, 0xc0);                            // movdqa s, src
+        sse(0x66, 0x73, 6, s, 0xc0), put({64 - len});              // psllq s: the field's bits at the top
+        sse(0x66, 0x73, 2, s, 0xc0), put({64 - len - index});      // psrlq s: at its place
+        sse(0xf3, 0x7e, s, s, 0xc0);                               // movq s, s
+        sse(0x66, 0xdb, d, 5, 0x00);                               // pand d, [rip + keep]
+        const size_t keep_at = n;
+        put({0, 0, 0, 0});
+        sse(0x66, 0xeb, d, s, 0xc0);               // por d, s
+        sse(0xf3, 0x6f, s, 4, 0x00), put({0x24});  // movdqu s, [rsp]
+        put({0x48, 0x8d, 0x64, 0x24, 0x10});       // lea rsp, [rsp + 16]
+        // keep: d's bits outside the field; its high quadword goes to zero.
+        const size_t keep = (n + 5 + 15) & ~size_t(15);
+        if (keep + 16 > kStubSlot) return false;
+        const uint64_t bits[2] = {~(field_mask(op.field.len) << index), 0};
+        std::memcpy(code + keep, bits, 16);
+        const int32_t rel = int32_t(keep - (keep_at + 4));
+        std::memcpy(code + keep_at, &rel, 4);
+        uint8_t on[5];
+        if (!jump(stub + n, after, on)) return false;
+        std::memcpy(code + n, on, 5);
+        n = keep + 16;
+        return true;
+    }
+    uint8_t on[5];
+    if (n + 5 > kStubSlot || !jump(stub + n, after, on)) return false;
+    put({on[0], on[1], on[2], on[3], on[4]});
+    return true;
+}
+
+bool wait_arm(const uint8_t bytes[kArmSeen], uint8_t out[kArmLen]) {
+    static constexpr uint8_t was[kArmSeen] = {0x31, 0xc9, 0x31, 0xd2, 0x0f, 0x01, 0xfa, 0x48, 0x8b, 0x17};
+    if (std::memcmp(bytes, was, kArmSeen) != 0) return false;
+    // umonitor rax; xor ecx, ecx; nop
+    static constexpr uint8_t now[kArmLen] = {0xf3, 0x0f, 0xae, 0xf0, 0x31, 0xc9, 0x90};
+    std::memcpy(out, now, kArmLen);
+    return true;
+}
+
+bool wait_stub(const uint8_t bytes[kWaitSeen], uint64_t at, uint64_t stub, uint8_t out[kJumpLen], uint8_t code[kStubSlot],
+               size_t& n) {
+    static constexpr uint8_t was[kWaitSeen] = {0xb9, 0x02, 0x00, 0x00, 0x00, 0x31, 0xc0, 0x0f, 0x01, 0xfb, 0x48, 0x8b, 0x17};
+    if (std::memcmp(bytes, was, kWaitSeen) != 0 || !jump(at, stub, out)) return false;
+    static constexpr uint8_t body[] = {
+        0x0f, 0x31,                    // rdtsc
+        0x01, 0xd8,                    // add eax, ebx
+        0x83, 0xd2, 0x00,              // adc edx, 0 (EDX:EAX: when the wait is up)
+        0x31, 0xc9,                    // xor ecx, ecx (the deeper of its two rests)
+        0xf2, 0x0f, 0xae, 0xf1,        // umwait ecx
+        0xb9, 0x02, 0x00, 0x00, 0x00,  // mov ecx, 2
+        0x31, 0xc0,                    // xor eax, eax
+    };
+    std::memset(code, 0xcc, kStubSlot);
+    std::memcpy(code, body, sizeof body);
+    if (!jump(stub + sizeof body, at + kWaitLen, code + sizeof body)) return false;
+    n = sizeof body + kJumpLen;
+    return true;
+}
+
+namespace {
+
+// Whether this processor lacks `monitorx` and `mwaitx` and has WAITPKG.
+bool waits_of_its_own() {
+    int r[4];
+    __cpuid(r, 0x80000000);
+    if (uint32_t(r[0]) >= 0x80000001u) {
+        __cpuid(r, 0x80000001);
+        if ((r[2] >> 29) & 1) return false;
+    }
+    __cpuid(r, 0);
+    if (r[0] < 7) return false;
+    __cpuidex(r, 7, 0);
+    return (r[2] >> 5) & 1;
+}
+
+// The code of the image at `image`: each executable section's start and length.
+std::vector<std::pair<uint64_t, uint64_t>> code_of(uintptr_t image) {
+    std::vector<std::pair<uint64_t, uint64_t>> out;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return out;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + uint32_t(dos->e_lfanew));
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return out;
+    const IMAGE_SECTION_HEADER* s = IMAGE_FIRST_SECTION(nt);
+    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i)
+        if (s[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) out.emplace_back(image + s[i].VirtualAddress, s[i].Misc.VirtualSize);
+    return out;
+}
+
+// Writes over the title's code while none of it runs yet.
+bool write_early(uint64_t at, const uint8_t* bytes, size_t len) {
+    void* p = reinterpret_cast<void*>(at);
+    DWORD old = 0;
+    if (!VirtualProtect(p, len, PAGE_EXECUTE_READWRITE, &old)) return false;
+    std::memcpy(p, bytes, len);
+    VirtualProtect(p, len, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, len);
+    return true;
+}
+
+// Puts this processor's own waits in the place of the title's, before any of
+// its code runs. A wait rests only on an address armed by the same processor's
+// instruction, so the waits go in once every arming has; until then, and on
+// any other form of either, the title's own are met at their fault.
+void own_waits(uintptr_t image) {
+    std::vector<uint64_t> arms, waits;
+    for (const auto& [start, len] : code_of(image)) {
+        const auto* p = reinterpret_cast<const uint8_t*>(start);
+        const auto* end = p + len;
+        // Each holds `0f 01`, then `fa` (arming) or `fb` (wait).
+        for (const uint8_t* q = p; q + 6 < end; ++q) {
+            q = static_cast<const uint8_t*>(std::memchr(q, 0x0f, size_t(end - 6 - q)));
+            if (!q) break;
+            if (q[1] != 0x01 || (q[2] != 0xfa && q[2] != 0xfb) || q - p < 7) continue;
+            uint8_t arm[kArmLen], jmp[kJumpLen], code[kStubSlot];
+            size_t n = 0;
+            const uint64_t at = uint64_t(uintptr_t(q));
+            if (wait_arm(q - 4, arm)) arms.push_back(at - 4);
+            if (wait_stub(q - 7, at - 7, at - 7, jmp, code, n)) waits.push_back(at - 7);
+        }
+    }
+    const uint64_t room = room_at.load(std::memory_order_relaxed);
+    size_t armed = 0, waiting = 0;
+    if (!waits.empty() && room != 0)
+        for (const uint64_t at : arms) {
+            uint8_t arm[kArmLen];
+            if (wait_arm(reinterpret_cast<const uint8_t*>(at), arm) && write_early(at, arm, kArmLen)) {
+                patched(kSitesWait, at);
+                ++armed;
+            }
+        }
+    if (armed != 0 && armed == arms.size())
+        for (const uint64_t at : waits) {
+            const uint64_t offset = room_used.fetch_add(kStubSlot, std::memory_order_relaxed);
+            uint8_t jmp[kJumpLen], code[kStubSlot];
+            size_t n = 0;
+            if (offset + kStubSlot > kRoomLen || !wait_stub(reinterpret_cast<const uint8_t*>(at), at, room + offset, jmp, code, n))
+                continue;
+            std::memcpy(reinterpret_cast<void*>(room + offset), code, n);
+            FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(room + offset), n);
+            if (write_early(at, jmp, kJumpLen)) {
+                patched(kSitesWait, at);
+                ++waiting;
+            }
+        }
+    log(Level::Info, "console_insn",
+        std::format("the title's timed waits rest on this processor's own (VICIOUS_OWN_WAITS): {} of {} armings, {} of {} waits",
+                    armed, arms.size(), waiting, waits.size()));
 }
 
 // Why the zeroing loop at `at`, `code` its bytes, cannot be replaced; -1 if
@@ -737,6 +944,47 @@ void patch_clzero(uint64_t at, const uint8_t* code, size_t len) {
         refuse(kSitesZero, size_t(reason), at);
 }
 
+// Replaces the field move `op` at `at`, whose bytes are `code`, by a jump to
+// a field_stub (counted either way). The jump's five bytes lie inside the
+// instruction's own six or seven; the rest of them never run.
+void patch_field(const Op& op, uint64_t at, const uint8_t* code, size_t len) {
+    if (!op.field.immediate || len < 6 || len > 7) return refuse(kSitesField, R_BYTES, at);
+    if ((at & 15) + 5 > 16) return refuse(kSitesField, R_CROSSES, at);
+    const uint64_t room = room_at.load(std::memory_order_relaxed);
+    uint8_t to_stub[5];
+    if (room == 0 || !jump(at, room, to_stub) || !jump(at, room + kRoomLen, to_stub)) return refuse(kSitesField, R_REACH, at);
+    uint8_t body[kStubSlot];
+    size_t n = 0;
+    if (!field_stub(op, room, at + len, body, n)) return refuse(kSitesField, R_BYTES, at);
+    const uint64_t offset = room_used.fetch_add(kStubSlot, std::memory_order_relaxed);
+    if (offset + kStubSlot > kRoomLen) return refuse(kSitesField, R_FULL, at);
+    const uint64_t stub = room + offset;
+    if (!field_stub(op, stub, at + len, body, n) || !jump(at, stub, to_stub)) return refuse(kSitesField, R_BYTES, at);
+    // As for the zeroing loop's: nothing runs it before the jump is in place.
+    std::memcpy(reinterpret_cast<void*>(stub), body, n);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(stub), n);
+    const int reason = patch(at, code, to_stub, 5);
+    if (reason < 0)
+        patched(kSitesField, at);
+    else
+        refuse(kSitesField, size_t(reason), at);
+}
+
+// A field move met (VICIOUS_PATCH_FIELDS): replaced, or noted as one that can be.
+void field_met(const Op& op, uint64_t at, const uint8_t* code, size_t len) {
+    switch (patch_fields_mode.load(std::memory_order_relaxed)) {
+        case kLive: patch_field(op, at, code, len); break;
+        case kReport: {
+            uint8_t body[kStubSlot];
+            size_t n = 0;
+            site_seen(kSitesField, at,
+                      len >= 6 && len <= 7 && (at & 15) + 5 <= 16 && field_stub(op, at & ~15ull, at + len, body, n));
+            break;
+        }
+        default: break;
+    }
+}
+
 // Replaces the wait instruction `k` at `at`, `code` its bytes (counted
 // either way).
 void patch_wait(Kind k, uint64_t at, const uint8_t* code, size_t len) {
@@ -785,7 +1033,7 @@ const char* mode_name(uint8_t m) {
     return names[std::min<uint8_t>(m, 2)];
 }
 
-// The line, every 5 s and at exit.
+// The line, every 5 s with something to say and at exit.
 std::string patches_line(const char* label, const Snap& from, const Snap& to) {
     uint64_t unset = 0;
     start_ticks.compare_exchange_strong(unset, qpc(), std::memory_order_relaxed);
@@ -815,14 +1063,16 @@ std::string patches_line(const char* label, const Snap& from, const Snap& to) {
             first_refused.push_back(std::format("{:#x} ({})", v & ((1ull << 56) - 1),
                                                 kRefusalNames[std::min<size_t>(size_t(v >> 56), kRefusals - 1)]));
     return std::format(
-        "console instruction patches (VICIOUS_PATCH_CLZERO={}, VICIOUS_PATCH_WAITS={}) {}: exceptions a second by kind: {}; "
+        "console instruction patches (VICIOUS_PATCH_CLZERO={}, VICIOUS_PATCH_WAITS={}, VICIOUS_PATCH_FIELDS={}) {}: "
+        "exceptions a second by kind: {}; "
         "handler {:.3f} ms a second (longest one {:.1f} us since the start); memory queries a second {:.1f} (since the start {}); "
-        "places: {}; {}; refused: {}; first refused: {}; replacement room {:#x}, {} of {} bytes used",
+        "places: {}; {}; {}; refused: {}; first refused: {}; replacement room {:#x}, {} of {} bytes used",
         mode_name(patch_clzero_mode.load(std::memory_order_relaxed)), mode_name(patch_waits_mode.load(std::memory_order_relaxed)),
-        label, join(kinds), double(ticks) / tps * 1e3 / seconds,
+        mode_name(patch_fields_mode.load(std::memory_order_relaxed)), label, join(kinds), double(ticks) / tps * 1e3 / seconds,
         double(ticks_most.load(std::memory_order_relaxed)) / tps * 1e6,
         double(to.queries > from.queries ? to.queries - from.queries : 0) / seconds, to.queries,
-        site_text(kSitesZero, "zeroing loops"), site_text(kSitesWait, "waits (monitorx/mwaitx)"), join(refusals),
+        site_text(kSitesZero, "zeroing loops"), site_text(kSitesWait, "waits (monitorx/mwaitx)"),
+        site_text(kSitesField, "field moves (extrq/insertq)"), join(refusals),
         join(first_refused), room_at.load(std::memory_order_relaxed),
         std::min(room_used.load(std::memory_order_relaxed), kRoomLen), kRoomLen);
 }
@@ -864,7 +1114,12 @@ bool zero(CONTEXT& ctx, uint64_t limit, uint64_t end) {
     while (done_bytes < kZeroBudget) {
         const uint64_t line = rax & ~(kLine - 1);
         uint64_t region_end = 0;
-        if (!writable_end(line, region_end)) break;
+        bool held = false;
+        if (!writable_end(line, region_end, held)) {
+            // One line; the next asks again, the memory being open by then.
+            if (!held || !zero_held(line)) break;
+            region_end = line + kLine;
+        }
         const uint64_t fits = (region_end > line ? region_end - line : 0) / kLine;
         const Run run = zero_loop_run(rax, limit, std::min(fits, (kZeroBudget - done_bytes) / kLine));
         const uint64_t bytes = run.iterations * kLine;
@@ -897,10 +1152,14 @@ bool apply(CONTEXT& ctx, const Op& op, uint64_t next, const uint8_t* code, size_
             const uint64_t address = op.addr32 ? ctx.Rax & 0xffffffffull : ctx.Rax;
             const uint64_t line = address & ~(kLine - 1);
             uint64_t end = 0;
-            if (!writable_end(line, end)) return false;
-            // The line lies in a region Windows said is writable (lines are
-            // aligned, regions are whole pages).
-            std::memset(reinterpret_cast<void*>(line), 0, kLine);
+            bool held = false;
+            if (writable_end(line, end, held)) {
+                // The line lies in a region Windows said is writable (lines are
+                // aligned, regions are whole pages).
+                std::memset(reinterpret_cast<void*>(line), 0, kLine);
+            } else if (!held || !zero_held(line)) {
+                return false;
+            }
             break;
         }
         case Kind::ZeroLoop: {
@@ -953,6 +1212,7 @@ bool apply(CONTEXT& ctx, const Op& op, uint64_t next, const uint8_t* code, size_
             break;
         }
         case Kind::Extrq: {
+            field_met(op, ctx.Rip, code, code_len);
             M128A* xmm = ctx.FltSave.XmmRegisters;
             uint8_t len = op.field.len, index = op.field.index;
             if (!op.field.immediate) {
@@ -966,6 +1226,7 @@ bool apply(CONTEXT& ctx, const Op& op, uint64_t next, const uint8_t* code, size_
             break;
         }
         case Kind::Insertq: {
+            field_met(op, ctx.Rip, code, code_len);
             M128A* xmm = ctx.FltSave.XmmRegisters;
             if (op.src < 0 || op.src >= 16) return false;
             const M128A s = xmm[op.src];
@@ -1039,10 +1300,11 @@ void patches_at_exit() {
 }
 }  // namespace
 
-// Reads the two switches (`report` or `1`; anything else is off) and, if
-// either is set, starts the 5 s line (and the one at exit); with
-// VICIOUS_PATCH_CLZERO=1 takes the room for the loops' replacements within a
-// near jump's reach of `image` (the title exe's base). Call once, before
+// Reads the three switches (`report` or `1`; anything else is off) and, if
+// one is set, starts the line written every 5 s in which such an instruction
+// was met (and the one at exit); with
+// VICIOUS_PATCH_CLZERO=1 or VICIOUS_PATCH_FIELDS=1 takes the room for the
+// replacements' code within a near jump's reach of `image` (the title exe's base). Call once, before
 // title code runs. Unset: nothing changes.
 extern "C" void vicious_loader_patches_start(uintptr_t image) {
     using vicious::loader::Level;
@@ -1053,21 +1315,27 @@ extern "C" void vicious_loader_patches_start(uintptr_t image) {
         const std::string v(value, n);
         return v == "report" ? kReport : v == "1" ? kLive : kOff;
     };
-    const uint8_t zero_mode = read("VICIOUS_PATCH_CLZERO"), waits = read("VICIOUS_PATCH_WAITS");
-    if (zero_mode == kOff && waits == kOff) return;
-    if (zero_mode == kLive) {
+    const uint8_t zero_mode = read("VICIOUS_PATCH_CLZERO"), waits = read("VICIOUS_PATCH_WAITS"),
+                  fields = read("VICIOUS_PATCH_FIELDS");
+    char own_text[4] = {};
+    const DWORD own_len = GetEnvironmentVariableA("VICIOUS_OWN_WAITS", own_text, sizeof own_text);
+    const bool own = waits == kLive && !(own_len == 1 && own_text[0] == '0') && waits_of_its_own();
+    if (zero_mode == kOff && waits == kOff && fields == kOff) return;
+    if (zero_mode == kLive || fields == kLive || own) {
         if (const uint64_t room = room_near(image))
             room_at.store(room, std::memory_order_relaxed);
         else
             log(Level::Warn, "console_insn",
-                "console instruction patches: no room for the zeroing loops' replacements near the title (refused, counted)");
+                "console instruction patches: no room for the replacements' code near the title (refused, counted)");
     }
-    if ((zero_mode == kLive || waits == kLive) && !has_cx16())
+    if ((zero_mode == kLive || waits == kLive || fields == kLive) && !has_cx16())
         // The replacements need the 16-byte compare-exchange.
         log(Level::Warn, "console_insn",
             "console instruction patches: this processor lacks cmpxchg16b; nothing is replaced (refused, counted)");
+    if (own) own_waits(image);
     patch_clzero_mode.store(zero_mode, std::memory_order_relaxed);
     patch_waits_mode.store(waits, std::memory_order_relaxed);
+    patch_fields_mode.store(fields, std::memory_order_relaxed);
     ticks_per_second.store(qpf(), std::memory_order_relaxed);
     uint64_t unset = 0;
     start_ticks.compare_exchange_strong(unset, qpc(), std::memory_order_relaxed);
@@ -1078,7 +1346,10 @@ extern "C" void vicious_loader_patches_start(uintptr_t image) {
             for (;;) {
                 Sleep(5000);
                 const Snap now = Snap::now();
-                log(vicious::loader::Level::Info, "console_insn", patches_line("5 s", since, now));
+                // Nothing met since the last look (a processor that has these
+                // instructions): nothing to say.
+                if (!std::equal(now.kinds, now.kinds + kKinds, since.kinds) || now.queries != since.queries)
+                    log(vicious::loader::Level::Info, "console_insn", patches_line("5 s", since, now));
                 since = now;
             }
         }).detach();
@@ -1086,6 +1357,6 @@ extern "C" void vicious_loader_patches_start(uintptr_t image) {
     }
     std::atexit(patches_at_exit);
     log(Level::Info, "console_insn",
-        std::format("console instruction patches: on clzero=\"{}\" waits=\"{}\" room={:#x}", mode_name(zero_mode),
-                    mode_name(waits), room_at.load(std::memory_order_relaxed)));
+        std::format("console instruction patches: on clzero=\"{}\" waits=\"{}\" fields=\"{}\" room={:#x}",
+                    mode_name(zero_mode), mode_name(waits), mode_name(fields), room_at.load(std::memory_order_relaxed)));
 }

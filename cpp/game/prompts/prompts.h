@@ -44,6 +44,9 @@ enum class Control : uint8_t {
     RightStickDown,
     RightStickLeft,
     RightStickRight,
+    // A and B at a moment of their own (bridge/game.h).
+    Friendly,
+    PhoneBack,
 };
 const char* control_name(Control c);
 
@@ -185,18 +188,37 @@ inline constexpr int32_t kCellTwips = 1280;
 const std::vector<Control>* controls(uint32_t number);
 std::optional<Icons> read_icons(std::span<const uint8_t> movie, Refusal& refusal);
 
-Drawn<std::vector<uint8_t>> key_caps(std::span<const uint8_t> movie, const GlyphSource& glyph);
+// The pictures of a moment. The title has one picture per button, and some
+// pictures twice: `icon` is drawn with the key of `shows`, given to the title
+// in place of button `of` at that moment, and `twin` in place of `icon`.
+struct Spare {
+    uint32_t icon, twin, of;
+    Control shows;
+};
+inline constexpr Spare kSpares[2] = {{58, 17, 30, Control::Friendly}, {59, 26, 31, Control::PhoneBack}};
+
+// `spares`: kSpares are drawn too, and the bits of those that were (with
+// their twins) are set in it.
+Drawn<std::vector<uint8_t>> key_caps(std::span<const uint8_t> movie, const GlyphSource& glyph, uint32_t* spares = nullptr);
 Drawn<std::vector<uint8_t>> playstation(std::span<const uint8_t> movie, const GlyphSource& glyph);
-Drawn<std::vector<uint8_t>> redraw(Style style, std::span<const uint8_t> movie, const GlyphSource& glyph);
+Drawn<std::vector<uint8_t>> redraw(Style style, std::span<const uint8_t> movie, const GlyphSource& glyph,
+                                   uint32_t* spares = nullptr);
 
 // The key cap labels (for tests): a virtual key's, and those of controls
 // with the keys bound to each (or the stand-in pad's when `bound` is none).
 std::optional<std::string_view> key_label(uint8_t virtual_key);
+// The labels of the keys key_label has none for: a '\n' parts two rows, the
+// key's own on the last.
+std::optional<std::string_view> far_key_label(uint8_t virtual_key);
 using Bound = std::vector<std::pair<Control, std::vector<uint8_t>>>;
 std::optional<std::vector<std::string_view>> labels_for(const Bound* bound, std::span<const Control> controls);
 std::optional<std::vector<Contour<Point>>> label(std::span<const std::string_view> keys,
                                                  const std::unordered_map<char32_t, Glyph>& glyphs);
 std::optional<uint32_t> icon_number(std::string_view name);
+// The class to look up in place of the icon class `name`, of the same length:
+// none for any other name, or where `name` is right. `moment` and `spares` as
+// bridge/game.h and key_caps have them.
+const char* class_instead(std::string_view name, int32_t moment, uint32_t spares);
 
 // Glyph outlines from the host's fonts (font.cpp).
 class Fonts {
@@ -214,9 +236,7 @@ private:
 std::optional<std::vector<Contour<Em>>> outline_contours(std::span<const uint8_t> bytes);
 
 // Settings the hook takes before it is placed (hook.cpp).
-bool use_printed_letters(const std::array<uint8_t, 26>& printed);
 bool use_bound_keys(Bound keys);
-const std::array<uint8_t, 26>* printed_letters();
 const Bound* bound_keys();
 
 // UTF-8 to code points.

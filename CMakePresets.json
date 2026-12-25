@@ -29,6 +29,24 @@
       }
     },
     {
+      "name": "release-pgo-train",
+      "inherits": "base",
+      "displayName": "release, instrumented: a run of it writes the counts the release-pgo build uses",
+      "cacheVariables": {
+        "VICIOUS_FEATURES": "",
+        "VICIOUS_PGO": "train"
+      }
+    },
+    {
+      "name": "release-pgo",
+      "inherits": "base",
+      "displayName": "release, laid out by a release-pgo-train run's counts",
+      "cacheVariables": {
+        "VICIOUS_FEATURES": "",
+        "VICIOUS_PGO": "use"
+      }
+    },
+    {
       "name": "tracy",
       "inherits": "base",
       "displayName": "tracy: release with the Tracy client",
@@ -40,6 +58,8 @@
   "buildPresets": [
     { "name": "diag", "configurePreset": "diag" },
     { "name": "release", "configurePreset": "release" },
+    { "name": "release-pgo-train", "configurePreset": "release-pgo-train" },
+    { "name": "release-pgo", "configurePreset": "release-pgo" },
     { "name": "tracy", "configurePreset": "tracy" }
   ],
   "testPresets": [

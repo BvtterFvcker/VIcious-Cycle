@@ -12,6 +12,9 @@
 #include <bit>
 #include <cstring>
 #include <format>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 
 namespace vicious::gpu::resource {
 
@@ -60,32 +63,6 @@ std::string resource_info_text(const AllocationInfo& a) {
 
 namespace {
 
-// The system's message for an error code, as the host's error text has it
-// (trailing white space trimmed; a code with the NT bit from ntdll's).
-std::string system_message(HRESULT code) {
-    DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
-    DWORD id = DWORD(code);
-    HMODULE module = nullptr;
-    if ((id & 0x10000000u) == 0x10000000u) {
-        id ^= 0x10000000u;
-        flags |= FORMAT_MESSAGE_FROM_HMODULE;
-        module = LoadLibraryExA("ntdll.dll", nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    }
-    wchar_t* buffer = nullptr;
-    DWORD size = FormatMessageW(flags, module, id, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
-    std::string message;
-    if (buffer && size > 0) {
-        while (size > 0 && (buffer[size - 1] == 32 || (buffer[size - 1] >= 9 && buffer[size - 1] <= 13))) size--;
-        int n = WideCharToMultiByte(CP_UTF8, 0, buffer, int(size), nullptr, 0, nullptr, nullptr);
-        if (n > 0) {
-            message.resize(size_t(n));
-            WideCharToMultiByte(CP_UTF8, 0, buffer, int(size), message.data(), n, nullptr, nullptr);
-        }
-    }
-    if (buffer) LocalFree(buffer);
-    return message;
-}
-
 // A string quoted, as the lines quote one.
 std::string quoted(std::string_view s) {
     std::string out = "\"";
@@ -107,7 +84,7 @@ std::string quoted(std::string_view s) {
 
 std::string resource_error_text(HRESULT code) {
     return std::format("Error {{ code: HRESULT(0x{:08X}), message: {} }}", uint32_t(code),
-                       quoted(system_message(code)));
+                       quoted(core::system_message(DWORD(code))));
 }
 
 std::string resource_error_option_text(std::optional<HRESULT> code) {
@@ -182,12 +159,62 @@ bool resource_texture_desc(const ResourceDesc& desc, vicious_tex_texture_desc_t&
     return true;
 }
 
+namespace {
+
+// Texture layouts kept by their whole
+// description, in 16 shards of at most 256 each, about 27 MB at most (a full shard starts
+// again), each built outside the shard's lock; a layout asked again is
+// copied from the shard, and its size and alignment read there with no
+// copy. The layout is a function of the description alone.
+
+struct LayoutKey {
+    vicious_tex_texture_desc_t d;
+    bool operator==(const LayoutKey& o) const { return std::memcmp(&d, &o.d, sizeof d) == 0; }
+};
+struct LayoutKeyHash {
+    size_t operator()(const LayoutKey& k) const {
+        uint64_t h = 0xcbf29ce484222325ull;
+        const uint32_t* w = reinterpret_cast<const uint32_t*>(&k.d);
+        for (size_t i = 0; i < sizeof k.d / 4; i++) h = (h ^ w[i]) * 0x100000001b3ull;
+        return size_t(h ^ (h >> 29));
+    }
+};
+static_assert(sizeof(vicious_tex_texture_desc_t) % 4 == 0);
+
+constexpr size_t LAYOUT_SHARDS = 16, LAYOUT_SHARD_MOST = 256;
+struct LayoutShard {
+    std::mutex lock;
+    std::unordered_map<LayoutKey, std::shared_ptr<const vicious_tex_texture_t>, LayoutKeyHash> held;
+};
+std::array<LayoutShard, LAYOUT_SHARDS>& layout_shards() {
+    static auto* shards = new std::array<LayoutShard, LAYOUT_SHARDS>();
+    return *shards;
+}
+
+// The layout of `d` from the cache, built and kept if it was not there;
+// null if it has none.
+std::shared_ptr<const vicious_tex_texture_t> cached_layout(const vicious_tex_texture_desc_t& d) {
+    const LayoutKey key{d};
+    LayoutShard& shard = layout_shards()[LayoutKeyHash{}(key) % LAYOUT_SHARDS];
+    {
+        std::lock_guard hold(shard.lock);
+        if (auto it = shard.held.find(key); it != shard.held.end()) return it->second;
+    }
+    auto made = std::make_shared<vicious_tex_texture_t>();
+    if (vicious_tex_texture_new(&d, made.get()) != VICIOUS_TEX_OK) return nullptr;
+    std::lock_guard hold(shard.lock);
+    if (shard.held.size() >= LAYOUT_SHARD_MOST) shard.held.clear();
+    shard.held.emplace(key, made);
+    return made;
+}
+
+}  // namespace
+
 std::unique_ptr<vicious_tex_texture_t> resource_texture_layout(const ResourceDesc& desc) {
     vicious_tex_texture_desc_t d;
     if (!resource_texture_desc(desc, d)) return nullptr;
-    auto t = std::make_unique<vicious_tex_texture_t>();
-    if (vicious_tex_texture_new(&d, t.get()) != VICIOUS_TEX_OK) return nullptr;
-    return t;
+    const std::shared_ptr<const vicious_tex_texture_t> kept = cached_layout(d);
+    return kept ? std::make_unique<vicious_tex_texture_t>(*kept) : nullptr;
 }
 
 namespace {
@@ -212,7 +239,11 @@ std::optional<uint64_t> checked_mul(uint64_t a, uint64_t b) {
 
 std::optional<AllocationInfo> resource_footprint(const ResourceDesc& desc) {
     if (desc.dimension != BUFFER) {
-        if (auto t = resource_texture_layout(desc)) {
+        std::shared_ptr<const vicious_tex_texture_t> kept;
+        vicious_tex_texture_desc_t d;
+        if (resource_texture_desc(desc, d)) kept = cached_layout(d);
+        const std::unique_ptr<vicious_tex_texture_t> own = kept ? nullptr : resource_texture_layout(desc);
+        if (const vicious_tex_texture_t* t = kept ? kept.get() : own.get()) {
             // As the console: the layout's own alignment unless more is asked
             // (4 KiB for 4 KiB modes, where PC says 64 KiB).
             // The title keeps these sizes in its texture tables, and its streaming
@@ -460,8 +491,10 @@ AllocationInfo place(const ResourceDesc* const* descs, size_t n, Each each) {
             each(i, AllocationInfo1{UINT64_MAX, 0, UINT64_MAX});
             return AllocationInfo{UINT64_MAX, 0};
         }
-        logf(Level::Trace, RESOURCE_TARGET, "allocation info desc={} one={}", resource_desc_text(desc),
-             resource_info_text(*one));
+        // (asked here: the texts are made before logf looks, on the title's render thread)
+        if (enabled(Level::Trace, RESOURCE_TARGET))
+            logf(Level::Trace, RESOURCE_TARGET, "allocation info desc={} one={}", resource_desc_text(desc),
+                 resource_info_text(*one));
         uint64_t offset = (total.size + one->alignment - 1) / one->alignment * one->alignment;
         each(i, AllocationInfo1{offset, one->alignment, one->size});
         total.size = offset + one->size;
@@ -490,10 +523,22 @@ AllocationInfo* resource_allocation_info(AllocationInfo* out, const Object*, uin
 // newer descriptions, also telling where each resource goes.
 AllocationInfo* resource_allocation_info2(AllocationInfo* out, const Object*, uint32_t, uint32_t count,
                                           const ResourceDesc1* descs, AllocationInfo1* each) {
+    std::vector<ResourceDesc> plain;
     std::vector<const ResourceDesc*> all;
     if (descs) {
+        plain.reserve(count);
         all.reserve(count);
-        for (uint32_t i = 0; i < count; i++) all.push_back(&descs[i].desc);
+        for (uint32_t i = 0; i < count; i++) {
+            plain.push_back(descs[i].plain());
+            all.push_back(&plain.back());
+        }
+    }
+    if (count > 1) {
+        static std::atomic<uint64_t> several{0};
+        const uint64_t n = several.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (std::has_single_bit(n))
+            logf(Level::Info, RESOURCE_TARGET, "resources: the sizes of several newer descriptions asked at once count={} of={}",
+                 n, count);
     }
     *out = place(all.data(), all.size(), [&](size_t i, AllocationInfo1 info) {
         if (each) each[i] = info;
@@ -678,18 +723,8 @@ uint64_t resource_attributes(AllocationInfo info, uint32_t heap_kind) {
 
 // The process heap's zeroed blocks, as the layer's allocator makes them
 // (the system allocator: a block aligned past 16 bytes is made larger and
-// keeps the block's own start just below the address handed out); counted
-// for `VICIOUS_HEAP_TRACK` as the release build's allocator counts.
+// keeps the block's own start just below the address handed out).
 constexpr size_t MIN_ALIGN = 16;
-
-bool heap_tracked() {
-#ifdef VICIOUS_DIAGNOSTICS
-    return false;
-#else
-    static const bool on = vicious_gpu_heaptrack_on() != 0;
-    return on;
-#endif
-}
 
 uint8_t* zeroed_block(size_t size, size_t alignment) {
     HANDLE heap = GetProcessHeap();
@@ -704,12 +739,10 @@ uint8_t* zeroed_block(size_t size, size_t alignment) {
         at = block + offset;
         reinterpret_cast<uint8_t**>(at)[-1] = block;
     }
-    if (at && heap_tracked()) vicious_gpu_heaptrack_made(at, size);
     return at;
 }
 
-void free_block(uint8_t* at, size_t size, size_t alignment) {
-    if (heap_tracked()) vicious_gpu_heaptrack_freed(at, size);
+void free_block(uint8_t* at, size_t alignment) {
     HANDLE heap = GetProcessHeap();
     if (alignment <= MIN_ALIGN)
         HeapFree(heap, 0, at);
@@ -777,7 +810,7 @@ Memory::~Memory() {
     if (attributes_ && free)
         free(ptr_, *attributes_);
     else
-        free_block(ptr_, size_, alignment_);
+        free_block(ptr_, alignment_);
 }
 
 // ---- heaps ----
@@ -835,7 +868,6 @@ std::string_view resource_creation_name(Creation c) {
     return "";
 }
 
-
 // The memory lines' counters (resource.h), here beside the rules so the
 // rules' own test reaches them.
 std::atomic<uint64_t> DEPTH_UNORDERED[4];
@@ -866,32 +898,6 @@ using namespace vicious::gpu::resource;
 // The C exports that need only the rules (formats, sizes, layouts and
 // the counters).
 extern "C" {
-
-int32_t vicious_gpu_resource_element(uint32_t format, uint64_t* element, uint64_t* block) {
-    auto e = resource_element(format);
-    if (!e) return 0;
-    *element = e->first;
-    *block = e->second;
-    return 1;
-}
-
-int32_t vicious_gpu_resource_texture_desc_of(const void* desc, vicious_tex_texture_desc_t* out) {
-    return resource_texture_desc(*static_cast<const ResourceDesc*>(desc), *out) ? 1 : 0;
-}
-
-int32_t vicious_gpu_resource_footprint_bytes(const void* footprint, uint64_t* out) {
-    auto bytes = resource_footprint_bytes(*static_cast<const PlacedFootprint*>(footprint));
-    if (!bytes) return 0;
-    *out = *bytes;
-    return 1;
-}
-
-void vicious_gpu_resource_placed_desc_key(const uint32_t* desc, uint32_t* out) {
-    Words key = resource_placed_desc_key(desc);
-    std::copy_n(key.begin(), 14, out);
-}
-
-uint32_t vicious_gpu_resource_first_mip(const uint32_t* view, size_t len) { return resource_first_mip(view, len); }
 
 // The memory lines' counters (`which`: depth textures with unordered
 // access, twins, depth planes, host textures, host copies made; `op`: load,

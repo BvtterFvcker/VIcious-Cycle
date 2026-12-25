@@ -1,17 +1,16 @@
 // The placement line of the copies of title memory (memory/cardmem.cpp's
 // may_place keeps the card's use, with what it allowed since the look, at or
-// under it) and, with VICIOUS_PLACE_LINE=report|<percent> and
-// VICIOUS_PLACE_MOVE=1, what it leaves in the PC's memory, which shaders then
-// read over the bus. VICIOUS_PLACE_LINE unset: nothing here runs past the line
-// itself (one cached load per ask of such a copy, none per draw past a cached
-// load).
+// under it) and, with VICIOUS_PLACE_LINE=report|<percent>, what it leaves in
+// the PC's memory, which shaders then read over the bus. VICIOUS_PLACE_LINE
+// unset: nothing here runs past the line itself (one cached load per ask of
+// such a copy, none per draw past a cached load).
 //
 // The line: 96 % of the budget, and at least 384 MB under it (the smaller of
 // the two). VICIOUS_SPILL_LINE=0: four fifths of the budget, as before.
 //
-// - report: an INFO line every 5 s and at exit, and four frame CSV columns
+// - report: an INFO line every 5 s and at exit, and three frame CSV columns
 //   (HEADER): copies refused card placement (title buffers' 1 MiB and larger,
-//   shadow_copy.cpp card_for, and windows outside buffers, window_mapped_for)
+//   shadow_copy.cpp card_for and nativeplace.cpp, and windows outside buffers)
 //   since the start and alive now, by why (the line, the copies' own cap, the
 //   runtime) and by class (who first asked for the copy: vertex and index
 //   buffers; constant views; shader-read buffers: root SRV/UAV, table
@@ -24,20 +23,11 @@
 //   tables only where the bind path asks again (a lower bound).
 // - <percent> (50 to 99): the same, and may_place places while the use stays
 //   under that share of the budget instead of the line above.
-// - VICIOUS_PLACE_MOVE=1 (with VICIOUS_PLACE_LINE set): once a frame, before a
-//   submission starts, copies left in the PC's memory that a draw asked in the
-//   last two frames, that no shader ever wrote and that have room under the
-//   line (and under the copies' caps) are let go from their table, as a copy
-//   replaced is (the stage's changed: views and draw states find the copy
-//   again); the next ask makes the copy anew, on the card if may_place still
-//   says so, filled from title memory as any new copy. At most
-//   VICIOUS_PLACE_MOVE_MB (default 64) a frame. The old copy is held up to
-//   HOLD_FRAMES frames and compared, by sampled pages neither copy has missed
-//   a title write of, with the new one.
 //
-// Must be zero: looks at the system (one a frame) with the use over the
-// budget, card placements the runtime refused after may_place allowed them,
-// moved copies whose sampled bytes differ from the new copy's.
+// Must be zero: card placements the runtime refused after may_place allowed
+// them. Looks at the system (one a frame) with the use over the budget are
+// counted beside them.
+#include "core/text.h"
 #include "gpu/mirror/shadow.h"
 
 #include "bridge/gpumips.h"
@@ -56,9 +46,8 @@ constexpr uint64_t SPILL_MARGIN = 384ull << 20;
 
 // The CSV header of the columns, after the last columns the file has: draws
 // and dispatches that asked a refused copy, refused copies asked (each once)
-// and their MB, MB moved; all since the last row.
-constexpr std::string_view HEADER = ",place_pc_draws,place_pc_copies,place_pc_mb,place_moved_mb";
-constexpr size_t COLUMNS = 4;
+// and their MB; all since the last row.
+constexpr std::string_view HEADER = ",place_pc_draws,place_pc_copies,place_pc_mb";
 
 // What VICIOUS_PLACE_LINE asks: off, report, or the line in percent of the
 // budget.
@@ -84,10 +73,7 @@ std::string default_words() {
 
 const std::optional<Mode>& mode() {
     static const std::optional<Mode> set = []() -> std::optional<Mode> {
-        std::string v = env("VICIOUS_PLACE_LINE");
-        while (!v.empty() && std::isspace(uint8_t(v.back()))) v.pop_back();
-        while (!v.empty() && std::isspace(uint8_t(v.front()))) v.erase(v.begin());
-        for (char& c : v) c = char(std::tolower(uint8_t(c)));
+        const std::string v = core::trimmed_lower(env("VICIOUS_PLACE_LINE"));
         if (v.empty() || v == "0" || v == "off") return std::nullopt;
         Mode m;
         if (v == "report") {
@@ -125,44 +111,6 @@ const std::optional<Mode>& mode() {
                  e.what());
         }
         return m;
-    }();
-    return set;
-}
-
-// VICIOUS_PLACE_MOVE=1 and its bytes a frame (VICIOUS_PLACE_MOVE_MB, default
-// 64, 1 to 1024); off without VICIOUS_PLACE_LINE.
-std::optional<uint64_t> move_bytes() {
-    static const std::optional<uint64_t> set = []() -> std::optional<uint64_t> {
-        std::string raw = env("VICIOUS_PLACE_MOVE");
-        std::string v = raw;
-        while (!v.empty() && std::isspace(uint8_t(v.back()))) v.pop_back();
-        while (!v.empty() && std::isspace(uint8_t(v.front()))) v.erase(v.begin());
-        if (v != "1") {
-            if (!v.empty() && v != "0") logf(Level::Warn, TARGET, "VICIOUS_PLACE_MOVE: \"{}\" is not 1; off", raw);
-            return std::nullopt;
-        }
-        if (!mode()) {
-            logf(Level::Warn, TARGET, "VICIOUS_PLACE_MOVE=1 needs VICIOUS_PLACE_LINE (report or a percent); off");
-            return std::nullopt;
-        }
-        uint64_t mb = 64;
-        std::string t = env("VICIOUS_PLACE_MOVE_MB");
-        if (!t.empty()) {
-            while (!t.empty() && std::isspace(uint8_t(t.back()))) t.pop_back();
-            while (!t.empty() && std::isspace(uint8_t(t.front()))) t.erase(t.begin());
-            uint64_t n = 0;
-            auto [end, err] = std::from_chars(t.data(), t.data() + t.size(), n);
-            if (err == std::errc() && end == t.data() + t.size() && n >= 1 && n <= 1024) {
-                mb = n;
-            } else {
-                logf(Level::Warn, TARGET, "VICIOUS_PLACE_MOVE_MB: not 1 to 1024; 64");
-            }
-        }
-        logf(Level::Info, TARGET,
-             "VICIOUS_PLACE_MOVE=1: copies left in the PC's memory that draws still ask, that no shader wrote, are made "
-             "again on the card when there is room under the line, at most {} MB a frame",
-             mb);
-        return mb << 20;
     }();
     return set;
 }
@@ -226,21 +174,11 @@ Pair asked_[CLASSES];
 Pair bound_[CLASSES];
 // Since the start: draws and dispatches, and those that asked a refused copy.
 std::atomic<uint64_t> draws_[2];
-// Since the start: copies moved (and bytes), of them made again on the card,
-// made again in the PC's memory; candidates held back: written by shaders or
-// with writes pending, no room under the line, a copies' cap.
-Pair moved_;
-std::atomic<uint64_t> move_landed_{0};
-std::atomic<uint64_t> move_again_pc_{0};
-std::atomic<uint64_t> held_back_[3];
-// Must be zero: looks with the use over the budget (and the most over,
-// bytes), placements refused by the runtime, moved copies whose sampled bytes
-// differ; and the pages compared, the moved copies compared.
+// Looks with the use over the budget (and the most over, bytes), and
+// placements refused by the runtime (must be zero).
 std::atomic<uint64_t> over_{0};
 std::atomic<uint64_t> over_most_{0};
 std::atomic<uint64_t> runtime_{0};
-std::atomic<uint64_t> differ_{0};
-std::atomic<uint64_t> compared_[2];
 
 // The recording thread asked a refused copy for a binding since its last draw.
 thread_local bool hit_ = false;
@@ -251,82 +189,10 @@ thread_local uint32_t local_draws_ = 0, local_hits_ = 0;
 // atomic at every draw; the figures lag by at most this per thread).
 constexpr uint32_t DRAWS_BATCH = 64;
 
-// ---- moves
-
-// Frames a moved copy is held for its compare.
-constexpr uint64_t HOLD_FRAMES = 60;
-
-// Refused copies alive, for the mover (with VICIOUS_PLACE_MOVE only). A copy
-// takes itself out when it goes (placeline_forget, from ~Shadow), so a pointer
-// here is always to a live object, if one maybe on its way out (try_retain).
-std::mutex refused_lock_;
-std::vector<Shadow*> refused_copies_;
-
-// A moved copy held: the frame of its move, and whether its new copy was seen.
-struct Held {
-    ShadowRef old;
-    uint64_t at = 0;
-    bool seen = false;
-};
-
-std::mutex held_lock_;
-std::vector<Held> held_;
-// No move before this frame (a moved copy came back in the PC's memory).
-std::atomic<uint64_t> back_off_{0};
-
 std::optional<vicious_gpu_figures> figures() {
     vicious_gpu_figures f{};
     if (!vicious_gpu_cardmem_figures(&f)) return std::nullopt;
     return f;
-}
-
-// The held copies: each compared with its new copy once that is on the card
-// and holds sampled pages; let go when compared or HOLD_FRAMES on.
-void compare_held(uint64_t frame) {
-    // Taken out of the lock and put back after: the peeks and compares take
-    // the tables' locks and the write-watch journal, and placeline_note takes
-    // this lock (after the windows' table is let go); none is held under it.
-    std::vector<Held> held;
-    {
-        std::lock_guard g(held_lock_);
-        held.swap(held_);
-    }
-    std::vector<ShadowRef> done;
-    for (size_t i = 0; i < held.size();) {
-        Held& h = held[i];
-        bool finished = frame >= h.at + HOLD_FRAMES;
-        if (ShadowRef fresh = shadow_place_peek(h.old.get())) {
-            if (!h.seen && !fresh->place.marked()) {
-                h.seen = true;
-                move_landed_.fetch_add(1, RELAXED);
-            }
-            if (h.seen) {
-                if (auto r = shadow_place_compare(h.old.get(), fresh.get())) {
-                    auto [pages, differ] = *r;
-                    compared_[0].fetch_add(1, RELAXED);
-                    compared_[1].fetch_add(pages, RELAXED);
-                    if (differ > 0 && differ_.fetch_add(1, RELAXED) < 8)
-                        logf(Level::Warn, TARGET,
-                             "VICIOUS_PLACE_MOVE: a moved copy {:#x}+{:#x}: {} of {} sampled pages differ from its new "
-                             "copy",
-                             h.old->start, h.old->len, differ, pages);
-                    finished = true;
-                }
-            }
-        }
-        if (finished) {
-            done.push_back(std::move(h.old));
-            held[i] = std::move(held.back());
-            held.pop_back();
-        } else {
-            i++;
-        }
-    }
-    {
-        std::lock_guard g(held_lock_);
-        for (Held& h : held) held_.push_back(std::move(h));
-    }
-    for (ShadowRef& old : done) shadow_retire(std::move(old));
 }
 
 // ---- the line and the CSV
@@ -403,25 +269,16 @@ void line(bool exit) {
     auto [line_n, line_b] = refused_[0].get();
     auto [cap_n, cap_b] = refused_[1].get();
     auto [rt_n, rt_b] = refused_[2].get();
-    auto [moved_n, moved_b] = moved_.get();
-    auto moves = move_bytes();
     logf(Level::Info, TARGET,
          "card placement (VICIOUS_PLACE_LINE{}){}: {}; copies left in the PC's memory since the start: by the line {} "
          "({} MB), by the copies' cap {} ({} MB), by the runtime {} ({} MB); by the class of their first ask: {}; "
          "alive now: {}; a frame over {} frames: {:.1f} of {:.1f} draws and dispatches asked a copy in the PC's "
-         "memory, {:.1f} such copies asked ({:.1f} MB; by class: {}); moves{}: {} since the start ({} MB), {} made "
-         "again on the card, {} made again in the PC's memory, held back: written by shaders {}, no room {}, a cap "
-         "{}; compared {} ({} pages); must be zero: looks with the use over the budget {} (most over {} MB), "
-         "placements refused by the runtime {}, moved copies whose sampled bytes differ {}",
+         "memory, {:.1f} such copies asked ({:.1f} MB; by class: {}); looks with the use over the budget {} (most over "
+         "{} MB); must be zero: placements refused by the runtime {}",
          m->report ? std::string("=report") : std::format("={}", m->percent),
          exit ? " at exit, a frame since the start" : "", budget, line_n, mb(line_b), cap_n, mb(cap_b), rt_n, mb(rt_b),
          classes(asked_), classes(live_), frames, per(d[1]), per(d[0]), per(d[2]), per(d[3]) / double(1 << 20),
-         bound_classes,
-         moves ? std::format(" (VICIOUS_PLACE_MOVE, {} MB a frame)", mb(*moves)) : std::string(" (off)"), moved_n,
-         mb(moved_b), move_landed_.load(RELAXED), move_again_pc_.load(RELAXED), held_back_[0].load(RELAXED),
-         held_back_[1].load(RELAXED), held_back_[2].load(RELAXED), compared_[0].load(RELAXED),
-         compared_[1].load(RELAXED), over_.load(RELAXED), mb(over_most_.load(RELAXED)), runtime_.load(RELAXED),
-         differ_.load(RELAXED));
+         bound_classes, over_.load(RELAXED), mb(over_most_.load(RELAXED)), runtime_.load(RELAXED));
 }
 
 }  // namespace
@@ -501,108 +358,27 @@ void placeline_looked(uint64_t budget, uint64_t used) {
     }
 }
 
-// A refused copy stored in its table (shadow_table.cpp).
-void placeline_note(Shadow* copy) {
-    if (!copy->place.marked() || !move_bytes()) return;
-    // A copy made again after a move, and refused again: the move was for
-    // nothing (the room was taken in between); moves pause.
-    bool again = false;
-    {
-        std::lock_guard g(held_lock_);
-        for (const Held& h : held_)
-            if (!h.seen && h.old->start == copy->start && h.old->len == copy->len) again = true;
-    }
-    if (again) {
-        move_again_pc_.fetch_add(1, RELAXED);
-        back_off_.store(frame_current() + 120, RELAXED);
-    }
-    std::lock_guard g(refused_lock_);
-    if (copy->place.listed()) return;
-    copy->place.set_listed();
-    refused_copies_.push_back(copy);
-}
-
-// A listed copy goes (~Shadow).
-void placeline_forget(Shadow* copy) {
-    std::lock_guard g(refused_lock_);
-    std::erase(refused_copies_, copy);
-}
-
-// Once a frame, before a submission starts (shadow_let_go_idle): compares held
-// copies, and moves what has room (move_bytes).
-void placeline_mover() {
-    auto most = move_bytes();
-    if (!most) return;
-    uint64_t frame = frame_current();
-    static std::atomic<uint64_t> last{UINT64_MAX};
-    if (last.exchange(frame, RELAXED) == frame) return;
-    compare_held(frame);
-    if (frame < back_off_.load(RELAXED)) return;
-    auto f = figures();
-    if (!f) return;
-    uint64_t line = placeline_line_for(f->budget);
-    uint64_t taken = f->used + vicious_gpu_cardmem_placed_since();
-    uint64_t room = std::min(line > taken ? line - taken : 0, *most);
-    if (room == 0) return;
-    std::vector<ShadowRef> candidates;
-    {
-        std::lock_guard g(refused_lock_);
-        for (Shadow* s : refused_copies_) {
-            uint64_t asked = s->place.frame();
-            if (asked == 0 || asked + 2 <= frame) continue;
-            if (shadow_try_retain(s)) candidates.emplace_back(s, true);
-        }
-    }
-    std::vector<Held> moved;
-    for (ShadowRef& copy : candidates) {
-        if (copy->place.written() || copy->writes_pending()) {
-            held_back_[0].fetch_add(1, RELAXED);
-            continue;
-        }
-        uint64_t bytes = copy->place.bytes();
-        if (bytes > room) {
-            held_back_[1].fetch_add(1, RELAXED);
-            continue;
-        }
-        if (!shadow_place_can_move(copy.get(), bytes)) {
-            held_back_[2].fetch_add(1, RELAXED);
-            continue;
-        }
-        if (shadow_place_move(copy.get())) {
-            room -= bytes;
-            moved_.add(bytes);
-            moved.push_back(Held{std::move(copy), frame, false});
-        }
-    }
-    if (!moved.empty()) {
-        std::lock_guard g(held_lock_);
-        for (Held& h : moved) held_.push_back(std::move(h));
-    }
-}
-
 // The row's columns since the last row; false with the switch off.
-bool placeline_columns(float out[4]) {
+bool placeline_columns(float out[3]) {
     if (!placeline_on()) return false;
     static std::mutex last_lock;
-    static std::array<uint64_t, 4> last{};
+    static std::array<uint64_t, 3> last{};
     uint64_t n = 0, b = 0;
     for (const Pair& p : bound_) {
         auto [pn, pb] = p.get();
         n += pn;
         b += pb;
     }
-    std::array<uint64_t, 4> now = {draws_[1].load(RELAXED), n, b, moved_.bytes.load(RELAXED)};
-    std::array<uint64_t, 4> d{};
+    std::array<uint64_t, 3> now = {draws_[1].load(RELAXED), n, b};
+    std::array<uint64_t, 3> d{};
     {
         std::lock_guard g(last_lock);
-        for (size_t i = 0; i < 4; i++) d[i] = now[i] > last[i] ? now[i] - last[i] : 0;
+        for (size_t i = 0; i < 3; i++) d[i] = now[i] > last[i] ? now[i] - last[i] : 0;
         last = now;
     }
-    auto mb = [](uint64_t v) { return float(v) / float(1 << 20); };
     out[0] = float(d[0]);
     out[1] = float(d[1]);
-    out[2] = mb(d[2]);
-    out[3] = mb(d[3]);
+    out[2] = float(d[2]) / float(1 << 20);
     return true;
 }
 
@@ -614,10 +390,7 @@ extern "C" {
 
 // memory/cardmem.cpp asks these.
 uint64_t vicious_gpu_place_line_for(uint64_t budget) { return placeline_line_for(budget); }
-void vicious_gpu_place_looked(uint64_t budget, uint64_t system, uint64_t used) {
-    (void)system;
-    placeline_looked(budget, used);
-}
+void vicious_gpu_place_looked(uint64_t budget, uint64_t used) { placeline_looked(budget, used); }
 
 // The frame log's asks (`gpu/host/framelog.cpp`): on, the header and the columns.
 int32_t vicious_gpu_place_on(void) { return placeline_on() ? 1 : 0; }
@@ -625,6 +398,6 @@ const char* vicious_gpu_place_header(size_t* len) {
     *len = HEADER.size();
     return HEADER.data();
 }
-int32_t vicious_gpu_place_columns(float out[4]) { return placeline_columns(out) ? 1 : 0; }
+int32_t vicious_gpu_place_columns(float out[3]) { return placeline_columns(out) ? 1 : 0; }
 
 }  // extern "C"

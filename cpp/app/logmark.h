@@ -3,8 +3,7 @@
 
 namespace vicious::app::logmark {
 
-// Starts the key's watcher thread (VICIOUS_LOG_MARK=0: not started). Call
-// once, at load.
+// Starts the key's watcher thread. Call once, at load.
 void start();
 
 }  // namespace vicious::app::logmark

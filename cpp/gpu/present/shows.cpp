@@ -12,7 +12,9 @@
 // descriptor that shows the object then is one the references missed: it is
 // said with the place that wrote it (gone), counted until it is written
 // again, and said again when a stage's list of slots names it (listed): that
-// stage's program reads the destroyed object.
+// stage's program reads the destroyed object. A slot its list gave back
+// (given) is nobody's until it is written again: an object that ends while
+// only such slots show it is no fault, but a list that names one still is.
 //
 // In a build without diagnostics the functions are empty.
 #include <windows.h>
@@ -52,6 +54,8 @@ struct Shown {
     size_t object = 0;
     std::string_view by;
     uint64_t frame = 0;
+    // Whether the slot was given back since.
+    bool given = false;
 };
 
 // A descriptor that shows a destroyed object.
@@ -60,6 +64,8 @@ struct Stale {
     std::string_view by;
     // The frames of the write and of the object's end.
     std::array<uint64_t, 2> frames{};
+    // Whether the slot had been given back by the object's end.
+    bool given = false;
     // Whether a list that names it was said.
     bool said = false;
 };
@@ -127,9 +133,10 @@ void wrote(size_t at, ID3D12Resource* object, std::string_view by) {
     {
         std::lock_guard held(RECORD_LOCK);
         Record& r = RECORD ? *RECORD : RECORD.emplace();
-        if (r.stale.erase(at) != 0) {
+        if (const auto it = r.stale.find(at); it != r.stale.end()) {
+            if (!it->second.given) N[N_REWRITTEN].fetch_add(1, std::memory_order_relaxed);
+            r.stale.erase(it);
             STALE.store(r.stale.size(), std::memory_order_relaxed);
-            N[N_REWRITTEN].fetch_add(1, std::memory_order_relaxed);
         }
         std::optional<Shown> old;
         if (const auto it = r.shown.find(at); it != r.shown.end()) old = it->second;
@@ -200,10 +207,19 @@ void vicious_gpu_shows_heap(uint64_t cpu64, uint32_t step, const uint32_t* bound
     r.heaps.push_back(Heap{cpu, size_t(step), ends});
 }
 
+void vicious_gpu_shows_given(size_t at, uint32_t step, uint32_t n) {
+    std::lock_guard held(RECORD_LOCK);
+    if (!RECORD) return;
+    for (uint32_t i = 0; i < n; ++i)
+        if (const auto it = RECORD->shown.find(at + size_t(i) * step); it != RECORD->shown.end())
+            it->second.given = true;
+}
+
 void vicious_gpu_shows_gone(size_t object, const char* shape_text, size_t len) {
     const std::string shape_s(shape_text, len);
     const uint64_t frame = frame_now();
     std::vector<std::string> said;
+    size_t slots = 0;
     {
         std::lock_guard held(RECORD_LOCK);
         if (!RECORD) return;
@@ -217,25 +233,25 @@ void vicious_gpu_shows_gone(size_t object, const char* shape_text, size_t len) {
         for (const auto& [where, s] : r.shown)
             if (s.object == object) at.emplace_back(where, s);
         if (at.empty()) return;
-        N[N_OBJECTS].fetch_add(1, std::memory_order_relaxed);
-        N[N_SLOTS].fetch_add(at.size(), std::memory_order_relaxed);
         const auto shape = std::make_shared<const std::string>(shape_s);
         for (const auto& [where, s] : at) {
             r.shown.erase(where);
-            said.push_back(std::format("{}, written {} in frame {}", place(r.heaps, where), s.by, s.frame));
-            r.stale[where] = Stale{shape, s.by, {s.frame, frame}, false};
+            r.stale[where] = Stale{shape, s.by, {s.frame, frame}, s.given, false};
+            if (s.given) continue;
+            if (++slots <= 12)
+                said.push_back(std::format("{}, written {} in frame {}", place(r.heaps, where), s.by, s.frame));
         }
         STALE.store(r.stale.size(), std::memory_order_relaxed);
+        if (slots == 0) return;
+        N[N_OBJECTS].fetch_add(1, std::memory_order_relaxed);
+        N[N_SLOTS].fetch_add(slots, std::memory_order_relaxed);
     }
     static std::atomic<uint64_t> SAID{0};
-    if (SAID.fetch_add(1, std::memory_order_relaxed) < SAID_MOST) {
-        const size_t n = said.size();
-        if (said.size() > 12) said.resize(12);
+    if (SAID.fetch_add(1, std::memory_order_relaxed) < SAID_MOST)
         vicious::gpu::log(vicious::gpu::Level::Error, TARGET,
             std::format("descriptors of destroyed objects: the host destroyed {} in frame {} while {} descriptor(s) "
                         "showed it: {}",
-                        shape_s, frame, n, joined(said, "; ")));
-    }
+                        shape_s, frame, slots, joined(said, "; ")));
 }
 
 int32_t vicious_gpu_shows_stale_any(void) { return STALE.load(std::memory_order_relaxed) != 0 ? 1 : 0; }
@@ -289,7 +305,7 @@ void vicious_gpu_shows_listed(const uint32_t* words, size_t n, uint64_t cpu, uin
 void vicious_gpu_shows_line(void) {
     std::array<uint64_t, 4> n{};
     for (size_t i = 0; i < 4; ++i) n[i] = N[i].load(std::memory_order_relaxed);
-    if (n[N_OBJECTS] == 0) return;
+    if (n[N_OBJECTS] == 0 && n[N_LISTED] == 0) return;
     size_t now = 0;
     std::map<std::pair<std::string, std::string_view>, uint32_t> kinds;
     {
@@ -297,6 +313,8 @@ void vicious_gpu_shows_line(void) {
         if (!RECORD) return;
         const Record& r = *RECORD;
         for (const auto& [at, s] : r.stale) {
+            if (s.given) continue;
+            ++now;
             const std::string where = place(r.heaps, at);
             std::string region = where;
             if (const size_t open = where.find('('); open != std::string::npos) {
@@ -305,7 +323,6 @@ void vicious_gpu_shows_line(void) {
             }
             ++kinds[{region, s.by}];
         }
-        now = r.stale.size();
     }
     std::vector<std::string> list;
     for (const auto& [key, count] : kinds) list.push_back(std::format("{} {} written {}", count, key.first, key.second));

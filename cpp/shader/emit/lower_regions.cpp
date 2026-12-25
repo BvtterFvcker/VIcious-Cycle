@@ -14,15 +14,6 @@ namespace {
 using ir::Operand;
 using Sites = std::vector<std::pair<size_t, size_t>>;
 
-std::vector<size_t> succ_of(const Structured& st, size_t b) {
-    const LaneExit& e = st.exits[b];
-    switch (e.kind) {
-    case ir::ExitKind::Jump: return {e.taken};
-    case ir::ExitKind::Branch: return {e.taken, e.not_taken};
-    default: return {};
-    }
-}
-
 // Post-dominators as bitsets, a virtual exit after every End.
 std::vector<std::vector<uint64_t>> post_dominators(const std::vector<std::vector<size_t>>& succ, bool own_bit_on_end) {
     const size_t n = succ.size(), words = (n + 63) / 64;
@@ -64,6 +55,15 @@ bool all_uniform(const Structured& st, Bool when) {
 }
 
 }  // namespace
+
+std::vector<size_t> succ_of(const Structured& st, size_t b) {
+    const LaneExit& e = st.exits[b];
+    switch (e.kind) {
+    case ir::ExitKind::Jump: return {e.taken};
+    case ir::ExitKind::Branch: return {e.taken, e.not_taken};
+    default: return {};
+    }
+}
 
 std::vector<Value> atom_values(const Atom& a) {
     switch (a.kind) {

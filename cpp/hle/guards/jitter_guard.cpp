@@ -1,4 +1,4 @@
-// The upscaler's jitter guard (VICIOUS_JITTER_GUARD, on unless 0).
+// The upscaler's jitter guard.
 //
 // On the supported build the title picks the next camera jitter step at
 // title+0x28f03e8 as a counter divided by the jitter step count at +0x10c
@@ -51,7 +51,7 @@ void before_call(Regs* regs) {
     if (said.exchange(true, std::memory_order_relaxed)) return;
     try {
         log(Level::Warn, kTarget,
-            "jitter guard (VICIOUS_JITTER_GUARD): the upscaler's jitter step count was 0 at frame " +
+            "jitter guard: the upscaler's jitter step count was 0 at frame " +
                 std::to_string(frames_begun()) + "; set to 1 before the divide at 0x1428f03e8 (one jitter step " +
                 "from now on); logged once");
     } catch (...) {
@@ -63,13 +63,8 @@ std::string text() { return "jitter guard: counts of 0 set to 1: " + std::to_str
 }  // namespace
 
 void jitter_guard_install(uintptr_t base, size_t size, bool known_build) {
-    const auto raw = env_raw("VICIOUS_JITTER_GUARD");
-    if (raw && trimmed_copy(*raw) == "0") {
-        log(Level::Info, kTarget, "jitter guard (VICIOUS_JITTER_GUARD=0): off; nothing placed");
-        return;
-    }
     if (!known_build) {
-        log(Level::Warn, kTarget, "jitter guard (VICIOUS_JITTER_GUARD): not a build the hook tables know; nothing placed");
+        log(Level::Warn, kTarget, "jitter guard: not a build the hook tables know; nothing placed");
         return;
     }
     const auto bad = differences(base, size, kChecks);
@@ -77,19 +72,19 @@ void jitter_guard_install(uintptr_t base, size_t size, bool known_build) {
         std::string list;
         for (const auto& b : bad) list += (list.empty() ? "" : "; ") + b;
         say(Level::Error, kTarget,
-            "jitter guard (VICIOUS_JITTER_GUARD): the image's bytes differ from the known build's; nothing placed: " + list);
+            "jitter guard: the image's bytes differ from the known build's; nothing placed: " + list);
         return;
     }
     vicious_loader_error_t e{};
     if (vicious_loader_redirect_call(base + CALL_SITE, base + CALL_TARGET, uintptr_t(&before_call), &e) != 0) {
         log(Level::Warn, kTarget,
-            "jitter guard (VICIOUS_JITTER_GUARD): the call was not redirected; nothing placed error=" +
+            "jitter guard: the call was not redirected; nothing placed error=" +
                 loader_error_text(e.text, std::min(e.len, sizeof e.text), e.os_error));
         return;
     }
     placed.store(true, std::memory_order_relaxed);
     log(Level::Info, kTarget,
-        "jitter guard (VICIOUS_JITTER_GUARD=1): image bytes as expected (" + std::to_string(std::size(kChecks)) +
+        "jitter guard: image bytes as expected (" + std::to_string(std::size(kChecks)) +
             " places); the call at 0x1428f03db checks the upscaler's jitter step count first: 0 becomes 1, so the " +
             "divide at 0x1428f03e8 cannot fault");
 }

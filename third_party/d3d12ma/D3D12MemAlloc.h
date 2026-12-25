@@ -1493,6 +1493,9 @@ public:
     */
     void GetBudget(Budget* pLocalBudget, Budget* pNonLocalBudget);
 
+    /// The allocator's own counts for the card's memory, with no question to the system.
+    void GetLocalStatistics(Statistics* pStats);
+
     /** \brief Retrieves statistics from current state of the allocator.
 
     This function is called "calculate" not "get" because it has to traverse all

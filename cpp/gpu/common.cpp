@@ -1,7 +1,10 @@
 // The shared helpers of the graphics layer's C++ modules.
 #include "gpu/common.h"
+#include "gpu/clock.h"
+#include "gpu/screens.h"
 
 #include <cstdlib>
+#include <cwchar>
 
 namespace vicious::gpu {
 
@@ -23,6 +26,14 @@ std::string env(const char* name) {
     const int n = WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), nullptr, 0, nullptr, nullptr);
     std::string out(size_t(n > 0 ? n : 0), '\0');
     if (n > 0) WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), out.data(), n, nullptr, nullptr);
+    // Spaces and tabs around a value are not part of it: `set X=0 && ...`
+    // in a command prompt keeps the space before `&&` ("0 "), which would
+    // otherwise read as neither 0 nor 1.
+    const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    size_t a = 0, b = out.size();
+    while (a < b && blank(out[a])) a++;
+    while (b > a && blank(out[b - 1])) b--;
+    if (a != 0 || b != out.size()) out = out.substr(a, b - a);
     return out;
 }
 
@@ -48,6 +59,39 @@ void precise_sleep(uint64_t ns) {
     // Milliseconds, rounded up, as the standard library's fallback.
     uint64_t ms = ns / 1000000 + (ns % 1000000 != 0 ? 1 : 0);
     Sleep(DWORD(ms >= 0xFFFFFFFEull ? 0xFFFFFFFEull : ms));
+}
+
+void sleep_until(std::chrono::steady_clock::time_point at) {
+    using Clock = std::chrono::steady_clock;
+    constexpr auto AWAKE = std::chrono::microseconds(800);
+    if (const auto left = at - Clock::now(); left > AWAKE)
+        precise_sleep(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(left - AWAKE).count()));
+    while (Clock::now() < at) YieldProcessor();
+}
+
+std::vector<DISPLAYCONFIG_PATH_INFO> screen_paths() {
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+    // (there may be more of them than a moment ago: asked again)
+    for (int i = 0; i < 4; i++) {
+        UINT32 path_count = 0, mode_count = 0;
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS) return {};
+        paths.resize(path_count);
+        modes.resize(mode_count);
+        const LONG got = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(), &mode_count, modes.data(), nullptr);
+        if (got == ERROR_SUCCESS) {
+            paths.resize(path_count);
+            return paths;
+        }
+        if (got != ERROR_INSUFFICIENT_BUFFER) break;
+    }
+    return {};
+}
+
+bool screen_shows(const DISPLAYCONFIG_PATH_INFO& path, const wchar_t* device) {
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+    source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof source, path.sourceInfo.adapterId, path.sourceInfo.id};
+    return DisplayConfigGetDeviceInfo(&source.header) == ERROR_SUCCESS && std::wcscmp(source.viewGdiDeviceName, device) == 0;
 }
 
 #ifdef VICIOUS_TRACY

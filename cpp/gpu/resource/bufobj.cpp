@@ -55,6 +55,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <shared_mutex>
@@ -142,10 +143,13 @@ constexpr size_t CHECK_SWEEPS = BORROWED_RELEASED + 1;
 constexpr size_t CHECK_US = CHECK_SWEEPS + 1;
 constexpr size_t N = CHECK_US + 1;
 
-// Since the start.
+// Since the start (diagnostics builds).
+#ifdef VICIOUS_DIAGNOSTICS
 std::atomic<uint64_t> g_ever[N];
-
 inline void add(size_t what, uint64_t n) { g_ever[what].fetch_add(n, RELAXED); }
+#else
+inline void add(size_t, uint64_t) {}
+#endif
 
 // ----- The registry -----
 
@@ -249,7 +253,9 @@ BufRef bufobj_new(size_t start, size_t len, uint16_t bind, uint16_t mem_flags, B
 bool bufobj_any() { return g_any.load(RELAXED); }
 
 void bufobj_registered_over(size_t start, size_t len) {
-    if (g_ever[OVERLAID].fetch_add(1, RELAXED) == 0)
+    add(OVERLAID, 1);
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true, RELAXED))
         logf(Level::Warn, TARGET,
              "buffer objects: another buffer was registered over an object of the class, whose copy is not its own "
              "(said once; counted) start={:#x} len={}",
@@ -427,6 +433,10 @@ void bufobj_layer_writes(size_t at, size_t len) {
 
 void bufobj_destination(size_t at, size_t len) {
     if (g_any.load(RELAXED)) bufobj_leave_over(at, len, BufLeave::CopyDest);
+}
+
+void bufobj_shader_writable(size_t at, size_t len) {
+    if (g_any.load(RELAXED)) bufobj_leave_over(at, len, BufLeave::ShaderWrites);
 }
 
 void bufobj_lock_opened(const BufObject& object) {
@@ -707,24 +717,12 @@ void sweep_timed() {
                                .count()));
 }
 
-// VICIOUS_BUFOBJ_CHECK_THREAD (on unless 0): the sweep runs on a thread of its
+// The sweep runs on a thread of its
 // own, woken by the submissions instead of run by them, so the submit thread
 // hashes nothing (the sweep hashes up to 16 MiB a frame, 25-55 ms of a
 // frame's submissions when they ran it). What it reads and compares is the
 // same either way: each object is held while hashed and its events and lock
 // read again after; the title's threads write meanwhile in both cases.
-bool check_thread_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_BUFOBJ_CHECK_THREAD") != "0";
-        logf(Level::Info, TARGET,
-             "buffer objects: the check's sweep on a thread of its own, the submissions only wake it "
-             "(VICIOUS_BUFOBJ_CHECK_THREAD) on={}",
-             v);
-        return v;
-    }();
-    return on;
-}
-
 // The check's thread. Made at the first ask and never destroyed (as the heap
 // pass's); at the run's exit it sweeps no more, and the exit waits for a
 // sweep under way (up to a second), so none reads the objects' table while
@@ -763,7 +761,7 @@ private:
         } catch (const std::exception& e) {
             logf(Level::Warn, TARGET,
                  "buffer objects: the check's thread could not be started, the submissions sweep "
-                 "(VICIOUS_BUFOBJ_CHECK_THREAD) error={}",
+                 "error={}",
                  e.what());
         }
         if (running_) vicious_gpu_on_exit([] { CheckThread::get().stop(); });
@@ -804,10 +802,8 @@ private:
 }  // namespace
 
 void bufobj_check_frame() {
-    if (check_thread_on()) {
-        bool ending = false;
-        if (CheckThread::get().ask(ending) || ending) return;
-    }
+    bool ending = false;
+    if (CheckThread::get().ask(ending) || ending) return;
     sweep_timed();
 }
 
@@ -950,11 +946,10 @@ void bufobj_report(double frames) {
     rings_report();
     logf(Level::Debug, TARGET,
          "  buffer objects checked per frame: {:.0f} objects hashed again ({:.1f} MB read for hashes in all) in "
-         "{:.2f} sweeps of {:.1f} ms each, {}; since the start {} objects whose title bytes changed with no event "
+         "{:.2f} sweeps of {:.1f} ms each; since the start {} objects whose title bytes changed with no event "
          "(expected 0), {} hashes not taken (bytes not readable)",
          per(CHECKS), mb(CHECK_BYTES), per(CHECK_SWEEPS),
          d[CHECK_SWEEPS] ? double(d[CHECK_US]) / 1000.0 / double(d[CHECK_SWEEPS]) : 0.0,
-         check_thread_on() ? "on their own thread (VICIOUS_BUFOBJ_CHECK_THREAD)" : "on the submit thread",
          ever[CHANGED], ever[UNREADABLE]);
 }
 

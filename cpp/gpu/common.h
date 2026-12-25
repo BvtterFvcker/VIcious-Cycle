@@ -122,9 +122,18 @@ HRESULT hand_out(size_t kind, T* object, const uint8_t* iid, const Iid (&known)[
     return answer(kind, iid, object, out);
 }
 
-// Release for objects made by hand_out: the last reference frees it.
-template <typename T>
-uint32_t release_boxed(const void* self) {
+// Frees an object made by hand_out.
+struct Freed {
+    template <typename T>
+    void operator()(T* object) const {
+        delete object;
+    }
+};
+
+// Release for objects made by hand_out: the last reference lets it go, by
+// `gone`.
+template <typename T, typename Gone = Freed>
+uint32_t release_boxed(const void* self, Gone gone = {}) {
     auto* object = static_cast<T*>(const_cast<void*>(self));
     auto& refs = reinterpret_cast<Object*>(object)->refs;
     uint32_t n = refs.load(std::memory_order_acquire);
@@ -133,7 +142,7 @@ uint32_t release_boxed(const void* self) {
     if (n == 0) return 0;
     if (n == 1) {
         vicious_gpu_object_gone(self);
-        delete object;
+        gone(object);
         return 0;
     }
     return n - 1;

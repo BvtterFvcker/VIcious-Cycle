@@ -12,7 +12,10 @@
 // channels, four subframe sizes (512 down to 128), no LFE channel.
 #include "bridge/formats.h"
 
+#include <immintrin.h>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -73,7 +76,17 @@ struct Cursor {
         return true;
     }
 
+    // The next `n` (up to 32) bits. Inside one packet, with eight bytes of
+    // the buffer from here on, one read brings them all; elsewhere bit by bit.
     bool bits(uint32_t n, uint32_t& out) {
+        const size_t in = pos % kPacketBits;
+        if (in != 0 && n > 0 && kPacketBits - in >= n && len >= 8 && pos / 8 <= len - 8) {
+            uint64_t w;
+            std::memcpy(&w, data + pos / 8, sizeof w);
+            out = uint32_t(_byteswap_uint64(w) << (pos % 8) >> (64 - n));
+            pos += n;
+            return true;
+        }
         uint32_t v = 0;
         for (uint32_t i = 0; i < n; ++i) {
             uint32_t b;
@@ -85,9 +98,23 @@ struct Cursor {
     }
 };
 
+// Where the first frame to begin in packet `index` or a later one of its
+// stream starts. A packet in which none begins (one frame's middle or tail,
+// then padding) names no place: the search goes on by its own skip.
+bool first_frame_from(const uint8_t* data, size_t len, size_t index, size_t& out) {
+    vicious_xma_packet_t h;
+    if (!packet(data, len, index, h)) return false;
+    while (h.frames == 0) {
+        index += 1 + size_t(h.skip);
+        if (!packet(data, len, index, h)) return false;
+    }
+    out = index * kPacketBits + kHeaderBits + h.first_frame_bit;
+    return true;
+}
+
 // Where the frame after the one at start..end begins: right after it, unless
-// it was the last frame to begin in its packet and the rest of that packet is
-// padding.
+// it was the last frame to begin in its packet, or ends in a packet in which
+// none begins, and the rest is padding.
 bool next_frame(const uint8_t* data, size_t len, size_t start, size_t end, size_t& out) {
     const size_t index = start / kPacketBits;
     vicious_xma_packet_t header;
@@ -105,14 +132,12 @@ bool next_frame(const uint8_t* data, size_t len, size_t start, size_t end, size_
         ++number;
     }
     const bool last = number + 1 >= header.frames;
-    if (end % kPacketBits == 0 || (last && end / kPacketBits == index)) {
-        // The next frame begins in the next packet of this stream.
-        vicious_xma_packet_t here;
-        if (!packet(data, len, (end - 1) / kPacketBits, here)) return false;
-        const size_t next = (end - 1) / kPacketBits + 1 + here.skip;
-        vicious_xma_packet_t h;
-        if (!packet(data, len, next, h)) return false;
-        end = next * kPacketBits + kHeaderBits + h.first_frame_bit;
+    vicious_xma_packet_t here;
+    if (!packet(data, len, (end - 1) / kPacketBits, here)) return false;
+    const bool padded = end / kPacketBits == index ? last : here.frames == 0;
+    if (end % kPacketBits == 0 || padded) {
+        // The next frame begins in a later packet of this stream.
+        if (!first_frame_from(data, len, (end - 1) / kPacketBits + 1 + here.skip, end)) return false;
     }
     if (end / 8 >= len) return false;
     out = end;
@@ -129,6 +154,11 @@ struct Bits {
     uint32_t peek32() const {
         uint64_t v = 0;
         const size_t byte = pos / 8;
+        if (byte < len && len - byte >= 8) {
+            std::memcpy(&v, data + byte, 8);
+            return uint32_t(_byteswap_uint64(v) << (pos % 8) >> 32);
+        }
+        // Past the last bytes: zeros.
         for (size_t i = 0; i < 5; ++i) v = v << 8 | (byte + i < len ? data[byte + i] : 0);
         return uint32_t(v << (24 + pos % 8) >> 32);
     }
@@ -152,16 +182,39 @@ struct Vlc {
         int32_t symbol;
     };
     std::vector<Code> codes;
+    // By the next FRONT bits: the last code that starts at or below them, and
+    // how many more start within them (0: that code is the one).
+    static constexpr uint32_t FRONT = 9;
+    struct Front {
+        uint16_t at, more;
+    };
+    std::array<Front, size_t(1) << FRONT> front{};
 
     void add(int32_t symbol, uint8_t len, uint64_t& code) {
         codes.push_back({uint32_t(code), len, symbol});
         code += uint64_t(1) << (32 - len);
     }
+    // Once every code is in.
+    void index() {
+        const auto last_at = [&](uint32_t v) {
+            return size_t(std::upper_bound(codes.begin(), codes.end(), v,
+                                           [](uint32_t x, const Code& c) { return x < c.code; }) -
+                          codes.begin()) - 1;
+        };
+        for (size_t i = 0; i < front.size(); ++i) {
+            const uint32_t low = uint32_t(i) << (32 - FRONT), high = low | (UINT32_MAX >> FRONT);
+            const size_t at = last_at(low);
+            front[i] = {uint16_t(at), uint16_t(last_at(high) - at)};
+        }
+    }
     int32_t read(Bits& b) const {
         const uint32_t v = b.peek32();
         // The last code at or below v.
-        const auto it = std::upper_bound(codes.begin(), codes.end(), v, [](uint32_t x, const Code& c) { return x < c.code; });
-        const Code& c = *(it - 1);
+        const Front f = front[v >> (32 - FRONT)];
+        const Code* at = codes.data() + f.at;
+        if (f.more != 0)
+            at = std::upper_bound(at + 1, at + 1 + f.more, v, [](uint32_t x, const Code& c) { return x < c.code; }) - 1;
+        const Code& c = *at;
         b.pos += c.len;
         return c.symbol;
     }
@@ -187,6 +240,7 @@ const Codes& codes() {
         for (size_t i = 0; i < std::size(VEC4_SYMS); ++i) k.vec4.add(int32_t(VEC4_SYMS[i]) - 1, VEC4_LENS[i], code);
         pairs(k.vec2, VEC2, std::size(VEC2), -1);
         pairs(k.vec1, VEC1, std::size(VEC1), 0);
+        for (Vlc* v : {&k.scale, &k.scale_rl, &k.coef[0], &k.coef[1], &k.vec4, &k.vec2, &k.vec1}) v->index();
         return k;
     }();
     return c;
@@ -343,11 +397,16 @@ void imdct_half(const float* input, size_t n, float* out, float scale) {
     }
     const size_t m = n / 2;
     double re[kFrame / 2], im[kFrame / 2];
-    for (size_t k = 0; k < m; ++k) {
-        const double a = input[2 * k], b = input[n - 1 - 2 * k];
-        const double s = t->pre_s[k], c = t->pre_c[k];
-        re[k] = a * c - b * s;
-        im[k] = a * s + b * c;
+    // (Four at a time, each lane the plain loop's multiplies, adds and
+    // subtracts in its order; m is a multiple of four.)
+    for (size_t k = 0; k < m; k += 4) {
+        const __m256 ahead = _mm256_loadu_ps(input + 2 * k), behind = _mm256_loadu_ps(input + n - 8 - 2 * k);
+        const __m256i even = _mm256_setr_epi32(0, 2, 4, 6, 0, 0, 0, 0), odd = _mm256_setr_epi32(7, 5, 3, 1, 0, 0, 0, 0);
+        const __m256d a = _mm256_cvtps_pd(_mm256_castps256_ps128(_mm256_permutevar8x32_ps(ahead, even)));
+        const __m256d b = _mm256_cvtps_pd(_mm256_castps256_ps128(_mm256_permutevar8x32_ps(behind, odd)));
+        const __m256d s = _mm256_loadu_pd(t->pre_s.data() + k), c = _mm256_loadu_pd(t->pre_c.data() + k);
+        _mm256_storeu_pd(re + k, _mm256_sub_pd(_mm256_mul_pd(a, c), _mm256_mul_pd(b, s)));
+        _mm256_storeu_pd(im + k, _mm256_add_pd(_mm256_mul_pd(a, s), _mm256_mul_pd(b, c)));
     }
     for (const auto& [i, j] : t->swaps) {
         std::swap(re[i], re[j]);
@@ -358,7 +417,20 @@ void imdct_half(const float* input, size_t n, float* out, float scale) {
     for (size_t len = 2; len <= m; len <<= 1) {
         const size_t half = len / 2;
         for (size_t start = 0; start < m; start += len) {
-            for (size_t k = 0; k < half; ++k) {
+            size_t k = 0;
+            for (; k + 4 <= half; k += 4) {
+                double *ra = re + start + k, *ia = im + start + k, *rb = ra + half, *ib = ia + half;
+                const __m256d cr = _mm256_loadu_pd(wr + k), ci = _mm256_loadu_pd(wi + k);
+                const __m256d vrb = _mm256_loadu_pd(rb), vib = _mm256_loadu_pd(ib);
+                const __m256d tr = _mm256_sub_pd(_mm256_mul_pd(vrb, cr), _mm256_mul_pd(vib, ci));
+                const __m256d ti = _mm256_add_pd(_mm256_mul_pd(vrb, ci), _mm256_mul_pd(vib, cr));
+                const __m256d vra = _mm256_loadu_pd(ra), via = _mm256_loadu_pd(ia);
+                _mm256_storeu_pd(rb, _mm256_sub_pd(vra, tr));
+                _mm256_storeu_pd(ib, _mm256_sub_pd(via, ti));
+                _mm256_storeu_pd(ra, _mm256_add_pd(vra, tr));
+                _mm256_storeu_pd(ia, _mm256_add_pd(via, ti));
+            }
+            for (; k < half; ++k) {
                 const size_t a = start + k, b = start + k + half;
                 const double cr = wr[k], ci = wi[k];
                 const double tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr;
@@ -401,7 +473,18 @@ const Windows& windows() {
 // previous block's tail, the second half the current block's head.
 void window_overlap(float* block, size_t size, const float* window) {
     const size_t len = size / 2;
-    for (size_t k = 0; k < len; ++k) {
+    // (Eight from each end at a time; len is 64 or more, a multiple of eight.)
+    const __m256i back = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
+    for (size_t k = 0; k + 8 <= len; k += 8) {
+        float *front = block + k, *end = block + 2 * len - 8 - k;
+        const __m256 s0 = _mm256_loadu_ps(front), s1 = _mm256_permutevar8x32_ps(_mm256_loadu_ps(end), back);
+        const __m256 wi = _mm256_loadu_ps(window + k);
+        const __m256 wj = _mm256_permutevar8x32_ps(_mm256_loadu_ps(window + 2 * len - 8 - k), back);
+        _mm256_storeu_ps(front, _mm256_sub_ps(_mm256_mul_ps(s0, wj), _mm256_mul_ps(s1, wi)));
+        const __m256 far_end = _mm256_add_ps(_mm256_mul_ps(s0, wi), _mm256_mul_ps(s1, wj));
+        _mm256_storeu_ps(end, _mm256_permutevar8x32_ps(far_end, back));
+    }
+    for (size_t k = len / 8 * 8; k < len; ++k) {
         const size_t i = k, j = 2 * len - 1 - k;
         const float s0 = block[i], s1 = block[2 * len - 1 - k];
         const float wi = window[i], wj = window[j];
@@ -410,11 +493,46 @@ void window_overlap(float* block, size_t size, const float* window) {
     }
 }
 
-// The clamped value to i16, NaN as 0.
-int16_t to_i16(float v) {
-    const float r = std::round(v * 32768.0f);
-    if (std::isnan(r)) return 0;
-    return int16_t(std::clamp(r, -32768.0f, 32767.0f));
+// Eight samples as whole numbers clamped to 16 bits: rounded to the nearest,
+// halves away from zero, NaN as 0.
+__m256i whole(const float* from) {
+    const __m256 v = _mm256_mul_ps(_mm256_loadu_ps(from), _mm256_set1_ps(32768.0f));
+    const __m256 sign = _mm256_and_ps(v, _mm256_set1_ps(-0.0f));
+    const __m256 cut = _mm256_round_ps(v, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+    const __m256 rest = _mm256_andnot_ps(_mm256_set1_ps(-0.0f), _mm256_sub_ps(v, cut));
+    const __m256 up = _mm256_and_ps(_mm256_cmp_ps(rest, _mm256_set1_ps(0.5f), _CMP_GE_OQ),
+                                    _mm256_or_ps(_mm256_set1_ps(1.0f), sign));
+    const __m256 held = _mm256_min_ps(_mm256_max_ps(_mm256_add_ps(cut, up), _mm256_set1_ps(-32768.0f)),
+                                      _mm256_set1_ps(32767.0f));
+    return _mm256_cvttps_epi32(_mm256_and_ps(held, _mm256_cmp_ps(v, v, _CMP_ORD_Q)));
+}
+
+// `n` samples (a multiple of eight) of one channel, or of two in turn.
+void to_i16(const float* one, const float* two, size_t n, int16_t* out) {
+    for (size_t i = 0; i < n; i += 8) {
+        const __m256i a = whole(one + i);
+        if (!two) {
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i),
+                             _mm_packs_epi32(_mm256_castsi256_si128(a), _mm256_extracti128_si256(a, 1)));
+            continue;
+        }
+        const __m256i b = whole(two + i);
+        // Both halves of each 32 bits: the first channel low, the second high.
+        const __m256i both = _mm256_or_si256(_mm256_and_si256(a, _mm256_set1_epi32(0xFFFF)), _mm256_slli_epi32(b, 16));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + 2 * i), both);
+    }
+}
+
+// 10 to the power of exp / 20, from a table where the streams stay.
+float decibels(int32_t exp) {
+    constexpr int32_t MOST = 512;
+    static const std::array<float, 2 * MOST> table = [] {
+        std::array<float, 2 * MOST> t{};
+        for (int32_t e = -MOST; e < MOST; ++e) t[size_t(e + MOST)] = std::pow(10.0f, float(e) / 20.0f);
+        return t;
+    }();
+    if (exp >= -MOST && exp < MOST) return table[size_t(exp + MOST)];
+    return std::pow(10.0f, float(exp) / 20.0f);
 }
 
 int32_t wrap_add(int32_t a, int32_t b) { return int32_t(uint32_t(a) + uint32_t(b)); }
@@ -511,19 +629,17 @@ struct vicious_xma_decoder {
             // Whatever the frame held is lost; keep the stream's timing.
             for (size_t c = 0; c < channels; ++c) std::fill(std::begin(ch[c].out), std::end(ch[c].out), 0.0f);
         }
-        size_t k = 0;
-        for (size_t i = 0; i < kFrame; ++i) {
-            for (size_t c = 0; c < channels; ++c) out[k++] = to_i16(ch[c].out[i]);
-        }
+        to_i16(ch[0].out, channels > 1 ? ch[1].out : nullptr, kFrame, out);
         for (size_t c = 0; c < channels; ++c) std::memmove(ch[c].out, ch[c].out + kFrame, sizeof(float) * (kFrame / 2));
         return result;
     }
 
+    void tail(int16_t* out) const {
+        to_i16(ch[0].out, channels > 1 ? ch[1].out : nullptr, kFrame / 2, out);
+    }
+
     void flush(int16_t* out) {
-        size_t k = 0;
-        for (size_t i = 0; i < kFrame / 2; ++i) {
-            for (size_t c = 0; c < channels; ++c) out[k++] = to_i16(ch[c].out[i]);
-        }
+        tail(out);
         reset();
     }
 
@@ -561,7 +677,6 @@ struct vicious_xma_decoder {
         uint32_t shift = 0;
         if (b.bit()) shift = 1 + b.read(1);
         const size_t len = kFrame >> shift;
-        if (len < kMinSubframe) return VICIOUS_XMA_SUBFRAME_LENGTH;
         out = len;
         return VICIOUS_XMA_OK;
     }
@@ -584,7 +699,6 @@ struct vicious_xma_decoder {
             for (size_t c = 0; c < channels; ++c) {
                 Channel& k = ch[c];
                 if (contains[c]) {
-                    if (k.num_subframes >= kMaxSubframes) return VICIOUS_XMA_TOO_MANY_SUBFRAMES;
                     k.subframe_len[k.num_subframes] = len;
                     num_samples[c] += len;
                     ++k.num_subframes;
@@ -870,7 +984,9 @@ struct vicious_xma_decoder {
             // Output in [-1, 1] for 16-bit streams.
             const float scale = 2.0f / float(len) / 32768.0f;
             const size_t* sfb = sfb_offsets[table_idx];
-            float tmp[kFrame] = {};
+            float tmp[kFrame];
+            // (Past the last band: nothing.)
+            for (size_t y = std::min(sfb[num_bands], len); y < len; ++y) tmp[y] = 0.0f;
             for (size_t i = 0; i < channels_for_cur_subframe; ++i) {
                 Channel& h = ch[channel_indexes[i]];
                 const int32_t* sf = h.saved_scale_factors[h.scale_factors];
@@ -878,7 +994,7 @@ struct vicious_xma_decoder {
                     const size_t end = std::min(sfb[band + 1], len);
                     const int32_t exp =
                         wrap_sub(h.quant_step, wrap_mul(wrap_sub(h.max_scale_factor, sf[band]), h.scale_factor_step));
-                    const float quant = std::pow(10.0f, float(exp) / 20.0f);
+                    const float quant = decibels(exp);
                     for (size_t y = sfb[band]; y < end; ++y) tmp[y] = h.coeffs[y] * quant;
                 }
                 imdct_half(tmp, len, h.out + at, scale);
@@ -905,7 +1021,6 @@ struct vicious_xma_decoder {
 
         for (size_t i = 0; i < channels_for_cur_subframe; ++i) {
             Channel& h = ch[channel_indexes[i]];
-            if (h.cur_subframe >= h.num_subframes) return VICIOUS_XMA_SUBFRAME_OVERRUN;
             ++h.cur_subframe;
         }
         if (b.overread()) return VICIOUS_XMA_SUBFRAME_OVERREAD;
@@ -935,6 +1050,10 @@ struct vicious_xma_decoder {
     }
 };
 
+extern "C" int vicious_xma_first_frame(const uint8_t* data, size_t len, size_t* out) {
+    return first_frame_from(data, len, 0, *out) ? 1 : 0;
+}
+
 extern "C" int vicious_xma_packet(const uint8_t* data, size_t len, size_t index, vicious_xma_packet_t* out) {
     return packet(data, len, index, *out);
 }
@@ -950,13 +1069,17 @@ extern "C" int vicious_xma_read_frame(const uint8_t* data, size_t len, size_t st
     uint8_t* o = static_cast<uint8_t*>(std::calloc(n, 1));
     if (!o) return 0;
     cursor = {data, len, start};
-    for (size_t i = 0; i < bits; ++i) {
-        uint32_t b;
-        if (!cursor.bit(b)) {
+    // 32 bits at a time, the last ones from the top of their bytes.
+    for (size_t i = 0; i < bits;) {
+        const uint32_t take = uint32_t(std::min<size_t>(bits - i, 32));
+        uint32_t v;
+        if (!cursor.bits(take, v)) {
             std::free(o);
             return 0;
         }
-        o[i / 8] |= uint8_t(b << (7 - i % 8));
+        v = _byteswap_ulong(v << (32 - take));
+        std::memcpy(o + i / 8, &v, (take + 7) / 8);
+        i += take;
     }
     size_t next = 0;
     const bool has_next = next_frame(data, len, start, cursor.pos, next);
@@ -980,3 +1103,5 @@ extern "C" int vicious_xma_decode(vicious_xma_decoder_t* d, const uint8_t* data,
 }
 
 extern "C" void vicious_xma_flush(vicious_xma_decoder_t* d, int16_t* out) { d->flush(out); }
+
+extern "C" void vicious_xma_tail(const vicious_xma_decoder_t* d, int16_t* out) { d->tail(out); }

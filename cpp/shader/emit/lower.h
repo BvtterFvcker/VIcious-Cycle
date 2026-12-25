@@ -6,7 +6,7 @@
 //
 // The analyses ahead of the lowering, and the lowering up to its
 // instruction dispatch; the other lower_*.cpp files and the modules (made,
-// own_bits, wave, by_hash, rayquery, meshexact, f16native, alike, native)
+// own_bits, wave, by_hash, rayquery, meshexact, alike, native)
 // meet them by these names.
 #pragma once
 
@@ -32,7 +32,6 @@
 // the modules the lowering calls:
 #include "shader/emit/alike.h"
 #include "shader/emit/by_hash.h"
-#include "shader/emit/f16native.h"
 #include "shader/emit/made.h"
 #include "shader/emit/meshexact.h"
 #include "shader/emit/own_bits.h"
@@ -40,6 +39,7 @@
 #include "shader/emit/rayquery.h"
 #include "shader/emit/sites.h"
 #include "shader/emit/wave.h"
+#include "shader/emit/whole_numbers.h"
 #include "shader/ir/ir.h"
 #include "shader/structure/structure.h"
 
@@ -84,6 +84,8 @@ inline std::optional<Value> write_of(const ir::Inst& inst, Reg r) {
 }
 inline bool is_v(Reg r) { return ir::is_v(r); }
 inline bool is_s_reg(Reg r) { return ir::is_s(r); }
+// The blocks block `b` leaves to, by its lane exit.
+std::vector<size_t> succ_of(const Structured& st, size_t b);
 // The values an atom names (Opaque: both dwords, once if they are one).
 std::vector<Value> atom_values(const Atom& a);
 inline std::optional<Bool> guard_of(const Structured& st, size_t b, size_t i) {
@@ -111,21 +113,17 @@ struct StIndex {
 
 // ---- analyses ahead of the lowering ------------------------------------------------
 
+// The turns after which a loop that never meets its own exit is left, so that
+// a program that hangs does not hang the card: far past any loop of the title's.
 inline constexpr uint32_t LOOP_LIMIT = 1u << 20;
 inline constexpr Why LANE_MASK = "a lane mask read as data";
 inline constexpr Why MASK_ELSEWHERE = "a lane mask holding lanes elsewhere read as data";
 inline constexpr uint32_t MEETING_MODE = 1 | 8;
+// A fence of group memory alone, which waits for no lane.
+inline constexpr uint32_t FENCE_MODE = 8;
 // Any entry of a table, for a descriptor slot read through an index the
 // lowering does not know.
 inline constexpr uint32_t EVERY_ENTRY = UINT32_MAX;
-// The loop guards' limit (LOOP_LIMIT unless set), whether the old per-stage
-// caps cut loops short (VICIOUS_SHADER_LOOP_CAPS=1) and whether loops that
-// reach the limit are reported (emit.cpp).
-uint32_t loop_limit();
-bool loop_caps();
-bool loop_report();
-// The bits of each corner's index in a mesh `exp prim` dword (lower_export.cpp).
-uint32_t corner_index_mask();
 // Whether two descriptor sources are the same (lower_smem.cpp).
 bool same_source(const resource::Source& a, const resource::Source& b);
 
@@ -171,6 +169,8 @@ std::optional<std::pair<size_t, Why>> wave_local(const Program& p, const Structu
 struct Switches {
     bool made = false, console_branches = false, local_waves_any = false, idle_lds_reads = false,
          local_waves = false, measured_descriptors = false, quad_mask = false, lane_pairs = false, folded = false;
+    // The names of the mesh outputs, or of the pixel inputs, left out (translate_without).
+    const std::string* without = nullptr;
 };
 Switches& switches();
 std::vector<size_t>& needs();
@@ -223,6 +223,20 @@ struct LdsLeft {
     std::vector<bool> start, exit;
 };
 enum class LdsUse : uint8_t { Read, Write, Barrier, None };
+// Where the lanes of a group of one wave wait for each other: before a read of
+// group memory, and at a block's end.
+struct InStep {
+    SiteSet reads;
+    std::vector<bool> exit;
+};
+InStep in_step_waits(const Program& p, const Structured& st, const std::vector<bool>& met);
+// A group in one host wave: the accesses to group memory with a fence before
+// them, over the waits of `waits`.
+SiteSet lds_fences(const Program& p, const Structured& st, const InStep& waits);
+// The dwords of group memory a program gets: its record's, in the console's
+// whole blocks of 1 KiB.
+uint32_t group_dwords(const native::ComputeIo& cs);
+uint32_t group_dwords(const native::MeshIo& ms);
 
 std::optional<std::vector<Meetings>> lds_meetings(const Program& p, const Structured& st, const std::vector<bool>& all,
                                                   std::optional<Value> lane);
@@ -239,16 +253,15 @@ std::array<size_t, 3> lane_reads(const Program& p, native::HwStage stage, bool w
 bool host_uses_wave32();
 // The card's widest wave is more than 32 lanes (its pixel programs may run 64 to a wave).
 bool host_pixel_waves_wider();
-// VICIOUS_PIXEL_LANE_MASK (step 8.7r, on unless 0 or off; per program: only the pixel programs
-// it changes read it, on cards with wider waves).
-bool pixel_lane_mask_on();
 // The host GPU's PCI vendor (0x10DE NVIDIA), from its device; 0 unknown.
 void set_host_vendor(uint32_t vendor);
+uint32_t host_vendor();
 uint32_t host_device_vendor(void* device);
+bool host_device_halves(void* device);
 // An NVIDIA driver bug hands some graphics shaders an older draw's data (cars,
 // faces, props and terrain black or flashing): on an NVIDIA host the user-data
 // rows of a graphics program are read at their index plus USER_ZERO, a dword
-// the host sets to 0, so no row is a constant. VICIOUS_NV_USER_ZERO=0: off.
+// the host sets to 0, so no row is a constant.
 bool nv_user_zero();
 bool reads_mask_as_data(const StIndex& ix, const ir::Inst& i);
 
@@ -280,7 +293,6 @@ inline constexpr bool kDiagnostics = false;
 #endif
 
 using resource::Site;
-using SiteMapLess = std::less<Site>;
 
 // How an interpolant is evaluated: a mode, or weights (p0: at the provoking vertex).
 struct Eval {
@@ -309,6 +321,18 @@ struct UserData {
     bool operator==(const UserData&) const = default;
 };
 
+// While one lives on this thread, no program reads a table's constants from a
+// root CBV (direct_plan).
+struct NoDirectConstants {
+    NoDirectConstants();
+    ~NoDirectConstants();
+    NoDirectConstants(const NoDirectConstants&) = delete;
+    NoDirectConstants& operator=(const NoDirectConstants&) = delete;
+
+private:
+    bool was;
+};
+
 struct Lowered {
     std::vector<uint8_t> dxil;
     uint64_t cmp_samplers = 0;
@@ -317,13 +341,11 @@ struct Lowered {
     uint32_t half_accesses = 0;
     std::vector<std::tuple<uint8_t, uint32_t, uint32_t, uint32_t>> constant_reads;
     std::vector<std::pair<uint8_t, uint32_t>> slot_views;
+    std::vector<std::tuple<uint8_t, uint8_t, uint32_t, uint32_t>> table_cbvs;
     std::array<uint32_t, 2> lds_meetings{};
     std::vector<UserData> user_data;
     std::vector<std::array<uint32_t, 4>> samplers;
     std::optional<uint32_t> wave_size;
-    Why mesh_class = nullptr;  // none
-    std::optional<meshexact::Shape> mesh_shape;
-    f16native::Sites f16_sites;
 };
 
 struct Parts {
@@ -342,6 +364,7 @@ struct Stop {
     enum Kind : uint8_t { Retry, Ask, Fail } kind = Fail;
     Value value = ir::kNone;
     Why why = nullptr;
+    std::vector<std::pair<Value, Why>> more;  // (Retry: every other value the same lowering showed bad)
     std::vector<size_t> sites, held, own;
     ir::Error error;
     static Stop retry(Value v, Why w) {
@@ -349,6 +372,11 @@ struct Stop {
         s.kind = Retry;
         s.value = v;
         s.why = w;
+        return s;
+    }
+    static Stop retry(const std::vector<std::pair<Value, Why>>& all) {
+        Stop s = retry(all.front().first, all.front().second);
+        s.more.assign(all.begin() + 1, all.end());
         return s;
     }
     static Stop ask(std::vector<size_t> sites, std::vector<size_t> held, std::vector<size_t> own) {
@@ -383,6 +411,9 @@ struct Readers {
     std::unordered_map<Value, std::vector<Value>> phis;
     std::unordered_map<Value, std::vector<Site>> insts;
     std::map<Site, std::set<Site>> taken;
+    // A descriptor load's resources: where each is used, and the first dword of
+    // the load it is.
+    std::map<Site, std::vector<std::pair<Site, uint8_t>>> loaded;
     static Readers of(const Program& p, const resource::Resources& res);
 };
 
@@ -410,7 +441,8 @@ public:
     V shape(const wave::Shape& shape, bool own);
     V active_f64_sum(Value lo, Value hi, Value mask, bool high);
     V add_halves(V a, V b);
-    V half_sum(V x);
+    V half_sum(V x, V ident);
+    V half_sum_partial(V x, V ident);
     bool exported_out(size_t b) const;
     bool has_done_export(size_t b) const;
     void inputs();  // throws Stop
@@ -449,10 +481,11 @@ public:
     V binary(uint32_t op, V a, V b);
     V max_min(bool max, V a, V b);
     V fmad(V a, V b, V c);
-    V f16_narrow(V f, const char* kind, bool exact);
-    V f16_bits(V f, bool rtz, const char* kind, bool exact);
+    V f16_narrow(V f, bool exact);
     V f16_short(V f, bool rtz, bool exact);
-    V f16_emulated(V f, bool rtz);
+    V f16_card_op(Bin op, V a, V b, uint8_t abs, uint8_t neg);
+    V f16_card_fma(std::array<V, 3> y, uint8_t abs, uint8_t neg);
+    V card_half(V h, bool abs, bool neg);
     // (`wide`: the width may be 32 or more, all the bits from the offset.)
     V bfe(V a, V off, V width, bool is_signed, bool wide = true);
     V is_nan_f32(V f);
@@ -472,6 +505,7 @@ public:
     void group_sync(size_t block);
     size_t ir_block(size_t block) const;
     std::pair<V, V> exchange_halves(size_t at, V mine);
+    void half_first(const ir::Inst& in);
     V exchange_pair(uint32_t slot);
     V scc_some(Value scc);
     V wave_wide(size_t b, Bool when);
@@ -514,11 +548,12 @@ public:
     V read_lane(V x, V lane);
     V lane_reads(const ir::Inst& inst, V x, V lane);
     V float_of(Value v);
-    // Hydrogen phase 8.7i (VICIOUS_NAN_SCRUB, lower_image.cpp): a float
+    // Hydrogen phase 8.7i (lower_image.cpp): a float
     // colour output with NaN made 0 and an infinity the largest half of its
     // sign; a float an image store writes with NaN made 0 (infinities kept,
     // distance and extinction marks); a value an image store writes that is
-    // not known to be a float with only the usual NaN patterns made 0.
+    // not known to be a float with only the usual NaN patterns made 0, and
+    // one known to be a whole number or a mask as it is (whole_numbers.h).
     V nan_scrub_colour(V f);
     V nan_scrub_stored(V f);
     V nan_scrub_bits(V f);
@@ -536,7 +571,8 @@ public:
     void smem(const ir::Inst& inst, Site site);
     std::optional<V> root_bias(size_t param);
     const native::UsedResource* used_kind(const resource::Source& src) const;
-    V handle(Site site, const resource::Source& src, bool sampler, std::pair<uint32_t, uint32_t> props);
+    V handle(const resource::Source& src, bool sampler, std::pair<uint32_t, uint32_t> props);
+    V size_handle(const resource::Source& src, std::pair<uint32_t, uint32_t> props, bool buffer);
     void valu(const ir::Inst& inst, size_t b, size_t i);
     void interp(const ir::Inst& inst, Site site);
     void image(const ir::Inst& inst, size_t b, size_t i);
@@ -563,9 +599,13 @@ public:
     V constants_row(V h, V at, uint32_t row);
     V constants_dword(V h, V at, V a);
     void note_constants(const resource::Source& src, std::optional<uint32_t> end);
+    void direct_plan();
+    // The register and the end of the bytes of the root CBV a table's constant
+    // view is read from, if it is.
+    const std::pair<uint8_t, uint32_t>* direct_at(const resource::Source& src) const;
     V select_index(Value scc, const std::vector<resource::Source>& args, bool sampler);
     V descriptor_phi(size_t block, const std::vector<resource::Source>& args, bool sampler, uint32_t depth);
-    std::optional<std::pair<std::vector<V>, V>> chosen_samplers(Site site, const resource::Source& src,
+    std::optional<std::pair<std::vector<V>, V>> chosen_samplers(const resource::Source& src,
                                                                 std::pair<uint32_t, uint32_t> props);
     std::optional<V> slot_stride(const resource::Source& src);
     std::optional<V> view_shift(const resource::Source& src);
@@ -606,9 +646,10 @@ public:
     std::array<V, 3> cube_direction(V sc, V tc, V face, V* slice = nullptr);
     void emit_indices(const io::Export& e, std::optional<V> g);
     std::optional<uint8_t> unnamed_row() const;
-    void enter_loop(size_t from, size_t to, size_t via);
+    void enter_loop(size_t to, size_t via);
     V count_iteration(size_t to, uint8_t p);
     size_t abort_block();
+    void find_limit_ways();
     size_t edge(size_t from, size_t to);
     SiteSet live_edges() const;
     void fill_round(std::vector<std::tuple<Value, size_t, Why>>& zeroed, std::optional<size_t>& marked);
@@ -616,17 +657,12 @@ public:
     std::optional<std::pair<uint8_t, uint32_t>> table_place(const resource::Source& src) const;  // halves.cpp
     std::optional<std::pair<uint8_t, uint32_t>> half_place(const resource::Source& src,
                                                            const ir::Inst& inst) const;  // halves.cpp
-    void mesh_check_vertex(V flat);                                               // meshcounts.cpp
-    V mesh_check_primitive(V flat, V culled, std::array<V, 3> indices);           // meshcounts.cpp
     std::set<std::pair<uint8_t, uint32_t>> places_read_as_halves() const;  // halves.cpp
     void bvh(const ir::Inst& inst, size_t b, size_t i);                     // intersect.cpp
     void synthetic(const ir::Inst& inst, size_t b, size_t i, sites::Synthetic s);  // rayquery.cpp
     bool mesh_exact_live();                                                  // meshcounts.cpp
-    void mesh_counted(size_t block);
-    void mesh_wrote(uint8_t kind);
-    void mesh_fallback_group();
     void mesh_counts_at();
-    std::optional<meshexact::Shape> mesh_shape_now() const;
+    V mesh_check_primitive(V culled, std::array<V, 3> indices);
 
     // (fields: a trailing _ where a method has the name)
     Shader s;
@@ -662,6 +698,9 @@ public:
     uint32_t half_accesses = 0;
     std::map<std::pair<uint8_t, uint32_t>, std::pair<uint32_t, uint32_t>> constant_reads;
     std::set<std::pair<uint8_t, uint32_t>> slot_entries, halves_only;
+    // By table place, the root CBV it is read from and the end of its bytes
+    // (direct_plan).
+    std::map<std::pair<uint8_t, uint32_t>, std::pair<uint8_t, uint32_t>> direct;
     std::vector<std::array<uint32_t, 4>> samplers;
     std::map<std::pair<Site, bool>, const resource::Source*> descriptors;
     std::map<Site, resource::Address> scalar;
@@ -683,13 +722,17 @@ public:
     std::optional<std::pair<std::vector<bool>, std::vector<Meetings>>> lds_meet;
     LdsLeft lds_left;
     std::array<uint32_t, 2> lds_counts{};
+    InStep in_step;
+    SiteSet lds_fence;
     std::optional<std::tuple<uint32_t, bool, std::vector<bool>>> exchange;
     bool local = false, local_ok = false, local_any = false;
     std::unordered_set<Value> uniform;
-    std::optional<alike::Alike> alike_;
+    std::optional<alike::Alike> alike_, alike_noted;  // (noted: half_first)
+    std::vector<bool> loop_tests;                    // (own_loop_tests, for exchange_halves)
     std::optional<std::pair<uint32_t, uint32_t>> batch_slots;
     std::map<std::pair<size_t, size_t>, V> lane_batch;
     own_bits::OwnBits own_bits_;
+    WholeNumbers whole_numbers{x.p, x.native.stage == native::HwStage::Cs};
     std::optional<V> clane, pair;
     std::optional<uint32_t> halves;
     std::optional<V> wave_base_;
@@ -718,6 +761,20 @@ public:
     std::optional<std::tuple<V, uint32_t, uint32_t>> code_table;
     std::unordered_map<size_t, std::pair<V, std::vector<std::pair<V, size_t>>>> counters;
     std::optional<size_t> abort;
+    // By block: the loop (its header) the limit leaves there, and to where;
+    // and the count of each such loop's round (find_limit_ways).
+    struct Leave {
+        size_t header, out;
+        bool counted;  // the loop's rounds are counted here, not on its back edge
+    };
+    std::unordered_map<size_t, Leave> limit_ways;
+    std::unordered_map<size_t, V> limit_count;
+    // Loops inside loops, where the lanes share group memory: the outermost
+    // loop's blocks, and whether the limit has stopped the lane (1, else 0) on
+    // its way into and out of each, so the loops around end for it as well.
+    std::vector<bool> nest;
+    std::vector<std::optional<V>> stopped_in, stopped_out;
+    std::vector<std::pair<V, size_t>> stop_phis;
     // Bools::meet by sorted condition set (meet's answer depends on the set
     // alone), kept across live_edges calls.
     mutable std::unordered_map<std::vector<uint64_t>, bool, ConditionsHash> meet_memo;
@@ -743,14 +800,8 @@ public:
     std::vector<std::optional<uint8_t>> round16_;
     std::optional<uint8_t> mode16;
     std::unordered_map<uint32_t, rayquery::OpenQuery> ray_queries;
-    meshexact::MeshExact mesh_mode = meshexact::MeshExact::Off;
     std::optional<meshexact::Plan> mesh_plan;
-    Why mesh_class = nullptr;
-    std::optional<std::pair<V, V>> mesh_counts, mesh_report;
-    meshexact::Shape mesh_shape{};
-    std::optional<size_t> mesh_call;
-    std::vector<size_t> mesh_writes;
-    f16native::Sites f16_sites;
+    std::optional<std::pair<V, V>> mesh_counts;
 };
 
 }  // namespace vicious::shader::emit

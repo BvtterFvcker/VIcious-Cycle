@@ -1,6 +1,8 @@
 // The shader under construction (see shader.h).
 #include "shader/emit/shader.h"
 
+#include "shader/emit/env.h"
+
 #include <algorithm>
 #include <string>
 
@@ -10,7 +12,6 @@ namespace {
 
 std::atomic<uint32_t> VIEW_LIMIT{0};
 std::atomic<uint32_t> TITLE_LIMIT{0};
-constexpr uint32_t LOOP_REPORT_MARK = 0x4c4f'4f50;
 
 }  // namespace
 
@@ -18,17 +19,6 @@ void set_view_heap_limit(uint32_t null_slot) { VIEW_LIMIT.store(null_slot, std::
 uint32_t view_heap_limit() { return VIEW_LIMIT.load(std::memory_order_relaxed); }
 void set_view_title_limit(uint32_t null_slot) { TITLE_LIMIT.store(null_slot, std::memory_order_relaxed); }
 uint32_t view_title_limit() { return TITLE_LIMIT.load(std::memory_order_relaxed); }
-
-std::pair<uint32_t, std::array<uint32_t, 4>> loop_report_entry(uint64_t hash, uint32_t offset) {
-    const uint32_t hi = uint32_t(hash >> 32), lo = uint32_t(hash);
-    const uint32_t entry = (lo ^ (offset * 0x9e37'79b1u)) & (LOOP_REPORT_ENTRIES - 1);
-    return {entry, {hi, lo, offset, hi ^ lo ^ offset ^ LOOP_REPORT_MARK}};
-}
-
-std::optional<std::pair<uint64_t, uint32_t>> loop_report_read(std::array<uint32_t, 4> d) {
-    if (d[3] != (d[0] ^ d[1] ^ d[2] ^ LOOP_REPORT_MARK)) return std::nullopt;
-    return std::pair{uint64_t(d[0]) << 32 | uint64_t(d[1]), d[2]};
-}
 
 Shader::Shader(bool pixel_) : pixel(pixel_) {
     const Ty void_ = m.void_();
@@ -143,6 +133,29 @@ V Shader::root_cbv_handle(uint8_t slot) {
     return h;
 }
 
+std::pair<V, V> Shader::table_cbv_handle(uint8_t reg) {
+    for (const auto& [r, h, first] : table_cbvs)
+        if (r == reg) return {h, first};
+    auto bound = [&](uint32_t n, uint32_t size) {
+        const V r = m.i32(n);
+        const V bind = m.aggregate(t.bind, std::vector<V>{r, r, m.i32(TABLE_CBV_SPACE), m.i8(2)});
+        const V f = m.bool_(false);
+        const V h = op(entry, "createHandleFromBinding", Attr::ReadNone, t.handle, 217, {bind, r, f});
+        return annotate(entry, h, 13, size);
+    };
+    const V h = bound(reg, 65536);
+    const V rows = bound(TABLE_CBV_ROWS, 16);
+    const V zero = m.i32(0);
+    const V row = op(entry, "cbufferLoadLegacy.i32", Attr::ReadOnly, t.cbuf_ret, 59, {rows, zero});
+    V first = m.extract(entry, row, 0);
+    const V shift = m.i32(4u * reg);
+    const V mask = m.i32(15);
+    first = m.bin(entry, Bin::LShr, first, shift);
+    first = m.bin(entry, Bin::And, first, mask);
+    table_cbvs.emplace_back(reg, h, first);
+    return {h, first};
+}
+
 V Shader::root_srv_handle(uint8_t slot) {
     for (const auto& [s, h] : root_srvs)
         if (s == slot) return h;
@@ -189,6 +202,10 @@ V Shader::annotate(size_t block, V h, uint32_t props0, uint32_t props1) {
 }
 
 V Shader::heap_handle(size_t block, V index, bool sampler, bool nonuniform, std::pair<uint32_t, uint32_t> props) {
+    if (pixel && !nonuniform && index.kind != V::Const && amd_forms()) {
+        flags |= flags::WAVE_OPS;
+        index = op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, t.i32, 118, {index});
+    }
     // a view index past the host heap reads its null slot instead (as
     // dx.op.binary UMin: a compare and select here made the bitcode invalid)
     const uint32_t limit = VIEW_LIMIT.load(std::memory_order_relaxed);
@@ -210,45 +227,16 @@ V Shader::heap_handle(size_t block, V index, bool sampler, bool nonuniform, std:
         flags |= flags::ROVS;
         props0 = props.first | 0x2000;
     }
+    // (bit 14: globally coherent)
+    if (coherent_views && (props.first & 0x1000) != 0) props0 |= 0x4000;
     return annotate(block, h, props0, props.second);
-}
-
-void Shader::report_loop(size_t block, uint64_t hash, uint32_t offset) {
-    const auto [e, d] = loop_report_entry(hash, offset);
-    const V slot = m.i32(loop_report_slot());
-    const V s = m.bool_(false);
-    const V n = m.bool_(false);
-    V h = op(block, "createHandleFromHeap", Attr::ReadNone, t.handle, 218, {slot, s, n});
-    // (a raw buffer, writable)
-    h = annotate(block, h, 11 | 0x1000, 0);
-    flags |= flags::RESOURCE_HEAP | flags::RAW_BUFFERS;
-    const V at = m.i32(e * 16);
-    const V undef = m.undef(t.i32);
-    const V d0 = m.i32(d[0]);
-    const V d1 = m.i32(d[1]);
-    const V d2 = m.i32(d[2]);
-    const V d3 = m.i32(d[3]);
-    const V all = m.i8(15);
-    const V align = m.i32(4);
-    op(block, "rawBufferStore.i32", Attr::NoUnwind, t.void_, 140, {h, at, undef, d0, d1, d2, d3, all, align});
-}
-
-V Shader::mesh_report_handle(size_t block) {
-    const V slot = m.i32(mesh_report_slot());
-    const V s = m.bool_(false);
-    const V n = m.bool_(false);
-    V h = op(block, "createHandleFromHeap", Attr::ReadNone, t.handle, 218, {slot, s, n});
-    // (a raw buffer, writable)
-    h = annotate(block, h, 11 | 0x1000, 0);
-    flags |= flags::RESOURCE_HEAP | flags::RAW_BUFFERS;
-    return h;
 }
 
 void Shader::kill_by_quad_mask(size_t block, size_t position, V mask) {
     inputs[position].usage |= 0b11;
     const V one = m.i32(1);
     auto parity = [&](uint8_t col) {
-        std::vector<V> args{m.i32(uint32_t(position)), m.i32(0), m.i8(col), m.undef(t.i32)};
+        std::vector<V> args{m.i32(kept_id(inputs, position)), m.i32(0), m.i8(col), m.undef(t.i32)};
         const V f = op(block, "loadInput.f32", Attr::ReadNone, t.f32, 4, std::move(args));
         const V i = m.cast(block, Cast::FpToUi, f, t.i32);
         return m.bin(block, Bin::And, i, one);
@@ -310,11 +298,18 @@ std::optional<Md> Shader::signature_md(const std::vector<SigElement>& elements) 
 std::vector<uint8_t> Shader::finish() {
     const uint32_t ud_size = (user_data * 4 + 15) / 16 * 16;
     fix_user_data_size(ud_size);
+    for (auto* list : {&inputs, &outputs, &prims}) std::erase_if(*list, [](const SigElement& e) { return e.gone; });
     // The clean-up, before anything is declared about the code: a feature
     // whose last use it removed must not be declared.
     const uint32_t passes = shader_opt() & opt::MODULE;
     if (passes != 0) {
         m.optimise(passes);
+        // The reads moved out of loops, then those made more than once on a way made once: over the
+        // cleaned-up module, the clean-up again after each for what it leaves.
+        if (m.hoist()) m.optimise(passes);
+        if (m.gather()) m.optimise(passes);
+        // Last, over what is left of the branches and the coordinates.
+        if (pixel && m.quad_steps()) m.optimise(passes);
         const Usage used = m.usage();
         const std::pair<uint64_t, bool> pairs[] = {
             {flags::WAVE_OPS, used.wave_ops},
@@ -358,6 +353,16 @@ std::vector<uint8_t> Shader::finish() {
                                                    std::nullopt};
                 cbv_list.push_back(m.md_node(std::move(ops)));
                 bindings.push_back({2, ROOT_CBV_SPACE, slot, 13});
+            }
+            std::vector<std::pair<uint32_t, uint32_t>> tables;
+            for (const auto& c : table_cbvs) tables.emplace_back(std::get<0>(c), 65536u);
+            if (!tables.empty()) tables.emplace_back(TABLE_CBV_ROWS, 16u);
+            for (const auto& [reg, size] : tables) {
+                std::vector<std::optional<Md>> ops{i32c(uint32_t(cbv_list.size())), m.md_value(u), empty,
+                                                   i32c(TABLE_CBV_SPACE), i32c(reg), i32c(1), i32c(size),
+                                                   std::nullopt};
+                cbv_list.push_back(m.md_node(std::move(ops)));
+                bindings.push_back({2, TABLE_CBV_SPACE, reg, 13});
             }
         }
         if (!cbv_list.empty()) cbvs = m.md_node(std::move(cbv_list));
@@ -562,7 +567,7 @@ std::vector<uint8_t> Shader::finish() {
         {flags::ROVS, 0x1000},           {flags::WAVE_OPS, 0x4000},         {flags::INT64, 0x8000},
         {flags::BARYCENTRICS, 0x2'0000}, {flags::RESOURCE_HEAP, 0x200'0000}, {flags::SAMPLER_HEAP, 0x400'0000},
         {flags::ATOMIC_TYPED64, 0x40'0000}, {flags::ATOMIC_HEAP64, 0x1000'0000},
-        {flags::RAYTRACING_TIER_1_1, 0x10'0000},
+        {flags::RAYTRACING_TIER_1_1, 0x10'0000}, {flags::HALVES, 0x4'0000},
     };
     for (const auto& [flag, bit] : feature_bits)
         if (flags & flag) features |= bit;

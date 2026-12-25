@@ -14,12 +14,13 @@
 // is tied to a stamp of all of it: this executable's bytes (the translator,
 // the rules by hash, the root signatures and states), the translator's
 // settings on this host (shader_cache_translator: the view heap's limits,
-// waves of 32), every VICIOUS_ switch set but those that only steer the run
+// waves of 32), the graphics driver (a new one refuses the entries made
+// before it), every VICIOUS_ switch set but those that only steer the run
 // (RUN_ONLY: the launcher's picks, the memory limits, logging), and the
-// replacement shaders' files. An index of another stamp is not used, and the next Prepare names
-// every pipeline afresh and writes a new one. A name that is wrong anyway
-// costs a compile at the first draw, nothing more: the draw names its
-// pipeline itself.
+// replacement shaders' files. An index of another stamp is not used (the log
+// names what differs), and the next Prepare names every pipeline afresh and
+// writes a new one. A name that is wrong anyway costs a compile at the first
+// draw, nothing more: the draw names its pipeline itself.
 #include "gpu/pipeline/shared.h"
 
 #include <dxgi1_6.h>
@@ -28,6 +29,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -42,18 +44,27 @@ namespace {
 
 constexpr const char* TARGET = "vicious_gpu::pipeline::index";
 
-// The first line of the file: the format and, after it, the stamp.
-constexpr std::string_view HEADER = "vicious pipeline index v1";
+// The first line of the file: the format and, after it, the stamp. The lines
+// after it that begin with PART are what the stamp was made of, each by name
+// with a hash of its own (stamp_parts); the rest are the pipelines' names.
+constexpr std::string_view HEADER = "vicious pipeline index v2";
+constexpr std::string_view PART = "= ";
+
+// A pipeline's key and the name its entry has (both are 32 hex digits in the
+// file, in small letters: their order there is the numbers').
+using Name = std::pair<Key, Key>;
 
 // Names found in this run, by key.
 std::mutex FOUND_LOCK;
-std::unordered_map<std::string, std::string> FOUND;
+std::unordered_map<Key, Key, KeyHash> FOUND;
 // Pipelines passed over by their name in the index.
 std::atomic<uint64_t> USED{0};
 
 // The key of the pipeline this thread makes, and the first name it was
 // asked for under it (the one its entry is looked for by).
-thread_local std::optional<std::pair<std::string, std::optional<std::string>>> T_MAKING;
+thread_local std::optional<std::pair<Key, std::optional<Key>>> T_MAKING;
+
+std::string digits_of(const Key& k) { return std::format("{:016x}{:016x}", k.high, k.low); }
 
 void part(blake3_hasher& h, std::span<const uint8_t> bytes) {
     uint8_t len[8];
@@ -82,23 +93,27 @@ bool whole_utf16(std::wstring_view units) {
 // Switches that steer only the run (the frame rate, the upscaler, the memory
 // limits, input, logging, what is loaded when), never a translation, a root
 // signature or a pipeline's state: a launcher pick changed between two starts
-// keeps the index.
+// keeps the index. The console, the stream budget, the restart code, the
+// folders and a benchmark harness's DLLs are set for the game and not for the
+// Prepare before it, or can be: with one of them in the stamp the game would
+// never take the index its own Prepare wrote.
 constexpr std::string_view RUN_ONLY[] = {
-    "VICIOUS_CAPTURE",          "VICIOUS_CARD_TIMES",       "VICIOUS_COMPILE_MEMORY_GUARD",
-    "VICIOUS_DLSS5_DIR",
-    "VICIOUS_DLSS_PATH",        "VICIOUS_DYNAMIC_RES",      "VICIOUS_FRAME_CAP",
-    "VICIOUS_FRAME_RATE",       "VICIOUS_GRAPHICS",         "VICIOUS_KEEP_DRAWN",
-    "VICIOUS_LOAD_ALL",         "VICIOUS_MFG_UNLOCKER_DLL", "VICIOUS_MNK_BINDINGS",
-    "VICIOUS_READ_UNKEPT",       "VICIOUS_RT_SAVED_PLACE",
-    "VICIOUS_RECORD_POOL",       "VICIOUS_DSTORAGE_STORE_ZLIB",
-    "VICIOUS_DSTORAGE_ZLIB_GB",  "VICIOUS_DRIVER_CACHE_WARM",
-    "VICIOUS_HDR_PEAK",          "VICIOUS_HDR_BLACK",
-    "VICIOUS_HDR_MENU",
-    "VICIOUS_SENDS_GATHER",     "VICIOUS_SLFG_STILL_CAMERA", "VICIOUS_SPEED_EXTRAS",
-    "VICIOUS_OWNED",            "VICIOUS_RAY_TRACING",      "VICIOUS_READ_WARM",
-    "VICIOUS_READ_WARM_MB",     "VICIOUS_REFLEX",
-    "VICIOUS_RESOLUTION",       "VICIOUS_SUBRENDER_WORKERS", "VICIOUS_UPSCALER",
-    "VICIOUS_UPSCALER_SCALE",   "VICIOUS_VIDEO_MEMORY_MB",  "VICIOUS_WINDOW_FILE",
+    "VICIOUS_CAPTURE",             "VICIOUS_CARD_TIMES",          "VICIOUS_CONSOLE",
+    "VICIOUS_CRASH_STACK",         "VICIOUS_DATA_DIR",            "VICIOUS_DLSS5_DIR",
+    "VICIOUS_DLSS_PATH",           "VICIOUS_DYNAMIC_RES",         "VICIOUS_EXIT_KEEP",
+    "VICIOUS_FRAME_CAP",           "VICIOUS_FRAME_GENERATION",    "VICIOUS_FRAME_RATE",
+    "VICIOUS_GRAPHICS",            "VICIOUS_HDR_BLACK",           "VICIOUS_HDR_MENU",
+    "VICIOUS_HDR_PEAK",            "VICIOUS_HDR_WINDOWS",         "VICIOUS_JOB_CAP",
+    "VICIOUS_LAUNCH_DIR",          "VICIOUS_LOAD_DLLS",           "VICIOUS_MFG_UNLOCKER_DLL",
+    "VICIOUS_MNK_BINDINGS",        "VICIOUS_OWNED",               "VICIOUS_PERF_WINDOW",
+    "VICIOUS_RAY_TRACING",         "VICIOUS_READ_CACHE_MB",       "VICIOUS_READ_WARM",
+    "VICIOUS_READ_WARM_MB",        "VICIOUS_RECORD_POOL",         "VICIOUS_REFLEX",
+    "VICIOUS_REFLEX_LATENCY",      "VICIOUS_REFLEX_SLEEP",        "VICIOUS_RESOLUTION",
+    "VICIOUS_RESTART_CODE",        "VICIOUS_REVERB_LEVEL",        "VICIOUS_RT_SAVED_PLACE",
+    "VICIOUS_SLFG_STILL_CAMERA",   "VICIOUS_STREAMLINE_DIR",      "VICIOUS_STREAM_BUDGET",
+    "VICIOUS_SUBRENDER_WORKERS",   "VICIOUS_UI_PLANE_4K",         "VICIOUS_UPSCALER",
+    "VICIOUS_UPSCALER_SCALE",      "VICIOUS_VIDEO_MEMORY_MB",     "VICIOUS_VSYNC",
+    "VICIOUS_WINDOW_FILE",         "VICIOUS_XMA_CARRY",
 };
 
 // The VICIOUS_ switches set (any case), name and value, sorted, but those of
@@ -116,25 +131,30 @@ std::vector<std::pair<std::string, std::string>> switches() {
         if (eq == std::wstring_view::npos) continue;
         const std::wstring_view name = entry.substr(0, eq);
         if (!whole_utf16(name)) continue;
-        std::string key = utf8_lossy(name);
+        std::string key = core::utf8(name);
         std::string upper = key;
         for (char& c : upper) {
             if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
         }
         if (!upper.starts_with("VICIOUS_")) continue;
         if (std::find(std::begin(RUN_ONLY), std::end(RUN_ONLY), upper) != std::end(RUN_ONLY)) continue;
-        out.emplace_back(std::move(key), utf8_lossy(entry.substr(eq + 1)));
+        out.emplace_back(std::move(key), core::utf8(entry.substr(eq + 1)));
     }
     FreeEnvironmentStringsW(block);
     std::sort(out.begin(), out.end());
     return out;
 }
 
-// The stamp: BLAKE3 of everything a name follows from, 32 hex digits.
-const std::string& stamp() {
-    static const std::string s = [] {
-        blake3_hasher h;
-        blake3_hasher_init(&h);
+const std::string& driver_now();
+
+// Everything a name follows from, each by name with 32 hex digits of its
+// BLAKE3 (of a switch, its value's).
+using Parts = std::vector<std::pair<std::string, std::string>>;
+
+const Parts& stamp_parts() {
+    static const Parts parts = [] {
+        auto print = [](std::span<const uint8_t> bytes) { return hex(blake3_hash(bytes)).substr(0, 32); };
+        Parts out;
         // This executable (an unreadable one makes a stamp no index has).
         std::vector<uint8_t> exe;
         bool read = false;
@@ -150,21 +170,31 @@ const std::string& stamp() {
             }
             path.resize(path.size() * 2);
         }
-        if (read) {
-            const auto hash = blake3_hash(exe);
-            part(h, hash);
-        } else {
-            const uint32_t pid = GetCurrentProcessId();
-            const uint8_t le[4] = {uint8_t(pid), uint8_t(pid >> 8), uint8_t(pid >> 16), uint8_t(pid >> 24)};
-            part(h, le);
-        }
-        part(h, shader_cache_translator());
-        for (const auto& [k, v] : switches()) {
-            part(h, bytes_of(k));
-            part(h, bytes_of(v));
-        }
+        out.emplace_back("build", read ? print(exe) : std::format("unread-{}", GetCurrentProcessId()));
+#ifdef VICIOUS_DIAGNOSTICS
+        out.emplace_back("diagnostics", "1");
+#else
+        out.emplace_back("diagnostics", "0");
+#endif
+        out.emplace_back("translator and its settings", print(shader_cache_translator()));
+        out.emplace_back("graphics driver", print(bytes_of(driver_now())));
         const auto fingerprint = shader_replace_fingerprint();
-        part(h, fingerprint);
+        out.emplace_back("replacement shaders", print(fingerprint));
+        for (const auto& [k, v] : switches()) out.emplace_back(k, print(bytes_of(v)));
+        return out;
+    }();
+    return parts;
+}
+
+// The stamp: BLAKE3 of all of it, 32 hex digits.
+const std::string& stamp() {
+    static const std::string s = [] {
+        blake3_hasher h;
+        blake3_hasher_init(&h);
+        for (const auto& [name, print] : stamp_parts()) {
+            part(h, bytes_of(name));
+            part(h, bytes_of(print));
+        }
         std::array<uint8_t, 32> out{};
         blake3_hasher_finalize(&h, out.data(), out.size());
         return hex(out).substr(0, 32);
@@ -178,10 +208,88 @@ std::optional<std::filesystem::path> path() {
     return *entries / "index.txt";
 }
 
+// The switches outside the translator's settings that give most pipelines
+// another name: their samplers, their root signatures' form and which programs
+// are replaced.
+constexpr std::string_view RENAMES[] = {
+    "VICIOUS_ANISOTROPY",     "VICIOUS_ROOT_STATIC",
+    "VICIOUS_SHADER_REPLACE", "VICIOUS_SHADER_REPLACE_OFF",
+};
+
+// What this start has other than an index that is not its own.
+struct Differs {
+    // By name, for the log: the parts of the stamp with another hash, and
+    // those only one of the two has.
+    std::string what;
+    // An update made the difference (a new build, other replacement shaders)
+    // and no setting that names most pipelines anew: a pipeline named anew
+    // no longer has a use for the entry of its earlier name. A setting's
+    // entries are kept, for when it is set back.
+    bool update = false;
+};
+
+Differs differing(const std::vector<std::string_view>& lines) {
+    std::map<std::string_view, std::string_view> was;
+    for (size_t i = 1; i < lines.size() && lines[i].starts_with(PART); i++) {
+        const std::string_view line = lines[i].substr(PART.size());
+        const size_t space = line.rfind(' ');
+        if (space != std::string_view::npos) was.insert_or_assign(line.substr(0, space), line.substr(space + 1));
+    }
+    if (was.empty()) return {"the index's form", false};
+    std::string out;
+    bool update = false, setting = false;
+    auto add = [&](std::string_view name, std::string_view how) {
+        if (!out.empty()) out += ", ";
+        out += name;
+        out += how;
+        update |= name == "build" || name == "replacement shaders";
+        setting |= name == "diagnostics" || name == "translator and its settings" ||
+                   std::find(std::begin(RENAMES), std::end(RENAMES), name) != std::end(RENAMES);
+    };
+    for (const auto& [name, print] : stamp_parts()) {
+        const auto it = was.find(name);
+        if (it == was.end()) {
+            add(name, " (not set then)");
+            continue;
+        }
+        if (it->second != print) add(name, "");
+        was.erase(it);
+    }
+    for (const auto& [name, print] : was) add(name, " (not set now)");
+    return {std::move(out), update && !setting};
+}
+
+// The names an index's lines hold, in the order of their keys.
+std::vector<Name> names_in(const std::vector<std::string_view>& lines) {
+    std::vector<Name> out;
+    out.reserve(lines.size());
+    for (size_t i = 1; i < lines.size(); i++) {
+        if (lines[i].starts_with(PART)) continue;
+        const size_t space = lines[i].find(' ');
+        if (space != 32 || lines[i].size() != 65) continue;
+        const auto key = key_bytes(lines[i].substr(0, space)), name = key_bytes(lines[i].substr(space + 1));
+        if (key && name) out.emplace_back(*key, *name);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// The name `names` has for `key`, or null.
+const Key* name_of(const std::vector<Name>& names, const Key& key) {
+    const auto at = std::lower_bound(names.begin(), names.end(), key, [](const Name& n, const Key& k) { return n.first < k; });
+    return at != names.end() && at->first == key ? &at->second : nullptr;
+}
+
+// In a Prepare after an update (Differs::update): the names of the index
+// before it, and from the end of the Prepare those of them their pipelines no
+// longer have (index_write), whose entries are deleted (sweep_replaced).
+std::vector<Name> EARLIER;
+std::vector<Key> REPLACED;
+
 // The names of the index of this stamp, read once.
-const std::unordered_map<std::string, std::string>& names_read() {
-    static const std::unordered_map<std::string, std::string> names = [] {
-        std::unordered_map<std::string, std::string> out;
+const std::vector<Name>& names_read() {
+    static const std::vector<Name> names = [] {
+        std::vector<Name> out;
         const auto p = path();
         if (!p) return out;
         std::vector<uint8_t> bytes;
@@ -203,16 +311,15 @@ const std::unordered_map<std::string, std::string>& names_read() {
         }
         const std::string_view head = lines.empty() ? std::string_view() : lines[0];
         if (head != std::format("{} {}", HEADER, stamp())) {
+            const Differs differs = differing(lines);
             logf(Level::Info, TARGET,
-                 "pipeline index: written by another build, other switches or other replacement shaders; every listed "
-                 "pipeline is named again, and a Prepare writes a new one");
+                 "pipeline index: not this start's; every listed pipeline is named again, and a Prepare writes a new one "
+                 "differs={}",
+                 differs.what);
+            if (differs.update && prepare_only()) EARLIER = names_in(lines);
             return out;
         }
-        for (size_t i = 1; i < lines.size(); i++) {
-            const size_t space = lines[i].find(' ');
-            if (space == std::string_view::npos) continue;
-            out.insert_or_assign(std::string(lines[i].substr(0, space)), std::string(lines[i].substr(space + 1)));
-        }
+        out = names_in(lines);
         logf(Level::Info, TARGET,
              "pipeline index: read; listed pipelines with their entry on disk are passed over unnamed names={}", out.size());
         return out;
@@ -226,38 +333,57 @@ const std::unordered_map<std::string, std::string>& names_read() {
 
 namespace {
 
-std::mutex SWEEP_LOCK;
-std::unordered_set<std::string> SWEEP_SHADERS;
-std::unordered_set<std::string> SWEEP_BLOBS;
+// Entries' names by their first 32 digits.
+using Noted = std::unordered_set<Key, KeyHash>;
 
-bool hex_digits(std::wstring_view s) {
-    return std::all_of(s.begin(), s.end(), [](wchar_t c) {
-        return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F');
-    });
+// What this run named, kept until it is known that no sweep reads it
+// (sweep_wanted), or the sweep is over.
+std::atomic<bool> SWEEP_NOTES{true};
+std::mutex SWEEP_LOCK;
+Noted SWEEP_SHADERS;
+Noted SWEEP_BLOBS;
+
+void sweep_note(Noted& noted, std::string_view digits) {
+    if (!SWEEP_NOTES.load(std::memory_order_relaxed)) return;
+    if (const auto name = key_bytes(digits.substr(0, 32))) {
+        std::lock_guard lock(SWEEP_LOCK);
+        noted.insert(*name);
+    }
 }
 
-std::string narrow(std::wstring_view s) {
+// The notes so far, and no more of them.
+std::pair<Noted, Noted> sweep_notes_taken() {
+    SWEEP_NOTES.store(false, std::memory_order_relaxed);
+    std::lock_guard lock(SWEEP_LOCK);
+    return {std::exchange(SWEEP_SHADERS, {}), std::exchange(SWEEP_BLOBS, {})};
+}
+
+// `s` as narrow text if it is hex digits only, else none.
+std::optional<std::string> hex_digits(std::wstring_view s) {
     std::string out;
     out.reserve(s.size());
-    for (const wchar_t c : s) out.push_back(char(c >= L'A' && c <= L'F' ? c - L'A' + L'a' : c));
+    for (const wchar_t c : s) {
+        if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F'))) return std::nullopt;
+        out.push_back(char(c));
+    }
     return out;
 }
 
 // Deletes the entries under `root` (two-digit folders, files named by the rest of a `digits`-digit
 // name) not in `kept`; other files (temporaries, the index) are left. Counts and bytes into `n`.
-void sweep_folder(const std::filesystem::path& root, size_t digits, const std::unordered_set<std::string>& kept,
-                  uint64_t n[3]) {
+void sweep_folder(const std::filesystem::path& root, size_t digits, const Noted& kept, uint64_t n[3]) {
     namespace fs = std::filesystem;
     std::error_code ec;
     for (fs::directory_iterator dir(root, ec), end; !ec && dir != end; dir.increment(ec)) {
-        const std::wstring folder = dir->path().filename().native();
-        if (folder.size() != 2 || !hex_digits(folder) || !dir->is_directory(ec)) continue;
+        const auto folder = hex_digits(dir->path().filename().native());
+        if (!folder || folder->size() != 2 || !dir->is_directory(ec)) continue;
         std::error_code ec2;
         for (fs::directory_iterator file(dir->path(), ec2), end2; !ec2 && file != end2; file.increment(ec2)) {
-            const std::wstring rest = file->path().filename().native();
-            if (rest.size() != digits - 2 || !hex_digits(rest)) continue;
+            const auto rest = hex_digits(file->path().filename().native());
+            if (!rest || rest->size() != digits - 2) continue;
             n[0] += 1;
-            if (kept.contains(narrow(folder) + narrow(rest))) continue;
+            const auto name = key_bytes(std::string_view(*folder + *rest).substr(0, 32));
+            if (!name || kept.contains(*name)) continue;
             std::error_code ec3;
             const uint64_t size = file->file_size(ec3);
             if (fs::remove(file->path(), ec3)) {
@@ -270,17 +396,9 @@ void sweep_folder(const std::filesystem::path& root, size_t digits, const std::u
 
 }  // namespace
 
-void sweep_note_shader(std::string_view hex64) {
-    std::string name(hex64);
-    for (char& c : name) c = char(c >= 'A' && c <= 'F' ? c - 'A' + 'a' : c);
-    std::lock_guard lock(SWEEP_LOCK);
-    SWEEP_SHADERS.insert(std::move(name));
-}
+void sweep_note_shader(std::string_view hex64) { sweep_note(SWEEP_SHADERS, hex64); }
 
-void sweep_note_blob(const std::string& name) {
-    std::lock_guard lock(SWEEP_LOCK);
-    SWEEP_BLOBS.insert(name);
-}
+void sweep_note_blob(const std::string& name) { sweep_note(SWEEP_BLOBS, name); }
 
 namespace {
 
@@ -300,44 +418,54 @@ std::string swept_read() {
     return line;
 }
 
-void sweep_run();
+void sweep_run(const Noted& shaders, const Noted& blobs);
+void sweep_replaced(const Noted& blobs);
 
 // What the last sweep was for: the translator update, and the blob names' sampler places
-// (VICIOUS_SAMPLER_ORDER, pipeline/host.cpp), which rename every pipeline's entry.
+// (pipeline/host.cpp), which rename every pipeline's entry.
 std::string sweep_stamp() {
-    return shader_cache_translator_update() + (env("VICIOUS_SAMPLER_ORDER") != "0" ? " sampler places" : "");
+    return shader_cache_translator_update() + " sampler places";
 }
 
 }  // namespace
 
-// VICIOUS_CACHE_SWEEP (on unless 0): only after an update of the translator. A Prepare with no
+// The sweep: only after an update of the translator. A Prepare with no
 // index of this build names every listed pipeline, reading or making every shader they use, so what
 // it did not name belongs to no pipeline of this build; with a translator the last sweep was for
-// already (a new exe of the same translator, a switch, an option), nothing is deleted, and entries
-// keyed apart by a switch stay for the run that sets it again. With no sweep saved yet (the first
-// Prepare that keeps one) the translator is saved and nothing is deleted.
+// already, entries keyed apart by a switch or an option stay for the run that sets it again, and
+// after another update (a new exe of the same translator, other replacement shaders) the pipeline
+// entries it replaced are deleted alone (sweep_replaced). With no sweep saved yet (the first Prepare
+// that keeps one) the translator is saved.
 bool sweep_wanted() {
-    const bool on = env("VICIOUS_CACHE_SWEEP") != "0";
     const bool fresh = names_read().empty();
     const std::string saved = swept_read();
     const bool update = !saved.empty() && saved != sweep_stamp();
-    const bool wanted = on && fresh && update;
+    const bool wanted = fresh && update;
     logf(Level::Info, TARGET,
-         "cache sweep (VICIOUS_CACHE_SWEEP): {} on={} every_listed_pipeline_named={} translator_updated={} "
+         "cache sweep: {} every_listed_pipeline_named={} translator_updated={} "
          "first_saved={}",
          wanted ? "an update of the translator or of the blob names: entries of the earlier one are deleted when "
                   "this Prepare ends"
-                : "nothing is deleted after this Prepare",
-         on, fresh, update, saved.empty());
+         : !EARLIER.empty() ? "an update of the build or of the replacement shaders: the pipeline entries it "
+                                    "replaces are deleted when this Prepare ends"
+                                  : "nothing is deleted after this Prepare",
+         fresh, update, saved.empty());
+    if (!wanted && EARLIER.empty()) sweep_notes_taken();
     return wanted;
 }
 
 // At the end of a Prepare that finished: the sweep when wanted, then the translator saved (when
 // swept, or when none was saved yet).
 void sweep_end(bool wanted) {
-    long_build_saved();
+    // (a game started without a Prepare leaves the driver for the next one to find new)
+    if (prepare_only()) long_build_saved();
     const std::string saved = swept_read();
-    if (wanted) sweep_run();
+    const auto [shaders, blobs] = sweep_notes_taken();
+    if (wanted) {
+        sweep_run(shaders, blobs);
+    } else {
+        sweep_replaced(blobs);
+    }
     const auto at = swept_path();
     if (!at || (!wanted && !saved.empty())) return;
     std::ofstream out(*at, std::ios::trunc);
@@ -357,17 +485,21 @@ std::optional<std::filesystem::path> driver_path() {
     return *entries / "prepare-driver.txt";
 }
 
-std::string driver_now() {
-    resource::Com<IDXGIFactory6> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) return {};
-    resource::Com<IDXGIAdapter1> adapter;
-    if (FAILED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(adapter.put()))))
-        return {};
-    DXGI_ADAPTER_DESC1 d{};
-    LARGE_INTEGER v{};
-    if (FAILED(adapter->GetDesc1(&d)) || FAILED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &v))) return {};
-    return std::format("{:04x}:{:04x} {}.{}.{}.{}", d.VendorId, d.DeviceId, HIWORD(v.HighPart), LOWORD(v.HighPart),
-                       HIWORD(v.LowPart), LOWORD(v.LowPart));
+const std::string& driver_now() {
+    static const std::string now = []() -> std::string {
+        resource::Com<IDXGIFactory6> factory;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())))) return {};
+        resource::Com<IDXGIAdapter1> adapter;
+        if (FAILED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                                       IID_PPV_ARGS(adapter.put()))))
+            return {};
+        DXGI_ADAPTER_DESC1 d{};
+        LARGE_INTEGER v{};
+        if (FAILED(adapter->GetDesc1(&d)) || FAILED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &v))) return {};
+        return std::format("{:04x}:{:04x} {}.{}.{}.{}", d.VendorId, d.DeviceId, HIWORD(v.HighPart), LOWORD(v.HighPart),
+                           HIWORD(v.LowPart), LOWORD(v.LowPart));
+    }();
+    return now;
 }
 
 std::string driver_saved() {
@@ -379,14 +511,25 @@ std::string driver_saved() {
     return line;
 }
 
+// Asked first before a Prepare makes anything, and kept for the process: its
+// end saves the new driver (long_build_saved).
+bool driver_is_new() {
+    static const bool is_new = [] {
+        // (a driver saved before: a cache from before the file has none, and says nothing)
+        const std::string was = driver_saved(), &now = driver_now();
+        return !was.empty() && !now.empty() && was != now;
+    }();
+    return is_new;
+}
+
 }  // namespace
+
+bool prepare_for_new_driver() { return prepare_only() && driver_is_new(); }
 
 std::string long_build_note() {
     const std::string saved = swept_read();
+    const bool driver = driver_is_new();
     if (saved.empty()) return "First start: shaders built once, this takes a while";
-    // (a driver saved before: a cache from before this note has none, and says nothing)
-    const std::string was = driver_saved();
-    const bool driver = !was.empty() && was != driver_now();
     const bool update = saved != sweep_stamp();
     if (driver && update) return "Update and new graphics driver: shaders rebuilt once, this takes a while";
     if (driver) return "New graphics driver: shaders rebuilt once, this takes a while";
@@ -396,7 +539,7 @@ std::string long_build_note() {
 
 void long_build_saved() {
     const auto at = driver_path();
-    const std::string now = driver_now();
+    const std::string& now = driver_now();
     if (!at || now.empty() || now == driver_saved()) return;
     std::ofstream out(*at, std::ios::trunc);
     out << now << "\n";
@@ -404,13 +547,7 @@ void long_build_saved() {
 
 namespace {
 
-void sweep_run() {
-    std::unordered_set<std::string> shaders, blobs;
-    {
-        std::lock_guard lock(SWEEP_LOCK);
-        shaders = SWEEP_SHADERS;
-        blobs = SWEEP_BLOBS;
-    }
+void sweep_run(const Noted& shaders, const Noted& blobs) {
     // (nothing noted: something kept the notes from being made, and nothing is deleted)
     if (shaders.empty() || blobs.empty()) {
         logf(Level::Warn, TARGET, "cache sweep: no entries noted (shaders {}, pipelines {}); nothing deleted",
@@ -425,41 +562,81 @@ void sweep_run() {
          sh[0], sh[1], sh[2] >> 20, bl[0], bl[1], bl[2] >> 20);
 }
 
+// Deletes the entries of the names an update took from their pipelines (REPLACED), but those another
+// pipeline of this Prepare has.
+void sweep_replaced(const Noted& blobs) {
+    const auto* dir = blobs_entries();
+    if (!dir || REPLACED.empty()) return;
+    uint64_t deleted = 0, bytes = 0;
+    for (const Key& name : REPLACED) {
+        if (blobs.contains(name)) continue;
+        const std::string digits = digits_of(name);
+        const auto at = *dir / digits.substr(0, 2) / digits.substr(2);
+        std::error_code ec;
+        const uint64_t size = std::filesystem::file_size(at, ec);
+        if (ec || !std::filesystem::remove(at, ec)) continue;
+        deleted += 1;
+        bytes += size;
+    }
+    logf(Level::Info, TARGET, "cache sweep: pipeline blobs the update replaced: {} deleted ({} MB) of {} renamed", deleted,
+         bytes >> 20, REPLACED.size());
+    REPLACED = {};
+}
+
 }  // namespace
 
-const std::string* index_name_of(const std::string& key) {
-    const auto& names = names_read();
-    const auto it = names.find(key);
-    return it == names.end() ? nullptr : &it->second;
+std::optional<std::string> index_name_of(const std::string& key) {
+    const auto k = key_bytes(key);
+    const Key* name = k ? name_of(names_read(), *k) : nullptr;
+    if (!name) return std::nullopt;
+    return digits_of(*name);
 }
+
+bool index_has(const std::string& key) {
+    const auto k = key_bytes(key);
+    return k && name_of(names_read(), *k);
+}
+
+bool index_none() { return names_read().empty(); }
 
 void index_used() { USED.fetch_add(1, std::memory_order_relaxed); }
 
-void index_making(const std::string& key) { T_MAKING.emplace(key, std::nullopt); }
-
-void index_asked(const std::string& name) {
-    if (T_MAKING && !T_MAKING->second) T_MAKING->second = name;
+void index_making(const std::string& key) {
+    T_MAKING.reset();
+    if (const auto k = key_bytes(key)) T_MAKING.emplace(*k, std::nullopt);
 }
 
-void index_done() {
-    auto making = std::exchange(T_MAKING, std::nullopt);
-    if (!making || !making->second) return;
-    auto& [key, name] = *making;
-    const auto& names = names_read();
-    const auto it = names.find(key);
-    if (it != names.end() && it->second == *name) return;
+void index_asked(const std::string& name) {
+    if (T_MAKING && !T_MAKING->second) T_MAKING->second = key_bytes(name);
+}
+
+// `there`: it was made, or passed over with its entry on disk. One that could
+// not be made has no entry, and no name in the index: a start then tries it
+// on the workers, not at its first draw (left_on_disk, make.cpp).
+void index_done(bool there) {
+    const auto making = std::exchange(T_MAKING, std::nullopt);
+    if (!there || !making || !making->second) return;
+    const auto& [key, name] = *making;
+    const Key* had = name_of(names_read(), key);
+    if (had && *had == *name) return;
     std::lock_guard g(FOUND_LOCK);
-    FOUND.insert_or_assign(std::move(key), std::move(*name));
+    FOUND.insert_or_assign(key, *name);
 }
 
 // At the end of a Prepare: the index of this stamp, written again when
 // names were found (atomically: a file beside it, then renamed).
 void index_write() {
-    std::unordered_map<std::string, std::string> found;
+    std::unordered_map<Key, Key, KeyHash> found;
     {
         std::lock_guard g(FOUND_LOCK);
         found = std::exchange(FOUND, {});
     }
+    // (an earlier name whose pipeline has another now; one not named in this run is left)
+    for (const auto& [key, name] : EARLIER) {
+        const auto now = found.find(key);
+        if (now != found.end() && now->second != name) REPLACED.push_back(name);
+    }
+    EARLIER = {};
     const uint64_t used = USED.load(std::memory_order_relaxed);
     const auto p = path();
     if (!p) return;
@@ -467,22 +644,30 @@ void index_write() {
         logf(Level::Info, TARGET, "pipeline index: nothing new to write passed_over_by_the_index={}", used);
         return;
     }
-    std::vector<std::pair<std::string_view, std::string_view>> names;
-    for (const auto& [k, v] : names_read()) {
-        if (!found.contains(k)) names.emplace_back(k, v);
+    std::vector<Name> names;
+    names.reserve(names_read().size() + found.size());
+    for (const Name& n : names_read()) {
+        if (!found.contains(n.first)) names.push_back(n);
     }
-    for (const auto& [k, v] : found) names.emplace_back(k, v);
+    names.insert(names.end(), found.begin(), found.end());
     std::sort(names.begin(), names.end());
     std::string text;
-    text.reserve(names.size() * 66 + 64);
+    text.reserve(names.size() * 66 + 4096);
     text += HEADER;
     text += ' ';
     text += stamp();
     text += '\n';
-    for (const auto& [key, name] : names) {
-        text += key;
-        text += ' ';
+    for (const auto& [name, print] : stamp_parts()) {
+        text += PART;
         text += name;
+        text += ' ';
+        text += print;
+        text += '\n';
+    }
+    for (const auto& [key, name] : names) {
+        text += digits_of(key);
+        text += ' ';
+        text += digits_of(name);
         text += '\n';
     }
     auto tmp = *p;

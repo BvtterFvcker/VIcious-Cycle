@@ -16,6 +16,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -37,6 +38,7 @@
 #include "bridge/gpumem.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gpuresource.h"
+#include "core/text.h"
 
 namespace vicious::gpu::resource {
 
@@ -184,11 +186,27 @@ struct PlacedFootprint {
     uint32_t format, width, height, depth, row_pitch;
 };
 
-// The newer description: the plain one, then a sampler feedback mip region
-// (width, height, depth).
+// The newer description (`D3D12_RESOURCE_DESC1`): the plain one's fields, then
+// a sampler feedback mip region (width, height, depth), which begins where
+// the plain one has its padding: 64 bytes, not the two one after the other.
 struct ResourceDesc1 {
-    ResourceDesc desc;
+    uint32_t dimension;
+    uint64_t alignment;
+    uint64_t width;
+    uint32_t height;
+    uint16_t depth_or_array_size;
+    uint16_t mip_levels;
+    uint32_t format;
+    uint32_t sample_count;
+    uint32_t sample_quality;
+    uint32_t layout;
+    uint32_t flags;
     uint32_t mip_region[3];
+
+    ResourceDesc plain() const {
+        return ResourceDesc{dimension,    alignment,      width,  height, depth_or_array_size, mip_levels, format,
+                            sample_count, sample_quality, layout, flags};
+    }
 };
 
 // Where one resource goes in `resource_allocation_info2`'s placement.
@@ -202,11 +220,23 @@ static_assert(sizeof(ResourceDesc) == 56);
 static_assert(sizeof(ResourceDesc) == sizeof(D3D12_RESOURCE_DESC));
 static_assert(sizeof(PlacedFootprint) == 32);
 static_assert(sizeof(PlacedFootprint) == sizeof(D3D12_PLACED_SUBRESOURCE_FOOTPRINT));
-static_assert(sizeof(ResourceDesc1) == 72);
+static_assert(sizeof(ResourceDesc1) == 64);
+static_assert(sizeof(ResourceDesc1) == sizeof(D3D12_RESOURCE_DESC1));
+static_assert(offsetof(ResourceDesc1, flags) == offsetof(D3D12_RESOURCE_DESC1, Flags));
+static_assert(offsetof(ResourceDesc1, mip_region) == offsetof(D3D12_RESOURCE_DESC1, SamplerFeedbackMipRegion));
 static_assert(sizeof(AllocationInfo1) == 24);
 
 constexpr uint32_t BUFFER = 1;
 constexpr uint32_t TEXTURE_3D = 4;
+
+// Where a barrier's range of levels, slices or planes ends: `count` from
+// `first`, no further than `most` (a count of all ones is "all that
+// remain", from any first).
+constexpr uint32_t range_end(uint32_t first, uint32_t count, uint32_t most) {
+    return first >= most ? most : first + (count < most - first ? count : most - first);
+}
+static_assert(range_end(1, UINT32_MAX, 6) == 6 && range_end(1, 2, 6) == 3 && range_end(7, 1, 6) == 6 &&
+              range_end(0, 0, 6) == 0);
 constexpr uint64_t KIB_64 = 64ull << 10;
 constexpr uint64_t MIB_4 = 4ull << 20;
 
@@ -385,6 +415,9 @@ public:
     bool filled = false;
     // Its contents went up at one of the title's events since it was made.
     std::atomic<bool> fed{false};
+    // The last ExecuteCommandLists call with a list that said nothing of that
+    // call uses it again (HostList::letting_go).
+    mutable std::atomic<uint64_t> let_go_in{0};
     // Diagnostics: a list recorded it in a write state since its last
     // upload at a lock of a texture the host writes.
     std::atomic<bool> list_wrote{false};
@@ -394,6 +427,10 @@ public:
     std::atomic<bool> cast_viewed{false};
     // For a texture of the layer's own: the legacy state it rests in.
     std::optional<uint32_t> rest;
+    // Render-target views of its mips, made when a discard first clears it
+    // (barriers).
+    std::once_flag zero_once;
+    Com<ID3D12DescriptorHeap> zero_views;
 
 private:
     HostTexture() = default;
@@ -459,7 +496,10 @@ struct Backing {
 struct Hosted {
     std::mutex lock;
     // The host copy (and twin) once made.
+    // Once `ready` is set it stays as it is until the object goes: read with
+    // no lock and lent, not counted (resource_hosted).
     std::optional<Made> made;
+    std::atomic<bool> ready{false};
     // The layout and clear value the title created the texture with.
     uint32_t layout = 0;
     std::optional<std::array<uint32_t, 5>> clear;
@@ -494,11 +534,29 @@ enum class Left : uint32_t { Shape = 0, NotCastable = 1 };
 enum class ObjectAt : uint32_t { HostWritten = 1, Created = 2 };
 
 // A title texture whose memory starts at an address.
+// A look at a texture object of the title's outside its table's lock: until
+// it ends the object's memory stays (its destruction waits for it).
+class Looked {
+public:
+    Looked() = default;
+    explicit Looked(size_t object) : object_(object) {}
+    Looked(Looked&& o) noexcept : object_(std::exchange(o.object_, 0)) {}
+    Looked& operator=(Looked&& o) noexcept {
+        std::swap(object_, o.object_);
+        return *this;
+    }
+    ~Looked();
+
+private:
+    size_t object_ = 0;
+};
+
 struct AtAddress {
     const Object* resource;
     bool placed;
     ResourceDesc desc;
     HostRef host;
+    Looked look{};
 };
 
 Resource& resource_of(const void* self);
@@ -523,12 +581,13 @@ const char* resource_lock_excluded(const Object* self);
 std::string resource_shape(const Object* self);
 bool resource_host_waits(const Object* self);
 bool resource_host_copy_stated(const Object* self);
-std::optional<Made> resource_hosted(const Object* self, bool make);
+// Lent: valid while the object lives; whoever keeps it longer counts it.
+const Made* resource_hosted(const Object* self, bool make);
 ID3D12Resource* const* resource_host_made(const Object* self);
 uint64_t resource_placed_textures();
 ID3D12Resource* const* resource_host_resource(const Object* self);
 HostRef resource_host_copy(const Object* self);
-std::optional<Made> resource_host_side(const Object* self);
+const Made* resource_host_side(const Object* self);
 bool resource_host_wrote(const Object* self);
 bool resource_note_host_written(const Object* self);
 std::optional<bool> resource_host_copy_fed(const Object* self);
@@ -571,8 +630,6 @@ std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_ho
     const ResourceDesc& desc, uint32_t state, const void* clear, const std::vector<uint32_t>* title, size_t at);
 // Diagnostics: the census of the memory lines (`vicious_gpu_resource_census`).
 constexpr const char* RESOURCE_KINDS[4] = {"depth", "render target", "unordered access only", "none of these"};
-constexpr const char* RESOURCE_SIZES[5] = {"under 1 MiB", "1 to 4 MiB", "4 to 16 MiB", "16 to 64 MiB",
-                                           "64 MiB and over"};
 
 // The handle of a host copy or twin: the object with a reference of the
 // holder's, or null.
@@ -598,7 +655,7 @@ bool texture_alias(const void* list, ID3D12GraphicsCommandList* command_list, co
                    const Object* source);
 // A host copy or resolve writes `resource`.
 void texture_host_written(const Object* resource);
-// A texture the title placed at `address` was made.
+// Diagnostics: a texture the title placed at `address` was made.
 void texture_placed_in_host_written(uint64_t address, const uint32_t* desc);
 // The title released a resource.
 void texture_forget(size_t resource);
@@ -725,9 +782,6 @@ bool planes_record(const void* host, ID3D12Device* device, ID3D12GraphicsCommand
 // of `width` x `height` with the area filter (larger either way) rather
 // than the stretch.
 bool planes_area(uint64_t plane_width, uint32_t plane_height, uint32_t width, uint32_t height);
-// An error's text as the host's own logs give it: the system's message,
-// then the code ("message (0x80070057)", the code alone without one).
-std::string planes_error_text(HRESULT code);
 
 #ifdef VICIOUS_DIAGNOSTICS
 // ---- texlevels.cpp (diagnostics) ----

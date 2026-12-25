@@ -1,5 +1,5 @@
 // The texture events' plain rules (cpp\gpu\resource\texevents.h): the
-// first level a view shows with VICIOUS_FILLED_LEVELS, the size classes of
+// first level a view shows, the size classes of
 // the host textures alive, the runs read at one address, a view's levels
 // moved to its host texture, the same texture at another residency or
 // another place, and the drains' wait buckets. Header only: no resource

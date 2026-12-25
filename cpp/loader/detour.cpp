@@ -7,7 +7,7 @@
 //              jmp [rip+0]; <function + their length>
 //
 // The relay and the copy lie in a page of ours within reach of a 32-bit
-// jump of the function (as the TLS thunks do, tls.cpp); the hook may lie
+// jump of the function (vicious_loader_near_block); the hook may lie
 // anywhere. Calling `original` runs the function as it was: no register is
 // touched on either way, and from the end of the displaced instructions on
 // the function's frame and unwind data are its own (a stack walk from
@@ -69,13 +69,13 @@ bool fits(int64_t v) { return v >= INT32_MIN && v <= INT32_MAX; }
 void put32(uint8_t* at, int32_t v) { std::memcpy(at, &v, 4); }
 void put64(uint8_t* at, uint64_t v) { std::memcpy(at, &v, 8); }
 
-// A page of ours near `target` with a free slot (pages_lock held): its
+// A page of ours near `target` with `room` bytes free (pages_lock held): its
 // index in `pages`.
-Error slot_near(uintptr_t target, size_t& index) {
+Error slot_near(uintptr_t target, size_t& index, size_t room = kSlot) {
     for (index = 0; index < pages.size(); index++) {
         const auto [page, used] = pages[index];
         const uintptr_t distance = page > target ? page - target : target - page;
-        if (distance <= kReach && used + kSlot <= kPage) return {};
+        if (distance <= kReach && used + room <= kPage) return {};
     }
     const uintptr_t page = vicious_loader_near_block(target, 0, 4096);
     if (!page) return fail(VICIOUS_LOADER_DETOUR_NO_ROOM, target);
@@ -277,15 +277,16 @@ extern "C" int32_t vicious_loader_patch(uintptr_t target, const uint8_t* old, si
 extern "C" int32_t vicious_loader_call_stub(uintptr_t target, const uint8_t* old, size_t len, const uint8_t* stub,
                                             size_t stub_len, uintptr_t* value) {
     if (len < 5 || len > kMaxDisplaced) return give(fail(VICIOUS_LOADER_DETOUR_LENGTH, len), value);
-    if (stub_len > kSlot) return give(fail(VICIOUS_LOADER_DETOUR_LENGTH, stub_len), value);
+    const size_t room = (stub_len + kSlot - 1) / kSlot * kSlot;
+    if (room == 0 || room > kPage) return give(fail(VICIOUS_LOADER_DETOUR_LENGTH, stub_len), value);
     uintptr_t at;
     {
         std::lock_guard<std::mutex> lock(pages_lock);
         size_t index;
-        if (const Error e = slot_near(target, index); e.code) return give(e, value);
+        if (const Error e = slot_near(target, index, room); e.code) return give(e, value);
         const auto [page, used] = pages[index];
         if (const Error e = write_in_page(page, page + used, stub, stub_len); e.code) return give(e, value);
-        pages[index].second = used + kSlot;
+        pages[index].second = used + room;
         at = page + used;
     }
     const int64_t to = int64_t(at) - int64_t(target + 5);
@@ -294,4 +295,25 @@ extern "C" int32_t vicious_loader_call_stub(uintptr_t target, const uint8_t* old
     now[0] = 0xE8;
     put32(now.data() + 1, int32_t(to));
     return give(patch(target, old, len, now.data(), len), value);
+}
+
+extern "C" uintptr_t vicious_loader_near_block(uintptr_t base, size_t size, size_t len) {
+    constexpr uintptr_t kGranule = 0x10000;
+    // The search spans 1 GiB each side, so every call site stays in reach.
+    if (size >= (size_t(1) << 30)) return 0;
+    const auto up = [](uintptr_t v) { return (v + kGranule - 1) / kGranule * kGranule; };
+    const uintptr_t above = up(base + size);
+    const uintptr_t below_step = up(len);
+    for (uintptr_t k = 0; k < (uintptr_t(1) << 14); ++k) {
+        // Below the image first, then above it.
+        const uintptr_t back = below_step + k * kGranule;
+        if (base >= back) {
+            if (void* p = VirtualAlloc(reinterpret_cast<void*>(base - back), len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))
+                return reinterpret_cast<uintptr_t>(p);
+        }
+        if (void* p = VirtualAlloc(reinterpret_cast<void*>(above + k * kGranule), len, MEM_COMMIT | MEM_RESERVE,
+                                   PAGE_READWRITE))
+            return reinterpret_cast<uintptr_t>(p);
+    }
+    return 0;
 }

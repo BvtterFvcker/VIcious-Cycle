@@ -57,9 +57,4 @@ struct Twinned {
 // console offset) for what the rewrite does not cover.
 Twinned rewrite(const native::NativeProgram& native);
 
-// VICIOUS_WAVE_FOLDED_RELATIVE (on unless 0 or off, read once; in
-// translator.h's SWITCHES): the rewrite takes the M0-relative register moves
-// (v_movrels_b32, v_movreld_b32, v_movrelsd_b32); off, it refuses them.
-bool relative_moves_on();
-
 }  // namespace vicious::shader::twin

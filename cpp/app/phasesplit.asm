@@ -11,21 +11,22 @@ EXTERN vicious_app_split_at_3f:PROC
 EXTERN vicious_app_split_at_5120:PROC
 EXTERN vicious_app_split_at_49:PROC
 EXTERN vicious_app_split_at_63b4:PROC
+EXTERN vicious_app_split_at_675c:PROC
+EXTERN vicious_app_split_at_6a9c:PROC
 EXTERN vicious_app_split_p11_at_58:PROC
 EXTERN vicious_app_split_p11_at_6d:PROC
 EXTERN vicious_app_split_marker:QWORD
 EXTERN vicious_app_split_depth_view:QWORD
 EXTERN vicious_app_split_target_lock:QWORD
+EXTERN vicious_app_split_after_lights:QWORD
 EXTERN vicious_app_split_set_viewport:QWORD
 EXTERN vicious_app_split_light_viewport:PROC
 
 .code
 
 ; `decide` with no argument, or with rdi (the phase's object) when `with_this`
-; is 1; `original` the call's own target; rdi set to rbx before the jump when
-; `rdi_from_rbx` is 1 (the code past the lighting phase's first cut has its
-; object there).
-CUT MACRO name, decide, original, with_this, rdi_from_rbx
+; is 1; `original` the call's own target.
+CUT MACRO name, decide, original, with_this
         LOCAL elsewhere
 name PROC
         push rcx
@@ -47,9 +48,6 @@ ENDIF
         jmp qword ptr [original]
 elsewhere:
         add rsp, 8
-IF rdi_from_rbx
-        mov rdi, rbx
-ENDIF
         jmp rax
 name ENDP
 ENDM
@@ -97,10 +95,12 @@ kept:
         jmp qword ptr [vicious_app_split_set_viewport]
 vicious_split_light_viewport ENDP
 
-CUT vicious_split_at_5120, vicious_app_split_at_5120, vicious_app_split_depth_view, 0, 0
-CUT vicious_split_at_49, vicious_app_split_at_49, vicious_app_split_marker, 0, 0
-CUT vicious_split_at_63b4, vicious_app_split_at_63b4, vicious_app_split_target_lock, 0, 0
-CUT vicious_split_p11_at_58, vicious_app_split_p11_at_58, vicious_app_split_marker, 1, 0
-CUT vicious_split_p11_at_6d, vicious_app_split_p11_at_6d, vicious_app_split_marker, 0, 0
+CUT vicious_split_at_5120, vicious_app_split_at_5120, vicious_app_split_depth_view, 0
+CUT vicious_split_at_49, vicious_app_split_at_49, vicious_app_split_marker, 0
+CUT vicious_split_at_63b4, vicious_app_split_at_63b4, vicious_app_split_target_lock, 0
+CUT vicious_split_at_675c, vicious_app_split_at_675c, vicious_app_split_after_lights, 0
+CUT vicious_split_at_6a9c, vicious_app_split_at_6a9c, vicious_app_split_target_lock, 0
+CUT vicious_split_p11_at_58, vicious_app_split_p11_at_58, vicious_app_split_marker, 1
+CUT vicious_split_p11_at_6d, vicious_app_split_p11_at_6d, vicious_app_split_marker, 0
 
 END

@@ -78,9 +78,6 @@ typedef struct {
     size_t device_main;
     size_t resource_iid;
     size_t buffer_desc;
-    size_t window_a;
-    size_t window_size;
-    size_t window_b;
     size_t placed_vtable;
     size_t vertex_vtable;
 } vicious_game_hooks_pieces_globals;
@@ -110,9 +107,6 @@ typedef struct {
     vicious_game_hooks_function place;
     vicious_game_hooks_function release;
     vicious_game_hooks_function release_map;
-    size_t window_a;
-    size_t window_size;
-    size_t window_b;
     vicious_game_hooks_function vertex_copy_fills[3];
 } vicious_game_hooks_streamed_chunks;
 typedef struct {
@@ -659,15 +653,6 @@ typedef struct {
     vicious_game_hooks_rain_height_range value;
 } vicious_game_opt_hooks_rain_height_range;
 typedef struct {
-    vicious_game_hooks_function line_play;
-    vicious_game_hooks_function prepare_sound;
-    vicious_game_hooks_function prepare_with_dsp;
-} vicious_game_hooks_speech;
-typedef struct {
-    bool some;
-    vicious_game_hooks_speech value;
-} vicious_game_opt_hooks_speech;
-typedef struct {
     vicious_game_str blake3;
     vicious_game_opt_hooks_pieces pieces;
     vicious_game_opt_hooks_streamed_chunks streamed;
@@ -695,7 +680,6 @@ typedef struct {
     vicious_game_opt_hooks_video_planes video_planes;
     vicious_game_opt_hooks_heap_events heap_events;
     vicious_game_opt_hooks_rain_height_range rain_height_range;
-    vicious_game_opt_hooks_speech speech;
     // The title's wait for one of its fences to reach a value (obj, value,
     // desc{context, compare}, mode), and its default compare function.
     vicious_game_opt_hooks_function fence_wait;
@@ -856,7 +840,6 @@ enum {
     VICIOUS_GAME_SETTINGS_TARGET_OUTPUT_SIZE = 15,
     VICIOUS_GAME_SETTINGS_TARGET_ANISOTROPY = 16,
     VICIOUS_GAME_SETTINGS_TARGET_SHARPENER = 17,
-    VICIOUS_GAME_SETTINGS_TARGET_FRAME_CAP_COUNTS = 18,  /* no longer a setting: the cap counts every frame shown */
     VICIOUS_GAME_SETTINGS_TARGET_SCREEN_VIGNETTE = 19,
     VICIOUS_GAME_SETTINGS_TARGET_FILM_GRAIN = 20,
     VICIOUS_GAME_SETTINGS_TARGET_LENS_FLARE = 21,
@@ -868,6 +851,9 @@ enum {
     VICIOUS_GAME_SETTINGS_TARGET_HDR_PEAK = 27,
     VICIOUS_GAME_SETTINGS_TARGET_HDR_BLACK = 28,
     VICIOUS_GAME_SETTINGS_TARGET_HDR_MENU = 29,
+    VICIOUS_GAME_SETTINGS_TARGET_CHROMATIC_ABERRATION = 30,
+    VICIOUS_GAME_SETTINGS_TARGET_COLOUR_LOOK = 31,
+    VICIOUS_GAME_SETTINGS_TARGET_HDR_WINDOWS = 32,
 };
 typedef struct {
     int32_t tag;
@@ -915,10 +901,9 @@ const vicious_game_settings_setting* vicious_game_settings_table(size_t* count);
 /* ---- prompts: the button prompts (hook.cpp) ---- */
 
 /* Keeps the title's movie address function (`build_address`) and string
-   assignment (`assign_string`) and the style (0 key caps, 1 PlayStation)
-   for the hook; 0 when it was placed already. The caller then writes
+   assignment (`assign_string`) for the hook; 0 when it was placed already. The caller then writes
    vicious_game_prompts_hook() into the title's pointer. */
-int32_t vicious_game_prompts_place(uintptr_t build_address, uintptr_t assign_string, int32_t style);
+int32_t vicious_game_prompts_place(uintptr_t build_address, uintptr_t assign_string);
 uintptr_t vicious_game_prompts_hook(void);
 /* Whether the redrawn icon movie is served from now on. */
 void vicious_game_prompts_set_icons(int32_t on);
@@ -934,7 +919,20 @@ typedef struct {
     const uint8_t* keys;
     size_t count;
 } vicious_game_prompts_bound;
-int32_t vicious_game_prompts_use_bound_keys(const vicious_game_prompts_bound* rows, size_t count);
+void vicious_game_prompts_use_bound_keys(const vicious_game_prompts_bound* rows, size_t count);
+/* The two controls after vicious-core's, for a moment of their own: the
+   friendly answer to whoever the player faces (A) and the phone's way back (B). */
+#define VICIOUS_GAME_PROMPTS_FRIENDLY 24
+#define VICIOUS_GAME_PROMPTS_PHONE_BACK 25
+/* The moment now: while the player faces someone or has the phone up, A or B
+   is pictured with that control's key. */
+#define VICIOUS_GAME_PROMPTS_NONE 0
+#define VICIOUS_GAME_PROMPTS_FACING 1
+#define VICIOUS_GAME_PROMPTS_PHONE 2
+void vicious_game_prompts_moment(int32_t moment);
+/* fn(vicious_loader_regs_t*) for the entry of the title's lookup of a class
+   by name: without it every button keeps its one picture. */
+uintptr_t vicious_game_prompts_class_hook(void);
 
 #ifdef __cplusplus
 }

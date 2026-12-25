@@ -18,7 +18,7 @@
 #include "shader/structure/structure.h"
 // the modules the sites call:
 #include "shader/emit/by_hash.h"
-#include "shader/emit/env.h"
+#include "shader/emit/emit.h"
 
 // From made.cpp: `partial`; from front.cpp, under structure's name: the
 // switch of the killed lanes that go on with their quad (on outside
@@ -99,12 +99,6 @@ const char* field_name(Field f) {
 std::string commit_name(Commit c) {
     return std::string(c.kind == Commit::Eq ? "Eq(" : "Ne(") + std::to_string(c.value) + ")";
 }
-// ShaderError's Display.
-std::string error_text(const ir::Error& e) {
-    if (e.kind == 1) return "GFX10 code at " + hex(e.offset) + ": " + std::string(e.text);
-    return "GFX10 code at " + hex(e.offset) + ": " + std::string(e.text) + " is not supported";
-}
-
 // Operand equality (each kind by its own fields).
 bool same_operand(const Operand& a, const Operand& b) {
     if (a.kind != b.kind) return false;
@@ -173,31 +167,6 @@ uint32_t first_ordinal(uint64_t hash) {
     return n;
 }
 
-uint64_t meaning_code(Meaning m) {
-    switch (m) {
-    case Meaning::Hit: return 0;
-    case Meaning::Instance: return 1;
-    case Meaning::Zero: return 2;
-    case Meaning::CommittedTOrEntry: return 3;
-    case Meaning::T: return 4;
-    case Meaning::HitKind: return 5;
-    case Meaning::BaryI: return 6;
-    case Meaning::BaryJ: return 7;
-    }
-    return 0;
-}
-uint64_t field_code(Field x) {
-    switch (x) {
-    case Field::InstanceId: return 0;
-    case Field::Contribution: return 1;
-    case Field::Base: return 2;
-    case Field::InstanceIndex: return 3;
-    case Field::Geometry: return 4;
-    case Field::Primitive: return 5;
-    }
-    return 0;
-}
-
 void feed_site(by_hash::Feed& f, const Site& s) {
     auto at = [&](const std::optional<size_t>& a) {
         if (!a) {
@@ -229,12 +198,12 @@ void feed_site(by_hash::Feed& f, const Site& s) {
     f.usize(s.outputs.size());
     for (const auto& [r, m] : s.outputs) {
         f.u8(r);
-        f.u64(meaning_code(m));
+        f.u64(uint64_t(m));
     }
     f.usize(s.loads.size());
     for (const auto& [o, x] : s.loads) {
         f.usize(o);
-        f.u64(field_code(x));
+        f.u64(uint64_t(x));
     }
     if (!s.body) {
         f.u64(0);
@@ -254,12 +223,12 @@ void feed_site(by_hash::Feed& f, const Site& s) {
         f.usize(b.candidates.size());
         for (const auto& [r, m] : b.candidates) {
             f.u8(r);
-            f.u64(meaning_code(m));
+            f.u64(uint64_t(m));
         }
         f.usize(b.loads.size());
         for (const auto& [o, x] : b.loads) {
             f.usize(o);
-            f.u64(field_code(x));
+            f.u64(uint64_t(x));
         }
     }
     at(s.pair);
@@ -521,13 +490,11 @@ std::vector<Reg> Synthetic::operand_reads(uint8_t lanes) const {
     // (the proceed flag too: the branch into the body keeps EXEC, so lanes
     // whose query has no candidate run the body; they read and commit
     // nothing)
-    case Kind::Candidate:
-        if (ray_query_guards_on()) return with_exec({proceed()});
-        return exec;
+    case Kind::Candidate: return with_exec({proceed()});
     case Kind::Commit: {
         std::vector<Reg> d;
         if (s->body) d.push_back(ir::V(s->body->decision));
-        if (ray_query_guards_on()) d.push_back(proceed());
+        d.push_back(proceed());
         return with_exec(d);
     }
     case Kind::Committed: return with_exec(s->entry_outputs());

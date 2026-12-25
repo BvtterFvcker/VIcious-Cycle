@@ -6,7 +6,7 @@
 // gaps between lists by what they waited for; `=all`: each pipeline by its
 // targets too, calls and full-screen triangles counted, every kind of each
 // window and of the run in card-times.csv. With the profiler connected, the
-// stretches are its card zones; with only `VICIOUS_CARD_FRAME_MS`, a list's
+// stretches are its card zones; with only `VICIOUS_DYNAMIC_RES`, a list's
 // first mark and close are enough.
 //
 // A list of the layer's own (`layer`) is timed apart: its marks are kept
@@ -24,6 +24,7 @@
 #include <tuple>
 #include <unordered_map>
 
+#include "core/text.h"
 #include "gpu/memory/shared.h"
 #include "bridge/gpudescriptor.h"
 
@@ -49,11 +50,7 @@ bool times() {
 
 bool all_kinds() {
     static const bool on = [] {
-        std::string v = env("VICIOUS_CARD_TIMES");
-        while (!v.empty() && isspace(uint8_t(v.back()))) v.pop_back();
-        while (!v.empty() && isspace(uint8_t(v.front()))) v.erase(v.begin());
-        for (auto& ch : v) ch = char(tolower(uint8_t(ch)));
-        return v == "all";
+        return core::trimmed_lower(env("VICIOUS_CARD_TIMES")) == "all";
     }();
     return on;
 }
@@ -89,7 +86,7 @@ bool tracy_connected() {
 
 // A list's first mark and close are stamped for frametime.cpp: its report, or
 // dynamic resolution's card time a frame (dynres.cpp).
-bool card_frames() { return frametime_on() || dynres_on(); }
+bool card_frames() { return dynres_on(); }
 bool on() { return tracy_on() || times() || card_frames(); }
 bool light() { return card_frames() && !times() && !(tracy_on() && tracy_connected()); }
 size_t limit() { return times() ? 4095 : light() ? 1 : 255; }
@@ -514,12 +511,9 @@ std::string csv_path() {
             size_t cut = f.find_last_of("\\/");
             return cut == std::string::npos ? std::string() : f.substr(0, cut);
         };
-        std::string dir = var("VICIOUS_DRIVE_DIR");
-        if (dir.empty()) {
-            std::string f = var("VICIOUS_BENCH_CSV");
-            if (f.empty()) f = var("VICIOUS_FRAME_CSV");
-            if (!f.empty()) dir = parent(f);
-        }
+        std::string f = var("VICIOUS_BENCH_CSV");
+        if (f.empty()) f = var("VICIOUS_FRAME_CSV");
+        std::string dir = f.empty() ? std::string() : parent(f);
         if (dir.empty()) dir = var("VICIOUS_DATA_DIR");
         return dir.empty() ? std::string("card-times.csv") : dir + "\\card-times.csv";
     }();
@@ -822,7 +816,6 @@ void report() {
     }
     vicious_gpu_framewaits_report(frames);
     vicious_gpu_tablefill_report(frames);
-    vicious_gpu_stage_ways_report(frames);
     // One report thread at a time; while one still runs, this one is read here.
     if (report_thread() && !g_reporting.exchange(true)) {
         try {

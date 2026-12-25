@@ -50,7 +50,6 @@ struct RootParam {
     uint32_t other = 0;  // RootType::Other's number
     uint32_t table_offset_dwords = 0;
     uint32_t sgprs = 0;  // user SGPRs from user_data on
-    uint32_t base_register = 0;
     uint8_t user_data = 0;  // first user-data dword
     uint8_t slot = 0;       // index of the parameter in the root signature
 };

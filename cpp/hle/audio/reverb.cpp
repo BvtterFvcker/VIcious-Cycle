@@ -50,7 +50,9 @@ namespace vicious::hle::audio {
 // the partitions, each FFT stage's butterflies, the output's scale. Without
 // VICIOUS_SIMD_FMA every lane does the same multiplies, adds and subtracts in
 // the same order as one bin at a time, so the samples are the same to the
-// bit either way.
+// bit either way. One partition is added at a time: measured on a Zen 4
+// core, two or four at once are slower (the arrays a loop reads grow with
+// them, past what the first cache holds) and fused adds no faster.
 
 namespace {
 
@@ -220,9 +222,24 @@ const Fft& fft() {
     return f;
 }
 
+// VICIOUS_REVERB_LEVEL: how many times the convolution comes out. 1 (the
+// default) is the convolution itself: the transforms here are the plain ones,
+// so the way back divides by their size. 2 is twice that (6 dB louder).
+float reverb_level() {
+    static const float level = [] {
+        const auto v = env_trimmed("VICIOUS_REVERB_LEVEL");
+        const bool twice = v && *v == "2";
+        log(Level::Info, kTarget,
+            std::string("reverb: the convolution comes out ") + (twice ? "twice as loud" : "as it is") +
+                " (VICIOUS_REVERB_LEVEL)");
+        return twice ? 2.0f : 1.0f;
+    }();
+    return level;
+}
+
 }  // namespace
 
-std::unique_ptr<Convolver> Convolver::make(const float* ir, size_t len) {
+std::unique_ptr<Convolver> Convolver::make(const float* ir, size_t len, float level) {
     size_t partitions = len / kN;
     if (partitions > 0) {
         uint32_t first;
@@ -231,13 +248,26 @@ std::unique_ptr<Convolver> Convolver::make(const float* ir, size_t len) {
     }
     if (partitions == 0) return nullptr;
     auto c = std::unique_ptr<Convolver>(new Convolver());
+    // An infinity or NaN in the response would reach every block it touches:
+    // such a value is left out, the rest of the response stays.
+    size_t left_out = 0;
+    const auto number = [&left_out](float v) {
+        if (std::isfinite(v)) return v;
+        ++left_out;
+        return 0.0f;
+    };
     c->partitions_ = partitions;
+    c->level_ = level > 0.0f ? level : reverb_level();
     c->ir_re_.resize(partitions * kBlock);
     c->ir_im_.resize(partitions * kBlock);
     for (size_t i = 0; i < partitions * kBlock; ++i) {
-        c->ir_re_[i] = ir[2 * i];
-        c->ir_im_[i] = ir[2 * i + 1];
+        c->ir_re_[i] = number(ir[2 * i]);
+        c->ir_im_[i] = number(ir[2 * i + 1]);
     }
+    if (left_out > 0)
+        log(Level::Warn, kTarget,
+            "reverb: values of an impulse response that are no numbers, left out values=" + std::to_string(left_out) +
+                " of=" + std::to_string(partitions * kN));
     c->ring_re_.assign(partitions * kBlock, 0.0f);
     c->ring_im_.assign(partitions * kBlock, 0.0f);
     c->work_re_.assign(kN, 0.0f);
@@ -245,15 +275,67 @@ std::unique_ptr<Convolver> Convolver::make(const float* ir, size_t len) {
     c->acc_re_.assign(kBlock, 0.0f);
     c->acc_im_.assign(kBlock, 0.0f);
     c->out_.assign(kBlock, 0.0f);
+    c->spill_.assign(kBlock, 0.0f);
+    c->half_ = c->half_of_response();
+    // How loud the response is by itself: noise that is alike at every pitch
+    // comes out this many times as loud (the square root of the response's
+    // energy, which the spectra give: a bin and its mirror, bin 0 once).
+    static std::atomic<uint32_t> taken{0};
+    if (const uint32_t n = taken.fetch_add(1, std::memory_order_relaxed) + 1; n <= 40 || (n & (n - 1)) == 0) {
+        double energy = 0;
+        for (size_t i = 0; i < partitions * kBlock; ++i) {
+            const double re = c->ir_re_[i], im = i % kBlock == 0 ? 0.0 : c->ir_im_[i];
+            energy += (i % kBlock == 0 ? 1.0 : 2.0) * (re * re + im * im);
+        }
+        log(Level::Info, kTarget,
+            "reverb: an impulse response taken seconds=" + fixed(double(partitions * kBlock) / 48'000.0, 2) +
+                " noise_gain=" + fixed(std::sqrt(energy / double(kN)) * c->level_, 3) + " level=" +
+                fixed(c->level_, 0) + " count=" + std::to_string(n));
+    }
+    static std::once_flag said;
+    std::call_once(said, [&] {
+        log(Level::Info, kTarget,
+            std::string("reverb: each block adds what the last one's convolution left for it (the response sits in ") +
+                (c->half_ == Half::Late ? "the second half)" : c->half_ == Half::Early ? "the first half)" : "neither half: off)"));
+    });
     return c;
 }
 
-// One block: `output` is the convolution's newest 1024 samples, scaled by the
-// gain ramping from gains[0] to gains[1].
+// Read off the response itself: the energy of each half over the first
+// partitions (the rest decay alike). A half needs 90 % of it.
+Convolver::Half Convolver::half_of_response() const {
+    const Fft& f = fft();
+    std::vector<float> re(kN), im(kN);
+    double first = 0, second = 0;
+    for (size_t p = 0; p < std::min<size_t>(partitions_, 4); ++p) {
+        const float *hr = &ir_re_[p * kBlock], *hi = &ir_im_[p * kBlock];
+        // Bin 0's second word may carry the last bin; both are left out here.
+        re[0] = hr[0];
+        im[0] = re[kBlock] = im[kBlock] = 0.0f;
+        for (size_t b = 1; b < kBlock; ++b) {
+            re[b] = re[kN - b] = hr[b];
+            im[b] = hi[b];
+            im[kN - b] = -hi[b];
+        }
+        f.run(re.data(), im.data(), true);
+        for (size_t i = 0; i < kBlock; ++i) {
+            first += double(re[i]) * re[i];
+            second += double(re[kBlock + i]) * re[kBlock + i];
+        }
+    }
+    const double share = first + second > 0 ? second / (first + second) : 0.5;
+    return share >= 0.9 ? Half::Late : share <= 0.1 ? Half::Early : Half::Neither;
+}
+
+// One block: `output` is this block's 1024 samples of the convolution, with
+// what the block before left for it, scaled by the gain ramping from gains[0]
+// to gains[1].
 void Convolver::process(const float* input, const float gains[2], float* output) {
     const Fft& f = fft();
     float *wr = work_re_.data(), *wi = work_im_.data();
-    std::memcpy(wr, input, kBlock * sizeof(float));
+    // An input sample that is no number is silence: it would stay in the ring
+    // for as many blocks as there are partitions.
+    for (size_t i = 0; i < kBlock; ++i) wr[i] = std::isfinite(input[i]) ? input[i] : 0.0f;
     std::fill(wr + kBlock, wr + kN, 0.0f);
     std::fill(wi, wi + kN, 0.0f);
     f.run(wr, wi, false);
@@ -278,12 +360,23 @@ void Convolver::process(const float* input, const float gains[2], float* output)
     }
     f.run(wr, wi, true);
 
-    const float factor = 2.0f / float(kN);
-    scale(out_.data(), wr + kBlock, factor, kBlock);
+    const float factor = level_ / float(kN);
+    const size_t own = half_ == Half::Early ? 0 : kBlock;
+    if (half_ != Half::Neither) {
+        const float* next = wr + (kBlock - own);
+        for (size_t i = 0; i < kBlock; ++i) {
+            wr[own + i] += spill_[i];
+            spill_[i] = next[i];
+        }
+    }
+    scale(out_.data(), wr + own, factor, kBlock);
     const float g0 = gains[0], g1 = gains[1];
     for (size_t i = 0; i < kBlock; ++i) {
         const float g = g0 + (g1 - g0) * float(i) / float(kBlock);
-        output[i] = out_[i] * g;
+        const float v = out_[i] * g;
+        // (an input or a gain too large for a float's range: silence, not a
+        // value that stays in the title's mixer)
+        output[i] = std::isfinite(v) ? v : 0.0f;
     }
     pos_ = (pos_ + 1) % partitions_;
 }

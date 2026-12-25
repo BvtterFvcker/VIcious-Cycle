@@ -7,6 +7,7 @@
 #include "bridge/formats.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -191,14 +192,17 @@ bool look(Span bytes, vicious_gfx_look_t& out) {
     int32_t f[4];
     for (uint32_t index = 0; index < 4; ++index) {
         const uint32_t start = 5 + index * width;
-        uint32_t value = 0;
-        for (uint32_t bit = start; bit < start + width; ++bit) {
-            if (bit / 8 >= bytes.n) return false;
-            value = (value << 1) | ((bytes.p[bit / 8] >> (7 - bit % 8)) & 1);
-        }
         // Sign-extended from the field's top bit; a field of no bits is 0.
-        const uint32_t unused = 32 - std::max(width, 1u);
-        f[index] = int32_t(value << unused) >> unused;
+        if (width == 0) {
+            f[index] = 0;
+            continue;
+        }
+        const uint32_t last = (start + width - 1) / 8;
+        if (last >= bytes.n) return false;
+        uint64_t held = 0;
+        for (uint32_t k = start / 8; k <= last; ++k) held = held << 8 | bytes.p[k];
+        held <<= 64 - 8 * (last + 1) + start / 8 * 8 + start % 8;
+        f[index] = int32_t(int64_t(held) >> (64 - width));
     }
     size_t at = (5 + 4 * width + 7) / 8;
     if (at >= bytes.n) return false;
@@ -230,13 +234,16 @@ struct Bits {
     uint32_t free = 0;  // bits still free in the last byte
 
     void put(uint32_t value, uint32_t count) {
-        for (uint32_t bit = count; bit-- > 0;) {
+        while (count > 0) {
             if (free == 0) {
                 bytes.push_back(0);
                 free = 8;
             }
-            --free;
-            bytes.back() |= uint8_t(((value >> bit) & 1) << free);
+            // As many of the value's next bits as the byte still takes.
+            const uint32_t n = std::min(count, free);
+            count -= n;
+            free -= n;
+            bytes.back() |= uint8_t(((value >> count) & ((1u << n) - 1)) << free);
         }
     }
     void sign(int32_t value, uint32_t count) { put(uint32_t(value), count); }
@@ -247,14 +254,7 @@ uint32_t field_bits(const int32_t* values, size_t n) {
     uint32_t most = 0;
     for (size_t i = 0; i < n; ++i) {
         const uint32_t v = uint32_t(values[i] ^ (values[i] >> 31));
-        uint32_t zeros = 32;
-        for (uint32_t k = 32; k-- > 0;) {
-            if (v >> k & 1) {
-                zeros = 31 - k;
-                break;
-            }
-        }
-        most = std::max(most, 33 - zeros);
+        most = std::max(most, 33 - uint32_t(std::countl_zero(v)));
     }
     return n ? most : 1;
 }
@@ -452,11 +452,7 @@ extern "C" int vicious_gfx_shape(uint16_t id, const uint8_t rgba[4], const vicio
         see(contours[c].x, contours[c].y);
         for (size_t e = 0; e < contours[c].count; ++e) {
             const vicious_gfx_edge_t& edge = contours[c].edges[e];
-            if (edge.curve) {
-                see(edge.cx, edge.cy);
-            } else {
-                see(edge.x, edge.y);
-            }
+            if (edge.curve) see(edge.cx, edge.cy);
             see(edge.x, edge.y);
         }
     }

@@ -14,8 +14,10 @@
 
 #include "bridge/loader.h"
 #include "hle/common.h"
+#include "hle/lifecycle.h"
 #include "hle/registry.h"
 #include "hle/runtime.h"
+#include "hle/storage.h"
 
 namespace vicious::hle {
 namespace {
@@ -36,11 +38,11 @@ const vicious_hle_module* module_by_handle(void* handle) {
 void refuse(const std::string& file) {
     static std::mutex lock;
     static std::vector<std::string> refused;
-    const std::string lower = ascii_lower(file);
+    const std::string lower = core::lower(file);
     std::lock_guard guard(lock);
     for (const auto& r : refused)
         if (r == lower) return;
-    log(Level::Warn, "kernel", "host DLL: outside the host policy, refused dll=" + as_quoted(lower));
+    log(Level::Info, "kernel", "host DLL: outside the host policy, refused dll=" + as_quoted(lower));
     refused.push_back(lower);
 }
 
@@ -267,7 +269,7 @@ std::optional<std::wstring> game_language() {
     static const std::optional<std::wstring> language = []() -> std::optional<std::wstring> {
         const auto v = env_trimmed("VICIOUS_GAME_LANGUAGE");
         std::string tag = v ? *v : std::string();
-        const std::string lower = ascii_lower(tag);
+        const std::string lower = core::lower(tag);
         if (tag.empty() || lower == "auto" || lower == "default" || lower == "system") {
             log(Level::Info, "kernel",
                 "game language: the system's locale (VICIOUS_GAME_LANGUAGE unset, or auto) value=" +
@@ -311,12 +313,22 @@ int WINAPI get_user_default_locale_name(wchar_t* out, int cap) {
 // and the caller logged, then the host's exit.
 [[noreturn]] void __cdecl title_exit(int code) {
     log(Level::Info, "kernel", "title: exits code=" + std::to_string(code) + " from=" + callers());
+    title_exits(true);
     std::exit(code);
+}
+
+// The CRT's _exit (no exit functions run): the same.
+[[noreturn]] void __cdecl title_exit_now(int code) {
+    log(Level::Info, "kernel", "title: exits at once code=" + std::to_string(code) + " from=" + callers());
+    title_exits(true);
+    core::log_flush();
+    std::_Exit(code);
 }
 
 // The CRT's abort (also reached from terminate): logged like exit.
 [[noreturn]] void __cdecl title_abort() {
     log(Level::Error, "kernel", "title: aborts from=" + callers());
+    title_exits(false);
     std::abort();
 }
 
@@ -324,26 +336,39 @@ int WINAPI get_user_default_locale_name(wchar_t* out, int cap) {
 // host's abort.
 [[noreturn]] void __cdecl title_terminate() {
     log(Level::Error, "kernel", "title: calls terminate from=" + callers());
+    title_exits(false);
     std::abort();
 }
 
 [[noreturn]] void __cdecl title_invalid_parameter() {
     log(Level::Error, "kernel", "title: passed an invalid parameter from=" + callers());
+    title_exits(false);
     std::abort();
-}
-
-// Only the current process is logged.
-BOOL WINAPI terminate_process(HANDLE process, UINT code) {
-    if (process == reinterpret_cast<HANDLE>(-1))
-        log(Level::Info, "kernel", "title: terminates the process code=" + std::to_string(code) + " from=" + callers());
-    return TerminateProcess(process, code);
 }
 
 // The title's unhandled-exception filter. Ours stands in front of it and
 // reports the crash first; the title still gets its own back.
 std::atomic<uintptr_t> g_title_filter{0};
+// A crash was reported: the title's end after it keeps nothing.
+std::atomic<bool> g_crashed{false};
+
+// Only the current process is logged, the log written out first: nothing runs
+// after it.
+BOOL WINAPI terminate_process(HANDLE process, UINT code) {
+    if (process == GetCurrentProcess() || GetProcessId(process) == GetCurrentProcessId()) {
+        log(Level::Info, "kernel", "title: terminates the process code=" + std::to_string(code) + " from=" + callers());
+        core::log_flush();
+        // After a crash only the saves handed in are waited for, a moment.
+        if (g_crashed.load(std::memory_order_acquire))
+            saves_written(3000);
+        else
+            title_exits(true);
+    }
+    return TerminateProcess(process, code);
+}
 
 LONG WINAPI report_unhandled(EXCEPTION_POINTERS* info) {
+    g_crashed.store(true, std::memory_order_release);
     vicious_loader_report_unhandled(info);
     const uintptr_t filter = g_title_filter.load(std::memory_order_acquire);
     if (filter == 0) return EXCEPTION_CONTINUE_SEARCH;
@@ -424,6 +449,7 @@ const Module& kernel_module() {
             exported("OutputDebugStringA", output_debug_string_a),
             exported("OutputDebugStringW", output_debug_string_w),
             exported("exit", title_exit),
+            exported("_exit", title_exit_now),
             exported("abort", title_abort),
             exported("terminate", title_terminate),
             exported("_invalid_parameter_noinfo_noreturn", title_invalid_parameter),

@@ -1,6 +1,6 @@
-/* The GFX10 machine-code decoder (cpp/shader/gfx10) in plain C: instruction
-   boundaries, operand fields, SP3 text, for test_shader. Nothing thrown
-   crosses it. The translator's own interface: bridge/translator.h. */
+/* The types of the GFX10 machine-code decoder (cpp/shader/gfx10/isa.h):
+   encodings, operands and an instruction's fields. The translator's
+   interface: bridge/translator.h. */
 #pragma once
 
 #include <stddef.h>
@@ -36,31 +36,6 @@ enum {
     VICIOUS_GFX10_GLOBAL,
     VICIOUS_GFX10_SCRATCH,
 };
-
-/* A decoder refusal: the byte offset and a static message. */
-typedef struct {
-    size_t offset;
-    const char* reason;
-    size_t reason_len;
-} vicious_gfx10_error_t;
-
-/* One instruction as its owner holds it. */
-typedef struct {
-    size_t offset;
-    const uint32_t* words;
-    size_t word_count;
-    uint16_t opcode;
-    uint8_t encoding;
-} vicious_gfx10_view_t;
-
-/* One decoded instruction; its words start at `first_word` of the words out. */
-typedef struct {
-    size_t offset;
-    size_t first_word;
-    uint32_t word_count;
-    uint16_t opcode;
-    uint8_t encoding;
-} vicious_gfx10_found_t;
 
 /* Operand kinds. SCALAR: a = code, b = dwords. VECTOR: a = register,
    b = dwords. CONST: a = code. LITERAL: value. ATTR: a = index, b = channel,
@@ -121,38 +96,6 @@ typedef struct {
     uint8_t row_mask, bank_mask, bound_ctrl, fi;
     uint32_t dpp_sel;
 } vicious_gfx10_fields_t;
-
-/* Flow kinds after an instruction. */
-enum { VICIOUS_GFX10_NEXT = 0, VICIOUS_GFX10_STOP, VICIOUS_GFX10_JUMP, VICIOUS_GFX10_BRANCH };
-
-/* AMD's name for an opcode, or NULL; its length in *len. */
-const char* vicious_shader_gfx10_name(uint8_t encoding, uint16_t opcode, size_t* len);
-
-/* Every instruction reachable from offset 0, sorted by offset. `list` and
-   `words` hold len / 4 entries each. 0: done, *count set; 1: refused, *error
-   set. */
-int32_t vicious_shader_gfx10_decode(const uint8_t* code, size_t len, vicious_gfx10_found_t* list,
-                                    uint32_t* words, size_t* count, vicious_gfx10_error_t* error);
-
-/* Where execution goes after chain[0]. chain[1..] are the instructions
-   before it, each the one with the highest offset below the last (as many as
-   the owner has, up to four). 0: *kind and *target set; 1: *error set. */
-int32_t vicious_shader_gfx10_control(const vicious_gfx10_view_t* chain, size_t chain_len,
-                                     size_t code_len, uint32_t* kind, size_t* target,
-                                     vicious_gfx10_error_t* error);
-
-/* The operand fields; `wave64` sizes lane masks. */
-void vicious_shader_gfx10_fields(const vicious_gfx10_view_t* inst, int32_t wave64,
-                                 vicious_gfx10_fields_t* out);
-
-/* The instruction in SP3 syntax. Writes up to `room` bytes (no terminator)
-   and returns the whole length. */
-size_t vicious_shader_gfx10_text(const vicious_gfx10_view_t* inst, int32_t wave64, char* out,
-                                 size_t room);
-
-/* An operand in SP3 syntax, as above. */
-size_t vicious_shader_gfx10_operand_text(const vicious_gfx10_operand_t* op, char* out,
-                                         size_t room);
 
 #ifdef __cplusplus
 }
