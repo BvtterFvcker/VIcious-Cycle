@@ -10,11 +10,14 @@
 #include <numeric>
 #include <shared_mutex>
 #include <unordered_set>
+#ifdef VICIOUS_DIAGNOSTICS
+#include "core/tally.h"
+#endif
 
 namespace vicious::gpu::host {
 
 bool late() {
-    static const bool on = !env_set("VICIOUS_GPU_TIMING");
+    static const bool on = !env_wanted("VICIOUS_GPU_TIMING");
     return on;
 }
 
@@ -225,7 +228,6 @@ void StepSums::clear() {
     reuse(held);
     reuse(others);
     reuse(ops);
-    anywhere = false;
     of_ = nullptr;
     steps_ = SIZE_MAX;
     held_ = 0;
@@ -237,9 +239,16 @@ void StepSums::sum(const std::vector<Step>& steps, const FastMap<size_t, ShadowR
     of_ = steps.data();
     steps_ = steps.size();
     held_ = copies_held.size();
+#ifdef VICIOUS_DIAGNOSTICS
+    const auto sorting = core::Tally::Clock::now();
+#endif
     held.reserve(copies_held.size());
     for (const auto& [key, copy] : copies_held) held.push_back(key);
     std::sort(held.begin(), held.end());
+#ifdef VICIOUS_DIAGNOSTICS
+    static core::Tally sorted;
+    sorted.done(TARGET, "a list's held copies put in order, by copies", sorting, held.size());
+#endif
 
     // A write, and the step that declares it (the first of its range).
     struct Write {
@@ -279,10 +288,8 @@ void StepSums::sum(const std::vector<Step>& steps, const FastMap<size_t, ShadowR
             exactly.push_back(TouchRow{key_of(e->shadow), e->address, e->address + e->len});
         } else {
             others.push_back(&step);
-            const bool any = std::holds_alternative<StepRun>(step);
-            anywhere = anywhere || any;
-            // (Both write title memory: all that was gathered is done first.)
-            if (any || std::holds_alternative<StepCopy>(step)) last.forget();
+            // (It writes title memory: all that was gathered is done first.)
+            if (std::holds_alternative<StepCopy>(step)) last.forget();
         }
     }
     std::sort(plain.begin(), plain.end());
@@ -850,7 +857,6 @@ namespace {
 // write: if not, none is blocked by them and none is planned for the card.
 bool may_meet(const StepSums& s, std::span<const Range> written,
               std::span<const std::tuple<size_t, size_t, size_t>> by_copy) {
-    if (s.anywhere) return true;
     for (const Step* step : s.others) {
         if (const auto* c = std::get_if<StepCopy>(step)) {
             if (touches(written, c->src, c->src + c->len) || touches(written, c->dst, c->dst + c->len)) return true;
@@ -927,8 +933,6 @@ void plan_card_order(std::span<const HostList* const> runs) {
                 item(3, sh->address, sh->len, 0, no_copy);
             } else if (const auto* sg = std::get_if<StepGpuWrite>(&step)) {
                 item(4, sg->address, sg->len, 0, sg->shadow);
-            } else if (std::holds_alternative<StepRun>(step)) {
-                item(5, 0, 0, 0, no_copy);
             }
         }
     }
@@ -944,7 +948,6 @@ void plan_card_order(std::span<const HostList* const> runs) {
             return l < before_list && a < to && from < b;
         });
     };
-    if (std::any_of(items.begin(), items.end(), [](const Item& t) { return t.kind == 5; })) return;
     if (fill_late()) {
         const size_t met = size_t(std::count_if(items.begin(), items.end(), [&](const Item& t) {
             return t.kind == 1 && any_written(t.from, t.to);
@@ -1008,6 +1011,10 @@ void plan_card_order(std::span<const HostList* const> runs) {
             [&] {
                 if (touches(written, dst, dst + len)) {
                     why = "flights write its destination";
+                    return;
+                }
+                if (src < dst + len && dst < src + len) {
+                    why = "its source and destination overlap";
                     return;
                 }
                 ShadowRef source = mirror::shadow_find(src, len);
@@ -1278,8 +1285,6 @@ std::optional<std::pair<size_t, std::optional<size_t>>> blocked_by_steps(
             if (!read_stat && touches_other(written, by_copy, size_t(se->shadow.get()), se->address, se->address + se->len)) {
                 read_stat = std::optional<size_t>(17);
             }
-        } else if (std::holds_alternative<StepRun>(step)) {
-            return std::make_pair(WHY_RUN, std::optional<size_t>());
         }
     }
     if (!read_stat) return std::nullopt;
@@ -1295,7 +1300,6 @@ std::optional<size_t> blocked_by(std::span<const Range> written,
         auto deferred = list->deferred();
         if (!may_meet(deferred->sums(), written, by_copy)) continue;
         if (auto found = blocked_by_steps(written, by_copy, deferred->copies)) {
-            if (found->first == WHY_RUN) return WHY_RUN;
             if (!read_stat) read_stat = found->second;
         }
     }

@@ -37,25 +37,23 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> stage_lists(const HostList& list, con
                                                        std::vector<std::pair<uint8_t, uint32_t>>& made,
                                                        std::vector<uint32_t>& words, std::vector<Placed>& starts,
                                                        std::vector<uint32_t>& selected);
-// Makes `built` the list of the view table at `table`, descriptor `first` of
-// `heap`, as `described` lays it out, for a bind by a stage that reads the
-// entries `reads`, under the counts `now` (`Built`). False (and the list not
-// made) if the description gives no layout, an entry needs a single slot and
-// none is free, or there is no scratch memory.
-bool stand(const HostList& list, descriptor::HostHeap& host, const descriptor::Heap& heap, size_t heap_key,
-           bool staged_here, uint64_t table, uint32_t first, descriptor::Described described, Counts now, Reads reads,
-           Built& built);
+// Makes `built` the list of the view table of `records`, as `described` (or
+// `views`, the table of the views bound that it is) lays it out, for a bind by
+// a stage that reads the entries `reads`, under the counts `now` (`Built`).
+// False (and the list not made) if the description gives no layout, an entry
+// needs a single slot and none is free, or there is no scratch memory.
+bool stand(const HostList& list, descriptor::HostHeap& host, size_t heap_key, bool staged_here, Records records,
+           descriptor::Described described, const BoundTable* views, Counts now, Reads reads, Built& built);
 #ifdef VICIOUS_DIAGNOSTICS
 // The word a build finds for the record at `handle`, against `word`, which
 // the list carries for it from the list before as entry `old`.
-void carry_checked(const HostList& list, std::optional<uint32_t> title, descriptor::HostHeap& host, size_t heap_key,
-                   bool staged_here, uint64_t handle, uint32_t old, uint32_t word, bool was_bytes);
+void carry_checked(const HostList& list, descriptor::HostHeap& host, size_t heap_key, bool staged_here,
+                   uint64_t handle, uint32_t old, uint32_t word, bool was_bytes);
 #endif
 // The memory of a list's entry made readable for a stage that reads it, at a
 // bind after the one that took its slot. Whether nothing is owed at its next
 // read, and for how long.
-std::optional<Lasts> read_entry(const HostList& list, std::optional<uint32_t> title, uint32_t word, uint64_t handle,
-                                uint32_t kind);
+std::optional<Lasts> read_entry(const HostList& list, uint32_t word, uint64_t handle, uint32_t kind);
 // The list at `at` (a root slot's of graphics or of compute, or a persistent
 // table's), made empty where there is none yet.
 std::unique_ptr<Built>& built_mut(bool compute, At at);
@@ -70,11 +68,11 @@ std::optional<std::tuple<size_t, uint64_t, uint32_t*>> place(const HostList& lis
 // byte offset.
 std::optional<std::pair<size_t, uint64_t>> put(const HostList& list, size_t heap_key, descriptor::HostHeap& host,
                                                std::span<const uint32_t> words);
-// The word a table's list holds for the record at `handle`, an entry its
-// layout names as `kind`.
-std::optional<Entry> list_entry(const HostList& list, std::optional<uint32_t> title, descriptor::HostHeap& host,
-                                size_t heap_key, bool staged_here, uint64_t handle, uint32_t kind, bool read,
-                                std::optional<std::pair<Own, uint32_t>> kept);
+// The word a table's list holds for the record at `handle` (0: none), an
+// entry its layout names as `kind`.
+std::optional<Entry> list_entry(const HostList& list, descriptor::HostHeap& host, size_t heap_key, bool staged_here,
+                                uint64_t handle, uint32_t kind, bool read,
+                                std::optional<std::pair<Own, uint32_t>> kept, const std::optional<Staged>* seen_as = nullptr);
 // A list's entry for the view whose record is at `handle`, made in a single
 // slot of the stage's own list.
 std::optional<uint32_t> view_entry(const HostList& list, descriptor::HostHeap& host, size_t heap_key, uint64_t handle,
@@ -90,8 +88,10 @@ void repeat_checked(const HostList& list, const descriptor::Record& r, bool refr
 // The slot of the list's own, in the view heap `heap_key`, that reads zeros
 // as a raw view.
 std::optional<uint32_t> null_constants(size_t heap_key, descriptor::HostHeap& host);
-void direct_constants(const HostList& list, const descriptor::HostHeap& host, uint64_t table,
+void direct_constants(const HostList& list, const descriptor::HostHeap& host, Records records,
                       const pipeline::TablePlan& plan, const Built& listed);
+void direct_buffers(const HostList& list, const descriptor::HostHeap& host, Records records,
+                    const pipeline::TablePlan& plan, const Built& listed, const Counts& now);
 // A single dynamic slot of the view heap `heap_key` for this list.
 std::optional<uint32_t> single(size_t heap_key, descriptor::HostHeap& host);
 #ifdef VICIOUS_DIAGNOSTICS

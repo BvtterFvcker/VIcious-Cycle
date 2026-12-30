@@ -12,6 +12,8 @@
 // pixels and are not.
 //
 // VICIOUS_PICK=0: off (no reticle either).
+// VICIOUS_PICK_EVERY=<n>: a pick by itself every n presents, for a flight
+// nobody sits at.
 #include "bridge/gpupick.h"
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -21,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <mutex>
@@ -138,6 +141,10 @@ void vicious_gpu_pick_key(void) {
 
 void vicious_gpu_pick_frame(void) {
     if (!on()) return;
+    static const uint64_t every = std::strtoull(env("VICIOUS_PICK_EVERY").c_str(), nullptr, 10);
+    static std::atomic<uint64_t> shown{0};
+    if (every != 0 && shown.fetch_add(1, std::memory_order_relaxed) % every == every - 1)
+        WANTED.store(true, std::memory_order_release);
     switch (STAGE.load(std::memory_order_acquire)) {
         case 0:
             if (WANTED.exchange(false, std::memory_order_acq_rel)) {

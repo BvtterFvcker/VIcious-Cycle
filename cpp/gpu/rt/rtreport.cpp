@@ -576,10 +576,8 @@ std::vector<std::string> samples(volatile uint32_t* counts, size_t program, uint
 // ---- the report ----
 
 // The positions' line of the report: the pool, the copies and arrays in it,
-// what was written, and what a replacement that reads positions counted
-// (POSITION_COUNTS_AT, `delta` the counts buffer's dwords since the last
-// report).
-void positions_report(double frames, const std::vector<uint32_t>& delta) {
+// and what was written.
+void positions_report(double frames) {
     std::array<uint64_t, 10> x{};
     for (size_t i = 0; i < 10; i++) x[i] = POS[i].exchange(0, std::memory_order_relaxed);
     const auto per = [&](size_t i) { return double(x[i]) / frames; };
@@ -592,29 +590,16 @@ void positions_report(double frames, const std::vector<uint32_t>& delta) {
         size = p.size, used = p.used, most = p.most, copies = p.copies, copy_bytes = p.copy_bytes,
         triangles = p.triangles, arrays = p.arrays, array_bytes = p.array_bytes;
     }
-    const auto d = [&](uint32_t i) -> uint32_t {
-        const size_t at = size_t(POSITION_COUNTS_AT + i);
-        return at < delta.size() ? delta[at] : 0;
-    };
-    const char* const names[4] = {"site 1", "sites 2 and 5", "site 3", "sites 4 and 6"};
-    std::string blocks;
-    for (uint32_t b = 0; b < 4; b++) {
-        if (b) blocks += "; ";
-        const uint32_t at = 3 * b;
-        blocks += std::format("{}: lanes {:.0f}, with positions {:.0f}, normals of length 0 {:.0f}", names[b],
-                              double(d(at)) / frames, double(d(at + 1)) / frames, double(d(at + 2)) / frames);
-    }
     logf(Level::Debug, TARGET,
          "  host ray tracing, vertex positions: pool {:.0f} MB, {:.1f} MB in use, at most {:.1f} MB; copies alive {} "
          "({:.1f} MB, {} triangles), instance arrays alive {} ({:.2f} MB); per frame: copies written {:.2f} (in their "
          "own range again {:.2f}) with {:.0f} triangles, copies of a copy {:.2f}, copies refused (no room) {:.2f}, "
          "instance arrays written {:.2f}, arrays refused (no room: no host top level) {:.2f}, arrays made anew at "
          "another place for a top level that had one {:.2f} (must be 0); instances whose bottom level has a copy "
-         "{:.1f}, whose bottom level has a host structure without one {:.1f}; read by replacements, lanes per frame: "
-         "{}; at the facing test {:.0f}, passing it {:.0f}",
+         "{:.1f}, whose bottom level has a host structure without one {:.1f}",
          mb(size), mb(used), mb(most), copies, mb(copy_bytes), triangles, arrays, mb(array_bytes), per(X_WRITTEN),
          per(X_IN_PLACE), per(X_TRIANGLES), per(X_COPIED), per(X_REFUSED), per(X_ARRAYS), per(X_ARRAYS_REFUSED),
-         per(X_ARRAYS_MOVED), per(X_WITH), per(X_WITHOUT), blocks, double(d(12)) / frames, double(d(13)) / frames);
+         per(X_ARRAYS_MOVED), per(X_WITH), per(X_WITHOUT));
 }
 
 // Counter values at the last report: the sites' cells, instance misses.
@@ -819,9 +804,9 @@ void report(double frames) {
         }
         return out;
     };
-    // (the counts buffer's mapping, COUNTS_DWORDS dwords; shaders add to it
+    // (the counts buffer's mapping, COUNT_DWORDS dwords; shaders add to it
     // while it is read: a count may be one behind)
-    std::vector<uint32_t> now(COUNTS_DWORDS);
+    std::vector<uint32_t> now(COUNT_DWORDS);
     {
         const volatile uint32_t* mapped = reinterpret_cast<const volatile uint32_t*>(ready->counts_data);
         for (size_t i = 0; i < now.size(); i++) now[i] = mapped[i];
@@ -969,7 +954,7 @@ void report(double frames) {
              "be 0), buffers made whole in place of reserved ones {}",
              what, n[0], n[1], mb(n[2]), mb(n[3]), n[4], double(n[7]) / frames, double(n[8]) / frames, n[6], n[5]);
     }
-    positions_report(frames, delta);
+    positions_report(frames);
     {
         auto m = MISMATCHED.lock();
         const size_t said = m->second;

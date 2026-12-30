@@ -7,19 +7,13 @@
 #include <d3dcompiler.h>
 
 #include <algorithm>
+#ifdef VICIOUS_DIAGNOSTICS
+#include "core/tally.h"
+#endif
 
 namespace vicious::gpu::host {
 
 namespace {
-
-// What was written before, by shaders and by copies, is done first.
-void all_written(ID3D12GraphicsCommandList* list) {
-    if (commands::barriers_sync_on(list)) return;
-    D3D12_RESOURCE_BARRIER uav{};
-    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    uav.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    list->ResourceBarrier(1, &uav);
-}
 
 // The list sent to the host's graphics queue under the host zone, the lists
 // kept for the title's (Host::sends_hold) in the same call ahead of it; what
@@ -294,6 +288,21 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
         if (this->order(queues::GRAPHICS, air.back().fence, why) && !touching) vicious_gpu_queues_untold_send(queues::SEND_COPIES);
     }
     std::vector<std::pair<bool, Prelude>> used;
+#ifdef VICIOUS_DIAGNOSTICS
+    // (Two trips to river: could water and fish come home in one?)
+    if (!dirty.empty() || !copies.empty()) {
+        static core::Tally both, apart;
+        const auto now = core::Tally::Clock::now();
+        const bool two = !dirty.empty() && !copies.empty();
+        both.done(TARGET, "a send in the card's memory, of them with bytes up and copies between", now, two ? 1 : 0);
+        if (two)
+            apart.done(TARGET, "such a send with both, of them with none in common", now,
+                       std::none_of(copies.begin(), copies.end(), [&](const CardCopy& c) {
+                           return std::any_of(dirty.begin(), dirty.end(),
+                                              [&](const auto& d) { return d.first == c.src || d.first == c.dst; });
+                       }) ? 1 : 0);
+    }
+#endif
     // A list of the card work's, or a new one.
     auto take_list = [this](std::vector<Prelude>& from) -> std::optional<Prelude> {
         if (!from.empty()) {
@@ -302,6 +311,17 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
             return p;
         }
         return own_pair();
+    };
+    // (No stone in both baskets: one man carries both, one walk to river. Same stone in both: two walks, as ever.)
+    const bool joined = !dirty.empty() && !copies.empty() && std::none_of(copies.begin(), copies.end(), [&](const CardCopy& c) {
+        return std::any_of(dirty.begin(), dirty.end(), [&](const auto& d) { return d.first == c.src || d.first == c.dst; });
+    });
+    const auto put_copies = [&](ID3D12GraphicsCommandList* list) {
+        cardzones::layer(list, true, "layer: copies between card copies");
+        for (const CardCopy& c : copies) {
+            list->CopyBufferRegion(c.dst->buffer.get(), c.to, c.src->buffer.get(), c.from, c.len);
+        }
+        cardzones::layer_close(list);
     };
     if (!dirty.empty()) {
         auto sync = take_list(work.sync);
@@ -367,6 +387,7 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
                 }
             }
             cardzones::layer_close(list);
+            if (joined) put_copies(list);
             return close_and_send(*this, list);
         }();
         if (FAILED(recorded)) {
@@ -376,12 +397,13 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
         card_sent(queues::GRAPHICS);
         used.emplace_back(false, std::move(*sync));
     }
-    // Behind the send-up, in a list of their own (every buffer starts it in
-    // the common state and is in one state there: a copy's source, or its
-    // destination): the copies between host copies, behind the flights'
+    // Behind the send-up, at its list's end where it has none of their buffers,
+    // else in a list of their own (every buffer starts it in the common state
+    // and is in one state there: a copy's source, or its destination): the
+    // copies between host copies, behind the flights'
     // shader writes (the graphics queue's by its order, the compute queue's by
     // the wait above), ahead of the submission's lists.
-    if (!copies.empty()) {
+    if (!copies.empty() && !joined) {
         auto sync = take_list(work.sync);
         if (!sync) fail("no host list for copies between host copies on the card");
         ID3D12CommandAllocator* allocator = sync->allocator.get();
@@ -395,11 +417,7 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
                 if (SUCCEEDED(hr)) hr = list->Reset(allocator, nullptr);
                 if (FAILED(hr)) return hr;
             }
-            cardzones::layer(list, true, "layer: copies between card copies");
-            for (const CardCopy& c : copies) {
-                list->CopyBufferRegion(c.dst->buffer.get(), c.to, c.src->buffer.get(), c.from, c.len);
-            }
-            cardzones::layer_close(list);
+            put_copies(list);
             return close_and_send(*this, list);
         }();
         if (FAILED(recorded)) {
@@ -459,7 +477,7 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
             cardzones::layer(list, false, "layer: compare of card copies");
             // What the submission's lists wrote, first (a buffer the card
             // copied into is compared as one its shaders wrote).
-            all_written(list);
+            commands::barriers_all_written(list);
             list->SetComputeRootSignature(work.root.get());
             list->SetPipelineState(work.pso.get());
             list->SetComputeRootUnorderedAccessView(3, std::get<0>(work.differs)->GetGPUVirtualAddress());
@@ -481,7 +499,7 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
             // PC's memory.
             if (flown && work.inflight) {
                 const CardInflight& inflight = *work.inflight;
-                all_written(list);
+                commands::barriers_all_written(list);
                 list->SetComputeRootSignature(inflight.root.get());
                 list->SetPipelineState(inflight.pso.get());
                 list->SetComputeRootUnorderedAccessView(2, std::get<0>(work.differs)->GetGPUVirtualAddress());

@@ -389,9 +389,8 @@ void State::radiance_after_dispatch(const HostList& list, const HostPipeline& p)
                                                     "light for the mirror"));
         return;
     }
-    const auto& rs = roots_ref(true);
-    if (SLOT >= rs.size() || rs[SLOT].kind != Root::Kind::Table || heaps[0] == 0) return;
-    const auto view = descriptor::descriptor_view(rs[SLOT].a + uint64_t(DWORD_AT) * 4);
+    if (heaps[0] == 0) return;
+    const auto view = table_view(true, SLOT, DWORD_AT);
     if (!view || view->kind != descriptor::ViewKind::Unordered) return;
     ID3D12Resource* const* host = resource::resource_host_resource(title_object(size_t(view->a)));
     if (!host || !*host) return;

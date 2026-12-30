@@ -17,6 +17,7 @@
 #include <atomic>
 #include <bit>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <span>
 #include <tuple>
@@ -101,7 +102,8 @@ struct Shifts {
 // title's writer of a slot of its heap.
 void host_write_shift(Shifts* shifts, uint32_t index, uint32_t shift);
 // In that table, a slot that shows a structure to trace: the programs that pick
-// one from the heap trace no other (shaders/replace/trace_shadow_rays.hlsli).
+// one from the heap trace no other (shaders/replace/trace_shadow_rays.hlsli, and
+// the translator's constant of the same name).
 constexpr uint32_t SHOWS_STRUCTURE = 0x80;
 #ifdef VICIOUS_DIAGNOSTICS
 void host_shifts_line(double frames);
@@ -389,6 +391,17 @@ public:
     // The title slots whose buffer view was written, or went, since the last
     // call.
     std::vector<uint32_t> buffer_changes();
+    // (New scratches since last man scratched: `make` gets them, each once. One man at a time; next man waits,
+    // finds all done. Done is said after making, never before.)
+    template <typename F>
+    void make_new_buffers(F&& make) {
+        if (new_done_.load(std::memory_order_acquire) >= change_count_.load(std::memory_order_acquire)) return;
+        std::lock_guard one(new_lock_);
+        const uint64_t upto = change_count_.load(std::memory_order_acquire);
+        if (new_done_.load(std::memory_order_relaxed) >= upto) return;
+        make(new_.take());
+        new_done_.store(upto, std::memory_order_release);
+    }
     // Title slot `index`, which the title freed, goes back to its view pool:
     // a buffer view it held is looked at in the next pass.
     void buffer_slot_returning(uint32_t index);
@@ -511,6 +524,11 @@ private:
     // a slot's changes come one at a time, under the slot's own lock.)
     SlotBits buffers_;
     SlotBits changed_;
+    std::atomic<uint64_t> change_count_{0};
+    // (Same scratches again, for man in a hurry. Never take this lock with a hole's own lock in hand.)
+    SlotBits new_;
+    std::mutex new_lock_;
+    std::atomic<uint64_t> new_done_{0};
 #ifdef VICIOUS_DIAGNOSTICS
     // Per slot why the placed texture view it was last made from reads
     // nothing (0: it reads its texture, or is no such view).

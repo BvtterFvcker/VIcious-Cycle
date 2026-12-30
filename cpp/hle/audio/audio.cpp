@@ -4,7 +4,7 @@
 // - SHAPE context arrays allocated from it;
 // - the audio coprocessor's command and message queues, where every command
 //   completes at once and is acknowledged as the hardware would;
-// - the XMA decoder: enabled XMA contexts are decoded on a thread of ours
+// - the XMA decoder: enabled XMA contexts are decoded on two threads of ours
 //   into their output rings, like the hardware does.
 //
 // SHAPE's other units (rate conversion, EQ, filters, mixing through
@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -390,6 +391,8 @@ std::atomic<uint64_t> frameless;
 std::atomic<uint64_t> least_lead_us{UINT64_MAX};
 // The decoder's longest pass and longest rest with voices enabled (us).
 std::atomic<uint64_t> pass_us, rest_us;
+// The longest time from a pass's start until every ring had what there was for it (what is decoded ahead comes after).
+std::atomic<uint64_t> fill_us;
 // (diagnostics builds) The longest wait of a command for a context's lock.
 std::atomic<uint64_t> command_wait_us;
 // Processors the decoder ran its passes on (mask), its passes, and of them
@@ -426,7 +429,7 @@ void tally_line(uint32_t active) {
     const std::string reserve = mask ? hex(*mask) : "none";
     const double least_lead = least == UINT64_MAX ? -1.0 : double(least) / 1e3;
     const uint64_t u = take(underruns), rb = take(refill_blocks), rs = take(resumed), h = take(holds),
-                   hr = take(holds_refilled), ht = take(holds_timed_out), pu = take(pass_us), ru = take(rest_us),
+                   hr = take(holds_refilled), ht = take(holds_timed_out), pu = take(pass_us), ru = take(rest_us), fu = take(fill_us),
                    ps = take(passes), ro = take(ran_on), onr = take(on_reserved), cr = take(carried),
                    cl = take(carry_lost), st = take(started), no = take(no_overlap), wa = take(word_again),
                    cf = take(cut_frames), fl = take(frameless);
@@ -434,7 +437,7 @@ void tally_line(uint32_t active) {
     log(Level::Info, kTarget,
         "audio (last 20 s): read commands, ring underruns (a read left a ring empty with input left), blocks "
         "refilled at a read, voices resumed, dry holds, the least PCM decoded ahead at a read (-1: none kept), the "
-        "decoder's longest pass and rest (2000 asked), the processors it ran on and the passes on the record side's "
+        "decoder's longest pass and rest (2000 asked) and the longest it took to fill every ring, the processors it ran on and the passes on the record side's "
         "reserve, contexts joined to the one before (lost: must be 0), contexts started and those without an overlap "
         "buffer (must be 0), context words the title changed at the same moment, frames cut between two inputs, reads in "
         "a packet where no frame begins (should be 0), Opus "
@@ -446,7 +449,7 @@ void tally_line(uint32_t active) {
             " dry_holds=" + std::to_string(h) + " holds_refilled=" + std::to_string(hr) +
             " holds_timed_out=" + std::to_string(ht) +
             " least_lead_at_read_ms=" + fixed(least_lead, 1) + " longest_pass_us=" + std::to_string(pu) +
-            " longest_rest_us=" + std::to_string(ru) + " passes=" + std::to_string(ps) + " ran_on=" + hex(ro) +
+            " longest_rest_us=" + std::to_string(ru) + " longest_fill_us=" + std::to_string(fu) + " passes=" + std::to_string(ps) + " ran_on=" + hex(ro) +
             " reserve=" + reserve + " passes_on_reserved=" + std::to_string(onr) + " joined=" + std::to_string(cr) +
             " joins_lost=" + std::to_string(cl) + " started=" + std::to_string(st) +
             " no_overlap=" + std::to_string(no) + " words_again=" + std::to_string(wa) +
@@ -750,11 +753,42 @@ void resident_pcm(Context context, Samples& pcm) {
     resident::region(resident::kDecode, uintptr_t(pcm.data()), pcm.capacity() * sizeof(int16_t));
 }
 
+// The decoder threads: each has every so manieth context (`half` of them), its
+// own wake and its own passes, so a pass is half as long. A voice belongs to
+// one thread for as long as it plays; its lock is the voice's as before. One
+// thread while the gaps are measured (gaps.cpp follows a single one).
+constexpr size_t kDecoders = 2;
+size_t decoders() {
+    static const size_t n = gaps::on() || env_trimmed("VICIOUS_SOUND_DECODERS") == "1" ? 1 : kDecoders;
+    return n;
+}
+// The bits of a word of contexts that are thread `half`'s.
+uint64_t bits_of(size_t half) { return decoders() == 1 ? ~uint64_t(0) : 0x5555555555555555ull << half; }
+size_t half_of(uint32_t index) { return index % decoders(); }
+
 struct Xma {
     // Host address of the context array.
     uintptr_t array = 0;
     // One entry per context.
     std::vector<std::unique_ptr<Slot>> slots;
+    // A bit per context: enabled; and enabled since the decoder last looked
+    // (`fresh`, with one word that says whether there is any). Set when the
+    // voice is in place, so a pass visits the contexts that have one.
+    std::unique_ptr<std::atomic<uint64_t>[]> enabled_bits, fresh_bits;
+    mutable std::atomic<bool> any_fresh[kDecoders]{};
+
+    size_t bit_words() const { return (slots.size() + 63) / 64; }
+    void make_bits() {
+        enabled_bits = std::make_unique<std::atomic<uint64_t>[]>(bit_words());
+        fresh_bits = std::make_unique<std::atomic<uint64_t>[]>(bit_words());
+    }
+    void mark(uint32_t index) const {
+        const uint64_t bit = uint64_t(1) << (index % 64);
+        enabled_bits[index / 64].fetch_or(bit);
+        fresh_bits[index / 64].fetch_or(bit);
+        any_fresh[half_of(index)].store(true);
+    }
+    void unmark(uint32_t index) const { enabled_bits[index / 64].fetch_and(~(uint64_t(1) << (index % 64))); }
 
     std::optional<Context> context(uint32_t index) const {
         if (size_t(index) < slots.size() && array != 0)
@@ -764,15 +798,19 @@ struct Xma {
     void enable(uint32_t index) const;
     void disable(uint32_t index) const;
     void advance_read(uint32_t index, uint32_t blocks) const;
-    uint32_t pump(std::vector<uint32_t>& busy) const;
+    uint32_t pump(std::vector<uint32_t>& busy, size_t half) const;
 };
 
 // Written only when the context arrays are allocated or released.
 std::shared_mutex g_xma_lock;
 Xma g_xma;
 
-void wake_decoder();
-bool step(uint32_t index, Context context, Voice& voice, Slot& slot);
+void wake_decoder(uint32_t index);
+// What a context's turn did: nothing left to do; a block written to its ring;
+// samples decoded ahead; or its ring is full and its lead waits for a round
+// that decodes ahead.
+enum class Turn { Nothing, Wrote, Ahead, Later };
+Turn step(uint32_t index, Context context, Voice& voice, Slot& slot, bool ahead);
 // The blocks fill_ring wrote, and the write block after them, for publish.
 struct Filled {
     uint32_t blocks = 0;
@@ -879,8 +917,9 @@ void Xma::enable(uint32_t index) const {
         std::lock_guard ring(slot.ring_lock);
         slot.taken = Taken{};
     }
+    mark(index);
     voice.unlock();
-    wake_decoder();
+    wake_decoder(index);
 }
 
 void Xma::disable(uint32_t index) const {
@@ -893,6 +932,7 @@ void Xma::disable(uint32_t index) const {
         auto guard = lock_for_command(slot.voice_lock);
         voice = std::move(slot.voice);
         slot.voice.reset();
+        unmark(index);
         std::lock_guard ring(slot.ring_lock);
         taken = slot.taken;
     }
@@ -968,26 +1008,49 @@ void Xma::advance_read(uint32_t index, uint32_t blocks) const {
     slot.taken.takes += 1;
     slot.taken.partial_takes += blocks < size ? 1 : 0;
     ring.unlock();
-    wake_decoder();
+    wake_decoder(index);
 }
 
 // Fills every enabled context's output as far as it has room, going round
-// the contexts a block at a time (the locks' text above). `busy` is the
-// caller's list, kept between calls for its memory. Returns how many
-// contexts are enabled.
-uint32_t Xma::pump(std::vector<uint32_t>& busy) const {
+// the contexts a block at a time (the locks' text above), then decodes ahead
+// for each until its lead is there. A round after one in which a ring still
+// took a block decodes nothing ahead: the title's mixer refills a ring from
+// the lead only where the decoder does not hold the voice, so what is empty
+// comes first; and a context enabled while others are decoded ahead has its
+// blocks before that goes on. `busy` is the caller's list, kept between calls
+// for its memory. The contexts are those of the thread `half`. Returns how many
+// of them are enabled.
+uint32_t Xma::pump(std::vector<uint32_t>& busy, size_t half) const {
+    std::atomic<bool>& fresh = any_fresh[half];
+    const uint64_t own = bits_of(half);
     const auto start = Clock::now();
     busy.clear();
-    for (uint32_t i = 0; i < uint32_t(slots.size()); ++i) busy.push_back(i);
+    const auto set_bits = [](uint64_t word, size_t w, auto&& each) {
+        for (; word != 0; word &= word - 1) each(uint32_t(w * 64 + size_t(std::countr_zero(word))));
+    };
+    fresh.store(false);
+    for (size_t w = 0; w < bit_words(); ++w) {
+        fresh_bits[w].fetch_and(~own);
+        set_bits(enabled_bits[w].load() & own, w, [&](uint32_t i) { busy.push_back(i); });
+    }
     uint32_t active = 0;
     bool first = true;
     uint32_t rounds = 0;
     const bool gaps_on = gaps::on();
     uint32_t owed = 0;
-    // Each round keeps the contexts it wrote a block for or decoded ahead for
-    // (64 rounds cover the deepest ring and the lead).
-    while (!busy.empty() && rounds++ < 64) {
+    bool ahead = false, filled = false;
+    const auto all_filled = [&] {
+        if (std::exchange(filled, true)) return;
+        tally::max(tally::fill_us,
+                   uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count()));
+    };
+    // Each round keeps the contexts it wrote a block for, decoded ahead for or
+    // left for later (128 rounds cover the deepest ring and the lead).
+    while (!busy.empty() && rounds++ < 128) {
+        if (ahead) all_filled();
+        bool wrote = false;
         std::erase_if(busy, [&](uint32_t index) {
+            if (ahead && fresh.load(std::memory_order_relaxed)) ahead = false;
             const auto context = this->context(index);
             if (!context) return true;
             Slot& slot = *slots[index];
@@ -1000,12 +1063,22 @@ uint32_t Xma::pump(std::vector<uint32_t>& busy) const {
                 const uint32_t write = context->field(0, 27, 5) % size, read = context->field(9, 0, 5) % size;
                 owed += write == read ? size : (read + size - write) % size;
             }
-            const bool wrote = step(index, *context, *slot.voice, slot);
+            const Turn turn = step(index, *context, *slot.voice, slot, ahead);
+            wrote |= turn == Turn::Wrote;
             if (gaps_on) gap_close_if_refilled(index, slot, *context);
-            return !wrote;
+            return turn == Turn::Nothing;
         });
         first = false;
+        ahead = !wrote;
+        if (fresh.exchange(false)) {
+            for (size_t w = 0; w < bit_words(); ++w)
+                set_bits(fresh_bits[w].fetch_and(~own) & own, w, [&](uint32_t i) {
+                    if (std::find(busy.begin(), busy.end(), i) == busy.end()) busy.push_back(i);
+                });
+            ahead = false;
+        }
     }
+    all_filled();
     if (gaps_on) gaps::pass_owed.store(owed, std::memory_order_relaxed);
     const auto took = Clock::now() - start;
     const uint64_t took_us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(took).count());
@@ -1045,44 +1118,45 @@ void write_blocks(uint8_t* out, uint32_t blocks, Context context, Voice& voice) 
     }
 }
 
-// Decodes ahead (kLeadMs, a few frames a turn) and writes one output block of
-// an enabled context whose ring has room; false when it did neither. A block a
-// turn: what is decoded beyond it stays with the voice, so a read that comes
-// before the lead is built still finds some to refill the ring with. One
-// decode can leave less than a block (a switch of input buffer, a start skip
-// of whole subframes), so it is repeated until a block is there or the stream
-// ends; sixteen without a sample give up.
-bool step(uint32_t index, Context context, Voice& voice, Slot& slot) {
-    if (context.field(0, 22, 5) == 0) return false;
+// Writes one output block of an enabled context whose ring has room; decodes
+// ahead (kLeadMs, two frames a turn) for one whose ring is full, in a round
+// for that (`ahead`). A block a turn: what is decoded beyond it stays with the
+// voice, so a read that comes before the lead is built still finds some to
+// refill the ring with. One decode can leave less than a block (a switch of
+// input buffer, a start skip of whole subframes), so it is repeated until a
+// block is there or the stream ends; sixteen without a sample give up.
+Turn step(uint32_t index, Context context, Voice& voice, Slot& slot, bool ahead) {
+    if (context.field(0, 22, 5) == 0) return Turn::Nothing;
     stall_line(index, voice);
-    bool busy = false;
-    const size_t want = lead_samples(context, kLeadMs) * context.channels();
-    for (int i = 0; i < 2; ++i) {
-        if (voice.pcm.size() >= want || !decode(context, voice)) break;
-        busy = true;
-    }
     // Full. "Writable" is cleared only under the voice's lock, which is held
     // here.
-    if (context.field(1, 31, 1) == 0) return busy;
+    if (context.field(1, 31, 1) == 0) {
+        const size_t want = lead_samples(context, kLeadMs) * context.channels();
+        if (voice.pcm.size() >= want) return Turn::Nothing;
+        if (!ahead) return Turn::Later;
+        int frames = 0;
+        while (frames < 2 && voice.pcm.size() < want && decode(context, voice)) ++frames;
+        return frames > 0 ? Turn::Ahead : Turn::Nothing;
+    }
     uint32_t empty_steps = 0;
     while (voice.pcm.size() < kSamplesPerBlock) {
         const size_t before = voice.pcm.size();
         if (!decode(context, voice)) {
             // Ended (the tail goes out) or held for a refill (it waits).
-            if (voice.pcm.empty() || !voice.ended) return busy;
+            if (voice.pcm.empty() || !voice.ended) return Turn::Nothing;
             break;
         }
         if (voice.pcm.size() == before) {
-            if (++empty_steps > 16) return busy;
+            if (++empty_steps > 16) return Turn::Nothing;
         } else {
             empty_steps = 0;
         }
     }
     const Filled filled = fill_ring(context, voice, 1);
-    if (filled.blocks == 0) return busy;
+    if (filled.blocks == 0) return Turn::Nothing;
     std::lock_guard ring(slot.ring_lock);
     publish(context, filled.write);
-    return true;
+    return Turn::Wrote;
 }
 
 // Copies decoded PCM into the ring's free blocks, as many as both have and at
@@ -1261,17 +1335,19 @@ bool decode(Context context, Voice& voice) {
     return true;
 }
 
-HANDLE g_decoder_wake = nullptr;
+HANDLE g_decoder_wake[kDecoders] = {};
 // The decoder was asked to run and has not begun that pass yet: the commands
 // until then need no event of their own.
-std::atomic<bool> g_wake_asked{false};
+std::atomic<bool> g_wake_asked[kDecoders]{};
+// The contexts enabled at each thread's last pass.
+std::atomic<uint32_t> g_active[kDecoders]{};
 
-void decoder_thread() {
-    SetThreadDescription(GetCurrentThread(), L"vicious XMA decoder");
+void decoder_thread(size_t half) {
+    SetThreadDescription(GetCurrentThread(), half == 0 ? L"vicious XMA decoder" : L"vicious XMA decoder 2");
     // Fading voices decode to denormal floats otherwise.
     placement::console_float_mode();
     log(Level::Info, kTarget,
-        std::string("XMA decoder thread started priority=") + raise_this_thread() +
+        "XMA decoder thread " + std::to_string(half + 1) + " of " + std::to_string(decoders()) + " started priority=" + raise_this_thread() +
             " carry=" + (carry_on() ? "true" : "false") + " gaps=" + (gaps::on() ? "true" : "false"));
     const auto reserved = record_reserve_mask();
     auto said = Clock::now();
@@ -1282,39 +1358,46 @@ void decoder_thread() {
         const uint64_t pass_start = gaps_on ? now_us() : 0;
         const uint64_t pass_cycles = gaps_on ? gaps::cycles_self() : 0;
         uint32_t active;
-        g_wake_asked.exchange(false);
+        g_wake_asked[half].exchange(false);
         {
             std::shared_lock xma(g_xma_lock);
-            active = g_xma.pump(busy);
+            active = g_xma.pump(busy, half);
         }
+        g_active[half].store(active, std::memory_order_relaxed);
         if (gaps_on) gaps::after_pass(pass_start, pass_cycles, active);
-        resident::tick();
+        if (half == 0) resident::tick();
         const DWORD cpu = GetCurrentProcessorNumber();
         tally::ran_on.fetch_or(cpu < 64 ? uint64_t(1) << cpu : 0, std::memory_order_relaxed);
         tally::add(tally::passes, 1);
         if (reserved && cpu < 64 && ((uint64_t(*reserved) >> cpu) & 1) == 1) tally::add(tally::on_reserved, 1);
-        if (Clock::now() - said >= std::chrono::seconds(20)) {
+        if (half == 0 && Clock::now() - said >= std::chrono::seconds(20)) {
             said = Clock::now();
-            tally_line(active);
+            uint32_t all = 0;
+            for (const auto& a : g_active) all += a.load(std::memory_order_relaxed);
+            tally_line(all);
         }
         const auto rested = Clock::now();
-        // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
-        WaitForSingleObject(g_decoder_wake, 2);
+        // A 256-byte output block lasts 2.7 ms at 48 kHz mono. With no voice
+        // enabled nothing is due: enabling one wakes this thread.
+        WaitForSingleObject(g_decoder_wake[half], active > 0 ? 2 : 20);
         const uint64_t rest =
             uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - rested).count());
         if (active > 0) tally::max(tally::rest_us, rest);
     }
 }
 
-// Starts the decoding thread on the first enabled voice, and has it fill
-// rings now: a voice just enabled or read from.
-void wake_decoder() {
+// Starts the decoding threads on the first enabled voice, and has the one of
+// context `index` fill rings now: a voice just enabled or read from.
+void wake_decoder(uint32_t index) {
     static std::once_flag once;
     std::call_once(once, [] {
-        g_decoder_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        std::thread(decoder_thread).detach();
+        for (size_t half = 0; half < decoders(); ++half) {
+            g_decoder_wake[half] = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            std::thread(decoder_thread, half).detach();
+        }
     });
-    if (!g_wake_asked.exchange(true) && g_decoder_wake) SetEvent(g_decoder_wake);
+    const size_t half = half_of(index);
+    if (!g_wake_asked[half].exchange(true) && g_decoder_wake[half]) SetEvent(g_decoder_wake[half]);
 }
 
 // Runs an XMA command; false for one this does not know.
@@ -1375,6 +1458,7 @@ int32_t WINAPI AcpHalAllocateShapeContexts(ShapeContexts* contexts) {
         g_xma.array = uintptr_t(arrays[4]);
         g_xma.slots.clear();
         for (uint32_t i = 0; i < counts[4]; ++i) g_xma.slots.push_back(std::make_unique<Slot>());
+        g_xma.make_bits();
     }
     // Every voice's buffers, made now rather than as the voices play.
     std::lock_guard spare(g_buffers_lock);
@@ -1611,6 +1695,9 @@ const char* raise_this_thread() {
     DWORD index = 0;
     const bool critical = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) != 0;
     const bool mmcss = set && set(L"Pro Audio", &index) != nullptr;
+    // Full execution speed: Windows neither clocks the thread down nor moves it to an efficiency core.
+    THREAD_POWER_THROTTLING_STATE speed{THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED, 0};
+    SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &speed, sizeof speed);
     if (mmcss) return "Pro Audio (MMCSS)";
     return critical ? "time critical (MMCSS refused)" : "normal (raising refused)";
 }

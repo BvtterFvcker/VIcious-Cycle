@@ -246,9 +246,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     // loop on the thread that owns the window, the title's. The title then
     // stops (no frames, no input) until a key ends the loop, with nothing to
     // show it (the window has no menu bar), and aborts itself about half a
-    // minute later. A console has no window menu; the mouse still opens it
-    // from the title bar.
-    if (message == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_KEYMENU) return 0;
+    // minute later. So does the window's own menu, by its icon, a right click
+    // on the title bar or on the taskbar (WM_POPUPSYSTEMMENU, 0x313). A console
+    // has none of them; the title bar's buttons still work.
+    if (message == WM_SYSCOMMAND && ((wparam & 0xFFF0) == SC_KEYMENU || (wparam & 0xFFF0) == SC_MOUSEMENU)) return 0;
+    if ((message == WM_NCRBUTTONUP && (wparam == HTCAPTION || wparam == HTSYSMENU)) || message == 0x313) return 0;
     // Alt+Enter is the layer's (a console title has no such key): the
     // window the picture is shown in becomes a borderless one over its
     // monitor, or goes back.
@@ -297,6 +299,10 @@ void hook(HWND hwnd) {
     }
     SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(window_proc));
     our_icon(hwnd);
+    // No input method (Chinese, Japanese, Korean): it would open its box of
+    // characters over play for every move key, and a console title has none.
+    static const bool keep = env_trimmed("VICIOUS_KEEP_INPUT_METHOD") == "1";
+    if (!keep) ImmAssociateContext(hwnd, nullptr);
 }
 
 // The awareness the program set at its start (cpp/app/main.cpp), as the title's

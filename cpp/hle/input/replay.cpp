@@ -364,7 +364,6 @@ bool read_text(const std::wstring& path, std::string& text, std::string& error) 
 }  // namespace
 
 std::optional<float> parse_f32(std::string_view s) { return parse_float<float>(s); }
-std::optional<double> parse_f64(std::string_view s) { return parse_float<double>(s); }
 
 // The shortest text that reads back the same, never with an exponent.
 std::string display_f32(float v) {

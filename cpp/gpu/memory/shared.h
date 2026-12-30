@@ -168,6 +168,9 @@ struct Figures {
     // What of ours lies on the card by Windows' count (0: not known): under `used` by what was moved out of it.
     uint64_t on_card = 0;
     uint64_t needed() const { return used > spare ? used - spare : 0; }
+    // (Given away, still under sleeping hunter: soon free. Asked only before we take meat from children, never when we hand it out.)
+    uint64_t leaving = 0;
+    uint64_t pressing() const { return needed() > leaving ? needed() - leaving : 0; }
     // Where the card is full for us: our budget, or Windows' figure where that
     // is lower (past it Windows moves memory of ours to the PC's).
     uint64_t full() const { return system != 0 ? std::min(budget, system) : budget; }
@@ -180,6 +183,8 @@ std::optional<Figures> figures();
 // gives the game next to nothing of the card.
 bool game_in_front();
 bool may_grow(uint64_t bytes);
+// The same for the one texture heap kept ready: up to where the card is full.
+bool may_keep_ready(uint64_t bytes);
 // The card's own memory in bytes (asked of the adapter once the device is
 // made); 0 while not known.
 uint64_t card_own_bytes();

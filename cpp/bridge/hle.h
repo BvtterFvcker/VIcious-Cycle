@@ -209,10 +209,10 @@ void vicious_gpu_capture_picture(const char* name, size_t len);
    (cpp/hle/options/options_sweep.cpp). */
 void vicious_hle_options_sweep_key(void);
 void vicious_gpu_passrec_key(void);
-/* The settings menu's actions held now; 1 while the menu takes the input
+/* The achievements' page's actions held now; 1 while it takes the input
    (cpp/hle/options). */
 int32_t vicious_hle_options_input(uint32_t held, int32_t anything);
-/* A message of the game's window (`hwnd`): 1 if the settings menu, open,
+/* A message of the game's window (`hwnd`): 1 if the achievements' page, open,
    took it (the mouse on it), `result` what the window procedure returns. */
 int32_t vicious_hle_options_mouse(void* hwnd, uint32_t message, size_t wparam, intptr_t lparam, intptr_t* result);
 
@@ -220,7 +220,7 @@ int32_t vicious_hle_options_mouse(void* hwnd, uint32_t message, size_t wparam, i
    executable's BLAKE3 in hex). */
 void vicious_hle_look_install_for(const char* blake3_hex, size_t len, uintptr_t base);
 /* The keys bindings.ini binds to pad control `control` (core::pad::Control's
-   order, then VICIOUS_GAME_PROMPTS_FRIENDLY and _PHONE_BACK), at most `cap`
+   order, then VICIOUS_GAME_PROMPTS_FRIENDLY to _BRAKE), at most `cap`
    in `keys`: their count; -1 while mouse and keyboard
    is off (cpp/hle/input/bindings.cpp). */
 int32_t vicious_hle_mnk_bound_keys(uint32_t control, uint8_t* keys, size_t cap);
@@ -256,6 +256,8 @@ void vicious_hle_options_on_output(void (*f)(uint32_t width, uint32_t height));
    time the title is given one: at every settings apply and at a live change,
    before the title's frame reset makes its targets for it. */
 void vicious_hle_options_on_gi(void (*f)(double level));
+/* The object distance last given to the title (1: its own). */
+float vicious_hle_options_object_distance(void);
 /* The global illumination level last given to the title (0 low .. 3 ultra),
  * -1 before the first. */
 int32_t vicious_hle_options_gi_level(void);
@@ -274,6 +276,8 @@ uint32_t vicious_hle_player_place(float place[4], int32_t clock[2]);
 int32_t vicious_hle_player_has(const uint32_t* things, uint32_t count, uint32_t* worn);
 /* Whether the player is in no vehicle: 1 or 0, -1 without a player. */
 int32_t vicious_hle_player_on_foot(void);
+/* The view is in first person now (1), or no longer (0). */
+void vicious_hle_first_person(int32_t on);
 
 #ifdef __cplusplus
 }

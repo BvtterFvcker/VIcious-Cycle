@@ -139,36 +139,49 @@ bool this_builds(const std::filesystem::path& dxil, std::string& why) {
     return true;
 }
 
-// Each replacement checked this run, by its container's path: whether it is
-// this build's. The hashes of those that are not, for the questions asked by
-// hash alone.
-std::mutex checked_lock;
-std::unordered_map<std::string, bool> checked;
-std::unordered_set<std::string> refused_hashes;
-std::atomic<uint64_t> refused_count{0};
-
-// Whether the replacement at `dxil`, for program `hash` of `stage`, may be
-// used; checked once a run, a refusal said once.
-bool usable(const std::filesystem::path& dxil, std::string_view hash, std::string_view stage) {
-    const std::string key = dxil.string();
-    {
-        std::lock_guard g(checked_lock);
-        if (const auto it = checked.find(key); it != checked.end()) return it->second;
-    }
-    std::string why;
-    const bool ok = this_builds(dxil, why);
-    std::lock_guard g(checked_lock);
-    const auto [it, fresh] = checked.emplace(key, ok);
-    if (fresh && !ok) {
-        refused_hashes.emplace(hash);
-        const uint64_t n = refused_count.fetch_add(1) + 1;
-        logf(Level::Warn, TARGET,
-             "shader replacement not this build's, not used (the translation is): {} stage={} hash={} file={} "
-             "refused_so_far={}",
-             why, stage, hash, key, n);
-    }
-    return it->second;
+// The folder held against this build's list, once a run: a folder a new build was copied over can still hold
+// files of an older one, and one copied in part lacks some of this one's.
+struct Compared {
+    std::unordered_set<std::string> files;   // the containers' names that are not this build's
+    std::unordered_set<std::string> hashes;  // their programs, for the questions asked by hash alone
+};
+const Compared& compared() {
+    static const Compared c = [] {
+        Compared out;
+        const auto folder = sh::replace::folder_in_use();
+        std::error_code ec;
+        if (!folder || !std::filesystem::is_directory(*folder, ec)) return out;
+        for (std::filesystem::directory_iterator it(*folder, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::filesystem::path& p = it->path();
+            if (p.extension() != ".dxil") continue;
+            std::string why;
+            if (this_builds(p, why)) continue;
+            const std::string name = p.filename().string();
+            out.files.insert(name);
+            out.hashes.insert(name.substr(0, name.find('.')));
+            logf(Level::Warn, TARGET, "shader replacement not this build's, not used (the translation is): {} file={}", why,
+                 p.string());
+        }
+        size_t made = 0, missing = 0;
+        std::string some;
+        for (const auto& l : LISTED) {
+            if (!l.name.ends_with(".dxil")) continue;
+            ++made;
+            if (std::filesystem::is_regular_file(*folder / std::string(l.name), ec)) continue;
+            if (++missing <= 5) some += (some.empty() ? "" : ", ") + std::string(l.name);
+        }
+        if (missing)
+            logf(Level::Warn, TARGET,
+                 "{} of this build's {} replacement shaders are not in {} ({}{}): the translations run for them; the build's "
+                 "folder was copied only in part",
+                 missing, made, folder->string(), some, missing > 5 ? ", ..." : "");
+        return out;
+    }();
+    return c;
 }
+
+// Whether the replacement at `dxil` may be used.
+bool usable(const std::filesystem::path& dxil) { return !compared().files.contains(dxil.filename().string()); }
 
 // The replacements whose program's folded translation (one host wave as the whole console wave, two
 // console lanes to a host lane) runs instead: CS_WriteRTClassificationResults, whose replacement sorts
@@ -209,11 +222,10 @@ bool switched_off(std::string_view hash) {
     return false;
 }
 
-// Whether a replacement for program `hash` was refused here this run.
+// Whether a replacement for program `hash` lies in the folder and is not this build's.
 bool refused(std::string_view hash) {
-    if (refused_count.load(std::memory_order_relaxed) == 0) return false;
-    std::lock_guard g(checked_lock);
-    return refused_hashes.contains(std::string(hash));
+    const Compared& c = compared();
+    return !c.hashes.empty() && c.hashes.contains(std::string(hash));
 }
 
 }  // namespace
@@ -242,7 +254,7 @@ std::optional<std::filesystem::path> shader_replace_apply(std::string_view hash,
     std::optional<std::filesystem::path> file;
     std::string error;
     if (!guarded([&] { file = sh::replace::apply(hash, stage, shader); }, error) || !file) return std::nullopt;
-    if (!usable(*file, hash, stage)) return std::nullopt;
+    if (!usable(*file)) return std::nullopt;
     host = std::move(shader);
     return file;
 }
@@ -250,6 +262,12 @@ std::optional<std::filesystem::path> shader_replace_apply(std::string_view hash,
 void shader_replace_untranslated(std::string_view hash, std::string_view stage) {
     std::string error;
     guarded([&] { sh::replace::untranslated(hash, stage); }, error);
+}
+
+bool shader_replace_own_interface(std::string_view hash, std::string_view stage) {
+    bool own = false;
+    std::string error;
+    return !switched_off(hash) && !refused(hash) && guarded([&] { own = sh::replace::own_interface(hash, stage); }, error) && own;
 }
 
 std::optional<HostShader> shader_replace_without_translation(std::span<const uint8_t> container, std::string_view hash,

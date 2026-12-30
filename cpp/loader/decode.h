@@ -62,16 +62,6 @@ struct Insn {
     // The displacement field: its offset in the instruction and its size in bytes.
     size_t disp_offset() const { return i.raw.disp.offset; }
     size_t disp_size() const { return ok() ? i.raw.disp.size / 8 : 0; }
-    // The `n`th immediate as the instruction extends it.
-    bool immediate(size_t n, uint64_t& value) const {
-        size_t seen = 0;
-        for (size_t k = 0; ok() && k < i.operand_count_visible; ++k)
-            if (op[k].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && seen++ == n) {
-                value = op[k].imm.value.u;
-                return true;
-            }
-        return false;
-    }
     // The raw bytes of the `n`th immediate field.
     uint8_t imm8(size_t n) const { return uint8_t(i.raw.imm[n].value.u); }
     // A relative branch's or call's target (0 for any other).

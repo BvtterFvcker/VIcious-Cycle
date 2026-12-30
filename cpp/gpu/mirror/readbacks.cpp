@@ -27,6 +27,7 @@
 //
 // What the layer left is held as a SHA-256 of the object's bytes (the
 // system's BCrypt): only ever compared with another of the same object.
+#include "gpu/commands/barriers.h"
 #include "gpu/mirror/copyback.h"
 
 #include <bcrypt.h>
@@ -482,9 +483,7 @@ void readbacks_record(ID3D12GraphicsCommandList* list, const std::vector<Readbac
     // An open list; the card buffers and read-back buffers are live (the
     // copies hold them); each range lies inside both (the read-back buffer has
     // the object's size, the card buffer at least that).
-    D3D12_RESOURCE_BARRIER uav{};
-    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    list->ResourceBarrier(1, &uav);
+    commands::barriers_all_written(list);
     for (const ReadbackSpan& c : copies) {
         ID3D12Resource* card = c.shadow->buffer.get();
         list->CopyBufferRegion(c.buffer.get(), c.from, card, c.from, c.to - c.from);

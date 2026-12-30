@@ -222,6 +222,55 @@ std::optional<std::vector<std::pair<size_t, std::vector<bool>>>> branch_regions(
     return regions;
 }
 
+// Of the blocks `all`, those both halves of a console wave come to where each half is a wave of its own: a count,
+// a first lane or a "some lane" is the half's then, and a branch on one sends the halves different ways.
+std::vector<bool> both_halves(const Program& p, const Structured& st, std::vector<bool> all) {
+    const auto regions = branch_regions(st, true);
+    if (!regions) return std::vector<bool>(all.size(), false);
+    const StIndex ix(st);
+    std::unordered_set<Value> own;
+    for (const auto& [v, some] : st.scc_some) own.insert(v);
+    const auto parts = [&](size_t d) {
+        if (is_wide(st, d)) return true;
+        for (const Atom& a : st.bools.support(st.exits[d].when))
+            for (const Value v : atom_values(a))
+                if (a.kind != AtomKind::Uniform || own.contains(v)) return true;
+        return false;
+    };
+    for (bool again = true; again;) {
+        again = false;
+        for (const auto& block : p.blocks)
+            for (const auto& i : block.insts) {
+                bool mine = ir::has(i.name, "readfirstlane") || ir::has(i.name, "readlane") || reads_mask_as_data(ix, i);
+                for (const auto& [r, v] : i.reads) mine |= own.contains(v);
+                if (!mine) continue;
+                for (const auto& [r, v] : i.writes)
+                    if ((is_s_reg(r) || r == ir::kScc) && !ix.is_mask(v)) again |= own.insert(v).second;
+            }
+        // A value joined behind such a branch, and one carried round a loop that ends on one.
+        for (const auto& [d, region] : *regions) {
+            const bool apart = parts(d);
+            for (size_t b = 0; b < p.blocks.size(); ++b)
+                for (const auto& phi : p.blocks[b].phis) {
+                    bool mine = false;
+                    for (const Value a : phi.args) mine |= own.contains(a);
+                    if (apart)
+                        for (const size_t q : p.blocks[b].preds) mine |= q == d || (q < region.size() && region[q]);
+                    if (mine && !is_v(phi.reg) && !ix.is_mask(phi.value)) again |= own.insert(phi.value).second;
+                }
+        }
+    }
+    for (const auto& [d, region] : *regions) {
+        if (!parts(d)) continue;
+        for (size_t b = 0; b < all.size() && b < region.size(); ++b)
+            if (region[b]) all[b] = false;
+        // (the branch closes a loop: its own block comes round again)
+        for (const size_t q : p.blocks[d].preds)
+            if (q == d || (q < region.size() && region[q])) all[d] = false;
+    }
+    return all;
+}
+
 std::optional<std::vector<bool>> own_loop_tests(const Structured& st) {
     const size_t n = st.exits.size();
     std::vector<bool> tests(n, false);

@@ -9,25 +9,30 @@
 // be read (open): the programs the layer runs are those with their
 // replacements.
 //
+// VICIOUS_SHADERS=native uses every file of the folder. Without it the
+// title's own programs run, translated, and no file is used in their place;
+// one that does not translate is not drawn and named in the log. A file with
+// a `when` line still comes in when the player picked what it names.
+//
 // The folder holds <hash>.<stage>.dxil: the 16 hex digits the layer prints
 // for a program, and vertex, pixel, compute or mesh. Only the code is
 // replaced: the translation still runs (or comes from the shader cache,
 // which therefore never holds a replacement) and its HostShader is kept, its
 // dxil swapped for the file's bytes. So a replacement binds a subset of what
 // the translation binds; that is checked against the container's PSV0 at the
-// program's first use.
+// program's first use, as are its inputs and outputs (misfit).
 //
 // The folder is read once per process, at open; every file is checked then
 // and a file that is not a usable container is refused with one line. A
-// refused file, or a replacement whose bindings the host does not declare,
-// leaves the translation in place.
+// refused file, or a replacement whose bindings the host does not declare or
+// whose inputs or outputs do not fit, leaves the translation in place.
 //
 // Beside a container, <hash>.<stage>.views declares the structure views the
 // replacement traces with ray queries (View): what the translation of a
 // program in sites' table declares when its walk is substituted, for a
 // program whose walk is not. apply adds them to the translation's interface.
 // A view declared with `positions` also has its top level's instance array
-// and the pool of the triangles' positions and the counters (u252) bound,
+// and the pool of the triangles' positions bound,
 // for the replacement's position reads. A `heap` line says the replacement
 // also traces structures it picks from the view heap by index, which the
 // layer shows in their slots.
@@ -41,22 +46,24 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "shader/emit/emit.h"
+#include "shader/emit/sites.h"
 #include "shader/native/native.h"
 
 namespace vicious::shader::replace {
 
 // The root UAV u<SLOT_POOL> space1 of a replacement that declares
 // positions: the pool, read only (the game's rt module binds it).
-inline constexpr uint8_t SLOT_POOL = 254;
+inline constexpr uint8_t SLOT_POOL = emit::sites::SLOT_POOL;
 // The root UAV u<SLOT_INSTANCES + k> space1: the instance array of the top
 // level bound at t<SLOT_RTAS + k>.
-inline constexpr uint8_t SLOT_INSTANCES = 248;
+inline constexpr uint8_t SLOT_INSTANCES = emit::sites::SLOT_INSTANCES;
 // The root parameter a view declared `from` another program's carries (no
 // real one: root parameters stop at 63); its dword is the index of its
 // source in structure_sources.
@@ -70,22 +77,32 @@ const char* stage_name(native::HwStage stage);
 // which names the folders looked for. Empty when it was read.
 std::optional<std::string> open();
 
+// The folder the replacements come from; none where there is none.
+std::optional<std::filesystem::path> folder_in_use();
+
 // What identifies the replacements a run would use: the folder and each
 // file's name, size and time of change.
 std::array<uint8_t, 32> fingerprint();
 
 // Puts the replacement for program `hash` of `stage`, if the folder has a
-// usable one, in place of `host`'s code, with the structure views it
-// declares added to the interface. The file's path when it did.
+// usable one and it is used (the choice, or a program whose own code cannot run
+// here), in place of `host`'s code, with the structure views it declares in
+// place of the translation's. The file's path when it did.
 std::optional<std::filesystem::path> apply(std::string_view hash, std::string_view stage, emit::HostShader& host);
 
 // Program `hash` of `stage` does not translate: said if the folder has a
 // replacement for it, which then is not used.
 void untranslated(std::string_view hash, std::string_view stage);
 
-// For program `hash` of `stage`, which does not translate, the interface its
-// replacement's .interface file asks for, if the folder has both: what apply
-// then puts the replacement in. Made from the console layout `native`.
+// Whether the replacement in use for program `hash` of `stage` brings its own
+// interface (an .interface file): it is made for that one, whatever the
+// translation's is.
+bool own_interface(std::string_view hash, std::string_view stage);
+
+// For program `hash` of `stage`, which does not translate or whose replacement
+// brings its interface (own_interface), the interface its .interface file asks
+// for, if the folder has both: what apply then puts the replacement in. Made
+// from the console layout `native`.
 std::optional<emit::HostShader> without_translation(std::string_view hash, std::string_view stage,
                                                     const native::NativeProgram& native);
 
@@ -102,6 +119,13 @@ bool heap_structures(std::string_view hash);
 // title's three-vertex rectangles: its pipelines draw rectangles without the
 // geometry stage.
 bool rects_six(std::string_view hash);
+
+// Why the inputs and outputs of the replacement `file` for `stage` do not fit
+// those of the translation it stands for; empty where they do. What it reads
+// has to be given to the translation at the same place (in a vertex program:
+// under the same name), what the translation gives it has to give there. What
+// the card makes itself (a vertex's number, a front face) is free.
+std::string misfit(std::string_view stage, std::span<const uint8_t> file, std::span<const uint8_t> translation);
 
 // Programs replaced, files refused and files for programs that do not
 // translate (and have no interface of their own), since the start.

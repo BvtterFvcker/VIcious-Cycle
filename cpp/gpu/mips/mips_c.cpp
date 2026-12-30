@@ -68,7 +68,7 @@ uint8_t* vicious_gpu_mips_read_into(uint64_t handle, uint64_t offset, uint64_t l
     return read_into(handle, offset, len);
 }
 
-void vicious_gpu_mips_issued(uint64_t handle) { issued(handle); }
+void vicious_gpu_mips_issued(const uint64_t* handles, size_t n) { issued(std::span(handles, n)); }
 
 int32_t vicious_gpu_mips_reads_pending(uint64_t handle) { return reads_pending(handle) ? 1 : 0; }
 
@@ -128,6 +128,8 @@ int32_t vicious_gpu_mips_kept(int32_t now_only, uint64_t* bytes) {
     *bytes = *kept;
     return 1;
 }
+
+void vicious_gpu_mips_make_room(void) { make_room(); }
 
 void vicious_gpu_mips_placed_pages(const size_t* chunks, size_t n, void (*sink)(void* ctx, size_t a, size_t b),
                                    void* ctx) {

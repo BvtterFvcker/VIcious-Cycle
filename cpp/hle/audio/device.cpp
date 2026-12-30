@@ -439,8 +439,8 @@ std::string summary_text() {
     if (!g_installed.load(std::memory_order_relaxed)) return "device: not watched (the hooks are not in place)";
     std::lock_guard g(g_watched_lock);
     if (!g_watched)
-        return "device: no render stream seen yet (" + std::to_string(g_calls.load(std::memory_order_relaxed)) +
-               " calls)";
+        return "device: no plain render stream seen (" + std::to_string(g_calls.load(std::memory_order_relaxed)) +
+               " calls); a stream of sound objects is not watched: go by the rings";
     const Client& c = *g_watched;
     return std::string("device: ") + (c.shared ? "shared" : "exclusive") + " mode (flags " + hex(c.flags) +
            "), asked " + fixed(double(c.asked_us) / 1e3, 1) + " ms, buffer " +

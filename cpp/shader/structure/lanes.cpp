@@ -106,6 +106,7 @@ struct Lanes {
     std::vector<Bool> left;  // kNoBool: none
     std::unordered_set<Value> quad_sources;
     std::unordered_map<Value, Bool> scc_quad;
+    std::unordered_map<Value, Bool> quad_of;  // by the live mask a kill leaves: some lane of the quad is in it
 
     explicit Lanes(const Program& program) : p(program) {}
 
@@ -144,6 +145,7 @@ struct Lanes {
         seen.clear();
         scc_lane.clear();
         scc_quad.clear();
+        quad_of.clear();
         scc_every.clear();
         std::fill(wave_any.begin(), wave_any.end(), int8_t(-1));
         joins.clear();
@@ -305,6 +307,22 @@ struct Lanes {
         }
     }
 
+    // The pair `k` is a copy of, where a console lane mask of 64 lanes was
+    // copied one dword at a time (saved in lanes of a VGPR and read back, which
+    // the program's form holds as moves).
+    Key copied(const Key& k) const {
+        if (!p.wave64) return kNoKey;
+        const auto source = [&](Value v) {
+            const auto d = defs.find(v);
+            if (d == defs.end()) return kNone;
+            const Inst& i = p.blocks[d->second.first].insts[d->second.second];
+            if (i.name != "s_mov_b32" || i.reads.size() != 1 || !ir::is_s(i.reads[0].first)) return kNone;
+            return i.reads[0].second;
+        };
+        const Value lo = source(k.first), hi = source(k.second);
+        return lo == kNone || hi == kNone ? kNoKey : Key{lo, hi};
+    }
+
     // The mask a value pair holds, and whether it derives from EXEC or a VALU
     // result.
     Masked mask(const Key& k) {
@@ -315,6 +333,8 @@ struct Lanes {
             if (jt != other.end()) return {true, jt->second, false};
         }
         Masked r = join(k);
+        if (!r.ok)
+            if (const Key from = copied(k); from != kNoKey) r = mask(from);
         if (!r.ok) {
             auto lo_def = defs.find(k.first), hi_def = defs.find(k.second);
             const bool has_lo = lo_def != defs.end(), has_hi = hi_def != defs.end();
@@ -490,9 +510,9 @@ struct Lanes {
             if (!arg(0, a)) return false;
             Key k = dst != kNoKey ? dst : exec_out;
             if (k == kNoKey) return false;
-            Value lo = k.first;
-            size_t bn = born(lo);
-            Bool q = b.atom(atom_of(AtomKind::Quad, lo), bn);
+            // The quads of a mask a kill left are those that did not leave there.
+            const auto live = quad_of.find(src[0].kind == VICIOUS_GFX10_OP_SCALAR ? inst.read(S(src[0].a)) : kNone);
+            const Bool q = live != quad_of.end() ? live->second : b.atom(atom_of(AtomKind::Quad, k.first), born(k.first));
             result = scc = b.or_(a, q);
         } else if (op == "cselect") {
             Bool a, c;
@@ -574,7 +594,7 @@ struct Lanes {
                 if (s.kind != VICIOUS_GFX10_OP_SCALAR || s.a == gfx10::kNull) continue;
                 Key k = key(inst, true, s.a);
                 if (k == kNoKey) continue;
-                bool phi = phis.count(k.first) || phis.count(k.second);
+                bool phi = phis.count(k.first) || phis.count(k.second) || copied(k) != kNoKey;
                 bool t = masks.count(k) != 0;
                 if (!t && phi) t = mask(k).derived;
                 takes_mask |= t;
@@ -598,6 +618,7 @@ struct Lanes {
                         size_t bn = born(r.dst.first);
                         Bool q = b.atom(atom_of(AtomKind::QuadLive, r.dst.first), bn);
                         scc_quad[scc] = q;
+                        quad_of[r.dst.first] = q;
                     }
                 }
             }

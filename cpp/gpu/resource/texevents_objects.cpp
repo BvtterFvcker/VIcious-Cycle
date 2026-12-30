@@ -7,6 +7,7 @@
 #include <map>
 #include <unordered_map>
 
+#include "core/looks.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/texevents.h"
 
@@ -113,6 +114,13 @@ struct ObjectsState {
     std::unordered_map<uintptr_t, ObjOpen> open;
     // Each video player's set at its last write-back.
     std::unordered_map<size_t, uint32_t> last_set;
+    // By address: the last texture there that a host copy wrote, while it
+    // lives (its release takes it out), for the count of those made over it.
+    struct CopyAt {
+        uintptr_t by;
+        ResourceDesc desc;
+    };
+    std::unordered_map<uint64_t, CopyAt> by_copy;
 #ifdef VICIOUS_DIAGNOSTICS
     // What is known of each title texture, by resource.
     std::unordered_map<uintptr_t, ObjSeen> seen;
@@ -621,10 +629,15 @@ void texevents_object_created(const Object* resource, Creation kind) {
 
 // The title released texture `resource`: what was kept for it goes.
 void texevents_object_released(const Object* resource) {
+    const auto memory = resource_texture_memory(resource);
     with_objects([&](ObjectsState& o) {
         const uintptr_t key = key_of(resource);
         o.fed.erase(key);
         o.open.erase(key);
+        if (memory)
+            if (const auto at = o.by_copy.find(reinterpret_cast<uintptr_t>(memory->first));
+                at != o.by_copy.end() && at->second.by == key)
+                o.by_copy.erase(at);
 #ifdef VICIOUS_DIAGNOSTICS
         o.seen.erase(key);
 #endif
@@ -721,6 +734,14 @@ void texevents_object_unmapped(const Object* resource) {
         texevents_add(AT_UNMAP_NO_HOST, 1);
 }
 
+void texevents_object_copied(const Object* resource) {
+    if (const auto memory = resource_texture_memory(resource))
+        with_objects([&](ObjectsState& o) {
+            if (o.by_copy.size() < 4096 || o.by_copy.contains(reinterpret_cast<uintptr_t>(memory->first)))
+                o.by_copy.insert_or_assign(reinterpret_cast<uintptr_t>(memory->first), ObjectsState::CopyAt{key_of(resource), memory->second});
+        });
+}
+
 // The host copy `host` of texture `resource`, whose contents come from the
 // title's events, was just made (`resource` `hosted`, under its lock): it
 // is filled whole from the texture's memory, which holds what its last
@@ -734,6 +755,23 @@ void texevents_object_made(const Object* resource, HostTexture* host) {
     std::optional<std::pair<const uint8_t*, ResourceDesc>> memory = resource_texture_memory(resource);
     if (!memory) return;
     const uint64_t address = reinterpret_cast<uintptr_t>(memory->first);
+    // Counted: a texture whose first use comes while another of the same shape
+    // at its address still lives and holds a picture a host copy left: that
+    // picture is what the console would show, here it starts from the memory
+    // or from zeros. (Where the other one is gone its place was given out
+    // anew, and what follows is written anew too.) No table of textures is
+    // looked into: its lock may be held by who waits for this texture's.
+    static core::Look OVER_COPY;
+    if (with_objects([&](ObjectsState& o) {
+            const auto it = o.by_copy.find(address);
+            if (it == o.by_copy.end() || it->second.by == key_of(resource)) return false;
+            const ResourceDesc &a = it->second.desc, &b = memory->second;
+            return a.dimension == b.dimension && a.width == b.width && a.height == b.height &&
+                   a.depth_or_array_size == b.depth_or_array_size && a.mip_levels == b.mip_levels &&
+                   a.format == b.format;
+        }))
+        OVER_COPY.seen(TEXEVENTS_TARGET, "a texture made over a living one a card copy wrote, with none of its picture",
+                       [&] { return std::format(" ({})", resource_shape(resource)); });
     // Until an event of the title's has filled this memory, its making says
     // nothing of when the bytes are complete (seen in a run: streamed
     // textures made for placed views were filled at making and changed some
@@ -761,6 +799,15 @@ bool texevents_object_told(const Object* resource) {
     return with_objects([&](ObjectsState& o) {
         auto it = o.filled.find(reinterpret_cast<uintptr_t>(memory->first));
         return it != o.filled.end() && it->second.told;
+    });
+}
+
+bool texevents_object_whole(const Object* resource) {
+    std::optional<std::pair<const uint8_t*, ResourceDesc>> memory = resource_texture_memory(resource);
+    if (!memory) return false;
+    return with_objects([&](ObjectsState& o) {
+        auto it = o.filled.find(reinterpret_cast<uintptr_t>(memory->first));
+        return it != o.filled.end() && it->second.told && it->second.from == 0;
     });
 }
 

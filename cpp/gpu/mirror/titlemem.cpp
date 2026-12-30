@@ -3,6 +3,7 @@
 // zeros, never a fault. The host calls them through the C exports: read_into, read_title, copy_mapped,
 // write_mapped and their pieces.
 #include "gpu/mirror/shadow.h"
+#include "core/looks.h"
 
 namespace vicious::gpu::mirror {
 
@@ -136,8 +137,17 @@ bool read_to(const uint8_t* src, uint8_t* dst, size_t len, bool in_place) {
     SIZE_T done = 0;
     // The destination is mapped writable memory of len bytes; the kernel
     // checks the source.
+    const uint64_t over = watch_changes_over();
     uint64_t started = vm_clock();
     BOOL ok = ReadProcessMemory(GetCurrentProcess(), src, dst, len, &done);
+    // A page that was away only while its mapping was changed: read again.
+    if (!ok && in_place && watch_change_met(size_t(src), len, over)) {
+        ok = ReadProcessMemory(GetCurrentProcess(), src, dst, len, &done);
+        static core::Look met;
+        if (ok)
+            met.seen(TARGET, "a copy met a change of the title's memory and was read again",
+                     [&] { return std::format(" (at {:#x}, {} bytes)", size_t(src), len); });
+    }
     vm_count_since(Vm::Read, started);
     if (ok && in_place) safecopy_there(src, len);
     return ok != 0;

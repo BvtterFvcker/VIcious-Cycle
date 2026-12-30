@@ -3,7 +3,25 @@
 // from the new frame.
 #pragma once
 
+#include <cstdint>
+
 namespace vicious::gpu::present::dlssinputs {
+
+// The title's pictures as host textures: the colour, the motion vectors and
+// what their numbers are multiplied by, the depth (null where it does not grow
+// towards the camera), the reactive mask and the mask of transparent things
+// (either may be null), and whether the picture starts anew.
+struct Given {
+    void* colour = nullptr;
+    void* vectors = nullptr;
+    void* depth = nullptr;
+    void* masks[2] = {};
+    float scale[2] = {1.0f, 1.0f};
+    bool reset = false;
+    // Ray Reconstruction reads them: a mask by degrees, of the title's two and
+    // of lone sparks in the light.
+    bool rays = false;
+};
 
 // What DLSS is given: the colour, the motion vectors, the mask (null: none).
 struct Pictures {
@@ -17,9 +35,18 @@ struct Pictures {
 // made 0 (and the colour's negative ones too), each in a texture of ours, or
 // itself where that is off, cannot be done or its format holds finite numbers
 // only; and the mask, the size of the colour: 1 where the title's reactive
-// mask or its mask of transparent things is at least a quarter, else 0 (either
-// may be null; none with neither, or where that is off or cannot be done).
-Pictures ready(const void* list, void* colour, void* vectors, void* reactive, void* transparent);
+// mask or its mask of transparent things is at least a quarter and where
+// something nearer hid the place a frame ago, else 0 (none where that is off
+// or cannot be done).
+Pictures ready(const void* list, const Given& given);
+
+// Recorded where `list` stands, in place of an upscaler that refused: the
+// part `render` of `colour` stretched over `size` of `to`, the four pixels
+// round each place by their shares. Both as the title handed them to its
+// upscaler (`colour` readable, `to` in the unordered access layout). False
+// where it cannot be done; the list's heaps, root signature and pipeline are
+// this pass's after it.
+bool stretched(const void* list, void* colour, const uint32_t (&render)[2], void* to, const uint32_t (&size)[2]);
 
 bool mask_on();
 

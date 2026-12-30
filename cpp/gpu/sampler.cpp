@@ -2,7 +2,10 @@
 // description (`CreateSamplerX`), which names the hardware's sampler
 // fields. (Immediate samplers in shader code come decoded with the
 // translation.)
+#include "bridge/gpumem.h"
 #include "gpu/common.h"
+
+#include <d3d12.h>
 
 #include <algorithm>
 #include <bit>
@@ -80,6 +83,23 @@ uint32_t raised(uint32_t level, bool anisotropic) {
     return std::min<uint32_t>(std::max(level, *floor), 16);
 }
 
+// Whether the host filters anisotropically and still takes one mip level, as
+// the console does for a sampler described so (D3D12_FILTER_MIN_MAG_ANISOTROPIC_
+// MIP_POINT); such a sampler blends the levels otherwise.
+bool aniso_with_point_mips() {
+    static const bool takes = [] {
+        auto* device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
+        if (!device) return false;
+        D3D12_FEATURE_DATA_D3D12_OPTIONS19 options{};
+        const bool yes =
+            SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19, &options, sizeof options)) &&
+            options.AnisoFilterWithPointMipSupported;
+        logf(Level::Info, TARGET, "samplers: anisotropic ones of one mip level are made as such: {}", yes);
+        return yes;
+    }();
+    return takes;
+}
+
 // The fields both forms share.
 struct Fields {
     // Point 0, bilinear 1, anisotropic point 2, anisotropic bilinear 3.
@@ -105,8 +125,9 @@ struct Fields {
         // never, always and none are plain samplers.
         constexpr uint32_t LESS = 2, GREATER_EQUAL = 7;
         bool compares = compare >= LESS && compare <= GREATER_EQUAL;
-        uint32_t reduction = mode == 1 ? 2 : mode == 2 ? 3 : uint32_t(compares);
-        uint32_t filter = aniso ? 0x55 : (linear(min) << 4 | linear(mag) << 2 | uint32_t(mip == 2));
+        // (A real test wins over a minimum or maximum mode, which has none.)
+        uint32_t reduction = compares ? 1 : mode == 1 ? 2 : mode == 2 ? 3 : 0;
+        uint32_t filter = aniso ? (mip == 1 && aniso_with_point_mips() ? 0x54u : 0x55u) : (linear(min) << 4 | linear(mag) << 2 | uint32_t(mip == 2));
         vicious_gpu_sampler_desc d{};
         d.filter = int32_t(reduction << 7 | filter);
         for (int i = 0; i < 3; i++) d.address[i] = int32_t(address[i]);
@@ -131,7 +152,7 @@ namespace vicious::gpu {
 // maximum forms). The root signature is part of a blob's name, so a pipeline
 // the switch changes is saved as another blob, and the blobs saved without it
 // stay good for a start without it.
-uint32_t sampler_host_anisotropy(uint32_t filter, uint32_t level) { return raised(level, (filter & 0x7f) == 0x55); }
+uint32_t sampler_host_anisotropy(uint32_t filter, uint32_t level) { return raised(level, (filter & 0x7e) == 0x54); }
 
 }  // namespace vicious::gpu
 

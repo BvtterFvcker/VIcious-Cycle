@@ -57,6 +57,8 @@ struct ValueWait {
     uint32_t comparison = 0;
     uint64_t reference = 0;
     bool wide = false;
+    // The bits of the value a 32-bit wait looks at.
+    uint32_t mask = UINT32_MAX;
 
     // Whether the memory holds what is waited for now. The comparison codes
     // are the comparison functions' (1 never .. 8 always, value against
@@ -69,7 +71,23 @@ struct ValueWait {
     // Where the value waited for is: address and bytes.
     std::pair<size_t, size_t> place() const { return {size_t(address), wide ? size_t(8) : size_t(4)}; }
     // Whether the wait is met with `value` at its address.
-    bool holds_for(uint64_t value) const;
+    constexpr bool holds_for(uint64_t value) const {
+        uint64_t r = reference;
+        if (!wide) {
+            value &= mask;
+            r &= 0xFFFFFFFFull;
+        }
+        switch (comparison) {
+        case 1: return false;
+        case 2: return value < r;
+        case 3: return value == r;
+        case 4: return value <= r;
+        case 5: return value > r;
+        case 6: return value != r;
+        case 7: return value >= r;
+        default: return true;
+        }
+    }
 };
 
 // The host side of a submitted list, taken from it: a queue that waits for a

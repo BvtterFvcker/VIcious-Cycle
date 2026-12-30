@@ -378,12 +378,24 @@ R"nis(// The MIT License(MIT)
 #define NVCLAMP(x) (x)
 #endif
 
+#if NIS_HDR_MODE == NIS_HDR_MODE_LINEAR
+// A colour with each part that is no number or endless made 0.
+NVF3 finite(NVF3 c)
+{
+    const uint3 bits = asuint(float3(c)) & 0x7F800000u;
+    return NVF3(bits.x == 0x7F800000u ? NVF(0.0f) : c.x, bits.y == 0x7F800000u ? NVF(0.0f) : c.y, bits.z == 0x7F800000u ? NVF(0.0f) : c.z);
+}
+#endif
+
 NVF getY(NVF3 rgba)
 {
 #if NIS_HDR_MODE == NIS_HDR_MODE_PQ
     return NVF(0.262f) * rgba.x + NVF(0.678f) * rgba.y + NVF(0.0593f) * rgba.z;
 #elif NIS_HDR_MODE == NIS_HDR_MODE_LINEAR
-    return sqrt(NVF(0.2126f) * rgba.x + NVF(0.7152f) * rgba.y + NVF(0.0722f) * rgba.z) * kHDRCompressionFactor;
+    // (Held to 0 to 65,504, no number to 0: below 0 has no root, and the filter
+    // would hand one bad pixel on to all it reaches.)
+    const NVF sum = NVF(0.2126f) * rgba.x + NVF(0.7152f) * rgba.y + NVF(0.0722f) * rgba.z;
+    return sqrt(min(max(sum, NVF(0.0f)), NVF(65504.0f))) * kHDRCompressionFactor;
 #else
     return NVF(0.2126f) * rgba.x + NVF(0.7152f) * rgba.y + NVF(0.0722f) * rgba.z;
 #endif
@@ -920,6 +932,9 @@ R"nis(                const NVF4 sg = NVTEX_SAMPLE_GREEN(in_texture, samplerLine
             NVF4 op = NVF4(YUVtoRGB(NVF3(y, uv)), 1.0f);
 #else
             NVF4 op = NVTEX_SAMPLE(in_texture, samplerLinearClamp, coord);
+#if NIS_HDR_MODE == NIS_HDR_MODE_LINEAR
+            op.xyz = finite(op.xyz);
+#endif
             NVF y = getY(NVF3(op.x, op.y, op.z));
 #endif
 
@@ -1128,6 +1143,9 @@ R"nis(        // final USM is a weighted sum filter outputs
             NVF4 op = NVF4(YUVtoRGB(NVF3(y, uv)), 1.0f);
 #else
             NVF4 op = NVTEX_SAMPLE(in_texture, samplerLinearClamp, coord);
+#if NIS_HDR_MODE == NIS_HDR_MODE_LINEAR
+            op.xyz = finite(op.xyz);
+#endif
 #endif
 #if NIS_HDR_MODE == NIS_HDR_MODE_LINEAR
             const NVF kEps = 1e-4f * kHDRCompressionFactor * kHDRCompressionFactor;

@@ -11,6 +11,14 @@ namespace vicious::shader::emit {
 using ir::Operand;
 using native::ResourceKind;
 
+bool raw_lane_read(const ir::Inst& in, const native::UsedResource& view) {
+    const auto& f = in.fields;
+    const std::string_view name = in.name;
+    if (f.lds || f.tfe || !(ir::starts(name, "buffer_load_") || ir::starts(name, "tbuffer_load_"))) return false;
+    if (ir::has(name, "_format_")) return f.has_format && !f.idxen;
+    return !f.idxen || view.stride == 1 || (view.stride >= 4 && view.stride % 4 == 0);
+}
+
 void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
     const auto& f = in.fields;
     const std::string_view name = in.name;
@@ -162,13 +170,18 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
         off = s.m.bin(c, Bin::Add, *index, off);
         index.reset();
     }
-    if ((!typed || f.has_format) && !index)
+    // A raw read of a table's buffer the program has at a root SRV; else through the view of its
+    // list, past the bytes that view begins early by.
+    const bool raw = (!typed || f.has_format) && !index;
+    const auto straight = raw && !uav ? direct_buffer(src) : std::nullopt;
+    if (raw && !straight)
         if (const auto shift = view_shift(src)) off = shifted(off, *shift);
+    const auto raw_handle = [&] { return straight ? *straight : handle(src, false, {11 | u, 0}); };
     if (narrow) {
         const auto [bits, is_signed] = *narrow;
         if (index) throw Refused{"a byte or 16-bit buffer access by index"};
         const V byte = off;
-        const V h = handle(src, false, {11 | u, 0});
+        const V h = raw_handle();
         const V k3 = s.m.i32(3);
         const V within = s.m.bin(c, Bin::And, byte, k3);
         const V aligned = s.m.bin(c, Bin::Sub, byte, within);
@@ -337,7 +350,7 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
     }
     if (f.has_format) {
         if (index) throw Refused{"a typed-format load by index"};
-        const V h = handle(src, false, {11 | u, 0});
+        const V h = raw_handle();
         if (!is_vector(f.data)) throw Refused{"a buffer result"};
         const uint8_t reg = f.data.a;
         const auto xs = format_load(h, off, f.format, count);
@@ -392,7 +405,7 @@ void Lower::buffer(const ir::Inst& in, size_t b, size_t i) {
         const V mask = s.m.i8(uint8_t((1u << count) - 1));
         const V align = s.m.i32(4);
         if (index) throw Refused{"a structured buffer of unknown stride"};
-        const V h = handle(src, false, {11 | u, 0});
+        const V h = raw_handle();
         r = s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, s.t.res_ret, 139, {h, off, iu, mask, align});
     }
     if (!is_vector(f.data)) throw Refused{"a buffer result"};

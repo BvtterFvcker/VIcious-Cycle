@@ -21,6 +21,7 @@
 // element as before.
 #include "bridge/gpupresent.h"
 #include "core/text.h"
+#include "gpu/descriptor/whole.h"
 #include "gpu/resource/views.h"
 
 #include <oleauto.h>
@@ -201,12 +202,12 @@ void byteviews_srv(ID3D12Device* device, ID3D12Resource* buffer, const D3D12_SHA
         D3D12_SHADER_RESOURCE_VIEW_DESC none = desc;
         none.Buffer.FirstElement = 0;
         none.Buffer.NumElements = 1;
-        device->CreateShaderResourceView(nullptr, &none, at);
+        device->CreateShaderResourceView(nullptr, &none, descriptor::Whole(device, at));
         shown_written(at, nullptr);
         return;
     }
     if (!by || element == 0 || plain) {
-        device->CreateShaderResourceView(buffer, &desc, at);
+        device->CreateShaderResourceView(buffer, &desc, descriptor::Whole(device, at));
         shown_written(at, buffer);
         return;
     }
@@ -218,7 +219,12 @@ void byteviews_srv(ID3D12Device* device, ID3D12Resource* buffer, const D3D12_SHA
                   uint64_t(view.NumElements) * element,
                   view.StructureByteStride,
                   view.Flags};
-    HRESULT made = by->create(by->device, buffer, &by_bytes, at);
+    HRESULT made;
+    {
+        descriptor::Whole slot(device, at);
+        made = by->create(by->device, buffer, &by_bytes, slot);
+        if (FAILED(made)) slot.leave();
+    }
     if (SUCCEEDED(made)) {
         shown_written(at, buffer);
         return;
@@ -227,7 +233,7 @@ void byteviews_srv(ID3D12Device* device, ID3D12Resource* buffer, const D3D12_SHA
     D3D12_SHADER_RESOURCE_VIEW_DESC none = desc;
     none.Buffer.FirstElement = 0;
     none.Buffer.NumElements = 1;
-    device->CreateShaderResourceView(nullptr, &none, at);
+    device->CreateShaderResourceView(nullptr, &none, descriptor::Whole(device, at));
     shown_written(at, nullptr);
     static std::once_flag said;
     std::call_once(said, [&] {

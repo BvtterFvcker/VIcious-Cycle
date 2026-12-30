@@ -34,6 +34,15 @@ void vicious_gpu_note_earned(const char* name, const char* how, const char* coun
 /* The same box for a warning, before the ones that wait: what is wrong, and
    what to do about it. */
 void vicious_gpu_note_warning(const char* what, const char* todo);
+/* The same box for a word of ours, behind the ones that wait. */
+void vicious_gpu_note_said(const char* heading, const char* what, const char* more);
+/* A picture of the next frame shown, saved into the screenshots folder
+   (shot.cpp). The present asks `wanted` once a frame, and hands over the
+   read-back buffer (its reference with it), its placed footprint, and the
+   number of the submission that fills it (0: it has run). */
+void vicious_gpu_shot_ask(void);
+int32_t vicious_gpu_shot_wanted(void);
+void vicious_gpu_shot_save(void* buffer, const void* footprint, uint64_t flown);
 /* The copies of the panels shown recorded into `list` (an
  * ID3D12GraphicsCommandList) over `back` (in the copy-destination state,
  * `width` x `height` of DXGI format `format`), both borrowed: 1 if it
@@ -44,28 +53,11 @@ int32_t vicious_gpu_overlay_record(void* list, void* back, int32_t format, uint3
 
 /* ---- menu.cpp ---- */
 
-/* A text of the settings menu: UTF-8, `len` bytes. */
+/* A text of the achievements' page: UTF-8, `len` bytes. */
 typedef struct {
     const char* text;
     size_t len;
 } vicious_gpu_menu_text_t;
-/* A row's kind. */
-#define VICIOUS_GPU_MENU_ROW_SETTING 0
-#define VICIOUS_GPU_MENU_ROW_HEADING 2
-#define VICIOUS_GPU_MENU_ROW_INFO 3
-/* A row's flags: the cursor is on it; it cannot be changed now; its value is
- * the first or the last of its list. */
-#define VICIOUS_GPU_MENU_ROW_SELECTED 1
-#define VICIOUS_GPU_MENU_ROW_LOCKED 2
-#define VICIOUS_GPU_MENU_ROW_AT_FIRST 8
-#define VICIOUS_GPU_MENU_ROW_AT_LAST 16
-/* A row of the page shown: its name and its value in words. */
-typedef struct {
-    uint8_t kind;
-    uint8_t flags;
-    vicious_gpu_menu_text_t label;
-    vicious_gpu_menu_text_t value;
-} vicious_gpu_menu_row_t;
 /* A hint along the bottom: a key or button (`style` 0 a key, 1 to 4 the
  * pad's A, B, X, Y, 5 another of its buttons) and what it does; `action`, not
  * 0, is what a click on it does. */
@@ -75,30 +67,37 @@ typedef struct {
     vicious_gpu_menu_text_t glyph;
     vicious_gpu_menu_text_t text;
 } vicious_gpu_menu_prompt_t;
-/* The menu as it stands: its pages' tabs and the one shown, that page's rows
- * with the cursor and the first row shown, the cursor's row's details (its
- * name, what it does, its cost, the effect of the value, a note), the hints,
- * the details' cost (1 low to 3 high, 0 none) and when a change applies (1
- * now, 2 at the next launch, 3 not available, 0 none), and whether the pad drives
- * it (its buttons in the hints). */
+/* An achievement on the page of them: its name, what it is for, what stands at
+ * its right (a date, how many of how many), its picture's file (null: a
+ * question mark), and how far it is (0 to 1; below 0: no bar). */
+#define VICIOUS_GPU_MENU_CARD_EARNED 1
+#define VICIOUS_GPU_MENU_CARD_SELECTED 2
 typedef struct {
+    vicious_gpu_menu_text_t name;
+    vicious_gpu_menu_text_t line;
+    vicious_gpu_menu_text_t right;
+    const wchar_t* icon;
+    float part;
+    uint8_t flags;
+} vicious_gpu_menu_card_t;
+/* The page as it stands: its name, its tabs and the one shown, how many are
+ * earned, the achievements in VICIOUS_GPU_MENU_CARDS columns with the cursor
+ * and the first line of them shown, what it says with none, the hints, and
+ * whether the pad drives it (its buttons in the hints). */
+#define VICIOUS_GPU_MENU_CARDS 2
+typedef struct {
+    vicious_gpu_menu_text_t heading;
     const vicious_gpu_menu_text_t* tabs;
     size_t tab_count;
     size_t tab;
-    const vicious_gpu_menu_row_t* rows;
-    size_t row_count;
     size_t cursor;
     size_t top;
-    vicious_gpu_menu_text_t title;
-    vicious_gpu_menu_text_t about;
-    vicious_gpu_menu_text_t cost;
-    vicious_gpu_menu_text_t effect;
     vicious_gpu_menu_text_t note;
-    vicious_gpu_menu_text_t version;
+    vicious_gpu_menu_text_t count;
+    const vicious_gpu_menu_card_t* cards;
+    size_t card_count;
     const vicious_gpu_menu_prompt_t* prompts;
     size_t prompt_count;
-    uint8_t impact;
-    uint8_t when;
     uint8_t pad;
 } vicious_gpu_menu_t;
 /* The menu shown from the next present on, drawn again (everything copied),
@@ -106,17 +105,15 @@ typedef struct {
 void vicious_gpu_menu_show(const vicious_gpu_menu_t* menu);
 void vicious_gpu_menu_hide(void);
 int32_t vicious_gpu_menu_shown(void);
-/* The rows the page's list has room for as last drawn (0: not drawn yet). */
+/* The lines of cards the page has room for as last drawn (0: not drawn yet). */
 uint32_t vicious_gpu_menu_rows_fit(void);
 /* What is under the point (`x`, `y`) of the window's client area, in parts
  * of its size: a VICIOUS_GPU_MENU_HIT_ kind, and its index (a tab's, a
- * row's, a hint's action) at `index`. */
+ * card's, a hint's action) at `index`. */
 #define VICIOUS_GPU_MENU_HIT_NONE 0
 #define VICIOUS_GPU_MENU_HIT_PANEL 1
 #define VICIOUS_GPU_MENU_HIT_TAB 2
 #define VICIOUS_GPU_MENU_HIT_ROW 3
-#define VICIOUS_GPU_MENU_HIT_LESS 4
-#define VICIOUS_GPU_MENU_HIT_MORE 5
 #define VICIOUS_GPU_MENU_HIT_PROMPT 6
 int32_t vicious_gpu_menu_hit(float x, float y, int32_t* index);
 /* The menu drawn into `list` (an ID3D12GraphicsCommandList) over `back` (in
@@ -187,6 +184,9 @@ void vicious_gpu_nvprofile_apply(void);
 /* The bytes NVIDIA's driver has for the code of the pipelines in use, as its
  * profile was at the start; 0: no such driver. */
 uint64_t vicious_gpu_nvprofile_code_room(void);
+/* Whether the driver's profile lets this program have ray tracing (read only):
+   0 switched off there, 1 on, -1 not known or another card's driver. */
+int32_t vicious_gpu_nvprofile_ray_tracing(void);
 /* `vicious nvprofile`: the same, said on standard output; the exit code (0
  * set, 1 failed, 2 needs administrator rights, 3 nothing to do here). */
 int32_t vicious_gpu_nvprofile_command(void);
@@ -292,11 +292,13 @@ typedef struct {
     uint32_t height;
 } vicious_gpu_streamline_tag_t;
 /* Tags frame `frame`'s depth, motion vectors and (not null) its HUD-less
- * picture on `list` (an open ID3D12GraphicsCommandList, borrowed), which runs
- * before its present: Streamline copies each there. 1 if it took them. */
+ * picture and its interface alone (colour with its alpha) on `list` (an open ID3D12GraphicsCommandList, borrowed), which runs
+ * before its present: Streamline copies each there. `part` (not null): the rectangle of the window's buffers that holds the
+ * picture (left, top, width, height); what is around it is shown as it is. 1 if it took them. */
 int32_t vicious_gpu_streamline_tag(uint64_t frame, void* list, const vicious_gpu_streamline_tag_t* depth,
                                    const vicious_gpu_streamline_tag_t* vectors,
-                                   const vicious_gpu_streamline_tag_t* hudless);
+                                   const vicious_gpu_streamline_tag_t* hudless,
+                                   const vicious_gpu_streamline_tag_t* interface_alone, const uint32_t* part);
 /* DLSS-G on (`count` frames generated to each of the title's) or off, for the
  * presents after this; given only where it changes. Off with a `count` is a
  * pause: its resources are kept for the next frame it is on; off with 0 lets
@@ -356,11 +358,11 @@ int32_t vicious_gpu_mfg_unlock_unlocked_now(void);
 /* ---- mfgunlocker.cpp ---- */
 
 /* At the start (the settings file read, before the title runs): MFG Unlocker
- * loaded unless `on` is 0; -1, the default, loads it if it is there. Only the
+ * loaded unless `on` is 0. Only the
  * first call loads; a later one (the settings menu) is the next start's. */
 void vicious_gpu_mfg_unlocker_start(int32_t on);
-/* Before Streamline probes DLSS-G support: the start above, if the settings
- * have not made it yet. */
+/* Before Streamline probes DLSS-G support, which is before the settings file is
+ * read: the start above, as VICIOUS_MFG_UNLOCKER says (on; else not loaded). */
 void vicious_gpu_mfg_unlocker_ensure_started(void);
 /* Whether it is loaded in this run. */
 int32_t vicious_gpu_mfg_unlocker_loaded(void);
@@ -523,12 +525,16 @@ void vicious_gpu_split_present_begin(uint64_t frame);
 
 /* ---- dlss.cpp ---- */
 
-/* DLSS answers the title's FidelityFX upscaler unless VICIOUS_UPSCALER=off
- * (1). */
+/* DLSS is to answer the title's upscaler (1): VICIOUS_UPSCALER=dlss. */
 int32_t vicious_gpu_dlss_wanted(void);
+/* Ray Reconstruction is to make the picture (1): asked for with
+ * VICIOUS_RAY_RECONSTRUCTION=1, DLSS is the upscaler and the library has it. */
+int32_t vicious_gpu_dlss_rays_wanted(void);
+/* Milliseconds since it made a picture last (all ones: it has not). */
+uint64_t vicious_gpu_dlss_rays_age_ms(void);
 /* What the layer's settings ask, from any thread, taken at the title's frame
- * reset: the upscaler (0 the title's own, 1 DLSS, any other number the
- * default) and the render size as a part of the output size. */
+ * reset: the upscaler (1 DLSS, any other number the title's own) and the
+ * render size as a part of the output size. */
 void vicious_gpu_dlss_ask_upscaler(uint32_t which);
 void vicious_gpu_dlss_ask_scale(double scale);
 /* Why DLSS cannot answer in this run, for the status (the first kept):
@@ -633,6 +639,9 @@ int32_t vicious_gpu_vsync_wanted(void);
  * no tearing) where V-sync is asked for and frame generation is off or says
  * it can sync; else 0 (at once, tearing allowed). */
 uint32_t vicious_gpu_vsync_interval(void);
+/* AMD's Anti-Lag 2 at the start of a game tick, where asked for
+ * (antilag.cpp); the title's update thread. */
+void vicious_gpu_antilag_tick(void);
 /* DLSS frame generation runs or is asked for (1: it needs Reflex on). */
 int32_t vicious_gpu_dlssfg_needs_reflex(void);
 /* Sets what reads the title's camera on the thread that records its upscaler
@@ -659,7 +668,12 @@ void vicious_gpu_dlssfg_thrown_away(const void* title_list);
  * at once). The caller presents after it, which Streamline turns into the
  * generated frames and this one where DLSS generates. */
 void vicious_gpu_dlssfg_present(const void* host, const void* shown, void* texture, const uint32_t* size,
-                                const uint32_t* window, int32_t format, int32_t plain);
+                                const uint32_t* window,
+                                /* the picture's rectangle in the window's buffers: left, top, width, height */
+                                const uint32_t* place, int32_t format, int32_t plain,
+                                /* draws the frame's interface planes alone on `list` into `target`, a cleared render
+                                   target of the rectangle's size and `format`; null: nothing is told of the interface */
+                                void (*interface_alone)(void* ctx, void* list, void* target), void* ctx);
 /* The swap chain's buffers are about to be made again: no list of ours that
  * names a buffer still runs. */
 int32_t vicious_gpu_dlssfg_before_resize(void);
@@ -701,6 +715,17 @@ int32_t vicious_gpu_planes_look_on(void);
  * left, top, width and height. */
 int32_t vicious_gpu_planes_record_in(const void* host, void* device, void* list, void* back, const uint32_t* place,
                                      int32_t format, void* plane, int32_t viewed, int32_t blend);
+/* ---- throttle.cpp ---- */
+/* The throttle bar: 1 the gas, 2 the brake, at `level` of 1; 0 none. */
+void vicious_gpu_throttle(int32_t which, float level);
+/* Whether it shows or still fades out; and drawn over `back`, a render target
+ * of `list`, where the picture (`picture`: left, top, width and height)
+ * stands in it: 1 if it was, each resource the list reads handed to `each` (a
+ * new reference), kept until the list has run. */
+int32_t vicious_gpu_throttle_shown(void);
+int32_t vicious_gpu_throttle_record(const void* host, void* device, void* list, void* back, int32_t format,
+                                    const uint32_t* picture, void (*each)(void* ctx, void* resource), void* ctx);
+
 /* All of the render target `back` made black. */
 void vicious_gpu_planes_black(const void* host, void* list, void* back);
 /* Where the picture stands in its window (hostshow.cpp): left, top, width

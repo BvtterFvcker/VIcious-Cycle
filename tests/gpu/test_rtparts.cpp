@@ -1,11 +1,14 @@
 // The host ray tracing's parts of the bottom levels alive (cpp\gpu\rt\
 // rtparts.h): the table and offsets stay one entry per bottom level, the
-// holds keep only what is there. Header only: no ray-tracing library is
-// linked.
+// holds keep only what is there. And the host lists' work: what is left out
+// of it stays left out on the list, whichever thread ends that.
 #include <cstdint>
 #include <cstdio>
+#include <memory>
+#include <thread>
 #include <vector>
 
+#include "gpu/host/host.h"
 #include "gpu/rt/rtparts.h"
 
 using namespace vicious::gpu::rt;
@@ -42,6 +45,45 @@ void test_rtparts_aligned_and_filtered() {
     check(p.leases == std::vector<uint8_t>{10}, "only the leases there");
     check(p.spans == std::vector<uint8_t>{20}, "only the spans there");
     check(p.ranges == std::vector<uint8_t>{30, 40}, "only the ranges there");
+}
+
+// A list of nothing but a method table; the dispatch goes through the marks.
+void test_listwork_across_threads() {
+    using namespace vicious::gpu::host;
+    using Method = void (*)(void*, uint32_t, uint32_t, uint32_t);
+    constexpr size_t DISPATCH = 14;
+    static void* table[256];
+    for (void*& m : table) m = reinterpret_cast<void*>(Method([](void*, uint32_t, uint32_t, uint32_t) {}));
+    struct {
+        void** methods = table;
+    } list;
+    const size_t slot = listwork_watch(&list, &list);
+    check(slot != SIZE_MAX, "the list is watched");
+    if (slot == SIZE_MAX) return;
+    const auto dispatch = [&] { reinterpret_cast<Method>(list.methods[DISPATCH])(&list, 1, 1, 1); };
+    listwork_clear(slot);
+    auto quiet = std::make_unique<QuietWork>(slot);
+    dispatch();
+    std::thread([&] { quiet.reset(); }).join();
+    check(!listwork_did(slot), "what is left out is not the list's work");
+    dispatch();
+    check(listwork_did(slot), "work after it counts, on the thread that began it");
+    listwork_clear(slot);
+    std::thread([&] {
+        quiet = std::make_unique<QuietWork>(slot);
+        dispatch();
+    }).join();
+    quiet.reset();
+    check(!listwork_did(slot), "nor when another thread began it");
+    dispatch();
+    check(listwork_did(slot), "work after it counts, on the thread that ended it");
+    {
+        const QuietWork outer(slot);
+        const QuietWork inner(slot);
+        dispatch();
+    }
+    check(listwork_did(slot), "work of before stays");
+    listwork_forget(slot);
 }
 
 int test_rtparts_failures() { return failures; }

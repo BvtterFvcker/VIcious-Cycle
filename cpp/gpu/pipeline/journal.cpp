@@ -8,7 +8,9 @@
 // pipeline found so twice (once can be a player ending the program just then),
 // or one a Prepare gave up waiting for, is made no more ahead of a draw: the
 // run gets past it, and the log names it. A draw that asks for it still has
-// it made.
+// it made. One the compiler came back from is off the list: only the times in a
+// row count, or every program ended by hand would leave more of them to be made
+// in play.
 //
 // compiling.bin: the notes. compile-ends.txt: "key times", a line each.
 #include "gpu/pipeline/shared.h"
@@ -38,6 +40,8 @@ struct Journal {
     std::mutex lock;
     std::map<std::string, uint32_t> ends;
     std::atomic<size_t> left_out{0};
+    // How many `ends` holds: with none, a making looks no further.
+    std::atomic<size_t> listed{0};
     std::optional<std::filesystem::path> dir;
 };
 
@@ -58,6 +62,7 @@ void write_ends(Journal& j) {
         left_out += times >= LEFT_OUT_FROM;
     }
     j.left_out.store(left_out, std::memory_order_release);
+    j.listed.store(j.ends.size(), std::memory_order_release);
     std::string error;
     const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t*>(text.data()), text.size());
     if (!write_file(*j.dir / ENDS_FILE, {bytes}, error))
@@ -122,8 +127,14 @@ Compiling::Compiling(const std::string& key) {
 Compiling::~Compiling() {
     if (at == 0) return;
     Journal& j = journal();
-    std::memset(j.notes + (at - 1) * KEY, 0, KEY);
+    char* const note = j.notes + (at - 1) * KEY;
+    // (Hunter who came home is not dead. Scratch his mark off the death stone.)
+    const std::string key = j.listed.load(std::memory_order_acquire) != 0 ? std::string(note, KEY) : std::string();
+    std::memset(note, 0, KEY);
     j.taken[at - 1].store(false, std::memory_order_release);
+    if (key.empty()) return;
+    std::lock_guard g(j.lock);
+    if (j.ends.erase(key) != 0) write_ends(j);
 }
 
 bool compile_left_out(const std::string& key) {

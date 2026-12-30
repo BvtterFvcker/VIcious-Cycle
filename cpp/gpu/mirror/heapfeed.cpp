@@ -58,7 +58,9 @@
 // announcement, before the list's flight landed or by which flip, and whether
 // it carried the bytes the list was sent beside, or never within FOLLOW_FLIPS
 // flips.
+#include "core/readerslock.h"
 #include "gpu/mirror/shadow.h"
+#include "gpu/mirror/stones.h"
 #include "gpu/share.h"
 
 #include <map>
@@ -419,19 +421,22 @@ struct Feed {
 #endif
 };
 
-std::shared_mutex feed_lock_;
+// (Many write-backs, one change a frame: each hunter has his own line.)
+core::ReadersLock feed_lock_;
 Feed feed_;
 
-// Each block of the heap, 2^BLOCK_SHIFT bytes, is written under its own lock,
+// Each block of the heap is written under its own lock,
 // so a later write of the same bytes holds later bytes while threads that
 // announce other blocks write at the same time.
-constexpr size_t BLOCK_SHIFT = 16, BLOCK_LOCKS = 64;
-struct alignas(64) BlockLock {
-    std::mutex lock;
-};
-BlockLock block_locks_[BLOCK_LOCKS];
+// (stones.h. VICIOUS_FEED_LOCKS=0: rocks alone, as it was.)
+Stones stones_;
+bool pebbles_on() {
+    static const bool on = !says_zero(env("VICIOUS_FEED_LOCKS"));
+    return on;
+}
+constexpr size_t PIECE_SHIFT = 16;
 // Fewer bytes than these of one call are written by the caller itself.
-constexpr size_t POST_LEAST = size_t(2) << BLOCK_SHIFT;
+constexpr size_t POST_LEAST = size_t(2) << PIECE_SHIFT;
 
 // The transient pool's title range [from, to) (heapfeed_transient_pool).
 std::atomic<uint64_t> transient_[2];
@@ -1063,7 +1068,7 @@ bool heapfeed_holds(uint64_t at, uint64_t len) {
 // buffer inside the heap's shares its copy.
 ShadowRef heapfeed_holding(uint64_t start, uint64_t len) {
     if (!heapfeed_holds(start, len)) return {};
-    std::lock_guard g(feed_lock_);
+    std::shared_lock g(feed_lock_);
     return feed_.heap ? feed_.heap->shadow : ShadowRef();
 }
 
@@ -1142,19 +1147,13 @@ void heapfeed_written(size_t address, size_t len, uint8_t event_value) {
     const size_t heap_start = feed.heap->start;
     const size_t from = std::max(address, heap_start), to = std::min(end, feed.heap->end);
     if (from >= to) return;
-    const bool beside = beside_.load(RELAXED) != nullptr;
+    const bool beside = beside_.load(RELAXED) != nullptr, pebbles = pebbles_on();
     uint64_t kept = 0, copies = 0;
     // Outside the card's own ranges, block by block.
     const auto write = [&](size_t a, size_t b) {
         kept += b - a;
         copies++;
-        for (size_t at = a; at < b;) {
-            const size_t block = (at - heap_start) >> BLOCK_SHIFT;
-            const size_t until = std::min(b, heap_start + ((block + 1) << BLOCK_SHIFT));
-            std::lock_guard one(block_locks_[block % BLOCK_LOCKS].lock);
-            take(at, feed.mapped + (at - heap_start), until - at);
-            at = until;
-        }
+        stones_.carve(a - heap_start, b - heap_start, pebbles, [&](size_t x, size_t y) { take(heap_start + x, feed.mapped + x, y - x); });
         if (beside) up_note(a - heap_start, b - heap_start);
     };
     size_t begin = from;
@@ -1201,7 +1200,7 @@ void heapfeed_written_many(std::span<const std::pair<size_t, size_t>> ranges, ui
         return;
     }
     // Pieces of a block each, none across two blocks of the address space.
-    constexpr size_t BLOCK = size_t(1) << BLOCK_SHIFT;
+    constexpr size_t BLOCK = size_t(1) << PIECE_SHIFT;
     std::vector<std::pair<size_t, size_t>> pieces;
     pieces.reserve(bytes / BLOCK + 2 * ranges.size());
     for (auto [at, len] : ranges) {
@@ -1239,14 +1238,20 @@ void heapfeed_settle() {
 
 // The layer itself wrote title memory [at, at + len) on the CPU (a value a
 // title list writes when it has run, what a card wrote put back, a title copy
-// carried out in memory): what of it lies in the fed heap goes up to the card
-// buffer as an announcement does, since title memory is the truth of every
-// byte the CPU writes there.
+// carried out in memory, a file's bytes): what of it lies in the fed heap goes
+// up to the card buffer as an announcement does, since title memory is the
+// truth of every byte the CPU writes there. While no range is known the first
+// fill may be past these bytes already: heapfeed_written then waits for it
+// (the feed's lock) and looks again.
 void heapfeed_layer_wrote(size_t at, size_t len) {
-    size_t start = size_t(range_[0].load(std::memory_order_acquire));
-    size_t end = size_t(range_[1].load(std::memory_order_acquire));
-    size_t reach = at > SIZE_MAX - len ? SIZE_MAX : at + len;
-    if (end != 0 && at < end && reach > start) heapfeed_written(at, len, uint8_t(Event::Layer));
+    if (len == 0) return;
+    const size_t start = size_t(range_[0].load(std::memory_order_acquire));
+    const size_t end = size_t(range_[1].load(std::memory_order_acquire));
+    const size_t reach = at > SIZE_MAX - len ? SIZE_MAX : at + len;
+    const bool meets = end != 0 ? at < end && reach > start
+                                : heapfeed_on() && (regions_in_graphics_heap(at, at + 1) ||
+                                                    regions_in_graphics_heap(reach - 1, reach));
+    if (meets) heapfeed_written(at, len, uint8_t(Event::Layer));
 }
 
 // The set of title address ranges [from, to) the card alone writes (the

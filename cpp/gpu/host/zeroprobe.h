@@ -1,5 +1,6 @@
 #pragma once
 
+struct ID3D12CommandQueue;
 struct ID3D12Device;
 
 namespace vicious::gpu::host {
@@ -8,6 +9,7 @@ namespace vicious::gpu::host {
 // as the console's do, and sets VICIOUS_ORDERED_ZEROS=0 for the run when they
 // do not (zeroprobe.cpp). As the host device
 // is made, before any shader is translated.
-void zero_probe(ID3D12Device* device);
+// Ask go down `queue`: first big fire, nobody else on it yet.
+void zero_probe(ID3D12Device* device, ID3D12CommandQueue* queue);
 
 }  // namespace vicious::gpu::host

@@ -163,7 +163,7 @@ KeyedOr key_of(uint64_t d) {
     Hasher places(3);
     k.word(uint64_t(h.flags));
     k.word(uint64_t(h.count));
-    for (uint64_t i = 0; i < uint64_t(std::min(h.count, MOST_GEOMETRIES)); i++) {
+    for (uint64_t i = 0; i < h.count; i++) {
         const uint64_t g = h.descs + i * 56;
         std::optional<std::array<uint64_t, 7>> raw = read<std::array<uint64_t, 7>>(g);
         if (!raw) return no(W_UNREADABLE);

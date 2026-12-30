@@ -171,7 +171,7 @@ Lower::Lower(const Parts& x_, const std::unordered_map<Value, Why>& bad_, const 
                 if (pred(i)) return true;
         return false;
     };
-    writes_uavs = any_inst([](const ir::Inst& i) {
+    const bool writes_uavs = any_inst([](const ir::Inst& i) {
         return (i.fields.form == VICIOUS_GFX10_F_IMAGE || i.fields.form == VICIOUS_GFX10_F_BUFFER) &&
                (ir::has(i.name, "store") || ir::has(i.name, "atomic"));
     });
@@ -220,6 +220,9 @@ Lower::Lower(const Parts& x_, const std::unordered_map<Value, Why>& bad_, const 
                 std::optional<std::vector<bool>> every_;
                 if (alike_found) every_ = alike_found->all;
                 else every_ = all_lane_blocks(x.st);
+                // (Each half a wave of its own: a branch on a half's own count parts the halves too.)
+                if (every_ && switches().local_waves && group > 32 && s.lds_dwords > 0 && !own_barriers)
+                    every_ = both_halves(p, x.st, std::move(*every_));
                 if (every_) {
                     std::vector<bool>& all = *every_;
                     auto within = [&](const std::vector<bool>& blocks) {
@@ -256,11 +259,24 @@ Lower::Lower(const Parts& x_, const std::unordered_map<Value, Why>& bad_, const 
                         if (split_lds) {
                             if (lds_meet) lds_left = lds_left_out(p, x.st, lds_meet->first, &lds_meet->second);
                             else lds_left = lds_left_out(p, x.st, all, nullptr);
+                            every_lane = once;
                         }
                         if (crosses) {
                             const uint32_t lds_at = s.lds_dwords;
-                            exchange_ = std::tuple{lds_at, group <= 32, all};
-                            if (!own_barriers) s.lds_dwords += 2 * div_ceil(group, 64);
+                            // (A block that ends a round of a loop the lanes leave on their own is no
+                            // place to meet: a half with fewer rounds would be gone while the other
+                            // still waits for it there.)
+                            exchange_ = std::tuple{lds_at, group <= 32, group <= 32 ? all : once};
+                            if (!own_barriers) {
+                                const uint32_t waves = div_ceil(group, 64);
+                                // (32 KB at most, with room for what else the layer keeps there.)
+                                const auto fits = [&](uint32_t places, uint32_t values) {
+                                    return lds_at + 2 * places * values * waves + 4 * waves + 64 <= 8192;
+                                };
+                                swap_values = fits(1, 2) ? 2 : 1;
+                                swap_places = fits(3, 2) ? 3 : 1;
+                                s.lds_dwords += 2 * swap_places * swap_values * waves;
+                            }
                             if (by_hash::current_lowering().batch && group > 32) {
                                 uint32_t most = 0;
                                 for (const auto& blk : p.blocks) {
@@ -286,7 +302,20 @@ Lower::Lower(const Parts& x_, const std::unordered_map<Value, Why>& bad_, const 
             gone_slot = s.lds_dwords;
             s.lds_dwords += div_ceil(group, 32);
         }
-        if (console_lanes || (one_wave && s.lds_dwords > 0)) s.wave_size = wave;
+        if (console_lanes || (one_wave && s.lds_dwords > 0)) {
+            s.wave_size = wave;
+        } else if (host_picks_wave_size()) {
+            // Card choose width itself. "First lane" then: first of another heap
+            // of lanes than the console's, wrong number for all. So its width.
+            if (any_inst([](const ir::Inst& i) { return i.name == "v_readfirstlane_b32"; })) {
+                if (!(x.native.wave64 && host_uses_wave32())) s.wave_size = wave;
+            } else if (amd_forms() && host_takes_wave32() && (cs->lds_bytes() == 0 || !x.native.wave64)) {
+                // Nothing here ask for lanes: 32 of them, else AMD take 64, no
+                // paired instructions, half the registers each.
+                s.wave_size = 32;
+            }
+        }
+        s.tell_group();
         // One host wave to a group: its lanes run in step on the console.
         if (wave == 32 && group > 1 && group <= 32 && cs->lds_bytes() > 0) {
             if (auto met = all_lane_blocks(x.st)) {
@@ -294,11 +323,16 @@ Lower::Lower(const Parts& x_, const std::unordered_map<Value, Why>& bad_, const 
                 for (size_t b = 0; b < met->size() && b < tests.size(); ++b)
                     if (tests[b]) (*met)[b] = false;
                 in_step = in_step_waits(p, x.st, *met);
+                every_lane = std::move(*met);
             }
         }
         // (a pair of lanes in one host thread has fences of its own)
         if (group > 1 && group <= wave && cs->lds_bytes() > 0 && !split_lds && !own_barriers && !switches().lane_pairs)
             lds_fence = lds_fences(p, x.st, in_step);
+        // Lanes that no longer run in step: where every lane comes as often as the others, the fences are waits.
+        if (by_hash::current_lowering().lanes_apart && !lds_fence.empty())
+            for (const auto& at : lds_fence)
+                if (at.first < every_lane.size() && every_lane[at.first]) in_step.reads.insert(at);
     }
     if (const auto* ms = std::get_if<native::MeshIo>(&x.native.io)) {
         std::unordered_set<size_t> blocks;
@@ -306,6 +340,7 @@ Lower::Lower(const Parts& x_, const std::unordered_map<Value, Why>& bad_, const 
         mesh_plan = meshexact::plan(p, blocks, GS_ALLOC_REQ);
         s.prims = x.prims;
         s.threads = std::array<uint32_t, 3>{ms->threads, 1, 1};
+        s.tell_group();
         s.lds_dwords = group_dwords(*ms);
         s.mesh = Mesh{ms->max_vertices, ms->max_primitives, ms->topology};
         const auto order = ir::reverse_postorder(p.blocks);

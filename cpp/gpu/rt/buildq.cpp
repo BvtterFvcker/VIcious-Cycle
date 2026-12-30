@@ -18,6 +18,7 @@
 
 #include "bridge/gputitlelist.h"
 #include "core/text.h"
+#include "gpu/cardfence.h"
 #include "gpu/common.h"
 #include "gpu/host/sidecar.h"
 #include "gpu/memory/shared.h"
@@ -111,6 +112,10 @@ struct Lifetime {
     uint64_t from = 0;
     uint64_t to = 0;
     uint64_t input_since = 0;
+    // (Moons: when hunt began, when last fed on. Dead: grass already closed over.)
+    uint64_t input_moon = 0;
+    uint64_t fed_moon = 0;
+    bool dead = false;
 };
 std::mutex LIFETIMES_LOCK;
 // (never destroyed: the process's end lets nothing go)
@@ -146,11 +151,15 @@ void meeting(uint64_t from, uint64_t to, F&& f) {
 }
 // How long a buffer is known as an input before builds that read it move.
 constexpr uint64_t KNOWN_MS = 500;
+// (Long sleep in one night is still one night: count moons too.)
+constexpr uint64_t KNOWN_MOONS = 15;
+// (Nobody fed on it so many moons: bones, throw out.)
+constexpr uint64_t BONES_MOONS = 600;
 
-// The structures given to the compute queue, by title address: when last.
+// (Hut given to far tribe, by place. Stone in basket: tribe scratch number on stone when tribe walk off.)
 std::mutex BUILDING_LOCK;
-std::map<uint64_t, uint64_t>& BUILDING = *new std::map<uint64_t, uint64_t>();
-constexpr uint64_t BUILDING_MS = 500;
+using Mark = std::shared_ptr<std::atomic<uint64_t>>;
+std::map<uint64_t, Mark>& BUILDING = *new std::map<uint64_t, Mark>();
 constexpr size_t BUILDING_MOST = 16384;
 
 // The layer's compute queue for structure builds, its fence (the value of
@@ -248,6 +257,8 @@ struct Pending {
     // Its stamps' place in the ring, if stamped.
     std::optional<uint32_t> stamp;
     Clock::time_point recorded;
+    // (The stone. Zero: tribe still sit here.)
+    Mark mark = std::make_shared<std::atomic<uint64_t>>(0);
 };
 
 namespace {
@@ -359,6 +370,7 @@ void launch(const Queue& q, const Pending& p, ID3D12Fence* fence, std::optional<
         host::fail(std::format("VICIOUS_RT_BUILD_QUEUE: the structure builds could not be sent ({})",
                                host::error_text(hr)));
     q.value += 1;
+    p.mark->store(q.value, std::memory_order_release);
     add(N_LAUNCHES, 1);
     add(N_LAUNCH_US, micros_since(p.recorded));
     std::lock_guard g(RUNNING_LOCK);
@@ -371,8 +383,11 @@ uint8_t mode() {
     static const uint8_t m = [] {
         const std::string text = trimmed(env("VICIOUS_RT_BUILD_QUEUE"));
         uint8_t mode = OFF;
-        const bool compute = text.empty() || text == "compute" || text == "1";
-        if (text == "0" || text == "off") {
+        // (Two fires, one meat: second fire ate hut plans still wet. One fire now, one after other, tribe's order.)
+        const bool compute = text == "compute" || text == "1";
+        if (text.empty() || text == "0" || text == "off") {
+            logf(Level::Info, TARGET,
+                 "host ray tracing: structures are built in the title's own lists, in its order, on the graphics queue");
             mode = OFF;
         } else if (text == "report") {
             mode = REPORT;
@@ -403,6 +418,7 @@ void guard(size_t at) { add(at, 1); }
 bool held(std::span<const uint64_t> vertices) {
     if (vertices.empty()) return false;
     const uint64_t now = GetTickCount64();
+    const uint64_t moon = std::atomic_ref<uint64_t>(vicious_gpu_frame_count).load(std::memory_order_relaxed);
     bool known = true;
     // The bytes of the buffer the last address lay in.
     uint64_t from = 0, to = 0;
@@ -421,8 +437,12 @@ bool held(std::span<const uint64_t> vertices) {
         // Buffers may take turns in the same memory: which of them is alive
         // is not known here, so each is one the builds read.
         meeting(from, to, [&](Lifetime& l) {
-            if (l.input_since == 0) l.input_since = now;
-            if (now - l.input_since < KNOWN_MS) known = false;
+            if (l.input_since == 0) {
+                l.input_since = now;
+                l.input_moon = moon;
+            }
+            l.fed_moon = moon;
+            if (now - l.input_since < KNOWN_MS || moon - l.input_moon < KNOWN_MOONS) known = false;
             return true;
         });
     }
@@ -430,13 +450,22 @@ bool held(std::span<const uint64_t> vertices) {
 }
 
 void title_barriers(size_t list, uint32_t count, const uint8_t* groups) {
-    if (mode() != COMPUTE || !groups || count > 256) return;
+    if (mode() != COMPUTE || !groups || count == 0) return;
+    // (Too many to count: say yes.)
+    if (count > 256) {
+        reader(list);
+        return;
+    }
     // (the title's groups are the PC's, barriers.cpp)
     const auto* all = reinterpret_cast<const D3D12_BARRIER_GROUP*>(groups);
     bool ends = false;
     for (uint32_t i = 0; i < count; i++) {
         const D3D12_BARRIER_GROUP& group = all[i];
-        if (group.Type != D3D12_BARRIER_TYPE_BUFFER || !group.pBufferBarriers || group.NumBarriers > 1024) continue;
+        if (group.Type != D3D12_BARRIER_TYPE_BUFFER || !group.pBufferBarriers) continue;
+        if (group.NumBarriers > 1024) {
+            ends = true;
+            continue;
+        }
         for (uint32_t k = 0; k < group.NumBarriers; k++) {
             const D3D12_BUFFER_BARRIER& b = group.pBufferBarriers[k];
             const bool born = b.AccessBefore == D3D12_BARRIER_ACCESS_NO_ACCESS;
@@ -450,36 +479,67 @@ void title_barriers(size_t list, uint32_t count, const uint8_t* groups) {
             std::lock_guard g(LIFETIMES_LOCK);
             auto at = LIFETIMES.find(object);
             if (at == LIFETIMES.end()) {
-                if (LIFETIMES.size() >= LIFETIMES_MOST) {
-                    LIFETIMES.clear();
+                // (Cave full. Old way: burn all, forget who still eats. New way: only bones and stones out.)
+                static size_t most = LIFETIMES_MOST;
+                if (LIFETIMES.size() >= most) {
+                    const uint64_t moon = std::atomic_ref<uint64_t>(vicious_gpu_frame_count).load(std::memory_order_relaxed);
+                    std::erase_if(LIFETIMES, [&](const auto& e) {
+                        return e.second.input_since == 0 || moon - e.second.fed_moon > BONES_MOONS;
+                    });
                     PLACES.clear();
+                    PLACES_OLD = true;
+                    most = std::max(LIFETIMES_MOST, 2 * LIFETIMES.size());
                 }
                 at = LIFETIMES.emplace(object, Lifetime{}).first;
             }
             Lifetime& l = at->second;
             if (l.from != from || l.to != from + bytes->second) {
-                l = Lifetime{from, from + bytes->second, 0};
+                // (Moved camp, never said bye.)
+                if (l.input_since != 0 && !l.dead) ends = true;
+                l = Lifetime{from, from + bytes->second};
                 PLACES_OLD = true;
             }
             if (ended && l.input_since != 0) ends = true;
+            l.dead = ended;
         }
     }
     if (ends) reader(list);
 }
 
-void building_at(uint64_t dest) {
-    const uint64_t now = GetTickCount64();
+namespace {
+
+// (Hut done? Look at far fire, not at sun.)
+bool built(const Queue& q, const Mark& mark) {
+    // (Count hands first, read stone after: other way round, tribe can walk off in between.)
+    const bool alone = mark.use_count() == 1;
+    const uint64_t value = mark->load(std::memory_order_acquire);
+    if (value != 0) return card_passed(q.fence.get(), value);
+    if (!alone) return false;
+    // (Tribe gone, never walked. Older tribe may still be out there with same hut: ask for all.)
+    std::lock_guard g(q.value_lock);
+    return card_passed(q.fence.get(), q.value);
+}
+
+}  // namespace
+
+void building_at(uint64_t dest, const host::PendingRef& launch) {
+    const std::unique_ptr<Queue>* made = QUEUE.get();
+    if (!made || !*made || !launch) return;
     std::lock_guard g(BUILDING_LOCK);
-    if (BUILDING.size() >= BUILDING_MOST)
-        std::erase_if(BUILDING, [&](const auto& e) { return now - e.second >= BUILDING_MS; });
-    BUILDING[dest] = now;
+    if (BUILDING.size() >= BUILDING_MOST) std::erase_if(BUILDING, [&](const auto& e) { return built(**made, e.second); });
+    BUILDING[dest] = pending_of(launch.get())->mark;
 }
 
 bool building(uint64_t dest) {
     if (mode() != COMPUTE) return mode() == REPORT;
+    const std::unique_ptr<Queue>* made = QUEUE.get();
+    if (!made || !*made) return false;
     std::lock_guard g(BUILDING_LOCK);
     const auto e = BUILDING.find(dest);
-    return e != BUILDING.end() && GetTickCount64() - e->second < BUILDING_MS;
+    if (e == BUILDING.end()) return false;
+    if (!built(**made, e->second)) return true;
+    BUILDING.erase(e);
+    return false;
 }
 
 bool on_graphics(size_t list) {
@@ -491,9 +551,15 @@ bool needs_wait(ID3D12CommandQueue* queue) {
     const std::unique_ptr<Queue>* made = QUEUE.get();
     if (!made || !*made) return false;
     const Queue& q = **made;
-    std::lock_guard g(q.value_lock);
-    const auto e = q.waited.find(queue);
-    return q.value > (e != q.waited.end() ? e->second : 0);
+    uint64_t value = 0;
+    {
+        std::lock_guard g(q.value_lock);
+        const auto e = q.waited.find(queue);
+        if (q.value <= (e != q.waited.end() ? e->second : 0)) return false;
+        value = q.value;
+    }
+    // (Hut already stands: nobody waits for its builder.)
+    return q.fence->GetCompletedValue() < value;
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -668,6 +734,28 @@ void sync_sent(ID3D12Fence* fence, uint64_t value, std::span<const vicious_gpu_b
     for (const vicious_gpu_buildq_boundary& b : boundaries) {
         for (size_t i = 0; i < b.launches_len; i++) launch(*q, *pending_of(b.launches[i]), fence, value);
         if (b.wait != 0) guard(TRACE_EARLY);
+    }
+}
+
+void standing_said(Level level) {
+    const std::unique_ptr<Queue>* made = QUEUE.get();
+    if (!made || !*made) return;
+    const Queue& q = **made;
+    uint64_t sent = 0;
+    {
+        std::lock_guard g(q.value_lock);
+        sent = q.value;
+    }
+    std::lock_guard g(RUNNING_LOCK);
+    logf(level, "vicious_gpu::host", "ray tracing's second queue: {} launches sent, {} of them not known to have run", sent,
+         RUNNING.size());
+    for (const Running& r : RUNNING) {
+        const std::string card = r.list->card_is();
+        logf(level, "vicious_gpu::host", "ray tracing's second queue, launch {}: {}", r.value,
+             card.empty() ? "no marks" : card);
+        if (card.starts_with("begun"))
+            for (const std::string& piece : r.list->card_items_said())
+                logf(level, "vicious_gpu::host", "ray tracing's second queue, launch {}: {}", r.value, piece);
     }
 }
 

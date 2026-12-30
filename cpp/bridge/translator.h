@@ -24,6 +24,7 @@ void vicious_translator_free(ViciousBytes bytes);
 
 /* ---- translations: 1 with `out` the encoded HostShader (rect_list_gs: the
  * DXIL container), 0 with `out` the error text ---- */
+int32_t vicious_translator_whole(const uint8_t* container, size_t len, ViciousBytes* out);
 int32_t vicious_translator_quad_mask_ps(const uint8_t* first, size_t len, ViciousBytes* out);
 int32_t vicious_translator_rect_list_gs(const uint8_t* vs, size_t vs_len, const uint8_t* ps, size_t ps_len,
                                         int32_t has_ps, ViciousBytes* out);
@@ -60,6 +61,7 @@ void vicious_translator_set_view_title_limit(uint32_t null_slot);
 uint32_t vicious_translator_view_title_limit(void);
 uint32_t vicious_translator_heap_view_slot(void);
 void vicious_translator_set_host_max_wave(uint32_t lanes);
+void vicious_translator_set_host_min_wave(uint32_t lanes);
 /* The host device (an ID3D12Device): its vendor, for nv_user_zero and amd_forms. */
 void vicious_translator_set_host_device(void* device);
 /* Its vendor (0x10DE NVIDIA, 0x1002 AMD), 0 before the device is known. */

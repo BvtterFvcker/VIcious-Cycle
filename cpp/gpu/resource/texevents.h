@@ -539,6 +539,10 @@ public:
     // that asks while another makes it waits for that one's). Null: the
     // host had no memory for it, and has none at any later ask.
     ID3D12Resource* texture(TexMaker by);
+    // The texture, made now only where the heaps there are have room for it
+    // and no other thread is at it. Null: not yet (`not_made_yet`), or the
+    // host had no memory for it.
+    ID3D12Resource* texture_if_room(TexMaker by);
     // The texture if it was made.
     ID3D12Resource* made() const;
     // Its bytes on the card, if it was made.
@@ -577,6 +581,9 @@ public:
     std::atomic<uint64_t> sent{0};
     // Copies into it queued and not drained yet.
     std::atomic<uint32_t> queued{0};
+    // Never filled, and its bytes found no upload memory or could not be laid
+    // out (`texevents_take`): its views read null until a drain sends them.
+    std::atomic<bool> unfed{false};
     // Its entry left the registry (released, or replaced by a later event
     // at its address): a slot held for it is decided again (`texevents_due`).
     // A mip handle's texture may be the entry of several handles at once,
@@ -593,6 +600,8 @@ public:
     std::atomic<uint32_t> present{TEXEVENTS_NEVER_READ};
 
 private:
+    // Makes it, under `making_`; `room_only`: as `texture_if_room`.
+    void make_now(TexMaker by, bool room_only);
     TexHosted() = default;
     ~TexHosted();
     TexHosted(const TexHosted&) = delete;
@@ -603,7 +612,7 @@ private:
     std::atomic<bool> ready_{false};
     // The texture and its bytes on the card, once made; state 2: the host
     // had no memory for it.
-    std::once_flag made_once_;
+    SRWLOCK making_ = SRWLOCK_INIT;
     std::atomic<uint8_t> made_state_{0};
     Com<ID3D12Resource> made_texture_;
     uint64_t made_bytes_ = 0;
@@ -665,18 +674,22 @@ struct TexUpload {
     TexHostedRef hosted;
     Com<ID3D12Resource> buffer;
     std::vector<vicious_gpu_texevents_copy> copies;
+    // The start of its entry if its views read null until now (`unfed`): the
+    // slots that show it are made again behind this upload. 0: they do not.
+    uint64_t unfed_at = 0;
 };
 
 // What a submission puts ahead of its lists (`texevents_take`): slots
 // showing a texture whose memory the title released, made null, if they
 // still show it, once the lists sent by then have finished
 // (`texevents_linger`); the uploads; the slots the events wrote; slots made
-// again whatever their record (`filled_read`).
+// again (`filled_read`), and those made again whatever they show (`unfed`).
 struct TexDrained {
     std::vector<std::pair<uint64_t, TexHostedRef>> unbind;
     std::vector<TexUpload> uploads;
     std::vector<uint64_t> mirrors;
     std::vector<uint64_t> remakes;
+    std::vector<uint64_t> again;
 };
 
 // ---------------------------------------------------------------- the registry (texevents.cpp)
@@ -907,7 +920,8 @@ void texevents_slot_freed(uint64_t handle);
 void texevents_slot_returning(uint64_t handle);
 bool texevents_freed_held(uint64_t handle, const vicious_gpu_view_words* view, bool for_draw);
 void texevents_handle_released(uint64_t handle);
-void texevents_handle_shows(uint64_t handle, const uint32_t* key, uint32_t first, const TexShape* shape,
+// Whether the handle shows an older texture until the drain sent `hosted`.
+bool texevents_handle_shows(uint64_t handle, const uint32_t* key, uint32_t first, const TexShape* shape,
                             TexHostedRef hosted);
 bool texevents_handle_sent(uint64_t handle, TexHosted* hosted);
 std::vector<uint64_t> texevents_slots_showing(uint64_t address);
@@ -925,7 +939,11 @@ void texevents_object_released(const Object* resource);
 void texevents_object_mapped(const Object* resource);
 void texevents_object_unmapped(const Object* resource);
 void texevents_object_made(const Object* resource, HostTexture* host);
+// A host copy or resolve wrote texture `resource` for the first time.
+void texevents_object_copied(const Object* resource);
 bool texevents_object_told(const Object* resource);
+// Whether that event showed every level: such a copy is filled whole.
+bool texevents_object_whole(const Object* resource);
 void texevents_video_written(size_t player, uint32_t set,
                              std::span<const vicious_gpu_texevents_plane> planes);
 void texevents_video_skipped(uint32_t why);

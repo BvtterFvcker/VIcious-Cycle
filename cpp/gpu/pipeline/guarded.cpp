@@ -13,7 +13,11 @@
 #include "gpu/pipeline/faults.h"
 #include "gpu/pipeline/shared.h"
 
+#include <psapi.h>
+
 #include <atomic>
+#include <bit>
+#include <chrono>
 #include <cwchar>
 
 #include "bridge/translator.h"
@@ -74,16 +78,79 @@ HRESULT made_once(const std::string& name, HRESULT (*make)(void*), void* with) {
 
 }  // namespace
 
-// Where the host has no memory for a pipeline it is asked again, for half a
-// minute: its draws wait for it meanwhile.
+bool no_memory(HRESULT hr) {
+    return hr == E_OUTOFMEMORY || hr == HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY) ||
+           hr == HRESULT_FROM_WIN32(ERROR_COMMITMENT_LIMIT);
+}
+
+bool ask_again(uint32_t tries, const std::string& name) {
+    constexpr uint32_t PREPARE_TRIES = 300;
+    if (prepare_only() && tries >= PREPARE_TRIES) return false;
+    ID3D12Device* const device = resource::host_device();
+    if (device && FAILED(device->GetDeviceRemovedReason())) return false;
+    if (std::has_single_bit(tries + 1))
+        logf(Level::Warn, TARGET, "host pipeline: no memory for it, asked again until there is tries={} shaders={}",
+             tries + 1, name);
+    Sleep(tries < 10 ? 10 : 100);
+    return true;
+}
+
+// Where the host has no memory for a pipeline it is asked again: its draws
+// wait for it meanwhile.
+#ifdef VICIOUS_DIAGNOSTICS
+namespace {
+
+// A pipeline that took over 100 ms while the game plays, with what its thread
+// worked in that time and the pages the process fetched: little work and many
+// pages is a slow disk or no memory, much work the driver's compiler.
+class SlowLine {
+public:
+    explicit SlowLine(const std::string& name) : name_(name) {
+        if (!(in_play_ = pipeline_in_play())) return;
+        worked_ = worked();
+        pages_ = pages();
+        from_ = std::chrono::steady_clock::now();
+    }
+    ~SlowLine() {
+        if (!in_play_) return;
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from_).count();
+        if (ms < 100.0) return;
+        logf(Level::Warn, TARGET, "host pipeline: slow, {:.0f} ms: its thread worked {:.0f} ms of them, the process fetched {} pages; {}", ms,
+             double(worked() - worked_) / 1e4, pages() - pages_, name_);
+    }
+    SlowLine(const SlowLine&) = delete;
+    SlowLine& operator=(const SlowLine&) = delete;
+
+private:
+    // In 100 ns.
+    static uint64_t worked() {
+        FILETIME made, ended, kernel, user;
+        if (!GetThreadTimes(GetCurrentThread(), &made, &ended, &kernel, &user)) return 0;
+        const auto whole = [](FILETIME t) { return uint64_t(t.dwHighDateTime) << 32 | t.dwLowDateTime; };
+        return whole(kernel) + whole(user);
+    }
+    static uint32_t pages() {
+        PROCESS_MEMORY_COUNTERS c{sizeof c};
+        return K32GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof c) ? c.PageFaultCount : 0;
+    }
+
+    const std::string& name_;
+    bool in_play_ = false;
+    uint64_t worked_ = 0;
+    uint32_t pages_ = 0;
+    std::chrono::steady_clock::time_point from_{};
+};
+
+}  // namespace
+#endif
+
 HRESULT compiler_guarded(const std::string& name, HRESULT (*make)(void*), void* with) {
-    constexpr uint32_t TRIES = 300, PAUSE_MS = 100;
+#ifdef VICIOUS_DIAGNOSTICS
+    const SlowLine slow(name);
+#endif
     for (uint32_t tries = 0;; tries++) {
         const HRESULT hr = made_once(name, make, with);
-        if (hr != E_OUTOFMEMORY || tries == TRIES) return hr;
-        if (tries == 0)
-            logf(Level::Warn, TARGET, "host pipeline: no memory for it, asked again until there is shaders={}", name);
-        Sleep(PAUSE_MS);
+        if (!no_memory(hr) || !ask_again(tries, name)) return hr;
     }
 }
 

@@ -70,44 +70,6 @@ std::vector<File::Entry> File::entries() const {
     return out;
 }
 
-void File::set(std::string_view key, std::string_view value, int32_t page) {
-    std::string line = std::string(key) + " = " + std::string(value);
-    for (size_t i = lines_.size(); i-- > 0;) {
-        const auto e = entry(lines_[i]);
-        if (e && e->first == key) {
-            lines_[i] = std::move(line);
-            return;
-        }
-    }
-    const std::string header = "[" + std::string(section(page)) + "]";
-    size_t start = lines_.size();
-    for (size_t i = 0; i < lines_.size(); ++i)
-        if (trim(lines_[i]) == header) {
-            start = i;
-            break;
-        }
-    if (start == lines_.size()) {
-        lines_.emplace_back();
-        lines_.push_back(header);
-        lines_.push_back(std::move(line));
-        return;
-    }
-    // After the section's last entry, or its header.
-    size_t end = lines_.size();
-    for (size_t i = start + 1; i < lines_.size(); ++i)
-        if (!trim(lines_[i]).empty() && trim(lines_[i])[0] == '[') {
-            end = i;
-            break;
-        }
-    size_t after = start;
-    for (size_t i = end; i-- > start + 1;)
-        if (entry(lines_[i])) {
-            after = i;
-            break;
-        }
-    lines_.insert(lines_.begin() + ptrdiff_t(after + 1), std::move(line));
-}
-
 void File::drop(std::string_view key) {
     for (size_t i = lines_.size(); i-- > 0;) {
         const auto e = entry(lines_[i]);
@@ -161,7 +123,7 @@ std::string default_text() {
         "; console build has no menu for, and the layer's own options.\n"
         ";\n"
         "; `default` leaves the title's own value (the layer's, for one of the layer's options): with every key at\n"
-        "; default this file changes nothing. The launcher's settings tabs and the menu over the game (F3)\n"
+        "; default this file changes nothing. The launcher's settings tabs\n"
         "; show the same options and write each change here, keeping these comments. An environment variable\n"
         "; that sets the same thing (each option's comment names it) wins over this file. Unknown keys and\n"
         "; values not listed are reported in the log and ignored.\n";

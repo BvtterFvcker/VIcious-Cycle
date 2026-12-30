@@ -14,6 +14,7 @@
 #include "bridge/gpumem.h"
 #include "bridge/gpumips.h"
 #include "bridge/gpuqueue.h"
+#include "gpu/mips/turn.h"
 #include "gpu/mirror/shadow.h"
 
 namespace {
@@ -77,6 +78,7 @@ int32_t vicious_gpu_host_late(void) {
     return 0;
 }
 void vicious_gpu_host_settle_for_fence(void) {}
+uint64_t vicious_gpu_host_textures_leaving(void) { return 0; }
 // The queues' release by a fence (2) is what a signal must cause.
 void vicious_gpu_queue_release_held(uint32_t by) {
     if (by == 2) released_held++;
@@ -165,6 +167,7 @@ uint64_t vicious_gpu_regions_told(void) {
 void vicious_gpu_drivercache_start(void) {}
 void vicious_gpu_indirect_programs(void) {}
 void vicious_gpu_draw_mirror_programs(void) {}
+void vicious_gpu_draw_shadow_programs(void) {}
 void vicious_gpu_note_warning(const char*, const char*) {}
 void vicious_gpu_mips_ahead_run(void*) {}
 void vicious_gpu_mips_ahead_drop(void*) {}
@@ -214,6 +217,9 @@ void test_sampler() {
     check(d.anisotropy == 16, "anisotropy clamped to 16");
     check(d.max_lod == 0.5f, "no mip filter: mip 0 only");
     w[5] = 2;
+    vicious_gpu_sampler_console(w, &d);
+    check(d.filter == (0x80 | 0x55), "a comparison wins over the maximum filter mode");
+    w[16] = 1;
     vicious_gpu_sampler_console(w, &d);
     check(d.filter == (3 << 7 | 0x55), "maximum filter mode");
 }
@@ -449,6 +455,8 @@ void test_drivercache();
 void test_big_first();
 void test_likely();
 void test_faults();
+void test_depth_offset();
+void test_driver_cache_gone();
 int test_gpu_pipeline_failures();
 void test_views_bufobj();
 void test_views_nullviews();
@@ -466,7 +474,10 @@ void test_descriptor_layouts();
 int test_descriptors_failures();
 void test_commands_layouts();
 void test_commands_numbers();
+void test_commands_pool_pack();
+void test_commands_pool_used();
 void test_commands_barrier();
+void test_commands_woken();
 int test_commands_failures();
 void test_rt_build_flags();
 int test_rt_build_flags_failures();
@@ -478,14 +489,93 @@ void test_spares_unneeded();
 void test_spares_states();
 int test_spares_failures();
 void test_rtparts_aligned_and_filtered();
+void test_listwork_across_threads();
 int test_rtparts_failures();
 void test_mfgparts_clamp_pattern();
 void test_mfgparts_menu_key();
 int test_mfgparts_failures();
 void test_dlssparts_crop_grid_padding();
+void test_dlssparts_room();
 int test_dlssparts_failures();
 void test_staging_arenas();
 int test_staging_failures();
+
+// Which queued texture copies wait for a later drain (cpp\gpu\mips\turn.h),
+// on made-up queues: each texture's ops keep their order whatever waits, what
+// must go goes, and nothing waits for ever.
+static void test_mips_turns() {
+    using vicious::gpu::mips::Turn;
+    using vicious::gpu::mips::Turns;
+    uint32_t seed = 12345;
+    const auto roll = [&](uint32_t n) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % n;
+    };
+    struct Queued {
+        Turn op;
+        size_t number;
+        int waited;
+    };
+    bool order = true, now_goes = true, memory = true, ends = true, some_wait = false;
+    for (int run = 0; run < 400; run++) {
+        // 24 textures; each op writes one from an older one, as changes do.
+        static const char textures[24] = {};
+        bool made[24];
+        for (bool& m : made) m = roll(3) != 0;
+        std::vector<Queued> queue;
+        std::vector<size_t> went;
+        std::vector<Turn> all;
+        for (int drain = 0; drain < 40; drain++) {
+            for (uint32_t n = drain < 20 ? roll(12) : 0; n > 0; n--) {
+                const uint32_t into = roll(24), kind = roll(4);
+                Turn op;
+                op.into = textures + into;
+                op.shows = kind == 3;
+                op.older = op.shows && roll(4) != 0;
+                op.copies = op.shows ? 0 : 1 + roll(6);
+                if (kind == 2) op.from = textures + roll(24);
+                queue.push_back({op, all.size(), 0});
+                all.push_back(op);
+            }
+            std::vector<Turn> ops;
+            for (Queued& q : queue) {
+                q.op.late = q.waited >= 8;
+                ops.push_back(q.op);
+            }
+            Turns turns(ops);
+            for (int i = 0; i < 24; i++)
+                if (turns.now(textures + i) || roll(6) == 0) made[i] = true;
+            const auto there = [&](const void* t) { return made[static_cast<const char*>(t) - textures]; };
+            const std::vector<bool> waits = turns.waiting(ops, 10, there);
+            std::vector<Queued> later;
+            for (size_t i = 0; i < queue.size(); i++) {
+                const Turn& op = queue[i].op;
+                if (waits[i]) {
+                    some_wait = true;
+                    now_goes &= !op.late && !(op.shows && !op.older);
+                    queue[i].waited++;
+                    later.push_back(queue[i]);
+                } else {
+                    memory &= there(op.into) && (!op.from || there(op.from));
+                    went.push_back(queue[i].number);
+                }
+            }
+            queue = std::move(later);
+        }
+        ends &= queue.empty() && went.size() == all.size();
+        // An op after one that writes a texture it reads or writes went after it.
+        std::vector<size_t> place(all.size());
+        for (size_t i = 0; i < went.size(); i++) place[went[i]] = i;
+        for (size_t a = 0; a < all.size(); a++)
+            for (size_t b = a + 1; b < all.size(); b++)
+                if ((all[a].into == all[b].into || all[a].into == all[b].from) && place[a] > place[b]) order = false;
+    }
+    check(order, "texture copies left for later: each texture's ops in their order");
+    check(now_goes, "texture copies left for later: none of those that must go");
+    check(memory, "texture copies left for later: none goes whose texture has no memory");
+    check(ends, "texture copies left for later: every one goes in the end");
+    check(some_wait, "texture copies left for later: some waited");
+}
 
 int main() {
     test_console();
@@ -501,8 +591,11 @@ int main() {
     test_frame(device);
     test_drivercache();
     test_big_first();
+    test_mips_turns();
     test_likely();
     test_faults();
+    test_depth_offset();
+    test_driver_cache_gone();
     test_views_bufobj();
     test_views_nullviews();
     test_views_halves();
@@ -516,7 +609,10 @@ int main() {
     test_descriptor_layouts();
     test_commands_layouts();
     test_commands_numbers();
+    test_commands_pool_pack();
+    test_commands_pool_used();
     test_commands_barrier();
+    test_commands_woken();
     test_rt_build_flags();
     test_stall_numbers();
     test_stall_dates();
@@ -524,9 +620,11 @@ int main() {
     test_spares_unneeded();
     test_spares_states();
     test_rtparts_aligned_and_filtered();
+    test_listwork_across_threads();
     test_mfgparts_clamp_pattern();
     test_mfgparts_menu_key();
     test_dlssparts_crop_grid_padding();
+    test_dlssparts_room();
     test_staging_arenas();
     const int all = failures + test_gpu_pipeline_failures() + test_views_failures() + test_texevents_failures() +
                     test_descriptors_failures() +

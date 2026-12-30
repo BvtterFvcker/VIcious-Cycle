@@ -37,9 +37,6 @@ constexpr auto RELAXED = std::memory_order_relaxed;
 // Frames begun so far.
 inline uint64_t frame_now() { return std::atomic_ref<uint64_t>(vicious_gpu_frame_count).load(RELAXED); }
 
-// A text as the lines quote one (quoted, with its escapes).
-std::string debug_str(std::string_view text);
-
 // ---- handles ----
 
 // Bits of a handle's index, and of its generation above it; the bits a
@@ -480,6 +477,23 @@ decltype(auto) with_mips(F&& f, bool behind = false) {
     return f(mips_table());
 }
 
+// (Door shut: knock few times, go away, false. For work that keeps till next pass.)
+std::unique_lock<std::mutex> lock_mips_if_free();
+
+template <typename F>
+bool with_mips_if_free(F&& f) {
+    AfterLock after;
+    struct Scope {
+        AfterLock* before;
+        explicit Scope(AfterLock* now) : before(std::exchange(t_after_lock, now)) {}
+        ~Scope() { t_after_lock = before; }
+    } scope(&after);
+    const auto g = lock_mips_if_free();
+    if (!g.owns_lock()) return false;
+    f(mips_table());
+    return true;
+}
+
 // What the title's threads ask of a handle over and over (whether reads of it
 // are still to land, whether it is a loaded texture's), told without the
 // table's lock: a word a handle, written under the lock. A read that landed
@@ -534,6 +548,12 @@ struct QueuedOp {
     std::vector<std::pair<uint32_t, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> copies;
     std::vector<std::pair<uint32_t, uint32_t>> subresources;
     uint64_t handle = 0;
+    // An exchange: the handle shows an older texture until it is sent.
+    bool older = false;
+    // Since when it waits for a later drain (GetTickCount64; 0: it does not),
+    // and whether the worker has its texture to make.
+    uint64_t waits_since = 0;
+    bool asked = false;
 };
 
 // The ops queue's lock (taken under the table's, never the reverse) and the
@@ -681,7 +701,7 @@ void set_levels(uint64_t handle, uint32_t first);
 bool wants_reads(uint64_t handle);
 void not_read(uint64_t len);
 uint8_t* read_into(uint64_t handle, uint64_t offset, uint64_t len);
-void issued(uint64_t handle);
+void issued(std::span<const uint64_t> handles);
 bool reads_pending(uint64_t handle);
 void release(uint64_t handle);
 std::optional<CpuImage> cpu_image(uint64_t handle);
@@ -708,5 +728,6 @@ void given_up(uint64_t discarded, uint64_t reset, uint64_t refused);
 uint64_t given_up_bytes();
 uint64_t kept_bytes();
 std::optional<uint64_t> kept_bytes_now();
+void make_room();
 
 }  // namespace vicious::gpu::mips

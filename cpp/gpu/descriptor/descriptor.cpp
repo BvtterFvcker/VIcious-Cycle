@@ -14,6 +14,7 @@
 #include "bridge/gpumips.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gpumem.h"
+#include "core/looks.h"
 #include "gpu/descriptor/descriptor.h"
 #include "gpu/descriptor/host.h"
 #include "gpu/descriptor/stage.h"
@@ -472,6 +473,46 @@ void write_words(uint64_t handle, uint32_t i, uint32_t generation, const std::ar
     }
 }
 
+// Counted: a slot that shows a texture is written with a view of nothing, and
+// within BLINK_MS with a view of the same texture again. A draw that reads the
+// slot in between shows nothing there, on the console too; how often it
+// happens and for how long tells whether it can be what blinks. The slots
+// last written with nothing over a texture, by their place (0: none).
+constexpr uint64_t BLINK_MS = 150;
+struct Emptied {
+    std::atomic<uint64_t> handle{0}, shown{0}, ms{0};
+};
+Emptied g_emptied[1024];
+
+// What texture `view` shows: the object, or the placed memory; 0 for none.
+uint64_t texture_of(const View& view) {
+    if (view.kind == ViewKind::Placed) return view.is_buffer() ? 0 : view.placed_address();
+    return view.kind == ViewKind::Shader && !view.is_buffer() ? view.a : 0;
+}
+
+void slot_written(uint64_t handle, const View& view) {
+    if (view.kind != ViewKind::Shader && view.kind != ViewKind::Placed) return;
+    Emptied& e = g_emptied[(handle >> 5) % std::size(g_emptied)];
+    if (view.kind == ViewKind::Shader && view.a == 0) {
+        const auto shown = descriptor_view(handle);
+        const uint64_t texture = shown ? texture_of(*shown) : 0;
+        if (texture == 0) return;
+        e.handle.store(0, std::memory_order_relaxed);
+        e.shown.store(texture, std::memory_order_relaxed);
+        e.ms.store(GetTickCount64(), std::memory_order_relaxed);
+        e.handle.store(handle, std::memory_order_relaxed);
+        return;
+    }
+    if (e.handle.load(std::memory_order_relaxed) != handle) return;
+    const uint64_t shown = e.shown.load(std::memory_order_relaxed);
+    const uint64_t ms = GetTickCount64() - e.ms.load(std::memory_order_relaxed);
+    e.handle.store(0, std::memory_order_relaxed);
+    if (ms > BLINK_MS || texture_of(view) != shown) return;
+    static core::Look BLINKS;
+    BLINKS.seen(TARGET, "a view of nothing stood between two views of one texture",
+                [&] { return std::format(" (for {} ms)", ms); });
+}
+
 // Writes `view`'s record at `handle` without making the host slot. False
 // for no slot.
 bool write_record(uint64_t handle, const View& view) {
@@ -480,6 +521,7 @@ bool write_record(uint64_t handle, const View& view) {
     // record carry nothing.
     bool sampler = view.kind == ViewKind::Sampler || view.kind == ViewKind::ConsoleSampler;
     std::array<uint32_t, 5> zero{};
+    slot_written(handle, view);
     auto [i, generation] = words_for(view);
     write_words(handle, i, generation, sampler ? nullptr : &zero);
     return true;
@@ -839,7 +881,7 @@ void descriptor_view_slot_returning(uint64_t handle) {
     if (!slot) return;
     HostHeap* host = slot->first->made_host();
     if (host && host->keeps(slot->second)) descriptor_mirror_now(handle);
-    // (VICIOUS_SLOT_HOLD_BUFFERS: a buffer view slot held since its free is
+    // (A buffer view slot held since its free is
     // made from its record at the next pass.)
     if (host) host->buffer_slot_returning(slot->second);
 }
@@ -1194,6 +1236,8 @@ void descriptor_wait_for(size_t resource, uint64_t handle) {
 // textures made since the last call. Called before a submission runs, by
 // the thread that submits: a slot is read when a list runs.
 void descriptor_make_waiting() {
+    // The textures the card had no room for, those whose rest is over.
+    resource::resource_ask_refused();
     // The copies a drain left to this submission (`descriptor_stated_late`),
     // first: each making notes its texture made, for the slots below.
     std::vector<size_t> stated;
@@ -1476,13 +1520,19 @@ void descriptor_copy_simple(const void*, uint32_t count, uint64_t dst, uint64_t 
     uint64_t step = increment(kind).value_or(0);
     uint64_t len = uint64_t(count) * step;
     if (dst == 0 || src == 0) return;
-    // Slot by slot, each write counted in its stripe (`Writing`); from the
-    // last slot back where the destination overlaps the source past its
-    // start, as a copy of the whole range would.
+    // Slot by slot, the writes of a group counted as one in its stripe
+    // (`Writing`); from the last slot back where the destination overlaps the
+    // source past its start, as a copy of the whole range would.
     bool back = dst > src && dst < src + len;
+    std::optional<Writing> writing;
+    uint64_t group = UINT64_MAX;
     for (uint64_t k = 0; k < count; ++k) {
         uint64_t at = (back ? uint64_t(count) - 1 - k : k) * step;
-        Writing writing(dst + at);
+        if (const uint64_t g = stripe_group(dst + at); g != group) {
+            writing.reset();
+            writing.emplace(dst + at);
+            group = g;
+        }
         // Both ranges are descriptor slots the title owns (a view's in one
         // store).
         auto* to = reinterpret_cast<uint8_t*>(uintptr_t(dst + at));
@@ -1493,6 +1543,7 @@ void descriptor_copy_simple(const void*, uint32_t count, uint64_t dst, uint64_t 
         else
             std::memmove(to, from, size_t(step));
     }
+    writing.reset();
     // Most copies go to the title's own tables, no heap shaders see: asked
     // once for them all.
     const std::vector<ShaderHeap>* heaps = g_shader_heaps_read.load(std::memory_order_acquire);

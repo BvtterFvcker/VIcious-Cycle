@@ -2,6 +2,8 @@
 // (draw.h).
 #include "gpu/draw/draw.h"
 
+#include "core/looks.h"
+
 #include <algorithm>
 #include <cstring>
 #include <format>
@@ -16,6 +18,7 @@
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/resource.h"
 #include "gpu/diag/flicker.h"
+#include "gpu/diag/indirectdrops.h"
 
 namespace vicious::gpu::draw {
 
@@ -79,8 +82,7 @@ std::array<uint32_t, 3> groups_of(const HostPipeline& p, std::array<uint32_t, 3>
     return out;
 }
 
-// What a dispatch asks of a compute pipeline's program, kept with the
-// pipeline (HostPipeline::facts).
+// What a dispatch asks of a compute pipeline's program, kept with the pipeline (HostPipeline::facts).
 struct Facts {
     static constexpr uint32_t KNOWN = 1u << 31, BASE = 1u << 30;
     uint32_t bits;
@@ -197,8 +199,8 @@ void note_based(std::optional<int32_t> exempt, const HostPipeline* split) {
 // translator's part is the code rule of the same program, by_hash_tables.cpp.)
 
 // How far back the water resolve's dispatch record lies (64 bytes or 0) for
-// pipeline `p` with roots `rs`.
-uint64_t water_resolve_back(const HostPipeline& p, const std::vector<Root>& rs) {
+// pipeline `p` of `state`.
+uint64_t water_resolve_back(const HostPipeline& p, const State& state) {
     constexpr std::string_view RESOLVE = "9a33a94e28209a2f";
     if (p.stages.empty() || !p.stages.front().shader) return 0;
     const std::string& hash = p.stages.front().shader->hash;
@@ -211,8 +213,7 @@ uint64_t water_resolve_back(const HostPipeline& p, const std::vector<Root>& rs) 
     const auto width = [&](uint32_t offset) -> std::optional<uint64_t> {
         for (const auto& u : t.used) {
             if (u.root != pipeline::ROOT_TABLE || u.slot != 1 || u.table_offset_dwords != offset) continue;
-            if (u.slot >= rs.size() || rs[u.slot].kind != Root::Kind::Table) return std::nullopt;
-            const auto view = descriptor::descriptor_view(rs[u.slot].a + uint64_t(offset) * 4);
+            const auto view = state.table_view(true, u.slot, offset);
             if (!view || (view->kind != descriptor::ViewKind::Shader && view->kind != descriptor::ViewKind::Unordered))
                 return std::nullopt;
             const void* r = reinterpret_cast<const void*>(uintptr_t(view->a));
@@ -305,7 +306,10 @@ void State::dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, b
         VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET, "dispatch: dropped, with a graphics pipeline"));
         return;
     }
-    if (!bind(list, *p, true)) {
+    // (The pass over the sun's shadow mask takes the list's compute state: the
+    // program that reads the mask is bound again behind it, softshadow.cpp.)
+    if (!bind(list, *p, true) ||
+        (mirror_role == pipeline::SHADOW_READ && soften_shadows(list) && !bind(list, *p, true))) {
         count_dropped();
         return;
     }
@@ -346,6 +350,11 @@ void State::dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, b
     }
     // Hydrogen phase 8.7i: the room's light for the mirror (mirrorlight.cpp).
     if (mirror_role == pipeline::MIRROR_RADIANCE) radiance_after_dispatch(list, *p);
+    if (mirror_role == pipeline::RAYS_JOINED) ray_guides(list);
+    if (mirror_role == pipeline::WATER_LIT || mirror_role == pipeline::GLASS_LIT) ray_guides_before(list, mirror_role == pipeline::WATER_LIT);
+    if (mirror_role == pipeline::FOG_MADE || mirror_role == pipeline::FOG_TILES_MADE)
+        even_fog(list, mirror_role == pipeline::FOG_TILES_MADE);
+    if (mirror_role == pipeline::WATER_LIT) calm_water(list);
     // The wait after its program, if it has one.
     if (!p->stages.empty() && p->stages.front().shader)
         commands::barriers_after_dispatch(list, p->stages.front().shader->hash);
@@ -356,7 +365,7 @@ void State::dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, b
     count_dispatched();
 }
 
-void State::dispatch_mesh(const HostList& list, uint32_t x) {
+void State::dispatch_mesh(const HostList& list, uint32_t x, uint32_t y, uint32_t z) {
     if (masked_out()) return;
 #ifdef VICIOUS_DIAGNOSTICS
     trace("mesh", x, 0);
@@ -368,20 +377,20 @@ void State::dispatch_mesh(const HostList& list, uint32_t x) {
         ID3D12GraphicsCommandList6* l6 = kept;
         if (l6 || (SUCCEEDED(list.list->QueryInterface(IID_PPV_ARGS(&l6))) && l6)) {
 #ifdef VICIOUS_DIAGNOSTICS
-            list.note_op([&] { return op_text(std::format("mesh {}", x), false); });
+            list.note_op([&] { return op_text(std::format("mesh {} {} {}", x, y, z), false); });
             draw_bytes(list, std::nullopt);
             auto cells = cells_before(list);
-            void* recorded = record_before(list, false, [&] { return std::format("mesh {}", x); });
+            void* recorded = record_before(list, false, [&] { return std::format("mesh {} {} {}", x, y, z); });
 #else
             list_note_program(list, [&] { return program_text("mesh"); });
 #endif
 #ifdef VICIOUS_DIAGNOSTICS
             const auto pick = pick_begin(list);
 #endif
-            l6->DispatchMesh(x, 1, 1);
+            l6->DispatchMesh(x, y, z);
             if (!kept) l6->Release();
 #ifdef VICIOUS_DIAGNOSTICS
-            pick_end(list, pick, std::format("mesh {}", x));
+            pick_end(list, pick, std::format("mesh {} {} {}", x, y, z));
             passrec_after(list, recorded);
             cells_after(list, std::move(cells));
             note_views(list, false, std::nullopt);
@@ -457,6 +466,14 @@ void State::draw(const HostList& list, uint32_t vertices, uint32_t instances, ui
         if (rects) {
             count = vertices / 3 * 6;
             from = 0;
+            // (Such a pipeline would make its corners from the vertex number
+            // alone, and six numbers from 0 are not its rectangle.)
+            const HostPipeline* p = pipeline::pipeline_host_pipeline(obj(pipeline));
+            if (p && std::none_of(p->inputs.begin(), p->inputs.end(), [](const auto& e) { return !e.per_instance; })) {
+                static core::Look BARE;
+                BARE.seen(TARGET, "a rectangle whose pipeline reads nothing for each point",
+                          [&] { return std::format(" vertices={} first={}", vertices, first); });
+            }
         } else if (six) {
             count = vertices / 3 * 6;
             from = first / 3 * 6;
@@ -665,13 +682,20 @@ void State::draw_indexed(const HostList& list, uint32_t indices, uint32_t instan
 // if it cannot run on the host.
 bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t stride, uint32_t max, uint64_t arguments,
                              uint64_t counter_at) {
-    if (pipeline::pipeline_is_builder(obj(pipeline))) return false;
+    if (pipeline::pipeline_is_builder(obj(pipeline))) {
+#ifdef VICIOUS_DIAGNOSTICS
+        diag::indirect_left_out(kind, std::format("pipeline {:#x}", pipeline), "it builds ray tracing structures");
+#endif
+        return false;
+    }
     constexpr uint32_t DRAW = 0, INDEXED = 1, DISPATCH = 2, MESH = 10;
     // (done: nothing of it exists)
     if (kind != DISPATCH && masked_out()) return true;
     auto why = [&](const std::string& what) {
 #ifdef VICIOUS_DIAGNOSTICS
         pipeline::pipeline_note_why_of(nullptr, std::format("indirect kind {}: {}", kind, what));
+        const HostPipeline* const of = pipeline::pipeline_host_pipeline(obj(pipeline));
+        diag::indirect_left_out(kind, of ? of->name : "no pipeline", what);
 #else
         (void)what;
 #endif
@@ -680,6 +704,7 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
     if (!p) {
 #ifdef VICIOUS_DIAGNOSTICS
         pipeline::pipeline_note_drop(obj(pipeline));
+        diag::indirect_left_out(kind, std::format("pipeline {:#x}", pipeline), pipeline::pipeline_missing(obj(pipeline)));
 #endif
         return false;
     }
@@ -712,7 +737,7 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
     }
     // The water reflections' resolve at full
     // resolution, from its record 64 bytes back (water_resolve_back).
-    if (kind == DISPATCH && max == 1 && counter_at == 0) arguments -= water_resolve_back(*p, roots_ref(true));
+    if (kind == DISPATCH && max == 1 && counter_at == 0) arguments -= water_resolve_back(*p, *this);
     const uint64_t len = uint64_t(stride) * std::max<uint32_t>(max, 1);
     mirror::ShadowRef args = memo.find(arguments, len, Asker::Indirect);
     if (!args) {
@@ -897,6 +922,12 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
                      : std::optional<std::optional<std::pair<uint64_t, uint64_t>>>(std::make_pair(arguments, len)));
 #endif
     if (kind == DISPATCH) {
+        if (mirror_role == pipeline::FOG_MADE || mirror_role == pipeline::FOG_TILES_MADE)
+            even_fog(list, mirror_role == pipeline::FOG_TILES_MADE);
+        if (mirror_role == pipeline::WATER_LIT) calm_water(list);
+        if (mirror_role == pipeline::RAYS_JOINED) ray_guides(list);
+        if (mirror_role == pipeline::WATER_LIT || mirror_role == pipeline::GLASS_LIT)
+            ray_guides_before(list, mirror_role == pipeline::WATER_LIT);
         // The wait after its program, if it has one.
         if (!p->stages.empty() && p->stages.front().shader)
             commands::barriers_after_dispatch(list, p->stages.front().shader->hash);

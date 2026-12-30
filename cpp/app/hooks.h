@@ -15,6 +15,7 @@ namespace vicious::app::hooks {
 void constant_uploads(std::string_view blake3_hex, uintptr_t base);
 void time_step(std::string_view blake3_hex, uintptr_t base);
 void fresh_textures(std::string_view blake3_hex, uintptr_t base);
+void first_speeds(std::string_view blake3_hex, uintptr_t base);
 void capacities(std::string_view blake3_hex, uintptr_t base);
 // Empty, or the error that stops the run. `budget` in bytes, 0 for none.
 std::string stream_pager(std::string_view blake3_hex, uintptr_t base, uint64_t budget);
@@ -36,6 +37,7 @@ bool upscaler_mode(std::string_view blake3_hex, uintptr_t base);
 bool bvh_memory(std::string_view blake3_hex, uintptr_t base);
 void view_pool_free(std::string_view blake3_hex, uintptr_t base);
 void stream_band_choice(std::string_view blake3_hex, uintptr_t base);
+void sun_shadow_reach(std::string_view blake3_hex, uintptr_t base);
 void rain_height_range(std::string_view blake3_hex, uintptr_t base);
 void settings(std::string_view blake3_hex, uintptr_t base);
 void video_planes(std::string_view blake3_hex, uintptr_t base);

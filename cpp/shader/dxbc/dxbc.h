@@ -33,17 +33,12 @@ constexpr uint32_t fourcc(const char (&s)[5]) {
            uint32_t(uint8_t(s[3])) << 24;
 }
 inline constexpr uint32_t DXIL = fourcc("DXIL");
-inline constexpr uint32_t STAT = fourcc("STAT");
 inline constexpr uint32_t RTS0 = fourcc("RTS0");
 inline constexpr uint32_t PSV0 = fourcc("PSV0");
 inline constexpr uint32_t ISG1 = fourcc("ISG1");
 inline constexpr uint32_t OSG1 = fourcc("OSG1");
 // A mesh program's per-primitive outputs.
 inline constexpr uint32_t PSG1 = fourcc("PSG1");
-inline constexpr uint32_t SFI0 = fourcc("SFI0");
-inline constexpr uint32_t HASH = fourcc("HASH");
-inline constexpr uint32_t ILDB = fourcc("ILDB");
-inline constexpr uint32_t ILDN = fourcc("ILDN");
 
 struct Part {
     uint32_t fourcc = 0;

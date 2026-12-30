@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "bridge/gpudrawtables.h"
+#include "bridge/gputitlelist.h"
 #include "gpu/commands/commands.h"
 #include "gpu/common.h"
 #include "gpu/descriptor/descriptor.h"
@@ -196,6 +197,10 @@ struct Built {
     // built from, and by entry the 32 bytes of the record its word was found
     // from (none past the heap's end).
     bool prior = false;
+    // An entry shows constants whose bytes were taken when its word was made
+    // (a copy on the card, scratch memory): the same table bound again by a
+    // new flush takes them anew.
+    bool loose = false;
     uint64_t layout = 0;
     std::vector<std::optional<std::array<uint64_t, 4>>> records;
     // The entries and the bytes' slots of the list before, while a build
@@ -212,7 +217,7 @@ struct Built {
     void reuse();
     // The bytes its vectors hold.
     size_t room() const;
-    // Sets `owed` and `owing` by the entries that are `OWED`.
+    // Sets `owed` and `owing` by the entries that are `OWED`, and `loose`.
     void owe();
     // Whether the entry at slot `k` of the table is owed.
     bool owes(uint32_t k) const;
@@ -236,9 +241,48 @@ struct Reads {
 struct SlotTable {
     uint64_t table = 0;
     descriptor::Described described;
+    // Of a table of the views bound: which one (`State::bound`), its size in
+    // slots and its count of changes as it was bound here.
+    uint8_t of = 0;
+    uint32_t count = 0;
+    uint64_t changes = 0;
     std::unique_ptr<Built> built = std::make_unique<Built>();
 
     void forget();
+};
+
+// The records of a view table the title did not fill: its state flush hands
+// over the records of the views bound (`vicious_gpu_list_flush`), kept here
+// by slot of the table, zeros at the slots its layout does not name. Its
+// address is that of the first record.
+struct BoundTable {
+    using Record = std::array<uint64_t, 4>;
+    uint64_t layout = 0;
+    // The table's size in slots.
+    uint32_t count = 0;
+    // Moved by every flush that changed a record or what the layout names.
+    uint64_t changes = 0;
+    // As `descriptor::tablefill_entries` gives them.
+    std::vector<uint32_t> entries;
+    // The records are in the last block, of `room` slots; a root parameter
+    // may name an earlier one until the state is cleared.
+    std::vector<std::unique_ptr<Record[]>> blocks;
+    size_t room = 0;
+
+    uint64_t address() const { return blocks.empty() ? 0 : reinterpret_cast<uintptr_t>(blocks.back().get()); }
+    void take(const vicious_gpu_flush_table& flushed);
+    void forget();
+    size_t bytes() const { return (blocks.empty() ? 0 : room * sizeof(Record)) + entries.capacity() * 4; }
+};
+
+// Where a table's records lie: 32 bytes each from `table` on, for its slots
+// below `count`; the others are past the heap's end or the table's.
+struct Records {
+    uint64_t table = 0;
+    uint32_t count = 0;
+
+    // The record of slot `k`; 0 for none.
+    uint64_t at(uint32_t k) const { return k < count ? table + uint64_t(k) * 32 : 0; }
 };
 
 // Max capacity kept per vector inside a `Built` across list resets.
@@ -575,6 +619,24 @@ struct Constants {
     }
 };
 
+// (Bowl this list filled from that spring already. Same spring, no step moved water since: drink from same bowl.
+// Bowl is the list's until its reset, and the list's number is never given twice.)
+struct FilledBlocks {
+    static constexpr size_t PLACES = 256;
+    struct Block {
+        std::pair<uint64_t, uint64_t> list{};
+        uint64_t address = 0, offset = 0;
+        uint32_t size = 0;
+        ID3D12Resource* buffer = nullptr;
+    };
+    std::unique_ptr<std::array<Block, PLACES>> blocks;
+
+    Block& at(uint64_t address, uint32_t size) {
+        if (!blocks) blocks = std::make_unique<std::array<Block, PLACES>>();
+        return (*blocks)[size_t(((address >> 4) ^ (uint64_t(size) << 40)) * 0x9E3779B97F4A7C15ull >> 56)];
+    }
+};
+
 // A table's constant view of `size` bytes at `address` inside a piece
 // (mirror::pieces), not on 256 bytes of its buffer: where no program was
 // declared to write the piece, its bytes are its system copy's, read into
@@ -594,14 +656,14 @@ std::optional<Constants> piece_constants(const HostList& list, uint64_t address,
 // copy); else the list's scratch memory, filled when it is submitted (none
 // without scratch memory).
 std::optional<Constants> table_constants(const HostList& list, descriptor::HostHeap& host, Memo& memo,
-                                         uint64_t address, uint32_t size);
+                                         FilledBlocks& filled, uint64_t address, uint32_t size);
 
-// For the table at `table`, the entries among the shader's half places there
-// (`halves`, their dwords, `HostShader::half_views`) whose view has an
+// For the table of `records`, the entries among the shader's half places
+// there (`halves`, their dwords, `HostShader::half_views`) whose view has an
 // unsigned twin (resource::halves_looked): (entry, view, twin). Each half
 // place's view is counted by its format. `live`: the state's serial in the
 // order of lists.
-std::vector<std::tuple<uint32_t, View, View>> half_twins(const descriptor::Heap& heap, uint64_t live, uint64_t table,
+std::vector<std::tuple<uint32_t, View, View>> half_twins(uint64_t live, Records records,
                                                          std::span<const uint32_t> halves);
 
 // The kind a list's entry is made readable as: its class in the table's
@@ -616,7 +678,8 @@ uint32_t entry_kind(uint32_t entry);
 // and nothing is held; the word stands while the list does. None for any
 // other record, and for bytes the heap view does not show on 16 bytes (or
 // with no heap view): that entry is a view like any other.
-std::optional<uint32_t> bytes_word(const HostList& list, descriptor::HostHeap& host, uint64_t handle);
+struct Staged;
+std::optional<uint32_t> bytes_word(const HostList& list, descriptor::HostHeap& host, const std::optional<Staged>& r);
 
 // A list's entry (its index and class) with what a walk found: what its word
 // is (`Own`), whether its work is owed again (`OWED`) and how long the work

@@ -41,6 +41,8 @@
 #include <type_traits>
 
 #include "core/calltimes.h"
+#include "core/pc.h"
+#include "core/spins.h"
 #include "hle/common.h"
 #include "hle/registry.h"
 #include "hle/runtime.h"
@@ -163,16 +165,24 @@ Rest rest_kind() {
 }
 
 // Rests for `ticks` of the time stamp counter at most.
-void rest(Rest kind, uint32_t ticks) {
+// (True: drum beaten while napping, so meat comes at once: look often again. Drum beaten before nap: ear off it, else
+// no nap at all.)
+bool rest(Rest kind, uint32_t ticks) {
+    const volatile uint32_t* ear = core::rest_ear;
+    if (ear && *ear != 0) ear = nullptr;
     if (kind == Rest::Mwaitx) {
         // A line of this thread's own, which nobody writes: only the timer
         // ends the wait. The hint keeps the core out of its sleep states.
         alignas(64) const char line[64] = {};
-        _mm_monitorx(line, 0, 0);
-        _mm_mwaitx(2, 0xF0, ticks);
+        _mm_monitorx(ear ? const_cast<const uint32_t*>(ear) : static_cast<const void*>(line), 0, 0);
+        if (!ear || *ear == 0) _mm_mwaitx(2, 0xF0, ticks);
+    } else if (ear) {
+        _umonitor(const_cast<uint32_t*>(ear));
+        if (*ear == 0) _umwait(1, __rdtsc() + ticks);
     } else {
         _tpause(1, __rdtsc() + ticks);
     }
+    return ear && *ear != 0;
 }
 
 // Pauses between clock reads while spinning.
@@ -190,7 +200,7 @@ struct Spin {
 const Spin& wait_spin() {
     static const Spin s = [] {
         Spin out;
-        const unsigned logical = std::thread::hardware_concurrency();
+        const unsigned logical = core::processors();
         out.us = logical >= AUTO_WAIT_SPIN_THREADS ? AUTO_WAIT_SPIN_US : 0;
         LARGE_INTEGER f;
         QueryPerformanceFrequency(&f);
@@ -242,7 +252,7 @@ DWORD wait_with_spin(DWORD ms, W wait) {
         const int64_t next = std::min(deadline, now + int64_t(poll_us) * s.ticks_per_us);
         poll_us = std::min(poll_us << 1, WAIT_POLL_MAX_US);
         if (s.rest != Rest::Pause) {
-            rest(s.rest, uint32_t(double(next - now) * s.tsc));
+            if (rest(s.rest, uint32_t(double(next - now) * s.tsc))) poll_us = WAIT_POLL_INITIAL_US;
             continue;
         }
         do {

@@ -260,8 +260,9 @@ int32_t vicious_loader_disable_thread_calls(uintptr_t base);
 
 /* ---- console_insn.cpp: the console CPU's instructions done in software ---- */
 
-/* VICIOUS_PATCH_CLZERO / VICIOUS_PATCH_WAITS / VICIOUS_PATCH_FIELDS (report or
-   1): read once, before title code runs; `image` is the title exe's base. */
+/* Replaces the console's instructions this processor lacks in the title's code
+   (VICIOUS_PATCH_CLZERO / VICIOUS_PATCH_WAITS / VICIOUS_PATCH_FIELDS). Once,
+   before title code runs; `image` is the title exe's base. */
 void vicious_loader_patches_start(uintptr_t image);
 /* Told of each question to Windows about memory the console instructions'
    emulation asks: why (0 a region not remembered, 1 one whose uses ran out,

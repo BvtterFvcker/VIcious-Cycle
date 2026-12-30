@@ -41,6 +41,7 @@
 #include "hle/common.h"
 #include "hle/dstorage.h"
 #include "hle/readagain.h"
+#include "hle/readtimes.h"
 #include "hle/zlib.h"
 
 namespace vicious::hle::dstorage::store {
@@ -189,6 +190,8 @@ bool read_all_at(HANDLE file, uint8_t* out, size_t len, uint64_t at, IoError* er
     }
     return true;
 }
+
+ReadTimes g_read_times;
 
 bool write_all_at(HANDLE file, const uint8_t* bytes, size_t len, uint64_t at, IoError* error = nullptr) {
     while (len) {
@@ -643,7 +646,9 @@ std::optional<Stored> Wanted::get() const {
         return std::nullopt;
     }
     if (record.size() < need) record.resize(need);
+    const auto asked = ReadTimes::Clock::now();
     const bool read = read_all_at(file, record.data(), need, loc.offset);
+    g_read_times.done("the store", asked, need);
     const size_t start = kRecordHead + loc.path_len;
     const uint8_t* s = record.data();
     const bool ok = read && le32(s) == kRecordMagic && le32(s + 4) == loc.path_len &&
@@ -694,8 +699,10 @@ std::optional<size_t> Wanted::get_into(uint8_t* out, size_t room) const {
         return std::nullopt;
     }
     if (record.size() < head) record.resize(head);
+    const auto asked = ReadTimes::Clock::now();
     const bool read = read_all_at(file, record.data(), head, loc.offset) &&
                       read_all_at(file, out, loc.len, loc.offset + head);
+    g_read_times.done("the store", asked, head + loc.len);
     const uint8_t* s = record.data();
     const bool ok = read && le32(s) == kRecordMagic && le32(s + 4) == loc.path_len &&
                     std::memcmp(s + 8, key_.bytes, kKey) == 0 && loc.path_len == file_->path.size() &&

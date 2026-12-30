@@ -16,6 +16,7 @@
 #include <cwchar>
 
 #include "app/image.h"
+#include "app/pccheck.h"
 #include "app/run.h"
 #include "bridge/gpupipeline.h"
 #include "bridge/gpupresent.h"
@@ -24,6 +25,7 @@
 #include "vicious_version.h"
 #include "core/log.h"
 #include "core/paths.h"
+#include "core/pc.h"
 #include "core/text.h"
 #include "hle/common.h"
 #include "vicious_blake3_names.h"
@@ -74,9 +76,6 @@ constexpr std::pair<std::string_view, std::string_view> DEFAULTS[] = {
 #ifdef VICIOUS_DIAGNOSTICS
     {"STALL_STACKS", "report"},  // stops threads for a look at long frames
 #endif
-    {"PATCH_CLZERO", "1"},
-    {"PATCH_WAITS", "1"},
-    {"PATCH_FIELDS", "1"},
 };
 
 std::string joined(const std::vector<std::string>& names) {
@@ -368,6 +367,7 @@ void prepare(const std::optional<fs::path>& list, const std::optional<fs::path>&
     const fs::path pipelines = cfg.cache_subdir("pipelines");
     open_shaders(shaders);
     say("Prepare: shaders and pipelines (" + utf8(pipelines) + ")");
+    vicious_gpu_pipeline_renew_store();
     if (list && game) {
         std::fflush(stdout);
         vicious_gpu_pipeline_fill_lists(list->c_str(), game->c_str());
@@ -443,7 +443,8 @@ constexpr const char* HELP =
     "  run          Prepare, map, bind and start the title\n"
     "  config       Show the folders in use\n"
     "  settings     List the title's settings and its settings file (the launcher's rows)\n"
-    "  nvprofile    Set the NVIDIA driver profile for vicious.exe\n\n"
+    "  nvprofile    Set the NVIDIA driver profile for vicious.exe\n"
+    "  pccheck      Name what of this PC's setup holds the game back (the launcher's row)\n\n"
     "Options:\n"
     "  -h, --help     Print help\n"
     "  -V, --version  Print version\n";
@@ -597,6 +598,10 @@ int command(const std::vector<std::string>& args) {
         show_config();
     } else if (cmd == "nvprofile") {
         return vicious_gpu_nvprofile_command();
+    } else if (cmd == "pccheck") {
+        const Args a = parse_args(args, 2, {}, {"launcher"});
+        const auto it = a.values.find("launcher");
+        app::pc_check(it == a.values.end() ? 0 : uint32_t(number("launcher", it->second)));
     } else {
         throw Usage("unrecognized subcommand '" + cmd + "'");
     }
@@ -611,6 +616,11 @@ int app_main(int argc, const char* const* argv) {
     const std::optional<std::string> defaulted = apply_defaults(args);
     vicious::core::log_start();
     if (defaulted) hle::log(hle::Level::Info, "app_defaults", *defaulted);
+    if (const auto& as = vicious::core::play_as(); as.any())
+        hle::log(hle::Level::Info, "app_defaults",
+                 std::format("VICIOUS_PLAY_AS: this PC is taken for a smaller one: {} processors, {} GB of memory, a card "
+                             "of {} GB, card memory written straight {} (0 GB: all there is)",
+                             vicious::core::processors(), as.memory >> 30, as.card >> 30, as.no_bar ? "no" : "as it is"));
     say_start(args);
     tracy_start();
     try {

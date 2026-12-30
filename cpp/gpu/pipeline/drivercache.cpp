@@ -23,6 +23,7 @@
 // views' 4 million pages are in it would hold its lock, which every page fault
 // of the process takes, for a second in all.
 #include "gpu/pipeline/shared.h"
+#include "core/pc.h"
 
 #include <d3d12.h>
 #include <d3dcompiler.h>
@@ -63,7 +64,7 @@ bool short_of_memory() {
     constexpr uint64_t AMPLE = uint64_t(8) << 30;
     MEMORYSTATUSEX s{};
     s.dwLength = sizeof s;
-    if (!GlobalMemoryStatusEx(&s)) return true;
+    if (!core::memory_status(&s)) return true;
     return s.ullAvailPhys < AMPLE || s.ullAvailPageFile < AMPLE;
 }
 

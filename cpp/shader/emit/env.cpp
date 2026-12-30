@@ -67,8 +67,8 @@ bool half_sum_partial_on() {
     return on;
 }
 
-bool gi_tile_on() {
-    static const bool on = switch_on("VICIOUS_GI_TILE");
+bool long_noise_on() {
+    static const bool on = switch_set("VICIOUS_LONG_NOISE");
     return on;
 }
 

@@ -200,7 +200,7 @@ V Module::function(std::string_view name, Ty ty, std::optional<Attr> attr, bool 
     std::string key(name);
     if (auto it = func_ids_.find(key); it != func_ids_.end()) return V::func(it->second);
     const uint32_t i = uint32_t(funcs_.size());
-    funcs_.push_back({key, ty, attr, body});
+    funcs_.push_back({key, ty, attr, body, effect(name, attr)});
     func_ids_.emplace(std::move(key), i);
     return V::func(i);
 }
@@ -277,6 +277,38 @@ V Module::extract(size_t block, V agg, uint32_t index) {
     o.a = agg;
     return push(block, t, std::move(o));
 }
+V Module::bytes(size_t block, V a, V b, uint32_t sel) {
+    // By source, the result's bytes each way of moving gives: up by 0 to 3
+    // bytes, down by 1 to 3, and the sign of the lower and the upper half.
+    uint32_t taken[2][9] = {}, ones = 0;
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t pick = sel >> (8 * i) & 0xFF, here = 0xFFu << (8 * i);
+        if (pick < 8) taken[pick < 4][i >= pick % 4 ? i - pick % 4 : 3 + pick % 4 - i] |= here;
+        else if (pick < 12) taken[pick < 10][7 + pick % 2] |= here;
+        else if (pick > 12) ones |= here;
+    }
+    V r = i32(ones);
+    for (const uint32_t of : {0u, 1u})
+        for (uint32_t way = 0; way < 9; ++way) {
+            if (taken[of][way] == 0) continue;
+            V x = of ? b : a;
+            uint32_t left = UINT32_MAX;  // the bits the move can set
+            if (way >= 7) {
+                if (way == 7) x = bin(block, Bin::Shl, x, i32(16));
+                x = bin(block, Bin::AShr, x, i32(31));
+            } else if (way > 3) {
+                x = bin(block, Bin::LShr, x, i32(8 * (way - 3)));
+                left >>= 8 * (way - 3);
+            } else if (way > 0) {
+                x = bin(block, Bin::Shl, x, i32(8 * way));
+                left <<= 8 * way;
+            }
+            if (taken[of][way] != left) x = bin(block, Bin::And, x, i32(taken[of][way]));
+            r = int_value(r) == 0 ? x : bin(block, Bin::Or, r, x);
+        }
+    return r;
+}
+
 V Module::call(size_t block, V f, std::vector<V> args) {
     if (f.kind != V::Func) throw Panic{"call of a non-function"};
     const Ty ret = types_[funcs_[f.i].ty.id].of;
@@ -459,11 +491,15 @@ void Module::unify_latches() {
 
 // Reverse postorder from the entry, predecessors, immediate dominators
 // (SIZE_MAX for unreachable blocks).
+std::vector<size_t> Module::in_order() const {
+    return rpo_of(blocks_.size(), [&](size_t b) { return successors(blocks_[b].term); });
+}
+
 Module::Analysis Module::analyze() const {
     const size_t n = blocks_.size();
     auto succs = [&](size_t b) { return successors(blocks_[b].term); };
     Analysis a;
-    a.rpo = rpo_of(n, succs);
+    a.rpo = in_order();
     std::vector<size_t> order(n, SIZE_MAX);
     for (size_t i = 0; i < a.rpo.size(); ++i) order[a.rpo[i]] = i;
     a.preds.assign(n, {});

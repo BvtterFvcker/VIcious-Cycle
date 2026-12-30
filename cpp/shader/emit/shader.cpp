@@ -2,6 +2,8 @@
 #include "shader/emit/shader.h"
 
 #include "shader/emit/env.h"
+#include "shader/emit/lower.h"
+#include "shader/emit/notes.h"
 
 #include <algorithm>
 #include <string>
@@ -46,6 +48,11 @@ bool Shader::flat_group() const {
     return wave != 0 && th[0] % wave != 0 && (th[0] * th[1] * th[2]) % wave == 0;
 }
 
+void Shader::tell_group() {
+    m.group_threads = host_threads().value_or(std::array<uint32_t, 3>{});
+    m.wave_lanes = wave_size.value_or(0);
+}
+
 std::optional<std::array<uint32_t, 3>> Shader::host_threads() const {
     if (!threads) return std::nullopt;
     const auto& th = *threads;
@@ -86,10 +93,13 @@ V Shader::op(size_t block, std::string_view name, Attr attr, Ty ret, uint32_t op
     switch (opcode) {
     case 139: case 140: case 68: case 69: case 79: case 78: {
         const size_t at = opcode == 78 ? 2 : 1;
-        const uint32_t most = (opcode == 68 || opcode == 69) ? 0x07ff'ffffu : 0x7fff'ffc0u;
+        const uint32_t most = (opcode == 68 || opcode == 69) ? 0x07ff'ffffu : BUFFER_REACH;
         const Ty i32t = t.i32;
         if (args.size() > at && m.type_of(args[at]) == i32t) {
-            const V last = m.i32(most);
+            // (a table's buffer at a root SRV: by its view's bytes, which are no more)
+            V last = m.i32(most);
+            for (const auto& [reg, h, bytes] : table_srvs)
+                if (args[0] == h) last = bytes;
             const V v = op(block, "binary.i32", Attr::ReadNone, i32t, 40, {args[at], last});
             args[at] = v;
         }
@@ -133,21 +143,34 @@ V Shader::root_cbv_handle(uint8_t slot) {
     return h;
 }
 
+V Shader::table_word(uint32_t n) {
+    if (!table_words_) table_words_ = table_binding(TABLE_CBV_ROWS, 2, 13, (table_words + 3) / 4 * 16);
+    const V row = op(entry, "cbufferLoadLegacy.i32", Attr::ReadOnly, t.cbuf_ret, 59, {*table_words_, m.i32(n / 4)});
+    return m.extract(entry, row, n % 4);
+}
+
+V Shader::table_binding(uint32_t n, uint8_t kind, uint32_t shape, uint32_t size) {
+    const V r = m.i32(n);
+    const V bind = m.aggregate(t.bind, std::vector<V>{r, r, m.i32(TABLE_CBV_SPACE), m.i8(kind)});
+    const V f = m.bool_(false);
+    const V h = op(entry, "createHandleFromBinding", Attr::ReadNone, t.handle, 217, {bind, r, f});
+    return annotate(entry, h, shape, size);
+}
+
+V Shader::table_srv_handle(uint8_t reg) {
+    for (const auto& [r, h, bytes] : table_srvs)
+        if (r == reg) return h;
+    const V h = table_binding(reg, 0, 11, 0);
+    flags |= flags::RAW_BUFFERS;
+    table_srvs.emplace_back(reg, h, table_word(1 + reg));
+    return h;
+}
+
 std::pair<V, V> Shader::table_cbv_handle(uint8_t reg) {
     for (const auto& [r, h, first] : table_cbvs)
         if (r == reg) return {h, first};
-    auto bound = [&](uint32_t n, uint32_t size) {
-        const V r = m.i32(n);
-        const V bind = m.aggregate(t.bind, std::vector<V>{r, r, m.i32(TABLE_CBV_SPACE), m.i8(2)});
-        const V f = m.bool_(false);
-        const V h = op(entry, "createHandleFromBinding", Attr::ReadNone, t.handle, 217, {bind, r, f});
-        return annotate(entry, h, 13, size);
-    };
-    const V h = bound(reg, 65536);
-    const V rows = bound(TABLE_CBV_ROWS, 16);
-    const V zero = m.i32(0);
-    const V row = op(entry, "cbufferLoadLegacy.i32", Attr::ReadOnly, t.cbuf_ret, 59, {rows, zero});
-    V first = m.extract(entry, row, 0);
+    const V h = table_binding(reg, 2, 13, 65536);
+    V first = table_word(0);
     const V shift = m.i32(4u * reg);
     const V mask = m.i32(15);
     first = m.bin(entry, Bin::LShr, first, shift);
@@ -302,14 +325,26 @@ std::vector<uint8_t> Shader::finish() {
     // The clean-up, before anything is declared about the code: a feature
     // whose last use it removed must not be declared.
     const uint32_t passes = shader_opt() & opt::MODULE;
+    tell_group();
+#ifdef VICIOUS_DIAGNOSTICS
+    m.passes_begin();
+#endif
     if (passes != 0) {
         m.optimise(passes);
         // The reads moved out of loops, then those made more than once on a way made once: over the
         // cleaned-up module, the clean-up again after each for what it leaves.
-        if (m.hoist()) m.optimise(passes);
-        if (m.gather()) m.optimise(passes);
+        if (m.pass("hoist", [&] { return m.hoist(); })) m.optimise(passes);
+        if (m.pass("gather", [&] { return m.gather(); })) m.optimise(passes);
+        if (copy_joins_on() && m.pass("copy joins", [&] { return m.copy_joins(); })) m.optimise(passes);
+    }
+    // The ends of its tables' buffers at root SRVs, over the joined reads.
+    if (!table_srvs.empty() && m.fence_reads() && passes != 0) m.optimise(passes);
+    if (passes != 0) {
         // Last, over what is left of the branches and the coordinates.
-        if (pixel && m.quad_steps()) m.optimise(passes);
+        if (pixel && m.pass("quad steps", [&] { return m.quad_steps(); })) m.optimise(passes);
+        if (pixel) m.name_steps();
+        if (mesh && threads && !amd_forms() && m.pass("early vertices", [&] { return m.mesh_early((*threads)[0], mesh->max_vertices) != 0; })) m.optimise(passes);
+        if (by_hash::reads_late_of(by_hash::current_hash())) m.pass("late inputs", [&] { return m.sink_inputs(); });
         const Usage used = m.usage();
         const std::pair<uint64_t, bool> pairs[] = {
             {flags::WAVE_OPS, used.wave_ops},
@@ -356,7 +391,7 @@ std::vector<uint8_t> Shader::finish() {
             }
             std::vector<std::pair<uint32_t, uint32_t>> tables;
             for (const auto& c : table_cbvs) tables.emplace_back(std::get<0>(c), 65536u);
-            if (!tables.empty()) tables.emplace_back(TABLE_CBV_ROWS, 16u);
+            if (table_words_) tables.emplace_back(TABLE_CBV_ROWS, (table_words + 3) / 4 * 16);
             for (const auto& [reg, size] : tables) {
                 std::vector<std::optional<Md>> ops{i32c(uint32_t(cbv_list.size())), m.md_value(u), empty,
                                                    i32c(TABLE_CBV_SPACE), i32c(reg), i32c(1), i32c(size),
@@ -367,7 +402,7 @@ std::vector<uint8_t> Shader::finish() {
         }
         if (!cbv_list.empty()) cbvs = m.md_node(std::move(cbv_list));
         std::optional<Md> srvs;
-        if (!root_srvs.empty()) {
+        if (!root_srvs.empty() || !table_srvs.empty()) {
             const Ty ty = m.named_struct("struct.ByteAddressBuffer", {t.i32});
             const Ty p = m.ptr(ty);
             const V u0 = m.undef(p);
@@ -392,6 +427,13 @@ std::vector<uint8_t> Shader::finish() {
                                                    extra};
                 list.push_back(m.md_node(std::move(ops)));
                 bindings.push_back({4, ROOT_CBV_SPACE, slot, shape});
+            }
+            for (const auto& [reg, h, bytes] : table_srvs) {
+                std::vector<std::optional<Md>> ops{i32c(uint32_t(list.size())), m.md_value(u0), empty,
+                                                   i32c(TABLE_CBV_SPACE), i32c(reg), i32c(1), i32c(11), i32c(0),
+                                                   std::nullopt};
+                list.push_back(m.md_node(std::move(ops)));
+                bindings.push_back({4, TABLE_CBV_SPACE, reg, 11});
             }
             srvs = m.md_node(std::move(list));
         }

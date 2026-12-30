@@ -23,6 +23,8 @@
 #include "gpu/resource/texevents.h"
 #include "gpu/share.h"
 
+extern "C" void vicious_d3d12ma_waited(uint64_t* times, uint64_t* us);
+
 namespace vicious::gpu::host {
 
 namespace {
@@ -234,6 +236,20 @@ bool Host::depth_bounds() const {
         return supported;
     }();
     return bounds;
+}
+
+// Whether the host GPU takes a depth offset on the list (D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS,
+// ID3D12GraphicsCommandList9::RSSetDepthBias); logged once.
+bool Host::depth_offset_on_list() const {
+    static const bool offsets = [this] {
+        D3D12_FEATURE_DATA_D3D12_OPTIONS16 options{};
+        const bool ok =
+            SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options, sizeof(options)));
+        const bool supported = ok && options.DynamicDepthBiasSupported;
+        logf(Level::Info, TARGET, "host device: depth offset set on the list supported={}", supported);
+        return supported;
+    }();
+    return offsets;
 }
 
 // ---------------------------------------------------------------- lists
@@ -536,9 +552,7 @@ void Host::small_send(uint64_t number) const {
     cardzones::layer(list, true, "layer: readback objects' bytes up");
     // The list's last submission finished; live buffers (held with the list
     // until this one has). What shaders of submissions before wrote, first.
-    D3D12_RESOURCE_BARRIER uav{};
-    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    list->ResourceBarrier(1, &uav);
+    commands::barriers_all_written(list);
     // In the order they were made: a later one holds later bytes.
     for (const auto& send : owned) {
         list->CopyBufferRegion(send.copy->buffer.get(), 0, send.upload.get(), send.offset, send.len);
@@ -952,7 +966,7 @@ thread_local SlotWork SLOT_WORK;
 struct TexWork {
     enum Part : size_t { Kept, Begun, Made, Lists, Taken, Sent, PARTS };
     uint64_t us[PARTS] = {};
-    size_t made = 0, copies = 0;
+    size_t made = 0, copies = 0, waiting = 0;
     mips::LookTimes look;
     Part part = Kept;
     std::chrono::steady_clock::time_point at{};
@@ -987,15 +1001,19 @@ void tex_work_done() {
     }
     if (TEX_WORK.at - said < std::chrono::seconds(5)) return;
     const auto ms = [](uint64_t n) { return double(n) / 1000.0; };
+    uint64_t waits = 0, waited_us = 0;
+    vicious_d3d12ma_waited(&waits, &waited_us);
     logf(Level::Info, TARGET,
          "texture work of one submission: {} of {:.0f} ms or more since the last line, the longest {:.1f} ms: kept "
          "textures looked at {:.1f} (the table's lock {:.1f}, the card's figures {:.1f}, {} of {} dropped {:.1f}), the "
-         "mips' list begun {:.1f}, {} textures made {:.1f}, {} copies written down {:.1f}, queued uploads taken {:.1f}, "
-         "lists sent {:.1f}",
+         "mips' list begun {:.1f}, {} textures made {:.1f}, {} copies written down {:.1f} ({} left for later), queued "
+         "uploads taken {:.1f}, lists sent {:.1f}; since the last such line textures of any thread waited {} times for a "
+         "heap to be made, {:.1f} ms in all",
          count, ms(LONG_US), ms(longest_us), ms(longest.us[TexWork::Kept]), ms(longest.look.lock_us),
          ms(longest.look.figures_us), longest.look.dropped, longest.look.kept, ms(longest.look.drop_us),
          ms(longest.us[TexWork::Begun]), longest.made, ms(longest.us[TexWork::Made]), longest.copies,
-         ms(longest.us[TexWork::Lists]), ms(longest.us[TexWork::Taken]), ms(longest.us[TexWork::Sent]));
+         ms(longest.us[TexWork::Lists]), longest.waiting, ms(longest.us[TexWork::Taken]), ms(longest.us[TexWork::Sent]),
+         waits, ms(waited_us));
     said = TEX_WORK.at;
     longest_us = count = 0;
 }
@@ -1166,12 +1184,18 @@ void Host::texture_drain(uint64_t number, resource::TexDrained drained) const {
         keep_small(number, std::move(*spare), {});
     }
     // Until this submission has finished (it is counted started).
+    auto& [again, now] = *SLOT_WORK.slots;
+    again.insert(again.end(), drained.again.begin(), drained.again.end());
     for (auto& upload : drained.uploads) {
         if (upload.buffer) retire(std::move(upload.buffer));
+        // (Its slots read null until these bytes were there.)
+        if (upload.unfed_at == 0) continue;
+        const std::vector<uint64_t> showing = resource::texevents_slots_showing(upload.unfed_at);
+        vicious_gpu_stage_left(upload.unfed_at, upload.unfed_at + 1);
+        again.insert(again.end(), showing.begin(), showing.end());
     }
     // (Those showing a texture whose first level with bytes changed at the
     // reads this drain sends are made again too.)
-    auto& now = SLOT_WORK.slots->now;
     now.insert(now.end(), drained.mirrors.begin(), drained.mirrors.end());
     now.insert(now.end(), drained.remakes.begin(), drained.remakes.end());
 }
@@ -1194,6 +1218,34 @@ struct MipsSeen : std::vector<MipSeen> {
     std::unordered_map<const void*, size_t> at;
 };
 
+// The host texture of one the list's plan has met; null for one without memory.
+ID3D12Resource* mip_met(const MipsSeen& seen, const resource::TexHostedRef& hosted) {
+    const auto it = seen.at.find(hosted.get());
+    return it == seen.at.end() || it->second == MipsSeen::NONE ? nullptr : seen[it->second].texture;
+}
+
+// The copies of `op`, both its textures met and in their copy states.
+void mip_copies(ID3D12GraphicsCommandList* list, const MipsSeen& seen, const mips::Op& op) {
+    if (op.kind == mips::OpKind::Shows) return;
+    ID3D12Resource* const into = mip_met(seen, op.into);
+    if (!into) return;
+    if (op.kind == mips::OpKind::Upload) {
+        for (const auto& [sub, f] : op.copies) copy_footprint(list, into, sub, op.buffer.get(), f);
+        return;
+    }
+    ID3D12Resource* const source = mip_met(seen, op.from);
+    if (!source) return;
+    D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+    from.pResource = source;
+    to.pResource = into;
+    from.Type = to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    for (const auto& [taken, written] : op.subresources) {
+        from.SubresourceIndex = taken;
+        to.SubresourceIndex = written;
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+}
+
 // (A texture the host had no memory for has no copy and no state.)
 std::optional<size_t> mip_find(MipsSeen& seen, const resource::TexHostedRef& hosted) {
     const auto [it, first] = seen.at.try_emplace(hosted.get(), MipsSeen::NONE);
@@ -1208,22 +1260,20 @@ std::optional<size_t> mip_find(MipsSeen& seen, const resource::TexHostedRef& hos
     return it->second;
 }
 
-// The textures of `ops` not made yet, made: several at once on the team's
-// threads (share.h).
-void mips_make(const std::vector<mips::Op>& ops) {
-    std::vector<resource::TexHosted*> unmade;
-    std::unordered_set<const void*> asked;
-    const auto ask = [&](const resource::TexHostedRef& hosted) {
-        if (hosted && !hosted->made() && asked.insert(hosted.get()).second) unmade.push_back(hosted.get());
+// The textures the drain needs at once and those it makes where the heaps
+// there are have room, made: several at once on the team's threads (share.h).
+void mips_make(const mips::Textures& now, const mips::Textures& fitting) {
+    TEX_WORK.to(TexWork::Made);
+    TEX_WORK.made += now.size() + fitting.size();
+    const auto all = [](const mips::Textures& these, const auto& make) {
+        if (these.empty()) return;
+        share_out(these.size(), these.size() < 4 ? these.size() : 2, [&](size_t from, size_t to) {
+            for (size_t i = from; i < to; i++) make(*these[i]);
+        });
     };
-    for (const mips::Op& op : ops) {
-        if (op.kind == mips::OpKind::Copy) ask(op.from);
-        ask(op.into);
-    }
-    TEX_WORK.made += unmade.size();
-    share_out(unmade.size(), unmade.size() < 4 ? unmade.size() : 2, [&](size_t from, size_t to) {
-        for (size_t i = from; i < to; i++) (void)unmade[i]->texture(resource::TexMaker::Drain);
-    });
+    all(fitting, [](resource::TexHosted& t) { (void)t.texture_if_room(resource::TexMaker::Drain); });
+    all(now, [](resource::TexHosted& t) { (void)t.texture(resource::TexMaker::Drain); });
+    TEX_WORK.to(TexWork::Begun);
 }
 
 void mip_move(MipsSeen& seen, size_t i, D3D12_RESOURCE_STATES state,
@@ -1256,24 +1306,35 @@ void flush_barriers(ID3D12GraphicsCommandList* list, std::vector<D3D12_RESOURCE_
 // Every texture of the mip handles' copies is moved to the state its first
 // copy needs in one barrier call ahead of the copies; a later copy that needs
 // it in another state moves it again where it comes.
+// While the city streams in, a submission has thousands of ops, and to write
+// one down takes 4 to 10 microseconds: many of them are written by several
+// threads (share.h), each on a list of its own, sent in the ops' order.
 std::atomic<uint64_t> MIP_WAVES[2] = {};  // waves, ops in them
+constexpr size_t MIP_PIECE = 64;          // the least ops a list of its own is worth
 
 void Host::mips_send(uint64_t number) const {
     // The kept textures' look at the card's memory, once a submission.
     TEX_WORK.look = mips::submission();
     TEX_WORK.to(TexWork::Begun);
-    std::vector<mips::Op> ops = mips::take();
+    auto [ops, waiting] = mips::take(mips_make);
+    TEX_WORK.waiting = waiting;
     if (ops.empty()) return;
     VICIOUS_GPU_ZONE("mips: the handles' copies");
     graphics_send(queues::SEND_MIP_HANDLES, [](const Touch&) { return false; });
-    auto spare = small_list();
-    if (!spare) fail("no host list for the mip handles' copies");
-    ID3D12GraphicsCommandList* list = spare->list.get();
-    cardzones::layer(list, true, "layer: mip handles' copies");
+    // The lists in the order they are sent, and the last of them, where what comes next goes.
+    std::vector<Small> lists;
+    const auto another_list = [&]() -> ID3D12GraphicsCommandList* {
+        auto spare = small_list();
+        if (!spare) return nullptr;
+        lists.push_back(std::move(*spare));
+        ID3D12GraphicsCommandList* const opened = lists.back().list.get();
+        cardzones::layer(opened, true, "layer: mip handles' copies");
+        return opened;
+    };
+    ID3D12GraphicsCommandList* list = another_list();
+    if (!list) fail("no host list for the mip handles' copies");
     MipsSeen seen;
     TEX_WORK.copies += ops.size();
-    TEX_WORK.to(TexWork::Made);
-    mips_make(ops);
     TEX_WORK.to(TexWork::Lists);
     std::vector<std::pair<uint64_t, resource::TexHostedRef>> shows;
     std::vector<Com<ID3D12Resource>> buffers;
@@ -1297,19 +1358,6 @@ void Host::mips_send(uint64_t number) const {
         }
         flush_barriers(list, barriers);
     }
-    auto copy_subresources = [&](size_t f, size_t i, const mips::Op& op) {
-        for (const auto& [source, destination] : op.subresources) {
-            D3D12_TEXTURE_COPY_LOCATION to{};
-            to.pResource = seen[i].texture;
-            to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            to.SubresourceIndex = destination;
-            D3D12_TEXTURE_COPY_LOCATION from{};
-            from.pResource = seen[f].texture;
-            from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            from.SubresourceIndex = source;
-            list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-        }
-    };
     // The copies go in waves: a wave runs on while no texture of it needs another
     // copy state than it has in the wave (destination, or source for a card
     // copy), all of the wave's barriers in one call, then its copies in order.
@@ -1325,6 +1373,12 @@ void Host::mips_send(uint64_t number) const {
         seen[i].wave = wave;
         seen[i].role = state;
     };
+    // (Whole hunt thought through first, cut up after: small waves many, one hand carried them all.)
+    struct Wave {
+        size_t begin, end;
+        std::vector<D3D12_RESOURCE_BARRIER> barriers;
+    };
+    std::vector<Wave> planned;
     size_t begin = 0;
     while (begin < ops.size()) {
         wave++;
@@ -1356,35 +1410,38 @@ void Host::mips_send(uint64_t number) const {
                 take(*i, D3D12_RESOURCE_STATE_COPY_DEST);
             }
         }
-        flush_barriers(list, barriers);
+        planned.push_back(Wave{begin, end, std::exchange(barriers, {})});
         MIP_WAVES[0].fetch_add(1, std::memory_order_relaxed);
         MIP_WAVES[1].fetch_add(end - begin, std::memory_order_relaxed);
         for (size_t k = begin; k < end; k++) {
             const mips::Op& op = ops[k];
-            switch (op.kind) {
-                case mips::OpKind::Upload: {
-                    buffers.push_back(op.buffer);
-                    const auto i = mip_find(seen, op.into);
-                    if (!i) break;
-                    for (const auto& [sub, f] : op.copies) copy_footprint(list, seen[*i].texture, sub, op.buffer.get(), f);
-                    break;
-                }
-                case mips::OpKind::Copy: {
-                    const auto f = mip_find(seen, op.from);
-                    const auto i = mip_find(seen, op.into);
-                    if (!f || !i) break;
-                    copy_subresources(*f, *i, op);
-                    break;
-                }
-                case mips::OpKind::Shows: {
-                    (void)mip_find(seen, op.into);
-                    shows.emplace_back(op.handle, op.into);
-                    break;
-                }
+            if (op.kind == mips::OpKind::Upload) {
+                buffers.push_back(op.buffer);
+            } else if (op.kind == mips::OpKind::Shows) {
+                (void)mip_find(seen, op.into);
+                shows.emplace_back(op.handle, op.into);
             }
         }
         begin = end;
     }
+    // (Each hand one bundle, bundles go to fire in order. Wave's word is said by hand that holds its first stone.)
+    std::vector<ID3D12GraphicsCommandList*> on{list};
+    for (const size_t most = std::min(ops.size() / MIP_PIECE, share_threads()); on.size() < most;) {
+        ID3D12GraphicsCommandList* const next = another_list();
+        if (!next) break;
+        on.push_back(next);
+    }
+    share_out(on.size(), 1, [&](size_t from, size_t to) {
+        for (size_t p = from; p < to; p++) {
+            const size_t at = ops.size() * p / on.size(), stop = ops.size() * (p + 1) / on.size();
+            auto w = std::partition_point(planned.begin(), planned.end(), [&](const Wave& x) { return x.end <= at; });
+            for (; w != planned.end() && w->begin < stop; ++w) {
+                if (w->begin >= at) flush_barriers(on[p], w->barriers);
+                for (size_t k = std::max(w->begin, at); k < std::min(w->end, stop); k++) mip_copies(on[p], seen, ops[k]);
+            }
+        }
+    });
+    list = on.back();
     const uint64_t waves = MIP_WAVES[0].load(std::memory_order_relaxed);
     if (waves == 1 || waves % 10000 == 0)
         logf(Level::Info, TARGET, "mips: the handles' copies in {} waves so far, {} ops in them",
@@ -1394,18 +1451,24 @@ void Host::mips_send(uint64_t number) const {
         mip_move(seen, i, rest, barriers);
     }
     flush_barriers(list, barriers);
-    cardzones::layer_close(list);
     // (Kept for one call with the drain's list.)
     // A loaded handle's upload is on the queue ahead of anything sent from
     // the send on (mips' level_image).
     std::vector<uint64_t> loaded;
     loaded.reserve(shows.size());
     for (const auto& [handle, hosted] : shows) loaded.push_back(handle);
-    const HRESULT hr = tex_send_graphics(list, [this, loaded = std::move(loaded)] {
-        card_sent(queues::GRAPHICS);
-        for (const uint64_t handle : loaded) mips::sent(handle);
-    });
-    if (FAILED(hr)) fail(std::format("the mip handles' copies could not be sent ({})", error_text(hr)));
+    for (const Small& s : lists) {
+        ID3D12GraphicsCommandList* const one = s.list.get();
+        cardzones::layer_close(one);
+        std::function<void()> after = [] {};
+        if (one == list)
+            after = [this, loaded = std::move(loaded)] {
+                card_sent(queues::GRAPHICS);
+                for (const uint64_t handle : loaded) mips::sent(handle);
+            };
+        const HRESULT hr = tex_send_graphics(one, std::move(after));
+        if (FAILED(hr)) fail(std::format("the mip handles' copies could not be sent ({})", error_text(hr)));
+    }
     for (const auto& s : seen) s.hosted->drained();
     std::vector<uint64_t> another;
     another.reserve(shows.size());
@@ -1417,7 +1480,7 @@ void Host::mips_send(uint64_t number) const {
         if (resource::texevents_handle_sent(handle, hosted.get())) another.push_back(handle);
     }
     descriptor::stage_handles_changed(another);
-    keep_small(number, std::move(*spare), {});
+    for (Small& s : lists) keep_small(number, std::move(s), {});
     // Until this submission has finished (it is counted started).
     for (auto& buffer : buffers) retire(std::move(buffer));
     seen.clear();

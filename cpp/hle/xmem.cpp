@@ -532,8 +532,12 @@ std::pair<uintptr_t, uintptr_t> joins(const Physical& physical, uintptr_t from, 
 // lie in one placeholder. `fresh` is the part that shows the title something
 // new; the rest showed the same pages a moment ago in a view taken away for
 // this one, and the GPU side is told nothing of it but the view.
+// (Bad ground, only when the trial fire asks. Else null, and nobody looks.)
+std::atomic<bool (*)(uintptr_t at, size_t len)> g_refuses{nullptr};
+
 bool map(Physical& physical, uintptr_t base, size_t len, const Slice& slice, std::pair<uintptr_t, uintptr_t> fresh) {
-    auto replace = [&] {
+    auto replace = [&]() -> uintptr_t {
+        if (const auto refuses = g_refuses.load(std::memory_order_relaxed); refuses && refuses(base, len)) return 0;
         return timed_call(kCallMap, [&] {
             return map_view_of_file3()(slice.section->handle, GetCurrentProcess(), reinterpret_cast<void*>(base),
                                        ULONG64(slice.index * kPage), len, kMemReplacePlaceholder, PAGE_READWRITE,
@@ -563,9 +567,14 @@ bool map(Physical& physical, uintptr_t base, size_t len, const Slice& slice, std
     // Still not: page by page, each inside the placeholder holding it.
     if (view != base && len > kPage) {
         gpu::view_short(kShortPlaceholders, len / kPage);
-        for (size_t k = 0; k < len / kPage; ++k)
-            if (!map(physical, base + k * kPage, kPage, Slice{slice.section, slice.index + k}, fresh)) return false;
-        return true;
+        // (Old ground: one stone slips, the ones behind it are laid all the same. New ground: stop there.)
+        bool all = true;
+        for (size_t k = 0; k < len / kPage; ++k) {
+            if (map(physical, base + k * kPage, kPage, Slice{slice.section, slice.index + k}, fresh)) continue;
+            if (fresh.first != fresh.second) return false;
+            all = false;
+        }
+        return all;
     }
     if (view != base) {
         warn("physical pages: mapping failed address=" + hex(base) + " len=" + std::to_string(len) +
@@ -606,6 +615,21 @@ std::pair<uintptr_t, uintptr_t> reach(const Physical& physical, uintptr_t base, 
     return r;
 }
 
+// (Tribe still sleeps on this ground: every stone back in its hole. Slipped ones once more after a breath, then shout.)
+void map_again(Physical& physical, uintptr_t base, size_t len, const Slice& slice) {
+    if (map(physical, base, len, slice, {base, base})) return;
+    Sleep(1);
+    size_t missing = 0;
+    for (size_t k = 0; k < len / kPage; ++k) {
+        const uintptr_t at = base + k * kPage;
+        if (physical.view_holding(at) != physical.views.end()) continue;
+        if (!map(physical, at, kPage, Slice{slice.section, slice.index + k}, {at, at})) ++missing;
+    }
+    if (missing != 0)
+        warn("physical pages: " + std::to_string(missing) + " pages of a range that stays could not be mapped again address=" +
+             hex(base) + " len=" + std::to_string(len));
+}
+
 // Returns [base, base + len) to placeholders; views reaching past it are
 // mapped again outside it.
 void unmap(Physical& physical, uintptr_t base, size_t len) {
@@ -638,8 +662,8 @@ void unmap(Physical& physical, uintptr_t base, size_t len) {
         vicious_gpu_watch_view_call(0, size / kPage, physical.views.size());
         const size_t again = (base > at ? base - at : 0) + (at + size > end ? at + size - end : 0);
         if (again > 0) vicious_gpu_watch_view_cut(again / kPage);
-        if (at < base) map(physical, at, base - at, slice, {at, at});
-        if (at + size > end) map(physical, end, at + size - end, Slice{slice.section, slice.index + (end - at) / kPage}, {end, end});
+        if (at < base) map_again(physical, at, base - at, slice);
+        if (at + size > end) map_again(physical, end, at + size - end, Slice{slice.section, slice.index + (end - at) / kPage});
     }
 }
 
@@ -839,7 +863,7 @@ const LargePages& large_pages() {
             warn("large pages (VICIOUS_LARGE_PAGES=1): the system has none; normal pages");
             return out;
         }
-        bool held = false;
+        bool held = false, cut_down = false;
         HANDLE token = nullptr;
         if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
             TOKEN_PRIVILEGES privileges{};
@@ -850,11 +874,19 @@ const LargePages& large_pages() {
             held = LookupPrivilegeValueW(nullptr, L"SeLockMemoryPrivilege", &privileges.Privileges[0].Luid) &&
                    AdjustTokenPrivileges(token, FALSE, &privileges, 0, nullptr, nullptr) &&
                    GetLastError() == ERROR_SUCCESS;
+            // Admin account started plain: Windows take the right out of the
+            // token, given or not. No sign in cures that.
+            TOKEN_ELEVATION_TYPE kind = TokenElevationTypeDefault;
+            DWORD got = 0;
+            cut_down = GetTokenInformation(token, TokenElevationType, &kind, sizeof kind, &got) && kind == TokenElevationTypeLimited;
             CloseHandle(token);
         }
         if (!held) {
-            warn("large pages (VICIOUS_LARGE_PAGES=1): the \"Lock pages in memory\" right (SeLockMemoryPrivilege) "
-                 "is not held (secpol.msc, Local Policies, User Rights Assignment; then sign in again); normal pages");
+            warn(std::string("large pages (VICIOUS_LARGE_PAGES=1): the \"Lock pages in memory\" right (SeLockMemoryPrivilege) is not held (") +
+                 (cut_down ? "this is an administrator's account, where Windows holds the right back from every program not started as "
+                             "administrator; a standard account that was given the right needs no such start"
+                           : "secpol.msc, Local Policies, User Rights Assignment; then sign in again") +
+                 "); normal pages");
             return out;
         }
         log(Level::Info, kTarget,
@@ -1073,12 +1105,10 @@ void* watched_block(size_t size, size_t align) {
 bool free_watched_block(void* address) {
     // Watched blocks start on 64 KiB; most host-heap blocks do not.
     if (uintptr_t(address) & (kPage - 1)) return false;
-    size_t size = 0;
     {
         std::lock_guard guard(g_watched_lock);
         const auto it = g_watched_blocks.find(uintptr_t(address));
         if (it == g_watched_blocks.end()) return false;
-        size = it->second;
         g_watched_blocks.erase(it);
     }
     VirtualFree(address, 0, MEM_RELEASE);
@@ -1352,6 +1382,9 @@ LONG WINAPI alias_pool_touched(EXCEPTION_POINTERS* info) {
 }
 
 }  // namespace
+
+// (Trial fire: this ground refuses. Null: all ground good.)
+void xmem_test_refuses(bool (*refuses)(uintptr_t at, size_t len)) { g_refuses.store(refuses, std::memory_order_relaxed); }
 
 void* xmem_keep_room() {
     if (void* const kept = g_room.load()) return kept;

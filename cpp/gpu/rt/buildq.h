@@ -1,5 +1,5 @@
 // VICIOUS_RT_BUILD_QUEUE=compute|report|0: the layer's host ray-tracing
-// structure builds off the title's queue. Unset: compute.
+// structure builds off the title's queue. Unset: 0.
 //
 // compute (needs the submissions sent ahead, VICIOUS_GPU_TIMING unset; else
 // report): the title refits its moving bottom levels and builds its top
@@ -86,10 +86,9 @@ bool held(std::span<const uint64_t> vertices);
 // buffers whose lifetimes they start and end; a wait before the list that
 // ends one the moved builds read.
 void title_barriers(size_t list, uint32_t count, const uint8_t* groups);
-// The structure at title address `dest` was given to the compute queue.
-void building_at(uint64_t dest);
-// Whether the structure at `dest` was given to the compute queue lately (half
-// a second: more than the frames that may still be under way).
+// (This tribe takes this hut.)
+void building_at(uint64_t dest, const host::PendingRef& launch);
+// (Tribe still at it? Far fire says.)
 bool building(uint64_t dest);
 // Whether title list `list` runs on the graphics queue (the others' builds
 // stay).
@@ -131,6 +130,8 @@ void boundary(ID3D12CommandQueue* queue, ID3D12Fence* fence, std::optional<uint6
 // A submission waited for at once carried launches or waits: the launches go
 // behind `value` of `fence`; its waits were not placed (counted).
 void sync_sent(ID3D12Fence* fence, uint64_t value, std::span<const vicious_gpu_buildq_boundary> boundaries);
+// The launches the card has not run, each with how far it is and its pieces (a stuck or lost card).
+void standing_said(Level level);
 #ifdef VICIOUS_DIAGNOSTICS
 // The line, per frame.
 void log(double frames);

@@ -96,7 +96,7 @@ constexpr uint8_t NOT_STEP = 0xff;
 thread_local uint8_t step_ = NOT_STEP;
 
 #ifdef VICIOUS_DIAGNOSTICS
-constexpr size_t STEP_FROMS = 6;
+constexpr size_t STEP_FROMS = 7;
 // The producers of copy and fill steps (the host's StepFrom, same order).
 constexpr const char* STEP_FROM_NAMES[STEP_FROMS] = {
     "title buffer-region copies",
@@ -105,6 +105,7 @@ constexpr const char* STEP_FROM_NAMES[STEP_FROMS] = {
     "fills for root constant views not on 256 bytes",
     "fills of upload blocks",
     "fills of texture copy footprints",
+    "title memory-to-memory copies",
 };
 // Copy and fill steps since the last line, by producer and how their first
 // read went, as (steps, bytes).

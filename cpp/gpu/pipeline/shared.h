@@ -36,6 +36,7 @@
 #include "bridge/gpumem.h"
 #include "bridge/gpupipeline.h"
 #include "gpu/common.h"
+#include "gpu/pipeline/depthoffset.h"
 #include "gpu/pipeline/firstset.h"
 #include "gpu/resource/resource.h"
 #include "shader/emit/emit.h"
@@ -64,8 +65,6 @@ std::string debug_str(std::string_view text);
 // An environment variable's value as the system holds it (UTF-16); nullopt
 // when unset.
 std::optional<std::wstring> env_os(std::string_view name);
-// A number as a switch value is read (digits, an optional leading +).
-std::optional<uint64_t> parse_u64(std::string_view text);
 // The text with ASCII white space taken off both ends (str::trim on the
 // switches' values).
 std::string_view trim(std::string_view text);
@@ -86,7 +85,7 @@ void shader_cache_use_shader_cache(const std::filesystem::path& dir);
 std::pair<uint64_t, uint64_t> shader_cache_counts();
 // What identifies this translator: the BLAKE3 of its sources, of the
 // shader cache's own source text (the entries' encoding), of the package
-// version, and of the translation settings it runs with (the loop limit, the
+// version, and of the translation settings it runs with (the
 // view heap's null slot and the end of the title's slots there, the clean-up
 // passes, and every VICIOUS_ switch a translation reads).
 const std::array<uint8_t, 32>& shader_cache_translator();
@@ -327,8 +326,11 @@ std::optional<std::filesystem::path> shader_replace_apply(std::string_view hash,
 // Program `hash` of `stage` does not translate: said if the folder has a
 // replacement for it.
 void shader_replace_untranslated(std::string_view hash, std::string_view stage);
-// For the translated program of `container`, which does not translate, the
-// interface its replacement's .interface file asks for.
+// Whether the replacement in use for program `hash` of `stage` brings its own
+// interface.
+bool shader_replace_own_interface(std::string_view hash, std::string_view stage);
+// For the translated program of `container`, which does not translate or whose
+// replacement brings its interface, the interface its .interface file asks for.
 std::optional<HostShader> shader_replace_without_translation(std::span<const uint8_t> container, std::string_view hash,
                                                             std::string_view stage);
 // Whether the replacement in use for program `hash` picks structures from
@@ -495,7 +497,7 @@ struct Shader {
     // The first 16 hex digits of its BLAKE3.
     std::string hash;
     // Hydrogen phase 8.7i: the part its program plays for the mirror's
-    // indirect light, by its name (MIRROR_*; draw/mirrorlight.cpp).
+    // indirect light, by its name (MIRROR_*; draw/mirrorlight.cpp), or HAIR_RESOLVE, SHADOW_* or FOG_*.
     uint8_t mirror = 0;
     Kept container;
     // The program this is a form of, and the outputs or inputs the form lacks
@@ -505,6 +507,10 @@ struct Shader {
     // This form is its program's translation, whatever replaces it
     // (plain_forms).
     bool plain = false;
+    // The code a version of a test has for this program (tryout.cpp).
+    std::vector<uint8_t> tried;
+    // ... with its bindings, as the shader cache keeps a program.
+    bool tried_entry = false;
     mutable OnceCell<std::optional<Translated>> translated_;
     mutable OnceCell<std::optional<Translated>> quad_;
     // How far the workers are with each of the two: a worker that took a
@@ -553,33 +559,18 @@ struct GraphicsState {
     D3D12_PRIMITIVE_TOPOLOGY_TYPE topology;
     D3D12_RT_FORMAT_ARRAY targets;
     DXGI_FORMAT depth_format;
-    // It draws into the console's 16-bit depth (formats 118-120), held in 24
-    // bits on the host.
-    bool depth_d16 = false;
     DXGI_SAMPLE_DESC samples;
+    // Its depth offset is set on the list (DepthOffset): none is made in.
+    bool offset_on_list = false;
 
     GraphicsState();
-    // The title's rasterizer state as the host takes it: on a depth buffer of
-    // N-bit unsigned normalized values D3D12 adds DepthBias * 2^-N, and the
-    // console's 16-bit depth is held in 24 bits here, where the title's
-    // constant bias would be 256 times too small (shadow acne, surfaces
-    // shadowing themselves), so it is scaled by 256. The slope-scaled bias and the clamp are in
-    // depth units and stay as they are.
-    D3D12_RASTERIZER_DESC host_rasterizer() const;
-    // The part of a blob's name on disk the host's own changes to the state
-    // add: a blob made before them is not taken for a pipeline made with
-    // them. Not part of describe, so the key a title pipeline has stays.
-    const char* host_changes() const;
     // Takes in a subobject of a stream (its type at `at`, its data at +4);
     // whether it is one this state reads.
     bool read(uint32_t kind, const uint8_t* at);
     // The state as the keys and blob names on disk hold it.
     std::string describe() const;
-    bool has_inputs() const { return !inputs.empty(); }
     // The targets it draws to: their formats and the depth format.
     std::string target_set() const;
-    // A pass over the screen: no input, no depth, targets, triangles.
-    bool screen_pass() const;
     D3D12_DEPTH_STENCIL_DESC1 depth1() const;
     // The input slots its elements read, as bits.
     uint32_t slots() const;
@@ -593,6 +584,9 @@ struct KnownState {
     GraphicsState state;
     std::string text;
     std::string targets;
+    // The state its pipeline is made with where it leaves `offset` to the list; else null.
+    const KnownState* shared = nullptr;
+    DepthOffset offset;
 };
 // The one like `state`, kept for the run (make.cpp).
 const KnownState* state_known(GraphicsState state);
@@ -611,9 +605,11 @@ struct TablePlan {
     bool every_slot = false;
     // dword, end, computed.
     std::vector<std::array<uint32_t, 3>> constant_reads;
-    // The constant views a compute program reads from root CBVs: the entry, the
+    // The constant views a program reads from root CBVs: the entry, the
     // register, the end of the bytes read.
     std::vector<std::array<uint32_t, 3>> direct;
+    // The raw buffer views it reads from root SRVs: the entry, the register.
+    std::vector<std::array<uint32_t, 2>> direct_buffers;
 };
 
 // What a stage's draws bind, worked out once from its translation.
@@ -621,12 +617,19 @@ struct Plan {
     bool lists = false;
     bool memory = false;
     bool structures = false;
-    // Some table has constants read from root CBVs.
+    // Some table has views read from root descriptors.
     bool direct = false;
     uint64_t biased[4] = {};
     std::array<std::optional<std::pair<uint8_t, uint32_t>>, vicious::shader::emit::sites::RTAS_VIEWS> structure_user;
     std::vector<UsedResource> table_used;
     std::vector<TablePlan> tables;
+    // What every draw asks of the program, beside the rest of the stage: its
+    // user data in the program's order, what it stores, whether it reads
+    // views by halves.
+    std::vector<vicious::shader::emit::UserData> words;
+    bool stores = true;
+    bool stores_by_address = true;
+    bool halves = false;
 
     static Plan of(const Translated& t);
     bool is_biased(uint8_t slot) const;
@@ -641,10 +644,11 @@ struct Stage {
     std::vector<std::pair<uint8_t, uint32_t>> root_cbvs;
     std::vector<std::pair<uint8_t, uint32_t>> root_srvs;
     std::vector<std::pair<uint8_t, uint32_t>> root_uavs;
-    // The root CBVs of its tables' constants (emit::TABLE_CBV_SPACE), and the
-    // root constant with their rows.
-    std::vector<std::pair<uint8_t, uint32_t>> table_cbvs;
-    uint32_t table_rows = 0;
+    // The root CBVs of its tables' constants and the root SRVs of its tables'
+    // buffers (emit::TABLE_CBV_SPACE), and the root constants with the rows of
+    // the first and the bytes of the others.
+    std::vector<std::pair<uint8_t, uint32_t>> table_cbvs, table_srvs;
+    uint32_t table_words = 0;
     bool walks_listed = false;
     bool heap_structures = false;
     // It runs its program's quad mask variant.
@@ -665,6 +669,23 @@ struct Pending;
 inline constexpr uint8_t MIRROR_GBUFFER = 1;
 inline constexpr uint8_t MIRROR_LIGHT = 2;
 inline constexpr uint8_t MIRROR_RADIANCE = 3;
+// No part for the mirror: resolves the hair into the picture (CS_ResolveToGBufferTiled...), which
+// looks up the two small colour textures the title fills anew every frame (draw::hair_colours).
+inline constexpr uint8_t HAIR_RESOLVE = 4;
+// Nor these: the sun's shadow (draw/softshadow.cpp). Sorts the shadow's tiles and reads the motion
+// vectors (CS_ShadowTileClassify...); the first to read the shadow mask (CS_ShadowRevealTilesInitial...).
+inline constexpr uint8_t SHADOW_MOTION = 5;
+inline constexpr uint8_t SHADOW_READ = 6;
+// Nor these: put a frame's fog and smoke together (draw/fogeven.cpp), the whole picture at once or, last of
+// their kind, its tiles by what is in them. Known by their sums.
+inline constexpr uint8_t FOG_MADE = 7;
+inline constexpr uint8_t FOG_TILES_MADE = 8;
+// Nor this: brings the light of the water's mirror rays to the whole picture (draw/calmwater.cpp).
+inline constexpr uint8_t WATER_LIT = 9;
+// Nor this: joins the mirrored rays into a picture (draw/rayguides.cpp).
+inline constexpr uint8_t RAYS_JOINED = 10;
+// Nor this: the same for the rays of glass.
+inline constexpr uint8_t GLASS_LIT = 11;
 uint8_t mirror_role_of_container(std::string_view stage, std::span<const uint8_t> bytes);
 
 struct HostPipeline {
@@ -699,6 +720,8 @@ struct HostPipeline {
     uint32_t samples = 1;
     uint32_t sample_mask = UINT32_MAX;
     bool quad_stage = false;
+    // Its pipelines in the versions of a test (tryout.cpp); null until asked.
+    mutable std::atomic<const void*> tries{nullptr};
 
     HostPipeline() = default;
     HostPipeline(const HostPipeline&) = delete;
@@ -712,6 +735,11 @@ struct HostPipeline {
     static std::unique_ptr<HostPipeline> make(std::span<const ShaderRef> shaders, const GraphicsState* g, bool quad);
     static std::unique_ptr<HostPipeline> make_of(std::span<const ShaderRef> shaders, const GraphicsState* g, bool quad);
 };
+
+// The pipeline that stands for `p` in the version whose turn it is
+// (VICIOUS_SHADER_TRY, tryout.cpp); null: `p` itself.
+const HostPipeline* tried(const HostPipeline& p);
+void tryout_presented();
 
 // `p` is drawn with for the first time: its code goes into the driver's room
 // for shader code from here on (coderoom.cpp).
@@ -740,6 +768,8 @@ struct Pending {
     std::vector<ShaderRef> shaders;
     const KnownState* graphics = nullptr;
     std::atomic<uint8_t> queue_state{NOT_QUEUED};
+    // The ordinary worker that makes it, its number and one; 0: none (make.cpp's lift).
+    std::atomic<uint32_t> worker{0};
     // Made: the host pipeline, null if it cannot be made.
     OnceCell<std::unique_ptr<HostPipeline>> made;
     std::string key_;
@@ -830,6 +860,8 @@ Prepared make_load_drawn(const std::function<void(uint64_t, uint64_t)>& progress
 
 // Whether a draw of an earlier run asked for the graphics pipeline with `key`.
 bool keep_on_list(const std::string& key);
+// Notes that the pipeline with `key` stands for one on the list.
+void keep_too(const std::string& key);
 size_t keep_drawn_listed();
 void keep_first_draw(const std::string& key);
 bool keep_unsaved();
@@ -872,6 +904,14 @@ bool compile_left_out(const std::string& key);
 // many.
 size_t compile_give_up();
 
+// Whether `hr` says only that there was no memory at that moment.
+bool no_memory(HRESULT hr);
+// After a make that found no memory (`tries` before it): waits a moment, and
+// says whether to ask again. Where a draw may wait for the pipeline that is
+// until there is memory or the card is lost; in `vicious prepare`, where none
+// does, for half a minute: the run makes it then.
+bool ask_again(uint32_t tries, const std::string& name);
+
 // A pipeline's creation, with the faults of the driver's shader compiler
 // inside it made a refusal (guarded.cpp). Where they are not taken only the
 // call.
@@ -909,10 +949,13 @@ extern std::atomic<uint64_t> BLOBS_PASSED_OVER;
 
 void blobs_use_pipeline_cache(std::filesystem::path dir);
 const std::filesystem::path* blobs_dir();
+// Whether a kept pipeline still reads through the fixed samplers just made on `device`: a line in the log (samplercheck.cpp).
+void sampler_check(ID3D12Device* device, std::vector<D3D12_STATIC_SAMPLER_DESC> samplers);
 const std::filesystem::path* blobs_entries();
 void blobs_save_created();
 void blobs_prepare_host();
 void blobs_label(std::string text);
+void blobs_doubt_over();
 std::string blobs_removal_note();
 std::string blobs_name(const char* kind, std::span<const uint8_t> root, std::span<const std::span<const uint8_t>> code,
                        const std::string& state);
@@ -1061,10 +1104,22 @@ void index_asked(const std::string& name);
 // `there`: the pipeline was made, or its entry is on disk.
 void index_done(bool there);
 void index_write();
-// Whether this is the first Prepare after a new graphics driver: no pipeline is passed over in it.
+// Whether this is the first Prepare after a new graphics driver, or the driver's own cache was found
+// empty (cache_gone): no pipeline is passed over in it.
 // Each is created with its blob, and one the driver refuses is made again and its entry replaced
 // there, not in play.
 bool prepare_for_new_driver();
+// Whether the driver's own shader cache was emptied (a cleaner, a full disk) since the pipelines were
+// prepared, told by the middle time of a few of them loaded with their blobs.
+bool cache_gone(uint64_t middle_us);
+// Its rule: whether a middle time says so after what the last start noted (a usual time in
+// microseconds, "remaking" while everything is made again, "remade" once it was). A load the driver
+// has the code for takes a few milliseconds, one it compiles tens to hundreds; right after everything
+// was made again the time is this PC's own, however long.
+constexpr bool cache_gone_after(std::string_view noted, uint64_t usual_us, uint64_t middle_us) {
+    constexpr uint64_t COMPILED_US = 20'000;
+    return noted == "remaking" || (noted != "remade" && middle_us > COMPILED_US && middle_us > 2 * usual_us);
+}
 // Whether this process is `vicious prepare` (make.cpp): nothing made is kept past its blob.
 bool prepare_only();
 // The cache sweep after a Prepare (index.cpp): the shader-cache and pipeline-blob entries this run
@@ -1081,6 +1136,11 @@ void sweep_end(bool wanted);
 // ends (index.cpp).
 std::string long_build_note();
 void long_build_saved();
+// Before a Prepare makes the device: Windows' own store of this program's compiled pipelines
+// deleted when it was made for another translator or graphics driver (winstore.cpp).
+void windows_store_renew(const std::string& stamp);
+// The translator's update and the graphics driver of now; empty: the driver is not known.
+std::string prepare_stamp();
 const std::filesystem::path* shader_cache_root();
 // The translator's own sources and version, without the switches and host facts of
 // shader_cache_translator: what changes with an update of it (shader_cache.cpp).
@@ -1096,9 +1156,36 @@ std::array<uint64_t, 4> pipeline_kept();
 void pipeline_bound(const void* self);
 const HostPipeline* pipeline_host_pipeline(const void* self);
 const HostPipeline* pipeline_quad_pipeline(const void* self);
+// The depth offset a draw with it sets on the list; both 0 where its host pipeline has its own made in.
+DepthOffset pipeline_depth_offset(const void* self);
+
+// ---- phonescreen.cpp ----
+
+// What a title pipeline draws of the phone: its body, or a lit screen (the phone's or any other).
+enum class PhonePart : uint8_t { None, Body, Screen };
+// A lit screen set at most this many pipelines after the phone's body is the phone's.
+inline constexpr uint8_t PHONE_REACH = 3;
+// Whether a lit screen's pipeline has one of the phone's own beside it; never without VICIOUS_PHONE_SCREEN=1.
+inline std::atomic<bool> PHONE_SCREENS{false};
+bool phone_screens_on();
+PhonePart phone_part_of(std::span<const ShaderRef> shaders);
+// The phone's own pipeline beside the title's `title`, not queued; null for any but a lit screen's, and
+// without the switch.
+std::shared_ptr<Pending> phone_own(const Pending& title);
+// The same, handed to the urgent threads and kept when made.
+std::shared_ptr<Pending> phone_begin(const Pending& title);
+// `own` made, for a draw with `p`; null until then (it is asked for, never waited for).
+const HostPipeline* phone_ready(const std::shared_ptr<Pending>& own, const HostPipeline& p);
+// Of a title pipeline (pipeline.cpp): its part, and the phone's own pipeline in the place of `p`, its
+// host pipeline; null where it has none or `p` is another.
+PhonePart pipeline_phone_part(const void* self);
+const HostPipeline* pipeline_phone_screen(const void* self, const HostPipeline& p);
+
 bool pipeline_is_builder(const void* self);
 #ifdef VICIOUS_DIAGNOSTICS
 void pipeline_note_drop(const void* self);
+// Why a pipeline has no host pipeline.
+std::string pipeline_missing(const void* self);
 void pipeline_note_why_of(const void* self, std::string why);
 std::vector<std::pair<std::string, uint64_t>> pipeline_take_drops();
 void pipeline_lds_meetings_report();

@@ -83,11 +83,6 @@ struct Unread {
 
 // What is overridden for one program. The default overrides nothing.
 struct Rules {
-    // ds_swizzle_b32 gives 0 for a source lane outside EXEC, as the ISA has it
-    // (the instruction reads thread_valid[j] ? data[j] : 0), where every lane
-    // of the wave walks the code and EXEC is each lane's guard. Without the
-    // rule a swizzle reads whatever the source lane's register holds.
-    bool swizzle_exec = false;
     // Registers whose values coming into a join over one of its edges the
     // console never reads (Unread): the lowering takes those edges for dead
     // (Lower::live_edges), so a value without a host form there stops nothing.
@@ -155,6 +150,14 @@ enum class Rule : uint8_t {
     // The tiled cascade shadow programs: LanePairs, or no rule
     // (VICIOUS_CASCADES_UNPAIRED). Never given out by rule().
     CascadePairs,
+    // A console wave64 compute program on a host of 32-lane waves whose group
+    // is one console wave: before any other form, each host wave on its own,
+    // one console lane to a thread. For a program whose wave-wide values are
+    // right for a half as they are: values of the whole group read from a
+    // first lane, and masks of work gathered over the lanes, which hold for
+    // each half everything its own lanes ask for. With two console lanes to a
+    // thread such a program takes twice the registers.
+    OwnHalves,
 };
 
 // The lowering details switched on for one program. The default switches
@@ -171,14 +174,18 @@ struct Lowering {
     bool exchanged_adds = false;  // exchanged_adds_table
     bool rounded_points = false;  // rounded_point_samples_table
     bool bounded_scalar_reads = false;  // bounded_scalar_reads_table
+    bool listed_buffers = false;        // listed_buffers_table
+    bool user_zero = false;             // user_zero_table
+    bool cleared_lds = false;           // cleared_lds_table
+    bool own_zeros = false;             // own_zeros_table
+    bool lanes_apart = false;           // lanes_apart_table
     // unsigned_views_table: a table view of 32-bit unsigned words, by user-data entry and table
     // dword, read and written as unsigned integers.
     std::optional<std::pair<uint8_t, uint32_t>> unsigned_view;
     // cube_arrays_table: the byte offset of the sample that reads a cube array.
     std::optional<uint32_t> cube_array;
-    bool helper_cursors = false;  // helper_cursors_table
-    // The dwords of group memory gi_tile_table's program (VICIOUS_GI_TILE) and tile_lights_table's
-    // take at least.
+    // The dwords of group memory the programs of gi_tile_table, glass_tile_table
+    // and tile_lights_table take at least.
     std::optional<uint32_t> lds_dwords;
     bool operator==(const Lowering&) const = default;
 };
@@ -192,8 +199,19 @@ const std::vector<Code>& atlas_layout_table();
 // The water reflections' temporal resolve at full resolution.
 const std::vector<Code>& water_resolve_table();
 const std::vector<Code>& gi_ultra_probes_table();
-// The reflections' temporal resolve's tile made 16x16 (VICIOUS_GI_TILE).
+// The last picture pass: no black pixel where the colour is a little below 0.
+const std::vector<Code>& last_picture_table();
+// The reflections' temporal resolves with a tile that holds what a group reads
+// at full size: of opaque surfaces and of glass.
 const std::vector<Code>& gi_tile_table();
+const std::vector<Code>& glass_tile_table();
+// The reflections' fade with roughness by a noise of 256 frames (VICIOUS_LONG_NOISE).
+const std::vector<Code>& long_noise_table();
+// Lights whose reach a lane is beyond, left in front of their shadow, in the lit programs that take
+// the most time of the card.
+const std::vector<Code>& far_lights_table();
+// The nearest of nine depths found without branches.
+const std::vector<Code>& near_depth_table();
 // The local shadows' tile classifier with room for 48 lights a tile.
 const std::vector<Code>& tile_lights_table();
 const std::vector<Row>& rules_table();
@@ -206,19 +224,37 @@ const std::vector<uint64_t>& counted_views_table();
 const std::vector<uint64_t>& chosen_samplers_table();
 const std::vector<uint64_t>& ordered_views_table();
 const std::vector<uint64_t>& exchanged_adds_table();
+// Programs that read group memory no thread wrote: the group clears it first.
+const std::vector<uint64_t>& cleared_lds_table();
+// Programs whose maxima and minima keep their own step for two zeros on an AMD
+// card, also where the card's own came out ordered at the start (ordered_zeros_on).
+const std::vector<uint64_t>& own_zeros_table();
+// Programs of one wave a group whose lanes come out of their walks of the rays' structure one by one, and then
+// share a tile's group memory with no barrier in the code: the group meets before each access that must not
+// change places with another lane's, not only before the reads.
+const std::vector<uint64_t>& lanes_apart_table();
+// Programs a change of the lowering reached alone, and how often one did: they are translated again,
+// every other cached translation stays (translator-key-kept.txt).
+const std::vector<std::pair<uint64_t, uint32_t>>& made_again_table();
 const std::vector<uint64_t>& rounded_point_samples_table();
 // Programs whose scalar buffer reads of a table's SRV at an offset the code
 // computes must stop at the title's view (lower_smem.cpp).
 const std::vector<uint64_t>& bounded_scalar_reads_table();
+// Programs that read their tables' raw buffers through the lists alone, never
+// from root SRVs (Lower::direct_plan).
+const std::vector<uint64_t>& listed_buffers_table();
+// The graphics programs shaders/replace holds code for: their interface has
+// the USER_ZERO dword on every host, since the replacement reads its user data
+// past it (shaders/replace/user_rows.hlsli).
+const std::vector<uint64_t>& user_zero_table();
 const std::vector<std::pair<uint64_t, std::pair<uint8_t, uint32_t>>>& unsigned_views_table();
 const std::vector<std::pair<uint64_t, uint32_t>>& cube_arrays_table();
-// Pixel programs that walk a list by the least of the lanes' cursors (a wave minimum): a helper
-// lane takes its own value of it (lower_run.cpp, lower_valu.cpp).
-const std::vector<uint64_t>& helper_cursors_table();
 // The DXIL shape of an image access of the console's 2D array dimension: a 2D
 // array (7), or a cube array (9) where the program in hand samples one there.
 uint32_t array_kind(std::string_view name, size_t offset);
 const std::vector<uint64_t>& stripped_gone_table();
+// Programs whose inputs and casts are read where they are used (Module::sink_inputs).
+const std::vector<uint64_t>& reads_late_table();
 const std::vector<std::pair<uint64_t, uint32_t>>& own_barriers_table();
 // Programs whose clean-up passes (shader_opt, opt::) are held to the entry's
 // bits; 0: none.
@@ -297,6 +333,8 @@ bool idle_lds_reads(const dxbc::Container& c);
 bool stripped_gone(const dxbc::Container& c);
 // Whether hash `h` is one of the stripped-gone programs.
 bool stripped_gone_of(uint64_t h);
+// Whether hash `h` is one of the programs that read their inputs late.
+bool reads_late_of(uint64_t h);
 // The clean-up passes opt_passes_table holds the program with hash `h` to, if any.
 std::optional<uint32_t> opt_passes_of(uint64_t h);
 

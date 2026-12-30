@@ -35,7 +35,6 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
-#include <algorithm>
 #include <atomic>
 #include <format>
 #include <memory>
@@ -52,6 +51,7 @@
 #include "bridge/gpuresource.h"
 #include "gpu/common.h"
 #include "gpu/host/sidecar.h"
+#include "gpu/present/dlssparts.h"
 
 namespace vicious::gpu::present {
 namespace {
@@ -271,37 +271,19 @@ bool beside_unlocked() {
            (each >= 2 && vicious_gpu_mfg_unlock_unlocked_now() != 0);
 }
 
-// Whether the card has room for the network, stepped once an evaluation: out
-// after OVER_LOOKS in a row OVER past where the card is full, or one FAR past
-// it; in again once its pictures and SPARE fit under that for `wait` in a row,
-// twice as many each time it had to go. (Under SLOT_LOCK.)
-struct Room {
-    static constexpr uint64_t OVER = 64ull << 20, FAR_OVER = 256ull << 20, SPARE = 256ull << 20;
-    static constexpr uint32_t OVER_LOOKS = 12, WAIT = 120, WAIT_MOST = 7200;
-    bool out = false;
-    uint32_t looks = 0, wait = WAIT;
+// Whether the card has room for the network (`dlss::Room`), stepped once an evaluation. (Under
+// SLOT_LOCK.)
+dlss::Room ROOM;
 
-    bool step(const std::array<uint32_t, 2>& size) {
-        vicious_gpu_figures f{};
-        if (vicious_gpu_cardmem_figures(&f) == 0 || f.full == 0) return !out;
-        if (!out) {
-            looks = f.used > f.full + OVER ? looks + 1 : 0;
-            if (looks < OVER_LOOKS && f.used <= f.full + FAR_OVER) return true;
-            out = true;
-            looks = 0;
-            logf(Level::Info, TARGET, "DLSS 5: rests, the card is {} MB over its room", (f.used - f.full) >> 20);
-            return false;
-        }
-        const uint64_t need = 2ull * size[0] * size[1] * 8 + SPARE;
-        looks = f.used + need <= f.full ? looks + 1 : 0;
-        if (looks < wait) return false;
-        out = false;
-        looks = 0;
-        wait = std::min(wait * 2, WAIT_MOST);
-        return true;
-    }
-};
-Room ROOM;
+bool room_for(const std::array<uint32_t, 2>& size) {
+    vicious_gpu_figures f{};
+    if (vicious_gpu_cardmem_figures(&f) == 0 || f.full == 0) return !ROOM.out;
+    const bool was_out = ROOM.out;
+    const bool fits = ROOM.step(f.used, f.full, 2ull * size[0] * size[1] * 8);
+    if (!was_out && ROOM.out)
+        logf(Level::Info, TARGET, "DLSS 5: rests, the card is {} MB over its room", (f.used - f.full) >> 20);
+    return fits;
+}
 std::atomic<const char*> RESTS{nullptr};
 
 void let_go(void* held) { delete static_cast<std::shared_ptr<Network>*>(held); }
@@ -425,7 +407,7 @@ bool neural_record(const Ngx& ngx, std::mutex& lock, const void* host, void* lis
     {
         std::lock_guard held(SLOT_LOCK);
         rests = beside_unlocked()     ? "unlocked frame generation runs"
-                : !ROOM.step(in.size) ? "the card has no room for it"
+                : !room_for(in.size) ? "the card has no room for it"
                                       : nullptr;
         RESTS.store(rests, std::memory_order_relaxed);
         if (rests) old = std::exchange(SLOT, nullptr);

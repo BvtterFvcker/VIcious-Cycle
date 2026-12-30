@@ -2,6 +2,7 @@
 // timeout deferrals, launching URIs, screenshots.
 #include <windows.h>
 
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -79,13 +80,21 @@ void WINAPI close_deferral(const Object*, HANDLE handle) {
     CloseHandle(handle);
 }
 
-// shortcut: screenshots fail as if capture were unavailable. Taking one
-// needs a hook in the GPU side: the last presented frame read back as BGRA8
-// (size, row pitch, bytes) on request, copied from the back buffer after
-// PresentX.
-HRESULT WINAPI take_screenshot(const Object*, const void*, void*) {
-    log(Level::Debug, kTarget, "screenshot: not taken");
-    return kNotSupported;
+// The photo mode's picture: the next frame shown goes into the screenshots
+// folder (cpp\gpu\present\shot.cpp). The answer: the picture's id (250 bytes
+// of text) and the kinds there are of it (1: SDR).
+HRESULT WINAPI take_screenshot(const Object*, const void*, void* out) {
+    if (!out) return kInvalidArg;
+    vicious_gpu_shot_ask();
+    static std::atomic<uint32_t> taken{0};
+    const std::string id = "screenshot-" + std::to_string(taken.fetch_add(1) + 1);
+    char text[250] = {};
+    std::memcpy(text, id.data(), id.size());
+    const uint16_t sdr = 1;
+    std::memcpy(out, text, sizeof text);
+    std::memcpy(static_cast<char*>(out) + sizeof text, &sdr, sizeof sdr);
+    log(Level::Info, kTarget, "screenshot: asked for by the game");
+    return S_OK;
 }
 
 template <class F>

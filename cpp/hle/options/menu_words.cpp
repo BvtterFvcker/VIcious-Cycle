@@ -7,8 +7,8 @@ namespace vicious::hle::options::words {
 namespace {
 
 constexpr Word OFF_ON[] = {{"off", "Off"}, {"on", "On"}};
-constexpr Word FULLSCREEN[] = {{"off", "Window"}, {"on", "Borderless fullscreen"}};
-constexpr Word UPSCALER[] = {{"off", "Off (native)"}, {"dlss", "On"}};
+constexpr Word FULLSCREEN[] = {{"off", "Window"}, {"on", "Borderless fullscreen"}, {"exclusive", "Exclusive fullscreen"}};
+constexpr Word UPSCALER[] = {{"off", "Off (the game's own)"}, {"dlss", "On"}};
 constexpr Word MODE[] = {{"dlaa", "DLAA"},
                          {"ultra quality", "Ultra Quality"},
                          {"quality", "Quality"},
@@ -59,20 +59,21 @@ constexpr Word SAMPLES[] = {{"1", "1"}, {"2", "2"}, {"4", "4"}, {"8", "8"}};
 constexpr Word WATER_W[] = {{"256", "256 px"}, {"512", "512 px"}, {"1024", "1024 px"}, {"2048", "2048 px"}};
 constexpr Word WATER_H[] = {{"128", "128 px"}, {"256", "256 px"}, {"512", "512 px"}, {"1024", "1024 px"}};
 constexpr Word VEHICLE_BIAS[] = {{"-1", "-1"}, {"-0.5", "-0.5"}, {"0", "0"}, {"0.5", "+0.5"}, {"1", "+1"}};
-constexpr Word MIP_BIAS[] = {{"-2", "-2"}, {"-1", "-1"}, {"-0.5", "-0.5"}, {"0", "0"}, {"0.5", "+0.5"}, {"1", "+1"}};
+constexpr Word MIP_BIAS[] = {{"-2", "-2"}, {"-1.5", "-1.5"}, {"-1", "-1"}, {"-0.5", "-0.5"}, {"0", "0"}, {"0.5", "+0.5"},
+                             {"1", "+1"}};
 constexpr Word DENSITY[] = {{"0.25", "25%"}, {"0.5", "50%"}, {"0.75", "75%"},
                             {"1", "100%"}, {"1.25", "125%"}, {"1.5", "150%"}};
 constexpr Word HDR_PEAK[] = {{"auto", "Auto (your screen's)"}, {"400", "400 nits"}, {"600", "600 nits"}, {"800", "800 nits"},
                              {"1000", "1000 nits"}, {"1500", "1500 nits"}, {"2000", "2000 nits"}, {"4000", "4000 nits"}};
 constexpr Word HDR_BLACK[] = {{"auto", "Auto (your screen's)"}, {"0.0001", "0 (OLED)"}, {"0.005", "0.005 nits"},
                               {"0.01", "0.01 nits"}, {"0.05", "0.05 nits"}};
-constexpr Word HDR_MENU[] = {{"100", "100 nits"}, {"150", "150 nits"}, {"203", "203 nits (standard)"},
+constexpr Word HDR_MENU[] = {{"auto", "Auto (as in Windows)"}, {"100", "100 nits"}, {"150", "150 nits"}, {"203", "203 nits"},
                              {"250", "250 nits"}, {"300", "300 nits"}, {"400", "400 nits"}};
 constexpr Word FIELD_OF_VIEW[] = {{"1", "Console default"}, {"1.1", "+10%"}, {"1.2", "+20%"}, {"1.3", "+30%"}, {"1.4", "+40%"}};
+constexpr Word CAMERA_SHAKE[] = {{"1", "Console default"}, {"0.75", "75%"}, {"0.5", "50%"}, {"0.25", "25%"}, {"0", "Off"}};
+constexpr Word FIELD_OF_VIEW_DRIVING[] = {{"same", "As on foot"}, {"1", "Console default"}, {"1.1", "+10%"}, {"1.2", "+20%"},
+                                          {"1.3", "+30%"}, {"1.4", "+40%"}};
 
-constexpr std::string_view PRESET_ABOUT =
-    "Sets every graphics quality setting at once. High matches the console you picked, Higher and Ultra go above it, "
-    "Medium, Low and Lowest go below it. Resolution, DLSS and frame generation stay as you set them.";
 constexpr std::string_view RESOLUTION_ABOUT =
     "The size of the final picture on your screen. With DLSS on, the game renders smaller and DLSS builds the "
     "picture up to this size.";
@@ -82,38 +83,18 @@ constexpr std::string_view DLSS_MODE_ABOUT =
 constexpr std::string_view FRAME_GEN_ABOUT =
     "Adds AI-made frames between the game's own frames so motion looks smoother. 2x adds one per frame, 3x adds two, "
     "and so on. Needs DLSS and Reflex on and an RTX 40 or 50 card (3x and up: RTX 50).";
-constexpr std::string_view FRAME_CAP_ABOUT =
-    "The most frames shown each second, evenly spaced. Frames made by frame generation count too.";
-constexpr std::string_view VSYNC_ABOUT =
-    "Shows each new frame only when your screen refreshes, which stops tearing.";
 constexpr std::string_view RAY_TRACING_ABOUT =
     "Traces real light paths for lighting, reflections and shadows. High: all three. Medium: lighting and "
     "reflections, with normal shadows. Off: none, the game draws them the normal way.";
 
 constexpr Entry ENTRIES[] = {
-    // ---- Quick ----
-    {.key = "preset", .page = Quick, .extra = Preset, .label = "Quality", .about = PRESET_ABOUT, .impact = High},
-    {.key = "resolution", .page = Quick, .label = "Resolution", .about = RESOLUTION_ABOUT, .impact = High,
-     .heading = "Picture"},
-    {.key = "upscaler_mode", .page = Quick, .label = "DLSS mode", .about = DLSS_MODE_ABOUT, .words = MODE, .impact = High},
-    {.key = "frame_generation", .page = Quick, .label = "Frame generation", .about = FRAME_GEN_ABOUT,
-     .words = FRAME_GENERATION, .impact = Medium, .memory = "~0.5 GB"},
-    {.key = "frame_cap", .page = Quick, .extra = FrameCap, .label = "Frame rate limit", .about = FRAME_CAP_ABOUT},
-    {.key = "ray_tracing", .page = Quick, .label = "Ray tracing", .about = RAY_TRACING_ABOUT, .words = RAY_TRACING,
-     .impact = High, .memory = "~1 GB"},
-    {.key = "restart", .page = Quick, .extra = Restart, .label = "Restart game",
-     .about = "Closes the game and starts it again with the launcher's picks. Anything not saved in the game is lost.",
-     .heading = "Game"},
-
     // ---- Display ----
     {.key = "resolution", .page = Display, .label = "Resolution", .about = RESOLUTION_ABOUT, .impact = High},
     {.key = "fullscreen", .page = Display, .label = "Display mode",
-     .about = "How the game sits on your screen. Borderless fullscreen: fills the whole screen. Window: a window you "
-              "can resize. Alt+Enter switches in game.",
+     .about = "How the game sits on your screen. Exclusive fullscreen: the game has the screen to itself; if Windows "
+              "refuses, it stays borderless. Borderless fullscreen: a window over the whole screen. Window: a window "
+              "you can resize. Alt+Enter switches in game.",
      .words = FULLSCREEN},
-    {.key = "frame_cap", .page = Display, .extra = FrameCap, .label = "Frame rate limit", .about = FRAME_CAP_ABOUT,
-     .heading = "Frame rate"},
-    {.key = "vsync", .page = Display, .extra = VSync, .label = "V-sync", .about = VSYNC_ABOUT},
     {.key = "frame_rate", .page = Display, .label = "Game frame-rate target",
      .about = "The frame rate the game's own animation, physics and scripts are timed for. The frame rate limit sets "
               "it.",
@@ -122,8 +103,16 @@ constexpr Entry ENTRIES[] = {
      .about = "How bright dark areas and night scenes look.",
      .heading = "Picture"},
     {.key = "field_of_view", .page = Display, .label = "Field of view",
-     .about = "How wide the game camera sees, on foot, in cars and while aiming. Higher shows more at the sides.",
+     .about = "How wide the game camera sees, on foot and while aiming. Higher shows more at the sides. Scopes and "
+              "cutscenes keep the game's own.",
      .words = FIELD_OF_VIEW, .checked = false},
+    {.key = "field_of_view_driving", .page = Display, .label = "Field of view in vehicles",
+     .about = "How wide the game camera sees while you drive, sail or fly.",
+     .words = FIELD_OF_VIEW_DRIVING, .checked = false},
+    {.key = "camera_shake", .page = Display, .label = "Camera shake",
+     .about = "How strongly the camera shakes: steps, blasts, engines, the hand that holds it. Cutscenes keep the "
+              "game's own.",
+     .words = CAMERA_SHAKE, .checked = false},
     {.key = "hdr", .page = Display, .label = "HDR",
      .about = "Sends an HDR picture to your screen, with brighter highlights and deeper blacks. Needs an HDR screen "
               "with HDR on in Windows. Applies at the next start.",
@@ -140,15 +129,14 @@ constexpr Entry ENTRIES[] = {
      .about = "How dark black gets in HDR. Auto reads it from your screen. Applies at the next start.",
      .words = HDR_BLACK, .checked = false},
     {.key = "hdr_menu", .page = Display, .label = "HDR menu brightness",
-     .about = "How bright the menus, map and stats panel are in HDR. Applies at the next start.",
+     .about = "How bright the menus, map and stats panel are in HDR. Auto takes the SDR brightness set in Windows. Applies at the next start.",
      .words = HDR_MENU, .checked = false},
     {.key = "scaling_mode", .page = Display, .label = "Render scale (DLSS off)",
      .about = "How big the game renders while DLSS is off, as a share of your resolution. The game stretches it to "
               "fill the screen.",
      .words = SCALING, .impact = High},
     {.key = "key_icons", .page = Display, .label = "Button icons",
-     .about = "Which button pictures the game shows: Xbox, keyboard or PlayStation. PlayStation applies at the next "
-              "start.",
+     .about = "Which button pictures the game shows: Xbox, keyboard or PlayStation. PlayStation applies at the next start.",
      .words = KEY_ICONS, .heading = "Controls"},
     {.key = "dualsense_triggers", .page = Display, .label = "DualSense triggers",
      .about = "Lets a DualSense controller's triggers push back and shake with the game."},
@@ -156,7 +144,8 @@ constexpr Entry ENTRIES[] = {
     // ---- DLSS & frames ----
     {.key = "upscaler", .page = Dlss, .label = "DLSS",
      .about = "NVIDIA's AI upscaler. The game renders smaller and DLSS rebuilds a sharp, smooth picture at your "
-              "resolution. Off: the game renders at full size with its own edge smoothing.",
+              "resolution. Off: the game's own upscaler does that job, from two thirds of your resolution on each "
+              "side, as on the console.",
      .words = UPSCALER, .impact = High},
     {.key = "upscaler_mode", .page = Dlss, .label = "DLSS mode", .about = DLSS_MODE_ABOUT, .words = MODE, .impact = High},
     {.key = "upscaler_sharpening", .page = Dlss, .label = "Sharpening",
@@ -176,8 +165,8 @@ constexpr Entry ENTRIES[] = {
      .about = "Lets RTX 40 cards use 3x and higher frame generation. Applies at the next start.",
      .words = OFF_ON, .heading = "Older cards"},
     {.key = "mfg_unlocker", .page = Dlss, .label = "RTX 20/30: MFG Unlocker",
-     .about = "Lets RTX 20 and 30 cards use frame generation. Needs your own MFGUnlocker.dll in build\\release\\mfg. "
-              "Applies at the next start.",
+     .about = "Lets RTX 20 and 30 cards use frame generation, through a plug-in made by someone else. The launcher "
+              "gets its file from the maker's page. Applies at the next start.",
      .words = OFF_ON},
 
     // ---- Graphics ----
@@ -207,11 +196,6 @@ constexpr Entry ENTRIES[] = {
     {.key = "mirror_quality", .page = Graphics, .label = "Mirrors",
      .about = "How sharp the picture in mirrors is, such as bathroom and car mirrors. Applies at the next start.", .impact = Low,
      .checked = false},
-    {.key = "volumetrics_quality", .page = Graphics, .label = "Fog & light shafts",
-     .about = "The detail of fog, haze and light shafts.", .impact = Medium,
-     .checked = false},
-    {.key = "water_quality", .page = Graphics, .label = "Water",
-     .about = "The detail of waves, foam and how light bends through water.", .impact = Low, .checked = false},
     {.key = "particle_quality", .page = Graphics, .label = "Particles",
      .about = "How many particles smoke, fire, dust and debris use, and how well they are lit.", .impact = Low, .checked = false},
     {.key = "tessellation", .page = Graphics, .label = "Tessellation",
@@ -219,10 +203,6 @@ constexpr Entry ENTRIES[] = {
     {.key = "lod_scale", .page = Graphics, .label = "Object LOD distance",
      .about = "How far away objects keep their detailed models.", .words = DISTANCE, .impact = High,
      .heading = "Distance", .checked = false},
-    {.key = "grass_lod", .page = Graphics, .label = "Grass distance",
-     .about = "How far away grass and plants are drawn.", .words = DISTANCE, .impact = Medium,
-     .checked = false},
-
     // ---- Ray tracing ----
     {.key = "ray_tracing", .page = RayTracing, .label = "Ray tracing", .about = RAY_TRACING_ABOUT,
      .words = RAY_TRACING, .impact = High, .memory = "~1 GB"},
@@ -250,13 +230,6 @@ constexpr Entry ENTRIES[] = {
      .about = "How strong the motion blur is. Needs Motion blur on.", .words = BLUR_SCALE},
     {.key = "motion_blur_limit", .page = Effects, .label = "Max blur trail",
      .about = "The longest a motion blur trail can get, in pixels. Needs Motion blur on.", .words = BLUR_LIMIT},
-    {.key = "depth_of_field", .page = Effects, .extra = DepthOfField, .label = "Depth of field",
-     .about = "Blurs the background in cutscenes, while aiming and in the distance.",
-     .impact = Low},
-    {.key = "ambient_occlusion", .page = Effects, .extra = AmbientOcclusion, .label = "Ambient occlusion",
-     .about = "Darkens corners and places where surfaces meet, like under cars. Screen-space works from the picture "
-              "on screen. Ray-traced traces real rays and needs ray tracing on. Applies at the next start.",
-     .impact = Medium},
     {.key = "taa", .page = Effects, .label = "Anti-aliasing",
      .about = "The game's own smoothing of jagged edges. Not used while DLSS is on.",
      .words = TAA, .impact = Low},
@@ -278,18 +251,9 @@ constexpr Entry ENTRIES[] = {
      .about = "How sharp lens flares are. Each step halves their size before they are drawn.", .words = FLARES, .impact = Low, .checked = false},
 
     // ---- Performance ----
-    {.key = "perf_panel", .page = Performance, .extra = PerfPanel, .label = "Performance overlay",
-     .about = "The stats panel in the top left corner. Shows the frame rate alone, with graphics card or processor "
-              "graphs, or everything. Position shows where the camera is, for a picture of a bug. F1 shows and hides it in game."},
     {.key = "memory_saver", .page = Performance, .label = "Memory saver",
      .about = "Gives RAM the game isn't using back to Windows sooner. Auto: on with 32 GB of RAM or less.",
      .words = MEMORY_SAVER, .heading = "Memory"},
-    {.key = "video_memory", .page = Performance, .extra = VideoMemory, .label = "VRAM limit",
-     .about = "The most graphics card memory the game can use. Past it, the game drops textures it isn't using. "
-              "Windows' figure: what Windows gives the game. No cap: the whole card less 256 MB."},
-    {.key = "read_ahead", .page = Performance, .extra = ReadAhead, .label = "RAM preload limit",
-     .about = "Loads what you played last time into RAM at the start, so going back there reads from RAM and not "
-              "your drive. The number is the most RAM it fills. Windows takes it back whenever it is needed."},
     {.key = "async_compute_enabled", .page = Performance, .label = "Async compute",
      .about = "Lets the graphics card run the game's compute work at the same time as drawing.",
      .words = OFF_ON, .impact = Low, .heading = "Streaming", .checked = false},
@@ -308,8 +272,6 @@ constexpr Entry ENTRIES[] = {
      .checked = false},
 
     // ---- Advanced ----
-    {.key = "show_advanced", .page = Advanced, .extra = ShowAdvanced, .label = "Show advanced settings",
-     .about = "Shows every one of the game's settings below."},
 
     // ---- Advanced: textures ----
     {.key = "tex_lod_scale_global", .page = Advanced, .label = "Global",
@@ -428,17 +390,31 @@ constexpr Entry ENTRIES[] = {
     {.key = "decal_quality", .page = Advanced, .label = "Decals",
      .about = "How many tyre tracks, bullet holes and marks stay, how sharp they are and how long they last.", .impact = Low,
      .checked = false},
+    {.key = "terrain_virtual_texture_quality", .page = Advanced, .label = "Ground texture room",
+     .about = "How much video memory the ground and the roads get for their textures.", .impact = Low, .checked = false},
     {.key = "deepsurface_quality", .page = Advanced, .label = "Deformable terrain",
      .about = "How deep tracks in sand, mud and snow are and how long they last.", .impact = Low, .checked = false},
     {.key = "fur_display_quality", .page = Advanced, .label = "Animal fur",
      .about = "How thick and detailed animal fur is.",
      .impact = Low, .checked = false},
+    {.key = "hair_quality", .page = Advanced, .label = "Hair",
+     .about = "The detail hair is drawn in.", .impact = Low, .checked = false},
     {.key = "hair_simulation_quality", .page = Advanced, .label = "Hair physics",
      .about = "How hair moves with wind and motion.", .impact = Low, .checked = false},
     {.key = "hair_gpu_memory_budget", .page = Advanced, .label = "Hair VRAM budget",
      .about = "How much graphics card memory detailed hair can use. Higher: more characters have it at once.", .impact = Low, .checked = false},
     {.key = "volumetrics_lighting_quality", .page = Advanced, .label = "Fog lighting",
      .about = "The detail of light glowing around lamps in fog and haze.", .impact = Low, .checked = false},
+    {.key = "scattering_volume_quality", .page = Advanced, .label = "Fog scattering",
+     .about = "The detail of light scattered through fog and haze.", .impact = Low, .checked = false},
+    {.key = "volumetrics_raymarch_quality", .page = Advanced, .label = "Fog steps",
+     .about = "How finely each ray is traced through fog and haze.", .impact = Low, .checked = false},
+    {.key = "terrain_shadow_quality", .page = Advanced, .label = "Ground shadows",
+     .about = "The detail of the shadows hills and slopes cast.", .impact = Low, .checked = false},
+    {.key = "ambient_lighting_quality", .page = Advanced, .label = "Ambient light",
+     .about = "The detail of the light that comes from all around.", .impact = Low, .checked = false},
+    {.key = "particle_lighting_quality", .page = Advanced, .label = "Particle light",
+     .about = "The detail of the light on smoke, dust and spray.", .impact = Low, .checked = false},
     {.key = "volumetrics_raymarch_resolution_unclamped", .page = Advanced, .label = "Full-res fog",
      .about = "Draws fog and light shafts at full resolution.", .words = OFF_ON, .impact = Medium, .checked = false},
     {.key = "ssro_sample_count", .page = Advanced, .label = "SSR samples",
@@ -462,21 +438,6 @@ constexpr Entry ENTRIES[] = {
 };
 
 }  // namespace
-
-std::string_view page_name(Page page) {
-    switch (page) {
-    case Quick: return "Quick";
-    case Display: return "Display";
-    case Dlss: return "DLSS & Frames";
-    case Graphics: return "Graphics";
-    case RayTracing: return "Ray Tracing";
-    case Effects: return "Effects";
-    case Performance: return "Performance";
-    case Advanced: return "Advanced";
-    case Developer: return "Developer";
-    default: return "";
-    }
-}
 
 std::span<const Entry> entries() { return ENTRIES; }
 

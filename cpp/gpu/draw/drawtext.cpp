@@ -310,12 +310,9 @@ void* State::record_before(const HostList& list, bool c, const std::function<std
 }
 
 std::vector<PassNamed> State::record_views(const HostPipeline& p, bool c) const {
-    const auto& roots = roots_ref(c);
     std::vector<PassNamed> out;
     for (const auto& stage : p.stages) {
         for (const auto& table_plan : stage.plan.tables) {
-            if (table_plan.slot >= roots.size() || roots[table_plan.slot].kind != Root::Kind::Table) continue;
-            const uint64_t table = roots[table_plan.slot].a;
             std::vector<uint32_t> entries;
             for (size_t k = 0; k < table_plan.named.size(); k++)
                 if (table_plan.named[k] != pipeline::NO_KIND) entries.push_back(uint32_t(k));
@@ -328,7 +325,7 @@ std::vector<PassNamed> State::record_views(const HostPipeline& p, bool c) const 
             entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
             for (uint32_t k : entries) {
                 if (k >= LIST_MOST) continue;
-                if (auto view = descriptor::descriptor_view(table + uint64_t(k) * 32))
+                if (auto view = table_view(c, table_plan.slot, k * 8))
                     out.push_back(PassNamed{stage.shader->stage, table_plan.slot, k, *view});
             }
         }
@@ -480,8 +477,7 @@ std::pair<std::vector<std::string>, std::vector<ByteView>> State::bytes_of(
             notes.push_back(std::format("{}: table not set", name));
             continue;
         }
-        const uint64_t table = roots[u.slot].a;
-        const auto view = descriptor::descriptor_view(table + uint64_t(u.table_offset_dwords) * 4);
+        const auto view = table_view(on_compute, u.slot, u.table_offset_dwords);
         if (!view) {
             notes.push_back(std::format("{}: no view in the title's slot", name));
             continue;
@@ -779,12 +775,8 @@ void State::watch_picks(const HostPipeline& p, bool c) const {
     descriptor::HostHeap* host = heap.host();
     if (!host) return;
     const std::string_view watched(reinterpret_cast<const char*>(w.hash), w.hash_len);
-    const auto& roots = roots_ref(c);
     // The view the listing names `s<slot>+<dword>`.
-    auto named = [&](uint32_t slot, uint32_t dword) -> std::optional<View> {
-        if (slot >= roots.size() || roots[slot].kind != Root::Kind::Table) return std::nullopt;
-        return descriptor::descriptor_view(roots[slot].a + uint64_t(dword) * 4);
-    };
+    auto named = [&](uint32_t slot, uint32_t dword) { return table_view(c, slot, dword); };
     for (const auto& stage : p.stages) {
         const std::string& program = stage.shader->hash;
         if (!program.starts_with(watched)) continue;
@@ -900,8 +892,7 @@ std::string State::where_text(std::string_view kind, bool c) const {
                 text += std::format("; table {}+{} {} not set", u.slot, u.table_offset_dwords, kind_name(u.kind));
                 continue;
             }
-            const uint64_t table = roots[u.slot].a;
-            const auto view = descriptor::descriptor_view(table + uint64_t(u.table_offset_dwords) * 4);
+            const auto view = table_view(c, u.slot, u.table_offset_dwords);
             std::string what;
             if (!view) {
                 what = "no view";
@@ -975,8 +966,7 @@ std::vector<const char*> State::placements(std::string_view kind, bool c) const 
         }
         for (const auto& u : stage.translated().used) {
             if (u.root != pipeline::ROOT_TABLE || u.kind == used_kind::SAMPLER) continue;
-            if (u.slot >= roots.size() || roots[u.slot].kind != Root::Kind::Table) continue;
-            const auto view = descriptor::descriptor_view(roots[u.slot].a + uint64_t(u.table_offset_dwords) * 4);
+            const auto view = table_view(c, u.slot, u.table_offset_dwords);
             if (!view) continue;
             if (view->kind == ViewKind::Constant) {
                 add("up");

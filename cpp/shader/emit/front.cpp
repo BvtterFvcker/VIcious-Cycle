@@ -80,7 +80,12 @@ io::StageData stage_of(const native::NativeProgram& native) {
 bool live_quads() { return live; }
 void set_live_quads(bool on) { live = on; }
 
-ir::Program build(const native::NativeProgram& native) { return spill::build(native); }
+ir::Program build(const native::NativeProgram& native) {
+    ir::Program p = spill::build(native);
+    if (native.stage == native::HwStage::Cs)
+        if (auto met = ir::all_meet(p)) return std::move(*met);
+    return p;
+}
 
 structure::Structured structure(const ir::Program& p) { return structure_wide(p, {}); }
 
@@ -109,6 +114,7 @@ resource::Resources track(const ir::Program& p, const native::NativeProgram& nat
     resource::Resources out;
     ir::Error error;
     if (!resource::track(p, native.layout, native.stage, l ? &*l : nullptr, out, error)) throw error;
+    if (lanes) sites::own_lane_reads(p, out.waterfall);
     return out;
 }
 

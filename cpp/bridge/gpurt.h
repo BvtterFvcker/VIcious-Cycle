@@ -49,6 +49,11 @@ void vicious_gpu_buildq_barriers(size_t list, uint32_t count, const uint8_t* gro
 /* Whether `queue` (ID3D12CommandQueue*) has not waited for the newest
  * launch yet (hostsendsubmit.cpp). */
 int32_t vicious_gpu_buildq_needs_wait(const void* queue);
+/* The card is stuck or lost (`error`: lost): the build queue's launches that have not run, with their
+ * pieces, what the passes counted, and what of ray tracing's memory lives (hostbatch.cpp). */
+void vicious_gpu_rt_lost_said(int32_t error);
+/* Once a minute: the PC's memory and ray tracing's own, a line (shadow_table.cpp). */
+void vicious_gpu_rt_growth_line(void);
 /* A title list's wait for its builds was placed (hostabi.cpp). */
 void vicious_gpu_buildq_trace_cut(void);
 

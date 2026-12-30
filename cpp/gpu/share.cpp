@@ -20,6 +20,7 @@
 #include <windows.h>
 
 #include "bridge/gpumirror.h"
+#include "core/pc.h"
 #include "gpu/common.h"
 
 namespace vicious::gpu {
@@ -139,7 +140,7 @@ size_t started() {
 
 size_t share_threads() {
     static const size_t n = [] {
-        const size_t out = std::clamp<size_t>(std::thread::hardware_concurrency() / 2, 2, 8);
+        const size_t out = std::clamp<size_t>(core::processors() / 2, 2, 8);
         logf(Level::Info, TARGET, "work shared out: a team of {} threads", out);
         return out;
     }();

@@ -31,8 +31,6 @@ struct Notes {
     Taken form = Taken::AsItIs;
     uint32_t lowerings = 1;     // how often the form taken was lowered until its joins settled
     bool needs_64 = false;      // the shader asks for 64-lane waves on a host of 32
-    bool guarded_loop = false;  // a loop leaves through the limit's own block
-    bool nested_guard = false;  // (one of them inside another loop)
     std::string not_folded;     // why the folding refused the program, where it was tried
     bool kills = false;         // a pixel program with a kill of its own
     bool waits = false;         // waits for the group put in (in_step_waits)
@@ -42,6 +40,9 @@ struct Notes {
     uint64_t mesh_bytes = 0;    // a mesh program's outputs, as declared
     // On a host of 32-lane waves, by console code offset:
     std::vector<uint32_t> half_firsts;  // first-lane reads each half answers for itself
+    // Values the halves swap, those alike in all lanes that they do not, the meetings that takes, and those
+    // left out after a swap's reads (swaps.cpp).
+    uint32_t swapped = 0, alike = 0, swaps = 0, thinned = 0;
     std::vector<uint32_t> loop_swaps;   // swaps between the halves in a loop the lanes leave on their own
     // Something of the console wave is left to each half of it.
     bool halved() const { return !half_firsts.empty() || !loop_swaps.empty(); }

@@ -58,8 +58,8 @@ uint64_t room() {
     return set >= 0 ? uint64_t(set) << 20 : vicious_gpu_nvprofile_code_room();
 }
 
-// `p`'s state was let go: made again, or still there. Null only where it
-// cannot be made any more.
+// `p`'s state was let go: made again, or still there. It was made before from
+// the same, so all it can want for is memory: null only with the card lost.
 ID3D12PipelineState* come_back(const HostPipeline& p) {
     const auto there = [&]() -> ID3D12PipelineState* {
         if (!p.pso) return nullptr;
@@ -75,8 +75,7 @@ ID3D12PipelineState* come_back(const HostPipeline& p) {
         if (ID3D12PipelineState* pso = there()) return pso;
     }
     const auto began = Clock::now();
-    for (int tries = 0; tries < 100; ++tries) {
-        if (tries != 0) Sleep(10);
+    for (uint32_t tries = 0; tries == 0 || ask_again(tries - 1, p.name); ++tries) {
         std::unique_ptr<HostPipeline> again;
         try {
             again = HostPipeline::make(p.of->shaders, p.of->state(), p.of->base != nullptr);
@@ -94,7 +93,6 @@ ID3D12PipelineState* come_back(const HostPipeline& p) {
             return pso;
         }
     }
-    logf(Level::Error, TARGET, "pipelines: one let go could not be made again, its draw is left out shaders={}", p.name);
     return nullptr;
 }
 

@@ -308,9 +308,6 @@ namespace {
 // device-removed data (DRED) on, once.
 constexpr wchar_t DRED_NEXT[] = L"dred-next-session.txt";
 
-// Whether a switch's value is 0 (spaces left out).
-bool says_zero(std::string_view v) { return core::trimmed(v) == "0"; }
-
 // VICIOUS_DRED_AFTER_LOSS: a lost card turns DRED on for the next session,
 // which runs slower with it. The diagnostics build: on unless 0; the release
 // build: only when set to something other than 0.
@@ -318,7 +315,7 @@ bool after_loss_on() {
 #ifdef VICIOUS_DIAGNOSTICS
     static const bool on = !says_zero(env("VICIOUS_DRED_AFTER_LOSS"));
 #else
-    static const bool on = env_set("VICIOUS_DRED_AFTER_LOSS") && !says_zero(env("VICIOUS_DRED_AFTER_LOSS"));
+    static const bool on = env_wanted("VICIOUS_DRED_AFTER_LOSS");
 #endif
     return on;
 }
@@ -362,7 +359,7 @@ void leave_dred_mark() {
 
 #ifdef VICIOUS_DIAGNOSTICS
 bool timing() {
-    static const bool on = env_set("VICIOUS_GPU_TIMING");
+    static const bool on = env_wanted("VICIOUS_GPU_TIMING");
     return on;
 }
 
@@ -408,7 +405,7 @@ bool aftermath_wanted() {
 }  // namespace
 
 bool names_on() {
-    static const bool on = dred_on() || aftermath_wanted() || env_set("VICIOUS_NAME_OBJECTS");
+    static const bool on = dred_on() || aftermath_wanted() || env_wanted("VICIOUS_NAME_OBJECTS");
     return on;
 }
 
@@ -728,7 +725,7 @@ void scratch_line() {
     const auto mb = [](uint64_t b) { return double(b) / 1048576.0; };
     atomic_raise(SCRATCH_PEAK, ALIVE[2].load(std::memory_order_relaxed));
     logf(Level::Info, TARGET,
-         "list scratch since the last line (VICIOUS_SCRATCH_SPARE_MB): {} chunks made while lists recorded ({:.1f} ms in "
+         "list scratch since the last line: {} chunks made while lists recorded ({:.1f} ms in "
          "all), {} taken from the reserve in the PC's memory, {} let go past the most kept; {:.1f} MiB alive, {:.1f} MiB "
          "of it spare ({} first chunks), {:.1f} MiB at the most so far",
          SCRATCH_MADE.exchange(0, std::memory_order_relaxed),

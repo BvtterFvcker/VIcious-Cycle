@@ -32,4 +32,31 @@ inline std::array<uint32_t, 2> crop_grid_padding(std::array<uint32_t, 2> render,
     return render;
 }
 
+// Whether the card has room for DLSS 5's network, stepped once an evaluation with the card's bytes
+// `used`, those at which it is `full` and what the network's `pictures` take: out after OVER_LOOKS in
+// a row OVER past full, or one FAR_OVER past it; in again once its pictures and SPARE fit under that
+// for `wait` in a row, twice as many each time it had to go.
+struct Room {
+    static constexpr uint64_t OVER = 64ull << 20, FAR_OVER = 256ull << 20, SPARE = 256ull << 20;
+    static constexpr uint32_t OVER_LOOKS = 12, WAIT = 120, WAIT_MOST = 7200;
+    bool out = false;
+    uint32_t looks = 0, wait = WAIT;
+
+    bool step(uint64_t used, uint64_t full, uint64_t pictures) {
+        if (!out) {
+            looks = used > full + OVER ? looks + 1 : 0;
+            if (looks < OVER_LOOKS && used <= full + FAR_OVER) return true;
+            out = true;
+            looks = 0;
+            return false;
+        }
+        looks = used + pictures + SPARE <= full ? looks + 1 : 0;
+        if (looks < wait) return false;
+        out = false;
+        looks = 0;
+        wait = wait * 2 < WAIT_MOST ? wait * 2 : WAIT_MOST;
+        return true;
+    }
+};
+
 }  // namespace vicious::gpu::present::dlss

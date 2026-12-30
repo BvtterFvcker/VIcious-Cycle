@@ -29,9 +29,11 @@
 #include <utility>
 #include <variant>
 
+#include "bridge/game.h"
 #include "bridge/gpupick.h"
 #include "bridge/gpupresent.h"
 #include "bridge/hle.h"
+#include "core/looks.h"
 #include "hle/common.h"
 #include "hle/input/input.h"
 #include "bridge/gpuhost.h"
@@ -63,20 +65,29 @@ constexpr uint32_t STATUS_CONNECTED = 0x3;
 constexpr uint32_t ASYNC_ENUMERATION = 1;
 
 // Readings kept per device for next/previous lookups.
-constexpr size_t kHistory = 32;
+constexpr size_t kHistory = 256;
 constexpr auto kPoll = std::chrono::milliseconds(8);
 // The oldest a host read may be when the title asks for its current
 // reading: older, the host is read again first (Hub::refresh).
 constexpr auto kFresh = std::chrono::milliseconds(1);
 
-// A short key or mouse-button tap (bindings.ini) kept pressed until the
-// title reads the pad once. With polls 8 ms apart a press and its release can
-// both fall between two of the title's frames, and the title never saw the
-// tap. A tap is kept at most 100 ms, and only on the pad's buttons and
-// triggers; sticks are left as they are.
+// Key and mouse-button presses (bindings.ini) shown to the title one after
+// another, each until it was read. With polls 8 ms apart a press, its release
+// and the next press can all fall into one long frame of the title's, which
+// saw nothing of the first and one press of two. So each button and trigger
+// is down until a read has seen it down, then up until a read has seen it up;
+// up to 8 presses wait for their turn, each for a second at most. Sticks are
+// left as they are.
 struct Taps {
-    static constexpr uint64_t kKeepUs = 100'000;
-    uint16_t previous = 0, pending = 0;
+    static constexpr uint64_t kKeepUs = 1'000'000;
+    static constexpr uint8_t kMost = 8;
+    uint16_t previous = 0;
+    // What the title is shown, and which of it no read has seen yet.
+    uint16_t shown = 0, unread = 0;
+    uint8_t waiting[16] = {};
+    // (Steps nobody's foot made, last look.)
+    uint16_t made_before = 0;
+    // When the newest press is given up.
     uint64_t expires[16] = {};
 
     // The 14 buttons and the two triggers (pressed past half way), a bit each.
@@ -85,34 +96,164 @@ struct Taps {
                         (p.right_trigger > 0.5f ? 1u << 15 : 0u));
     }
 
-    // The keys' pad state `keys` at a poll at `at` (microseconds), with the
-    // taps the title has not read yet still pressed. `active`: the keys drive
-    // the pad (else nothing is kept, and what was is dropped).
-    PadState poll(PadState keys, bool active, uint64_t at) {
+    // The keys' pad state `keys` at a poll at `at` (microseconds), its buttons
+    // and triggers in the title's own time. `active`: the keys drive the pad
+    // (else nothing is kept, and what was is dropped).
+    // `made`: buttons whose taps are made up; of those one waits at most, none once they end.
+    PadState poll(PadState keys, bool active, uint64_t at, uint32_t made = 0) {
         if (!active) {
-            previous = pending = 0;
+            *this = Taps{};
             return keys;
         }
         const uint16_t down = bits(keys);
         const uint16_t rising = uint16_t(down & ~previous);
         previous = down;
-        pending |= rising;
-        for (uint16_t check = pending; check != 0;) {
-            const int i = std::countr_zero(check);
+        const uint16_t made_up = uint16_t(made & 0x3fffu);
+        const uint16_t ended = uint16_t(std::exchange(made_before, made_up) & ~made_up & ~down);
+        for (int i = 0; i < 16; ++i) {
             const uint16_t bit = uint16_t(1u << i);
-            check &= uint16_t(~bit);
-            if (rising & bit) expires[i] = at + kKeepUs;
-            else if (at >= expires[i]) pending &= uint16_t(~bit);
+            if (ended & bit) waiting[i] = 0;
+            if (rising & bit) {
+                waiting[i] = (made_up & bit) ? uint8_t(1) : uint8_t(std::min<int>(waiting[i] + 1, kMost));
+                expires[i] = at + kKeepUs;
+            }
+            const bool late = at >= expires[i];
+            // (A press still held is no old one.)
+            // (Foot still on it but shown up: one step owed.)
+            if (late) waiting[i] = (down & bit) != 0 && (shown & bit) == 0 ? 1 : 0;
+            if ((unread & bit) && !late) continue;
+            // Up once the key is, or once another press waits; down at a press.
+            const bool on = (shown & bit) != 0;
+            const bool now = on ? (down & bit) != 0 && waiting[i] == 0 : waiting[i] != 0;
+            if (now == on) {
+                if (late) unread &= uint16_t(~bit);
+                continue;
+            }
+            if (now) --waiting[i];
+            shown ^= bit;
+            unread |= bit;
         }
-        keys.buttons |= pending & 0x3fffu;
-        if (pending & (1u << 14)) keys.left_trigger = 1.0f;
-        if (pending & (1u << 15)) keys.right_trigger = 1.0f;
+        keys.buttons = (keys.buttons & ~0x3fffu) | (shown & 0x3fffu);
+        const auto trigger = [&](float& value, uint16_t bit) {
+            if (shown & bit) value = value > 0.5f ? value : 1.0f;
+            else if (value > 0.5f) value = 0.0f;
+        };
+        trigger(keys.left_trigger, 1u << 14);
+        trigger(keys.right_trigger, 1u << 15);
         return keys;
     }
 
-    // The title read `pad`: the taps it showed are done.
-    void read(const PadState& pad) { pending &= uint16_t(~bits(pad)); }
+    // The title read `pad`: what it showed was seen.
+    void read(const PadState& pad) { unread &= uint16_t(bits(pad) ^ shown); }
 };
+
+// The pad's sticks and triggers as the player wants them (VICIOUS_STICKS), in
+// the world only: a stick's push keeps its direction, its strength times
+// `strength`, squared first with `soft` (a small push then moves less); a
+// trigger's first `dead` is none, and it is down whole from `full` on.
+struct Feel {
+    struct Stick {
+        float strength = 1.0f;
+        bool soft = false;
+        bool plain() const { return strength == 1.0f && !soft; }
+    } left, right;
+    float dead = 0.0f, full = 1.0f;
+
+    static void push(const Stick& how, float& x, float& y) {
+        const float pushed = std::min(std::sqrt(x * x + y * y), 1.0f);
+        if (how.plain() || pushed == 0.0f) return;
+        const float scale = std::min((how.soft ? pushed * pushed : pushed) * how.strength, 1.0f) / pushed;
+        x *= scale, y *= scale;
+    }
+
+    PadState of(PadState p) const {
+        push(left, p.left_x, p.left_y);
+        push(right, p.right_x, p.right_y);
+        for (float* t : {&p.left_trigger, &p.right_trigger})
+            if (dead != 0.0f || full != 1.0f) *t = std::clamp((*t - dead) / (full - dead), 0.0f, 1.0f);
+        return p;
+    }
+
+    // "left=1.25,soft right=soft dead=0.05 full=0.9", any of them.
+    static Feel read(std::string_view text) {
+        Feel f;
+        const auto number = [](std::string_view s, float least, float most, float& to) {
+            if (const auto v = parse_f32(s); v && *v >= least && *v <= most) to = *v;
+        };
+        while (!text.empty()) {
+            const size_t end = std::min(text.find(' '), text.size());
+            const std::string_view one = text.substr(0, end);
+            text.remove_prefix(std::min(end + 1, text.size()));
+            const size_t eq = one.find('=');
+            if (eq == std::string_view::npos) continue;
+            const std::string_view name = one.substr(0, eq);
+            std::string_view value = one.substr(eq + 1);
+            if (name == "dead") number(value, 0.0f, 0.5f, f.dead);
+            if (name == "full") number(value, 0.6f, 1.0f, f.full);
+            if (name != "left" && name != "right") continue;
+            Stick& s = name == "left" ? f.left : f.right;
+            while (!value.empty()) {
+                const size_t comma = std::min(value.find(','), value.size());
+                if (value.substr(0, comma) == "soft") s.soft = true;
+                else number(value.substr(0, comma), 0.25f, 2.0f, s.strength);
+                value.remove_prefix(std::min(comma + 1, value.size()));
+            }
+        }
+        return f;
+    }
+
+    bool plain() const { return left.plain() && right.plain() && dead == 0.0f && full == 1.0f; }
+
+    static const Feel& chosen() {
+        static const Feel f = [] {
+            const std::string text = utf8(env_wide(L"VICIOUS_STICKS"));
+            const Feel read_ = read(text);
+            if (!read_.plain()) log(Level::Info, kTarget, "host pads: sticks and triggers as VICIOUS_STICKS has them: " + text);
+            return read_;
+        }();
+        return f;
+    }
+};
+
+// The menu's vibration strength, 0 to 10 (title_vibration_is).
+std::atomic<uint32_t> title_vibration{10};
+
+// A light press for pads whose triggers only click (VICIOUS_CLICK_TRIGGERS=1):
+// both sticks clicked and the right trigger pulled start it, and until both
+// sticks are let go the triggers give `level` of their way, the d-pad up and
+// down a tenth more or less. Never on a pad that ever showed a trigger in
+// between, nor with the left trigger pulled (aiming).
+struct ClickTriggers {
+    std::array<bool, kPads> between{};
+    bool on = false;
+    float level = 0.5f;
+    uint32_t steps = 0;
+
+    PadState of(PadState p, size_t slot) {
+        const auto part = [](float t) { return t > 0.02f && t < 0.98f; };
+        between[slot] = between[slot] || part(p.left_trigger) || part(p.right_trigger);
+        constexpr uint32_t STICKS = LEFT_STICK | RIGHT_STICK;
+        if (between[slot] || (p.buttons & STICKS) == 0) on = false;
+        else if ((p.buttons & STICKS) == STICKS && p.right_trigger >= 0.98f && p.left_trigger < 0.98f) on = true;
+        const uint32_t pressed = p.buttons & (UP | DOWN) & ~std::exchange(steps, p.buttons & (UP | DOWN));
+        if (!on) return p;
+        if (pressed & UP) level = std::min(level + 0.1f, 1.0f);
+        if (pressed & DOWN) level = std::max(level - 0.1f, 0.0f);
+        p.buttons &= ~(STICKS | UP | DOWN);
+        p.left_trigger = std::min(p.left_trigger, level);
+        p.right_trigger = std::min(p.right_trigger, level);
+        return p;
+    }
+};
+
+// How strong the pads' motors run, of what the title asks (VICIOUS_VIBRATION).
+float vibration() {
+    static const float level = [] {
+        const auto v = parse_f32(utf8(env_wide(L"VICIOUS_VIBRATION")));
+        return v && *v >= 0.0f && *v <= 1.0f ? *v : 1.0f;
+    }();
+    return level;
+}
 
 // The keyboard's stand-in gamepad (virtual key, button); README lists it.
 // Sticks: W/A/S/D left, I/J/K/L right; triggers Z and C.
@@ -167,6 +308,9 @@ constexpr float PAD_MOVE = 0.15f;
 
 struct ActivePad {
     std::optional<size_t> slot;
+    // The title's pad went away at the last look (a flat battery, a pulled
+    // cable), and no other took its place.
+    bool lost = false;
     // Each slot's state when it last counted as moved (or first showed).
     std::array<std::optional<PadState>, kPads> seen{};
     uint32_t said = 0;
@@ -185,6 +329,7 @@ struct ActivePad {
     PadState pick(const Pads& pads) {
         std::optional<size_t> first_moved;
         bool active_moved = false;
+        lost = false;
         for (size_t i = 0; i < kPads; ++i) {
             const std::optional<PadState>& pad = pads[i];
             if (pad && seen[i]) {
@@ -197,7 +342,7 @@ struct ActivePad {
                 seen[i] = *pad;
             } else {
                 seen[i] = std::nullopt;
-                if (slot_is(i)) slot = std::nullopt;
+                if (slot_is(i)) slot = std::nullopt, lost = true;
             }
         }
         if (!active_moved && first_moved && !slot_is(*first_moved)) {
@@ -217,6 +362,58 @@ struct ActivePad {
 private:
     bool slot_is(size_t s) const { return slot && *slot == s; }
 };
+
+// The title's pad as the title sees it: gone from when the pad the player holds
+// drops out until any pad is there or a key is pressed, so the title pauses and
+// shows its own screen as on the console, instead of playing on with nobody at
+// the pad. A player at the keys never loses it: only a pad moved later than the
+// last key counts as held. VICIOUS_PAD_DROP=0: always there.
+struct PadThere {
+    bool gone = false, keys_last = true;
+
+    // One look: the pads there, whether the title's own went just now, whether a
+    // pad moved and whether a key is down. True while the title has its pad.
+    bool look(const Pads& pads, bool lost, bool moved, bool key) {
+        if (key) keys_last = true;
+        else if (moved) keys_last = false;
+        if (lost && !keys_last) gone = true;
+        if (key || std::any_of(pads.begin(), pads.end(), [](const auto& p) { return p.has_value(); })) gone = false;
+        return !gone;
+    }
+};
+
+// Windows' Sticky Keys shortcut (Shift five times opens its window over the
+// game): off, in memory only, from the first Shift pressed in our window until
+// another window is in front or the game ends (or stops with a fault), then as
+// it was. Someone who has Sticky Keys on keeps them, shortcut and all.
+class StickyShortcut {
+public:
+    // Under the poll's lock; `back` also from the end of the process.
+    void look(bool in_front, bool shift) {
+        if (!in_front) back();
+        else if (shift && !off_.load(std::memory_order_relaxed)) take();
+    }
+    void back() {
+        if (!off_.exchange(false, std::memory_order_acq_rel)) return;
+        STICKYKEYS as_was = was_;
+        SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof as_was, &as_was, 0);
+    }
+
+private:
+    void take() {
+        STICKYKEYS now{};
+        now.cbSize = sizeof now;
+        if (!SystemParametersInfoW(SPI_GETSTICKYKEYS, sizeof now, &now, 0)) return;
+        if ((now.dwFlags & SKF_STICKYKEYSON) || !(now.dwFlags & SKF_HOTKEYACTIVE)) return;
+        was_ = now;
+        now.dwFlags &= ~DWORD(SKF_HOTKEYACTIVE | SKF_CONFIRMHOTKEY);
+        if (SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof now, &now, 0)) off_.store(true, std::memory_order_release);
+    }
+
+    std::atomic<bool> off_{false};
+    STICKYKEYS was_{};
+};
+StickyShortcut sticky_shortcut;
 
 // A pad with the keyboard's stand-in state on top: its buttons added, and a
 // trigger or stick the keys drive taking the keys' value while held.
@@ -247,6 +444,43 @@ Keys perf_key(Keys keys) {
 // Diagnostics: F7 captures the next frame with its targets; F8, while the
 // pass recorder is on, starts or stops its continuous recording; F9 starts
 // or stops the settings sweep. The title is not given a key taken here.
+// VICIOUS_PRESS_AT=F5@20,F5@40: these keys go down by themselves, for a fifth
+// of a second, so many seconds after play has begun.
+void press_at(Keys& keys) {
+    struct Press {
+        uint8_t key;
+        double at;
+    };
+    static const auto asked = [] {
+        std::vector<Press> v;
+        std::string_view s;
+        const std::string text = utf8(env_wide(L"VICIOUS_PRESS_AT"));
+        for (s = text; !s.empty();) {
+            const size_t end = s.find(',');
+            const std::string one(s.substr(0, end));
+            unsigned key = 0;
+            double at = 0.0;
+            if (sscanf_s(one.c_str(), "F%u@%lf", &key, &at) == 2 && key >= 1 && key <= 12) v.push_back({static_cast<uint8_t>(0x6F + key), at});
+            s = end == std::string_view::npos ? std::string_view() : s.substr(end + 1);
+        }
+        return v;
+    }();
+    static std::optional<std::chrono::steady_clock::time_point> begun;
+    if (asked.empty()) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (!begun) {
+        if (look::menu_or_paused() != nullptr) return;
+        begun = now;
+    }
+    const double s = std::chrono::duration<double>(now - *begun).count();
+    for (const auto& [key, at] : asked)
+        if (s >= at && s < at + 0.2) {
+            KeyState k{};
+            k.virtual_key = key;
+            keys.push_back(k);
+        }
+}
+
 Keys record_keys(Keys keys) {
     constexpr uint8_t kKeys[3] = {0x76, 0x77, 0x78};
     static std::atomic<bool> was_held[3] = {false, false, false};
@@ -283,91 +517,29 @@ Keys pick_keys(Keys keys) {
     return keys;
 }
 
-// The settings menu's actions (its bits; FROM_PAD: the pad holds some).
-constexpr uint32_t kMenuUp = 1, kMenuDown = 2, kMenuLeft = 4, kMenuRight = 8, kMenuConfirm = 0x10, kMenuBack = 0x20,
-                   kMenuPrevPage = 0x40, kMenuNextPage = 0x80, kMenuToggle = 0x100, kMenuUndo = 0x200, kMenuReset = 0x400,
-                   kMenuFromPad = 0x800;
+// The achievements' page's actions (its bits; FROM_PAD: the pad holds some).
+constexpr uint32_t kMenuUp = 1, kMenuDown = 2, kMenuLeft = 4, kMenuRight = 8, kMenuBack = 0x20, kMenuPrevPage = 0x40,
+                   kMenuNextPage = 0x80, kMenuFromPad = 0x800, kMenuAchievements = 0x1000;
 
-// View and Menu pressed together open and close the settings menu. Either
-// alone reaches the title a moment late (kComboWait), or, let go before
-// then, as a short press after it; once together both are kept from the
-// title until both are let go.
-constexpr auto kComboWait = std::chrono::milliseconds(150);
-constexpr auto kComboTap = std::chrono::milliseconds(60);
-struct Combo {
-    bool together = false;
-    uint32_t waiting = 0;
-    std::chrono::steady_clock::time_point since{};
-    uint32_t passing = 0;
-    uint32_t replay = 0;
-    std::chrono::steady_clock::time_point replay_until{};
-};
-
-// Whether View and Menu were just pressed together; `pad` loses what the
-// title is not to have yet. The poll's thread alone.
-bool combo(PadState& pad) {
-    static Combo c;
-    constexpr uint32_t BOTH = VIEW | MENU;
-    const auto now = std::chrono::steady_clock::now();
-    const uint32_t held = pad.buttons & BOTH;
-    bool pressed = false;
-    if (c.together) {
-        if (held == 0) c.together = false;
-        pad.buttons &= ~BOTH;
-    } else if (held == BOTH) {
-        c = Combo{};
-        c.together = true;
-        pressed = true;
-        pad.buttons &= ~BOTH;
-    } else if (held != 0 && (c.passing & held) != held) {
-        if (c.waiting != held) {
-            c.waiting = held;
-            c.since = now;
-            pad.buttons &= ~BOTH;
-        } else if (now - c.since >= kComboWait) {
-            c.passing = held;
-            c.waiting = 0;
-        } else {
-            pad.buttons &= ~BOTH;
-        }
-    } else if (held == 0) {
-        if (c.waiting != 0) {
-            c.replay = c.waiting;
-            c.replay_until = now + kComboTap;
-            c.waiting = 0;
-        }
-        c.passing = 0;
-    }
-    if (c.replay != 0 && !c.together) {
-        if (now < c.replay_until) pad.buttons |= c.replay;
-        else c.replay = 0;
-    }
-    return pressed;
-}
-
-// The settings menu's share of a poll: the actions held on the host's pads
-// (joined) and keyboard. While the menu takes the input the title gets a pad
-// at rest and no keys.
+// The page's share of a poll: the actions held on the host's pads (joined)
+// and keyboard. While it takes the input the title gets a pad at rest and no
+// keys.
 void menu_input(PadState& pad, Keys& keys) {
-    // Virtual keys: F3, the arrows, Enter, Escape, Tab (with Shift: back),
-    // Q and E, Page Up and Down, Backspace, Delete.
-    constexpr KeyButton kKeys[13] = {
-        {0x72, kMenuToggle},   {0x26, kMenuUp},      {0x28, kMenuDown},     {0x25, kMenuLeft},
-        {0x27, kMenuRight},    {0x0D, kMenuConfirm}, {0x1B, kMenuBack},     {0x51, kMenuPrevPage},
-        {0x45, kMenuNextPage}, {0x21, kMenuPrevPage}, {0x22, kMenuNextPage}, {0x08, kMenuUndo},
-        {0x2E, kMenuReset},
+    // Virtual keys: F3, the arrows, Escape, Tab (with Shift: back), Q and E,
+    // Page Up and Down.
+    constexpr KeyButton kKeys[10] = {
+        {0x72, kMenuAchievements}, {0x26, kMenuUp},       {0x28, kMenuDown},     {0x25, kMenuLeft},     {0x27, kMenuRight},
+        {0x1B, kMenuBack},         {0x51, kMenuPrevPage}, {0x45, kMenuNextPage}, {0x21, kMenuPrevPage}, {0x22, kMenuNextPage},
     };
-    constexpr std::pair<uint32_t, uint32_t> kButtons[10] = {
-        {UP, kMenuUp},       {DOWN, kMenuDown}, {LEFT, kMenuLeft},
-        {RIGHT, kMenuRight}, {A, kMenuConfirm}, {B, kMenuBack},
-        {LEFT_SHOULDER, kMenuPrevPage}, {RIGHT_SHOULDER, kMenuNextPage}, {Y, kMenuUndo}, {X, kMenuReset},
+    constexpr std::pair<uint32_t, uint32_t> kButtons[7] = {
+        {UP, kMenuUp},     {DOWN, kMenuDown},              {LEFT, kMenuLeft},
+        {RIGHT, kMenuRight}, {B, kMenuBack}, {LEFT_SHOULDER, kMenuPrevPage}, {RIGHT_SHOULDER, kMenuNextPage},
     };
     uint32_t held = 0;
     for (const auto& [vk, action] : kKeys)
         if (holds(keys, vk)) held |= action;
     if (holds(keys, 0x09))
         held |= holds(keys, 0x10) || holds(keys, 0xA0) || holds(keys, 0xA1) ? kMenuPrevPage : kMenuNextPage;
-    if (combo(pad)) held |= kMenuToggle;
     uint32_t from_pad = 0;
     for (const auto& [bit, action] : kButtons)
         if (pad.buttons & bit) from_pad |= action;
@@ -377,7 +549,7 @@ void menu_input(PadState& pad, Keys& keys) {
     if (pad.left_x < -0.5f) from_pad |= kMenuLeft;
     if (pad.left_x > 0.5f) from_pad |= kMenuRight;
     held |= from_pad;
-    if (from_pad != 0 || ((held & kMenuToggle) != 0 && keys.empty())) held |= kMenuFromPad;
+    if (from_pad != 0) held |= kMenuFromPad;
     const bool anything = !keys.empty() || pad.pressed();
     const bool taken = vicious_hle_options_input(held, anything ? 1 : 0) != 0;
     bindings::menu_open.store(taken, std::memory_order_relaxed);
@@ -480,7 +652,7 @@ struct State {
     std::vector<Event> pending;
     // Device callbacks running now: token and thread.
     std::vector<std::pair<uint64_t, std::thread::id>> running;
-    // Key and mouse-button taps kept until the title reads the pad (Taps).
+    // Key and mouse-button presses kept until the title reads the pad (Taps).
     Taps taps;
 };
 
@@ -490,11 +662,12 @@ struct State {
 //   the same as at a look that came well after it, no key has changed, and the
 //   last look's keys are the ones held.
 // - The title's own ask goes over the keys that were down and those that press
-//   the pad; the poll thread looks at every key.
+//   the pad; the poll thread looks at every key once our windows had a message
+//   of one (the mouse alone moves none), else over the same few.
 class Keyboard {
 public:
     // The keys held while our process has the focus, none without it.
-    const Keys& look(bool every) {
+    const Keys& look(bool polled) {
         if (!focused()) {
             down_.clear();
             settled_ = false;
@@ -504,7 +677,10 @@ public:
         const bool told = GetLastInputInfo(&last) != 0;
         const DWORD at = GetTickCount();
         // (Whatever Windows says, every key is looked at a few times a second.)
-        if (told && settled_ && last.dwTime == input_ && !(every && at - looked_ >= kLongest)) return down_;
+        const bool long_ago = at - looked_ >= kLongest;
+        if (told && settled_ && last.dwTime == input_ && !(polled && long_ago)) return down_;
+        const uint32_t messages = key_messages.load(std::memory_order_acquire);
+        const bool every = polled && (long_ago || messages != messages_);
         const auto asked = std::chrono::steady_clock::now();
         Keys now_down;
         const auto ask = [&](int vk) {
@@ -522,6 +698,7 @@ public:
             for (int vk = 0x08; vk <= 0xFE; ++vk)
                 if (vk < 0x10 || vk > 0x12) ask(vk);
             looked_ = at;
+            messages_ = messages;
         } else {
             std::array<bool, 256> wanted{};
             for (const KeyState& k : down_) wanted[k.virtual_key] = true;
@@ -529,7 +706,7 @@ public:
             for (int vk = 0x08; vk <= 0xFE; ++vk)
                 if (wanted[size_t(vk)]) ask(vk);
         }
-        settled_ = every && told && at - last.dwTime >= kSettled;
+        settled_ = polled && messages == messages_ && told && at - last.dwTime >= kSettled;
         input_ = last.dwTime;
         down_ = std::move(now_down);
         counts::key_look(std::chrono::steady_clock::now() - asked);
@@ -559,8 +736,9 @@ private:
     // came long enough after it.
     DWORD input_ = 0;
     bool settled_ = false;
-    // When every key was last looked at.
+    // When every key was last looked at, and the windows' key messages by then.
     DWORD looked_ = 0;
+    uint32_t messages_ = 0;
 };
 
 struct Hub {
@@ -584,6 +762,8 @@ struct Hub {
     std::mutex poll_lock;
     // Which host pad is the title's (under poll_lock).
     ActivePad active;
+    PadThere pad_there;
+    ClickTriggers click_triggers;
     // When the last host read began (steady clock ticks).
     std::atomic<int64_t> read_at{0};
     std::mutex state_lock;
@@ -672,14 +852,33 @@ struct Hub {
         counts::host_pads(pads, now());
         // Pads count only while a window of ours is in front: alt-tabbed away
         // they stay connected but read as untouched.
-        if (!focused())
+        const bool in_front = focused();
+        if (!in_front)
             for (std::optional<PadState>& p : pads)
                 if (p) *p = PadState{};
         static const bool diagnostics = vicious_hle_diagnostics() != 0;
-        if (diagnostics) keys = pick_keys(record_keys(std::move(keys)));
+        if (diagnostics) {
+            press_at(keys);
+            keys = pick_keys(record_keys(std::move(keys)));
+        }
         keys = perf_key(std::move(keys));
         PadState pad = active.pick(pads);
+        static const bool drops = utf8(env_wide(L"VICIOUS_PAD_DROP")) != "0";
+        const bool has_pad = pad_there.look(pads, active.lost, ActivePad::moved(pad, PadState{}), in_front && !keys.empty());
+        const bool there = has_pad || !drops;
+        sticky_shortcut.look(in_front, std::any_of(keys.begin(), keys.end(), [](const KeyState& k) {
+            return k.virtual_key == VK_SHIFT || k.virtual_key == VK_LSHIFT || k.virtual_key == VK_RSHIFT;
+        }));
         menu_input(pad, keys);
+        // While the free camera flies the title gets the look alone.
+        const bool free_camera = freecam::take(pad, keys, in_front);
+        bindings::first_person_key(keys);
+        static const bool clicks = utf8(env_wide(L"VICIOUS_CLICK_TRIGGERS")) == "1";
+        if (clicks)
+            for (size_t i = 0; i < kPads; ++i)
+                if (!pads[i]) click_triggers.between[i] = false;
+        if (clicks && active.slot && !look::menu_or_paused()) pad = click_triggers.of(pad, *active.slot);
+        if (const Feel& feel = Feel::chosen(); !feel.plain() && !look::menu_or_paused() && !look::radial_wheel_active()) pad = feel.of(pad);
         // The keyboard's and mouse's presses on the pad: from bindings.ini
         // when it is on (bindings.cpp), with a host pad or without; else the
         // fixed table's keys until a host pad has pressed something (with a
@@ -689,15 +888,21 @@ struct Hub {
             typed = *bound;
             bindings::title_keys(keys);
         } else if (!host_pad_used.load(std::memory_order_relaxed)) typed = fallback(keys);
+        if (free_camera) freecam::look_only(typed);
+        skipgate::pass(pad, typed, keys);
+        startpress::pass(pad, typed, keys, skipgate::requests());
+        unpause::pass(pad, typed, keys, skipgate::requests());
         std::vector<Event> events;
         {
             // The title's reads take this lock: only the two states go in under it.
             std::lock_guard g(state_lock);
             const uint64_t at = now();
             events = std::exchange(state.pending, {});
-            // A tap shorter than a title frame stays pressed until the title reads it (Taps).
-            typed = state.taps.poll(typed, bindings::enabled(), at);
-            update(kPad, with_keys(pad, typed), at, events);
+            // Presses shorter than a title frame are shown one by one (Taps).
+            typed = state.taps.poll(
+                typed, bindings::enabled() && in_front && !bindings::menu_open.load(std::memory_order_relaxed), at,
+                bindings::made_taps());
+            update(kPad, with_keys(pad, typed), at, events, there);
             update(kKeyboard, std::move(keys), at, events);
         }
         counts::polled();
@@ -705,12 +910,13 @@ struct Hub {
     }
 
     // Records a device's state: a reading when it changed, callbacks when
-    // the device came or went (both devices are always connected here).
-    void update(size_t index, std::variant<PadState, Keys> value, uint64_t at, std::vector<Event>& events) {
+    // the device came or went (`there`; the keyboard never goes).
+    void update(size_t index, std::variant<PadState, Keys> value, uint64_t at, std::vector<Event>& events, bool there = true) {
         Slot& slot = state.slots[index];
         const bool was = slot.connected;
-        slot.connected = true;
-        if (!was || slot.history.empty() || slot.history.back()->value != value) {
+        slot.connected = there;
+        if (!there) {
+        } else if (!was || slot.history.empty() || slot.history.back()->value != value) {
             slot.sequence += 1;
             if (std::holds_alternative<PadState>(value)) counts::changed(index, slot.sequence, at);
             if (slot.history.size() == kHistory) {
@@ -720,7 +926,7 @@ struct Hub {
             slot.history.push_back(new Reading{kReading, {1}, &devices[index], slot.sequence, at, std::move(value)});
         }
         if (was != slot.connected) {
-            log(Level::Debug, kTarget,
+            log(there ? Level::Debug : Level::Info, kTarget,
                 "input device: connection changed device=" + std::to_string(index) +
                     " connected=" + (was ? "false" : "true"));
             const uint32_t current = was ? 0 : STATUS_CONNECTED, previous = was ? STATUS_CONNECTED : 0;
@@ -996,7 +1202,7 @@ HRESULT_ WINAPI current_reading(const Object* self, uint32_t kind, const Device*
                 (found ? " sequence=" + std::to_string(found->sequence) : std::string()));
     counted(state, index, found, true);
     const HRESULT_ result = hand(out, found);
-    // The taps this reading showed are done (Taps).
+    // What this reading showed was seen (Taps).
     if (result == S_OK_)
         if (const PadState* pad = std::get_if<PadState>(&found->value)) hub->state.taps.read(*pad);
     return result;
@@ -1018,22 +1224,14 @@ HRESULT_ relative(const Object* self, const Reading* reference, uint32_t kind, c
     const auto& history = hub->state.slots[*index].history;
     if (history.empty() || reference->sequence < history.front()->sequence) {
         counts::failed(index, true);
+        static core::Look lost;
+        lost.seen(kTarget, "readings let go before the title walked to them", [&] { return " device=" + std::to_string(*index); });
         return fail(out, REFERENCE_TOO_OLD);
     }
-    Reading* found = nullptr;
-    if (forward) {
-        for (Reading* r : history)
-            if (r->sequence > reference->sequence && (r->kind() & kind) != 0) {
-                found = r;
-                break;
-            }
-    } else {
-        for (auto it = history.rbegin(); it != history.rend(); ++it)
-            if ((*it)->sequence < reference->sequence && ((*it)->kind() & kind) != 0) {
-                found = *it;
-                break;
-            }
-    }
+    // A device's readings are of one kind and numbered without a gap: the one
+    // next to `reference` is where its number says.
+    const uint64_t at = reference->sequence - history.front()->sequence + (forward ? 1 : uint64_t(-1));
+    Reading* found = at < history.size() && (history[size_t(at)]->kind() & kind) != 0 ? history[size_t(at)] : nullptr;
     counted(hub->state, index, found, false);
     return hand(out, found);
 }
@@ -1200,15 +1398,19 @@ uint32_t WINAPI device_status(const Device* self) {
     return self->hub->state.slots[self->index].connected ? STATUS_CONNECTED : 0;
 }
 // Slot 0x50: the levels of the two motors and of the two triggers' motors, 0 to
-// 1. A DualSense's triggers take the latter (host_sdl.cpp); shortcut: other pads
-// with trigger motors are not asked to run them (SDL_RumbleGamepadTriggers).
+// 1 (host_sdl.cpp runs them on the pads there are).
 void WINAPI set_rumble(const Device* self, const float* params) {
     if (self->index != kPad) return;
     const float low = params ? params[0] : 0.0f, high = params ? params[1] : 0.0f;
     const float left = params ? params[2] : 0.0f, right = params ? params[3] : 0.0f;
     // To u16: NaN is 0, the rest truncated toward zero.
-    const auto speed = [](float level) {
-        const float v = std::clamp(level, 0.0f, 1.0f) * 65535.0f;
+    // The menu's vibration at 0 means none; the title scales the rest itself.
+    const bool none = title_vibration.load(std::memory_order_relaxed) == 0;
+    if (static core::Look sent; none && std::max({low, high, left, right}) > 0.0f)
+        sent.seen(kTarget, "the title shakes the pad with its vibration at 0, left out");
+    const auto speed = [none](float level) {
+        if (none) return uint16_t(0);
+        const float v = std::clamp(level, 0.0f, 1.0f) * vibration() * 65535.0f;
         return v != v ? uint16_t(0) : uint16_t(v);
     };
     // The call returns at once, as the API's does: the levels are left for
@@ -1315,6 +1517,8 @@ HRESULT_ WINAPI GameInputCreate(const Object** out) {
     vicious_gpu_hostdev_on_window_input([](void* hwnd, uint32_t message, size_t wparam, intptr_t lparam,
                                            intptr_t* result) -> int32_t {
         intptr_t taken = 0;
+        if (message == WM_KEYDOWN || message == WM_KEYUP || message == WM_SYSKEYDOWN || message == WM_SYSKEYUP)
+            key_messages.fetch_add(1, std::memory_order_release);
         // The settings menu, open, has the mouse.
         if (vicious_hle_options_mouse(hwnd, message, wparam, lparam, &taken) != 0) {
             *result = taken;
@@ -1334,6 +1538,7 @@ HRESULT_ WINAPI GameInputCreate(const Object** out) {
 // ---- Shared with the other input files ----------------------------------------------------
 
 std::atomic<bool> host_pad_used{false};
+std::atomic<uint32_t> key_messages{0};
 std::atomic<uint64_t> host_packets[kPads];
 std::atomic<uint64_t> host_packet_steps[kPads];
 
@@ -1399,6 +1604,15 @@ uint16_t xinput_buttons(uint32_t buttons) {
         if (buttons & bit) out |= host;
     return out;
 }
+
+void title_vibration_is(uint32_t level) {
+    if (level > 10 || title_vibration.exchange(level, std::memory_order_relaxed) == level) return;
+    log(Level::Info, kTarget, "host pads: the vibration in the game's menu is " + std::to_string(level) + " of 10");
+}
+float vibration_level() { return vibration(); }
+bool title_vibration_none() { return title_vibration.load(std::memory_order_relaxed) == 0; }
+
+void leave_windows_as_found() { sticky_shortcut.back(); }
 
 // The foreground window is one of ours (the title's or our fallback).
 bool focused() {
@@ -1476,6 +1690,46 @@ std::string test_active_pad() {
 std::string test_with_keys(const PadState& pad, const PadState& keys) { return pad_line(with_keys(pad, keys)); }
 
 std::string test_taps() {
+    // The pad drops out: gone for a player who holds it, not for one at the keys.
+    {
+        PadThere there;
+        const Pads none{}, one{PadState{}};
+        if (!there.look(one, false, true, false) || there.look(none, true, false, false) || there.look(none, false, false, false))
+            return "a lost pad is still there";
+        if (!there.look(none, false, false, true) || !there.look(none, false, false, false)) return "a key does not bring the pad back";
+        if (!there.look(one, false, true, false) || there.look(none, true, false, false) || !there.look(one, false, false, false))
+            return "a pad does not come back";
+        if (!there.look(one, false, true, true) || !there.look(none, true, false, false)) return "a pad lost by a player at the keys";
+    }
+    // Sticks and triggers as chosen.
+    const Feel feel = Feel::read("left=1.25,soft right=0.5 dead=0.1 full=0.9 other=3");
+    PadState pushed;
+    pushed.left_x = 0.6f, pushed.left_y = -0.8f, pushed.right_x = 0.4f;
+    pushed.left_trigger = 0.05f, pushed.right_trigger = 0.5f;
+    const PadState felt = feel.of(pushed);
+    const auto alike = [](float a, float b) { return std::fabs(a - b) < 1e-4f; };
+    if (!alike(felt.left_x, 0.6f) || !alike(felt.left_y, -0.8f) || !alike(felt.right_x, 0.2f) || felt.left_trigger != 0.0f ||
+        !alike(felt.right_trigger, 0.5f))
+        return "the sticks' feel: " + pad_line(felt);
+    pushed.left_x = 0.3f, pushed.left_y = -0.4f, pushed.right_trigger = 0.95f;
+    if (const PadState less = feel.of(pushed); !alike(less.left_x, 0.1875f) || !alike(less.left_y, -0.25f) || less.right_trigger != 1.0f)
+        return "a soft push: " + pad_line(less);
+    // A light press on triggers that only click.
+    {
+        ClickTriggers clicks;
+        PadState both;
+        both.buttons = LEFT_STICK | RIGHT_STICK, both.right_trigger = 1.0f;
+        if (const PadState p = clicks.of(both, 0); p.right_trigger != 0.5f || p.buttons != 0) return "a light press: " + pad_line(p);
+        both.buttons |= UP;
+        if (const PadState p = clicks.of(both, 0); !alike(p.right_trigger, 0.6f) || p.buttons != 0) return "a light press up: " + pad_line(p);
+        if (const PadState p = clicks.of(both, 0); !alike(p.right_trigger, 0.6f)) return "a held step counts twice";
+        both.buttons = 0;
+        if (const PadState p = clicks.of(both, 0); p.right_trigger != 1.0f) return "a light press goes on without the sticks";
+        both.right_trigger = 0.4f, clicks.of(both, 1);
+        both.buttons = LEFT_STICK | RIGHT_STICK, both.right_trigger = 1.0f;
+        if (const PadState p = clicks.of(both, 1); p.right_trigger != 1.0f) return "a light press on a pad with whole triggers";
+    }
+    if (!Feel::read("").plain() || !(Feel{}.of(pushed) == pushed)) return "the plain feel changes a pad";
     const PadState rest;
     PadState held;
     held.buttons = A;
@@ -1487,18 +1741,52 @@ std::string test_taps() {
     if (!(read == held)) return "an unread tap was let go: " + pad_line(read);
     t.read(read);
     if (!(t.poll(rest, true, 32'000) == rest)) return "a read tap stayed pressed";
+    // Three presses within one frame: three to the title, an up between two.
+    Taps three;
+    for (uint64_t at = 0; at < 6; ++at) three.poll(at % 2 == 0 ? held : rest, true, at * 8'000);
+    for (int i = 0; i < 8; ++i) {
+        const PadState p = three.poll(rest, true, 50'000 + uint64_t(i) * 8'000);
+        if (!(p == (i < 6 && i % 2 == 0 ? held : rest))) return "press " + std::to_string(i) + " of three in a frame: " + pad_line(p);
+        // (Polled twice for a read.)
+        if (!(three.poll(rest, true, 54'000 + uint64_t(i) * 8'000) == p)) return "a press changed without a read";
+        three.read(p);
+    }
+    // A key held is one press, however often it is read; its sticks pass.
+    Taps hold;
+    PadState walk = held;
+    walk.left_y = 0.7f;
+    for (uint64_t at = 0; at < 200; ++at) {
+        const PadState p = hold.poll(walk, true, at * 16'000);
+        if (!(p == walk)) return "a held key let go: " + pad_line(p);
+        hold.read(p);
+    }
+    if (!(hold.poll(rest, true, 4'000'000) == rest)) return "a held key's end came late";
+    // Half a trigger is no press and passes as it is.
+    PadState half;
+    half.left_trigger = 0.4f;
+    if (!(hold.poll(half, true, 4'010'000) == half)) return "half a trigger changed";
+    // A press nobody reads is given up after a second.
     Taps u;
-    PadState trigger;
-    trigger.left_trigger = 1.0f;
-    trigger.right_x = 0.8f;
-    u.poll(trigger, true, 5);
-    PadState second;
-    second.buttons = A;
-    u.poll(second, true, 80'005);
-    // The trigger's tap ended at 100 ms; A's (from 80 ms) is still kept.
-    const PadState late = u.poll(rest, true, 100'005);
-    if (!(late == second)) return "a tap outlived 100 ms or one inside it was let go: " + pad_line(late);
-    if (!(u.poll(rest, false, 105'005) == rest) || !(u.poll(rest, true, 115'005) == rest)) return "taps kept while off";
+    u.poll(held, true, 5);
+    if (!(u.poll(rest, true, 900'005) == held)) return "a press was given up early";
+    if (!(u.poll(rest, true, 1'000'005) == rest)) return "a press outlived a second";
+    u.poll(held, true, 1'100'000);
+    if (!(u.poll(rest, false, 1'105'005) == rest) || !(u.poll(rest, true, 1'115'005) == rest)) return "presses kept while off";
+    // Pressed again while nobody reads, and still held a second later: down.
+    Taps again;
+    again.read(again.poll(held, true, 5));
+    again.poll(rest, true, 8'000);
+    again.poll(held, true, 16'000);
+    again.poll(held, true, 1'500'000);
+    if (!(again.poll(held, true, 1'508'000) == held)) return "a key held through a freeze is shown up";
+    // Made-up taps: one waits at most, and none once they end.
+    PadState made;
+    made.buttons = A;
+    Taps taps;
+    for (uint64_t at = 0; at < 12; ++at) taps.poll(at % 2 == 0 ? made : rest, true, 8'000 * at, A);
+    taps.read(taps.poll(rest, true, 100'000, 0));
+    taps.read(taps.poll(rest, true, 108'000, 0));
+    if (!(taps.poll(rest, true, 116'000, 0) == rest)) return "made-up taps go on after their end";
     return {};
 }
 

@@ -54,6 +54,11 @@ enum Event : uint8_t {
 
 bool on() { return vicious_gpu_heapfeed_on() != 0; }
 void written(size_t address, size_t len, Event event) { vicious_gpu_heapfeed_written(address, len, event); }
+// (Whole mammoth: tribe carries. Small hare: feed itself says "carry alone".)
+void written_wide(size_t address, size_t len, Event event) {
+    const size_t one[2] = {address, len};
+    vicious_gpu_heapfeed_written_many(one, 1, event);
+}
 
 // Ranges of one event, told together at the end of a walk: the feed writes
 // them on several threads while this one goes on.
@@ -185,33 +190,51 @@ struct Pool {
 };
 
 // The detours' own state: how far each frame heap's write-back job went (per
-// heap of the table's written_back, the base it wrote back from and the end
-// of its range; (0, 0) none since the last flip), and the transient pages'
-// marks. The job writes on its thread and the flip reads on the update
-// thread; a page's mark is set by its context's thread at a kick and taken
-// by the enqueuing or discarding thread at its release, which follows the
-// page's retirement. The enqueues and the discard are the only releases of a
-// page to the free list.
+// heap of the table's written_back, the base it wrote back from, the end of
+// its range and the title's frame count then; base 0: none since the last
+// flip), and the transient pages' marks. The job writes on its thread and the
+// flip reads on the update thread; a page's mark is set by its context's
+// thread at a kick and taken by the enqueuing or discarding thread at its
+// release, which follows the page's retirement. The enqueues and the discard
+// are the only releases of a page to the free list.
 std::mutex HEAPS_LOCK;
-std::pair<size_t, size_t> HEAPS[3];
+struct Wrote {
+    size_t base = 0;
+    size_t end = 0;
+    uint64_t frame = 0;
+};
+Wrote HEAPS[3];
+std::atomic<uint64_t> LATE_JOBS{0};
 std::mutex POOL_LOCK;
 std::atomic<Pool*> POOL{nullptr};
 
-// The write-back job wrote heap `i` back from its base to `end`.
-void job_wrote(size_t i, size_t base, size_t end) {
+// The write-back job wrote heap `i` back from its base to `end`, while the
+// title's frame count was `frame`.
+void job_wrote(size_t i, size_t base, size_t end, uint64_t frame) {
     std::lock_guard l(HEAPS_LOCK);
-    HEAPS[i] = {base, end};
+    HEAPS[i] = {base, end, frame};
 }
 
-// Where the job's range of heap `i` ended, if it was of the buffer at
-// `base`; forgotten either way (the flip moves the heap on).
-std::optional<size_t> job_end(size_t i, size_t base) {
-    std::pair<size_t, size_t> was;
+// Where the job's range of heap `i` ended, if it was of the buffer at `base`
+// and of frame `frame`; forgotten either way (the flip moves the heap on).
+// The title counts a frame, starts its job and turns the heaps, and nothing
+// keeps the turn from being first: a job that comes after it writes the next
+// frame's heap back while that is still being filled. The count at its write
+// is then not the count at that heap's own flip, and the heap goes up whole.
+std::optional<size_t> job_end(size_t i, size_t base, uint64_t frame) {
+    Wrote was;
     {
         std::lock_guard l(HEAPS_LOCK);
-        was = std::exchange(HEAPS[i], {0, 0});
+        was = std::exchange(HEAPS[i], {});
     }
-    if (was.first == base && base != 0) return was.second;
+    if (was.base != base || base == 0) return std::nullopt;
+    if (was.frame == frame) return was.end;
+    // The first ten, then every thousandth.
+    const uint64_t n = LATE_JOBS.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 10 || n % 1000 == 0)
+        hle::log(Level::Info, TARGET,
+                 "heap events: frame heap " + std::to_string(i + 1) + " was written back by the job of an earlier frame (" +
+                     std::to_string(n) + " so far): it goes up whole");
     return std::nullopt;
 }
 
@@ -265,12 +288,13 @@ void print_seen() {
 uint64_t written_back(size_t address, size_t len) {
     if (!on()) return original<uint64_t (*)(size_t, size_t)>(WRITEBACK)(address, len);
     if (const Table* t = table()) {
-        if (len > 0) written(address, len, WRITE_BACK);
+        if (len > 0) written_wide(address, len, WRITE_BACK);
         const auto& g = t->frame_heaps;
         for (size_t i = 0; i < 3; i++) {
             // The title's global, eight bytes per heap.
             const size_t base = global<uint64_t>(IMAGE + g.base + 8 * g.written_back[i]);
-            if (base != 0 && base == address) job_wrote(i, base, address + len);
+            if (base != 0 && base == address)
+                job_wrote(i, base, address + len, global<uint64_t>(IMAGE + g.frame_count));
         }
     }
     return address + len - 1;
@@ -297,15 +321,16 @@ vicious_gpu_heapfeed_region region(std::string_view name, size_t from, size_t to
 // laid out.
 void flip_ranges(const Table& t, size_t image) {
     const auto& f = t.frame_heaps;
+    const uint64_t frame = global<uint64_t>(image + f.frame_count);
     for (size_t i = 0; i < 3; i++) {
         const size_t heap = f.written_back[i];
         // Eight bytes per heap each; the state's low dword is the bottom
         // cursor.
         const size_t base = global<uint64_t>(image + f.base + 8 * heap);
         const uint64_t state = global<uint64_t>(image + f.state + 8 * heap);
-        const size_t start = job_end(i, base).value_or(base);
+        const size_t start = job_end(i, base, frame).value_or(base);
         const size_t end = base + size_t(uint32_t(state));
-        if (base != 0 && end > start) written(start, end - start, FLIP_EVENT);
+        if (base != 0 && end > start) written_wide(start, end - start, FLIP_EVENT);
     }
     static std::vector<size_t> cards;  // the flip has one thread
     cards.clear();
@@ -1167,9 +1192,6 @@ uint64_t view_finished(size_t vis) {
 }  // namespace
 
 void heap_events(std::string_view blake3_hex, size_t base) {
-    // The view finish guard, whatever the heap events' table says. The image is
-    // mapped at `base` and no title code runs yet.
-    view_guard::install(blake3_hex, base);
     const vicious_game_hooks_hooks* h = hooks_for(blake3_hex);
     if (!h || !h->heap_events.some) {
         hle::log(Level::Warn, TARGET, "hook: none for this build (heap events); the graphics heap is not fed");

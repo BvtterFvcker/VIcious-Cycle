@@ -81,7 +81,7 @@ constexpr uint32_t KIND_STRUCTURE = 16;
 // t<SLOT_RTAS + k> space1 is the one the title's view names that begins at
 // dword `dword` of the descriptor table at root parameter `slot`, as the
 // translation of a substituted walk declares it. With `positions`: also the
-// root UAVs u<SLOT_INSTANCES + k>, u<SLOT_POOL> and u<SLOT_RT_COUNTS> space1.
+// root UAVs u<SLOT_INSTANCES + k> and u<SLOT_POOL> space1.
 //
 // A view declared `from` another program instead binds the host top level of
 // the title structure that program's view last named (`structure_sources`):
@@ -181,7 +181,6 @@ const Files& files() {
     return *folder_files;
 }
 
-// The usable file for program `hash` of `stage`.
 // Whether the choice a replacement's `when` line names is taken: its switch
 // set to its value (trimmed, any case). Said once per program.
 bool chosen(const std::string& hash, const File& f) {
@@ -197,11 +196,37 @@ bool chosen(const std::string& hash, const File& f) {
     return on;
 }
 
-const File* file(std::string_view hash, std::string_view stage) {
+// Which programs run with our shaders (VICIOUS_SHADERS, the launcher's
+// "Native replacement shaders" row): `native`, every one the folder has; anything else, and unset,
+// the title's own, all of them.
+bool native_set() {
+    static const bool on = [] {
+        const auto v = emit::env_var("VICIOUS_SHADERS");
+        return v && emit::switch_text(*v) == "native";
+    }();
+    return on;
+}
+
+// Whether the title's own program cannot run here as it was translated
+// (`host`; no code: it does not translate), so that one made for a choice of
+// the player's does (a `when` line): it walks the console's own ray-tracing structures, which this card has
+// none of, because the translator put no host ray query in place of its walk
+// (sites.h).
+bool only_ours(const HostShader& host, const File& f) {
+    return host.dxil.empty() ||
+           (!f.views.empty() && std::none_of(host.root_srvs.begin(), host.root_srvs.end(),
+                                             [](uint8_t s) { return emit::sites::is_rtas_slot(s); }));
+}
+
+// The usable file for program `hash` of `stage`, translated as `host` (none:
+// under the choice alone).
+const File* file(std::string_view hash, std::string_view stage, const HostShader* host = nullptr) {
     const char* s = stage_key(stage);
     if (!s) return nullptr;
     const auto it = files().find(Key{std::string(hash), s});
     if (it == files().end()) return nullptr;
+    // (Own spears stay home when chief hunts with title's spears. Only the one he asks for by name comes.)
+    if (!native_set() && (it->second.when_name.empty() || !(host && only_ours(*host, it->second)))) return nullptr;
     if (!it->second.when_name.empty() && !chosen(it->first.first, it->second)) return nullptr;
     return &it->second;
 }
@@ -676,6 +701,8 @@ bool read(const fs::path& dir, Files& files, std::string& error) {
     info("shader replacements: folder read folder=" + utf8(dir) + " usable=" + std::to_string(files.size()) +
          " with_structure_views=" + std::to_string(with_views) + " with_interface=" + std::to_string(with_interface) +
          " refused=" + std::to_string(refused));
+    info(native_set() ? "shaders: native (VICIOUS_SHADERS)"
+                      : "shaders: the title's own (VICIOUS_SHADERS), none replaced");
     return true;
 }
 
@@ -769,43 +796,36 @@ std::string hex_bytes(const uint8_t* p, size_t n) {
     return s;
 }
 
-// `host` with the structure views declared as the translation of a
-// substituted walk declares them. False with `error` when a view the
-// translation already declares is declared at another place.
-bool with_views(const HostShader& host, const std::vector<View>& views, HostShader& with, std::string& error) {
-    with = host;
+// `host` with the structure views a replacement declares, as the translation
+// of a substituted walk declares its own. The replacement numbers its views
+// itself: the translation's own rows and slots of them go (no code reads the
+// dwords).
+HostShader with_views(const HostShader& host, const std::vector<View>& views) {
+    HostShader with = host;
+    if (views.empty()) return with;
+    std::erase_if(with.user_data, [](const UserData& u) {
+        return u.root == RootType::Other && u.other - emit::sites::USER_RTAS < uint32_t(emit::sites::RTAS_VIEWS);
+    });
+    std::erase_if(with.root_srvs, [](uint8_t s) { return emit::sites::is_rtas_slot(s); });
+    std::erase_if(with.root_uavs, [](uint8_t s) { return s == SLOT_POOL || emit::sites::is_rtas_slot(s); });
     for (const auto& v : views) {
-        const uint32_t other = emit::sites::USER_RTAS + v.k;
-        const auto u = std::find_if(host.user_data.begin(), host.user_data.end(), [&](const UserData& d) {
-            return d.root == RootType::Other && d.other == other;
-        });
-        if (u != host.user_data.end()) {
-            if (v.from || u->slot != v.slot || u->dword != v.dword) {
-                error = "it declares structure view " + std::to_string(v.k) + " at root parameter " +
-                        std::to_string(v.slot) + " dword " + std::to_string(v.dword) +
-                        ", the translation at root parameter " + std::to_string(u->slot) + " dword " +
-                        std::to_string(u->dword);
-                return false;
-            }
-        } else {
-            uint32_t index = 0;
-            for (const auto& d : with.user_data) index = std::max(index, d.index + 1);
-            UserData d;
-            d.index = index;
-            d.slot = v.slot;
-            d.root = RootType::Other;
-            d.other = other;
-            d.dword = v.dword;
-            with.user_data.push_back(d);
-        }
+        uint32_t index = 0;
+        for (const auto& d : with.user_data) index = std::max(index, d.index + 1);
+        UserData d;
+        d.index = index;
+        d.slot = v.slot;
+        d.root = RootType::Other;
+        d.other = emit::sites::USER_RTAS + v.k;
+        d.dword = v.dword;
+        with.user_data.push_back(d);
         const uint8_t slot = uint8_t(emit::sites::SLOT_RTAS + v.k);
         if (!contains(with.root_srvs, slot)) with.root_srvs.push_back(slot);
         if (v.positions) {
-            for (const uint8_t s : {uint8_t(SLOT_INSTANCES + v.k), SLOT_POOL, emit::sites::SLOT_RT_COUNTS})
+            for (const uint8_t s : {uint8_t(SLOT_INSTANCES + v.k), SLOT_POOL})
                 if (!contains(with.root_uavs, s)) with.root_uavs.push_back(s);
         }
     }
-    return true;
+    return with;
 }
 
 std::string resource_text(native::ResourceType k) {
@@ -816,6 +836,41 @@ std::string resource_text(native::ResourceType k) {
         case native::ResourceKind::Uav: return "Uav";
         default: return "Other(" + std::to_string(k.n) + ")";
     }
+}
+
+// The elements of one signature of a container.
+std::vector<emit::SigElement> elements(const dxbc::Container& c, uint32_t part) {
+    const dxbc::Part* p = c.part(part);
+    return p ? emit::read_signature(p->data) : std::vector<emit::SigElement>{};
+}
+// One the card makes itself: the numbers of a vertex, an instance, a primitive
+// and a sample, a front face, the samples covered, a place in the triangle.
+bool of_card(const emit::SigElement& e) {
+    return e.kind == 1 || e.kind == 2 || e.kind == 10 || (e.kind >= 12 && e.kind <= 15) || e.kind == 28;
+}
+std::string element_text(const emit::SigElement& e) {
+    std::string s = e.name + std::to_string(e.index) + " (";
+    s += e.row ? "register " + std::to_string(*e.row) : std::string("no register");
+    s += " from " + std::to_string(e.col) + ", " + std::to_string(e.cols);
+    return s + (e.comp == 9 ? " floats)" : e.comp == 5 ? " uints)" : " ints)");
+}
+// The first of `asked` that `there` does not hold: under its name, of its type,
+// at least as wide and, where they meet by place, in its register.
+std::string lacking(const std::vector<emit::SigElement>& asked, const std::vector<emit::SigElement>& there, bool by_place,
+                    const char* who) {
+    const auto named = [](const emit::SigElement& a, const emit::SigElement& b) {
+        return a.index == b.index && a.name.size() == b.name.size() &&
+               std::equal(a.name.begin(), a.name.end(), b.name.begin(),
+                          [](char x, char y) { return (x | 32) == (y | 32); });
+    };
+    for (const auto& e : asked) {
+        if (of_card(e)) continue;
+        const auto at = std::find_if(there.begin(), there.end(), [&](const auto& x) { return named(e, x); });
+        if (at == there.end()) return who + element_text(e) + ", the other nothing of that name";
+        if (at->comp != e.comp || at->cols < e.cols || (by_place && (at->row != e.row || at->col != e.col)))
+            return who + element_text(e) + ", the other " + element_text(*at);
+    }
+    return {};
 }
 
 // A refused replacement with a `rects` line: its program's rectangles go
@@ -842,12 +897,26 @@ const char* stage_name(native::HwStage stage) {
 std::optional<std::string> open() {
     std::call_once(folder_once, [] {
         fs::path dir;
-        if (!folder(dir, folder_error)) return;
+        std::error_code ec;
+        // A copy without the folder: every program is the title's own.
+        // (No painted stones in this cave. Hunt with the old ones.)
+        if (!folder(dir, folder_error) || !fs::is_directory(dir, ec)) {
+            folder_error.clear();
+            folder_files.emplace();
+            info("shaders: the title's own, no folder of replacements here");
+            return;
+        }
         Files f;
         if (read(dir, f, folder_error)) folder_files = std::move(f);
     });
     if (folder_files) return std::nullopt;
     return folder_error;
+}
+
+std::optional<std::filesystem::path> folder_in_use() {
+    fs::path dir;
+    std::string error;
+    return folder(dir, error) ? std::optional(dir) : std::nullopt;
 }
 
 std::array<uint8_t, 32> fingerprint() {
@@ -895,18 +964,28 @@ std::array<uint8_t, 32> fingerprint() {
     return h.finish();
 }
 
+std::string misfit(std::string_view stage, std::span<const uint8_t> file, std::span<const uint8_t> translation) {
+    try {
+        const auto ours = dxbc::Container::parse(file), its = dxbc::Container::parse(translation);
+        // (a vertex program's inputs come by name, from the pipeline's list)
+        std::string no = lacking(elements(ours, dxbc::ISG1), elements(its, dxbc::ISG1), stage != "vertex", "it reads ");
+        for (const uint32_t part : {dxbc::OSG1, dxbc::PSG1})
+            if (no.empty()) no = lacking(elements(its, part), elements(ours, part), true, "the translation gives ");
+        return no;
+    } catch (const ir::Error& e) {
+        return "its inputs or outputs cannot be read (" + emit::error_text(e) + ")";
+    }
+}
+
 std::optional<fs::path> apply(std::string_view hash, std::string_view stage, HostShader& host) {
-    const File* f = file(hash, stage);
+    const File* f = file(hash, stage, &host);
     if (!f) return std::nullopt;
     const std::string where = " hash=" + std::string(hash) + " stage=" + std::string(stage) + " file=" + utf8(f->path);
-    HostShader with;
+    HostShader with = with_views(host, f->views);
     std::string why;
-    if (!with_views(host, f->views, with, why)) {
-        ++refused_count;
-        refused_rects(hash, *f);
-        warn("shader replacement refused: " + why + "; the translation is used" + where);
-        return std::nullopt;
-    }
+    // The raw buffers the translation reads from root SRVs, a replacement reads through its lists.
+    if (!with.table_srvs.empty() && !contains(with.root_srvs, emit::SLOT_SHIFTS))
+        with.root_srvs.push_back(emit::SLOT_SHIFTS);
     for (const auto& b : f->bindings) {
         bool undeclared = b.upper < b.lower || b.upper - b.lower >= 256;
         for (uint32_t r = b.lower; !undeclared && r <= b.upper; ++r)
@@ -919,6 +998,26 @@ std::optional<fs::path> apply(std::string_view hash, std::string_view stage, Hos
                  "); the translation is used" + where);
             return std::nullopt;
         }
+    }
+    // A graphics replacement reads its user data past USER_ZERO
+    // (shaders/replace/user_rows.hlsli): the word has to be there.
+    if (host.stage != native::HwStage::Cs &&
+        std::none_of(with.user_data.begin(), with.user_data.end(), [](const UserData& u) {
+            return u.root == RootType::Other && u.other == emit::USER_ZERO;
+        })) {
+        ++refused_count;
+        refused_rects(hash, *f);
+        warn("shader replacement refused: its program's user data has no zero dword (by_hash::user_zero_table names "
+             "the graphics programs with a replacement); the translation is used" + where);
+        return std::nullopt;
+    }
+    // (one that does not translate has nothing to compare)
+    if (!host.dxil.empty()) why = misfit(stage, f->bytes, host.dxil);
+    if (!why.empty()) {
+        ++refused_count;
+        refused_rects(hash, *f);
+        warn("shader replacement refused: " + why + "; the translation is used" + where);
+        return std::nullopt;
     }
     host = std::move(with);
     host.dxil = f->bytes;
@@ -934,6 +1033,7 @@ std::optional<fs::path> apply(std::string_view hash, std::string_view stage, Hos
     host.slot_views.assign(slots.begin(), slots.end());
     // Its tables' constants too are read through the lists.
     host.table_cbvs.clear();
+    host.table_srvs.clear();
     // (nor are the translation's meetings its)
     host.lds_meetings = {0, 0};
     ++replaced_count;
@@ -957,7 +1057,8 @@ std::optional<fs::path> apply(std::string_view hash, std::string_view stage, Hos
 }
 
 void untranslated(std::string_view hash, std::string_view stage) {
-    const File* f = file(hash, stage);
+    const HostShader none;
+    const File* f = file(hash, stage, &none);
     if (!f) return;
     // Its interface from the layout was refused: said there.
     if (f->interface) return;
@@ -967,9 +1068,15 @@ void untranslated(std::string_view hash, std::string_view stage) {
          std::string(hash) + " stage=" + std::string(stage) + " file=" + utf8(f->path));
 }
 
+bool own_interface(std::string_view hash, std::string_view stage) {
+    const File* f = folder_files ? file(hash, stage) : nullptr;
+    return f && f->interface.has_value();
+}
+
 std::optional<HostShader> without_translation(std::string_view hash, std::string_view stage,
                                               const native::NativeProgram& native) {
-    const File* file_ = file(hash, stage);
+    const HostShader none;
+    const File* file_ = file(hash, stage, &none);
     if (!file_ || !file_->interface) return std::nullopt;
     const Interface& f = *file_->interface;
     const auto refuse = [&](const std::string& why) -> std::optional<HostShader> {
@@ -978,7 +1085,7 @@ std::optional<HostShader> without_translation(std::string_view hash, std::string
              " file=" + utf8(file_->path));
         return std::nullopt;
     };
-    if (spill::is_spilled(native)) return refuse("the program does not translate and has a spilled user-data table");
+    if (spill::is_spilled(native)) return refuse("it brings its interface and the program has a spilled user-data table");
     HostShader host;
     host.stage = native.stage;
     for (const auto& p : native.layout) {
@@ -1053,8 +1160,7 @@ std::optional<HostShader> without_translation(std::string_view hash, std::string
     std::stable_sort(host.user_data.begin(), host.user_data.end(),
                      [](const UserData& a, const UserData& b) { return a.index < b.index; });
     ++without_count;
-    debug("shader replacement: the program does not translate, the replacement's interface is made from the console "
-          "layout and its .interface file hash=" +
+    debug("shader replacement: the replacement's interface is made from the console layout and its .interface file hash=" +
           std::string(hash) + " stage=" + std::string(stage) + " file=" + utf8(file_->path) +
           " interface=" + interface_text(host));
     return host;

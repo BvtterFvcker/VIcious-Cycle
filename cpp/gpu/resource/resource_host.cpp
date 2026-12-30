@@ -8,6 +8,8 @@
 #include <chrono>
 #include <format>
 
+#include "core/looks.h"
+#include "core/tally.h"
 #include "gpu/resource/texahead.h"
 
 namespace vicious::gpu::resource {
@@ -224,9 +226,15 @@ void Twin::release() {
     if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete this;
 }
 
+// The card memory of the twins alive.
+static std::atomic<uint64_t> g_twin_bytes{0};
+
 Twin::~Twin() {
     TWINS[0].fetch_sub(1, std::memory_order_relaxed);
+    g_twin_bytes.fetch_sub(bytes, std::memory_order_relaxed);
 }
+
+uint64_t twin_bytes() { return g_twin_bytes.load(std::memory_order_relaxed) + memory::twinroom_bytes(); }
 
 struct TwinMaker {
     static Twin* make() { return new Twin(); }
@@ -295,8 +303,9 @@ HRESULT twin_committed(ID3D12Device* device, const ResourceDesc& d, Com<ID3D12Re
 // then draws each class with the depth test "equal"): the stencil plane's
 // is copied through a buffer, the depth plane's is drawn into the plane by a
 // pass of ours (`HostList::twin_out`). Unordered access views of a
-// multisampled texture stay null.
-TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth) {
+// multisampled texture stay null. (`unordered`: the title made the texture in
+// the unordered access layout.)
+TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth, bool unordered) {
     constexpr uint32_t DEPTH_AND_UNORDERED = 6, UNORDERED = 4, UNORDERED_ACCESS = 0x8;
     // R32 and R16 typeless: the families of the depth formats of one plane.
     constexpr uint32_t ONE_PLANE[2] = {39, 53};
@@ -322,7 +331,18 @@ TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth) {
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     Com<ID3D12Resource> texture;
-    HRESULT made = twin_committed(device, d, texture);
+    uint64_t taken = 0;
+    const auto count = [&] {
+        uint64_t room[2];
+        vicious_gpu_host_room(&d, nullptr, 0, room);
+        taken += room[0];
+    };
+    // One plane's twin takes its memory from what all of them share, while its
+    // shaders may write it.
+    std::shared_ptr<memory::TwinRoom> room;
+    if (const auto& like = *reinterpret_cast<const D3D12_RESOURCE_DESC*>(&d); !stencil && memory::twinroom_for(like))
+        room = memory::twinroom_make(device, like, unordered, texture.put());
+    HRESULT made = room ? S_OK : twin_committed(device, d, texture);
     if (FAILED(made)) {
         logf(Level::Warn, RESOURCE_TARGET, "no colour twin for a depth texture error={} desc={}",
              core::error_text(made), resource_desc_text(d));
@@ -332,7 +352,10 @@ TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth) {
         TWINS[1].fetch_add(1, std::memory_order_relaxed);
         return {};
     }
-    committed_in_textures(heap, texture.get());
+    if (!room) {
+        committed_in_textures(heap, texture.get());
+        count();
+    }
     name_host(texture.get(), [&] { return std::format("depth twin {}x{} f{}", d.width, d.height, d.format); });
     note_texture(NOTED_TWIN, texture.get());
     // The buffer a stencil plane and its twin are copied through: as big as
@@ -367,6 +390,7 @@ TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth) {
         }
         if (t) {
             committed_in_textures(heap, t.get());
+            count();
             name_host(t.get(),
                       [&] { return std::format("depth plane twin {}x{} f{}", d.width, d.height, d.format); });
             plane = HostRef(HostTexture::own(std::move(t), UNORDERED_ACCESS));
@@ -378,6 +402,9 @@ TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth) {
     twin->through = std::move(through);
     twin->through_rows = std::move(through_rows);
     twin->plane = std::move(plane);
+    twin->bytes = taken;
+    twin->room = std::move(room);
+    g_twin_bytes.fetch_add(taken, std::memory_order_relaxed);
     return TwinRef(twin);
 }
 
@@ -395,10 +422,11 @@ std::optional<texahead::Made> resource_make_unpooled(const D3D12_RESOURCE_DESC1&
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     if (state == texahead::TWIN) {
-        // As twin_committed makes one.
+        // As twin_committed makes one. (None ahead for one that shares memory.)
         const D3D12_RESOURCE_DESC plain{desc1.Dimension,        desc1.Alignment, desc1.Width,  desc1.Height,
                                         desc1.DepthOrArraySize, desc1.MipLevels, desc1.Format, desc1.SampleDesc,
                                         desc1.Layout,           desc1.Flags};
+        if (memory::twinroom_for(plain)) return std::nullopt;
         Com<ID3D12Resource> twin;
         const HRESULT hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &plain, D3D12_RESOURCE_STATES(0x8),
                                                            nullptr, IID_PPV_ARGS(twin.put()));
@@ -445,9 +473,15 @@ std::optional<texahead::Made> resource_make_unpooled(const D3D12_RESOURCE_DESC1&
 // layer's own, placed in a heap in legacy state `state`. `at`: the address
 // of a title's object at an address (0: none): one in the alias pool is
 // placed in the pool's heap where its host copies share memory
-// (`poolheap`), else and otherwise committed.
+// (`poolheap`), else and otherwise committed. One the shaders only read,
+// `filled_at_once` (whole, ahead of the next submission), is a piece of a
+// heap that stays, as those the title placed are: memory of its own takes
+// the system 1 ms, and 20 to 110 ms while the card is full, on the title's
+// thread. (Any other keeps memory of its own, which the system hands out
+// empty: what a piece held before must not show.)
 std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_host_texture(
-    const ResourceDesc& desc, uint32_t state, const void* clear, const std::vector<uint32_t>* title, size_t at) {
+    const ResourceDesc& desc, uint32_t state, const void* clear, const std::vector<uint32_t>* title, size_t at,
+    HRESULT* why, bool filled_at_once) {
     // (The description it is made with: `resource_host_desc`.)
     if (desc.dimension == BUFFER) return std::nullopt;
     if (!host_device()) return std::nullopt;
@@ -535,6 +569,22 @@ std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_ho
             in_pool = true;
             plain.Flags = asked.Flags;
             desc1.Flags = asked.Flags;
+        }
+    }
+    static const bool pieces = env("VICIOUS_TEXTURE_PIECES") != "0";
+    if (pieces && filled_at_once && !in_pool && plain.Flags == D3D12_RESOURCE_FLAG_NONE && plain.SampleDesc.Count == 1 &&
+        !clear_value && casts.empty()) {
+        VICIOUS_GPU_ZONE("host texture: a piece of a heap");
+        static constexpr std::string_view HERE = __FILE__;
+        static core::Tally tally;
+        const auto from = core::Tally::Clock::now();
+        Com<ID3D12Resource> texture(static_cast<ID3D12Resource*>(
+            vicious_gpu_texheap_texture_in(&plain, int32_t(state), HERE.data(), HERE.size(), __LINE__)));
+        if (texture) {
+            tally.done(RESOURCE_TARGET, "the title's textures placed in heaps", from);
+            name(texture.get(), false);
+            note_texture(what, texture.get());
+            return std::pair{std::move(texture), std::move(casts)};
         }
     }
     // What a making gives: its error (none on success) and texture.
@@ -645,22 +695,27 @@ std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_ho
         // (One placed in the alias pool's heap is counted with the heap.)
         if (!pooled) committed_in_textures(heap, made.texture.get());
         // What a full card keeps longest (the alias pool's heaps have their own
-        // rank). A target in a heap of its own: the rank is the heap's.
+        // rank). A target in a heap of its own: the rank is the heap's. What a
+        // frame writes, in memory of its own, has the system's rank for it.
         if (!pooled) {
-            const uint32_t rank = (d.flags & (TARGET | DEPTH)) != 0 ? VICIOUS_GPU_CARD_DRAWN
-                                  : (d.flags & UNORDERED) != 0      ? VICIOUS_GPU_CARD_WRITTEN
-                                                                    : VICIOUS_GPU_CARD_READ;
-            vicious_gpu_card_rank(own_heap ? static_cast<ID3D12Pageable*>(own_heap.get())
-                                           : static_cast<ID3D12Pageable*>(made.texture.get()),
-                                  rank);
+            const bool written = (d.flags & (TARGET | DEPTH | UNORDERED)) != 0;
+            if (own_heap)
+                vicious_gpu_card_rank(own_heap.get(), written ? VICIOUS_GPU_CARD_DRAWN : VICIOUS_GPU_CARD_READ);
+            else if (!written)
+                vicious_gpu_card_rank(made.texture.get(), VICIOUS_GPU_CARD_READ);
         }
         name(made.texture.get(), !casts.empty());
         note_texture(what, made.texture.get());
         return std::pair{std::move(made.texture), std::move(casts)};
     }
-    logf(Level::Warn, RESOURCE_TARGET, "no host texture error={} desc={} layout={}",
-         resource_error_option_text(FAILED(made.hr) ? std::optional<HRESULT>(made.hr) : std::nullopt),
-         resource_desc_text(d), state);
+    if (why) *why = made.hr;
+    // (One refused for want of room comes by again and again: the 1st, 2nd,
+    // 4th, 8th ... are said.)
+    static std::atomic<uint64_t> refusals{0};
+    if (const uint64_t n = refusals.fetch_add(1, std::memory_order_relaxed) + 1; (n & (n - 1)) == 0)
+        logf(Level::Warn, RESOURCE_TARGET, "no host texture ({} so far) error={} desc={} layout={}", n,
+             resource_error_option_text(FAILED(made.hr) ? std::optional<HRESULT>(made.hr) : std::nullopt),
+             resource_desc_text(d), state);
     return std::nullopt;
 }
 

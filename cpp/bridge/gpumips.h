@@ -86,7 +86,8 @@ int32_t vicious_gpu_mips_wants_reads(uint64_t handle);
 void vicious_gpu_mips_not_read(uint64_t len);
 /* Never null. */
 uint8_t* vicious_gpu_mips_read_into(uint64_t handle, uint64_t offset, uint64_t len);
-void vicious_gpu_mips_issued(uint64_t handle);
+/* Every read of each handle's last change is asked. */
+void vicious_gpu_mips_issued(const uint64_t* handles, size_t n);
 int32_t vicious_gpu_mips_reads_pending(uint64_t handle);
 void vicious_gpu_mips_release(uint64_t handle);
 /* The title's view write for a texture whose memory field is a handle
@@ -111,6 +112,8 @@ void vicious_gpu_mips_given_up(uint64_t discarded, uint64_t reset, uint64_t refu
 /* The kept textures' bytes; with `now_only`, 0 when the handles' lock is
  * held (a line at exit). */
 int32_t vicious_gpu_mips_kept(int32_t now_only, uint64_t* bytes);
+/* Half of the kept textures, the oldest, let go at once: larger picture targets are made next. */
+void vicious_gpu_mips_make_room(void);
 /* At the end of a place on this thread, with its n chunks (pairs: title
  * address, bytes): the 4 KiB pages lying wholly in the loaded textures
  * handed out on this thread since its last place, each (start, end) to

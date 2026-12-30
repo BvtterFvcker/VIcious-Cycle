@@ -11,6 +11,8 @@
 // - A field taken by a shift up and down again, or a mask of the low bits: the
 //   24-bit multiplies' operands. One mask, or nothing where the value is shown
 //   to fit.
+// - A question to the wave whose answer is the asking lane's own value, as every
+//   lane that asks holds the same: the value.
 // - The lower of a value and a bound (every buffer offset has one, Shader::op;
 //   a descriptor's index too), where the value is shown to be within it: the
 //   value. Made last, as the joining of reads knows the offsets by their bounds.
@@ -30,7 +32,9 @@
 #include <map>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 
+#include "shader/emit/env.h"
 #include "shader/emit/module.h"
 #include "shader/emit/shader.h"
 
@@ -226,12 +230,17 @@ struct PcForms {
                 if (!width || (*width & 31) == 0) return std::nullopt;
                 return (1u << (*width & 31)) - 1;
             }
-            // Direct3D's own limits: 65,535 groups and 1,024 threads a group a way.
-            if (name == "dx.op.threadId.i32" && *code == THREAD_ID) return 65'535u * 1024 + 1023;
+            // The program's own group and wave, or Direct3D's limits: 65,535 groups, 1,024 threads a
+            // group and 128 lanes.
+            const auto& g = m.group_threads;
+            const auto way = op.args.size() == 2 ? number(op.args[1]) : std::nullopt;
+            const uint32_t along = way && *way < 3 && g[*way] ? g[*way] : 1024;
+            if (name == "dx.op.threadId.i32" && *code == THREAD_ID) return 65'535u * along + (along - 1);
             if (name == "dx.op.groupId.i32" && *code == GROUP_ID) return 65'535u;
-            if (name == "dx.op.threadIdInGroup.i32" && *code == THREAD_IN_GROUP) return 1023u;
-            if (name == "dx.op.flattenedThreadIdInGroup.i32" && *code == FLAT_IN_GROUP) return 1023u;
-            if (name == "dx.op.waveGetLaneIndex" && *code == LANE_INDEX) return 127u;
+            if (name == "dx.op.threadIdInGroup.i32" && *code == THREAD_IN_GROUP) return along - 1;
+            if (name == "dx.op.flattenedThreadIdInGroup.i32" && *code == FLAT_IN_GROUP)
+                return (g[0] ? g[0] * g[1] * g[2] : 1024) - 1;
+            if (name == "dx.op.waveGetLaneIndex" && *code == LANE_INDEX) return (m.wave_lanes ? m.wave_lanes : 128) - 1;
         }
         return std::nullopt;
     }
@@ -300,28 +309,84 @@ struct PcForms {
         return is_i32(y) ? std::optional(y) : std::nullopt;
     }
 
-    // Whether every lane that runs `block` has the same value in `v`.
-    bool same_in_wave(V v, const std::vector<uint32_t>& home, uint32_t block, int deep = DEEP) const {
+    // Whether the program writes a buffer (asked for by divides() and one_answer()): where it
+    // does not, a read at one place in one buffer has one value.
+    bool stores = true;
+    // Whether every lane that runs `block` has the same value in `v`: all it is
+    // made from is the same for the wave, however long the way back is.
+    bool same_in_wave(V v, const std::vector<uint32_t>& home, uint32_t block) const {
         if (v.kind == V::Const) return true;
-        if (v.kind != V::Inst || deep == 0) return false;
-        const Op& op = m.insts_[v.i].op;
-        if (op.kind == Op::Call) {
-            if (op.args.empty()) return false;
-            const std::string_view name = m.funcs_[op.n].name;
-            // (read from the first of the lanes that run this block)
-            if (name.starts_with("dx.op.waveReadLaneFirst")) return home[v.i] == block;
-            const bool same_for_same = name == "dx.op.groupId.i32" || name.starts_with("dx.op.cbufferLoadLegacy") ||
-                                       name.starts_with("dx.op.createHandleFromBinding") ||
-                                       name == "dx.op.annotateHandle" || name == "dx.op.binary.i32" ||
-                                       name == "dx.op.tertiary.i32" || m.fixed_read(v.i, false);
-            if (!same_for_same) return false;
-        } else if (op.kind != Op::Bin && op.kind != Op::Cast && op.kind != Op::Cmp && op.kind != Op::Select &&
-                   op.kind != Op::Extract) {
-            return false;
+        if (v.kind != V::Inst) return false;
+        std::vector<uint32_t> todo{v.i};
+        std::unordered_set<uint32_t> seen{v.i};
+        while (!todo.empty()) {
+            const uint32_t i = todo.back();
+            todo.pop_back();
+            const Op& op = m.insts_[i].op;
+            if (op.kind == Op::Call) {
+                if (op.args.empty()) return false;
+                const std::string_view name = m.funcs_[op.n].name;
+                // (read from the first of the lanes that run this block)
+                if (name.starts_with("dx.op.waveReadLaneFirst")) {
+                    if (home[i] != block) return false;
+                    continue;
+                }
+                const bool same_for_same = name == "dx.op.groupId.i32" || name.starts_with("dx.op.cbufferLoadLegacy") ||
+                                           name.starts_with("dx.op.createHandleFromBinding") ||
+                                           name == "dx.op.createHandleFromHeap" || name == "dx.op.annotateHandle" ||
+                                           name == "dx.op.binary.i32" || name == "dx.op.tertiary.i32" ||
+                                           m.fixed_read(i, false) ||
+                                           (name.starts_with("dx.op.rawBufferLoad") && !stores);
+                if (!same_for_same) return false;
+            } else if (op.kind != Op::Bin && op.kind != Op::Cast && op.kind != Op::Cmp && op.kind != Op::Select &&
+                       op.kind != Op::Extract) {
+                return false;
+            }
+            for_each_operand(op, [&](V x) {
+                if (x.kind == V::Inst && seen.insert(x.i).second) todo.push_back(x.i);
+            });
         }
-        bool all = true;
-        for_each_operand(op, [&](V x) { all = all && (x.kind != V::Inst || same_in_wave(x, home, block, deep - 1)); });
-        return all;
+        return true;
+    }
+
+    // A question to the wave about a value every lane that asks holds alike:
+    // its first lane's, one lane's, the least, the most, all their bits, any
+    // or every one's yes. Each is the value itself. (A sum is not, nor the
+    // least and most of numbers with a fraction, which the host may write in
+    // another form.) Not in the forms for AMD's compiler, whose heap indices
+    // are such questions on purpose.
+    bool one_answer() {
+        if (amd_forms()) return false;
+        const auto asks = [&](uint32_t i) {
+            const Op& op = m.insts_[i].op;
+            return op.kind == Op::Call && op.args.size() > 1 && m.funcs_[op.n].name.starts_with("dx.op.wave");
+        };
+        bool any = false;
+        std::vector<uint32_t> home(m.insts_.size(), UINT32_MAX);
+        for (uint32_t b = 0; b < m.blocks_.size(); ++b)
+            for (const uint32_t i : m.blocks_[b].body) {
+                home[i] = b;
+                any |= asks(i);
+            }
+        if (!any) return false;
+        stores = m.stores_to_buffers();
+        bool changed = false;
+        for (size_t b = 0; b < m.blocks_.size(); ++b)
+            for (const uint32_t i : m.blocks_[b].body) {
+                if (!asks(i)) continue;
+                const Op& op = m.insts_[i].op;
+                const std::string_view name = m.funcs_[op.n].name;
+                const auto kind = op.args.size() > 2 ? m.int_k(op.args[2]) : std::nullopt;
+                const bool one = name.starts_with("dx.op.waveReadLaneFirst.") || name.starts_with("dx.op.waveReadLaneAt.") ||
+                                 name == "dx.op.waveAnyTrue" || name == "dx.op.waveAllTrue" ||
+                                 (name == "dx.op.waveActiveOp.i32" && kind && (kind->second == 2 || kind->second == 3)) ||
+                                 (name == "dx.op.waveActiveBit.i32" && kind && kind->second < 2);
+                const V x = one ? op.args[1] : V{};
+                if (!one || m.type_of(x) != m.insts_[i].ty || !same_in_wave(x, home, uint32_t(b))) continue;
+                m.insts_[i].op = itself(x);
+                changed = true;
+            }
+        return changed;
     }
 
     // y where `z` is the refined estimate z0 + upper(z0 * (-y * z0)).
@@ -459,6 +524,7 @@ struct PcForms {
                 }
         if (!scaled) return false;
         homes = &home;
+        stores = m.stores_to_buffers();
         struct Found {
             size_t block;
             uint32_t inst;
@@ -520,6 +586,15 @@ struct PcForms {
             body.insert(std::find(body.begin(), body.end(), f.inst), fresh.begin(), fresh.end());
         }
         return true;
+    }
+
+    // `x` as an operation, for the folding to leave out.
+    static Op itself(V x) {
+        Op op;
+        op.kind = Op::Cast;
+        op.code = uint8_t(Cast::Bitcast);
+        op.a = x;
+        return op;
     }
 
     // ---- the masks
@@ -586,6 +661,8 @@ struct PcForms {
     // Never more than CONSTANTS_REACH.
     bool view_shift(V v) const {
         const Op* op = op_of(plain(v));
+        // (the list is read as a float, its bits taken)
+        if (op && op->kind == Op::Cast && Cast(op->code) == Cast::Bitcast) op = op_of(op->a);
         if (op && op->kind == Op::Select) {
             const auto place = bin(op->b, Bin::Shl);
             return place && number(place->second) == 4u && view_shift(op->c);
@@ -608,7 +685,9 @@ struct PcForms {
     // that wraps) and a bound L. With the shift at most L that is the lower of
     // `off` and `L - shift`, plus the shift: up to L - shift both are the sum;
     // past it the sum is past L or wraps, where `off` itself is past L, and
-    // both are L. `L - shift` is worked out once, right behind the shift.
+    // both are L. `L - shift` is worked out once, right behind the shift. An
+    // `off` that is a number no greater than L less the most a shift can be is
+    // never past it: the sum alone.
     bool addresses() {
         struct Found {
             size_t block;
@@ -617,6 +696,7 @@ struct PcForms {
             uint32_t most;
         };
         std::vector<Found> found;
+        bool sums = false;
         std::unordered_map<uint32_t, size_t> home;  // by a shift, its block
         for (size_t b = 0; b < m.blocks_.size(); ++b)
             for (const uint32_t i : m.blocks_[b].body) {
@@ -631,10 +711,17 @@ struct PcForms {
                 const V off = pick->b, shift = wraps->b;
                 if (!(sum->a == off && sum->b == shift) && !(sum->a == shift && sum->b == off)) continue;
                 if (shift.kind != V::Inst || !view_shift(shift)) continue;
+                if (const auto top = this->most(off); top && *top <= *most - CONSTANTS_REACH) {
+                    const Op alone = *sum;
+                    m.insts_[i].op = alone;
+                    g_forms[4].fetch_add(1, std::memory_order_relaxed);
+                    sums = true;
+                    continue;
+                }
                 found.push_back({b, i, off, shift, *most});
                 home.emplace(shift.i, SIZE_MAX);
             }
-        if (found.empty()) return false;
+        if (found.empty()) return sums;
         for (size_t b = 0; b < m.blocks_.size(); ++b)
             for (const auto* list : {&m.blocks_[b].phis, &m.blocks_[b].body})
                 for (const uint32_t i : *list)
@@ -776,7 +863,8 @@ struct PcForms {
 bool Module::pc_forms() {
     PcForms p{*this, {}};
     const bool divided = p.divides();
-    return p.masks() || divided;
+    const bool answered = p.one_answer();
+    return p.masks() || divided || answered;
 }
 
 std::optional<uint32_t> Module::most_of(V v) { return PcForms{*this, {}}.most(v); }

@@ -15,7 +15,9 @@
 #include "bridge/gpumirror.h"
 #include "bridge/gpu.h"
 #include "bridge/gpupresent.h"
+#include "core/looks.h"
 #include "gpu/descriptor/host.h"
+#include "gpu/descriptor/whole.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/texevents.h"
 #include "gpu/resource/views.h"
@@ -574,7 +576,7 @@ std::optional<HostMade> buffer_uav(uint64_t address, uint64_t len, D3D12_UNORDER
     ID3D12Device* device = resource::host_device();
     if (!device) return std::nullopt;
     // A live buffer and a slot of our heap.
-    device->CreateUnorderedAccessView(shadow->buffer.get(), nullptr, &desc, at);
+    device->CreateUnorderedAccessView(shadow->buffer.get(), nullptr, &desc, Whole(device, at));
     shows_wrote(at, shadow->buffer.get(), "as an unordered buffer view");
 #ifdef VICIOUS_DIAGNOSTICS
     made_how(true, title_format, title.FirstElement, title.NumElements, title.StructureByteStride, title_raw,
@@ -1011,6 +1013,14 @@ bool standin_opaque_on() {
     return on;
 }
 
+// `VICIOUS_STANDIN_CLEAR=1` (off): its alpha is none, so smoke, exhaust and
+// fire that wait for their texture draw nothing instead of grey squares, and
+// so do cut-outs.
+bool standin_clear_on() {
+    static const bool on = env("VICIOUS_STANDIN_CLEAR") == "1";
+    return on;
+}
+
 // A grey texture of the shape `dimension` (D3D12_RESOURCE_DIMENSION: 1D, 2D
 // with six slices for 2D, array and cube views, 3D), one texel a slice, made
 // once (none if the host would not make it: the slots read the null view
@@ -1037,7 +1047,7 @@ ID3D12Resource* grey_texture(D3D12_RESOURCE_DIMENSION dimension) {
         Com<ID3D12Resource> made;
         HRESULT hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON,
                                                      nullptr, IID_PPV_ARGS(made.put()));
-        const uint32_t texel = standin_opaque_on() ? 0xFF808080u : 0x80808080u;
+        const uint32_t texel = standin_clear_on() ? 0x00808080u : standin_opaque_on() ? 0xFF808080u : 0x80808080u;
         for (UINT slice = 0; SUCCEEDED(hr) && slice < d.DepthOrArraySize; ++slice) {
             hr = made->Map(slice, nullptr, nullptr);
             if (SUCCEEDED(hr)) {
@@ -1069,6 +1079,58 @@ ID3D12Resource* grey_texture(D3D12_RESOURCE_DIMENSION dimension) {
             return two;
         }
     }
+}
+
+// The title's picture of what hides what, drawn on the CPU (128x72, distances
+// as floats, seven levels, three of them in turn): while one waits for its
+// host copy its null view reads 0, nearer than anything, and the card's
+// culling drops most of the scene for that frame. This one, of the same shape,
+// says a million everywhere: nothing hides anything.
+constexpr uint32_t HIDING_WIDTH = 128, HIDING_HEIGHT = 72;
+bool is_hiding_picture(const resource::ResourceDesc& d) {
+    return d.dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.width == HIDING_WIDTH &&
+           d.height == HIDING_HEIGHT && d.depth_or_array_size == 1 &&
+           (DXGI_FORMAT(d.format) == DXGI_FORMAT_R32_FLOAT || DXGI_FORMAT(d.format) == DXGI_FORMAT_R32_TYPELESS);
+}
+ID3D12Resource* far_texture() {
+    static ID3D12Resource* const far_one = []() -> ID3D12Resource* {
+        constexpr UINT LEVELS = 7;
+        ID3D12Device* device = resource::host_device();
+        if (!device) return nullptr;
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_CUSTOM;
+        heap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+        heap.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = HIDING_WIDTH;
+        d.Height = HIDING_HEIGHT;
+        d.DepthOrArraySize = 1;
+        d.MipLevels = LEVELS;
+        d.Format = DXGI_FORMAT_R32_FLOAT;
+        d.SampleDesc.Count = 1;
+        d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        Com<ID3D12Resource> made;
+        HRESULT hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON,
+                                                     nullptr, IID_PPV_ARGS(made.put()));
+        const std::vector<float> texels(HIDING_WIDTH * HIDING_HEIGHT, 1.0e6f);
+        for (UINT level = 0; SUCCEEDED(hr) && level < LEVELS; ++level) {
+            hr = made->Map(level, nullptr, nullptr);
+            if (SUCCEEDED(hr)) {
+                hr = made->WriteToSubresource(level, nullptr, texels.data(), HIDING_WIDTH * 4,
+                                              HIDING_WIDTH * HIDING_HEIGHT * 4);
+                made->Unmap(level, nullptr);
+            }
+        }
+        if (FAILED(hr)) {
+            logf(Level::Warn, TARGET, "views: the stand-in of the hiding picture was not made, a waiting one reads null error={}",
+                 resource::resource_error_text(hr));
+            return nullptr;
+        }
+        resource::name_host(made.get(), [] { return std::string("stand-in for the hiding picture not made yet"); });
+        return made.detach();
+    }();
+    return far_one;
 }
 
 // ---- null views ----
@@ -1135,7 +1197,7 @@ void null_like(const uint32_t* words, D3D12_CPU_DESCRIPTOR_HANDLE at) {
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     // A slot of our heap; a null resource is allowed with a desc.
-    device->CreateShaderResourceView(nullptr, &desc, at);
+    device->CreateShaderResourceView(nullptr, &desc, Whole(device, at));
     shows_wrote(at, nullptr, "null");
 }
 
@@ -1316,7 +1378,10 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
     switch (view.kind) {
         case ViewKind::Constant: {
             uint64_t address = view.a;
-            uint32_t size = view.constant_size();
+            // (One of no bytes stays bound at its address: a view of no size
+            // is none the host takes, and what its shader reads there is
+            // the title's.)
+            uint32_t size = std::max(view.constant_size(), 1u);
             mirror::ShadowRef shadow = fetch_copy(address, size);
             if (!shadow) return std::nullopt;
             uint64_t gpu = shadow->gpu(address);
@@ -1326,7 +1391,7 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
             }
             D3D12_CONSTANT_BUFFER_VIEW_DESC desc{gpu, constant_bytes(size)};
             // A slot of our heap; the range lies in the host copy.
-            device->CreateConstantBufferView(&desc, at);
+            device->CreateConstantBufferView(&desc, Whole(device, at));
             shows_wrote(at, shadow->buffer.get(), "as a constant view");
             return HostMade{Com<ID3D12Resource>::share(shadow->buffer.get()), 0};
         }
@@ -1366,7 +1431,7 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
                 if (desc && !host_in_texture(own, host_view_words(&*desc, sizeof *desc).data(), 4, false))
                     return std::nullopt;
                 // A live texture and a slot of our heap.
-                device->CreateShaderResourceView(texture, desc ? &*desc : nullptr, at);
+                device->CreateShaderResourceView(texture, desc ? &*desc : nullptr, Whole(device, at));
                 shows_wrote(at, texture, "as a shader view of an object");
                 return HostMade{Com<ID3D12Resource>::share(texture), 0};
             }
@@ -1420,7 +1485,7 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
             if (desc && !host_in_texture(own, host_view_words(&*desc, sizeof *desc).data(), 2, true))
                 return std::nullopt;
             // A live texture and a slot of our heap.
-            device->CreateUnorderedAccessView(texture, nullptr, desc ? &*desc : nullptr, at);
+            device->CreateUnorderedAccessView(texture, nullptr, desc ? &*desc : nullptr, Whole(device, at));
             shows_wrote(at, texture, "as an unordered view of an object");
             return HostMade{Com<ID3D12Resource>::share(texture), 0};
         }
@@ -1521,8 +1586,9 @@ std::optional<HostMade> host_make_event_found(D3D12_CPU_DESCRIPTOR_HANDLE at, re
     }
     resource::TexHosted& hosted = *found.hosted;
     // (Made here if neither the texture thread nor a drain needed it yet;
-    // none: the host had no memory for it.)
-    ID3D12Resource* texture = hosted.texture(resource::TexMaker::Slot);
+    // none: the host had no memory for it, or none yet for its bytes.)
+    ID3D12Resource* texture =
+        hosted.unfed.load(std::memory_order_relaxed) ? nullptr : hosted.texture(resource::TexMaker::Slot);
     if (!texture) {
 #ifdef VICIOUS_DIAGNOSTICS
         resource::nullviews_made(resource::NULLVIEWS_REFUSED);
@@ -1542,7 +1608,7 @@ std::optional<HostMade> host_make_event_found(D3D12_CPU_DESCRIPTOR_HANDLE at, re
     resource::nullviews_made(hosted.ready() ? 0 : resource::NULLVIEWS_NOT_FILLED);
 #endif
     // A live texture and a slot of our heap.
-    device->CreateShaderResourceView(texture, &desc, at);
+    device->CreateShaderResourceView(texture, &desc, Whole(device, at));
     shows_wrote(at, texture, "as a view of a placed texture");
     return HostMade{Com<ID3D12Resource>::share(texture), 0};
 }
@@ -1592,26 +1658,9 @@ bool grey_fits(uint32_t format) {
     }
 }
 
-}  // namespace
-
-bool host_grey_standin(const View& view, size_t texture, D3D12_CPU_DESCRIPTOR_HANDLE at) {
-    // Render targets and depth (their flags 1, 2) are made with their copy.
-    constexpr uint32_t TARGET_OR_DEPTH = 0x3;
-    if (view.kind != ViewKind::Shader) return false;
-    if (!resource::resource_is_resource(reinterpret_cast<const void*>(texture))) return false;
-    const resource::ResourceDesc& d = resource::resource_of(reinterpret_cast<const void*>(texture)).desc;
-    if ((d.flags & TARGET_OR_DEPTH) != 0) return false;
-    // Hydrogen phase 8.7i: every texture shape, colour formats only. A view
-    // without a description reads its texture whole: 2D textures only, as
-    // before.
-    const D3D12_RESOURCE_DIMENSION shape = D3D12_RESOURCE_DIMENSION(d.dimension);
-    D3D12_SRV_DIMENSION kind = D3D12_SRV_DIMENSION_TEXTURE2D;
-    if (view.has_desc()) {
-        kind = D3D12_SRV_DIMENSION(view.words[1]);
-        if (!grey_fits(view.words[0])) return false;
-    } else if (shape != D3D12_RESOURCE_DIMENSION_TEXTURE2D) {
-        return false;
-    }
+// The grey stand-in's view, of shape `kind`, at slot `at`; false where it has
+// none (buffers, multisampled and ray-tracing views).
+bool grey_view(D3D12_SRV_DIMENSION kind, D3D12_CPU_DESCRIPTOR_HANDLE at) {
     D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.ViewDimension = kind;
@@ -1653,9 +1702,53 @@ bool host_grey_standin(const View& view, size_t texture, D3D12_CPU_DESCRIPTOR_HA
     ID3D12Device* device = resource::host_device();
     if (!grey || !device) return false;
     // A live texture of the run and a slot of our heap.
-    device->CreateShaderResourceView(grey, &desc, at);
+    device->CreateShaderResourceView(grey, &desc, Whole(device, at));
     shows_wrote(at, grey, "as the grey stand-in of a texture not made yet");
     return true;
+}
+
+// VICIOUS_ADDRESS0_GREY (off unless 1): a texture view the title placed at
+// address 0 shows the grey stand-in in place of nothing.
+bool grey_at_nothing() {
+    static const bool on = env("VICIOUS_ADDRESS0_GREY") == "1";
+    return on;
+}
+
+}  // namespace
+
+bool host_grey_standin(const View& view, size_t texture, D3D12_CPU_DESCRIPTOR_HANDLE at) {
+    // Render targets and depth (their flags 1, 2) are made with their copy.
+    constexpr uint32_t TARGET_OR_DEPTH = 0x3;
+    if (view.kind != ViewKind::Shader) return false;
+    if (!resource::resource_is_resource(reinterpret_cast<const void*>(texture))) return false;
+    const resource::ResourceDesc& d = resource::resource_of(reinterpret_cast<const void*>(texture)).desc;
+    if ((d.flags & TARGET_OR_DEPTH) != 0) return false;
+    // Hydrogen phase 8.7i: every texture shape, colour formats only. A view
+    // without a description reads its texture whole: 2D textures only, as
+    // before.
+    if (is_hiding_picture(d) && (!view.has_desc() || (view.words[0] == DXGI_FORMAT_R32_FLOAT &&
+                                                      view.words[1] == D3D12_SRV_DIMENSION_TEXTURE2D))) {
+        ID3D12Resource* const all_far = far_texture();
+        ID3D12Device* device = resource::host_device();
+        if (!all_far || !device) return false;
+        // (Whole: every level the title may name is there.)
+        device->CreateShaderResourceView(all_far, nullptr, Whole(device, at));
+        shows_wrote(at, all_far, "as the stand-in of the hiding picture not made yet");
+        static std::once_flag said;
+        std::call_once(said, [] {
+            logf(Level::Info, TARGET, "views: the hiding picture was read before its texture was made: nothing hides anything there (said once)");
+        });
+        return true;
+    }
+    const D3D12_RESOURCE_DIMENSION shape = D3D12_RESOURCE_DIMENSION(d.dimension);
+    D3D12_SRV_DIMENSION kind = D3D12_SRV_DIMENSION_TEXTURE2D;
+    if (view.has_desc()) {
+        kind = D3D12_SRV_DIMENSION(view.words[1]);
+        if (!grey_fits(view.words[0])) return false;
+    } else if (shape != D3D12_RESOURCE_DIMENSION_TEXTURE2D) {
+        return false;
+    }
+    return grey_view(kind, at);
 }
 
 std::optional<View> host_placed_texture(const View& view) { return placed_texture_with(view, false); }
@@ -1806,6 +1899,14 @@ void host_null_for(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE at) {
             // mismatch the hardware does not survive in general (GPU-based
             // validation reports it).
             if (view.placed_resource()[0] == 1) return host_null_buffer_view(at);
+            if (const uint32_t* desc = view.placed_desc(); desc[10] == 0 && desc[11] == 0) {
+                static core::Look EMPTY;
+                EMPTY.seen(TARGET, "a texture view placed at address 0", [&] {
+                    return std::format(" format={} {}x{}", desc[0] != 0 ? desc[0] : view.placed_resource()[8],
+                                       view.placed_resource()[4], view.placed_resource()[6]);
+                });
+                if (grey_at_nothing() && grey_view(D3D12_SRV_DIMENSION(desc[1]), at)) return;
+            }
             // Textures: a null view of the title's dimension (1D, arrays, 3D,
             // cubes), not always 2D.
             return null_like(view.placed_desc(), at);
@@ -1816,7 +1917,7 @@ void host_null_for(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE at) {
         case ViewKind::Constant: {
             D3D12_CONSTANT_BUFFER_VIEW_DESC desc{};
             // A slot of our heap; a zero location makes a null view.
-            device->CreateConstantBufferView(&desc, at);
+            device->CreateConstantBufferView(&desc, Whole(device, at));
             return shows_wrote(at, nullptr, "null");
         }
         default:
@@ -1830,7 +1931,7 @@ void host_null_for(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE at) {
         desc = null_uav_desc(dimension);
     }
     // A slot of our heap; a null resource is allowed with a desc.
-    device->CreateUnorderedAccessView(nullptr, nullptr, &desc, at);
+    device->CreateUnorderedAccessView(nullptr, nullptr, &desc, Whole(device, at));
     shows_wrote(at, nullptr, "null");
 }
 
@@ -1846,7 +1947,7 @@ void host_null_buffer_view(D3D12_CPU_DESCRIPTOR_HANDLE at) {
     desc.Buffer.NumElements = 1;
     desc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
     // A slot of our heap; a null resource is allowed with a desc.
-    device->CreateShaderResourceView(nullptr, &desc, at);
+    device->CreateShaderResourceView(nullptr, &desc, Whole(device, at));
     shows_wrote(at, nullptr, "null");
 }
 
@@ -1863,7 +1964,7 @@ void host_null_view(D3D12_CPU_DESCRIPTOR_HANDLE at) {
     desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     desc.Texture2D.MipLevels = 1;
     // A slot of our heap; a null resource is allowed with a desc.
-    device->CreateShaderResourceView(nullptr, &desc, at);
+    device->CreateShaderResourceView(nullptr, &desc, Whole(device, at));
     shows_wrote(at, nullptr, "null");
 }
 

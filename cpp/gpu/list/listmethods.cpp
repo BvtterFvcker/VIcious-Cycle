@@ -12,6 +12,7 @@
 #include "bridge/gpu.h"
 #include "bridge/gpumem.h"
 #include "core/calltimes.h"
+#include "gpu/diag/indirectdrops.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/pipeline/shared.h"
 #include "gpu/resource/resource.h"
@@ -25,8 +26,6 @@ template <typename T>
 size_t counted(const T* items, uint32_t count) {
     return items && count > 0 ? count : 0;
 }
-
-using HostListRef = const commands::HostList&;
 
 // The host card's variable rate shading tier (0: none, or VICIOUS_VRS=0).
 uint32_t vrs_tier() {
@@ -187,6 +186,33 @@ void __stdcall graphics_uav(const void* self, uint32_t slot, uint64_t address) {
     StateLock s(self);
     if (s) s.state().set_view(false, slot, address, size);
 }
+// What a state flush of the title's found changed (cpp\app\stateflush.cpp),
+// taken together: the calls it stands for lock the state each.
+void __stdcall state_flush(const void* self, const vicious_gpu_flush* flush) {
+    VICIOUS_GPU_ZONE_FINE("list: state flush");
+    const vicious_gpu_flush& f = *flush;
+    const bool c = f.compute != 0;
+    if (f.pipeline) pipeline::pipeline_bound(f.pipeline);
+    StateLock s(self);
+    if (!s) return;
+    draw::State& state = s.state();
+    if (f.pipeline) state.set_pipeline(reinterpret_cast<size_t>(f.pipeline));
+    for (const vicious_gpu_flush_table& table : std::span(f.tables, f.tables_n)) {
+        if (table.address != 0)
+            state.set_table(c, table.parameter, table.address);
+        else
+            state.bind_table(c, table);
+    }
+    for (uint32_t i = 0; i < f.shader_n; i++) {
+        const uint32_t slot = f.shader_first + i;
+        state.set_view(c, slot, f.shader_views[i], root_size(c, false, slot, f.shader_views[i]));
+    }
+    for (uint32_t i = 0; i < f.storing_n; i++) {
+        const uint32_t slot = f.storing_first + i;
+        state.set_view(c, slot, f.storing_views[i], root_size(c, true, slot, f.storing_views[i]));
+    }
+    if (f.constants_n != 0) state.set_constants(c, f.constants_parameter, f.constants, f.constants_n, 0);
+}
 void __stdcall index_buffer(const void* self, const draw::IndexView* view) {
     VICIOUS_GPU_ZONE_FINE("list: index buffer");
     // The title passes a view or null.
@@ -259,18 +285,13 @@ void state_dispatch_x(const void* self, uint32_t x, uint32_t y, uint32_t z, bool
     StateLock s(self);
     if (s) s.state().dispatch(s.host(), x, y, z, threads);
 }
-// `DispatchMesh(x, y, z)` (the PC method of List6); the title's mesh
-// programs take `x` groups only.
+// `DispatchMesh(x, y, z)` (the PC method of List6).
 void __stdcall dispatch_mesh(const void* self, uint32_t x, uint32_t y, uint32_t z) {
     VICIOUS_GPU_ZONE_FINE("list: mesh dispatch");
     count_draw();
     draw_on_compute(self);
-    if (y * z != 1)
-        VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET,
-                               "mesh dispatches: one with y or z groups; only x is run (said once) x={} y={} z={}", x,
-                               y, z));
     StateLock s(self);
-    if (s) s.state().dispatch_mesh(s.host(), x);
+    if (s) s.state().dispatch_mesh(s.host(), x, y, z);
 }
 // `DispatchMeshX(x, flags, indirect arguments, payload)`. One whose group
 // counts are in GPU memory (`indirect`, the address of three counts) runs
@@ -296,7 +317,7 @@ void __stdcall dispatch_mesh_x(const void* self, uint32_t x, uint64_t, uint64_t 
         }
         return;
     }
-    s.state().dispatch_mesh(s.host(), x);
+    s.state().dispatch_mesh(s.host(), x, 1, 1);
 }
 void __stdcall draw_indexed(const void* self, uint32_t indices, uint32_t instances, uint32_t first, int32_t base,
                             uint32_t first_instance) {
@@ -487,6 +508,8 @@ void __stdcall execute_indirect(const void* self, const void* signature, uint32_
         pipeline::pipeline_note_why_of(nullptr, std::format("indirect signature {}: arguments in a buffer {}, count in "
                                                             "a buffer {}",
                                                             args_text(), address.has_value(), !count || counter));
+    if (n != 1 || !address || (count && !counter))
+        diag::indirect_left_out(args[0], "signature " + args_text(), n != 1 ? "a signature of more than one argument" : !address ? "arguments in no buffer" : "count in no buffer");
 #endif
     if (ran) return;
     indirect_dropped().fetch_add(1, std::memory_order_relaxed);
@@ -503,8 +526,8 @@ void __stdcall execute_indirect(const void* self, const void* signature, uint32_
     }
 }
 
-// The 32-bit form is handed a mask behind its reference. Judged without it as
-// long as every one is all ones; one that is not is said.
+// The 32-bit form is handed a mask behind its reference: the value's bits in it
+// are compared. One that is not all ones is said.
 void __stdcall wait_value(const void* self, uint64_t address, uint32_t comparison, uint32_t reference, uint32_t mask) {
     static std::atomic<uint32_t> said{0};
     if (mask != UINT32_MAX && said.fetch_add(1, std::memory_order_relaxed) < 8)
@@ -512,7 +535,7 @@ void __stdcall wait_value(const void* self, uint64_t address, uint32_t compariso
              "command lists: a 32-bit wait with a mask that is not all ones (the first 8 said) address={:#x} "
              "comparison={} reference={:#x} mask={:#x} called from {}",
              address, comparison, reference, mask, called_from());
-    wait_for(self, address, comparison, reference, false);
+    wait_for(self, address, comparison, reference, false, mask);
 }
 void __stdcall wait_value64(const void* self, uint64_t address, uint32_t comparison, uint64_t reference) {
     wait_for(self, address, comparison, reference, true);
@@ -641,6 +664,12 @@ const void* const* list_table(bool newer) {
 }  // namespace vicious::gpu::list
 
 extern "C" {
+
+void vicious_gpu_list_flush(const void* list, const vicious_gpu_flush* flush) {
+    using namespace vicious;
+    static const auto run = core::calltimes::method<&gpu::list::state_flush, core::calltimes::Group::Record>();
+    run(list, flush);
+}
 
 void vicious_gpu_list_note_dispatch_x(uint64_t threads, uint64_t groups) {
 #ifdef VICIOUS_DIAGNOSTICS

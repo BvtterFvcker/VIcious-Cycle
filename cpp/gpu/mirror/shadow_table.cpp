@@ -5,9 +5,13 @@
 // buffer objects waiting for a submission, and the memory line.
 #include "gpu/mirror/shadow.h"
 
+#include <chrono>
 #include <map>
+#include <unordered_map>
 
+#include "bridge/gpurt.h"
 #include "core/readerslock.h"
+#include "core/tally.h"
 
 namespace vicious::gpu::mirror {
 
@@ -175,38 +179,24 @@ void at_start(M& map, uint64_t start, F&& f) {
 // buffers that start at or below the address are the same ones in the same
 // order, and those passed over before the holder end at or below from, so
 // they hold no ask that begins there.
-//
-// The draw state borrows an answer's copy (its canonical handle, made at the
-// first lend) for as long as its Found lives on this thread (lent); an
-// answer let go while lent is freed at its last return (dropped).
 struct KeptAnswer {
     uint64_t opened = 0, from = 0, until = 0, end = 0;
     ShadowRef copy;
-    uint32_t lent = 0;
-    bool dropped = false;
 };
 
 constexpr size_t KEPT = 4;
-
-void answer_free(KeptAnswer* k) {
-    if (k->lent > 0) {
-        k->dropped = true;
-        return;
-    }
-    delete k;
-}
 
 struct KeptAnswers {
     std::vector<KeptAnswer*> list;
     size_t next = 0;
     ~KeptAnswers() {
-        for (KeptAnswer* k : list) answer_free(k);
+        for (KeptAnswer* k : list) delete k;
     }
     // Lets go the answers the table's change has ended.
     void retain(uint64_t opened) {
         std::erase_if(list, [&](KeptAnswer* k) {
             if (k->opened == opened) return false;
-            answer_free(k);
+            delete k;
             return true;
         });
     }
@@ -242,7 +232,7 @@ void keep(KeptAnswer* answer) {
         a.list.push_back(answer);
     } else {
         a.next %= KEPT;
-        answer_free(a.list[a.next]);
+        delete a.list[a.next];
         a.list[a.next] = answer;
         a.next = (a.next + 1) % KEPT;
     }
@@ -269,6 +259,10 @@ std::map<std::pair<uint64_t, uint64_t>, ShadowRef> loose_;
 // 7,087 write-watch askings against 2,600, and 5,263 windows (4.5 GB) let go
 // in two minutes against 393 in a whole run.
 constexpr uint64_t WINDOW = 4 << 20;
+// An ask without a length this near to its window's end takes the next cell
+// too: a root view reads on from its address, and what lay past the end read
+// as zeros (a car's points and directions: black bodywork).
+constexpr uint64_t WINDOW_REACH = 64 << 10;
 
 // The window (start, bytes) of title memory for an ask of [address, end) on a
 // grid of grid bytes.
@@ -548,6 +542,59 @@ void no_upload(Shadow* s) {
     }
 }
 
+// The parts of a taken buffer, by the watch's pages, that the title wrote
+// since the asking before: with its upload_lock held, before its bytes are
+// read. None where it goes up whole: a small one, the first asking, memory the
+// watch cannot answer for, and one with more than half its pages written each
+// time (the first write into a guarded page takes 5 us, its copy 6).
+// (Tribe carried whole hut up the hill each time one pot moved, and trod on what the card had painted there. Now only
+// the pots that moved. VICIOUS_TAKEN_PARTS=0: whole hut, as before.)
+std::optional<UploadParts> written_since(Shadow& s) {
+    constexpr uint64_t LEAST = 3 * PAGE;
+    constexpr uint32_t LOOKS = 16;
+    static const bool on = !says_zero(env("VICIOUS_TAKEN_PARTS"));
+    if (!on || s.walls_left || s.len < LEAST) return std::nullopt;
+#ifdef VICIOUS_DIAGNOSTICS
+    static core::Tally all, some, blind;
+    const auto from = std::chrono::steady_clock::now();
+#endif
+    thread_local std::vector<std::pair<size_t, uint64_t>> written;
+    written.clear();
+    const size_t start = size_t(s.start), end = size_t(s.start + s.len);
+    // Asked now: what a submission's one asking knows is from before the lock.
+    const auto now = watch_writes(start, end, written, true);
+    const uint64_t before = std::exchange(s.walls_asked, now.value_or(0));
+    if (!now) {
+        s.walls_left = true;
+#ifdef VICIOUS_DIAGNOSTICS
+        blind.done(TARGET, "a taken buffer's lock closed, its writes not known", from);
+#endif
+        return std::nullopt;
+    }
+    if (before == 0) return std::nullopt;
+    UploadParts parts;
+    uint32_t fresh = 0;
+    for (const auto& [page, when] : written) {
+        if (when <= before) continue;
+        fresh++;
+        const uint64_t a = std::max(page * PAGE, start) - start, b = std::min((page + 1) * PAGE, end) - start;
+        if (!parts.empty() && parts.back().first + parts.back().second == a) parts.back().second += b - a;
+        else parts.emplace_back(a, b - a);
+    }
+    const uint32_t pages = uint32_t((end + PAGE - 1) / PAGE - start / PAGE);
+    s.walls_seen += pages;
+    s.walls_new += fresh;
+    if (++s.walls_looks == LOOKS) {
+        s.walls_left = uint64_t(s.walls_new) * 2 > uint64_t(s.walls_seen);
+        s.walls_looks = s.walls_seen = s.walls_new = 0;
+    }
+#ifdef VICIOUS_DIAGNOSTICS
+    all.done(TARGET, "a taken buffer's lock closed, by its 64 KiB pages", from, pages);
+    some.done(TARGET, "a taken buffer's lock closed, by the pages written since the last", from, fresh);
+#endif
+    return parts;
+}
+
 // The bytes of title memory under the copy (a taken buffer's, a buffer
 // object's), now, into the piece cut for them: with the copy's upload_lock
 // held. What to queue for the next submission; nothing if the card has the
@@ -598,14 +645,22 @@ std::optional<OwnedSend> upload_read(const vicious_gpu_piece& piece, const Shado
                 if (!read_title(title, out, len)) std::fill(out, out + len, uint8_t(0));
             });
             std::memcpy(into, beside.data(), len);
-        } else if (!read_title(title, into, len)) {
-            // A page not readable reads as zeros.
-            std::memset(into, 0, len);
+        } else {
+            const auto some = why == Upload::Written ? written_since(*s) : std::nullopt;
+            if (some && some->empty()) return std::nullopt;
+            if (some && !(some->size() == 1 && some->front().second == len)) parts = *some;
+            const UploadParts whole{{0, len}};
+            for (const auto& [at, n] : parts.empty() ? whole : parts) {
+                // A page not readable reads as zeros.
+                if (!read_title(title + at, into + at, size_t(n))) std::memset(into + at, 0, size_t(n));
+            }
         }
         if (why != Upload::Readback) {
             size_t i = size_t(why) * 2;
+            uint64_t up = parts.empty() ? len : 0;
+            for (const auto& part : parts) up += part.second;
             owned_uploads_[i].fetch_add(1, RELAXED);
-            owned_uploads_[i + 1].fetch_add(len, RELAXED);
+            owned_uploads_[i + 1].fetch_add(up, RELAXED);
         }
     }
     OwnedSend send;
@@ -1093,7 +1148,9 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
 ShadowRef loose(uint64_t address, uint64_t end, bool unsized_ask, [[maybe_unused]] std::string_view file,
                 [[maybe_unused]] uint32_t line) {
     std::unique_lock map(loose_lock_);
-    auto [start, len] = window_of(address, end, WINDOW);
+    const bool past_end = unsized_ask && WINDOW - (address & (WINDOW - 1)) < WINDOW_REACH &&
+                          address <= UINT64_MAX - WINDOW_REACH;
+    auto [start, len] = window_of(address, past_end ? address + WINDOW_REACH : end, WINDOW);
     // A window that would begin in the first 64 KiB, for an ask above it
     // (NULL_PAGE): none either. One run refused every ask below 0x10000 and
     // still had the window at 0 (1.3 refreshes a frame, 5.6 MB, 4.6 ms): an
@@ -1144,6 +1201,14 @@ ShadowRef loose(uint64_t address, uint64_t end, bool unsized_ask, [[maybe_unused
     made_here_++;
     ShadowRef s = shadow_window_copy(start, len);
     if (!s) return {};
+    if (past_end) {
+        static std::atomic<uint64_t> made{0};
+        const uint64_t n = made.fetch_add(1, RELAXED) + 1;
+        if ((n & (n - 1)) == 0)
+            logf(Level::Info, TARGET,
+                 "copies: {} windows made of two cells for a root view that begins in a window's last {} KB", n,
+                 WINDOW_REACH >> 10);
+    }
 #ifdef VICIOUS_DIAGNOSTICS
     if (vicious_gpu_bufobj_counts_miss(size_t(address))) padded::window_made();
 #endif
@@ -1280,10 +1345,40 @@ std::optional<std::pair<uint64_t, uint64_t>> shadow_extent(uint64_t address) {
 
 bool shadow_in_null_page(uint64_t address) { return address < NULL_PAGE; }
 
+namespace {
+
+// (Empty field, four big hills wide, no dirt under: spear thrown far still land on nothing. No food eaten.)
+std::optional<uint64_t> wide_zeros() {
+    auto* device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+    D3D12_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT room{};
+    if (!device || FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof options)) ||
+        options.TiledResourcesTier < D3D12_TILED_RESOURCES_TIER_2 ||
+        FAILED(device->CheckFeatureSupport(D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT, &room, sizeof room)) ||
+        room.MaxGPUVirtualAddressBitsPerResource < 34)
+        return std::nullopt;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = 1ull << 32;
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ID3D12Resource* made = nullptr;
+    if (FAILED(device->CreateReservedResource(&desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&made))) || !made)
+        return std::nullopt;
+    made->SetName(L"zeros for views at a null address, 4 GiB with nothing behind");
+    return made->GetGPUVirtualAddress();
+}
+
+}  // namespace
+
 std::optional<uint64_t> shadow_zeros() {
     static const std::optional<uint64_t> zeros = []() -> std::optional<uint64_t> {
-        // A committed resource starts zeroed.
         if (!vicious_gpu_host_present()) return std::nullopt;
+        if (const auto wide = wide_zeros()) return wide;
+        // A committed resource starts zeroed.
         uint8_t* data = nullptr;
         auto* buffer = static_cast<ID3D12Resource*>(vicious_gpu_host_shared_buffer(POOL_COPIES, NULL_PAGE, &data));
         if (!buffer) return std::nullopt;
@@ -1697,13 +1792,15 @@ void shadow_memory_line() {
     uint64_t kept_bytes = shadow_pool_figures().second;
     std::array<uint64_t, 4> numbered = byaddr_held();
     uint64_t started = vicious_gpu_started(), finished = vicious_gpu_finished();
+    uint64_t promised[2];
+    vicious_gpu_ramacct_promised(promised);
     logf(Level::Info, TARGET,
          "memory: process {} MB private and resident; host copies of title memory {} alive {} MB; placed textures "
          "kept {}; snapshot buffers kept {} MB; submissions started and not finished {}; objects waiting for one to "
-         "finish {}",
+         "finish {}; promised to it by Windows {} MB, at most {} MB so far",
          vicious_gpu_host_private_resident() >> 20, shadow_live_[0].load(RELAXED),
          shadow_live_[1].load(RELAXED) >> 20, vicious_gpu_resource_placed_textures(), kept_bytes >> 20,
-         started > finished ? started - finished : 0, vicious_gpu_host_retired_waiting());
+         started > finished ? started - finished : 0, vicious_gpu_host_retired_waiting(), promised[0] >> 20, promised[1] >> 20);
     logf(Level::Info, TARGET,
          "  windows of title memory outside buffers {} alive {} MB ({} MB mapped in the card's memory), {} of them {} "
          "MB held beside their table, {} of them {} MB shown by a view slot, {} let go so far {} MB",
@@ -1714,6 +1811,7 @@ void shadow_memory_line() {
          "none lately",
          numbered[0], numbered[1] >> 20, numbered[2], numbered[3] >> 20);
     vicious_gpu_spares_line();
+    vicious_gpu_rt_growth_line();
     uint64_t held[5] = {};
     vicious_gpu_host_held_for_lists(held);
     logf(Level::Info, TARGET,

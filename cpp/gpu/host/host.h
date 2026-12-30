@@ -64,6 +64,7 @@
 #include "gpu/host/sidecar.h"
 #include "gpu/list/list.h"
 #include "gpu/memory/shared.h"
+#include "gpu/memory/twinroom.h"
 #include "gpu/mirror/shadow.h"
 #include "gpu/queue/queue.h"
 #include "gpu/resource/resource.h"
@@ -95,6 +96,33 @@ using resource::Com;
 
 class Host;
 class HostList;
+
+// Card memory a ray tracing piece of a recording reads or writes, for the report of a stuck or lost
+// card: what it is, where, and for a shape's corners or numbers their format, count and stride.
+struct CardSpan {
+    const char* what = "";
+    uint64_t at = 0, len = 0;
+    uint32_t format = 0, count = 0, stride = 0;
+};
+// The piece itself (`HostList::card_item`): its kind, the shape's address in the title's memory, the
+// flags it is built with, its spans, and a top level's (title, card) pairs of bottom levels.
+struct CardItem {
+    const char* kind = "";
+    uint64_t title = 0;
+    uint32_t flags = 0;
+    // The card writes this one's number as it comes to it.
+    bool marked = false;
+    size_t from = 0, to = 0;
+    // The ring's time (letgo.h) as it was recorded.
+    uint64_t since = 0;
+    std::shared_ptr<const uint64_t> bottoms;
+    size_t bottom_count = 0;
+};
+struct CardItems {
+    std::vector<CardItem> items;
+    std::vector<CardSpan> spans;
+};
+
 // The Batch piece's (its refreshes spread over threads, its card copies).
 class Batch;
 
@@ -650,6 +678,8 @@ struct HeldForLists {
     uint64_t now = 0, bytes = 0, peak = 0, total = 0, total_bytes = 0;
 };
 HeldForLists held_for_lists();
+// (Hides already given away, still under some sleeping hunter: bytes of textures in shared heaps.)
+uint64_t textures_leaving();
 
 // ---- target views and the card's clock ----
 
@@ -740,6 +770,9 @@ struct Named {
     resource::HostRef copy;
     uint32_t last = 0;
     uint32_t seen = 0;
+    // How often a use began to write it, and for a view's own texture the
+    // count its source had when it was last copied from it (`source_written`).
+    uint32_t writes = 0, copied = 0;
     bool write = false;
 };
 
@@ -1109,6 +1142,8 @@ enum class StepFrom : uint32_t {
     FillRoot,
     FillUpload,
     FillFootprint,
+    // (Bare address to bare address: may sit on itself, may have holes.)
+    CopyMemory,
 };
 
 // A title buffer copy, or a fill of upload memory: `len` bytes from `src` to
@@ -1133,11 +1168,7 @@ struct StepExact {
     size_t address = 0, len = 0;
     Ask ask;
 };
-// A step of ours that may read or write title memory anywhere, and one that
-// touches only memory of ours.
-struct StepRun {
-    std::function<void()> work;
-};
+// A step of ours that touches only memory of ours.
 struct StepHost {
     std::function<void()> work;
 };
@@ -1151,7 +1182,7 @@ struct StepGpuWrite {
     ShadowRef shadow;
     size_t address = 0, len = 0;
 };
-using Step = std::variant<StepCopy, StepFill, StepRefresh, StepRun, StepHost, StepHostRead, StepGpuWrite, StepExact>;
+using Step = std::variant<StepCopy, StepFill, StepRefresh, StepHost, StepHostRead, StepGpuWrite, StepExact>;
 
 // A launch of compute lists the ray-tracing builds queued (rt::buildq's
 // Pending, gpu/rt/buildq.cpp), counted.
@@ -1427,8 +1458,6 @@ struct StepSums {
     // The steps that are no refresh of either kind and no shader's write.
     std::vector<const Step*> others;
     std::vector<Op> ops;
-    // One of them may read or write title memory anywhere (StepRun).
-    bool anywhere = false;
 
     // The sums of `steps` and `copies_held`: made anew only if they are not
     // those they were made of.
@@ -1475,9 +1504,6 @@ struct Deferred {
     };
     std::vector<Six> six;
     std::vector<resource::BufRef> open_uses;
-    // The title's descriptors of table constant views that held no address
-    // and no bytes at their draws (`note_empty_constants`).
-    std::vector<uint64_t> empty_constants;
     AtClose at_close;
 #ifdef VICIOUS_DIAGNOSTICS
     ConstHeld heap_constants;
@@ -1781,7 +1807,6 @@ inline constexpr size_t WHY_SYNC = 2;
 inline constexpr size_t WHY_VALUE = 4;
 inline constexpr size_t WHY_STALE = 5;
 inline constexpr size_t WHY_READ = 6;
-inline constexpr size_t WHY_RUN = 7;
 inline constexpr size_t WHY_MOST = 8;
 inline constexpr size_t WHY_FENCE = 10;
 
@@ -1908,6 +1933,8 @@ public:
     std::tuple<ID3D12Device10*, bool, bool> format_casting() const;
     ID3D12Device10* device10() const;
     bool depth_bounds() const;
+    // Whether a list can set a pipeline's depth offset (RSSetDepthBias).
+    bool depth_offset_on_list() const;
 
     // ---- lists
     Result<std::unique_ptr<HostList>> new_list(Here at = Here::current()) const;
@@ -1975,7 +2002,8 @@ public:
     // ---- submissions
     void execute(std::span<const HostList* const> runs) const;
     bool order(size_t queue, uint64_t value, size_t why) const;
-    std::optional<std::pair<uint64_t, uint64_t>> queue_clock(size_t queue) const;
+    // (`pc`: where the PC's performance counter stood then goes there.)
+    std::optional<std::pair<uint64_t, uint64_t>> queue_clock(size_t queue, uint64_t* pc = nullptr) const;
     Result<uint64_t> signal(std::array<uint64_t, 2>& submitted, size_t queue) const;
     Result<uint64_t> send_lists(std::array<uint64_t, 2>& submitted, size_t queue,
                                 std::span<const Com<ID3D12CommandList>> lists) const;
@@ -2097,14 +2125,27 @@ size_t listwork_watch(void* list, void* newest);
 void listwork_forget(size_t slot);
 void listwork_clear(size_t slot);
 bool listwork_did(size_t slot);
-void listwork_quiet(int by);
+#ifdef VICIOUS_DIAGNOSTICS
+bool listwork_only_barriers(size_t slot);
+#endif
+// (What a list says of itself, and putting that back.)
+struct ListWorkWas {
+    uint32_t own = 0, other = 0;
+};
+ListWorkWas listwork_was(size_t slot);
+void listwork_back(size_t slot, const ListWorkWas& was);
 // The layer's own card-time stamps recorded while one lives are not work
 // (the submission forgets a dropped list's marks).
+// (Mark sits on the list, never on the hunter: hunter may fall asleep here and another one wakes up in his place.)
 struct QuietWork {
-    QuietWork() { listwork_quiet(1); }
-    ~QuietWork() { listwork_quiet(-1); }
+    explicit QuietWork(size_t slot) : slot_(slot), was_(listwork_was(slot)) {}
+    ~QuietWork() { listwork_back(slot_, was_); }
     QuietWork(const QuietWork&) = delete;
     QuietWork& operator=(const QuietWork&) = delete;
+
+private:
+    size_t slot_;
+    ListWorkWas was_;
 };
 
 // A list's copies read by its constant buffer
@@ -2121,6 +2162,18 @@ struct CardConstants {
 // The number of an ExecuteCommandLists call (HostList::letting_go).
 uint64_t next_call();
 
+// Places on a list where the card stores its clock for the title.
+struct ClockStamps {
+    static constexpr uint32_t MOST = 64;
+    Com<ID3D12QueryHeap> heap;
+    Com<ID3D12Resource> back;
+    // `back`, mapped.
+    uint64_t* data = nullptr;
+    // Taken since the list's reset.
+    uint32_t used = 0;
+    bool none = false;
+};
+
 class HostList {
 public:
     HostList(Com<ID3D12GraphicsCommandList> list, Com<ID3D12GraphicsCommandList7> list7, size_t alloc_kind);
@@ -2134,15 +2187,30 @@ public:
     ListOwned<Deferred> deferred_;
     mutable std::atomic<size_t> held_lately[HELD_LATELY] = {};
     ListOwned<Scratch> scratch_;
+    ListOwned<ClockStamps> clock_;
     ListOwned<NamedTextures> named;
     ListOwned<std::vector<std::tuple<resource::HostRef, std::array<uint32_t, 6>, uint32_t, uint32_t>>> entries;
     ListOwned<std::vector<std::pair<resource::HostRef, uint32_t>>> away;
     ListOwned<FastMap<size_t, resource::TwinRef>> twins;
+    // The title's barriers of depth textures into and out of the unordered
+    // access layout, in their order: which twins need memory.
+    ListOwned<std::vector<memory::TwinTurn>> turns;
     mutable std::atomic<bool> pass_state{false};
     mutable std::atomic<bool> closed_{false};
     mutable std::atomic<uint64_t> uses_changed{0};
     mutable std::atomic<uint64_t> texture_writes_{0};
     size_t work_slot_ = SIZE_MAX;
+    // Its place among the lists' marks (hostlist.cpp) and how often it was
+    // opened: what the card writes there as it takes this recording up and
+    // once it is through with it.
+    uint32_t mark_place_ = UINT32_MAX;
+    mutable uint32_t mark_turn_ = 0;
+    // The compute steps of this recording, by name, a line each, and how many
+    // (`card_step`; the recording thread's).
+    ListOwned<std::string> card_steps_;
+    mutable uint32_t card_step_ = 0;
+    // The ray tracing pieces of this recording, in their order.
+    ListOwned<CardItems> card_items_;
     // The prelude list and the list behind (null: none could be made).
     Once<Com<ID3D12GraphicsCommandList>> prelude_;
     Once<Com<ID3D12GraphicsCommandList>> behind;
@@ -2205,6 +2273,8 @@ public:
     // ---- textures
     bool uses(const void* resource, const resource::HostRef& copy, uint32_t wanted, Here at = Here::current()) const;
     uint64_t texture_writes() const;
+    // Whether the list wrote `source` since the last ask for `view`.
+    bool source_written(const resource::HostRef& view, const resource::HostRef& source) const;
 #ifdef VICIOUS_DIAGNOSTICS
     std::optional<uint32_t> last_use(const resource::HostRef& copy) const;
 #endif
@@ -2244,29 +2314,45 @@ public:
     // Hydrogen phase 8.4b: nothing to run -- no command that does work on
     // the card was recorded since the reset (listwork.cpp) and nothing
     // untouched() looks for is held.
-    bool holds_no_work() const { return !listwork_did(work_slot_) && untouched(); }
+    // (Hand count was wrong once: full basket called empty. A basket with a rope on it walks, empty or not.)
+    bool holds_no_work() const { return !listwork_did(work_slot_) && untouched() && pipelines.lock()->empty(); }
     // Whether work was recorded since its reset, QuietWork's left out.
     bool did_work() const { return listwork_did(work_slot_); }
+    size_t work_slot() const { return work_slot_; }
+#ifdef VICIOUS_DIAGNOSTICS
+    bool only_barriers() const { return listwork_only_barriers(work_slot_); }
+#endif
     void used_pipeline(std::string_view name) const;
     // Draws with the pipeline `name`: holds it and its root signature until
     // the list has run, and names it once.
     void drew_with(std::string_view name, ID3D12PipelineState* pso, ID3D12RootSignature* root) const;
     std::set<std::string> pipeline_names() const;
+    // How far the card is with this recording, for the reports of a stuck or
+    // lost card: "done", "begun and not done" with the compute step it began
+    // last, or "not begun"; empty where no marks are written.
+    std::string card_is() const;
+    // The compute work recorded from here on is `name`'s: the card writes the
+    // step's number as it comes to it.
+    void card_step(std::string_view name) const;
+    // A ray tracing piece is recorded next. `mark`: the card writes its number as it comes to it,
+    // and that all before it are through once they are.
+    void card_item(const char* kind, uint64_t title, uint32_t flags, std::span<const CardSpan> spans, bool mark,
+                   std::shared_ptr<const uint64_t> bottoms = {}, size_t bottom_count = 0) const;
+    // All pieces so far are recorded: the card says when they are through.
+    void card_items_end() const;
+    // The pieces the card began and did not finish, a line each, with what of their memory was given
+    // back since they were recorded; empty for a recording without pieces.
+    std::vector<std::string> card_items_said() const;
 
     // ---- deferred steps
     ListOwned<Deferred>::Guard deferred() const { return deferred_.lock(); }
     void defer_copy(uint8_t* dst, const uint8_t* src, size_t len, StepFrom from) const;
-    std::optional<uint64_t> card_constants(mirror::Shadow& shadow, uint64_t address, uint64_t len) const;
     std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> card_constants_at(mirror::Shadow& shadow,
                                                                               uint64_t address, uint64_t len) const;
     void copy_on_card(const ShadowRef& source, const ShadowRef& dest, size_t dst, size_t src, size_t len,
                       Batch& batch) const;
     std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> fill_chunk(size_t dst, size_t len) const;
     void defer_fill(uint8_t* dst, const uint8_t* src, size_t len, StepFrom from) const;
-    // A table's constant view that held no address and no bytes at a draw:
-    // its descriptor `handle` is read again at the submission, and counted
-    // if the title has written a view with bytes there since.
-    void note_empty_constants(uint64_t handle) const;
 #ifdef VICIOUS_DIAGNOSTICS
     void heap_constants(uint64_t address, uint32_t size, size_t pipeline) const;
     void fed_read(uint64_t address, uint64_t len, Ask ask) const;
@@ -2284,6 +2370,9 @@ public:
     std::vector<std::tuple<ShadowRef, size_t, size_t>> readback_writes() const;
     void defer_readback_backs(std::vector<ReadbackBack> backs) const;
     void defer_write(uint8_t* dst, commands::Written what, size_t bytes) const;
+    // A place for the card's clock where the list stands now: the address of
+    // its qword; 0 when the list has none left.
+    uint64_t stamp() const;
     void end_at_write() const;
     bool ends_at_write() const;
     void rt_launch_before(PendingRef pending) const;
@@ -2325,10 +2414,8 @@ public:
     void keep(IUnknown* object) const;
     bool first(size_t id) const;
     void hold(Retired thing) const;
-    commands::OnList* queries() const { return queries_.get(); }
     uint64_t id() const;
     bool first_use(size_t key) const;
-    void defer(std::function<void()> work) const;
     void defer_host(std::function<void()> work) const;
     void defer_host_read(const uint8_t* src, size_t len, std::function<void()> work) const;
     void run_deferred(Batch& batch) const;
@@ -2355,7 +2442,6 @@ extern std::atomic<void (*)()> ON_EVERY_REPORT;
 
 // ---- retired objects and the submission counts ----
 
-extern Locked<std::vector<std::pair<uint64_t, Retired>>> RETIRED;
 extern std::atomic<uint64_t> STARTED;
 extern std::atomic<uint64_t> FINISHED;
 uint64_t finished();

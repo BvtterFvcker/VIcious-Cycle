@@ -1,0 +1,51 @@
+; What the game starts with when nothing was ever picked, and the lines of code that draw every frame whole.
+; The tests launcher_defaults and hle_defaults read it: a default that is not the one here, or a line that is
+; gone, stops the build. A line changes only when that is meant.
+
+[launcher]
+console = Series S
+resolution = 1920x1080
+upscaler = off              ; the game's own, from 1280x720
+native_shaders = off        ; the game's own shaders
+depth_of_field = on
+ambient_occlusion = game
+ray_tracing = full
+dlss5 = off
+fg_camera = on
+
+[options]
+stream_budget = default
+graphics = default
+recording_threads = default
+
+[rows]
+upscaler = off
+frame_generation = off
+upscaler_sharpening = off
+graphics = default
+ray_tracing = full
+texture_detail = full
+anisotropic_filtering = auto
+crowd_density = 1
+traffic_density = 1
+field_of_view = 1
+field_of_view_driving = same
+camera_shake = 1
+film_grain = on
+lens_flare = on
+vignette = on
+chromatic_aberration = on
+colour_look = off
+dlss_mfg_unlock = off
+mfg_unlocker = off
+key_icons = on
+
+[code]
+; a draw has its pipeline, or waits until it is made
+cpp/gpu/pipeline/pipeline.cpp = return make_ready(pipeline_of(self).host);
+; ray tracing structures are built before a ray looks for them
+cpp/gpu/host/hostsendsubmit.cpp = vicious_gpu_rt_places_send(queues[queues::GRAPHICS].get(), queues[queues::COMPUTE].get());
+; a wait for the card ends when the card is there, or the card is lost
+cpp/gpu/host/cardwait.cpp = WaitForSingleObject(event, 1000);
+; mesh groups run in all three directions
+cpp/gpu/draw/drawcmds.cpp = l6->DispatchMesh(x, y, z);

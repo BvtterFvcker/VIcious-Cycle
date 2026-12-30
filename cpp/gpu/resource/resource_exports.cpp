@@ -59,6 +59,10 @@ void vicious_gpu_resource_host_layouts(const void* raw, void (*each)(void* ctx, 
 }
 
 uint64_t vicious_gpu_resource_placed_filler_twins(void) { return resource_placed_filler_twins(); }
+void vicious_gpu_resource_twins(uint64_t out[2]) {
+    out[0] = TWINS[0].load(std::memory_order_relaxed);
+    out[1] = twin_bytes();
+}
 
 // ---- device methods (the device's table names these) ----
 

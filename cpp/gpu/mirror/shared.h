@@ -462,7 +462,9 @@ void watch_ask_once(std::span<const Range> ranges);
 void watch_ask_once_end();
 void watch_wrote(size_t at, size_t len);
 std::optional<uint64_t> watch_asked(size_t start, size_t end, std::vector<std::pair<size_t, uint64_t>>& out);
-std::optional<uint64_t> watch_writes(size_t start, size_t end, std::vector<std::pair<size_t, uint64_t>>& out);
+// `anew`: asked now, though a submission's one asking stands (that one is from before).
+std::optional<uint64_t> watch_writes(size_t start, size_t end, std::vector<std::pair<size_t, uint64_t>>& out,
+                                     bool anew = false);
 void watch_views_mapped(size_t at, size_t len);
 uint8_t watch_read_only_why(size_t at, size_t len);
 void watch_opening(std::span<const Range> ranges);
@@ -478,6 +480,8 @@ WatchRemapping watch_remapping(size_t at, size_t len);
 void watch_remapping_end(uint64_t id, int64_t since);
 WatchReading watch_reading(size_t at, size_t len);
 WatchReading watch_reading_now(size_t at, size_t len);
+uint64_t watch_changes_over();
+bool watch_change_met(size_t at, size_t len, uint64_t over);
 void watch_reading_end(uint64_t id);
 void watch_remapped(size_t at, size_t len);
 void watch_view_again(size_t at, size_t len);

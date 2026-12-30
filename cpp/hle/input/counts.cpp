@@ -125,7 +125,7 @@ struct Change {
     // When the title first read it (or a newer reading): time, frame, and
     // the presents since.
     bool picked = false;
-    uint64_t picked_at = 0, picked_frame = 0;
+    uint64_t picked_at = 0;
     uint32_t picked_presents = 0;
 };
 
@@ -242,7 +242,6 @@ void pad_reading(size_t device, uint64_t sequence, uint64_t ts, uint64_t newest,
         if (c.device == device && c.sequence <= sequence && !c.picked) {
             c.picked = true;
             c.picked_at = at;
-            c.picked_frame = f;
             c.picked_presents = 0;
             s.to_pickup.add(sub(at, c.at));
             s.to_pickup_frames.add(sub(f, c.frame));

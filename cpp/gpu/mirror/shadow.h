@@ -502,6 +502,11 @@ public:
     // copy holds later bytes, whichever threads make them.
     LastUpload last_upload;
     core::SmallLock upload_lock;
+    // (Hut the card paints in too. When scouts last looked at its walls, how many looks, walls seen, walls with new
+    // paint. No look yet: 0. Scouts sent home: never again. All under upload_lock.)
+    uint64_t walls_asked = 0;
+    uint32_t walls_looks = 0, walls_seen = 0, walls_new = 0;
+    bool walls_left = false;
     // Of a taken buffer's copy: a readback object (readbacks.cpp), whose
     // ranges the lists declare written are copied back into title memory
     // behind their submission.

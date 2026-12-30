@@ -154,11 +154,10 @@ constexpr size_t HOT_SCAN = 512;
 constexpr uint64_t ROOM_OFF_LEAST = 64ull << 20, ROOM_OFF_MOST = 1024ull << 20;
 constexpr uint64_t ROOM_RAISE_MS = 1'000, ROOM_EASE_MS = 20'000;
 
-uint64_t steady_ms() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch())
-                        .count());
-}
+// The clock the kept textures age by. It stands still in the pause menu,
+// where the title takes none back: what was kept goes on being there as the
+// player comes out.
+uint64_t age_ms_now() { return vicious_gpu_pager_played_ms(); }
 
 // The look this thread is at; none: its times are not taken.
 thread_local LookTimes* t_look = nullptr;
@@ -184,28 +183,6 @@ private:
 
 }  // namespace
 
-std::string debug_str(std::string_view text) {
-    std::string out = "\"";
-    for (char c : text) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            case '\0': out += "\\0"; break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) {
-                    out += std::format("\\u{{{:x}}}", static_cast<unsigned char>(c));
-                } else {
-                    out += c;
-                }
-        }
-    }
-    out += '"';
-    return out;
-}
-
 // ---- the store ----
 
 // Drops kept textures until `enough`, given each one's bytes, says so or none
@@ -214,7 +191,7 @@ std::string debug_str(std::string_view text) {
 // found hot is not looked at again for the next.
 template <typename F>
 void Store::drop_until(uint64_t frame, F&& enough) {
-    const uint64_t now = steady_ms();
+    const uint64_t now = age_ms_now();
     const auto cold = [&](const Name& name) {
         const auto s = by_name.find(name);
         return s != by_name.end() && (!s->second.taken_back || saturating_sub(now, s->second.kept_ms) >= HOT_MS);
@@ -284,7 +261,7 @@ bool Store::enter(const Name& name, const Words& key, const MipTextureRef& hoste
     s.hashes = std::move(hashes);
     // A name the age passes dropped, made again (back soon within 30 s).
     if (auto d = age.dropped.find(name); d != age.dropped.end()) {
-        if (steady_ms() - d->second <= AGE_SOON_MS) {
+        if (age_ms_now() - d->second <= AGE_SOON_MS) {
             age.second[1] += 1;
             age.minute[2] += 1;
         }
@@ -309,7 +286,7 @@ void Store::release(const Name& name, const MipTextureRef& hosted) {
     tick += 1;
     s.since = tick;
     s.bytes = *bytes;
-    s.kept_ms = steady_ms();
+    s.kept_ms = age_ms_now();
     s.kept_frame = frame_now();
     kept[tick] = name;
     if (*bytes > SMALL_BYTES) larger[s.taken_back ? 1 : 0].insert(tick);
@@ -331,9 +308,9 @@ void Store::trim() {
     looked = frame;
     vicious_gpu_cardmem_kept(kept_bytes);
     const bool refused = g_refused.exchange(false, RELAXED);
-    const uint64_t now = steady_ms();
-    if (now - room_ms >= (refused ? ROOM_RAISE_MS : ROOM_EASE_MS)) {
-        room_ms = now;
+    const uint64_t now = age_ms_now();
+    if (const uint64_t clock = GetTickCount64(); clock - room_ms >= (refused ? ROOM_RAISE_MS : ROOM_EASE_MS)) {
+        room_ms = clock;
         room_off = std::clamp(refused ? room_off * 2 : room_off / 2, ROOM_OFF_LEAST, ROOM_OFF_MOST);
     }
     const uint64_t most = refused ? kept_bytes / 2 : KEPT_MOST;
@@ -352,7 +329,18 @@ void Store::trim() {
         drop_until(frame, [](uint64_t) { return false; });
         return;
     }
-    age_trim(frame, f.used, f.budget, vicious_gpu_cardmem_target(&f));
+    uint64_t room[2] = {0, 0}, heaps[2] = {0, 0};
+    uint64_t step = FINE_STEP_LEAST;
+    bool have_room = false;
+    {
+        const LookPart part(&LookTimes::figures_us);
+        have_room = vicious_gpu_texheap_room(room) != 0;
+        if (vicious_gpu_texheap_bytes(heaps) != 0) step = std::max(heaps[0] / 4, FINE_STEP_LEAST);
+    }
+    // What stands free in the heaps, less what part-used ones cannot take:
+    // new textures go there, or move.cpp empties the heaps.
+    const uint64_t idle = saturating_sub(room[0], room_off);
+    age_trim(frame, f.used < f.budget ? saturating_sub(f.used, idle) : f.used, f.budget, vicious_gpu_cardmem_target(&f));
     const uint64_t finished = vicious_gpu_finished();
     std::erase_if(going, [&](const Going& g) { return !(finished < g.started || frame < g.frame + GOING_FRAMES); });
     uint64_t going_bytes = 0;
@@ -360,20 +348,16 @@ void Store::trim() {
     // What is asked: room for the textures to come. The bytes over the target
     // are not: a dropped texture's piece goes back to its heap, and the card
     // gets it only once that heap is empty (move.cpp empties them). With the
-    // card full they are asked too, and few of the free bytes count.
+    // card full, or the title's pool past its start, they are asked too, and
+    // on a full card few of the free bytes count; not in the pause menu, where
+    // little new comes and what goes is made again as the player comes out.
     const uint64_t reserve = vicious_gpu_cardmem_reserve(&f);
-    const bool full = vicious_gpu_cardmem_full(&f) != 0;
+    const bool playing = !vicious_gpu_pager_in_menu();
+    const bool full = playing && vicious_gpu_cardmem_full(&f) != 0;
     uint64_t asked = saturating_sub(f.used + reserve, vicious_gpu_cardmem_target(&f));
-    if (!full) asked = std::min(asked, reserve);
-    if (asked == 0) return;
-    uint64_t room[2] = {0, 0}, heaps[2] = {0, 0};
-    uint64_t step = FINE_STEP_LEAST;
-    {
-        const LookPart part(&LookTimes::figures_us);
-        if (vicious_gpu_texheap_room(room) == 0) return;
-        if (vicious_gpu_texheap_bytes(heaps) != 0) step = std::max(heaps[0] / 4, FINE_STEP_LEAST);
-    }
-    uint64_t free = (full ? room[1] : std::max(room[1], saturating_sub(room[0], room_off))) + going_bytes;
+    if (!full && !(playing && vicious_gpu_pager_past_start() != 0)) asked = std::min(asked, reserve);
+    if (asked == 0 || !have_room) return;
+    uint64_t free = (full ? room[1] : std::max(room[1], idle)) + going_bytes;
     const uint64_t goal = std::min(asked, free + step);
     if (free >= goal) return;
     // Larger ones no handle took back lately first, then the other larger
@@ -395,7 +379,7 @@ void Store::trim() {
 
 // One pass by age, when its time has come.
 void Store::age_trim(uint64_t frame, uint64_t used, uint64_t budget, uint64_t target) {
-    const uint64_t now = steady_ms();
+    const uint64_t now = age_ms_now();
     AgeTrim& a = age;
     // The back-off, once a second.
     if (a.second_ms == 0) a.second_ms = now;
@@ -532,6 +516,14 @@ std::optional<uint64_t> kept_bytes_now() {
     return m ? m->store.kept_bytes : 0;
 }
 
+void make_room() {
+    g_refused.store(true, RELAXED);
+    with_mips([](Mips& m) {
+        m.store.looked = UINT64_MAX;
+        m.store.trim();
+    });
+}
+
 LookTimes submission() {
     static const bool listens = [] {
         vicious_gpu_card_listen([](uint32_t event) {
@@ -542,19 +534,32 @@ LookTimes submission() {
     (void)listens;
     const uint64_t frame = frame_now();
     // A frame's first submission looks (`trim` does nothing at the others).
+    // (Meat store door shut: no standing in rain, next hunter of same day looks. Four days nobody looked: wait at door.)
     static std::atomic<uint64_t> looked{UINT64_MAX};
+    static std::atomic<bool> one{false};
+    constexpr uint64_t DAYS = 4;
     LookTimes times;
-    if (looked.exchange(frame, RELAXED) == frame) return times;
+    if (looked.load(RELAXED) == frame || one.exchange(true, std::memory_order_acquire)) return times;
+    struct Leave {
+        ~Leave() { one.store(false, std::memory_order_release); }
+    } leave;
+    const uint64_t last = looked.load(RELAXED);
+    if (last == frame) return times;
     t_look = &times;
+    bool seen = true;
     {
         std::optional<LookPart> lock(std::in_place, &LookTimes::lock_us);
-        with_mips([&](Mips& m) {
+        const auto look = [&](Mips& m) {
             lock.reset();
             times.kept = m.store.kept.size();
             m.store.trim();
-        });
+        };
+        if (last == UINT64_MAX || frame - last >= DAYS) with_mips(look);
+        else seen = with_mips_if_free(look);
     }
     t_look = nullptr;
+    if (!seen) return times;
+    looked.store(frame, RELAXED);
     blocks_trim();
     move_step(frame);
     return times;

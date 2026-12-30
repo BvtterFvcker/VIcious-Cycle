@@ -211,6 +211,80 @@ V Lower::quad_position() {
     return pos;
 }
 
+// Whether an instruction writes memory a pixel program shares with others.
+static bool writes_shared(const ir::Inst& inst) {
+    const std::string_view name = inst.name;
+    if (name.starts_with("ds_")) return !(name.starts_with("ds_read") || name.starts_with("ds_swizzle"));
+    if (name.starts_with("image_")) return name.starts_with("image_store") || name.starts_with("image_atomic");
+    return name.find("_store_") != name.npos || name.find("_atomic") != name.npos;
+}
+
+// Whether every lane outside `mask`, whatever way it takes from the block being lowered, comes to its
+// end without a final export and without a write: its pixel is dropped, now as well as then. What such
+// a lane's masks hold is followed from block to block: the side a branch sends it to, and at a join
+// the mask its way there brings. Not said where the way holds a loop (a mask is another one each
+// time round).
+bool Lower::dropped_outside(Bool mask) {
+    const size_t n = x.p.blocks.size();
+    // the blocks from here on, each after every one that leads to it
+    std::vector<uint8_t> seen(n, 0);
+    std::vector<size_t> order;
+    std::vector<std::pair<size_t, size_t>> stack{{cur_ir, 0}};
+    seen[cur_ir] = 1;
+    while (!stack.empty()) {
+        auto& [b, k] = stack.back();
+        const auto to = succ_of(x.st, b);
+        if (k == to.size()) {
+            seen[b] = 2;
+            order.push_back(b);
+            stack.pop_back();
+            continue;
+        }
+        const size_t next = to[k++];
+        if (seen[next] == 1) return false;
+        if (seen[next] == 0) {
+            seen[next] = 1;
+            stack.emplace_back(next, 0);
+        }
+    }
+    structure::Bools bools = x.st.bools;
+    std::vector<Bool> facts(n, structure::kFalse);
+    facts[cur_ir] = bools.not_(mask);
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const size_t b = *it;
+        const Bool here = facts[b];
+        if (here == structure::kFalse) continue;
+        const auto& insts = x.p.blocks[b].insts;
+        for (size_t i = 0; i < insts.size(); ++i) {
+            const auto e = exports.find(Site{b, i});
+            if (!(e != exports.end() && e->second->done) && !writes_shared(insts[i])) continue;
+            const auto g = guard_of(x.st, b, i);
+            if (!g || bools.and_(here, *g) != structure::kFalse) return false;
+        }
+        const LaneExit& e = x.st.exits[b];
+        auto go = [&](size_t to, Bool f) {
+            const auto& block = x.p.blocks[to];
+            for (size_t k = 0; k < block.preds.size(); ++k) {
+                if (block.preds[k] != b) continue;
+                Bool brought = f;
+                for (const auto& phi : block.phis)
+                    for (const auto& [value, masks] : x.st.phi_masks)
+                        if (value == phi.value && k < masks.size() && masks[k] != structure::kNoBool)
+                            if (const auto joined = bools.var({AtomKind::Phi, phi.value}))
+                                brought = bools.and_(brought, bools.not_(bools.xor_(*joined, masks[k])));
+                facts[to] = bools.or_(facts[to], brought);
+            }
+        };
+        if (e.kind == ir::ExitKind::Jump) go(e.taken, here);
+        if (e.kind == ir::ExitKind::Branch) {
+            go(e.taken, bools.and_(here, e.when));
+            go(e.not_taken, bools.and_(here, bools.not_(e.when)));
+        }
+        if (e.kind == ir::ExitKind::Indirect || bools.overflowed()) return false;
+    }
+    return true;
+}
+
 V Lower::quad_live(Value v) {
     if (const auto it = quad_live_.find(v); it != quad_live_.end()) return it->second;
     const V t = s.m.bool_(true);
@@ -225,6 +299,23 @@ V Lower::quad_live(Value v) {
     }
     const size_t c = cur;
     V own = boolean(lv->second, c);
+    // A lane outside the mask is dropped here, and runs on as a helper of its quad as it does on the
+    // console; the card itself ends the lanes when none is left. No question to the quad.
+    if (dropped_outside(lv->second)) {
+        const V kill = s.m.bin(c, Bin::Xor, own, t);
+        notes().kills = true;
+        s.op(c, "discard", Attr::NoUnwind, s.t.void_, 82, {kill});
+        live_quads()[0] += 1;
+        quad_live_[v] = t;
+        return t;
+    }
+    // Cards whose driver dies on the question: nobody asks, all go on.
+    if (kills() != Kills::Ask) {
+        went_on();
+        live_quads()[0] += 1;
+        quad_live_[v] = t;
+        return t;
+    }
     s.flags |= flags::WAVE_OPS;
     const V helper = s.op(c, "isHelperLane.i1", Attr::ReadOnly, s.t.i1, 221, {});
     const V not_helper = s.m.bin(c, Bin::Xor, helper, t);
@@ -243,6 +334,11 @@ V Lower::quad_live(Value v) {
     return q;
 }
 
+// `first`, a value the wave's lanes gave together, in a lane that covers a pixel; `own` in a helper
+// lane. The host's wave operations leave helper lanes out and give them no result to rely on (0 where
+// a helper lane is alone): one that waits for its turn in a loop that serves the lanes by the least of
+// their cursors, or one lane's value at a time, would never have it. What it computes with its own
+// value only feeds the derivatives of its square, which the console takes from its value as well.
 V Lower::helper_reads_own(V own, V first) {
     if (!s.pixel) return first;
     const size_t c = cur;

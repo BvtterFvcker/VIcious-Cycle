@@ -96,10 +96,11 @@ bool Host::order(size_t queue, uint64_t value, size_t why) const {
 
 // What host queue `queue`'s clock reads now, the clock its lists'
 // timestamps are taken from, and its ticks a second.
-std::optional<std::pair<uint64_t, uint64_t>> Host::queue_clock(size_t queue) const {
+std::optional<std::pair<uint64_t, uint64_t>> Host::queue_clock(size_t queue, uint64_t* pc) const {
     uint64_t card = 0;
     uint64_t ours = 0;
     if (FAILED(queues[queue]->GetClockCalibration(&card, &ours))) return std::nullopt;
+    if (pc) *pc = ours;
     uint64_t frequency = 0;
     if (FAILED(queues[queue]->GetTimestampFrequency(&frequency))) return std::nullopt;
     return std::make_pair(card, frequency);
@@ -543,8 +544,6 @@ void Host::execute_late(std::vector<list::Detached> lists, std::vector<size_t> o
     if (most) {
         // Until there are fewer, not until there are none.
         relay_wait(WHY_MOST, [](const Line& l) { return l.lists < LATE_MOST; });
-    } else {
-        LINE_MOVED.notify_one();
     }
     // (The lists of landed flights are reset by the lander, which each
     // landing wakes: not here, on the thread the frame waits for, nor on the
@@ -590,7 +589,6 @@ uint64_t Host::execute_own(const HostList& list) const {
         push_writes(l, sent);
     }
     LATE_STATS[0].fetch_add(1, std::memory_order_relaxed);
-    LINE_MOVED.notify_one();
     RELAY_MOVED.notify_one();
     submission.reset();
     return number;

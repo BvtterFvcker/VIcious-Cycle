@@ -19,6 +19,9 @@
 
 #include <mimalloc.h>
 
+#include "core/commit.h"
+#include "core/pc.h"
+
 namespace {
 
 std::atomic<bool> g_mimalloc{false};
@@ -107,8 +110,10 @@ extern "C" void vicious_allocator_start() {
     // memory in play, so a PC with under 20 GB keeps mimalloc's own time.
     MEMORYSTATUSEX pc{};
     pc.dwLength = sizeof pc;
-    mi_option_set(mi_option_purge_delay, GlobalMemoryStatusEx(&pc) && pc.ullTotalPhys < (20ull << 30) ? 10 : 3000);
+    mi_option_set(mi_option_purge_delay, vicious::core::memory_status(&pc) && pc.ullTotalPhys < (20ull << 30) ? 10 : 3000);
     g_mimalloc.store(true, std::memory_order_relaxed);
+    // (Big chief has no field left: no resting time for put-down meat, out with it now.)
+    vicious::core::on_handing_back([] { mi_collect(true); }, nullptr);
 }
 
 // Whether an address lies in mimalloc's memory (a look in its table, no lock).

@@ -19,9 +19,7 @@
 // barrier after it (Wait::ClampAfter). The executions that read the scratch
 // record no barrier of their own.
 //
-// A record holds what the title wrote, so nothing it asks for is left out:
-// only a record no draw of the title's has (2^24 vertices or 2^26 vertex
-// instances, 2^20 groups) is bounded, each by itself.
+// Nothing a record asks for is left out or bounded.
 
 #include "gpu/commands/commands.h"
 
@@ -89,8 +87,6 @@ RWStructuredBuffer<uint> dst : register(u0);
 #ifdef CHECK
 RWStructuredBuffer<uint> noted : register(u1);
 #endif
-// Groups of one dispatch; more run empty.
-static const uint GROUPS = 1u << 20;
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
 #ifdef CHECK
@@ -117,31 +113,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint at = id.x * stride;
     if (parts == 0) {
         // Vertices, instances, first vertex, first instance.
-        uint count = min((min(src[at], 1u << 24) / 3u) * 6u, 1u << 24);
-        dst[at] = count;
-        dst[at + 1u] = min(src[at + 1u], (1u << 26) / max(count, 1u));
-        dst[at + 2u] = (src[at + 2u] / 3u) * 6u;
-        for (uint off = 3u; off < stride; off += 1u) {
-            dst[at + off] = src[at + off];
+        for (uint off = 0; off < stride; off += 1u) {
+            dst[at + off] = off == 0 || off == 2u ? (src[at + off] / 3u) * 6u : src[at + off];
         }
         return;
     }
-    uint3 given = uint3(src[0], src[1], src[2]);
-    uint3 g = min(given, uint3(65535u, 65535u, 65535u));
-    // In parts: one dimension, and not the garbage of an argument nothing
-    // wrote.
-    if (g.y <= 1u && g.z <= 1u && given.x <= parts * 65535u) {
-        g.x = given.x;
-    }
-    // x * y fits 32 bits; the whole count may not.
-    if (g.z != 0 && g.x * g.y > GROUPS / g.z) {
-        g = uint3(0, 0, 0);
-    }
     for (uint part = 0; part < parts; part++) {
         uint before = part * 65535u;
-        dst[part * 3u] = g.x > before ? min(g.x - before, 65535u) : 0u;
-        dst[part * 3u + 1u] = g.y;
-        dst[part * 3u + 2u] = g.z;
+        dst[part * 3u] = src[0] > before ? min(src[0] - before, 65535u) : 0u;
+        dst[part * 3u + 1u] = src[1];
+        dst[part * 3u + 2u] = src[2];
     }
 }
 )hlsl";
@@ -385,24 +366,34 @@ bool runs_wide() {
 // where the card does not run them whole) where the record can pass PART
 // groups in x: `per` groups
 // for each `tile` pixels square of the screen, by their writer's
-// arithmetic; tile 0: by what is on the screen, always in parts. By hash,
-// in order.
+// arithmetic, `ultra` while global illumination is ultra where that is
+// more; tile 0: by what is on the screen, always in parts. By hash, in
+// order. The screen probes' rays go 32 to a group, 64 to a probe, one probe
+// to 16x16 pixels (8x8 at ultra) and up to a fifth more where surfaces
+// part: 34,596 groups at 1440p, 108,871 at ultra.
 struct Over {
     std::string_view hash;
-    uint32_t tile = 0, per = 0;
+    uint32_t tile = 0, per = 0, ultra = 0;
 };
+constexpr uint32_t PROBE_RAYS_ULTRA = 10;
 constexpr Over OVER[] = {
     {"0ea6fac38d096770"},        // DenoiseShadowMaskLDSPacked
+    {"0f303afc7d91c03a"},        // TrailMapBlitBlurCombineFade_indirect: 65,536 at any size
+    {"1a90e86251be0059"},        // IndirectApplyDiffusionInScattering: 130,680 at 2160p, its target 32 pixels wider
     {"1f1fbd86759b3da2", 8, 1},  // ProjDecalReduceClassification_Scalarized: 129,600 at 2160p
     {"2dc364df5d3278b8", 16, 8}, // FinalGather_0_1_1_0: 115,200 at 1440p
     {"34992f2b65a789a5", 8, 1},  // TemporalResolve1_Alpha: 129,600 at 2160p
+    {"4a1a6cda9de2974b", 16, 3, PROBE_RAYS_ULTRA}, // Primary_ShadeCopy (the probes' rays)
     {"559d9f0184e15fe3"},        // TraceShadowRays_Checkerboard
     {"71883e40620a567a", 8, 1},  // TemporalResolve2_Opaque_FrameStatistics: 129,600 at 2160p
+    {"731a39171b568298"},        // IndirectApplyDiffusionInScattering_HeatHaze: the same
     {"940c2635dc1312f4", 16, 8}, // FinalGather_1_1_1_0: 115,200 at 1440p
     {"b96880482a17f632"},        // ProjDecalReduceClassification_Vectorized
     {"c4183d3cbee28e8e"},        // ProjDecalResolve_Vectorized
     {"cad2edef5ecea3ba", 8, 1},  // Transmission: 129,600 at 2160p
+    {"cfd83392ec9ae408", 16, 3, PROBE_RAYS_ULTRA}, // Primary_GatherCopy (the probes' rays)
     {"e4a9f58e3acfcf7b"},        // ProjDecalResolve_Scalarized
+    {"f22a76fcb967ee59", 16, 3, PROBE_RAYS_ULTRA}, // ScreenProbes_TraceRays
 };
 
 // The groups a dispatch of `per` for each `tile` pixels square asks for at
@@ -431,12 +422,19 @@ bool split_gi_ultra_on() {
         const std::string v = env("VICIOUS_SPLIT_GI_ULTRA");
         const bool set = v != "0" && v != "off";
         logf(Level::Info, TARGET,
-             "indirect: four ray-traced lighting programs whose records pass 65,535 groups at global illumination "
+             "indirect: seven ray-traced lighting programs whose records pass 65,535 groups at global illumination "
              "ultra are executed in parts while it is ultra (VICIOUS_SPLIT_GI_ULTRA) on={}",
              set);
         return set;
     }();
     return on;
+}
+
+// Whether the records that grow with ultra's finer tiles are bounded for them.
+bool gi_ultra_now() {
+    if (!split_gi_ultra_on()) return false;
+    const int32_t gi = vicious_hle_options_gi_level();
+    return gi < 0 || gi >= 3;
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -591,10 +589,9 @@ bool clamp_into_scratch(const HostList& list, const Asked& a, uint64_t bytes, Co
 
 }  // namespace
 
-// The parts bound_split makes of a dispatch (indirect_parts: at least, at
-// most), and the bytes between them.
-constexpr uint32_t PARTS_LEAST = 2;
-constexpr uint32_t PARTS_MOST = 16;
+// The least parts bound_split makes of a dispatch (indirect_parts), and the
+// bytes between them.
+constexpr uint64_t PARTS_LEAST = 2;
 constexpr uint64_t PART_BYTES = 12;
 // The records one clamp of a rectangle draw takes (one group's threads), and
 // the bytes of a tile of a reserved buffer.
@@ -610,10 +607,12 @@ ID3D12PipelineState* indirect_own_pipeline() {
 
 // The parts a dispatch of OVER is executed in: enough for the most groups one
 // of them asks for at the title's output size (the final gather of indirect
-// light, 8 for each 16x16 tile: 115,200 at 2560x1440, 259,200 at 3840x2160).
-// The output size not known: enough for 3840x2160.
+// light, 8 for each 16x16 tile: 115,200 at 2560x1440, 259,200 at 3840x2160;
+// at ultra the screen probes' rays). The output size not known: enough for
+// 3840x2160.
 uint32_t indirect_parts() {
-    return uint32_t(std::clamp<uint64_t>((groups_at_output(16, 8) + PART - 1) / PART, PARTS_LEAST, PARTS_MOST));
+    const uint64_t most = groups_at_output(16, gi_ultra_now() ? PROBE_RAYS_ULTRA : 8);
+    return uint32_t(std::max((most + PART - 1) / PART, PARTS_LEAST));
 }
 
 // Records, in `list`, the non-destructive clamp of the record at `src` of
@@ -700,13 +699,10 @@ uint32_t indirect_place(std::string_view hash) {
 // not run such a record whole.
 bool indirect_in_parts(uint32_t place) {
     if (place == 0 || runs_wide()) return false;
-    if (place >= GI_PLACE) {
-        if (!split_gi_ultra_on()) return false;
-        const int32_t gi = vicious_hle_options_gi_level();
-        return gi < 0 || gi >= 3;
-    }
+    if (place >= GI_PLACE) return gi_ultra_now();
     const Over& over = OVER[place - 1];
-    return over.tile == 0 || groups_at_output(over.tile, over.per) > PART;
+    const uint32_t per = over.ultra != 0 && gi_ultra_now() ? over.ultra : over.per;
+    return over.tile == 0 || groups_at_output(over.tile, per) > PART;
 }
 
 #ifdef VICIOUS_DIAGNOSTICS

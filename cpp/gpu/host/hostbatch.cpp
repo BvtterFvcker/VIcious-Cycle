@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "bridge/gpuqueue.h"
+#include "gpu/letgo.h"
 
 namespace vicious::gpu::host {
 
@@ -344,9 +345,13 @@ void say_flights(std::span<const Flight* const> flights, std::string_view what, 
 #else
             const std::string count;
 #endif
-            logf(level, TARGET, "{}, submission {} ({} queue, fence {}), list {} ({} of {} as they run): {}pipelines {}",
-                 what, f->number, queues::name(f->queue), f->fence, n, k + 1, f->order.size(), count,
-                 debug_str_set(pipelines));
+            const std::string card = list->card_is();
+            logf(level, TARGET, "{}, submission {} ({} queue, fence {}), list {} ({} of {} as they run): {}{}{}pipelines {}",
+                 what, f->number, queues::name(f->queue), f->fence, n, k + 1, f->order.size(), card,
+                 card.empty() ? "" : ", ", count, debug_str_set(pipelines));
+            if (card.starts_with("begun") || letgo::trial())
+                for (const std::string& piece : list->card_items_said())
+                    logf(level, TARGET, "{}, submission {}, list {}: {}", what, f->number, n, piece);
 #ifdef VICIOUS_DIAGNOSTICS
             if (i < noted) {
                 size_t said = 0;
@@ -359,6 +364,7 @@ void say_flights(std::span<const Flight* const> flights, std::string_view what, 
 #endif
         }
     }
+    vicious_gpu_rt_lost_said(error ? 1 : 0);
 }
 
 // The flights the card has not finished, as the line holds them now, each with

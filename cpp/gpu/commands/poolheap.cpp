@@ -21,8 +21,8 @@
 // are, so they never overlap here. The title's pages cannot be followed
 // page by page: it gives a resource pages that are not next to each
 // other, and a placed resource is one range of its heap. So the layer
-// packs them itself under the restriction, which came to 387 MiB for
-// those 530 resources and 476 for the 644.
+// packs them itself under the restriction, which comes to some 640 MiB for
+// the 644.
 //
 // The members are the title's objects at addresses in the pool
 // (poolheap_member, at the resource module's `create_at_address`;
@@ -33,9 +33,9 @@
 // The layout of a reservation is made at the first host copy asked for in
 // it (poolheap_texture, poolheap_buffer): each member's size and alignment
 // from the device, the physical pages under it from `vicious_hle`
-// (`regions_pool_pages`), the members packed largest first at the lowest
-// offset where everything they would overlap shares a page with them, and
-// a heap of what that comes to. A host whose heaps hold one kind of
+// (`regions_pool_pages`), the members' places (poolpack.h) such that a pair
+// overlaps by no more than the bytes it has in common in the title's memory,
+// and a heap of what that comes to. A host whose heaps hold one kind of
 // resource gets a heap for targets, one for other textures and one for
 // buffers; the targets' heap is asked to stay resident first
 // (D3D12_RESIDENCY_PRIORITY_HIGH: what a frame draws into is the last
@@ -46,6 +46,15 @@
 // A placed resource holds its heap (private data), so a layout whose
 // reservation the title freed is dropped here and its heap goes with the
 // last resource in it.
+//
+// A run draws with some 470 of the 644 members, nearly the same ones each
+// time (poolused.h keeps them in a file, and brings a list for the first run).
+// Where one of them names at least half of the members, a layout places those
+// alone; any other member waits
+// (Waiting) and gets its place when its host copy is first asked for: in a
+// heap that is there where the same bound of overlap leaves it room, else in
+// a heap more of 4 MiB or its own size. `VICIOUS_ALIAS_USED=0`, and the
+// checks, lay all members out.
 //
 // Sharing is for a card that has no room for a host copy each
 // (`cardmem_share_pool`); with room, nothing here is used.
@@ -91,10 +100,14 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <map>
 #include <atomic>
 #include <mutex>
+#include <sstream>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -104,6 +117,9 @@
 #include "bridge/gpumem.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gpuresource.h"
+#include "core/paths.h"
+#include "gpu/commands/poolpack.h"
+#include "gpu/commands/poolused.h"
 #include "gpu/mirror/shared.h"
 
 namespace vicious::gpu::commands {
@@ -139,6 +155,24 @@ struct Place {
     D3D12_RESOURCE_DESC desc{};
 };
 
+// A member the layout has no place for until its host copy is asked for: its
+// number among the layout's, its size and alignment in pages, the kind of its
+// heap, and the most pages it may overlap each other member by.
+struct Waiting {
+    uint32_t item = 0, pages = 0, alignment = 0;
+    size_t kind = 0;
+    D3D12_RESOURCE_DESC desc{};
+    std::vector<uint32_t> allowed;
+};
+
+// What lies in a heap of the layout: its size and alignment in pages, its
+// kind, and the members' places.
+struct Room {
+    uint32_t pages = 0, alignment = 0;
+    size_t kind = 0;
+    std::vector<PoolSpot> there;
+};
+
 using Peers = std::unordered_map<size_t, std::vector<size_t>>;
 
 // A reservation's layout.
@@ -149,6 +183,11 @@ struct Layout {
     // None under `report` and `verify` (a layout to count, not to place).
     std::vector<Com<ID3D12Heap>> heaps;
     std::unordered_map<size_t, Place> places;
+    // The members without a place yet, by address, and (where there are any)
+    // the heaps' rooms, beside `heaps`.
+    std::unordered_map<size_t, Waiting> waiting;
+    std::vector<Room> rooms;
+    std::array<D3D12_HEAP_FLAGS, 3> flags{};
     // By class (targets, other textures, buffers): members, and the bytes
     // of a host copy of its own each.
     std::array<std::array<uint64_t, 2>, 3> classes{};
@@ -221,7 +260,10 @@ constexpr size_t LAID_OUT = 0, PLACED_TEXTURES = 1, PLACED_BUFFERS = 2,
                  // At a frame reset: heaps of the new
                  // layout placed in an old layout's heap, and made new while
                  // an old one was there (none big enough).
-                 REUSED = 11, NOT_REUSED = 12, COUNTS = 13;
+                 REUSED = 11, NOT_REUSED = 12,
+                 // Members that waited for their first use and were placed
+                 // then; heaps made for them, and those heaps' bytes.
+                 PLACED_LATE = 13, LATE_HEAPS = 14, LATE_BYTES = 15, COUNTS = 16;
 std::atomic<uint64_t> COUNT[COUNTS];
 // Of the layout made last: members, the bytes of a host copy each, the
 // heaps' bytes.
@@ -414,6 +456,8 @@ struct One {
     // (page, from, to), offsets in the page.
     uint64_t bytes;
     std::vector<std::tuple<std::array<size_t, 2>, size_t, size_t>> spans;
+    // The first of those pages, by its number among the layout's.
+    uint64_t first_page = UINT64_MAX;
 };
 
 using Placed = std::vector<std::vector<std::tuple<uint64_t, uint64_t, size_t>>>;
@@ -434,137 +478,100 @@ uint64_t allowed_overlap(uint64_t common, uint64_t bytes_a, uint64_t size_a, uin
     return std::min(scaled(bytes_a, size_a), scaled(bytes_b, size_b));
 }
 
-// The bytes each pair of members has in common in the title's memory, by
-// member: (other member, bytes), in the other's order. Only pairs that share
-// a page are there. Empty with the limit off.
-using Common = std::vector<std::vector<std::pair<size_t, uint64_t>>>;
+// The bytes members `i` and `j` have in common in the title's memory, at
+// i * members + j.
+using Common = std::vector<uint64_t>;
 
-// How far members `i` and `j`, which share a page, may overlap on the host.
-uint64_t overlap_allowed(const std::vector<One>& ones, const Common& common, size_t i, size_t j) {
-    if (common.empty()) return UINT64_MAX;
-    const auto& of = common[i];
-    const auto it = std::lower_bound(of.begin(), of.end(), j, [](const auto& e, size_t k) { return e.first < k; });
-    const uint64_t c = it != of.end() && it->first == j ? it->second : 0;
-    return allowed_overlap(c, ones[i].bytes, ones[i].size, ones[j].bytes, ones[j].size);
-}
-
-// Largest first, each at the lowest offset (0, or the end of one placed)
-// where everything placed that it would overlap shares a page with it, by
-// no more host bytes than overlap_allowed gives the pair; only the members
-// `keep` says. Each heap's (from, to, member), and each member's offset.
-template <typename K>
-std::pair<Placed, std::vector<uint64_t>> pack(const std::vector<One>& ones, const std::vector<std::vector<bool>>& shares,
-                                              const Common& common, size_t heaps_n, K keep) {
-    std::vector<size_t> order;
-    for (size_t i = 0; i < ones.size(); i++)
-        if (keep(i)) order.push_back(i);
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-        if (ones[a].size != ones[b].size) return ones[a].size > ones[b].size;
-        return ones[a].address < ones[b].address;
-    });
-    Placed placed(heaps_n);
-    std::vector<std::vector<uint64_t>> ends(heaps_n, std::vector<uint64_t>{0});
-    std::vector<uint64_t> offsets(ones.size(), 0);
-    for (size_t i : order) {
-        const One& one = ones[i];
-        auto& there = placed[one.heap];
-        uint64_t at = 0;
-        for (uint64_t end : ends[one.heap]) {
-            uint64_t candidate = next_multiple(end, one.alignment);
-            bool fits = std::all_of(there.begin(), there.end(), [&](const auto& p) {
-                auto [from, to, j] = p;
-                if (to <= candidate || from >= candidate + one.size) return true;
-                if (!shares[i][j]) return false;
-                const uint64_t overlap = std::min(to, candidate + one.size) - std::max(from, candidate);
-                return overlap <= overlap_allowed(ones, common, i, j);
-            });
-            if (fits) {
-                at = candidate;
-                break;
-            }
-        }
-        offsets[i] = at;
-        there.emplace_back(at, at + one.size, i);
-        uint64_t end = at + one.size;
-        auto& e = ends[one.heap];
-        auto spot = std::lower_bound(e.begin(), e.end(), end);
-        if (spot == e.end() || *spot != end) e.insert(spot, end);
-    }
-    return {std::move(placed), std::move(offsets)};
-}
-
-// Whether `one` is a packed float target (R11G11B10_FLOAT, drawn into and
-// written unordered) of half another one's width and height among `ones`: what
-// the title traces its reflections and light into at half the render size,
-// and its bloom's steps. What the water's reflections show depends on what
-// lies over their target in the heap, which is not what lies there in the
-// console's memory: thin red edges on the water at night. The title says
-// nothing that tells that target from its likes.
-bool half_packed_target(const One& one, const std::vector<One>& ones) {
+// The members that must lie apart from all others: a packed float target
+// (R11G11B10_FLOAT, drawn into and written unordered) of half another one's
+// width and height, what the title traces its reflections and light into at
+// half the render size, and its bloom's steps. What the water's reflections
+// show depends on what lies over their target in the heap, which is not what
+// lies there in the console's memory: thin red edges on the water at night.
+// The title says nothing that tells that target from its likes.
+std::vector<bool> half_packed_targets(const std::vector<One>& ones) {
     constexpr D3D12_RESOURCE_FLAGS USE =
         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     const auto target = [](const D3D12_RESOURCE_DESC& d) {
         return d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.Format == DXGI_FORMAT_R11G11B10_FLOAT &&
                (d.Flags & USE) == USE && d.MipLevels == 1 && d.DepthOrArraySize == 1;
     };
-    return target(one.desc) && std::any_of(ones.begin(), ones.end(), [&](const One& o) {
-               return target(o.desc) && o.desc.Width == 2 * one.desc.Width && o.desc.Height == 2 * one.desc.Height;
-           });
+    std::vector<bool> out;
+    for (const One& one : ones)
+        out.push_back(target(one.desc) && std::any_of(ones.begin(), ones.end(), [&](const One& o) {
+                          return target(o.desc) && o.desc.Width == 2 * one.desc.Width &&
+                                 o.desc.Height == 2 * one.desc.Height;
+                      }));
+    return out;
 }
 
-// Whether two members are targets of bright colour in two formats that would
-// lie over each other in part: each shows the other's bits in the part they
-// share (red and blue edges along water). Over exactly the same place they may
-// lie, since the title clears or fills it whole.
-bool bright_pair(const One& a, uint64_t at_a, const One& b, uint64_t at_b) {
+// Whether two members are targets of bright colour in two formats: each shows
+// the other's bits in the part they share (red and blue edges along water).
+bool bright_pair(const D3D12_RESOURCE_DESC& a, const D3D12_RESOURCE_DESC& b) {
     const auto bright = [](const D3D12_RESOURCE_DESC& d) {
         return d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
                (d.Flags & (D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) != 0 &&
                (d.Format == DXGI_FORMAT_R11G11B10_FLOAT || d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
                 d.Format == DXGI_FORMAT_R32G32B32A32_FLOAT);
     };
-    return a.desc.Format != b.desc.Format && bright(a.desc) && bright(b.desc) && at_a < at_b + b.size &&
-           at_b < at_a + a.size && (at_a != at_b || a.size != b.size);
+    return a.Format != b.Format && bright(a) && bright(b);
 }
 
-// Moves each half_packed_target that overlaps another member, and the smaller
-// one of each bright_pair, to the lowest place of its heap where it overlaps
-// none (a gap, or behind the last), and leaves every other member where it was
-// packed. How many moved.
-size_t set_apart(const std::vector<One>& ones, Placed& placed, std::vector<uint64_t>& offsets) {
-    size_t moved = 0;
-    for (size_t i = 0; i < ones.size(); i++) {
-        const auto smaller_of_a_pair = [&] {
-            const auto& there = placed[ones[i].heap];
-            return std::any_of(there.begin(), there.end(), [&](const auto& p) {
-                const auto& [from, to, j] = p;
-                return j != i && (ones[i].size < ones[j].size || (ones[i].size == ones[j].size && i > j)) &&
-                       bright_pair(ones[i], offsets[i], ones[j], from);
+// The most pages members `i` and `j` may overlap by (`apart`:
+// half_packed_targets).
+uint32_t allowed_pages(const std::vector<One>& ones, const Common& common, const std::vector<bool>& apart, size_t i,
+                       size_t j) {
+    const uint64_t bytes = common[i * ones.size() + j];
+    if (bytes == 0 || apart[i] || apart[j] || bright_pair(ones[i].desc, ones[j].desc)) return 0;
+    return uint32_t(allowed_overlap(bytes, ones[i].bytes, ones[i].size, ones[j].bytes, ones[j].size) / PAGE);
+}
+
+// The members `keep` says, each placed in its heap where it overlaps others
+// by no more than the bytes they have in common in the title's memory, and
+// those that must lie apart by nothing (poolpack.h finds the places). Each
+// heap's (from, to, member), and each member's offset.
+template <typename K>
+std::pair<Placed, std::vector<uint64_t>> pack(const std::vector<One>& ones, const Common& common, size_t heaps_n,
+                                              K keep) {
+    // The last packings: a frame reset asks for the same one again.
+    struct Known {
+        std::vector<PoolItem> items;
+        std::vector<uint32_t> allowed, places;
+    };
+    static std::mutex lock;
+    static std::vector<Known> known;
+    const std::vector<bool> apart = half_packed_targets(ones);
+    Placed placed(heaps_n);
+    std::vector<uint64_t> offsets(ones.size(), 0);
+    for (size_t heap = 0; heap < heaps_n; heap++) {
+        std::vector<size_t> here;
+        for (size_t i = 0; i < ones.size(); i++)
+            if (ones[i].heap == heap && keep(i)) here.push_back(i);
+        Known k;
+        for (const size_t i : here)
+            k.items.push_back({uint32_t(next_multiple(ones[i].size, PAGE) / PAGE), uint32_t(ones[i].alignment / PAGE),
+                               ones[i].first_page});
+        for (const size_t i : here)
+            for (const size_t j : here) k.allowed.push_back(allowed_pages(ones, common, apart, i, j));
+        {
+            std::lock_guard g(lock);
+            const auto same = std::find_if(known.begin(), known.end(), [&](const Known& o) {
+                return o.items == k.items && o.allowed == k.allowed;
             });
-        };
-        if (!half_packed_target(ones[i], ones) && !smaller_of_a_pair()) continue;
-        auto& there = placed[ones[i].heap];
-        const uint64_t size = ones[i].size;
-        const auto free = [&](uint64_t at) {
-            return std::all_of(there.begin(), there.end(), [&](const auto& p) {
-                const auto& [from, to, j] = p;
-                return j == i || to <= at || from >= at + size;
-            });
-        };
-        if (free(offsets[i])) continue;
-        std::optional<uint64_t> best;
-        if (free(0)) best = 0;
-        for (const auto& [from, to, j] : there) {
-            const uint64_t at = next_multiple(to, ones[i].alignment);
-            if (j != i && (!best || at < *best) && free(at)) best = at;
+            if (same != known.end()) {
+                k.places = same->places;
+            } else {
+                k.places = pool_pack(k.items, k.allowed);
+                if (known.size() >= 4) known.erase(known.begin());
+                known.push_back(k);
+            }
         }
-        if (!best) continue;
-        for (auto& p : there)
-            if (std::get<2>(p) == i) p = {*best, *best + size, i};
-        offsets[i] = *best;
-        ++moved;
+        for (size_t n = 0; n < here.size(); n++) {
+            offsets[here[n]] = uint64_t(k.places[n]) * PAGE;
+            placed[heap].emplace_back(offsets[here[n]], offsets[here[n]] + ones[here[n]].size, here[n]);
+        }
     }
-    return moved;
+    return {std::move(placed), std::move(offsets)};
 }
 
 // A heap's size and alignment for what is placed in it.
@@ -603,6 +610,85 @@ Com<ID3D12Heap> make_heap(ID3D12Device* device, uint64_t size, uint64_t alignmen
 // of 8 GB. A heap no layout has any more goes first.
 void heap_rank(ID3D12Heap* heap, bool in_layout) {
     vicious_gpu_card_rank(heap, in_layout ? VICIOUS_GPU_CARD_DRAWN : VICIOUS_GPU_CARD_READ);
+}
+
+// ---- the members used (poolused.h) ----
+
+constexpr uint64_t LATE_HEAP = 4 << 20;
+
+std::mutex USED_LOCK;
+
+std::optional<std::filesystem::path> used_file() {
+    const auto cache = core::cache_folder();
+    if (!cache) return std::nullopt;
+    return *cache / "pipelines" / "pool-used.txt";
+}
+
+// The list (under USED_LOCK), read from its file the first time.
+PoolUsed& used_list() {
+    static PoolUsed list = [] {
+        const auto file = used_file();
+        std::ifstream in;
+        if (file) in.open(*file, std::ios::binary);
+        std::ostringstream text;
+        if (in) text << in.rdbuf();
+        return PoolUsed::read(text.str());
+    }();
+    return list;
+}
+
+// Whether a layout goes by the list (VICIOUS_ALIAS_USED, on unless `0`).
+bool used_on() {
+    static const bool ON = env("VICIOUS_ALIAS_USED") != "0";
+    return ON;
+}
+
+PoolKey used_key(size_t at, const D3D12_RESOURCE_DESC& d) {
+    return {at,
+            {d.Width, d.Height, d.DepthOrArraySize, d.MipLevels, uint64_t(uint32_t(d.Format)), uint64_t(uint32_t(d.Flags))}};
+}
+
+// Writes the list, if a member was added since: a new file put in place of the
+// old one. The list itself is free meanwhile: the title's threads note in it.
+void used_write() {
+    static std::mutex files;
+    std::lock_guard one(files);
+    const auto file = used_file();
+    if (!file) return;
+    std::optional<std::string> text;
+    {
+        std::lock_guard g(USED_LOCK);
+        text = used_list().text();
+    }
+    if (!text) return;
+    std::error_code ec;
+    std::filesystem::create_directories(file->parent_path(), ec);
+    auto fresh = *file;
+    fresh.replace_extension("tmp");
+    {
+        std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
+        out << *text;
+        if (!out.flush()) return;
+    }
+    std::filesystem::rename(fresh, *file, ec);
+}
+
+// The member at `at` of the reservation is used: noted, and written with the
+// others of the next ten seconds by a thread of its own, or at the exit.
+void used_note(size_t at, const D3D12_RESOURCE_DESC& desc) {
+    static std::atomic<bool> waits{false};
+    static std::once_flag exits;
+    {
+        std::lock_guard g(USED_LOCK);
+        used_list().note(used_key(at, desc));
+    }
+    std::call_once(exits, [] { vicious_gpu_on_exit([] { used_write(); }); });
+    if (waits.exchange(true, std::memory_order_relaxed)) return;
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        waits.store(false, std::memory_order_relaxed);
+        used_write();
+    }).detach();
 }
 
 // At a frame reset the title frees
@@ -950,7 +1036,7 @@ std::variant<Layout, Why> lay_out(const std::map<size_t, Member>& members, std::
         SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof options)) &&
         options.ResourceHeapTier >= D3D12_RESOURCE_HEAP_TIER_2;
     std::vector<One> ones;
-    std::map<std::array<size_t, 2>, std::vector<size_t>> by_page;
+    std::map<std::array<size_t, 2>, uint64_t> page_numbers;
     const bool buffers_only = alias_mode() == AliasMode::Buffers;
     for (auto it = members.lower_bound(range.first); it != members.end() && it->first < range.second; ++it) {
         const auto& [address, m] = *it;
@@ -960,11 +1046,7 @@ std::variant<Layout, Why> lay_out(const std::map<size_t, Member>& members, std::
         if (buffers_only && m.desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) continue;
         // One the title gave no pages has no memory of the pool's.
         bool any = false;
-        const size_t index = ones.size();
-        under(address, m.end, [&](const std::array<size_t, 2>& page) {
-            by_page[page].push_back(index);
-            any = true;
-        });
+        under(address, m.end, [&](const std::array<size_t, 2>&) { any = true; });
         if (!any) continue;
         uint64_t size, alignment;
         if (m.desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
@@ -972,10 +1054,7 @@ std::variant<Layout, Why> lay_out(const std::map<size_t, Member>& members, std::
             alignment = PAGE;
         } else {
             uint64_t room[2], castable[2] = {};
-            if (vicious_gpu_host_room(&m.desc, nullptr, 0, room) == 0) {
-                for (auto& [page, v] : by_page) std::erase(v, index);
-                continue;
-            }
+            if (vicious_gpu_host_room(&m.desc, nullptr, 0, room) == 0) continue;
             // What it takes made castable, where the host says: no less than
             // that.
             if (!m.casts.empty()) vicious_gpu_host_room(&m.desc, m.casts.data(), m.casts.size(), castable);
@@ -989,6 +1068,10 @@ std::variant<Layout, Why> lay_out(const std::map<size_t, Member>& members, std::
                                               [&](const mirror::MappedPage& p) { return p.at < lo; });
             for (auto p = first; p != pages->end() && p->at < m.end; ++p)
                 one.spans.emplace_back(p->page, std::max(address, p->at) - p->at, std::min(m.end, p->at + PAGE) - p->at);
+            for (const auto& [page, from, to] : one.spans) {
+                const uint64_t number = page_numbers.emplace(page, page_numbers.size()).first->second;
+                one.first_page = std::min(one.first_page, number);
+            }
         }
         ones.push_back(std::move(one));
     }
@@ -1000,11 +1083,6 @@ std::variant<Layout, Why> lay_out(const std::map<size_t, Member>& members, std::
         for (const One& o : ones) own += o.size;
         if (vicious_gpu_cardmem_share_by_need(own) == 0) return Why::NotNeeded;
     }
-    std::vector<std::vector<bool>> shares(ones.size(), std::vector<bool>(ones.size(), false));
-    for (const auto& [page, there] : by_page)
-        for (size_t i : there)
-            for (size_t j : there)
-                shares[i][j] = i != j && !own_format(ones[i].desc.Format) && !own_format(ones[j].desc.Format);
     // Two members that share a page of the title's memory mostly share only
     // part of their bytes there, and the title goes on reading the rest of
     // each (kept across its UNDEFINED barriers, as the console's memory keeps
@@ -1015,32 +1093,43 @@ std::variant<Layout, Why> lay_out(const std::map<size_t, Member>& members, std::
     // title's memory, scaled to the host's size. The page-level checks of
     // `verify` and `textures` cannot see it: they judge sharing a page, as
     // this layout did.
-    Common common;
+    Common common(ones.size() * ones.size(), 0);
     {
         std::map<std::array<size_t, 2>, std::vector<std::tuple<size_t, size_t, size_t>>> on_page;
         for (size_t i = 0; i < ones.size(); i++)
-            for (const auto& [page, from, to] : ones[i].spans) on_page[page].emplace_back(i, from, to);
-        std::vector<std::map<size_t, uint64_t>> sums(ones.size());
+            if (!own_format(ones[i].desc.Format))
+                for (const auto& [page, from, to] : ones[i].spans) on_page[page].emplace_back(i, from, to);
         for (const auto& [page, there] : on_page)
             for (const auto& [i, a0, a1] : there)
                 for (const auto& [j, b0, b1] : there)
-                    if (i != j && std::min(a1, b1) > std::max(a0, b0)) sums[i][j] += std::min(a1, b1) - std::max(a0, b0);
-        common.resize(ones.size());
-        for (size_t i = 0; i < ones.size(); i++) common[i].assign(sums[i].begin(), sums[i].end());
+                    if (i != j && std::min(a1, b1) > std::max(a0, b0))
+                        common[i * ones.size() + j] += std::min(a1, b1) - std::max(a0, b0);
     }
+    // The members no earlier run used wait for their first use.
+    std::vector<bool> waits(ones.size(), false);
+    size_t known = 0;
+    if (used_on() && !plan_only && !peers) {
+        std::lock_guard g(USED_LOCK);
+        const PoolUsed& list = used_list();
+        // Too few of the file's: a list of other settings, or of a run that
+        // ended early. Then by the list the program brings; too few of that
+        // too, and all are laid out.
+        for (const bool brought : {false, true}) {
+            known = 0;
+            for (size_t i = 0; i < ones.size(); i++) {
+                const PoolKey key = used_key(ones[i].address - range.first, ones[i].desc);
+                waits[i] = !(brought ? PoolUsed::first(key) : list.has(key));
+                known += waits[i] ? 0 : 1;
+            }
+            if (known * 2 >= ones.size()) break;
+            waits.assign(ones.size(), false);
+            known = 0;
+        }
+    }
+    const auto packing = std::chrono::steady_clock::now();
     const size_t heaps_n = one_heap ? 1 : 3;
-    auto [placed, offsets] = pack(ones, shares, common, heaps_n, [](size_t) { return true; });
-    const auto total = [&] {
-        uint64_t sum = 0;
-        for (const auto& there : placed) sum += heap_size(ones, there).first;
-        return sum;
-    };
-    const uint64_t shared_bytes = total();
-    if (const size_t moved = set_apart(ones, placed, offsets))
-        logf(Level::Info, TARGET,
-             "alias pool: {} bright-colour targets in memory no other member overlaps ({} KB more): no red or blue "
-             "edges on the water",
-             moved, (total() - shared_bytes) >> 10);
+    auto [placed, offsets] = pack(ones, common, heaps_n, [&](size_t i) { return !waits[i]; });
+    const auto packed = std::chrono::steady_clock::now();
     const D3D12_HEAP_FLAGS flags[3] = {
         one_heap ? D3D12_HEAP_FLAG_NONE : D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES,
         one_heap ? D3D12_HEAP_FLAG_NONE : D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES,
@@ -1094,6 +1183,12 @@ std::variant<Layout, Why> lay_out(const std::map<size_t, Member>& members, std::
             return std::format("the alias pool {:#x}+{:#x}, heap {}", range.first, range.second - range.first, n);
         });
         held += heap_bytes;
+        if (known != 0) {
+            Room room{uint32_t(heap_bytes / PAGE), uint32_t(heap->GetDesc().Alignment / PAGE), n, {}};
+            for (const auto& [from, to, i] : placed[n])
+                room.there.push_back({uint32_t(from / PAGE), uint32_t(next_multiple(to, PAGE) / PAGE), uint32_t(i)});
+            layout.rooms.push_back(std::move(room));
+        }
         layout.heaps.push_back(std::move(heap));
     }
     uint64_t own = 0;
@@ -1104,12 +1199,32 @@ std::variant<Layout, Why> lay_out(const std::map<size_t, Member>& members, std::
     LAST[2].store(held, std::memory_order_relaxed);
     size_t in_range = 0;
     for (auto it = members.lower_bound(range.first); it != members.end() && it->first < range.second; ++it) in_range++;
-    logf(Level::Debug, TARGET,
+    logf(Level::Info, TARGET,
          "alias pool: {:#x}+{:#x} laid out on the host: {} members of {} with pages under them, {} MB with memory of "
-         "its own each, {} MB in {} heap(s), members overlapping only where the title has them share a page",
-         range.first, range.second - range.first, ones.size(), in_range, own >> 20, held >> 20, layout.heaps.size());
+         "its own each, {} MB in {} heap(s) (places found in {} ms), members overlapping only by what the title has "
+         "them share",
+         range.first, range.second - range.first, ones.size(), in_range, own >> 20, held >> 20, layout.heaps.size(),
+         std::chrono::duration_cast<std::chrono::milliseconds>(packed - packing).count());
+    if (known != 0) {
+        uint64_t left = 0;
+        const std::vector<bool> apart = half_packed_targets(ones);
+        std::copy(std::begin(flags), std::end(flags), layout.flags.begin());
+        for (size_t i = 0; i < ones.size(); i++) {
+            if (!waits[i]) continue;
+            left += ones[i].size;
+            Waiting w{uint32_t(i),  uint32_t(next_multiple(ones[i].size, PAGE) / PAGE),
+                      uint32_t(ones[i].alignment / PAGE), ones[i].heap, ones[i].desc, {}};
+            w.allowed.reserve(ones.size());
+            for (size_t j = 0; j < ones.size(); j++) w.allowed.push_back(allowed_pages(ones, common, apart, i, j));
+            layout.waiting.emplace(ones[i].address, std::move(w));
+        }
+        logf(Level::Info, TARGET,
+             "alias pool: the {} members a run is known to use are laid out (VICIOUS_ALIAS_USED), {} others ({} MB with "
+             "memory of their own each) get a place when first asked for",
+             known, ones.size() - known, left >> 20);
+    }
     for (size_t i = 0; i < ones.size(); i++)
-        layout.places[ones[i].address] = Place{ones[i].heap, offsets[i], ones[i].desc};
+        if (!waits[i]) layout.places[ones[i].address] = Place{ones[i].heap, offsets[i], ones[i].desc};
     for (const One& o : ones) {
         size_t c = kind_of(o.desc);
         layout.classes[c][0] += 1;
@@ -1119,7 +1234,7 @@ std::variant<Layout, Why> lay_out(const std::map<size_t, Member>& members, std::
     // out of the layout, which is the same packing).
     std::optional<std::pair<Placed, std::vector<uint64_t>>> textures_pack;
     if (plan_only)
-        textures_pack = pack(ones, shares, common, heaps_n,
+        textures_pack = pack(ones, common, heaps_n,
                              [&](size_t i) { return ones[i].desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER; });
     uint64_t held_textures = 0;
     if (textures_pack) {
@@ -1176,6 +1291,45 @@ std::variant<Layout, Why> lay_out(const std::map<size_t, Member>& members, std::
     layout.held = held;
     layout.held_textures = held_textures;
     return layout;
+}
+
+// The place of a member of `layout` that waited for its first use (the
+// header): in a heap that is there, else in one more. None if the host refuses
+// that heap.
+std::optional<Place> place_late(Layout& layout, const Waiting& w) {
+    std::optional<Place> out;
+    for (size_t h = 0; h < layout.rooms.size() && !out; h++) {
+        Room& room = layout.rooms[h];
+        if (room.kind != w.kind || room.alignment < w.alignment) continue;
+        if (const auto at = pool_fit(room.there, w.pages, w.alignment, w.allowed, room.pages)) {
+            room.there.push_back({*at, *at + w.pages, w.item});
+            out = Place{h, uint64_t(*at) * PAGE, w.desc};
+        }
+    }
+    if (!out) {
+        ID3D12Device* device = resource::host_device();
+        if (!device) return std::nullopt;
+        const uint64_t alignment = uint64_t(w.alignment) * PAGE;
+        const uint64_t size = next_multiple(std::max(LATE_HEAP, uint64_t(w.pages) * PAGE), alignment);
+        HRESULT hr = S_OK;
+        Com<ID3D12Heap> heap = make_heap(device, size, alignment, layout.flags[w.kind], hr);
+        if (!heap) return std::nullopt;
+        vicious_gpu_hostmem_heap(12, heap.get());  // Pool::AliasPool
+        heap_noted(heap.get());
+        heap_rank(heap.get(), true);
+        resource::name_host(heap.get(), [&] {
+            return std::format("the alias pool {:#x}+{:#x}, late heap {}", layout.range.first,
+                               layout.range.second - layout.range.first, layout.heaps.size());
+        });
+        out = Place{layout.heaps.size(), 0, w.desc};
+        layout.rooms.push_back({uint32_t(size / PAGE), w.alignment, w.kind, {{0, w.pages, w.item}}});
+        layout.heaps.push_back(std::move(heap));
+        layout.held += size;
+        COUNT[LATE_HEAPS].fetch_add(1, std::memory_order_relaxed);
+        COUNT[LATE_BYTES].fetch_add(size, std::memory_order_relaxed);
+    }
+    COUNT[PLACED_LATE].fetch_add(1, std::memory_order_relaxed);
+    return out;
 }
 
 // The card has room again after it was over the system's figure: the layouts'
@@ -1280,6 +1434,19 @@ std::optional<std::pair<Com<ID3D12Heap>, uint64_t>> place(size_t address, const 
     auto layout = std::find_if(s.layouts.begin(), s.layouts.end(), here);
     if (layout == s.layouts.end()) return std::nullopt;
     auto p = layout->places.find(address);
+    if (const auto w = layout->waiting.find(address); p == layout->places.end() && w != layout->waiting.end()) {
+        if (!same(w->second.desc, desc)) {
+            COUNT[UNLIKE].fetch_add(1, std::memory_order_relaxed);
+            return std::nullopt;
+        }
+        const std::optional<Place> late = place_late(*layout, w->second);
+        if (!late) {
+            COUNT[NO_HEAP].fetch_add(1, std::memory_order_relaxed);
+            return std::nullopt;
+        }
+        p = layout->places.emplace(address, *late).first;
+        layout->waiting.erase(w);
+    }
     if (p == layout->places.end()) {
         COUNT[LATE].fetch_add(1, std::memory_order_relaxed);
         return std::nullopt;
@@ -1293,6 +1460,7 @@ std::optional<std::pair<Com<ID3D12Heap>, uint64_t>> place(size_t address, const 
             1, std::memory_order_relaxed);
         return std::nullopt;
     }
+    if (used_on()) used_note(address - range->first, desc);
     PLACING_AT = address;
     return std::make_pair(layout->heaps[p->second.heap], p->second.offset);
 }
@@ -1696,11 +1864,11 @@ void poolheap_reset_line() {
          "last of {} members ({} MB with memory of their own each, {} MB in its heaps); since the start: placed {} "
          "textures and {} buffers; memory of their own: {} made after the layout, {} of another description, {} "
          "refused a place; layouts put off (pages busy) {}, heaps refused {}; at frame resets heaps placed in an "
-         "old layout's {}, made new beside one {}",
+         "old layout's {}, made new beside one {}; placed at their first use {}, in {} heaps more ({} MB)",
          share_pool() ? 1 : 0, members, layouts, held >> 20, c[LAID_OUT], LAST[0].load(std::memory_order_relaxed),
          LAST[1].load(std::memory_order_relaxed) >> 20, LAST[2].load(std::memory_order_relaxed) >> 20,
          c[PLACED_TEXTURES], c[PLACED_BUFFERS], c[LATE], c[UNLIKE], c[REFUSED], c[BUSY], c[NO_HEAP], c[REUSED],
-         c[NOT_REUSED]);
+         c[NOT_REUSED], c[PLACED_LATE], c[LATE_HEAPS], c[LATE_BYTES] >> 20);
 }
 
 // The diagnostics report's line.
@@ -1718,10 +1886,11 @@ void poolheap_report() {
          "of {} members, {} MB with memory of its own each, {} MB in its heaps; host copies placed in a heap since the "
          "start: {} textures, {} buffers; made with memory of their own: {} not in the layout (made after it), {} of "
          "another description than laid out, {} whose placement the host refused (each expected 0); layouts put off "
-         "because the pages' table was busy {}, heaps refused {}",
+         "because the pages' table was busy {}, heaps refused {}; placed at their first use {}, in {} heaps more ({} MB)",
          share_pool() ? 1 : 0, members, c[LAID_OUT], LAST[0].load(std::memory_order_relaxed),
          LAST[1].load(std::memory_order_relaxed) >> 20, LAST[2].load(std::memory_order_relaxed) >> 20,
-         c[PLACED_TEXTURES], c[PLACED_BUFFERS], c[LATE], c[UNLIKE], c[REFUSED], c[BUSY], c[NO_HEAP]);
+         c[PLACED_TEXTURES], c[PLACED_BUFFERS], c[LATE], c[UNLIKE], c[REFUSED], c[BUSY], c[NO_HEAP],
+         c[PLACED_LATE], c[LATE_HEAPS], c[LATE_BYTES] >> 20);
 #endif
 }
 

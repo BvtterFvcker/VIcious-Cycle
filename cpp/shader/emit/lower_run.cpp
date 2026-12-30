@@ -4,8 +4,6 @@
 #include <bit>
 #include <string>
 
-#include "shader/emit/counted.h"
-#include "shader/emit/by_hash.h"
 #include "shader/emit/env.h"
 #include "shader/emit/lower.h"
 #include "shader/emit/notes.h"
@@ -316,8 +314,11 @@ V Lower::shape(const wave::Shape& shape, bool own) {
             }
         }
     }
-    if (op == Op::MinU && by_hash::current_lowering().helper_cursors) return helper_reads_own(xv, r);
-    return is_float ? as_int(r) : r;
+    const V bits_ = is_float ? as_int(r) : r;
+    // A least, a most, an and and an or hold for one lane alone, so a pixel wave's helper lane takes
+    // its own; a sum over the wave or before a lane does not.
+    if (!prefix && (minmax || op == Op::And || op == Op::Or)) return helper_reads_own(xv, bits_);
+    return bits_;
 }
 
 V Lower::active_f64_sum(Value lo_v, Value hi_v, Value mask, bool high) {
@@ -347,8 +348,9 @@ V Lower::active_f64_sum(Value lo_v, Value hi_v, Value mask, bool high) {
             need(cur_ir);
             throw Refused{"a wave reduction where not every lane runs"};
         }
-        const auto [lo0, lo1] = exchange_halves(cur, r_lo);
-        const auto [hi0, hi1] = exchange_halves(cur, r_hi);
+        const auto both = exchange_halves(cur, std::vector<V>{r_lo, r_hi});
+        const auto [lo0, lo1] = both[0];
+        const auto [hi0, hi1] = both[1];
         const size_t c2 = cur;
         const V d0 = s.op(c2, "makeDouble.f64", Attr::ReadNone, f64t, 101, {lo0, hi0});
         const V d1 = s.op(c2, "makeDouble.f64", Attr::ReadNone, f64t, 101, {lo1, hi1});
@@ -488,23 +490,14 @@ Lowered Lower::run() {
     const Program& p = x.p;
     halves_only = places_read_as_halves();
     direct_plan();
+    if (!every_lane.empty())
+        sign_off = sign_off_waits(p, every_lane, [&](Site at) -> const void* {
+            const auto d = descriptors.find({at, false});
+            return d == descriptors.end() ? nullptr : used_kind(*d->second);
+        });
     const auto order = ir::reverse_postorder(p.blocks);
     for (size_t n = 0; n < order.size(); ++n) rpo[order[n]] = n;
     for (size_t n = 0; n < order.size(); ++n) block_[order[n]] = n == 0 ? s.entry : s.m.new_block();
-    std::optional<counted::Counted> counted_;
-    for (size_t b : order) {
-        auto back = [&](size_t q) { return block_[q].has_value() && rpo[b] <= rpo[q]; };
-        bool header = false;
-        for (size_t q : p.blocks[b].preds) header |= back(q);
-        if (header) {
-            if (!counted_) counted_.emplace(p);
-            header = !counted_->passes(b, back).has_value();
-        }
-        if (header) {
-            const V phi = s.m.phi(*block_[b], s.t.i32);
-            counters[b] = {phi, {}};
-        }
-    }
     if (!left.empty()) {
         for (size_t k = 0; k < left.size(); ++k) {
             const auto& site = left[k];
@@ -516,7 +509,6 @@ Lowered Lower::run() {
         }
         ways = ir::ways(p);
     }
-    find_limit_ways();
     cur = s.entry;
     find_sections();
     inputs();
@@ -526,6 +518,7 @@ Lowered Lower::run() {
         const V mask = host_word(resource::RootType::Other, USER_QUAD_MASK, 0, 0);
         s.kill_by_quad_mask(s.entry, position, mask);
     }
+    if (by_hash::current_lowering().cleared_lds) clear_group_memory();
     if (s.mesh) {
         try {
             mesh_prologue(*s.mesh);
@@ -570,16 +563,6 @@ Lowered Lower::run() {
                 free_[phi.value] = v;
             }
         }
-        if (b < nest.size() && nest[b]) {
-            V in;
-            if (preds.size() == 1 && tail[preds[0]]) {
-                in = nest[preds[0]] ? *stopped_out[preds[0]] : s.m.i32(0);
-            } else {
-                in = s.m.phi(cur, s.t.i32);
-                stop_phis.emplace_back(in, b);
-            }
-            stopped_in[b] = stopped_out[b] = in;
-        }
         if (lds_meet && lds_meet->second[b].start) {
             const bool l = b < lds_left.start.size() && lds_left.start[b];
             lds_counts[l] += 1;
@@ -588,6 +571,11 @@ Lowered Lower::run() {
         size_t i = 0;
         mode16 = round16_[b];
         while (i < p.blocks[b].insts.size()) {
+            if (sign_off.reads.contains({b, i})) {
+                close_span();
+                lds_meeting(true);
+                notes().waits = true;
+            }
             inst(b, i);
             mode16 = round16_after(p.blocks[b].insts[i], mode16);
             std::optional<size_t> end;
@@ -613,10 +601,14 @@ Lowered Lower::run() {
             }
         }
         mask_ok = mask_data == MaskData::Console;
+        const bool off = b < sign_off.exit.size() && sign_off.exit[b];
         if (lds_meet && lds_meet->second[b].exit) {
-            const bool l = b < lds_left.exit.size() && lds_left.exit[b];
+            const bool l = b < lds_left.exit.size() && lds_left.exit[b] && !off;
             lds_counts[l] += 1;
-            if (!l) lds_meeting();
+            if (!l) lds_meeting(off);
+        } else if (off) {
+            lds_meeting(true);
+            notes().waits = true;
         }
         if (b < in_step.exit.size() && in_step.exit[b]) {
             lds_meeting();
@@ -629,6 +621,7 @@ Lowered Lower::run() {
     settle_left();
     if (!(pending_masks.empty() && made_phis.empty() && data_phis.empty() && free_phis.empty()))
         throw unsupported(0, "a join made after the joins were filled");
+    notes().thinned += uint32_t(s.m.settle_swaps(swaps, swap_places, 2 * swap_values));
     if (switches().lane_pairs)
         if (const Why w = s.pair_lanes(MEETING_MODE)) throw unsupported(0, w);
     Lowered out;
@@ -648,9 +641,13 @@ Lowered Lower::run() {
     out.slot_views.assign(slot_entries.begin(), slot_entries.end());
     slot_entries.clear();
     for (const auto& [place, at] : direct)
-        for (const auto& c : s.table_cbvs)
-            if (std::get<0>(c) == at.first) out.table_cbvs.emplace_back(at.first, place.first, place.second, at.second);
+        for (const auto& c : at.buffer ? s.table_srvs : s.table_cbvs) {
+            if (std::get<0>(c) != at.reg) continue;
+            if (at.buffer) out.table_srvs.emplace_back(at.reg, place.first, place.second);
+            else out.table_cbvs.emplace_back(at.reg, place.first, place.second, at.end);
+        }
     std::sort(out.table_cbvs.begin(), out.table_cbvs.end());
+    std::sort(out.table_srvs.begin(), out.table_srvs.end());
     out.samplers = std::move(samplers);
     return out;
 }

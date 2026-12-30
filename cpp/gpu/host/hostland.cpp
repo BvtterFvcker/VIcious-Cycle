@@ -71,7 +71,6 @@ bool late_signal(size_t fence, uint64_t value) {
         vicious_gpu_fence_asked(reinterpret_cast<const void*>(fence), value);
         LATE_STATS[14].fetch_add(1, std::memory_order_relaxed);
     }
-    LINE_MOVED.notify_one();
     RELAY_MOVED.notify_one();
     return true;
 }
@@ -369,11 +368,11 @@ void late_line(double frames) {
          "submissions sent ahead per frame: {:.1f} in {:.1f} settles, {:.1f} ms waiting for the card in them; settled "
          "for: a synchronous submission or present {:.1f}, a wait for a memory value {:.1f}, title memory changed "
          "under shader writes {:.1f}, title memory read {:.1f} (by a buffer copy {:.1f}, a fill of upload memory "
-         "{:.1f}, another copy {:.1f}), a step of ours {:.1f}, lists in the air {:.1f}, a blocking fence wait {:.1f}; "
+         "{:.1f}, another copy {:.1f}), lists in the air {:.1f}, a blocking fence wait {:.1f}; "
          "{:.1f} waits for memory values met by a flight's bottom-of-pipe write, {:.1f} fence signals set behind "
          "flights",
          s[0], s[1], s[12] / 1000.0, s[WHY_SYNC], s[WHY_VALUE], s[WHY_STALE], s[WHY_READ], s[15], s[16], s[17],
-         s[WHY_RUN], s[WHY_MOST], s[WHY_FENCE], s[13], s[14]);
+         s[WHY_MOST], s[WHY_FENCE], s[13], s[14]);
     {
         const uint64_t most = LAND_STATS[0].exchange(0, std::memory_order_relaxed);
         const double longest = double(LAND_STATS[1].exchange(0, std::memory_order_relaxed)) / 1000.0;
@@ -388,8 +387,8 @@ void late_line(double frames) {
         logf(Level::Debug, TARGET,
              "of the waiting for the card in settles, per frame, by what settled: a synchronous submission or present "
              "{:.1f} ms, a wait for a memory value {:.1f}, title memory changed under shader writes {:.1f}, title "
-             "memory read {:.1f}, a step of ours {:.1f}, lists in the air {:.1f}, a blocking fence wait {:.1f}",
-             w[WHY_SYNC], w[WHY_VALUE], w[WHY_STALE], w[WHY_READ], w[WHY_RUN], w[WHY_MOST], w[WHY_FENCE]);
+             "memory read {:.1f}, lists in the air {:.1f}, a blocking fence wait {:.1f}",
+             w[WHY_SYNC], w[WHY_VALUE], w[WHY_STALE], w[WHY_READ], w[WHY_MOST], w[WHY_FENCE]);
     }
 #ifdef VICIOUS_DIAGNOSTICS
     {

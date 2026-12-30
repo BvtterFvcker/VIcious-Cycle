@@ -14,5 +14,7 @@ uint64_t folder_bytes(const std::wstring& dir);
 // Waits until every save the title handed in is on disk (xgamesave.cpp), `ms`
 // at most; false when some are not. Before the process ends.
 bool saves_written(uint32_t ms);
+// How often the title has asked for what is in a save.
+uint64_t saves_read();
 
 }  // namespace vicious::hle

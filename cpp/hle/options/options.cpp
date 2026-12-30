@@ -12,6 +12,7 @@
 #include "bridge/gpuhost.h"
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
+#include "core/patient.h"
 #include "hle/guards/guards.h"
 #include "hle/input/input.h"
 #include "hle/options/options.h"
@@ -38,6 +39,10 @@ std::atomic<void (*)(double)> on_gi{nullptr};
 // by the GPU side (vicious_hle_options_gi_level).
 std::atomic<int32_t> gi_level{-1};
 constexpr std::string_view GI_KEY = "global_illumination_quality";
+// The object distance last given to the title (1: its own), for the one it
+// writes over at each load (vicious_hle_options_object_distance).
+std::atomic<float> object_distance{1.0f};
+constexpr std::string_view OBJECT_KEY = "lod_scale";
 // The title's recording threads this run (vicious_hle_options_recorders): the
 // contexts of its asynchronous compute have room for its own five only.
 std::atomic<size_t> recorders_now{5};
@@ -117,6 +122,18 @@ std::optional<std::pair<std::string, double>> env(const Setting& s) {
     };
     std::optional<double> value;
     switch (s.target.tag) {
+    case VICIOUS_GAME_SETTINGS_TARGET_OUTPUT_SIZE: {
+        // One of the title's sizes, or one in the screen's own shape.
+        value = text_value();
+        if (value) break;
+        uint32_t w = 0, h = 0;
+        const char* const end = t.data() + t.size();
+        const auto a = std::from_chars(t.data(), end, w);
+        if (a.ec != std::errc() || a.ptr == end || (*a.ptr != 'x' && *a.ptr != 'X')) break;
+        const auto b = std::from_chars(a.ptr + 1, end, h);
+        if (b.ec == std::errc() && b.ptr == end && gs::own_shape(w, h)) value = gs::size(w, h);
+        break;
+    }
     case VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE: {
         const auto v = parse_f64(t);
         if (v && *v >= 0.33 && *v <= 1.0) value = v;
@@ -228,17 +245,33 @@ std::optional<double> get(const uint8_t* block, const vicious_game_settings_targ
 // and uiResolution +0x63C, +0x640): none at 4K (the UI drawn at the
 // output's size); 4K for every other output, scaled onto it, so the UI keeps
 // the same size relative to the output at every resolution (the console's
-// own Series S settings: a 4K plane over a 1080p output).
+// own Series S settings: a 4K plane over a 1080p output). An output that is not
+// 16:9 has the plane in its own shape, no side smaller than that one's.
 // VICIOUS_UI_PLANE_4K=1: at 4K too, so frame generation gets the picture
 // without the UI in it.
+// VICIOUS_HUD_SIZE (75 to 125 percent, 100: as the title has it): the title
+// draws each part of the UI at a fixed size on the plane, so a smaller plane
+// shows it larger on the output, a larger one smaller; at every output then.
 std::pair<uint32_t, uint32_t> ui_plane_for(uint32_t w, uint32_t h) {
     static const bool at_4k = [] {
         const bool on = env_trimmed("VICIOUS_UI_PLANE_4K") == "1";
         if (on) out("ui layout      a UI plane at a 4K output too (VICIOUS_UI_PLANE_4K)");
         return on;
     }();
-    if (w == 3840 && h == 2160 && !at_4k) return {0, 0};
-    return {3840, 2160};
+    static const int percent = [] {
+        const auto v = env_trimmed("VICIOUS_HUD_SIZE");
+        const int n = v ? std::atoi(v->c_str()) : 100;
+        if (n < 75 || n > 125 || n == 100) return 100;
+        out("ui layout      the HUD and the menus at " + std::to_string(n) + "% of their size (VICIOUS_HUD_SIZE)");
+        return n;
+    }();
+    if (w == 3840 && h == 2160 && !at_4k && percent == 100) return {0, 0};
+    if (!gs::own_shape(w, h) && percent == 100) return {3840, 2160};
+    // The picture's own shape around that plane.
+    // (Bigger hide on wall: same bison painted, it look small.)
+    const double k = std::min(std::max({2160.0 / h, 3840.0 / w, 1.0}) * 100.0 / percent, 16384.0 / std::max(w, h));
+    const auto side = [&](uint32_t v) { return uint32_t(std::lround(v * k / 2)) * 2; };
+    return {side(w), side(h)};
 }
 
 // Puts the UI plane for a `w` x `h` output into a settings block.
@@ -270,13 +303,14 @@ void put(uint8_t* block, const vicious_game_settings_target& t, double v) {
 }
 
 // graphics = ultra: every one of the title's quality settings that has an
-// ultra level, and its ray-traced switches, held at its highest.
+// ultra level, those that end at high, and its ray-traced switches, held at
+// its highest.
 std::optional<double> ultra(const Setting& def) {
     if (!gfx_ultra.load(std::memory_order_relaxed) || def.page != VICIOUS_GAME_SETTINGS_PAGE_UNTESTED) return std::nullopt;
     if (def.choices.len == 0) return std::nullopt;
     const size_t top = def.choices.len - 1;
     const std::string_view t = choice_text(def, top);
-    if (t == "ultra" || (key_of(def).starts_with("rt_") && t == "on")) return choice_value(def, top);
+    if (t == "ultra" || t == "high" || (key_of(def).starts_with("rt_") && t == "on")) return choice_value(def, top);
     return std::nullopt;
 }
 
@@ -352,14 +386,23 @@ std::string path_text(const std::filesystem::path& p) { return utf8(p.native());
 std::optional<std::string> save(const std::filesystem::path& path, const std::string& text) {
     std::filesystem::path fresh = path;
     fresh.replace_extension(".ini.new");
-    const HANDLE h = CreateFileW(fresh.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return os_error_text(GetLastError());
+    // (A choice made in the running game is written between two frames: a tenth
+    // of a second at most each.)
+    constexpr uint32_t MOST_MS = 100;
+    uint32_t waited = 0;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (!core::patiently(MOST_MS, waited, [&] {
+            h = CreateFileW(fresh.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            return h != INVALID_HANDLE_VALUE;
+        }))
+        return os_error_text(GetLastError());
     DWORD wrote = 0;
     const BOOL ok = WriteFile(h, text.data(), DWORD(text.size()), &wrote, nullptr);
     const DWORD e = ok ? 0 : GetLastError();
     CloseHandle(h);
     if (!ok) return os_error_text(e);
-    if (!MoveFileExW(fresh.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return os_error_text(GetLastError());
+    if (!core::patiently(MOST_MS, waited, [&] { return MoveFileExW(fresh.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0; }))
+        return os_error_text(GetLastError());
     return std::nullopt;
 }
 
@@ -403,6 +446,8 @@ bool Opt::holds_no_memory() const {
     case VICIOUS_GAME_SETTINGS_TARGET_CHROMATIC_ABERRATION:
     case VICIOUS_GAME_SETTINGS_TARGET_COLOUR_LOOK:
     case VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW:
+    case VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW_DRIVING:
+    case VICIOUS_GAME_SETTINGS_TARGET_CAMERA_SHAKE:
     case VICIOUS_GAME_SETTINGS_TARGET_PAD_TRIGGERS:
     case VICIOUS_GAME_SETTINGS_TARGET_REFLEX: return true;
     case VICIOUS_GAME_SETTINGS_TARGET_SHARPENING: return sharpened_at_start.load(std::memory_order_relaxed);
@@ -455,6 +500,8 @@ std::string Opt::number(double v) const {
 std::optional<Pick> parse(const Setting& s, std::string_view value) {
     if (equal_ignoring_ascii_case(value, "default")) return Pick{};
     if (const auto c = by_text(s, value)) return Pick{c->first};
+    // "ultra" for a setting whose levels end at high.
+    if (equal_ignoring_ascii_case(value, "ultra") && s.choices.len > 0 && choice_text(s, s.choices.len - 1) == "high") return Pick{s.choices.len - 1};
     const auto n = parse_f64(value);
     if (!n) return std::nullopt;
     for (size_t i = 0; i < s.choices.len; ++i)
@@ -489,10 +536,10 @@ uint32_t whole(double v) {
 // default.
 void ours_gpu(int32_t target, std::optional<double> value) {
     switch (target) {
-    case VICIOUS_GAME_SETTINGS_TARGET_FULLSCREEN: vicious_gpu_hostdev_ask_fullscreen(value == 1.0 ? 1 : 0); break;
+    case VICIOUS_GAME_SETTINGS_TARGET_FULLSCREEN: vicious_gpu_hostdev_ask_fullscreen(int32_t(value.value_or(0.0))); break;
     case VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCK: vicious_gpu_mfg_unlock_set(value == 1.0 ? 1 : 0); break;
     case VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCKER:
-        vicious_gpu_mfg_unlocker_start(value ? (*value == 1.0 ? 1 : 0) : -1);
+        vicious_gpu_mfg_unlocker_start(value == 1.0 ? 1 : 0);
         break;
     // The memory saver: 1 off, 2 on, anything else its own choice.
     case VICIOUS_GAME_SETTINGS_TARGET_MEMORY_SAVER:
@@ -501,7 +548,7 @@ void ours_gpu(int32_t target, std::optional<double> value) {
     // Reflex: 0 off, 2 boost, anything else on.
     case VICIOUS_GAME_SETTINGS_TARGET_REFLEX: vicious_gpu_reflex_set(uint8_t(value == 0.0 ? 0 : value == 2.0 ? 2 : 1)); break;
     case VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATION: vicious_gpu_dlssfg_ask(whole(value.value_or(0.0))); break;
-    case VICIOUS_GAME_SETTINGS_TARGET_UPSCALER: vicious_gpu_dlss_ask_upscaler(value ? whole(*value) : UINT32_MAX); break;
+    case VICIOUS_GAME_SETTINGS_TARGET_UPSCALER: vicious_gpu_dlss_ask_upscaler(whole(value.value_or(0.0))); break;
     // No mode picked: DLSS Quality, two thirds of each side.
     case VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE: vicious_gpu_dlss_ask_scale(value.value_or(2.0 / 3.0)); break;
     case VICIOUS_GAME_SETTINGS_TARGET_SHARPENING: vicious_gpu_sharpen_ask(value.value_or(0.0)); break;
@@ -513,14 +560,6 @@ void ours_gpu(int32_t target, std::optional<double> value) {
     // The frame generator: DLSS's, the one there is, needs no asking.
     default: break;
     }
-}
-
-// The text one of the graphics side's status calls gives.
-std::string status_of(void (*call)(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx)) {
-    std::string s;
-    call([](void* c, const uint8_t* t, size_t n) { static_cast<std::string*>(c)->assign(reinterpret_cast<const char*>(t), n); },
-         &s);
-    return s;
 }
 
 void ours(int32_t target, std::optional<double> value) {
@@ -546,6 +585,9 @@ void ours(int32_t target, std::optional<double> value) {
     case VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DENSITY: guards::density_set(guards::Density::Vehicles, value ? *value : 1.0); break;
     // The field of view: a factor on the game camera's own (none: its own).
     case VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW: guards::field_of_view_set(value ? *value : 1.0); break;
+    // ... while driving (none, 0: the row above's).
+    case VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW_DRIVING: guards::field_of_view_driving_set(value.value_or(0.0)); break;
+    case VICIOUS_GAME_SETTINGS_TARGET_CAMERA_SHAKE: guards::camera_shake_set(value.value_or(1.0)); break;
     // HDR10: asked for at the start, when the title asks for its display mode.
     case VICIOUS_GAME_SETTINGS_TARGET_HDR: vicious_gpu_hdr_want(value == 1.0 ? 1 : 0); break;
     case VICIOUS_GAME_SETTINGS_TARGET_HDR_WINDOWS: vicious_gpu_hdr_windows(value == 1.0 ? 1 : 0); break;
@@ -557,53 +599,6 @@ void ours(int32_t target, std::optional<double> value) {
     case VICIOUS_GAME_SETTINGS_TARGET_FIELD:
     case VICIOUS_GAME_SETTINGS_TARGET_OUTPUT_SIZE: break;
     default: ours_gpu(target, value); break;
-    }
-}
-
-// How one of the options the graphics side holds stands, for the menu (empty
-// with nothing to say).
-std::string ours_gpu_status(int32_t target) {
-    switch (target) {
-    case VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCK: return status_of(vicious_gpu_mfg_unlock_status);
-    case VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCKER: return status_of(vicious_gpu_mfg_unlocker_status);
-    case VICIOUS_GAME_SETTINGS_TARGET_REFLEX: return status_of(vicious_gpu_reflex_status);
-    case VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATION:
-    case VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATOR: return status_of(vicious_gpu_dlssfg_status);
-    case VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE:
-    case VICIOUS_GAME_SETTINGS_TARGET_UPSCALER: return status_of(vicious_gpu_dlss_status);
-    case VICIOUS_GAME_SETTINGS_TARGET_SHARPENER:
-    case VICIOUS_GAME_SETTINGS_TARGET_SHARPENING: {
-        // By the upscaler that answers.
-        std::string s;
-        vicious_gpu_sharpen_status(
-            vicious_gpu_dlss_upscaler(),
-            [](void* c, const uint8_t* t, size_t n) {
-                static_cast<std::string*>(c)->assign(reinterpret_cast<const char*>(t), n);
-            },
-            &s);
-        return s;
-    }
-    case VICIOUS_GAME_SETTINGS_TARGET_TEXTURE_DETAIL: {
-        const char* text = vicious_gpu_cardmem_texture_drop_status();
-        return text ? std::string(text) : std::string();
-    }
-    default: return {};
-    }
-}
-
-std::string ours_status(int32_t target) {
-    switch (target) {
-    case VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCK:
-    case VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCKER:
-    case VICIOUS_GAME_SETTINGS_TARGET_REFLEX:
-    case VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATION:
-    case VICIOUS_GAME_SETTINGS_TARGET_UPSCALER:
-    case VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE:
-    case VICIOUS_GAME_SETTINGS_TARGET_SHARPENING:
-    case VICIOUS_GAME_SETTINGS_TARGET_SHARPENER:
-    case VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATOR:
-    case VICIOUS_GAME_SETTINGS_TARGET_TEXTURE_DETAIL: return ours_gpu_status(target);
-    default: return {};
     }
 }
 
@@ -632,11 +627,18 @@ void load(std::filesystem::path path) {
             "settings: " + shown + " not read (" + os_error_text(GetLastError()) + "), the defaults are used");
     }
     File file = File::parse(text);
+    // Potato Mode (VICIOUS_LIGHT=1): what the Lowest preset sets, for this run
+    // alone; the file keeps what the player picked.
+    const bool light = env_trimmed("VICIOUS_LIGHT").value_or("") == "1";
     std::vector<Opt> opts;
     for (const Setting& def : gs::all()) {
         Opt o;
         o.def = &def;
         o.env = env(def);
+        if (light && !o.env && preset_held(def)) {
+            const std::string_view value = preset_value(0, def);
+            if (const auto c = by_text(def, value)) o.env = std::pair{std::string(value), c->second};
+        }
         opts.push_back(std::move(o));
     }
     // Settings there are no longer: their lines ask for nothing and go when the
@@ -777,12 +779,36 @@ void keep_console_values(const State& s, const std::vector<std::pair<std::string
     if (const auto e = save(path, text)) out("settings       " + path_text(path) + " not written (" + *e + ")");
 }
 
+// The title's own block as it came, before a value of this build's is put in:
+// the levels of hair, fog scatter and ground shadow, and with VICIOUS_SETTINGS_BLOCK=1 all of
+// it, 16 numbers a line.
+void block_said(const uint8_t* block) {
+    const auto word = [&](size_t at) {
+        uint32_t v;
+        std::memcpy(&v, block + at, sizeof v);
+        return v;
+    };
+    out(std::format("settings       as the game sets them: hair {}, fog scatter {}, ground shadow {}", word(0x4B0), word(0x598), word(0x5C0)));
+    const auto all = env_trimmed("VICIOUS_SETTINGS_BLOCK");
+    if (!all || *all != "1") return;
+    for (size_t at = 0; at + 4 <= gs::kBlockSize; at += 64) {
+        std::string line = std::format("settings block {:03x}:", at);
+        for (size_t i = at; i < at + 64 && i + 4 <= gs::kBlockSize; i += 4) line += std::format(" {:x}", word(i));
+        out(line);
+    }
+}
+
 void applying(uint8_t* block) {
+    // The vibration strength of the title's own menu, 0 to 10.
+    uint32_t vibration;
+    std::memcpy(&vibration, block + 0x230, sizeof vibration);
+    input::title_vibration_is(vibration);
     auto g = lock_state();
     if (!the_state) return;
     State& s = *the_state;
     const bool first = !s.applied;
     s.applied = true;
+    if (first) block_said(block);
     std::string ours_in;
     std::vector<std::pair<std::string, std::string>> console_values;
     std::optional<double> gi_given;
@@ -805,6 +831,7 @@ void applying(uint8_t* block) {
         if (first) o.title = *was;
         put(block, o.def->target, *v);
         if (key_of(*o.def) == GI_KEY) gi_given = *v;
+        if (key_of(*o.def) == OBJECT_KEY) object_distance.store(float(*v), std::memory_order_relaxed);
         if (first)
             ours_in += (ours_in.empty() ? "" : ", ") + std::string(key_of(*o.def)) + " " + o.number(*v) + " (the title's " +
                        o.number(*was) + ")";
@@ -864,6 +891,7 @@ void asking(uintptr_t manager) {
         if (!v) continue;
         put(block, o.def->target, *v);
         if (key_of(*o.def) == GI_KEY) gi_given = *v;
+        if (key_of(*o.def) == OBJECT_KEY) object_distance.store(float(*v), std::memory_order_relaxed);
         given += (given.empty() ? "" : ", ") + std::string(key_of(*o.def)) + "=" + o.number(*v);
     }
     queued.store(false, std::memory_order_release);
@@ -929,6 +957,8 @@ extern "C" void vicious_hle_options_ui_plane(uint32_t width, uint32_t height, ui
 }
 
 extern "C" int32_t vicious_hle_options_gi_level(void) { return gi_level.load(std::memory_order_relaxed); }
+
+extern "C" float vicious_hle_options_object_distance(void) { return object_distance.load(std::memory_order_relaxed); }
 
 extern "C" void vicious_hle_options_on_gi(void (*f)(double level)) {
     void (*none)(double) = nullptr;

@@ -5,13 +5,11 @@
 // root views for the title's root views, static samplers for the immediate
 // samplers, and directly indexed heaps.
 //
-// VICIOUS_ROOT_STATIC=0: the root CBVs and SRVs marked DATA_VOLATILE as
-// before; by default they are DATA_STATIC_WHILE_SET_AT_EXECUTE (the root
-// signature 1.1 default for them), which lets the driver read their data
-// once at the set. Root UAVs and the one-view tables stay volatile.
+// The data of root CBVs and SRVs and of the view of the table lists is static
+// while set at execute, which lets the driver read it once at the set. Root
+// UAVs and the one-view tables of stores are volatile.
 //
-// A
-// pixel stage whose translation binds root UAVs while its console program
+// A pixel stage whose translation binds root UAVs while its console program
 // stores nothing (a UAV the translation added, as the fault notes of reads
 // by address) is said once per program: such a UAV turns early depth off.
 #include "gpu/pipeline/shared.h"
@@ -56,7 +54,7 @@ constexpr auto RELAXED = std::memory_order_relaxed;
 // the game), so a blob saved in one run can draw with the wrong samplers in
 // the next: broken textures, blocky shadows, dark skin.
 //
-// VICIOUS_SAMPLER_ORDER (on unless 0): right after the device is made, the
+// Right after the device is made, the
 // title's static samplers (SAMPLER_ORDER, every one its programs and the
 // replacements declare) are made in the table's order, one root signature
 // each, kept for the run; and a pipeline blob's name takes its samplers'
@@ -93,6 +91,7 @@ constexpr SamplerWords SAMPLER_ORDER[] = {
     {0x15, 0x3, 0x4, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000},
     {0x15, 0x4, 0x4, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000},
     {0x0, 0x4, 0x4, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000},
+    {0x15, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000},
 };
 
 // Whether the samplers were made in the table's order this run (all of them).
@@ -118,12 +117,18 @@ bool sampler_places(const Samplers& samplers, std::string& name) {
                                         uint32_t(s.comparison), uint32_t(s.border), s.min_lod, s.max_lod);
         const auto at = std::find(std::begin(SAMPLER_ORDER), std::end(SAMPLER_ORDER), w);
         if (at == std::end(SAMPLER_ORDER)) {
-            static std::atomic<bool> told{false};
-            if (!told.exchange(true))
+            static std::mutex lock;
+            static std::vector<SamplerWords> told;
+            static uint64_t turned_away = 0;
+            std::lock_guard g(lock);
+            const bool first = std::find(told.begin(), told.end(), w) == told.end();
+            if (first) told.push_back(w);
+            if (++turned_away; first || std::has_single_bit(turned_away))
                 logf(Level::Info, TARGET,
-                     "static samplers: a pipeline's sampler is not in the fixed order (filter {:#x}, address {} {} {}, "
-                     "anisotropy {}, comparison {}): made without a blob, none saved; more such are not told",
-                     w[0], w[1], w[2], w[3], w[5], w[6]);
+                     "static samplers: a pipeline's sampler is not in the fixed order (filter {:#x}, address {} {} {}, bias "
+                     "{:#x}, anisotropy {}, comparison {}, border {}, levels {:#x} to {:#x}): made without a blob, none "
+                     "saved ({} such pipelines so far)",
+                     w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], turned_away);
             return false;
         }
         name += std::format(" {}", at - std::begin(SAMPLER_ORDER));
@@ -322,13 +327,6 @@ std::unique_ptr<HostPipeline> refuse(const char* reason, std::span<const ShaderR
     return nullptr;
 }
 
-// VICIOUS_ROOT_STATIC: root CBVs and SRVs static while set at execute
-// (default), or volatile with the switch at 0.
-bool root_static() {
-    static const bool on = env("VICIOUS_ROOT_STATIC") != "0";
-    return on;
-}
-
 // Pixel programs found binding UAVs their console program does not have.
 std::atomic<uint64_t> PS_UAVS{0};
 
@@ -479,6 +477,7 @@ HRESULT mesh_pipeline(ID3D12Device* device, ID3D12RootSignature* root, D3D12_SHA
             Sub<DXGI_FORMAT> dsv;
             Sub<DXGI_SAMPLE_DESC> samples;
             Sub<D3D12_PRIMITIVE_TOPOLOGY_TYPE> topology;
+            Sub<D3D12_PIPELINE_STATE_FLAGS> flags;
         };
         Stream stream{
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root},
@@ -486,12 +485,14 @@ HRESULT mesh_pipeline(ID3D12Device* device, ID3D12RootSignature* root, D3D12_SHA
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps},
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(g.blend, g.targets)},
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask},
-            {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.host_rasterizer()},
+            {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer},
             {type, depth},
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets},
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format},
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, g.samples},
             {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE},
+            {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS,
+             g.offset_on_list ? D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS : D3D12_PIPELINE_STATE_FLAG_NONE},
         };
         return stream_pipeline(device, stream, name, "mesh", out);
     };
@@ -844,37 +845,7 @@ GraphicsState::GraphicsState() {
     topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED;
     targets = {};
     depth_format = DXGI_FORMAT_UNKNOWN;
-    depth_d16 = false;
     samples = {1, 0};
-}
-
-namespace {
-
-// Pipelines made with the 16-bit depth bias scaled; the first is said.
-std::atomic<uint64_t> g_d16_scaled{0};
-
-}  // namespace
-
-// DepthBias * 256, held to the int32 range.
-static int32_t host_depth_bias(const GraphicsState& g) {
-    if (!g.depth_d16) return g.rasterizer.DepthBias;
-    const int64_t scaled = int64_t(g.rasterizer.DepthBias) * 256;
-    return int32_t(std::clamp<int64_t>(scaled, INT32_MIN, INT32_MAX));
-}
-
-D3D12_RASTERIZER_DESC GraphicsState::host_rasterizer() const {
-    D3D12_RASTERIZER_DESC r = rasterizer;
-    r.DepthBias = host_depth_bias(*this);
-    if (r.DepthBias != rasterizer.DepthBias && g_d16_scaled.fetch_add(1, std::memory_order_relaxed) == 0)
-        logf(Level::Info, TARGET,
-             "depth bias: a pipeline drawing into the console's 16-bit depth has its depth bias scaled x256 "
-             "(first) title={} host={}",
-             int32_t(rasterizer.DepthBias), int32_t(r.DepthBias));
-    return r;
-}
-
-const char* GraphicsState::host_changes() const {
-    return host_depth_bias(*this) != rasterizer.DepthBias ? " d16 bias x256" : "";
 }
 
 bool GraphicsState::read(uint32_t kind, const uint8_t* at) {
@@ -939,7 +910,6 @@ bool GraphicsState::read(uint32_t kind, const uint8_t* at) {
         case 16: {
             uint32_t f;
             take(f, data);
-            depth_d16 = f >= 118 && f <= 120;
             depth_format = DXGI_FORMAT(resource::resource_pc_format(f));
             break;
         }
@@ -961,7 +931,7 @@ std::string GraphicsState::describe() const {
         list += debug_str(item);
     }
     list += ']';
-    const char* bounds = depth_bounds ? " depth-bounds" : "";
+    const char* bounds = depth_bounds ? " depth-bounds" : offset_on_list ? " depth-offset-on-list" : "";
     return std::format("{} {} {} {}{} {} {} {} {} {} {}", blend_debug(blend), sample_mask, rasterizer_debug(rasterizer),
                        depth_debug(depth), bounds, list, int32_t(strip_cut), int32_t(topology),
                        targets_debug(targets), int32_t(depth_format), samples_debug(samples));
@@ -969,11 +939,6 @@ std::string GraphicsState::describe() const {
 
 std::string GraphicsState::target_set() const {
     return std::format("{} {}", targets_debug(targets), int32_t(depth_format));
-}
-
-bool GraphicsState::screen_pass() const {
-    return inputs.empty() && (depth_format == DXGI_FORMAT_UNKNOWN || (!depth.DepthEnable && !depth.StencilEnable)) &&
-           targets.NumRenderTargets > 0 && topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 }
 
 D3D12_DEPTH_STENCIL_DESC1 GraphicsState::depth1() const {
@@ -1023,6 +988,10 @@ std::vector<D3D12_INPUT_ELEMENT_DESC> GraphicsState::input_descs() const {
 Plan Plan::of(const Translated& t) {
     const HostShader& host = t.host;
     Plan plan;
+    plan.words.assign(host.user_data.begin(), host.user_data.end());
+    plan.stores = t.stores;
+    plan.stores_by_address = t.stores_by_address;
+    plan.halves = !host.half_views.empty();
     for (const auto& u : host.user_data) {
         if (u.root == RootType::Other && u.other == emit::USER_VIEW_BIAS) {
             plan.biased[u.slot / 64] |= uint64_t(1) << (u.slot % 64);
@@ -1086,6 +1055,11 @@ Plan Plan::of(const Translated& t) {
         for (const auto& [reg, s, dword, end] : host.table_cbvs) {
             if (s != slot) continue;
             table.direct.push_back({dword / 8, reg, end});
+            plan.direct = true;
+        }
+        for (const auto& [reg, s, dword] : host.table_srvs) {
+            if (s != slot) continue;
+            table.direct_buffers.push_back({dword / 8, reg});
             plan.direct = true;
         }
         plan.tables.push_back(std::move(table));
@@ -1212,15 +1186,14 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
         stage.shader = *u.shader;
         const bool any_rtas = std::any_of(t.root_srvs.begin(), t.root_srvs.end(),
                                           [](uint8_t s) { return emit::sites::is_rtas_slot(s); });
-        stage.walks_listed = false;
-        if (!any_rtas) {
-            uint64_t hash = 0;
-            const auto& h = shader.hash;
-            const auto r = std::from_chars(h.data(), h.data() + h.size(), hash, 16);
-            stage.walks_listed = !h.empty() && r.ec == std::errc{} && r.ptr == h.data() + h.size() &&
-                                 vicious_translator_sites_listed(hash) != 0;
-        }
-        stage.heap_structures = shader_replace_heap_structures(shader.hash);
+        uint64_t hash = 0;
+        const auto& h = shader.hash;
+        const auto r = std::from_chars(h.data(), h.data() + h.size(), hash, 16);
+        const bool named = !h.empty() && r.ec == std::errc{} && r.ptr == h.data() + h.size();
+        stage.walks_listed = !any_rtas && named && vicious_translator_sites_listed(hash) != 0;
+        // (its own code's queries, or its replacement's)
+        stage.heap_structures =
+            (any_rtas && named && emit::sites::heap_views(hash)) || shader_replace_heap_structures(shader.hash);
         stage.quad = u.quad;
         stage.plan = Plan::of(*translated);
         if (u.visibility == D3D12_SHADER_VISIBILITY_PIXEL) check_ps_uavs(shader, *translated);
@@ -1262,7 +1235,13 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
                     range->NumDescriptors = 1;
                     range->BaseShaderRegister = slot;
                     range->RegisterSpace = emit::ROOT_CBV_SPACE;
-                    range->Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
+                    // The lists' view is made before it is set and kept until the list has
+                    // run, their words written before the send: static, with the view's
+                    // end still kept to.
+                    range->Flags = !uav
+                                       ? D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_STATIC_KEEPING_BUFFER_BOUNDS_CHECKS |
+                                             D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
+                                       : D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
                     range->OffsetInDescriptorsFromTableStart = 0;
                     out->push_back({slot, uint32_t(params.size())});
                     D3D12_ROOT_PARAMETER1 p{};
@@ -1279,32 +1258,34 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
                 p.ParameterType = kind;
                 p.Descriptor.ShaderRegister = slot;
                 p.Descriptor.RegisterSpace = emit::ROOT_CBV_SPACE;
-                // (VICIOUS_ROOT_STATIC) Root CBVs and SRVs static while set; root UAVs volatile.
-                p.Descriptor.Flags = !uav && root_static() ? D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
-                                                           : D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
+                // Root CBVs and SRVs static while set; root UAVs volatile.
+                p.Descriptor.Flags = uav ? D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
+                                         : D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
                 p.ShaderVisibility = u.visibility;
                 params.push_back(p);
             }
         }
-        // The root CBVs its tables' constants are read from, and their rows.
-        for (const auto& c : t.table_cbvs) {
-            stage.table_cbvs.push_back({std::get<0>(c), uint32_t(params.size())});
+        // The root descriptors its tables' constants and buffers are read from, and their words.
+        const auto straight = [&](uint8_t reg, D3D12_ROOT_PARAMETER_TYPE kind,
+                                  std::vector<std::pair<uint8_t, uint32_t>>& out) {
+            out.push_back({reg, uint32_t(params.size())});
             D3D12_ROOT_PARAMETER1 p{};
-            p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-            p.Descriptor.ShaderRegister = std::get<0>(c);
+            p.ParameterType = kind;
+            p.Descriptor.ShaderRegister = reg;
             p.Descriptor.RegisterSpace = emit::TABLE_CBV_SPACE;
-            p.Descriptor.Flags = root_static() ? D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
-                                               : D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
+            p.Descriptor.Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
             p.ShaderVisibility = u.visibility;
             params.push_back(p);
-        }
-        if (!t.table_cbvs.empty()) {
-            stage.table_rows = uint32_t(params.size());
+        };
+        for (const auto& c : t.table_cbvs) straight(std::get<0>(c), D3D12_ROOT_PARAMETER_TYPE_CBV, stage.table_cbvs);
+        for (const auto& c : t.table_srvs) straight(std::get<0>(c), D3D12_ROOT_PARAMETER_TYPE_SRV, stage.table_srvs);
+        if (!t.table_cbvs.empty() || !t.table_srvs.empty()) {
+            stage.table_words = uint32_t(params.size());
             D3D12_ROOT_PARAMETER1 p{};
             p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
             p.Constants.ShaderRegister = emit::TABLE_CBV_ROWS;
             p.Constants.RegisterSpace = emit::TABLE_CBV_SPACE;
-            p.Constants.Num32BitValues = 1;
+            p.Constants.Num32BitValues = 1 + UINT(t.table_srvs.size());
             p.ShaderVisibility = u.visibility;
             params.push_back(p);
         }
@@ -1338,6 +1319,8 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
     std::vector<uint8_t> root_blob;
     if (const HRESULT hr = root_signature(device, params, samplers, compute != nullptr, root, root_blob);
         FAILED(hr) || !root) {
+        // (Whoever makes the pipeline asks again: ask_again.)
+        if (no_memory(hr)) throw std::bad_alloc();
         logf(Level::Warn, TARGET, "host root signature: refused error={} shaders={}", core::error_text(hr), shaders_dbg);
         return nullptr;
     }
@@ -1418,7 +1401,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
     // The variant's sample mask: all enabled, the quad mask in its place.
     const uint32_t sample_mask = quad ? UINT32_MAX : g->sample_mask;
     const std::string state =
-        (quad ? std::format("{} quad mask", g->describe()) : g->describe()) + g->host_changes();
+        quad ? std::format("{} quad mask", g->describe()) : g->describe();
     if (mesh) {
         // "triangles": the stream names its topology (mesh_pipeline).
         const std::span<const uint8_t> codes[] = {code_bytes(code(0)), code_bytes(code(1))};
@@ -1509,7 +1492,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
     if (rect_gs) desc.GS = {rect_gs->data(), rect_gs->size()};
     desc.BlendState = host_blend(g->blend, g->targets);
     desc.SampleMask = sample_mask;
-    desc.RasterizerState = g->host_rasterizer();
+    desc.RasterizerState = g->rasterizer;
     desc.DepthStencilState = g->depth;
     desc.InputLayout = {elements.data(), UINT(elements.size())};
     desc.IBStripCutValue = g->strip_cut;
@@ -1522,6 +1505,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
     std::copy(std::begin(g->targets.RTFormats), std::end(g->targets.RTFormats), std::begin(desc.RTVFormats));
     desc.DSVFormat = g->depth_format;
     desc.SampleDesc = g->samples;
+    if (g->offset_on_list) desc.Flags |= D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS;
     // A pipeline with the geometry stage has a name of its own on
     // disk; the others keep theirs.
     auto name_of = [&](const std::vector<uint8_t>* gs) {
@@ -1640,6 +1624,7 @@ extern "C" void vicious_gpu_pipeline_sampler_order(void* device_ptr) {
         return;
     }
     static std::vector<resource::Com<ID3D12RootSignature>> kept;
+    std::vector<D3D12_STATIC_SAMPLER_DESC> made;
     for (const SamplerWords& w : SAMPLER_ORDER) {
         D3D12_STATIC_SAMPLER_DESC d{};
         d.Filter = D3D12_FILTER(w[0]);
@@ -1669,10 +1654,13 @@ extern "C" void vicious_gpu_pipeline_sampler_order(void* device_ptr) {
             return;
         }
         kept.push_back(std::move(root));
+        d.ShaderRegister = UINT(made.size());
+        made.push_back(d);
     }
     g_sampler_order.store(true, RELAXED);
     logf(Level::Info, TARGET,
          "static samplers: {} made first, in a fixed order (NVIDIA); pipeline blobs are named "
          "by their places",
          kept.size());
+    sampler_check(device, std::move(made));
 }

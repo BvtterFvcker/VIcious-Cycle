@@ -10,7 +10,6 @@ I include nothing to run with it. You bring your own legally obtained files.
 
 A laptop with a Ryzen 9 8940HX, an RTX 5060 with 8 GB, and 24 GB of RAM, on the High preset at 1280x720 with DLSS Quality:
 
-- Stability: my last 20 play sessions, one of them two hours long, ended because I closed them. Not one crashed.
 - Locked 30: with the limit at 30 and no frame generation it holds 30, with an average of 29.4 even on my test run across the map at 180 km/h.
 - No limit: 35 fps on average on that same run, still without frame generation. With frame generation 2x it shows 65.
 - Memory: on that run the game uses about 9 GB of RAM, 10 at most, and stays under 6.5 GB of the card's 8.
@@ -21,7 +20,7 @@ You need Windows 10 or 11, 64-bit.
 
 ### The full release
 
-1. Download `VIcious-Cycle-v2.0.zip` from the [releases page](https://github.com/BvtterFvcker/VIcious-Cycle/releases/latest).
+1. Download `VIcious-Cycle-v3.0.zip` from the [releases page](https://github.com/BvtterFvcker/VIcious-Cycle/releases/latest).
 2. Unpack it anywhere.
 3. Double-click `VIcious Cycle.cmd`.
 
@@ -40,17 +39,50 @@ The launcher asks once for the folder with your own files, then gets everything 
 
 Everything is set in the launcher, and the "?" beside a setting says what it does.
 
-- **High** is the recommended preset: the one I tuned best and the one to use. You get the console's own picture quality with full ray tracing, even frames at a locked 30, and room above that if you take the limit off.
+- **High** is the recommended preset: the one I tuned best and the one to use. You get the console's own picture quality and ray tracing, even frames at a locked 30, and room above that if you take the limit off.
 - **Lowest, Low and Medium** are for weaker PCs.
 - **Higher, Ultra and Custom** are experimental and need much stronger PCs.
 
 A faster processor helps the most, then the graphics card.
 
-An option that reads "Needs your file" uses a file you bring yourself: `build\release\dlss5\nvngx_dlssnr.dll` or `build\release\mfg\MFGUnlocker.dll`.
+An option that reads "Needs your file" uses a file you bring yourself: `build\release\dlss5\nvngx_dlssnr.dll`. One that reads "Not there" has "Get the file" in its list: the launcher gets it from its maker's own page.
+
+## Driving on keyboard and mouse
+
+These work from the start, there is nothing to set up:
+
+- W is the gas. Hold it for full gas, and turn the mouse wheel down while you hold it to give less, 2% a notch. Turn it up for more. The next press is full gas again. Good for slow driving and for moments that need a soft press.
+- S is the brake, and reverse once you stand. The mouse wheel works on it the same way.
+- In planes and helicopters the wheel works on the keys that set your throttle.
+
+A purple bar over the minimap shows how much gas you are giving, and a white one how much brake. It comes up when you give less than full and fades away by itself.
+
+On the launcher's Controls page you can change the keys and how much one notch is, and turn the bar off. All of it works in first person too.
+
+On foot, R reloads, Q is melee and G takes cover.
+
+## Free camera
+
+F4 lets the camera fly on its own, and F4 or B brings you back.
+
+| | Keyboard and mouse | Controller |
+|---|---|---|
+| Fly | W A S D | Left stick |
+| Look | Mouse | Right stick |
+| Up and down | Space and Q | Triggers |
+| How fast it flies | Mouse wheel | D-pad left and right |
+| Full speed, slow | Hold Shift, hold C | Hold RB, hold LB |
+| Slow the world down | Hold the right mouse button and turn the wheel | Click the right stick: 50, 25, 10%, regular |
+| Freeze the world, let it go on | Click the wheel | Click the left stick |
+| Zoom | + and - | D-pad up and down |
+
+Past 50 m the world loads around the camera. Your character waits unseen where you left them, and comes back when you do.
+
+The camera keeps the speed you set. The purple bar shows it, and a white one shows how fast the world runs. Both fade away after a second, so they stay out of your pictures. The world never runs faster than regular speed, and it goes back to that when you leave the camera.
 
 ## Achievements
 
-They pop up in the corner of the picture as you earn them, each with its own icon. The launcher lists them all, with how to get them and a bar for the ones under way. Story ones stay hidden until you have them. 45 are my own, and Achievement guide.txt in the folder says how to get each of them.
+They pop up in the corner of the picture as you earn them, each with its own icon. The launcher, and F3 in the game, list them all, with how to get them and a bar for the ones under way. Story ones stay hidden until you have them. 45 are my own, and Achievement guide.txt in the folder says how to get each of them.
 
 ## Add-ons you own
 

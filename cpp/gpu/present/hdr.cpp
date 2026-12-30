@@ -49,8 +49,10 @@ constexpr const char* TARGET = "vicious_gpu::hdr";
 
 // Our SDR pictures' white on an HDR10 screen (nits; the shader in
 // cpp\gpu\resource\planes.cpp is given the same number): the hdr_menu
-// setting's, 203 unless set.
+// setting's, else the white Windows gives ordinary windows on that screen (its
+// SDR brightness slider), 203 where it does not say.
 std::atomic<double> paper_white{203.0};
+std::atomic<bool> white_asked{false};
 // The hdr_peak and hdr_black settings (0: the screen's own).
 std::atomic<double> peak_asked{0.0}, black_asked{0.0};
 
@@ -129,6 +131,19 @@ State state_of(const Screen& s) {
     colour.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof colour, s.adapter, s.id};
     if (DisplayConfigGetDeviceInfo(&colour.header) != ERROR_SUCCESS) return {};
     return {(colour.value & 1) != 0, (colour.value & 2) != 0, false};
+}
+
+// The white of ordinary windows on the first screen in HDR mode, in nits.
+std::optional<double> windows_white() {
+    for (const Screen& s : screens()) {
+        if (!state_of(s).on) continue;
+        DISPLAYCONFIG_SDR_WHITE_LEVEL level{};
+        level.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, sizeof level, s.adapter, s.id};
+        // (In thousandths of 80 nits.)
+        if (DisplayConfigGetDeviceInfo(&level.header) == ERROR_SUCCESS && level.SDRWhiteLevel != 0)
+            return std::clamp(level.SDRWhiteLevel * 0.08, 80.0, 480.0);
+    }
+    return std::nullopt;
 }
 
 bool switch_hdr(const Screen& s, const State& now, bool on) {
@@ -321,6 +336,12 @@ void hdr_swap_chain(IDXGISwapChain3* swap_chain, DXGI_FORMAT format) {
         logf(Level::Warn, TARGET, "HDR: the swap chain refused HDR10; presented as SDR");
         return;
     }
+    if (!white_asked.load(std::memory_order_relaxed)) {
+        // (Once: the letters' colours are worked out with it.)
+        static const double white = windows_white().value_or(203.0);
+        paper_white.store(white, std::memory_order_relaxed);
+        vicious_gpu_planes_white(white);
+    }
     active.store(true, std::memory_order_relaxed);
     vicious_gpu_planes_hdr10(1);
     const std::optional<std::array<float, 3>>& d = display();
@@ -362,6 +383,7 @@ void vicious_gpu_hdr_levels(int32_t which, double nits) {
     if (which == 0) peak_asked.store(nits, std::memory_order_relaxed);
     if (which == 1) black_asked.store(nits, std::memory_order_relaxed);
     if (which == 2) {
+        white_asked.store(nits > 0.0, std::memory_order_relaxed);
         const double white = nits > 0.0 ? nits : 203.0;
         paper_white.store(white, std::memory_order_relaxed);
         vicious_gpu_planes_white(white);

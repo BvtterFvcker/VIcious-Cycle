@@ -24,50 +24,9 @@ uint32_t i32_order(uint8_t p) {
 
 }  // namespace
 
-// TemporalResolve2_Opaque holds the reflections a group smooths in a shared block of 8 x 8
-// traced texels: the 4 x 4 the group covers at half-size tracing, and two on each side. Where
-// the reflections are traced at the full size the group covers 8 x 8 itself, so the block began
-// two texels before it and ended two texels into its second half: the pixels behind read past
-// the block, a texel's color part from one place and part from another (blue and yellow dots).
-// There the block begins at the group's own first texel, and a pixel's neighbors, two on each
-// side, stay inside it. At half size every place is inside already and nothing changes.
-//
-// The places are made by these adds: -2 on the group's first texel (v8 and v9, in place), the
-// column (v_add_lshl_u32), the rows before the pixel's (-2 or -1 on v11) and the rows after it
-// (1 or 2 on the place v39, whose low three bits are the row).
-std::optional<V> Lower::resolve_place(const ir::Inst& in, std::string_view name) {
-    if (!trace_ratio || by_hash::current_hash() != RESOLVE_OPAQUE) return std::nullopt;
-    const size_t c = cur;
-    const auto& f = in.fields;
-    const auto inside = [&](V x) {
-        const V zero = s.m.i32(0), last = s.m.i32(7);
-        x = s.m.select(c, s.m.cmp(c, pred::SLT, x, zero), zero, x);
-        return s.m.select(c, s.m.cmp(c, pred::SGT, x, last), last, x);
-    };
-    if (name == "v_add_lshl_u32") {
-        const V column = inside(s.m.bin(c, Bin::Add, src(in, 0), src(in, 1)));
-        return s.m.bin(c, Bin::Shl, column, s.m.i32(3));
-    }
-    if (name != "v_add_nc_u32" || f.list_len < 2 || !is_const(f.list[0]) || !is_vector(f.list[1])) return std::nullopt;
-    const uint8_t by = f.list[0].a, of = f.list[1].a;  // 129, 130: 1, 2; 193, 194: -1, -2
-    const V place = src(in, 1);
-    if (by == 194 && (of == 8 || of == 9) && f.dst.a == of) {
-        const V full = s.m.cmp(c, pred::OEQ, *trace_ratio, s.m.f32(0x3F800000u));
-        return s.m.select(c, full, place, s.m.bin(c, Bin::Add, place, src(in, 0)));
-    }
-    if ((by == 193 || by == 194) && of == 11) return inside(s.m.bin(c, Bin::Add, place, src(in, 0)));
-    if ((by == 129 || by == 130) && of == 39) {
-        const V column = s.m.bin(c, Bin::And, place, s.m.i32(~7u));
-        const V row = inside(s.m.bin(c, Bin::Add, s.m.bin(c, Bin::And, place, s.m.i32(7)), src(in, 0)));
-        return s.m.bin(c, Bin::Or, column, row);
-    }
-    return std::nullopt;
-}
-
 V Lower::integer(const ir::Inst& in, std::string_view name) {
     const size_t c = cur;
     auto ss = [&](size_t k) { return src(in, k); };
-    if (const auto place = resolve_place(in, name)) return *place;
     auto k = [&](uint32_t n) { return s.m.i32(n); };
     auto m31 = [&](V xv) {
         const V k31 = s.m.i32(31);
@@ -309,38 +268,7 @@ V Lower::integer(const ir::Inst& in, std::string_view name) {
             }
             return r;
         }
-        const V a = ss(0);
-        const V b = ss(1);
-        V r = k(0);
-        for (uint32_t i = 0; i < 4; ++i) {
-            const uint32_t pk = sel >> (8 * i) & 0xFF;
-            V byte;
-            if (pk <= 7) {
-                const V from = pk < 4 ? b : a;
-                const uint32_t n = pk < 4 ? pk : pk - 4;
-                const V sh = k(8 * n);
-                const V t = s.m.bin(c, Bin::LShr, from, sh);
-                const V ff = k(0xFF);
-                byte = s.m.bin(c, Bin::And, t, ff);
-            } else if (pk <= 11) {
-                const V from = pk < 10 ? b : a;
-                const uint32_t bit = pk % 2 == 0 ? 15 : 31;
-                const V amount = k(31 - bit);
-                V t = s.m.bin(c, Bin::Shl, from, amount);
-                const V k31 = k(31);
-                t = s.m.bin(c, Bin::AShr, t, k31);
-                const V ff = k(0xFF);
-                byte = s.m.bin(c, Bin::And, t, ff);
-            } else if (pk == 12) {
-                continue;
-            } else {
-                byte = k(0xFF);
-            }
-            const V at = k(8 * i);
-            byte = s.m.bin(c, Bin::Shl, byte, at);
-            r = s.m.bin(c, Bin::Or, r, byte);
-        }
-        return r;
+        return s.m.bytes(c, ss(0), ss(1), sel);
     }
     if (name == "v_bfm_b32") {
         V a = ss(0);
@@ -585,19 +513,6 @@ void Lower::compare(const ir::Inst& in, std::string_view rest) {
             throw Refused{wide ? "a 64-bit compare" : "an integer compare"};
         }
         r = s.m.cmp(c, p, a, b);
-        // TemporalResolve1_Alpha smooths the reflections on glass. Its shared block is 8 x 8
-        // traced texels: the 4 x 4 a group covers at half-size tracing, and two on each side.
-        // A group covers 8 x 8 where the reflections are traced at the full size, so its last
-        // columns read past the filled part (blue and yellow dashes, one column in eight) and
-        // its last rows the next column's texels. The program has a form that takes one texel
-        // of every 2 x 2, for groups with few traced texels; it fits the block, so full-size
-        // tracing always takes it: this compare chooses it.
-        if (trace_ratio && op == "gt" && ty == "u32" && by_hash::current_hash() != RESOLVE_OPAQUE) {
-            const V one = s.m.f32(0x3F800000u);
-            const V full = s.m.cmp(c, pred::OEQ, *trace_ratio, one);
-            r = s.m.bin(c, Bin::Or, r, full);
-            trace_ratio.reset();
-        }
     } else {
         throw Refused{in.name.data()};
     }

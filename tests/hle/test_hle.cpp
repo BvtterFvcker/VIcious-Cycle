@@ -61,6 +61,7 @@
 #include "bridge/gpustall.h"
 #include "bridge/gpuviews.h"
 #include "bridge/hle.h"
+#include "hle/options/achievements_page.h"
 #include "hle/audio/reverb.h"
 #include "hle/dstorage.h"
 #include "hle/placement.h"
@@ -70,6 +71,7 @@
 #include "hle/xasync.h"
 #include "hle/zlib.h"
 #include "hle/input/input.h"
+#include "hle/input/padtrackmix.h"
 #include "hle/options/options.h"
 
 namespace vicious::hle {
@@ -80,10 +82,12 @@ std::variant<std::wstring, int32_t> media_checked_url(const wchar_t* url);
 namespace vicious::hle {
 std::pair<uintptr_t, uintptr_t> xmem_address_range(uint64_t flags);
 void* xmem_keep_room();
+void xmem_test_refuses(bool (*refuses)(uintptr_t at, size_t len));
 namespace save_test {
 std::string file_name_of(std::string_view name);
 std::optional<std::string> decoded(const std::string& file);
 std::string dir_of(std::string_view name);
+bool settings_carried_of(const std::filesystem::path& story, const std::filesystem::path& cave);
 bool valid(std::string_view name);
 std::vector<uint8_t> manifest_of(const std::string& name, const std::string& display, const std::vector<std::string>& blobs);
 std::optional<std::vector<std::string>> parsed(const std::vector<uint8_t>& bytes);
@@ -160,6 +164,8 @@ void vicious_gpu_hostdev_ask_fullscreen(int32_t) {}
 void vicious_gpu_queue_on_present(void (*)(void*), void*) {}
 int32_t vicious_gpu_pipeline_warm_over(void) { return 1; }
 int32_t vicious_gpu_hdr_display(float*) { return 0; }
+void vicious_gpu_shot_ask(void) {}
+void vicious_gpu_throttle(int32_t, float) {}
 void vicious_gpu_hdr_want(int32_t) {}
 void vicious_gpu_hdr_windows(int32_t) {}
 void vicious_gpu_planes_look(int32_t) {}
@@ -268,6 +274,7 @@ int32_t vicious_gpu_pick_on(void) { return 0; }
 void vicious_gpu_audiocsv_add(size_t, uint64_t) {}
 void vicious_gpu_audiocsv_min(size_t, uint64_t) {}
 void vicious_gpu_audiocsv_max(size_t, uint64_t) {}
+int32_t vicious_gpu_dlss_wanted(void) { return 0; }
 int32_t vicious_gpu_dlss_unused(void) { return 0; }
 }
 
@@ -496,6 +503,41 @@ void run_xmem(const char* path) {
                       std::to_string(twice) + " in use given again");
             free_pages(1, &kept);
         }
+        // (4.10. Five stones in one row, first one taken. The row is laid again, one stone slips: always, then only once.)
+        {
+            static uintptr_t slips = 0;
+            static int times = 0;
+            const uintptr_t row = reinterpret_cast<uintptr_t>(vicious_hle_xmem_virtual_alloc(nullptr, 5 * k64K, 0x20402000, 0, 0x04));
+            uintptr_t five[5] = {};
+            size_t n = 5;
+            check(row != 0 && allocate(0, &n, five) && n == 5, "pages laid again: five pages");
+            const auto there = [](uintptr_t at) {
+                MEMORY_BASIC_INFORMATION m{};
+                return VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m) != 0 && m.State == MEM_COMMIT;
+            };
+            for (const int often : {1 << 20, 1}) {
+                check(reinterpret_cast<uintptr_t>(map(reinterpret_cast<void*>(row), 5, five)) == row, "pages laid again: mapped");
+                for (uintptr_t k = 0; k < 5; ++k) *reinterpret_cast<volatile uint32_t*>(row + k * k64K) = 0xA0 + uint32_t(k);
+                slips = row + 2 * k64K;
+                times = often;
+                vicious::hle::xmem_test_refuses([](uintptr_t at, size_t len) {
+                    // (The whole row never goes in one piece, so each stone is laid by itself.)
+                    if (len > k64K) return true;
+                    if (at != slips || times == 0) return false;
+                    --times;
+                    return true;
+                });
+                map(reinterpret_cast<void*>(row), 1, nullptr);
+                vicious::hle::xmem_test_refuses(nullptr);
+                std::string seen;
+                for (uintptr_t k = 0; k < 5; ++k)
+                    seen += !there(row + k * k64K) ? '-' : *reinterpret_cast<volatile uint32_t*>(row + k * k64K) == 0xA0 + uint32_t(k) ? '+' : '?';
+                const std::string wanted = often == 1 ? "-++++" : "-+-++";
+                check(seen == wanted, "pages laid again: want " + wanted + " got " + seen);
+                map(reinterpret_cast<void*>(row), 5, nullptr);
+            }
+            free_pages(5, five);
+        }
         const BOOL bad = allocate(0, nullptr, pages);
         size_t zero = 0;
         const BOOL none = allocate(0, &zero, pages);
@@ -599,6 +641,28 @@ void run_saves(const char* path) {
             check(xs(st::round(dir, commits)) == w[2], line);
         }
     }
+    // Cave of its own (VICIOUS_SANDBOX): story's settings come along once, story's saves never, story stays whole.
+    {
+        namespace fs = std::filesystem;
+        const auto story = root / L"story" / L"u" / L"c", cave = root / L"sandbox" / L"u" / L"c";
+        fs::create_directories(story, ec);
+        fs::create_directories(cave, ec);
+        const std::string kOwn = "SettingsProfileSettings";
+        const auto den = [&](const fs::path& r, const std::string& n) { return r / fs::path(st::dir_of(n)).filename(); };
+        check(!st::settings_carried_of(story, cave) && fs::is_empty(cave, ec), "sandbox: nothing to take along yet");
+        for (const std::string& n : {kOwn, std::string("SARC0000")}) {
+            fs::create_directories(den(story, n), ec);
+            st::round(den(story, n), {{1, n, n, {{"a", {1}}}}});
+        }
+        check(st::settings_carried_of(story, cave), "sandbox: the settings come along");
+        std::string got = st::round(den(cave, kOwn), {});
+        check(got == "v1 " + kOwn + " " + kOwn + " 1 a=01" && !fs::exists(den(cave, "SARC0000"), ec), "sandbox: the settings alone, whole: " + got);
+        check(!fs::exists(cave.parent_path() / L"settings.part", ec), "sandbox: nothing half done is left");
+        st::round(den(cave, kOwn), {{2, kOwn, kOwn, {{"a", {2}}}}});
+        check(!st::settings_carried_of(story, cave), "sandbox: once only");
+        got = st::round(den(cave, kOwn), {}) + ", " + st::round(den(story, kOwn), {}) + ", " + st::round(den(story, "SARC0000"), {});
+        check(got == "v2 " + kOwn + " " + kOwn + " 1 a=02, v1 " + kOwn + " " + kOwn + " 1 a=01, v1 SARC0000 SARC0000 1 a=01", "sandbox: each keeps its own: " + got);
+    }
     // A torn version never costs the save: the newest complete one is read,
     // and only what is older goes.
     {
@@ -623,6 +687,14 @@ void run_saves(const char* path) {
         torn(L"manifest");
         got = st::round(dir, {});
         check(got == "v2 slot Two 2 a=02 b=03", "saves: a version without its manifest is passed over: " + got);
+        // (slot, Two, a: cut clean at a name's end, "b" no longer named.)
+        torn(L"none");
+        std::filesystem::resize_file(dir / L"v3" / L"manifest", 20, ec);
+        got = st::round(dir, {});
+        check(got == "v2 slot Two 2 a=02 b=03" && there(L"v3"), "saves: a version that no longer names every blob is passed over: " + got);
+        std::filesystem::remove(dir / L"v2" / L"parts", ec);
+        got = st::round(dir, {});
+        check(got == "v2 slot Two 2 a=02 b=03", "saves: a version from before the count is whole: " + got);
         got = st::round(dir, {{4, "slot", "Four", {{"a", {4}}}}});
         check(got == "v4 slot Four 1 a=04" && !there(L"v2") && !there(L"v3"), "saves: the next one ends them: " + got);
         std::filesystem::remove(dir / L"v4" / L"0", ec);
@@ -1469,6 +1541,54 @@ void run_file_queue(const std::string& packed, size_t room) {
     std::vector<uint8_t> twice(3u << 20);
     std::vector<uint8_t> later(100);
     size_t older_last = 0;
+    // A second file whose every handle is closed under it, as when its drive
+    // goes away: its next read opens it again and has the right bytes.
+    {
+        auto lost = path;
+        lost += ".lost";
+        std::filesystem::copy_file(path, lost, std::filesystem::copy_options::overwrite_existing);
+        // (Each number closed is taken by an event at once: a file another
+        // thread opens would get it, and be read in the place of this one.)
+        const auto close_all = [&](bool taken) {
+            int n = 0;
+            for (uintptr_t v = 4; v < 0x20000; v += 4) {
+                wchar_t name[1024];
+                if (GetFileType(HANDLE(v)) != FILE_TYPE_DISK) continue;
+                const DWORD len = GetFinalPathNameByHandleW(HANDLE(v), name, 1024, 0);
+                if (len == 0 || len >= 1024 || !std::wstring_view(name, len).ends_with(lost.filename().native())) continue;
+                if (!CloseHandle(HANDLE(v))) continue;
+                ++n;
+                std::vector<HANDLE> beside;
+                while (taken && beside.size() < 256) {
+                    const HANDLE e = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                    if (e == HANDLE(v) || !e) break;
+                    beside.push_back(e);
+                }
+                for (const HANDLE e : beside) CloseHandle(e);
+            }
+            return n;
+        };
+        void *other = nullptr, *seen = nullptr;
+        check(reinterpret_cast<OpenFile>(slot(f, 4))(f, lost.c_str(), nullptr, &other) == 0 && other, "lost file: open");
+        check(reinterpret_cast<CreateArray>(slot(f, 5))(f, 2, "lost file", nullptr, &seen) == 0, "lost file: status array");
+        std::vector<uint8_t> bytes(300'000);
+        for (uint32_t k = 0; k < 2 && other && seen; ++k) {
+            if (k == 1) check(close_all(true) > 0, "lost file: its handles closed under it");
+            ds::Request one = req(0, bytes, 5000 + k * 7, bytes.size());
+            one.source = other;
+            enqueue(q, &one);
+            status(q, seen, k);
+            submit(q);
+            const auto done = reinterpret_cast<IsComplete>(slot(seen, 3));
+            for (int i = 0; i < 12000 && !done(seen, k); ++i) Sleep(1);
+            check(done(seen, k) && reinterpret_cast<Result>(slot(seen, 4))(seen, k) == 0, "lost file: read " + std::to_string(k));
+            check(std::memcmp(bytes.data(), data.data() + 5000 + k * 7, bytes.size()) == 0, "lost file: the right bytes " + std::to_string(k));
+        }
+        // (The file's object is left be: it would close the closed handles once more.)
+        close_all(false);
+        std::error_code none;
+        std::filesystem::remove(lost, none);
+    }
     submit(q);
     for (int i = 0; i < 20000 && !is_complete(arr, 0); ++i) Sleep(1);
     for (int k = 0; k < 40; ++k) {
@@ -2096,6 +2216,100 @@ void run_audio(const char* path) {
     // A read Windows refuses for lack of resources: smaller at once for 1450
     // down to 64 KiB, then waits of 5, 10, 15 ms, 20 in all; no other error.
     {
+        // The pad's track against a device that takes 10 ms at a time, the
+        // title's steps of 256 frames now and then 4 ms late: no silence
+        // between two parts of a sound, and no long silence before it.
+        using vicious::hle::input::track::Pace;
+        Pace pace(480);
+        uint32_t queued = 0, waiting = 0, first_out = 0, dry = 0, left_out = 0;
+        double step_at = 100.0;
+        uint32_t steps = 0;
+        for (uint32_t ms = 0; ms < 4000; ++ms) {
+            while (steps < 600 && double(ms) >= step_at + (steps % 7 == 3 ? 4.0 : 0.0)) waiting += 256, ++steps, step_at += 256.0 / 48.0;
+            if (ms % 10 == 0) {
+                if (queued < 480 && first_out != 0 && steps < 600) ++dry;
+                queued -= std::min(queued, 480u);
+            }
+            if (ms % 3 != 0) continue;
+            const Pace::Next now = pace.next(queued, waiting, false, ms);
+            left_out += now.skip;
+            waiting -= now.skip + now.track;
+            if (now.track != 0 && first_out == 0) first_out = ms;
+            queued += now.track + now.silence;
+        }
+        check(pace.sounds() == 1 && pace.holes() == 0 && dry == 0 && left_out == 0, "the pad's track: a sound without a hole");
+        check(first_out >= 100 && first_out <= 120, "the pad's track: a sound begins within 20 ms");
+        check(queued == 0 && waiting == 0, "the pad's track: nothing is written once the sound is over");
+        // The motors' hum alone: the device never runs dry, and stops with it.
+        Pace hum(480);
+        queued = dry = 0;
+        for (uint32_t ms = 0; ms < 1000; ++ms) {
+            if (ms % 10 == 0) {
+                if (ms > 20 && ms < 500 && queued < 480) ++dry;
+                queued -= std::min(queued, 480u);
+            }
+            if (ms % 3 == 0) {
+                const Pace::Next now = hum.next(queued, 0, ms < 500, ms);
+                queued += now.silence;
+            }
+        }
+        check(dry == 0 && queued == 0 && hum.holes() == 0, "the pad's track: the hum alone");
+        // Far too much waiting: once back to the beginning's.
+        Pace late(480);
+        const Pace::Next caught = late.next(600, 4000, false, 1);
+        check(caught.skip == 4600 - Pace::START && caught.track == Pace::START - 600, "the pad's track: too late is caught up once");
+        // The tones the pad cannot play: every 16th sample is what its
+        // actuators follow. 200 Hz goes through whole, 1.6 to 4.5 kHz leave
+        // under a hundredth, and no number is silence.
+        using vicious::hle::input::track::Low;
+        const auto left_of = [](double hz, float loud, float gain) {
+            Low low;
+            double sum = 0.0;
+            uint32_t n = 0;
+            for (uint32_t i = 0; i < 24000; ++i) {
+                const float v = vicious::hle::input::track::for_pad(low, loud * float(std::sin(6.283185307179586 * hz * i / 48000.0)), gain);
+                if (i >= 1000 && i % 16 == 0) sum += double(v) * v, ++n;
+            }
+            return std::sqrt(2.0 * sum / n);
+        };
+        check(std::fabs(left_of(200.0, 0.25f, 1.0f) - 0.25) < 0.002, "the pad's track: 200 Hz goes through");
+        for (double hz = 1600.0; hz <= 4500.0; hz += 100.0)
+            check(left_of(hz, 0.25f, 1.0f) < 0.0025, fmt("the pad's track: %g Hz is taken out", hz));
+        Low empty;
+        check(vicious::hle::input::track::for_pad(empty, std::numeric_limits<float>::quiet_NaN(), 2.0f) == 0.0f, "the pad's track: no number is silence");
+        // Without a cable: a report every 32/3 ms, two of the title's steps in
+        // each, no silence inside the sound and one silent report at its end.
+        using vicious::hle::input::track::Steps;
+        Steps reports;
+        waiting = left_out = steps = 0;
+        step_at = 100.0;
+        uint32_t sent = 0, last_ones = 0;
+        double due = 0.0;
+        for (uint32_t ms = 0; ms < 4000; ++ms) {
+            while (steps < 600 && double(ms) >= step_at + (steps % 7 == 3 ? 4.0 : 0.0)) waiting += 256, ++steps, step_at += 256.0 / 48.0;
+            if (reports.running() ? double(ms) < due : ms % 3 != 0) continue;
+            const bool resting = !reports.running();
+            const Steps::Next now = reports.next(waiting, false, ms);
+            if (!now.send) continue;
+            due = (resting ? double(ms) : due) + 32.0 / 3.0;
+            left_out += now.skip;
+            waiting -= now.skip + now.track;
+            ++sent, last_ones += now.over;
+        }
+        check(reports.sounds() == 1 && reports.holes() == 0 && left_out == 0 && waiting == 0, "the pad's reports: a sound without a hole");
+        check(last_ones == 1 && sent >= 300 && sent <= 306, "the pad's reports: they end with the sound");
+        // A report's bytes: its numbers, its samples, its checksum.
+        std::array<uint8_t, 64> samples{};
+        for (size_t i = 0; i < samples.size(); ++i) samples[i] = uint8_t(i + 1);
+        const auto one = vicious::hle::input::track::report(0x1F, 0x2E, samples, &vicious::hle::zlib::crc32);
+        std::array<uint8_t, 139> summed{0xA2};
+        std::copy(one.begin(), one.begin() + 138, summed.begin() + 1);
+        const uint32_t sum = vicious::hle::zlib::crc32(0, summed.data(), summed.size());
+        check(one[0] == 0x32 && one[1] == 0xF0 && one[10] == 0x2E && one[13] == 1 && one[76] == 64 && one[77] == 0 &&
+                  one[138] == uint8_t(sum) && one[141] == uint8_t(sum >> 24),
+              "the pad's reports: the bytes of one");
+    }
+    {
         static uint32_t waits = 0, waited = 0;
         const auto pause = [](uint32_t ms) { ++waits, waited += ms; };
         vicious::hle::ReadAgain read(pause);
@@ -2114,6 +2328,20 @@ void run_audio(const char* path) {
         for (const uint32_t e : {8u, 1453u, 1455u}) check(vicious::hle::ReadAgain(pause).after(e, 4096), "read again: short of memory");
         for (const uint32_t e : {5u, 21u, 23u, 38u, 1117u})
             check(!vicious::hle::ReadAgain(pause).after(e, 4096), "read again: any other error is the caller's");
+        waits = waited = 0;
+        vicious::hle::ReadAgain away(pause, true);
+        for (uint32_t i = 0; i < 6; ++i) {
+            check(away.after(21, 4096), "read again: a drive that is gone is waited for");
+            check(away.reopen() == (i >= 2), "read again: its file opened again from the third time on");
+        }
+        check(waits == 6 && waited == 10020, "read again: 6 waits, 10020 ms: " + std::to_string(waited));
+        check(!away.after(21, 4096), "read again: then the drive is given up");
+        waits = waited = 0;
+        vicious::hle::ReadAgain hiccup(pause, true);
+        for (int i = 0; i < 4; ++i) check(hiccup.after(1117, 4096) && !hiccup.reopen(), "read again: a drive's error, the same file");
+        check(!hiccup.after(1117, 4096) && waited == 2020, "read again: 2020 ms for it: " + std::to_string(waited));
+        for (const uint32_t e : {5u, 38u, 87u})
+            check(!vicious::hle::ReadAgain(pause, true).after(e, 4096), "read again: no error of a drive");
     }
 
     // PCM from libopus against the old decoder within 3e-3; the DSP's within 1e-5.
@@ -2450,6 +2678,57 @@ void run_input(const char* path) {
         check(got == want, "input " + kind + " " + arg.substr(0, 60) + "\n  want " + want + "\n  got  " + got);
     }
     check(lines > 0, "input: fixture lines");
+    {
+        // A drive at 30 updates a second, the pushes asked for every 12 ms: the
+        // strongest of each over a stretch of it.
+        in::car::Feel feel;
+        in::car::Motion m;
+        int64_t now = 1'000'000;
+        const auto drive = [&](int updates, float gas, float brake, auto&& moves) {
+            in::car::Pushes most;
+            for (int i = 0; i < updates; ++i) {
+                moves(m);
+                m.at = now;
+                for (int t = 0; t < 3; ++t, now += 11'111) {
+                    const in::car::Pushes p = feel.next(&m, gas, brake, now);
+                    most.left = std::max(most.left, p.left), most.right = std::max(most.right, p.right);
+                    most.middle = std::max(most.middle, p.middle), most.shake = std::max(most.shake, p.shake);
+                }
+            }
+            return most;
+        };
+        in::car::Pushes p = drive(30, 0, 0, [](in::car::Motion&) {});
+        check(p.left == 0.0f && p.right == 0.0f && p.shake == 0.0f, "car feel: a car that stands is still");
+        const float standing = p.middle;
+        p = drive(60, 1.0f, 0, [](in::car::Motion& x) { x.forward += 0.2f; });
+        check(p.right > 0.2f && p.left == 0.0f && p.middle > standing, "car feel: a hard start pushes the gas alone");
+        p = drive(60, 0.4f, 0, [](in::car::Motion&) {});
+        p = drive(60, 0.4f, 0, [](in::car::Motion&) {});
+        check(p.left == 0.0f && p.right == 0.0f, "car feel: an even drive is still");
+        p = drive(20, 0, 0.3f, [](in::car::Motion& x) { x.forward -= 0.05f; });
+        check(p.left > 0.1f && p.left < 0.2f && p.right == 0.0f, "car feel: a light brake hums");
+        const float hum = p.left;
+        p = drive(25, 0, 1.0f, [](in::car::Motion& x) { x.forward = std::max(0.0f, x.forward - 0.33f); });
+        check(p.left > hum + 0.1f && p.right == 0.0f, "car feel: a hard stop pulses in the brake");
+        m.forward = 25.0f;
+        drive(60, 0, 0, [](in::car::Motion&) {});
+        p = drive(1, 0, 0, [](in::car::Motion& x) { x.forward = 10.0f; });
+        check(p.left > 0.3f && p.right > 0.3f, "car feel: a hit knocks in both");
+        drive(60, 0, 0, [](in::car::Motion&) {});
+        p = drive(20, 0, 0, [](in::car::Motion& x) { x.up -= 0.327f; });
+        check(p.left == 0.0f && p.right == 0.0f, "car feel: nothing in the air");
+        p = drive(1, 0, 0, [](in::car::Motion& x) { x.up = 0.0f; });
+        check(p.left > 0.2f && p.right > 0.2f, "car feel: a landing knocks in both");
+        p = feel.next(nullptr, 1.0f, 1.0f, now);
+        check(p.left == 0.0f && p.right == 0.0f && p.middle == 0.0f, "car feel: nobody drives, nothing moves");
+    }
+    for (const auto& [text, want] : {std::pair("", "off"), std::pair("0", "off"), std::pair("1", "turn=0 gas=1 brake=2 part=50 force=60"),
+                                     std::pair("swap", "turn=0 gas=2 brake=1 part=50 force=60"),
+                                     std::pair("gas=2 brake=3 part=0.3 force=1 flip", "turn=0 gas=2 brake=3 part=30 force=100 flip"),
+                                     std::pair("gas=40 part=x", "off")}) {
+        const std::string got = in::wheel::parsed_for_test(text);
+        check(got == want, std::string("wheel: words of ") + text + ": " + got);
+    }
     const std::string taps = in::test_taps();
     check(taps.empty(), "input: short taps: " + taps);
     const std::string active = in::test_active_pad();
@@ -2458,6 +2737,10 @@ void run_input(const char* path) {
     check(wheel.empty(), "input: keyboard driving: " + wheel);
     const std::string title = in::bindings::test_title_keys();
     check(title.empty(), "input: the title's keyboard without the pad's keys: " + title);
+    const std::string seats = in::bindings::test_by_seat();
+    check(seats.empty(), "input: keys by vehicle: " + seats);
+    const std::string sky = in::freecam::test();
+    check(sky.empty(), "input: the free camera's wheel and the world's pace: " + sky);
 }
 
 }  // namespace
@@ -2682,8 +2965,38 @@ int run_sound(const char* fixture, const char* game_dir_file) {
     return failures ? 1 : 0;
 }
 
+// The rows of the layer's options start at what the list says (tests/defaults.txt, [rows]).
+int run_defaults(const char* list) {
+    std::ifstream in(list);
+    size_t rows = 0;
+    const vicious_game_settings_setting* const table = vicious_game_settings_table(&rows);
+    bool here = false;
+    int held = 0, wrong = 0;
+    for (std::string line; std::getline(in, line);) {
+        if (const size_t note = line.find_first_of(";#"); note != std::string::npos) line.resize(note);
+        while (!line.empty() && std::isspace(uint8_t(line.back()))) line.pop_back();
+        if (line.starts_with('[')) here = line == "[rows]";
+        const size_t at = line.find(" = ");
+        if (!here || at == std::string::npos) continue;
+        const std::string key = line.substr(0, at), wanted = line.substr(at + 3);
+        std::string now = "(no such row)";
+        for (size_t i = 0; i < rows; i++) {
+            if (std::string_view(table[i].key.ptr, table[i].key.len) != key) continue;
+            const auto own = vicious::hle::options::own_default(table[i]);
+            now = own ? std::string(vicious::hle::options::choice_text(table[i], *own)) : "(none)";
+        }
+        held++;
+        if (now == wanted) continue;
+        wrong++;
+        std::printf("wrong default: %s is '%s', the list says '%s'\n", key.c_str(), now.c_str(), wanted.c_str());
+    }
+    std::printf("defaults: %d held, %d wrong\n", held, wrong);
+    return held == 0 || wrong != 0 ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) return 77;
+    if (argc >= 3 && std::strcmp(argv[1], "defaults") == 0) return run_defaults(argv[2]);
     if (argc >= 4 && std::strcmp(argv[1], "sound") == 0) return run_sound(argv[2], argv[3]);
     // The DirectStorage fixture's store identity and entries were recorded
     // with the earlier BC7 dictionary reading (VICIOUS_BCPACK_FIX=0); the
@@ -2696,6 +3009,37 @@ int main(int argc, char** argv) {
     }
     std::vector<std::string> lines;
     for (std::string l; std::getline(in, l);) lines.push_back(l);
+
+    // Fog and water in the presets: never above the console's own up to Medium.
+    {
+        namespace opt = vicious::hle::options;
+        auto place = [](const vicious_game_settings_setting& s, std::string_view text) -> std::optional<size_t> {
+            for (size_t c = 0; c < s.choices.len; ++c)
+                if (opt::choice_text(s, c) == text) return c;
+            return std::nullopt;
+        };
+        size_t seen = 0;
+        for (const vicious_game_settings_setting& s : vicious::game::settings::all()) {
+            const std::string key(s.key.ptr, s.key.len);
+            const bool single = key == "volumetrics_lighting_quality" || key == "water_lighting_quality" ||
+                                key == "water_simulation_quality" || key == "water_surface_wave_sim_quality";
+            if (!single) continue;
+            seen++;
+            for (const bool x : {false, true}) {
+                std::optional<size_t> own;
+                for (const auto& [k, v] : opt::known_console_values(x))
+                    if (k == key) own = place(s, v);
+                for (size_t p = 0; p < opt::kPresets; ++p) {
+                    const std::string_view v = opt::preset_value(p, s, own);
+                    const std::string what = "preset " + std::string(opt::PRESET_KEYS[p]) + (x ? " on X: " : " on S: ") + key + " is " + std::string(v);
+                    const auto at = place(s, v);
+                    if (p <= 2) check(own && at && *at <= *own, what);
+                    if (p == 2) check(own && at && (*own == 0 ? *at == 0 : *at + 1 == *own), what);
+                }
+            }
+        }
+        check(seen == 4, "fog and water rows in the table");
+    }
 
     // The settings file: a key taken out goes with its own comment lines, and
     // every other line stays; a file without the key is left as it is.
@@ -2715,20 +3059,12 @@ int main(int argc, char** argv) {
     // The ranks the title's threads get.
     {
         using vicious::hle::placement::rank_given;
-        for (const bool job : {false, true})
-            for (const bool held : {false, true}) {
-                const std::string who = std::string(job ? "a job worker" : "another thread") + (held ? ", held " : " ");
-                for (const int asked : {THREAD_PRIORITY_IDLE, THREAD_PRIORITY_LOWEST})
-                    check(rank_given(asked, job, held) == THREAD_PRIORITY_BELOW_NORMAL,
-                          "ranks: below normal for " + who + std::to_string(asked));
-                for (const int asked : {THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
-                                        THREAD_PRIORITY_ABOVE_NORMAL, THREAD_MODE_BACKGROUND_BEGIN,
-                                        THREAD_MODE_BACKGROUND_END})
-                    check(rank_given(asked, job, held) == asked, "ranks: as asked for " + who + std::to_string(asked));
-                for (const int asked : {THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL})
-                    check(rank_given(asked, job, held) == (job && held ? THREAD_PRIORITY_ABOVE_NORMAL : asked),
-                          "ranks: high ones for " + who + std::to_string(asked));
-            }
+        for (const int asked : {THREAD_PRIORITY_IDLE, THREAD_PRIORITY_LOWEST})
+            check(rank_given(asked) == THREAD_PRIORITY_BELOW_NORMAL, "ranks: below normal for " + std::to_string(asked));
+        for (const int asked : {THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_ABOVE_NORMAL,
+                                THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL, THREAD_MODE_BACKGROUND_BEGIN,
+                                THREAD_MODE_BACKGROUND_END})
+            check(rank_given(asked) == asked, "ranks: as asked for " + std::to_string(asked));
     }
 
     size_t at = 0;
@@ -2913,6 +3249,30 @@ int main(int argc, char** argv) {
         check(known.id != 0 && !known.store_id.empty() && known.storage_bytes != 0 && other.id == 0 &&
                   vh::or_known(told, L"game_scarlett_master.exe").id == 5,
               "title: known by its file where the manifest is missing, and only then");
+    }
+    {
+        // The achievements' page: its cursor over five of them, two side by side.
+        namespace o = vicious::hle::options;
+        const bool none = !o::achievements_known();
+        o::achievements_from([] {
+            std::vector<o::Achievement> five(5);
+            five[3].earned = five[4].hidden = five[0].ours = true;
+            return five;
+        });
+        o::Menu m;
+        std::string went;
+        for (const uint32_t act : {o::RIGHT, o::RIGHT, o::DOWN, o::DOWN, o::DOWN, o::LEFT, o::UP, o::LEFT, o::UP, o::UP}) {
+            o::achievements_act(m, act);
+            went += std::to_string(m.card);
+        }
+        o::achievements_act(m, o::PREV_PAGE);
+        const size_t last = m.card_tab;
+        o::achievements_act(m, o::DOWN);
+        const size_t one = m.card;
+        o::achievements_act(m, o::NEXT_PAGE);
+        check(none && went == "1134442200" && last == 4 && one == 0 && m.card_tab == 0 && !o::achievements_tab(m, 5),
+              "achievements: the page's cursor went " + went);
+        o::achievements_from(nullptr);
     }
     run_title_frees();
     run_room();

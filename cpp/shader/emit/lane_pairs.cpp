@@ -81,7 +81,7 @@ bool Module::effect_of(uint32_t i) const {
     const Op& op = insts_[i].op;
     switch (op.kind) {
     case Op::Store: case Op::AtomicRmw: case Op::CmpXchg: return true;
-    case Op::Call: return effect(funcs_[op.n]) == Effect::Writes;
+    case Op::Call: return funcs_[op.n].does == Effect::Writes;
     default: return false;
     }
 }
@@ -531,7 +531,7 @@ Why Module::pair_lanes(std::optional<std::pair<V, std::pair<uint32_t, uint32_t>>
                 const auto code = dx_code(i);
                 if (!code) continue;
                 const int64_t c = *code;
-                if (inst.op.kind == Op::Call && effect(funcs_[inst.op.n]) == Effect::Lanes &&
+                if (inst.op.kind == Op::Call && funcs_[inst.op.n].does == Effect::Lanes &&
                     !(c == WAVE_LANE_INDEX || c == WAVE_ANY || c == WAVE_ALL || (c >= WAVE_BALLOT && c <= WAVE_PREFIX_OP)))
                     return NOT_KNOWN;
                 switch (c) {

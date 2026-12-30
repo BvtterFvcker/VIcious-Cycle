@@ -2,9 +2,9 @@
 # (CMakePresets.json). Run from a Visual Studio x64 developer prompt.
 cmake_minimum_required(VERSION 3.25)
 project(VIcious LANGUAGES CXX RC)
-# A full release's number ("1.0"): the exe's file info, the launcher, F1, F3 and the log show it.
+# A full release's number ("1.0"): the exe's file info, the launcher, F1 and the log show it.
 # Empty in every other build, which shows none.
-set(VICIOUS_RELEASE "")
+set(VICIOUS_RELEASE "3.0")
 string(REPLACE "." "," VICIOUS_RELEASE_NUMBERS "${VICIOUS_RELEASE}")
 configure_file(cmake/version.h.in ${CMAKE_BINARY_DIR}/generated/vicious_version.h @ONLY)
 
@@ -81,7 +81,7 @@ vicious_bcpack_builtin(vicious_formats)
 # The core (Hydrogen phase 7.2): the log, the user's folders and the guard
 # that keeps game data out of the source tree, the pad's keys.
 add_library(vicious_core STATIC cpp/core/log.cpp cpp/core/log_targets.cpp cpp/core/paths.cpp cpp/core/commit.cpp cpp/core/calltimes.cpp
-            cpp/core/steps.cpp cpp/core/text.cpp)
+            cpp/core/steps.cpp cpp/core/text.cpp cpp/core/bothways.cpp)
 target_include_directories(vicious_core PUBLIC cpp)
 target_compile_options(vicious_core PRIVATE ${cxx_options})
 target_compile_definitions(vicious_core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -95,7 +95,7 @@ if(VICIOUS_FEATURES MATCHES "diagnostics")
   target_compile_definitions(vicious_core PRIVATE VICIOUS_DIAGNOSTICS)
 endif()
 
-add_library(vicious_shader STATIC cpp/shader/abi.cpp cpp/shader/dxbc/dxbc.cpp cpp/shader/emit/alike.cpp cpp/shader/emit/by_hash.cpp cpp/shader/emit/by_hash_tables.cpp cpp/shader/emit/container.cpp cpp/shader/emit/counted.cpp cpp/shader/emit/emit.cpp cpp/shader/emit/env.cpp cpp/shader/emit/front.cpp cpp/shader/emit/halves.cpp cpp/shader/emit/hoist.cpp cpp/shader/emit/host.cpp cpp/shader/emit/intersect.cpp cpp/shader/emit/join_reads.cpp cpp/shader/emit/lane_pairs.cpp cpp/shader/emit/lower_buffer.cpp cpp/shader/emit/lower_ds.cpp cpp/shader/emit/lower_exit.cpp cpp/shader/emit/lower_export.cpp cpp/shader/emit/lower_image.cpp cpp/shader/emit/lower_int.cpp cpp/shader/emit/lower_interp.cpp cpp/shader/emit/lower_lanes.cpp cpp/shader/emit/lower_memory.cpp cpp/shader/emit/lower_new.cpp cpp/shader/emit/lower_ops.cpp cpp/shader/emit/lower_regions.cpp cpp/shader/emit/lower_run.cpp cpp/shader/emit/lower_smem.cpp cpp/shader/emit/lower_sop.cpp cpp/shader/emit/lower_threads.cpp cpp/shader/emit/lower_user.cpp cpp/shader/emit/lower_valu.cpp cpp/shader/emit/lower_valu16.cpp cpp/shader/emit/lower_write.cpp cpp/shader/emit/made.cpp cpp/shader/emit/meshcounts.cpp cpp/shader/emit/meshexact.cpp cpp/shader/emit/module.cpp cpp/shader/emit/notes.cpp cpp/shader/emit/optimise.cpp cpp/shader/emit/own_bits.cpp cpp/shader/emit/pc_forms.cpp cpp/shader/emit/plain_mul.cpp cpp/shader/emit/quad_steps.cpp cpp/shader/emit/rayquery.cpp cpp/shader/emit/rect.cpp cpp/shader/emit/sampler.cpp cpp/shader/emit/shader.cpp cpp/shader/emit/sites.cpp cpp/shader/emit/sites_table.cpp cpp/shader/emit/threading.cpp cpp/shader/emit/twin_form.cpp cpp/shader/emit/validator.cpp cpp/shader/emit/wave.cpp cpp/shader/emit/whole_numbers.cpp cpp/shader/gfx10/names.cpp cpp/shader/gfx10/operands.cpp cpp/shader/gfx10/print.cpp cpp/shader/gfx10/walk.cpp cpp/shader/io/io.cpp cpp/shader/ir/build.cpp cpp/shader/ir/graph.cpp cpp/shader/native/native.cpp cpp/shader/replace/replace.cpp cpp/shader/resource/resource.cpp cpp/shader/spill/spill.cpp cpp/shader/structure/bools.cpp cpp/shader/structure/lanes.cpp cpp/shader/translator.cpp cpp/shader/twin/twin.cpp)
+add_library(vicious_shader STATIC cpp/shader/abi.cpp cpp/shader/dxbc/dxbc.cpp cpp/shader/emit/alike.cpp cpp/shader/emit/by_hash.cpp cpp/shader/emit/by_hash_tables.cpp cpp/shader/emit/container.cpp cpp/shader/emit/copyjoins.cpp cpp/shader/emit/emit.cpp cpp/shader/emit/env.cpp cpp/shader/emit/front.cpp cpp/shader/emit/halves.cpp cpp/shader/emit/hoist.cpp cpp/shader/emit/host.cpp cpp/shader/emit/intersect.cpp cpp/shader/emit/join_reads.cpp cpp/shader/emit/lane_pairs.cpp cpp/shader/emit/lower_buffer.cpp cpp/shader/emit/lower_ds.cpp cpp/shader/emit/lower_exit.cpp cpp/shader/emit/lower_export.cpp cpp/shader/emit/lower_image.cpp cpp/shader/emit/lower_int.cpp cpp/shader/emit/lower_interp.cpp cpp/shader/emit/lower_lanes.cpp cpp/shader/emit/lower_memory.cpp cpp/shader/emit/lower_new.cpp cpp/shader/emit/lower_ops.cpp cpp/shader/emit/lower_regions.cpp cpp/shader/emit/lower_run.cpp cpp/shader/emit/lower_smem.cpp cpp/shader/emit/lower_sop.cpp cpp/shader/emit/lower_threads.cpp cpp/shader/emit/lower_user.cpp cpp/shader/emit/lower_valu.cpp cpp/shader/emit/lower_valu16.cpp cpp/shader/emit/lower_write.cpp cpp/shader/emit/made.cpp cpp/shader/emit/meshcounts.cpp cpp/shader/emit/meshearly.cpp cpp/shader/emit/meshexact.cpp cpp/shader/emit/module.cpp cpp/shader/emit/notes.cpp cpp/shader/emit/optimise.cpp cpp/shader/emit/own_bits.cpp cpp/shader/emit/passcheck.cpp cpp/shader/emit/pc_forms.cpp cpp/shader/emit/plain_mul.cpp cpp/shader/emit/quad_steps.cpp cpp/shader/emit/rayquery.cpp cpp/shader/emit/rect.cpp cpp/shader/emit/relief.cpp cpp/shader/emit/sampler.cpp cpp/shader/emit/shader.cpp cpp/shader/emit/sites.cpp cpp/shader/emit/sites_table.cpp cpp/shader/emit/swaps.cpp cpp/shader/emit/threading.cpp cpp/shader/emit/twin_form.cpp cpp/shader/emit/validator.cpp cpp/shader/emit/wave.cpp cpp/shader/emit/whole_numbers.cpp cpp/shader/gfx10/names.cpp cpp/shader/gfx10/operands.cpp cpp/shader/gfx10/print.cpp cpp/shader/gfx10/walk.cpp cpp/shader/io/io.cpp cpp/shader/ir/build.cpp cpp/shader/ir/graph.cpp cpp/shader/native/native.cpp cpp/shader/replace/replace.cpp cpp/shader/resource/resource.cpp cpp/shader/spill/spill.cpp cpp/shader/structure/bools.cpp cpp/shader/structure/lanes.cpp cpp/shader/translator.cpp cpp/shader/twin/twin.cpp)
 target_include_directories(vicious_shader PUBLIC cpp)
 target_compile_options(vicious_shader PRIVATE ${cxx_options})
 target_compile_definitions(vicious_shader PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
@@ -142,7 +142,7 @@ add_library(vicious_gpu STATIC cpp/gpu/common.cpp cpp/gpu/console.cpp cpp/gpu/de
   cpp/gpu/fence.cpp cpp/gpu/frame.cpp cpp/gpu/framewaits.cpp cpp/gpu/made.cpp cpp/gpu/pix.cpp cpp/gpu/queues.cpp
   cpp/gpu/root.cpp cpp/gpu/rootsize.cpp cpp/gpu/sampler.cpp cpp/gpu/share.cpp cpp/gpu/signature.cpp
   cpp/gpu/memory/allocators.cpp cpp/gpu/memory/cardmem.cpp cpp/gpu/memory/cardrank.cpp cpp/gpu/memory/cardreal.cpp cpp/gpu/memory/cardzones.cpp cpp/gpu/memory/dynres.cpp cpp/gpu/memory/frametime.cpp cpp/gpu/memory/framecap.cpp cpp/gpu/memory/heaps.cpp
-  cpp/gpu/memory/hostmem.cpp cpp/gpu/memory/pager.cpp cpp/gpu/memory/ramacct.cpp cpp/gpu/memory/sparse.cpp cpp/gpu/memory/staging.cpp cpp/gpu/memory/texheap.cpp cpp/gpu/memory/wcdemand.cpp)
+  cpp/gpu/memory/hostmem.cpp cpp/gpu/memory/pager.cpp cpp/gpu/memory/ramacct.cpp cpp/gpu/memory/sparse.cpp cpp/gpu/memory/staging.cpp cpp/gpu/memory/texheap.cpp cpp/gpu/memory/twinroom.cpp cpp/gpu/memory/wcdemand.cpp)
 target_include_directories(vicious_gpu PUBLIC cpp)
 target_link_libraries(vicious_gpu PUBLIC vicious_core PRIVATE vicious_d3d12ma dxgi pdh user32)
 target_compile_options(vicious_gpu PRIVATE ${cxx_options})
@@ -172,9 +172,14 @@ set(OPUS_BUILD_PROGRAMS OFF)
 set(OPUS_BUILD_SHARED_LIBRARY OFF)
 set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF)
 set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF)
+# Compiled for AVX2 like the rest; the same samples to the bit, so no loose
+# float options here.
+set(OPUS_X86_PRESUME_SSE4_1 ON)
+set(OPUS_X86_PRESUME_AVX2 ON)
 set(BUILD_TESTING OFF)
 add_subdirectory(third_party/opus EXCLUDE_FROM_ALL)
 unset(BUILD_TESTING)
+target_compile_options(opus PRIVATE $<$<COMPILE_LANGUAGE:C>:/arch:AVX2>)
 # Zydis 4.1.1 with Zycore 1.5.2 (third_party\zydis, MIT): the x86-64 decoder
 # of the console instructions, the data mover and the replay detours. The
 # decoder only: no formatter, no encoder.
@@ -254,7 +259,7 @@ endif()
 # (cpp\bridge\gpuresource.h and gpuviews.h).
 add_library(vicious_gpu_resource STATIC cpp/gpu/resource/bufobj.cpp cpp/gpu/resource/bufobj_seen.cpp
   cpp/gpu/resource/bufobj_rings.cpp cpp/gpu/resource/byteviews.cpp cpp/gpu/resource/halves.cpp
-  cpp/gpu/resource/nullviews.cpp cpp/gpu/diag/flicker.cpp cpp/gpu/diag/cutcheck.cpp cpp/gpu/resource/titleviews.cpp
+  cpp/gpu/resource/nullviews.cpp cpp/gpu/diag/flicker.cpp cpp/gpu/diag/picturewatch.cpp cpp/gpu/diag/indirectdrops.cpp cpp/gpu/diag/cutcheck.cpp cpp/gpu/resource/titleviews.cpp
   cpp/gpu/resource/resource_host.cpp cpp/gpu/resource/resource_object.cpp cpp/gpu/resource/resource_exports.cpp
   cpp/gpu/resource/texahead.cpp
   cpp/gpu/resource/texture.cpp cpp/gpu/resource/texevents.cpp cpp/gpu/resource/texevents_objects.cpp
@@ -321,8 +326,8 @@ endif()
 add_library(vicious_gpu_commands STATIC cpp/gpu/commands/barriers.cpp
   cpp/gpu/commands/finals.cpp cpp/gpu/commands/hoststall.cpp cpp/gpu/commands/indirect.cpp
   cpp/gpu/commands/passes.cpp cpp/gpu/commands/passrec.cpp cpp/gpu/commands/poolheap.cpp
-  cpp/gpu/commands/poolheap_bytes.cpp cpp/gpu/commands/primitive.cpp cpp/gpu/commands/query.cpp
-  cpp/gpu/commands/stall.cpp cpp/gpu/commands/stallstacks.cpp)
+  cpp/gpu/commands/poolheap_bytes.cpp cpp/gpu/commands/poolpack.cpp cpp/gpu/commands/poolused.cpp cpp/gpu/commands/primitive.cpp
+  cpp/gpu/commands/query.cpp cpp/gpu/commands/stall.cpp cpp/gpu/commands/stallstacks.cpp)
 target_include_directories(vicious_gpu_commands PUBLIC cpp)
 target_link_libraries(vicious_gpu_commands PRIVATE vicious_gpu vicious_gpu_mirror vicious_gpu_resource vicious_blake3 d3d12
   d3dcompiler)
@@ -362,9 +367,10 @@ target_compile_definitions(vicious_mimalloc PRIVATE MI_DEBUG=0 MI_SECURE=0 WIN32
 # and its spill files (cpp\bridge\gpupipeline.h).
 add_library(vicious_gpu_pipeline STATIC cpp/gpu/pipeline/shared.cpp cpp/gpu/pipeline/shader_cache.cpp cpp/gpu/pipeline/shader_pack.cpp
   cpp/gpu/pipeline/drivercache.cpp cpp/gpu/pipeline/constcheck.cpp cpp/gpu/pipeline/shader_replace.cpp
-  cpp/gpu/pipeline/lent.cpp cpp/gpu/pipeline/guarded.cpp cpp/gpu/pipeline/pipeline.cpp cpp/gpu/pipeline/host.cpp
-  cpp/gpu/pipeline/make.cpp cpp/gpu/pipeline/coderoom.cpp cpp/gpu/pipeline/first.cpp cpp/gpu/pipeline/blobs.cpp
-  cpp/gpu/pipeline/created.cpp cpp/gpu/pipeline/journal.cpp cpp/gpu/pipeline/gameshaders.cpp cpp/gpu/pipeline/index.cpp cpp/gpu/pipeline/shapes.cpp)
+  cpp/gpu/pipeline/lent.cpp cpp/gpu/pipeline/guarded.cpp cpp/gpu/pipeline/pipeline.cpp cpp/gpu/pipeline/host.cpp cpp/gpu/pipeline/samplercheck.cpp
+  cpp/gpu/pipeline/make.cpp cpp/gpu/pipeline/coderoom.cpp cpp/gpu/pipeline/tryout.cpp cpp/gpu/pipeline/phonescreen.cpp cpp/gpu/pipeline/first.cpp cpp/gpu/pipeline/blobs.cpp
+  cpp/gpu/pipeline/created.cpp cpp/gpu/pipeline/journal.cpp cpp/gpu/pipeline/gameshaders.cpp cpp/gpu/pipeline/index.cpp cpp/gpu/pipeline/shapes.cpp
+  cpp/gpu/pipeline/winstore.cpp)
 target_include_directories(vicious_gpu_pipeline PUBLIC cpp)
 target_link_libraries(vicious_gpu_pipeline PRIVATE vicious_shader vicious_pipeline vicious_blake3 vicious_gpu
   vicious_gpu_mirror vicious_gpu_resource vicious_gpu_resource_rules psapi d3d12 bcrypt)
@@ -387,7 +393,9 @@ endif()
 # the descriptor tables' host copies and the frame lines
 # (cpp\bridge\gpudraw.h and gpudrawtables.h).
 add_library(vicious_gpu_draw STATIC cpp/gpu/draw/draw.cpp cpp/gpu/draw/drawbind.cpp cpp/gpu/draw/drawcmds.cpp
-  cpp/gpu/draw/drawexports.cpp cpp/gpu/draw/drawtables.cpp cpp/gpu/draw/drawtext.cpp cpp/gpu/draw/mirrorlight.cpp)
+  cpp/gpu/draw/drawexports.cpp cpp/gpu/draw/drawtables.cpp cpp/gpu/draw/drawtext.cpp cpp/gpu/draw/mirrorlight.cpp
+  cpp/gpu/draw/softshadow.cpp cpp/gpu/draw/fogeven.cpp
+  cpp/gpu/draw/calmwater.cpp cpp/gpu/draw/rayguides.cpp)
 target_include_directories(vicious_gpu_draw PUBLIC cpp)
 # (draw.h shows the shader headers to whoever includes it)
 target_link_libraries(vicious_gpu_draw PUBLIC vicious_shader PRIVATE vicious_gpu vicious_gpu_mirror vicious_gpu_resource
@@ -450,8 +458,8 @@ add_library(vicious_gpu_host STATIC cpp/gpu/host/hostbase.cpp cpp/gpu/host/hostp
   cpp/gpu/host/cardheap.cpp
   cpp/gpu/host/hostabi.cpp cpp/gpu/host/hostsend.cpp cpp/gpu/host/hostsendcard.cpp cpp/gpu/host/hostsendqueue.cpp cpp/gpu/host/sendgather.cpp
   cpp/gpu/host/hostsendsubmit.cpp cpp/gpu/host/hostbatch.cpp
-  cpp/gpu/host/hostshow.cpp cpp/gpu/host/hostwindow.cpp cpp/gpu/host/screenbeat.cpp cpp/gpu/host/devicemethods.cpp cpp/gpu/diag/capture.cpp
-  cpp/gpu/diag/pickwatch.cpp cpp/gpu/diag/pick.cpp cpp/gpu/diag/audiocsv.cpp
+  cpp/gpu/host/hostshow.cpp cpp/gpu/host/hostwindow.cpp cpp/gpu/host/exclusive.cpp cpp/gpu/host/screenbeat.cpp cpp/gpu/host/devicemethods.cpp cpp/gpu/diag/capture.cpp
+  cpp/gpu/diag/pickwatch.cpp cpp/gpu/diag/pick.cpp cpp/gpu/diag/audiocsv.cpp cpp/gpu/diag/heat.cpp
   cpp/gpu/host/zeroprobe.cpp)
 target_include_directories(vicious_gpu_host PUBLIC cpp)
 # The start probe's DXIL header (cmake/replacement-shaders.cmake).
@@ -460,7 +468,7 @@ set_source_files_properties(cpp/gpu/host/zeroprobe.cpp PROPERTIES OBJECT_DEPENDS
 add_dependencies(vicious_gpu_host vicious_shaders)
 target_link_libraries(vicious_gpu_host PRIVATE vicious_gpu vicious_gpu_mirror vicious_gpu_resource
   vicious_gpu_resource_rules vicious_gpu_descriptor vicious_gpu_mips vicious_gpu_pipeline vicious_gpu_commands
-  vicious_gpu_draw vicious_gpu_list vicious_gpu_queue d3d12 dxgi d3dcompiler psapi user32 dwmapi shcore
+  vicious_gpu_draw vicious_gpu_list vicious_gpu_queue d3d12 dxgi d3dcompiler pdh psapi user32 dwmapi shcore
   windowscodecs ole32)
 target_compile_options(vicious_gpu_host PRIVATE ${cxx_options})
 target_compile_definitions(vicious_gpu_host PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
@@ -492,9 +500,9 @@ endif()
 # host stall, the settings menu (its panel drawn here, menu.cpp), the copy
 # statistics and the input hub call its C names (cpp\bridge\gpupresent.h).
 add_library(vicious_gpu_present STATIC cpp/gpu/present/overlay.cpp cpp/gpu/present/hdr.cpp cpp/gpu/present/font.cpp cpp/gpu/present/menu.cpp
-  cpp/gpu/present/perf.cpp cpp/gpu/present/panelwindow.cpp cpp/gpu/present/buildnote.cpp cpp/gpu/present/earned.cpp cpp/gpu/present/shows.cpp cpp/gpu/present/nvprofile.cpp cpp/gpu/present/sharpen.cpp cpp/gpu/present/neural.cpp
+  cpp/gpu/present/perf.cpp cpp/gpu/present/throttle.cpp cpp/gpu/present/panelwindow.cpp cpp/gpu/present/buildnote.cpp cpp/gpu/present/earned.cpp cpp/gpu/present/shot.cpp cpp/gpu/present/shows.cpp cpp/gpu/present/nvprofile.cpp cpp/gpu/present/sharpen.cpp cpp/gpu/present/neural.cpp
   cpp/gpu/present/streamline.cpp cpp/gpu/present/infront.cpp cpp/gpu/present/mfgunlock.cpp cpp/gpu/present/mfgunlocker.cpp
-  cpp/gpu/present/reflex.cpp cpp/gpu/present/reflexlatency.cpp cpp/gpu/present/submitsplit.cpp
+  cpp/gpu/present/antilag.cpp cpp/gpu/present/reflex.cpp cpp/gpu/present/reflexlatency.cpp cpp/gpu/present/submitsplit.cpp
   cpp/gpu/present/maincore.cpp
   cpp/gpu/present/dlss.cpp cpp/gpu/present/dlssinputs.cpp cpp/gpu/present/dlssfg.cpp)
 target_include_directories(vicious_gpu_present PUBLIC cpp PRIVATE ${CMAKE_BINARY_DIR}/generated)
@@ -518,8 +526,8 @@ endif()
 # The host ray tracing (rt*.cpp): structures built on the host device from the
 # title's calls, their memory, the passes and the structure cache.
 add_library(vicious_gpu_rt STATIC cpp/gpu/rt/buildq.cpp cpp/gpu/rt/bvh.cpp
-  cpp/gpu/rt/skinstat.cpp cpp/gpu/rt/rtpool.cpp cpp/gpu/rt/rtmap.cpp cpp/gpu/rt/rtmoves.cpp cpp/gpu/rt/rtmemory.cpp cpp/gpu/rt/rthooks.cpp
-  cpp/gpu/rt/rtrecord.cpp cpp/gpu/rt/rtpasses.cpp cpp/gpu/rt/rtcache.cpp cpp/gpu/rt/rtstream.cpp
+  cpp/gpu/rt/skinstat.cpp cpp/gpu/rt/rtpool.cpp cpp/gpu/rt/rtwarm.cpp cpp/gpu/rt/rtmap.cpp cpp/gpu/rt/rtmoves.cpp cpp/gpu/rt/rtmemory.cpp cpp/gpu/rt/rthooks.cpp
+  cpp/gpu/rt/rtrecord.cpp cpp/gpu/rt/rtpasses.cpp cpp/gpu/rt/rtcache.cpp
   cpp/gpu/rt/rtreport.cpp)
 target_include_directories(vicious_gpu_rt PUBLIC cpp)
 target_link_libraries(vicious_gpu_rt PRIVATE vicious_shader vicious_gpu vicious_gpu_mirror vicious_gpu_resource
@@ -548,17 +556,17 @@ add_library(vicious_hle STATIC cpp/hle/common.cpp cpp/hle/host.cpp cpp/hle/regis
   cpp/hle/dstorage.cpp cpp/hle/dstore.cpp cpp/hle/readagain.cpp cpp/hle/readwarm.cpp
   cpp/hle/audio/audio.cpp cpp/hle/audio/opus_streams.cpp cpp/hle/audio/reverb.cpp cpp/hle/audio/gaps.cpp
   cpp/hle/audio/device.cpp cpp/hle/audio/resident.cpp cpp/hle/texlayout.cpp cpp/hle/media.cpp
-  cpp/hle/input/counts.cpp cpp/hle/input/replay.cpp cpp/hle/input/host_sdl.cpp cpp/hle/input/hub.cpp
-  cpp/hle/input/bindings.cpp cpp/hle/input/menu_mouse.cpp cpp/hle/input/look_native.cpp
-  cpp/hle/guards/hook_catch.cpp cpp/hle/guards/record_guard.cpp cpp/hle/guards/jitter_guard.cpp cpp/hle/guards/child_guard.cpp cpp/hle/guards/screen_effects.cpp cpp/hle/guards/population.cpp cpp/hle/guards/population.asm cpp/hle/guards/fov.cpp cpp/hle/guards/native_size.cpp cpp/hle/guards/stall_feed.cpp
-  cpp/hle/guards/rain_range.cpp cpp/hle/options/options.cpp cpp/hle/options/options_file.cpp cpp/hle/options/options_menu.cpp cpp/hle/options/options_list.cpp cpp/hle/options/options_sweep.cpp cpp/hle/options/console_values.cpp cpp/hle/options/menu_words.cpp cpp/hle/player_place.cpp cpp/hle/record_side.cpp)
+  cpp/hle/input/counts.cpp cpp/hle/input/replay.cpp cpp/hle/input/host_sdl.cpp cpp/hle/input/hub.cpp cpp/hle/input/skipgate.cpp cpp/hle/input/startpress.cpp cpp/hle/input/freecam.cpp cpp/hle/input/unpause.cpp
+  cpp/hle/input/bindings.cpp cpp/hle/input/menu_mouse.cpp cpp/hle/input/controls.cpp cpp/hle/input/ownactions.cpp cpp/hle/input/padtrack.cpp cpp/hle/input/carfeel.cpp cpp/hle/input/wheel.cpp cpp/hle/input/look_native.cpp cpp/hle/input/whereabouts.cpp
+  cpp/hle/guards/hook_catch.cpp cpp/hle/guards/record_guard.cpp cpp/hle/guards/jitter_guard.cpp cpp/hle/guards/child_guard.cpp cpp/hle/guards/screen_effects.cpp cpp/hle/guards/population.cpp cpp/hle/guards/population.asm cpp/hle/guards/fov.cpp cpp/hle/guards/shakes.cpp cpp/hle/guards/scenedetail.cpp cpp/hle/guards/native_size.cpp cpp/hle/guards/stall_feed.cpp
+  cpp/hle/guards/rain_range.cpp cpp/hle/options/options.cpp cpp/hle/options/options_file.cpp cpp/hle/options/achievements_page.cpp cpp/hle/options/options_list.cpp cpp/hle/options/options_sweep.cpp cpp/hle/options/console_values.cpp cpp/hle/options/menu_words.cpp cpp/hle/player_place.cpp cpp/hle/record_side.cpp)
 target_include_directories(vicious_hle PUBLIC cpp PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_compile_options(vicious_hle PRIVATE ${cxx_options})
 target_compile_definitions(vicious_hle PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 # dstorage: the BCPack decoder (vicious_formats) and BLAKE3 (vicious_pipeline,
 # through vicious_loader) for its store. Audio: the XMA decoder
 # (vicious_formats), the DSP's float kernels (vicious_simd), libopus.
-target_link_libraries(vicious_hle PUBLIC vicious_shader vicious_loader vicious_formats vicious_simd vicious_game opus user32 winmm advapi32 xinput)
+target_link_libraries(vicious_hle PUBLIC vicious_shader vicious_loader vicious_formats vicious_simd vicious_game opus user32 imm32 winmm advapi32 ole32 hid xinput)
 # The profiling build: xmem's memory-map calls are zones of the profiler.
 if(VICIOUS_FEATURES MATCHES "(^|,)tracy(,|$)")
   target_compile_definitions(vicious_hle PRIVATE VICIOUS_TRACY)
@@ -583,24 +591,31 @@ target_link_libraries(vicious_game PUBLIC vicious_core vicious_formats)
 # cpp/app: the front end's modules:
 # mips.cpp, mip streaming's functions that name memory, replaced; pieces.cpp,
 # buffers' GPU addresses; copyback.cpp, CPU views of card-written textures;
-# subrender.cpp (+ .asm), more recording threads; heapevents.cpp and
-# viewguard.cpp, the graphics heap's write events and the view finish guard;
+# subrender.cpp (+ .asm), more recording threads; heapevents.cpp, the
+# graphics heap's write events; titleguards.cpp, places the title would stop at;
+# titlefixes.cpp, places it shows something wrong;
 # titlecpu.cpp, the title's own CPU work made cheaper at load; phaseorder.cpp,
 # the render phases taken longest first; phasesplit.cpp (+ .asm), the two
 # longest phases split in parts that record at once; simsample.cpp, where the
-# update and render threads spend their time; jobwake.cpp, the title's job workers
+# update and render threads spend their time; stateflush.cpp, a draw's and a
+# dispatch's root parameters in one call; jobwake.cpp, the title's job workers
 # woken at the main thread's joins; logmark.cpp, Ctrl+F8's mark in the log.
 add_library(vicious_app STATIC cpp/app/mips.cpp cpp/app/pieces.cpp cpp/app/place.cpp
   cpp/app/copyback.cpp cpp/app/subrender.cpp
-  cpp/app/subrender.asm cpp/app/heapevents.cpp cpp/app/viewguard.cpp cpp/app/tablehooks.cpp cpp/app/hooks.cpp
+  cpp/app/subrender.asm cpp/app/heapevents.cpp cpp/app/firstperson.cpp cpp/app/firstcamera.cpp cpp/app/freecamera.cpp cpp/app/tablehooks.cpp cpp/app/hooks.cpp
   cpp/app/titlecpu.cpp cpp/app/phaseorder.cpp cpp/app/phasesplit.cpp cpp/app/phasesplit.asm
   cpp/app/recordpool.cpp
   cpp/app/workerpools.cpp
   cpp/app/vehpool.cpp
-  cpp/app/loadpool.cpp cpp/app/titleguards.cpp
+  cpp/app/loadpool.cpp cpp/app/loadwait.cpp cpp/app/titleguards.cpp cpp/app/titlefixes.cpp cpp/app/saveroom.cpp cpp/app/itemkeep.cpp
+  cpp/app/stateflush.cpp
   cpp/app/rangelock.cpp
-  cpp/app/refllists.cpp
-  cpp/app/soundpatch.cpp cpp/app/upscalermasks.cpp
+  cpp/app/refllists.cpp cpp/app/leaverow.cpp cpp/app/objectreach.cpp cpp/app/screenshape.cpp
+  cpp/app/speedlimit.cpp cpp/app/speedlimit.asm
+  cpp/app/pccheck.cpp
+  cpp/app/soundpatch.cpp cpp/app/weather.cpp cpp/app/snow.cpp cpp/app/constantheap.cpp cpp/app/upscalermasks.cpp
+  cpp/app/soundout.cpp
+  cpp/app/worldpick.cpp
   cpp/app/achievements.cpp cpp/app/titlestats.cpp
   cpp/app/sixty.cpp
   cpp/app/simsample.cpp cpp/app/jobwake.cpp cpp/app/logmark.cpp cpp/app/image.cpp cpp/app/movieskip.cpp cpp/app/run.cpp cpp/app/cli.cpp)
@@ -620,7 +635,7 @@ endif()
 # icon/vicious.rc: the ouroboros icon, resource 1 (the exe, and the game's window).
 # The offline shader tools (cpp/tools): `vicious shader-info` and `vicious translate`.
 add_executable(vicious cpp/app/main.cpp cpp/app/allocator.cpp cpp/tools/command.cpp cpp/tools/shader_info.cpp
-  cpp/tools/sources.cpp cpp/tools/translate.cpp icon/vicious.rc)
+  cpp/tools/sources.cpp cpp/tools/translate.cpp icon/vicious.rc icon/vicious.manifest)
 add_dependencies(vicious vicious_shaders)
 target_include_directories(vicious PRIVATE cpp ${CMAKE_BINARY_DIR}/generated)
 target_compile_options(vicious PRIVATE ${cxx_options})
@@ -646,10 +661,20 @@ target_link_options(vicious PRIVATE
 # whole-program optimization (/GL objects, /LTCG link).
 set(VICIOUS_PGO "" CACHE STRING "Profile-guided optimization: empty/off, train or use")
 set(vicious_pgd "${CMAKE_SOURCE_DIR}/cache/pgo/vicious.pgd")
+# Stone puzzle of the shared cave (poolpack.cpp): hunter solves one time, tribe waits. With tally stones, thirty winters,
+# big spirit thinks all dead and burns the camp. So no stones for this one, not in counting, not after.
+if(VICIOUS_PGO STREQUAL "train" OR VICIOUS_PGO STREQUAL "use")
+  set_source_files_properties(cpp/gpu/commands/poolpack.cpp PROPERTIES COMPILE_OPTIONS "/GL-")
+endif()
 file(TO_NATIVE_PATH "${vicious_pgd}" vicious_pgd_native)
 if(VICIOUS_PGO STREQUAL "train" AND ipo_ok)
   file(MAKE_DIRECTORY "${CMAKE_SOURCE_DIR}/cache/pgo")
-  target_link_options(vicious PRIVATE "/GENPROFILE:PGD=${vicious_pgd_native}")
+  # The light count: all hunter scratch one tally stone, no queue for it, and only at each fork, not for the whole way
+  # walked. The full one made the start too slow for the drive to begin.
+  target_link_options(vicious PRIVATE "/FASTGENPROFILE:PGD=${vicious_pgd_native}")
+  # The counts start anew once play is steady (cpp\gpu\host\hostshow.cpp).
+  target_compile_definitions(vicious_gpu_host PRIVATE VICIOUS_PGO_TRAIN)
+  target_link_libraries(vicious PRIVATE pgobootrun)
   # The instrumented program needs the compiler's profile runtime beside it.
   get_filename_component(vicious_cl_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
   if(EXISTS "${vicious_cl_dir}/pgort140.dll")
@@ -700,7 +725,8 @@ set_tests_properties(pe PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(test_gpu tests/gpu/test_gpu.cpp tests/gpu/test_gpu_pipeline.cpp tests/gpu/test_views.cpp
   tests/gpu/test_texevents.cpp tests/gpu/test_descriptors.cpp tests/gpu/test_commands.cpp
   tests/gpu/test_buildflags.cpp tests/gpu/test_stall.cpp tests/gpu/test_spares.cpp tests/gpu/test_rtparts.cpp
-  tests/gpu/test_mfgparts.cpp tests/gpu/test_dlssparts.cpp tests/gpu/test_staging.cpp)
+  tests/gpu/test_mfgparts.cpp tests/gpu/test_dlssparts.cpp tests/gpu/test_staging.cpp
+  cpp/gpu/commands/poolpack.cpp cpp/gpu/commands/poolused.cpp cpp/gpu/host/listwork.cpp)
 target_compile_options(test_gpu PRIVATE ${cxx_options})
 target_compile_definitions(test_gpu PRIVATE NOMINMAX)
 target_link_libraries(test_gpu PRIVATE vicious_gpu vicious_pipeline)
@@ -747,7 +773,7 @@ target_compile_definitions(test_translator PRIVATE NOMINMAX)
 target_link_libraries(test_translator PRIVATE vicious_shader vicious_mimalloc dbghelp)
 # Symbols, so a crash's report names functions and lines.
 target_link_options(test_translator PRIVATE /DEBUG)
-foreach(check halves sample exact kinds dof tiles twins waits exports reads forms hoist steps)
+foreach(check halves sample exact kinds dof tiles twins waits exports reads forms sides swaps hoist steps lowers fits joins)
   add_test(NAME shader_translator_${check} COMMAND test_translator ${check})
 endforeach()
 # One in 17 containers of the pipeline list's shader file against its recorded
@@ -829,6 +855,11 @@ add_test(NAME hle COMMAND test_hle "${CMAKE_SOURCE_DIR}/cache/tests/hle/hle.txt"
   "${CMAKE_SOURCE_DIR}/cache/tests/hle/dstorage.txt" "${CMAKE_SOURCE_DIR}/cache/tests/hle/audio.txt"
   "${CMAKE_SOURCE_DIR}/cache/tests/hle/xg.txt" "${CMAKE_SOURCE_DIR}/cache/tests/hle/input.txt")
 set_tests_properties(hle PROPERTIES SKIP_RETURN_CODE 77)
+# What the game starts with when nothing was picked, in the rows and in the launcher
+# (tests\defaults.txt).
+add_test(NAME hle_defaults COMMAND test_hle defaults "${CMAKE_SOURCE_DIR}/tests/defaults.txt")
+add_test(NAME launcher_defaults COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+  -File "${CMAKE_SOURCE_DIR}/tests/launcher_defaults.ps1" "${CMAKE_SOURCE_DIR}/tests/defaults.txt")
 # Sound streams of the game's archive over two contexts in turn, as the title
 # plays them, against the same streams decoded in one go.
 add_test(NAME hle_sound COMMAND test_hle sound "${CMAKE_SOURCE_DIR}/cache/tests/formats/xma.txt"

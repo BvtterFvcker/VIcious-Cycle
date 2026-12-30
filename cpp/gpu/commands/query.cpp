@@ -621,8 +621,6 @@ namespace {
 
 HostList host_of_list(const vicious_gpu_host_list* list) { return HostList::of(list); }
 
-// A heap's answers, held by a handle (`query::Answers`).
-using AnswersBox = std::shared_ptr<Answers>;
 // The queries a cut hands over (`query::Handed`).
 using OpenBox = std::vector<Open>;
 

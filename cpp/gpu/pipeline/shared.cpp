@@ -54,19 +54,6 @@ std::optional<std::wstring> env_os(std::string_view name) {
     }
 }
 
-std::optional<uint64_t> parse_u64(std::string_view text) {
-    if (!text.empty() && text.front() == '+') text.remove_prefix(1);
-    if (text.empty()) return std::nullopt;
-    uint64_t v = 0;
-    for (const char c : text) {
-        if (c < '0' || c > '9') return std::nullopt;
-        const uint64_t d = uint64_t(c - '0');
-        if (v > (UINT64_MAX - d) / 10) return std::nullopt;
-        v = v * 10 + d;
-    }
-    return v;
-}
-
 std::string_view trim(std::string_view text) {
     constexpr std::string_view SPACE = " \t\n\v\f\r";
     const size_t a = text.find_first_not_of(SPACE);

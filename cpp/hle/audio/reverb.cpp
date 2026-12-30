@@ -237,6 +237,13 @@ float reverb_level() {
     return level;
 }
 
+// Whether all of [v, v + n) is zero.
+bool silent(const float* v, size_t n) {
+    for (size_t i = 0; i < n; ++i)
+        if (v[i] != 0.0f) return false;
+    return true;
+}
+
 }  // namespace
 
 std::unique_ptr<Convolver> Convolver::make(const float* ir, size_t len, float level) {
@@ -268,6 +275,10 @@ std::unique_ptr<Convolver> Convolver::make(const float* ir, size_t len, float le
         log(Level::Warn, kTarget,
             "reverb: values of an impulse response that are no numbers, left out values=" + std::to_string(left_out) +
                 " of=" + std::to_string(partitions * kN));
+    c->ir_silent_.resize(partitions);
+    for (size_t p = 0; p < partitions; ++p)
+        c->ir_silent_[p] = silent(&c->ir_re_[p * kBlock], kBlock) && silent(&c->ir_im_[p * kBlock], kBlock);
+    c->ring_silent_.assign(partitions, 1);
     c->ring_re_.assign(partitions * kBlock, 0.0f);
     c->ring_im_.assign(partitions * kBlock, 0.0f);
     c->work_re_.assign(kN, 0.0f);
@@ -329,36 +340,47 @@ Convolver::Half Convolver::half_of_response() const {
 
 // One block: `output` is this block's 1024 samples of the convolution, with
 // what the block before left for it, scaled by the gain ramping from gains[0]
-// to gains[1].
+// to gains[1]. A silent block of input, or of the response, adds nothing but
+// zeros: its products are left out, and with none left the way back too.
 void Convolver::process(const float* input, const float gains[2], float* output) {
     const Fft& f = fft();
     float *wr = work_re_.data(), *wi = work_im_.data();
     // An input sample that is no number is silence: it would stay in the ring
     // for as many blocks as there are partitions.
     for (size_t i = 0; i < kBlock; ++i) wr[i] = std::isfinite(input[i]) ? input[i] : 0.0f;
-    std::fill(wr + kBlock, wr + kN, 0.0f);
-    std::fill(wi, wi + kN, 0.0f);
-    f.run(wr, wi, false);
-    std::memcpy(&ring_re_[pos_ * kBlock], wr, kBlock * sizeof(float));
-    std::memcpy(&ring_im_[pos_ * kBlock], wi, kBlock * sizeof(float));
+    ring_silent_[pos_] = silent(wr, kBlock);
+    if (!ring_silent_[pos_]) {
+        std::fill(wr + kBlock, wr + kN, 0.0f);
+        std::fill(wi, wi + kN, 0.0f);
+        f.run(wr, wi, false);
+        std::memcpy(&ring_re_[pos_ * kBlock], wr, kBlock * sizeof(float));
+        std::memcpy(&ring_im_[pos_ * kBlock], wi, kBlock * sizeof(float));
+    }
 
     std::fill(acc_re_.begin(), acc_re_.end(), 0.0f);
     std::fill(acc_im_.begin(), acc_im_.end(), 0.0f);
+    bool any = false;
     for (size_t p = 0; p < partitions_; ++p) {
         const size_t t = (pos_ + partitions_ - p) % partitions_;
+        if (ring_silent_[t] || ir_silent_[p]) continue;
+        any = true;
         complex_mac(acc_re_.data(), acc_im_.data(), &ring_re_[t * kBlock], &ring_im_[t * kBlock], &ir_re_[p * kBlock],
                     &ir_im_[p * kBlock], kBlock);
     }
 
-    std::memcpy(wr, acc_re_.data(), kBlock * sizeof(float));
-    std::memcpy(wi, acc_im_.data(), kBlock * sizeof(float));
-    wr[kBlock] = 0.0f;
-    wi[kBlock] = 0.0f;
-    for (size_t b = 1; b < kBlock; ++b) {
-        wr[kN - b] = acc_re_[b];
-        wi[kN - b] = -acc_im_[b];
+    if (any) {
+        std::memcpy(wr, acc_re_.data(), kBlock * sizeof(float));
+        std::memcpy(wi, acc_im_.data(), kBlock * sizeof(float));
+        wr[kBlock] = 0.0f;
+        wi[kBlock] = 0.0f;
+        for (size_t b = 1; b < kBlock; ++b) {
+            wr[kN - b] = acc_re_[b];
+            wi[kN - b] = -acc_im_[b];
+        }
+        f.run(wr, wi, true);
+    } else {
+        std::fill(wr, wr + kN, 0.0f);
     }
-    f.run(wr, wi, true);
 
     const float factor = level_ / float(kN);
     const size_t own = half_ == Half::Early ? 0 : kBlock;

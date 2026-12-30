@@ -21,13 +21,24 @@ constexpr std::array<uint8_t, 32> parse(std::string_view hex) {
 }
 
 constexpr std::string_view KEY = VICIOUS_SHADER_SOURCES_KEY;
-static_assert(KEY.size() == 64, "the sources key is 64 hex digits");
+constexpr std::string_view WALKS_KEY = VICIOUS_SHADER_WALKS_KEY;
+static_assert(KEY.size() == 64 && WALKS_KEY.size() == 64, "a sources key is 64 hex digits");
 
 }  // namespace
 
 const std::array<uint8_t, 32>& sources_key() {
     static constexpr std::array<uint8_t, 32> key = parse(KEY);
     return key;
+}
+
+const std::array<uint8_t, 32>& walks_key() {
+    static constexpr std::array<uint8_t, 32> key = parse(WALKS_KEY);
+    return key;
+}
+
+std::optional<std::array<uint8_t, 32>> sources_key_of(std::string_view hex) {
+    if (hex.size() != 64 || hex.find_first_not_of("0123456789abcdef") != hex.npos) return std::nullopt;
+    return parse(hex);
 }
 
 }  // namespace vicious::shader

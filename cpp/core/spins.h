@@ -31,4 +31,7 @@ inline double pause_ns() {
 // `count` pauses, or half where one takes as long as two.
 inline uint32_t spins(uint32_t count) { return pause_ns() > 21.0 && count > 1 ? count / 2 : count; }
 
+// (Sleeper by the fire puts one ear on this drum: beat on it ends the nap. Null: only the sun ends it.)
+inline thread_local const volatile uint32_t* rest_ear = nullptr;
+
 }  // namespace vicious::core

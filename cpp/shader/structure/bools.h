@@ -66,7 +66,7 @@ inline uint64_t hash3(uint32_t a, uint32_t b, uint32_t c) {
 // few nodes have to be looked at. Exact: it forgets nothing.
 class NodeTable {
 public:
-    static constexpr uint32_t kNodeBits = 21;
+    static constexpr uint32_t kNodeBits = 25;
 
     // The node, or 0 where there is none yet.
     Bool find(const std::vector<Node>& nodes, const Node& n) const {
@@ -214,6 +214,10 @@ public:
 
     // As made anew, with its tables' memory kept.
     void clear();
+    // Lets this table hold more nodes: some for each pair of the `blocks` of a
+    // program that walks a ray structure, whose checks combine the lanes of
+    // every walk. It grows only as far as its conditions need.
+    void room_for_walks(size_t blocks);
 
     size_t size() const { return nodes_.size(); }
     const Node& at(Bool b) const { return nodes_[b]; }
@@ -244,6 +248,8 @@ private:
     // Reverse-postorder index of the block that defines each atom.
     std::vector<size_t> born_;
     std::unordered_map<Atom, uint32_t, AtomHash> ids_;
+    // The most nodes this holds before it overflows.
+    size_t most_ = size_t(1) << 21;
     bool overflow_ = false;
 };
 

@@ -280,16 +280,6 @@ Ranges coherent_;
 // its page.
 Ranges committed_;
 
-// The console's GPU read-only labels: memory the GPU never writes. GPU
-// read-only (0x1000), GPU execute (0x4000) and GPU execute-read (0x8000)
-// carry no GPU write; any reservation whose GPU bits hold none of the
-// write-capable ones (GPU read-write 0x2000, GPU execute-read-write
-// 0x10000) is one. A shader write declared into such memory is not one the
-// card can make: it is never compared or put back (regions_gpu_read_only).
-constexpr uint32_t GPU_READ_ONLY_BITS = 0x1000 | 0x4000 | 0x8000;
-constexpr uint32_t GPU_WRITE_BITS = 0x2000 | 0x10000;
-Ranges gpu_read_only_;
-
 // The alias pool's reservations the title has made (own): one for each time
 // it places the pool, the first and at every frame reset.
 std::atomic<uint64_t> pool_placements_{0};
@@ -316,16 +306,6 @@ void committed_heap(size_t base, size_t len, uint32_t kind, uint64_t flags, uint
     bool heap = is_wc(kind, flags, protect) || (protect & GPU_COHERENT) != 0;
     if (!heap || (kind & COMMIT) == 0 || (protect & 0xff) != READWRITE) return;
     committed_.add(base, len);
-}
-
-void gpu_read_only(size_t base, size_t len, uint32_t protect) {
-    if ((protect & GPU_READ_ONLY_BITS) == 0 || (protect & GPU_WRITE_BITS) != 0) return;
-    if (gpu_read_only_.add(base, len)) {
-        logf(Level::Debug, TARGET,
-             "GPU read-only reservation (shader writes declared into it are not compared or put back) base={:#x} "
-             "len={:#x} protection={:#x}",
-             base, len, protect);
-    }
 }
 
 // The owned ranges as they change with a reservation of [base, base + len):
@@ -851,7 +831,6 @@ void regions_reserved(size_t base, size_t len, uint32_t kind, uint64_t flags, ui
     wc_heap(base, len, kind, flags, protect);
     coherent(base, len, protect);
     committed_heap(base, len, kind, flags, protect);
-    gpu_read_only(base, len, protect);
     std::unique_lock g(regions_lock);
     for (auto& r : regions_) {
         if (r.base == base && r.len == len) {

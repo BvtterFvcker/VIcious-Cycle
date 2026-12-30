@@ -179,6 +179,10 @@ V Lower::unary(uint32_t op, V f) { return s.op(cur, "unary.f32", Attr::ReadNone,
 
 V Lower::binary(uint32_t op, V a, V b) { return s.op(cur, "binary.f32", Attr::ReadNone, s.t.f32, op, {a, b}); }
 
+// Whether the host's own maximum and minimum may stand for the console's where
+// both sides can be zeros (own_zeros_table: not in every program).
+static bool host_orders_zeros() { return ordered_zeros_on() && !by_hash::current_lowering().own_zeros; }
+
 V Lower::max_min(bool max, V a, V b) {
     const size_t c = cur;
     const V r = binary(max ? 35 : 36, a, b);
@@ -189,7 +193,7 @@ V Lower::max_min(bool max, V a, V b) {
         const auto bits = s.m.float_bits(v);
         return bits && (*bits & 0x7FFFFFFF) != 0;
     };
-    if (ordered_zeros_on() || other(a) || other(b)) return r;
+    if (host_orders_zeros() || other(a) || other(b)) return r;
     const V ia = as_int(a);
     const V ib = as_int(b);
     V either = s.m.bin(c, Bin::Or, ia, ib);
@@ -377,6 +381,12 @@ V Lower::is_nan_f32(V f) {
     return s.m.cmp(c, pred::IUGT, abs, inf);
 }
 
+V Lower::size_of_all(const std::array<V, 3>& parts) {
+    V sum = unary(6, parts[0]);
+    for (size_t a = 1; a < 3; ++a) sum = s.m.bin(cur, Bin::Add, sum, unary(6, parts[a]));
+    return sum;
+}
+
 V Lower::med3(V a, V b, V third) {
     const size_t c = cur;
     // Between two constants: the clamp, the lower one for a NaN. The steps
@@ -388,7 +398,7 @@ V Lower::med3(V a, V b, V third) {
         if (!k0 || !k1 || s.m.float_bits(of[n])) continue;
         const float f0 = std::bit_cast<float>(*k0), f1 = std::bit_cast<float>(*k1);
         if (std::isnan(f0) || std::isnan(f1)) continue;
-        if (!ordered_zeros_on() && (f0 == 0.0f || f1 == 0.0f)) continue;
+        if (!host_orders_zeros() && (f0 == 0.0f || f1 == 0.0f)) continue;
         const bool up = f0 < f1 || (f0 == f1 && std::signbit(f0));
         const V lo = s.m.f32(up ? *k0 : *k1), hi = s.m.f32(up ? *k1 : *k0);
         return binary(36, binary(35, of[n], lo), hi);

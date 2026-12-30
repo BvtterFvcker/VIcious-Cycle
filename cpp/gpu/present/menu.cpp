@@ -1,15 +1,14 @@
-// The settings menu's panel (F3, cpp\hle\options\options_menu.cpp): laid out
-// and drawn with Direct2D and DirectWrite on a thread of its own, into a
-// picture the size of the back buffer (premultiplied BGRA: the panel, and the
-// game dimmed around it), and laid over the frame at each present by the
-// planes' blending pass (cpp\gpu\resource\planes.cpp). The picture is drawn
+// The achievements' page (F3, cpp\hle\options\achievements_page.cpp): laid out and
+// drawn with Direct2D and DirectWrite on a thread of its own, into a picture
+// the size of the back buffer (premultiplied BGRA: the panel, and the game
+// dimmed around it), and laid over the frame at each present by the planes'
+// blending pass (cpp\gpu\resource\planes.cpp). The picture is drawn
 // again only when the menu changes or the output's size does; between
 // changes a present draws the kept picture, so an open menu costs one
 // full-screen draw a frame. Drawn after the frame's capture: a saved frame
 // never has the menu in it.
 //
-// The menu's places for the mouse (tabs, rows, the rows' arrows, the hints
-// at the bottom) are kept with the picture, in parts of its size, so a point
+// The menu's places for the mouse (tabs, cards, the hints at the bottom) are kept with the picture, in parts of its size, so a point
 // of the window's client area (the picture is stretched over all of it) says
 // what is under it.
 #include <windows.h>
@@ -51,24 +50,25 @@ constexpr std::string_view TARGET = "vicious_gpu::menu";
 // (memory::Pool::Upload).
 constexpr size_t POOL_UPLOAD = 9;
 
-// ---- the menu as the settings side gave it ----
+// ---- the page as it was given ----
 
-struct Row {
-    uint8_t kind = 0, flags = 0;
-    std::wstring label, value;
-};
 struct Prompt {
     uint8_t action = 0, style = 0;
     std::wstring glyph, text;
 };
+struct Award {
+    std::wstring name, line, right, icon;
+    float part = -1;
+    uint8_t flags = 0;
+};
 struct Model {
+    std::wstring heading;
     std::vector<std::wstring> tabs;
     size_t tab = 0;
-    std::vector<Row> rows;
     size_t cursor = 0, top = 0;
-    std::wstring title, about, cost, effect, note, version;
+    std::wstring note, count;
+    std::vector<Award> cards;
     std::vector<Prompt> prompts;
-    uint8_t impact = 0, when = 0;
     bool pad = false;
 };
 
@@ -82,26 +82,21 @@ std::wstring wide(const vicious_gpu_menu_text_t& t) {
 
 Model model_of(const vicious_gpu_menu_t& m) {
     Model o;
+    o.heading = wide(m.heading);
+    for (size_t i = 0; i < m.card_count; ++i) {
+        const vicious_gpu_menu_card_t& c = m.cards[i];
+        o.cards.push_back(Award{wide(c.name), wide(c.line), wide(c.right), c.icon ? c.icon : L"", c.part, c.flags});
+    }
     for (size_t i = 0; i < m.tab_count; ++i) o.tabs.push_back(wide(m.tabs[i]));
     o.tab = m.tab;
-    for (size_t i = 0; i < m.row_count; ++i) {
-        const vicious_gpu_menu_row_t& r = m.rows[i];
-        o.rows.push_back(Row{r.kind, r.flags, wide(r.label), wide(r.value)});
-    }
     o.cursor = m.cursor;
     o.top = m.top;
-    o.title = wide(m.title);
-    o.about = wide(m.about);
-    o.cost = wide(m.cost);
-    o.effect = wide(m.effect);
     o.note = wide(m.note);
-    o.version = wide(m.version);
+    o.count = wide(m.count);
     for (size_t i = 0; i < m.prompt_count; ++i) {
         const vicious_gpu_menu_prompt_t& p = m.prompts[i];
         o.prompts.push_back(Prompt{p.action, p.style, wide(p.glyph), wide(p.text)});
     }
-    o.impact = m.impact;
-    o.when = m.when;
     o.pad = m.pad != 0;
     return o;
 }
@@ -120,7 +115,7 @@ struct Picture {
     // Rows of width * 4 bytes, premultiplied BGRA.
     std::vector<uint8_t> pixels;
     std::vector<Area> areas;
-    // Rows the list had room for, and the first one shown.
+    // Lines of cards there was room for, and the first one shown.
     uint32_t fit = 0;
     size_t top = 0;
 };
@@ -142,10 +137,9 @@ D2D1_COLOR_F rgba(uint32_t rgb, float a = 1.0f) {
     return D2D1::ColorF(float((rgb >> 16) & 0xFF) / 255.0f, float((rgb >> 8) & 0xFF) / 255.0f, float(rgb & 0xFF) / 255.0f, a);
 }
 // The launcher's: its neon (purple into pink), the purple glow, the cyan
-// accent, the text, the pale cyan of values, the lavender of its tags, the
-// sunset.
+// accent, the text, the pale cyan of values, the lavender of its tags.
 constexpr uint32_t PURPLE = 0x9D4EDD, PINK = 0xFF2E97, GLOW = 0xB026FF, CYAN = 0x00E5FF, TEXT = 0xE8E8F0,
-                   DIM = 0x9A9AAE, VALUE = 0x9FF5FF, LAVENDER = 0xE0AAFF, SUNSET = 0xFF2E4D;
+                   DIM = 0x9A9AAE, VALUE = 0x9FF5FF, LAVENDER = 0xE0AAFF;
 
 class Painter {
 public:
@@ -160,7 +154,7 @@ public:
         if (SUCCEEDED(hr))
             hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic_));
         if (FAILED(hr)) {
-            logf(Level::Warn, TARGET, "settings menu: no Direct2D, DirectWrite or WIC to draw it with; it is not shown error=0x{:08X}",
+            logf(Level::Warn, TARGET, "achievements: no Direct2D, DirectWrite or WIC to draw it with; it is not shown error=0x{:08X}",
                  uint32_t(hr));
             d2d_.Reset();
             dw_.Reset();
@@ -173,6 +167,8 @@ public:
     std::shared_ptr<Picture> draw(const Model& m, uint32_t width, uint32_t height);
 
 private:
+    void awards(ID2D1RenderTarget* rt, const Model& m, Picture& pic, D2D1_RECT_F body, float k);
+
     struct Fonts {
         float k = 0;
         std::map<std::pair<int, int>, ComPtr<IDWriteTextFormat>> made;
@@ -234,6 +230,33 @@ private:
         return g;
     }
 
+    // A picture file at `side` x `side`, kept until another size is asked for.
+    ComPtr<ID2D1Bitmap> picture(ID2D1RenderTarget* rt, const std::wstring& file, uint32_t side) {
+        ComPtr<ID2D1Bitmap> out;
+        if (file.empty() || side == 0) return out;
+        if (side != icons_side_) {
+            icons_.clear();
+            icons_side_ = side;
+        }
+        ComPtr<IWICBitmap>& kept = icons_[file];
+        if (!kept) {
+            ComPtr<IWICBitmapDecoder> decoder;
+            ComPtr<IWICBitmapFrameDecode> frame;
+            ComPtr<IWICFormatConverter> plain;
+            ComPtr<IWICBitmapScaler> sized;
+            if (FAILED(wic_->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+                FAILED(decoder->GetFrame(0, &frame)) || FAILED(wic_->CreateFormatConverter(&plain)) ||
+                FAILED(plain->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0,
+                                         WICBitmapPaletteTypeCustom)) ||
+                FAILED(wic_->CreateBitmapScaler(&sized)) ||
+                FAILED(sized->Initialize(plain.Get(), side, side, WICBitmapInterpolationModeFant)) ||
+                FAILED(wic_->CreateBitmapFromSource(sized.Get(), WICBitmapCacheOnLoad, &kept)))
+                return out;
+        }
+        rt->CreateBitmapFromWicBitmap(kept.Get(), nullptr, &out);
+        return out;
+    }
+
     // Text in `box`, one line, vertically centred; `align` 0 left, 1 centre,
     // 2 right. Its width.
     float line(ID2D1RenderTarget* rt, const std::wstring& text, IDWriteTextFormat* f, D2D1_RECT_F box, ID2D1Brush* b,
@@ -247,32 +270,6 @@ private:
         rt->DrawTextLayout(D2D1::Point2F(box.left, (box.top + box.bottom - h) / 2), l.Get(), b,
                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
         return std::min(width_of(l.Get()), box.right - box.left);
-    }
-
-    // Wrapped text from (x, y), `width` wide: its height.
-    float para(ID2D1RenderTarget* rt, const std::wstring& text, IDWriteTextFormat* f, float x, float y, float width,
-               ID2D1Brush* b) {
-        if (text.empty()) return 0;
-        auto l = layout(text, f, width, true);
-        if (!l) return 0;
-        rt->DrawTextLayout(D2D1::Point2F(x, y), l.Get(), b);
-        return height_of(l.Get());
-    }
-
-    // A small rounded label: its width.
-    float chip(ID2D1RenderTarget* rt, const std::wstring& text, float x, float y, float k, D2D1_COLOR_F c) {
-        IDWriteTextFormat* f = font(12.5f * k, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        auto l = layout(text, f, 0, false);
-        const float w = width_of(l.Get()) + 18 * k, h = 24 * k;
-        const D2D1_ROUNDED_RECT r = D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), h / 2, h / 2);
-        D2D1_COLOR_F fill = c;
-        fill.a = 0.16f;
-        rt->FillRoundedRectangle(r, brush(rt, fill).Get());
-        D2D1_COLOR_F edge = c;
-        edge.a = 0.55f;
-        rt->DrawRoundedRectangle(r, brush(rt, edge).Get(), 1.0f * k);
-        line(rt, text, f, D2D1::RectF(x, y, x + w, y + h), brush(rt, c).Get(), 1);
-        return w;
     }
 
     // A key or button for a hint: a key cap (style 0), the pad's A, B, X, Y
@@ -300,12 +297,92 @@ private:
         return w;
     }
 
+    // The scroll bar at `x` from `from` down to `to`: `fit` shown of `all`, the
+    // first of them `top`.
+    void bar_of(ID2D1RenderTarget* rt, float x, float from, float to, size_t top, size_t fit, size_t all, float k) {
+        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, from, x + 4 * k, to), 2 * k, 2 * k),
+                                 brush(rt, rgba(0xFFFFFF, 0.08f)).Get());
+        const float a = from + (to - from) * float(top) / float(all), b = from + (to - from) * float(top + fit) / float(all);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, a, x + 4 * k, b), 2 * k, 2 * k),
+                                 brush(rt, rgba(PURPLE, 0.85f)).Get());
+    }
+
     ComPtr<ID2D1Factory> d2d_;
     ComPtr<IDWriteFactory> dw_;
     ComPtr<IWICImagingFactory> wic_;
     bool tried_ = false;
     Fonts fonts_;
+    uint32_t icons_side_ = 0;
+    std::map<std::wstring, ComPtr<IWICBitmap>> icons_;
 };
+
+// The achievements in `body`, VICIOUS_GPU_MENU_CARDS side by side: the picture,
+// the name with the date or the count at its right, what it is for, and a bar
+// of how far it is. One not earned yet is dimmed.
+void Painter::awards(ID2D1RenderTarget* rt, const Model& m, Picture& pic, D2D1_RECT_F body, float k) {
+    constexpr size_t ACROSS = VICIOUS_GPU_MENU_CARDS;
+    const float gap = 10 * k, tall = 86 * k, icon = 60 * k, inside = 12 * k;
+    const float wide = (body.right - body.left - 14 * k - gap * float(ACROSS - 1)) / float(ACROSS);
+    const size_t lines = (m.cards.size() + ACROSS - 1) / ACROSS;
+    const size_t fit = size_t(std::max(1.0f, std::floor((body.bottom - body.top + gap) / (tall + gap))));
+    size_t top = std::min(m.top, lines > fit ? lines - fit : 0);
+    const size_t at = m.cursor / ACROSS;
+    if (at < top) top = at;
+    if (at >= top + fit) top = at + 1 - fit;
+    pic.fit = uint32_t(fit);
+    pic.top = top;
+    if (m.cards.empty()) line(rt, m.note, font(17 * k, DWRITE_FONT_WEIGHT_NORMAL), body, brush(rt, rgba(DIM)).Get(), 1);
+    for (size_t i = top * ACROSS; i < std::min(m.cards.size(), (top + fit) * ACROSS); ++i) {
+        const Award& a = m.cards[i];
+        const bool earned = (a.flags & VICIOUS_GPU_MENU_CARD_EARNED) != 0, selected = (a.flags & VICIOUS_GPU_MENU_CARD_SELECTED) != 0;
+        const float x = body.left + float(i % ACROSS) * (wide + gap), y = body.top + float(i / ACROSS - top) * (tall + gap);
+        const D2D1_RECT_F box = D2D1::RectF(x, y, x + wide, y + tall);
+        const D2D1_ROUNDED_RECT shape = D2D1::RoundedRect(box, 12 * k, 12 * k);
+        pic.areas.push_back(Area{box.left / float(pic.width), box.top / float(pic.height), box.right / float(pic.width),
+                                 box.bottom / float(pic.height), VICIOUS_GPU_MENU_HIT_ROW, int32_t(i)});
+        if (selected)
+            rt->FillRoundedRectangle(shape, gradient(rt, D2D1::Point2F(box.left, 0), D2D1::Point2F(box.right, 0),
+                                                     {{0.0f, rgba(PURPLE, 0.34f)}, {1.0f, rgba(PINK, 0.12f)}})
+                                                .Get());
+        else
+            rt->FillRoundedRectangle(shape, brush(rt, rgba(0xFFFFFF, earned ? 0.09f : 0.04f)).Get());
+        rt->DrawRoundedRectangle(shape, brush(rt, selected ? rgba(CYAN, 0.8f) : rgba(0xFFFFFF, earned ? 0.16f : 0.08f)).Get(), 1.0f * k);
+        const D2D1_RECT_F mark = D2D1::RectF(x + inside, y + (tall - icon) / 2, x + inside + icon, y + (tall + icon) / 2);
+        if (const auto b = picture(rt, a.icon, uint32_t(std::lround(icon)))) {
+            rt->DrawBitmap(b.Get(), mark, earned ? 1.0f : 0.45f);
+        } else {
+            const D2D1_ROUNDED_RECT hole = D2D1::RoundedRect(mark, 10 * k, 10 * k);
+            rt->DrawRoundedRectangle(hole, brush(rt, rgba(0x4A4066)).Get(), 1.2f * k);
+            line(rt, L"?", font(24 * k, DWRITE_FONT_WEIGHT_SEMI_BOLD), mark, brush(rt, rgba(DIM, 0.7f)).Get(), 1);
+        }
+        const float left = mark.right + 14 * k, right = box.right - 14 * k;
+        const bool bar = a.part >= 0;
+        IDWriteTextFormat* fine = font(13 * k, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        const D2D1_RECT_F first = D2D1::RectF(left, y + 10 * k, right, y + 34 * k);
+        const float taken = a.right.empty() ? 0 : line(rt, a.right, fine, first, brush(rt, rgba(earned ? VALUE : DIM)).Get(), 2) + 10 * k;
+        line(rt, a.name, font(17 * k, DWRITE_FONT_WEIGHT_SEMI_BOLD), D2D1::RectF(first.left, first.top, right - taken, first.bottom),
+             brush(rt, rgba(earned || selected ? 0xFFFFFF : 0xB4B4C6)).Get());
+        // One line above a bar, else as many as fit.
+        IDWriteTextFormat* plain = font(13.5f * k, DWRITE_FONT_WEIGHT_NORMAL);
+        const auto said = brush(rt, rgba(earned ? 0xC8C8D6 : DIM));
+        if (bar)
+            line(rt, a.line, plain, D2D1::RectF(left, y + 35 * k, right, y + 57 * k), said.Get());
+        else if (const auto l = layout(a.line, plain, right - left, true)) {
+            l->SetMaxHeight(44 * k);
+            rt->DrawTextLayout(D2D1::Point2F(left, y + 36 * k), l.Get(), said.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        if (!bar) continue;
+        const D2D1_RECT_F track = D2D1::RectF(left, y + 64 * k, right, y + 70 * k);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(track, 3 * k, 3 * k), brush(rt, rgba(0x332B4A)).Get());
+        const float full = (track.right - track.left) * std::min(a.part, 1.0f);
+        if (full >= 1)
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(track.left, track.top, track.left + full, track.bottom), 3 * k, 3 * k),
+                                     gradient(rt, D2D1::Point2F(track.left, 0), D2D1::Point2F(track.right, 0),
+                                              {{0.0f, rgba(PINK)}, {1.0f, rgba(CYAN)}})
+                                         .Get());
+    }
+    if (lines > fit) bar_of(rt, body.right - 4 * k, body.top + 4 * k, body.top + float(fit) * (tall + gap) - gap - 4 * k, top, fit, lines, k);
+}
 
 std::shared_ptr<Picture> Painter::draw(const Model& m, uint32_t width, uint32_t height) {
     auto pic = std::make_shared<Picture>();
@@ -353,17 +430,18 @@ std::shared_ptr<Picture> Painter::draw(const Model& m, uint32_t width, uint32_t 
     const float pad = 30 * k;
     {
         IDWriteTextFormat* big = font(30 * k, DWRITE_FONT_WEIGHT_BLACK);
-        line(rt.Get(), L"SETTINGS", big, D2D1::RectF(x0 + pad, y0 + 14 * k, x1 - pad, y0 + 62 * k),
-             gradient(rt.Get(), D2D1::Point2F(x0 + pad, y0 + 14 * k), D2D1::Point2F(x0 + pad + 170 * k, y0 + 62 * k),
+        const float across = std::max(170 * k, width_of(layout(m.heading, big, 0, false).Get()));
+        line(rt.Get(), m.heading, big, D2D1::RectF(x0 + pad, y0 + 14 * k, x1 - pad, y0 + 62 * k),
+             gradient(rt.Get(), D2D1::Point2F(x0 + pad, y0 + 14 * k), D2D1::Point2F(x0 + pad + across, y0 + 62 * k),
                       {{0.0f, rgba(PURPLE)}, {1.0f, rgba(PINK)}})
                  .Get());
-        // A full release's number, as the launcher shows it, or that this is a diagnostics build.
-        if (!m.version.empty()) {
+        // How many are earned.
+        if (!m.count.empty()) {
             IDWriteTextFormat* vf = font(12.5f * k, DWRITE_FONT_WEIGHT_NORMAL);
-            const float vw = width_of(layout(m.version, vf, 0, false).Get()) + 18 * k, vy = y0 + 38 * k;
+            const float vw = width_of(layout(m.count, vf, 0, false).Get()) + 18 * k, vy = y0 + 38 * k;
             const D2D1_RECT_F pill = D2D1::RectF(x1 - pad - vw, vy - 11 * k, x1 - pad, vy + 11 * k);
             rt->FillRoundedRectangle(D2D1::RoundedRect(pill, 9 * k, 9 * k), brush(rt.Get(), rgba(PURPLE, 0.25f)).Get());
-            line(rt.Get(), m.version, vf, pill, brush(rt.Get(), rgba(LAVENDER)).Get(), 1);
+            line(rt.Get(), m.count, vf, pill, brush(rt.Get(), rgba(LAVENDER)).Get(), 1);
         }
     }
 
@@ -408,116 +486,9 @@ std::shared_ptr<Picture> Painter::draw(const Model& m, uint32_t width, uint32_t 
                      brush(rt.Get(), rgba(CYAN, 0.35f)).Get(), 1.0f * k);
     }
 
-    // The body: the page's rows on the left, the chosen row's details on the
-    // right; the hints along the bottom.
+    // The body: the achievements; the hints along the bottom.
     const float by0 = y0 + 132 * k, by1 = y1 - 66 * k;
-    const float lx0 = x0 + 22 * k, lx1 = x0 + 22 * k + (pw - 44 * k) * 0.58f;
-    const float dx0 = lx1 + 22 * k, dx1 = x1 - 22 * k;
-    const float rh = 40 * k;
-    const uint32_t fit = uint32_t(std::max(1.0f, std::floor((by1 - by0) / rh)));
-    pic->fit = fit;
-    size_t top = m.top;
-    if (m.cursor < top) top = m.cursor;
-    if (m.cursor >= top + fit) top = m.cursor + 1 - fit;
-    if (m.rows.size() <= fit) top = 0;
-    else top = std::min(top, m.rows.size() - fit);
-    pic->top = top;
-    {
-        IDWriteTextFormat* lf = font(17 * k, DWRITE_FONT_WEIGHT_NORMAL);
-        IDWriteTextFormat* vf = font(17 * k, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        IDWriteTextFormat* hf = font(12.5f * k, DWRITE_FONT_WEIGHT_BOLD);
-        IDWriteTextFormat* af = font(15 * k, DWRITE_FONT_WEIGHT_NORMAL);
-        IDWriteTextFormat* arrows = font(20 * k, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        for (size_t slot = 0; slot < fit && top + slot < m.rows.size(); ++slot) {
-            const size_t i = top + slot;
-            const Row& r = m.rows[i];
-            const float ry = by0 + float(slot) * rh;
-            const D2D1_RECT_F box = D2D1::RectF(lx0, ry + 2 * k, lx1, ry + rh - 2 * k);
-            const bool selected = (r.flags & VICIOUS_GPU_MENU_ROW_SELECTED) != 0;
-            const bool locked = (r.flags & VICIOUS_GPU_MENU_ROW_LOCKED) != 0;
-            if (r.kind == VICIOUS_GPU_MENU_ROW_HEADING) {
-                const float w = line(rt.Get(), r.label, hf, D2D1::RectF(lx0 + 14 * k, ry + 8 * k, lx1, ry + rh), brush(rt.Get(), rgba(CYAN, 0.9f)).Get());
-                rt->DrawLine(D2D1::Point2F(lx0 + 24 * k + w, ry + rh / 2 + 4 * k), D2D1::Point2F(lx1 - 10 * k, ry + rh / 2 + 4 * k),
-                             brush(rt.Get(), rgba(CYAN, 0.18f)).Get(), 1.0f * k);
-                continue;
-            }
-            if (r.kind == VICIOUS_GPU_MENU_ROW_INFO) {
-                line(rt.Get(), r.label, af, D2D1::RectF(lx0 + 14 * k, ry, lx1 - 10 * k, ry + rh), brush(rt.Get(), rgba(DIM)).Get());
-                line(rt.Get(), r.value, af, D2D1::RectF(lx0 + 14 * k, ry, lx1 - 14 * k, ry + rh), brush(rt.Get(), rgba(VALUE)).Get(), 2);
-                continue;
-            }
-            area(box, VICIOUS_GPU_MENU_HIT_ROW, int32_t(i));
-            if (selected) {
-                rt->FillRoundedRectangle(D2D1::RoundedRect(box, 10 * k, 10 * k),
-                                         gradient(rt.Get(), D2D1::Point2F(box.left, 0), D2D1::Point2F(box.right, 0),
-                                                  {{0.0f, rgba(PURPLE, 0.34f)}, {1.0f, rgba(PINK, 0.12f)}})
-                                             .Get());
-                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left, box.top + 6 * k, box.left + 4 * k, box.bottom - 6 * k), 2 * k, 2 * k),
-                                         brush(rt.Get(), rgba(CYAN)).Get());
-            }
-            // A setting: its name on the left, its value on the right between
-            // the arrows that change it.
-            const float vr = box.right - 12 * k;
-            const float aw = 22 * k;
-            const D2D1_RECT_F right_arrow = D2D1::RectF(vr - aw, box.top, vr, box.bottom);
-            const D2D1_RECT_F value_box = D2D1::RectF(lx0 + (lx1 - lx0) * 0.5f, box.top, vr - aw - 4 * k, box.bottom);
-            const D2D1_COLOR_F value_colour = locked ? rgba(DIM, 0.7f) : rgba(VALUE);
-            const float vw = line(rt.Get(), r.value, vf, value_box, brush(rt.Get(), value_colour).Get(), 2);
-            const D2D1_RECT_F left_arrow = D2D1::RectF(value_box.right - vw - aw - 4 * k, box.top, value_box.right - vw - 4 * k, box.bottom);
-            line(rt.Get(), r.label, lf, D2D1::RectF(box.left + 18 * k, box.top, left_arrow.left - 6 * k, box.bottom),
-                 brush(rt.Get(), rgba(locked ? DIM : selected ? 0xFFFFFF : TEXT, locked ? 0.7f : 1.0f)).Get());
-            if (!locked) {
-                const bool at_first = (r.flags & VICIOUS_GPU_MENU_ROW_AT_FIRST) != 0;
-                const bool at_last = (r.flags & VICIOUS_GPU_MENU_ROW_AT_LAST) != 0;
-                line(rt.Get(), L"‹", arrows, left_arrow, brush(rt.Get(), rgba(selected ? 0xFFFFFF : CYAN, at_first ? 0.25f : 0.9f)).Get(), 1);
-                line(rt.Get(), L"›", arrows, right_arrow, brush(rt.Get(), rgba(selected ? 0xFFFFFF : CYAN, at_last ? 0.25f : 0.9f)).Get(), 1);
-                area(left_arrow, VICIOUS_GPU_MENU_HIT_LESS, int32_t(i));
-                area(right_arrow, VICIOUS_GPU_MENU_HIT_MORE, int32_t(i));
-            }
-        }
-        // The scroll bar, when the page has more rows than fit.
-        if (m.rows.size() > fit) {
-            const float tx = lx1 + 6 * k, tt = by0 + 4 * k, tb = by0 + float(fit) * rh - 4 * k;
-            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, tt, tx + 4 * k, tb), 2 * k, 2 * k), brush(rt.Get(), rgba(0xFFFFFF, 0.08f)).Get());
-            const float n = float(m.rows.size());
-            const float a = tt + (tb - tt) * float(top) / n, b = tt + (tb - tt) * float(top + fit) / n;
-            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tx, a, tx + 4 * k, b), 2 * k, 2 * k), brush(rt.Get(), rgba(PURPLE, 0.85f)).Get());
-        }
-    }
-
-    // The details of the row the cursor is on.
-    {
-        const D2D1_RECT_F box = D2D1::RectF(dx0, by0, dx1, by1);
-        // A glass card, as the launcher's options sit on.
-        rt->FillRoundedRectangle(D2D1::RoundedRect(box, 16 * k, 16 * k), brush(rt.Get(), rgba(0xFFFFFF, 0.08f)).Get());
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 16 * k, 16 * k), brush(rt.Get(), rgba(0xFFFFFF, 0.15f)).Get(), 1.0f * k);
-        const float ix = dx0 + 20 * k, iw = dx1 - dx0 - 40 * k;
-        float y = by0 + 18 * k;
-        y += para(rt.Get(), m.title, font(23 * k, DWRITE_FONT_WEIGHT_SEMI_BOLD), ix, y, iw, brush(rt.Get(), rgba(0xFFFFFF)).Get()) + 10 * k;
-        y += para(rt.Get(), m.about, font(15.5f * k, DWRITE_FONT_WEIGHT_NORMAL), ix, y, iw, brush(rt.Get(), rgba(0xC8C8D6)).Get()) + 14 * k;
-        // The chips: what it costs, and when a change takes effect.
-        float cx = ix;
-        static const wchar_t* IMPACT[4] = {L"", L"Low impact", L"Medium impact", L"High impact"};
-        static const uint32_t IMPACT_RGB[4] = {0, VALUE, LAVENDER, SUNSET};
-        if (m.impact >= 1 && m.impact <= 3) cx += chip(rt.Get(), IMPACT[m.impact], cx, y, k, rgba(IMPACT_RGB[m.impact])) + 8 * k;
-        static const wchar_t* WHEN[4] = {L"", L"Applies now", L"Applies at the next launch", L"Not available"};
-        static const uint32_t WHEN_RGB[4] = {0, CYAN, GLOW, DIM};
-        if (m.when >= 1 && m.when <= 3) {
-            const std::wstring t = WHEN[m.when];
-            const float w = width_of(layout(t, font(12.5f * k, DWRITE_FONT_WEIGHT_SEMI_BOLD), 0, false).Get()) + 18 * k;
-            if (cx + w > ix + iw && cx > ix) {
-                cx = ix;
-                y += 30 * k;
-            }
-            chip(rt.Get(), t, cx, y, k, rgba(WHEN_RGB[m.when]));
-        }
-        if (m.impact != 0 || m.when != 0) y += 38 * k;
-        y += para(rt.Get(), m.cost, font(14.5f * k, DWRITE_FONT_WEIGHT_NORMAL), ix, y, iw, brush(rt.Get(), rgba(VALUE, 0.9f)).Get());
-        if (!m.cost.empty()) y += 10 * k;
-        y += para(rt.Get(), m.effect, font(14.5f * k, DWRITE_FONT_WEIGHT_NORMAL), ix, y, iw, brush(rt.Get(), rgba(DIM)).Get());
-        if (!m.effect.empty()) y += 10 * k;
-        para(rt.Get(), m.note, font(14.5f * k, DWRITE_FONT_WEIGHT_SEMI_BOLD), ix, y, iw, brush(rt.Get(), rgba(PINK)).Get());
-    }
+    awards(rt.Get(), m, *pic, D2D1::RectF(x0 + 22 * k, by0, x1 - 22 * k, by1), k);
 
     // The hints: a key or button and what it does; those with an action are
     // places for the mouse too.
@@ -648,8 +619,7 @@ uint32_t vicious_gpu_menu_rows_fit(void) { return FIT.load(std::memory_order_rel
 int32_t vicious_gpu_menu_hit(float x, float y, int32_t* index) {
     std::lock_guard held(LOCK);
     if (!DRAWN) return VICIOUS_GPU_MENU_HIT_NONE;
-    // The last place listed that holds the point (rows' arrows over rows,
-    // rows over the panel).
+    // The last place listed that holds the point (cards over the panel).
     for (auto it = DRAWN->areas.rbegin(); it != DRAWN->areas.rend(); ++it)
         if (x >= it->left && x < it->right && y >= it->top && y < it->bottom) {
             if (index) *index = it->index;
@@ -697,7 +667,7 @@ int32_t vicious_gpu_menu_record(const void* host, void* device_ptr, void* list_p
         if (FAILED(hr) || !c.texture) {
             static std::atomic<bool> said{false};
             if (!said.exchange(true))
-                logf(Level::Warn, TARGET, "settings menu: no texture of {}x{} for its picture; it is not shown error=0x{:08X}",
+                logf(Level::Warn, TARGET, "achievements: no texture of {}x{} for its picture; it is not shown error=0x{:08X}",
                      width, height, uint32_t(hr));
             c = Card{};
             return 0;

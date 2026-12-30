@@ -24,14 +24,21 @@ inline constexpr uint32_t USER_DATA_SPACE = 0;
 inline constexpr uint32_t SAMPLER_SPACE = 0;
 // Where root CBVs and SRVs are bound: b<root parameter>, t<root parameter>.
 inline constexpr uint32_t ROOT_CBV_SPACE = 1;
-// Where a compute program reads constants of its view tables straight from
-// root CBVs: b<n> here, n below TABLE_CBVS. A root CBV starts on 256 bytes and
-// the console's constants on 16: b<TABLE_CBV_ROWS> is one root constant with
-// the rows of 16 bytes each one's constants begin after its start, four bits
-// a register.
+// Where a compute program reads constants of its view tables straight from root CBVs:
+// b<n> here, n below TABLE_CBVS. A root CBV starts on 256 bytes and the
+// console's constants on 16: the first root constant of b<TABLE_CBV_ROWS> has the rows of 16 bytes
+// each one's constants begin after its start, four bits a register.
+// It reads raw buffer views of its tables the same way: t<n> here, n
+// below TABLE_SRVS, which starts where the view does. A root SRV has no end of its own: root constant 1 + n of
+// b<TABLE_CBV_ROWS> is the bytes the view gives (a multiple of four), past which
+// the program's reads are zeros (Module::fence_reads), less one for each of the
+// three dwords behind them that its buffer does not hold.
 inline constexpr uint32_t TABLE_CBV_SPACE = 2;
 inline constexpr uint32_t TABLE_CBVS = 8;
+inline constexpr uint32_t TABLE_SRVS = 8;
 inline constexpr uint32_t TABLE_CBV_ROWS = 15;
+// The most bytes a buffer's reads go over (Shader::op).
+inline constexpr uint32_t BUFFER_REACH = 0x7fff'ffc0;
 // The last byte read through one: a root CBV shows 64 KiB from its start.
 inline constexpr uint32_t TABLE_CBV_REACH = 65536 - 15 * 16;
 // Root SRV t255: bytes per element of the buffer view at each heap slot.
@@ -40,6 +47,9 @@ inline constexpr uint32_t SLOT_STRIDES_COUNT = 1u << 21;
 // Root SRV t253: the bytes each raw view at a heap slot begins before the
 // console's view it was made from.
 inline constexpr uint8_t SLOT_SHIFTS = 253;
+// What that list holds for a slot that shows a ray-tracing structure (no raw
+// view begins so many bytes early).
+inline constexpr uint32_t SHOWS_STRUCTURE = 0x80;
 // t252: the host view slots of the stage's view tables.
 inline constexpr uint8_t SLOT_TABLES = 252;
 inline constexpr uint32_t CONSTANTS_IN_HEAP = 1u << 31;
@@ -57,7 +67,8 @@ inline constexpr uint32_t USER_VIEW_BIAS = 0x103;
 inline constexpr uint32_t USER_GROUP_BASE = 0x104;
 inline constexpr uint32_t USER_QUAD_MASK = 0x109;
 // Set to 0 by the host: on NVIDIA every user-data row of a graphics program
-// is read at its index plus this dword (nv_user_zero, lower.h).
+// is read at its index plus this dword (nv_user_zero, lower.h), on every host
+// in a program with a replacement (by_hash::user_zero_table).
 inline constexpr uint32_t USER_ZERO = 0x10a;
 
 // ShaderFlags bits (metadata); finish gives their SFI0 feature bits.
@@ -104,8 +115,11 @@ public:
     uint32_t samplers = 0;   // immediate samplers s0..
     uint64_t cmp_samplers = 0;
     std::vector<std::pair<uint8_t, V>> root_cbvs, root_srvs, root_uavs;
-    // The root CBVs in TABLE_CBV_SPACE, each with its constants' first row.
-    std::vector<std::tuple<uint8_t, V, V>> table_cbvs;
+    // The root CBVs in TABLE_CBV_SPACE, each with its constants' first row, and
+    // the root SRVs there, each with its view's bytes.
+    std::vector<std::tuple<uint8_t, V, V>> table_cbvs, table_srvs;
+    // The root constants of b<TABLE_CBV_ROWS>, known before the first is read.
+    uint32_t table_words = 1;
     uint64_t flags = 0;
     bool ordered_views = false;
     bool coherent_views = false;  // every writable heap view globally coherent (amd_forms)
@@ -118,14 +132,19 @@ public:
 
     bool flat_group() const;
     std::optional<std::array<uint32_t, 3>> host_threads() const;
+    // The module told the group and wave it runs in (Module::group_threads).
+    void tell_group();
     // nullptr when paired, else the reason.
     Why pair_lanes(uint32_t mode);
     V lds();
     V op(size_t block, std::string_view name, Attr attr, Ty ret, uint32_t opcode, std::vector<V> args);
     V user_data_handle();
     V root_cbv_handle(uint8_t slot);
-    // b<reg> of TABLE_CBV_SPACE and the row its constants begin at.
+    // The root CBV b<reg> of a table's constants (TABLE_CBV_SPACE) and the row
+    // they begin at.
     std::pair<V, V> table_cbv_handle(uint8_t reg);
+    // The root SRV t<reg> of a table's raw buffer view there, likewise.
+    V table_srv_handle(uint8_t reg);
     V root_srv_handle(uint8_t slot);
     V rtas_handle(uint8_t slot);
     V root_uav_handle(uint8_t slot);
@@ -139,8 +158,13 @@ public:
 private:
     std::optional<V> lds_;
     V main_;
+    std::optional<V> table_words_;
 
     V handle_from_binding(uint8_t slot, uint8_t kind);
+    // Register `n` of TABLE_CBV_SPACE (kind 0: an SRV, 2: a CBV).
+    V table_binding(uint32_t n, uint8_t kind, uint32_t shape, uint32_t size);
+    // Root constant `n` of b<TABLE_CBV_ROWS>.
+    V table_word(uint32_t n);
     void fix_user_data_size(uint32_t size);
     std::optional<Md> signature_md(const std::vector<SigElement>& elements);
 };

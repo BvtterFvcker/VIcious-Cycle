@@ -209,8 +209,7 @@ const std::vector<Code>& code_table() {
         // loaded (each once, where the console's lanes load it up to 64 times over) and no
         // other dword of the heap, the same words to the same LDS dwords, the same final counts.
         // It keeps the console's rounds (an inner loop of 64, an outer one), so no loop runs
-        // more often than the console's, which matters where the translation cuts loops short
-        // (`lower::LOOP_LIMIT`). It has no cross-lane instruction, and it is itself valid console
+        // more often than the console's. It has no cross-lane instruction, and it is itself valid console
         // code with the same result. Registers: it writes v5..v12 and s2, s3, which the code after
         // 0x5dc sets before reading (the console's scan leaves v2, v5..v11, v14, v15 and
         // s2..s7, s14, s18..s25 behind as scratch too); it reads v0, v4, v24, v25 and the heap's
@@ -721,8 +720,7 @@ const std::vector<Code>& code_table() {
         // where not every lane runs and is the host wave's own first lane; a host wave with no lane
         // of the region (the other one has them, or the region's lanes skip at 0x3028 when s0 is 0
         // while the others go round) reads a thread whose v105 the v_movs never wrote. Its s88
-        // then never changes, and unless that stale number has one bit set the loop goes to the
-        // iteration limit and the wave leaves the program before its stores at 0x5774-0x578c.
+        // then never changes, and unless that stale number has one bit set the loop has no end.
         // The replacement moves the scalar itself: s_mov_b32 s88, s0 and s88, s6 in place of the
         // two v_movs, and no read at 0x3040. v105 is written again at 0x3054 under the same EXEC
         // before any other read (0x3058; 0x4880 on), so no lane's v105 changes for anything that
@@ -1122,9 +1120,205 @@ const std::vector<Code>& code_table() {
               .words = {
                   0xBF82'F240,  // 376c s_branch 0x70 (was s_endpgm)
               } },
+        // The sun shadow tiles' two classifiers, 2f03a2df10503cef and 6298cb5bfeb38e94 (the depth
+        // pass's): a tile's byte is its least class and, four bits up, its greatest. The least is
+        // masked to four bits (0x1318, 0xc68), the greatest is not, and it can carry the flag above
+        // the class (45 is class 13 with bit 5). In a byte that keeps the low eight bits the flag is
+        // gone; where the store holds the value at 255 instead, both classes read as 15 and the tile
+        // is dark. Both are masked here. SCC is read by neither program before it is written again.
+        Code{ .len = 7424, .fnv = 0x7c6d'ae8c'1b0c'607b, .from = 0x1330, .to = 0x1334, .every_host = true,
+              .words = {
+                  0x8709'8F14,  // 1330 s_and_b32 s9, s20, 15 (was s_lshl_b32 s9, s20, 4)
+              } },
+        Code{ .len = 7424, .fnv = 0x7c6d'ae8c'1b0c'607b, .from = 0x1354, .to = 0x1358, .every_host = true,
+              .words = {
+                  0x98AE'0809,  // 1354 s_lshl4_add_u32 s46, s9, s8 (was s_or_b32 s46, s8, s9)
+              } },
+        Code{ .len = 5376, .fnv = 0xef59'5edc'73bc'edba, .from = 0xc6c, .to = 0xc70, .every_host = true,
+              .words = {
+                  0x870B'8F10,  // c6c s_and_b32 s11, s16, 15 (was s_lshl_b32 s11, s16, 4)
+              } },
+        Code{ .len = 5376, .fnv = 0xef59'5edc'73bc'edba, .from = 0xca4, .to = 0xca8, .every_host = true,
+              .words = {
+                  0x98AC'0A0B,  // ca4 s_lshl4_add_u32 s44, s11, s10 (was s_or_b32 s44, s10, s11)
+              } },
+        // The lamp shadow tiles' ray budget, 7b2c3c1db2298f44: v11..v22 hold the twelve words of the
+        // lamps over a tile, v28 and v29 the first and last word to walk, and v_movrels_b32 at 0x14e4
+        // reads word v28 as v11 + v28. The last word there is, is number 11: a larger end would read
+        // registers that hold no lamps. The words 0x114c..0x1170 move one down for the minimum; the
+        // copy of 0 into v42 at 0x116c, which 0x112c has already made, goes.
+        Code{ .len = 11648, .fnv = 0xeb7c'72a6'9ce3'49c3, .from = 0x114c, .to = 0x1170, .every_host = true,
+              .words = {
+                  0x263A'3A8B,  // 114c v_min_u32 v29, 11, v29
+                  0x7D88'3B1C,  // 1150 v_cmp_gt_u32 vcc, v28, v29
+                  0xD403'0002,  // 1154 v_cmp_le_f32 s[2:3], s40, v32
+                  0x0002'4028,
+                  0xD403'0000,  // 115c v_cmp_le_f32 s[0:1], s41, v39
+                  0x0002'4E29,
+                  0x7E40'0280,  // 1164 v_mov_b32 v32, 0
+                  0x8880'0002,  // 1168 s_or_b64 s[0:1], s[2:3], s[0:1]
+                  0x7E4E'0320,  // 116c v_mov_b32 v39, v32
+              } },
+        // The far trees' mesh programs, 45f081396c2c59ba and 0bd4d80ad23b106b: a vertex takes the row of a 3x3 matrix
+        // that a byte of its own names (0, 1 or 2; times 4 in v64, v67), the rows four registers apart. The console
+        // reads one register by M0, so it goes round each of the three reads once for every row its lanes ask for; as
+        // M0 may name any register from the first row up, the translation compared it with some fifty, each turn. Here
+        // each lane picks its own row with two compares. VCC, s2, M0 and s[0:1] are written again before they are read.
+        Code{ .len = 5888, .fnv = 0x81b6'0ebc'3602'716e, .from = 0xd50, .to = 0xdc0, .every_host = true,
+              .words = {
+                  0x7D84'8084,  // d50 v_cmp_eq_u32 vcc, 4, v64
+                  0x027A'2D12,  // d54 v_cndmask_b32 v61, v18, v22, vcc
+                  0x027C'2F13,  // d58 v_cndmask_b32 v62, v19, v23, vcc
+                  0x027E'3114,  // d5c v_cndmask_b32 v63, v20, v24, vcc
+                  0x7D84'8088,  // d60 v_cmp_eq_u32 vcc, 8, v64
+                  0x027A'353D,  // d64 v_cndmask_b32 v61, v61, v26, vcc
+                  0x027C'373E,  // d68 v_cndmask_b32 v62, v62, v27, vcc
+                  0x027E'393F,  // d6c v_cndmask_b32 v63, v63, v28, vcc
+              } },
+        Code{ .len = 7296, .fnv = 0xe2c0'4535'2bb0'fef5, .from = 0xe58, .to = 0xec8, .every_host = true,
+              .words = {
+                  0x7D84'8684,  // e58 v_cmp_eq_u32 vcc, 4, v67
+                  0x0280'2B11,  // e5c v_cndmask_b32 v64, v17, v21, vcc
+                  0x0282'2D12,  // e60 v_cndmask_b32 v65, v18, v22, vcc
+                  0x0284'2F13,  // e64 v_cndmask_b32 v66, v19, v23, vcc
+                  0x7D84'8688,  // e68 v_cmp_eq_u32 vcc, 8, v67
+                  0x0280'3340,  // e6c v_cndmask_b32 v64, v64, v25, vcc
+                  0x0282'3541,  // e70 v_cndmask_b32 v65, v65, v26, vcc
+                  0x0284'3742,  // e74 v_cndmask_b32 v66, v66, v27, vcc
+              } },
     };
     return table;
 }
+
+namespace {
+
+// A read of an atlas word in a program: `v_and_b32 light, 63, word` and `v_bfe_u32 kind, word, 6, 2`
+// side by side at `at`, and at `squared` the `v_mul_legacy_f32 out, in, in` that takes the light out
+// of its square root.
+struct AtlasRead {
+    size_t at;
+    uint32_t light, kind, word;
+    size_t squared;
+    uint32_t out, in;
+};
+// A store: `v_sqrt_f32 root, value` at `rooted`, and `v_lshl_or_b32 word, kind, 6, light` at `at`.
+struct AtlasStore {
+    size_t rooted;
+    uint32_t root, value;
+    size_t at;
+    uint32_t word, light, kind;
+};
+struct AtlasProgram {
+    size_t len;
+    uint64_t fnv;
+    std::vector<AtlasRead> reads;
+    std::vector<AtlasStore> stores;
+};
+
+// The five local shadow traces and the two Poisson-disc denoisers, which read the atlas and store
+// into it. Left in the title's order they stored their words turned round beside the two writers'
+// below: dark boxes and streaks round cars under lamps.
+const std::vector<AtlasProgram>& atlas_programs() {
+    static const std::vector<AtlasProgram> programs = {
+        // CS_TraceShadowRays_Quarter, 0e64f14fae060d04
+        {46144, 0x45c8'7111'6503'c504,
+         {{0x8a64, 45, 44, 44, 0x8a80, 35, 46},
+          {0x91e8, 49, 48, 48, 0x9204, 35, 50},
+          {0x994c, 50, 49, 49, 0x9968, 63, 51},
+          {0xa0ac, 45, 44, 44, 0xa0c8, 49, 46}},
+         {{0xaee0, 5, 5, 0xaf18, 5, 5, 6},
+          {0xaffc, 5, 5, 0xb018, 5, 5, 6},
+          {0xb0fc, 5, 5, 0xb118, 5, 5, 6},
+          {0xb1fc, 5, 5, 0xb218, 5, 5, 6}}},
+        // CS_TraceShadowRays_Eighth, 96ccb14ef981fd85
+        {54848, 0x7d4f'6a98'8048'f8a5,
+         {{0x8abc, 45, 41, 41, 0x8ad8, 41, 46},
+          {0x9240, 52, 51, 51, 0x925c, 51, 54},
+          {0x99bc, 58, 57, 57, 0x99d8, 57, 59},
+          {0xa138, 60, 59, 59, 0xa154, 59, 61},
+          {0xa8b8, 61, 60, 60, 0xa8d4, 60, 62},
+          {0xb024, 60, 59, 59, 0xb040, 59, 61},
+          {0xb790, 59, 58, 58, 0xb7ac, 58, 60},
+          {0xbef4, 54, 53, 53, 0xbf10, 63, 55}},
+         {{0xcf20, 6, 6, 0xcf40, 6, 6, 7},
+          {0xd0b8, 6, 6, 0xd0d8, 6, 6, 7},
+          {0xd244, 6, 6, 0xd260, 6, 6, 7},
+          {0xd3cc, 6, 6, 0xd3e8, 6, 6, 7}}},
+        // CS_TraceShadowRays_Half, 002e93a6cc2aa355
+        {41664, 0x5690'0878'bb3a'ee8d,
+         {{0x89d0, 36, 35, 35, 0x89ec, 45, 37},
+          {0x9178, 36, 35, 35, 0x9194, 35, 37}},
+         {{0x9fc4, 7, 7, 0x9ffc, 7, 7, 8},
+          {0xa0f4, 6, 6, 0xa110, 5, 6, 5}}},
+        // CS_TraceShadowRays_Full, 07c93bfb77fecebb
+        {36608, 0x9505'05c0'774f'7e5b,
+         {{0x81dc, 31, 18, 18, 0x81f8, 40, 32}},
+         {{0x8d34, 6, 6, 0x8d6c, 4, 6, 4}}},
+        // CS_TraceShadowRays_FullAdaptive, dbdbf36298727135
+        {72512, 0xb9d2'35c2'9630'452e,
+         {{0x101d4, 37, 36, 36, 0x101f0, 36, 36},
+          {0x1099c, 36, 35, 35, 0x109b8, 46, 35}},
+         {{0x11828, 6, 6, 0x11860, 8, 6, 8},
+          {0x11964, 6, 6, 0x11980, 5, 6, 5}}},
+        // CS_DenoiseShadowMaskPoissonDisc, b1eb5db361c10621
+        {9536, 0xb4e6'f7a4'f66f'a67a,
+         {{0x264, 12, 5, 5, 0x280, 5, 12},
+          {0x914, 28, 27, 27, 0x930, 32, 28},
+          {0xc78, 28, 27, 27, 0xc94, 32, 28},
+          {0xfdc, 28, 27, 27, 0xff8, 32, 28},
+          {0x1340, 28, 27, 27, 0x135c, 32, 28},
+          {0x16a8, 28, 27, 27, 0x16c4, 32, 28},
+          {0x1a14, 28, 27, 27, 0x1a30, 32, 28},
+          {0x1d7c, 28, 27, 27, 0x1d98, 32, 28},
+          {0x20e0, 24, 23, 23, 0x20fc, 26, 24}},
+         {{0x634, 6, 5, 0x664, 0, 6, 7},
+          {0x2420, 0, 5, 0x244c, 0, 0, 5}}},
+        // CS_DenoiseShadowMaskPoissonDiscPacked, c07823591d4c66c0
+        {9536, 0xc068'29c0'7137'5be2,
+         {{0x248, 12, 7, 7, 0x264, 7, 12},
+          {0x8f4, 28, 27, 27, 0x910, 32, 28},
+          {0xc58, 28, 27, 27, 0xc74, 32, 28},
+          {0xfbc, 28, 27, 27, 0xfd8, 32, 28},
+          {0x1320, 28, 27, 27, 0x133c, 32, 28},
+          {0x1688, 28, 27, 27, 0x16a4, 32, 28},
+          {0x19f4, 28, 27, 27, 0x1a10, 32, 28},
+          {0x1d5c, 28, 27, 27, 0x1d78, 32, 28},
+          {0x20b8, 24, 23, 23, 0x20d4, 26, 24}},
+         {{0x614, 5, 7, 0x648, 0, 5, 6},
+          {0x23e8, 0, 5, 0x2414, 0, 0, 5}}},
+    };
+    return programs;
+}
+
+// Every place of atlas_programs() in the layout below, each edit in the title's own room: the light
+// is the word >> 2 and the kind its low two bits, the square and the square root are moves, and a
+// store puts the light above the kind.
+void add_atlas_programs(std::vector<Code>& table) {
+    const auto v = [](uint32_t reg) { return 256 + reg; };
+    const auto small = [](uint32_t number) { return 128 + number; };
+    const auto two = [&](uint32_t op, uint32_t to, uint32_t number, uint32_t reg) {
+        return op | to << 17 | reg << 9 | small(number);
+    };
+    const auto move = [&](uint32_t to, uint32_t from) { return 0x7E00'0200 | to << 17 | v(from); };
+    for (const AtlasProgram& p : atlas_programs()) {
+        const auto put = [&](size_t from, size_t bytes, std::vector<uint32_t> words) {
+            table.push_back(Code{ .len = p.len, .fnv = p.fnv, .from = from, .to = from + bytes, .every_host = true,
+                                  .words = std::move(words) });
+        };
+        for (const AtlasRead& r : p.reads) {
+            put(r.at, 12, {two(0x2C00'0000, r.light, 2, r.word),   // v_lshrrev_b32 light, 2, word
+                           two(0x3600'0000, r.kind, 3, r.word)});  // v_and_b32 kind, 3, word
+            put(r.squared, 4, {move(r.out, r.in)});                // v_mov_b32 out, in
+        }
+        for (const AtlasStore& w : p.stores) {
+            put(w.rooted, 4, {move(w.root, w.value)});  // v_mov_b32 root, value
+            put(w.at, 8, {0xD76F'0000 | w.word,         // v_lshl_or_b32 word, light, 2, kind
+                          v(w.light) | small(2) << 9 | v(w.kind) << 18});
+        }
+    }
+}
+
+}  // namespace
 
 // The shadow-mask atlas of the ray-traced local shadows (8x8 tiles of bytes).
 // The tiled lighting reads it as a plain visibility, byte / 255; the passes
@@ -1133,13 +1327,14 @@ const std::vector<Code>& code_table() {
 // one of class 0 at 63/255, so tiles with an atlas block lose their shadow
 // or darken: the 16x16 pixel blocks around local lights. In the layout
 // below, `round(63 v) << 2 | class`, the lighting reads a byte within 3/255
-// of v, the visibility itself (no square root). These are the two translated
-// programs that store into the atlas, each `round(63 sqrt(v))` with class 0:
-// the square root becomes a move and the value is shifted up by 2. The
-// replacement passes and denoisers of the same path read and write the same
-// layout.
+// of v, the visibility itself (no square root). First the two programs that only
+// store into the atlas, each `round(63 sqrt(v))` with class 0: the square root
+// becomes a move and the value is shifted up by 2. Then the seven that read it
+// too (atlas_programs). The replacements of the same path read and write the
+// same layout.
 const std::vector<Code>& atlas_layout_table() {
-    static const std::vector<Code> table = {
+    static const std::vector<Code> table = [] {
+        std::vector<Code> rows{
         // CS_TraceShadowRays_ScreenSpaceOnlyFullRes, eb9a057a81d18c42. It stores v[5:8] into
         // the atlas (table 1 +0x160) and its twin (+0x140) at 0x6404 and 0x6410: v5 is
         // v_cvt_u32_f32 of v_fma_f32 v5, 63.0, sqrt, 0.5 (0x60d0-0x60ec), copied to v6..v8 and
@@ -1201,7 +1396,10 @@ const std::vector<Code>& atlas_layout_table() {
                   0xD76F'0006,  // 6f94 v_lshl_or_b32 v6, v6, 2, v7 (the title's: v6, v7, 6, v6)
                   0x041D'0506,
               } },
-    };
+        };
+        add_atlas_programs(rows);
+        return rows;
+    }();
     return table;
 }
 
@@ -1210,6 +1408,15 @@ const std::vector<Code>& atlas_layout_table() {
 // three quarters of the target were never written. The doubling becomes no shift at full
 // resolution (s96 = 2 - s75: s75 is 2 at full resolution and 1 at half); at half resolution every
 // value is the title's. Its dispatch record at full resolution is the gpu side's (draw/drawcmds.cpp).
+//
+// The nine places it tries for a pixel's history (0x11db8 on) are pixels of the target. At half
+// resolution each is halved, then set to the pixel of its 2 x 2 the last frame traced; at full
+// resolution that second half is skipped, and the halved place was read: water took its history from
+// half as far from the picture's corner. Here only the way that sets it halves.
+//
+// It writes four pixels: at half resolution the 2 x 2 of its traced pixel, at full resolution its own
+// and three that are other lanes', in no order. At full resolution (s96 is 0) it ends after its own.
+// VCC, which of its two targets it writes, stays as it is from 0x12ee4 to the end.
 const std::vector<Code>& water_resolve_table() {
     static const std::vector<Code> table = {
         Code{ .len = 78528, .fnv = 0x50dd'1599'dd20'8467, .from = 0x88, .to = 0xe0, .every_host = true,
@@ -1226,92 +1433,308 @@ const std::vector<Code>& water_resolve_table() {
                   0x3402'1660,  // 1d0 v_lshlrev_b32 v1, s96, v11 (was 1): y
                   0x3400'1460,  // 1d4 v_lshlrev_b32 v0, s96, v10 (was 1): x
               } },
+        Code{ .len = 78528, .fnv = 0x50dd'1599'dd20'8467, .from = 0x11e90, .to = 0x11ea8, .every_host = true,
+              .words = {
+                  0x7E1C'0F0E,  // 11e90 v_cvt_u32_f32 v14, v14
+                  0x7E1E'0F0F,  // 11e94 v_cvt_u32_f32 v15, v15
+                  0x87EA'067E,  // 11e98 s_and_b64 vcc, exec, s[6:7] (the title's): full resolution
+                  0xBF87'002A,  // 11e9c s_cbranch_vccnz 11f48 (was at 0x11ea4)
+                  0x2C1C'1C81,  // 11ea0 v_lshrrev_b32 v14, 1, v14 (was 0.5 * v14, then the conversion)
+                  0x2C1E'1E81,  // 11ea4 v_lshrrev_b32 v15, 1, v15
+              } },
+        Code{ .len = 78528, .fnv = 0x50dd'1599'dd20'8467, .from = 0x12ee4, .to = 0x12eec, .every_host = true,
+              .words = {
+                  0x85EA'807E,  // 12ee4 s_cselect_b64 vcc, exec, 0 (was to s[8:9], then to vcc)
+                  0xBF06'8060,  // 12ee8 s_cmp_eq_u32 s96, 0: full resolution
+              } },
+        Code{ .len = 78528, .fnv = 0x50dd'1599'dd20'8467, .from = 0x12f94, .to = 0x12fa4, .every_host = true,
+              .words = {
+                  0xBF8C'C07F,  // 12f94 s_waitcnt lgkmcnt(0) (0x12f98)
+                  0xF020'1F08,  // 12f98 image_store v[13:16], v[0:1], s[0:7]: its own pixel (0x12f9c)
+                  0x0000'0D00,
+                  0xBF85'0083,  // 12fa0 s_cbranch_scc1 131b0: the end
+              } },
+        Code{ .len = 78528, .fnv = 0x50dd'1599'dd20'8467, .from = 0x1305c, .to = 0x13060, .every_host = true,
+              .words = {0xBF80'0000} },  // s_nop 0 (was s_and_b64 vcc, exec, s[8:9])
+        Code{ .len = 78528, .fnv = 0x50dd'1599'dd20'8467, .from = 0x13100, .to = 0x13104, .every_host = true,
+              .words = {0xBF80'0000} },  // s_nop 0 (was s_and_b64 vcc, exec, s[8:9])
     };
     return table;
 }
 
-// The screen probes of global illumination ultra: one on every 8 x 8 pixels, a level the console
-// never runs. CS_ScreenProbes_ActivateProbes and CS_ScreenProbes_ActivateRays read maps made for
-// blocks of 16 x 16 pixels (each block's nearest and farthest pixel, and their depths) by the
-// number of the probe's cell, which is the block's number at 16 pixels only. At 8 the cells took
-// other places' pixels and depths, probes lay outside of their cells, and a tile held up to 382
-// probes where its part of the ray list has room for the rays of 256: rays were written over each
-// other or never traced, and their results were what the memory held before. Here the maps are
-// read by the block the cell is in, and a probe takes the block's pixel only where it is its own
-// cell's; every probe then has its rays. Cells of 16 and 32 pixels keep every value the title's
-// code gives them. Neither program has room for it: each gets a stretch behind its end, reached
-// and left by the far jump the title's compiler writes, in registers nothing there holds.
-// The reflections' temporal resolve (TemporalResolve2, 71883e40620a567a) with its tile of the
-// source made 16x16 (VICIOUS_GI_TILE). Its group fills an 8x8 tile around its 8x8 block of
-// pixels, from block / ratio - 2 (ratio: the source's scale to the target), each entry in group
-// memory: dword 0 a flag, then the texels' packed coordinates (dwords 1..64) and colours (three
-// dwords each, 65..256), column-major. At ratio 2 (low to high global illumination) a block and
-// its 5x5 taps stay inside it. At ratio 1 (global illumination ultra) they reach columns and rows
-// 2..11: pixels 6 and 7 of each block read dwords 257 and up, which nothing writes, and take
-// whatever group memory held there (dashes swimming on reflective cars, columns 6-7 of every 8).
-// Here entry i is column i & 15, row i >> 4, at index column * 16 + row, filled in four rounds
-// of the group's 64 threads (the loop's leaving test i + 64 < 64 becomes i >= 192); the reads
-// index the same way. Colours sit at dword 1 + 3i and coordinates at 769 + i, so the immediate
-// offsets still fit: 1,025 dwords (lowering_of gives the program that much group memory). Each
-// entry holds what the title's fill computes for its texel, clamped to the source as the fill
-// clamps: a read inside the old tile gets the same bits as before at every ratio, a read past it
-// the real texel.
+// The reflections' temporal resolves with a tile that holds every texel a group reads. Their group
+// fills an 8x8 tile of the source around its 8x8 block of pixels, from block / ratio - 2 (ratio: the
+// source's scale to the target), and keeps it in group memory: dword 0 a flag, then the texels'
+// packed coordinates (dwords 1..64) and colours (three dwords each, 65..256), column-major. At
+// ratio 2 (low to high global illumination) a block and its 5x5 taps stay inside it. At ratio 1
+// (global illumination ultra) they reach columns and rows 0..11, and the reads past the eighth took
+// another entry's bits or what the memory held before (dashes on glossy cars and glass, two
+// pixels of every 8). Here an entry is at column * 16 + row, its colour at dword 1 + 3 * entry, its
+// coordinates at 769 + entry, 1,025 dwords in all (lowering_of), so no read has to be held back.
+// The 64 threads fill it in rounds. At ratio 2 one round fills the title's own 8x8, thread i column
+// i & 7 and row i >> 3, and every value is the title's. At ratio 1 three rounds fill 16 columns of
+// 12 rows, thread i of round n column j & 15 and row j >> 4 of j = i + 64 n. Each entry holds what
+// the title's fill computes for its texel, clamped to the source as the fill clamps.
+//
+// The words, by what they do: the mask and the shift that give column and row are picked by the
+// ratio in place of a test that every thread passes and the skip behind it, and of a copy of EXEC
+// nothing reads; the loop's number is counted up in place; a thread leaves the loop when its row is
+// past the mask less 8 (7 at ratio 1: the third round's, -1 at ratio 2: every one); the shifts by 3
+// that made an entry's place are by 4; the reads and writes take the new places.
+template <size_t N>
+static std::vector<Code> words_at(size_t len, uint64_t fnv, const std::pair<size_t, uint32_t> (&words)[N]) {
+    std::vector<Code> out;
+    for (const auto& [at, word] : words)
+        out.push_back(Code{.len = len, .fnv = fnv, .from = at, .to = at + 4, .every_host = true, .words = {word}});
+    return out;
+}
+
+// Of opaque surfaces (TemporalResolve2_Opaque_FrameStatistics, 71883e40620a567a).
 const std::vector<Code>& gi_tile_table() {
+    static constexpr std::pair<size_t, uint32_t> WORDS[] = {
+        {0x26c, 0xbf06812e}, {0x270, 0x85028384}, {0x294, 0x8503878f}, {0x2a4, 0x4a0e0ec0}, {0x2a8, 0x36160e03},
+        {0x2ac, 0x2c180e02}, {0x3ac, 0x0431090b}, {0x418, 0x814dc803}, {0x468, 0xd8380201}, {0x470, 0xd834000c},
+        {0x478, 0xd8340c04}, {0x480, 0x2c180e02}, {0x484, 0x7d22184d}, {0x66c, 0x042d090c}, {0x67c, 0xd8dc0201},
+        {0x684, 0xd8d8000c}, {0x7ec, 0x0212180c}, {0x808, 0xd8dc0201}, {0x810, 0xd8d8000c}, {0x868, 0xd8d80c04},
+        {0x8e8, 0xd8dc0201}, {0x8f0, 0xd8d8000c}, {0x938, 0xd8d80c04}, {0x9b4, 0xd8dc0201}, {0x9bc, 0xd8d8000c},
+        {0xa08, 0xd8d80c04}, {0xa84, 0xd8dc0201}, {0xa8c, 0xd8d8000c}, {0xad8, 0xd8d80c04}, {0xb54, 0xd8dc0201},
+        {0xb5c, 0xd8d8000c}, {0xba4, 0xd8d80c04},
+    };
+    static const std::vector<Code> table = words_at(8512, 0x425f'4f8e'ab8c'7578, WORDS);
+    return table;
+}
+
+// Of glass (TemporalResolve1_Alpha, 34992f2b65a789a5). Its ratio is that of the texels it takes: 2 also
+// at full size where few of a group's texels were traced and it takes one of every 2 x 2.
+const std::vector<Code>& glass_tile_table() {
+    static constexpr std::pair<size_t, uint32_t> WORDS[] = {
+        {0x27c, 0xbf068108}, {0x280, 0x85028384}, {0x2a4, 0x8503878f}, {0x2cc, 0x4a0c0cc0}, {0x2d0, 0x361c0c03},
+        {0x2d4, 0x2c1e0c02}, {0x3a0, 0x043d090e}, {0x40c, 0x814ac803}, {0x460, 0xd8380201}, {0x468, 0xd834000c},
+        {0x470, 0xd8340c04}, {0x478, 0x2c1e0c02}, {0x47c, 0x7d221e4a}, {0x8cc, 0x04210907}, {0x8dc, 0xd8dc0201},
+        {0x8e4, 0xd8d8000c}, {0xa4c, 0x02120f1b}, {0xa64, 0xd8dc0201}, {0xa6c, 0xd8d8000c}, {0xab0, 0xd8d80c04},
+        {0xb70, 0x0421091b}, {0xb80, 0xd8dc0201}, {0xb88, 0xd8d8000c}, {0xbd0, 0xd8d80c04}, {0xc9c, 0x02120f1c},
+        {0xcb4, 0xd8dc0201}, {0xcbc, 0xd8d8000c}, {0xd00, 0xd8d80c04}, {0xdd8, 0x34342e84}, {0xddc, 0x34323084},
+        {0xe18, 0xd8dc0201}, {0xe20, 0xd8d8000c}, {0xe84, 0xd8dc0201}, {0xe8c, 0xd8d8000c}, {0xee0, 0xd8dc0201},
+        {0xee8, 0xd8d8000c}, {0xf38, 0xd8dc0201}, {0xf40, 0xd8d8000c}, {0xfb4, 0xd8dc0201}, {0xfbc, 0xd8d8000c},
+        {0x1008, 0x343e3e84}, {0x1020, 0xd8d80c04}, {0x10c8, 0xd8dc0201}, {0x10d0, 0xd8d8000c}, {0x1134, 0xd8dc0201},
+        {0x113c, 0xd8d8000c}, {0x1190, 0xd8dc0201}, {0x1198, 0xd8d8000c}, {0x11e8, 0xd8dc0201}, {0x11f0, 0xd8d8000c},
+        {0x1264, 0xd8dc0201}, {0x126c, 0xd8d8000c}, {0x12b8, 0x343e3e84}, {0x12d0, 0xd8d80c04},
+    };
+    static const std::vector<Code> table = words_at(9728, 0x4a91'3b36'd8c4'f41d, WORDS);
+    return table;
+}
+
+// The program that marks the pixels that get a reflection ray (f0c91b4d2578f5bf) fades reflections out
+// with roughness by a noise that moves with the frame's number & 7. The upscaler's sample places turn
+// in as many frames or a multiple, so a place can meet the same noise each time and its grain
+// stands still. Here the number is whole; the conversion behind each place takes its low 8 bits, so
+// the noise comes round after 256 frames. The places are the nine reads of that number.
+// VICIOUS_LONG_NOISE.
+const std::vector<Code>& long_noise_table() {
+    static constexpr std::pair<size_t, uint32_t> WORDS[] = {
+        {0x32ac, 0xbe970330}, {0x3368, 0xbe970330}, {0x3428, 0xbe970330}, {0x3690, 0xbe970330}, {0x374c, 0xbe970330},
+        {0x37fc, 0xbe970330}, {0x39c8, 0xbe940330}, {0x3a84, 0xbe940330}, {0x3b34, 0xbe840330},
+    };
+    static const std::vector<Code> table = words_at(16512, 0xdba2'8495'e5b3'36c0, WORDS);
+    return table;
+}
+
+// The main lighting programs and the lit materials that take the most time of the card walk a tile's
+// lights one by one. A light's reach (1 less the square of its range times the squared distance, not
+// below 0) is a factor of all it adds, but the console works it out inside the light's shape: a lane
+// beyond the reach has read the shadow mask by then and shapes the light for nothing. Here the lane
+// leaves in front of the shadow, with the weight 0 the shape would have given it.
+//
+// Each light starts with a run of moves that zero the shape's results for the lanes that leave by the
+// test behind the run (`v_cmpx_lg_f32 exec, 0, <weight of the cutting planes>`). Of those only the
+// weight that the light's last test reads is read for such a lane, and the lanes that stay get all of
+// them zeroed a second time behind the shadow. So the run holds the weight's zero and the test of the
+// reach. The numbers are the shape's own; a tube (type 2) measures from its nearest point and is let by.
+// A factor that is not a number is 0 on the console as here.
+namespace {
+
+struct FarLights {
+    uint32_t len;
+    uint64_t fnv;
+    uint32_t at;      // the run's first byte
+    uint8_t dwords;   // its length
+    uint8_t kept;     // the scalar that keeps the lanes of the light
+    uint8_t weight;   // the vector the light's last test reads
+    uint8_t range;    // a scalar written before it is read from here on
+    uint8_t record;   // the scalar with the light's byte in the buffer
+    uint8_t buffer;   // the first of the buffer's four scalars
+    uint8_t squared;  // the vector with the squared distance
+    uint8_t type;     // the vector with the light's type
+    uint8_t reach;    // a vector of the run, free
+};
+
+std::vector<Code> far_lights(std::span<const FarLights> programs) {
+    std::vector<Code> out;
+    for (const FarLights& p : programs) {
+        const uint32_t v = p.reach;
+        out.push_back(Code{.len = p.len, .fnv = p.fnv, .from = p.at, .to = p.at + 4ull * p.dwords, .every_host = true,
+                           .words = {
+                               0xBE80'037Eu | uint32_t(p.kept) << 16,                         // s_mov_b32 kept, exec_lo
+                               0x7E00'0280u | uint32_t(p.weight) << 17,                       // v_mov_b32 weight, 0
+                               0xF420'0000u | uint32_t(p.range) << 6 | uint32_t(p.buffer) >> 1,
+                               uint32_t(p.record) << 25 | 12u,                                // s_buffer_load_dword range, buffer, record + 12
+                               0xBF8C'C07F,                                                   // s_waitcnt lgkmcnt(0)
+                               0x7E00'1600u | v << 17 | p.range,                              // v_cvt_f32_f16 v, range
+                               0x0E00'0100u | v << 17 | uint32_t(p.squared) << 9 | v,         // v_mul_legacy_f32 v, v, squared
+                               0xD54B'8000u | v, 0x23CA'0100u | v << 9 | v,                   // v_fma_f32 v, -v, v, 1.0 clamp
+                               0x7D8A'0082u | uint32_t(p.type) << 9,                          // v_cmp_ne_u32 vcc_lo, 2, type
+                               0x0200'00F2u | v << 17 | v << 9,                               // v_cndmask_b32 v, 1.0, v, vcc_lo
+                               0x7C2A'0080u | v << 9,                                         // v_cmpx_lg_f32 exec, 0, v
+                           }});
+    }
+    return out;
+}
+
+}  // namespace
+
+const std::vector<Code>& far_lights_table() {
+    static constexpr FarLights PROGRAMS[] = {
+        {30272, 0xffd3'141f'ea2b'9338, 0x2dc8, 18, 44, 87, 3, 86, 40, 80, 90, 96},  // b37565055f2f7d3b
+        {20352, 0x4d0e'7a7b'58eb'2120, 0x283c, 17, 44, 74, 1, 61, 32, 59, 69, 84},  // 1cd9bc634417a981
+        {17024, 0xeeef'36bb'fdc2'be68, 0x1b2c, 17, 44, 74, 1, 61, 32, 59, 69, 84},  // 48e74d16cbfa45e3
+        {21632, 0xd3b5'b8bd'c288'ebaa, 0x294c, 19, 48, 73, 1, 61, 32, 63, 74, 81},  // a9a0b814cd938ec0
+        {31168, 0x8c87'688d'8b66'4798, 0x3138, 18, 70, 84, 3, 69, 40, 80, 90, 96},  // 1af4a50c7fb40c97
+        {33536, 0xaff1'8bfa'fb8e'2654, 0x43b0, 18, 44, 86, 3, 84, 40, 79, 89, 95},  // 4cde906781d9b043
+        {18176, 0x8bc0'4b47'744a'88c5, 0x1ba4, 19, 48, 73, 1, 61, 32, 63, 74, 81},  // 1702071f810bed34
+        {34688, 0x8659'e387'fd87'cd20, 0x4808, 18, 48, 86, 4, 85, 40, 79, 89, 95},  // c5d4ff74b695d1f2
+        {30208, 0x98a3'7bd4'24cd'fcf0, 0x2d80, 18, 48, 87, 3, 85, 40, 80, 90, 96},  // c4a269f4eeba3cac
+        {19520, 0x1ed4'402a'6bf2'8fff, 0x1e4c, 23, 44, 88, 1, 79, 32, 78, 91, 93},  // 64952657564ac80b
+        {23360, 0xf62d'50e6'e296'34de, 0x2d6c, 23, 44, 88, 1, 78, 32, 78, 91, 93},  // d45b2b89640bf050
+        {31040, 0x9044'9534'23ba'ac4b, 0x30b8, 18, 48, 87, 3, 86, 40, 80, 90, 96},  // cc6def9058a4bc0a
+        {24384, 0xc395'ce50'08da'32d6, 0x2ff4, 19, 44, 81, 3, 63, 32, 73, 99, 85},  // 78a7a69c077ecfdc
+        {27904, 0xe1e5'b920'576d'194a, 0x3b0c, 19, 63, 74, 3, 79, 32, 68, 76, 83},  // 0d95a0ceb34fc6f1
+        {26560, 0x92c1'58a0'fee6'2cab, 0x39ec, 17, 63, 71, 3, 79, 32, 64, 72, 87},  // 6118bc6caf96212f
+        {28224, 0xd36d'6594'fa82'659a, 0x351c, 25, 44, 86, 1, 63, 32, 73, 98, 101},  // 68f05ab862676b0d
+        {22144, 0x4755'2cdb'61b9'ab79, 0x1d74, 25, 44, 86, 1, 63, 32, 73, 98, 101},  // 81e89c94c362212c
+        {20096, 0x963f'f659'5ae4'3b1b, 0x1f44, 19, 44, 81, 3, 94, 32, 73, 99, 85},  // 21e71a8255a23fba
+        {24064, 0xa2f5'f45c'e2ad'bbc4, 0x2eb4, 23, 44, 83, 2, 63, 32, 74, 99, 87},  // a2f4056b21115d43
+        {28480, 0xf768'e7b0'c560'6353, 0x3c44, 19, 63, 75, 4, 64, 36, 70, 73, 83},  // 3e7b4f542f8df12c
+        {25344, 0x4fb7'e79d'190b'a555, 0x2fd4, 25, 48, 87, 2, 63, 32, 78, 89, 93},  // 05a8a301c0003780
+        {20736, 0xad91'cff6'47f8'9cda, 0x1edc, 23, 44, 91, 1, 79, 32, 82, 95, 115},  // 4208aa08680e120d
+        {30656, 0x2f74'0a94'bcb7'f0ad, 0x2f48, 18, 44, 87, 4, 69, 40, 83, 93, 99},  // 4fb658bc796985d3
+        {23040, 0x25b4'd4bf'ef4c'8a0e, 0x2c1c, 20, 44, 78, 1, 61, 32, 68, 79, 86},  // 017e20bf5d2a2258
+        {20224, 0xfa23'eef9'0170'9f9f, 0x1f7c, 23, 44, 83, 2, 63, 32, 74, 99, 87},  // d36c1d9b2c71eb0e
+        {19136, 0x2596'e9cd'3593'3d04, 0x1cb4, 20, 44, 78, 1, 61, 32, 68, 79, 86},  // 6779f6d8f122374e
+        {26752, 0xfacd'893c'75a6'8203, 0x32a4, 26, 48, 92, 2, 63, 32, 83, 111, 96},  // d75041520a656dbf
+        {23168, 0x3268'a92b'ca69'0772, 0x27ac, 19, 63, 75, 4, 64, 36, 70, 73, 83},  // 300260edd2874f2d
+        {25088, 0xf673'a3d4'79b9'2116, 0x2ff4, 23, 44, 91, 1, 78, 32, 82, 95, 115},  // f7856b17a664eb79
+    };
+    static const std::vector<Code> table = far_lights(PROGRAMS);
+    return table;
+}
+
+// Of nine texels, the one with the greatest depth and its place (488b12f581b37bfc, which takes the
+// motion of the nearest surface around a pixel and tells by it whether the pixel was seen before).
+// The title steps over each neighbour outside the picture with two branches, eighteen in all, each
+// around one read of group memory; the pixels of a picture's inside take none of the skips. Here the
+// columns and rows that lie inside are three lane masks each, worked out once, the nine depths are
+// read by every pixel (group memory holds a texel for each, 0 outside the picture), and one outside
+// counts as the lowest number, with which the search begins and which wins nothing. The order of the
+// nine, the first of equals and a depth that is no number come out as before.
+const std::vector<Code>& near_depth_table() {
     static const std::vector<Code> table = {
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x2a8, .to = 0x2ac, .every_host = true,
-              .words = { 0x36160e8f } },  // 0x2a8: v_and_b32 v11, 7 -> 15, v7: the entry's column (was 0x36160e87)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x2ac, .to = 0x2b0, .every_host = true,
-              .words = { 0x2c180e84 } },  // 0x2ac: v_lshrrev_b32 v12, 3 -> 4, v7: its row (was 0x2c180e83)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x3ac, .to = 0x3b0, .every_host = true,
-              .words = { 0x0431090b } },  // 0x3ac: v_lshl_add_u32 v11, v11, 3 -> 4, v12: its index, column * 16 + row (was 0x0431070b)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x468, .to = 0x46c, .every_host = true,
-              .words = { 0xd8380201 } },  // 0x468: ds_write2_b32 colours offset0:65 offset1:66 -> 1, 2 (was 0xd8384241)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x470, .to = 0x474, .every_host = true,
-              .words = { 0xd834000c } },  // 0x470: ds_write_b32 colour offset:268 -> 12 (bytes) (was 0xd834010c)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x478, .to = 0x47c, .every_host = true,
-              .words = { 0xd8340c04 } },  // 0x478: ds_write_b32 coordinates offset:4 -> 3076 (bytes) (was 0xd8340004)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x480, .to = 0x484, .every_host = true,
-              .words = { 0x7da20eff } },  // 0x480: v_cmpx_gt_u32 lit, v7 -> v_cmpx_lt_u32 lit, v7: the lanes leaving (was 0x7da80eff)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x484, .to = 0x488, .every_host = true,
-              .words = { 0x000000bf } },  // 0x484: literal 0xffffffc0 -> 191: past the fourth round (was 0xffffffc0)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x66c, .to = 0x670, .every_host = true,
-              .words = { 0x042d090c } },  // 0x66c: v_lshl_add_u32 v6, v12, 3 -> 4, v11: the centre's index (was 0x042d070c)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x7ec, .to = 0x7f0, .every_host = true,
-              .words = { 0x0212180c } },  // 0x7ec: v_add_lshl_u32 v39, s12, v12, 3 -> 4: the taps' column (was 0x020e180c)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x67c, .to = 0x680, .every_host = true,
-              .words = { 0xd8dc0201 } },  // 0x67c: ds_read2_b32 colours offset0:65 offset1:66 -> 1, 2 (was 0xd8dc4241)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x808, .to = 0x80c, .every_host = true,
-              .words = { 0xd8dc0201 } },  // 0x808 (was 0xd8dc4241)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x8e8, .to = 0x8ec, .every_host = true,
-              .words = { 0xd8dc0201 } },  // 0x8e8 (was 0xd8dc4241)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x9b4, .to = 0x9b8, .every_host = true,
-              .words = { 0xd8dc0201 } },  // 0x9b4 (was 0xd8dc4241)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xa84, .to = 0xa88, .every_host = true,
-              .words = { 0xd8dc0201 } },  // 0xa84 (was 0xd8dc4241)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xb54, .to = 0xb58, .every_host = true,
-              .words = { 0xd8dc0201 } },  // 0xb54 (was 0xd8dc4241)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x684, .to = 0x688, .every_host = true,
-              .words = { 0xd8d8000c } },  // 0x684: ds_read_b32 colour offset:268 -> 12 (was 0xd8d8010c)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x810, .to = 0x814, .every_host = true,
-              .words = { 0xd8d8000c } },  // 0x810 (was 0xd8d8010c)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x8f0, .to = 0x8f4, .every_host = true,
-              .words = { 0xd8d8000c } },  // 0x8f0 (was 0xd8d8010c)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x9bc, .to = 0x9c0, .every_host = true,
-              .words = { 0xd8d8000c } },  // 0x9bc (was 0xd8d8010c)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xa8c, .to = 0xa90, .every_host = true,
-              .words = { 0xd8d8000c } },  // 0xa8c (was 0xd8d8010c)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xb5c, .to = 0xb60, .every_host = true,
-              .words = { 0xd8d8000c } },  // 0xb5c (was 0xd8d8010c)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x868, .to = 0x86c, .every_host = true,
-              .words = { 0xd8d80c04 } },  // 0x868: ds_read_b32 coordinates offset:4 -> 3076 (was 0xd8d80004)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0x938, .to = 0x93c, .every_host = true,
-              .words = { 0xd8d80c04 } },  // 0x938 (was 0xd8d80004)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xa08, .to = 0xa0c, .every_host = true,
-              .words = { 0xd8d80c04 } },  // 0xa08 (was 0xd8d80004)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xad8, .to = 0xadc, .every_host = true,
-              .words = { 0xd8d80c04 } },  // 0xad8 (was 0xd8d80004)
-        Code{ .len = 8512, .fnv = 0x425f'4f8e'ab8c'7578, .from = 0xba4, .to = 0xba8, .every_host = true,
-              .words = { 0xd8d80c04 } },  // 0xba4 (was 0xd8d80004)
+        // 0x154-0x5c4: from the zeroed place to the last EXEC put back; EXEC is whole throughout.
+        // VCC, read behind it (0x614), is not written.
+        Code{.len = 2880, .fnv = 0x23e5'bdac'98f9'85c4, .from = 0x154, .to = 0x5c8, .every_host = true,
+         .words = {
+                0x4A18'2AC1,              // 154 v_add_nc_u32 v12, -1, v21
+                0x4A14'06C1,              // 158 v_add_nc_u32 v10, -1, v3
+                0x4A1A'2A81,              // 15c v_add_nc_u32 v13, 1, v21
+                0x4A16'0681,              // 160 v_add_nc_u32 v11, 1, v3
+                0xBE86'03FF, 0xFF7F'FFFF, // 164 s_mov_b32 s6, 0xff7fffff
+                0xBF8C'C07F,              // 16c s_waitcnt 0xc07f
+                0x7E1C'0B0C,              // 170 v_cvt_f32_i32 v14, v12
+                0xD40C'003E, 0x0002'1C38, // 174 v_cmp_nle_f32 s[62:63], s56, v14
+                0x7E1C'0B15,              // 17c v_cvt_f32_i32 v14, v21
+                0xD40C'0040, 0x0002'1C38, // 180 v_cmp_nle_f32 s[64:65], s56, v14
+                0x7E1C'0B0D,              // 188 v_cvt_f32_i32 v14, v13
+                0xD40C'0042, 0x0002'1C38, // 18c v_cmp_nle_f32 s[66:67], s56, v14
+                0x7E1C'0B0A,              // 194 v_cvt_f32_i32 v14, v10
+                0xD40C'0044, 0x0002'1C39, // 198 v_cmp_nle_f32 s[68:69], s57, v14
+                0x7E1C'0B03,              // 1a0 v_cvt_f32_i32 v14, v3
+                0xD40C'0000, 0x0002'1C39, // 1a4 v_cmp_nle_f32 s[0:1], s57, v14
+                0x7E1C'0B0B,              // 1ac v_cvt_f32_i32 v14, v11
+                0xD40C'0002, 0x0002'1C39, // 1b0 v_cmp_nle_f32 s[2:3], s57, v14
+                0xD483'0004, 0x0002'1880, // 1b8 v_cmp_le_i32 s[4:5], 0, v12
+                0x87BE'043E,              // 1c0 s_and_b64 s[62:63], s[62:63], s[4:5]
+                0xD483'0004, 0x0002'1480, // 1c4 v_cmp_le_i32 s[4:5], 0, v10
+                0x87C4'0444,              // 1cc s_and_b64 s[68:69], s[68:69], s[4:5]
+                0x341E'0081,              // 1d0 v_lshlrev_b32 v15, 1, v0
+                0xD746'000F, 0x043D'0700, // 1d4 v_lshl_add_u32 v15, v0, 3, v15
+                0xD747'000F, 0x020A'1F01, // 1dc v_add_lshl_u32 v15, v1, v15, 2
+                0x7E26'0206,              // 1e4 v_mov_b32 v19, s6
+                0x7E2E'0280,              // 1e8 v_mov_b32 v23, 0
+                0x7E12'0280,              // 1ec v_mov_b32 v9, 0
+                0xD8DC'0100, 0x1000'000F, // 1f0 ds_read2_b32 v[16:17], v15 off0:0 off1:1
+                0xBF8C'C07F,              // 1f8 s_waitcnt 0xc07f
+                0x8784'443E,              // 1fc s_and_b64 s[4:5], s[62:63], s[68:69]
+                0xD501'0004, 0x0012'2006, // 200 v_cndmask_b32 v4, s6, v16, s[4:5]
+                0xD404'0004, 0x0002'2704, // 208 v_cmp_gt_f32 s[4:5], v4, v19
+                0x2026'2704,              // 210 v_max_f32 v19, v4, v19
+                0xD501'0017, 0x0012'1917, // 214 v_cndmask_b32 v23, v23, v12, s[4:5]
+                0xD501'0009, 0x0012'1509, // 21c v_cndmask_b32 v9, v9, v10, s[4:5]
+                0x8784'003E,              // 224 s_and_b64 s[4:5], s[62:63], s[0:1]
+                0xD501'0004, 0x0012'2206, // 228 v_cndmask_b32 v4, s6, v17, s[4:5]
+                0xD404'0004, 0x0002'2704, // 230 v_cmp_gt_f32 s[4:5], v4, v19
+                0x2026'2704,              // 238 v_max_f32 v19, v4, v19
+                0xD501'0017, 0x0012'1917, // 23c v_cndmask_b32 v23, v23, v12, s[4:5]
+                0xD501'0009, 0x0012'0709, // 244 v_cndmask_b32 v9, v9, v3, s[4:5]
+                0xD8DC'0A02, 0x1000'000F, // 24c ds_read2_b32 v[16:17], v15 off0:2 off1:10
+                0xBF8C'C07F,              // 254 s_waitcnt 0xc07f
+                0x8784'023E,              // 258 s_and_b64 s[4:5], s[62:63], s[2:3]
+                0xD501'0004, 0x0012'2006, // 25c v_cndmask_b32 v4, s6, v16, s[4:5]
+                0xD404'0004, 0x0002'2704, // 264 v_cmp_gt_f32 s[4:5], v4, v19
+                0x2026'2704,              // 26c v_max_f32 v19, v4, v19
+                0xD501'0017, 0x0012'1917, // 270 v_cndmask_b32 v23, v23, v12, s[4:5]
+                0xD501'0009, 0x0012'1709, // 278 v_cndmask_b32 v9, v9, v11, s[4:5]
+                0x8784'4440,              // 280 s_and_b64 s[4:5], s[64:65], s[68:69]
+                0xD501'0004, 0x0012'2206, // 284 v_cndmask_b32 v4, s6, v17, s[4:5]
+                0xD404'0004, 0x0002'2704, // 28c v_cmp_gt_f32 s[4:5], v4, v19
+                0x2026'2704,              // 294 v_max_f32 v19, v4, v19
+                0xD501'0017, 0x0012'2B17, // 298 v_cndmask_b32 v23, v23, v21, s[4:5]
+                0xD501'0009, 0x0012'1509, // 2a0 v_cndmask_b32 v9, v9, v10, s[4:5]
+                0xD8DC'0C0B, 0x1000'000F, // 2a8 ds_read2_b32 v[16:17], v15 off0:11 off1:12
+                0xBF8C'C07F,              // 2b0 s_waitcnt 0xc07f
+                0x8784'0040,              // 2b4 s_and_b64 s[4:5], s[64:65], s[0:1]
+                0xD501'0004, 0x0012'2006, // 2b8 v_cndmask_b32 v4, s6, v16, s[4:5]
+                0xD404'0004, 0x0002'2704, // 2c0 v_cmp_gt_f32 s[4:5], v4, v19
+                0x2026'2704,              // 2c8 v_max_f32 v19, v4, v19
+                0xD501'0017, 0x0012'2B17, // 2cc v_cndmask_b32 v23, v23, v21, s[4:5]
+                0xD501'0009, 0x0012'0709, // 2d4 v_cndmask_b32 v9, v9, v3, s[4:5]
+                0x8784'0240,              // 2dc s_and_b64 s[4:5], s[64:65], s[2:3]
+                0xD501'0004, 0x0012'2206, // 2e0 v_cndmask_b32 v4, s6, v17, s[4:5]
+                0xD404'0004, 0x0002'2704, // 2e8 v_cmp_gt_f32 s[4:5], v4, v19
+                0x2026'2704,              // 2f0 v_max_f32 v19, v4, v19
+                0xD501'0017, 0x0012'2B17, // 2f4 v_cndmask_b32 v23, v23, v21, s[4:5]
+                0xD501'0009, 0x0012'1709, // 2fc v_cndmask_b32 v9, v9, v11, s[4:5]
+                0xD8DC'1514, 0x1000'000F, // 304 ds_read2_b32 v[16:17], v15 off0:20 off1:21
+                0xBF8C'C07F,              // 30c s_waitcnt 0xc07f
+                0x8784'4442,              // 310 s_and_b64 s[4:5], s[66:67], s[68:69]
+                0xD501'0004, 0x0012'2006, // 314 v_cndmask_b32 v4, s6, v16, s[4:5]
+                0xD404'0004, 0x0002'2704, // 31c v_cmp_gt_f32 s[4:5], v4, v19
+                0x2026'2704,              // 324 v_max_f32 v19, v4, v19
+                0xD501'0017, 0x0012'1B17, // 328 v_cndmask_b32 v23, v23, v13, s[4:5]
+                0xD501'0009, 0x0012'1509, // 330 v_cndmask_b32 v9, v9, v10, s[4:5]
+                0x8784'0042,              // 338 s_and_b64 s[4:5], s[66:67], s[0:1]
+                0xD501'0004, 0x0012'2206, // 33c v_cndmask_b32 v4, s6, v17, s[4:5]
+                0xD404'0004, 0x0002'2704, // 344 v_cmp_gt_f32 s[4:5], v4, v19
+                0x2026'2704,              // 34c v_max_f32 v19, v4, v19
+                0xD501'0017, 0x0012'1B17, // 350 v_cndmask_b32 v23, v23, v13, s[4:5]
+                0xD501'0009, 0x0012'0709, // 358 v_cndmask_b32 v9, v9, v3, s[4:5]
+                0xD8D8'0058, 0x1000'000F, // 360 ds_read_b32 v16, v15 off:88
+                0xBF8C'C07F,              // 368 s_waitcnt 0xc07f
+                0x8784'0242,              // 36c s_and_b64 s[4:5], s[66:67], s[2:3]
+                0xD501'0004, 0x0012'2006, // 370 v_cndmask_b32 v4, s6, v16, s[4:5]
+                0xD404'0004, 0x0002'2704, // 378 v_cmp_gt_f32 s[4:5], v4, v19
+                0x2026'2704,              // 380 v_max_f32 v19, v4, v19
+                0xD501'0017, 0x0012'1B17, // 384 v_cndmask_b32 v23, v23, v13, s[4:5]
+                0xD501'0009, 0x0012'1709, // 38c v_cndmask_b32 v9, v9, v11, s[4:5]
+         }},
     };
     return table;
 }
@@ -1353,6 +1776,17 @@ const std::vector<Code>& tile_lights_table() {
     return table;
 }
 
+// The screen probes of global illumination ultra: one on every 8 x 8 pixels, a level the console
+// never runs. CS_ScreenProbes_ActivateProbes and CS_ScreenProbes_ActivateRays read maps made for
+// blocks of 16 x 16 pixels (each block's nearest and farthest pixel, and their depths) by the
+// number of the probe's cell, which is the block's number at 16 pixels only. At 8 the cells took
+// other places' pixels and depths, probes lay outside of their cells, and a tile held up to 382
+// probes where its part of the ray list has room for the rays of 256: rays were written over each
+// other or never traced, and their results were what the memory held before. Here the maps are
+// read by the block the cell is in, and a probe takes the block's pixel only where it is its own
+// cell's; every probe then has its rays. Cells of 16 and 32 pixels keep every value the title's
+// code gives them. Neither program has room for it: each gets a stretch behind its end, reached
+// and left by the far jump the title's compiler writes, in registers nothing there holds.
 const std::vector<Code>& gi_ultra_probes_table() {
     static const std::vector<Code> table = {
         // CS_ScreenProbes_ActivateProbes: to the stretch behind its end.
@@ -1450,24 +1884,24 @@ const std::vector<Code>& gi_ultra_probes_table() {
     return table;
 }
 
+// The last picture pass, 6318f669e4f17d65. Its local exposure takes the logarithm of the colour's
+// luminance plus 1e-8. An upscaler's filter leaves pixels beside bright lights a little below 0:
+// the logarithm then is no number, the exposure and the three channels with it, and max(0, ..)
+// writes the pixel black. The luminance goes in without its sign: the same bits for every colour
+// from 0 up, and each channel below 0 is still made 0 at the end.
+const std::vector<Code>& last_picture_table() {
+    static const std::vector<Code> table = {
+        Code{ .len = 5952, .fnv = 0xd615'4469'48ff'59d1, .from = 0xa8c, .to = 0xa94, .every_host = true,
+              .words = {
+                  0xD5A7'010C, 0x0000'010C, // a8c v_log_f32 v12, abs(v12); the s_waitcnt behind it goes
+              } },
+    };
+    return table;
+}
+
 // The lowering rules by the code's key (Row).
 const std::vector<Row>& rules_table() {
     static const std::vector<Row> table = {
-        // CS_AlphTransmissionPrefilterMip: a mip chain reduced within the wave. Each lane's quad
-        // result goes up through `ds_swizzle` with xor 4, 8 and 16 (0x6d4-0x748, 0x884-0x8a8) under
-        // EXEC = the lanes inside the image (0xe8). One of the registers swizzled, v0 at 0x748,
-        // holds the thread index in a lane outside the image (no instruction after 0xe8 writes
-        // there), which is not 0: a block at the image's edge would take that number for its
-        // neighbour's maximum where the console takes 0. (The other swizzled registers are first
-        // written after 0xe8 and read 0 in such a lane either way.)
-        {
-            0xcdbe'f7a4'c5a6'bfb2,
-            "2da4beb386509b77 CS_AlphTransmissionPrefilterMip",
-            Rules{
-                .swizzle_exec = true,
-                .unread = {},
-            },
-        },
         // CS_RaytracingResolve_ae7b7f3c_Wrapped and CS_RaytracingResolve_b1139868_Wrapped: the layers
         // of a surface's material, each as the console compiler laid out
         //     valid = false;
@@ -1497,7 +1931,6 @@ const std::vector<Row>& rules_table() {
             0x1009'd116'6a92'7375,
             "0ae69044bfd15035 CS_RaytracingResolve_ae7b7f3c_Wrapped",
             Rules{
-                .swizzle_exec = false,
                 .unread = {
                     // to 0x5754
                     Unread{
@@ -1513,7 +1946,6 @@ const std::vector<Row>& rules_table() {
             0x49d4'2693'dffe'5a15,
             "be85f65a58656cec CS_RaytracingResolve_ae7b7f3c_Wrapped",
             Rules{
-                .swizzle_exec = false,
                 .unread = {
                     // to 0x575c
                     Unread{
@@ -1530,7 +1962,6 @@ const std::vector<Row>& rules_table() {
             0xc025'2be5'3697'3bb0,
             "4e69dc8770bf27fc CS_RaytracingResolve_ae7b7f3c_Wrapped",
             Rules{
-                .swizzle_exec = false,
                 .unread = {
                     // to 0x4ad4
                     Unread{
@@ -1551,7 +1982,6 @@ const std::vector<Row>& rules_table() {
             0x3e83'7834'7ebf'd6ef,
             "a73284b60aa303ed CS_RaytracingResolve_ae7b7f3c_Wrapped",
             Rules{
-                .swizzle_exec = false,
                 .unread = {
                     // to 0x4c4c
                     Unread{
@@ -1572,7 +2002,6 @@ const std::vector<Row>& rules_table() {
             0x2888'ef21'2561'3a27,
             "f018c205b5199d39 CS_RaytracingResolve_ae7b7f3c_Wrapped",
             Rules{
-                .swizzle_exec = false,
                 .unread = {
                     // to 0x4c1c
                     Unread{
@@ -1593,7 +2022,6 @@ const std::vector<Row>& rules_table() {
             0xf2e4'd715'aed9'aaa5,
             "203f78efece5bbdf CS_RaytracingResolve_b1139868_Wrapped",
             Rules{
-                .swizzle_exec = false,
                 .unread = {
                     // to 0x4694
                     Unread{
@@ -1614,7 +2042,6 @@ const std::vector<Row>& rules_table() {
             0x3c89'2f75'2a0e'c7b1,
             "52ab310c43b9f99c CS_RaytracingResolve_b1139868_Wrapped",
             Rules{
-                .swizzle_exec = false,
                 .unread = {
                     // to 0x47d4
                     Unread{
@@ -1635,7 +2062,6 @@ const std::vector<Row>& rules_table() {
             0xa9b1'6f07'd49b'0865,
             "a1266cc7391ae0d6 CS_RaytracingResolve_b1139868_Wrapped",
             Rules{
-                .swizzle_exec = false,
                 .unread = {
                     // to 0x47e4
                     Unread{
@@ -1659,7 +2085,6 @@ const std::vector<Row>& rules_table() {
             0x21f4'14fc'a24d'aada,
             "3d10c5ac254b9a3d CS_RaytracingResolve_b1139868_Wrapped",
             Rules{
-                .swizzle_exec = false,
                 .unread = {
                     // to 0x2d14
                     Unread{
@@ -1686,7 +2111,6 @@ const std::vector<Row>& rules_table() {
             0x7dbc'0571'bb32'c1b7,
             "11eeb27c2d15980d CS_PrescalarizeLightLoop_68be7063_Wrapped",
             Rules{
-                .swizzle_exec = false,
                 .unread = {Unread{
                     .join = 0x280,
                     .from = 0xe4,
@@ -2022,35 +2446,24 @@ const std::vector<std::pair<uint64_t, Rule>>& whole_table() {
         {0xbc76'c37f'9fa3'672b, Rule::WaveWide},
         {0x12b0'005a'30bc'18a9, Rule::WaveWide},
         // CS_IrradianceCache_Shade (64 x 1 x 1: one console wave per group, one lane per texel of
-        // a probe's 8 x 8 map). Offsets are this program's.
-        // - Volume loops (wave OR at 0xa668, 0xb410, 0xded8, 0xec08, 0x11b80, 0x12880; each inside
-        //   a loop over two z layers, `s_cmp_eq_u32 s60, 2` at 0xa994): the OR over the wave of the
-        //   lanes' cell masks (`image_load` per lane at 0xa658; `s_or_saveexec_b64 s12, -1`, DPP
-        //   `v_or_b32` rows, `v_permlanex16_b32`, `v_readlane_b32 ... 32` and `... 0`, 0xa668-0xa6b4),
-        //   whose bits the wave then walks (`v_readfirstlane_b32 s44, v70` 0xa6f0, `s_ff1_i32_b32`
-        //   0xa6f4, `s_xor_b32 s12, s20, s44` 0xa8d0, until one bit is left, 0xa980-0xa98c) with
-        //   EVERY lane in EXEC weighing every volume found: there is no test of the lane's own bit,
-        //   so a lane's result depends on the other lanes' cells. The OR is taken where only the
-        //   lanes inside the volume grid run: `s_cbranch_execz` at 0x868, 0xa4c, 0xa5b0, 0xa5dc
-        //   (and the branches at 0xc1c, 0x1bbc, 0x9c00, 0x9db0 between them).
+        // a probe's 8 x 8 map). Offsets are this program's. Each half of the console wave runs on
+        // its own; what it asks of a wave holds for a half as it is:
+        // - Volume loops (wave OR at 0xa668, 0xb410, 0xded8, 0xec08, 0x11b80, 0x12880): the OR of
+        //   the lanes' cell masks (`image_load` per lane at 0xa658), whose bits the wave walks
+        //   (0xa6f0 ... 0xa98c) with every lane weighing every volume found. A lane weighs a volume
+        //   by whether it stands inside its box or ball: 1 or 0, nothing between (`v_cmp_lt_f32
+        //   abs(v), 1.0` and `v_cndmask_b32` at 0xa800-0xa828, `v_cmp_gt_f32` 0xa848), and one of
+        //   weight 0 changes none of its sums (0xa8f0-0xa94c). The cells list every volume that
+        //   touches them, so one its own half did not find is one it stands outside of.
         // - Light loops (wave OR at 0x71f8, 0xc398, 0xfb64; eight rounds, `s_cmp_eq_u32 s83, 8` at
         //   0x92e4): each lane works only at its own bits (`v_and_b32 v66, s77, v65`,
-        //   `v_cmpx_ne_u32` 0x728c-0x7290), but they stand inside the regions above.
-        // On the console the wave stands at each OR as long as one lane is in it, so the OR has the
-        // whole wave's bits. Here the 42 branches around these places (0x868 ... 0x147ac) are
-        // taken by the whole console wave: both host waves vote, walk the region together (lanes
-        // outside EXEC under their guard, as on the console), and exchange the OR and the loop's
-        // first-lane reads. Every loop with an exchange in it is bounded by
-        // its code, whatever the data: 2 or 8 rounds outside, and inside, a walk over the bits of a
-        // 32-bit OR that stops when one bit is left (33 rounds at most, even for a zero). No lane
-        // ends before the last exchange (the program's only ends are at 0x14df0 and 0x14e60, after
-        // the last meeting at 0x14de8).
-        {0xa53a'7977'fe76'2268, Rule::WaveWide},
+        //   `v_cmpx_ne_u32` 0x728c-0x7290).
+        // - First-lane reads: the probe's own data, the same in all 64 lanes, or the bits of an OR.
+        // Raced in one run against both halves in step: 0.42 of the time a call.
+        {0xa53a'7977'fe76'2268, Rule::OwnHalves},
         // CS_IrradianceCache_ShadeSecondary: the same code at other offsets (volume ORs at 0x8c20,
-        // 0x99b0, 0xc478, 0xd1a8, 0xffd8, 0x10cd8; light ORs at 0x5a34, 0xa94c, 0xe0f0; loops
-        // bounded as in Shade: `s_cmp_eq_u32 ..., 2` and `..., 8`, bit walks of 32-bit ORs), 41
-        // branches taken by the wave. Its only end is at 0x13164.
-        {0xbe14'e72d'8636'2031, Rule::WaveWide},
+        // 0x99b0, 0xc478, 0xd1a8, 0xffd8, 0x10cd8; light ORs at 0x5a34, 0xa94c, 0xe0f0).
+        {0xbe14'e72d'8636'2031, Rule::OwnHalves},
         // CS_Tiling_Generate_Opaque (64 x 1 x 1: one 8 x 8 half-resolution tile per console wave).
         // Wave-wide values:
         // - The class loop (0x1e0-0x4cc) over up to four gather4 samples (0x1c4): a lane whose
@@ -2083,10 +2496,15 @@ const std::vector<std::pair<uint64_t, Rule>>& whole_table() {
         // as the console's does; otherwise that lane alone runs it, and the `v_readfirstlane_b32` at
         // 0x4d94 / 0x4d98 reads it. In the forms that leave skips out, a wave with no lane walked
         // the loop 0x4dd8-0x4e2c, whose exit test at 0x4e04 lies behind the `s_cbranch_execz` at
-        // 0x4de4, to the iteration limit and left the program before its stores at 0x5774-0x578c.
+        // 0x4de4, without an end.
         // A wave with no lane at the skip at 0x2ea4 would go round the light loop 0x2f50-0x48c4 the
         // same way: its only exit, `s_cbranch_vccz` at 0x48c4, needs a lane in EXEC.
         {0x6f22'5b64'1c5b'0708, Rule::WaveWide},
+        // CS_TV_Tiled (8 x 8 x 1), the same tile without the lamps' loop: the sums over all 64 lanes at
+        // 0x570-0x6f0 and behind the march, and the skip at 0x2da8 in front of the one lane the tile's
+        // max word names. One host wave as the console wave: every sum is the whole tile's, with
+        // no exchange between host waves.
+        {0x5dc3'b259'8662'2949, Rule::Folded},
         // TV_GenerateTiles (8 x 8 x 1: one lane per water tile). Its wave-wide values are the two
         // reservations of its tile lists alone: 0x6a8-0x700 (tiles with no local light, the count at
         // byte 0 of the record buffer) and 0x70c-0x76c (the others, the count at byte 32): the first
@@ -2099,6 +2517,14 @@ const std::vector<std::pair<uint64_t, Rule>>& whole_table() {
         // this program's group grid, one host wave's tiles of one list, differing from frame to
         // frame. Under vkd3d-proton the same form lost none.
         {0x1aa2'47ed'3653'b616, Rule::LocalWaves},
+        // CS_DistanceWindowEmissivesCulling (64 x 1 x 1: one lane per object). Its wave-wide values
+        // are the reservation of its list alone: the first of the lanes whose object is seen adds
+        // their number to the list's count (0xed8-0xf04) and to its draw's (0xf30-0xf60), every lane
+        // takes that base (0xf18) plus its own place among them (0xf1c-0xf40) and stores its object
+        // there (0xf80). In the other form every lane of a group ran the whole program, the two
+        // host waves meeting around each of those values; so its early ends at 0x2c, 0x6c and
+        // 0xec4 are the wave's again.
+        {0xa1f6'cdf8'8749'60a9, Rule::LocalWaves},
         // More programs whose wave is their unit of work. Each needs the console wave's own counts,
         // ranks or masks; the forms that split a wave give each half its own.
         // Whole-wave allocation, visibility and rank sums: each lane's slot is its rank over the
@@ -2178,13 +2604,20 @@ const std::vector<uint64_t>& idle_lds_reads_table() {
         0xbad01f53f53248e5, // its idle lanes' LDS reads, found beside the water patches' cull
         // The alpha surfaces' temporal resolve: its 8 x 8 cache read by the lanes without work.
         0x34992f2b65a789a5, // TemporalResolve1_Alpha
+        // The other temporal resolves with that cache: the opaque surfaces' in the form with the
+        // frame's counts and in the one without, and the water's (0x5b4, 0x5a8, 0x69c on).
+        0x0ffd3b911e35e7d0, // TemporalResolve1_Opaque_FrameStatistics
+        0x6547aeeef562cc81, // TemporalResolve1_Opaque
+        0xcdaa46da629ca631, // TemporalResolve1_Water
         // The ray-traced shadow tiles' class counts, the raster twin's (CS_CalcRasterClassification-
         // ListCounts, above) reads: a count read from a wrong word leaves a list's last tiles
         // untraced, a 16 x 16 block of the shadow mask dark.
         0x67353810417f6c19, // CS_CalcRTClassificationListCounts
         // The tile's max and min words (LDS[0], LDS[1]) read by the lanes the v_cmpx in front of
-        // them takes out, as CS_TV_Tiled's (5dc3b25986622949, above).
+        // them takes out, and at 0x4c4 (0x4e4 with the lamps) by the lanes outside the tile's water:
+        // their address was never made.
         0x6f225b641c5b0708, // TV_Tiled_LocalLights
+        0x5dc3b25986622949, // CS_TV_Tiled
     };
     return table;
 }
@@ -2255,6 +2688,32 @@ const std::vector<uint64_t>& counted_views_table() {
     return table;
 }
 
+// The graphics programs shaders/replace holds code for, by stage.
+const std::vector<uint64_t>& user_zero_table() {
+    static const std::vector<uint64_t> table = {
+        // vertex
+        0x1d7b'3021'7b39'5cd8, 0x23f7'0fe3'8637'57dc, 0x25eb'c920'75b6'2822, 0x72c7'39b6'1097'456d,
+        0xe732'a8b4'bea4'c0dd,
+        // pixel
+        0x1b76'a385'9a22'8436, 0x2631'9e68'357c'ef57, 0x271a'87c5'4ac6'48a5, 0x2d0c'ace6'5bc0'5bb2,
+        0x43e2'4028'd4a1'faef, 0x43fc'2af1'f709'20f1, 0x456f'02b5'2910'aabc, 0x59b1'ba49'4f18'c894,
+        0x64ea'0f34'28db'6a24, 0x6539'386a'badf'88c7, 0x7c64'9c42'2f62'08e4, 0x8906'9e13'1eab'ee03,
+        0xb8ca'32a6'899b'87fb, 0xc3f6'5a5e'b6b8'cbb3, 0xd42a'2d8a'9d2c'954a, 0xd4f7'cbbb'f181'e452,
+        0xd9fc'b8a4'425f'c59b,
+        // mesh
+        0x0a2e'a81c'a59d'6510, 0x0bd4'd80a'd23b'106b, 0x29f7'805f'fefc'2e63, 0x321d'411b'20a3'5ef9,
+        0x38ad'582f'523f'd7cf, 0x3a08'7a87'f2a2'ad3c, 0x3c06'7b19'9b10'fea2, 0x4174'6154'e104'5330,
+        0x45f0'8139'6c2c'59ba, 0x5bd9'5fde'c765'c0d6, 0x674e'860f'9713'b8ce, 0x6b57'e37f'e499'c6e7,
+        0x7923'14ea'e4f7'da77, 0x867e'5203'05f7'03b2, 0x89a6'2261'7919'c92a, 0x8f69'0b0f'5dbb'ce02,
+        0x9037'76ba'469c'8bac, 0x910b'4be0'59bf'b28f, 0x9aff'566c'a0fa'7c98, 0x9b33'0a4c'15bc'3e97,
+        0x9bfc'2a16'c35c'b95b, 0x9d81'dbda'a685'de5f, 0xa6a6'702e'5c2a'8ba9, 0xadb3'ace5'98f9'5ee2,
+        0xadc5'c689'b055'2cc2, 0xb7a8'1f5b'96f4'ca93, 0xba8d'52f4'ea1a'1bac, 0xbad2'9c92'addf'a881,
+        0xc0f0'db84'd228'f441, 0xda22'b2ad'fd4f'76d3, 0xdf4b'2c77'98c1'4c90, 0xf841'ad74'ec6e'7367,
+        0xf9fd'1dbc'92f3'28cf, 0xfe66'0f2d'6d57'de76,
+    };
+    return table;
+}
+
 // Programs whose immediate sampler is one of two constants by the branch taken.
 const std::vector<uint64_t>& chosen_samplers_table() {
     static const std::vector<uint64_t> table = {
@@ -2309,6 +2768,56 @@ const std::vector<uint64_t>& chosen_samplers_table() {
         0x8f0871129b4f3061, // PS_TexturedLit_ReflectionMap (0x1d8 -> 0x200, 0x2d8 -> 0x304)
         0xcbf2f85a3c0e5043, // PS_TexturedLit_ReflectionMap (0x1d8 -> 0x200, 0x2d8 -> 0x304)
         0xe2f95452ecaeb5e6, // PS_TexturedLit_ReflectionMap (0x1e8 -> 0x210, 0x350 -> 0x37c)
+    };
+    return table;
+}
+
+const std::vector<uint64_t>& cleared_lds_table() {
+    static const std::vector<uint64_t> table = {
+        // An ambient map's sky pass: a sum over 32 x 4 places made by 16 x 4 threads. Its first step
+        // (0x800) adds the place 16 further on in each row, which no thread wrote.
+        0x070a5e1b3f1bd670,
+    };
+    return table;
+}
+
+const std::vector<uint64_t>& own_zeros_table() {
+    static const std::vector<uint64_t> table = {
+        // The clouds' gather: with the card's own maxima and minima dark squares flash against the sky
+        // around trees and poles on AMD cards that answer the question at the start rightly.
+        0xdf3a'ef23'e6df'0b24,
+    };
+    return table;
+}
+
+const std::vector<std::pair<uint64_t, uint32_t>>& made_again_table() {
+    static const std::vector<std::pair<uint64_t, uint32_t>> table = {
+        // CS_ProjDecalResolve_Scalarized. Three of its loops (0x780, 0x9e0, 0x1598) serve the pixels of a tile one
+        // buffer at a time, and each half of the tile leaves them on its own. The halves met in every round there:
+        // on a tile with two kinds of decals in one half and one in the other, a half was gone while the other
+        // still waited, and the card stood still. Each half serves its own pixels now and waits for no one.
+        {0xe4a9'f58e'3acf'cf7b, 1},
+        // CS_TraceShadowRays_Fullres (lamps' shadows at full resolution). Each half of a tile counts its own pixels
+        // that want a ray (0x1220) and goes past 0x1228-0x1c6c without one; the halves met inside that part, where
+        // one of them may never come. They meet before and behind it now.
+        {0x4e81'6e1e'f600'ddcf, 1},
+        // Five torch hunters wait for the stone now (hands_slot, lower_ds.cpp).
+        {0x0e64'f14f'ae06'0d04, 1},
+        {0x96cc'b14e'f981'fd85, 1},
+        {0x002e'93a6'cc2a'a355, 1},
+        {0x07c9'3bfb'77fe'cebb, 1},
+        {0xdbdb'f362'9872'7135, 1},
+    };
+    return table;
+}
+
+const std::vector<uint64_t>& lanes_apart_table() {
+    static const std::vector<uint64_t> table = {
+        // CS_TraceShadowRays_Quarter and _Eighth: each lane empties its tile's least, most and sums and adds to
+        // them right behind; a lane that came late emptied what others had added, and the 8 x 8 tile stood as a
+        // dark square around cars under lamps (lamp shadows at High).
+        0x0e64'f14f'ae06'0d04,
+        0x96cc'b14e'f981'fd85,
     };
     return table;
 }
@@ -2397,15 +2906,51 @@ const std::vector<uint64_t>& bounded_scalar_reads_table() {
     return table;
 }
 
+// Programs whose raw buffers stay behind their tables' lists (Lower::direct_plan).
+const std::vector<uint64_t>& listed_buffers_table() {
+    static const std::vector<uint64_t> table = {
+        // The sun shadow's two tile classifiers: with their buffers at root SRVs whole tiles are
+        // known to come out black.
+        0x2f03'a2df'1050'3cef,
+        0x9991'e29f'eaa2'6e3e,
+    };
+    return table;
+}
+
 // Programs that read or write a typed table view the title makes R32_UINT and fills with packed
 // words: the view at that user-data entry and table dword is read and written as unsigned
-// integers (a float-typed access to an unsigned view has no defined result). The shadow and raster
-// tile classifiers, through the cascade tile list (table 0 +0x780, entry 4 dword 480).
+// integers (a float-typed access to an unsigned view has no defined result, and most of these words
+// are floats too small to be normal, which a card may take as 0: tile 0, no flags). Every program
+// that touches the tile list of the sun shadows (table 0 +0x780, entry 4 dword 480) and is not
+// replaced: the clears, the classifier and the balance write it, the shadow passes read it.
 const std::vector<std::pair<uint64_t, std::pair<uint8_t, uint32_t>>>& unsigned_views_table() {
     static const std::vector<std::pair<uint64_t, std::pair<uint8_t, uint32_t>>> table = {
         {0x9991'e29f'eaa2'6e3e, {uint8_t{4}, 480u}},
         {0x6735'3810'417f'6c19, {uint8_t{4}, 480u}},
         {0x4e9b'58cc'637d'9272, {uint8_t{4}, 480u}},
+        {0x1580'e5a7'2e54'fcdf, {uint8_t{4}, 480u}}, // CS_ShadowTileSimpleClear
+        {0x0c02'8454'b585'43f0, {uint8_t{4}, 480u}}, // CS_ShadowUnifiedClearRaster
+        {0xeab9'6ed5'd168'4967, {uint8_t{4}, 480u}}, // CS_ShadowUnifiedClearRT
+        {0x7b2c'3c1d'b229'8f44, {uint8_t{4}, 480u}}, // CS_ShadowTileBalanceRTCost
+        {0x65de'113e'23fa'4fdd, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledMisc
+        {0x804b'342c'b4b9'd1e9, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledMiscCB
+        {0x31d7'0320'7b51'549a, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledMiscAlpha
+        {0x240c'b516'c1af'0bc3, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledMiscHair
+        {0x1d44'a723'bdeb'bf27, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledMiscHairAlpha
+        {0xbe6c'e5d8'49d5'1127, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledCascadesCB
+        {0xab54'55fc'6abb'804f, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledCascadesAlpha
+        {0x922e'1d0e'e1e1'9a85, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledCascadesAlphaCB
+        {0xce79'e9eb'a7ae'0348, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledCascadesPPPC
+        {0x20b7'8ee1'2ecd'b57d, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledCascadesCBPPPC
+        {0xd7db'5773'1ada'919b, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledCascadesAlphaPPPC
+        {0xf133'e35e'fed2'a48a, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledCascadesAlphaCBPPPC
+        {0x466e'c41d'3f9d'24c0, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledMiscPPPC
+        {0x56f3'bf2d'9388'e5a7, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledMiscCBPPPC
+        {0xfa0b'd10a'35bf'ef3c, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledMiscAlphaPPPC
+        {0xb4b0'4272'3270'7598, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledMiscHairPPPC
+        {0xabd7'a221'0689'8c66, {uint8_t{4}, 480u}}, // CS_ShadowRenderTiledMiscHairAlphaPPPC
+        {0x3e55'd5ea'47db'cfb1, {uint8_t{4}, 480u}}, // CS_DenoiseSpatial
+        {0x58ea'f4a1'7110'2e0a, {uint8_t{4}, 480u}}, // CS_DenoiseSpatialSeparableY
     };
     return table;
 }
@@ -2423,17 +2968,17 @@ const std::vector<std::pair<uint64_t, uint32_t>>& cube_arrays_table() {
     return table;
 }
 
-// PS_MapFires, the pass that draws the fires around the player over the screen. Each pixel walks the
-// list of fires of its cell; the wave takes the least cursor of its lanes, the lanes that stand there
-// work and step on, and the wave leaves when no lane has a cursor left. The host's wave operations
-// leave helper lanes out and give them no result to rely on: a helper lane's cursor is never the
-// least, it never steps, and it stays in the loop until the translation's guard (2^20 rounds), about
-// 150 ms of every frame with a fire near. With its own value a helper lane steps or leaves at once;
-// what it computes only feeds derivatives.
-const std::vector<uint64_t>& helper_cursors_table() {
+// Programs whose inputs and casts are read where they are used: those that ran faster with it in each of
+// three drives on an RTX 5060, both forms timed side by side. Over some 190 programs it won nothing.
+const std::vector<uint64_t>& reads_late_table() {
     static const std::vector<uint64_t> table = {
-        0x4af5'fbd9'51bb'410a,
-        0xed4c'f75b'1a86'f1ea,
+        0x0908'c3a8'5098'c08c,  // half the time
+        0x87bf'9e3f'2bf2'f052, 0x9b33'0a4c'15bc'3e97, 0xf22a'76fc'b967'ee59,
+        // pairs
+        0x64ea'0f34'28db'6a24, 0xadc5'c689'b055'2cc2,
+        0x8174'9e9d'e9a4'8b7b, 0xa09d'cf11'2c93'45a7,
+        0x7941'98ca'2f7c'9b67, 0x8258'5ef9'bcdc'4f9f,
+        0x7115'e46a'79c7'8f98, 0xb3ba'0ef9'ee35'2720,
     };
     return table;
 }
@@ -2448,14 +2993,12 @@ const std::vector<uint64_t>& stripped_gone_table() {
         // registers or from loaded records the console never reads (CS_Tree_BatchCull: 0x58 loads the
         // group's record offset into s88 before the test at 0x78-0x7c, and behind it 0x84.. loads at
         // s88 + 52 and + 40 and 0x124-0x128 picks a descriptor by a loaded index), and loops on those
-        // values to the translation's limit of 4,096 iterations a loop
-        // (CS_ProjDecalReduceClassification_Vectorized: the loop 0x14d8-0x1680, left only by the tests
-        // at 0x1624 / 0x1644 behind its body). The offsets are the first branch each program has left
-        // out. CS_TV_Tiled (not its first): the skip at 0x2da8, taken when no lane of the march is
+        // values without an end (CS_ProjDecalReduceClassification_Vectorized: the loop 0x14d8-0x1680,
+        // left only by the tests at 0x1624 / 0x1644 behind its body). The offsets are the first branch
+        // each program has left out. CS_TV_Tiled (not its first): the skip at 0x2da8, taken when no lane of the march is
         // the tile's max lane, in front of the `v_readfirstlane_b32` at 0x2e1c / 0x2e20 and the loop
         // 0x2e60-0x2eb4, whose exit test at 0x2e8c lies behind the `s_cbranch_execz` at 0x2e6c; a
-        // wave with no lane that walked it could go round to the limit and leave the program before
-        // its stores at 0x3814-0x382c.
+        // wave with no lane that walked it could go round without an end.
         0xe75ab410050ae3e0, // CSVegetationPtFxOBBGpuSpawn (without skips; 4 branches left out)
         0x5c6224a6bc3a4066, // CS_AlphaTransmissionDepthTileGenerationMip1 (without early-outs; 3 branches left out)
         0x9bdd33d77fb8ca0f, // CS_AlphaTransmissionDepthTileGenerationMip25 (without early-outs; 3 branches left out)
@@ -2467,6 +3010,7 @@ const std::vector<uint64_t>& stripped_gone_table() {
         0xa1f6cdf8874960a9, // CS_DistanceWindowEmissivesCulling (without early-outs; 3 branches left out)
         0xf8f50ab85e7b10bb, // CS_DrawBatch (without skips; 18 branches left out)
         0xdf3cf10a274e26ca, // CS_Emit_Static_Cylinder (without skips; 10 branches left out)
+        0x9662515112a3f961, // CS_Emit_Static_Model (the same way in: a skip at 0xa0, a first-lane read at 0xe0 behind it)
         0x92c12c7a7d607a9a, // CS_GenBlurArgs (without skips; 4 branches left out)
         0x7c4002c5baa28f33, // CS_GenerateNonPowerOfTwoAlongYMips (without skips; 4 branches left out)
         0x647443e8b7b68415, // CS_GeneratePowerOfTwoMips (without skips; 4 branches left out)
@@ -2511,8 +3055,7 @@ const std::vector<uint64_t>& stripped_gone_table() {
     return table;
 }
 
-// Programs of several console waves per group that need no barrier beyond the console's own
-// as local waves, with the dwords of LDS their own arrays take.
+// Programs translated with these clean-up passes (opt) in place of all of them.
 const std::vector<std::pair<uint64_t, uint32_t>>& opt_passes_table() {
     static const std::vector<std::pair<uint64_t, uint32_t>> table = {
         // The deferred material pass (whole_table, Rule::WaveWide): translated with no clean-up
@@ -2522,6 +3065,8 @@ const std::vector<std::pair<uint64_t, uint32_t>>& opt_passes_table() {
     return table;
 }
 
+// Programs of several console waves per group that need no barrier beyond the console's own
+// as local waves, with the dwords of LDS their own arrays take.
 const std::vector<std::pair<uint64_t, uint32_t>>& own_barriers_table() {
     static const std::vector<std::pair<uint64_t, uint32_t>> table = {
         // CS_CollectTriangles_Meshlets (1024 x 1 x 1: sixteen console waves; 32 KiB of LDS

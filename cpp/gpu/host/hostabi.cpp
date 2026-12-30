@@ -88,7 +88,7 @@ std::function<void()> c_work(void (*work)(void*), void* ctx, void (*drop)(void*)
     return [work, held] { work(held.get()); };
 }
 
-StepFrom step_from(uint32_t from) { return StepFrom(std::min<uint32_t>(from, uint32_t(StepFrom::FillFootprint))); }
+StepFrom step_from(uint32_t from) { return StepFrom(std::min<uint32_t>(from, uint32_t(StepFrom::CopyMemory))); }
 
 }  // namespace
 
@@ -113,6 +113,10 @@ int32_t vicious_gpu_host_depth_bounds(void) {
     const Host* h = the_host();
     return h && h->depth_bounds() ? 1 : 0;
 }
+int32_t vicious_gpu_host_depth_offset_on_list(void) {
+    const Host* h = the_host();
+    return h && h->depth_offset_on_list() ? 1 : 0;
+}
 void vicious_gpu_host_log_messages(void) {
     if (const Host* h = the_host()) (void)h->log_messages();
 }
@@ -129,6 +133,15 @@ int32_t vicious_gpu_queue_clock(size_t queue, uint64_t* now, uint64_t* hz) {
     const Host* h = the_host();
     if (!h) return 0;
     const auto clock = h->queue_clock(queue);
+    if (!clock) return 0;
+    *now = clock->first;
+    *hz = clock->second;
+    return 1;
+}
+int32_t vicious_gpu_queue_clocks(size_t queue, uint64_t* now, uint64_t* pc, uint64_t* hz) {
+    const Host* h = the_host();
+    if (!h) return 0;
+    const auto clock = h->queue_clock(queue, pc);
     if (!clock) return 0;
     *now = clock->first;
     *hz = clock->second;
@@ -301,6 +314,7 @@ void vicious_gpu_host_trail(const uint8_t* text, size_t len) {
 uint64_t vicious_gpu_host_now_ms(void) { return now_ms(); }
 uint64_t vicious_gpu_host_ram_idle_ms(void) { return ram_idle_ms(available_physical_ram()); }
 uint64_t vicious_gpu_host_retired_waiting(void) { return retired_waiting(); }
+uint64_t vicious_gpu_host_textures_leaving(void) { return textures_leaving(); }
 void vicious_gpu_host_held_for_lists(uint64_t out[5]) {
     const HeldForLists h = held_for_lists();
     out[0] = h.now;
@@ -439,6 +453,10 @@ uint64_t vicious_gpu_hostlist_op(const void* list, uint32_t op) {
         default: return 0;
     }
 }
+uint64_t vicious_gpu_hostlist_stamp(const void* list, uint32_t* queue) {
+    *queue = uint32_t(hl(list)->alloc_kind() == ALLOCATORS_DIRECT ? queues::GRAPHICS : queues::COMPUTE);
+    return hl(list)->stamp();
+}
 uint64_t vicious_gpu_hostlist_id(const void* list) { return hl(list)->id(); }
 void vicious_gpu_hostlist_mark(const void* list, int32_t syncs, int32_t again, int32_t worked) {
     hl(list)->mark(Repeat{syncs != 0, again != 0, worked != 0});
@@ -446,7 +464,8 @@ void vicious_gpu_hostlist_mark(const void* list, int32_t syncs, int32_t again, i
 void vicious_gpu_hostlist_defer_write(const void* list, uint64_t at, const vicious_gpu_written* what,
                                            size_t bytes) {
     commands::Written w;
-    w.kind = commands::WrittenKind(std::min<uint32_t>(what->kind, uint32_t(commands::WrittenKind::Add)));
+    w.kind = commands::WrittenKind(std::min<uint32_t>(what->kind, uint32_t(commands::WrittenKind::CardStamp)));
+    w.queue = what->pad;
     w.value = what->value;
     hl(list)->defer_write(reinterpret_cast<uint8_t*>(size_t(at)), w, bytes);
 }
@@ -543,13 +562,13 @@ void vicious_gpu_hostlist_defer_copy(const void* list, uint8_t* dst, const uint8
                                           uint32_t from) {
     hl(list)->defer_copy(dst, src, len, step_from(from));
 }
-void vicious_gpu_hostlist_note_empty_constants(const void* list, uint64_t handle) {
-    hl(list)->note_empty_constants(handle);
-}
 uint64_t vicious_gpu_hostlist_texture_writes(const void* list) { return hl(list)->texture_writes(); }
 void vicious_gpu_hostlist_drew_with(const void* list, const char* name, size_t len, void* pso, void* root) {
     hl(list)->drew_with(std::string_view(name, len), static_cast<ID3D12PipelineState*>(pso),
                         static_cast<ID3D12RootSignature*>(root));
+}
+void vicious_gpu_hostlist_card_step(const void* list, const char* name, size_t len) {
+    hl(list)->card_step(std::string_view(name, len));
 }
 int32_t vicious_gpu_hostlist_pass_state_left(const void* list) { return hl(list)->pass_state_left() ? 1 : 0; }
 int32_t vicious_gpu_hostlist_noted_open_use(const void* list, const void* object) {
@@ -571,9 +590,6 @@ void vicious_gpu_hostlist_defer_host_read(const void* list, const uint8_t* src, 
                                                void (*work)(void* ctx), void* ctx, void (*drop)(void* ctx)) {
     hl(list)->defer_host_read(src, len, c_work(work, ctx, drop));
 }
-void vicious_gpu_hostlist_defer(const void* list, void (*work)(void* ctx), void* ctx, void (*drop)(void* ctx)) {
-    hl(list)->defer(c_work(work, ctx, drop));
-}
 // cardzones::own at a list's start: the work recorded from here is the
 // layer's own (the name's address is the key, as each call passes the same).
 void vicious_gpu_draw_zone_own(const void* list, uint32_t which) {
@@ -581,7 +597,7 @@ void vicious_gpu_draw_zone_own(const void* list, uint32_t which) {
     if (which != VICIOUS_DRAW_ZONE_START || vicious_gpu_cardzones_on() == 0) return;
     const HostList& l = *hl(list);
     const uint64_t key = vicious_gpu_cardzones_mark_key(l.zones.get(), uint64_t(reinterpret_cast<uintptr_t>(START.data())));
-    QuietWork stamp;
+    QuietWork stamp(l.work_slot());
     if (key != 0) vicious_gpu_cardzones_marked(l.list.get(), l.zones.get(), key, START.data(), START.size(), 1);
 }
 void* vicious_gpu_hostlist_zones(const void* list) { return hl(list)->zones.get(); }
@@ -832,6 +848,10 @@ int32_t vicious_gpu_hostlist_uses(const void* list, const void* resource, const 
     if (!copy) return 0;
     return hl(list)->uses(resource, host_ref(copy), wanted) ? 1 : 0;
 }
+int32_t vicious_gpu_hostlist_source_written(const void* list, const void* view, const void* source) {
+    if (!view || !source) return 0;
+    return hl(list)->source_written(host_ref(view), host_ref(source)) ? 1 : 0;
+}
 int32_t vicious_gpu_hostlist_last_use(const void* list, const void* copy, uint32_t* state) {
 #ifdef VICIOUS_DIAGNOSTICS
     if (!copy) return 0;
@@ -849,6 +869,13 @@ void vicious_gpu_hostlist_holds_twin(const void* list, const void* twin) {
 }
 void vicious_gpu_hostlist_stated(const void* list, const vicious_gpu_stated* said, size_t n) {
     hl(list)->stated({said, n});
+}
+void vicious_gpu_hostlist_twin_turn(const void* list, const void* twin, const uint32_t* sub, int32_t into) {
+    if (!twin || !sub) return;
+    const auto* t = static_cast<const resource::Twin*>(twin);
+    if (!t->room) return;
+    hl(list)->holds_twin(twin_ref(twin));
+    hl(list)->turns.lock()->push_back({t->room, sub_of(sub), into != 0});
 }
 void vicious_gpu_hostlist_twin(const void* list, const void* depth, const void* twin, const uint32_t* sub,
                                int32_t into) {

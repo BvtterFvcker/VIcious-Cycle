@@ -35,12 +35,14 @@
 #include <mutex>
 #include <numeric>
 #include <string_view>
+#include <utility>
 
 #include "bridge/gpuhost.h"
 #include "bridge/gpumem.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gpupipeline.h"
 #include "bridge/gpupresent.h"
+#include "core/pc.h"
 #include "gpu/common.h"
 #include "gpu/memory/shared.h"
 #include "vicious_version.h"
@@ -459,7 +461,7 @@ PcMemory pc_memory() {
     PcMemory m;
     MEMORYSTATUSEX now{};
     now.dwLength = sizeof now;
-    if (!GlobalMemoryStatusEx(&now)) return m;
+    if (!core::memory_status(&now)) return m;
     m.all = now.ullTotalPhys;
     m.used = m.all - std::min<uint64_t>(now.ullAvailPhys, m.all);
     return m;
@@ -723,7 +725,14 @@ void frame() {
                 s.steady_card = std::accumulate(s.card.end() - ptrdiff_t(n), s.card.end(), 0.0f) / float(n);
         }
     }
-    if (!panel_window_on()) {
+    // (Cave alone: no second window at the wall. Figures go into the picture till it is over.)
+    const bool beside = panel_window_on() && vicious_gpu_hostdev_exclusive() == 0;
+    static bool was_beside = beside;
+    if (std::exchange(was_beside, beside) != beside) {
+        hide_corner();
+        hide_window();
+    }
+    if (!beside) {
         show_in_corner(s.panel());
     } else if (Panel panel = s.panel(); !show_in_window(panel)) {
         show_in_corner(std::move(panel));

@@ -74,15 +74,16 @@ Slot TABLE_OF[SLOTS];
 
 size_t home(uintptr_t key) { return size_t((uint64_t(key >> 4) * 0x9E3779B97F4A7C15ull) >> 51) & (SLOTS - 1); }
 
-thread_local int t_quiet = 0;
-
-inline void seen(const void* self) {
-    if (t_quiet != 0) return;
+inline void seen(const void* self, [[maybe_unused]] uint32_t what = 1) {
     const uintptr_t key = reinterpret_cast<uintptr_t>(self);
     for (size_t i = home(key), n = 0; n < SLOTS; i = (i + 1) & (SLOTS - 1), ++n) {
         const uintptr_t k = TABLE_OF[i].key.load(std::memory_order_acquire);
         if (k == key) {
+#ifdef VICIOUS_DIAGNOSTICS
+            TABLE_OF[i].work.fetch_or(what, std::memory_order_relaxed);
+#else
             TABLE_OF[i].work.store(1, std::memory_order_relaxed);
+#endif
             return;
         }
         if (k == 0) return;
@@ -195,7 +196,7 @@ void STDMETHODCALLTYPE discard(List* self, ID3D12Resource* resource, const D3D12
 }
 template <int T>
 void STDMETHODCALLTYPE resource_barrier(List* self, UINT count, const D3D12_RESOURCE_BARRIER* barriers) {
-    seen(self);
+    seen(self, 2);
     ORIGINAL[T].ResourceBarrier(self, count, barriers);
 }
 template <int T>
@@ -498,6 +499,30 @@ bool listwork_did(size_t slot) {
     return a != 0 && TABLE_OF[a - 1].work.load(std::memory_order_relaxed) != 0;
 }
 
-void listwork_quiet(int by) { t_quiet += by; }
+#ifdef VICIOUS_DIAGNOSTICS
+bool listwork_only_barriers(size_t slot) {
+    if (slot >= SLOTS) return false;
+    const uint32_t a = ALIAS_OF[slot].load(std::memory_order_relaxed);
+    return (TABLE_OF[slot].work.load(std::memory_order_relaxed) |
+            (a != 0 ? TABLE_OF[a - 1].work.load(std::memory_order_relaxed) : 0u)) == 2;
+}
+#endif
+
+// (As host.h has it, which this file cannot read.)
+struct ListWorkWas {
+    uint32_t own = 0, other = 0;
+};
+
+ListWorkWas listwork_was(size_t slot) {
+    if (slot >= SLOTS) return {};
+    const uint32_t a = ALIAS_OF[slot].load(std::memory_order_relaxed);
+    return {TABLE_OF[slot].work.load(std::memory_order_relaxed), a != 0 ? TABLE_OF[a - 1].work.load(std::memory_order_relaxed) : 0u};
+}
+
+void listwork_back(size_t slot, const ListWorkWas& was) {
+    if (slot >= SLOTS) return;
+    TABLE_OF[slot].work.store(was.own, std::memory_order_relaxed);
+    if (const uint32_t a = ALIAS_OF[slot].load(std::memory_order_relaxed)) TABLE_OF[a - 1].work.store(was.other, std::memory_order_relaxed);
+}
 
 }  // namespace vicious::gpu::host

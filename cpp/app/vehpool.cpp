@@ -28,13 +28,20 @@
 // frees it first (through the guarded free), so the double alloc above never
 // links it twice.
 //
+// And the growing itself: the function that does it for a record's two kinds of
+// buffer (title+0xbc0380) holds the title's lock from the free of the old one
+// to the alloc of the new, so no other worker comes between the two steps. (The
+// lock counts its owner's takes: the steps take it again inside.)
+//
 // Every caller of the three functions holds the title's lock, so the walks
 // here read the lists as the title's own will.
 #include "app/vehpool.h"
 
 #include <atomic>
 #include <bit>
+#include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <optional>
 #include <string>
 
@@ -281,6 +288,61 @@ uint64_t alloc(uintptr_t original, const char* which, uint64_t owner, uint64_t s
 uint64_t first_fit_alloc(uint64_t owner, uint64_t size) { return alloc(ORIGINAL_FIRST, "first fit", owner, size, first_fit); }
 uint64_t last_fit_alloc(uint64_t owner, uint64_t size) { return alloc(ORIGINAL_LAST, "last fit", owner, size, last_fit); }
 
+// The growing's steps: the free of a buffer, then the alloc of a larger one.
+constexpr uintptr_t LOCK = 0x76B'8E70, LOCK_TAKE = 0x4B40, LOCK_GIVE = 0x4D9'DAB0;
+void lock_take() { reinterpret_cast<void (*)(uintptr_t)>(BASE + LOCK_TAKE)(BASE + LOCK); }
+void lock_give() { reinterpret_cast<void (*)(uintptr_t)>(BASE + LOCK_GIVE)(BASE + LOCK); }
+void grow_one_free(uint32_t node) {
+    lock_take();
+    reinterpret_cast<void (*)(uint32_t)>(BASE + 0xBC'04D0)(node);
+}
+void grow_one_alloc(uint32_t node, uint32_t size) {
+    reinterpret_cast<void (*)(uint32_t, uint32_t)>(BASE + 0xBC'0530)(node, size);
+    lock_give();
+}
+void grow_two_free(uint32_t node) {
+    lock_take();
+    reinterpret_cast<void (*)(uint32_t)>(BASE + 0xBC'05B0)(node);
+}
+void grow_two_alloc(uint32_t node, int32_t a, int32_t b, int32_t c) {
+    reinterpret_cast<void (*)(uint32_t, int32_t, int32_t, int32_t)>(BASE + 0xBC'0670)(node, a, b, c);
+    lock_give();
+}
+
+// All four or none: a taken lock must be given back.
+bool grow_under_lock(uintptr_t base) {
+    const struct {
+        uintptr_t rva;
+        uint8_t old[5];
+        place::Hook hook;
+    } calls[] = {
+        {0xBC'03A6, {0xE8, 0x25, 0x01, 0x00, 0x00}, &grow_one_free},
+        {0xBC'03B0, {0xE8, 0x7B, 0x01, 0x00, 0x00}, &grow_one_alloc},
+        {0xBC'03D5, {0xE8, 0xD6, 0x01, 0x00, 0x00}, &grow_two_free},
+        {0xBC'03F4, {0xE8, 0x77, 0x02, 0x00, 0x00}, &grow_two_alloc},
+    };
+    for (const auto& c : calls)
+        if (!place::same(base + c.rva, c.old)) return false;
+    // The allocs' sites first: a call placed alone would give a lock back that
+    // was never taken, so where one fails the others go back. (Before the title
+    // runs: none is called meanwhile.)
+    size_t placed = 0;
+    for (const auto& c : calls) {
+        if (!place::call(base + c.rva, c.old, c.hook).empty()) break;
+        ++placed;
+    }
+    if (placed == std::size(calls)) return true;
+    for (size_t i = 0; i < placed; ++i) {
+        uint8_t now[5];
+        std::memcpy(now, reinterpret_cast<const void*>(base + calls[i].rva), sizeof now);
+        if (!place::patch(base + calls[i].rva, now, calls[i].old).empty()) {
+            hle::log(Level::Error, TARGET, "vehicle pool: a call of the growing could not be put back");
+            std::abort();
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 void install(uintptr_t base) {
@@ -307,6 +369,8 @@ void install(uintptr_t base) {
         // The allocs' free-first calls the title's free itself.
         if (d.f == &FREE) ORIGINAL_FREE = base + FREE.rva;
     }
+    if (!grow_under_lock(base))
+        hle::log(Level::Warn, TARGET, "vehicle pool: a buffer is grown as the title does it, its lock let go between the steps");
     hle::log(Level::Info, TARGET,
              "vehicle pool: walks of its lists checked at its node count, one that would not end is not run "
              "(" + std::to_string(placed) + " of 3 functions); allocs for a still-linked owner freed first");

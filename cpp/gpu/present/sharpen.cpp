@@ -124,7 +124,8 @@ CasConstants cas_constants(float sharpness, uint32_t width, uint32_t height) {
 // cross of four neighbours, weighted by how much room the 3 x 3 square's
 // darkest and brightest leave below 0 and above 1 (less where it is near
 // either), so edges sharpen without ringing. Linear HDR values are taken
-// into 0..1 by x / (1 + x) and back after.
+// into 0..1 by x / (1 + x) and back after (one that is endless or no number
+// held first: it would spoil all its neighbours).
 std::string cas_source(bool hdr) {
     return std::format(R"(#define CAS_HDR {}
 cbuffer Cas : register(b0) {{ float peak; uint width; uint height; uint unused; }};
@@ -135,7 +136,7 @@ float3 at(int2 p) {{
     p = clamp(p, int2(0, 0), int2(int(width) - 1, int(height) - 1));
     float3 c = picture.Load(int3(p, 0)).rgb;
 #if CAS_HDR
-    c = max(c, 0.0);
+    c = min(max(c, 0.0), 65504.0);
     return c / (1.0 + c);
 #else
     return saturate(c);

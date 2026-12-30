@@ -44,7 +44,8 @@
 // slot showing the handle finds the texture before it, whose copies are
 // ahead of every list sent since; a slot made again is held on its old
 // texture until the new one's copies run before every list that can read it
-// (texevents_hold).
+// (texevents_hold). An op whose texture has no memory yet waits for a later
+// drain, with what builds on it (turn.h, `take`).
 //
 // Release. The record goes, and the entry with it (texevents_handle_released):
 // the slots showing its texture keep it until their lists have finished,
@@ -65,9 +66,11 @@
 #include <bit>
 #include <format>
 #include <iterator>
+#include <unordered_set>
 
 #include "bridge/gpumem.h"
 #include "gpu/descriptor/descriptor.h"
+#include "gpu/mips/turn.h"
 #include "gpu/share.h"
 
 namespace vicious::gpu::mips {
@@ -97,8 +100,7 @@ MipTextureRef for_handle(const TexShape& shape) {
 // Opens a change of `r` to the levels from `first` on, bringing `brings`:
 // with the store's texture of its name if it has one (no read), else a
 // texture of its own.
-void open_change(Store& store, Record& r, uint32_t first, std::pair<uint32_t, uint32_t> brings) {
-    const TexShape* shape = resource::texevents_handle_shape(r.key.data(), first);
+void open_change(Store& store, Record& r, uint32_t first, std::pair<uint32_t, uint32_t> brings, const TexShape* shape) {
     std::optional<Name> name;
     if (r.range.content && !r.range.cpu_read) name = Name{r.range.content->path, r.range.content->index, first};
     std::optional<std::pair<MipTextureRef, HashesRef>> found;
@@ -112,8 +114,9 @@ void open_change(Store& store, Record& r, uint32_t first, std::pair<uint32_t, ui
     } else if (shape) {
         hosted = for_handle(*shape);
     }
-    // Its texture made by the worker from now, which holds it weakly.
-    if (!was_found && hosted) vicious_gpu_texmake_ahead(new std::weak_ptr<const MipTexture>(hosted));
+    // Its texture made by the worker from now, which holds it weakly: that of
+    // a handle with nothing to show meanwhile before the others.
+    if (!was_found && hosted) (void)vicious_gpu_texmake_ahead(new std::weak_ptr<const MipTexture>(hosted), !r.shown);
     if (!shape) {
         premise(PLACE, [&] {
             return std::format(
@@ -405,6 +408,15 @@ std::unique_lock<std::mutex> lock_mips_first() {
     return g;
 }
 
+std::unique_lock<std::mutex> lock_mips_if_free() {
+    std::unique_lock g(mips_lock(), std::try_to_lock);
+    for (int knock = 0; knock < 32 && !g.owns_lock(); knock++) {
+        for (int i = 0; i < 8; i++) YieldProcessor();
+        (void)g.try_lock();
+    }
+    return g;
+}
+
 std::unique_lock<std::mutex> lock_mips_behind() {
     std::unique_lock g(mips_lock(), std::defer_lock);
     const uint64_t until = ticks_now() + ticks_of_us(100);
@@ -456,18 +468,92 @@ std::vector<QueuedOp>& ops_queue() {
     return *q;
 }
 
-std::vector<Op> take() {
+// How long an op waits at most: then its texture is made for it, whatever that
+// takes. And the copies of one submission past which the others wait (writing
+// one down takes 4 to 10 microseconds, on up to eight threads at once).
+constexpr uint64_t WAITS_MOST_MS = 1'000;
+constexpr size_t COPIES_MOST = 4096;
+
+// A sharper texture that waited `ms` for its turn, its handle showing the
+// older one: said for all since the last line, at most every 30 s.
+void sharper_waited(uint64_t now, uint64_t ms) {
+    static std::mutex lock;
+    static uint64_t count = 0, sum = 0, longest = 0, said = 0;
+    std::lock_guard g(lock);
+    count++;
+    sum += ms;
+    longest = std::max(longest, ms);
+    if (now - said < 30'000) return;
+    logf(Level::Info, TARGET,
+         "mips: {} sharper textures waited for their memory or their turn since the last line, {} ms on average, {} ms "
+         "at most",
+         count, sum / count, longest);
+    said = now;
+    count = sum = longest = 0;
+}
+
+Taken take(const Make& make) {
+    // Those that wait, in the order queued (under the queue's lock).
+    static auto* const waiting = new std::vector<QueuedOp>();
     std::vector<QueuedOp> queued;
     {
         std::lock_guard g(g_ops_lock);
-        queued = std::exchange(ops_queue(), {});
+        queued = std::exchange(*waiting, {});
+        auto& q = ops_queue();
+        if (queued.empty())
+            queued.swap(q);
+        else
+            std::move(q.begin(), q.end(), std::back_inserter(queued));
+        q.clear();
     }
-    std::vector<Op> out;
+    Taken taken;
+    if (queued.empty()) return taken;
+    const uint64_t now = std::max<uint64_t>(GetTickCount64(), 1);
+    const auto from_of = [](const QueuedOp& q) -> resource::TexHosted* {
+        return q.kind == OpKind::Copy && q.from ? q.from->hosted.get() : nullptr;
+    };
+    std::vector<Turn> ops;
+    ops.reserve(queued.size());
+    for (const QueuedOp& q : queued)
+        ops.push_back(Turn{q.into->hosted.get(), from_of(q),
+                           q.kind == OpKind::Upload ? q.copies.size()
+                           : q.kind == OpKind::Copy ? q.subresources.size()
+                                                    : 0,
+                           q.kind == OpKind::Shows, q.older, q.waits_since != 0 && now - q.waits_since >= WAITS_MOST_MS});
+    Turns turns(ops);
+    // Their textures. One left to the worker by a drain before is the worker's.
+    Textures at_once, fitting;
+    {
+        std::unordered_set<const void*> seen;
+        for (const QueuedOp& q : queued) {
+            for (resource::TexHosted* t : {from_of(q), q.into->hosted.get()}) {
+                if (!t || !t->not_made_yet() || !seen.insert(t).second) continue;
+                if (turns.now(t))
+                    at_once.push_back(t);
+                else if (!q.asked)
+                    fitting.push_back(t);
+            }
+        }
+    }
+    if (!at_once.empty() || !fitting.empty()) make(at_once, fitting);
+    const std::vector<bool> waits = turns.waiting(
+        ops, COPIES_MOST, [](const void* t) { return !static_cast<const resource::TexHosted*>(t)->not_made_yet(); });
+    std::vector<QueuedOp> later;
+    std::vector<Op>& out = taken.ops;
     out.reserve(queued.size());
-    for (QueuedOp& q : queued) {
+    for (size_t i = 0; i < queued.size(); i++) {
+        QueuedOp& q = queued[i];
+        if (waits[i]) {
+            if (q.waits_since == 0) q.waits_since = now;
+            if (!q.asked && q.into->hosted->not_made_yet())
+                q.asked = vicious_gpu_texmake_ahead(new std::weak_ptr<const MipTexture>(q.into), 1) != 0;
+            later.push_back(std::move(q));
+            continue;
+        }
+        if (q.kind == OpKind::Shows && q.waits_since != 0) sharper_waited(now, now - q.waits_since);
         Op op;
         op.kind = q.kind;
-        if (q.into) op.into = q.into->hosted;
+        op.into = q.into->hosted;
         if (q.from) op.from = q.from->hosted;
         op.buffer = std::move(q.buffer);
         op.copies = std::move(q.copies);
@@ -475,9 +561,14 @@ std::vector<Op> take() {
         op.handle = q.handle;
         out.push_back(std::move(op));
     }
-    // (The table's holds go here, as the drain takes the ops: a make-ahead
-    // job finds a texture only while the table holds it.)
-    return out;
+    taken.waiting = later.size();
+    if (!later.empty()) {
+        std::lock_guard g(g_ops_lock);
+        *waiting = std::move(later);
+    }
+    // (The table's holds of the others go here: a make-ahead job finds a
+    // texture only while the table holds it.)
+    return taken;
 }
 
 // ---- formatting for the lines ----
@@ -581,7 +672,7 @@ void exchange(uint64_t handle, const Record& r, uint32_t first, const TexShape* 
     ops.push_back(std::move(shows));
     add(EXCHANGED, 1);
     std::lock_guard g(g_ops_lock);
-    resource::texevents_handle_shows(handle, r.key.data(), first, shape, hosted->hosted);
+    ops.back().older = resource::texevents_handle_shows(handle, r.key.data(), first, shape, hosted->hosted);
     auto& q = ops_queue();
     for (QueuedOp& op : ops) q.push_back(std::move(op));
 }
@@ -595,6 +686,14 @@ void advance(Store& store, uint64_t handle, Record& r) {
 }
 
 // ---- the front end's calls ----
+
+// Trader gives basket and says same breath "fruit already in" or "go pick". Chief did not listen, walked back through the
+// crowd to ask again. Now he keeps the word in his ear till next basket. (One ear for each chief.)
+struct Heard {
+    uint64_t handle = 0;
+    bool wants = true;
+};
+thread_local Heard t_word;
 
 uint64_t hand_out(const Range& range) {
     add(range.kind == Kind::Whole ? HANDED_WHOLE : HANDED_IN_PLACE, 1);
@@ -610,13 +709,19 @@ uint64_t hand_out(const Range& range) {
     rec.key = key;
     rec.target = range.first;
     const uint32_t mips = levels_of(rec);
-    return with_mips([&](Mips& m) {
-        open_change(m.store, rec, range.first, {range.first, std::max(mips, range.first)});
+    const TexShape* const shape = resource::texevents_handle_shape(key.data(), range.first);
+    bool wants = true;
+    const uint64_t handle = with_mips([&](Mips& m) {
+        open_change(m.store, rec, range.first, {range.first, std::max(mips, range.first)}, shape);
+        wants = !rec.changes.back().found;
         return insert(m, std::move(rec));
     });
+    t_word = handle == HANDLE ? Heard{} : Heard{handle, wants};
+    return handle;
 }
 
 void set_levels(uint64_t handle, uint32_t first) {
+    t_word = {};
     with_mips([&](Mips& m) {
         size_t why = 0;
         Record* r = mip_record(m, handle, why);
@@ -625,11 +730,13 @@ void set_levels(uint64_t handle, uint32_t first) {
         add(first < before ? GROWN : SHRUNK, 1);
         const std::pair<uint32_t, uint32_t> brings = growth_brings(*r, first, before);
         if (brings.second > std::max(before, first)) say_mended(handle, "a volume's growth brings every level");
-        open_change(m.store, *r, first, brings);
+        open_change(m.store, *r, first, brings, resource::texevents_handle_shape(r->key.data(), first));
+        t_word = {handle, !r->changes.back().found};
     });
 }
 
 bool wants_reads(uint64_t handle) {
+    if (handle != 0 && t_word.handle == handle) return t_word.wants || kept_check();
     return with_mips([&](Mips& m) {
         size_t why = 0;
         Record* r = mip_record(m, handle, why);
@@ -838,16 +945,25 @@ uint8_t* read_into(uint64_t handle, uint64_t offset, uint64_t len) {
     return at;
 }
 
-void issued(uint64_t handle) {
+// Many "all asked" in one visit.
+void issued(std::span<const uint64_t> handles) {
+    t_word = {};
     with_mips([&](Mips& m) {
-        size_t why = 0;
-        Record* r = mip_record(m, handle, why);
-        if (!r) return premise(why, [&] { return std::format("issued({:#x})", handle); });
-        auto it = std::find_if(r->changes.rbegin(), r->changes.rend(), [](const Change& c) { return !c.issued; });
-        if (it == r->changes.rend())
-            return premise(NO_CHANGE, [&] { return std::format("issued({:#x}) with no change open", handle); });
-        it->issued = true;
-        advance(m.store, handle, *r);
+        for (const uint64_t handle : handles) {
+            size_t why = 0;
+            Record* r = mip_record(m, handle, why);
+            if (!r) {
+                premise(why, [&] { return std::format("issued({:#x})", handle); });
+                continue;
+            }
+            auto it = std::find_if(r->changes.rbegin(), r->changes.rend(), [](const Change& c) { return !c.issued; });
+            if (it == r->changes.rend()) {
+                premise(NO_CHANGE, [&] { return std::format("issued({:#x}) with no change open", handle); });
+                continue;
+            }
+            it->issued = true;
+            advance(m.store, handle, *r);
+        }
     });
 }
 

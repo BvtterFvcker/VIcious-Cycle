@@ -166,10 +166,12 @@ struct Scratch {
     // `State::set_targets`: the host's render target views.
     std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> rtvs;
     // `State::table_lists`: the words of the stage's own lists, where the
-    // stage reads each table's list, and the entries one table selects.
+    // stage reads each table's list, and of one table the entries it selects
+    // and those it reads through a view of their bytes (entry, class).
     std::vector<uint32_t> words;
     std::vector<Placed> starts;
     std::vector<uint32_t> selected;
+    std::vector<std::pair<uint32_t, uint32_t>> viewed;
 
     void clear();
 };
@@ -290,6 +292,45 @@ struct InputCopy {
     uint64_t len = 0;
 };
 
+// (Paths to the springs that one pipeline walks from one standing list. Same list, same places, no stone moved, same
+// day: walk the old path, only nod to each spring. Any of these new: find path anew.)
+struct SpringPaths {
+    struct Key {
+        size_t plan = 0, chunk = 0, heap = 0;
+        uint64_t offset = 0, part = 0, list = 0, live = 0, writes = 0;
+        Counts counts;
+        InputKey when;
+        bool operator==(const Key&) const = default;
+    };
+    struct Path {
+        uint32_t reg = 0, words = 0;
+        uint64_t gpu = 0;
+        InputCopy copy;
+    };
+    struct Place {
+        Key key;
+        bool whole = false;
+        std::vector<Path> paths;
+    };
+    static constexpr size_t PLACES = 64;
+    std::unique_ptr<std::array<Place, PLACES>> places;
+    uint64_t used = 0;
+
+    Place& at(const Key& k) {
+        if (!places) places = std::make_unique<std::array<Place, PLACES>>();
+        const size_t i = size_t((k.plan ^ (k.chunk << 7) ^ k.offset) * 0x9E3779B97F4A7C15ull >> 58);
+        used |= uint64_t(1) << i;
+        return (*places)[i];
+    }
+    void forget() {
+        for (; used != 0; used &= used - 1) {
+            Place& p = (*places)[size_t(std::countr_zero(used))];
+            p.whole = false;
+            p.paths.clear();
+        }
+    }
+};
+
 // A root SRV's dynamic slot in a list, and the host copy it shows.
 using RootSlot = std::pair<uint32_t, mirror::ShadowRef>;
 
@@ -328,6 +369,10 @@ struct State {
     // Whether that pipeline reads ray-tracing structures (`traces_structures`):
     // not known yet, no, yes. Set back with the pipeline.
     mutable uint8_t traces_known = 0;
+    // The pipeline sets left in which a lit screen is the phone's, and whether the
+    // pipeline set now is one (`note_phone`; only with pipeline::PHONE_SCREENS).
+    uint8_t phone_near = 0;
+    bool phone_screen = false;
     // View heap, sampler heap.
     std::array<size_t, 2> heaps{};
     std::vector<Root> graphics;
@@ -386,10 +431,12 @@ struct State {
     // What the host list has: pipeline, root signature (graphics, compute),
     // root arguments, heaps.
     size_t host_pipeline = 0;
+    // The depth offset set on it after the pipeline (setting one puts its own back: none).
+    pipeline::DepthOffset host_offset;
     std::array<size_t, 2> host_roots{};
     Sent sent;
     // Hydrogen phase 8.7i: the part the bound host pipeline plays for the
-    // mirror's indirect light (pipeline::MIRROR_*), set at its bind.
+    // mirror's indirect light (pipeline::MIRROR_*), or HAIR_RESOLVE, set at its bind.
     uint8_t mirror_role = 0;
     std::array<size_t, 2> host_heaps{};
     // The host list (`HostList::id`) and the view heap's table that
@@ -408,11 +455,14 @@ struct State {
     // The staged slots the host list's tables named and made readable.
     Seen seen;
     // Root UAVs bound as one-view tables in this list: (title heap, title
-    // address, 0) → dynamic slot, and the host copy the slot shows.
-    std::unordered_map<std::tuple<size_t, uint64_t, uint64_t>, RootSlot, KeyHash> root_uav_slots;
+    // address) → dynamic slot, and the host copy the slot shows.
+    std::unordered_map<std::pair<size_t, uint64_t>, RootSlot, KeyHash> root_uav_slots;
     // Graphics, compute: by root parameter, the view table the title bound
     // there last, what describes it, and the list of a transient one.
     std::array<std::vector<SlotTable>, 2> table_slots;
+    // Graphics, compute: the tables of the views bound, by their place of the
+    // four a title's context has.
+    std::array<std::array<BoundTable, 4>, 2> bound;
     // The lists of the title's persistent tables, by the table's index.
     std::unordered_map<uint32_t, std::unique_ptr<Built>, KeyHash> persistent;
     // Recycled `Built` allocations for `persistent`, capped.
@@ -453,10 +503,12 @@ struct State {
     const void* bound_as = nullptr;
     void count_seen(size_t what, uint64_t hash);
 #endif
-    // What the bind in hand sets its stage's root CBVs of tables' constants to
-    // (`direct_constants`), by register, and their rows.
-    std::array<uint64_t, 8> direct_gpu{};
-    uint32_t direct_rows = 0;
+    // What the bind in hand sets its stage's root CBVs of tables' constants and
+    // root SRVs of tables' buffers to (`direct_constants`, `direct_buffers`), by
+    // register, and their words: the rows of the first, the bytes of the others.
+    std::array<uint64_t, shader::emit::TABLE_CBVS> direct_cbv{};
+    std::array<uint64_t, shader::emit::TABLE_SRVS> direct_srv{};
+    std::array<uint32_t, 1 + shader::emit::TABLE_SRVS> direct_words{};
     // The host list they are of, and the lists
     // of their own that stages with one table had made in it, by the title
     // heap, the table copy's chunk and offset and the program's table plan:
@@ -491,6 +543,8 @@ struct State {
     EntryCache entry_cache;
     // Of `own_cache_list` too.
     SlotViews slot_views;
+    FilledBlocks filled_blocks;
+    SpringPaths spring_paths;
 
     State() = default;
     State(const State&) = delete;
@@ -515,6 +569,7 @@ struct State {
     bool traces_structures() const { return traces_known != 0 ? traces_known == 2 : look_traces(); }
     bool look_traces() const;
     void set_pipeline(size_t pipeline);
+    void note_phone(size_t pipeline);
     void set_quad_mask(uint64_t mask);
     Quad quad_class(const HostPipeline& p);
     static Quad quad_class_of(uint64_t mask, const HostPipeline& p);
@@ -527,6 +582,10 @@ struct State {
     std::vector<Root>& roots(bool on_compute) { return on_compute ? compute : graphics; }
     const std::vector<Root>& roots_ref(bool on_compute) const { return on_compute ? compute : graphics; }
     void set_table(bool compute, uint32_t slot, uint64_t handle);
+    void bind_table(bool compute, const vicious_gpu_flush_table& flushed);
+    // The view the title recorded at dword `dword` of the table at root
+    // parameter `slot`, if one is there.
+    std::optional<descriptor::View> table_view(bool compute, size_t slot, uint32_t dword) const;
     void set_view(bool compute, uint32_t slot, uint64_t address, uint64_t size);
     void set_constants(bool compute, uint32_t slot, const uint32_t* values, size_t n, uint32_t offset);
     void set_vertex_buffer(size_t slot, const VertexView& view);
@@ -563,10 +622,26 @@ struct State {
 
     // ---- drawbind.cpp
     bool bind(const HostList& list, const HostPipeline& p, bool compute);
+    // `bind` with the very pipeline it is to be (tryout.cpp may have another).
+    bool bind_as(const HostList& list, const HostPipeline& p, bool compute);
     // Hydrogen phase 8.7i (mirrorlight.cpp): after a draw of the mirror's
     // reflection, after the dispatch that keeps the light surfaces send out.
     void mirror_after_draw(const HostList& list);
     void radiance_after_dispatch(const HostList& list, const HostPipeline& p);
+    // The dots of moving sun shadows (softshadow.cpp).
+    void note_motion();
+    bool soften_shadows(const HostList& list);
+    // The fog without the pattern of four (fogeven.cpp).
+    void even_fog(const HostList& list, uint32_t further);
+    // The light water mirrors, gathered from the rays around (calmwater.cpp).
+    void calm_water(const HostList& list);
+    // The surfaces Ray Reconstruction is told of: noted where their targets are bound, made into its guides behind the
+    // program that joins the mirrored rays (rayguides.cpp).
+    void note_surfaces();
+    void ray_guides(const HostList& list);
+    void ray_guides_before(const HostList& list, bool water);
+    // Before a dispatch that resolves the hair: its two colour textures, for hair_colours.
+    void name_hair_colours() const;
     bool root_uav(const HostList& list, std::optional<uint64_t> address, uint32_t param, bool compute, bool writes);
     vicious_gpu_targets targets_shape() const;
     std::optional<uint64_t> root_srv(const HostList& list, uint64_t address, uint64_t size, bool biased);
@@ -580,7 +655,7 @@ struct State {
 
     // ---- drawcmds.cpp
     void dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, bool threads);
-    void dispatch_mesh(const HostList& list, uint32_t x);
+    void dispatch_mesh(const HostList& list, uint32_t x, uint32_t y, uint32_t z);
     void draw(const HostList& list, uint32_t vertices, uint32_t instances, uint32_t first, uint32_t first_instance);
     void queried(const HostList& list, bool ran) const;
     bool completes_rects() const;

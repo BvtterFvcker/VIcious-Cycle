@@ -98,22 +98,64 @@ bool whole_utf16(std::wstring_view units) {
 // Prepare before it, or can be: with one of them in the stamp the game would
 // never take the index its own Prepare wrote.
 constexpr std::string_view RUN_ONLY[] = {
+    "VICIOUS_AUDIO_LOCK", "VICIOUS_AUDIO_LOCK_MB", "VICIOUS_AUDIO_REPORT", "VICIOUS_DSTORAGE_CACHE_GB",
+    "VICIOUS_FAULT_LOOK",  "VICIOUS_FREEZE_LOOK", "VICIOUS_GAME_LANGUAGE", "VICIOUS_INPUT_SCRIPT", "VICIOUS_JOB_BATCH_LOG",
+    "VICIOUS_KEEP_INPUT_METHOD", "VICIOUS_LIMIT_LINE", "VICIOUS_PAD_DROP", "VICIOUS_PHASE_TIMES", "VICIOUS_SAME_MONITOR",
+    "VICIOUS_SAVE_NEWEST", "VICIOUS_SIM_SAMPLES_HZ", "VICIOUS_SIM_SAMPLES_RECORDERS", "VICIOUS_SIM_SAMPLES_WORKERS",
+    "VICIOUS_SPLIT_CHECK", "VICIOUS_STORAGE_READERS", "VICIOUS_STORAGE_WORKERS", "VICIOUS_TRACY_WAIT",
+    "VICIOUS_ACHIEVEMENTS", "VICIOUS_BACKGROUND_CAP", "VICIOUS_BOTH_WAYS", "VICIOUS_DRAW_RECORD", "VICIOUS_CAR_TRIGGERS", "VICIOUS_DLSS_PRESET",
+    "VICIOUS_PAD_TRACK", "VICIOUS_PAD_TRACK_DB", "VICIOUS_PERF_OVERLAY", "VICIOUS_PICTURE_WATCH", "VICIOUS_SKIP_LOGO", "VICIOUS_SNOW", "VICIOUS_WHEEL",
     "VICIOUS_CAPTURE",             "VICIOUS_CARD_TIMES",          "VICIOUS_CONSOLE",
     "VICIOUS_CRASH_STACK",         "VICIOUS_DATA_DIR",            "VICIOUS_DLSS5_DIR",
     "VICIOUS_DLSS_PATH",           "VICIOUS_DYNAMIC_RES",         "VICIOUS_EXIT_KEEP",
     "VICIOUS_FRAME_CAP",           "VICIOUS_FRAME_GENERATION",    "VICIOUS_FRAME_RATE",
     "VICIOUS_GRAPHICS",            "VICIOUS_HDR_BLACK",           "VICIOUS_HDR_MENU",
-    "VICIOUS_HDR_PEAK",            "VICIOUS_HDR_WINDOWS",         "VICIOUS_JOB_CAP",
-    "VICIOUS_LAUNCH_DIR",          "VICIOUS_LOAD_DLLS",           "VICIOUS_MFG_UNLOCKER_DLL",
-    "VICIOUS_MNK_BINDINGS",        "VICIOUS_OWNED",               "VICIOUS_PERF_WINDOW",
+    "VICIOUS_HDR_PEAK",            "VICIOUS_HDR_WINDOWS",
+    "VICIOUS_LAUNCH_DIR", "VICIOUS_CLEAR_WATER", "VICIOUS_ROUGH_MIRRORS", "VICIOUS_ANTILAG", "VICIOUS_LIGHT",          "VICIOUS_LOAD_DLLS",           "VICIOUS_MEMORY_LEFT", "VICIOUS_MEMORY_LINE",
+    "VICIOUS_MFG_UNLOCKER", "VICIOUS_DLSSG_UNLOCK",
+    "VICIOUS_MFG_UNLOCKER_DLL",    "VICIOUS_MNK_BINDINGS",        "VICIOUS_OWNED",
+    "VICIOUS_PERF_WINDOW",
     "VICIOUS_RAY_TRACING",         "VICIOUS_READ_CACHE_MB",       "VICIOUS_READ_WARM",
     "VICIOUS_READ_WARM_MB",        "VICIOUS_RECORD_POOL",         "VICIOUS_REFLEX",
+    "VICIOUS_REFLECTION_SIZE", "VICIOUS_REFL_DIRECT", "VICIOUS_SCENE_DETAIL", "VICIOUS_REFLECTION_SMOOTHING", "VICIOUS_REFLECTION_REACH", "VICIOUS_LEAVE_ROW", "VICIOUS_SKIP_START",
     "VICIOUS_REFLEX_LATENCY",      "VICIOUS_REFLEX_SLEEP",        "VICIOUS_RESOLUTION",
     "VICIOUS_RESTART_CODE",        "VICIOUS_REVERB_LEVEL",        "VICIOUS_RT_SAVED_PLACE",
+    "VICIOUS_SLFG_INTERFACE",
     "VICIOUS_SLFG_STILL_CAMERA",   "VICIOUS_STREAMLINE_DIR",      "VICIOUS_STREAM_BUDGET",
     "VICIOUS_SUBRENDER_WORKERS",   "VICIOUS_UI_PLANE_4K",         "VICIOUS_UPSCALER",
     "VICIOUS_UPSCALER_SCALE",      "VICIOUS_VIDEO_MEMORY_MB",     "VICIOUS_VSYNC",
     "VICIOUS_WINDOW_FILE",         "VICIOUS_XMA_CARRY",
+    "VICIOUS_PLAY_AS", "VICIOUS_PHONE_SCREEN", "VICIOUS_ADDRESS0_GREY", "VICIOUS_ALIAS_POOL_FULL",
+    "VICIOUS_RAY_RECONSTRUCTION", "VICIOUS_RAY_MODEL", "VICIOUS_HUD_SIZE", "VICIOUS_HUD_PLACE", "VICIOUS_SETTINGS_BLOCK", "VICIOUS_LIGHT_TRAILS", "VICIOUS_RAY_FAR", "VICIOUS_CALM_WATER", "VICIOUS_EVEN_FOG", "VICIOUS_EVEN_SHOWN",
+    "VICIOUS_LOADING_ART",
+    "VICIOUS_VIEWS_APART",
+    "VICIOUS_SAME_FLAGS",
+    "VICIOUS_SOUND_BLOCKS", "VICIOUS_SOUND_DECODERS",
+    "VICIOUS_CLICK_TRIGGERS", "VICIOUS_PAD_LIGHT", "VICIOUS_SPEED_LIMIT", "VICIOUS_STICKS", "VICIOUS_TRIGGER_HOLD", "VICIOUS_VIBRATION",
+    "VICIOUS_SOUND_TEST",
+    "VICIOUS_KEYS_BY_SEAT",
+    "VICIOUS_FAR_CORNERS", "VICIOUS_WEATHER_FIX", "VICIOUS_SEASON_FOLLOWS", "VICIOUS_SLOW_TIME", "VICIOUS_GEOMETRY_WHOLE",
+    "VICIOUS_FIRST_PERSON_VIEW", "VICIOUS_FIRST_PERSON_FADE", "VICIOUS_FIRST_PERSON_IDLE",
+    "VICIOUS_FIRST_PERSON_CRASH", "VICIOUS_FIRST_PERSON_STRAFE", "VICIOUS_FILM_BARS", "VICIOUS_WEATHER_VARIED",
+    "VICIOUS_LOAD_DRAWN", "VICIOUS_SCENE_AHEAD", "VICIOUS_NEW_STILL", "VICIOUS_RAIN",
+    "VICIOUS_FEED_LOCKS",
+    "VICIOUS_TEXTURE_ONCE",
+    "VICIOUS_MOVE_SOONER",
+    "VICIOUS_TAKEN_PARTS",
+    "VICIOUS_FREE_CAMERA",
+    "VICIOUS_FIRST_PERSON_HEAD",
+    "VICIOUS_FIRST_PERSON_SEAT",
+    "VICIOUS_FIRST_PERSON_SHARP",
+    "VICIOUS_FIRST_PERSON_LOOK",
+    "VICIOUS_FIRST_PERSON_FEEL",
+    "VICIOUS_SANDBOX",
+    "VICIOUS_SCENE_RUN",
+    "VICIOUS_TIME_OF_DAY", "VICIOUS_WEATHER_PICK",
+    "VICIOUS_RAY_MATERIALS", "VICIOUS_RAY_ROOM", "VICIOUS_RT_FEW_AT_ONCE", "VICIOUS_SAMPLER_CHECK", "VICIOUS_RT_WARM_BUILDS",
+    "VICIOUS_SHARED_TWINS", "VICIOUS_SOFT_FAR", "VICIOUS_SPLIT_GI_ULTRA", "VICIOUS_STANDIN_CLEAR",
+    "VICIOUS_SUN_REACH", "VICIOUS_UNPACK_BEHIND",
+    "VICIOUS_MEASURE", "VICIOUS_SIM_SAMPLES", "VICIOUS_CARD_TIMES_CSV",
+    "VICIOUS_CARD_TIMES_EVERY", "VICIOUS_LIST_MARKS", "VICIOUS_CRASH_LOGGER", "VICIOUS_LOSE_CARD",
 };
 
 // The VICIOUS_ switches set (any case), name and value, sorted, but those of
@@ -212,8 +254,10 @@ std::optional<std::filesystem::path> path() {
 // another name: their samplers, their root signatures' form and which programs
 // are replaced.
 constexpr std::string_view RENAMES[] = {
-    "VICIOUS_ANISOTROPY",     "VICIOUS_ROOT_STATIC",
-    "VICIOUS_SHADER_REPLACE", "VICIOUS_SHADER_REPLACE_OFF",
+    "VICIOUS_ANISOTROPY",
+    "VICIOUS_SHADER_REPLACE",
+    "VICIOUS_SHADER_REPLACE_OFF",
+    "VICIOUS_SHADERS",
 };
 
 // What this start has other than an index that is not its own.
@@ -522,9 +566,53 @@ bool driver_is_new() {
     return is_new;
 }
 
+// The driver's own cache was found empty at this Prepare's start (cache_gone).
+std::atomic<bool> CACHE_GONE{false};
+
+// What the last try of the driver's cache said (driver-cache.txt beside the index): "remaking" from the
+// start of a Prepare that makes everything again for it, "remade" from its end, else the middle time of
+// its loads in microseconds. A try makes the same few pipelines each time, and the driver keeps them: of
+// a Prepare that was closed halfway only the word tells the next one that the rest is still to do.
+std::optional<std::filesystem::path> cache_path() {
+    const auto* entries = blobs_entries();
+    if (!entries) return std::nullopt;
+    return *entries / "driver-cache.txt";
+}
+
 }  // namespace
 
-bool prepare_for_new_driver() { return prepare_only() && driver_is_new(); }
+bool cache_gone(uint64_t middle_us) {
+    const auto at = cache_path();
+    if (!at) return false;
+    std::string was;
+    {
+        std::ifstream in(*at);
+        std::getline(in, was);
+    }
+    uint64_t usual = 0;
+    std::from_chars(was.data(), was.data() + was.size(), usual);
+    const bool remade = was == "remade", halfway = was == "remaking";
+    const bool gone = cache_gone_after(was, usual, middle_us);
+    if (gone)
+        std::ofstream(*at, std::ios::trunc) << "remaking\n";
+    else if (remade || usual == 0)
+        std::ofstream(*at, std::ios::trunc) << middle_us << "\n";
+    CACHE_GONE.store(gone, std::memory_order_relaxed);
+    logf(gone ? Level::Warn : Level::Info, TARGET,
+         "driver cache: eight prepared pipelines loaded with their blobs, the middle one in {:.1f} ms ({:.1f} ms "
+         "usual here): {}",
+         double(middle_us) / 1000, double(usual) / 1000,
+         halfway ? "the Prepare that made every pipeline again was closed before its end: every pipeline is gone through now"
+         : gone ? "the driver compiles them again, so its cache was emptied: every pipeline is made again now, not in play"
+              : "the driver has them");
+    return gone;
+}
+
+std::string prepare_stamp() { return driver_now().empty() ? std::string{} : sweep_stamp() + " " + driver_now(); }
+
+bool prepare_for_new_driver() {
+    return prepare_only() && (driver_is_new() || CACHE_GONE.load(std::memory_order_relaxed));
+}
 
 std::string long_build_note() {
     const std::string saved = swept_read();
@@ -538,6 +626,8 @@ std::string long_build_note() {
 }
 
 void long_build_saved() {
+    if (const auto tried = cache_path(); tried && CACHE_GONE.load(std::memory_order_relaxed))
+        std::ofstream(*tried, std::ios::trunc) << "remade\n";
     const auto at = driver_path();
     const std::string& now = driver_now();
     if (!at || now.empty() || now == driver_saved()) return;

@@ -237,6 +237,48 @@ std::optional<std::vector<size_t>> Alike::branches_around(const structure::Struc
     return out;
 }
 
+std::vector<Loop> loops_of(const ir::Program& p, const structure::Structured& st) {
+    const size_t n = p.blocks.size();
+    const std::vector<size_t> order = ir::reverse_postorder(p.blocks);
+    std::vector<size_t> index(n, SIZE_MAX);
+    for (size_t k = 0; k < order.size(); ++k) index[order[k]] = k;
+    const std::vector<size_t> idom = ir::idoms(p.blocks, order, index);
+    const auto dominates = [&](size_t a, size_t b) {
+        for (;;) {
+            if (a == b) return true;
+            const size_t d = b < idom.size() ? idom[b] : SIZE_MAX;
+            if (d == b || d == SIZE_MAX) return false;
+            b = d;
+        }
+    };
+    const auto reached = [&](size_t b) { return index[b] != SIZE_MAX; };
+    std::vector<Loop> loops;
+    for (const size_t h : order) {
+        std::vector<size_t> work;
+        for (const size_t q : p.blocks[h].preds)
+            if (reached(q) && dominates(h, q)) work.push_back(q);
+        if (work.empty()) continue;
+        Loop lp;
+        lp.header = h;
+        lp.blocks.assign(n, false);
+        lp.blocks[h] = true;
+        while (!work.empty()) {
+            const size_t b = work.back();
+            work.pop_back();
+            if (lp.blocks[b]) continue;
+            lp.blocks[b] = true;
+            for (const size_t q : p.blocks[b].preds)
+                if (reached(q)) work.push_back(q);
+        }
+        for (size_t b = 0; b < n; ++b) {
+            if (!lp.blocks[b] || st.exits[b].kind != ir::ExitKind::Branch) continue;
+            if (!lp.blocks[st.exits[b].taken] || !lp.blocks[st.exits[b].not_taken]) lp.exits.push_back(b);
+        }
+        loops.push_back(std::move(lp));
+    }
+    return loops;
+}
+
 std::optional<Alike> find(const ir::Program& p, const structure::Structured& st, const std::vector<Value>& own_reads) {
     const size_t n = p.blocks.size();
     auto regions = branch_regions(st, true);
@@ -265,33 +307,7 @@ std::optional<Alike> find(const ir::Program& p, const structure::Structured& st,
         }
     };
     const auto reached = [&](size_t b) { return index[b] != SIZE_MAX; };
-    // ---- loops ----
-    std::vector<Loop> loops;
-    for (const size_t h : order) {
-        std::vector<size_t> work;
-        for (const size_t q : p.blocks[h].preds)
-            if (reached(q) && dominates(h, q)) work.push_back(q);
-        if (work.empty()) continue;
-        Loop lp;
-        lp.header = h;
-        lp.blocks.assign(n, false);
-        lp.blocks[h] = true;
-        while (!work.empty()) {
-            const size_t b = work.back();
-            work.pop_back();
-            if (lp.blocks[b]) continue;
-            lp.blocks[b] = true;
-            for (const size_t q : p.blocks[b].preds)
-                if (reached(q)) work.push_back(q);
-        }
-        for (size_t b = 0; b < n; ++b) {
-            if (!lp.blocks[b] || st.exits[b].kind != ir::ExitKind::Branch) continue;
-            bool out = false;
-            for (const size_t t : succ(b)) out = out || !lp.blocks[t];
-            if (out) lp.exits.push_back(b);
-        }
-        loops.push_back(std::move(lp));
-    }
+    std::vector<Loop> loops = loops_of(p, st);
     std::vector<std::vector<size_t>> inside(n);
     for (size_t b = 0; b < n; ++b)
         for (size_t l = 0; l < loops.size(); ++l)
@@ -361,13 +377,18 @@ std::optional<Alike> find(const ir::Program& p, const structure::Structured& st,
     a.together.assign(n, true);
     a.regions = std::move(*regions);
     a.all.assign(n, true);
+    std::unordered_map<Bool, std::vector<Atom>> supports;
     const BoolAlike bool_alike = [&](const Alike& al, Bool b, size_t at) {
-        for (const Atom& atom : st.bools.support(b)) {
+        const auto [asked, fresh] = supports.try_emplace(b);
+        if (fresh) asked->second = st.bools.support(b);
+        for (const Atom& atom : asked->second) {
             if (atom.kind != AtomKind::Uniform && atom.kind != AtomKind::Lane) return false;
             if (!al.holds(atom.a, at)) return false;
         }
         return true;
     };
+    // (what is struck is struck at once: a round carries it as far as the
+    // blocks' order goes, and every rule only ever loses by it)
     for (;;) {
         // the branches the whole wave takes one way, and where it stands
         // together
@@ -389,7 +410,8 @@ std::optional<Alike> find(const ir::Program& p, const structure::Structured& st,
                 for (size_t b = 0; b < n; ++b)
                     if (region[b]) all[b] = false;
         a.all = std::move(all);
-        std::vector<Value> struck;
+        bool struck = false;
+        const auto strike = [&](Value v) { struck |= a.same.erase(v) != 0; };
         for (const size_t b : order) {
             const auto& block = p.blocks[b];
             // joins: every lane arrives by the same edge, with a value alike on it
@@ -430,7 +452,7 @@ std::optional<Alike> find(const ir::Program& p, const structure::Structured& st,
                     bool ok = arrive;
                     for (size_t k = 0; k < block.preds.size() && k < phi.args.size() && ok; ++k)
                         ok = !reached(block.preds[k]) || a.holds(phi.args[k], block.preds[k]);
-                    if (!ok) struck.push_back(phi.value);
+                    if (!ok) strike(phi.value);
                 }
             }
             for (size_t i = 0; i < block.insts.size(); ++i) {
@@ -468,7 +490,7 @@ std::optional<Alike> find(const ir::Program& p, const structure::Structured& st,
                                     ok = false;
                             }
                         }
-                        if (!ok && a.same.contains(w)) struck.push_back(w);
+                        if (!ok) strike(w);
                     }
                     continue;
                 }
@@ -476,12 +498,11 @@ std::optional<Alike> find(const ir::Program& p, const structure::Structured& st,
                 for (const auto& [reg, w] : inst.writes) {
                     const bool compare = inst.fields.form == VICIOUS_GFX10_F_VALU && ir::is_s(reg) && ix.is_mask(w);
                     const bool ok = compare ? bits : numbers;
-                    if (!ok && a.same.contains(w)) struck.push_back(w);
+                    if (!ok) strike(w);
                 }
             }
         }
-        if (struck.empty()) return a;
-        for (const Value v : struck) a.same.erase(v);
+        if (!struck) return a;
     }
 }
 

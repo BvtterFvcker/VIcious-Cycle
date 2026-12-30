@@ -1,9 +1,9 @@
 // The lowering's analyses of group memory and lane halves, the per-thread
 // switches, and the packing of 16-bit interpolants (see lower.h).
 #include <algorithm>
+#include <cstdio>
 #include <set>
 
-#include "core/steps.h"
 #include "shader/emit/by_hash.h"
 #include "shader/emit/env.h"
 #include "shader/emit/lower.h"
@@ -17,7 +17,9 @@ namespace {
 using ir::Operand;
 
 std::atomic<uint32_t> HOST_MAX_WAVE{0};
+std::atomic<uint32_t> HOST_MIN_WAVE{0};
 std::atomic<uint32_t> HOST_VENDOR{0};
+std::atomic<uint32_t> HOST_CARD{0};
 std::atomic<bool> HOST_HALVES{false};
 
 size_t find_root(std::vector<size_t>& region, size_t b) {
@@ -126,6 +128,92 @@ LdsUse lds_use(const ir::Inst& inst) {
     return LdsUse::None;
 }
 
+namespace {
+
+// What the lanes did to group memory since they last waited for each other.
+struct Since {
+    // Writes any two of which may change places: atomics of one kind that give nothing back, or
+    // one constant of four equal bytes written into whole dwords.
+    using Kind = std::pair<std::string_view, uint32_t>;
+    bool reads = false, any = false;  // something read; written by more than one kind
+    std::optional<Kind> only;         // written by this kind alone
+    bool wrote() const { return any || only; }
+    bool operator==(const Since&) const = default;
+    // Whether an access has to stay behind these.
+    bool before(LdsUse use, const std::optional<Kind>& kind) const {
+        return use == LdsUse::Read ? wrote() : reads || any || (only && only != kind);
+    }
+    void add(LdsUse use, const std::optional<Kind>& kind) {
+        if (use == LdsUse::Read) reads = true;
+        else write(kind);
+    }
+    void join(const Since& o) {
+        reads |= o.reads;
+        if (o.wrote()) write(o.only);
+    }
+
+  private:
+    void write(const std::optional<Kind>& kind) {
+        any = any || !kind || (only && only != kind);
+        only = any ? std::nullopt : kind;
+    }
+};
+
+// The kinds of a program's writes.
+class Kinds {
+  public:
+    Kinds(const Program& p, const Structured& st) : p_(p), st_(st) {
+        for (size_t b = 0; b < p.blocks.size(); ++b)
+            for (size_t i = 0; i < p.blocks[b].insts.size(); ++i) {
+                const ir::Inst& inst = p.blocks[b].insts[i];
+                const auto& f = inst.fields;
+                if (inst.name != "v_mov_b32" || f.has_sdwa || f.dpp != VICIOUS_GFX10_DPP_NONE || f.list_len != 1 ||
+                    inst.writes.size() != 1)
+                    continue;
+                const auto c = is_literal(f.list[0])  ? std::optional<uint32_t>(f.list[0].value)
+                               : is_const(f.list[0]) ? resource::inline_constant(f.list[0].a)
+                                                      : std::nullopt;
+                if (c && *c == (*c & 0xFF) * 0x01010101u) made_[inst.writes[0].second] = {*c, {b, i}};
+            }
+    }
+    std::optional<Since::Kind> of(size_t b, size_t i) const {
+        const ir::Inst& inst = p_.blocks[b].insts[i];
+        const std::string_view name = inst.name;
+        static constexpr std::string_view ATOMICS[] = {"ds_add_u32", "ds_sub_u32", "ds_and_b32", "ds_or_b32",
+                                                       "ds_xor_b32", "ds_min_i32", "ds_max_i32", "ds_min_u32",
+                                                       "ds_max_u32"};
+        if (std::find(std::begin(ATOMICS), std::end(ATOMICS), name) != std::end(ATOMICS)) return Since::Kind{name, 0};
+        const uint32_t dwords = ir::ends(name, "_b32") ? 1 : ir::ends(name, "_b64") ? 2 : 0;
+        const auto& f = inst.fields;
+        if (!ir::starts(name, "ds_write") || dwords == 0 || f.list_len == 0) return std::nullopt;
+        std::optional<uint32_t> value;
+        for (uint32_t e = 0; e < f.list_len; ++e)
+            for (uint32_t k = 0; k < dwords; ++k) {
+                if (!is_vector(f.list[e])) return std::nullopt;
+                const auto m = made_.find(inst.read(ir::V(uint8_t(f.list[e].a + k))));
+                if (m == made_.end() || (value && *value != m->second.first)) return std::nullopt;
+                // (a lane the move left out would hold what the register had before)
+                const auto [mb, mi] = m->second.second;
+                const Bool moved = st_.guards[mb][mi];
+                if (moved != structure::kNoBool && !(mb == b && moved == st_.guards[b][i])) return std::nullopt;
+                value = m->second.first;
+            }
+        return Since::Kind{"ds_write", *value};
+    }
+
+  private:
+    const Program& p_;
+    const Structured& st_;
+    std::unordered_map<Value, std::pair<uint32_t, std::pair<size_t, size_t>>> made_;
+};
+
+}  // namespace
+
+// A console wave in two host waves: the lanes of both stay in step only where
+// they wait for each other. A wait goes before each access that must not
+// change places with one since the last wait (Since), on any way from the
+// program's start; the other accesses' places, and the regions' waits nothing
+// needs, are named here.
 LdsLeft lds_left_out(const Program& p, const Structured& st, const std::vector<bool>& all,
                      const std::vector<Meetings>* meet) {
     const size_t n = std::min({p.blocks.size(), st.exits.size(), all.size()});
@@ -135,52 +223,53 @@ LdsLeft lds_left_out(const Program& p, const Structured& st, const std::vector<b
     for (size_t b = 0; b < n; ++b)
         for (const auto& [start, sec] : wave::sections(p, b))
             for (size_t i = start + 1; i < sec.end; ++i) inside[b].insert(i);
-    auto walk = [&](size_t b, bool dirty, LdsLeft* left) {
+    const Kinds kinds(p, st);
+    auto walk = [&](size_t b, Since since, LdsLeft* left) {
         const Meetings m = meet_at(b);
         if (m.start) {
-            if (!dirty && left) left->start[b] = true;
-            dirty = false;
+            if (since.wrote()) since = {};
+            else if (left) left->start[b] = true;
         }
         const auto& insts = p.blocks[b].insts;
         for (size_t i = 0; i < insts.size(); ++i) {
+            const LdsUse use = lds_use(insts[i]);
+            if (use == LdsUse::None) continue;
             const bool lowered = !inside[b].contains(i);
-            switch (lds_use(insts[i])) {
-            case LdsUse::Write: dirty = true; break;
-            case LdsUse::Read:
-                if (lowered && own(b)) {
-                    if (!dirty && left) left->reads.insert({b, i});
-                    dirty = false;
-                }
-                break;
-            case LdsUse::Barrier:
-                if (lowered && all[b]) dirty = false;
-                break;
-            default: break;
+            if (use == LdsUse::Barrier) {
+                if (lowered && all[b]) since = {};
+                continue;
             }
+            const auto kind = kinds.of(b, i);
+            if (lowered && own(b) && insts[i].fields.form == VICIOUS_GFX10_F_DS) {
+                if (since.before(use, kind)) since = {};
+                else if (left) left->sites.insert({b, i});
+            }
+            since.add(use, kind);
         }
         if (m.exit) {
-            if (!dirty && !m.exit_writes && left) left->exit[b] = true;
-            dirty = false;
+            if (since.wrote() || (since.reads && m.exit_writes)) since = {};
+            else if (left) left->exit[b] = true;
         }
-        return dirty;
+        return since;
     };
-    std::vector<bool> dirty_in(n, false);
-    while (true) {
-        bool changed = false;
+    std::vector<Since> in(n);
+    for (bool again = true; again;) {
+        again = false;
         for (size_t b = 0; b < n; ++b) {
-            if (!walk(b, dirty_in[b], nullptr)) continue;
-            for (size_t t : succ_of(st, b))
-                if (t < n && !dirty_in[t]) {
-                    dirty_in[t] = true;
-                    changed = true;
-                }
+            const Since out = walk(b, in[b], nullptr);
+            for (size_t t : succ_of(st, b)) {
+                if (t >= n) continue;
+                Since now = in[t];
+                now.join(out);
+                again |= now != in[t];
+                in[t] = now;
+            }
         }
-        if (!changed) break;
     }
     LdsLeft left;
     left.start.assign(n, false);
     left.exit.assign(n, false);
-    for (size_t b = 0; b < n; ++b) walk(b, dirty_in[b], &left);
+    for (size_t b = 0; b < n; ++b) walk(b, in[b], &left);
     return left;
 }
 
@@ -282,31 +371,9 @@ InStep in_step_waits(const Program& p, const Structured& st, const std::vector<b
 // above it may stand in a branch or loop only some lanes are in.
 //
 // One goes before each access that must not change places with one made since
-// the last fence, on any way from the program's start: any two of which one
-// writes, but two atomics of one kind that give nothing back.
+// the last fence, on any way from the program's start (Since).
 SiteSet lds_fences(const Program& p, const Structured& st, const InStep& waits) {
-    // What was written since the last fence: nothing, by atomics of the one
-    // kind `only`, or by anything.
-    struct Since {
-        bool reads = false, any = false;
-        std::string_view only;
-        bool wrote() const { return any || !only.empty(); }
-        bool operator==(const Since&) const = default;
-    };
-    const auto commutes = [](std::string_view name) {
-        static constexpr std::string_view KINDS[] = {"ds_add_u32", "ds_sub_u32", "ds_and_b32", "ds_or_b32",
-                                                     "ds_xor_b32", "ds_min_i32", "ds_max_i32", "ds_min_u32",
-                                                     "ds_max_u32"};
-        return std::find(std::begin(KINDS), std::end(KINDS), name) != std::end(KINDS);
-    };
-    const auto add_write = [](Since& s, bool any, std::string_view only) {
-        if (any || s.any || (!s.only.empty() && s.only != only)) {
-            s.any = true;
-            s.only = {};
-        } else {
-            s.only = only;
-        }
-    };
+    const Kinds kinds(p, st);
     const size_t n = std::min(p.blocks.size(), st.exits.size());
     // (a whole-wave section past its first instruction is not lowered one by
     // one: a fence it needs stands before the next access)
@@ -325,17 +392,12 @@ SiteSet lds_fences(const Program& p, const Structured& st, const InStep& waits) 
                 continue;
             }
             if (waits.reads.contains({b, i})) since = {};
-            const std::string_view name = insts[i].name;
-            const bool same_kind = use == LdsUse::Write && commutes(name);
-            const bool ordered = use == LdsUse::Read ? since.wrote()
-                                 : same_kind         ? since.reads || (since.wrote() && since.only != name)
-                                                     : since.reads || since.wrote();
-            if (ordered && lowered) {
+            const auto kind = kinds.of(b, i);
+            if (since.before(use, kind) && lowered) {
                 if (fences) fences->insert({b, i});
                 since = {};
             }
-            if (use == LdsUse::Read) since.reads = true;
-            else add_write(since, !same_kind, name);
+            since.add(use, kind);
         }
         if (b < waits.exit.size() && waits.exit[b]) since = {};
         return since;
@@ -348,8 +410,7 @@ SiteSet lds_fences(const Program& p, const Structured& st, const InStep& waits) 
             for (size_t t : succ_of(st, b)) {
                 if (t >= n) continue;
                 Since now = in[t];
-                now.reads |= out.reads;
-                if (out.wrote()) add_write(now, out.any, out.only);
+                now.join(out);
                 again |= now != in[t];
                 in[t] = now;
             }
@@ -358,6 +419,127 @@ SiteSet lds_fences(const Program& p, const Structured& st, const InStep& waits) 
     SiteSet fences;
     for (size_t b = 0; b < n; ++b) walk(b, in[b], &fences);
     return fences;
+}
+
+// A group that signs off from a count the groups share: its lanes write a
+// buffer, then one lane alone takes the group off the count in it and tells the
+// others through group memory what the count was; the last group to sign off
+// goes on with what all of them wrote. The console sends a wave's writes in
+// their order, so the group's are made before it is off. The host promises that
+// only behind a wait for the lanes and their buffers: one goes before each such
+// atomic where every lane comes, else at the end of the block before it.
+InStep sign_off_waits(const Program& p, const std::vector<bool>& every,
+                      const std::function<const void*(resource::Site)>& view) {
+    using resource::Site;
+    const size_t n = std::min(p.blocks.size(), every.size());
+    InStep waits;
+    waits.exit.assign(n, false);
+    const auto writes = [&](Site at) {
+        const ir::Inst& i = p.blocks[at.first].insts[at.second];
+        return i.fields.form == VICIOUS_GFX10_F_BUFFER && (ir::has(i.name, "store") || ir::has(i.name, "atomic"));
+    };
+    // Whether what an atomic gives back goes into group memory in its block.
+    const auto told = [&](Site at) {
+        const auto& insts = p.blocks[at.first].insts;
+        if (!ir::has(insts[at.second].name, "atomic")) return false;
+        for (size_t k = at.second + 1; k < insts.size(); ++k) {
+            const auto& f = insts[k].fields;
+            if (!ir::starts(insts[k].name, "ds_write") || f.list_len == 0 || !is_vector(f.list[0])) continue;
+            const Value v = insts[k].read(ir::V(f.list[0].a));
+            for (const auto& w : insts[at.second].writes)
+                if (w.second == v) return true;
+        }
+        return false;
+    };
+    // Whether `to` was written on some way to the atomic.
+    const auto written = [&](Site at, const void* to) {
+        const auto part = [&](size_t b, size_t end) {
+            for (size_t i = 0; i < end; ++i)
+                if (writes({b, i}) && view({b, i}) == to) return true;
+            return false;
+        };
+        if (part(at.first, at.second)) return true;
+        std::vector<bool> seen(p.blocks.size(), false);
+        std::vector<size_t> open = p.blocks[at.first].preds;
+        while (!open.empty()) {
+            const size_t b = open.back();
+            open.pop_back();
+            if (seen[b]) continue;
+            seen[b] = true;
+            if (part(b, p.blocks[b].insts.size())) return true;
+            open.insert(open.end(), p.blocks[b].preds.begin(), p.blocks[b].preds.end());
+        }
+        return false;
+    };
+    for (size_t b = 0; b < n; ++b) {
+        const auto& preds = p.blocks[b].preds;
+        const bool ahead = !every[b] && preds.size() == 1 && preds[0] < n && every[preds[0]];
+        bool open = ahead;     // no write since the end of the block before
+        bool waited = false;  // no write but sign-offs since a wait
+        for (size_t i = 0; i < p.blocks[b].insts.size(); ++i) {
+            const Site at{b, i};
+            if (!writes(at)) continue;
+            if (!told(at)) {
+                open = waited = false;
+                continue;
+            }
+            const void* const to = view(at);
+            if (waited || !to || !written(at, to)) continue;
+            if (every[b]) waits.reads.insert(at);
+            else if (open) waits.exit[preds[0]] = true;
+            else continue;
+            waited = true;
+        }
+    }
+    return waits;
+}
+
+// Whether a group barrier has to keep accesses to written views in order: one
+// before it and one behind it on some way through the program, a write among
+// the two. Without such a pair it only holds the group and its own memory.
+bool Lower::orders_views(Site barrier) const {
+    enum : uint8_t { READS = 1, WRITES = 2 };
+    const auto& blocks = x.p.blocks;
+    const auto use = [&](Site at) -> uint8_t {
+        const ir::Inst& in = blocks[at.first].insts[at.second];
+        const std::string_view name = in.name;
+        const auto form = in.fields.form;
+        if (form == VICIOUS_GFX10_F_FLAT) return ir::has(name, "load") ? READS : READS | WRITES;
+        if (form != VICIOUS_GFX10_F_IMAGE && form != VICIOUS_GFX10_F_BUFFER) return 0;
+        if (ir::has(name, "atomic")) return READS | WRITES;
+        if (ir::has(name, "store")) return WRITES;
+        if (!ir::has(name, "load")) return 0;
+        const auto ds = descriptors.find({at, false});
+        const auto* used = ds == descriptors.end() ? nullptr : used_kind(*ds->second);
+        return used && used->kind.kind != native::ResourceKind::Uav ? 0 : READS;
+    };
+    const auto uses = [&](bool behind) {
+        uint8_t found = 0;
+        const auto part = [&](size_t b, size_t from, size_t to) {
+            for (size_t i = from; i < to; ++i) found |= use({b, i});
+        };
+        std::vector<bool> seen(blocks.size(), false);
+        std::vector<size_t> open;
+        const auto on = [&](size_t b) {
+            if (!behind) open.insert(open.end(), blocks[b].preds.begin(), blocks[b].preds.end());
+            else
+                for (size_t t : blocks[b].exit.successors()) open.push_back(t);
+        };
+        if (behind) part(barrier.first, barrier.second + 1, blocks[barrier.first].insts.size());
+        else part(barrier.first, 0, barrier.second);
+        on(barrier.first);
+        while (!open.empty()) {
+            const size_t b = open.back();
+            open.pop_back();
+            if (seen[b]) continue;
+            seen[b] = true;
+            part(b, 0, blocks[b].insts.size());
+            on(b);
+        }
+        return found;
+    };
+    const uint8_t before = uses(false), after = uses(true);
+    return before && after && ((before | after) & WRITES);
 }
 
 uint32_t group_dwords(const native::ComputeIo& cs) {
@@ -468,6 +650,15 @@ bool lane_constant_masks(const Structured& st) {
 
 void set_host_max_wave(uint32_t lanes) { HOST_MAX_WAVE.store(lanes, std::memory_order_relaxed); }
 
+void set_host_min_wave(uint32_t lanes) { HOST_MIN_WAVE.store(lanes, std::memory_order_relaxed); }
+
+bool host_takes_wave32() {
+    const uint32_t least = HOST_MIN_WAVE.load(std::memory_order_relaxed);
+    return least != 0 && least <= 32 && HOST_MAX_WAVE.load(std::memory_order_relaxed) >= 32;
+}
+
+bool host_picks_wave_size() { return host_vendor() != 0 && host_vendor() != 0x10DE; }
+
 void set_host_vendor(uint32_t vendor) { HOST_VENDOR.store(vendor, std::memory_order_relaxed); }
 
 uint32_t host_vendor() { return HOST_VENDOR.load(std::memory_order_relaxed); }
@@ -480,6 +671,58 @@ bool amd_forms() {
     }();
     return asked ? *asked : host_vendor() == 0x1002;
 }
+
+void set_host_card(uint32_t id) { HOST_CARD.store(id, std::memory_order_relaxed); }
+
+// RX 6000 and the small ones of its kind.
+static bool older_amd() {
+    const uint32_t id = HOST_CARD.load(std::memory_order_relaxed);
+    constexpr uint32_t SMALL[] = {0x1435, 0x1506, 0x163F, 0x164D, 0x164E, 0x1681};
+    return host_vendor() == 0x1002 && ((id >= 0x73A0 && id <= 0x73FF && id != 0x73F0) || (id >= 0x7420 && id <= 0x743F) ||
+                                       std::find(std::begin(SMALL), std::end(SMALL), id) != std::end(SMALL));
+}
+
+Kills kills() {
+    static const std::optional<Kills> asked = []() -> std::optional<Kills> {
+        const auto v = env_var("VICIOUS_KILLS");
+        if (!v) return std::nullopt;
+        if (*v == "ask") return Kills::Ask;
+        if (*v == "on") return Kills::GoOn;
+        if (*v == "leave") return Kills::Leave;
+        return std::nullopt;
+    }();
+    if (asked) return *asked;
+    if (!amd_forms()) return Kills::Ask;
+    return older_amd() ? Kills::Leave : Kills::GoOn;
+}
+
+const std::string& kills_leave() {
+    static const std::optional<std::string> asked = []() -> std::optional<std::string> {
+        auto v = env_var("VICIOUS_KILLS_LEAVE");
+        if (!v || v->empty()) return std::nullopt;
+        for (char& c : *v)
+            if (c >= 'A' && c <= 'F') c += 'a' - 'A';
+        return *v == "none" ? std::string() : *v;
+    }();
+    static const std::string THREE = "43fc2af1f70920f1,59b1ba494f18c894,c10e7d95d8266d2a", NONE;
+    if (asked) return *asked;
+    return amd_forms() && older_amd() ? THREE : NONE;
+}
+
+bool kills_leave(uint64_t hash) {
+    const std::string& names = kills_leave();
+    if (names.empty()) return false;
+    char t[17];
+    std::snprintf(t, sizeof t, "%016llx", static_cast<unsigned long long>(hash));
+    return names.find(t) != std::string::npos;
+}
+
+static bool& went_on_() {
+    thread_local bool on = false;
+    return on;
+}
+void went_on() { went_on_() = true; }
+bool take_went_on() { return std::exchange(went_on_(), false); }
 
 void set_host_halves(bool halves) { HOST_HALVES.store(halves, std::memory_order_relaxed); }
 

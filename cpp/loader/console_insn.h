@@ -38,8 +38,8 @@ struct Decoded {
     bool short_ = false;
 };
 
-// What the `len` bytes at `ip` are; `live`: a patch switch is 1.
-Decoded classify(const uint8_t* bytes, size_t len, uint64_t ip, bool live);
+// What the `len` bytes at `ip` are.
+Decoded classify(const uint8_t* bytes, size_t len, uint64_t ip);
 
 uint64_t extrq(uint64_t value, uint8_t len, uint8_t index);
 uint64_t insertq(uint64_t dst, uint64_t src, uint8_t len, uint8_t index);
@@ -47,6 +47,14 @@ uint32_t cmp_flags(uint64_t a, uint64_t b);
 
 // The most bytes of code that replaces one instruction or loop.
 constexpr uint64_t kStubSlot = 96;
+
+// The length of the loop at `q` that zeroes memory a line at a time by `clzero`
+// (12 or 15 bytes, the two forms the title has); 0: none in those `len` bytes.
+size_t zeroing_loop(const uint8_t* q, size_t len);
+// That loop, of `len` bytes at `at`, with plain stores, as code at `stub`, and
+// its length: every register and the flags come out as the loop leaves them,
+// and the code goes on behind it. False for other bytes or out of reach.
+bool zeroing_stub(const uint8_t* loop, size_t len, uint64_t at, uint64_t stub, uint8_t code[kStubSlot], size_t& n);
 
 // `op`, an `extrq` or `insertq` with its field in immediates, as SSE2 code at
 // `stub` (16-byte aligned), and its length: every register and the flags come

@@ -29,14 +29,11 @@ void console_float_mode();
 // The rank (THREAD_PRIORITY_*) a thread of the title gets for the one it asks:
 // below normal for idle and lowest, as with every processor busy a thread of
 // those two waits seconds for its turn, and the threads that bring textures in
-// are among them; at most above normal for a job worker (`job`) on a host that
-// holds them (`held`), so that none stands over the threads a frame waits for;
-// any other as asked.
-constexpr int rank_given(int asked, bool job, bool held) {
-    if (asked == THREAD_PRIORITY_IDLE || asked == THREAD_PRIORITY_LOWEST) return THREAD_PRIORITY_BELOW_NORMAL;
-    if (job && held && asked > THREAD_PRIORITY_ABOVE_NORMAL && asked <= THREAD_PRIORITY_TIME_CRITICAL)
-        return THREAD_PRIORITY_ABOVE_NORMAL;
-    return asked;
+// are among them; any other as asked. (Its job workers ask for the highest:
+// with above normal in its place, on eight processors, two drives in five had
+// frames of over two seconds, and none ran faster.)
+constexpr int rank_given(int asked) {
+    return asked == THREAD_PRIORITY_IDLE || asked == THREAD_PRIORITY_LOWEST ? THREAD_PRIORITY_BELOW_NORMAL : asked;
 }
 
 // The processors the title's and the layer's frame threads are bound to.

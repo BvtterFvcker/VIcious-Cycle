@@ -59,10 +59,14 @@ enum class WrittenKind : uint32_t {
     // Into the layer's own memory: the qword there plus the one at an
     // address of a mapped buffer the list keeps.
     Add = 6,
+    // The card's clock at a place of the list, in the queue module's ticks:
+    // the qword at an address of a mapped buffer the list keeps, in ticks of
+    // host queue `queue`.
+    CardStamp = 7,
 };
 struct Written {
     WrittenKind kind = WrittenKind::Value;
-    uint32_t pad = 0;
+    uint32_t queue = 0;
     uint64_t value = 0;
 };
 static_assert(sizeof(Written) == sizeof(vicious_gpu_written));
@@ -119,6 +123,13 @@ struct HostList {
     // Stores `what` (`bytes` of it) at `at` once the list has run.
     void defer_write(uint64_t at, Written what, size_t bytes) const {
         vicious_gpu_hostlist_defer_write(host, at, reinterpret_cast<const vicious_gpu_written*>(&what), bytes);
+    }
+    // What stores the card's clock where the list stands now; the clock when
+    // the list is done where it has no more places.
+    Written stamp() const {
+        uint32_t queue = 0;
+        const uint64_t at = vicious_gpu_hostlist_stamp(host, &queue);
+        return at ? Written{WrittenKind::CardStamp, queue, at} : Written{WrittenKind::GpuTimestamp, 0, 0};
     }
     // Keeps `object` alive until the list is reset.
     void keep(ID3D12Resource* object) const { vicious_gpu_list_keep(host, object); }
@@ -206,7 +217,7 @@ void query_report(double frames);
 
 // The layer's waits around its own copies.
 enum class Wait : uint32_t { ClampAfter = 0, CopyBefore = 1, CopyBetween = 2, CopyAfter = 3, Dump = 4, WindowCull = 5,
-                             ConstantsBefore = 6, ConstantsAfter = 7 };
+                             ConstantsBefore = 6, ConstantsAfter = 7, CountsCleared = 8 };
 void barriers_wait(const HostList& list, Wait wait);
 // After a dispatch of the program `hash`: the wait of the layer's own it has,
 // if any. CS_DistanceWindowEmissivesCulling (a1f6cdf8874960a9), the title's
@@ -214,7 +225,10 @@ void barriers_wait(const HostList& list, Wait wait);
 // windows' draws (interior-mapped rooms at night) read as shader input and
 // indirect arguments: a global barrier after each of its dispatches, so what it wrote is all
 // there before later work reads it. Without it buildings' windows at night
-// flicker on and off, a building at a time, changing tint with it.
+// flicker on and off, a building at a time, changing tint with it. And the
+// clear of the frame's brightness counts (d511f57ab09c0a90), which the
+// counting right behind it adds to: without a wait it may count into what the
+// clear has not reached yet, and the picture jumps in brightness.
 void barriers_after_dispatch(const HostList& list, std::string_view hash);
 // A transition barrier of the title's on title texture `resource`.
 void barriers_title_transition(const HostList& list, size_t resource, uint32_t subresource, uint32_t before,

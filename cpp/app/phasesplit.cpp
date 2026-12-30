@@ -22,8 +22,10 @@
 //   0x49 (title+0x15b5c66), from which to the end.
 // - B: at the first marker on to marker 0x49 (title+0x15b5c3c); before the
 //   call at title+0x15b6207 (it reads a history A2 writes up to marker 0x47)
-//   it waits for A2 there; at the render target lock before marker 0x4e
-//   (the call at title+0x15b63b4) to the end.
+//   and before the reflections' lighting at title+0x15b62eb (its first bind
+//   of the constants A2 is the first to set would set them again on B's own
+//   context, with B's pass bound) it waits for A2 there; at the render target
+//   lock before marker 0x4e (the call at title+0x15b63b4) to the end.
 // - C: at the first marker on to title+0x15b63ab: the lock, marker 0x4e and
 //   on to the render target lock at title+0x15b6a9c, once A1 has ended and A2
 //   is past marker 0x47 (both use the same lighting globals before it).
@@ -96,7 +98,6 @@
 #include <vector>
 
 #include "app/place.h"
-#include "app/subrender.h"
 #include "app/title.h"
 #include "bridge/gpudraw.h"
 #include "hle/common.h"
@@ -162,6 +163,7 @@ constexpr uintptr_t MARKER = 0x36'9A50;
 constexpr uintptr_t DEPTH_VIEW = 0x50C'CB70;
 constexpr uintptr_t TARGET_LOCK = 0x52D'22E0;
 constexpr uintptr_t HISTORY_CALL = 0x329'8510;
+constexpr uintptr_t REFLECTIONS_CALL = 0x359'A320;
 constexpr uintptr_t FREE_PHASE = 0x4EA'5B20;
 constexpr uintptr_t FREE_PHASE_END = 0x4EA'5B74;
 // The bindings a part makes at its cut.
@@ -209,6 +211,7 @@ constexpr Site AT_5120{0x15B'5120, {0xE8, 0x4B, 0x7A, 0xB1, 0x03}};
 constexpr Site AT_47{0x15B'58AE, {0xE8, 0x9D, 0x41, 0xDB, 0xFE}};
 constexpr Site AT_49{0x15B'5C66, {0xE8, 0xE5, 0x3D, 0xDB, 0xFE}};
 constexpr Site AT_HISTORY{0x15B'6207, {0xE8, 0x04, 0x23, 0xCE, 0x01}};
+constexpr Site AT_REFLECTIONS{0x15B'62EB, {0xE8, 0x30, 0x40, 0xFE, 0x01}};
 constexpr Site AT_63B4{0x15B'63B4, {0xE8, 0x27, 0xBF, 0xD1, 0x03}};
 constexpr Site AT_675C{0x15B'675C, {0xE8, 0x6F, 0x77, 0x01, 0x02}};
 constexpr Site AT_6A9C{0x15B'6A9C, {0xE8, 0x3F, 0xB8, 0xD1, 0x03}};
@@ -507,6 +510,12 @@ uint64_t at_history(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d) {
     return reinterpret_cast<uint64_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t)>(
         BASE.load(std::memory_order_relaxed) + HISTORY_CALL)(a, b, c, d);
 }
+// The call at title+0x15b62eb, the reflections' lighting: the same wait, for a
+// frame with no mirror on screen passes the one above over.
+void at_reflections() {
+    if (PART == Part::B) wait_for(PAST46);
+    reinterpret_cast<void (*)()>(BASE.load(std::memory_order_relaxed) + REFLECTIONS_CALL)();
+}
 
 // The frame's list of phases, while the render thread alone has it.
 struct List {
@@ -733,6 +742,7 @@ void install(uintptr_t base) {
     LIGHTING_PLACED = failed.empty() && call(AT_VIEWPORT, &vicious_split_light_viewport) &&
                       call(AT_3F, &vicious_split_at_3f) && call(AT_5120, &vicious_split_at_5120) && call(AT_47, &at_47) &&
                       call(AT_49, &vicious_split_at_49) && call(AT_HISTORY, &at_history) &&
+                      call(AT_REFLECTIONS, &at_reflections) &&
                       call(AT_63B4, &vicious_split_at_63b4);
     if (!LIGHTING_PLACED) left("lighting stays whole: " + failed);
     // (The end first: without it C ends the phase, and D is not added.)

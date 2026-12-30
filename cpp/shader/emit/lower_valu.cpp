@@ -794,9 +794,6 @@ void Lower::valu_op(const ir::Inst& in, std::optional<V> g) {
         if (op == 12 || op == 13) r = trig_turns(a, op == 12);
         else if (op == 22) r = fract(a, 1.0f, std::bit_cast<float>(0x3F7FFFFFu));
         else r = unary(op, a);
-        if (op == 26 && !trace_ratio &&
-            (by_hash::current_hash() == 0x34992f2b65a789a5 || by_hash::current_hash() == RESOLVE_OPAQUE))
-            trace_ratio = r;
         float_(r);
         return;
     }
@@ -1072,22 +1069,24 @@ void Lower::valu_op(const ir::Inst& in, std::optional<V> g) {
             }
             const V cl = console_lane();
             const V is = s.m.cmp(cur, pred::EQ, cl, lane);
-            const V kx = exchange_pair(slot);
+            // (A swap of one word: its place is settled with theirs.)
+            const V kx = s.m.bin(cur, Bin::Add, exchange_pair(slot), s.m.i32(0));
             const auto at = begin_guarded(is);
             const V lds_ = s.lds();
             const V ptr = s.m.element(cur, lds_, kx);
             s.m.store(cur, ptr, a);
             end_guarded(at, {});
             const size_t c2 = cur;
-            group_sync(c2);
+            const V met = group_sync(c2);
             const V ptr2 = s.m.element(c2, lds_, kx);
             const V r = s.m.load(c2, ptr2);
-            group_sync(c2);
+            swaps.push_back({kx, met, group_sync(c2)});
+            notes().swapped += 1;
+            ++notes().swaps;
             int_(r);
             return;
         }
-        const V r = read_lane(a, lane);
-        int_(by_hash::current_lowering().helper_cursors ? helper_reads_own(a, r) : r);
+        int_(helper_reads_own(a, read_lane(a, lane)));
         return;
     }
     if (name == "v_writelane_b32") {
@@ -1141,6 +1140,10 @@ void Lower::valu_op(const ir::Inst& in, std::optional<V> g) {
         V r = mine;
         if (halves_ && !alike) {
             if (!all_lanes(cur_ir)) {
+                if (g && loop_ends_on(in.writes[0].second)) {
+                    need(cur_ir);
+                    throw Refused{"a first-lane read a loop ends on where not every lane runs"};
+                }
                 half_first(in);
                 int_(mine);
                 return;
@@ -1151,8 +1154,9 @@ void Lower::valu_op(const ir::Inst& in, std::optional<V> g) {
             } else {
                 const Ty i32t = s.t.i32;
                 const V has = s.m.cast(c2, Cast::ZExt, any, i32t);
-                const auto [lo_has, hi_has] = exchange_halves(c2, has);
-                const auto [lo, hi0] = exchange_halves(c2, mine);
+                const auto both = exchange_halves(c2, std::vector<V>{has, mine});
+                const auto [lo_has, hi_has] = both[0];
+                const auto [lo, hi0] = both[1];
                 const V z = s.m.i32(0);
                 // One select on one condition: the upper half's lane only where the lower half
                 // has none in EXEC; with neither half in EXEC the console reads lane 0, the lower

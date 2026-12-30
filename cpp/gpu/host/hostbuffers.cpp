@@ -9,6 +9,8 @@
 #include <mutex>
 #include <string>
 
+#include "core/pc.h"
+#include "core/tally.h"
 #include "gpu/commands/hoststall.h"
 #include "gpu/memory/shared.h"
 
@@ -48,7 +50,7 @@ constexpr uint32_t RESERVE_TRIES = 5;
 static bool reserve_on(IDXGIAdapter3* adapter) {
     static const bool on = [&] {
         DXGI_ADAPTER_DESC1 desc{};
-        const uint64_t memory = SUCCEEDED(adapter->GetDesc1(&desc)) ? uint64_t(desc.DedicatedVideoMemory) : 0;
+        const uint64_t memory = SUCCEEDED(adapter->GetDesc1(&desc)) ? core::card_memory(desc.DedicatedVideoMemory) : 0;
         const std::string asked = env("VICIOUS_VRAM_RESERVE");
         // (a part of the PC's memory given to a processor's own graphics is
         // no card's)
@@ -241,10 +243,13 @@ Com<ID3D12Resource> Host::uav_buffer(Pool pool, uint64_t size, Here at) const {
     const D3D12_RESOURCE_DESC desc = buffer_desc(size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     Com<ID3D12Resource> buffer;
     auto t = commands::hoststall_begin(commands::Kind::CardBuffer, size);  // VICIOUS_HOST_STALL
+    static core::Tally tally;
+    const auto began = core::Tally::Clock::now();
     const HRESULT hr = vicious_gpu_card_asked(size, [&] {
         return device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
                                                nullptr, IID_PPV_ARGS(buffer.put()));
     });
+    tally.done(TARGET, "card buffers of their own", began);
     if (FAILED(hr)) {
         logf(Level::Warn, TARGET, "host buffers: no unordered-access buffer error={} size={}", HostError{hr, {}}.text(),
              size);
@@ -340,8 +345,11 @@ Com<ID3D12Resource> Host::uav_buffer_from(ID3D12Heap* heap, uint64_t from, uint6
     HRESULT hr = S_OK;
     {
         auto t = commands::hoststall_begin(commands::Kind::CardPlaced, size);  // VICIOUS_HOST_STALL
+        static core::Tally tally;
+        const auto began = core::Tally::Clock::now();
         hr = device->CreatePlacedResource(heap, from, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
                                           IID_PPV_ARGS(buffer.put()));
+        tally.done(TARGET, "card buffers placed", began);
     }
     if (FAILED(hr)) {
         logf(Level::Warn, TARGET, "host buffers: no unordered-access buffer placed in its heap error={} from={} size={}",

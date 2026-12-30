@@ -718,13 +718,14 @@ void created_fill(const std::filesystem::path& folder, const std::filesystem::pa
         std::filesystem::is_regular_file(*dir / FILE_NAME, ec) && std::filesystem::is_regular_file(*dir / SHADERS_FILE, ec))
         return;
     const auto began = std::chrono::steady_clock::now();
-    std::vector<uint8_t> bytes(LIST_ROOM);
-    const auto got = hle::zlib::inflate(packed.data(), packed.size(), bytes.data(), bytes.size());
-    if (!got || !starts_with(std::span<const uint8_t>(bytes).first(*got), TAG)) {
+    // (Not cleared: only the pages the list fills take memory.)
+    auto room = std::make_unique_for_overwrite<uint8_t[]>(LIST_ROOM);
+    const auto got = hle::zlib::inflate(packed.data(), packed.size(), room.get(), LIST_ROOM);
+    if (!got || !starts_with(std::span<const uint8_t>(room.get(), *got), TAG)) {
         logf(Level::Warn, TARGET, "pipeline list: the package's does not read; only what earlier runs listed is prepared");
         return;
     }
-    bytes.resize(*got);
+    const std::span<const uint8_t> bytes(room.get(), *got);
     // The shaders both lists name, less those stored.
     std::unordered_set<std::string> wanted;
     const auto want = [&](const Listed& r) {

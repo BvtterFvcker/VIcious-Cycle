@@ -9,23 +9,37 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <span>
 
 #include "app/copyback.h"
+#include "app/firstcamera.h"
+#include "app/firstperson.h"
+#include "app/freecamera.h"
 #include "app/heapevents.h"
 #include "vicious_version.h"
 #include "app/hooks.h"
 #include "app/mips.h"
+#include "app/pccheck.h"
 #include "app/pieces.h"
 #include "app/place.h"
 #include "app/recordpool.h"
 #include "app/workerpools.h"
+#include "app/constantheap.h"
 #include "app/vehpool.h"
 #include "app/loadpool.h"
+#include "app/loadwait.h"
 #include "app/rangelock.h"
+#include "app/leaverow.h"
+#include "app/objectreach.h"
 #include "app/refllists.h"
+#include "app/screenshape.h"
 #include "app/soundpatch.h"
+#include "app/snow.h"
+#include "app/weather.h"
+#include "app/worldpick.h"
+#include "app/speedlimit.h"
 #include "app/upscalermasks.h"
 #include "app/achievements.h"
 #include "app/sixty.h"
@@ -35,11 +49,16 @@
 #include "app/jobwake.h"
 #include "app/simsample.h"
 #include "app/titlecpu.h"
+#include "app/itemkeep.h"
+#include "app/saveroom.h"
+#include "app/stateflush.h"
+#include "app/titlefixes.h"
 #include "app/titleguards.h"
 #include "bridge/core.h"
 #include "core/paths.h"
 #include "bridge/game.h"
 #include "bridge/gpu.h"
+#include "bridge/gpudraw.h"
 #include "bridge/gpumem.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gpupipeline.h"
@@ -51,6 +70,7 @@
 #include "bridge/translator.h"
 #include "core/pad.h"
 #include "hle/common.h"
+#include "hle/input/input.h"
 #include "hle/runtime.h"
 
 // cpp\app\allocator.cpp (in the exe itself).
@@ -149,6 +169,12 @@ void text_into_list(void* ctx, const uint8_t* text, size_t len) {
 // and the graphics pipelines earlier runs drew made and kept, the others left
 // on disk until a draw asks for one; the count in the console window.
 void load_drawn() {
+    // Counting days: carrying all spears to camp first took so long that the guide went home. Then nobody carries: each
+    // hunter picks his spear up where it lies, when beast stands before him.
+    if (hle::env_trimmed("VICIOUS_LOAD_DRAWN").value_or("") == "0") {
+        info("load drawn: none before the title (VICIOUS_LOAD_DRAWN=0), each pipeline when it is first asked for");
+        return;
+    }
     const auto began = std::chrono::steady_clock::now();
     HANDLE out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0,
                              nullptr);
@@ -319,8 +345,8 @@ void keyboard_and_mouse(const std::string& hash, const Loaded& image) {
         }
         if (!keys[c].empty()) rows.push_back({uint8_t(c), keys[c].data(), keys[c].size()});
     }
-    std::vector<uint8_t> own[2];
-    for (const uint32_t c : {VICIOUS_GAME_PROMPTS_FRIENDLY, VICIOUS_GAME_PROMPTS_PHONE_BACK}) {
+    std::vector<uint8_t> own[4];
+    for (const uint32_t c : {VICIOUS_GAME_PROMPTS_FRIENDLY, VICIOUS_GAME_PROMPTS_PHONE_BACK, VICIOUS_GAME_PROMPTS_GAS, VICIOUS_GAME_PROMPTS_BRAKE}) {
         uint8_t k[8];
         const int32_t n = vicious_hle_mnk_bound_keys(c, k, sizeof k);
         if (n <= 0) continue;
@@ -335,7 +361,7 @@ void keyboard_and_mouse(const std::string& hash, const Loaded& image) {
         say("prompts        gamepad pictures: " + *refused);
     else
         say("prompts        button icons: hook placed (" + from + ")");
-    // The keys of a moment (facing someone, the phone).
+    // The keys of a moment (facing someone, the phone, driving).
     if (bound && !playstation) {
         constexpr uint32_t CLASS_LOOKUP = 0x58f2b90;
         constexpr uint8_t CLASS_LOOKUP_PROLOGUE[7] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x60};
@@ -387,11 +413,16 @@ MappedTitleCall mapped_title_call(HMODULE module) {
 // title's place and size, so that it changes the title's code before the
 // title starts, rather than from a thread of its own racing the title's
 // start. Unset: nothing is loaded.
-void harness_dlls(const Loaded& image, const fs::path& exe) {
-    const DWORD n = GetEnvironmentVariableW(L"VICIOUS_LOAD_DLLS", nullptr, 0);
+//
+// The player's mods (VICIOUS_MODS) come after them, the same way; what a mod
+// needs is looked for in its own folder too. loading.txt beside it holds its
+// name meanwhile: left behind, that mod ended the program, and launch.ps1
+// switches it off.
+void guest_dlls(const Loaded& image, const fs::path& exe, const wchar_t* from, const std::string& what, bool mods) {
+    const DWORD n = GetEnvironmentVariableW(from, nullptr, 0);
     if (n <= 1) return;
     std::wstring list(n, L'\0');
-    list.resize(GetEnvironmentVariableW(L"VICIOUS_LOAD_DLLS", list.data(), n));
+    list.resize(GetEnvironmentVariableW(from, list.data(), n));
     const std::wstring exe_text = exe.native();
     size_t at = 0;
     while (at <= list.size()) {
@@ -402,21 +433,35 @@ void harness_dlls(const Loaded& image, const fs::path& exe) {
         while (!path.empty() && (path.front() == L' ' || path.front() == L'"')) path.erase(path.begin());
         while (!path.empty() && (path.back() == L' ' || path.back() == L'"')) path.pop_back();
         if (path.empty()) continue;
-        const std::string shown = utf8(fs::path(path));
-        const HMODULE module = LoadLibraryW(path.c_str());
+        const std::string shown = utf8(mods ? fs::path(path).filename() : fs::path(path));
+        // Stranger's name scratched on wall before he comes in, wiped once he sits. He burns cave down: name still there.
+        struct Name {
+            fs::path at;
+            Name(const fs::path& guest, bool wanted) {
+                if (!wanted) return;
+                at = guest.parent_path() / L"loading.txt";
+                std::ofstream(at, std::ios::binary) << utf8(guest.filename());
+            }
+            ~Name() {
+                std::error_code ec;
+                if (!at.empty()) fs::remove(at, ec);
+            }
+        } const name(path, mods);
+        const HMODULE module = mods ? LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+                                    : LoadLibraryW(path.c_str());
         if (!module) {
-            say("harness dll    " + shown + ": not loaded (" + core::os_error_text(GetLastError()) + ")");
+            say(what + shown + ": not loaded (" + core::os_error_text(GetLastError()) + ")");
             continue;
         }
         const MappedTitleCall call = mapped_title_call(module);
         if (!call) {
-            say("harness dll    " + shown + ": loaded, no mapped-title call");
+            say(what + shown + ": loaded, no mapped-title call");
             continue;
         }
         const MappedTitle title{sizeof(MappedTitle), 1, reinterpret_cast<void*>(image.base),
                                 image.info.size_of_image, exe_text.c_str()};
         const int32_t r = call(&title);
-        say("harness dll    " + shown + ": mapped-title call returned " + std::to_string(r) +
+        say(what + shown + ": mapped-title call returned " + std::to_string(r) +
             (r == 0 ? " (taken)" : r == 1 ? " (refused)" : " (failed)"));
     }
 }
@@ -599,6 +644,7 @@ void run(const RunArgs& args) {
     // A title that relaunched itself: the old process must be gone first.
     vicious_hle_wait_for_previous();
     const Config cfg = Config::load();
+    pc_facts_said();
     std::string hash;
     std::optional<Loaded> mapped;
     const fs::path images = cfg.cache_subdir("images");
@@ -620,6 +666,10 @@ void run(const RunArgs& args) {
         // placing (cpp\app\allocator.cpp).
         vicious_allocator_start();
         say("allocator      mimalloc behind new and delete from here on");
+        // The kind of the process's own heap, by its signature (icon/vicious.manifest asks for the segment heap).
+        say(*reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(GetProcessHeap()) + 0x10) == 0xddeeddee
+                ? "process heap   Windows' segment heap"
+                : "process heap   Windows' older kind");
         vicious_hle_xmem_own_memory(vicious_allocator_holds);
         // The title's watchdog is fed while a draw or dispatch waits for its
         // pipeline, and from a stall watcher while a wait of ours is open.
@@ -700,8 +750,8 @@ void run(const RunArgs& args) {
 #else
     vicious_loader_report_crashes(0);
 #endif
-    // VICIOUS_PATCH_CLZERO / VICIOUS_PATCH_WAITS / VICIOUS_PATCH_FIELDS: console instructions replaced at
-    // their first fault.
+    // The console's instructions this processor lacks, replaced while no
+    // title code runs.
     vicious_loader_patches_start(image.base);
     {
         const std::wstring crashes = wide_of(temp.parent_path() / L"crashes.log");
@@ -742,6 +792,7 @@ void run(const RunArgs& args) {
     hooks::constant_uploads(hash, base);
     hooks::time_step(hash, base);
     hooks::fresh_textures(hash, base);
+    hooks::first_speeds(hash, base);
     hooks::capacities(hash, base);
     placed(pieces::install(hash, base));
     placed(hooks::stream_pager(hash, base, args.stream_budget ? *args.stream_budget << 20 : 0));
@@ -756,6 +807,7 @@ void run(const RunArgs& args) {
     dlss(hash, image);
     hooks::view_pool_free(hash, base);
     hooks::stream_band_choice(hash, base);
+    hooks::sun_shadow_reach(hash, base);
     hooks::settings(hash, base);
     keyboard_and_mouse(hash, image);
     hooks::rain_height_range(hash, base);
@@ -777,9 +829,18 @@ void run(const RunArgs& args) {
     jobwake::install(hash, base);
     // The title's own stops and reads through nothing, answered.
     titleguards::install(hash, base);
+    // What it shows wrong, put right.
+    titlefixes::install(hash, base);
+    // The title's saves get the memory they ask for.
+    saveroom::install(hash, base);
+    itemkeep::install(hash, base);
+    // The title's wait for a load to end, which the streamed pool lends to.
+    loadwait::install(hash, base);
     // The title's own CPU work made cheaper (cpp\app\titlecpu.cpp): after
     // the hooks above, so that its byte checks see what they left.
     titlecpu::install(hash, base, image.info.sections);
+    // A draw's and a dispatch's root parameters handed over in one call.
+    stateflush::install(hash, base);
     // Where the update thread spends its time, a line a minute.
     simsample::start(base, image.info.sections);
     // Ctrl+F8: a numbered mark in the log (builds with diagnostics only).
@@ -797,8 +858,20 @@ void run(const RunArgs& args) {
             recordpool::install(base);
             // The worker-object pools twice the size asked.
             workerpools::install(base);
+            // How full the memory for draw constants gets.
+            constantheap::install(base);
             // The vehicle buffer pool's list walks checked.
             vehpool::install(base);
+            // A cutscene's skip waits for its scenes.
+            hle::input::skipgate::install(base);
+            hle::input::startpress::install();
+            hle::input::track::install(base);
+            hle::input::car::install(base);
+            // An output that is not 16:9.
+            screenshape::install(base);
+            // The pause menu's own way out.
+            leaverow::install(base);
+            objectreach::install(base);
             // The range allocator's block grown under its lock.
             rangelock::install(base);
             // The world load's pool phase, one worker at a time.
@@ -808,10 +881,25 @@ void run(const RunArgs& args) {
             // The sound mix's lock where it leaves early, and Series S's
             // reverb memory.
             soundpatch::install(base);
+            // The weather schedule goes on where the title's own stands still (VICIOUS_WEATHER_FIX).
+            weather::install(base);
+            snow::install(base);
+            // The time of day and the weather as picked, outside missions (VICIOUS_TIME_OF_DAY, VICIOUS_WEATHER_PICK).
+            worldpick::install(base);
+            // First person, off unless chosen.
+            firstperson::install(base);
+            firstcamera::install(base, cfg.data_subdir(hex8(title.id)) / "seats.txt");
+            // A camera that flies on its own (F4; VICIOUS_FREE_CAMERA=0: not there).
+            freecamera::install(base, cfg.data_subdir(hex8(title.id)) / "freecamera.txt", core::project_folder() / "logs" / "scenes");
+            // The road's speed limit kept while the gas is held part of the way (VICIOUS_SPEED_LIMIT).
+            speedlimit::install(base);
             // The upscaler's masks of surfaces that move by themselves.
             upscalermasks::install(base);
+            // The two records of the view the title draws with, for Ray Reconstruction's camera.
+            vicious_gpu_ray_guides_views(base + 0x76B'8A60, base + 0x76B'8C40);
             // The title's achievement requests kept on this PC (VICIOUS_ACHIEVEMENTS).
-            achievements::install(base, cfg.data_subdir(hex8(title.id)) / "achievements.txt");
+            // Sandbox hunts go on their own wall, not on hunter's real one.
+            achievements::install(base, cfg.data_subdir(hex8(title.id)) / (hle::env_trimmed("VICIOUS_SANDBOX") == "1" ? "achievements-sandbox.txt" : "achievements.txt"));
 #ifdef VICIOUS_DIAGNOSTICS
             // The world's time step against real time past 30 a second.
             sixty::install(base);
@@ -834,8 +922,9 @@ void run(const RunArgs& args) {
         }
     });
 
-    // A benchmark harness's DLLs: after every hook above, before title code.
-    harness_dlls(image, args.exe);
+    // A benchmark harness's DLLs and the player's mods: after every hook above, before title code.
+    guest_dlls(image, args.exe, L"VICIOUS_LOAD_DLLS", "harness dll    ", false);
+    guest_dlls(image, args.exe, L"VICIOUS_MODS", "mod            ", true);
 
     // Imports are bound; from here on we run title code.
     if (image.info.entry_rva == 0) fail("image has no entry point");

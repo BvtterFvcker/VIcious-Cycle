@@ -10,6 +10,7 @@
 #include <thread>
 #include <utility>
 
+#include "core/pc.h"
 #include "core/steps.h"
 #include "core/text.h"
 #include "gpu/memory/shared.h"
@@ -86,7 +87,7 @@ uint64_t card_own() {
     DXGI_ADAPTER_DESC1 desc{};
     HRESULT hr = CreateDXGIFactory2(0, IID_PPV_ARGS(&factory));
     if (SUCCEEDED(hr)) hr = factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter));
-    if (SUCCEEDED(hr) && SUCCEEDED(adapter->GetDesc1(&desc))) own = uint64_t(desc.DedicatedVideoMemory);
+    if (SUCCEEDED(hr) && SUCCEEDED(adapter->GetDesc1(&desc))) own = core::card_memory(desc.DedicatedVideoMemory);
     release(adapter);
     release(factory);
     if (own != 0) g_card_own.store(own, std::memory_order_release);
@@ -242,9 +243,15 @@ uint64_t steady_budget(uint64_t system, uint64_t used) {
         return effective;
     }
     if (effective == 0 || system >= effective || used >= system) {
-        if (effective != 0 && system < effective)
+        // Water line go down drip drip: one shout per big fall, no shout per drip.
+        constexpr uint64_t APART = uint64_t(64) << 20;
+        static uint64_t shouted = 0;
+        if (system >= shouted + APART) shouted = system;
+        if (effective != 0 && system < effective && system + APART <= shouted) {
+            shouted = system;
             logf(Level::Info, TARGET, "card memory: budget lowered at once to {} MB (in use {} MB: a real overrun)",
                  system >> 20, used >> 20);
+        }
         effective = system;
         next.reset();
         return effective;
@@ -268,7 +275,7 @@ uint64_t steady_budget(uint64_t system, uint64_t used) {
 // none left every allocation of the process fails.
 uint64_t commit_short() {
     MEMORYSTATUSEX m{.dwLength = sizeof m};
-    if (!GlobalMemoryStatusEx(&m)) return 0;
+    if (!core::memory_status(&m)) return 0;
     const uint64_t wanted = std::max<uint64_t>(uint64_t(4) << 30, m.ullTotalPageFile / 8);
     return m.ullAvailPageFile < wanted ? wanted - m.ullAvailPageFile : 0;
 }
@@ -296,6 +303,7 @@ std::pair<std::optional<Figures>, uint64_t> look(bool new_frame = false) {
         f.on_card = card_real().ours;
         uint64_t free = 0, room = 0;
         if (texheap_room(free, room)) f.spare = room + g_kept.load(std::memory_order_relaxed);
+        f.leaving = vicious_gpu_host_textures_leaving();
         // (No budget is no figure: nothing is bounded by it.)
         if (f.budget != 0) l.figures = f;
     }
@@ -428,14 +436,18 @@ bool game_in_front() {
     return process == GetCurrentProcessId();
 }
 
-bool may_grow(uint64_t bytes) {
+// Whether `bytes` more of heaps stay under a line of the card's figures.
+static bool fits_under(uint64_t bytes, uint64_t (Figures::*line)() const) {
     auto [f, at_look] = look();
     if (!f) return true;
     uint64_t heaps = 0, taken = 0;
     uint64_t grown = texheap_bytes(heaps, taken) && heaps > at_look ? heaps - at_look : 0;
     // (With the copies placed since that look: they take the same room.)
-    return f->used + grown + g_placed_since.load(std::memory_order_relaxed) + bytes <= f->target();
+    return f->used + grown + g_placed_since.load(std::memory_order_relaxed) + bytes <= (*f.*line)();
 }
+
+bool may_grow(uint64_t bytes) { return fits_under(bytes, &Figures::target); }
+bool may_keep_ready(uint64_t bytes) { return fits_under(bytes, &Figures::full); }
 
 std::string card_line(const vicious_gpu_account& a, uint64_t kept) {
     uint64_t c[COUNTS];
@@ -467,7 +479,7 @@ std::string card_line(const vicious_gpu_account& a, uint64_t kept) {
         "by other programs); by class: {} (what no pool names is "
         "with the required){}; since the last line: {} of {} looks over the target, {} kept textures dropped for it ({} "
         "MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures placed "
-        "{} on 4 KiB, {} MB less than at 64 KiB",
+        "{} tightly, {} MB less than on 64 KiB",
         mb(target), mb(f->budget), budget_source(*f), f->used > target ? "over" : "under",
         mb(f->used > target ? f->used - target : target - f->used), mb(f->on_card), mb(card_real().others), classes, heaps, c[LOOKS_OVER], c[LOOKS],
         c[KEPT_DROPPED], mb(c[KEPT_DROPPED_BYTES]), c[PAST_TARGET], c[OWN_HEAP], c[PLACED], c[PLACED_SMALL],
@@ -526,23 +538,29 @@ void vicious_gpu_cardmem_ask_texture_drop(uint32_t levels) {
 // Stepped once a presented frame: up one level after RAISE_FRAMES frames in
 // a row with refusals or the card's use past its target (RAISE_FRAMES_FULL
 // where what is needed does not fit the card, and to SPILL_LEAST at once where
-// memory of ours was moved off it); down one after a
+// memory of ours was moved off it). The title gives textures back over
+// seconds, so the card's use alone raises it again only after SETTLE_FRAMES:
+// what the last level gives back is seen first. It goes down one after a
 // calm of LOWER_FRAMES frames without refusals while the level is over what
 // the card's figures ask for (`floor`: none under the target). A full pool
 // does not hold the level: a pool that takes what it is asked has room for
 // one step, and one that then refuses raises it again. The calm asked for
 // doubles when a lowering is undone inside its window (BOUNCE_FRAMES, twice
 // that from level 3 or 4), once for a lowering and up to MOST_BOUNCES
-// doublings, and halves for every whole window a lowering holds, at any level. The card past its target alone raises it to CARD_OVER_MOST and
-// holds there so near textures stay sharp; past Windows' budget for the card
-// (paging into system memory, multi-second hitches) it goes on to
-// MOST_PRESSURE. A card with room stays at 0, where nothing changes.
+// doublings, and halves for every whole window a lowering holds, at any level.
+// The card's use alone, past its target or past Windows' budget, raises it to
+// CARD_OVER_MOST and holds there, so near textures stay sharp: of that use the
+// heaps' free room and the kept textures are given back without thinning.
+// Where what is needed does not fit, or Windows has moved memory of ours out
+// (hitches of seconds), it goes on to MOST_PRESSURE. A card with room stays at
+// 0, where nothing changes.
 
 namespace {
 
 constexpr uint32_t MOST_PRESSURE = 4;
 constexpr uint32_t CARD_OVER_MOST = 2;
 constexpr uint32_t RAISE_FRAMES = 8, RAISE_FRAMES_FULL = 2;
+constexpr uint32_t SETTLE_FRAMES = 60;
 constexpr uint32_t SPILL_LEAST = 3;
 constexpr uint32_t LOWER_FRAMES = 450;
 // With ROOMY free under the target and the title's pool under 90 %.
@@ -567,16 +585,21 @@ struct Pressure {
     // `since_lower`: frames since the last lowering (UINT32_MAX: none, or it is
     // counted as undone); `window`: how long that one counts as undone by a raise.
     uint32_t level = 0, hot = 0, calm = 0, bounces = 0, since_lower = UINT32_MAX, window = BOUNCE_FRAMES;
+    // Frames since the last raise, up to SETTLE_FRAMES.
+    uint32_t since_raise = SETTLE_FRAMES;
 
     std::optional<uint32_t> step(const PressureSample& s) {
         if (since_lower != UINT32_MAX && ++since_lower % window == 0 && bounces > 0) bounces--;
-        const uint32_t card_cap = s.card_over_budget ? MOST_PRESSURE : CARD_OVER_MOST;
+        since_raise = std::min(since_raise + 1, SETTLE_FRAMES);
+        const bool at_once = s.refused > 0 || s.spilled;
+        const uint32_t card_cap = s.full || s.spilled ? MOST_PRESSURE : CARD_OVER_MOST;
         const bool card_pressed = (s.card_over || s.card_over_budget) && level < card_cap;
         if (s.refused > 0 || card_pressed) {
             calm = 0;
             hot++;
-            if (hot >= (s.full || s.spilled ? RAISE_FRAMES_FULL : RAISE_FRAMES) && level < MOST_PRESSURE) {
-                hot = 0;
+            if (hot >= (s.full || s.spilled ? RAISE_FRAMES_FULL : RAISE_FRAMES) && level < MOST_PRESSURE &&
+                (at_once || since_raise >= SETTLE_FRAMES)) {
+                hot = since_raise = 0;
                 if (since_lower <= window) bounces = std::min(bounces + 1, MOST_BOUNCES);
                 since_lower = UINT32_MAX;
                 level = s.spilled ? std::max(level + 1, SPILL_LEAST) : level + 1;
@@ -670,8 +693,8 @@ void ladder_tick() {
     const uint32_t level = g_ladder.load(std::memory_order_relaxed);
     uint32_t to = level;
     // The use the next step up goes by, and the one the step stood on does.
-    const uint64_t climb = level >= 1 ? card->needed() : card->used;
-    const uint64_t stand = level >= 2 ? card->needed() : card->used;
+    const uint64_t climb = level >= 1 ? card->pressing() : card->used;
+    const uint64_t stand = level >= 2 ? card->pressing() : card->used;
     if (climb > ceiling) {
         l.calm = false;
         if (level < LADDER_TOP && (l.climbed_ms == 0 || now - l.climbed_ms >= LADDER_CLIMB_MS)) {
@@ -694,10 +717,10 @@ void ladder_tick() {
     g_ladder.store(to, std::memory_order_relaxed);
     l.changes += 1;
     logf(Level::Info, TARGET,
-         "card memory: the step-down ladder {} to {} of {} ({}); the card {} MB used, {} MB needed, ceiling {} MB, "
+         "card memory: the step-down ladder {} to {} of {} ({}); the card {} MB used, {} MB needed, {} MB leaving, ceiling {} MB, "
          "leave line {} MB, budget {} MB (change {} of the run)",
          to > level ? "up" : "down", to, LADDER_TOP, ladder_step_name(to), card->used >> 20,
-         card->needed() >> 20, ceiling >> 20, leave >> 20, card->budget >> 20, l.changes);
+         card->needed() >> 20, card->leaving >> 20, ceiling >> 20, leave >> 20, card->budget >> 20, l.changes);
 }
 
 }  // namespace
@@ -713,10 +736,20 @@ uint32_t vicious_gpu_cardmem_band_level(uint32_t* drop) {
     return std::max(g_pressure_level.load(std::memory_order_relaxed), least);
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
+namespace {
+// The card's worst since the last summary line: frames past the target and
+// past where it is full, and the least room.
+struct Worst {
+    uint32_t past_target = 0, past_full = 0;
+    int64_t least_room = INT64_MAX;
+} g_worst;
+}  // namespace
+#endif
 void vicious_gpu_cardmem_pressure_tick(void) {
     look(true);
     ladder_tick();
-    uint64_t sample[3] = {};
+    uint64_t sample[5] = {};
     if (vicious_gpu_pager_pressure_sample(sample) == 0) return;
     std::unique_lock g(g_pressure_lock, std::try_to_lock);
     if (!g.owns_lock()) return;
@@ -726,26 +759,41 @@ void vicious_gpu_cardmem_pressure_tick(void) {
     if (pool_growing()) refused = 0;
     const uint64_t used = sample[1], budget = sample[2];
     const std::optional<Figures> card = figures();
-    const bool card_over = card && card->needed() > card->target();
-    const bool roomy = card && !card_over && card->target() - card->needed() >= ROOMY && used < budget / 100 * 90;
+    const bool card_over = card && card->pressing() > card->target();
+    const bool roomy = card && card->needed() <= card->target() && card->target() - card->needed() >= ROOMY && used < budget / 100 * 90;
     // Past where the card is full, Windows pages its memory into system memory and frames stall for hundreds of ms.
     const bool spilled = card_real().spilled != 0;
     const bool card_over_budget = spilled || (card && card->used > card->full());
+#ifdef VICIOUS_DIAGNOSTICS
+    if (card) {
+        g_worst.past_target += card_over;
+        g_worst.past_full += card_over_budget;
+        g_worst.least_room = std::min(g_worst.least_room, int64_t(card->full()) - int64_t(card->used));
+    }
+    if (g_pressure_frames % PRESSURE_SUMMARY_FRAMES == PRESSURE_SUMMARY_FRAMES - 1) {
+        const Worst w = std::exchange(g_worst, {});
+        if (w.least_room != INT64_MAX)
+            logf(Level::Info, TARGET, "card memory's worst of the last {} frames: past the target in {}, past where it is full in {}, least room {} MB",
+                 PRESSURE_SUMMARY_FRAMES, w.past_target, w.past_full, w.least_room / (1 << 20));
+    }
+#endif
     if (++g_pressure_frames % PRESSURE_SUMMARY_FRAMES == 0)
         logf(Level::Info, TARGET,
              "streaming pressure: level {} of {}; the pool {} MB of {} MB; refused in this frame {}, in {} of the last "
-             "{}; the card {} MB used, {} MB needed, target {} MB, budget {} MB",
+             "{}; in the pool {} MB for the card, {} MB for the processor; the card {} MB used, {} MB needed, target {} MB, "
+             "budget {} MB",
              g_pressure.level, MOST_PRESSURE, used >> 20, budget >> 20, refused, std::exchange(g_pressure_refusing, 0),
-             PRESSURE_SUMMARY_FRAMES, card ? card->used >> 20 : 0, card ? card->needed() >> 20 : 0,
+             PRESSURE_SUMMARY_FRAMES, sample[4] >> 20, sample[3] >> 20, card ? card->used >> 20 : 0, card ? card->needed() >> 20 : 0,
              card ? card->target() >> 20 : 0, card ? card->budget >> 20 : 0);
     if (const auto level = g_pressure.step({refused, card.has_value(), card_over, card_over_budget, roomy,
-                                             card && card->needed() > card->full(), spilled})) {
+                                             card && card->pressing() > card->full(), spilled})) {
         g_pressure_level.store(*level, std::memory_order_relaxed);
         logf(Level::Info, TARGET,
              "streaming pressure: far streamed textures thinned to level {} of {} (0: as the title chooses); the "
              "nearest keep their detail longest. pool {} MB of {} MB, refused {}, card past its target {}, past "
-             "Windows' budget {}",
-             *level, MOST_PRESSURE, used >> 20, budget >> 20, refused, card_over, card_over_budget);
+             "Windows' budget {}, {} MB leaving",
+             *level, MOST_PRESSURE, used >> 20, budget >> 20, refused, card_over, card_over_budget,
+             card ? card->leaving >> 20 : 0);
     }
 }
 void vicious_gpu_cardmem_texture_drop_placed(void) { g_texture_drop_placed.store(true, std::memory_order_relaxed); }

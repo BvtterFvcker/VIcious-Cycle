@@ -20,15 +20,18 @@
 // instruction address (Answers). Nothing on the path of every exception
 // allocates or blocks.
 //
-// The busiest ones are replaced in the title's code the first time they
-// fault, so that they never fault again: `monitorx` and `mwaitx` by a no-op
-// and `pause` (VICIOUS_PATCH_WAITS=report|1), the zeroing
-// loop by a jump to the same loop with plain stores (VICIOUS_PATCH_CLZERO=
-// report|1), `extrq` and `insertq` with immediates by a jump to the same field
-// move in SSE2 code (VICIOUS_PATCH_FIELDS=report|1). 0: emulated each time.
-// On a processor without the console's waits but with its own (WAITPKG), both
-// waits are replaced by those before title code runs (VICIOUS_OWN_WAITS=0:
-// not). See vicious_loader_patches_start.
+// Those the processor lacks are replaced in the title's code before any of it
+// runs, so that they never fault: `monitorx` and `mwaitx` by a no-op and
+// `pause` (VICIOUS_PATCH_WAITS), or by the processor's own waits where it has
+// WAITPKG (VICIOUS_OWN_WAITS=0: not), the zeroing loops by a jump to the same
+// loop with plain stores (VICIOUS_PATCH_CLZERO), `extrq` and `insertq` with
+// immediates by a jump to the same field move in SSE2 code
+// (VICIOUS_PATCH_FIELDS), `clwb` by a jump over it. Each switch: 0 not, 1
+// where the processor lacks the instruction, `always` on any (a test of what
+// stands in their place). Never later: a thread that faults on an instruction
+// while another writes over it can meet a second fault that neither the old
+// bytes nor the new raise. What the walk does not know is emulated at every
+// fault. See vicious_loader_patches_start.
 #include "loader/console_insn.h"
 
 #include <intrin.h>
@@ -144,7 +147,7 @@ Tail zero_loop(const uint8_t* bytes, size_t len, size_t from, uint64_t at) {
 
 }  // namespace
 
-Decoded classify(const uint8_t* bytes, size_t len, uint64_t ip, bool live) {
+Decoded classify(const uint8_t* bytes, size_t len, uint64_t ip) {
     const Insn ins = decode(bytes, len, ip);
     Decoded d;
     d.short_ = ins.no_more();
@@ -218,21 +221,7 @@ Decoded classify(const uint8_t* bytes, size_t len, uint64_t ip, bool live) {
             if (ins.len() == 2 && ins.opcode(ZYDIS_OPCODE_MAP_DEFAULT, 0xEB)) {
                 const uint64_t to = ins.near_target() - ip;
                 if (to >= kClwbMin && to <= kClwbMax) op.kind = Kind::Replaced;
-            } else if (live && ins.opcode(ZYDIS_OPCODE_MAP_DEFAULT, 0xE9)) {
-                // What replaces a wait or a zeroing loop (VICIOUS_PATCH_*=1
-                // only): another thread wrote it after this one faulted on
-                // the old bytes.
-                op.kind = Kind::Replaced;
             }
-            break;
-        case ZYDIS_MNEMONIC_PAUSE:
-            if (live) op.kind = Kind::Replaced;
-            break;
-        case ZYDIS_MNEMONIC_NOP:
-            // `0f 1f /0` only: the other reg fields are reserved no-ops, not this one.
-            if (live && ins.len() == 3 && ins.opcode(ZYDIS_OPCODE_MAP_0F, 0x1F) && ins.i.operand_width == 32 &&
-                ins.i.raw.modrm.reg == 0)
-                op.kind = Kind::Replaced;
             break;
         default: break;
     }
@@ -361,7 +350,7 @@ std::atomic<uint64_t> emulated{0}, memory_queries{0}, zeroed{0};
 std::atomic<vicious_loader_memory_query_t> told{nullptr};
 // The kinds of Op logged once, by kind_info's bits.
 std::atomic<uint32_t> logged{0};
-// A thread is replacing code (jump_over, patch).
+// A thread is replacing code (jump_over).
 std::atomic<bool> replacing{false};
 
 // Why a question was asked: a writable region the thread does not remember,
@@ -491,33 +480,6 @@ bool jump_over(uint64_t at, size_t len) {
     return writable;
 }
 
-// ---------------------------------------------------------------------------
-// VICIOUS_PATCH_CLZERO, VICIOUS_PATCH_WAITS and VICIOUS_PATCH_FIELDS (1 for
-// all three). At 0 nothing below runs but relaxed loads per exception (and in
-// classify for a short or near jump, a `pause` or a 3-byte no-op, which
-// never fault of themselves).
-// ---------------------------------------------------------------------------
-
-// The switch's values, read once by vicious_loader_patches_start before
-// title code runs.
-constexpr uint8_t kOff = 0, kReport = 1, kLive = 2;
-std::atomic<uint8_t> patch_clzero_mode{kOff}, patch_waits_mode{kOff}, patch_fields_mode{kOff};
-
-// Whether a switch patches: only then can an exception find what a patch
-// writes where an instruction faulted (Kind::Replaced).
-bool patches_live() {
-    return patch_clzero_mode.load(std::memory_order_relaxed) == kLive ||
-           patch_waits_mode.load(std::memory_order_relaxed) == kLive ||
-           patch_fields_mode.load(std::memory_order_relaxed) == kLive;
-}
-
-// Whether a switch is set (the handler is timed and counted).
-bool patches_counting() {
-    return patch_clzero_mode.load(std::memory_order_relaxed) != kOff ||
-           patch_waits_mode.load(std::memory_order_relaxed) != kOff ||
-           patch_fields_mode.load(std::memory_order_relaxed) != kOff;
-}
-
 // The kinds of Op, in kind_info's bit order.
 constexpr size_t kKinds = 10;
 constexpr const char* kKindNames[kKinds] = {"clzero", "clzero loop", "rdpru", "rdpid", "monitorx", "mwaitx", "clwb",
@@ -527,7 +489,7 @@ std::atomic<uint64_t> by_kind[kKinds]{}, ticks_by_kind[kKinds]{};
 // The longest one exception took, in ticks.
 std::atomic<uint64_t> ticks_most{0};
 std::atomic<uint64_t> ticks_per_second{1};
-// When the switches were read (the whole run's line counts from it); 0: not yet.
+// When the walk was done (the whole run's line counts from it); 0: not yet.
 std::atomic<uint64_t> start_ticks{0};
 
 void count_exception(Kind k, uint64_t ticks) {
@@ -539,74 +501,13 @@ void count_exception(Kind k, uint64_t ticks) {
     }
 }
 
-// Distinct places seen, per kind of site (zeroing loops, waits, field moves): an address
-// each, bit 63 set when it can be replaced. Open addressing, no lock, no
-// allocation; full tables stop counting new places.
-constexpr size_t kSitesZero = 0, kSitesWait = 1, kSitesField = 2, kSiteKinds = 3, kSiteSlots = 512;
-std::atomic<uint64_t> sites[kSiteKinds][kSiteSlots]{};
-// Per kind of site: seen, could be replaced (report) or replaced (1).
-std::atomic<uint64_t> site_counts[kSiteKinds][3]{};
-
-// Notes `at` as a place of `kind` (once per place); `ok`: it can be replaced.
-void site_seen(size_t kind, uint64_t at, bool ok) {
-    if (kind >= kSiteKinds) return;
-    const uint64_t key = at | (uint64_t(ok) << 63);
-    size_t i = size_t((at * 0x9e3779b97f4a7c15ull) >> 55) % kSiteSlots;
-    for (size_t n = 0; n < kSiteSlots; ++n) {
-        uint64_t held = 0;
-        if (sites[kind][i].compare_exchange_strong(held, key, std::memory_order_relaxed)) {
-            site_counts[kind][0].fetch_add(1, std::memory_order_relaxed);
-            if (ok) site_counts[kind][1].fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        if ((held & ~(1ull << 63)) == at) return;
-        i = (i + 1) % kSiteSlots;
-    }
-}
-
-// Why a place was not replaced.
-constexpr size_t kRefusals = 7;
-constexpr size_t R_BYTES = 0, R_CROSSES = 1, R_REACH = 2, R_FULL = 3, R_BUSY = 4, R_CHANGED = 5, R_NO_CX16 = 6;
-constexpr const char* kRefusalNames[kRefusals] = {
-    "bytes not as expected", "crosses 16 aligned bytes",           "no room within reach", "room full",
-    "another thread replacing", "bytes changed or page not writable", "no cmpxchg16b",
-};
-std::atomic<uint64_t> refused[kRefusals]{};
-// The first refused places: address, reason in the top byte.
-std::atomic<uint64_t> refused_at[8]{};
-std::atomic<size_t> refused_taken{0};
-// The first place replaced, per kind of site (for the line).
-std::atomic<uint64_t> first_patched[kSiteKinds]{};
-
-void refuse(size_t kind, size_t reason, uint64_t at) {
-    site_seen(kind, at, false);
-    refused[std::min(reason, kRefusals - 1)].fetch_add(1, std::memory_order_relaxed);
-    const size_t i = refused_taken.fetch_add(1, std::memory_order_relaxed);
-    if (i < 8) refused_at[i].store(at | (uint64_t(reason) << 56), std::memory_order_relaxed);
-}
-
-void patched(size_t kind, uint64_t at) {
-    site_seen(kind, at, true);
-    site_counts[kind][2].fetch_add(1, std::memory_order_relaxed);
-    uint64_t none = 0;
-    first_patched[kind].compare_exchange_strong(none, at, std::memory_order_relaxed);
-}
-
 // Room for the stubs within a near jump of the title's code: its address
-// (0: none) and the bytes handed out.
-std::atomic<uint64_t> room_at{0}, room_used{0};
-constexpr uint64_t kRoomLen = 256 << 10;
-// (A stub takes kStubSlot bytes of it: a zeroing loop's is 87, a field
-// move's at most 80, its constant included.)
-
-bool has_cx16() {
-    int r[4];
-    __cpuid(r, 1);
-    return (r[2] >> 13) & 1;
-}
+// (0: none) and the bytes handed out, kStubSlot at a time.
+uint64_t room_at = 0, room_used = 0;
+constexpr uint64_t kRoomLen = 64 << 10;
 
 // Memory for code within reach of a `jmp rel32` at `at`, executable and
-// writable (stubs are added while the title runs).
+// writable.
 uint64_t room_near(uint64_t at) {
     at &= ~0xffffull;
     for (uint64_t d = 0x100000; d < 0x70000000; d += 0x100000) {
@@ -623,20 +524,6 @@ uint64_t room_near(uint64_t at) {
     return 0;
 }
 
-// What replaces the 3 bytes of a wait instruction: `nop dword [rax]`, and
-// `pause; nop; nop`.
-bool wait_patch(Kind k, uint8_t out[3]) {
-    if (k == Kind::Monitorx) {
-        out[0] = 0x0f, out[1] = 0x1f, out[2] = 0x00;
-        return true;
-    }
-    if (k == Kind::Mwaitx) {
-        out[0] = 0xf3, out[1] = 0x90, out[2] = 0x90;
-        return true;
-    }
-    return false;
-}
-
 // `jmp rel32` at `at` to `to`, if it reaches.
 bool jump(uint64_t at, uint64_t to, uint8_t out[5]) {
     const int64_t rel = int64_t(to) - int64_t(at + 5);
@@ -647,41 +534,59 @@ bool jump(uint64_t at, uint64_t to, uint8_t out[5]) {
     return true;
 }
 
-// The 12-byte zeroing loop at `at` (`clzero`, `add rax, 40h`, `cmp rax, reg`,
-// `jb` back) with plain stores, as code at `stub`, and its length: every
-// register and the flags come out as the loop leaves them. `cmp` is the
-// loop's `cmp rax, reg` (`48|4c 39 /r`, the register not RAX); false for
-// another form. RCX is the scratch register, saved on the stack and back
-// before the compare (whose register it may be).
-bool clzero_stub(uint64_t at, uint64_t stub, const uint8_t cmp[3], uint8_t code[kStubSlot], size_t& n) {
-    if ((cmp[0] != 0x48 && cmp[0] != 0x4c) || cmp[1] != 0x39 || (cmp[2] & 0xc7) != 0xc0 || (cmp[0] == 0x48 && cmp[2] == 0xc0))
-        return false;
-    std::memset(code, 0, kStubSlot);
-    n = 0;
-    auto put = [&](std::initializer_list<uint8_t> bytes) {
-        for (uint8_t b : bytes) {
-            if (n < kStubSlot) code[n] = b;
-            ++n;
-        }
-    };
-    put({0x51});              // push rcx
-    put({0x48, 0x89, 0xc1});  // mov rcx, rax
-    put({0x48, 0x83, 0xe1, 0xc0});  // and rcx, -64
-    for (uint8_t k = 0; k < 8; ++k) put({0x48, 0xc7, 0x41, uint8_t(k * 8), 0, 0, 0, 0});  // mov qword [rcx + 8k], 0
-    put({0x59});                    // pop rcx
-    put({0x48, 0x83, 0xc0, 0x40});  // add rax, 40h
-    put({cmp[0], cmp[1], cmp[2]});
-    const int64_t back = -(int64_t(n) + 2);
-    if (back < INT8_MIN) return false;
-    put({0x72, uint8_t(int8_t(back))});  // jb the stub's start
-    const uint64_t end = stub + n;
-    uint8_t j[5];
-    if (!jump(end, at + 12, j)) return false;
-    put({j[0], j[1], j[2], j[3], j[4]});  // on to after the loop
-    return n <= kStubSlot;
+}  // namespace
+
+// The two forms: `clzero`, `add rax, 40h`, `cmp rax, end`, `jb` back; and
+// `mov rax, p`, `add p, 40h`, `clzero`, `cmp p, end`, `jb` back.
+size_t zeroing_loop(const uint8_t* q, size_t len) {
+    static constexpr uint8_t line[3] = {0x0f, 0x01, 0xfc};
+    if (len >= 12 && std::memcmp(q, line, 3) == 0) {
+        const bool add = q[3] == 0x48 && q[4] == 0x83 && q[5] == 0xc0 && q[6] == 0x40;
+        // `48|4c 39 /r`, its first operand RAX, its second not.
+        const bool cmp = (q[7] == 0x48 || q[7] == 0x4c) && q[8] == 0x39 && (q[9] & 0xc7) == 0xc0 && !(q[7] == 0x48 && q[9] == 0xc0);
+        return add && cmp && q[10] == 0x72 && q[11] == 0xf4 ? 12 : 0;
+    }
+    if (len >= 15 && std::memcmp(q + 7, line, 3) == 0) {
+        // The pointer's number in each: `REX 89 /r` to RAX, `REX 83 /0`, `REX 39 /r`'s first operand.
+        const int moved = (q[0] & 4) << 1 | (q[2] >> 3 & 7), added = (q[3] & 1) << 3 | (q[5] & 7);
+        const int compared = (q[10] & 1) << 3 | (q[12] & 7), end = (q[10] & 4) << 1 | (q[12] >> 3 & 7);
+        const bool mov = (q[0] & 0xfb) == 0x48 && q[1] == 0x89 && (q[2] & 0xc7) == 0xc0;
+        const bool add = (q[3] & 0xfe) == 0x48 && q[4] == 0x83 && (q[5] & 0xf8) == 0xc0 && q[6] == 0x40;
+        const bool cmp = (q[10] & 0xfa) == 0x48 && q[11] == 0x39 && (q[12] & 0xc0) == 0xc0;
+        const bool one = moved == added && added == compared && moved != 0 && moved != 4 && end != 0 && end != moved;
+        return mov && add && cmp && one && q[13] == 0x72 && q[14] == 0xf1 ? 15 : 0;
+    }
+    return 0;
 }
 
-}  // namespace
+bool zeroing_stub(const uint8_t* loop, size_t len, uint64_t at, uint64_t stub, uint8_t code[kStubSlot], size_t& n) {
+    if (zeroing_loop(loop, len) != len || len == 0) return false;
+    std::memset(code, 0xcc, kStubSlot);
+    n = 0;
+    auto put = [&](const uint8_t* bytes, size_t count) {
+        std::memcpy(code + n, bytes, count);
+        n += count;
+    };
+    // What stands before the `clzero`, then the line it zeroes, RCX borrowed
+    // (the `cmp` behind sets every flag anew), then what stands behind it.
+    const size_t line_at = len == 15 ? 7 : 0;
+    put(loop, line_at);
+    static constexpr uint8_t to_line[] = {0x51, 0x48, 0x89, 0xc1, 0x48, 0x83, 0xe1, 0xc0};  // push rcx; mov rcx, rax; and rcx, -64
+    put(to_line, sizeof to_line);
+    for (uint8_t k = 0; k < 8; ++k) {
+        const uint8_t store[8] = {0x48, 0xc7, 0x41, uint8_t(k * 8), 0, 0, 0, 0};  // mov qword [rcx + 8k], 0
+        put(store, sizeof store);
+    }
+    static constexpr uint8_t back_rcx = 0x59;  // pop rcx
+    put(&back_rcx, 1);
+    put(loop + line_at + 3, len - line_at - 5);
+    const uint8_t again[2] = {0x72, uint8_t(int8_t(-int64_t(n) - 2))};  // jb the stub's start
+    put(again, 2);
+    uint8_t on[5];
+    if (!jump(stub + n, at + len, on)) return false;
+    put(on, 5);
+    return true;
+}
 
 bool field_stub(const Op& op, uint64_t stub, uint64_t after, uint8_t code[kStubSlot], size_t& n) {
     if (op.kind != Kind::Extrq && op.kind != Kind::Insertq) return false;
@@ -772,19 +677,30 @@ bool wait_stub(const uint8_t bytes[kWaitSeen], uint64_t at, uint64_t stub, uint8
 
 namespace {
 
-// Whether this processor lacks `monitorx` and `mwaitx` and has WAITPKG.
-bool waits_of_its_own() {
-    int r[4];
-    __cpuid(r, 0x80000000);
-    if (uint32_t(r[0]) >= 0x80000001u) {
-        __cpuid(r, 0x80000001);
-        if ((r[2] >> 29) & 1) return false;
+// The console's instructions this processor has, and its own waits (WAITPKG).
+struct Processor {
+    bool clzero = false, waits = false, fields = false, clwb = false, own_waits = false;
+    Processor() {
+        int r[4];
+        __cpuid(r, 0x80000000);
+        const uint32_t most = uint32_t(r[0]);
+        if (most >= 0x80000001u) {
+            __cpuid(r, 0x80000001);
+            fields = (r[2] >> 6) & 1;
+            waits = (r[2] >> 29) & 1;
+        }
+        if (most >= 0x80000008u) {
+            __cpuid(r, 0x80000008);
+            clzero = r[1] & 1;
+        }
+        __cpuid(r, 0);
+        if (r[0] >= 7) {
+            __cpuidex(r, 7, 0);
+            clwb = (r[1] >> 24) & 1;
+            own_waits = (r[2] >> 5) & 1;
+        }
     }
-    __cpuid(r, 0);
-    if (r[0] < 7) return false;
-    __cpuidex(r, 7, 0);
-    return (r[2] >> 5) & 1;
-}
+};
 
 // The code of the image at `image`: each executable section's start and length.
 std::vector<std::pair<uint64_t, uint64_t>> code_of(uintptr_t image) {
@@ -810,191 +726,146 @@ bool write_early(uint64_t at, const uint8_t* bytes, size_t len) {
     return true;
 }
 
-// Puts this processor's own waits in the place of the title's, before any of
-// its code runs. A wait rests only on an address armed by the same processor's
-// instruction, so the waits go in once every arming has; until then, and on
-// any other form of either, the title's own are met at their fault.
-void own_waits(uintptr_t image) {
-    std::vector<uint64_t> arms, waits;
+// Whether an instruction starts at `at`: decoded from the start of the function
+// that holds it (the image's own table of them), or, for one that is in no
+// table, from the last 16-byte line behind padding.
+bool instruction_at(uintptr_t image, uint64_t at) {
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + uint32_t(reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew));
+    const IMAGE_DATA_DIRECTORY& table = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    const auto* first = reinterpret_cast<const RUNTIME_FUNCTION*>(image + table.VirtualAddress);
+    const auto* last = first + table.Size / sizeof(RUNTIME_FUNCTION);
+    const uint32_t rva = uint32_t(at - image);
+    const auto* f = std::upper_bound(first, last, rva, [](uint32_t v, const RUNTIME_FUNCTION& e) { return v < e.BeginAddress; });
+    uint64_t from = 0;
+    if (f != first && rva < f[-1].EndAddress)
+        from = image + f[-1].BeginAddress;
+    else
+        for (uint64_t line = at & ~15ull; line > image + kPage && at - line < 0x1000 && from == 0; line -= 16)
+            if (*reinterpret_cast<const uint8_t*>(line - 1) == 0xcc) from = line;
+    if (from == 0) return false;
+    while (from < at) {
+        const Insn ins = decode(reinterpret_cast<const uint8_t*>(from), size_t(at - from) + 15, from);
+        if (!ins.ok()) return false;
+        from += ins.len();
+    }
+    return from == at;
+}
+
+// A place in the title's code to replace, and what stands there.
+struct Place {
+    uint64_t at;
+    size_t len;
+    Op op;
+};
+struct Places {
+    std::vector<Place> loops, arms, waits, fields, write_backs;
+};
+
+// Every one of them in the code of the image at `image`. All hold a 0f byte,
+// which the walk goes by.
+Places places_of(uintptr_t image) {
+    Places found;
+    static constexpr uint8_t arm[kArmSeen] = {0x31, 0xc9, 0x31, 0xd2, 0x0f, 0x01, 0xfa, 0x48, 0x8b, 0x17};
+    static constexpr uint8_t wait[kWaitSeen] = {0xb9, 0x02, 0x00, 0x00, 0x00, 0x31, 0xc0, 0x0f, 0x01, 0xfb, 0x48, 0x8b, 0x17};
     for (const auto& [start, len] : code_of(image)) {
-        const auto* p = reinterpret_cast<const uint8_t*>(start);
-        const auto* end = p + len;
-        // Each holds `0f 01`, then `fa` (arming) or `fb` (wait).
-        for (const uint8_t* q = p; q + 6 < end; ++q) {
-            q = static_cast<const uint8_t*>(std::memchr(q, 0x0f, size_t(end - 6 - q)));
+        if (len < 64) continue;
+        const auto* p = reinterpret_cast<const uint8_t*>(start) + 16;
+        const auto* end = reinterpret_cast<const uint8_t*>(start) + len - 16;
+        for (const uint8_t* q = p; q < end; ++q) {
+            q = static_cast<const uint8_t*>(std::memchr(q, 0x0f, size_t(end - q)));
             if (!q) break;
-            if (q[1] != 0x01 || (q[2] != 0xfa && q[2] != 0xfb) || q - p < 7) continue;
-            uint8_t arm[kArmLen], jmp[kJumpLen], code[kStubSlot];
-            size_t n = 0;
             const uint64_t at = uint64_t(uintptr_t(q));
-            if (wait_arm(q - 4, arm)) arms.push_back(at - 4);
-            if (wait_stub(q - 7, at - 7, at - 7, jmp, code, n)) waits.push_back(at - 7);
+            if (q[1] == 0x01 && q[2] == 0xfc) {
+                if (zeroing_loop(q, 12) == 12) found.loops.push_back({at, 12, {}});
+                else if (zeroing_loop(q - 7, 15) == 15) found.loops.push_back({at - 7, 15, {}});
+            } else if (q[1] == 0x01 && q[2] == 0xfa) {
+                if (std::memcmp(q - 4, arm, kArmSeen) == 0) found.arms.push_back({at - 4, kArmLen, {}});
+            } else if (q[1] == 0x01 && q[2] == 0xfb) {
+                if (std::memcmp(q - 7, wait, kWaitSeen) == 0) found.waits.push_back({at - 7, kWaitLen, {}});
+            } else if (q[1] == 0x78 || q[1] == 0xae) {
+                // `66|f2 [REX] 0f 78 /r ib ib` and `66 [REX] 0f ae /6`.
+                const uint64_t from = at - ((q[-1] & 0xf0) == 0x40 ? 2 : 1);
+                const uint8_t prefix = *reinterpret_cast<const uint8_t*>(from);
+                if (prefix != 0x66 && !(prefix == 0xf2 && q[1] == 0x78)) continue;
+                const Decoded d = classify(reinterpret_cast<const uint8_t*>(from), 15, from);
+                const bool field = (d.op.kind == Kind::Extrq || d.op.kind == Kind::Insertq) && d.op.field.immediate;
+                if ((!field && d.op.kind != Kind::Clwb) || !instruction_at(image, from)) continue;
+                (field ? found.fields : found.write_backs).push_back({from, size_t(d.next - from), d.op});
+            }
         }
     }
-    const uint64_t room = room_at.load(std::memory_order_relaxed);
+    return found;
+}
+
+// The next stub's place (0: none left).
+uint64_t next_stub() {
+    if (room_at == 0 || room_used + kStubSlot > kRoomLen) return 0;
+    return room_at + std::exchange(room_used, room_used + kStubSlot);
+}
+
+// A jump at `at` to the code `code`, `n` bytes made for `stub`.
+bool lead_to(uint64_t at, uint64_t stub, const uint8_t* code, size_t n) {
+    uint8_t to[kJumpLen];
+    if (!jump(at, stub, to)) return false;
+    std::memcpy(reinterpret_cast<void*>(stub), code, n);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(stub), n);
+    return write_early(at, to, kJumpLen);
+}
+
+size_t replace_loops(const std::vector<Place>& places) {
+    size_t done = 0;
+    for (const Place& p : places) {
+        uint8_t code[kStubSlot];
+        size_t n = 0;
+        const uint64_t stub = next_stub();
+        done += stub != 0 && zeroing_stub(reinterpret_cast<const uint8_t*>(p.at), p.len, p.at, stub, code, n) && lead_to(p.at, stub, code, n);
+    }
+    return done;
+}
+
+size_t replace_fields(const std::vector<Place>& places) {
+    size_t done = 0;
+    for (const Place& p : places) {
+        uint8_t code[kStubSlot];
+        size_t n = 0;
+        // (The jump lies inside the instruction's own six bytes or more.)
+        const uint64_t stub = p.len >= 6 ? next_stub() : 0;
+        done += stub != 0 && field_stub(p.op, stub, p.at + p.len, code, n) && lead_to(p.at, stub, code, n);
+    }
+    return done;
+}
+
+size_t replace_write_backs(const std::vector<Place>& places) {
+    size_t done = 0;
+    for (const Place& p : places) {
+        const uint8_t over[2] = {0xeb, uint8_t(p.len - 2)};
+        done += write_early(p.at, over, sizeof over);
+    }
+    return done;
+}
+
+// The timed waits: no wait at all (a no-op, `pause`), or this processor's
+// `own`. Its wait rests only on an address armed by its own instruction, so
+// the waits go in once every arming has; else the title's own are emulated.
+size_t replace_waits(const Places& places, bool own) {
     size_t armed = 0, waiting = 0;
-    if (!waits.empty() && room != 0)
-        for (const uint64_t at : arms) {
-            uint8_t arm[kArmLen];
-            if (wait_arm(reinterpret_cast<const uint8_t*>(at), arm) && write_early(at, arm, kArmLen)) {
-                patched(kSitesWait, at);
-                ++armed;
-            }
-        }
-    if (armed != 0 && armed == arms.size())
-        for (const uint64_t at : waits) {
-            const uint64_t offset = room_used.fetch_add(kStubSlot, std::memory_order_relaxed);
-            uint8_t jmp[kJumpLen], code[kStubSlot];
-            size_t n = 0;
-            if (offset + kStubSlot > kRoomLen || !wait_stub(reinterpret_cast<const uint8_t*>(at), at, room + offset, jmp, code, n))
-                continue;
-            std::memcpy(reinterpret_cast<void*>(room + offset), code, n);
-            FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(room + offset), n);
-            if (write_early(at, jmp, kJumpLen)) {
-                patched(kSitesWait, at);
-                ++waiting;
-            }
-        }
-    log(Level::Info, "console_insn",
-        std::format("the title's timed waits rest on this processor's own (VICIOUS_OWN_WAITS): {} of {} armings, {} of {} waits",
-                    armed, arms.size(), waiting, waits.size()));
-}
-
-// Why the zeroing loop at `at`, `code` its bytes, cannot be replaced; -1 if
-// it can (room and reach aside). Only the exact 12-byte form: `clzero`
-// (`0f 01 fc`), `add rax, 40h` (`48 83 c0 40`), `cmp rax, reg` (`48|4c 39
-// /r`), `jb` back 12 (`72 f4`).
-int clzero_refusal(uint64_t at, const uint8_t* code, size_t len) {
-    static constexpr uint8_t head[7] = {0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40};
-    if (len != 12 || std::memcmp(code, head, 7) != 0 || code[10] != 0x72 || code[11] != 0xf4) return int(R_BYTES);
-    uint8_t stub[kStubSlot];
-    size_t n = 0;
-    if (!clzero_stub(at, at, code + 7, stub, n)) return int(R_BYTES);
-    return (at & 15) + 5 > 16 ? int(R_CROSSES) : -1;
-}
-
-// Replaces the bytes at `at`, which are `was`, by `now` (`len` of each), in
-// one locked 16-byte compare-exchange that other threads see whole (a
-// thread that faulted on the old bytes finds the new ones: Kind::Replaced).
-// Refused where they cross 16 aligned bytes, another thread is replacing,
-// the page cannot be made writable or the bytes are neither `was` nor `now`.
-int patch(uint64_t at, const uint8_t* was, const uint8_t* now_bytes, size_t len) {
-    if ((at & 15) + len > 16) return int(R_CROSSES);
-    if (!has_cx16()) return int(R_NO_CX16);
-    // One thread at a time, so that each gives the page back the protection
-    // it found (shared with jump_over).
-    if (replacing.exchange(true, std::memory_order_acquire)) return int(R_BUSY);
-    auto* word = reinterpret_cast<volatile long long*>(at & ~15ull);
-    const size_t here = size_t(at & 15);
-    DWORD old = 0;
-    bool done = false;
-    if (VirtualProtect(const_cast<long long*>(word), 16, PAGE_EXECUTE_READWRITE, &old) != 0) {
-        alignas(16) long long now[2] = {0, 0};
-        _InterlockedCompareExchange128(word, 0, 0, now);
-        for (;;) {
-            uint8_t bytes[16];
-            std::memcpy(bytes, now, 16);
-            if (std::memcmp(bytes + here, now_bytes, len) == 0) {
-                done = true;
-                break;
-            }
-            if (std::memcmp(bytes + here, was, len) != 0) break;
-            std::memcpy(bytes + here, now_bytes, len);
-            long long next[2];
-            std::memcpy(next, bytes, 16);
-            if (_InterlockedCompareExchange128(word, next[1], next[0], now)) {
-                done = true;
-                break;
-            }
-        }
-        VirtualProtect(const_cast<long long*>(word), 16, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), const_cast<long long*>(word), 16);
+    static constexpr uint8_t none[3] = {0x0f, 0x1f, 0x00}, pause[3] = {0xf3, 0x90, 0x90};
+    for (const Place& p : places.arms) {
+        uint8_t arm[kArmLen];
+        armed += own ? wait_arm(reinterpret_cast<const uint8_t*>(p.at), arm) && write_early(p.at, arm, kArmLen)
+                     : write_early(p.at + 4, none, sizeof none);
     }
-    replacing.store(false, std::memory_order_release);
-    return done ? -1 : int(R_CHANGED);
-}
-
-// Replaces the zeroing loop at `at`, whose bytes are `code`, by a jump to a
-// clzero_stub (counted either way). No thread is inside the loop's other
-// instructions: none runs `clzero` natively, and the emulation does the
-// whole loop or leaves Rip at the `clzero`; so the jump's five bytes may
-// cover the `add`'s first two. (A loop entered at its `cmp` is fine: bytes
-// 5 to 11 do not change.)
-void patch_clzero(uint64_t at, const uint8_t* code, size_t len) {
-    if (const int reason = clzero_refusal(at, code, len); reason >= 0) return refuse(kSitesZero, size_t(reason), at);
-    const uint64_t room = room_at.load(std::memory_order_relaxed);
-    uint8_t j[5];
-    if (room == 0 || !jump(at, room, j) || !jump(at, room + kRoomLen, j)) return refuse(kSitesZero, R_REACH, at);
-    const uint64_t offset = room_used.fetch_add(kStubSlot, std::memory_order_relaxed);
-    if (offset + kStubSlot > kRoomLen) return refuse(kSitesZero, R_FULL, at);
-    const uint64_t stub = room + offset;
-    uint8_t body[kStubSlot];
-    size_t n = 0;
-    uint8_t to_stub[5];
-    if (!clzero_stub(at, stub, code + 7, body, n) || !jump(at, stub, to_stub) || len < 5)
-        return refuse(kSitesZero, R_BYTES, at);
-    // Our own room, which nothing runs until the jump to it is in place (the
-    // store below orders these bytes before it).
-    std::memcpy(reinterpret_cast<void*>(stub), body, n);
-    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(stub), n);
-    const int reason = patch(at, code, to_stub, 5);
-    if (reason < 0)
-        patched(kSitesZero, at);
-    else
-        refuse(kSitesZero, size_t(reason), at);
-}
-
-// Replaces the field move `op` at `at`, whose bytes are `code`, by a jump to
-// a field_stub (counted either way). The jump's five bytes lie inside the
-// instruction's own six or seven; the rest of them never run.
-void patch_field(const Op& op, uint64_t at, const uint8_t* code, size_t len) {
-    if (!op.field.immediate || len < 6 || len > 7) return refuse(kSitesField, R_BYTES, at);
-    if ((at & 15) + 5 > 16) return refuse(kSitesField, R_CROSSES, at);
-    const uint64_t room = room_at.load(std::memory_order_relaxed);
-    uint8_t to_stub[5];
-    if (room == 0 || !jump(at, room, to_stub) || !jump(at, room + kRoomLen, to_stub)) return refuse(kSitesField, R_REACH, at);
-    uint8_t body[kStubSlot];
-    size_t n = 0;
-    if (!field_stub(op, room, at + len, body, n)) return refuse(kSitesField, R_BYTES, at);
-    const uint64_t offset = room_used.fetch_add(kStubSlot, std::memory_order_relaxed);
-    if (offset + kStubSlot > kRoomLen) return refuse(kSitesField, R_FULL, at);
-    const uint64_t stub = room + offset;
-    if (!field_stub(op, stub, at + len, body, n) || !jump(at, stub, to_stub)) return refuse(kSitesField, R_BYTES, at);
-    // As for the zeroing loop's: nothing runs it before the jump is in place.
-    std::memcpy(reinterpret_cast<void*>(stub), body, n);
-    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(stub), n);
-    const int reason = patch(at, code, to_stub, 5);
-    if (reason < 0)
-        patched(kSitesField, at);
-    else
-        refuse(kSitesField, size_t(reason), at);
-}
-
-// A field move met (VICIOUS_PATCH_FIELDS): replaced, or noted as one that can be.
-void field_met(const Op& op, uint64_t at, const uint8_t* code, size_t len) {
-    switch (patch_fields_mode.load(std::memory_order_relaxed)) {
-        case kLive: patch_field(op, at, code, len); break;
-        case kReport: {
-            uint8_t body[kStubSlot];
+    for (const Place& p : places.waits) {
+        if (!own) {
+            waiting += write_early(p.at + 7, pause, sizeof pause);
+        } else if (armed != 0 && armed == places.arms.size()) {
+            uint8_t to[kJumpLen], code[kStubSlot];
             size_t n = 0;
-            site_seen(kSitesField, at,
-                      len >= 6 && len <= 7 && (at & 15) + 5 <= 16 && field_stub(op, at & ~15ull, at + len, body, n));
-            break;
+            const uint64_t stub = next_stub();
+            waiting += stub != 0 && wait_stub(reinterpret_cast<const uint8_t*>(p.at), p.at, stub, to, code, n) && lead_to(p.at, stub, code, n);
         }
-        default: break;
     }
-}
-
-// Replaces the wait instruction `k` at `at`, `code` its bytes (counted
-// either way).
-void patch_wait(Kind k, uint64_t at, const uint8_t* code, size_t len) {
-    uint8_t now[3];
-    if (len != 3 || !wait_patch(k, now)) return refuse(kSitesWait, R_BYTES, at);
-    const int reason = patch(at, code, now, 3);
-    if (reason < 0)
-        patched(kSitesWait, at);
-    else
-        refuse(kSitesWait, size_t(reason), at);
+    return armed + waiting;
 }
 
 // The counters at one moment, for the line's rates.
@@ -1028,15 +899,8 @@ std::string join(const std::vector<std::string>& parts) {
     return out;
 }
 
-const char* mode_name(uint8_t m) {
-    static constexpr const char* names[3] = {"off", "report", "1"};
-    return names[std::min<uint8_t>(m, 2)];
-}
-
 // The line, every 5 s with something to say and at exit.
-std::string patches_line(const char* label, const Snap& from, const Snap& to) {
-    uint64_t unset = 0;
-    start_ticks.compare_exchange_strong(unset, qpc(), std::memory_order_relaxed);
+std::string faults_line(const char* label, const Snap& from, const Snap& to) {
     const double tps = double(std::max<uint64_t>(ticks_per_second.load(std::memory_order_relaxed), 1));
     const double seconds = std::max((to.at > from.at ? to.at - from.at : 0) / tps, 1e-3);
     std::vector<std::string> kinds;
@@ -1046,35 +910,12 @@ std::string patches_line(const char* label, const Snap& from, const Snap& to) {
             kinds.push_back(std::format("{} {:.0f}", kKindNames[i], double(to.kinds[i] - from.kinds[i]) / seconds));
         ticks += to.ticks[i] > from.ticks[i] ? to.ticks[i] - from.ticks[i] : 0;
     }
-    auto site_text = [](size_t k, const char* what) {
-        const uint64_t seen = site_counts[k][0].load(std::memory_order_relaxed);
-        const uint64_t able = site_counts[k][1].load(std::memory_order_relaxed);
-        const uint64_t done = site_counts[k][2].load(std::memory_order_relaxed);
-        const uint64_t first = first_patched[k].load(std::memory_order_relaxed);
-        return std::format("{} seen {} (could be replaced {}, replaced {}{})", what, seen, able, done,
-                           first != 0 ? std::format(", first at {:#x}", first) : std::string());
-    };
-    std::vector<std::string> refusals;
-    for (size_t i = 0; i < kRefusals; ++i)
-        if (const uint64_t n = refused[i].load(std::memory_order_relaxed)) refusals.push_back(std::format("{} {}", kRefusalNames[i], n));
-    std::vector<std::string> first_refused;
-    for (const auto& c : refused_at)
-        if (const uint64_t v = c.load(std::memory_order_relaxed))
-            first_refused.push_back(std::format("{:#x} ({})", v & ((1ull << 56) - 1),
-                                                kRefusalNames[std::min<size_t>(size_t(v >> 56), kRefusals - 1)]));
     return std::format(
-        "console instruction patches (VICIOUS_PATCH_CLZERO={}, VICIOUS_PATCH_WAITS={}, VICIOUS_PATCH_FIELDS={}) {}: "
-        "exceptions a second by kind: {}; "
-        "handler {:.3f} ms a second (longest one {:.1f} us since the start); memory queries a second {:.1f} (since the start {}); "
-        "places: {}; {}; {}; refused: {}; first refused: {}; replacement room {:#x}, {} of {} bytes used",
-        mode_name(patch_clzero_mode.load(std::memory_order_relaxed)), mode_name(patch_waits_mode.load(std::memory_order_relaxed)),
-        mode_name(patch_fields_mode.load(std::memory_order_relaxed)), label, join(kinds), double(ticks) / tps * 1e3 / seconds,
+        "console instructions emulated {}: exceptions a second by kind: {}; handler {:.3f} ms a second (longest one {:.1f} us "
+        "since the start); memory queries a second {:.1f} (since the start {})",
+        label, join(kinds), double(ticks) / tps * 1e3 / seconds,
         double(ticks_most.load(std::memory_order_relaxed)) / tps * 1e6,
-        double(to.queries > from.queries ? to.queries - from.queries : 0) / seconds, to.queries,
-        site_text(kSitesZero, "zeroing loops"), site_text(kSitesWait, "waits (monitorx/mwaitx)"),
-        site_text(kSitesField, "field moves (extrq/insertq)"), join(refusals),
-        join(first_refused), room_at.load(std::memory_order_relaxed),
-        std::min(room_used.load(std::memory_order_relaxed), kRoomLen), kRoomLen);
+        double(to.queries > from.queries ? to.queries - from.queries : 0) / seconds, to.queries);
 }
 
 // The general register of this number in `ctx`.
@@ -1143,10 +984,9 @@ bool zero(CONTEXT& ctx, uint64_t limit, uint64_t end) {
     return true;
 }
 
-// Does `op`'s work on `ctx`, `next` the address after it, `code` its bytes
-// (the whole loop for Kind::ZeroLoop). False when it cannot be done (memory
-// that may not be written), `ctx` then unchanged.
-bool apply(CONTEXT& ctx, const Op& op, uint64_t next, const uint8_t* code, size_t code_len) {
+// Does `op`'s work on `ctx`, `next` the address after it. False when it cannot
+// be done (memory that may not be written), `ctx` then unchanged.
+bool apply(CONTEXT& ctx, const Op& op, uint64_t next) {
     switch (op.kind) {
         case Kind::Clzero: {
             const uint64_t address = op.addr32 ? ctx.Rax & 0xffffffffull : ctx.Rax;
@@ -1165,13 +1005,6 @@ bool apply(CONTEXT& ctx, const Op& op, uint64_t next, const uint8_t* code, size_
         case Kind::ZeroLoop: {
             const DWORD64* limit = gpr(ctx, op.limit);
             if (!limit) return false;
-            // VICIOUS_PATCH_CLZERO: replaced by plain stores (1), the loop does
-            // not fault again; this pass is still done here.
-            switch (patch_clzero_mode.load(std::memory_order_relaxed)) {
-                case kLive: patch_clzero(ctx.Rip, code, code_len); break;
-                case kReport: site_seen(kSitesZero, ctx.Rip, clzero_refusal(ctx.Rip, code, code_len) < 0); break;
-                default: break;
-            }
             return zero(ctx, *limit, next);
         }
         case Kind::Rdpru: {
@@ -1191,13 +1024,6 @@ bool apply(CONTEXT& ctx, const Op& op, uint64_t next, const uint8_t* code, size_
         }
         case Kind::Monitorx:
         case Kind::Mwaitx:
-            // VICIOUS_PATCH_WAITS: without a prefix (3 bytes) the instruction is
-            // replaced by a wait for nothing, as the emulation is (1).
-            switch (patch_waits_mode.load(std::memory_order_relaxed)) {
-                case kLive: patch_wait(op.kind, ctx.Rip, code, code_len); break;
-                case kReport: site_seen(kSitesWait, ctx.Rip, code_len == 3 && (ctx.Rip & 15) + 3 <= 16); break;
-                default: break;
-            }
             if (op.kind == Kind::Mwaitx) _mm_pause();
             break;
         case Kind::Clwb: {
@@ -1212,7 +1038,6 @@ bool apply(CONTEXT& ctx, const Op& op, uint64_t next, const uint8_t* code, size_
             break;
         }
         case Kind::Extrq: {
-            field_met(op, ctx.Rip, code, code_len);
             M128A* xmm = ctx.FltSave.XmmRegisters;
             uint8_t len = op.field.len, index = op.field.index;
             if (!op.field.immediate) {
@@ -1226,7 +1051,6 @@ bool apply(CONTEXT& ctx, const Op& op, uint64_t next, const uint8_t* code, size_
             break;
         }
         case Kind::Insertq: {
-            field_met(op, ctx.Rip, code, code_len);
             M128A* xmm = ctx.FltSave.XmmRegisters;
             if (op.src < 0 || op.src >= 16) return false;
             const M128A s = xmm[op.src];
@@ -1254,24 +1078,18 @@ int32_t emulate(CONTEXT& ctx) {
     // `room` bytes from Rip stay inside its page, which the processor
     // fetched the instruction from.
     std::memcpy(bytes, reinterpret_cast<const void*>(rip), room);
-    const bool live = patches_live();
-    Decoded decoded = classify(bytes, room, rip, live);
+    Decoded decoded = classify(bytes, room, rip);
     if (decoded.short_ && room < kWindow && next_page_readable(rip)) {
         // The rest of the window lies in the page after Rip's, which
         // Windows said is readable.
         std::memcpy(bytes, reinterpret_cast<const void*>(rip), kWindow);
-        decoded = classify(bytes, kWindow, rip, live);
+        decoded = classify(bytes, kWindow, rip);
     }
     if (decoded.op.kind == Kind::None) return 0;
-    // VICIOUS_PATCH_* set: the handler's time and the exceptions by kind.
-    const bool counting = patches_counting();
-    const uint64_t began = counting ? qpc() : 0;
-    const size_t len = size_t(std::min<uint64_t>(decoded.next - rip, kWindow));
-    if (!apply(ctx, decoded.op, decoded.next, bytes, len)) return 0;
-    if (counting) {
-        const uint64_t now = qpc();
-        count_exception(decoded.op.kind, now > began ? now - began : 0);
-    }
+    const uint64_t began = qpc();
+    if (!apply(ctx, decoded.op, decoded.next)) return 0;
+    const uint64_t now = qpc();
+    count_exception(decoded.op.kind, now > began ? now - began : 0);
     const KindInfo k = kind_info(decoded.op.kind);
     if ((logged.fetch_or(k.bit, std::memory_order_relaxed) & k.bit) == 0)
         debug(std::format("console instruction: emulating {} at={:#x}", k.name, rip));
@@ -1294,54 +1112,53 @@ extern "C" void vicious_loader_on_memory_query(vicious_loader_memory_query_t tel
 namespace {
 void patches_at_exit() {
     try {
-        log(vicious::loader::Level::Info, "console_insn", patches_line("at exit (whole run)", Snap::zero(), Snap::now()));
+        log(vicious::loader::Level::Info, "console_insn", faults_line("at exit (whole run)", Snap::zero(), Snap::now()));
     } catch (...) {
     }
 }
 }  // namespace
 
-// Reads the three switches (`report` or `1`; anything else is off) and, if
-// one is set, starts the line written every 5 s in which such an instruction
-// was met (and the one at exit); with
-// VICIOUS_PATCH_CLZERO=1 or VICIOUS_PATCH_FIELDS=1 takes the room for the
-// replacements' code within a near jump's reach of `image` (the title exe's base). Call once, before
-// title code runs. Unset: nothing changes.
+// Replaces the console's instructions this processor lacks in the code of
+// `image` (the title exe's base) and starts the line written every 5 s in which
+// one was emulated all the same (and the one at exit). Called once, before
+// title code runs.
 extern "C" void vicious_loader_patches_start(uintptr_t image) {
     using vicious::loader::Level;
-    auto read = [](const char* name) {
+    static const Processor has;
+    // Whether to replace what the processor has or lacks (the switch's words at
+    // the head of this file).
+    const auto wanted = [](const char* name, bool lacks) {
         char value[16] = {};
         const DWORD n = GetEnvironmentVariableA(name, value, sizeof value);
-        if (n == 0 || n >= sizeof value) return kOff;
-        const std::string v(value, n);
-        return v == "report" ? kReport : v == "1" ? kLive : kOff;
+        const std::string v(value, n < sizeof value ? n : 0);
+        return v == "always" || (lacks && v != "0");
     };
-    const uint8_t zero_mode = read("VICIOUS_PATCH_CLZERO"), waits = read("VICIOUS_PATCH_WAITS"),
-                  fields = read("VICIOUS_PATCH_FIELDS");
-    char own_text[4] = {};
-    const DWORD own_len = GetEnvironmentVariableA("VICIOUS_OWN_WAITS", own_text, sizeof own_text);
-    const bool own = waits == kLive && !(own_len == 1 && own_text[0] == '0') && waits_of_its_own();
-    if (zero_mode == kOff && waits == kOff && fields == kOff) return;
-    if (zero_mode == kLive || fields == kLive || own) {
-        if (const uint64_t room = room_near(image))
-            room_at.store(room, std::memory_order_relaxed);
-        else
-            log(Level::Warn, "console_insn",
-                "console instruction patches: no room for the replacements' code near the title (refused, counted)");
+    const bool loops = wanted("VICIOUS_PATCH_CLZERO", !has.clzero), waits = wanted("VICIOUS_PATCH_WAITS", !has.waits),
+               fields = wanted("VICIOUS_PATCH_FIELDS", !has.fields), write_backs = !has.clwb;
+    if (loops || waits || fields || write_backs) {
+        const uint64_t began = qpc();
+        const Places places = places_of(image);
+        room_at = room_near(image);
+        const bool own = waits && has.own_waits && !has.waits && wanted("VICIOUS_OWN_WAITS", true);
+        const auto said = [](const char* what, bool on, size_t done, size_t of) {
+            return on ? std::format("{} of {} {}", done, of, what) : std::format("no {}", what);
+        };
+        const std::string zeroing = said("zeroing loops", loops, loops ? replace_loops(places.loops) : 0, places.loops.size());
+        const std::string waiting = said(own ? "timed waits (by the processor's own)" : "timed waits", waits, waits ? replace_waits(places, own) : 0,
+                                         places.arms.size() + places.waits.size());
+        const std::string moves = said("field moves", fields, fields ? replace_fields(places.fields) : 0, places.fields.size());
+        const std::string backs = said("write-backs", write_backs, write_backs ? replace_write_backs(places.write_backs) : 0,
+                                       places.write_backs.size());
+        log(Level::Info, "console_insn",
+            std::format("console instructions replaced before the game's code runs, in {:.0f} ms: {}, {}, {}, {}; what is left is "
+                        "emulated",
+                        double(qpc() - began) * 1e3 / double(qpf()), zeroing, waiting, moves, backs));
     }
-    if ((zero_mode == kLive || waits == kLive || fields == kLive) && !has_cx16())
-        // The replacements need the 16-byte compare-exchange.
-        log(Level::Warn, "console_insn",
-            "console instruction patches: this processor lacks cmpxchg16b; nothing is replaced (refused, counted)");
-    if (own) own_waits(image);
-    patch_clzero_mode.store(zero_mode, std::memory_order_relaxed);
-    patch_waits_mode.store(waits, std::memory_order_relaxed);
-    patch_fields_mode.store(fields, std::memory_order_relaxed);
     ticks_per_second.store(qpf(), std::memory_order_relaxed);
-    uint64_t unset = 0;
-    start_ticks.compare_exchange_strong(unset, qpc(), std::memory_order_relaxed);
+    start_ticks.store(qpc(), std::memory_order_relaxed);
     try {
         std::thread([] {
-            SetThreadDescription(GetCurrentThread(), L"vicious-console-patches");
+            SetThreadDescription(GetCurrentThread(), L"vicious-console-insn");
             Snap since = Snap::now();
             for (;;) {
                 Sleep(5000);
@@ -1349,14 +1166,11 @@ extern "C" void vicious_loader_patches_start(uintptr_t image) {
                 // Nothing met since the last look (a processor that has these
                 // instructions): nothing to say.
                 if (!std::equal(now.kinds, now.kinds + kKinds, since.kinds) || now.queries != since.queries)
-                    log(vicious::loader::Level::Info, "console_insn", patches_line("5 s", since, now));
+                    log(vicious::loader::Level::Info, "console_insn", faults_line("in 5 s", since, now));
                 since = now;
             }
         }).detach();
     } catch (...) {
     }
     std::atexit(patches_at_exit);
-    log(Level::Info, "console_insn",
-        std::format("console instruction patches: on clzero=\"{}\" waits=\"{}\" fields=\"{}\" room={:#x}",
-                    mode_name(zero_mode), mode_name(waits), mode_name(fields), room_at.load(std::memory_order_relaxed)));
 }

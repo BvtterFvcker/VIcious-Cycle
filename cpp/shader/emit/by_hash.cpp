@@ -10,6 +10,7 @@
 #include "shader/emit/sites.h"
 #include "shader/emit/emit.h"
 #include "shader/gfx10/isa.h"
+#include "shader/translator.h"
 
 namespace vicious::shader::emit::by_hash {
 
@@ -31,9 +32,14 @@ std::vector<const Code*> code_rules(std::span<const uint8_t> code) {
     take(code_table());
     take(atlas_layout_table());
     take(water_resolve_table());
-    if (gi_tile_on()) take(gi_tile_table());
+    take(gi_tile_table());
+    take(glass_tile_table());
+    if (long_noise_on()) take(long_noise_table());
+    take(far_lights_table());
+    take(near_depth_table());
     take(tile_lights_table());
     take(gi_ultra_probes_table());
+    take(last_picture_table());
     return out;
 }
 
@@ -73,11 +79,15 @@ Lowering lowering_of(uint64_t h) {
     }
     l.ordered_views = listed(ordered_views_table(), h);
     l.exchanged_adds = listed(exchanged_adds_table(), h);
+    l.cleared_lds = listed(cleared_lds_table(), h);
+    l.lanes_apart = listed(lanes_apart_table(), h);
+    l.own_zeros = amd_forms() && listed(own_zeros_table(), h);
     l.rounded_points = listed(rounded_point_samples_table(), h);
     l.bounded_scalar_reads = listed(bounded_scalar_reads_table(), h);
-    l.helper_cursors = listed(helper_cursors_table(), h);
-    // VICIOUS_GI_TILE: the resolve's 16x16 tile takes 1,025 dwords (gi_tile_table).
-    if (gi_tile_on() && h == 0x7188'3e40'620a'567aull) l.lds_dwords = 1025;
+    l.listed_buffers = listed(listed_buffers_table(), h);
+    l.user_zero = !nv_user_zero() && listed(user_zero_table(), h);
+    // The resolves' larger tile takes 1,025 dwords (gi_tile_table and glass_tile_table).
+    if (h == 0x7188'3e40'620a'567aull || h == 0x3499'2f2b'65a7'89a5ull) l.lds_dwords = 1025;
     // 48 weights for each of the tile classifier's 64 lanes (tile_lights_table).
     if (h == 0x2620'6188'6907'2a85ull) l.lds_dwords = 48 * 64;
     for (const auto& [k, place] : unsigned_views_table()) {
@@ -212,6 +222,8 @@ bool stripped_gone(const dxbc::Container& c) { return stripped_gone_of(hash(c));
 
 bool stripped_gone_of(uint64_t h) { return listed(stripped_gone_table(), h); }
 
+bool reads_late_of(uint64_t h) { return listed(reads_late_table(), h); }
+
 std::optional<uint32_t> opt_passes_of(uint64_t h) {
     for (const auto& [k, passes] : opt_passes_table())
         if (k == h) return passes;
@@ -289,7 +301,6 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
     const Rules r = rules(c);
     if (!(r == Rules{})) {
         f.u64(2);
-        f.bool_(r.swizzle_exec);
         f.list(r.unread, [](Feed& g, const Unread& u) {
             g.usize(u.join);
             g.usize(u.from);
@@ -321,6 +332,8 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
         // Likewise only where set.
         if (l.bounded_scalar_reads) f.u64(10);
         // Likewise.
+        if (l.listed_buffers) f.u64(23);
+        // Likewise.
         if (l.unsigned_view) {
             f.u64(11);
             f.u64(l.unsigned_view->first);
@@ -332,12 +345,18 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
             f.u32(*l.cube_array);
         }
         // Likewise.
-        if (l.helper_cursors) f.u64(13);
-        // Likewise.
         if (l.lds_dwords) {
             f.u64(14);
             f.u32(*l.lds_dwords);
         }
+        // Likewise.
+        if (l.user_zero) f.u64(15);
+        // Likewise.
+        if (l.cleared_lds) f.u64(16);
+        // Likewise.
+        if (l.own_zeros) f.u64(21);
+        // Likewise.
+        if (l.lanes_apart) f.u64(24);
         any = true;
     }
     if (idle_lds_reads_of(h)) {
@@ -348,6 +367,16 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
         f.u64(6);
         any = true;
     }
+    if (reads_late_of(h)) {
+        f.u64(25);
+        any = true;
+    }
+    for (const auto& [named, times] : made_again_table())
+        if (named == h) {
+            f.u64(26);
+            f.u32(times);
+            any = true;
+        }
     // opt_passes_table
     if (const auto passes = opt_passes_of(h)) {
         f.u64(8);
@@ -356,6 +385,9 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
     }
     // (tag 7)
     const bool fed = sites::feed(h, f);
+    // The code that puts queries in place of the walks, for them alone.
+    if (fed)
+        for (const uint8_t b : walks_key()) f.u32(b);
     any = any || fed;
     return any ? f.finish() : NO_RULES;
 }

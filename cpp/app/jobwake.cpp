@@ -56,6 +56,7 @@
 
 #include "app/place.h"
 #include "bridge/loader.h"
+#include "core/pc.h"
 #include "core/spins.h"
 #include "hle/common.h"
 
@@ -440,8 +441,11 @@ uint64_t worker_wait(uintptr_t slot) {
 #ifdef VICIOUS_DIAGNOSTICS
     count(SLEPT);
 #endif
-    return reinterpret_cast<uint64_t (*)(uintptr_t)>(g_base.load(std::memory_order_relaxed) + WAIT_THUNK)(
+    core::rest_ear = reinterpret_cast<const volatile uint32_t*>(slot + 0x10);
+    const uint64_t woke = reinterpret_cast<uint64_t (*)(uintptr_t)>(g_base.load(std::memory_order_relaxed) + WAIT_THUNK)(
         read<uintptr_t>(slot + 0x18));
+    core::rest_ear = nullptr;
+    return woke;
 }
 
 void worker_look(uintptr_t base) {
@@ -458,7 +462,7 @@ void worker_look(uintptr_t base) {
 
 // The main thread's waits.
 void join_wake(uintptr_t base) {
-    const unsigned logical = std::thread::hardware_concurrency();
+    const unsigned logical = core::processors();
     if (logical < ENOUGH_THREADS)
         return info(std::format("join wake: the title's own way on {} logical threads", logical));
     const struct {

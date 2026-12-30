@@ -42,10 +42,15 @@
 #include "bridge/formats.h"
 #include "bridge/gpumips.h"
 #include "core/commit.h"
+#include "core/pc.h"
+#ifdef VICIOUS_DIAGNOSTICS
+#include "core/tally.h"
+#endif
 #include "hle/common.h"
 #include "hle/gpuside.h"
 #include "hle/placement.h"
 #include "hle/readagain.h"
+#include "hle/readtimes.h"
 #include "hle/readwarm.h"
 #include "hle/registry.h"
 #include "hle/threadname.h"
@@ -403,9 +408,16 @@ private:
 
 struct File {
     HANDLE file = INVALID_HANDLE_VALUE;
+    // The path it was opened by, and the handle its reads open theirs from:
+    // `file`, or the newest of `anew` once its drive had gone away
+    // (open_again; both under readers_lock).
+    std::wstring path;
+    mutable std::atomic<HANDLE> live{INVALID_HANDLE_VALUE};
+    mutable std::vector<HANDLE> anew;
     // The same file opened again for overlapped reads (none: its reads
     // block in their workers).
     HANDLE async = nullptr;
+    bool async_direct = false;
     // What the decoded-result store knows it by (none: its size and time
     // could not be read; nothing of it is stored).
     std::optional<store::FileId> id;
@@ -421,6 +433,7 @@ struct File {
     File(const File&) = delete;
     ~File() {
         for (const HANDLE h : readers) CloseHandle(h);
+        for (const HANDLE h : anew) CloseHandle(h);
         if (async) CloseHandle(async);
         if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
     }
@@ -638,6 +651,8 @@ struct Job {
     uint64_t staging;
     Stamp queued;
     Held file;
+    // Its queue's priority class (kCost).
+    size_t klass = 1;
 };
 
 // Staging bytes a request holds while it runs: what it buffers between the
@@ -650,6 +665,8 @@ uint64_t staging_bytes(const Request& r) {
 
 struct Lanes {
     std::unordered_map<uint64_t, Lane> lanes;
+    // (Ground being painted now: from, to. Never two on same ground, so one look tells all.)
+    std::map<uintptr_t, uintptr_t> painted;
     uint64_t next_id = 0;
     // Submission order over all queues.
     uint64_t next_seq = 0;
@@ -717,6 +734,7 @@ struct Lanes {
             Waiting w = std::move(lane.reads.front());
             lane.reads.pop_front();
             lane.running.emplace(w.seq, into);
+            if (into && into->second != 0) painted.emplace(into->first, into->first + into->second);
             lane.passed = 0;
             for (Lane* l : held_back) ++l->passed;
             staged += need;
@@ -724,7 +742,7 @@ struct Lanes {
                 std::max<uint64_t>(std::max(w.request.destination_size, w.request.source_size), 1);
             now = clock[turn.klass];
             clock[turn.klass] += size * kCost[turn.klass];
-            return Job{turn.id, w.seq, w.request, std::move(w.into), need, w.queued, std::move(w.file)};
+            return Job{turn.id, w.seq, w.request, std::move(w.into), need, w.queued, std::move(w.file), turn.klass};
         }
         return std::nullopt;
     }
@@ -732,11 +750,8 @@ struct Lanes {
     // Whether a running read writes some of these bytes.
     bool still_written(const Range& into) const {
         if (!into || into->second == 0) return false;
-        for (const auto& [id, l] : lanes)
-            for (const auto& [seq, other] : l.running)
-                if (other && into->first < other->first + other->second && other->first < into->first + into->second)
-                    return true;
-        return false;
+        const auto after = painted.lower_bound(into->first + into->second);
+        return after != painted.begin() && std::prev(after)->second > into->first;
     }
 
     // The submitted reads no worker has started.
@@ -748,6 +763,8 @@ struct Lanes {
 
     void finish(const Job& job, HRESULT result) {
         staged -= job.staging;
+        // (Wipe brush first. Tribe gone or not, ground is free.)
+        if (const Range into = address_destination(job.request); into && into->second != 0) painted.erase(into->first);
         const auto it = lanes.find(job.lane);
         if (it == lanes.end()) return;
         Lane& lane = it->second;
@@ -791,6 +808,25 @@ struct Lanes {
                                  });
             batch = lane.reads.size();
         };
+#ifdef VICIOUS_DIAGNOSTICS
+        {
+            // (Bones from one carcass, cut side by side: could be one trip.)
+            static core::Tally beside;
+            std::vector<std::tuple<const void*, uint64_t, uint64_t>> pieces;
+            for (const auto& command : commands)
+                if (const auto* read = std::get_if<Read>(&command); read && !(read->request.options & kMemorySource))
+                    pieces.emplace_back(read->request.source, read->request.offset,
+                                        read->request.offset + read->request.source_size);
+            std::sort(pieces.begin(), pieces.end());
+            const auto from = core::Tally::Clock::now();
+            for (size_t i = 0; i < pieces.size(); ++i) {
+                const bool next = i + 1 < pieces.size() && std::get<0>(pieces[i]) == std::get<0>(pieces[i + 1]) &&
+                                  std::get<2>(pieces[i]) == std::get<1>(pieces[i + 1]);
+                beside.done(kTarget, "a file read asked for, of them with the next bytes asked in the same submit", from,
+                            next ? 1 : 0);
+            }
+        }
+#endif
         for (auto& command : commands) {
             const uint64_t seq = next_seq++;
             if (auto* read = std::get_if<Read>(&command)) {
@@ -827,6 +863,8 @@ struct Fetch {
 struct Scheduler {
     std::mutex lock;
     Lanes lanes;
+    // The workers asked for (set before the first one runs).
+    size_t pool = 0;
     // Requests to start, or staging space freed.
     std::condition_variable work;
     // A request finished (for full queues and close).
@@ -857,9 +895,15 @@ Scheduler& scheduler() {
             // One for each processor they may run on: more only stand in each
             // other's way (32 on 16 did no better than 16).
             const unsigned own = vicious_gpu_loader_core_count();
-            const unsigned n = own ? own : std::thread::hardware_concurrency();
+            const unsigned n = own ? own : core::processors();
             workers = n ? n : 4;
         }
+        s->pool = workers;
+        core::on_no_memory(&blocks::let_go);
+        core::on_handing_back(nullptr, [] {
+            std::lock_guard g(s->lock);
+            s->work.notify_all();
+        });
         size_t running = 0;
         for (size_t i = 0; i < workers; ++i) {
             try {
@@ -1140,6 +1184,8 @@ constexpr uint64_t kAlways = 512 * kMib;
 // are let go sooner, host::ram_idle_ms: it stays out of that.)
 constexpr uint64_t kGrows = 4608 * kMib, kTight = 4 * kGib, kPromise = 6 * kGib, kGives = 256 * kMib;
 constexpr uint64_t kLookMs = 50;
+// (Meat put down lies in cave up to 30 moons before chief sees it gone: longer than that between two givings.)
+constexpr uint64_t kSeenMs = 32'000;
 
 struct KeyHash {
     size_t operator()(const store::Key& k) const {
@@ -1165,6 +1211,8 @@ struct Cache {
     uint64_t room = kAlways;
     uint64_t looked = 0;
     bool fixed = false;  // (VICIOUS_READ_CACHE_MB)
+    // (Last giving: when, and how much field was free then.)
+    uint64_t gave = 0, phys_then = 0, page_then = 0;
 };
 
 using Gone = std::vector<std::shared_ptr<const std::vector<uint8_t>>>;
@@ -1174,7 +1222,7 @@ std::atomic<uint64_t> g_hits{0}, g_hit_bytes{0}, g_misses{0}, g_dropped{0};
 std::optional<uint64_t> total_ram_gib() {
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof m;
-    if (!GlobalMemoryStatusEx(&m)) return std::nullopt;
+    if (!core::memory_status(&m)) return std::nullopt;
     return m.ullTotalPhys >> 30;
 }
 
@@ -1203,10 +1251,22 @@ void look_locked(Cache& c) {
     c.looked = now;
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof m;
-    if (!GlobalMemoryStatusEx(&m)) return;
-    if (m.ullAvailPhys < kTight || m.ullAvailPageFile < kPromise)
-        c.room = std::max(kAlways, c.bytes > kGives ? c.bytes - kGives : 0);
-    else if (m.ullAvailPhys < kGrows)
+    if (!core::memory_status(&m)) return;
+    if (m.ullAvailPhys < kTight || m.ullAvailPageFile < kPromise) {
+        // (Give what is missing, once. Then sit on hands: given meat is not seen at once. Field shrinks more: give again.)
+        const bool fell = m.ullAvailPhys + kGives <= c.phys_then || m.ullAvailPageFile + kGives <= c.page_then;
+        if (c.gave != 0 && now - c.gave < kSeenMs && !fell) {
+            c.room = std::max(kAlways, std::min(c.room, c.bytes));
+            return;
+        }
+        const uint64_t phys = m.ullAvailPhys < kTight ? kGrows - m.ullAvailPhys : 0;
+        const uint64_t page = m.ullAvailPageFile < kPromise ? kPromise + kGrows - kTight - m.ullAvailPageFile : 0;
+        const uint64_t give = std::max({kGives, phys, page});
+        c.room = std::max(kAlways, c.bytes > give ? c.bytes - give : 0);
+        c.gave = now;
+        c.phys_then = m.ullAvailPhys;
+        c.page_then = m.ullAvailPageFile;
+    } else if (m.ullAvailPhys < kGrows)
         c.room = std::clamp(c.bytes, kAlways, c.cap);
     else
         c.room = std::clamp(c.bytes + (m.ullAvailPhys - kGrows), kAlways, c.cap);
@@ -1367,11 +1427,39 @@ bool readers_on() {
     return on;
 }
 
-// A handle of `f` for one blocking read, given back when it ends; `f.file`
+// Opens a title's file as its own code would (open_file).
+HANDLE title_open(const wchar_t* path);
+
+// `f` opened again by its path, its handle `was` being of no use any more:
+// true when `f.live` is another one now, of the same file by size and time.
+// (First hunter digs, others drink. Old holes stay till the end: somebody may still have his arm in one.)
+bool open_again(const File& f, HANDLE was) {
+    std::lock_guard g(f.readers_lock);
+    if (f.live.load(std::memory_order_relaxed) != was) return true;
+    const HANDLE h = title_open(f.path.c_str());
+    if (h == INVALID_HANDLE_VALUE) return false;
+    if (f.id) {
+        const auto id = store::file_id(f.id->path, h);
+        if (!id || id->size != f.id->size || id->time != f.id->time) {
+            CloseHandle(h);
+            log(Level::Warn, kTarget, "dstorage: a file opened again is not the one it was path=" + as_quoted(f.id->path));
+            return false;
+        }
+    }
+    for (const HANDLE r : f.readers) CloseHandle(r);
+    f.readers.clear();
+    f.anew.push_back(h);
+    f.live.store(h, std::memory_order_relaxed);
+    f.no_readers.store(false, std::memory_order_relaxed);
+    log(Level::Warn, kTarget, "dstorage: a file was opened again path=" + as_quoted(wide(f.path.c_str())));
+    return true;
+}
+
+// A handle of `f` for one blocking read, given back when it ends; `f.live`
 // itself where none can be opened (said once).
 class Reader {
 public:
-    explicit Reader(const File& f) : f_(f) {
+    explicit Reader(const File& f) : f_(f), base_(f.live.load(std::memory_order_relaxed)) {
         if (!readers_on() || f.no_readers.load(std::memory_order_relaxed)) return;
         {
             std::lock_guard g(f.readers_lock);
@@ -1381,7 +1469,7 @@ public:
                 return;
             }
         }
-        const HANDLE h = ReOpenFile(f.file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0);
+        const HANDLE h = ReOpenFile(base_, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0);
         if (h != INVALID_HANDLE_VALUE) {
             own_ = h;
             return;
@@ -1403,22 +1491,34 @@ public:
     }
     Reader(const Reader&) = delete;
     Reader& operator=(const Reader&) = delete;
-    HANDLE handle() const { return own_ ? own_ : f_.file; }
+    HANDLE handle() const { return own_ ? own_ : base_; }
+    // Another handle, the file opened again; the old one where that fails.
+    void renew() {
+        if (!open_again(f_, base_)) return;
+        if (own_) CloseHandle(own_);
+        base_ = f_.live.load(std::memory_order_relaxed);
+        const HANDLE h = ReOpenFile(base_, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0);
+        own_ = h != INVALID_HANDLE_VALUE ? h : nullptr;
+    }
 
 private:
     const File& f_;
+    HANDLE base_;
     HANDLE own_ = nullptr;
 };
+
+// The game's own files, read by a worker and overlapped.
+ReadTimes g_read_times, g_fetch_times;
 
 HRESULT read_from(const Request& r, uint8_t* out, size_t len) {
     if (r.options & kMemorySource) {
         if (len) std::memcpy(out, r.source, len);
         return kOk;
     }
-    const Reader reader(*file_of(r));
-    const HANDLE file = reader.handle();
+    Reader reader(*file_of(r));
     readwarm::read(file_of(r)->warm, r.offset, len);
-    ReadAgain again;
+    const auto asked = ReadTimes::Clock::now();
+    ReadAgain again(nullptr, true);
     size_t done = 0;
     while (done < len) {
         const uint64_t at = r.offset + done;
@@ -1427,15 +1527,20 @@ HRESULT read_from(const Request& r, uint8_t* out, size_t len) {
         ov.OffsetHigh = DWORD(at >> 32);
         const DWORD ask = again.size(len - done);
         DWORD n = 0;
-        if (!ReadFile(file, out + done, ask, &n, &ov)) {
+        if (!ReadFile(reader.handle(), out + done, ask, &n, &ov)) {
             const DWORD e = GetLastError();
-            if (again.after(e, ask)) continue;
+            if (again.after(e, ask)) {
+                if (again.reopen()) reader.renew();
+                continue;
+            }
             if (e != ERROR_HANDLE_EOF) return from_win32(e);
             n = 0;
         }
         if (n == 0) return kEndOfFile;
         done += n;
     }
+    again.done();
+    g_read_times.done("the game's files", asked, len);
     return kOk;
 }
 
@@ -1473,7 +1578,7 @@ HRESULT read_source(const Request& r, Source& s) {
 bool fresh_source(const Request& r, Source& s) {
     if ((r.options & kMemorySource) != 0) return false;
     constexpr uint64_t SECTOR = 4096;
-    const HANDLE file = ReOpenFile(file_of(r)->file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_NO_BUFFERING);
+    const HANDLE file = ReOpenFile(file_of(r)->live.load(std::memory_order_relaxed), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_NO_BUFFERING);
     if (file == INVALID_HANDLE_VALUE) return false;
     const size_t size = r.source_size;
     const uint64_t from = r.offset & ~(SECTOR - 1);
@@ -1774,6 +1879,16 @@ Outcome execute(const Request& r, const Into& into) {
 constexpr size_t kFetchMost = 1024;
 constexpr uint64_t kFetchBytes = 64u << 20;
 
+// The times of a read that ended.
+void fetched_now(const Fetch& f) {
+    g_fetch_times.done("the game's files, many at once", f.issued, f.size);
+    stats::fetched(f.size,
+                   uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now() - f.issued)
+                                .count()),
+                   f.whole);
+}
+
 // Hands each completed read back to the workers.
 void completions(HANDLE port) {
     SetThreadDescription(GetCurrentThread(), L"dstorage reads");
@@ -1791,11 +1906,7 @@ void completions(HANDLE port) {
         }
         std::unique_ptr<Fetch> f(CONTAINING_RECORD(ov, Fetch, ov));
         f->whole = ok && n == f->size;
-        stats::fetched(f->size,
-                       uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                    std::chrono::steady_clock::now() - f->issued)
-                                    .count()),
-                       f->whole);
+        fetched_now(*f);
         {
             std::lock_guard lock(s.lock);
             s.fetched.push_back(std::move(f));
@@ -1823,7 +1934,9 @@ HANDLE completion_port() {
 
 // `file` opened again for overlapped reads, on the port (none: its reads
 // block in their workers).
-HANDLE open_async(HANDLE file) {
+// (`direct`: answer already here, no runner is sent after it. True only if this very door agreed.)
+HANDLE open_async(HANDLE file, bool& direct) {
+    direct = false;
     const HANDLE port = completion_port();
     if (!port) return nullptr;
     const HANDLE h = ReOpenFile(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_OVERLAPPED);
@@ -1832,25 +1945,30 @@ HANDLE open_async(HANDLE file) {
         CloseHandle(h);
         return nullptr;
     }
+    direct = SetFileCompletionNotificationModes(h, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS) != 0;
     return h;
 }
 
-// Issues the source read of `job`, a request from a file, overlapped: true
-// when issued (the job goes with it), false to run it here.
-bool issue(Scheduler& s, std::optional<Job>& job) {
+// What became of a read a worker wanted to issue.
+enum class Issued : uint8_t { Here, Later, Now };
+
+// Issues the source read of `job`, a request from a file, overlapped.
+// (Later: meat is on the way, job with it. Now: meat lies here, in `done`, job stays. Here: go hunt yourself.)
+Issued issue(Scheduler& s, std::optional<Job>& job, std::unique_ptr<Fetch>& done) {
     const Request& r = job->request;
     const uint64_t options = r.options;
-    if (options & ~kZlib) return false;  // (BCPack, memory sources, page destinations)
-    if (!r.source || !r.destination || r.source_size == 0) return false;
-    if (!(options & kZlib) && r.source_size > r.destination_size) return false;
+    if (options & ~kZlib) return Issued::Here;  // (BCPack, memory sources, page destinations)
+    if (!r.source || !r.destination || r.source_size == 0) return Issued::Here;
+    if (!(options & kZlib) && r.source_size > r.destination_size) return Issued::Here;
     const HANDLE async = file_of(r)->async;
-    if (!async) return false;
+    if (!async) return Issued::Here;
+    const bool direct = file_of(r)->async_direct;
     const uint32_t size = r.source_size;
     {
         std::lock_guard lock(s.lock);
         if (s.fetching >= kFetchMost ||
             (s.fetching > 0 && s.fetching_bytes + size > std::max(kFetchBytes, s.lanes.staging)))
-            return false;
+            return Issued::Here;
         ++s.fetching;
         s.fetching_bytes += size;
         stats::fetching(s.fetching);
@@ -1866,7 +1984,7 @@ bool issue(Scheduler& s, std::optional<Job>& job) {
         std::lock_guard lock(s.lock);
         --s.fetching;
         s.fetching_bytes -= size;
-        return false;
+        return Issued::Here;
     }
     f->ov.Offset = DWORD(r.offset);
     f->ov.OffsetHigh = DWORD(r.offset >> 32);
@@ -1877,15 +1995,20 @@ bool issue(Scheduler& s, std::optional<Job>& job) {
     Fetch* raw = f.release();
     // (from here the completion owns it)
     void* const to = raw->bytes.data() ? static_cast<void*>(raw->bytes.data()) : r_to;
-    if (ReadFile(async, to, size, nullptr, &raw->ov) || GetLastError() == ERROR_IO_PENDING)
-        return true;
-    // Refused at once: no completion comes.
-    job = std::move(raw->job);
-    delete raw;
+    const BOOL at_once = ReadFile(async, to, size, nullptr, &raw->ov);
+    if (at_once ? !direct : GetLastError() == ERROR_IO_PENDING) return Issued::Later;
+    // Refused at once, or here at once: no completion comes.
+    f.reset(raw);
+    job = std::move(f->job);
+    if (at_once) {
+        f->whole = f->ov.InternalHigh == size;
+        fetched_now(*f);
+        done = std::move(f);
+    }
     std::lock_guard lock(s.lock);
     --s.fetching;
     s.fetching_bytes -= size;
-    return false;
+    return at_once ? Issued::Now : Issued::Here;
 }
 
 // `execute`, tried again while Windows has no memory for it: the kept results
@@ -1915,16 +2038,36 @@ Outcome execute_or_wait(const Request& r, const Into& into) {
     }
 }
 
+// (VICIOUS_UNPACK_BEHIND=0: not so.) A read whose bytes are in memory is
+// only processor work from there on. It steps one level back while it is
+// unpacked, so that a frame's own threads come first where a new part of the
+// world brings dozens at once; not one of a queue above normal, and not while
+// four a worker and more stand behind it (they would come later than now).
+bool unpack_behind() {
+    static const bool on = [] {
+        const bool yes = env_trimmed("VICIOUS_UNPACK_BEHIND").value_or("") != "0";
+        if (!yes) log(Level::Info, kTarget, "dstorage: unpacking stands beside the frame's threads (VICIOUS_UNPACK_BEHIND=0)");
+        return yes;
+    }();
+    return on;
+}
+
 // A worker: runs the next read of the most deserving queue.
 void worker(Scheduler& s, size_t i) {
     const std::wstring name = L"dstorage " + std::to_wstring(i);
     SetThreadDescription(GetCurrentThread(), name.c_str());
     const std::string narrow_name = "dstorage " + std::to_string(i);
     vicious::hle::thread_name(narrow_name.data(), narrow_name.size());
+    const bool behind = unpack_behind();
+    bool back = false;  // this thread stands one level back now
+    const auto step = [&](bool to) {
+        if (to != back && SetThreadPriority(GetCurrentThread(), to ? THREAD_PRIORITY_BELOW_NORMAL : THREAD_PRIORITY_NORMAL)) back = to;
+    };
     // To the slow cores, where there are any, at the first job after the
     // start's pipelines are made.
     placement::bulk_thread("dstorage");
     vicious_gpu_loader_cores();
+    uint32_t shouts = 0;  // (last shout this man heard)
     std::unique_lock lock(s.lock);
     for (;;) {
         // A completed read first, then the next request.
@@ -1939,20 +2082,33 @@ void worker(Scheduler& s, size_t i) {
         } else {
             job = s.lanes.start();
             if (!job) {
+                if (core::handing_back(shouts)) {
+                    lock.unlock();
+                    core::hand_back_own(shouts);
+                    lock.lock();
+                    continue;
+                }
                 s.work.wait(lock);
                 continue;
             }
         }
-        const bool more = !s.fetched.empty() || s.lanes.waiting() > 0;
+        const size_t waiting = s.fetched.size() + s.lanes.waiting();
+        const bool more = waiting > 0;
         lock.unlock();
         if (more) s.work.notify_one();
+        core::hand_back_own(shouts);
         placement::bulk_thread("dstorage");
+        bool in_memory = fetch && fetch->whole;
         if (!fetch) {
             stats::started(job->queued);
             const auto ram_key = ramcache::key_of(job->request);
-            if (!(ram_key && ramcache::holds(*ram_key)) && issue(s, job)) {
-                lock.lock();
-                continue;
+            in_memory = ram_key && ramcache::holds(*ram_key);
+            if (!in_memory) {
+                if (issue(s, job, fetch) == Issued::Later) {
+                    lock.lock();
+                    continue;
+                }
+                in_memory = fetch && fetch->whole;
             }
         }
         // (a read that came back short or failed is read again)
@@ -1960,7 +2116,9 @@ void worker(Scheduler& s, size_t i) {
             if (fetch->bytes.data()) t_fetched = &fetch->bytes;
             else t_landed = true;
         }
+        if (behind) step(in_memory && job->klass <= 1 && waiting < 4 * s.pool);
         const Outcome result = execute_or_wait(job->request, job->into);
+        if (behind) step(false);
         t_fetched = nullptr;
         t_landed = false;
         // The source is read and used: its share of the staging buffer goes
@@ -2000,17 +2158,20 @@ void worker(Scheduler& s, size_t i) {
 
 using Factory = const Object*;
 
-// Opens `path` for reading; the file object owns the handle. Through our
-// files' CreateFileW, so paths on our virtual drives work too.
-HRESULT __stdcall open_file(Factory, const wchar_t* path, const Guid* iid, void** out) {
-    if (!path) return kInvalidArg;
+// Through our files' CreateFileW, so paths on our virtual drives work too.
+HANDLE title_open(const wchar_t* path) {
     using CreateFile = HANDLE(WINAPI*)(const wchar_t*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
     static const auto create = [] {
         const auto at = lookup("kernel32.dll", "CreateFileW");
         return at ? reinterpret_cast<CreateFile>(*at) : nullptr;
     }();
-    const HANDLE handle = create ? create(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)
-                                 : INVALID_HANDLE_VALUE;
+    return create ? create(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr) : INVALID_HANDLE_VALUE;
+}
+
+// Opens `path` for reading; the file object owns the handle.
+HRESULT __stdcall open_file(Factory, const wchar_t* path, const Guid* iid, void** out) {
+    if (!path) return kInvalidArg;
+    const HANDLE handle = title_open(path);
     const DWORD error = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;
     const std::string name = wide(path);
     if (handle == INVALID_HANDLE_VALUE) {
@@ -2021,7 +2182,9 @@ HRESULT __stdcall open_file(Factory, const wchar_t* path, const Guid* iid, void*
     log(Level::Debug, kTarget, "dstorage: file opened path=" + as_quoted(name) + " iid=" + iid_text(iid));
     auto* file = new Instance<File>{{kFileMethods, "dstorage file"}};
     file->state.file = handle;
-    file->state.async = open_async(handle);
+    file->state.path = path;
+    file->state.live.store(handle, std::memory_order_relaxed);
+    file->state.async = open_async(handle, file->state.async_direct);
     file->state.id = store::file_id(name, handle);
     file->state.warm = readwarm::file_of(handle);
     if (!out) {
@@ -2097,7 +2260,7 @@ HRESULT __stdcall create_queue(Factory, const QueueDesc* desc, const Guid* iid, 
 uint64_t staging_floor() {
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof m;
-    const uint64_t gib = GlobalMemoryStatusEx(&m) ? m.ullTotalPhys >> 30 : 0;
+    const uint64_t gib = core::memory_status(&m) ? m.ullTotalPhys >> 30 : 0;
     return gib >= 20 ? 96u << 20 : gib >= 14 ? 64u << 20 : 0;
 }
 

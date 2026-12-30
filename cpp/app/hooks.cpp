@@ -44,6 +44,7 @@
 #include "bridge/gpuviews.h"
 #include "bridge/hle.h"
 #include "bridge/loader.h"
+#include "core/steps.h"
 #ifdef VICIOUS_TRACY
 #include "bridge/tracy.h"
 #endif
@@ -296,6 +297,34 @@ void fresh_textures(std::string_view blake3_hex, uintptr_t base) {
     std::memcpy(now + 2, &OURS, 4);
     if (const std::string e = place::patch(base + AT, old, now); !e.empty())
         warn("texture streaming: title+" + hex(AT) + " not patched, 128 new textures a job as the title has it: " + e);
+}
+
+// What a drawable moved since the last frame goes into it as one word at
+// +0x8fbd8 (three signed parts of nine bits, their exponent in the top five).
+// One that was in no place then, new or at another detail level, gets its
+// whole place on the map for a speed, and what is smoothed over frames, the
+// sun's shadows first, starts over with hard dots there. So the word is 0
+// where the old place (rsi, +0x30) is 0, 0, 0, and from the exponent 22 on:
+// 64 m and more in one frame, faster than anything goes. Call before the title
+// runs.
+void first_speeds(std::string_view blake3_hex, uintptr_t base) {
+    if (!hooks_for(blake3_hex)) return;
+    constexpr size_t AT = 0x8fbd8;
+    constexpr uint8_t OLD[] = {0x89, 0x87, 0xF4, 0x00, 0x00, 0x00};  // mov [rdi+0xf4], eax
+    // (what follows loads rax, rcx and the flags anew)
+    constexpr uint8_t STUB[] = {
+        0x8B, 0x4E, 0x30,                    // mov ecx, [rsi+0x30]
+        0x0B, 0x4E, 0x34,                    // or ecx, [rsi+0x34]
+        0x0B, 0x4E, 0x38,                    // or ecx, [rsi+0x38]
+        0x74, 0x07,                          // jz none
+        0x3D, 0x00, 0x00, 0x00, 0xB0,        // cmp eax, 22 << 27
+        0x72, 0x02,                          // jb keep
+        0x31, 0xC0,                          // none: xor eax, eax
+        0x89, 0x87, 0xF4, 0x00, 0x00, 0x00,  // keep: mov [rdi+0xf4], eax
+        0xC3,                                // ret
+    };
+    if (const std::string e = place::stub(base + AT, OLD, STUB); !e.empty())
+        warn("first speeds: title+" + hex(AT) + " not placed, a new thing's first speed is its whole place: " + e);
 }
 
 // Gives the title's write-combined heap and its alias pool room past the
@@ -781,7 +810,8 @@ std::string stream_pager(std::string_view blake3_hex, uintptr_t base, uint64_t b
     const vicious_gpu_pager_title title{base + p.lock,   base + p.lock_fn, base + p.unlock_fn,
                                         base + p.used,   base + p.budget,  base + p.starved,
                                         base + p.peak,   base + p.categories,
-                                        p.pause != 0 ? base + p.pause : 0};
+                                        p.pause != 0 ? base + p.pause : 0,
+                                        p.menu != 0 ? base + p.menu : 0};
     vicious_gpu_pager_install(&title, vicious_hle_dstorage_destination_in_flight, budget);
     // With some replaced and not all, hand-outs and releases would go to two
     // allocators: an error that stops the run before the title starts.
@@ -1337,11 +1367,12 @@ std::atomic<uintptr_t> PICK_MODE{0};
 std::atomic<uintptr_t> UPSCALER_CAPS{0};
 
 // In place of `frame_upscaler_pick_mode() -> u32`: the function itself, then
-// where it picked the title's own upscaler (6) on a device that is not a
-// Series S, FidelityFX (7) under the same condition on the caps as its
-// Series S branch (0x40), read after the call (it fills them on first use),
 // while the settings have DLSS as the title last took them
-// (cpp\gpu\present\dlss.cpp). FidelityFX is then answered by DLSS.
+// (cpp\gpu\present\dlss.cpp), FidelityFX (7) also on a device that is not a
+// Series S, under the same condition on the caps as its Series S branch
+// (0x40), read after the call (it fills them on first use): FidelityFX is
+// answered by DLSS. While they have it off, the title's own upscaler (6) on
+// either.
 uint32_t upscaler_mode_picked() {
     auto original = reinterpret_cast<uint32_t (*)()>(PICK_MODE.load(std::memory_order_acquire));
     const uint32_t picked = original();
@@ -1349,7 +1380,12 @@ uint32_t upscaler_mode_picked() {
     return guard_or<uint32_t>("frame_upscaler_pick_mode", picked, [&] {
         // The title's global, a byte in its mapped image.
         const uint8_t caps = *reinterpret_cast<const volatile uint8_t*>(UPSCALER_CAPS.load(std::memory_order_relaxed));
-        const uint32_t answered = picked == 6 && (caps & 0x40) != 0 && vicious_gpu_dlss_answers() != 0 ? 7 : picked;
+        uint32_t answered = picked;
+        if (vicious_gpu_dlss_answers() == 0) {
+            if (picked == 7) answered = 6;
+        } else if (picked == 6 && (caps & 0x40) != 0) {
+            answered = 7;
+        }
         vicious_gpu_dlss_mode_picked(picked, answered);
         return answered;
     });
@@ -1653,6 +1689,13 @@ uint32_t stream_band(float d2, const float* thresholds, uint32_t n, float scale)
     return band > detail ? band - detail : 0;
 }
 
+// In place of `tex_stream_band_rise(want, now, thing)`: the band a texture may
+// go up to. The title's own answer is the one wanted, except from 28 m/s on:
+// there the finest is never given, and none at all to a thing smaller than 7 m
+// (signs, posters), which then sharpen in front of the player. The reads that
+// saves are not missed on a PC's disk: always the one wanted.
+uint32_t stream_rise(uint32_t want) { return want & 0xFF; }
+
 }  // namespace
 
 // Detours `desc_view_pool_free` in the image at `base`, if it is a build we
@@ -1681,10 +1724,56 @@ void stream_band_choice(std::string_view blake3_hex, uintptr_t base) {
         return;
     }
     const place::Function band[] = {{"tex_stream_band_from_thresholds", &hooks->stream_band.value, &stream_band}};
-    if (const std::string e = place::replace_all(base, band, TARGET, "texture detail"); !e.empty())
+    if (const std::string e = place::replace_all(base, band, TARGET, "texture detail"); !e.empty()) {
         warn("hook: " + e + "; " + without);
-    else
-        vicious_gpu_cardmem_texture_drop_placed();
+        return;
+    }
+    vicious_gpu_cardmem_texture_drop_placed();
+    if (!hooks->stream_rise.some ||
+        !core::step_on("14.224a", "VICIOUS_TEXTURE_AT_SPEED", "textures sharpen as fast as the player drives"))
+        return;
+    const place::Function rise[] = {{"tex_stream_band_rise", &hooks->stream_rise.value, &stream_rise}};
+    if (const std::string e = place::replace_all(base, rise, TARGET, "textures at speed"); !e.empty())
+        warn("hook: " + e + "; textures stay coarse from 28 m/s on");
+}
+
+namespace {
+
+// How far the sun's shadows reach, in the title's own measure (2.5 at High): its third and fourth
+// ranges end at 40 m times (reach / 3 + 2 / 3) and at 159 m times (reach * 2 / 3 + 1 / 3), and all
+// it draws, culls and fades for them follows. 1.28 takes High's 318 m to 392 m; the player's other
+// choices, 1.6 and 2 (VICIOUS_SUN_REACH), to 477 and 583 m, the last range's map spread over more.
+constexpr size_t SUN_REACH_AT = 0x1C;
+float g_sun_reach = 1.28f;
+
+std::atomic<uintptr_t> SUN_SHADOW_QUALITY{0};
+
+void sun_shadow_quality(const uint8_t* settings, uint8_t* out) {
+    reinterpret_cast<void (*)(const uint8_t*, uint8_t*)>(SUN_SHADOW_QUALITY.load(std::memory_order_acquire))(settings, out);
+    float reach;
+    std::memcpy(&reach, out + SUN_REACH_AT, sizeof reach);
+    if (!(reach > 0.0f)) return;
+    reach *= g_sun_reach;
+    std::memcpy(out + SUN_REACH_AT, &reach, sizeof reach);
+}
+
+}  // namespace
+
+// The sun's shadows reach further than the title's setting has them, in the image at `base`, if it is
+// a build we have it for. Call before the title runs.
+void sun_shadow_reach(std::string_view blake3_hex, uintptr_t base) {
+    const char* without = "the sun's shadows end where the title has them end";
+    if (!core::step_on("14.225", "VICIOUS_SUN_REACH", "the sun's shadows reach further out")) return;
+    if (const auto v = hle::env_trimmed("VICIOUS_SUN_REACH")) {
+        if (*v == "1.6") g_sun_reach = 1.6f;
+        if (*v == "2") g_sun_reach = 2.0f;
+    }
+    const vicious_game_hooks_hooks* hooks = hooks_for(blake3_hex);
+    if (!hooks || !hooks->sun_shadow_quality.some) {
+        warn(std::string("hook: none for this build (sun_shadow_quality): ") + without);
+        return;
+    }
+    hooked(base, "sun_shadow_quality", hooks->sun_shadow_quality.value, &sun_shadow_quality, SUN_SHADOW_QUALITY, "sun shadow reach", without);
 }
 
 // ---- settings, rain height range ----
@@ -1839,7 +1928,9 @@ std::atomic<uintptr_t> MIP_ELIGIBLE{0};
 std::atomic<size_t> MIP_SLOTS_AT{0}, MIP_PRESSURE_AT{0};
 // When each slot's levels were last asked up (milliseconds, 0: never).
 std::array<std::atomic<uint32_t>, 0x10000> MIP_RAISED{};
-constexpr uint32_t MIP_HOLD_MS = 1000;
+// Things that ask for a level only now and then (some a little over a second
+// apart) let it go in between: with room it stays longer than that.
+constexpr uint32_t MIP_HOLD_MS = 4000, MIP_HOLD_TIGHT_MS = 1000;
 #ifdef VICIOUS_DIAGNOSTICS
 // How many levels at once a slot was asked up by: one, two, three or more.
 void mip_step_counted(uint32_t levels) {
@@ -1877,6 +1968,8 @@ bool mip_held(uint16_t slot, uint8_t target) {
     }
     const uint32_t raised = MIP_RAISED[slot].load(std::memory_order_relaxed);
     if (raised == 0 || now - raised >= MIP_HOLD_MS) return false;
+    uint32_t drop = 0;
+    if (now - raised >= MIP_HOLD_TIGHT_MS && vicious_gpu_cardmem_band_level(&drop) != 0) return false;
     return get<uint8_t>(MIP_PRESSURE_AT.load(std::memory_order_relaxed)) == 0;
 }
 
@@ -1902,7 +1995,8 @@ uint64_t mip_eligible(uint64_t cls, uint64_t slot, uint64_t job, uint64_t target
 // Detours mip streaming's yes or no in the image at `base`, if it is a build we
 // have it for: around a moving car textures went up a level and down again
 // within a second many hundred times a minute, each time a read, a copy and a
-// change on the screen. Levels stay for a second once asked for.
+// change on the screen. Levels stay for four seconds once asked for, for one
+// while far textures are thinned.
 // Call before the title runs.
 void mip_hold(std::string_view blake3_hex, uintptr_t base) {
     const vicious_game_hooks_hooks* hooks = hooks_for(blake3_hex);

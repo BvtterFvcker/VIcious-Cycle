@@ -26,10 +26,11 @@
 //   answer for the wave; or it joins such values;
 // - a lane that runs the instruction ran the instructions that made its
 //   operands, so in a lane of EXEC the operands are what the scalars made;
-// - at the read, a lane of EXEC ran the instruction that made the value, and
-//   the console wave has a lane in EXEC: either the read has no guard, or it
-//   stands where every lane runs, behind the edge of a wave-wide branch that
-//   is only taken with some lane of that EXEC.
+// - at the read, a lane of EXEC ran the instruction that made the value;
+// - where every lane runs, the console wave has a lane in EXEC: either the read
+//   has no guard, or it stands behind the edge of a wave-wide branch that is
+//   only taken with some lane of that EXEC. (Where only some lanes run, the
+//   halves could not meet for another answer.)
 //
 // A condition that must still hold later is only compared with one made
 // earlier where the lane bits it is built from cannot have been written again

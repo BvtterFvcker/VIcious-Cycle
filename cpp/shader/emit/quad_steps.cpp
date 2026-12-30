@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "shader/emit/module.h"
+#include "shader/emit/shader.h"
 
 namespace vicious::shader::emit {
 
@@ -177,13 +178,15 @@ struct QuadSteps {
         const std::string_view name = called(i);
         if (name.starts_with("rawBufferLoad") || name.starts_with("bufferLoad"))
             return m.fixed_read(i, false) || (!stores && through_heap(i));
-        if (emit::effect(m.funcs_[op.n]) != Effect::Pure) return false;
+        if (m.funcs_[op.n].does != Effect::Pure) return false;
         if (name.starts_with("cbufferLoadLegacy")) return op.args.size() == 3 && op.args[2].kind == V::Const;
         return !name.starts_with("deriv") && !name.starts_with("getDimensions");
     }
-    // Whether read `i` goes through a view of the heap.
+    // Whether read `i` goes through a view of the heap, or is of a table's
+    // buffer at a root SRV (Module::fence_reads has bounded it).
     bool through_heap(uint32_t i) const {
         const auto& args = m.insts_[i].op.args;
+        if (args.size() > 1 && m.root_view(args[1], TABLE_CBV_SPACE).value_or(std::pair{1u, 0u}).first == 0) return true;
         if (args.size() < 2 || args[1].kind != V::Inst || called(args[1].i) != "annotateHandle") return false;
         const auto& of = m.insts_[args[1].i].op.args;
         return of.size() == 3 && of[1].kind == V::Inst && called(of[1].i) == "createHandleFromHeap";
@@ -344,5 +347,21 @@ struct QuadSteps {
 };
 
 bool Module::quad_steps() { return QuadSteps{*this}.run(); }
+
+// DXIL calls both by the name of all operations of one number, as it does a
+// square root, and tells them apart by their code. Our name for them says to
+// the passes that they look at the neighbouring pixels.
+void Module::name_steps() {
+    const Ty f32 = float_();
+    for (const char* ours : {"dx.op.derivCoarseX.f32", "dx.op.derivCoarseY.f32"}) {
+        const auto it = func_ids_.find(ours);
+        if (it == func_ids_.end()) continue;
+        const uint32_t was = it->second;
+        const uint32_t now = dx_func("unary.f32", Attr::ReadNone, f32, {f32});
+        for (Inst& inst : insts_)
+            if (inst.op.kind == Op::Call && inst.op.n == was) inst.op.n = now;
+    }
+    drop_unused_functions();
+}
 
 }  // namespace vicious::shader::emit

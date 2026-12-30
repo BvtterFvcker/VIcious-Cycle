@@ -14,6 +14,7 @@
 #include "bridge/translator.h"
 #include "gpu/descriptor/host.h"
 #include "gpu/descriptor/stage.h"
+#include "gpu/descriptor/whole.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/texevents.h"
 #include "gpu/resource/views.h"
@@ -317,6 +318,7 @@ HostHeap* HostHeap::make(bool samplers, uint32_t title_count) {
     h->slots_end_ = slots_end;
     h->buffers_.room(slots_end);
     h->changed_.room(slots_end);
+    h->new_.room(slots_end);
     static_assert(SINGLES % 64 == 0);
     h->free_bits_.assign(dynamic / 64, UINT64_MAX);
     // (A view heap's first dynamic slot is never handed out: it is the heap
@@ -782,10 +784,13 @@ void HostHeap::note_buffer(uint32_t index, const View* view, By by) {
     }
     if (stride) {
         buffers_.insert(index);
-        if (by != By::Pass) changed_.mark(index);
-    } else if (buffers_.erase(index) && by != By::Pass) {
-        changed_.mark(index);
+        if (by == By::Pass) return;
+    } else if (!buffers_.erase(index) || by == By::Pass) {
+        return;
     }
+    changed_.mark(index);
+    new_.mark(index);
+    change_count_.fetch_add(1, std::memory_order_release);
 }
 
 // Gives back the slots of `runs` (what `take_dynamic` returned).
@@ -969,7 +974,7 @@ void HostHeap::raw_uav_at(uint32_t index, ID3D12Resource* buffer, uint64_t offse
     d.Buffer.CounterOffsetInBytes = 0;
     d.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
     // A slot of our heap and a live buffer covering the range.
-    device->CreateUnorderedAccessView(buffer, nullptr, &d, cpu_at(index));
+    device->CreateUnorderedAccessView(buffer, nullptr, &d, Whole(device, cpu_at(index)));
     constexpr std::string_view BY = "as a root view's raw buffer view";
     vicious_gpu_shows_wrote(cpu_at(index).ptr, buffer, reinterpret_cast<const uint8_t*>(BY.data()), BY.size());
     set_shift(index, 0);
@@ -989,7 +994,7 @@ void HostHeap::null_raw_uav_at(uint32_t index) {
     d.Buffer.NumElements = 1;
     d.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
     // A slot of our heap; a null resource is allowed with a desc.
-    device->CreateUnorderedAccessView(nullptr, nullptr, &d, cpu_at(index));
+    device->CreateUnorderedAccessView(nullptr, nullptr, &d, Whole(device, cpu_at(index)));
     constexpr std::string_view BY = "null";
     vicious_gpu_shows_wrote(cpu_at(index).ptr, nullptr, reinterpret_cast<const uint8_t*>(BY.data()), BY.size());
 }
@@ -1368,7 +1373,12 @@ std::optional<View> HostHeap::make_from(uint32_t index, uint64_t handle, By by, 
         set_null_why(index, last != resource::NULLVIEWS_NOT_FILLED ? last : 0);
     }
 #endif
+    const bool none = !kept && !later;
     keep(index, kept ? std::move(kept->resource) : Com<ID3D12Resource>());
+    // The card had no room for the texture just now: the slot waits for it, as
+    // for one not made yet.
+    if (none && resource::resource_refusals() != 0)
+        if (const std::optional<size_t> refused = view->waiting_texture()) descriptor_wait_for(*refused, handle);
     return view;
 }
 

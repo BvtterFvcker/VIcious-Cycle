@@ -19,7 +19,7 @@ namespace vicious::shader::emit::host {
 
 namespace {
 
-// The system's text for an HRESULT, as windows::core::Error::message gives it.
+// The system's text for an HRESULT, without the line end it closes with.
 std::string err(HRESULT hr) {
     char* text = nullptr;
     const DWORD n = FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
@@ -205,7 +205,7 @@ bool Host::root_signature_for(const std::vector<std::pair<const HostShader*, D3D
         params.push_back(p);
     }
     for (const auto& [s, vis] : stages) {
-        if (s->table_cbvs.empty()) continue;
+        if (s->table_cbvs.empty() && s->table_srvs.empty()) continue;
         D3D12_ROOT_PARAMETER1 p{};
         p.ShaderVisibility = vis;
         for (const auto& c : s->table_cbvs) {
@@ -215,10 +215,17 @@ bool Host::root_signature_for(const std::vector<std::pair<const HostShader*, D3D
             p.Descriptor.Flags = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
             params.push_back(p);
         }
+        for (const auto& c : s->table_srvs) {
+            p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+            p.Descriptor.ShaderRegister = std::get<0>(c);
+            p.Descriptor.RegisterSpace = TABLE_CBV_SPACE;
+            p.Descriptor.Flags = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
+            params.push_back(p);
+        }
         p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         p.Constants.ShaderRegister = TABLE_CBV_ROWS;
         p.Constants.RegisterSpace = TABLE_CBV_SPACE;
-        p.Constants.Num32BitValues = 1;
+        p.Constants.Num32BitValues = 1 + UINT(s->table_srvs.size());
         params.push_back(p);
     }
     std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
@@ -476,7 +483,7 @@ HostShader stub_ps() {
 
 namespace vicious::shader::emit {
 
-uint32_t host_device_vendor(void* device) {
+uint32_t host_device_vendor(void* device, uint32_t* id) {
     if (!device) return 0;
     Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
     if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) return 0;
@@ -485,6 +492,7 @@ uint32_t host_device_vendor(void* device) {
     if (FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter)))) return 0;
     DXGI_ADAPTER_DESC1 desc{};
     if (FAILED(adapter->GetDesc1(&desc))) return 0;
+    if (id) *id = desc.DeviceId;
     return desc.VendorId;
 }
 

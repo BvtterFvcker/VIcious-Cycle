@@ -9,9 +9,9 @@ namespace vicious::shader::emit {
 
 using ir::Operand;
 
-void Lower::lds_meeting() {
+void Lower::lds_meeting(bool views) {
     meets.push_back(cur_ir);
-    const V mode = s.m.i32(MEETING_MODE);
+    const V mode = s.m.i32(views ? ALL_MEETING_MODE : MEETING_MODE);
     const Ty void_ = s.t.void_;
     s.op(cur, "barrier", Attr::NoDuplicate, void_, 80, {mode});
 }

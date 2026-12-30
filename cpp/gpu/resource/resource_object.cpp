@@ -4,6 +4,7 @@
 // resource methods the title calls.
 #include "gpu/resource/resource.h"
 #include "core/calltimes.h"
+#include "core/looks.h"
 #include "gpu/resource/texevents.h"
 
 #include "bridge/gpumips.h"
@@ -12,6 +13,8 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <format>
 #include <map>
 #include <set>
@@ -26,6 +29,66 @@ namespace {
 // table before it is freed.
 std::mutex textures_lock;
 std::set<size_t> textures_alive;
+std::condition_variable textures_left;
+
+// (Find hut under the big lock, write "one inside", let big lock go, then do the long work. Whoever burns the hut
+// waits at its door, others walk by.)
+class Inside {
+public:
+    explicit Inside(size_t self) {
+        std::lock_guard g(textures_lock);
+        if (textures_alive.count(self) == 0) return;
+        object_ = reinterpret_cast<Resource*>(self);
+        object_->host.looks++;
+    }
+    ~Inside() {
+        if (!object_) return;
+        std::lock_guard g(textures_lock);
+        if (--object_->host.looks == 0) textures_left.notify_all();
+    }
+    Inside(const Inside&) = delete;
+    Inside& operator=(const Inside&) = delete;
+    explicit operator bool() const { return object_ != nullptr; }
+
+private:
+    Resource* object_ = nullptr;
+};
+
+// The textures the host had no room for, asked for again after a rest: 250 ms
+// at first, twice as long each time, 4 s at most. What reads one meanwhile
+// reads nothing, and its slots wait as for one not made yet
+// (`resource_host_waits`). Any other refusal is for good.
+constexpr int64_t REFUSED_FOR_GOOD = INT64_MAX;
+constexpr int64_t REFUSAL_REST_MS = 250, REFUSAL_REST_MOST_MS = 4000;
+std::mutex refusals_lock;
+std::map<size_t, int64_t> refusals;  // the object, and when it is asked for again
+std::atomic<size_t> refusals_n{0};
+
+int64_t refusal_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// `self` could not be made, for the reason `why` (called under its lock).
+void refused(const Object* self, Hosted& host, HRESULT why) {
+    if (why != E_OUTOFMEMORY) {
+        host.refused_until.store(REFUSED_FOR_GOOD, std::memory_order_relaxed);
+        return;
+    }
+    host.refused_rest = std::min(host.refused_rest == 0 ? REFUSAL_REST_MS : host.refused_rest * 2, REFUSAL_REST_MOST_MS);
+    const int64_t until = refusal_ms() + host.refused_rest;
+    host.refused_until.store(until, std::memory_order_relaxed);
+    std::lock_guard g(refusals_lock);
+    refusals[reinterpret_cast<size_t>(self)] = until;
+    refusals_n.store(refusals.size(), std::memory_order_relaxed);
+}
+
+// `self` was made after all, or goes.
+void refusal_over(const Object* self) {
+    std::lock_guard g(refusals_lock);
+    refusals.erase(reinterpret_cast<size_t>(self));
+    refusals_n.store(refusals.size(), std::memory_order_relaxed);
+}
 
 // The title textures the host renders to or writes (targets, depth,
 // unordered access), by the address of their memory: what a view the title
@@ -422,9 +485,11 @@ Resource::~Resource() {
     // does so under its lock.
     if (desc.dimension != BUFFER) {
         {
-            std::lock_guard g(textures_lock);
+            std::unique_lock g(textures_lock);
             textures_alive.erase(self);
+            textures_left.wait(g, [&] { return host.looks == 0; });
         }
+        if (host.refused_rest != 0) refusal_over(&object);
         texevents_object_released(&object);
         if (!resource_fills(desc)) {
             std::lock_guard g(targets_lock);
@@ -461,8 +526,16 @@ Resource::~Resource() {
             }
         }
     }
-    std::optional<Made> made = std::move(host.made);
-    host.made.reset();
+    // (First rub name off wall, then take meat. Other way: man reads name, reaches in, no meat, falls in hole.)
+    vicious_gpu_resource_descriptor_forget(self);
+    std::optional<Made> made;
+    {
+        std::lock_guard g(host.lock);
+        host.refused_until.store(REFUSED_FOR_GOOD, std::memory_order_relaxed);
+        host.ready.store(false, std::memory_order_release);
+        made = std::move(host.made);
+        host.made.reset();
+    }
 #ifdef VICIOUS_DIAGNOSTICS
     if (made && made->host->refs.load(std::memory_order_acquire) > 1) {
         // Before lists held their textures, this freed a texture that lists
@@ -508,7 +581,6 @@ Resource::~Resource() {
     if (backing.kind == Backing::Address)
         vicious_gpu_resource_pool_gone(self, reinterpret_cast<size_t>(backing.address));
     texture_forget(self);
-    vicious_gpu_resource_descriptor_forget(self);
     vicious_gpu_copyback_forget(self);
     if (desc.dimension == BUFFER) vicious_gpu_shadow_unregister(self, uint64_t(uintptr_t(data())));
     // The title's last Release of an object at a loaded handle: the object
@@ -671,7 +743,8 @@ bool resource_host_waits(const Object* self) {
     if (!self) return false;
     Resource& r = resource_of(self);
     if (r.host.ready.load(std::memory_order_acquire)) return false;
-    if (r.desc.dimension == BUFFER || r.host.refused.load(std::memory_order_relaxed)) return false;
+    if (r.desc.dimension == BUFFER || r.host.refused_until.load(std::memory_order_relaxed) == REFUSED_FOR_GOOD)
+        return false;
     std::lock_guard g(r.host.lock);
     return !r.host.made.has_value();
 }
@@ -684,7 +757,9 @@ const Made* resource_hosted(const Object* self, bool make) {
     if (r.desc.dimension == BUFFER) return nullptr;
     std::lock_guard g(r.host.lock);
     if (!r.host.made) {
-        if (!make || r.host.refused.load(std::memory_order_relaxed)) return nullptr;
+        if (!make) return nullptr;
+        const int64_t until = r.host.refused_until.load(std::memory_order_relaxed);
+        if (until != 0 && (until == REFUSED_FOR_GOOD || refusal_ms() < until)) return nullptr;
         const void* clear = r.host.clear ? static_cast<const void*>(r.host.clear->data()) : nullptr;
         // In the layout the title created it with, as the host has that
         // layout (`barriers`): the title's barriers of it start there.
@@ -694,10 +769,19 @@ const Made* resource_hosted(const Object* self, bool make) {
         size_t at = r.backing.kind == Backing::Address && !r.host.placed.load(std::memory_order_relaxed)
                         ? reinterpret_cast<size_t>(r.backing.address)
                         : 0;
-        auto texture = resource_host_texture(r.desc, layout, clear, &r.host.casts, at);
+        HRESULT why = S_OK;
+        // Whether it is filled whole ahead of the next submission
+        // (texevents_object_made, below).
+        const bool filled = (r.host.evented.load(std::memory_order_relaxed) || r.host.locked.load(std::memory_order_relaxed)) &&
+                            !resource_host_wrote(self) && texevents_object_whole(self);
+        auto texture = resource_host_texture(r.desc, layout, clear, &r.host.casts, at, &why, filled);
         if (!texture) {
-            r.host.refused.store(true, std::memory_order_relaxed);
+            refused(self, r.host, why);
             return nullptr;
+        }
+        if (until != 0) {
+            r.host.refused_until.store(0, std::memory_order_relaxed);
+            refusal_over(self);
         }
         auto& [made_texture, casts] = *texture;
         // Over the name `resource_host_texture` gave it: the title's object,
@@ -709,7 +793,7 @@ const Made* resource_hosted(const Object* self, bool make) {
                                r.desc.width, r.desc.height, r.desc.format, r.desc.flags,
                                title ? std::format(" \"{}\"", *title) : std::string());
         });
-        TwinRef twin = resource_twin_texture(r.desc, made_texture.get());
+        TwinRef twin = resource_twin_texture(r.desc, made_texture.get(), r.host.layout == 3);
         // One line per depth texture with unordered access: its address is
         // the one target dumps and the captured frame's list of commands
         // name.
@@ -748,19 +832,44 @@ const Made* resource_hosted(const Object* self, bool make) {
 // `stated_late`): if slots wait for its copy, the copy is made now, and its
 // making fills it from the statement. Whether it was. `resource` may be
 // gone by now (whoever found it holds nothing of it): it is looked up under
-// the table's lock, which a texture leaves before it is freed.
+// the table's lock, and one looked at waits with its end (`Inside`).
 bool resource_host_copy_stated(const Object* self) {
-    std::lock_guard g(textures_lock);
-    return textures_alive.count(as_key(self)) != 0 && vicious_gpu_resource_waits(as_key(self)) != 0 &&
+    const Inside inside(as_key(self));
+    return inside && vicious_gpu_resource_waits(as_key(self)) != 0 &&
            resource_host_waits(self) && resource_hosted(self, true) != nullptr;
+}
+
+size_t resource_refusals() { return refusals_n.load(std::memory_order_relaxed); }
+
+// Asks again for the refused textures whose rest is over: ahead of a
+// submission, whose lists find the slots of those made
+// (`descriptor_make_waiting`). One may be gone by now (`Inside`).
+void resource_ask_refused() {
+    if (resource_refusals() == 0) return;
+    std::vector<size_t> due;
+    {
+        const int64_t now = refusal_ms();
+        std::lock_guard g(refusals_lock);
+        for (const auto& [self, until] : refusals)
+            if (until <= now) due.push_back(self);
+    }
+    for (size_t self : due) {
+        const Inside inside(self);
+        if (!inside) continue;
+        if (resource_hosted(reinterpret_cast<const Object*>(self), true)) {
+            static core::Look look;
+            look.seen(RESOURCE_TARGET, "a texture the card had no room for was asked for again and is there");
+        }
+    }
 }
 
 // The host copy of title texture `self` if it is made, without making it
 // (for diagnostics, which must not count as a use).
 ID3D12Resource* const* resource_host_made(const Object* self) {
     if (!self) return nullptr;
-    auto made = resource_hosted(self, false);
-    return made ? made->host->texture.slot() : nullptr;
+    const Made* made = resource_hosted(self, false);
+    HostTexture* const host = made ? made->host.get() : nullptr;
+    return host ? host->texture.slot() : nullptr;
 }
 
 // How many textures placed in title memory have a resource of ours (never
@@ -777,8 +886,9 @@ uint64_t resource_placed_textures() {
 // that).
 ID3D12Resource* const* resource_host_resource(const Object* self) {
     if (!self) return nullptr;
-    auto made = resource_hosted(self, true);
-    return made ? made->host->texture.slot() : nullptr;
+    const Made* made = resource_hosted(self, true);
+    HostTexture* const host = made ? made->host.get() : nullptr;
+    return host ? host->texture.slot() : nullptr;
 }
 
 // A title texture's host copy, shared, for a list to hold.

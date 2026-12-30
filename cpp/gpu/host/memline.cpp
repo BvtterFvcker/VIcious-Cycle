@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "bridge/gpumem.h"
+#include "bridge/gpuresource.h"
 #include "gpu/host/host.h"
 
 namespace vicious::gpu::host::memline {
@@ -138,6 +139,35 @@ std::string text(const Figures& now, const Figures& last) {
                        p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13]);
 }
 
+// The card's memory, in MB: the layer's pools, largest first, and the room
+// that stands free in the layer's heaps, by the kind of heap.
+std::string card_text() {
+    const auto mb = [](uint64_t b) { return b >> 20; };
+    vicious_gpu_account a{};
+    vicious_gpu_hostmem_now(&a);
+    vicious_gpu_figures f{};
+    vicious_gpu_cardmem_figures(&f);
+    size_t pools[13] = {};
+    uint64_t bytes[13] = {}, kinds[6][3] = {};
+    std::string named;
+    const size_t n = vicious_gpu_hostmem_largest(&a, 0, pools, bytes);
+    for (size_t i = 0; i < n; ++i) {
+        size_t len = 0;
+        const char* name = vicious_gpu_hostmem_pool_name(pools[i], &len);
+        named += std::format("{}{} {}", i ? ", " : "", std::string_view(name, len), mb(bytes[i]));
+    }
+    vicious_gpu_heaps_kinds(kinds);
+    const auto heaps = [&](const char* name, size_t k) {
+        return std::format("{} {} of {} in {}", name, mb(kinds[k][2]), mb(kinds[k][1]), kinds[k][0]);
+    };
+    uint64_t twins[2];
+    vicious_gpu_resource_twins(twins);
+    return std::format(
+        "the card, MB: {} in use of {}; {}; free in the layer's heaps {}: textures' {}, {}, {}, {}; {} depth twins {}",
+        mb(f.used), mb(f.budget), named, mb(a.free[0]), mb(a.streamed_free), heaps("buffers'", 0),
+        heaps("ray tracing's", 4), heaps("streamed geometry's", 5), twins[0], mb(twins[1]));
+}
+
 void run() {
     SetThreadDescription(GetCurrentThread(), L"vicious-memory-line");
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -147,6 +177,7 @@ void run() {
         const Figures now = figures();
         logf(Level::Info, LINE_TARGET, "memory, last minute (MB, change since the line before): {}", text(now, last));
         last = now;
+        logf(Level::Info, LINE_TARGET, "{}", card_text());
     }
 }
 

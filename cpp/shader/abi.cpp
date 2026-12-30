@@ -25,7 +25,6 @@
 #include "shader/native/native.h"
 #include "shader/replace/replace.h"
 #include "shader/spill/spill.h"
-#include "shader/translator.h"
 
 namespace sh = vicious::shader;
 using sh::native::HwStage;
@@ -125,6 +124,8 @@ std::vector<uint8_t> encode(const sh::emit::HostShader& s) {
     for (const auto& [slot, entry] : s.slot_views) word(slot), word(entry);
     word(uint32_t(s.table_cbvs.size()));
     for (const auto& [reg, slot, dword, end] : s.table_cbvs) word(reg), word(slot), word(dword), word(end);
+    word(uint32_t(s.table_srvs.size()));
+    for (const auto& [reg, slot, dword] : s.table_srvs) word(reg), word(slot), word(dword);
     return out;
 }
 
@@ -215,6 +216,10 @@ std::string_view text(const char* p, size_t n) { return p ? std::string_view(p, 
 extern "C" {
 
 void vicious_translator_free(ViciousBytes bytes) { delete[] bytes.data; }
+
+int32_t vicious_translator_whole(const uint8_t* container, size_t len, ViciousBytes* out) {
+    return shader_out([&] { return sh::emit::translate(view(container, len)); }, out);
+}
 
 int32_t vicious_translator_quad_mask_ps(const uint8_t* first, size_t len, ViciousBytes* out) {
     return shader_out([&] { return sh::emit::quad_mask_ps(view(first, len)); }, out);
@@ -325,8 +330,11 @@ void vicious_translator_set_view_title_limit(uint32_t null_slot) { sh::emit::set
 uint32_t vicious_translator_view_title_limit(void) { return sh::emit::view_title_limit(); }
 uint32_t vicious_translator_heap_view_slot(void) { return sh::emit::heap_view_slot(); }
 void vicious_translator_set_host_max_wave(uint32_t lanes) { sh::emit::set_host_max_wave(lanes); }
+void vicious_translator_set_host_min_wave(uint32_t lanes) { sh::emit::set_host_min_wave(lanes); }
 void vicious_translator_set_host_device(void* device) {
-    sh::emit::set_host_vendor(sh::emit::host_device_vendor(device));
+    uint32_t card = 0;
+    sh::emit::set_host_vendor(sh::emit::host_device_vendor(device, &card));
+    sh::emit::set_host_card(card);
     sh::emit::set_host_halves(sh::emit::host_device_halves(device));
 }
 uint32_t vicious_translator_host_vendor(void) { return sh::emit::host_vendor(); }

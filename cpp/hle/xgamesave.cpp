@@ -44,6 +44,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/patient.h"
 #include "hle/common.h"
 #include "hle/placement.h"
 #include "hle/registry.h"
@@ -81,6 +82,8 @@ constexpr uint64_t kQuota = uint64_t(256) << 20;
 // What one update may write in all, as documented.
 constexpr size_t kMaxUpdate = size_t(16) << 20;
 constexpr const wchar_t* kManifest = L"manifest";
+// Say how many blobs, before manifest exist. Manifest cut clean at name end still read whole: count tell.
+constexpr const wchar_t* kParts = L"parts";
 // Readable part of a container's folder name, at most.
 constexpr size_t kReadable = 100;
 // The only user (as the user area gives it).
@@ -249,24 +252,22 @@ std::vector<uint8_t> read_file(const fs::path& p) {
 // Other programs read the saves too: a virus scanner or the search indexer
 // opens each file just written, and Windows refuses to move or remove a
 // folder while any file in it is open, whatever its sharing. `step` (true: no
-// error) is tried again until the file is let go, 3 s at most.
+// error) is tried again until the file is let go, 30 s at most (a save has a
+// thread of its own, so only later saves wait for it). Where that was not
+// enough once, the folder is likely closed to us for good: 3 s from then on.
 template <typename F>
 bool patiently(const fs::path& p, F step) {
-    for (uint32_t waited = 0, pause = 5;; waited += pause, pause = std::min<uint32_t>(pause * 2, 100)) {
-        if (step()) {
-            if (waited != 0)
-                log(Level::Info, kTarget,
-                    "saves: waited " + std::to_string(waited) + " ms for another program to let go of " + shown(p));
-            return true;
-        }
+    static std::atomic<uint32_t> most{30000};
+    uint32_t waited = 0;
+    if (!core::patiently(most.load(std::memory_order_relaxed), waited, step)) {
         const DWORD e = GetLastError();
-        const bool held = e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION || e == ERROR_ACCESS_DENIED;
-        if (!held || waited >= 3000) {
-            SetLastError(e);
-            return false;
-        }
-        Sleep(pause);
+        if (waited != 0) most.store(3000, std::memory_order_relaxed);
+        SetLastError(e);
+        return false;
     }
+    if (waited != 0)
+        log(Level::Info, kTarget, "saves: waited " + std::to_string(waited) + " ms for another program to let go of " + shown(p));
+    return true;
 }
 
 // Created (or emptied), written whole and flushed to disk.
@@ -613,6 +614,13 @@ Complete complete_version(const fs::path& dir, uint64_t number) {
     const fs::path expected = container_dir(fs::path(), c.name);
     if (!dir.has_filename() || !same_ignoring_ascii_case(dir.filename().native(), expected.filename().native()))
         return {"manifest names another container"};
+    // (No count, or one not readable: older save, taken as it is.)
+    try {
+        const std::vector<uint8_t> count = read_file(path / kParts);
+        const auto parts = parse_unsigned(std::string_view(reinterpret_cast<const char*>(count.data()), count.size()));
+        if (parts && *parts != c.blobs.size()) return {"manifest names fewer or more blobs than were written"};
+    } catch (const IoError&) {
+    }
     for (size_t b = 0; b < c.blobs.size(); ++b) {
         uint32_t error = 0;
         const auto m = meta(path / std::to_wstring(b), &error);
@@ -790,6 +798,8 @@ void commit(const fs::path& dir, uint64_t number, const std::string& name, const
     }
     std::vector<std::string> names;
     for (const auto& b : blobs) names.push_back(b.first);
+    const std::string parts = std::to_string(names.size());
+    write_file(staged / kParts, reinterpret_cast<const uint8_t*>(parts.data()), parts.size());
     const auto m = manifest(name, display, names);
     write_file(staged / kManifest, m.data(), m.size());
     move_replacing(staged, version_dir(dir, number));
@@ -1138,12 +1148,35 @@ void report(const fs::path& root, Keep keep, void* context, ContainerCallback ca
 
 // Where saves live: beside persistent local storage; none before the title
 // is set.
-std::optional<fs::path> saves_dir() {
+std::optional<fs::path> saves_dir(const wchar_t* name) {
     fs::path p(title().storage);
-    if (p.has_filename()) p.replace_filename(L"saves");
-    else p /= L"saves";
+    if (p.has_filename()) p.replace_filename(name);
+    else p /= name;
     if (!p.has_parent_path() || p.parent_path().empty()) return std::nullopt;
     return p;
+}
+
+// Second cave for play that counts for nothing (VICIOUS_SANDBOX=1): story cave next door only looked into, never touched.
+bool sandbox() { return env_trimmed("VICIOUS_SANDBOX") == "1"; }
+
+// New cave gets hunter's own settings from story cave, once. Carried under other name till whole, then named. True: carried now.
+constexpr std::string_view kOwnSettings = "SettingsProfileSettings";
+bool settings_carried(const fs::path& story, const fs::path& cave) {
+    const fs::path from = container_dir(story, kOwnSettings), to = container_dir(cave, kOwnSettings);
+    const fs::path half = cave.parent_path() / L"settings.part";
+    const Saves saves;
+    std::error_code ec;
+    if (fs::exists(to, ec) || ec || !fs::is_directory(from, ec)) return false;
+    fs::remove_all(half, ec);
+    fs::copy(from, half, fs::copy_options::recursive, ec);
+    // (Nosy bird sits on fresh kill. Wait till it flies, then carry.)
+    if (!ec && !patiently(to, [&] { return MoveFileExW(half.c_str(), to.c_str(), 0) != 0; }))
+        ec = std::error_code(int(GetLastError()), std::system_category());
+    if (!ec) return true;
+    std::error_code left;
+    fs::remove_all(half, left);
+    log(Level::Warn, kTarget, "saves: the settings could not be taken into the sandbox: " + ec.message());
+    return false;
 }
 
 const uint8_t kInit = 0;
@@ -1153,11 +1186,18 @@ const uint8_t kRead = 0;
 const uint8_t kSubmit = 0;
 
 HRESULT WINAPI initialize_async(const Object*, const void*, const char* config, bool, void* block) {
-    const auto saves = saves_dir();
+    const bool apart = sandbox();
+    const auto saves = saves_dir(apart ? L"sandbox" : L"saves");
     if (!saves) return xasync::finished(block, &kInit, kNoAccess);
     HRESULT error = kOk;
     auto provider = open_provider(*saves, text(config), error);
     if (!provider) return xasync::finished(block, &kInit, error);
+    if (apart) {
+        const fs::path story = *saves_dir(L"saves") / provider->root.parent_path().filename() / provider->root.filename();
+        const bool carried = settings_carried(story, provider->root);
+        log(Level::Info, kTarget, std::string("saves (VICIOUS_SANDBOX): a sandbox with saves of its own; the story's are neither read nor written") +
+                                      (carried ? "; your settings were copied into it" : ""));
+    }
     Provider* handle = new Provider(std::move(*provider));
     return xasync::finished(block, &kInit, kOk, &handle, sizeof handle);
 }
@@ -1226,8 +1266,11 @@ HRESULT WINAPI enumerate_blobs(const Object*, const Container* c, const char* pr
     return kOk;
 }
 
+std::atomic<uint64_t> reads{0};
+
 HRESULT WINAPI read_blobs(const Object*, const Container* c, const char* const* blob_names, uint32_t* count, size_t size, uint8_t* out) {
     if (!c) return kInvalidArg;
+    reads.fetch_add(1, std::memory_order_relaxed);
     const uint32_t wanted = count ? *count : 0;
     Read blobs;
     if (const HRESULT hr = read(*c, names(blob_names, wanted), blobs); hr != kOk) return hr;
@@ -1241,6 +1284,7 @@ HRESULT WINAPI read_blobs(const Object*, const Container* c, const char* const* 
 // title's buffer, fixed up when the title takes it.
 HRESULT WINAPI read_async(const Object*, const Container* c, const char* const* blob_names, uint32_t count, void* block) {
     if (!c) return xasync::finished(block, &kRead, kInvalidArg);
+    reads.fetch_add(1, std::memory_order_relaxed);
     Read blobs;
     if (const HRESULT hr = read(*c, names(blob_names, count), blobs); hr != kOk) return xasync::finished(block, &kRead, hr);
     const auto bytes = layout(blobs, 0);
@@ -1373,6 +1417,8 @@ const Object kObject{kMethods, "game save"};
 
 }  // namespace
 
+uint64_t saves_read() { return reads.load(std::memory_order_relaxed); }
+
 bool saves_written(uint32_t ms) {
     if (writer().settled(ms)) return true;
     log(Level::Warn, kTarget, "saves: the game ends with a save not on disk after " + std::to_string(ms) + " ms");
@@ -1436,6 +1482,7 @@ std::string round(const fs::path& dir, const std::vector<Commit>& commits) {
         return "current-error";
     }
 }
+bool settings_carried_of(const fs::path& story, const fs::path& cave) { return settings_carried(story, cave); }
 // `count` updates of one container through the title's calls, each closed as
 // soon as it is handed in: every one writes the blob "a" and one of its own.
 // What is read back at once, how many blobs there are, and how many of the

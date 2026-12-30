@@ -4,6 +4,8 @@
 #include "gpu/mirror/shadow.h"
 
 #include "bridge/simd.h"
+#include "core/pc.h"
+#include "gpu/letgo.h"
 
 #include <algorithm>
 #include <condition_variable>
@@ -537,7 +539,7 @@ Workers& workers() {
     static Workers w;
     static std::once_flag started;
     std::call_once(started, [] {
-        unsigned hw = std::thread::hardware_concurrency();
+        unsigned hw = core::processors();
         size_t n = std::clamp<size_t>(hw ? hw / 4 : 4, 2, 6);
         for (size_t i = 0; i < n; i++) {
             std::thread([i] {
@@ -864,6 +866,7 @@ Shadow* shadow_new(ID3D12Resource* buffer, uint8_t* data, uint64_t gpu, uint64_t
 }
 
 Shadow::~Shadow() {
+    letgo::gone(gpu_base, len, pieces ? "a streamed piece's copy" : "a copy of title memory");
     if (in_carded) carded_remove(this);
     if (in_ahead.load(RELAXED)) bufahead_forget(this);
     if (readback) readbacks_copy_gone(*readback, this);

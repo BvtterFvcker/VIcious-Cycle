@@ -582,9 +582,19 @@ void copy_texture_region(const void* self, const void* dst_at, uint32_t x, uint3
             uint8_t* staging = nullptr;
             if (!vicious_gpu_hostlist_upload(list.host, *bytes, &buffer, &staging)) return;
             upload = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(buffer));
-            // The list owns this mapped D3D12 upload buffer. Wine can report
-            // its address as MEM_FREE, so use the host-upload path.
-            draw::list_defer_fill(list, staging, data, size_t(*bytes), draw::StepFrom::FillFootprint);
+            if (draw::hair_colours(to)) {
+                // Read now: by the submission the title may have written the next frame's rows here, and
+                // hair would take colours by this frame's places from that frame's rows.
+                const uint64_t source = mirror::pieces_readable(reinterpret_cast<uint64_t>(data), mirror::PieceReader::Fill);
+                mirror::safecopy_step_begin();
+                mirror::copy_mapped(staging, reinterpret_cast<const uint8_t*>(source), size_t(*bytes), false, __FILE__,
+                                    __LINE__);
+                mirror::safecopy_step_end();
+            } else {
+                // The list owns this mapped D3D12 upload buffer. Wine can report
+                // its address as MEM_FREE, so use the host-upload path.
+                draw::list_defer_fill(list, staging, data, size_t(*bytes), draw::StepFrom::FillFootprint);
+            }
         }
         from.resource = upload.get();
         from.footprint.offset = offset;
@@ -809,22 +819,9 @@ void copy_memory(const void* self, uint64_t dst, uint64_t src, uint64_t len, uin
     const OwnedHost* h = host_of(self);
     if (!h || dst == 0 || src == 0) return;
     if (copy_owned(h->view(), dst, src, len)) return;
-    struct Copy {
-        uint64_t dst, src;
-        size_t len;
-    };
-    auto* work = new Copy{dst, src, size_t(len)};
-    vicious_gpu_hostlist_defer(
-        h->get(),
-        [](void* ctx) {
-            const Copy& c = *static_cast<Copy*>(ctx);
-            const auto* from = reinterpret_cast<const uint8_t*>(c.src);
-            auto* into = reinterpret_cast<uint8_t*>(c.dst);
-            // Both ranges committed title memory.
-            if (resource::texture_committed(from, c.len) && resource::texture_committed(into, c.len))
-                std::memmove(into, from, c.len);
-        },
-        work, [](void* ctx) { delete static_cast<Copy*>(ctx); });
+    // (Say where from, where to. Then only hunters on that trail are waited for, not whole tribe.)
+    defer_copy(h->view(), reinterpret_cast<uint8_t*>(dst), reinterpret_cast<const uint8_t*>(src), size_t(len),
+               draw::StepFrom::CopyMemory);
 }
 
 // `BeginQuery(heap, type, index)`: an occlusion query runs on the host
@@ -909,7 +906,8 @@ void write64(const void* self, uint64_t address, uint64_t value, uint32_t, uint3
     constexpr size_t WRITE_VALUE64 = 1, WRITE_GPU_CLOCK = 2, WRITE_SYSTEM_CLOCK = 3;
     if (flags == GPU_TIMESTAMP) {
         vicious_gpu_queues_write(WRITE_GPU_CLOCK);
-        defer_write(self, address, commands::written(WrittenKind::GpuTimestamp), 8);
+        const OwnedHost* h = host_of(self);
+        defer_write(self, address, h ? h->view().stamp() : commands::written(WrittenKind::GpuTimestamp), 8);
     } else if (flags == SYSTEM_TIMESTAMP) {
         vicious_gpu_queues_write(WRITE_SYSTEM_CLOCK);
         defer_write(self, address, commands::written(WrittenKind::SystemTimestamp), 8);

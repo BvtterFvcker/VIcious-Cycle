@@ -1,5 +1,5 @@
-// NVIDIA DLSS in place of the title's FidelityFX upscaler (on by default;
-// VICIOUS_UPSCALER=off leaves the title as it is).
+// NVIDIA DLSS in place of the title's own upscaler, when asked for
+// (VICIOUS_UPSCALER=dlss; without it the title keeps its own).
 //
 // The title calls FidelityFX through four imports of
 // amd_fidelityfx_loader_xbox.dll; apps\vicious puts
@@ -70,6 +70,7 @@
 #include "bridge/gpuhost.h"
 #include "bridge/gpulist.h"
 #include "bridge/gpumem.h"
+#include "bridge/gpumips.h"
 #include "bridge/gpupresent.h"
 #include "bridge/gpuresource.h"
 #include "core/text.h"
@@ -93,22 +94,29 @@
 namespace vicious::gpu::present {
 namespace {
 
-// The game camera's field of view as the title gave it and as the field of
-// view setting widened it (degrees, as two floats' bits); equal while it is
-// the title's own.
-std::atomic<uint64_t> FOV_WIDENED{0};
+// The game camera's last fields of view as the title gave them and as the
+// field of view setting widened them (degrees, as two floats' bits), the
+// newest at FOV_NEXT - 1; equal while they are the title's own. (A dispatch is
+// a frame or two behind the camera, whose view changes as it aims.)
+constexpr uint32_t FOVS = 8;
+std::atomic<uint64_t> FOV_WIDENED[FOVS];
+std::atomic<uint32_t> FOV_NEXT{0};
 
 // The dispatch's field of view `given` (radians): the widened one where it is
 // the camera's own the setting widened, for the frame was drawn with that.
 float fov_drawn(float given) {
-    const uint64_t both = FOV_WIDENED.load(std::memory_order_relaxed);
-    const uint32_t lo = uint32_t(both), hi = uint32_t(both >> 32);
-    float own, used;
-    std::memcpy(&own, &lo, 4);
-    std::memcpy(&used, &hi, 4);
-    if (both == 0 || own == used) return given;
     constexpr float RADIANS = 3.14159265f / 180.0f;
-    return std::abs(given - own * RADIANS) <= 1e-3f * std::abs(given) ? used * RADIANS : given;
+    const uint32_t next = FOV_NEXT.load(std::memory_order_acquire);
+    for (uint32_t back = 1; back <= FOVS; back++) {
+        const uint64_t both = FOV_WIDENED[(next - back) % FOVS].load(std::memory_order_relaxed);
+        const uint32_t lo = uint32_t(both), hi = uint32_t(both >> 32);
+        float own, used;
+        std::memcpy(&own, &lo, 4);
+        std::memcpy(&used, &hi, 4);
+        if (both == 0) return given;
+        if (std::abs(given - own * RADIANS) <= 1e-3f * std::abs(given)) return own == used ? given : used * RADIANS;
+    }
+    return given;
 }
 
 using vicious::gpu::Level;
@@ -130,32 +138,45 @@ private:
     std::atomic<const std::string*> at_{nullptr};
 };
 
-// The title's upscaler is answered by DLSS where the host has it (checked
-// when the title loads; without it, the title keeps its own).
-// VICIOUS_UPSCALER=off leaves the title's own, unhooked.
+// Whether DLSS is to answer the title's upscaler, where the host has it
+// (checked when the title loads): VICIOUS_UPSCALER=dlss (any case, spaces
+// around). Without it the title's own stays, unhooked.
 bool wanted() {
     static const bool on = [] {
         std::string v = vicious::gpu::env("VICIOUS_UPSCALER");
-        std::string_view t = v;
-        while (!t.empty() && std::strchr(" \t\r\n\v\f", t.front())) t.remove_prefix(1);
-        while (!t.empty() && std::strchr(" \t\r\n\v\f", t.back())) t.remove_suffix(1);
-        if (t.size() != 3) return true;
-        for (size_t i = 0; i < 3; i++)
-            if ((t[i] | 0x20) != "off"[i]) return true;
-        return false;
+        std::erase_if(v, [](char c) { return std::strchr(" \t\r\n\v\f", c) != nullptr; });
+        for (char& c : v) c = char(c | 0x20);
+        return v == "dlss";
     }();
     return on;
+}
+
+// Ray Reconstruction (VICIOUS_RAY_RECONSTRUCTION=1, or raw: with the title's
+// reflections unsmoothed, app/refllists.cpp): DLSS's other model, which
+// takes the noise out of traced light while it makes the picture large. It is
+// told of the title's surfaces and camera (draw/rayguides.cpp); a picture
+// whose surfaces are not known is made by the ordinary model. THERE: the
+// library has it for this card; GIVEN_UP: it was refused, for the whole run.
+bool rays_asked() {
+    static const bool on = [] {
+        const std::string v = vicious::gpu::env("VICIOUS_RAY_RECONSTRUCTION");
+        return v == "1" || v == "raw";
+    }();
+    return on;
+}
+std::atomic<bool> RAYS_THERE{false}, RAYS_GIVEN_UP{false};
+std::atomic<uint64_t> RAYS_MADE_AT{0};  // steady ns
+bool rays_on() {
+    return rays_asked() && RAYS_THERE.load(std::memory_order_relaxed) && !RAYS_GIVEN_UP.load(std::memory_order_relaxed);
 }
 
 // The upscalers: the title's own (TAA2), DLSS.
 constexpr uint32_t OWN = 0;
 constexpr uint32_t DLSS = 1;
-// Asked for: the default (ask_upscaler).
-constexpr uint32_t DEFAULT = UINT32_MAX;
 
 // What is asked for: the upscaler, and the render size as a part of the
 // output size (an f32's bits); two thirds (DLSS Quality) until a pick asks.
-std::atomic<uint32_t> ASKED_UPSCALER{DEFAULT};
+std::atomic<uint32_t> ASKED_UPSCALER{OWN};
 std::atomic<uint32_t> ASKED_SCALE{0x3F2A'AAAB};
 
 // What the title is answered with: the scale's bits, the upscaler above them
@@ -222,6 +243,7 @@ struct CommonInfo {
 constexpr uint32_t NGX_VERSION_API = 0x15;
 constexpr int32_t NGX_ENGINE_CUSTOM = 0;
 constexpr int32_t NGX_FEATURE_SUPER_SAMPLING = 1;
+constexpr int32_t NGX_FEATURE_RAY_RECONSTRUCTION = 13;
 constexpr int32_t DLSS_IS_HDR = 1 << 0;
 constexpr int32_t DLSS_MV_LOW_RES = 1 << 1;
 constexpr int32_t DLSS_MV_JITTERED = 1 << 2;
@@ -252,12 +274,10 @@ const char* name(uint32_t upscaler) { return upscaler == DLSS ? "DLSS" : "the ti
 // The upscaler of what is asked or taken.
 uint32_t upscaler_of(uint64_t taken) { return uint32_t(taken >> UPSCALER_SHIFT); }
 
-// The upscaler asked for, as it can answer: the default is DLSS where it is
-// ready, else the title's own; DLSS asked and not ready leaves the title's
-// own (status says why).
+// The upscaler asked for, as it can answer: DLSS asked and not ready leaves
+// the title's own (status says why).
 uint32_t asked_upscaler() {
     const uint32_t u = ASKED_UPSCALER.load(std::memory_order_relaxed);
-    if (u == DEFAULT) return ready(DLSS) ? DLSS : OWN;
     return ready(u) ? u : OWN;
 }
 
@@ -323,6 +343,8 @@ uint32_t upscaler() {
 // of the title's grid (GRID) that is not past the output's.
 std::pair<int32_t, int32_t> render_size(int32_t width, int32_t height) {
     const double scale = double(f32_of(uint32_t(taken())));
+    // (At the whole size every line: 1,080 is no multiple of the grid.)
+    if (scale >= 1.0) return {std::max(width, 1), std::max(height, 1)};
     const auto side = [&](int32_t output) {
         const int32_t lines = sat_i32(std::floor(double(output) * scale / double(GRID) + 0.5));
         return std::max(std::min(lines, output / GRID), 1) * GRID;
@@ -453,6 +475,15 @@ uint32_t preset() {
     return PRESET_K;
 }
 
+// Ray Reconstruction's model (VICIOUS_RAY_MODEL: d, e or f), or 0: the library's own.
+uint32_t ray_model() {
+    static const uint32_t model = [] {
+        const std::string v = vicious::gpu::env("VICIOUS_RAY_MODEL");
+        return v.size() == 1 && (v[0] | 0x20) >= 'd' && (v[0] | 0x20) <= 'f' ? uint32_t((v[0] | 0x20) - 'a') + 1 : 0;
+    }();
+    return model;
+}
+
 std::string preset_name(uint32_t preset) {
     if (preset >= 1 && preset <= 15) return std::string(1, char('A' + (preset - 1)));
     return std::to_string(preset);
@@ -557,6 +588,17 @@ bool prepare(std::string& out) {
     const std::optional<int32_t> available = map.get_i32("SuperSampling.Available");
     const std::optional<int32_t> old_driver = map.get_i32("SuperSampling.NeedsUpdatedDriver");
     const std::optional<int32_t> init_result = map.get_i32("SuperSampling.FeatureInitResult");
+    if (rays_asked()) {
+        const std::optional<int32_t> there = map.get_i32("SuperSamplingDenoising.Available");
+        const std::optional<int32_t> driver = map.get_i32("SuperSamplingDenoising.NeedsUpdatedDriver");
+        RAYS_THERE.store(there == std::optional<int32_t>(1), std::memory_order_relaxed);
+        if (there == std::optional<int32_t>(1))
+            vicious::gpu::logf(Level::Info, TARGET, "Ray Reconstruction: to be had");
+        else
+            vicious::gpu::logf(Level::Warn, TARGET, "Ray Reconstruction: not to be had, DLSS goes on without it "
+                               "(available {}, newer driver wanted {}, result {})", debug_option(there),
+                               debug_option(driver), debug_option(map.get_i32("SuperSamplingDenoising.FeatureInitResult")));
+    }
     // A map from `get_capability`, which the caller destroys.
     destroy(caps);
     if (old_driver && *old_driver != 0) {
@@ -628,9 +670,11 @@ struct Feature {
     // Made to find the exposure itself (the context's flag, or a dispatch
     // without an exposure texture).
     bool auto_exposure;
+    // Made in the mode that stretches nothing.
+    bool one_to_one;
 
-    Feature(void* h, Params* p, std::array<uint32_t, 2> r, std::array<uint32_t, 2> o, bool a)
-        : handle(h), params(p), render(r), output(o), auto_exposure(a) {}
+    Feature(void* h, Params* p, std::array<uint32_t, 2> r, std::array<uint32_t, 2> o, bool a, bool one)
+        : handle(h), params(p), render(r), output(o), auto_exposure(a), one_to_one(one) {}
     Feature(const Feature&) = delete;
     Feature& operator=(const Feature&) = delete;
     ~Feature() {
@@ -671,11 +715,24 @@ struct Context {
     // again as long as the title asks the same.
     std::mutex refused_lock;
     std::optional<FeatureAsked> refused;
+    // Ray Reconstruction's beside it, and which of the two (0 DLSS, 1 this)
+    // made the last picture (2: none yet). The one not in use holds a part of
+    // the card's memory and goes after a while, unless it was wanted again
+    // soon after: then both stay. Under `feature_lock`; times in steady ns.
+    std::shared_ptr<Feature> rays;
+    uint32_t last_kind = 2;
+    std::array<uint64_t, 2> used{}, let_go{};
+    bool both_stay = false;
     // DLSS's history: whether a dispatch since the last good evaluation did
     // not reach one, and when that was (steady ns; 0: none yet).
     std::atomic<bool> missed{false};
     std::atomic<uint64_t> last_good{0};
 };
+
+// How long the feature not in use stays: DLSS beside Ray Reconstruction, and the
+// other way round; wanted again within SOON of going, both stay.
+constexpr std::array<uint64_t, 2> IDLE_NS = {3'000'000'000, 60'000'000'000};
+constexpr uint64_t SOON_NS = 15'000'000'000;
 
 // How old the last good evaluation may be before the history starts anew.
 constexpr uint64_t HISTORY_STALE_NS = 1'000'000'000;
@@ -796,10 +853,15 @@ float halton(int32_t index, int32_t base) {
     return result;
 }
 
-// The perf-quality value for a render-to-output ratio. A size on the title's
-// grid (GRID) lies a little to either side of its mode's ratio.
-int32_t perf_quality(float ratio) {
-    if (ratio >= 0.98f) return 5;  // DLAA
+// The perf-quality value for a render size and an output size, by the side
+// that is stretched most. A size on the title's grid (GRID) lies a little to
+// either side of its mode's ratio. The one-to-one mode stretches nothing: only
+// where both sides are equal, else its last lines stay unwritten.
+constexpr int32_t ONE_TO_ONE = 5;  // DLAA
+int32_t perf_quality(const std::array<uint32_t, 2>& render, const std::array<uint32_t, 2>& output) {
+    if (render == output) return ONE_TO_ONE;
+    const float ratio = std::min(float(render[0]) / float(std::max<uint32_t>(output[0], 1)),
+                                 float(render[1]) / float(std::max<uint32_t>(output[1], 1)));
     if (ratio >= 0.65f) return 2;  // MaxQuality (0.667)
     if (ratio >= 0.57f) return 1;  // Balanced (0.58)
     if (ratio >= 0.49f) return 0;  // MaxPerf (0.5)
@@ -846,9 +908,11 @@ void own_let_go(IUnknown* made) {
 }
 
 // Makes a feature on `list` for a render size up to `render` and an output
-// of `output` (null: not made). Under LOCK.
+// of `output`, its mode named from `now`, the size in use (null: not made).
+// Under LOCK.
 std::shared_ptr<Feature> make_feature(const Ngx& n, const Context& ctx, void* list, std::array<uint32_t, 2> render,
-                                      std::array<uint32_t, 2> output, bool auto_exposure) {
+                                      std::array<uint32_t, 2> now, std::array<uint32_t, 2> output,
+                                      bool auto_exposure, bool rays = false) {
     VICIOUS_GPU_ZONE("upscaler: make the feature");
     Params* params = nullptr;
     // The export; it writes the map's pointer.
@@ -858,13 +922,13 @@ std::shared_ptr<Feature> make_feature(const Ngx& n, const Context& ctx, void* li
         return nullptr;
     }
     const Map map{params, n.layout};
-    const int32_t quality = perf_quality(float(render[0]) / float(std::max<uint32_t>(output[0], 1)));
+    const int32_t quality = perf_quality(now, output);
     int32_t flags = 0;
     if (ctx.flags & FFX_HDR) flags |= DLSS_IS_HDR;
     if (!(ctx.flags & FFX_DISPLAY_RESOLUTION_MV)) flags |= DLSS_MV_LOW_RES;
     if (ctx.flags & FFX_MV_JITTERED) flags |= DLSS_MV_JITTERED;
     if (ctx.flags & FFX_DEPTH_INVERTED) flags |= DLSS_DEPTH_INVERTED;
-    if (auto_exposure) flags |= DLSS_AUTO_EXPOSURE;
+    if (auto_exposure && !rays) flags |= DLSS_AUTO_EXPOSURE;
     map.set_u32("CreationNodeMask", 1);
     map.set_u32("VisibilityNodeMask", 1);
     map.set_u32("Width", render[0]);
@@ -875,16 +939,58 @@ std::shared_ptr<Feature> make_feature(const Ngx& n, const Context& ctx, void* li
     map.set_i32("DLSS.Feature.Create.Flags", flags);
     map.set_i32("DLSS.Enable.Output.Subrects", 0);
     map.set_i32("FreeMemOnReleaseFeature", 1);
-    for (const char* hint : {"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
-                             "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
-                             "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality"})
-        map.set_u32(hint, n.preset);
+    // (The standard model once one the driver does not take was refused.)
+    static uint32_t standard = 0;
+    uint32_t preset = standard != 0 ? standard : n.preset;
+    const auto name_model = [&] {
+        for (const char* hint : {"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
+                                 "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
+                                 "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality"})
+            map.set_u32(hint, preset);
+    };
+    // (Refused once: the library's own from there on.)
+    static bool ray_model_refused = false;
+    uint32_t rays_by = rays && !ray_model_refused ? ray_model() : 0;
+    const auto name_ray_model = [&] {
+        for (const char* hint : {"RayReconstruction.Hint.Render.Preset.DLAA", "RayReconstruction.Hint.Render.Preset.Quality",
+                                 "RayReconstruction.Hint.Render.Preset.Balanced", "RayReconstruction.Hint.Render.Preset.Performance",
+                                 "RayReconstruction.Hint.Render.Preset.UltraPerformance", "RayReconstruction.Hint.Render.Preset.UltraQuality"})
+            map.set_u32(hint, rays_by);
+    };
+    if (rays) {
+        if (rays_by != 0) name_ray_model();
+        // One model for all of it, roughness beside the way surfaces face, depth as the card has it.
+        map.set_i32("DLSS.Denoise.Mode", 1);
+        map.set_u32("DLSS.Roughness.Mode", 1);
+        map.set_u32("DLSS.Use.HW.Depth", 1);
+    } else {
+        name_model();
+    }
+    const int32_t kind = rays ? NGX_FEATURE_RAY_RECONSTRUCTION : NGX_FEATURE_SUPER_SAMPLING;
     map.set_pointer("ResourceAllocCallback", reinterpret_cast<void*>(&own_made));
     map.set_pointer("ResourceReleaseCallback", reinterpret_cast<void*>(&own_let_go));
     void* handle = nullptr;
     video_memory("right before the DLSS feature is made");
     // An open host list, a map of the core's and its out pointer.
-    result = n.create(list, NGX_FEATURE_SUPER_SAMPLING, params, &handle);
+    result = n.create(list, kind, params, &handle);
+    if ((!succeeded(result) || !handle) && preset != PRESET_K && !rays) {
+        vicious::gpu::logf(Level::Warn, TARGET, "DLSS: the model {} is refused ({:#x}); the standard one, {}, is taken",
+                           preset_name(preset), result, preset_name(PRESET_K));
+        preset = PRESET_K;
+        name_model();
+        handle = nullptr;
+        result = n.create(list, NGX_FEATURE_SUPER_SAMPLING, params, &handle);
+        if (succeeded(result) && handle) standard = PRESET_K;
+    }
+    if ((!succeeded(result) || !handle) && rays_by != 0) {
+        vicious::gpu::logf(Level::Warn, TARGET, "Ray Reconstruction: the model {} is refused ({:#x}); the library's own is taken",
+                           preset_name(rays_by), result);
+        ray_model_refused = true;
+        rays_by = 0;
+        name_ray_model();
+        handle = nullptr;
+        result = n.create(list, NGX_FEATURE_RAY_RECONSTRUCTION, params, &handle);
+    }
     video_memory("right after the DLSS feature is made");
     vicious::gpu::logf(Level::Info, TARGET, "DLSS: {} pieces of its own memory made so far, {} MB, ranked with our targets",
                        OWN_MADE.load(std::memory_order_relaxed), OWN_BYTES.load(std::memory_order_relaxed) >> 20);
@@ -896,10 +1002,10 @@ std::shared_ptr<Feature> make_feature(const Ngx& n, const Context& ctx, void* li
     }
     CREATED.fetch_add(1, std::memory_order_relaxed);
     vicious::gpu::logf(Level::Info, TARGET,
-                       "DLSS: feature made render={}x{} output={}x{} perf_quality={} preset={} flags={:#x}", render[0],
-                       render[1], output[0], output[1], quality, vicious::gpu::host::debug_str(preset_name(n.preset)),
-                       flags);
-    return std::make_shared<Feature>(handle, params, render, output, auto_exposure);
+                       "{}: feature made render={}x{} output={}x{} perf_quality={} preset={} flags={:#x}",
+                       rays ? "Ray Reconstruction" : "DLSS", render[0], render[1], output[0], output[1], quality,
+                       vicious::gpu::host::debug_str(!rays ? preset_name(preset) : rays_by != 0 ? preset_name(rays_by) : std::string("the library's own")), flags);
+    return std::make_shared<Feature>(handle, params, render, output, auto_exposure, quality == ONE_TO_ONE);
 }
 
 // A list the dispatch records into: the host list (a C++ host list of the
@@ -941,11 +1047,11 @@ void* output(const On& on, const void* resource) {
 }
 
 // The pictures DLSS reads, made ready (dlssinputs.cpp): the colour and the
-// motion vectors clean, the title's masks as one (null without any). A mask
+// motion vectors clean, and the mask (`given` with all but the masks). A mask
 // still in the layout its maker wrote it in is taken to the shaders' and back
 // around our read.
-dlssinputs::Pictures pictures_for(const On& on, const void* const (&masks)[2], const uint32_t (&states)[2], void* colour,
-                                  void* vectors) {
+dlssinputs::Pictures pictures_for(const On& on, const void* const (&masks)[2], const uint32_t (&states)[2],
+                                  dlssinputs::Given given) {
     constexpr uint32_t STATE_COMMON = 1, STATE_UNORDERED = 2, STATE_READ = 4 | 8;
     constexpr uint32_t LAYOUT_UNORDERED_ACCESS = 3, ACCESS_SHADER_RESOURCE = 0x80;
     constexpr uint32_t FIRST[6] = {0, 1, 0, 1, 0, 1};
@@ -956,7 +1062,6 @@ dlssinputs::Pictures pictures_for(const On& on, const void* const (&masks)[2], c
                                "DLSS: the title's masks (said once) reactive={} state={:#x} transparent={} state={:#x}",
                                masks[0] != nullptr, states[0], masks[1] != nullptr, states[1]);
     }
-    void* found[2] = {};
     D3D12_TEXTURE_BARRIER around[2][2]{};
     bool moved[2] = {};
     for (size_t i = 0; i < 2 && dlssinputs::mask_on(); i++) {
@@ -964,13 +1069,13 @@ dlssinputs::Pictures pictures_for(const On& on, const void* const (&masks)[2], c
         const bool readable = (states[i] & (STATE_COMMON | STATE_READ)) != 0;
         if (!readable && states[i] != STATE_UNORDERED) continue;
         const bool copied = vicious_gpu_resource_alias_of(masks[i]) != nullptr;
-        found[i] = input(on, masks[i]);
-        if (!found[i] || readable || copied) continue;
-        vicious_gpu_barriers_around(found[i], FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE, around[i]);
+        given.masks[i] = input(on, masks[i]);
+        if (!given.masks[i] || readable || copied) continue;
+        vicious_gpu_barriers_around(given.masks[i], FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE, around[i]);
         moved[i] = true;
         vicious_gpu_barriers_record_textures(on.parts.list, &around[i][0], 1);
     }
-    const dlssinputs::Pictures made = dlssinputs::ready(on.host, colour, vectors, found[0], found[1]);
+    const dlssinputs::Pictures made = dlssinputs::ready(on.host, given);
     for (size_t i = 0; i < 2; i++)
         if (moved[i]) vicious_gpu_barriers_record_textures(on.parts.list, &around[i][1], 1);
     return made;
@@ -1004,6 +1109,8 @@ struct Dispatch {
     std::array<float, 2> scale;
     std::array<uint32_t, 2> render;
     std::array<uint32_t, 2> upscale;
+    // (Whole hide, edge scraps too.)
+    std::array<uint32_t, 2> title_render{};
     float frame_ms;
     float pre_exposure;
     bool reset;
@@ -1012,6 +1119,64 @@ struct Dispatch {
 };
 
 void drop_feature(void* held) { delete static_cast<std::shared_ptr<Feature>*>(held); }
+
+// The rendered picture stretched over the output, where DLSS refused: a plain
+// picture that moves, not the last one kept. Whether it was recorded.
+bool plain_picture(const On& on, const Dispatch& d, void* color, void* out) {
+    const uint32_t render[2] = {d.render[0], d.render[1]}, size[2] = {d.upscale[0], d.upscale[1]};
+    const bool done = dlssinputs::stretched(on.host, color, render, out, size);
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true, std::memory_order_relaxed))
+        vicious::gpu::logf(Level::Warn, TARGET, "DLSS refused: the picture is {} (said once)",
+                           done ? "stretched plainly for as long as it does" : "left as it was, it could not be stretched");
+    return done;
+}
+
+// Told whether each frame's upscaling was refused: after REFUSED_LONG of them in a row the player reads
+// on the screen what to do, once a run.
+constexpr uint32_t REFUSED_LONG = 60;
+void refused_said(bool refused_now) {
+    static std::atomic<uint32_t> run{0};
+    if (!refused_now) {
+        run.store(0, std::memory_order_relaxed);
+        return;
+    }
+    if (run.fetch_add(1, std::memory_order_relaxed) + 1 != REFUSED_LONG) return;
+    static std::atomic<bool> said{false};
+    if (said.exchange(true, std::memory_order_relaxed)) return;
+    vicious::gpu::logf(Level::Warn, TARGET, "DLSS: refused for {} frames in a row; a note on the screen says so", REFUSED_LONG);
+    vicious_gpu_note_warning("DLSS is refused by the graphics driver",
+                             "The picture is only stretched now. Take back any DLSS override for this game in the NVIDIA "
+                             "app, or pick the game's own upscaler in the launcher.");
+}
+
+// The guides of a picture, let go once the list that reads them has run.
+struct Guides {
+    vicious_gpu_ray_guides told{};
+    Guides() = default;
+    Guides(const Guides&) = delete;
+    Guides& operator=(const Guides&) = delete;
+    ~Guides() {
+        for (void* g : told.guides)
+            if (g) static_cast<IUnknown*>(g)->Release();
+    }
+};
+void drop_guides(void* held) { delete static_cast<Guides*>(held); }
+
+// The guides for this picture where Ray Reconstruction is to make it; null:
+// the ordinary model makes it.
+std::unique_ptr<Guides> guides_for(const Context& ctx, const Dispatch& d) {
+    if (!rays_on() || (ctx.flags & FFX_HDR) == 0 || (ctx.flags & FFX_DISPLAY_RESOLUTION_MV) != 0) return nullptr;
+    auto g = std::make_unique<Guides>();
+    if (vicious_gpu_ray_guides_get(d.title_render.data(), d.jitter.data(), &g->told) != 0 && g->told.age <= 2) return g;
+    static std::atomic<uint32_t> without{0};
+    if (without.fetch_add(1, std::memory_order_relaxed) == 600)
+        vicious::gpu::logf(Level::Warn, TARGET,
+                           "Ray Reconstruction: 600 pictures had no guides of their size, the ordinary model made them (said once) "
+                           "size={}x{}",
+                           d.title_render[0], d.title_render[1]);
+    return nullptr;
+}
 
 // The evaluation recorded into the host list `host` with the title list's
 // draw state `state` locked.
@@ -1045,42 +1210,76 @@ void record(Dispatch& d, const void* host, void* state) {
     // The feature for these sizes, made on this list if it is not yet. NGX's
     // creation records into the list (make_feature), failed or not: the
     // list's state is NGX's from then on.
-    bool made_here = false;
-    std::shared_ptr<Feature> feature, old;
-    {
+    bool made_here = false, kind_new = false;
+    std::unique_ptr<Guides> guides = guides_for(ctx, d);
+    std::shared_ptr<Feature> feature, old, idle;
+    const uint64_t asked_at = steady_ns();
+    const auto take = [&](bool rays) {
         std::lock_guard slot(ctx.feature_lock);
+        std::shared_ptr<Feature>& held_one = rays ? ctx.rays : ctx.feature;
         // With no exposure texture the feature finds the exposure.
-        const bool auto_exposure = (ctx.flags & FFX_AUTO_EXPOSURE) != 0 || !exposure;
-        const Feature* f = ctx.feature.get();
+        const bool auto_exposure = !rays && ((ctx.flags & FFX_AUTO_EXPOSURE) != 0 || !exposure);
+        const Feature* f = held_one.get();
         const bool fits = f && f->output == d.upscale && d.render[0] <= f->render[0] &&
-                          d.render[1] <= f->render[1] && (f->auto_exposure || !auto_exposure);
+                          d.render[1] <= f->render[1] && (f->auto_exposure || !auto_exposure) &&
+                          f->one_to_one == (d.render == d.upscale);
         const FeatureAsked asked{wanted_render, d.upscale, auto_exposure};
         std::lock_guard refused(ctx.refused_lock);
         if (fits) {
-            feature = ctx.feature;
-        } else if (ctx.refused == asked) {
-            old = std::move(ctx.feature);
-            ctx.feature.reset();
+            feature = held_one;
+        } else if (!rays && ctx.refused == asked) {
+            old = std::move(held_one);
+            held_one.reset();
         } else {
             made_here = true;
+            if (ctx.let_go[rays] != 0 && asked_at - ctx.let_go[rays] < SOON_NS) ctx.both_stay = true;
             std::shared_ptr<Feature> made;
             {
                 std::lock_guard held(LOCK);
-                made = make_feature(*d.n, ctx, raw, wanted_render, d.upscale, auto_exposure);
+                made = make_feature(*d.n, ctx, raw, wanted_render, d.render, d.upscale, auto_exposure, rays);
             }
-            if (made) ctx.refused.reset();
-            else ctx.refused = asked;
+            if (rays) {
+                if (!made) {
+                    RAYS_GIVEN_UP.store(true, std::memory_order_relaxed);
+                    vicious::gpu::logf(Level::Warn, TARGET, "Ray Reconstruction: refused, DLSS makes the pictures of this run");
+                }
+            } else if (made) {
+                ctx.refused.reset();
+            } else {
+                ctx.refused = asked;
+            }
             feature = made;
-            old = std::exchange(ctx.feature, made);
+            old = std::exchange(held_one, made);
         }
+        if (!feature) return;
+        ctx.used[rays] = asked_at;
+        kind_new = ctx.last_kind != (rays ? 1u : 0u);
+        ctx.last_kind = rays ? 1 : 0;
+        std::shared_ptr<Feature>& other = rays ? ctx.feature : ctx.rays;
+        if (other && !ctx.both_stay) {
+            // (Made ahead and never used yet: counted from now.)
+            if (ctx.used[!rays] == 0) ctx.used[!rays] = asked_at;
+            if (asked_at - ctx.used[!rays] > IDLE_NS[!rays]) {
+                idle = std::exchange(other, nullptr);
+                ctx.let_go[!rays] = asked_at;
+            }
+        }
+    };
+    if (guides) {
+        take(true);
+        if (!feature) guides.reset();
     }
-    // The context's share of a feature replaced goes outside the lock.
+    if (!guides) take(false);
+    // The context's share of a feature replaced or no longer in use goes outside the lock.
     old.reset();
+    if (idle) vicious::gpu::logf(Level::Info, TARGET, "DLSS: the feature not in use is let go ({})", guides ? "DLSS" : "Ray Reconstruction");
+    idle.reset();
+    refused_said(!feature);
     if (!feature) {
         ctx.missed.store(true, std::memory_order_relaxed);
         // A failed creation may have set heaps, a root signature or a
         // pipeline of NGX's: the title's next draw sets its own.
-        if (made_here) vicious_gpu_draw_after_foreign(state, &on.parts);
+        if (plain_picture(on, d, color, out) || made_here) vicious_gpu_draw_after_foreign(state, &on.parts);
         return;
     }
     own_all(on, "layer: upscaler evaluate (DLSS)");  // VICIOUS_CARD_TIMES=all
@@ -1089,7 +1288,7 @@ void record(Dispatch& d, const void* host, void* state) {
     const uint64_t now = steady_ns();
     const uint64_t last_good = ctx.last_good.load(std::memory_order_relaxed);
     const bool fresh = !d.reset &&
-                       (ctx.missed.load(std::memory_order_relaxed) ||
+                       (kind_new || ctx.missed.load(std::memory_order_relaxed) ||
                         (last_good != 0 && now - last_good > HISTORY_STALE_NS));
     if (fresh) {
         FRESH.fetch_add(1, std::memory_order_relaxed);
@@ -1100,7 +1299,11 @@ void record(Dispatch& d, const void* host, void* state) {
                                "evaluation is over 1 s old (said once; counted) ms_since={}",
                                last_good == 0 ? std::string("none") : float_fixed(double(now - last_good) / 1e6, 1));
     }
-    const dlssinputs::Pictures read = pictures_for(on, d.masks, d.mask_states, color, vectors);
+    const std::array<float, 2> scale = {d.scale[0] == 0.0f ? 1.0f : d.scale[0], d.scale[1] == 0.0f ? 1.0f : d.scale[1]};
+    const dlssinputs::Pictures read =
+        pictures_for(on, d.masks, d.mask_states,
+                     {color, vectors, (ctx.flags & FFX_DEPTH_INVERTED) != 0 ? depth : nullptr, {}, {scale[0], scale[1]},
+                      d.reset || fresh, guides != nullptr});
     color = read.colour;
     vectors = read.vectors;
     // With sharpening on DLSS writes the texture the sharpening reads; neural
@@ -1120,8 +1323,8 @@ void record(Dispatch& d, const void* host, void* state) {
         map.set_resource("DLSS.Input.Bias.Current.Color.Mask", read.mask);
         map.set_f32("Jitter.Offset.X", d.jitter[0]);
         map.set_f32("Jitter.Offset.Y", d.jitter[1]);
-        map.set_f32("MV.Scale.X", d.scale[0] == 0.0f ? 1.0f : d.scale[0]);
-        map.set_f32("MV.Scale.Y", d.scale[1] == 0.0f ? 1.0f : d.scale[1]);
+        map.set_f32("MV.Scale.X", scale[0]);
+        map.set_f32("MV.Scale.Y", scale[1]);
         map.set_i32("Reset", d.reset || fresh ? 1 : 0);
         map.set_f32("Sharpness", 0.0f);
         map.set_u32("DLSS.Render.Subrect.Dimensions.Width", d.render[0]);
@@ -1129,6 +1332,16 @@ void record(Dispatch& d, const void* host, void* state) {
         map.set_f32("DLSS.Pre.Exposure", d.pre_exposure == 0.0f ? 1.0f : d.pre_exposure);
         map.set_f32("DLSS.Exposure.Scale", 1.0f);
         map.set_f32("FrameTimeDeltaInMsec", d.frame_ms);
+        if (guides) {
+            static constexpr const char* NAMES[4] = {"DLSS.Input.DiffuseAlbedo", "DLSS.Input.SpecularAlbedo",
+                                                     "GBuffer.Normals", "DLSSD.SpecularHitDistance"};
+            for (size_t i = 0; i < 4; ++i) map.set_resource(NAMES[i], guides->told.guides[i]);
+            // (The roughness is the normals' fourth channel.)
+            map.set_resource("GBuffer.Roughness", nullptr);
+            map.set_resource("GBuffer.SpecularMvec", nullptr);
+            map.set_pointer("WorldToViewMatrix", guides->told.world_to_view);
+            map.set_pointer("ViewToClipMatrix", guides->told.view_to_picture);
+        }
         // VICIOUS_FRAME_TIMING: the card's timestamps right before and after
         // the call, on the caller's list.
         auto* timed = static_cast<ID3D12GraphicsCommandList*>(raw);
@@ -1139,6 +1352,24 @@ void record(Dispatch& d, const void* host, void* state) {
     }
     // NGX left the list in a state of its own.
     vicious_gpu_draw_after_foreign(state, &on.parts);
+    if (guides) {
+        if (succeeded(result)) {
+            RAYS_MADE_AT.store(now, std::memory_order_relaxed);
+            static std::atomic<bool> said{false};
+            if (!said.exchange(true, std::memory_order_relaxed))
+                vicious::gpu::logf(Level::Info, TARGET, "Ray Reconstruction: makes the pictures now render={}x{} camera of this picture={}",
+                                   d.render[0], d.render[1], guides->told.exact != 0);
+            // (Whether its cameras are those of its pictures: once, over the first thousand.)
+            static std::atomic<uint32_t> made{0}, exact{0};
+            exact.fetch_add(guides->told.exact != 0 ? 1 : 0, std::memory_order_relaxed);
+            if (made.fetch_add(1, std::memory_order_relaxed) + 1 == 1000)
+                vicious::gpu::logf(Level::Info, TARGET, "Ray Reconstruction: 1000 pictures made, {} with the camera of that picture",
+                                   exact.load(std::memory_order_relaxed));
+        } else if (!RAYS_GIVEN_UP.exchange(true, std::memory_order_relaxed)) {
+            vicious::gpu::logf(Level::Warn, TARGET, "Ray Reconstruction: a picture was refused ({:#x}), DLSS makes the rest of this run", result);
+        }
+        vicious_gpu_hostlist_hold_with(host, &drop_guides, guides.release());
+    }
     // The list's run needs the feature: released only after it.
     vicious_gpu_hostlist_hold_with(host, &drop_feature, new std::shared_ptr<Feature>(feature));
     if (succeeded(result)) {
@@ -1183,6 +1414,7 @@ void record(Dispatch& d, const void* host, void* state) {
         vicious_gpu_sharpen_back();
         ctx.missed.store(true, std::memory_order_relaxed);
         once_failed("evaluating", result);
+        if (plain_picture(on, d, found[0], out)) vicious_gpu_draw_after_foreign(state, &on.parts);
     }
 }
 
@@ -1194,11 +1426,16 @@ void record(Dispatch& d, const void* host, void* state) {
 using namespace vicious::gpu::present;
 
 extern "C" int32_t vicious_gpu_dlss_wanted(void) { return wanted() ? 1 : 0; }
+extern "C" int32_t vicious_gpu_dlss_rays_wanted(void) { return rays_on() ? 1 : 0; }
+extern "C" uint64_t vicious_gpu_dlss_rays_age_ms(void) {
+    const uint64_t made = RAYS_MADE_AT.load(std::memory_order_relaxed), now = steady_ns();
+    return made == 0 ? UINT64_MAX : now > made ? (now - made) / 1'000'000 : 0;
+}
 
-// An upscaler asked for: OWN or DLSS; any other number the default. From any
+// An upscaler asked for: DLSS, or with any other number the title's own. From any
 // thread, taken at the title's frame reset (the comment at the top).
 extern "C" void vicious_gpu_dlss_ask_upscaler(uint32_t which) {
-    ASKED_UPSCALER.store(which == OWN || which == DLSS ? which : DEFAULT, std::memory_order_relaxed);
+    ASKED_UPSCALER.store(which == DLSS ? DLSS : OWN, std::memory_order_relaxed);
 }
 
 // DLSS cannot answer in this run: why, for the status.
@@ -1277,8 +1514,10 @@ extern "C" void vicious_gpu_dlss_resetting(void) {
     // no room, what stands unused goes first.
     constexpr uint64_t TARGETS_ROOM = 512ull << 20;
     if (vicious_gpu_figures f{}; was != asked && vicious_gpu_cardmem_figures(&f) != 0 &&
-                                 f.used + TARGETS_ROOM > vicious_gpu_cardmem_target(&f))
+                                 f.used + TARGETS_ROOM > vicious_gpu_cardmem_target(&f)) {
         vicious_gpu_card_warned();
+        vicious_gpu_mips_make_room();
+    }
     if (was != asked)
         vicious::gpu::logf(Level::Info, TARGET,
                            "upscaler: what is asked (the settings, or dynamic resolution's hold) taken at the title's frame "
@@ -1321,7 +1560,27 @@ extern "C" void vicious_gpu_dlss_mode_picked(uint32_t picked, uint32_t answered)
 // queue and waited for (at most 2 s), during the load. At the first dispatch
 // its making took some 250 ms on the title's recording thread in the first
 // frames in the world. A dispatch it does not fit makes its own.
+// (Basket of tribe still out hunting. Never burned: fire at world's end would wake them.)
+struct Hunting {
+    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list;
+    Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+    std::shared_ptr<Feature> made, rays;
+};
 static void make_ahead(Context& ctx) {
+    static std::mutex& hunting_lock = *new std::mutex();
+    static std::vector<Hunting>& hunting = *new std::vector<Hunting>();
+    // (Back home: basket opened outside cave, hands of basket want cave's door too.)
+    std::vector<Hunting> home;
+    {
+        std::lock_guard hold(hunting_lock);
+        for (size_t i = hunting.size(); i-- > 0;)
+            if (vicious::gpu::card_passed(hunting[i].fence.Get(), 1)) {
+                home.push_back(std::move(hunting[i]));
+                hunting.erase(hunting.begin() + ptrdiff_t(i));
+            }
+    }
+    home.clear();
     const Ngx* n = ngx();
     if (!n || ctx.max_render[0] == 0 || ctx.max_render[1] == 0 || ctx.max_upscale[0] == 0 || ctx.max_upscale[1] == 0)
         return;
@@ -1341,19 +1600,23 @@ static void make_ahead(Context& ctx) {
         return;
     }
     const uint64_t started = steady_ns();
-    std::shared_ptr<Feature> made;
+    std::shared_ptr<Feature> made, rays;
     {
         std::lock_guard held(LOCK);
         // An open list of ours.
-        made = make_feature(*n, ctx, list.Get(), ctx.max_render, ctx.max_upscale, (ctx.flags & FFX_AUTO_EXPOSURE) != 0);
+        made = make_feature(*n, ctx, list.Get(), ctx.max_render, ctx.max_render, ctx.max_upscale,
+                            (ctx.flags & FFX_AUTO_EXPOSURE) != 0);
+        if (made && rays_on())
+            rays = make_feature(*n, ctx, list.Get(), ctx.max_render, ctx.max_render, ctx.max_upscale, false, true);
     }
     hr = list->Close();
+    // (No spear made: nobody walks.)
+    if (!made) return;
     if (SUCCEEDED(hr)) hr = HRESULT(vicious_gpu_hostdev_run_own(list.Get(), fence.Get(), 1));
-    if (FAILED(hr) || !made) {
-        if (FAILED(hr))
-            vicious::gpu::logf(Level::Warn, TARGET,
-                               "DLSS: the feature made ahead did not run; made at the first dispatch error={:#x}",
-                               uint32_t(hr));
+    if (FAILED(hr)) {
+        vicious::gpu::logf(Level::Warn, TARGET,
+                           "DLSS: the feature made ahead did not run; made at the first dispatch error={:#x}",
+                           uint32_t(hr));
         return;
     }
     // Bounded: a removed device never signals.
@@ -1362,11 +1625,14 @@ static void make_ahead(Context& ctx) {
     if (!vicious::gpu::card_passed(fence.Get(), 1)) {
         vicious::gpu::logf(Level::Warn, TARGET,
                            "DLSS: the feature made ahead had not run after 2 s; made at the first dispatch");
+        std::lock_guard hold(hunting_lock);
+        hunting.push_back(Hunting{std::move(allocator), std::move(list), std::move(fence), std::move(made), std::move(rays)});
         return;
     }
     {
         std::lock_guard slot(ctx.feature_lock);
         ctx.feature = std::move(made);
+        if (rays) ctx.rays = std::move(rays);
     }
     vicious::gpu::logf(Level::Info, TARGET,
                        "DLSS: feature made ahead, at the title's context, in {} ms",
@@ -1424,9 +1690,10 @@ extern "C" uint32_t vicious_gpu_dlss_query(void**, uint8_t* desc_in) {
         const auto display = rd<uint32_t>(desc, 0x14);
         auto* out = rd<int32_t*>(desc, 0x18);
         if (render == 0 || !out) return FFX_PARAMETER;
-        // As FSR: 8 times the ratio of pixel areas; never 0, which the title
-        // divides by.
-        const int32_t count = std::max(sat_i32(8.0f * std::pow(float(display) / float(render), 2.0f)), 1);
+        // 8 times the ratio of pixel areas, whole steps only, and 16 at the
+        // least: at the full size 8 leave each pixel's edge unseen.
+        const int32_t count =
+            std::max(sat_i32(std::ceil(8.0f * std::pow(float(display) / float(render), 2.0f) - 0.01f)), rays_on() ? 32 : 16);
         // The title's out pointer.
         *out = count;
         return FFX_OK;
@@ -1570,6 +1837,7 @@ extern "C" uint32_t vicious_gpu_dlss_dispatch(void** context, const uint8_t* des
     // The feature and its subrect see only the lines the title draws: the
     // render size without the grid's padding past the output's aspect.
     d.render = dlss::crop_grid_padding(title_render, d.upscale);
+    d.title_render = {title_render[0], title_render[1]};
     if (d.render != title_render) {
         static std::atomic<bool> said{false};
         if (!said.exchange(true, std::memory_order_relaxed))
@@ -1644,5 +1912,9 @@ extern "C" void vicious_gpu_dlss_fov_widened(float given, float used) {
     uint32_t lo, hi;
     std::memcpy(&lo, &given, 4);
     std::memcpy(&hi, &used, 4);
-    FOV_WIDENED.store(uint64_t(hi) << 32 | lo, std::memory_order_relaxed);
+    const uint64_t both = uint64_t(hi) << 32 | lo;
+    const uint32_t next = FOV_NEXT.load(std::memory_order_relaxed);
+    if (FOV_WIDENED[(next - 1) % FOVS].load(std::memory_order_relaxed) == both) return;
+    FOV_WIDENED[next % FOVS].store(both, std::memory_order_relaxed);
+    FOV_NEXT.store(next + 1, std::memory_order_release);
 }

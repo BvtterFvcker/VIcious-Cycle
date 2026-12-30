@@ -26,6 +26,11 @@ namespace {
 using native::HwStage;
 using Formed = std::pair<HostShader, std::optional<uint32_t>>;
 
+// Those its tables' views read from root descriptors take.
+uint32_t direct_dwords(const Lowered& l) {
+    return DIRECT_CBV * uint32_t(l.table_cbvs.size()) + DIRECT_SRV * uint32_t(l.table_srvs.size());
+}
+
 // The dwords of a root signature with the program's own parameters: the host's
 // (pipeline/host.cpp) gives a table one, a root descriptor two.
 uint32_t root_dwords(const Lowered& l) {
@@ -33,7 +38,8 @@ uint32_t root_dwords(const Lowered& l) {
     for (const auto& u : l.user_data) user = std::max(user, u.index + 1);
     uint32_t n = (user + 3) / 4 * 4;
     n += 2 * uint32_t(l.root_cbvs.size() + l.root_srvs.size() + l.root_uavs.size());
-    if (!l.table_cbvs.empty()) n += 2 * uint32_t(l.table_cbvs.size()) + 1;
+    n -= uint32_t(std::count(l.root_srvs.begin(), l.root_srvs.end(), SLOT_TABLES));  // (a table)
+    if (const uint32_t direct = direct_dwords(l)) n += direct + 1;
     return n;
 }
 
@@ -193,9 +199,10 @@ Formed emit_program(const dxbc::Container& c, const native::NativeProgram& nativ
     const Parts parts{native, p, st, io, res, std::move(inputs), std::move(outputs), std::move(prims), mesh_stride};
     auto lowered = [&] { return with_idle_lds_reads(by_hash::idle_lds_reads(c), [&] { return lower(parts); }); };
     Lowered l = lowered();
-    if (!l.table_cbvs.empty() && root_dwords(l) > 64) {
-        // No room in a root signature: every table's constants through the lists.
-        NoDirectConstants off;
+    if (const uint32_t dwords = root_dwords(l), had = direct_dwords(l); had > 0 && dwords > ROOT_DWORDS) {
+        // No room for them all in a root signature: as many as fit, the rest through the lists.
+        const uint32_t over = dwords - ROOT_DWORDS;
+        const DirectRoom fewer(had > over ? had - over : 0);
         l = lowered();
     }
     const std::optional<uint32_t> wave_size = l.wave_size;
@@ -219,6 +226,7 @@ Formed emit_program(const dxbc::Container& c, const native::NativeProgram& nativ
     shader.constant_reads = std::move(l.constant_reads);
     shader.slot_views = std::move(l.slot_views);
     shader.table_cbvs = std::move(l.table_cbvs);
+    shader.table_srvs = std::move(l.table_srvs);
     return {std::move(shader), wave_size};
 }
 
@@ -437,6 +445,11 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
     // form that has the two host waves exchange them.
     if (rule == by_hash::Rule::LocalWaves && cs64 && !wave_local(p, st)) {
         const Tried local = attempt([&] { return with_local_waves([&] { return emit_program(c, native, p, st, io, res); }); });
+        if (local.done()) return took(Taken::OwnHalves, *local.ok);
+    }
+    if (rule == by_hash::Rule::OwnHalves && cs64) {
+        const Tried local =
+            attempt([&] { return with_local_waves_any([&] { return emit_program(c, native, p, st, io, res); }); });
         if (local.done()) return took(Taken::OwnHalves, *local.ok);
     }
     Tried original = attempt([&] { return emit_program(c, native, p, st, io, res); });
@@ -663,8 +676,24 @@ HostShader translate_built(const dxbc::Container& c, const native::NativeProgram
         // that goes on.
         return front::without_live_quads([&] { return translate_structured(c, native, p); });
     }
+    if (!kills_leave().empty() && kills_leave(by_hash::hash(c)) && !structure::live_quad_sources(p).empty()) {
+        try {
+            return front::without_live_quads([&] { return translate_structured(c, native, p); });
+        } catch (const ir::Error&) {
+            // (as every other program then)
+        }
+    }
     try {
-        return translate_structured(c, native, p);
+        take_went_on();
+        HostShader made = translate_structured(c, native, p);
+        if (!take_went_on() || kills() != Kills::Leave) return made;
+        // This kind of card stop on lanes that all go on: they leave at once. No such form, then the
+        // one there is: a draw is better than none.
+        try {
+            return front::without_live_quads([&] { return translate_structured(c, native, p); });
+        } catch (const ir::Error&) {
+            return made;
+        }
     } catch (const ir::Error& e) {
         if (structure::live_quad_sources(p).empty()) throw;
         fell_back = e;
@@ -790,10 +819,15 @@ HostShader quad_mask_ps(std::span<const uint8_t> first) {
     s.inputs = {position};
     const size_t b = s.entry;
     const V h = s.user_data_handle();
-    s.user_data = 1;
-    const V row = s.m.i32(0);
-    const V r = s.op(b, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, {h, row});
-    const V mask = s.m.extract(b, r, 0);
+    s.user_data = 2;
+    // (NVIDIA: the mask's row is read past USER_ZERO as well, nv_user_zero)
+    const auto read = [&](V row, uint32_t dword) {
+        const V r = s.op(b, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, {h, row});
+        return s.m.extract(b, r, dword);
+    };
+    V row = s.m.i32(0);
+    if (nv_user_zero()) row = s.m.bin(b, Bin::Add, row, read(row, 1));
+    const V mask = read(row, 0);
     s.kill_by_quad_mask(b, 0, mask);
     s.m.terminate(b, Term::ret());
     HostShader out;
@@ -805,7 +839,10 @@ HostShader quad_mask_ps(std::span<const uint8_t> first) {
     u.root = resource::RootType::Other;
     u.other = USER_QUAD_MASK;
     u.dword = 0;
-    out.user_data = {u};
+    UserData zero = u;
+    zero.index = 1;
+    zero.other = USER_ZERO;
+    out.user_data = {u, zero};
     return out;
 }
 

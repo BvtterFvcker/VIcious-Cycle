@@ -417,7 +417,6 @@ void dispatched(const void* host, const vicious_gpu_host_list* parts, const void
     inputs.depth_inverted = d.depth_inverted != 0;
     inputs.vectors_jittered = d.vectors_jittered != 0;
     inputs.camera = read_camera();
-    const auto pack = [](const std::array<uint32_t, 2>& s) { return uint64_t(s[0]) << 32 | uint64_t(s[1]); };
     const auto key = reinterpret_cast<uintptr_t>(title_list);
     std::lock_guard pending(PENDING_LOCK);
     // One recording's last dispatch counts; of lists the title keeps without
@@ -786,12 +785,15 @@ void streamline_off() {
     log(Level::Info, TARGET, "DLSS frame generation: off; the title's frames are presented as they are");
 }
 
-// The HUD-less picture for Streamline where the title's picture is stretched
-// to the window: a render target of the window's size and format, in
-// PICTURE_REST between uses, made again when either changes.
-ComPtr<ID3D12Resource> sl_stretched(Side& side, const std::array<uint32_t, 2>& window, DXGI_FORMAT format) {
+// A picture drawn for Streamline: the HUD-less one where the title's picture is
+// stretched to the window, and the interface alone. A render target of the
+// window's size and format, in PICTURE_REST between uses, made again when
+// either changes.
+enum class Drawn : size_t { Stretched, Interface };
+ComPtr<ID3D12Resource> sl_drawn(Side& side, Drawn what, const std::array<uint32_t, 2>& window, DXGI_FORMAT format) {
     static std::mutex lock;
-    static std::optional<std::tuple<ComPtr<ID3D12Resource>, std::array<uint32_t, 2>, int32_t>> made;
+    static std::optional<std::tuple<ComPtr<ID3D12Resource>, std::array<uint32_t, 2>, int32_t>> each[2];
+    auto& made = each[size_t(what)];
     std::lock_guard held(lock);
     if (made && std::get<1>(*made) == window && std::get<2>(*made) == int32_t(format)) return std::get<0>(*made);
     D3D12_RESOURCE_DESC desc{};
@@ -857,8 +859,11 @@ void record_textures(ID3D12GraphicsCommandList* list, const std::vector<D3D12_TE
 // with the layer's settings menu over it (its text would smear in the
 // generated ones) have DLSS-G off for their present.
 void streamline_frame(const void* host, const void* shown, ID3D12Resource* shown_texture,
-                      const std::array<uint32_t, 2>& size, const std::array<uint32_t, 2>& window, DXGI_FORMAT format,
-                      bool plain, uint32_t count) {
+                      const std::array<uint32_t, 2>& size, const std::array<uint32_t, 2>& buffers,
+                      const std::array<uint32_t, 4>& place, DXGI_FORMAT format, bool plain, uint32_t count,
+                      void (*interface_alone)(void*, void*, void*), void* ctx) {
+    // The picture's size in the window's buffers: what Streamline's pictures have.
+    const std::array<uint32_t, 2> window{place[2], place[3]};
     VICIOUS_GPU_ZONE("frame generation: Streamline's inputs");
     if (count != SL_EACH.load(RELAXED)) {
         if (count == 0) {
@@ -986,8 +991,16 @@ void streamline_frame(const void* host, const void* shown, ID3D12Resource* shown
     // before its interface planes and our panel go over it (a copy where it
     // has the window's size, drawn stretched where not). With it DLSS-G
     // leaves the interface and the panel out of what it moves.
-    const ComPtr<ID3D12Resource> hudless = size == window ? p.kept_for(size, format) : sl_stretched(p, window, format);
+    const ComPtr<ID3D12Resource> hudless = size == window ? p.kept_for(size, format) : sl_drawn(p, Drawn::Stretched, window, format);
     const bool stretch = size != window;
+    // The interface alone, colour and alpha (VICIOUS_SLFG_INTERFACE=0: not given),
+    // so that a generated frame has it as it is in place of bent with what moves
+    // behind it. Only in formats with an alpha of 8 bits.
+    const bool alpha = format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM;
+    const ComPtr<ID3D12Resource> interface_layer =
+        interface_alone && hudless && alpha && slfg_flag("VICIOUS_SLFG_INTERFACE", 1) != 0
+            ? sl_drawn(p, Drawn::Interface, window, format)
+            : nullptr;
     bool tagged = false;
     const bool ran = p.run([&](ID3D12GraphicsCommandList* list) {
         // An open list of ours; the title's picture read where its layout
@@ -1022,10 +1035,21 @@ void streamline_frame(const void* host, const void* shown, ID3D12Resource* shown
             tag(inputs->copies->depth.Get(), INPUT_REST, inputs->render[0], inputs->render[1]);
         const vicious_gpu_streamline_tag_t vectors =
             tag(inputs->copies->vectors.Get(), INPUT_REST, inputs->vectors_size[0], inputs->vectors_size[1]);
-        std::optional<vicious_gpu_streamline_tag_t> picture;
+        std::optional<vicious_gpu_streamline_tag_t> picture, over;
         if (hudless) picture = tag(hudless.Get(), PICTURE_REST, window[0], window[1]);
+        if (ID3D12Resource* layer = interface_layer.Get()) {
+            const D3D12_RESOURCE_BARRIER to_target = transition(layer, PICTURE_REST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            list->ResourceBarrier(1, &to_target);
+            constexpr float NONE[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            list->ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE{vicious_gpu_planes_target(host, layer)}, NONE, 0, nullptr);
+            interface_alone(ctx, list, layer);
+            const D3D12_RESOURCE_BARRIER to_rest = transition(layer, D3D12_RESOURCE_STATE_RENDER_TARGET, PICTURE_REST);
+            list->ResourceBarrier(1, &to_rest);
+            over = tag(layer, PICTURE_REST, window[0], window[1]);
+        }
         // Live textures of ours and an open list of ours, for the call.
-        tagged = vicious_gpu_streamline_tag(frame, list, &depth, &vectors, picture ? &*picture : nullptr) != 0;
+        tagged = vicious_gpu_streamline_tag(frame, list, &depth, &vectors, picture ? &*picture : nullptr,
+                                            over ? &*over : nullptr, window == buffers ? nullptr : place.data()) != 0;
     });
     p.retire(std::make_shared<std::pair<ComPtr<ID3D12Resource>, std::shared_ptr<InputCopies>>>(hudless,
                                                                                                inputs->copies));
@@ -1049,8 +1073,9 @@ void streamline_frame(const void* host, const void* shown, ID3D12Resource* shown
         // The generated count of the frame-rate line: those Streamline showed,
         // none when it showed one frame or fewer, whatever was asked.
         GENERATED.fetch_add(presented > 1 ? presented - 1 : 0, RELAXED);
-        // What the menu offers and a count asked for is held to.
-        DLSS_MOST.store(most, RELAXED);
+        // What the menu offers and a count asked for is held to: the most the
+        // runtime has said (it can say 1 or 0 for a moment when it resumes).
+        for (uint32_t had = DLSS_MOST.load(RELAXED); most > had && !DLSS_MOST.compare_exchange_weak(had, most, RELAXED);) {}
         static std::atomic<uint32_t> last_status{0};
         if (last_status.exchange(status, RELAXED) != status)
             logf(Level::Warn, TARGET,
@@ -1178,10 +1203,11 @@ void vicious_gpu_dlssfg_submitted(const void* const* lists, size_t n) {
 void vicious_gpu_dlssfg_thrown_away(const void* title_list) { thrown_away(title_list); }
 
 void vicious_gpu_dlssfg_present(const void* host, const void* shown, void* texture, const uint32_t* size,
-                                const uint32_t* window, int32_t format, int32_t plain) {
+                                const uint32_t* window, const uint32_t* place, int32_t format, int32_t plain,
+                                void (*interface_alone)(void* ctx, void* list, void* target), void* ctx) {
     if (!host || !shown || !texture) return;
     streamline_frame(host, shown, static_cast<ID3D12Resource*>(texture), {size[0], size[1]}, {window[0], window[1]},
-                     DXGI_FORMAT(format), plain != 0, wanted());
+                     {place[0], place[1], place[2], place[3]}, DXGI_FORMAT(format), plain != 0, wanted(), interface_alone, ctx);
 }
 
 int32_t vicious_gpu_dlssfg_before_resize(void) {

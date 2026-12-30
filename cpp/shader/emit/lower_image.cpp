@@ -763,17 +763,21 @@ std::array<V, 3> Lower::cube_direction(V sc, V tc, V face, V* slice) {
 // targets and those image stores write are checked as bits (so no host
 // optimiser folds the test away) and NaN becomes 0.
 
-V Lower::nan_scrub_colour(V f) {
+// The console's targets hold a colour past their format's largest number at
+// that number; a target here may store it as an infinity, which the next
+// filter turns into a NaN. So a `picture`'s channels are held at 65,024, the
+// largest number of the 11-bit float (half floats go to 65,504); of a target
+// of one or two channels, which may keep distances, an infinity alone.
+V Lower::nan_scrub_colour(V f, bool picture) {
     const size_t c = cur;
     const V bits = as_int(f);
     const V mag = s.m.bin(c, Bin::And, bits, s.m.i32(0x7FFFFFFFu));
-    const V inf = s.m.i32(0x7F800000u);
-    const V nan = s.m.cmp(c, pred::IUGT, mag, inf);
-    const V infinite = s.m.cmp(c, pred::EQ, mag, inf);
-    // An infinity: the largest half float (65504) of its sign.
+    const V nan = s.m.cmp(c, pred::IUGT, mag, s.m.i32(0x7F800000u));
+    const uint32_t largest = picture ? 0x477E0000u : 0x477FE000u;
+    const V past = s.m.cmp(c, pred::IUGT, mag, s.m.i32(picture ? largest : 0x7F7FFFFFu));
     const V sign = s.m.bin(c, Bin::And, bits, s.m.i32(0x80000000u));
-    const V held = as_float(s.m.bin(c, Bin::Or, sign, s.m.i32(0x477FE000u)));
-    const V bounded = s.m.select(c, infinite, held, f);
+    const V held = as_float(s.m.bin(c, Bin::Or, sign, s.m.i32(largest)));
+    const V bounded = s.m.select(c, past, held, f);
     return s.m.select(c, nan, s.m.f32(0), bounded);
 }
 

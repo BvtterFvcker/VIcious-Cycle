@@ -51,7 +51,9 @@ bool compute_queue() {
     static const bool on = [] {
         std::string text = trimmed(env("VICIOUS_COMPUTE_QUEUE"));
         bool v;
-        if (text.empty() || text == "direct") {
+        if (text.empty()) {
+            v = false;
+        } else if (text == "direct") {
             v = false;
         } else if (text == "compute") {
             v = !one();
@@ -62,7 +64,7 @@ bool compute_queue() {
         }
         if (v)
             log(Level::Info, TARGET,
-                "host queues: the title's compute queues run on a compute queue (VICIOUS_COMPUTE_QUEUE=compute); "
+                "host queues: the title's compute queues run on a compute queue (VICIOUS_COMPUTE_QUEUE); "
                 "their lists are compute lists");
         return v;
     }();

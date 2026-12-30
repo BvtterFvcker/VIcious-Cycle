@@ -367,6 +367,7 @@ void Scratch::clear() {
     words.clear();
     starts.clear();
     selected.clear();
+    viewed.clear();
 }
 
 void CastUse::clear() {
@@ -562,7 +563,11 @@ void viewports(const HostList& list, const D3D12_VIEWPORT* v, size_t n) { list.l
 
 void scissors(const HostList& list, const D3D12_RECT* rects, size_t n) { list.list->RSSetScissorRects(UINT(n), rects); }
 
-void blend_factor(const HostList& list, const float* factor) { list.list->OMSetBlendFactor(factor); }
+void blend_factor(const HostList& list, const float* factor) {
+    // (None given means one, and a driver may read it without looking.)
+    static constexpr float ONE[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    list.list->OMSetBlendFactor(factor ? factor : ONE);
+}
 
 void stencil_ref(const HostList& list, uint32_t reference) {
 #ifdef VICIOUS_DIAGNOSTICS
@@ -602,6 +607,8 @@ void State::clear() {
     descriptor::descriptor_release_dynamic(dynamic);
     pipeline = 0;
     traces_known = 0;
+    phone_near = 0;
+    phone_screen = false;
     heaps = {};
     graphics.clear();
     compute.clear();
@@ -646,6 +653,8 @@ void State::clear() {
     // (Kept with their vectors' room: a list reset forgets them.)
     for (auto& slots : table_slots)
         for (auto& s : slots) s.forget();
+    for (auto& tables : bound)
+        for (auto& b : tables) b.forget();
     for (auto& [k, b] : persistent) {
         b->reuse();
         if (built_pool.size() < BUILT_POOL_MOST) built_pool.push_back(std::move(b));
@@ -689,6 +698,7 @@ void State::inputs_drop() {
     inputs_lost();
     for (InputCopy& c : vertex_copies) c.shadow = {};
     index_copy.shadow = {};
+    spring_paths.forget();
 }
 
 size_t State::kept_bytes() const {
@@ -714,6 +724,8 @@ size_t State::kept_bytes() const {
         n += of(slots);
         for (const SlotTable& s : slots) n += built(s.built);
     }
+    for (const auto& tables : bound)
+        for (const BoundTable& b : tables) n += b.bytes();
     for (const auto& b : built_pool) n += built(b);
     n += built(lent);
     if (entry_cache.slots) n += sizeof(*entry_cache.slots);
@@ -785,12 +797,25 @@ bool State::look_traces() const {
     return traces_known == 2;
 }
 
+// Whether the pipeline being set draws the phone's picture: a lit screen's, set
+// soon after the phone's body in the same list.
+void State::note_phone(size_t p) {
+    const pipeline::PhonePart what = pipeline::pipeline_phone_part(obj(p));
+    phone_screen = what == pipeline::PhonePart::Screen && phone_near != 0;
+    if (what == pipeline::PhonePart::Body) {
+        phone_near = pipeline::PHONE_REACH;
+    } else if (phone_near != 0) {
+        phone_near--;
+    }
+}
+
 void State::set_pipeline(size_t p) {
 #ifdef VICIOUS_DIAGNOSTICS
     if (p != pipeline) sets_other++;
 #endif
     pipeline = p;
     traces_known = 0;
+    if (pipeline::PHONE_SCREENS.load(std::memory_order_relaxed)) note_phone(p);
     // A pipeline set puts its own sample mask back on the four pixels of the
     // quad.
 #ifdef VICIOUS_DIAGNOSTICS
@@ -940,8 +965,9 @@ void State::set_table(bool c, uint32_t slot, uint64_t handle) {
     SlotTable& at = slots[slot];
     const bool ask_unfilled = at.table != handle || at.described.kind == descriptor::Described::None;
     if (auto layout = descriptor::tablefill_noted(handle)) {
-        // (Whether the list of the fill before stands: a build from it.)
-        at.built->prior = at.built->made;
+        // (Whether the list of an earlier fill stands: a build from it. One
+        // no stage read between leaves it as it was.)
+        at.built->prior |= at.built->made;
         at.table = handle;
         at.described = descriptor::Described{descriptor::Described::Transient, *layout};
         at.built->made = false;
@@ -954,6 +980,52 @@ void State::set_table(bool c, uint32_t slot, uint64_t handle) {
     r.kind = Root::Kind::Table;
     r.a = handle;
     set_root(roots(c), slot, std::move(r));
+}
+
+// A state flush of the title's binds one of its context's four tables at a
+// root parameter: the views bound as they are now (`BoundTable::take`), or
+// the table as the last flush had it. A list that stands for the same records
+// stands on, but for constants whose bytes were taken at its making
+// (`Built::loose`).
+void State::bind_table(bool c, const vicious_gpu_flush_table& flushed) {
+#ifdef VICIOUS_DIAGNOSTICS
+    sets_other++;
+#endif
+    const size_t of = flushed.index & 3;
+    BoundTable& table = bound[c ? 1 : 0][of];
+    if (!flushed.again) {
+        table.take(flushed);
+        descriptor::tablefill_add(descriptor::FillCount::Fills, 1);
+    }
+    auto& slots = table_slots[c ? 1 : 0];
+    if (slots.size() <= flushed.parameter) slots.resize(size_t(flushed.parameter) + 1);
+    SlotTable& at = slots[flushed.parameter];
+    const descriptor::Described described{descriptor::Described::Bound, table.layout};
+    const bool same = at.described == described && at.table == table.address() && at.of == of &&
+                      at.changes == table.changes;
+    if (!same || (!flushed.again && at.built->loose)) {
+        at.built->prior |= at.built->made;
+        at.built->made = false;
+        at.table = table.address();
+        at.described = described;
+        at.of = uint8_t(of);
+        at.count = table.count;
+        at.changes = table.changes;
+    }
+    Root r;
+    r.kind = Root::Kind::Table;
+    r.a = table.address();
+    set_root(roots(c), flushed.parameter, std::move(r));
+}
+
+std::optional<descriptor::View> State::table_view(bool c, size_t slot, uint32_t dword) const {
+    const auto& rs = roots_ref(c);
+    if (slot >= rs.size() || rs[slot].kind != Root::Kind::Table) return std::nullopt;
+    const auto& slots = table_slots[c ? 1 : 0];
+    if (slot < slots.size() && slots[slot].described.kind == descriptor::Described::Bound &&
+        slots[slot].table == rs[slot].a && dword / 8 >= slots[slot].count)
+        return std::nullopt;
+    return descriptor::descriptor_view(rs[slot].a + uint64_t(dword) * 4);
 }
 
 void State::set_view(bool c, uint32_t slot, uint64_t address, uint64_t size) {
@@ -1019,6 +1091,7 @@ void State::set_targets(const HostList& list, const uint64_t* handles, size_t n,
     depth_view = descriptor::descriptor_dsv_record(d);
     if (depth_view && resource::resource_depth_and_unordered(static_cast<const Object*>(depth_view->resource)))
         resource::DEPTH_UNORDERED[1].fetch_add(1, RELAXED);
+    note_surfaces();
     targets_viewed(list);
 }
 
@@ -1245,9 +1318,7 @@ uint32_t State::user_value(bool c, uint8_t slot, uint32_t root, uint32_t dword) 
 // The title address of the ray-tracing structure the view at dword `dword` of
 // the descriptor table of root parameter `slot` names.
 std::optional<uint64_t> State::structure_view_address(bool c, uint8_t slot, uint32_t dword) const {
-    const auto& rs = roots_ref(c);
-    if (slot >= rs.size() || rs[slot].kind != Root::Kind::Table) return std::nullopt;
-    auto view = descriptor::descriptor_view(rs[slot].a + uint64_t(dword) * 4);
+    auto view = table_view(c, slot, dword);
     if (!view) return std::nullopt;
     return structure_view(*view);
 }
@@ -1279,10 +1350,7 @@ uint32_t State::host_word(bool c, uint32_t kind, uint8_t slot, uint32_t dword, c
     // The title address of the buffer view at that dword of the table, or of
     // the ray-tracing structure a view names (the passes that walk structures
     // read the view's address dwords as numbers).
-    const auto& rs = roots_ref(c);
-    std::optional<descriptor::View> view;
-    if (slot < rs.size() && rs[slot].kind == Root::Kind::Table)
-        view = descriptor::descriptor_view(rs[slot].a + uint64_t(dword) * 4);
+    const std::optional<descriptor::View> view = table_view(c, slot, dword);
     uint64_t address = 0;
     if (view) {
         if (auto range = descriptor::host_buffer_range(*view))

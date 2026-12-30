@@ -13,6 +13,7 @@
 #include <dwmapi.h>
 #include <shellscalingapi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <future>
@@ -82,8 +83,9 @@ Locked<std::optional<Windowed>>& windowed() {
     return *held;
 }
 
-// Makes `hwnd` a borderless window over the monitor it is on, or, if it is
-// one, puts back its frame, place and size. On the window's thread.
+}  // namespace
+
+// Over the monitor it is on, or its frame, place and size put back.
 void switch_borderless(HWND hwnd) {
     // Not held while the window is moved: that sends it messages.
     const std::optional<Windowed> was = std::exchange(*windowed().lock(), std::nullopt);
@@ -123,6 +125,13 @@ void switch_borderless(HWND hwnd) {
          m.left, m.top, m.right - m.left, m.bottom - m.top);
 }
 
+bool covers_monitor(HWND hwnd) {
+    auto w = windowed().lock();
+    return w->has_value() && (*w)->hwnd == reinterpret_cast<size_t>(hwnd);
+}
+
+namespace {
+
 LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (alt_enter(hwnd, message, wparam, lparam)) return 0;
     if (const std::optional<LRESULT> handled = window_input(hwnd, message, wparam, lparam)) return *handled;
@@ -143,6 +152,8 @@ Result<HWND> make_window(uint32_t width, uint32_t height) {
     cls.hInstance = instance;
     cls.lpszClassName = CLASS;
     cls.hCursor = arrow;
+    // Black until the first picture.
+    cls.hbrBackground = HBRUSH(GetStockObject(BLACK_BRUSH));
     RegisterClassExW(&cls);
     RECT rect{0, 0, LONG(width), LONG(height)};
     if (!AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE)) return last_error();
@@ -247,8 +258,9 @@ void caption_colours(HWND hwnd) {
 void send_fullscreen() {
     const size_t hwnd = SHOWN_IN.load(std::memory_order_acquire);
     if (hwnd == 0) return;
-    const bool on = FULLSCREEN.load(std::memory_order_acquire);
-    logf(Level::Info, TARGET, "fullscreen: asked of the window on={}", on);
+    const int32_t mode = FULLSCREEN.load(std::memory_order_acquire);
+    const bool on = mode != 0;
+    logf(Level::Info, TARGET, "fullscreen: asked of the window on={} exclusive={}", on, mode == EXCLUSIVE);
     // Posts a number to the picture's window; no pointers.
     if (!PostMessageW(reinterpret_cast<HWND>(hwnd), fullscreen_message(), WPARAM(on ? 1 : 0), 0)) {
         const HostError e = last_error();
@@ -298,8 +310,85 @@ void keep_awake() {
     });
 }
 
+// The window moved or sized by its bar and edges, a step at each move of the
+// mouse. (Windows does it in a loop of its own inside the window's procedure,
+// and the game, whose thread that is, stands still for as long as the button
+// is held.) Whether the message was one of these. Window thread only.
+bool own_drag(HWND hwnd, UINT message, WPARAM wparam) {
+    struct Drag {
+        HWND window = nullptr;  // null: none going on
+        WPARAM part = 0;        // HTCAPTION, or the edge or corner held
+        POINT from{};
+        RECT rect{};
+        bool moved = false;
+    };
+    static Drag drag;
+    const auto over = [] { drag.window = nullptr; };
+    if (message == WM_NCLBUTTONDOWN) {
+        if (wparam != HTCAPTION && (wparam < HTLEFT || wparam > HTBOTTOMRIGHT)) return false;
+        if (wparam != HTCAPTION && IsZoomed(hwnd)) return false;
+        if (!GetCursorPos(&drag.from) || !GetWindowRect(hwnd, &drag.rect)) return false;
+        drag.window = hwnd;
+        drag.part = wparam;
+        drag.moved = false;
+        // (Windows brings a window forward in the answer it gives this message, which it does not get.)
+        if (GetForegroundWindow() != hwnd) SetForegroundWindow(hwnd);
+        SetCapture(hwnd);
+        return true;
+    }
+    if (drag.window != hwnd) return false;
+    switch (message) {
+        case WM_LBUTTONUP:
+            over();
+            ReleaseCapture();
+            // As Windows' own loop says at its end: the window's monitor is kept then.
+            if (drag.moved) PostMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
+            return true;
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+            over();
+            return false;
+        case WM_MOUSEMOVE: break;
+        default: return false;
+    }
+    POINT at{};
+    if (!GetCursorPos(&at)) return true;
+    const LONG dx = at.x - drag.from.x, dy = at.y - drag.from.y;
+    if (!drag.moved) {
+        // A click, until the mouse has gone as far as Windows asks of a drag.
+        if (std::abs(dx) < GetSystemMetrics(SM_CXDRAG) && std::abs(dy) < GetSystemMetrics(SM_CYDRAG)) return true;
+        drag.moved = true;
+        if (IsZoomed(hwnd)) {
+            // Down to its normal size, the bar still under the mouse.
+            const double along = double(drag.from.x - drag.rect.left) / std::max<LONG>(drag.rect.right - drag.rect.left, 1);
+            const LONG top = drag.rect.top;
+            ShowWindow(hwnd, SW_RESTORE);
+            if (!GetWindowRect(hwnd, &drag.rect)) return true;
+            const LONG width = drag.rect.right - drag.rect.left, height = drag.rect.bottom - drag.rect.top;
+            drag.rect.left = drag.from.x - LONG(along * width);
+            drag.rect.top = top;
+            drag.rect.right = drag.rect.left + width;
+            drag.rect.bottom = top + height;
+        }
+    }
+    RECT r = drag.rect;
+    if (drag.part == HTCAPTION) {
+        SetWindowPos(hwnd, nullptr, r.left + dx, r.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        return true;
+    }
+    // (Windows holds the sizes to the least the window takes.)
+    constexpr LONG LEAST = 200;
+    if (drag.part == HTLEFT || drag.part == HTTOPLEFT || drag.part == HTBOTTOMLEFT) r.left = std::min(r.left + dx, r.right - LEAST);
+    if (drag.part == HTRIGHT || drag.part == HTTOPRIGHT || drag.part == HTBOTTOMRIGHT) r.right = std::max(r.right + dx, r.left + LEAST);
+    if (drag.part == HTTOP || drag.part == HTTOPLEFT || drag.part == HTTOPRIGHT) r.top = std::min(r.top + dy, r.bottom - LEAST);
+    if (drag.part == HTBOTTOM || drag.part == HTBOTTOMLEFT || drag.part == HTBOTTOMRIGHT) r.bottom = std::max(r.bottom + dy, r.top + LEAST);
+    SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    return true;
+}
+
 bool alt_enter(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     const size_t shown = reinterpret_cast<size_t>(hwnd);
+    if (shown == SHOWN_IN.load(std::memory_order_acquire) && own_drag(hwnd, message, wparam)) return true;
     // F2 frees the mouse pointer and shows it over the picture; F2 again
     // leaves it to the window.
     if (shown == SHOWN_IN.load(std::memory_order_acquire)) {
@@ -315,14 +404,10 @@ bool alt_enter(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     }
     // The menu's full-screen setting, handed to the window's own thread.
     if (message == fullscreen_message() && shown == SHOWN_IN.load(std::memory_order_acquire)) {
-        bool is = false;
-        {
-            auto w = windowed().lock();
-            is = w->has_value() && (*w)->hwnd == shown;
-        }
-        if (is != (wparam != 0)) switch_borderless(hwnd);
+        if (covers_monitor(hwnd) != (wparam != 0) && (wparam != 0 || !exclusive_window_next())) switch_borderless(hwnd);
         return true;
     }
+    if (exclusive_act(hwnd, message, wparam)) return true;
     // Alt held: bit 29 of the key's flags.
     constexpr LPARAM ALT = LPARAM(1) << 29;
     // The key was already down: a repeat.
@@ -336,7 +421,7 @@ bool alt_enter(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
         enter = wparam == WPARAM('\r');
     }
     if (!enter || (lparam & ALT) == 0 || shown != SHOWN_IN.load(std::memory_order_acquire)) return false;
-    if (message == WM_SYSKEYDOWN && (lparam & REPEAT) == 0) switch_borderless(hwnd);
+    if (message == WM_SYSKEYDOWN && (lparam & REPEAT) == 0 && !exclusive_window_next()) switch_borderless(hwnd);
     return true;
 }
 
@@ -376,8 +461,8 @@ int32_t vicious_gpu_hostdev_window_input(void* hwnd, uint32_t message, size_t wp
 
 int32_t vicious_gpu_hostdev_cursor_free(void) { return show::FREE_CURSOR.load(std::memory_order_acquire) ? 1 : 0; }
 
-void vicious_gpu_hostdev_ask_fullscreen(int32_t on) {
-    show::FULLSCREEN.store(on != 0, std::memory_order_release);
+void vicious_gpu_hostdev_ask_fullscreen(int32_t mode) {
+    show::FULLSCREEN.store(mode, std::memory_order_release);
     show::send_fullscreen();
 }
 

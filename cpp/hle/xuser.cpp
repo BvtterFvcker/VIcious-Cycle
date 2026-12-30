@@ -119,9 +119,13 @@ HRESULT WINAPI token_async(const Object*, Handle, uint32_t, const char*, const c
 HRESULT WINAPI token_size(const Object*, xasync::AsyncBlock* block, size_t* out) {
     return xasync::get_result_size(block, out);
 }
-HRESULT WINAPI token_result(const Object*, xasync::AsyncBlock* block, size_t size, void* buffer, const void**,
+// (`answer` always gets a value, none here: a caller that does not look at the
+// result's error would read through what its stack held.)
+HRESULT WINAPI token_result(const Object*, xasync::AsyncBlock* block, size_t size, void* buffer, const void** answer,
                             size_t* used) {
-    return xasync::get_result(block, &kToken, size, buffer, used);
+    const HRESULT result = xasync::get_result(block, &kToken, size, buffer, used);
+    if (answer) *answer = SUCCEEDED(result) ? buffer : nullptr;
+    return result;
 }
 
 // The user never changes and no device is ever associated, so these

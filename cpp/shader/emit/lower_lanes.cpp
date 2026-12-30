@@ -144,11 +144,24 @@ V Lower::console_lane() {
     return cl;
 }
 
-void Lower::group_sync(size_t block) {
+V Lower::group_sync(size_t block) {
     meets.push_back(ir_block(block));
     const V mode = s.m.i32(MEETING_MODE);
     const Ty void_ = s.t.void_;
-    s.op(block, "barrier", Attr::NoDuplicate, void_, 80, {mode});
+    return s.op(block, "barrier", Attr::NoDuplicate, void_, 80, {mode});
+}
+
+// Each thread clears its part of the group memory the program declares.
+void Lower::clear_group_memory() {
+    const auto* cs = std::get_if<native::ComputeIo>(&x.native.io);
+    const uint32_t threads = cs ? cs->threads[0] * cs->threads[1] * cs->threads[2] : 0;
+    const uint32_t dwords = cs ? cs->lds_bytes() / 4 : 0;
+    if (threads == 0 || dwords % threads != 0) throw unsupported(0, "group memory cleared in uneven parts");
+    const V thread = s.op(s.entry, "flattenedThreadIdInGroup.i32", Attr::ReadNone, s.t.i32, 96, {});
+    const V lds_ = s.lds(), zero = s.m.i32(0);
+    for (uint32_t at = 0; at < dwords; at += threads)
+        s.m.store(s.entry, s.m.element(s.entry, lds_, s.m.bin(s.entry, Bin::Add, thread, s.m.i32(at))), zero);
+    group_sync(s.entry);
 }
 
 size_t Lower::ir_block(size_t block) const {
@@ -170,8 +183,6 @@ void Lower::half_first(const ir::Inst& in) {
     if (f.list_len == 0 || !is_vector(f.list[0])) return;
     const Value src = in.read(ir::V(f.list[0].a)), got = in.writes[0].second;
     if (src == ir::kNone) return;
-    if (!alike_noted) alike_noted = alike::find(x.p, x.st, x.res.waterfall.reads);
-    if (alike_noted && alike_noted->holds(src, cur_ir)) return;
     for (const auto& b : x.p.blocks)
         for (const auto& i : b.insts) {
             if (!ir::starts(i.name, "v_cmp")) continue;
@@ -182,13 +193,51 @@ void Lower::half_first(const ir::Inst& in) {
             }
             if (own && first) return;
         }
+    if (!alike_noted) alike_noted = alike::find(x.p, x.st, x.res.waterfall.reads);
+    if (alike_noted && alike_noted->holds(src, cur_ir)) return;
     notes().half_firsts.push_back(uint32_t(in.machine.offset));
 }
 
-std::pair<V, V> Lower::exchange_halves(size_t at, V mine) {
+// Whether a loop around the instruction being lowered is left on a scalar test
+// made of `got`, a first-lane read of its own. Each half answering for itself,
+// one with no lane in EXEC reads a number nothing wrote for it, and a loop that
+// takes a bit off that number a round, until one is left, never ends there.
+bool Lower::loop_ends_on(Value got) {
+    if (!loops_) loops_ = alike::loops_of(x.p, x.st);
+    for (const auto& lp : *loops_) {
+        if (!lp.blocks[cur_ir]) continue;
+        for (const size_t e : lp.exits) {
+            const auto& insts = x.p.blocks[e].insts;
+            if (insts.empty() || !ir::starts(insts.back().name, "s_cbranch_scc")) continue;
+            std::vector<Value> work{insts.back().read(ir::kScc)}, seen;
+            while (!work.empty()) {
+                const Value v = work.back();
+                work.pop_back();
+                if (v == got) return true;
+                const auto d = def_block.find(v);
+                if (d == def_block.end() || !lp.blocks[d->second] || std::find(seen.begin(), seen.end(), v) != seen.end())
+                    continue;
+                seen.push_back(v);
+                const auto& b = x.p.blocks[d->second];
+                for (const auto& phi : b.phis)
+                    if (phi.value == v) work.insert(work.end(), phi.args.begin(), phi.args.end());
+                for (const auto& i : b.insts) {
+                    if (!ir::starts(i.name, "s_") || ir::has(i.name, "load")) continue;
+                    if (std::none_of(i.writes.begin(), i.writes.end(), [&](const auto& w) { return w.second == v; })) continue;
+                    for (const auto& [r, from] : i.reads) work.push_back(from);
+                }
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<std::pair<V, V>> Lower::exchange_halves(size_t at, const std::vector<V>& mine) {
+    std::vector<std::pair<V, V>> out(mine.size());
     if (!exchange || std::get<1>(*exchange)) {
         const V z = s.m.i32(0);
-        return {mine, z};
+        for (size_t k = 0; k < mine.size(); ++k) out[k] = {mine[k], z};
+        return out;
     }
     const uint32_t slot = std::get<0>(*exchange);
     if (local) {
@@ -196,30 +245,51 @@ std::pair<V, V> Lower::exchange_halves(size_t at, V mine) {
         const V k32 = s.m.i32(32);
         const V z = s.m.i32(0);
         const V upper = s.m.cmp(at, pred::IUGE, cl, k32);
-        const V lo = s.m.select(at, upper, z, mine);
-        const V hi = s.m.select(at, upper, mine, z);
-        return {lo, hi};
+        for (size_t k = 0; k < mine.size(); ++k) {
+            const V lo = s.m.select(at, upper, z, mine[k]);
+            const V hi = s.m.select(at, upper, mine[k], z);
+            out[k] = {lo, hi};
+        }
+        return out;
     }
+    std::vector<size_t> rest;
+    for (size_t k = 0; k < mine.size(); ++k) {
+        const auto had = swapped_in.find({at, mine[k].packed()});
+        if (s.m.alike_in_group(mine[k])) out[k] = {mine[k], mine[k]};
+        else if (had != swapped_in.end()) out[k] = had->second;
+        else rest.push_back(k);
+    }
+    notes().alike += uint32_t(mine.size() - rest.size());
+    if (rest.empty()) return out;
     if (loop_tests.empty()) loop_tests = own_loop_tests(x.st).value_or(std::vector<bool>(x.p.blocks.size()));
     if (cur_ir < loop_tests.size() && loop_tests[cur_ir])
         notes().loop_swaps.push_back(uint32_t(x.p.blocks[cur_ir].insts[cur_inst].machine.offset));
-    const V pr = exchange_pair(slot);
+    const V own = exchange_pair(slot);
     const V cl = console_lane();
     const V five = s.m.i32(5);
     const V half = s.m.bin(at, Bin::LShr, cl, five);
-    const V index = s.m.bin(at, Bin::Add, pr, half);
     const V lds_ = s.lds();
-    const V ptr = s.m.element(at, lds_, index);
-    s.m.store(at, ptr, mine);
-    group_sync(at);
-    const V one = s.m.i32(1);
-    const V k1 = s.m.bin(at, Bin::Add, pr, one);
-    const V p0 = s.m.element(at, lds_, pr);
-    const V p1 = s.m.element(at, lds_, k1);
-    const V lo = s.m.load(at, p0);
-    const V hi = s.m.load(at, p1);
-    group_sync(at);
-    return {lo, hi};
+    for (size_t from = 0; from < rest.size(); from += swap_values) {
+        const size_t to = std::min<size_t>(rest.size(), from + swap_values);
+        // (Its place among the words: settle_swaps.)
+        const V pr = s.m.bin(at, Bin::Add, own, s.m.i32(0));
+        const V index = s.m.bin(at, Bin::Add, pr, half);
+        const auto word = [&](V base, size_t k) {
+            return s.m.element(at, lds_, k == 0 ? base : s.m.bin(at, Bin::Add, base, s.m.i32(uint32_t(k))));
+        };
+        for (size_t k = from; k < to; ++k) s.m.store(at, word(index, 2 * (k - from)), mine[rest[k]]);
+        const V met = group_sync(at);
+        for (size_t k = from; k < to; ++k) {
+            const V lo = s.m.load(at, word(pr, 2 * (k - from)));
+            const V hi = s.m.load(at, word(pr, 2 * (k - from) + 1));
+            out[rest[k]] = {lo, hi};
+            swapped_in[{at, mine[rest[k]].packed()}] = {lo, hi};
+        }
+        swaps.push_back({pr, met, group_sync(at)});
+        notes().swapped += uint32_t(to - from);
+        ++notes().swaps;
+    }
+    return out;
 }
 
 V Lower::exchange_pair(uint32_t slot) {
@@ -228,10 +298,9 @@ V Lower::exchange_pair(uint32_t slot) {
     const V thread = console_thread();
     const V six = s.m.i32(6);
     const V w = s.m.bin(e, Bin::LShr, thread, six);
-    const V one = s.m.i32(1);
-    const V twice = s.m.bin(e, Bin::Shl, w, one);
+    const V words = s.m.bin(e, Bin::Mul, w, s.m.i32(2 * swap_places * swap_values));
     const V base = s.m.i32(slot);
-    const V v = s.m.bin(e, Bin::Add, base, twice);
+    const V v = s.m.bin(e, Bin::Add, base, words);
     pair = v;
     return v;
 }

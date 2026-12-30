@@ -25,7 +25,7 @@ using resource::Com;
 
 // Where a deferred copy's bytes come from (`host::StepFrom`, in its
 // order).
-enum class StepFrom : uint32_t { CopyRegion, CopyResource, FillTable, FillRoot, FillUpload, FillFootprint };
+enum class StepFrom : uint32_t { CopyRegion, CopyResource, FillTable, FillRoot, FillUpload, FillFootprint, CopyMemory };
 
 // `HostList::note_program`: `what` makes the marker's text, only when the
 // list keeps markers (VICIOUS_D3D12_DRED).
@@ -100,11 +100,10 @@ inline void list_defer_fill(const HostList& list, uint8_t* dst, const uint8_t* s
     vicious_gpu_hostlist_defer_fill(list.host, dst, src, len, uint32_t(from));
 }
 
-// `HostList::note_empty_constants`: the constant view at `handle` held no
-// address and no bytes at the draw; looked at again at the submission.
-inline void list_note_empty_constants(const HostList& list, uint64_t handle) {
-    vicious_gpu_hostlist_note_empty_constants(list.host, handle);
-}
+// Whether `texture` is one of the two small textures of hair colours, as the last hair resolve named
+// them (drawbind.cpp). Their rows change places as people come and go, and the title writes a frame's
+// rows into the same buffer before the frame ahead is submitted.
+bool hair_colours(const ID3D12Resource* texture);
 
 // `HostList::uses`: the list uses `copy` (the host texture of the title's
 // `resource`) in the legacy state `wanted`; false if the state is not legal
@@ -122,6 +121,11 @@ inline uint64_t list_texture_writes(const HostList& list) { return vicious_gpu_h
 inline void list_drew_with(const HostList& list, std::string_view name, ID3D12PipelineState* pso,
                            ID3D12RootSignature* root) {
     vicious_gpu_hostlist_drew_with(list.host, name.data(), name.size(), pso, root);
+}
+
+// `HostList::card_step`: the compute work that follows is the pipeline `name`'s.
+inline void list_card_step(const HostList& list, std::string_view name) {
+    vicious_gpu_hostlist_card_step(list.host, name.data(), name.size());
 }
 
 // `HostList::pass_state_left`: a pass of the layer's set its own state on the
@@ -176,7 +180,7 @@ inline std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> list_card_constan
     return std::make_pair(Com<ID3D12Resource>(static_cast<ID3D12Resource*>(buffer)), at);
 }
 
-// `HostList::card_constants`: the host GPU address of those bytes.
+// The host GPU address of those bytes.
 inline std::optional<uint64_t> list_card_constants(const HostList& list, mirror::Shadow* shadow, uint64_t address,
                                                    uint64_t len) {
     auto got = list_card_constants_at(list, shadow, address, len);

@@ -53,6 +53,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -93,6 +94,7 @@ constexpr Site WAKE{0x43C'407A, {0xE8, 0xB1, 0x18, 0xC4, 0xFB}};
 constexpr Site BATCH_WAIT{0x43C'3D58, {0xE8, 0x73, 0x47, 0xDB, 0xFB}};
 constexpr Site POP_LOCK{0x43C'42AC, {0xE8, 0x8F, 0x73, 0xAD, 0x00}};
 constexpr Site RUN{0x43C'430F, {0xE8, 0x5C, 0x00, 0x00, 0x00}};
+constexpr Site ALONE{0x43C'3F6E, {0xE8, 0x1D, 0xF9, 0xFF, 0xFF}};
 
 // A batch's phases at or past this moving average are moved ahead at its
 // start; a phase that became ready later, at or past the second.
@@ -109,6 +111,9 @@ constexpr size_t MOST_AHEAD = 6;
 uintptr_t BASE = 0;
 uint32_t WORKERS = 0;
 size_t AHEAD = 0;
+// The recording threads that keep the title's order while the others take
+// heavy phases first.
+constexpr uint32_t KEEP = 2;
 bool PLACED = false;
 bool WAIT_PLACED = false;
 bool TIMES = false;  // VICIOUS_PHASE_TIMES
@@ -357,6 +362,88 @@ void times_batch() {
     TIMES_SPAN = TIMES_BUSY = 0;
 }
 
+// Chief walk alone (VICIOUS_PHASE_TIMES=1). Chief do own chores, then sit by path till all hunters home, then chores
+// again. Each chore one notch: when begun, when done. 240 suns, then say it round the fire in walking order.
+struct Chore {
+    uint32_t id = 0;
+    uintptr_t rva = 0;  // (0: sit and wait for hunters)
+    uint64_t start = 0, end = 0;
+};
+struct ChoreSum {
+    uint64_t runs = 0, took = 0, start = 0, most = 0, long_ones = 0, long_took = 0;
+};
+std::vector<Chore> CHORES;  // (chief only)
+std::map<std::tuple<uintptr_t, uint32_t, uint32_t>, ChoreSum> CHORE_SUMS;
+uint64_t CHORE_FRAMES = 0, CHORE_SPAN = 0, CHORE_BETWEEN = 0, CHORE_LAST = 0;
+
+void chore_done(uint32_t id, uintptr_t rva, uint64_t start, uint64_t end) {
+    // Sit, stand, sit: one sit.
+    if (rva == 0 && !CHORES.empty() && CHORES.back().rva == 0 && start - CHORES.back().end < 300) {
+        CHORES.back().end = end;
+        return;
+    }
+    CHORES.push_back(Chore{id, rva, start, end});
+}
+
+uint64_t run_alone(uintptr_t phase) {
+    const uint32_t id = at<uint32_t>(phase + 0x1C);
+    const uintptr_t rva = at<uintptr_t>(phase + 0x08) - BASE;
+    const uint64_t start = now_us();
+    const uint64_t result = reinterpret_cast<uint64_t (*)(uintptr_t)>(BASE + 0x43C'3890)(phase);
+    chore_done(id, rva, start, now_us());
+    return result;
+}
+
+void chores_over() {
+    if (CHORES.empty()) return;
+    const uint64_t first = CHORES.front().start, last = CHORES.back().end;
+    if (CHORE_LAST != 0) CHORE_BETWEEN += first - CHORE_LAST;
+    CHORE_LAST = last;
+    CHORE_SPAN += last - first;
+    std::map<std::pair<uintptr_t, uint32_t>, uint32_t> seen;
+    for (const Chore& c : CHORES) {
+        ChoreSum& s = CHORE_SUMS[{c.rva, c.id, seen[{c.rva, c.id}]++}];
+        const uint64_t took = c.end - c.start;
+        s.runs++;
+        s.took += took;
+        s.start += c.start - first;
+        s.most = std::max(s.most, took);
+        if (took >= 4'000) s.long_ones++, s.long_took += took;
+    }
+    CHORES.clear();
+    if (++CHORE_FRAMES % TIMES_EVERY != 0) return;
+    struct Row {
+        uintptr_t rva;
+        uint32_t id;
+        ChoreSum sum;
+    };
+    std::vector<Row> rows;
+    uint64_t small_ones = 0, small_took = 0;
+    for (const auto& [key, sum] : CHORE_SUMS) {
+        if (sum.took < 100 * TIMES_EVERY) {
+            small_ones++;
+            small_took += sum.took;
+        } else {
+            rows.push_back(Row{std::get<0>(key), std::get<1>(key), sum});
+        }
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.sum.start * b.sum.runs < b.sum.start * a.sum.runs; });
+    const double n = double(TIMES_EVERY) * 1000.0;
+    std::string line = std::format("phase times: the render thread's own way, {} frames: {:.1f} ms in its phases, {:.1f} ms between;", TIMES_EVERY,
+                                   double(CHORE_SPAN) / n, double(CHORE_BETWEEN) / n);
+    for (const Row& r : rows) {
+        line += std::format(" at {:.1f} ", double(r.sum.start) / double(r.sum.runs) / 1000.0);
+        line += r.rva == 0 ? std::string("waits") : std::format("phase {} (title+{:#x})", r.id, r.rva);
+        line += std::format(" {:.2f} ms a frame, at most {:.1f}", double(r.sum.took) / n, double(r.sum.most) / 1000.0);
+        if (r.sum.long_ones != 0) line += std::format(", {} of 4 ms and more", r.sum.long_ones);
+        line += ";";
+    }
+    line += std::format(" {} smaller ones {:.2f} ms", small_ones, double(small_took) / n);
+    hle::log(Level::Info, TARGET, line);
+    CHORE_SUMS.clear();
+    CHORE_SPAN = CHORE_BETWEEN = 0;
+}
+
 // Whether the phase of `task` is ready, and if so its weight.
 std::pair<bool, uint32_t> evaluate(uintptr_t task) {
     const uintptr_t phase = at<uintptr_t>(task);
@@ -502,7 +589,11 @@ uintptr_t batch_lock(uintptr_t lock) {
 // then the wait.
 uintptr_t batch_wait(uintptr_t event) {
     flush_held();
-    return reinterpret_cast<One>(BASE + WAIT_FOR)(event);
+    if (!TIMES) return reinterpret_cast<One>(BASE + WAIT_FOR)(event);
+    const uint64_t start = now_us();
+    const uintptr_t result = reinterpret_cast<One>(BASE + WAIT_FOR)(event);
+    chore_done(0, 0, start, now_us());
+    return result;
 }
 
 // In place of the queue lock's lock at title+0x43c42ac, before a recording
@@ -527,11 +618,11 @@ uintptr_t late_pick(uintptr_t lock) {
     if (head_ready) {
         // The batch's first round of pops as the start left it.
         if (pop < WORKERS) return result;
-        // Two threads always take the head as it is, one when a phase of
+        // KEEP threads always take the head as it is, one less when a phase of
         // LATE_LONGEST_US and more waits (its own end is often the batch's).
         const uint32_t moved = MOVED_RUNNING.load(std::memory_order_acquire);
-        if (moved + 1 >= WORKERS) return result;
-        least = std::max(moved + 2 >= WORKERS ? LATE_LONGEST_US : LATE_HEAVY_US, head_weight + 1);
+        if (moved + KEEP - 1 >= WORKERS) return result;
+        least = std::max(moved + KEEP >= WORKERS ? LATE_LONGEST_US : LATE_HEAVY_US, head_weight + 1);
     }
     size_t best = 0;
     // An empty slot ends the batch: nothing moves past it.
@@ -590,7 +681,7 @@ uint64_t run_task(uintptr_t task, uintptr_t context, uintptr_t second, uintptr_t
 void install(uintptr_t base, size_t workers) {
     BASE = base;
     WORKERS = uint32_t(workers);
-    AHEAD = std::min(MOST_AHEAD, workers > 2 ? workers - 2 : 0);
+    AHEAD = std::min(MOST_AHEAD, WORKERS > KEEP ? size_t(WORKERS - KEEP) : 0);
     TIMES = hle::env_trimmed("VICIOUS_PHASE_TIMES").value_or("") == "1";
     const auto call = [&](const Site& site, place::Hook hook, const char* what) {
         const std::string why = place::call(base + site.rva, site.bytes, hook);
@@ -612,6 +703,7 @@ void install(uintptr_t base, size_t workers) {
     WAIT_PLACED = PLACED && call(BATCH_WAIT, &batch_wait, "the wait for a batch");
     call(PUSH_LOCK, &push_lock, "the lock at a phase's push");
     call(END_LOCK, &push_lock, "the lock at the threads' end");
+    if (TIMES) call(ALONE, &run_alone, "a phase the render thread runs itself");
     hle::log(PLACED ? Level::Info : Level::Warn, TARGET,
              PLACED ? "phase order: the " + std::to_string(workers) +
                           " recording threads take a batch's heavy render phases first (at most " + std::to_string(AHEAD) +
@@ -621,6 +713,7 @@ void install(uintptr_t base, size_t workers) {
 
 void frame_end() {
     flush_held();
+    if (TIMES) chores_over();
 #ifdef VICIOUS_DIAGNOSTICS
     static uint64_t frames = 0;
     if (++frames % LINE_EVERY != 0 || !PLACED) return;

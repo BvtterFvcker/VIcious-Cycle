@@ -49,6 +49,9 @@ struct Loop {
     std::vector<size_t> exits;
 };
 
+// The loops of `p` as `st` structures it, outer ones first.
+std::vector<Loop> loops_of(const ir::Program& p, const structure::Structured& st);
+
 class Alike {
 public:
     // Whether `v` is the same in every lane of the console wave that reads it

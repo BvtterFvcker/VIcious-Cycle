@@ -32,6 +32,8 @@ static void counts_of(const Prepared& p, uint64_t out[4]) {
     out[3] = p.no_variant;
 }
 
+void vicious_gpu_pipeline_renew_store(void) { windows_store_renew(prepare_stamp()); }
+
 void vicious_gpu_pipeline_prepare(vicious_gpu_pipeline_progress progress, void* ctx, uint64_t out[4]) {
     const Prepared p = make_prepare([&](uint64_t done, uint64_t of) { progress(ctx, done, of); });
     blobs_drain();

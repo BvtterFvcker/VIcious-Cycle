@@ -32,12 +32,14 @@
 //     keep the title's order for the title's own slots. A computed view index
 //     is clamped to view_title_limit, the null slot that ends the title's
 //     slots in the host heap.
-//   - A compute program reads a table's constant view from a fixed place in
-//     the table, at offsets fixed in its code, straight from a root CBV
-//     (table_cbvs: b<n> in TABLE_CBV_SPACE), the
-//     TABLE_CBVS such views it reads most. The host binds each at the 256
-//     bytes its constants begin in and gives the rows past them in
-//     b<TABLE_CBV_ROWS>; the bytes read are those of the list's dword.
+//   - A compute program reads a table's constant view from a fixed place in the
+//     table, at offsets fixed in its code, straight from a root CBV (table_cbvs: b<n> in
+//     TABLE_CBV_SPACE), the TABLE_CBVS such views it reads most. The host
+//     binds each at the 256 bytes its constants begin in and gives the rows
+//     past them in b<TABLE_CBV_ROWS>; the bytes read are those of the list's dword.
+//     It reads raw buffer views of its tables so too
+//     (table_srvs: t<n> in TABLE_CBV_SPACE, at the view's first byte, with the
+//     view's bytes in b<TABLE_CBV_ROWS>).
 // * Immediate samplers as static samplers s<n>, space 0, n the position in
 //   samplers (the console sampler words) and static_samplers (the same
 //   decoded into a D3D12 static sampler description). Comparison sampling:
@@ -186,6 +188,9 @@ struct HostShader {
     // and the end of the bytes read there. Their tables' lists and user-data
     // dwords are declared beside them as without them.
     std::vector<std::tuple<uint8_t, uint8_t, uint32_t, uint32_t>> table_cbvs;
+    // Their raw buffer views read from root SRVs there: the register, the root
+    // parameter of the table and the dword of the view in it.
+    std::vector<std::tuple<uint8_t, uint8_t, uint32_t>> table_srvs;
 
     // Size of the user-data buffer the shader declares, in dwords (a multiple
     // of 4; 0 when it reads none). Root constants must cover it.

@@ -8,14 +8,16 @@
 // runtime's: it holds the sends and the signals, and any other use of the
 // queue (a wait, tile mappings, the present) sends what is held first, so
 // the order on the queue stays the one it was given. Nothing is held past a
-// present, for more than HELD_MOST sends or for longer than about 0.7 ms (a
-// thread of its own sends it then): a thread waiting for a held signal waits
-// that much at most. Between the lists of two sends stands a list with one
+// present, for more than HELD_MOST sends, for longer than about 0.7 ms, or
+// once the card has only one whole send left to run (a thread of its own sends
+// it then): a thread waiting for a held signal waits that much at most. Between the lists of two sends stands a list with one
 // barrier for everything, as the end of a call is.
 #include "gpu/host/sendgather.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -133,6 +135,7 @@ public:
         }
         if (sends_ == 1) {
             holds_++;
+            began_ = std::chrono::steady_clock::now();
             held_.notify_one();
         }
     }
@@ -160,8 +163,10 @@ public:
         }
         // (Of two signals of one fence behind one call the later one says
         // both.)
-        if (!signals_.empty() && signals_.back().first.get() == fence && signals_.back().second <= value) {
-            signals_.back().second = value;
+        // (Two drums beat in turn: look at all drums, not last only.)
+        const auto same = std::find_if(signals_.rbegin(), signals_.rend(), [&](const auto& s) { return s.first.get() == fence; });
+        if (same != signals_.rend() && same->second <= value) {
+            same->second = value;
         } else {
             signals_.emplace_back(Com<ID3D12Fence>::share(fence), value);
         }
@@ -205,7 +210,7 @@ private:
     }
 
     // Why what is held goes.
-    enum Why { FREE, FULL, LONG, WAIT, TILES, OTHER, WHYS };
+    enum Why { FREE, FULL, LONG, HUNGRY, WAIT, TILES, OTHER, WHYS };
 
     void send(Why why = OTHER) {
         if (sends_ == 0) return;
@@ -225,9 +230,10 @@ private:
         if (calls_made_ >= 20'000) {
             logf(Level::Info, TARGET,
                  "submissions: {} sends of the last ones went in {} calls: {} with the card short of work, {} full, {} "
-                 "held long enough, {} at a wait, {} at tile mappings, {} at a present or another use",
-                 sends_made_, calls_made_, whys_[FREE], whys_[FULL], whys_[LONG], whys_[WAIT], whys_[TILES],
-                 whys_[OTHER]);
+                 "held long enough, {} as the card came to its last one, {} at a wait, {} at tile mappings, {} at a present "
+                 "or another use",
+                 sends_made_, calls_made_, whys_[FREE], whys_[FULL], whys_[LONG], whys_[HUNGRY], whys_[WAIT],
+                 whys_[TILES], whys_[OTHER]);
             calls_made_ = sends_made_ = 0;
             whys_ = {};
         }
@@ -235,18 +241,49 @@ private:
 
     // ---- the thread that ends a hold
 
+    // (Two things end the wait: sun has moved enough, or beast has only one leg of meat left before it. Then throw
+    // what is in hand. Beast must not chew air.)
     void watch() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        const HANDLE sun =
+            CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        const HANDLE leg = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         uint64_t seen = 0;
         for (;;) {
+            std::pair<Com<ID3D12Fence>, uint64_t> next;
+            std::chrono::steady_clock::time_point began;
             {
                 std::unique_lock held(lock_);
                 held_.wait(held, [&] { return sends_ != 0 && holds_ != seen; });
                 seen = holds_;
+                began = began_;
+                next = calls_[(at_ + 1) % calls_.size()];
             }
-            precise_sleep(HELD_NS);
+            const Why why = rest(sun, leg, next.first.get(), next.second, began);
+            next = {};
             std::lock_guard held(lock_);
-            if (holds_ == seen) send(LONG);
+            if (holds_ == seen) send(why);
         }
+    }
+
+    Why rest(HANDLE sun, HANDLE leg, ID3D12Fence* fence, uint64_t value, std::chrono::steady_clock::time_point began) {
+        const auto left = [&] {
+            const int64_t gone =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count();
+            return gone < int64_t(HELD_NS) ? int64_t(HELD_NS) - gone : 0;
+        };
+        if (!sun || !leg || !fence || FAILED(fence->SetEventOnCompletion(value, leg))) {
+            if (const int64_t ns = left(); ns > 0) precise_sleep(uint64_t(ns));
+            return LONG;
+        }
+        LARGE_INTEGER due;
+        due.QuadPart = -std::max<int64_t>((left() + 99) / 100, 1);
+        if (!SetWaitableTimer(sun, &due, 0, nullptr, nullptr, FALSE)) return LONG;
+        const HANDLE both[2] = {leg, sun};
+        // (Old beat of an older hold may still sit in the drum: ask the beast itself.)
+        while (WaitForMultipleObjects(2, both, FALSE, INFINITE) == WAIT_OBJECT_0)
+            if (fence->GetCompletedValue() >= value) return HUNGRY;
+        return LONG;
     }
 
     const Com<ID3D12CommandQueue> real_;
@@ -262,6 +299,7 @@ private:
     size_t sends_ = 0;
     // Holds begun.
     uint64_t holds_ = 0;
+    std::chrono::steady_clock::time_point began_{};
     // The signals behind the last three calls, the oldest at `at_`, and
     // whether the last call has none yet.
     std::array<std::pair<Com<ID3D12Fence>, uint64_t>, 3> calls_;

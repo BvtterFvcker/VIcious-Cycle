@@ -57,7 +57,8 @@ decltype(auto) without_live_quads(F&& f) {
     return f();
 }
 
-// The program of `native` as built (spill::build).
+// The program of `native` as built (spill::build), a compute program's one
+// group barrier reached by every wave (ir::all_meet).
 ir::Program build(const native::NativeProgram& native);
 
 // The per-lane form of `p`; structure_wide with the branches that close the

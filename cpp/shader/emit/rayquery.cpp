@@ -4,11 +4,12 @@
 // The query of a site without a candidate body, under the instruction's lane
 // guard:
 //
-//   ray valid (no NaN among t min, t max, origin, direction; t min <= t max):
+//   ray valid (t min <= t max, every part of origin and direction finite, a direction at all):
 //       q = AllocateRayQuery(flags); TraceRayInline(q, structure, flags, mask, ray)
-//       while Proceed(q) {}      (triangles only, all opaque: no candidate to look at)
+//       while Proceed(q) {}      (no candidate is ever committed by the program)
 //       hit = CommittedStatus(q) == triangle
 //       t = CommittedRayT(q)    (when an output gives it)
+//       front face, barycentrics, fields, matrix, corners (extended fields)
 //   else: a miss
 //
 // A site with a candidate body is a loop the program's own control flow makes
@@ -19,12 +20,14 @@
 //                       where traced: TraceRayInline(q, ...)
 //   P (Proceed):        flag = traced and Proceed(q)        (in every lane)
 //   P' (Candidate):     candidate registers and fields from q's candidate getters -> C
+//                       (a body run once per instance: through the per-instance loop)
 //   J (Commit):         where the decision register holds a commit value:
 //                       CommitNonOpaqueTriangleHit(q)        -> P
 //   X' (Committed):     outputs and committed fields from q's committed getters, the
 //                       outputs' values at E where it missed -> X
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -39,13 +42,31 @@ using rayquery::OpenQuery;
 
 namespace {
 
-constexpr uint32_t SKIP_TRIANGLES = 0x100;
-constexpr uint32_t SKIP_PROCEDURAL_PRIMITIVES = 0x200;
+// The ray flags that force or cull by opacity: a query takes one at most.
+constexpr uint32_t OPACITY_FLAGS = sites::FORCE_OPAQUE | sites::FORCE_NON_OPAQUE | 0x40 | sites::CULL_NON_OPAQUE;
 
-// A site's ray flags as the query is made with them.
-uint32_t query_flags(uint32_t flags) {
-    return (flags & SKIP_TRIANGLES) == 0 ? flags | SKIP_PROCEDURAL_PRIMITIVES : flags;
+// A site's constant ray flags as its query is made with them: triangles only
+// (the host's structures hold nothing else), and for a query no candidate of
+// which is ever committed (no body, no flags of the lane's own, no opacity flag)
+// CULL_NON_OPAQUE: a triangle that is not opaque never becomes its hit either
+// way, and culled it does not come back to the program once per candidate.
+uint32_t query_flags(const sites::Site& site) {
+    uint32_t flags = site.flags | sites::SKIP_PROCEDURAL_PRIMITIVES;
+    if (!site.body && !site.lane_flags && (flags & OPACITY_FLAGS) == 0) flags |= sites::CULL_NON_OPAQUE;
+    return flags;
 }
+
+// The triangle's corner (in the order of its indices) that each of the corner
+// loads' elements 0, 3 and 6 (sites::corner) reads: the title's corner order 0x09
+// puts its first corner at the second load (element 3), its second at the first,
+// its third at the third.
+constexpr std::array<size_t, 3> CORNERS = {1, 0, 2};
+// Bytes of a triangle in a bottom level's copy: three corners of three floats.
+constexpr uint32_t TRIANGLE_BYTES = 36;
+// No copy lies past this byte of the pool (all ones names none), and no corner
+// is read past the 2 GiB a buffer offset is held under (Shader::op).
+constexpr uint32_t COPIES_END = 0x7fff'0000;
+constexpr uint32_t LAST_TRIANGLE = 0x7fff'ffc0 - TRIANGLE_BYTES;
 
 // What ray_query gives.
 struct Traced {
@@ -53,6 +74,12 @@ struct Traced {
     V hit;
     // The committed t (0 where it did not hit), when the site gives it.
     std::optional<V> t;
+    // Where the site gives extended fields: the committed front face and
+    // barycentrics, and the committed field registers' dwords in field slot order
+    // (false or 0 where it did not hit).
+    std::optional<V> front;
+    std::optional<std::array<V, 2>> bary;
+    std::vector<V> committed;
 };
 
 // A site's structure and ray (site_ray).
@@ -62,6 +89,8 @@ struct Ray {
     V tmin;
     // As dwords: origin, direction, t min, t max.
     std::array<V, 8> ray;
+    // Whether the view heap's slot shows a structure (none for a table's view).
+    std::optional<V> shown;
 };
 
 Value read_or(const ir::Inst& inst, Reg r, Why why) {
@@ -70,12 +99,21 @@ Value read_or(const ir::Inst& inst, Reg r, Why why) {
     return v;
 }
 
-// The value of output `reg` with this meaning after the query: `hit` and the
-// committed t (when the site gives it), the register's value at E read from
-// `inst`.
-V output(Lower& l, const ir::Inst& inst, uint8_t reg, Meaning meaning, V hit, std::optional<V> t) {
+// The hit kind of a triangle hit: 0xFE front face, 0xFF back face.
+V hit_kind(Lower& l, size_t c, V front) {
+    const V f = l.s.m.i32(0xFE);
+    const V k = l.s.m.i32(0xFF);
+    return l.s.m.select(c, front, f, k);
+}
+
+// The value of output `reg` with this meaning after the query `q`, the
+// register's value at E read from `inst`.
+V output(Lower& l, const ir::Inst& inst, uint8_t reg, Meaning meaning, const Traced& q) {
     const V one = l.s.m.i32(1);
     const V zero = l.s.m.i32(0);
+    const V hit = q.hit;
+    const std::optional<V>& t = q.t;
+    auto at_e = [&] { return l.i32_of(read_or(inst, ir::V(reg), "an unread output register")); };
     switch (meaning) {
         case Meaning::Hit: return l.s.m.select(l.cur, hit, one, zero);
         case Meaning::Zero: return zero;
@@ -86,21 +124,43 @@ V output(Lower& l, const ir::Inst& inst, uint8_t reg, Meaning meaning, V hit, st
             const V ti = l.as_int(*t);
             return l.s.m.select(l.cur, hit, ti, entry);
         }
-        default: throw Refused{"an output a query without a candidate body cannot give"};
+        // (the rest only where the site gives extended fields)
+        case Meaning::Instance:
+            if (!q.front) break;
+            return l.s.m.select(l.cur, hit, one, zero);
+        case Meaning::HitKind: {
+            if (!q.front) break;
+            const V entry = at_e();
+            const V kind = hit_kind(l, l.cur, *q.front);
+            return l.s.m.select(l.cur, hit, kind, entry);
+        }
+        case Meaning::BaryI:
+        case Meaning::BaryJ: {
+            if (!q.bary) break;
+            const V entry = at_e();
+            const V v = l.as_int((*q.bary)[meaning == Meaning::BaryJ ? 1 : 0]);
+            return l.s.m.select(l.cur, hit, v, entry);
+        }
+        // (the walk's place in its stack: the query leaves it as it was)
+        case Meaning::Stack: return at_e();
+        default: break;
     }
+    throw Refused{"an output a query without a candidate body cannot give"};
 }
 
-// Whether the ray is valid: every input ordered, t min <= t max (in l.cur).
-V ray_valid(Lower& l, V tmin, V tmax, const std::array<V, 3>& origin, const std::array<V, 3>& direction) {
+// Whether the ray is valid (in l.cur): t min <= t max, both numbers; every part
+// of origin and direction finite, and a direction at all. Any other hits
+// nothing, and can make the host walk the whole structure. And the view heap's
+// slot shows a structure: a ray through any other loses the card.
+V ray_valid(Lower& l, const Ray& r) {
     const size_t c = l.cur;
-    V valid = l.s.m.cmp(c, pred::OLE, tmin, tmax);
-    for (const auto* part : {&origin, &direction}) {
-        for (const V v : *part) {
-            const V ordered = l.s.m.cmp(c, pred::ORD, v, v);
-            valid = l.s.m.bin(c, Bin::And, valid, ordered);
-        }
-    }
-    return valid;
+    const V runs = l.s.m.cmp(c, pred::OLE, r.tmin, r.tmax);
+    const V length = l.size_of_all(r.direction);
+    const V leads = l.s.m.cmp(c, pred::OGT, length, l.s.m.f32(0));
+    const V all = l.s.m.bin(c, Bin::Add, length, l.size_of_all(r.origin));
+    const V finite = l.s.m.cmp(c, pred::OLT, all, l.s.m.f32(std::bit_cast<uint32_t>(std::numeric_limits<float>::infinity())));
+    const V whole = l.s.m.bin(c, Bin::And, l.s.m.bin(c, Bin::And, runs, leads), finite);
+    return r.shown ? l.s.m.bin(c, Bin::And, whole, *r.shown) : whole;
 }
 
 // The ray `r` as it is traced (in l.cur), its validity asked of the title's
@@ -120,19 +180,20 @@ Ray traced_ray(Lower& l, const Ray& r) {
     return out;
 }
 
+// The place of the instruction at console offset `offset`.
+std::optional<Site> placed(const Lower& l, size_t offset) {
+    for (size_t b = 0; b < l.x.p.blocks.size(); ++b) {
+        const auto& insts = l.x.p.blocks[b].insts;
+        for (size_t i = 0; i < insts.size(); ++i)
+            if (insts[i].machine.offset == offset) return Site{b, i};
+    }
+    return std::nullopt;
+}
+
 // The root parameter slot and table dword of the structure view the scalar
 // load at `offset` reads.
-std::pair<uint8_t, uint32_t> rtas_view(Lower& l, size_t offset) {
-    std::optional<Site> at;
-    for (size_t b = 0; b < l.x.p.blocks.size() && !at; ++b) {
-        const auto& insts = l.x.p.blocks[b].insts;
-        for (size_t i = 0; i < insts.size(); ++i) {
-            if (insts[i].machine.offset == offset) {
-                at = Site{b, i};
-                break;
-            }
-        }
-    }
+std::pair<uint8_t, uint32_t> rtas_view(const Lower& l, size_t offset) {
+    const auto at = placed(l, offset);
     if (!at) throw Refused{"a ray-query site's structure view load is gone"};
     const auto it = l.scalar.find(*at);
     if (it == l.scalar.end()) throw Refused{"an untracked structure view load"};
@@ -145,21 +206,87 @@ std::pair<uint8_t, uint32_t> rtas_view(Lower& l, size_t offset) {
     return {rp.slot, a.offset / 4};
 }
 
+// A structure view of a table: its number among the program's, and where it is.
+struct TableView {
+    uint32_t k = 0;
+    uint8_t slot = 0;
+    uint32_t dword = 0;
+};
+
+// The structure view site `s` traces, numbered among the distinct descriptors
+// the program's sites trace from tables, in the order of the sites (a program may
+// load one descriptor again before each walk; a view from the view heap has no
+// number).
+TableView table_view(const Lower& l, Synthetic s, const sites::Site& site) {
+    const auto all = sites::program_of(s.site);
+    if (!all) throw Refused{"a ray-query site not in the table"};
+    std::vector<size_t> loads;
+    std::vector<std::pair<uint8_t, uint32_t>> views;
+    for (const sites::Site& other : all->second) {
+        if (other.heap_view() || std::find(loads.begin(), loads.end(), other.view) != loads.end()) continue;
+        loads.push_back(other.view);
+        const auto view = rtas_view(l, other.view);
+        const size_t k = size_t(std::find(views.begin(), views.end(), view) - views.begin());
+        if (k >= size_t(sites::RTAS_VIEWS)) throw Refused{"more structure views in a program than structure slots"};
+        if (other.view == site.view) return {uint32_t(k), view.first, view.second};
+        if (k == views.size()) views.push_back(view);
+    }
+    throw Refused{"a structure view not among the program's"};
+}
+
+// The structure the view of site `s` names. A table's: the host's, bound at
+// t<SLOT_RTAS + k> (table_view); the user-data dword tells the host which view
+// that is. The view heap's: the host shows each structure the title's heap holds
+// at the same place of its own, picked by the index the program computes, and
+// says in the list of the views' shifts that the slot shows one (`shown`).
+V structure(Lower& l, Synthetic s, const sites::Site& site, std::optional<V>& shown) {
+    if (site.heap_view()) {
+        const auto at = placed(l, site.view_load());
+        if (!at) throw Refused{"a ray-query site's structure view load is gone"};
+        const auto it = l.scalar.find(*at);
+        const auto& layout = l.x.native.layout;
+        if (it == l.scalar.end() || it->second.param >= layout.size() ||
+            layout[it->second.param].root != RootType::ResourceHeap)
+            throw Refused{"a structure view not from the view heap"};
+        const auto& own = l.x.res.waterfall.loads;
+        const bool per_lane = std::find(own.begin(), own.end(), *at) != own.end();
+        const V index = l.heap_index(*at, 0, false);
+        const V word = l.shift_at(index);
+        shown = l.s.m.cmp(l.cur, pred::EQ, word, l.s.m.i32(SHOWS_STRUCTURE));
+        l.s.flags |= flags::RAYTRACING_TIER_1_1;
+        // (shape 16: a ray-tracing structure)
+        return l.s.heap_handle(l.cur, index, false, per_lane, {16, 0});
+    }
+    const TableView v = table_view(l, s, site);
+    l.host_word(RootType::Other, sites::USER_RTAS + v.k, v.slot, v.dword);
+    return l.s.rtas_handle(uint8_t(sites::SLOT_RTAS + uint8_t(v.k)));
+}
+
+// The instance mask of the site's query, as `inst` (at E) reads it: the table's
+// constant, or the low byte of the SGPR that holds it (the walk tests that byte).
+V query_mask(Lower& l, const ir::Inst& inst, const sites::Site& site) {
+    if ((site.mask & sites::MASK_SGPR) == 0) return l.s.m.i32(site.mask);
+    const V v = l.i32_of(read_or(inst, ir::S(uint8_t(site.mask)), "an unread instance-mask register"));
+    return l.s.m.bin(l.cur, Bin::And, v, l.s.m.i32(0xFF));
+}
+
+// TraceRayInline's flags: the constant flags, with the lane-flags register's as
+// `inst` (at E) reads it where the site has one.
+V trace_flags(Lower& l, const ir::Inst& inst, const sites::Site& site, V constant) {
+    if (!site.lane_flags) return constant;
+    const V v = l.i32_of(read_or(inst, ir::V(*site.lane_flags), "an unread lane-flags register"));
+    return l.s.m.bin(l.cur, Bin::Or, constant, v);
+}
+
 // The structure site `s` traces against and its ray, as `inst` (at E) reads
 // them.
 Ray site_ray(Lower& l, const ir::Inst& inst, Synthetic s, const sites::Site& site) {
-    const auto k = sites::view_slot(s.site);
-    if (!k) throw Refused{"a ray-query site not in the table"};
-    if (*k >= uint32_t(sites::RTAS_VIEWS)) throw Refused{"more structure views in a program than structure slots"};
-    // The structure the site's view names: the host's, bound at
-    // t<SLOT_RTAS + k>; the user-data dword tells the host which view that is.
-    const auto [slot, dword] = rtas_view(l, site.view);
-    l.host_word(RootType::Other, sites::USER_RTAS + *k, slot, dword);
-    const V handle = l.s.rtas_handle(uint8_t(sites::SLOT_RTAS + uint8_t(*k)));
+    std::optional<V> shown;
+    const V handle = structure(l, s, site, shown);
     std::vector<V> bits;
     bits.reserve(8);
-    for (const uint8_t r : site.ray) {
-        const Value v = read_or(inst, ir::V(r), "an unread ray register");
+    for (const uint16_t r : site.ray) {
+        const Value v = read_or(inst, sites::ray_reg(r), "an unread ray register");
         bits.push_back(l.i32_of(v));
     }
     V tmin_bits;
@@ -181,6 +308,7 @@ Ray site_ray(Lower& l, const ir::Inst& inst, Synthetic s, const sites::Site& sit
     r.tmin = x[7];
     // (as samples keep it: origin, direction, t min, t max)
     r.ray = {bits[1], bits[2], bits[3], bits[4], bits[5], bits[6], bits[7], bits[0]};
+    r.shown = shown;
     return r;
 }
 
@@ -193,6 +321,191 @@ std::vector<V> trace_args(V rq, V handle, V flags, V mask, const Ray& r) {
     return args;
 }
 
+// The field registers' values from the query's getters (`committed`: the
+// committed hit's, else the candidate's), in field slot order, in block `c`.
+std::vector<V> query_fields(Lower& l, size_t c, V rq, bool committed) {
+    const Ty i32t = l.s.t.i32;
+    // (Candidate / Committed InstanceID, InstanceContributionToHitGroupIndex,
+    // InstanceIndex, GeometryIndex, PrimitiveIndex)
+    constexpr std::array<std::pair<uint32_t, uint32_t>, 5> ops = {{{202, 208}, {214, 215}, {201, 207}, {203, 209}, {204, 210}}};
+    std::vector<V> out;
+    out.reserve(ops.size());
+    for (size_t slot = 0; slot < ops.size(); ++slot) {
+        const uint32_t op = committed ? ops[slot].second : ops[slot].first;
+        V v = l.s.op(c, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, op, {rq});
+        if (slot == 3) {
+            // (the geometry's word holds its index from bit 8)
+            const V eight = l.s.m.i32(8);
+            v = l.s.m.bin(c, Bin::Shl, v, eight);
+        }
+        out.push_back(v);
+    }
+    return out;
+}
+
+// The triangle's barycentrics (`committed`: the committed hit's), in block `c`.
+std::array<V, 2> query_barycentrics(Lower& l, size_t c, V rq, bool committed) {
+    const Ty f32t = l.s.t.f32;
+    const uint32_t op = committed ? 194 : 193;
+    const V i = l.s.m.i8(0);
+    const V j = l.s.m.i8(1);
+    const V bi = l.s.op(c, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, op, {rq, i});
+    const V bj = l.s.op(c, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, op, {rq, j});
+    return {bi, bj};
+}
+
+// Three object-space corners, as nine floats in the order of the corner loads'
+// elements, that stand in for the committed triangle's where the host has no copy
+// of them, in block `c`: 0, A and B, where A and B complete the committed
+// object-space ray direction's unit vector n to an orthonormal basis with
+// A x B = n (Duff et al., "Building an Orthonormal Basis, Revisited", 2017).
+// The title's normal from the corners p, q, r its three loads give is
+// (p - q) x (r - q), here -A x (B - A) = -n: facing the ray's origin as a front
+// face's does, which the title then turns by the hit kind. A direction of no
+// length (or not finite) gives three zero corners.
+std::array<V, 9> stand_in_corners(Lower& l, size_t c, V rq) {
+    auto& m = l.s.m;
+    const Ty f32t = l.s.t.f32;
+    auto f = [&](float x) { return m.f32(std::bit_cast<uint32_t>(x)); };
+    auto mul = [&](V a, V b) { return m.bin(c, Bin::Mul, a, b); };
+    auto add = [&](V a, V b) { return m.bin(c, Bin::Add, a, b); };
+    const V zero = f(0.0f), one = f(1.0f), minus_one = f(-1.0f);
+    // (CommittedObjectRayDirection)
+    std::array<V, 3> d;
+    for (uint8_t k = 0; k < 3; ++k) {
+        const V part = m.i8(k);
+        d[k] = l.s.op(c, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, 212, {rq, part});
+    }
+    V length2 = mul(d[0], d[0]);
+    for (size_t k = 1; k < 3; ++k) length2 = add(length2, mul(d[k], d[k]));
+    const V positive = m.cmp(c, pred::OGT, length2, zero);
+    const V finite = m.cmp(c, pred::OLT, length2, f(std::numeric_limits<float>::infinity()));
+    const V valid = m.bin(c, Bin::And, positive, finite);
+    const V least = f(1.0e-30f);
+    const V small = m.cmp(c, pred::OLT, length2, least);
+    const V safe = m.select(c, small, least, length2);
+    // (Rsqrt)
+    const V root = l.s.op(c, "unary.f32", Attr::ReadNone, f32t, 25, {safe});
+    const V scale = m.select(c, valid, root, zero);
+    std::array<V, 3> n;
+    for (size_t k = 0; k < 3; ++k) n[k] = mul(m.select(c, valid, d[k], zero), scale);
+    // sign = n.z >= 0 ? 1 : -1; a = -1 / (sign + n.z); b = n.x n.y a;
+    // A = (1 + sign n.x^2 a, sign b, -sign n.x); B = (b, sign + n.y^2 a, -n.y)
+    const V up = m.cmp(c, pred::OGE, n[2], zero);
+    const V sign = m.select(c, up, one, minus_one);
+    const V under = add(sign, n[2]);
+    // (SDiv of floats: fdiv)
+    const V a = m.bin(c, Bin::SDiv, minus_one, under);
+    const V b = mul(mul(n[0], n[1]), a);
+    const V ax = add(one, mul(sign, mul(mul(n[0], n[0]), a)));
+    const V ay = mul(sign, b);
+    const V az = m.bin(c, Bin::Sub, zero, mul(sign, n[0]));
+    const V by = add(sign, mul(mul(n[1], n[1]), a));
+    const V bz = m.bin(c, Bin::Sub, zero, n[1]);
+    return {zero, zero, zero, ax, ay, az, b, by, bz};
+}
+
+// The committed triangle's corners in its bottom level's space, as nine floats
+// in the order of the corner loads' elements, where query `rq` hit (from l.cur,
+// which only such lanes reach): the host's copy of the bottom level's positions
+// (the pool at SLOT_POOL: dword 0 the geometries G, dwords 1 to G each
+// geometry's first triangle, dword G + 1 the triangles, then 36 bytes a
+// triangle, its corners in the order of its indices), found through the
+// instance array of the top level bound to structure view `view`
+// (SLOT_INSTANCES: per instance index the copy's byte offset in the pool, all
+// ones for none). Where there is none (an instance whose bottom level has no
+// copy, a geometry or triangle past the copy's counts) the stand-in corners.
+// Nothing is read unless the counts before it say it is in the copy. Ends in a
+// block of its own.
+std::array<V, 9> committed_corners(Lower& l, V rq, uint32_t view) {
+    auto& m = l.s.m;
+    const Ty i32t = l.s.t.i32, f32t = l.s.t.f32;
+    const V array = l.s.root_uav_handle(uint8_t(sites::SLOT_INSTANCES + view));
+    const V pool = l.s.root_uav_handle(sites::SLOT_POOL);
+    const V undef = m.undef(i32t), align = m.i32(4), four = m.i32(4), one = m.i32(1);
+    // (`n` floats at byte `at`)
+    auto load = [&](size_t c, V handle, V at, uint32_t n) {
+        const V mask = m.i8(uint8_t((1u << n) - 1));
+        const V r = l.s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, l.s.t.res_ret, 139, {handle, at, undef, mask, align});
+        std::vector<V> out;
+        for (uint32_t k = 0; k < n; ++k) out.push_back(m.extract(c, r, k));
+        return out;
+    };
+    auto dword = [&](size_t c, V handle, V at) { return m.cast(c, Cast::Bitcast, load(c, handle, at, 1)[0], i32t); };
+    // (byte `base` + 4 (`n` + `more`))
+    auto word = [&](size_t c, V base, V n, uint32_t more) {
+        const V k = m.bin(c, Bin::Add, n, m.i32(more));
+        return m.bin(c, Bin::Add, base, m.bin(c, Bin::Mul, k, four));
+    };
+    const size_t instance = l.cur;
+    const size_t header = m.new_block();
+    const size_t extent = m.new_block();
+    const size_t read = m.new_block();
+    const size_t none = m.new_block();
+    const size_t join = m.new_block();
+    // The copy's offset: the instance array's dword of the committed instance
+    // index.
+    const V index = l.s.op(instance, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 207, {rq});
+    const V copy = dword(instance, array, m.bin(instance, Bin::Mul, index, four));
+    const V has = m.cmp(instance, pred::IULT, copy, m.i32(COPIES_END));
+    m.terminate(instance, Term::cond_br(has, header, none));
+    // Its geometries, the committed one among them.
+    const V geometries = dword(header, pool, copy);
+    const V geometry = l.s.op(header, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 209, {rq});
+    const V in_geometries = m.cmp(header, pred::IULT, geometry, geometries);
+    m.terminate(header, Term::cond_br(in_geometries, extent, none));
+    // The geometry's first triangle and the end of its own (the next one's
+    // first, or the copy's triangles), the committed one among them.
+    const V bounds = l.s.op(extent, "rawBufferLoad.f32", Attr::ReadOnly, l.s.t.res_ret, 139,
+                            {pool, word(extent, copy, geometry, 1), undef, m.i8(3), align});
+    const V first = m.cast(extent, Cast::Bitcast, m.extract(extent, bounds, 0), i32t);
+    const V end = m.cast(extent, Cast::Bitcast, m.extract(extent, bounds, 1), i32t);
+    const V primitive = l.s.op(extent, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 210, {rq});
+    const V triangles = m.bin(extent, Bin::Sub, end, first);
+    const V in_triangles = m.cmp(extent, pred::IULT, primitive, triangles);
+    // Its corners, after the 4 (G + 2) bytes of the counts.
+    const V triangle = m.bin(extent, Bin::Add, first, primitive);
+    const V at = m.bin(extent, Bin::Add, word(extent, copy, geometries, 2),
+                       m.bin(extent, Bin::Mul, triangle, m.i32(TRIANGLE_BYTES)));
+    const V below = m.cmp(extent, pred::IULE, at, m.i32(LAST_TRIANGLE));
+    m.terminate(extent, Term::cond_br(m.bin(extent, Bin::And, in_triangles, below), read, none));
+    std::array<std::vector<V>, 3> corners;
+    for (uint32_t k = 0; k < 3; ++k) corners[k] = load(read, pool, m.bin(read, Bin::Add, at, m.i32(12 * k)), 3);
+    m.terminate(read, Term::br(join));
+    const std::array<V, 9> stand_in = stand_in_corners(l, none, rq);
+    m.terminate(none, Term::br(join));
+    l.cur = join;
+    std::array<V, 9> out;
+    for (size_t k = 0; k < 9; ++k) {
+        out[k] = m.phi(join, f32t);
+        m.set_phi(out[k], {{corners[CORNERS[k / 3]][k % 3], read}, {stand_in[k], none}});
+    }
+    return out;
+}
+
+// The committed field registers' dwords in field slot order, where query `rq`
+// hit (from l.cur, which only such lanes reach): the five, and where the site
+// gives extended fields the object-to-world matrix (CommittedObjectToWorld3x4,
+// row by row) and the triangle's corners. Ends in l.cur.
+std::vector<V> committed_fields(Lower& l, V rq, Synthetic s, const sites::Site& site) {
+    std::vector<V> out = query_fields(l, l.cur, rq, true);
+    if (!site.extended_fields()) return out;
+    if (!site.needs_positions()) {
+        out.resize(sites::EXTENDED_FIELD_REGS, l.s.m.i32(0));
+        return out;
+    }
+    std::vector<V> floats;
+    for (uint32_t row = 0; row < 3; ++row)
+        for (uint8_t column = 0; column < 4; ++column) {
+            const V a = l.s.m.i32(row);
+            const V b = l.s.m.i8(column);
+            floats.push_back(l.s.op(l.cur, "rayQuery_StateMatrix.f32", Attr::ReadOnly, l.s.t.f32, 188, {rq, a, b}));
+        }
+    for (const V v : committed_corners(l, rq, table_view(l, s, site).k)) floats.push_back(v);
+    for (const V v : floats) out.push_back(l.as_int(v));
+    return out;
+}
+
 // The query of site `s` in the lanes `guard` lets through. Ends in a block of
 // its own (l.cur).
 Traced ray_query(Lower& l, const ir::Inst& inst, Synthetic s, const sites::Site& site, std::optional<V> guard) {
@@ -200,56 +513,66 @@ Traced ray_query(Lower& l, const ir::Inst& inst, Synthetic s, const sites::Site&
     const Ty i1 = l.s.t.i1, i32t = l.s.t.i32, f32t = l.s.t.f32, void_ = l.s.t.void_;
     const V fls = l.s.m.bool_(false);
     const V no_t = l.s.m.f32(0);
+    const V flags = l.s.m.i32(query_flags(site));
+    const V mask = query_mask(l, inst, site);
+    const V lane_flags = trace_flags(l, inst, site, flags);
     const auto gate = l.begin_guarded(guard);
     const size_t c = l.cur;
-    const V valid = ray_valid(l, r.tmin, r.tmax, r.origin, r.direction);
+    const V valid = ray_valid(l, r);
     const Ray traced = traced_ray(l, r);
     const size_t trace = l.s.m.new_block();
     const size_t walk = l.s.m.new_block();
     const size_t done = l.s.m.new_block();
     const size_t join = l.s.m.new_block();
     l.s.m.terminate(c, Term::cond_br(valid, trace, join));
-    const V flags = l.s.m.i32(query_flags(site.flags));
     const V rq = l.s.op(trace, "allocateRayQuery", Attr::NoUnwind, i32t, 178, {flags});
-    const V mask = l.s.m.i32(site.mask);
     l.s.op(trace, "rayQuery_TraceRayInline", Attr::NoUnwind, void_, 179,
-           trace_args(rq, r.handle, flags, mask, traced));
+           trace_args(rq, r.handle, lane_flags, mask, traced));
     l.s.m.terminate(trace, Term::br(walk));
-    // Every candidate is an opaque triangle: nothing to decide between the steps.
+    // The program commits no candidate: nothing to decide between the steps.
     const V more = l.s.op(walk, "rayQuery_Proceed.i1", Attr::NoUnwind, i1, 180, {rq});
     l.s.m.terminate(walk, Term::cond_br(more, walk, done));
     const V status = l.s.op(done, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 184, {rq});
     // (COMMITTED_TRIANGLE_HIT)
     const V one = l.s.m.i32(1);
     const V hit = l.s.m.cmp(done, pred::EQ, status, one);
-    // (CommittedRayT, read only on a hit as every committed getter:
-    // ray_committed; a miss's t is 0.0, which no use reads)
-    size_t end = done;
-    std::optional<V> t;
-    if (site.needs_t()) {
-        const size_t read = l.s.m.new_block();
-        const size_t after = l.s.m.new_block();
-        l.s.m.terminate(done, Term::cond_br(hit, read, after));
-        const V got = l.s.op(read, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, {rq});
-        l.s.m.terminate(read, Term::br(after));
-        const V phi_got = l.s.m.phi(after, f32t);
-        l.s.m.set_phi(phi_got, {{got, read}, {no_t, done}});
-        end = after;
-        t = phi_got;
+    // Every committed getter is read only on a hit (ray_committed); a miss takes
+    // 0 (a t no use reads, fields as the console's pointer 0 leaves them).
+    const bool extended = site.extended_fields();
+    std::vector<std::pair<V, V>> got;
+    l.cur = done;
+    if (site.needs_t() || extended) {
+        const auto on_hit = l.begin_guarded(hit);
+        // (CommittedRayT)
+        if (site.needs_t()) got.emplace_back(l.s.op(l.cur, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, {rq}), no_t);
+        if (extended) {
+            got.emplace_back(l.s.op(l.cur, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1, 192, {rq}), fls);
+            for (const V v : query_barycentrics(l, l.cur, rq, true)) got.emplace_back(v, no_t);
+            const V zero = l.s.m.i32(0);
+            for (const V v : committed_fields(l, rq, s, site)) got.emplace_back(v, zero);
+        }
+        const std::vector<V> gotten = l.end_guarded(on_hit, got);
+        for (size_t k = 0; k < got.size(); ++k) got[k].first = gotten[k];
     }
+    const size_t end = l.cur;
     l.s.m.terminate(end, Term::br(join));
     l.cur = join;
-    const V phi = l.s.m.phi(join, i1);
-    l.s.m.set_phi(phi, {{hit, end}, {fls, c}});
-    std::vector<std::pair<V, V>> values{{phi, fls}};
-    if (t) {
-        const V phi_t = l.s.m.phi(join, f32t);
-        l.s.m.set_phi(phi_t, {{*t, end}, {no_t, c}});
-        values.emplace_back(phi_t, no_t);
+    // (each joined with its value where the ray was not traced)
+    got.insert(got.begin(), {hit, fls});
+    for (auto& [v, none] : got) {
+        const V phi = l.s.m.phi(join, l.s.m.type_of(v));
+        l.s.m.set_phi(phi, {{v, end}, {none, c}});
+        v = phi;
     }
-    const auto out = l.end_guarded(gate, values);
-    Traced q{out[0], std::nullopt};
-    if (t) q.t = out[1];
+    const auto out = l.end_guarded(gate, got);
+    Traced q{out[0], std::nullopt, std::nullopt, std::nullopt, {}};
+    size_t next = 1;
+    if (site.needs_t()) q.t = out[next++];
+    if (extended) {
+        q.front = out[next];
+        q.bary = std::array<V, 2>{out[next + 1], out[next + 2]};
+        q.committed.assign(out.begin() + ptrdiff_t(next + 3), out.end());
+    }
     return q;
 }
 
@@ -271,17 +594,18 @@ void ray_trace(Lower& l, const ir::Inst& inst, size_t b, size_t i, Synthetic s, 
     const Ray r = site_ray(l, inst, s, site);
     const Ty i32t = l.s.t.i32, void_ = l.s.t.void_;
     const size_t c = l.cur;
-    const V flags = l.s.m.i32(query_flags(site.flags));
+    const V flags = l.s.m.i32(query_flags(site));
+    const V mask = query_mask(l, inst, site);
+    const V lane_flags = trace_flags(l, inst, site, flags);
     const V rq = l.s.op(c, "allocateRayQuery", Attr::NoUnwind, i32t, 178, {flags});
-    const V valid = ray_valid(l, r.tmin, r.tmax, r.origin, r.direction);
+    const V valid = ray_valid(l, r);
     const Ray ray = traced_ray(l, r);
     const V traced = guard ? l.s.m.bin(c, Bin::And, *guard, valid) : valid;
     const size_t trace = l.s.m.new_block();
     const size_t join = l.s.m.new_block();
     l.s.m.terminate(c, Term::cond_br(traced, trace, join));
-    const V mask = l.s.m.i32(site.mask);
     l.s.op(trace, "rayQuery_TraceRayInline", Attr::NoUnwind, void_, 179,
-           trace_args(rq, r.handle, flags, mask, ray));
+           trace_args(rq, r.handle, lane_flags, mask, ray));
     if (sites::counted()) body_count(l, trace, s, 0);
     l.s.m.terminate(trace, Term::br(join));
     l.cur = join;
@@ -323,46 +647,6 @@ void ray_proceed(Lower& l, const ir::Inst& inst, Synthetic s) {
     l.s.m.set_phi(phi, std::move(into));
     const V flag = l.s.m.cast(join, Cast::ZExt, phi, i32t);
     l.write_placed(inst, s.proceed(), flag, std::nullopt);
-}
-
-// The field registers' values from the query's getters (`committed`: the
-// committed hit's, else the candidate's), in field slot order, in block `c`.
-std::vector<V> query_fields(Lower& l, size_t c, V rq, bool committed) {
-    const Ty i32t = l.s.t.i32;
-    // (Candidate / Committed InstanceID, InstanceContributionToHitGroupIndex,
-    // InstanceIndex, GeometryIndex, PrimitiveIndex)
-    constexpr std::array<std::pair<uint32_t, uint32_t>, 5> ops = {{{202, 208}, {214, 215}, {201, 207}, {203, 209}, {204, 210}}};
-    std::vector<V> out;
-    out.reserve(ops.size());
-    for (size_t slot = 0; slot < ops.size(); ++slot) {
-        const uint32_t op = committed ? ops[slot].second : ops[slot].first;
-        V v = l.s.op(c, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, op, {rq});
-        if (slot == 3) {
-            // (the geometry's word holds its index from bit 8)
-            const V eight = l.s.m.i32(8);
-            v = l.s.m.bin(c, Bin::Shl, v, eight);
-        }
-        out.push_back(v);
-    }
-    return out;
-}
-
-// The triangle's barycentrics (`committed`: the committed hit's), in block `c`.
-std::array<V, 2> query_barycentrics(Lower& l, size_t c, V rq, bool committed) {
-    const Ty f32t = l.s.t.f32;
-    const uint32_t op = committed ? 194 : 193;
-    const V i = l.s.m.i8(0);
-    const V j = l.s.m.i8(1);
-    const V bi = l.s.op(c, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, op, {rq, i});
-    const V bj = l.s.op(c, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, op, {rq, j});
-    return {bi, bj};
-}
-
-// The hit kind of a triangle hit: 0xFE front face, 0xFF back face.
-V hit_kind(Lower& l, size_t c, V front) {
-    const V f = l.s.m.i32(0xFE);
-    const V k = l.s.m.i32(0xFF);
-    return l.s.m.select(c, front, f, k);
 }
 
 bool bary(Meaning m) { return m == Meaning::BaryI || m == Meaning::BaryJ; }
@@ -411,7 +695,13 @@ void ray_candidate(Lower& l, const ir::Inst& inst, size_t b, size_t i, Synthetic
                 v = l.as_int(meaning == Meaning::BaryI ? (*bc)[0] : (*bc)[1]);
                 break;
             case Meaning::Zero: v = zero; break;
-            case Meaning::CommittedTOrEntry: throw Refused{"a candidate register the query cannot give"};
+            case Meaning::Facing: {
+                const V plus = l.s.m.f32(std::bit_cast<uint32_t>(1.0f));
+                const V minus = l.s.m.f32(std::bit_cast<uint32_t>(-1.0f));
+                v = l.as_int(l.s.m.select(c, front, plus, minus));
+                break;
+            }
+            default: throw Refused{"a candidate register the query cannot give"};
         }
         regs.push_back(ir::V(reg));
         values.emplace_back(v, zero);
@@ -424,6 +714,11 @@ void ray_candidate(Lower& l, const ir::Inst& inst, size_t b, size_t i, Synthetic
     }
     const auto out = l.end_guarded(gate, values);
     for (size_t k = 0; k < std::min(regs.size(), out.size()); ++k) l.write_placed(inst, regs[k], out[k], guard);
+    // The scalar candidates: the instance's pointer 1 (not 0), a node's offset 0
+    // (only listed loads' addresses, which the field registers replace, are made
+    // of it).
+    for (const auto& [reg, meaning] : body.scalars)
+        l.write_placed(inst, ir::S(reg), l.s.m.i32(meaning == Meaning::Instance ? 1 : 0), std::nullopt);
 }
 
 // At J: CommitNonOpaqueTriangleHit where the decision register holds the
@@ -522,9 +817,10 @@ void ray_committed(Lower& l, const ir::Inst& inst, size_t b, size_t i, Synthetic
         std::any_of(site.outputs.begin(), site.outputs.end(), [](const auto& o) { return bary(o.second); });
     std::optional<std::array<V, 2>> bc;
     if (needs_bary) bc = query_barycentrics(l, h, q.rq, true);
-    const auto fields0 = query_fields(l, h, q.rq, true);
     // (for the samples: the geometry index itself)
     const V geometry0 = l.s.op(h, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 209, {q.rq});
+    // (the matrix and the corners may end in a block of their own)
+    const auto fields0 = committed_fields(l, q.rq, s, site);
     const V fls = l.s.m.bool_(false);
     const V zero = l.s.m.i32(0);
     const V no_t = l.s.m.f32(0);
@@ -577,7 +873,8 @@ void ray_committed(Lower& l, const ir::Inst& inst, size_t b, size_t i, Synthetic
                 v = l.s.m.select(j, hit, bvv, e);
                 break;
             }
-            case Meaning::T: throw Refused{"an output the committed hit cannot give"};
+            case Meaning::Stack: v = at_e(); break;
+            default: throw Refused{"an output the committed hit cannot give"};
         }
         regs.push_back(ir::V(reg));
         vals.push_back(v);
@@ -610,19 +907,29 @@ void ray_committed(Lower& l, const ir::Inst& inst, size_t b, size_t i, Synthetic
 void Lower::synthetic(const ir::Inst& inst, size_t b, size_t i, sites::Synthetic syn) {
     const sites::Site* site = sites::site(syn.site);
     if (!site) throw Refused{"a ray-query site not in the table"};
+    // (the candidate body is lowered by now: the two host waves of a 64-lane
+    // wave go round its loop on their own, so they cannot meet in it)
+    if ((syn.kind == sites::Kind::Commit || syn.kind == sites::Kind::Committed) && halves && !meets.empty()) {
+        const std::vector<bool> inside = sites::candidate_loops(x.p);
+        for (const size_t m : meets)
+            if (m < inside.size() && inside[m]) throw Refused{"a meeting of the two host waves in a ray query's candidate loop"};
+    }
     switch (syn.kind) {
         case sites::Kind::Init: {
             const V zero = s.m.i32(0);
-            for (uint8_t k = 0; k < sites::SPARES; ++k) write_placed(inst, ir::V(syn.spare + k), zero, std::nullopt);
+            for (const Reg r : syn.spares()) write_placed(inst, r, zero, std::nullopt);
             return;
         }
         case sites::Kind::Query: {
             const auto guard = this->guard(b, i);
             const Traced q = ray_query(*this, inst, syn, *site, guard);
             for (const auto& [reg, meaning] : site->outputs) {
-                const V v = output(*this, inst, reg, meaning, q.hit, q.t);
+                const V v = output(*this, inst, reg, meaning, q);
                 write_placed(inst, ir::V(reg), v, guard);
             }
+            const auto fields = syn.committed_fields();
+            for (size_t k = 0; k < std::min(fields.size(), q.committed.size()); ++k)
+                write_placed(inst, fields[k], q.committed[k], guard);
             return;
         }
         case sites::Kind::Trace: ray_trace(*this, inst, b, i, syn, *site); return;

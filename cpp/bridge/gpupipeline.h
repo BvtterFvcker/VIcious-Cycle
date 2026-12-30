@@ -60,6 +60,8 @@ void vicious_gpu_constcheck_line(double frames);
 /* host().mesh_shaders() and .depth_bounds(): 1 when the host device has them. */
 int32_t vicious_gpu_host_mesh_shaders(void);
 int32_t vicious_gpu_host_depth_bounds(void);
+/* 1 when a list of the host's can set a pipeline's depth offset. */
+int32_t vicious_gpu_host_depth_offset_on_list(void);
 /* host().log_messages(): the debug layer's messages moved into the log. */
 void vicious_gpu_host_log_messages(void);
 /* host::submitting_now: what the submitting thread is doing, as text. */
@@ -108,6 +110,10 @@ void vicious_gpu_pipeline_feed_watchdog_at(size_t at);
 void vicious_gpu_pipeline_render_phases_built(void);
 /* 1 once the listed pipelines are queued and all made. */
 int32_t vicious_gpu_pipeline_warm_over(void);
+/* Before `vicious prepare` makes the device: Windows' own store of this
+   program's compiled pipelines deleted when it is an earlier build's
+   (winstore.cpp). */
+void vicious_gpu_pipeline_renew_store(void);
 /* `vicious prepare` (with the writers' queues written after) and the load
    before the title starts: `progress(ctx, made, of)` about four times a
    second. Into `out`: the creations listed; the pipelines gone through (made,
@@ -130,6 +136,8 @@ int32_t vicious_gpu_pipeline_prepare_only(void);
 void vicious_gpu_pipeline_sampler_order(void* device);
 /* Looks after the driver's room for shader code, every 256 frames. */
 void vicious_gpu_pipeline_code_room_tick(void);
+/* A picture was shown: the turn of a test's versions (VICIOUS_SHADER_TRY). */
+void vicious_gpu_pipeline_tryout_presented(void);
 /* At the end of a run: no other pipeline is begun, those being made are
    finished, `most_ms` at most. */
 void vicious_gpu_pipeline_end(uint32_t most_ms);

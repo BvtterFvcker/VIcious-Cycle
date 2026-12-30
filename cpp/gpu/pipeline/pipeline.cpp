@@ -240,6 +240,11 @@ struct Pipeline {
     OnceCell<std::shared_ptr<Pending>> quad;
     // One of the ray-tracing structure builder's (of_builder): never made nor run.
     bool builder = false;
+    // What a draw with it sets on the list (DepthOffset).
+    DepthOffset offset;
+    // What it draws of the phone, and for a lit screen the phone's own pipeline (phonescreen.cpp).
+    PhonePart phone_part = PhonePart::None;
+    std::shared_ptr<Pending> phone;
 };
 static_assert(offsetof(Pipeline, packet) == 0x10);
 
@@ -252,10 +257,15 @@ Pipeline& pipeline_of(const void* self) {
 }
 
 // Hydrogen phase 8.7i: the part a program plays for the mirror's indirect
-// light, by the name its container holds (0: none).
+// light, by the name its container holds, or HAIR_RESOLVE or SHADOW_* (0: none).
 uint8_t mirror_role_of_container(std::string_view stage, std::span<const uint8_t> bytes) {
     const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    if (stage == "compute") return text.find("CS_CacheScreenSpaceRadiance") != std::string_view::npos ? MIRROR_RADIANCE : 0;
+    if (stage == "compute") {
+        if (text.find("CS_CacheScreenSpaceRadiance") != std::string_view::npos) return MIRROR_RADIANCE;
+        if (text.find("CS_ShadowTileClassify") != std::string_view::npos) return SHADOW_MOTION;
+        if (text.find("CS_ShadowRevealTilesInitial") != std::string_view::npos) return SHADOW_READ;
+        return text.find("CS_ResolveToGBufferTiled") != std::string_view::npos ? HAIR_RESOLVE : 0;
+    }
     if (stage != "pixel") return 0;
     if (text.find("PS_MIRROR_PBR_MATERIAL") != std::string_view::npos) return MIRROR_LIGHT;
     // PS_MirrorReflection, then Deferred within the same name.
@@ -280,6 +290,11 @@ ShaderRef shader_of(const char* stage, std::span<const uint8_t> bytes) {
         s->stage = stage;
         s->hash = hex(full).substr(0, 16);
         s->mirror = mirror_role_of_container(stage, bytes);
+        if (s->hash == "db967f7b25eba39a" || s->hash == "e1a4af1d3785a7ab") s->mirror = FOG_MADE;
+        if (s->hash == "982f3cccd5c04294") s->mirror = FOG_TILES_MADE;
+        if (s->hash == "9a33a94e28209a2f") s->mirror = WATER_LIT;
+        if (s->hash == "63381c3250b287fa") s->mirror = RAYS_JOINED;
+        if (s->hash == "1069ceb574bc92ca") s->mirror = GLASS_LIT;
         s->container = Kept(std::vector<uint8_t>(bytes.begin(), bytes.end()));
         slot = std::move(s);
     }
@@ -316,14 +331,18 @@ HRESULT hand_out_pipeline(std::vector<ShaderRef> shaders, const KnownState* grap
                           const void** out) {
     if (enabled(Level::Trace, TARGET)) log(Level::Trace, TARGET, std::format("pipeline: created shaders={}", shaders_text(shaders)));
     const bool builder = of_builder(shaders);
-    auto host = Pending::create(std::move(shaders), graphics);
+    // The title's own key, for the list on disk; the host's pipeline may be one for several of the
+    // title's (KnownState::shared).
+    const KnownState* const shared = graphics ? graphics->shared : nullptr;
+    auto host = Pending::create(std::move(shaders), shared ? shared : graphics);
+    const std::string own_key = shared ? make_key_of(host->shaders, graphics) : host->key();
     // The structure builder's are never made; every other is queued for
     // the workers now, and listed for the next start.
     if (!builder && !host->shaders.empty()) {
-        if (!created_listed(host->key())) {
+        if (!created_listed(own_key)) {
             Record r = record();
             for (const auto& s : host->shaders) r.shader(*s);
-            created_note(host->key(), r, host->shaders);
+            created_note(own_key, r, host->shaders);
         }
         host = make_created(std::move(host));
     }
@@ -331,6 +350,11 @@ HRESULT hand_out_pipeline(std::vector<ShaderRef> shaders, const KnownState* grap
     p->object.functions = functions();
     p->host = std::move(host);
     p->builder = builder;
+    if (shared) p->offset = graphics->offset;
+    if (!builder && phone_screens_on()) {
+        p->phone_part = phone_part_of(p->host->shaders);
+        if (p->phone_part == PhonePart::Screen) p->phone = phone_begin(*p->host);
+    }
     return hand_out(resource::PIPELINE, p, iid, PIPELINE_IIDS, out);
 }
 
@@ -435,16 +459,19 @@ const Translated* Shader::translated() const {
 #endif
             done = translate(c, false, without, error);
         }
-        // A program that does not translate, with a replacement whose interface is made
-        // from the console layout (shader_replace_without_translation).
+        // A replacement that brings its interface, made from the console layout
+        // (shader_replace_without_translation): for a program that does not translate,
+        // or in place of the translation's (kept, should the replacement be refused).
         bool without = false;
-        if (!done && !plain) {
+        std::optional<Translated> kept;
+        if (!plain && (!done || shader_replace_own_interface(hash, stage))) {
             if (auto t = untranslated(c, hash, stage)) {
-                logf(Level::Debug, TARGET,
-                     "shader: does not translate, its replacement is used without a translation stage={} hash={} "
-                     "error={}",
-                     debug_str(stage), hash, error);
-                done = std::move(t);
+                if (!done)
+                    logf(Level::Debug, TARGET,
+                         "shader: does not translate, its replacement is used without a translation stage={} hash={} "
+                         "error={}",
+                         debug_str(stage), hash, error);
+                kept = std::exchange(done, std::move(t));
                 without = true;
             }
         }
@@ -473,11 +500,24 @@ const Translated* Shader::translated() const {
             const auto applied = shader_replace_apply(hash, stage, done->host);
             done->replaced = applied.has_value();
             if (without && !applied) {
-                done.reset();
-                error = "it does not translate, and its replacement was refused";
+                done = std::move(kept);
+                if (done)
+                    done->replaced = false;
+                else
+                    error = "it does not translate, and its replacement was refused";
             }
         } else {
             shader_replace_untranslated(hash, stage);
+        }
+        if (done && !tried.empty()) {
+            if (!tried_entry) {
+                done->host.dxil = tried;
+            } else if (auto own = shader_cache_decode(tried); own && own->stage == done->host.stage) {
+                done->host = std::move(*own);
+            } else {
+                logf(Level::Warn, TARGET, "a version's program could not be read, the translation runs hash={}", hash);
+            }
+            done->replaced = true;  // (its code is no cache's: seal)
         }
         if (done) {
             if (!done->host.half_views.empty()) {
@@ -752,9 +792,23 @@ const HostPipeline* pipeline_quad_pipeline(const void* self) {
     return make_ready(p.quad.get_or_init([&] { return make_shared_pending(Pending::quad_of(p.host)); }));
 }
 
+DepthOffset pipeline_depth_offset(const void* self) { return self ? pipeline_of(self).offset : DepthOffset{}; }
+
+PhonePart pipeline_phone_part(const void* self) { return self ? pipeline_of(self).phone_part : PhonePart::None; }
+
+const HostPipeline* pipeline_phone_screen(const void* self, const HostPipeline& p) {
+    if (!self) return nullptr;
+    const Pipeline& title = pipeline_of(self);
+    // (not in the place of its quad mask variant, which is made from another Pending)
+    return title.phone && p.of == title.host.get() ? phone_ready(title.phone, p) : nullptr;
+}
+
 bool pipeline_is_builder(const void* self) { return self && pipeline_of(self).builder; }
 
 #ifdef VICIOUS_DIAGNOSTICS
+std::string pipeline_missing(const void* self) {
+    return self ? make_missing(*pipeline_of(self).host).value_or("it was made since") : "no pipeline set";
+}
 void pipeline_note_drop(const void* self) {
     std::optional<std::string> why = self ? make_missing(*pipeline_of(self).host) : "no pipeline set";
     if (why) pipeline_note_why_of(self, std::move(*why));

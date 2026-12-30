@@ -1,4 +1,4 @@
-// The host's side modules in C++: the present queue (presentq.cpp), the
+// The host's side modules in C++: the card's times at the present (presentq.cpp), the
 // frame CSV and the frame-time line (framelog.cpp), the timed card waits
 // (cardwait.cpp). The host and the other modules call their C names
 // (bridge/gpuqueue.h).

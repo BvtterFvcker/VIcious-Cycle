@@ -4,6 +4,7 @@
 
 #include "bridge/gpuhost.h"
 #include "core/calltimes.h"
+#include "core/pc.h"
 
 #include <windows.h>
 
@@ -380,7 +381,7 @@ private:
     static constexpr std::chrono::microseconds LOOK{100}, SOON{500};
     static constexpr uint32_t EMPTY = 8;
     void next(std::unique_lock<std::mutex>& g) {
-        static const bool looks = std::thread::hardware_concurrency() >= 12;
+        static const bool looks = core::processors() >= 12;
         if (!jobs_.empty()) return;
         if (looks && empty_looks_ < EMPTY) {
             const uint64_t seen = posted_;
@@ -642,7 +643,8 @@ void stands_at_value(bool stands) {
 // for a write behind the other's wait and only the present moved them, in
 // the wrong order.
 //
-// A present runs what queues still hold: a wait is not kept across frames.
+// A present stands behind what its own queue still holds until every wait there
+// is met (wait_behind_queue); other queues' waits stay where they are.
 
 // Host::execute_late of lists taken from title lists (handed to the host,
 // which owns them until it gives them back).
@@ -1335,7 +1337,7 @@ HRESULT present_now(const void* self, uint32_t planes, const Plane* plane_parame
 #endif
     // The present is sent ahead too: what waits for a value a flight will
     // write runs behind that flight, and nothing is settled here; what a
-    // queue holds runs in its own order before anything is forced.
+    // queue holds runs in its own order.
     if (vicious_gpu_host_late() != 0) release_held(Releaser::Present);
     // On the console the queue that stands at a wait stays there, and the
     // present, posted behind it on the same queue, waits with it. The one
@@ -1572,6 +1574,49 @@ std::vector<std::string> held_report() {
     return lines;
 }
 
+// The PC's performance counter in TIMESTAMP_FREQUENCY ticks since the program
+// started (before any list the title asks the time in).
+struct PcClock {
+    LARGE_INTEGER start{};
+    LARGE_INTEGER hz{};
+    PcClock() {
+        QueryPerformanceFrequency(&hz);
+        QueryPerformanceCounter(&start);
+    }
+    uint64_t ticks(int64_t counter) const {
+        const int64_t past = std::max<int64_t>(counter - start.QuadPart, 0);
+        return uint64_t(past / hz.QuadPart) * TIMESTAMP_FREQUENCY +
+               uint64_t(past % hz.QuadPart) * TIMESTAMP_FREQUENCY / uint64_t(hz.QuadPart);
+    }
+};
+const PcClock PC_CLOCK;
+
+// The card's clock `stamp`, of host queue `queue`, on the same scale. The two
+// clocks are held together once a second. Never less than the last one given
+// for that queue; one tick more than it where the card stored none (its list
+// was left out).
+uint64_t title_ticks(size_t queue, uint64_t stamp) {
+    struct Queue {
+        uint64_t card = 0, pc = 0, hz = 0, last = 0;
+        int64_t taken = 0;
+    };
+    static std::mutex lock;
+    static Queue queues[2];
+    std::lock_guard g(lock);
+    Queue& q = queues[queue < 2 ? queue : 0];
+    if (stamp == UINT64_MAX) return ++q.last;
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    if (q.hz == 0 || now.QuadPart - q.taken > PC_CLOCK.hz.QuadPart) {
+        uint64_t card = 0, pc = 0, hz = 0;
+        if (vicious_gpu_queue_clocks(queue < 2 ? queue : 0, &card, &pc, &hz) != 0 && hz != 0) q.card = card, q.pc = pc, q.hz = hz;
+        q.taken = now.QuadPart;
+    }
+    if (q.hz == 0) return q.last = std::max(q.last + 1, PC_CLOCK.ticks(now.QuadPart));
+    const double off = double(int64_t(stamp - q.card)) * double(PC_CLOCK.hz.QuadPart) / double(q.hz);
+    return q.last = std::max(q.last, PC_CLOCK.ticks(int64_t(q.pc) + int64_t(off)));
+}
+
 // What a list's bottom-of-pipe write stores when the list has run.
 void written_write(commands::Written what, uint8_t* at, size_t bytes) {
     using K = commands::WrittenKind;
@@ -1592,13 +1637,15 @@ void written_write(commands::Written what, uint8_t* at, size_t bytes) {
     switch (what.kind) {
     case K::Value: value = what.value; break;
     case K::GpuTimestamp: {
-        // The GPU clock: TIMESTAMP_FREQUENCY ticks per second since the
-        // first asked (our GPU work is done on the CPU's timeline).
-        static const auto start = std::chrono::steady_clock::now();
-        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start);
-        value = uint64_t(ns.count()) / (1'000'000'000 / TIMESTAMP_FREQUENCY);
+        // The moment the list is found done.
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        value = PC_CLOCK.ticks(now.QuadPart);
         break;
     }
+    case K::CardStamp:
+        value = title_ticks(what.queue, *reinterpret_cast<const volatile uint64_t*>(static_cast<size_t>(what.value)));
+        break;
     case K::SystemTimestamp: {
         // The CPU's performance counter.
         LARGE_INTEGER count{};

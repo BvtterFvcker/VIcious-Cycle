@@ -1,8 +1,8 @@
 // The layer's settings for the title (cpp/game/settings.h): the settings file
 // beside the saves, which the launcher's settings tabs write before the
 // launch (options_list.cpp lists them for it), the values it gives put into
-// the title's settings blocks at the title's own points, and the menu over
-// the game that changes them (F3, or View and Menu together on a pad: input).
+// the title's settings blocks at the title's own points; and the achievements'
+// page over the game (F3, achievements_page.h), which shares its state.
 //
 // How a value reaches the title: at the entry of every
 // frame_settings_mgr_apply (applying), the block the title is about to make
@@ -19,8 +19,8 @@
 // the renderer's resources again (When::Reset).
 //
 // An option the title takes only at its start (the output size) is given at
-// the launch by its environment variable and is not in the file; the menu
-// changes it for the next launch, in the launcher's picks (settings::at_launch).
+// the launch by its environment variable and is not in the file:
+// the launcher picks it (settings::at_launch).
 #pragma once
 
 #include <atomic>
@@ -121,8 +121,7 @@ struct Opt {
 // ---- the settings file (options_file.cpp) ----
 
 // An ini of `key = value` lines under `[section]` headers, with `;` or `#`
-// comments. Kept as its lines, so that a value changed from the menu
-// replaces its one line and every comment stays.
+// comments. Kept as its lines, so every comment stays.
 class File {
 public:
     struct Entry {
@@ -133,10 +132,6 @@ public:
     // Lines that are not entries, comments, blank or a section header.
     std::vector<size_t> strays() const;
     std::vector<Entry> entries() const;
-    // `key = value` in place of the key's last line; a key the file does not
-    // have goes at the end of its section, a section it does not have at the
-    // end of the file.
-    void set(std::string_view key, std::string_view value, int32_t page);
     // The key's lines taken out, and the comment lines right above each.
     void drop(std::string_view key);
     std::string text() const;
@@ -149,22 +144,16 @@ private:
 std::string_view section(int32_t page);
 // The values an option takes, for its comment and for a warning.
 std::string values(const Setting& s);
-// When a change takes effect, as the file's comments and the menu say it.
+// When a change takes effect, as the file's comments say it.
 std::string when_text(const When& w);
 // The file as it is written when there is none.
 std::string default_text();
 
 // ---- the state (options.cpp) ----
 
-// The menu's pages (menu_words.h's Page).
-inline constexpr size_t kMenuPages = 9;
-
+// The achievements' page (achievements_page.h).
 struct Menu {
     bool open = false;
-    size_t page = 0;
-    // Per page: the row the cursor is on and the first one shown.
-    size_t cursor[kMenuPages] = {};
-    size_t top[kMenuPages] = {};
     // What was held at the last poll.
     uint32_t held = 0;
     // The direction repeating and when it repeats next.
@@ -173,14 +162,8 @@ struct Menu {
     bool swallow = false;
     // The pad was the last to drive it (its buttons in the hints).
     bool pad = false;
-    // The Advanced page lists its rows.
-    bool advanced = false;
-    // A line for the next panel (a change refused, or what a change did).
-    std::optional<std::string> note;
-    // Each row's value when the menu opened, by its key (Undo).
-    std::vector<std::pair<std::string, size_t>> opened;
-    // Picks of the launcher's changed for the next launch (key, value).
-    std::vector<std::pair<std::string, std::string>> next;
+    // Its tab, the one the cursor is on and the first line of them shown.
+    size_t card_tab = 0, card = 0, card_top = 0;
 };
 
 // The title's settings manager's offsets (the hook table's).
@@ -211,9 +194,6 @@ extern std::atomic<bool> queued;
 // Gives the layer the value of one of its own options that takes effect
 // while the title runs (none: its default); nothing for the others.
 void ours(int32_t target, std::optional<double> value);
-// How one of the layer's own options stands: a line for the menu, empty with
-// nothing to say.
-std::string ours_status(int32_t target);
 // The output size the launch gives this run (none: the title's own).
 std::optional<std::pair<uint32_t, uint32_t>> output_size();
 // The same, from a state the caller holds the lock of (lock_state).
@@ -240,25 +220,26 @@ std::optional<size_t> own_default(const Setting& d);
 // Writes the settings, as the launcher lists them, to standard output.
 void list(const std::filesystem::path& path, int32_t console = -1);
 
-// ---- the menu (options_menu.cpp) ----
+// ---- the achievements' page (achievements_page.cpp) ----
 
-// The menu's actions, as bits of what is held; FROM_PAD: the pad holds
-// something.
-inline constexpr uint32_t UP = 1, DOWN = 2, LEFT = 4, RIGHT = 8, CONFIRM = 0x10, BACK = 0x20, PREV_PAGE = 0x40,
-                          NEXT_PAGE = 0x80, TOGGLE = 0x100, UNDO = 0x200, RESET = 0x400, FROM_PAD = 0x800;
+// Its actions, as bits of what is held; FROM_PAD: the pad holds something.
+// ACHIEVEMENTS opens and closes it.
+inline constexpr uint32_t UP = 1, DOWN = 2, LEFT = 4, RIGHT = 8, BACK = 0x20, PREV_PAGE = 0x40, NEXT_PAGE = 0x80,
+                          FROM_PAD = 0x800, ACHIEVEMENTS = 0x1000;
+// What a click on a hint does.
+enum Act : uint8_t { NoAct = 0, CloseAct = 1 };
 
-// The menu's share of a poll of the input: `held`, the actions held now, and
+// Its share of a poll of the input: `held`, the actions held now, and
 // whether anything at all is pressed. True if the title is to get no input
 // from this poll.
 bool input(uint32_t held, bool anything);
-// A message of the game's window while the menu is open (the mouse): true if
-// the menu took it, `result` what the window procedure returns.
+// A message of the game's window while it is open (the mouse): true if
+// it was taken, `result` what the window procedure returns.
 bool mouse(void* hwnd, uint32_t message, size_t wparam, intptr_t lparam, intptr_t* result);
 
 // ---- the quality presets (options_list.cpp) ----
 
-// Lowest, Low, Medium, High, Higher and Ultra: the launcher's Quality and the
-// menu's. High is the console's own but for the reflections, one level up.
+// Lowest, Low, Medium, High, Higher and Ultra: the launcher's Quality. High is the console's own but for the reflections, one level up.
 inline constexpr size_t kPresets = 6;
 inline constexpr std::string_view PRESET_KEYS[kPresets] = {"lowest", "low", "medium", "high", "higher", "ultra"};
 // Whether the presets set the setting (the launcher locks it under one).

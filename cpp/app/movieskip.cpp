@@ -1,8 +1,9 @@
 // The opening logo movie skipped (`VICIOUS_SKIP_LOGO`, the launcher's "Skip
 // the intro logo"). The title's own Bink DLL stays loaded and opens every
-// movie as before; the movie that is skipped is put on its last frame before
-// its first one is shown and no frame of it is decoded, so the title's own
-// end-of-movie check ends it at once.
+// movie as before; of the movie that is skipped the first frame alone is
+// decoded, as the title draws once before it looks for the end (an empty
+// frame would be a green one). At the title's first step to a next frame the
+// movie is put on its last, so its own end-of-movie check ends it there.
 //
 // Which movie: the first one the title plays, when it plays once (no loop
 // flag). The title opens its movies from memory, so no name reaches the
@@ -26,8 +27,10 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -69,12 +72,21 @@ constexpr std::array<std::string_view, 9> NAMES = {
     "BinkDoFrameAsyncMulti", "BinkDoFrameAsyncWait", "BinkNextFrame", "BinkGoto",
 };
 constexpr size_t CLOSE = 0;
+// This one and the one behind it leave the frame shown.
+constexpr size_t NEXT_FRAME = 7;
 
 // The DLL's own address of each wrapped export (0 until bound).
 std::array<std::atomic<uintptr_t>, 9> g_originals{};
-// The movies met so far, and whether each is skipped.
+// The movies met so far, and what is done with each: played, skipped once its
+// first frame was shown, or put on its last frame.
+enum class Fate : uint8_t { Plays, FirstFrame, Ended };
+// `began`: its first step to a next frame (none yet: the start of the clock's count).
+struct Met {
+    Fate fate = Fate::Plays;
+    std::chrono::steady_clock::time_point began{};
+};
 std::mutex g_lock;
-std::unordered_map<uintptr_t, bool> g_movies;
+std::unordered_map<uintptr_t, Met> g_movies;
 bool g_first_seen = false;
 
 bool skip_on() {
@@ -94,9 +106,10 @@ uintptr_t forward(size_t i, Movie* movie, uintptr_t a, uintptr_t b, uintptr_t c)
     return original(movie, a, b, c);
 }
 
-// Whether `movie` is skipped, decided the first time it is met; a skipped
-// movie is kept on its last frame.
-bool skipped(Movie* movie) {
+// Whether `movie` is on its last frame for good. Which movie is skipped is
+// decided the first time one is met; it ends with the first call that would
+// leave its first frame (`steps`).
+bool skipped(Movie* movie, bool steps) {
     if (!movie) return false;
     bool skip = false;
     {
@@ -107,15 +120,19 @@ bool skipped(Movie* movie) {
             const bool first = !g_first_seen;
             g_first_seen = true;
             skip = first && !looping && movie->frames > 0;
-            g_movies.emplace(uintptr_t(movie), skip);
+            it = g_movies.emplace(uintptr_t(movie), Met{!skip ? Fate::Plays : steps ? Fate::Ended : Fate::FirstFrame}).first;
             core::log_line(core::Area::Loader, int32_t(hle::Level::Info), TARGET,
                            "movies: a movie " + std::to_string(movie->width) + "x" + std::to_string(movie->height) +
                                ", " + std::to_string(movie->frames) + " frames, " +
                                (looping ? "looping" : "plays once") + (first ? ", the first" : "") +
                                (skip ? ": skipped" : ": plays"));
+            skip = skip && steps;
         } else {
-            skip = it->second;
+            if (it->second.fate == Fate::FirstFrame && steps) it->second.fate = Fate::Ended;
+            skip = it->second.fate == Fate::Ended;
         }
+        if (steps && it->second.began == std::chrono::steady_clock::time_point{})
+            it->second.began = std::chrono::steady_clock::now();
     }
     if (skip) {
         const uint32_t frames = movie->frames;
@@ -125,11 +142,32 @@ bool skipped(Movie* movie) {
     return skip;
 }
 
+// How far a movie that plays once got, against the time it had: one that shows
+// a frame of its own for each frame of the title falls behind the clock when
+// those take longer, and its scene closes it before its end.
+void closed(const Movie& movie, const Met& met) {
+    using Clock = std::chrono::steady_clock;
+    if (met.fate != Fate::Plays || met.began == Clock::time_point{} || (movie.open_flags & WILL_LOOP) != 0) return;
+    if (!movie.frame_rate || !movie.frame_rate_div) return;
+    const double rate = double(movie.frame_rate) / movie.frame_rate_div;
+    const double open = std::chrono::duration<double>(Clock::now() - met.began).count();
+    const double shown = movie.frame_num / rate;
+    char text[160];
+    std::snprintf(text, sizeof text, "movies: a movie of %u frames closed at frame %u: %.1f s of it in %.1f s%s", movie.frames,
+                  movie.frame_num, shown, open, shown + 0.5 < std::min(open, movie.frames / rate) ? ", behind the clock" : "");
+    core::log_line(core::Area::Loader, int32_t(hle::Level::Info), TARGET, text);
+}
+
 uintptr_t close(Movie* movie, uintptr_t a, uintptr_t b, uintptr_t c) {
+    Met met;
     {
         std::lock_guard g(g_lock);
-        g_movies.erase(uintptr_t(movie));
+        if (auto it = g_movies.find(uintptr_t(movie)); it != g_movies.end()) {
+            met = it->second;
+            g_movies.erase(it);
+        }
     }
+    if (movie) closed(*movie, met);
     return forward(CLOSE, movie, a, b, c);
 }
 
@@ -139,7 +177,7 @@ uintptr_t close(Movie* movie, uintptr_t a, uintptr_t b, uintptr_t c) {
 // started and finished), no advancing or seeking off the last frame.
 template <size_t I, uintptr_t SKIPPED>
 uintptr_t wrapper(Movie* movie, uintptr_t a, uintptr_t b, uintptr_t c) {
-    if (skipped(movie)) return SKIPPED;
+    if (skipped(movie, I >= NEXT_FRAME)) return SKIPPED;
     return forward(I, movie, a, b, c);
 }
 

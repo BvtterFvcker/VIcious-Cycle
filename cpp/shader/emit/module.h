@@ -35,7 +35,6 @@ struct V {
     static V inst(uint32_t i) { return {Inst, i}; }
     // Packed in 64 bits (kind high), keeping the order.
     uint64_t packed() const { return uint64_t(kind) << 32 | i; }
-    static V unpacked(uint64_t p) { return {Kind(p >> 32), uint32_t(p)}; }
 };
 
 struct Md {
@@ -76,6 +75,7 @@ inline constexpr uint32_t MODULE = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED;
 inline constexpr uint32_t ALL = MODULE | FIRST;
 }  // namespace opt
 
+// Ways to hold fewer numbers at once (relief.cpp).
 // What the instructions a module writes use, of the features a shader
 // declares by flag.
 struct Usage {
@@ -136,6 +136,7 @@ struct Func {
     Ty ty;
     std::optional<Attr> attr;
     bool body = false;
+    Effect does = Effect::Writes;
 };
 
 struct MdDef {
@@ -182,7 +183,10 @@ struct Succs {
 };
 Succs successors(const std::optional<Term>& t);
 
-Effect effect(const Func& f);
+Effect effect(std::string_view name, std::optional<Attr> attr);
+
+// The predicate that holds where `p` does not.
+uint8_t opposite(uint8_t p);
 
 // The raw reads join_reads looked at and those left, all programs together.
 std::pair<uint64_t, uint64_t> reads_joined();
@@ -244,7 +248,6 @@ public:
         blocks_.emplace_back();
         return blocks_.size() - 1;
     }
-    size_t block_count() const { return blocks_.size(); }
     Ty type_of(V v) const;
 
     // Instructions, at the end of `block`.
@@ -253,6 +256,10 @@ public:
     V cmp(size_t block, uint8_t p, V a, V b);
     V select(size_t block, V c, V t, V f);
     V extract(size_t block, V agg, uint32_t index);
+    // v_perm_b32: each byte of `sel` picks one of the result: 0 to 3 a byte of
+    // `b`, 4 to 7 one of `a`, 8 to 11 the sign of a half of `b` or `a`, 12 zero,
+    // more 0xFF. The bytes one source moves by the same way are taken together.
+    V bytes(size_t block, V a, V b, uint32_t sel);
     V call(size_t block, V f, std::vector<V> args);
     V phi(size_t block, Ty ty);
     V element(size_t block, V ptr, V index);
@@ -278,19 +285,61 @@ public:
     // hoist.cpp: a read of those tables that a way through the program makes
     // more than once, made once before; whether any was.
     bool gather();
+    // copyjoins.cpp: a small meeting place of ways inside a loop made once for each way into it;
+    // whether any was. (Two trails, two rocks.)
+    bool copy_joins();
     // quad_steps.cpp: a pixel program's texture reads behind a branch that the
     // four pixels of a square take differently, given the steps their
     // coordinates have before it; whether any was.
     bool quad_steps();
+    // The steps' operations under the name DXIL has for them, once no pass
+    // runs any more that knows them by ours.
+    void name_steps();
     std::vector<uint8_t> write() const;
+
+    // meshearly.cpp: a mesh program's vertex outputs stored where they are made, `threads` a group and
+    // `vertices` at most; how many moved.
+    size_t mesh_early(uint32_t threads, uint32_t vertices);
 
     // optimise.cpp
     void optimise(uint32_t passes);
+    // One clean-up pass, `f`, under its name; whether it changed anything. (A diagnostics build can look
+    // at the program after each, or stop after the n-th: passcheck.cpp.)
+    template <class F>
+    bool pass([[maybe_unused]] const char* name, F&& f) {
+#ifdef VICIOUS_DIAGNOSTICS
+        if (!pass_allowed()) return false;
+        const bool changed = f();
+        passed(name, changed);
+        return changed;
+#else
+        return f();
+#endif
+    }
+#ifdef VICIOUS_DIAGNOSTICS
+    void passes_begin();
+    bool pass_allowed();
+    void passed(const char* name, bool changed);
+    // What is wrong with the program's form; empty: nothing.
+    std::string fault() const;
+#endif
     Usage usage() const;
     // plain_mul.cpp: the legacy multiplies' zero tests dropped or narrowed
     // where the plain product is the same for finite data; whether any changed.
     bool plain_muls();
+    uint64_t shorter_forms(struct PlainMuls& p, const std::vector<bool>& live, std::vector<std::optional<V>>& repl,
+                           uint64_t& gone);
     bool dedup_discards();
+    // The program's threads a group and lanes a wave as the host runs it, 0
+    // where they are not declared: what its numbers of them stay below.
+    std::array<uint32_t, 3> group_threads{};
+    uint32_t wave_lanes = 0;
+    // A branch whose two sides do the same and go the same way made no branch:
+    // what only chose between them is dead then. Whether any was.
+    bool same_sides();
+    // relief.cpp: inputs, and casts, moved down to where they are used; whether any was. The last pass:
+    // the clean-up would undo it.
+    bool sink_inputs();
     // A branch on a negated condition made the branch on the condition, its
     // sides exchanged (amd_forms, env.h).
     bool plain_branches();
@@ -300,6 +349,9 @@ public:
     // join_reads.cpp: neighbouring reads of raw buffers made one read of up
     // to four dwords; whether any was.
     bool join_reads();
+    // The reads of its tables' buffers at root SRVs kept to their views, for which each is written at
+    // the lower of its offset and the view's word (join_reads.cpp). Once, over the finished code.
+    bool fence_reads();
     // pc_forms.cpp: the console's sequences for a divide and a field of low
     // bits made the host's one operation; then, once reads are joined, the
     // bounds on values shown to be within them dropped. Whether any was.
@@ -307,6 +359,15 @@ public:
     bool drop_bounds();
     // The most an integer of up to 32 bits can be, where its making shows it.
     std::optional<uint32_t> most_of(V v);
+
+    // swaps.cpp: whether every lane of the group holds `v`, and the swaps between a console wave's halves
+    // given one of `places` places of `words` dwords for their words, without the meeting after their
+    // reads where no swap that can come next writes the same place; how many of those went.
+    struct Swap {
+        V place, met, after;  // the sum whose second part is its place, its meeting, the one after its reads
+    };
+    bool alike_in_group(V v, uint32_t deep = 12) const;
+    size_t settle_swaps(const std::vector<Swap>& swaps, uint32_t places, uint32_t words);
 
     // lane_pairs.cpp: rewrites a module written for waves of 64 lanes for host
     // waves of 32 whose threads each run console lanes n and n + 32; nullptr
@@ -317,9 +378,13 @@ public:
 private:
     friend struct Pairing;
     friend struct Merger;
+    friend struct PlainMuls;
     friend struct ReadJoiner;
     friend struct PcForms;
     friend struct Hoist;
+    friend struct JoinCopier;
+    friend struct Relief;
+    friend struct MeshEarly;
     friend struct QuadSteps;
     friend struct ModuleCheck;  // tests/shader/test_translator.cpp
 
@@ -344,6 +409,8 @@ private:
         }
     };
     Analysis analyze() const;
+    // The blocks the entry reaches, each after those on the way to it.
+    std::vector<size_t> in_order() const;
 
     // optimise.cpp
     std::vector<Effect> effects() const;
@@ -352,8 +419,13 @@ private:
     std::optional<std::pair<uint32_t, uint64_t>> int_k(V v) const;
     V k(Ty ty, uint32_t bits, uint64_t x);
     std::optional<V> simplify(uint32_t i, bool& changed);
+    // What the question `asked` comes to where `v` is known to hold, or not to.
+    std::optional<bool> implied(V v, bool holds, V asked, uint32_t deep = 4) const;
     Effect klass(const std::vector<Effect>& effects, uint32_t i) const;
     bool stores_to_buffers() const;
+    // The class (0 read, 1 written, 2 constants) and slot of the root view
+    // `handle` is made for; in another space, its class and register there.
+    std::optional<std::pair<uint32_t, uint32_t>> root_view(V handle, uint32_t space = 1) const;
     bool fixed_read(uint32_t i, bool every) const;
     bool merge(uint32_t passes);
     bool prune();
@@ -379,6 +451,10 @@ private:
     std::vector<Block> blocks_;
     std::vector<MdDef> mds_;
     std::vector<std::pair<std::string, std::vector<Md>>> named_;
+#ifdef VICIOUS_DIAGNOSTICS
+    uint32_t pass_ = 0;
+    bool broken_ = false;
+#endif
 };
 
 // The legacy multiplies seen, made plain, and left with one test, since the start (plain_mul.cpp).

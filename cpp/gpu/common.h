@@ -221,4 +221,9 @@ std::string env(const char* name);
 // Whether it is set at all.
 bool env_set(const char* name);
 
+// (Asked for: named, and not named "0".)
+bool env_wanted(const char* name);
+// Whether a switch's value is 0 (spaces left out).
+bool says_zero(std::string_view v);
+
 }  // namespace vicious::gpu

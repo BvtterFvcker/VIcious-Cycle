@@ -1,5 +1,6 @@
-// More recording threads than the title's build has: eight, or what
-// `VICIOUS_SUBRENDER_WORKERS` asks (6 to 8; 5 leaves the title as it is). An
+// More recording threads than the title's build has: ten on a processor with
+// 24 threads or more, eight on a smaller one, or what
+// `VICIOUS_SUBRENDER_WORKERS` asks (6 to 10; 5 leaves the title as it is). An
 // Intel Core Ultra with under 24 threads keeps the title's five by itself.
 //
 // The title records its parallel render phases on five threads, a count
@@ -25,9 +26,11 @@
 //    byte a thread is given, the waiter's tag in a task's budget word (the
 //    thread's number, so it stays in four bits), the ranks that have a page
 //    reservation, and the mask of slots its contexts take in the textures'
-//    state records (a byte: eight threads at most). A record has two
-//    pointers for each of five such slots; an added thread's are kept here,
-//    by the record's address (track_cell).
+//    state records (a byte, so past eight threads it is kept here, SLOTS). A
+//    record has two pointers for each of five such slots; an added thread's
+//    are kept here, by the record's address (track_cell). Ten threads at most:
+//    the index bytes the build never used are five, and with the render
+//    thread's that is eleven of the title's twelve context places.
 // 5. Arrays inside objects (the particle manager's, the async queue's events,
 //    the render-phase objects' viewports): the object is made longer and the
 //    added elements lie behind its end, or the array is used at its end.
@@ -66,6 +69,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -112,6 +116,40 @@ constexpr std::string_view TARGET = "app_subrender";
 
 // The build's recording threads, and the elements it has by slot.
 constexpr size_t BUILT = 5;
+// The most there can be, and the pointers a state record needs for those the
+// build does not have, two each.
+constexpr size_t MOST = 10;
+constexpr size_t CELLS = (MOST - BUILT) * 2;
+
+// The free slots of the contexts in the textures' state records, a bit each.
+// Mammoth cave have eight beds, bed list one small stone. Ten hunter come: big stone, keep in own cave.
+std::atomic<uint32_t> SLOTS{0};
+
+// For a context just made: the lowest free slot into it, as the title's code takes it.
+constexpr size_t CONTEXT_SLOT = 0x12300;
+void take_slot(uintptr_t context) {
+    uint32_t free = SLOTS.load(std::memory_order_relaxed);
+    while (!SLOTS.compare_exchange_weak(free, free & (free - 1), std::memory_order_acquire)) {
+    }
+    // None left: -1, the title's own mark of a context without one.
+    put<int32_t>(context + CONTEXT_SLOT, free ? int32_t(std::countr_zero(free)) : -1);
+}
+
+void give_slot(int32_t slot) {
+    if (slot >= 0 && slot < int32_t(MOST)) SLOTS.fetch_or(1u << slot, std::memory_order_release);
+}
+
+// Where the title does both: from the read of its byte to the store into the
+// context, and the whole of the function that sets the bit again.
+constexpr size_t TAKE_AT = 0x583645C, GIVE_AT = 0x2483AB0;
+constexpr uint8_t TAKE_OLD[] = {
+    0x8A, 0x0D, 0x1A, 0x77, 0xDA, 0x01, 0x89, 0xCA, 0x41, 0x89, 0xC8, 0x89, 0xC8, 0xF6, 0xDA, 0x20,
+    0xCA, 0x41, 0x28, 0xD0, 0xF0, 0x44, 0x0F, 0xB0, 0x05, 0x03, 0x77, 0xDA, 0x01, 0x38, 0xC1, 0x89,
+    0xC1, 0x75, 0xE3, 0x0F, 0xB6, 0xC2, 0xF3, 0x0F, 0xBD, 0xC8, 0xB8, 0x1F, 0x00, 0x00, 0x00, 0x29,
+    0xC8, 0x89, 0x86, 0x00, 0x23, 0x01, 0x00};
+constexpr uint8_t GIVE_OLD[] = {
+    0x83, 0xF9, 0xFF, 0x74, 0x11, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC4, 0xE2, 0x71, 0xF7, 0xC0, 0xF0,
+    0x08, 0x05, 0xB6, 0xA0, 0x15, 0x05, 0xC3};
 
 using Subrender = vicious_game_subrender_subrender;
 using Table = vicious_game_subrender_table;
@@ -193,7 +231,7 @@ std::unordered_map<size_t, std::atomic<uint64_t>*>& TRACK = *new std::unordered_
 void track_made(uintptr_t entry, uintptr_t) {
     std::shared_lock l(TRACK_LOCK);
     if (auto e = TRACK.find(entry); e != TRACK.end())
-        for (size_t i = 0; i < 6; i++) e->second[i].store(0, std::memory_order_relaxed);
+        for (size_t i = 0; i < CELLS; i++) e->second[i].store(0, std::memory_order_relaxed);
 }
 
 // A view as the title keeps it (`rage_tex_view`): the texture at +8, the
@@ -441,13 +479,15 @@ static_assert(!keeps_built("13th Gen Intel(R) Core(TM) i7-13700H", 20));
 static_assert(!keeps_built("AMD Ryzen 9 8940HX with Radeon Graphics", 32));
 
 // The recording threads to run, if more than the build's: what
-// VICIOUS_SUBRENDER_WORKERS asks for, else what the processor takes, `most` at
-// the most.
+// VICIOUS_SUBRENDER_WORKERS asks for, `most` at the most, else what the
+// processor takes: ten with 24 threads or more, eight with fewer.
 std::optional<size_t> asked(size_t most) {
     const std::optional<std::string> text = hle::env_trimmed("VICIOUS_SUBRENDER_WORKERS");
     if (!text) {
         const std::string name = hle::placement::processor_name();
         const uint32_t host = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        // Ten where there are threads to spare for them (measured on 32: the frame's middle 34 to 33 ms), else eight.
+        if (host < 24) most = std::min<size_t>(most, 8);
         const bool keeps = keeps_built(name, host) || most <= BUILT;
         hle::log(Level::Info, TARGET,
                  "recording threads: " + name + ", " + std::to_string(host) + " threads: the title " +
@@ -649,8 +689,28 @@ std::pair<size_t, std::string> place_threads(const Subrender& s, size_t base, ui
         if (!stub_at(s.shadow_views[i], jump_to(views[i]), "a shadow map's view")) return {0, error};
     if (const std::string why = call_after(base + s.track_made.rva, s.track_made.bytes, &track_made, 0); !why.empty())
         return {0, place::at_text("the state record's clearing", s.track_made.rva) + " not replaced: " + why};
-    const uint8_t mask = uint8_t((1u << threads) - 1);
+    const uint8_t mask = uint8_t((1u << std::min<size_t>(threads, 8)) - 1);
     if (!patch_last("the contexts' slot mask", s.context_slots, &mask, 1)) return {0, error};
+    if (threads > 8) {
+        // Past a byte: the title's taking of a slot, and its giving back, go to ours.
+        SLOTS.store((1u << threads) - 1, std::memory_order_relaxed);
+        const auto to = [](std::vector<uint8_t> code, uintptr_t routine, std::initializer_list<uint8_t> go, size_t len) {
+            code.insert(code.end(), {0x48, 0xB8});  // mov rax, routine
+            const uint8_t* a = reinterpret_cast<const uint8_t*>(&routine);
+            code.insert(code.end(), a, a + 8);
+            code.insert(code.end(), go);
+            code.resize(len, 0x90);
+            return code;
+        };
+        // The context in rsi; the stack is as a call wants it, and the code behind reads none of the registers a call
+        // may change.
+        const std::vector<uint8_t> take =
+            to({0x48, 0x89, 0xF1}, reinterpret_cast<uintptr_t>(&take_slot), {0xFF, 0xD0}, sizeof TAKE_OLD);
+        if (!patch("a context's slot", TAKE_AT, {TAKE_OLD, sizeof TAKE_OLD}, take)) return {0, error};
+        const std::vector<uint8_t> give =
+            to({}, reinterpret_cast<uintptr_t>(&give_slot), {0xFF, 0xE0}, sizeof GIVE_OLD);
+        if (!patch("a context's slot given back", GIVE_AT, {GIVE_OLD, sizeof GIVE_OLD}, give)) return {0, error};
+    }
     if (!detour("frame_run_render_phases", s.run_phases, reinterpret_cast<uintptr_t>(&run_phases), RUN_PHASES))
         return {0, error};
     if (hle::env_trimmed("VICIOUS_ASYNC_COMPUTE").value_or("") == "1") {
@@ -691,9 +751,10 @@ void threads(std::string_view blake3_hex, size_t base) {
         return;
     }
     const Subrender& s = *table;
-    // Eight at most: a recording thread's context takes a bit of a byte.
-    const std::optional<size_t> asked_for =
-        asked(std::min<size_t>(BUILT + std::min<size_t>(s.added.len, VICIOUS_LOADER_MAX_ADDED), 8));
+    // Past eight, the code that takes and gives back a slot is changed too.
+    const size_t most = std::min<size_t>(BUILT + std::min<size_t>(s.added.len, VICIOUS_LOADER_MAX_ADDED),
+                                         place::same(base + TAKE_AT, TAKE_OLD) && place::same(base + GIVE_AT, GIVE_OLD) ? MOST : 8);
+    const std::optional<size_t> asked_for = asked(most);
     if (!asked_for) return;
     const size_t threads = *asked_for;
     const size_t added_count = threads - BUILT;
@@ -776,10 +837,10 @@ void recording_threads(std::string_view blake3_hex, size_t base) {
 using namespace vicious::app;
 
 // Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot` (5 to
-// 7): for vicious_track_cell (subrender.asm).
+// 9): for vicious_track_cell (subrender.asm).
 extern "C" uintptr_t vicious_app_track_cell_of(size_t entry, size_t slot, size_t kind) {
     using namespace vicious::app::subrender;
-    const size_t at = std::min<size_t>((slot - 5) * 2 + kind, 5);
+    const size_t at = std::min<size_t>((slot - 5) * 2 + kind, CELLS - 1);
     // The cells this thread found last, by a few bits of the record's address:
     // a record's cells stay where they are for the run, so what is here never
     // goes stale and the lock, which every added thread's texture transition
@@ -801,7 +862,7 @@ extern "C" uintptr_t vicious_app_track_cell_of(size_t entry, size_t slot, size_t
     if (!cells) {
         std::unique_lock l(TRACK_LOCK);
         auto [e, made] = TRACK.try_emplace(entry, nullptr);
-        if (made) e->second = new std::atomic<uint64_t>[6]{};
+        if (made) e->second = new std::atomic<uint64_t>[CELLS]{};
         cells = e->second;
     }
     found = {entry, cells};

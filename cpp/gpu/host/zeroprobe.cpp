@@ -60,8 +60,8 @@ ComPtr<ID3D12Resource> buffer(ID3D12Device* device, D3D12_HEAP_TYPE heap, D3D12_
     return r;
 }
 
-// The card's four answers, or the step that failed.
-bool ask(ID3D12Device* device, uint32_t out[4], std::string& failed) {
+// Poke card down `queue`: four grunt back, or which poke go bad.
+bool ask(ID3D12Device* device, ID3D12CommandQueue* queue, uint32_t out[4], std::string& failed) {
     const auto fail = [&](const char* what, HRESULT hr) {
         failed = std::format("{} ({:#010x})", what, uint32_t(hr));
         return false;
@@ -74,14 +74,10 @@ bool ask(ID3D12Device* device, uint32_t out[4], std::string& failed) {
     pd.CS = {ZERO_PROBE_DXIL, sizeof ZERO_PROBE_DXIL};
     ComPtr<ID3D12PipelineState> pipeline;
     if (FAILED(hr = device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pipeline)))) return fail("pipeline", hr);
-    const auto written = buffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    auto written = buffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    const auto read = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto read = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
     if (!written || !read) return fail("buffers", E_OUTOFMEMORY);
-    D3D12_COMMAND_QUEUE_DESC qd{};
-    qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    ComPtr<ID3D12CommandQueue> queue;
-    if (FAILED(hr = device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)))) return fail("queue", hr);
     ComPtr<ID3D12CommandAllocator> allocator;
     if (FAILED(hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))))
         return fail("allocator", hr);
@@ -103,19 +99,31 @@ bool ask(ID3D12Device* device, uint32_t out[4], std::string& failed) {
     list->ResourceBarrier(1, &b);
     list->CopyBufferRegion(read.Get(), 0, written.Get(), 0, BYTES);
     if (FAILED(hr = list->Close())) return fail("list close", hr);
-    ID3D12CommandList* lists[] = {list.Get()};
-    queue->ExecuteCommandLists(1, lists);
     ComPtr<ID3D12Fence> fence;
     if (FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return fail("fence", hr);
-    if (FAILED(hr = queue->Signal(fence.Get(), 1))) return fail("signal", hr);
+    ID3D12CommandList* lists[] = {list.Get()};
+    queue->ExecuteCommandLists(1, lists);
+    // Spear gone. No grunt back = card maybe still chew: all meat stay by fire
+    // till big sleep, nobody take.
+    const auto unanswered = [&](const char* what, HRESULT why) {
+        (void)signature.Detach();
+        (void)pipeline.Detach();
+        (void)written.Detach();
+        (void)read.Detach();
+        (void)allocator.Detach();
+        (void)list.Detach();
+        (void)fence.Detach();
+        return fail(what, why);
+    };
+    if (FAILED(hr = queue->Signal(fence.Get(), 1))) return unanswered("signal", hr);
     if (fence->GetCompletedValue() < 1) {
         const HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!done) return fail("event", HRESULT_FROM_WIN32(GetLastError()));
+        if (!done) return unanswered("event", HRESULT_FROM_WIN32(GetLastError()));
         hr = fence->SetEventOnCompletion(1, done);
         const DWORD waited = SUCCEEDED(hr) ? WaitForSingleObject(done, 5000) : WAIT_FAILED;
+        // (Bell card may yet hit: no smash bell.)
+        if (waited != WAIT_OBJECT_0) return FAILED(hr) ? unanswered("fence event", hr) : unanswered("the card's answer within 5 s", E_FAIL);
         CloseHandle(done);
-        if (FAILED(hr)) return fail("fence event", hr);
-        if (waited != WAIT_OBJECT_0) return fail("the card's answer within 5 s", E_FAIL);
     }
     void* mapped = nullptr;
     const D3D12_RANGE range{0, size_t(BYTES)};
@@ -128,7 +136,7 @@ bool ask(ID3D12Device* device, uint32_t out[4], std::string& failed) {
 
 }  // namespace
 
-void zero_probe(ID3D12Device* device) {
+void zero_probe(ID3D12Device* device, ID3D12CommandQueue* queue) {
     wchar_t given[8];
     SetLastError(ERROR_SUCCESS);
     if (GetEnvironmentVariableW(L"VICIOUS_ORDERED_ZEROS", given, 8) != 0 ||
@@ -138,7 +146,7 @@ void zero_probe(ID3D12Device* device) {
     }
     uint32_t got[4]{};
     std::string failed;
-    if (!ask(device, got, failed)) {
+    if (!ask(device, queue, got, failed)) {
         logf(Level::Warn, TARGET,
              "zeros: the card's float minimum and maximum could not be asked: {}; VICIOUS_ORDERED_ZEROS stays on",
              failed);

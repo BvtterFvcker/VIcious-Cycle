@@ -1,6 +1,10 @@
 # Local data: builds, runs, saves, caches and staging stay on this machine.
 /build/
 /saves/
+/saves-kept/
+/update-kept/
+/screenshots/
+/reports/
 /logs/
 # Of cache\, only the shader record of the translator's test is kept here.
 /cache/*
@@ -17,11 +21,14 @@
 /launch/extra-env.txt
 /launch/last-run.ini
 /launch/bindings.ini
+/launch/bindings.ini.good
+/launch/settings-kept/
 /launch/options.ini
 /launch/window.ini
 /launch/launcher.ini
 /launch/profiles.ini
 /launch/experimental.ini
+/launch/devkit.txt
 /launch/last-env-*.txt
 /launch/card-hang.txt
 /launch/Microsoft/

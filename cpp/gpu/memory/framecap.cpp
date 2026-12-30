@@ -64,8 +64,8 @@ std::atomic<uint64_t> cap_slot_{0}, screen_slot_{0};
 // Running sums (microseconds) and counts.
 std::atomic<uint64_t> held_us_{0}, sim_us_{0}, present_us_{0};
 std::atomic<uint64_t> ticks_{0}, held_ticks_{0}, late_ticks_{0};
-// Called at each tick's start (vicious_gpu_framecap_watch).
-std::atomic<void (*)(void)> tick_watch_{nullptr};
+// Called at each tick's start (vicious_gpu_framecap_watch), in the order they came.
+std::atomic<void (*)(void)> tick_watch_[4] = {};
 
 uint64_t micros(Clock::duration d) {
     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(d).count();
@@ -135,6 +135,28 @@ Cap read_cap() {
     return {};
 }
 
+// VICIOUS_BACKGROUND_CAP (the launcher's pick; unset, 0 or off: none): the most frames a second while the window
+// is behind others or minimized. Who is in front is asked at each tick, so no missed message can leave it on.
+uint32_t background_cap() {
+    static const uint32_t cap = [] {
+        const std::string v = env("VICIOUS_BACKGROUND_CAP");
+        const unsigned long n = std::strtoul(v.c_str(), nullptr, 10);
+        return n >= 5 && n <= 240 ? uint32_t(n) : 0u;
+    }();
+    if (cap == 0) return 0;
+    DWORD process = 0;
+    const HWND front = GetForegroundWindow();
+    if (front) GetWindowThreadProcessId(front, &process);
+    return process == GetCurrentProcessId() ? 0 : cap;
+}
+
+// The cap of this tick: the player's, or the background's where that is the lower one.
+Cap cap_now() {
+    Cap cap = read_cap();
+    if (const uint32_t back = background_cap(); back != 0 && (cap.shown == 0 || back < cap.shown)) cap = {back, 1 + generated_now()};
+    return cap;
+}
+
 void said_cap(const Cap& cap) {
     if (cap.shown == 0)
         log(Level::Info, TARGET, "frame cap: off (VICIOUS_FRAME_CAP); the title's ticks start as soon as they can");
@@ -199,13 +221,20 @@ void vicious_gpu_framecap_screen(uint64_t slot_ns) {
 }
 
 void vicious_gpu_framecap_watch(void (*each_tick)(void)) {
-    vicious::gpu::memory::tick_watch_.store(each_tick, std::memory_order_release);
+    for (auto& place : vicious::gpu::memory::tick_watch_) {
+        void (*none)(void) = nullptr;
+        if (place.compare_exchange_strong(none, each_tick, std::memory_order_acq_rel) || none == each_tick) return;
+    }
 }
 
 void vicious_gpu_framecap_tick_begin(void) {
     using namespace vicious::gpu::memory;
-    if (void (*watch)(void) = tick_watch_.load(std::memory_order_acquire)) watch();
-    const Cap cap = read_cap();
+    for (const auto& place : tick_watch_) {
+        void (*watch)(void) = place.load(std::memory_order_acquire);
+        if (!watch) break;
+        watch();
+    }
+    const Cap cap = cap_now();
     if (cap != t_.cap) {
         t_.cap = cap;
         t_.have = false;

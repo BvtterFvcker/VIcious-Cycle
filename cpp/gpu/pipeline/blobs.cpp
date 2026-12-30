@@ -48,6 +48,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -456,6 +457,41 @@ Shard QUEUED[SHARDS];
 
 Shard& shard_of(const std::string& name) { return QUEUED[first_byte(name)]; }
 
+bool whole_on_disk(const std::string& name);
+
+// (Cave fell in at night, tribe had no time to say sleep. What was carved after last good sleep and before this
+// morning: maybe only skin, no meat, same size. Those are cut open once, on first morning, never in the hunt.)
+struct Doubt {
+    uint64_t from = 0, to = 0;  // (100 ns; to 0: slept well, or cut open already)
+};
+constexpr uint64_t MINUTE = 600'000'000;
+std::atomic<uint64_t> DOUBT_CUT{0}, DOUBT_ROTTEN{0};
+
+std::filesystem::path doubt_mark(const std::filesystem::path& entries) {
+    return entries.parent_path() / (entries.filename().string() + "-cut-open.txt");
+}
+
+const Doubt& doubt() {
+    static const Doubt found = [] {
+        const auto* dir = blobs_entries();
+        if (!prepare_only() || !dir) return Doubt{};
+        FILETIME now{};
+        GetSystemTimeAsFileTime(&now);
+        const uint64_t morning = (uint64_t(now.dwHighDateTime) << 32 | now.dwLowDateTime) - GetTickCount64() * 10'000;
+        uint64_t slept = 0;
+        DWORD bytes = sizeof slept;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, LR"(SYSTEM\CurrentControlSet\Control\Windows)", L"ShutdownTime",
+                         RRF_RT_REG_BINARY, nullptr, &slept, &bytes) != ERROR_SUCCESS ||
+            bytes != sizeof slept || slept >= morning)
+            return Doubt{};
+        uint64_t cut = 0;
+        std::ifstream(doubt_mark(*dir)) >> cut;
+        if (cut + MINUTE >= morning && cut <= morning + MINUTE) return Doubt{};
+        return Doubt{slept, morning};
+    }();
+    return found;
+}
+
 // Whether the entry named `name` is queued for a writer or on disk at its
 // full header's length (a damaged one is found when it is read).
 bool on_disk(const std::string& name) {
@@ -469,7 +505,13 @@ bool on_disk(const std::string& name) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
     if (GetFileAttributesExW(path_of(*dir, name).c_str(), GetFileExInfoStandard, &data) == 0) return false;
     const uint64_t len = uint64_t(data.nFileSizeHigh) << 32 | data.nFileSizeLow;
-    return len > HEADER;
+    if (len <= HEADER) return false;
+    const uint64_t carved = uint64_t(data.ftLastWriteTime.dwHighDateTime) << 32 | data.ftLastWriteTime.dwLowDateTime;
+    if (const Doubt& d = doubt(); d.to == 0 || carved <= d.from || carved >= d.to) return true;
+    DOUBT_CUT.fetch_add(1, RELAXED);
+    if (whole_on_disk(name)) return true;
+    DOUBT_ROTTEN.fetch_add(1, RELAXED);
+    return false;
 }
 
 // What read found for a pipeline: the host's blob, no entry, or an entry
@@ -521,6 +563,8 @@ Found read(const std::string& name) {
     COUNTS.read.add_us(us_since(began));
     return found;
 }
+
+bool whole_on_disk(const std::string& name) { return read(name).kind == Found::Blob; }
 
 // ---- the writers ----
 
@@ -734,6 +778,20 @@ void trail(const std::string& text) {
 
 void blobs_label(std::string text) { LABEL = std::move(text); }
 
+// (All carved things of the bad night are gone through: say it, scratch the mark, next morning no cutting.)
+void blobs_doubt_over() {
+    const Doubt& d = doubt();
+    const auto* dir = blobs_entries();
+    if (d.to == 0 || !dir) return;
+    // (Nothing carved in that time: night was good, or nobody carved. Say no bad word of it.)
+    if (const uint64_t cut = DOUBT_CUT.load(RELAXED); cut != 0)
+        logf(Level::Info, TARGET,
+             "prepare: Windows ended without a shutdown since the last one; {} kept pipelines of that time read in full, "
+             "{} of them damaged and made again",
+             cut, DOUBT_ROTTEN.load(RELAXED));
+    std::ofstream(doubt_mark(*dir), std::ios::trunc) << d.to << '\n';
+}
+
 // For the report when the host device is removed: the pipeline creations
 // running at that moment.
 std::string blobs_removal_note() {
@@ -802,7 +860,7 @@ bool blobs_pass_over_named(const std::string& name) {
 // blob then queued for a writer. Returned at once in every case.
 namespace {
 
-// VICIOUS_PIPELINES_ONCE (step 8.7t, on unless `0`, with its step's switch): one
+// One
 // host pipeline for each name and kind, given again to every title pipeline that
 // comes to the same one while it lives (a fifth to a third of them: their
 // translated programs, root signature and state are the same). The list holds a
@@ -842,7 +900,7 @@ void made_once_line() {
         let_go = MADE_LET_GO;
     }
     logf(Level::Info, TARGET,
-         "host pipelines made once (VICIOUS_PIPELINES_ONCE) at exit: {} made, given again to {} title pipelines of the "
+         "host pipelines made once at exit: {} made, given again to {} title pipelines of the "
          "same content; {} let go by the list once nothing else held them, {} in it now",
          added, MADE_GIVEN_AGAIN.load(RELAXED), let_go, alive);
 }
@@ -1075,16 +1133,27 @@ void blobs_save_soon() {
 }
 
 // For `vicious prepare`: waits, with no limit, until the writers' queues
-// are written (the end of a run gives them 2 s, blobs_end).
+// are written (the end of a run waits while they get on, blobs_end).
 void blobs_drain() {
     while (COUNTS.queue.load(RELAXED) > 0) Sleep(20);
 }
 
-// At the end: waits up to 2 s for the writers' queues to be written, then
-// says the counts.
+// At the end: waits for the writers' queues to be written as long as they get
+// on (one entry in 2 s at least), up to 20 s, then says the counts. What is
+// left then is made again at the next start.
 void blobs_end() {
     const auto began = Clock::now();
-    while (COUNTS.queue.load(RELAXED) > 0 && Clock::now() - began < std::chrono::seconds(2)) Sleep(10);
+    const uint64_t at_first = COUNTS.queue.load(RELAXED);
+    uint64_t left = at_first;
+    for (auto moved = began, now = began;
+         left > 0 && now - moved < std::chrono::seconds(2) && now - began < std::chrono::seconds(20);
+         now = Clock::now()) {
+        Sleep(10);
+        if (const uint64_t n = COUNTS.queue.load(RELAXED); n != std::exchange(left, n)) moved = Clock::now();
+    }
+    if (at_first > 0)
+        logf(Level::Info, TARGET, "pipeline blobs: {} were still to be written at the end, {} are left after {} ms", at_first,
+             left, us_since(began) / 1000);
     keep_save();
     say("the end");
     first_say("the end");

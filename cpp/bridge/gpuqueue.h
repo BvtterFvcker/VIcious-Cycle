@@ -1,5 +1,5 @@
 /* The command queues (cpp\gpu\queue\: queue.cpp, ahead.cpp) and the host's
- * present queue, frame CSV and card waits (cpp\gpu\host\: presentq.cpp,
+ * times at the present, frame CSV and card waits (cpp\gpu\host\: presentq.cpp,
  * framelog.cpp, cardwait.cpp): their exports, and what they ask of the rest
  * of the layer. */
 #pragma once

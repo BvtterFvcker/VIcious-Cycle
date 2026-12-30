@@ -3,10 +3,12 @@
 // faults are taken, what the page files can grow by. Header only: no pipeline
 // library is linked for it.
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 
 #include "gpu/pipeline/bigfirst.h"
 #include "gpu/pipeline/commitroom.h"
+#include "gpu/pipeline/depthoffset.h"
 #include "gpu/pipeline/faults.h"
 #include "gpu/pipeline/likely.h"
 #include "gpu/pipeline/shared.h"
@@ -136,6 +138,44 @@ void test_faults() {
     }
     Fault none{};
     check(guarded_outside([](void*) -> HRESULT { return S_OK; }, own, &none) == S_OK && none.code == 0, "no fault");
+}
+
+// The title's twins of a sun shadow pipeline, which differ in their depth offset alone, come to one
+// pipeline, and each keeps its own offset; every other pipeline keeps it made in.
+void test_depth_offset() {
+    using namespace vicious::gpu::pipeline;
+    const auto of = [](int constant, float clamp, float slope) {
+        D3D12_RASTERIZER_DESC r{};
+        r.DepthBias = constant;
+        r.DepthBiasClamp = clamp;
+        r.SlopeScaledDepthBias = slope;
+        return r;
+    };
+    auto a = of(0, 0.0024f, 1.45f), b = of(0, 0.0018f, 1.67f);
+    const auto from_a = take_offset(a, DXGI_FORMAT_D16_UNORM), from_b = take_offset(b, DXGI_FORMAT_D16_UNORM);
+    check(from_a && from_b && *from_a != *from_b, "each twin keeps its offset");
+    check(std::bit_cast<float>(from_a->clamp) == 0.0024f && std::bit_cast<float>(from_a->slope) == 1.45f,
+          "the offset is the title's");
+    check(std::memcmp(&a, &b, sizeof a) == 0 && a.DepthBiasClamp == 0 && a.SlopeScaledDepthBias == 0,
+          "twins have one state to be made with");
+    auto deeper = of(0, 0.0024f, 1.45f), constant = of(4, 0.0024f, 1.45f), unclamped = of(0, 0, 1.45f);
+    check(!take_offset(deeper, DXGI_FORMAT_D32_FLOAT) && !take_offset(constant, DXGI_FORMAT_D16_UNORM) &&
+              !take_offset(unclamped, DXGI_FORMAT_D16_UNORM) && deeper.SlopeScaledDepthBias == 1.45f,
+          "any other offset stays in its pipeline");
+}
+
+// The driver's own shader cache emptied by a cleaner or by Windows is noticed at the next Prepare, one
+// that was closed halfway goes on, and a slow PC's own time is not taken for it.
+void test_driver_cache_gone() {
+    using vicious::gpu::pipeline::cache_gone_after;
+    check(!cache_gone_after("", 0, 4'700), "the first start: eight that load are no emptied cache");
+    check(cache_gone_after("", 0, 85'000), "the first start: eight that compile are one");
+    check(!cache_gone_after("4700", 4'700, 9'500), "a load twice as long is not a compile");
+    check(cache_gone_after("4700", 4'700, 85'000), "eight that compile where they loaded before");
+    check(cache_gone_after("remaking", 0, 4'700), "closed halfway: the rest is still to do, whatever the eight say");
+    check(!cache_gone_after("remade", 0, 45'000), "right after everything was made again the time is this PC's own");
+    check(!cache_gone_after("45000", 45'000, 60'000), "a slow PC's usual time is not an emptied cache");
+    check(cache_gone_after("45000", 45'000, 95'000), "over twice a slow PC's time is");
 }
 
 // The failures of this file's checks, for main().

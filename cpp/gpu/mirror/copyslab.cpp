@@ -363,10 +363,15 @@ uint64_t now_ns() {
            1;
 }
 
-// The stock of class i is low: the worker is asked (the moment kept).
+// Whether the worker makes heaps of class i: 64 KiB always, another once it
+// was asked for often enough.
+bool card_grows(const Slabs& s, size_t i) { return i == 0 || s.card_asks[i].load(RELAXED) >= CARD_RARE_ASKS; }
+
+// The stock of class i is low: the worker is asked. The moment is kept from
+// when it may answer: a class seldom asked for is not late.
 void card_low(Slabs& s, size_t i) {
     uint64_t none = 0;
-    s.card_low_since[i].compare_exchange_strong(none, now_ns(), RELAXED);
+    if (card_grows(s, i)) s.card_low_since[i].compare_exchange_strong(none, now_ns(), RELAXED);
     nudge(s);
 }
 
@@ -597,7 +602,7 @@ void card_turn(Slabs& s) {
         unpark(s, true, i);
         if (!s.card_wanted[i].load(RELAXED)) continue;
         if (give) give_card_heap(s, i);
-        if (i != 0 && s.card_asks[i].load(RELAXED) < CARD_RARE_ASKS) continue;
+        if (!card_grows(s, i)) continue;
         for (size_t t = 0; t < CARD_HEAPS_A_TURN; t++) {
             uint64_t stock = 0;
             {
@@ -802,8 +807,7 @@ std::unique_ptr<Slab> copyslab_take_card(uint64_t size) {
         const uint64_t per = class_bytes(i) * card_pieces_per_heap(i);
         const uint64_t low_since = s->card_low_since[i].load(RELAXED), now = now_ns();
         if (s->card_bytes.load(RELAXED) + per <= CARD_BOUND && !s->card_refused.load(RELAXED) &&
-            (i == 0 || s->card_asks[i].load(RELAXED) >= CARD_RARE_ASKS) && low_since != 0 && now > low_since &&
-            now - low_since > CARD_LATE_NS && !s->card_making[i].load(RELAXED))
+            low_since != 0 && now > low_since && now - low_since > CARD_LATE_NS && !s->card_making[i].load(RELAXED))
             said_once(Fault::CardMissStock,
                       "a card copy committed: its class's stock ran dry and the slab worker, not making a heap of it, "
                       "had not answered the low stock in 250 ms (under bound and target)");

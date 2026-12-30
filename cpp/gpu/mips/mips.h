@@ -33,6 +33,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -94,8 +95,16 @@ struct Op {
     uint64_t handle = 0;
 };
 
-// What waits for the submission about to start, in order.
-std::vector<Op> take();
+// What goes ahead of the submission about to start, in order, and how many ops
+// wait for a later one (turn.h). `make` makes textures: those of `now` in any
+// case, those of `fitting` where the heaps there are have room.
+struct Taken {
+    std::vector<Op> ops;
+    size_t waiting = 0;
+};
+using Textures = std::vector<resource::TexHosted*>;
+using Make = std::function<void(const Textures& now, const Textures& fitting)>;
+Taken take(const Make& make);
 // The kept textures' look at the card's memory, at each frame's first
 // submission; what it took, in microseconds (all 0 at the others).
 struct LookTimes {

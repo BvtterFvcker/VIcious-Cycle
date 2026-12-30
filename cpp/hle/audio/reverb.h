@@ -36,6 +36,8 @@ private:
     std::vector<float> ir_re_, ir_im_;
     // The last `partitions_` input spectra (bins 0..1024), the newest at pos_.
     std::vector<float> ring_re_, ring_im_;
+    // Which of both are all zeros.
+    std::vector<uint8_t> ir_silent_, ring_silent_;
     size_t pos_ = 0;
     size_t partitions_ = 0;
     std::vector<float> work_re_, work_im_, acc_re_, acc_im_, out_;

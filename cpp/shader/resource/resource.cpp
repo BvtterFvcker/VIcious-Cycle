@@ -1630,6 +1630,92 @@ struct Tracer {
         return R::of(std::move(out));
     }
 
+    // Whether the image read `name` says itself which level it reads.
+    static bool names_level(std::string_view name) {
+        if (!ir::starts(name, "image_sample_") && !ir::starts(name, "image_gather4_")) return false;
+        for (size_t at = 0; at < name.size();) {
+            const size_t end = std::min(name.find('_', at), name.size());
+            const std::string_view part = name.substr(at, end - at);
+            if (part == "l" || part == "lz") return true;
+            at = end + 1;
+        }
+        return false;
+    }
+
+    // Whether the loop of block `b`, proven as `w`, does nothing but serve the
+    // samplers of its image reads `accesses`: beside the proof's reads and
+    // compares it holds the steps of its masks, scalar loads at places the loop
+    // does not change, and those reads, and what it works out by lane ends in
+    // it. The samplers are the same in every lane, so the first pass then does
+    // the work of all.
+    bool only_samplers(size_t b, const std::vector<size_t>& accesses, const Waterfall& w) const {
+        const ir::Block& block = p.blocks[b];
+        std::vector<Value> own;    // what a pass makes for the lanes it serves
+        std::vector<size_t> makers;  // the instructions that make it
+        auto is_own = [&](Value v) { return std::find(own.begin(), own.end(), v) != own.end(); };
+        auto is_exec = [](Reg r) { return r == S(gfx10::kExec) || r == S(gfx10::kExec + 1); };
+        auto takes_own = [&](const Inst& in, uint32_t first, uint32_t count) {
+            for (const auto& [r, v] : in.reads)
+                if (!is_exec(r) && is_own(v) && !(r >= first && r < first + count)) return true;
+            return false;
+        };
+        for (size_t i = 0; i + 1 < block.insts.size(); ++i) {
+            const Inst& in = block.insts[i];
+            const Fields& f = in.fields;
+            const std::string_view name = in.name;
+            bool makes = false;
+            if (std::find(accesses.begin(), accesses.end(), i) != accesses.end()) {
+                if (!names_level(name) || f.sampler.kind != VICIOUS_GFX10_OP_SCALAR ||
+                    takes_own(in, S(f.sampler.a), f.sampler.b))
+                    return false;
+            } else if (name == "v_readfirstlane_b32") {
+                if (in.writes.empty() ||
+                    std::find(w.reads.begin(), w.reads.end(), in.writes[0].second) == w.reads.end())
+                    return false;
+                makes = true;
+            } else if (std::find(w.compares.begin(), w.compares.end(), Site{b, i}) != w.compares.end()) {
+                makes = true;
+            } else if (ir::starts(name, "s_and_") || ir::starts(name, "s_andn2_") || ir::starts(name, "s_xor_")) {
+                makes = true;
+            } else if (ir::starts(name, "s_load_") || ir::starts(name, "s_buffer_load_")) {
+                if (takes_own(in, 0, 0)) return false;
+            } else if (!ir::starts(name, "s_waitcnt") && name != "s_nop" && name != "s_inst_prefetch") {
+                return false;
+            }
+            if (!makes) continue;
+            makers.push_back(i);
+            for (const auto& [r, v] : in.writes) own.push_back(v);
+        }
+        // (the lanes left when the loop ends are none, however many passes it took)
+        std::vector<Value> left;
+        for (const Inst& in : block.insts)
+            for (const auto& [r, v] : in.writes)
+                if (is_own(v) && !is_exec(r)) left.push_back(v);
+        const size_t made = left.size();
+        auto is_left = [&](Value v, size_t from) {
+            return std::find(left.begin() + ptrdiff_t(from), left.end(), v) != left.end();
+        };
+        // The joins it comes to; a join nobody reads is no use of it, nor is
+        // the mask of the lanes still waiting, which the next pass takes on.
+        for (bool more = true; more;) {
+            more = false;
+            for (const ir::Block& x : p.blocks)
+                for (const auto& phi : x.phis)
+                    if (!is_left(phi.value, 0) &&
+                        std::any_of(phi.args.begin(), phi.args.end(), [&](Value v) { return is_left(v, 0); })) {
+                        left.push_back(phi.value);
+                        more = true;
+                    }
+        }
+        for (size_t x = 0; x < p.blocks.size(); ++x)
+            for (size_t i = 0; i < p.blocks[x].insts.size(); ++i) {
+                if (x == b && std::find(makers.begin(), makers.end(), i) != makers.end()) continue;
+                for (const auto& [r, v] : p.blocks[x].insts[i].reads)
+                    if (is_left(v, x == b ? made : 0)) return false;
+            }
+        return true;
+    }
+
     // ---- loads ---------------------------------------------------------------------
 
     // Consecutive dwords of one scalar load.
@@ -1904,6 +1990,8 @@ bool track(const ir::Program& p, const std::vector<RootParam>& layout, Stage sta
     // Group accesses in the same loop so a shared mask can select several
     // descriptors together.
     std::map<size_t, std::pair<std::vector<size_t>, std::vector<Value>>> first_lane_at;
+    // As that, for the samplers the code keeps per lane that are the same in every lane.
+    std::map<size_t, std::pair<std::vector<size_t>, std::vector<Value>>> copied_samplers;
     // The console compiler's waterfall reads the first lane's table offset and
     // loads that entry: accesses, offset reads and loads by block.
     struct Offsets {
@@ -1922,16 +2010,18 @@ bool track(const ir::Program& p, const std::vector<RootParam>& layout, Stage sta
                 error = ir::unsupported(in.machine.offset, what);
                 return false;
             };
-            std::vector<Value> first_lane;
+            std::vector<Value> first_lane, copied;
             std::vector<std::pair<Value, Site>> offset;
             auto descriptor = [&](const Operand& op, Role role) -> const char* {
                 Res<Source> source = t.descriptor(in, op, site);
                 if (!source.ok()) return source.why;
                 // A descriptor the code keeps per lane is the same in every
-                // lane: its loop is lowered as it stands and needs no proof.
-                if (!t.kept_per_lane(in, op))
-                    if (auto words = t.first_lane_words(in, op))
-                        first_lane.insert(first_lane.end(), words->begin(), words->end());
+                // lane: its loop needs no proof, and a sampler's may go (below).
+                if (const bool kept = t.kept_per_lane(in, op); !kept || role == Role::Sampler)
+                    if (auto words = t.first_lane_words(in, op)) {
+                        auto& to = kept ? copied : first_lane;
+                        to.insert(to.end(), words->begin(), words->end());
+                    }
                 if (source.value.kind == SourceKind::Loaded) {
                     const Site load = source.value.load;
                     bool scalar = false;
@@ -2012,6 +2102,11 @@ bool track(const ir::Program& p, const std::vector<RootParam>& layout, Stage sta
                 accesses.push_back(i);
                 reads.insert(reads.end(), first_lane.begin(), first_lane.end());
             }
+            if (!copied.empty()) {
+                auto& [accesses, reads] = copied_samplers[b];
+                accesses.push_back(i);
+                reads.insert(reads.end(), copied.begin(), copied.end());
+            }
             if (!offset.empty()) {
                 Offsets& o = offset_at[b];
                 o.accesses.push_back(i);
@@ -2054,6 +2149,18 @@ bool track(const ir::Program& p, const std::vector<RootParam>& layout, Stage sta
             w.reads.insert(w.reads.end(), proof.value.reads.begin(), proof.value.reads.end());
             w.loads.insert(w.loads.end(), o.loads.begin(), o.loads.end());
         }
+    }
+    // A loop round nothing but such samplers is taken as one pass of all lanes; one that is not
+    // shown to be that stays a loop.
+    for (auto& [block, group] : copied_samplers) {
+        if (first_lane_at.contains(block) || offset_at.contains(block)) continue;
+        auto& [accesses, reads] = group;
+        unique(reads);
+        const Res<Waterfall> proof = t.waterfall(block, accesses, reads);
+        if (!proof.ok() || !t.only_samplers(block, accesses, proof.value)) continue;
+        auto& w = out.waterfall;
+        w.compares.insert(w.compares.end(), proof.value.compares.begin(), proof.value.compares.end());
+        w.reads.insert(w.reads.end(), proof.value.reads.begin(), proof.value.reads.end());
     }
     out.lane_copied = std::move(t.lane_copied);
     std::sort(out.lane_copied.begin(), out.lane_copied.end());

@@ -25,12 +25,30 @@
 // needs and 64 MB more, up to the pool's use and the card's room under its
 // target, at most the title's own budget. A pause still refused after
 // LOAN_PATIENCE_MS is lent past the card's room too: a slow moment on a full
-// card, not the end of the game. Once the pause is over the budget
-// goes back down to the lowered one at every hand-out and release, never
-// under the use.
+// card, not the end of the game. Once the pause is over what of the loan is
+// not in use goes at once. The rest is paid back by half of what the title
+// gives back and by PAY_A_SECOND: were all of it taken, nothing new would come
+// in until the whole loan is back, and the world would stand as the load left
+// it. The budget is never under the use, nor under the lowered one. The pause
+// menu and its map are lent to as well, MENU_LOAN past the lowered budget and
+// never past the card's room: the world stays in the pool behind them, and a
+// full one would refuse the map its pictures. (Tribe also sits for other reasons, menu gone: food is awaited, pot full, nobody
+// gives back, and he sits out his whole 30 seconds. After LOAN_PATIENCE_MS pot grows by MENU_LOAN, after STANDS_LONG_MS to its
+// first size.) So are the loads a title thread
+// stands waiting for (load_waited_for), past the card's room too.
+//
+// A thread that is refused a map is answered at once, however often it asks:
+// the one that asks in a loop also ends the loads whose bytes are in, and the
+// game stands for as long as that one does.
+//
+// A save's memory: the title asks its streaming for the memory it builds a
+// save or a load in, as for a piece of the world, and gives the save up when
+// it has none in time. A full pool refuses that too, so a save's map is lent
+// past the budget (`vicious_gpu_pager_save_asked`).
 
 #include <intrin.h>
 
+#include <array>
 #include <bit>
 #include <chrono>
 #include <map>
@@ -38,6 +56,7 @@
 
 #include "bridge/gpumips.h"
 #include "core/commit.h"
+#include "core/pc.h"
 #include "gpu/memory/shared.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gputexevents.h"
@@ -64,6 +83,8 @@ enum : size_t {
 std::atomic<uint64_t> g_frame[COUNTS];
 #endif
 std::atomic<uint64_t> g_breaches{0}, g_committed{0}, g_asked{0};
+// The bytes of the blocks handed out, the processor's and the card's.
+std::atomic<uint64_t> g_held[2];
 std::atomic<size_t> g_arena[2];
 std::atomic<size_t> g_reserved{0};
 std::atomic<bool> g_installed{false};
@@ -140,11 +161,69 @@ std::atomic<uint64_t> g_loan_refused{0};
 std::atomic<uint64_t> g_own{0}, g_lowered{0};
 std::atomic<bool> g_lent{false};
 std::atomic<uint64_t> g_loans{0}, g_repaid{0};
+// Under the title's pool lock: the last payment (GetTickCount64; 0: none since
+// the loan), and what is owed but is not a whole page yet.
+constexpr uint64_t PAY_A_SECOND = 1ull << 20;
+uint64_t g_paid_at = 0, g_owed = 0;
+constexpr uint64_t MENU_LOAN = 384ull << 20;
+constexpr uint64_t STANDS_LONG_MS = 5'000;
+// (How much more than now the pot may hold while tribe sits `waited` for food.)
+constexpr uint64_t stands_room(uint64_t lowered, uint64_t own, uint64_t used, uint64_t room, uint64_t waited) {
+    if (waited < LOAN_PATIENCE_MS) return room;
+    const uint64_t most = waited >= STANDS_LONG_MS ? own : std::min(own, lowered + MENU_LOAN);
+    return std::max(room, most > used ? most - used : 0);
+}
+// (The long sit of 12-29: pot of 2,734 with 2,904 in it, his own 3,977.)
+static_assert(stands_room(2734ull << 20, 3977ull << 20, 2904ull << 20, 0, 999) == 0);
+static_assert(stands_room(2734ull << 20, 3977ull << 20, 2904ull << 20, 0, 1000) == 214ull << 20);
+static_assert(stands_room(2734ull << 20, 3977ull << 20, 2904ull << 20, 300ull << 20, 1000) == 300ull << 20);
+static_assert(stands_room(2734ull << 20, 3977ull << 20, 3118ull << 20, 0, 4999) == 0);
+static_assert(stands_room(2734ull << 20, 3977ull << 20, 3118ull << 20, 0, 5000) == 859ull << 20);
+// A menu counts after this long without one: a world's load sets the same mark.
+constexpr uint64_t MENU_PLAYED_MS = 3'000;
+std::atomic<bool> g_menu{false};
+// The milliseconds of play so far: the clock stands still while the player is
+// in the menu.
+struct Played {
+    std::mutex lock;
+    uint64_t ms = 0;
+    uint64_t looked = 0;
+    // Since when no menu shows, and whether that ever lasted.
+    uint64_t since = 0;
+    bool before = false;
+};
+Played g_played;
 
 // Whether the title holds the game until the streaming around a point is in.
 bool streaming_pause() {
     if (g_title.pause == 0) return false;
     return (*reinterpret_cast<volatile uint8_t*>(g_title.pause) & 2) != 0;
+}
+
+// (Menu or map is up.)
+bool menu_open() { return g_title.menu != 0 && *reinterpret_cast<volatile uint8_t*>(g_title.menu) != 0; }
+
+// (Tribe sits, whatever for, and no menu is up.)
+bool title_stands() { return g_title.pause != 0 && *reinterpret_cast<volatile uint8_t*>(g_title.pause) != 0 && !menu_open(); }
+
+// Looks whether the player stands in the pause menu or the map: the clock of
+// play now.
+uint64_t menu_look() {
+    Played& p = g_played;
+    std::lock_guard hold(p.lock);
+    const uint64_t now = GetTickCount64();
+    const bool there = menu_open();
+    if (there) {
+        p.since = 0;
+    } else {
+        if (p.since == 0) p.since = now;
+        p.before = p.before || now - p.since >= MENU_PLAYED_MS;
+    }
+    const bool menu = there && p.before;
+    if (!menu && p.looked != 0) p.ms += now - p.looked;
+    p.looked = now;
+    g_menu.store(menu, std::memory_order_relaxed);
+    return p.ms;
 }
 
 void lower_budget() {
@@ -232,6 +311,7 @@ Follow g_follow;
 // When the card is looked at next (GetTickCount64).
 std::atomic<uint64_t> g_look_next{0};
 std::atomic<bool> g_growing{false};
+std::atomic<bool> g_past_start{false};
 
 // A full pool on a card with a small budget may go this many steps past the
 // step it starts at most at: that one was set when the card's whole use was
@@ -239,12 +319,23 @@ std::atomic<bool> g_growing{false};
 // card's room (FOLLOW_ROOM) and for FULL_OVER_RAM of the PC's memory free, as
 // the pool's bytes lie there too, and is taken back as any other when the
 // card runs past its target.
-constexpr uint32_t FULL_OVER = 2;
+//
+// The sharpest texture levels are counted in the pool and lie on the card
+// alone (the mips' handles). Where the PC has less than FULL_OVER_RAM free the
+// steps are theirs only: they are still taken, OVER_SETTLE apart, and the
+// pieces in the PC's memory are held to what the step without them leaves
+// beside LEVELS_LEAST of levels (`g_pieces_most`, 0: no such bound).
+constexpr uint32_t FULL_OVER = 4;
 constexpr uint64_t FULL_OVER_RAM = 3072ull << 20;
+constexpr uint64_t LEVELS_LEAST = 512ull << 20;
+constexpr auto OVER_SETTLE = std::chrono::seconds(2);
+// A step past the start's most is some 250 MB, all of which may come to lie on the card: taken with twice that free.
+constexpr uint64_t OVER_ROOM = 512ull << 20;
+std::atomic<uint64_t> g_pieces_most{0};
 uint64_t free_ram() {
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof m;
-    return GlobalMemoryStatusEx(&m) ? m.ullAvailPhys : 0;
+    return core::memory_status(&m) ? m.ullAvailPhys : 0;
 }
 
 // The pool's budget starts at the step
@@ -273,7 +364,7 @@ constexpr uint64_t READY_MOST = 128ull << 20, READY_FEW = 32ull << 20;
 std::atomic<uint64_t> g_ready_most{READY_MOST};
 void ready_look() {
     MEMORYSTATUSEX m{.dwLength = sizeof m};
-    if (!GlobalMemoryStatusEx(&m)) return;
+    if (!core::memory_status(&m)) return;
     g_ready_most.store(m.ullAvailPageFile < 4ull << 30   ? 0
                        : m.ullAvailPageFile < 8ull << 30 ? READY_FEW
                                                          : READY_MOST,
@@ -312,6 +403,7 @@ void follow_card() {
     if (ms < g_look_next.load(std::memory_order_relaxed)) return;
     g_look_next.store(ms + FOLLOW_EVERY_MS, std::memory_order_relaxed);
     ready_look();
+    (void)menu_look();
     const auto now = std::chrono::steady_clock::now();
     if (!f.taken) {
         f.taken = true;
@@ -353,25 +445,33 @@ void follow_card() {
     }
     const uint64_t target = card->target();
     const uint64_t needed = card->needed();
-    const bool past = needed > target;
-    const bool spare = !past && target - needed >= FOLLOW_SPARE;
-    if (!past) f.near_since.reset();
+    // (Take less: only by what stays. Give more: only by what is free now. Between the two: sit.)
+    const bool past = card->pressing() > target, room = needed <= target;
+    const bool spare = room && target - needed >= FOLLOW_SPARE;
+    // (Nobody gives back while tribe sits. Smaller pot then only turns food away: count again when he walks.)
+    const bool sits = menu_open() || title_stands();
+    if (!past || sits) f.near_since.reset();
     if (!spare) f.spare_since.reset();
     // The pool full and the card with room for a step (read without the
     // title's lock: a figure a moment old does).
     const uint64_t budget = read64(g_title.budget);
     const bool over = f.sixteenths >= f.most && f.sixteenths < std::min(16u, f.most + FULL_OVER);
-    const bool full = !past && (over || f.sixteenths < f.most) && budget != 0 &&
-                      target - needed >= std::max(FOLLOW_ROOM, f.base / 20) &&
+    const bool full = room && (over || f.sixteenths < f.most) && budget != 0 &&
+                      target - needed >= (over ? OVER_ROOM : std::max(FOLLOW_ROOM, f.base / 20)) &&
                       read64(g_title.used) >= budget / 100 * FOLLOW_FULL && (!f.lowered || now - *f.lowered >= FOLLOW_CALM) &&
-                      (!f.raised || now - *f.raised >= FOLLOW_SETTLE) &&
-                      (!over || free_ram() >= FULL_OVER_RAM);
+                      (!f.raised || now - *f.raised >= (over ? OVER_SETTLE : FOLLOW_SETTLE));
     if (!full) f.full_since.reset();
     g_growing.store(full, std::memory_order_relaxed);
+    const uint64_t pieces = g_held[0].load(std::memory_order_relaxed) + g_held[1].load(std::memory_order_relaxed);
+    const uint64_t at_most = f.base / 16 * f.most;
+    g_pieces_most.store((over || f.sixteenths > f.most) && at_most > LEVELS_LEAST && free_ram() < FULL_OVER_RAM
+                            ? std::max(at_most - LEVELS_LEAST, pieces)
+                            : 0,
+                        std::memory_order_relaxed);
     uint32_t to = f.sixteenths;
     if (past) {
-        if (!f.near_since) f.near_since = now;
-        if (now - *f.near_since >= FOLLOW_NEAR_FOR && f.sixteenths > f.least) {
+        if (!sits && !f.near_since) f.near_since = now;
+        if (!sits && now - *f.near_since >= FOLLOW_NEAR_FOR && f.sixteenths > f.least) {
             to = f.sixteenths - 1;
             f.near_since = now;
             f.lowered = now;
@@ -393,12 +493,13 @@ void follow_card() {
     }
     if (to == f.sixteenths) return;
     follow_apply(f, to);
+    g_past_start.store(to > f.most, std::memory_order_relaxed);
     f.changes += 1;
     logf(Level::Info, TARGET,
-         "streamed memory: the pool's budget {} from {} MB to {} MB ({}/16; the card {} MB used, {} MB needed, its target {} MB; "
+         "streamed memory: the pool's budget {} from {} MB to {} MB ({}/16; the card {} MB used, {} MB needed, {} MB leaving, its target {} MB; "
          "change {} of the run)",
          to < f.sixteenths ? "lowered" : "raised", (f.base / 16 * f.sixteenths) >> 20,
-         (to >= 16 ? f.base : f.base / 16 * to) >> 20, to, card->used >> 20, needed >> 20, target >> 20,
+         (to >= 16 ? f.base : f.base / 16 * to) >> 20, to, card->used >> 20, needed >> 20, card->leaving >> 20, target >> 20,
          f.changes);
     f.sixteenths = to;
 }
@@ -713,6 +814,7 @@ struct State {
         }
         blocks[got->page] = Block{got->order, kind, got->committed};
         counted += round64k(bytes);
+        g_held[size_t(kind)].fetch_add(round64k(bytes), std::memory_order_relaxed);
         return address(got->page);
     }
     std::optional<Block> unblock(size_t address_, uint64_t bytes, Kind kind, const char* what) {
@@ -732,6 +834,7 @@ struct State {
         blocks.erase(it);
         give(*page, b.order, b.committed);
         counted = counted > round64k(bytes) ? counted - round64k(bytes) : 0;
+        g_held[size_t(kind)].fetch_sub(round64k(bytes), std::memory_order_relaxed);
         vicious_gpu_pieces_released(address_, PAGE << b.order);
         vicious_gpu_rt_released(address_, PAGE << b.order);
         return b;
@@ -819,6 +922,7 @@ struct State {
             auto b = blocks.find(*page);
             if (b != blocks.end() && b->second.order == 0) {
                 bool gpu = b->second.kind == Kind::Gpu;
+                g_held[size_t(b->second.kind)].fetch_sub(PAGE, std::memory_order_relaxed);
                 blocks.erase(b);
                 set_small(*page, Small{gpu, UINT16_MAX});
                 add(MADE_SMALL, 1);
@@ -883,36 +987,99 @@ struct Leave {
     }
 };
 
+// A title thread that must have a load's record while every one is taken looks
+// for a free one each millisecond, with no end (app/loadwait.cpp tells of each
+// look). A full pool refuses the loads that hold the records, and what would
+// give memory back can be that thread's own work.
+constexpr uint64_t LOAD_WAIT_MS = 10, LOAD_WAIT_SAID_MS = 100;
+// Looks further apart than this are two waits.
+constexpr uint64_t LOAD_WAIT_APART_MS = 50;
+std::atomic<uint64_t> g_load_since{0}, g_load_looked{0}, g_load_waits{0};
+std::atomic<bool> g_load_said{false};
+
+// Whether a thread stands there now, for LOAD_WAIT_MS at least.
+bool load_waited_for() {
+    const uint64_t looked = g_load_looked.load(std::memory_order_relaxed);
+    return looked != 0 && looked >= g_load_since.load(std::memory_order_relaxed) + LOAD_WAIT_MS &&
+           GetTickCount64() < looked + LOAD_WAIT_APART_MS;
+}
+
 // The loan: the card's room under its target, if a loan may be
-// asked (a lowered budget, the title's streaming pause, figures of the
-// card), read before the title's pool lock.
+// asked (a lowered budget, the title's streaming pause or its menu, figures of
+// the card), read before the title's pool lock.
 std::optional<uint64_t> loan_room() {
-    if (g_lowered.load(std::memory_order_relaxed) == 0 || !streaming_pause()) return std::nullopt;
+    const uint64_t lowered = g_lowered.load(std::memory_order_relaxed);
+    if (lowered == 0) return std::nullopt;
+    if (load_waited_for()) return g_own.load(std::memory_order_relaxed);
+    const bool pause = streaming_pause(), stands = !pause && title_stands();
+    if (!pause && !stands && !g_menu.load(std::memory_order_relaxed)) return std::nullopt;
     const std::optional<Figures> card = figures();
     if (!card) return std::nullopt;
     const uint64_t since = g_loan_refused.load(std::memory_order_relaxed);
-    if (since != 0 && GetTickCount64() - since >= LOAN_PATIENCE_MS) return g_own.load(std::memory_order_relaxed);
-    const uint64_t target = card->target();
-    return target > card->used ? target - card->used : 0;
+    if (pause && since != 0 && GetTickCount64() - since >= LOAN_PATIENCE_MS) return g_own.load(std::memory_order_relaxed);
+    const uint64_t target = card->target(), needed = card->needed(), room = target > needed ? target - needed : 0;
+    if (pause) return room;
+    if (stands)
+        return stands_room(lowered, g_own.load(std::memory_order_relaxed), read64(g_title.used), room, since != 0 ? GetTickCount64() - since : 0);
+    const uint64_t most = lowered + MENU_LOAN, used = read64(g_title.used);
+    // (Nothing to lend: as with no menu.)
+    if (room == 0 || used >= most) return std::nullopt;
+    return std::min(room, most - used);
 }
 
-// The loan: once the pause is over, the budget back down to the
-// lowered one, never under the use. Under the title's pool lock.
-void repay(const Locked& t) {
-    if (streaming_pause()) return;
-    g_loan_refused.store(0, std::memory_order_relaxed);
-    if (!g_lent.load(std::memory_order_relaxed)) return;
+// (Who waits for food while tribe sits, told apart by how much each eats. Under the title's pool lock.)
+struct Hungry {
+    std::array<uint64_t, 512> who{};
+    uint32_t count = 0;
+    uint64_t bytes = 0, most = 0;
+    void add(uint64_t virtuals, uint64_t physicals, uint64_t total) {
+        const uint64_t key = (total | virtuals << 48 | physicals << 56) + 1;
+        size_t at = size_t(key * 0x9E37'79B9'7F4A'7C15ull >> 55);
+        for (int tries = 0; tries < 8; ++tries, at = (at + 1) % who.size()) {
+            if (who[at] == key) return;
+            if (who[at] != 0) continue;
+            who[at] = key;
+            count += 1;
+            bytes += total;
+            most = std::max(most, total);
+            return;
+        }
+    }
+};
+Hungry g_hungry;
+
+// The budget the title is to have while nothing is lent.
+uint64_t unlent() {
     const uint64_t lowered = g_lowered.load(std::memory_order_relaxed);
-    const uint64_t budget = t.budget();
-    const uint64_t to = std::min(budget, std::max(lowered, round64k(t.used())));
+    return lowered != 0 ? lowered : g_own.load(std::memory_order_relaxed);
+}
+
+// The loan: once the pause is over, the budget back down to the one before it
+// (the head of this file); `freed`: what the title has just given back. Under
+// the title's pool lock.
+void repay(const Locked& t, uint64_t freed = 0) {
+    if (title_stands() || streaming_pause() || load_waited_for()) return;
+    if (g_menu.load(std::memory_order_relaxed) && g_lent.load(std::memory_order_relaxed)) return;
+    g_loan_refused.store(0, std::memory_order_relaxed);
+    if (g_hungry.count != 0) g_hungry = Hungry{};
+    if (!g_lent.load(std::memory_order_relaxed)) return;
+    const uint64_t own = unlent(), budget = t.budget(), used = t.used(), now = GetTickCount64();
+    const uint64_t least = std::max(own, round64k(used));
+    const uint64_t from = g_paid_at == 0 ? std::min(budget, std::max(own, round64k(used + freed))) : budget;
+    // (A second's payment at most at once: a pool that stood still for long
+    // would else owe more than the title gives back, and take all of it.)
+    g_owed += freed / 2 + (g_paid_at == 0 ? 0 : PAY_A_SECOND * std::min<uint64_t>(now - g_paid_at, 1000) / 1000);
+    g_paid_at = now;
+    uint64_t to = least;
+    if (least > own && from > least && from - least > g_owed) to = from - (g_owed & ~uint64_t(0xFFFF));
+    g_owed = to == least ? 0 : g_owed & 0xFFFF;
     if (to != budget) write64(g_title.budget, to);
-    if (to <= lowered || lowered == 0) {
+    if (to <= own) {
         g_lent.store(false, std::memory_order_relaxed);
         const uint64_t n = g_repaid.fetch_add(1, std::memory_order_relaxed) + 1;
         if (n <= 8 || n % 64 == 0)
             logf(Level::Info, TARGET,
-                 "streamed memory: the streaming pause is over; the pool's budget is back at {} MB (loan {} of the "
-                 "run repaid)",
+                 "streamed memory: what was lent is paid back; the pool's budget is at {} MB again (loan {} of the run)",
                  to >> 20, n);
     }
 }
@@ -929,17 +1096,76 @@ bool lend(const Locked& t, uint64_t need, uint64_t room) {
         g_loan_refused.compare_exchange_strong(none, GetTickCount64(), std::memory_order_relaxed);
         return false;
     }
+    if (g_hungry.count != 0) {
+        logf(Level::Info, TARGET,
+             "streamed memory: the title holds the world and waits: at least {} loads refused for {} ms, {} MB in all, the largest {} KB; the pool {} MB of {} MB",
+             g_hungry.count, GetTickCount64() - g_loan_refused.load(std::memory_order_relaxed), g_hungry.bytes >> 20, g_hungry.most >> 10, used >> 20, t.budget() >> 20);
+        g_hungry = Hungry{};
+    }
     const uint64_t was = t.budget();
     const uint64_t to = std::max(was, std::min(ceiling, round64k(used + need + LOAN_STEP)));
     write64(g_title.budget, to);
     g_lent.store(true, std::memory_order_relaxed);
+    g_paid_at = g_owed = 0;
     const uint64_t n = g_loans.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 8 || n % 64 == 0)
         logf(Level::Info, TARGET,
-             "streamed memory: in the title's streaming pause the pool's budget is raised from {} MB to {} MB for a "
-             "map of {} KB (the card's room {} MB, the title's own budget {} MB; loan {} of the run)",
-             was >> 20, to >> 20, need >> 10, room >> 20, own >> 20, n);
+             "streamed memory: in the title's {} the pool's budget is raised from {} MB to {} MB for a map of {} KB "
+             "(room to lend {} MB, the title's own budget {} MB; loan {} of the run)",
+             load_waited_for() ? "wait for a load" : streaming_pause() ? "streaming pause" : title_stands() ? "wait after a pause" : "menu", was >> 20, to >> 20, need >> 10, room >> 20, own >> 20, n);
     return true;
+}
+
+// ---- a save's memory ----
+
+// What the title last asked for a save or a load: its bytes, since when
+// (GetTickCount64; 0: nothing waits), whether a map of its size has come here
+// yet, and what other maps were let through before it.
+struct SaveAsk {
+    std::atomic<uint64_t> bytes{0}, since{0}, others{0};
+    std::atomic<bool> came{false};
+};
+std::array<SaveAsk, 4> g_saves;
+std::atomic<uint32_t> g_saves_waiting{0}, g_saves_asked{0};
+// How long an ask counts; what a map may have over the save's own bytes (whole
+// pages and a header).
+constexpr uint64_t SAVE_FOR_MS = 20'000, SAVE_OVER = 128 << 10;
+// An ask whose map has not come here after SAVE_BEHIND_MS stands behind others
+// the full pool refuses: those are let through, SAVE_OTHERS at most.
+constexpr uint64_t SAVE_BEHIND_MS = 500, SAVE_OTHERS = 4ull << 20;
+
+void save_done(SaveAsk& a) {
+    if (a.since.exchange(0, std::memory_order_relaxed) != 0) g_saves_waiting.fetch_sub(1, std::memory_order_relaxed);
+}
+
+// The ask a map of `total` bytes is for; `behind`: or, with none, one that
+// waits behind such maps. Under the title's pool lock.
+SaveAsk* save_of(uint64_t total, bool behind) {
+    const uint64_t now = GetTickCount64();
+    SaveAsk* before = nullptr;
+    for (SaveAsk& a : g_saves) {
+        const uint64_t since = a.since.load(std::memory_order_acquire), bytes = a.bytes.load(std::memory_order_relaxed);
+        if (since == 0) continue;
+        if (now - since > SAVE_FOR_MS) {
+            save_done(a);
+        } else if (total >= bytes && total <= bytes + SAVE_OVER) {
+            a.came.store(true, std::memory_order_relaxed);
+            return &a;
+        } else if (behind && now - since >= SAVE_BEHIND_MS && !a.came.load(std::memory_order_relaxed) &&
+                   a.others.load(std::memory_order_relaxed) + total <= SAVE_OTHERS) {
+            before = &a;
+        }
+    }
+    if (before) before->others.fetch_add(total, std::memory_order_relaxed);
+    return before;
+}
+
+// Raises the budget so that `total` more bytes fit, for a save.
+void lend_save(const Locked& t, uint64_t total) {
+    if (g_own.load(std::memory_order_relaxed) == 0) g_own.store(t.budget(), std::memory_order_relaxed);
+    write64(g_title.budget, std::max(t.budget(), round64k(t.used() + total)));
+    g_lent.store(true, std::memory_order_relaxed);
+    g_paid_at = g_owed = 0;
 }
 
 uint64_t* chunk(uint8_t* map, size_t i) { return reinterpret_cast<uint64_t*>(map + 16 + 24 * i); }
@@ -1048,8 +1274,9 @@ int32_t vicious_gpu_pager_alloc_map(uint8_t* map) {
     }
     uint64_t total_ = blocks + uint64_t((slots + 0xFFFF) & 0xFFFF0000u);
     // A full pool refuses most asks (the title asks again for each at once):
-    // seen without the title's lock while nothing is lent nor may be.
-    if (!room && !g_lent.load(std::memory_order_relaxed) && read64(g_title.used) + total_ > read64(g_title.budget)) {
+    // seen without the title's lock while nothing may be lent.
+    const bool saves = g_saves_waiting.load(std::memory_order_relaxed) != 0;
+    if (!room && !saves && read64(g_title.used) + total_ > read64(g_title.budget)) {
         starve();
         add(REFUSED_BUDGET, 1);
         return 0;
@@ -1057,10 +1284,16 @@ int32_t vicious_gpu_pager_alloc_map(uint8_t* map) {
     const Leave leave;
     Locked t;
     repay(t);
-    if (t.used() + total_ > t.budget() && !(room && lend(t, total_, *room))) {
-        starve();
-        add(REFUSED_BUDGET, 1);
-        return 0;
+    const bool full = t.used() + total_ > t.budget();
+    SaveAsk* const save = saves ? save_of(total_, full) : nullptr;
+    if (full && !(room && lend(t, total_, *room))) {
+        if (!save) {
+            if (title_stands()) g_hungry.add(virtuals, physicals, total_);
+            starve();
+            add(REFUSED_BUDGET, 1);
+            return 0;
+        }
+        lend_save(t, total_);
     }
     std::lock_guard hold(g_state_lock);
     if (!g_state) {
@@ -1068,6 +1301,12 @@ int32_t vicious_gpu_pager_alloc_map(uint8_t* map) {
         return 0;
     }
     State& st = *g_state;
+    if (const uint64_t most = g_pieces_most.load(std::memory_order_relaxed);
+        most != 0 && !room && !save && !full && st.counted + total_ > most) {
+        starve();
+        add(REFUSED_BUDGET, 1);
+        return 0;
+    }
     size_t done = 0;
     bool checked[2] = {false, false};
     for (size_t i = 0; i < count; i++) {
@@ -1107,13 +1346,23 @@ int32_t vicious_gpu_pager_alloc_map(uint8_t* map) {
     }
     t.peak();
     std::memcpy(map + 8, map + 24, 8);
+    if (save && save->came.load(std::memory_order_relaxed)) {
+        const uint64_t waited = GetTickCount64() - save->since.load(std::memory_order_relaxed);
+        if (full || waited >= 1'000)
+            logf(Level::Info, TARGET,
+                 "streamed memory: a save's {} KB handed out {} ms after they were asked for{} (the pool {} MB of {} MB; {} KB "
+                 "let through before them)",
+                 total_ >> 10, waited, full ? ", past a full pool" : "", t.used() >> 20, unlent() >> 20,
+                 save->others.load(std::memory_order_relaxed) >> 10);
+        save_done(*save);
+    }
     return 1;
 }
 
 void vicious_gpu_pager_free_map(uint8_t* map) {
     const Leave leave;
     Locked t;
-    repay(t);
+    const uint64_t held = t.used();
     size_t virtuals = map[0], physicals = map[1];
     uint16_t kept;
     std::memcpy(&kept, map + 2, 2);
@@ -1150,14 +1399,50 @@ void vicious_gpu_pager_free_map(uint8_t* map) {
         add(gpu ? FREED_GPU : FREED_CPU, 1);
         if (gpu) vicious_gpu_texevents_unmapped(at, size_t(bytes));
     }
+    repay(t, held - std::min(held, t.used()));
 }
 
-// base, len, committed, the title's used and budget; 0 before the arena.
-int32_t vicious_gpu_pager_pressure_sample(uint64_t out[3]) {
+void vicious_gpu_pager_save_asked(uint64_t bytes) {
+    if (bytes == 0) return;
+    // (The title asks from one thread at a time.)
+    SaveAsk& a = g_saves[g_saves_asked.fetch_add(1, std::memory_order_relaxed) % g_saves.size()];
+    save_done(a);
+    a.bytes.store(bytes, std::memory_order_relaxed);
+    a.others.store(0, std::memory_order_relaxed);
+    a.came.store(false, std::memory_order_relaxed);
+    g_saves_waiting.fetch_add(1, std::memory_order_relaxed);
+    a.since.store(GetTickCount64(), std::memory_order_release);
+}
+
+void vicious_gpu_pager_load_waits(void) {
+    const uint64_t now = GetTickCount64(), before = g_load_looked.exchange(now, std::memory_order_relaxed);
+    if (now - before >= LOAD_WAIT_APART_MS) {
+        g_load_since.store(now, std::memory_order_relaxed);
+        g_load_said.store(false, std::memory_order_relaxed);
+        return;
+    }
+    if (now - g_load_since.load(std::memory_order_relaxed) < LOAD_WAIT_SAID_MS ||
+        g_load_said.exchange(true, std::memory_order_relaxed))
+        return;
+    const uint64_t n = g_load_waits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 8 || n % 64 == 0)
+        logf(Level::Info, TARGET,
+             "streamed memory: a thread of the title's has waited {} ms for a load to end (the pool {} MB of {} MB, {} MB its "
+             "own; wait {} of the run)",
+             LOAD_WAIT_SAID_MS, read64(g_title.used) >> 20, read64(g_title.budget) >> 20,
+             g_own.load(std::memory_order_relaxed) >> 20, n);
+}
+
+uint64_t vicious_gpu_pager_played_ms(void) { return menu_look(); }
+int32_t vicious_gpu_pager_in_menu(void) { return g_menu.load(std::memory_order_relaxed) ? 1 : 0; }
+int32_t vicious_gpu_pager_past_start(void) { return g_past_start.load(std::memory_order_relaxed) ? 1 : 0; }
+
+int32_t vicious_gpu_pager_pressure_sample(uint64_t out[5]) {
     if (!g_installed.load(std::memory_order_relaxed) || g_arena[1].load(std::memory_order_relaxed) == 0) return 0;
     out[0] = g_refused_total.load(std::memory_order_relaxed);
     out[1] = read64(g_title.used);
     out[2] = read64(g_title.budget);
+    for (size_t i = 0; i < 2; i++) out[3 + i] = g_held[i].load(std::memory_order_relaxed);
     return 1;
 }
 

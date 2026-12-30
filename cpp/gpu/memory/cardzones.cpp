@@ -13,6 +13,7 @@
 // with the submission that carries it and read with it.
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <atomic>
 #include <memory>
@@ -592,7 +593,7 @@ std::string csv_rows(const std::string& window, double elapsed, double frames, s
     for (auto& k : kinds) {
         Parts p = kind_parts(k.name, k.calls, k.tris);
         text += std::format("{},{:.1f},{:.0f},{},{},{},{},{},{:.4f},{:.2f},{:.2f},{:.2f},{:.3f}\n", window, elapsed, frames,
-                            QUEUES[std::min<size_t>(k.queue, 1)], p.stage, csv_quoted(p.pass), csv_quoted(p.shaders),
+                            QUEUES[std::min<size_t>(k.queue, 1)], csv_quoted(p.stage), csv_quoted(p.pass), csv_quoted(p.shaders),
                             csv_quoted(k.name), k.ms / frames, double(k.stretches) / frames, double(k.calls) / frames,
                             double(k.tris) / frames, k.longest);
     }
@@ -636,7 +637,26 @@ void all_at_exit() {
     csv_write(csv_rows("run", elapsed_s(), frames, kinds));
 }
 
+// The card's time of a report window by kind of work, one line.
+void stages_line(const std::vector<Kind>& kinds, double frames) {
+    std::map<std::string, std::pair<double, double>, std::less<>> by;  // ms, calls
+    for (const Kind& k : kinds) {
+        if (std::string_view(k.name).starts_with(BETWEEN)) continue;
+        std::string stage = kind_parts(k.name, k.calls, k.tris).stage;
+        if (k.queue != 0) stage += " (compute queue)";
+        auto& [ms, calls] = by[stage];
+        ms += k.ms;
+        calls += double(k.calls);
+    }
+    std::vector<std::pair<std::string, std::pair<double, double>>> rows(by.begin(), by.end());
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
+    std::string text;
+    for (const auto& [stage, v] : rows) text += std::format("{}{} {:.2f} ({:.0f})", text.empty() ? "" : "; ", stage, v.first / frames, v.second / frames);
+    logf(Level::Info, TARGET, "the card's time by kind of work, ms a frame (calls a frame) over {:.0f} frames: {}", frames, text);
+}
+
 void kinds_report(std::vector<Kind> kinds, double frames) {
+    stages_line(kinds, frames);
     {
         std::lock_guard hold(g_first_lock);
         if (!g_first) {
@@ -659,6 +679,10 @@ void kinds_report(std::vector<Kind> kinds, double frames) {
         }
     }
     double elapsed = elapsed_s();
+    // `VICIOUS_CARD_TIMES_EVERY` (1 unless set): the file gets one window of
+    // so many; the run's sums above take every one.
+    static const uint64_t every = std::max<uint64_t>(1, std::strtoull(env("VICIOUS_CARD_TIMES_EVERY").c_str(), nullptr, 10));
+    if (window % every != 0) return;
     try {
         std::thread([window, elapsed, frames, kinds = std::move(kinds)]() mutable {
             csv_write(csv_rows(std::to_string(window), elapsed, frames, kinds));

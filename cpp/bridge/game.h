@@ -147,6 +147,9 @@ typedef struct {
        holds the game until the streaming around a point is in; 0: not
        known. */
     size_t pause;
+    /* Not 0 while the title stands in its pause menu or map, or loads a
+       world (a byte); 0: not known. */
+    size_t menu;
 } vicious_game_hooks_stream_pager;
 typedef struct {
     bool some;
@@ -563,6 +566,7 @@ typedef struct {
     size_t cards[1];
     size_t gpupool;
     size_t gpupool_size;
+    size_t frame_count;
 } vicious_game_hooks_frame_heap_globals;
 typedef struct {
     size_t pool_base;
@@ -674,6 +678,10 @@ typedef struct {
     vicious_game_opt_usize bvh_alloc_fail;
     vicious_game_opt_hooks_function view_pool_free;
     vicious_game_opt_hooks_function stream_band;
+    // How far a streamed texture may rise at once (want, now, thing).
+    vicious_game_opt_hooks_function stream_rise;
+    // What the sun's shadows are drawn with at the quality set (settings, out): out + 0x1C is how far they reach.
+    vicious_game_opt_hooks_function sun_shadow_quality;
     vicious_game_opt_hooks_settings_manager settings;
     vicious_game_opt_hooks_copy_back copy_back;
     vicious_game_opt_hooks_mip_counts mip_counts;
@@ -854,6 +862,8 @@ enum {
     VICIOUS_GAME_SETTINGS_TARGET_CHROMATIC_ABERRATION = 30,
     VICIOUS_GAME_SETTINGS_TARGET_COLOUR_LOOK = 31,
     VICIOUS_GAME_SETTINGS_TARGET_HDR_WINDOWS = 32,
+    VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW_DRIVING = 33,
+    VICIOUS_GAME_SETTINGS_TARGET_CAMERA_SHAKE = 34,
 };
 typedef struct {
     int32_t tag;
@@ -920,15 +930,19 @@ typedef struct {
     size_t count;
 } vicious_game_prompts_bound;
 void vicious_game_prompts_use_bound_keys(const vicious_game_prompts_bound* rows, size_t count);
-/* The two controls after vicious-core's, for a moment of their own: the
-   friendly answer to whoever the player faces (A) and the phone's way back (B). */
+/* The four controls after vicious-core's, for a moment of their own: the
+   friendly answer to whoever the player faces (A), the phone's way back (B),
+   and a vehicle's gas and brake (the triggers). */
 #define VICIOUS_GAME_PROMPTS_FRIENDLY 24
 #define VICIOUS_GAME_PROMPTS_PHONE_BACK 25
-/* The moment now: while the player faces someone or has the phone up, A or B
-   is pictured with that control's key. */
+#define VICIOUS_GAME_PROMPTS_GAS 26
+#define VICIOUS_GAME_PROMPTS_BRAKE 27
+/* The moment now: while the player faces someone, has the phone up or drives,
+   those buttons are pictured with that control's key. */
 #define VICIOUS_GAME_PROMPTS_NONE 0
 #define VICIOUS_GAME_PROMPTS_FACING 1
 #define VICIOUS_GAME_PROMPTS_PHONE 2
+#define VICIOUS_GAME_PROMPTS_DRIVING 3
 void vicious_game_prompts_moment(int32_t moment);
 /* fn(vicious_loader_regs_t*) for the entry of the title's lookup of a class
    by name: without it every button keeps its one picture. */

@@ -2,16 +2,23 @@
 // the counts (rt.h, retranslated; rt.h says what the module does).
 #include "gpu/rt/rt.h"
 
+#include <windows.h>
+#include <psapi.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <format>
+#include <future>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #include "bridge/gpu.h"
 #include "bridge/gpumem.h"
+#include "bridge/gpupresent.h"
 #include "gpu/host/sidecar.h"
+#include "gpu/letgo.h"
 #include "gpu/memory/shared.h"
 #include "gpu/rt/buildq.h"
 #include "gpu/rt/bvh.h"
@@ -244,6 +251,7 @@ std::shared_ptr<Range> allocate_once(uint64_t len, uint64_t triangles, bool arra
 }  // namespace
 
 Range::~Range() {
+    if (const Ready* r = letgo::on() ? made() : nullptr) letgo::gone(r->copies.gpu + at, len, "a range of the copied corners");
     auto p = POOL.lock();
     if (!p->has_value()) return;
     Pool& pool = **p;
@@ -325,9 +333,6 @@ Com<ID3D12Resource> buffer(uint64_t size, D3D12_RESOURCE_STATES state, std::stri
         Com<ID3D12Resource> b(made);
         memory::committed(memory::Pool::RayTracing, heap, b.get());
         host::note_buffer(what, b.get(), size);
-        // Structures resident first, as in a heap of ours.
-        if (state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)
-            vicious_gpu_card_rank(b.get(), VICIOUS_GPU_CARD_DRAWN);
         return b;
     }
     add(C_NO_MEMORY);
@@ -356,6 +361,7 @@ void drop_spares() {
 }
 
 void give_back(Transient* t) {
+    if (letgo::on() && t->resource) letgo::gone(t->resource->GetGPUVirtualAddress(), t->cap, "a build's own room");
     // The card refused memory somewhere: the spares go.
     static std::once_flag listens;
     std::call_once(listens, [] {
@@ -562,8 +568,14 @@ std::optional<Copies> make_copies(ID3D12Device* device, uint64_t size) {
     std::optional<Pass> instances = pass(device, "instances with their copies", INSTANCES, INSTANCES_ROOT);
     if (!instances) return std::nullopt;
     constexpr std::string_view WHAT = "ray tracing positions' pool";
-    std::shared_ptr<Sparse> sparse =
-        Sparse::make(size, POOL_CHUNK, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, Class::Positions);
+    // (Fence round camp far past last tent: lost spear land in empty grass, not off cliff.)
+    std::shared_ptr<Sparse> sparse;
+    D3D12_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT room{};
+    if (size < POOL_REACH &&
+        SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT, &room, sizeof room)) &&
+        room.MaxGPUVirtualAddressBitsPerResource >= 34)
+        sparse = Sparse::make(POOL_REACH, POOL_CHUNK, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, Class::Positions);
+    if (!sparse) sparse = Sparse::make(size, POOL_CHUNK, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, Class::Positions);
     Com<ID3D12Resource> pool;
     if (sparse) {
         host::note_buffer(WHAT, sparse->resource().get(), size);
@@ -596,7 +608,10 @@ std::optional<Ready> make_ready() {
     logf(Level::Info, TARGET, "host ray tracing: the device's ray-tracing tier tier={}.{}", tier / 10, tier % 10);
     if (tier < uint64_t(D3D12_RAYTRACING_TIER_1_1)) {
         logf(Level::Warn, TARGET,
-             "host ray tracing: needs tier 1.1 (inline ray queries, the tier-1.1 vertex formats)");
+             "host ray tracing: needs tier 1.1 (inline ray queries, the tier-1.1 vertex formats){}",
+             vicious_gpu_nvprofile_ray_tracing() == 0
+                 ? "; it is switched off for this program in the NVIDIA driver's settings, often by a tuning tool: set it back there"
+                 : "");
         return std::nullopt;
     }
     ID3D12Device5* d5 = nullptr;
@@ -605,6 +620,12 @@ std::optional<Ready> make_ready() {
     Com<ID3D12Device5> device(d5);
     std::optional<Pass> decode = pass(h->device.get(), "packed indices", DECODE, DECODE_ROOT);
     if (!decode) return std::nullopt;
+    std::optional<Pass> numbers = pass(h->device.get(), "corner numbers", NUMBERS, NUMBERS_ROOT);
+    if (!numbers) return std::nullopt;
+    auto strays = h->shared_buffer(memory::Pool::RayTracing, 256);
+    if (!strays) return std::nullopt;
+    std::memset(strays->second, 0, 256);
+    host::name(strays->first.get(), [] { return std::string("host ray tracing: corner numbers left out"); });
     std::optional<Pass> positions = pass(h->device.get(), "quantised positions", POSITIONS, DECODE_ROOT);
     if (!positions) return std::nullopt;
     const uint64_t size = pool_bytes();
@@ -618,7 +639,7 @@ std::optional<Ready> make_ready() {
     }
     logf(Level::Info, TARGET, "host ray tracing: on, the triangles' positions are copied into a pool mb={}",
          size >> 20);
-    const uint32_t dwords = COUNTS_DWORDS;
+    const uint32_t dwords = COUNT_DWORDS;
     // Only diagnostics builds read the counts on the CPU; elsewhere they are
     // a root view the shaders add to, so they live in the card's own memory
     // and the passes' atomics do not cross the bus.
@@ -639,6 +660,9 @@ std::optional<Ready> make_ready() {
     Ready r;
     r.device = std::move(device);
     r.decode = std::move(*decode);
+    r.numbers = std::move(*numbers);
+    r.strays = std::move(strays->first);
+    r.strays_data = strays->second;
     r.positions = std::move(*positions);
     r.empty = std::move(empty);
     r.counts = std::move(counts);
@@ -661,6 +685,8 @@ const Ready* ready() {
             logf(Level::Warn, TARGET,
                  "host ray tracing: off, the title's build, rehydrate and copy calls make no structures, and the "
                  "dispatches of the programs translated with host queries are dropped");
+        else
+            warm_builds();
         return made;
     });
     return r ? &*r : nullptr;
@@ -670,6 +696,71 @@ const Ready* made() {
     const std::optional<Ready>* r = READY.get();
     return r && *r ? &**r : nullptr;
 }
+
+// The PC's memory and ray tracing's own, a line (the crash logger's): what grows over a session shows.
+void growth_said(Level level) {
+    PERFORMANCE_INFORMATION pc{};
+    K32GetPerformanceInfo(&pc, sizeof pc);
+    PROCESS_MEMORY_COUNTERS own{};
+    K32GetProcessMemoryInfo(GetCurrentProcess(), &own, sizeof own);
+    const auto mb = [&](SIZE_T pages) { return uint64_t(pages) * pc.PageSize >> 20; };
+    vicious_gpu_figures card{};
+    vicious_gpu_cardmem_figures(&card);
+    const auto [leases, leased, slabs, slab_bytes, alone] = slab_counts();
+    const size_t structures = map()->size();
+    uint64_t copies = 0, copy_bytes = 0, triangles = 0, arrays = 0;
+    if (auto p = POOL.lock(); p->has_value())
+        copies = (*p)->copies, copy_bytes = (*p)->copy_bytes, triangles = (*p)->triangles, arrays = (*p)->arrays;
+    size_t spare = 0;
+    uint64_t spare_bytes = 0;
+    {
+        auto s = TRANSIENT_SPARES.lock();
+        spare = s->spare.size(), spare_bytes = s->bytes;
+    }
+    const Ready* r = made();
+    const auto* n = r ? reinterpret_cast<const volatile uint32_t*>(r->strays_data) : nullptr;
+    const uint32_t stray = n ? n[0] + n[1] : 0, raw = n ? n[4] : 0, packed = n ? n[5] : 0;
+    logf(level, "vicious_gpu::host",
+         "crash logger: the PC's memory {} MB free of {}, {} MB promised of {}, the game's own {} MB; the card {} MB used "
+         "of {}; ray tracing: {} shapes, {} streamed ones of {} MB in {} blocks of {} MB, corners copied for {} shapes "
+         "({} MB, {} triangles), {} top levels' arrays, {} spare buffers of {} MB; triangles left out for a number past "
+         "the shape {}, with a corner that is no number {} as written and {} unpacked; pieces of memory given back {}",
+         mb(pc.PhysicalAvailable), mb(pc.PhysicalTotal), mb(pc.CommitTotal), mb(pc.CommitLimit),
+         uint64_t(own.PagefileUsage) >> 20, card.used >> 20, card.full >> 20, structures, leases, leased >> 20, slabs,
+         slab_bytes >> 20, copies, copy_bytes >> 20, triangles, arrays, spare, spare_bytes >> 20, stray, raw, packed,
+         letgo::now() - 1);
+}
+
+}  // namespace vicious::gpu::rt
+
+extern "C" void vicious_gpu_rt_growth_line(void) {
+    namespace letgo = vicious::gpu::letgo;
+    if (!letgo::on()) return;
+    vicious::gpu::rt::growth_said(vicious::gpu::Level::Info);
+    static std::atomic<uint32_t> lines{0};
+    if (letgo::trial() && lines.fetch_add(1, std::memory_order_relaxed) == 1)
+        if (const auto* r = vicious::gpu::rt::made()) r->device->RemoveDevice();
+}
+
+extern "C" void vicious_gpu_rt_lost_said(int32_t error) {
+    using vicious::gpu::logf;
+    namespace rt = vicious::gpu::rt;
+    if (!rt::made()) return;
+    const auto level = error != 0 ? vicious::gpu::Level::Error : vicious::gpu::Level::Warn;
+    // (Said by another hand, and waited for a little only: a tribe member that holds the hut's door may
+    // stand still forever now, and the hunt must still end.)
+    auto told = std::make_shared<std::promise<void>>();
+    std::future<void> done = told->get_future();
+    std::thread([level, told] {
+        rt::buildq::standing_said(level);
+        rt::growth_said(level);
+        told->set_value();
+    }).detach();
+    if (done.wait_for(std::chrono::seconds(3)) != std::future_status::ready)
+        logf(level, "vicious_gpu::host", "crash logger: the second queue's or the memory's lines could not be read in 3 s");
+}
+
+namespace vicious::gpu::rt {
 
 }  // namespace vicious::gpu::rt
 

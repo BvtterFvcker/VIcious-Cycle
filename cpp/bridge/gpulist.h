@@ -27,7 +27,8 @@ typedef struct vicious_gpu_host_list {
 } vicious_gpu_host_list;
 
 /* `queue::Written`: kind 0 Value, 1 GpuTimestamp, 2 SystemTimestamp,
- * 3 Mapped, 4 Answer, 5 Own, 6 Add; with its value. */
+ * 3 Mapped, 4 Answer, 5 Own, 6 Add, 7 CardStamp (`pad`: the host queue the
+ * list is for); with its value. */
 typedef struct vicious_gpu_written {
     uint32_t kind;
     uint32_t pad;
@@ -42,6 +43,10 @@ typedef void (*vicious_gpu_text_maker)(void* ctx, vicious_gpu_text_sink sink, vo
 /* ---- the host list (`host::HostList`), borrowed ---- */
 void vicious_gpu_hostlist_parts(const void* list, vicious_gpu_host_list* out);
 void vicious_gpu_hostlist_defer_write(const void* list, uint64_t at, const vicious_gpu_written* what, size_t bytes);
+/* The card's clock where the list stands now: the place of a qword that holds
+ * it once the list has run (UINT64_MAX until then), and the host queue the
+ * list is for; 0 when the list has no more places. */
+uint64_t vicious_gpu_hostlist_stamp(const void* list, uint32_t* queue);
 uint64_t vicious_gpu_hostlist_id(const void* list);
 /* Diagnostics: the three words the check of records executed as made notes
  * what it finds in (their GPU address); 0 when the list has none. */

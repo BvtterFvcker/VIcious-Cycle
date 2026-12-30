@@ -250,6 +250,14 @@ extern "C" void vicious_gpu_note_earned(const char* name, const char* how, const
     WAITING.push_back(Earned{"Achievement unlocked", name, how, count, icon, mark});
     ANY.store(true, std::memory_order_release);
 }
+extern "C" void vicious_gpu_note_said(const char* heading, const char* what, const char* more) {
+    using namespace vicious::gpu::present;
+    if (!heading || !what || !more) return;
+    std::lock_guard held(LOCK);
+    if (WAITING.size() >= MOST) return;
+    WAITING.push_back(Earned{heading, what, more, {}, {}, {}});
+    ANY.store(true, std::memory_order_release);
+}
 extern "C" void vicious_gpu_note_warning(const char* what, const char* todo) {
     using namespace vicious::gpu::present;
     if (!what || !todo) return;

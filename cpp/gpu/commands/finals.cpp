@@ -631,13 +631,13 @@ int32_t vicious_gpu_finals_refresh(const void* held_ptr, size_t from, size_t to,
     {
         std::lock_guard g(held.lock);
         // Entries of ranges no longer final, inside what is asked: gone.
-        for (auto it = held.ranges.begin(); it != held.ranges.end();) {
+        // (Only from here to there. Rest of the trail was never touched, only stepped on.)
+        for (auto it = held.ranges.lower_bound(from); it != held.ranges.end() && it->first < to;) {
             const size_t start = it->first;
             const uint64_t generation = it->second.first;
-            const bool keep = !(from <= start && start < to) ||
-                              std::any_of(finals.begin(), finals.end(), [&](const Range& f) {
-                                  return f->start == start && f->generation == generation;
-                              });
+            const bool keep = std::any_of(finals.begin(), finals.end(), [&](const Range& f) {
+                return f->start == start && f->generation == generation;
+            });
             it = keep ? std::next(it) : held.ranges.erase(it);
         }
         size_t at = from;

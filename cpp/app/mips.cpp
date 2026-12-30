@@ -61,6 +61,8 @@
 // `k` levels starts at entry `E - k`. Branch labels are the title's addresses.
 #include "app/mips.h"
 
+#include <windows.h>
+
 #include <intrin.h>
 
 #include <algorithm>
@@ -70,6 +72,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -97,6 +100,80 @@ using hle::hex;
 using hle::Level;
 
 constexpr std::string_view TARGET = "app_mips";
+
+// VICIOUS_PHASE_TIMES=1 (measuring runs): what the render thread's streaming
+// step (title+0x4fd22d0) spent on each kind of work, a line for a step of 4 ms
+// or more and one of the sums a minute. A part inside another counts in both.
+// Many hands put fruit in one basket at the river. This one counts whose hand is slow.
+enum Part : size_t { P_STEP, P_JOBS, P_DROPS, P_HANDLES, P_READS, P_TEXTURES, P_LEVELS, P_ISSUED, P_READY, P_SWAPS, P_VIEWS, P_REWRITES, PARTS };
+constexpr const char* PART_NAMES[PARTS] = {"whole step", "jobs begun",    "levels dropped", "handles", "reads asked",
+                                           "textures",   "levels set",    "changes issued", "ready asked", "swaps",
+                                           "views",      "views rewritten"};
+struct Spent {
+    uint64_t ticks[PARTS] = {};
+    uint32_t n[PARTS] = {};
+};
+thread_local Spent* t_spent = nullptr;
+
+class Took {
+public:
+    explicit Took(Part p) : part_(p), from_(t_spent ? ticks() : 0) {}
+    ~Took() {
+        if (!from_ || !t_spent) return;
+        t_spent->ticks[part_] += ticks() - from_;
+        t_spent->n[part_]++;
+    }
+    Took(const Took&) = delete;
+    static uint64_t ticks() {
+        LARGE_INTEGER t{};
+        QueryPerformanceCounter(&t);
+        return uint64_t(t.QuadPart);
+    }
+
+private:
+    Part part_;
+    uint64_t from_;
+};
+
+std::string spent_text(const Spent& s) {
+    static const double each = [] {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        return 1000.0 / double(f.QuadPart);
+    }();
+    std::string out;
+    for (size_t i = 0; i < PARTS; i++)
+        if (s.n[i]) out += std::format("{}{} {:.1f} ms ({})", out.empty() ? "" : ", ", PART_NAMES[i], double(s.ticks[i]) * each, s.n[i]);
+    return out;
+}
+
+std::atomic<uintptr_t> g_step{0};
+
+uint64_t step(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    static thread_local Spent all, slow;
+    static thread_local uint64_t said = GetTickCount64();
+    Spent s;
+    t_spent = &s;
+    const uint64_t from = Took::ticks();
+    const uint64_t result = reinterpret_cast<uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t)>(g_step.load())(a, b, c, d);
+    s.ticks[P_STEP] = Took::ticks() - from;
+    s.n[P_STEP] = 1;
+    t_spent = nullptr;
+    LARGE_INTEGER f{};
+    QueryPerformanceFrequency(&f);
+    const bool long_one = s.ticks[P_STEP] * 250 >= uint64_t(f.QuadPart);
+    if (long_one) hle::log(Level::Info, TARGET, "streaming step of 4 ms or more: " + spent_text(s));
+    for (size_t i = 0; i < PARTS; i++) {
+        all.ticks[i] += s.ticks[i], all.n[i] += s.n[i];
+        if (long_one) slow.ticks[i] += s.ticks[i], slow.n[i] += s.n[i];
+    }
+    if (const uint64_t now = GetTickCount64(); now - said >= 60'000) {
+        said = now;
+        hle::log(Level::Info, TARGET, "streaming steps, the last minute: " + spent_text(all) + "; of them those of 4 ms or more: " + spent_text(slow));
+        all = {}, slow = {};
+    }
+    return result;
+}
 
 // ---- the layer (cpp\gpu\mips\) ----
 
@@ -332,6 +409,7 @@ void At::read(size_t texinfo, uint32_t entry, uint32_t extra, uint8_t* destinati
 // vicious_gpu_mips_wants_reads) no read is made, and that is counted.
 void At::read_for(uint64_t handle, bool wants, size_t texinfo, uint32_t entry, uint32_t extra, uint32_t offset,
                   uint32_t size) const {
+    const Took took(P_READS);
     if (wants)
         read(texinfo, entry, extra, vicious_gpu_mips_read_into(handle, offset, size), size);
     else
@@ -389,6 +467,7 @@ Slot slot_of(const At& t, size_t texinfo) {
 // clear, packed 0, existing 0)`, placed at `address` with a view of
 // `view_size` bytes, as both mip sites build it.
 uint64_t create_texture(const At& t, uint64_t owner, Class c, uint64_t address, uint64_t view_size) {
+    const Took took(P_TEXTURES);
     Block<48> placement;
     placement.u64(0x10, address);
     placement.u64(0x18, view_size);
@@ -462,6 +541,7 @@ bool small(uint32_t size) { return uint16_t(size) != 0; }
 // A handle for the class's texture at `texinfo`: `kind`, from level entry
 // `first`, of `size` bytes asked; `hash` the texinfo's name hash.
 uint64_t hand_out(const At& t, uint32_t kind, size_t texinfo, Class c, uint32_t first, uint32_t size, uint64_t hash) {
+    const Took took(P_HANDLES);
     Block<56> desc;
     d3d_desc(t, desc, c.desc(), 8);
     const bool cpu_read = hash == t.m->globals.readback_hash;
@@ -504,6 +584,40 @@ uint64_t hand_out_whole(const At& t, size_t texinfo, Class c, uint32_t first, ui
     return handle;
 }
 
+// Hunter shouted across the camp after each basket: "all asked!". Each shout, whole market stops. Now he keeps pebbles in
+// the hand, sixteen, throws them in one go, and at end of the job whatever is left. Basket given back or
+// changed again: its pebble first, else pebble marks the wrong change.
+struct Pebbles {
+    uint64_t handles[16];
+    uint32_t n = 0;
+    bool keeps = false;
+
+    void add(uint64_t handle) {
+        handles[n++] = handle;
+        if (!keeps || n == std::size(handles)) out();
+    }
+    void out() {
+        if (n == 0) return;
+        const Took took(P_ISSUED);
+        vicious_gpu_mips_issued(handles, std::exchange(n, 0));
+    }
+    void before(uint64_t handle) {
+        if (std::find(handles, handles + n, handle) != handles + n) out();
+    }
+};
+thread_local Pebbles t_pebbles;
+
+struct OneJob {
+    OneJob() { t_pebbles.keeps = true; }
+    ~OneJob() {
+        t_pebbles.out();
+        t_pebbles.keeps = false;
+    }
+    OneJob(const OneJob&) = delete;
+};
+
+void change_issued(uint64_t handle) { t_pebbles.add(handle); }
+
 // Releases `handle`, a whole range the title gives back at `size` (rounded)
 // bytes: those bytes if it is small (it was counted at them), none if not.
 std::optional<uint32_t> release_whole(uint64_t handle, uint32_t size) {
@@ -511,6 +625,7 @@ std::optional<uint32_t> release_whole(uint64_t handle, uint32_t size) {
         warn(Warn::NotHandle, [&] { return "a whole range given back is no handle (" + hex(handle) + ")"; });
         return std::nullopt;
     }
+    t_pebbles.before(handle);
     vicious_gpu_mips_release(handle);
     return small(size) ? std::optional(size) : std::nullopt;
 }
@@ -521,11 +636,14 @@ void release_in_place(uint64_t handle) {
         warn(Warn::NotHandle, [&] { return "an in-place range given back is no handle (" + hex(handle) + ")"; });
         return;
     }
+    t_pebbles.before(handle);
     vicious_gpu_mips_release(handle);
 }
 
 // The in-place handle `handle` holds the levels from entry `first` on.
 void set_levels(uint64_t handle, uint32_t first) {
+    const Took took(P_LEVELS);
+    t_pebbles.before(handle);
     if (layer::is_handle(handle))
         vicious_gpu_mips_set_levels(handle, first);
     else
@@ -542,6 +660,8 @@ uint64_t fresh_range(const At& t, size_t texinfo, uint32_t first, uint32_t size,
 // drops, then its loads, then the count and the job moved to the reading
 // list, stamped with the reader's issued sequence.
 uint64_t residency_update(uint64_t job_arg) {
+    const Took took(P_JOBS);
+    const OneJob together;
     const At& t = at();
     const size_t job = size_t(job_arg);
     int32_t counter = 0;
@@ -597,7 +717,7 @@ uint64_t residency_update(uint64_t job_arg) {
                     entry.set_memory(handle);
                     // 0x140122F1B (none for a set the layer has on the card)
                     t.read_for(handle, vicious_gpu_mips_wants_reads(handle) != 0, texinfo, first, 0, 0, bytes);
-                    vicious_gpu_mips_issued(handle);
+                    change_issued(handle);
                     slot_of(t, texinfo).set_requested(entry.wanted());
                 }
             } else {
@@ -641,6 +761,7 @@ uint64_t residency_update(uint64_t job_arg) {
             if (write_at == i) break;
         }
     }
+    t_pebbles.out();
     // 0x14012308B
     const int32_t pages_in = get<int32_t>(job + 0x78);
     t.pool_release(uint64_t(int64_t(int32_t(uint32_t(pages_in) << 16)) - int64_t(counter)));
@@ -723,7 +844,7 @@ void commit_levels(const At& t, size_t texinfo, Entry entry) {
         const uint32_t bytes = uint32_t(c.pages(first)) << 12;
         // 0x1443C4BD8
         t.read_for(handle, vicious_gpu_mips_wants_reads(handle) != 0, texinfo, first, 0, 0, bytes);
-        vicious_gpu_mips_issued(handle);
+        change_issued(handle);
         return;
     }
     uint64_t handle = 0;
@@ -756,7 +877,7 @@ void commit_levels(const At& t, size_t texinfo, Entry entry) {
         if (slices == 1) {
             // 0x1443C4A7F: the new levels in one read.
             t.read_for(handle, wants, texinfo, next, 0, to, bytes);
-            vicious_gpu_mips_issued(handle);
+            change_issued(handle);
             return;
         }
     }
@@ -780,7 +901,7 @@ void commit_levels(const At& t, size_t texinfo, Entry entry) {
             if (k == w) break;
         }
     }
-    vicious_gpu_mips_issued(handle);
+    change_issued(handle);
 }
 
 // `tex_mip_free_texture_va_q(texture)` 0x14041DB90: an in-place texture's
@@ -799,6 +920,7 @@ void free_texture_va(uint64_t texture) {
 // texture; a drop in place shrinks the handle's level set (the title
 // unmapped the dropped levels' pages, pager op 5 per slice).
 void drop_levels(const At& t, size_t texinfo, Entry entry, int32_t& counter) {
+    const Took took(P_DROPS);
     const Slot slot = slot_of(t, texinfo);
     const uint32_t cur = entry.cur(), w = entry.wanted();
     if (cur == 0 && w == 0) {
@@ -834,7 +956,7 @@ void drop_levels(const At& t, size_t texinfo, Entry entry, int32_t& counter) {
         // 0x1443C4F6D: in place, to fewer.
         const uint64_t handle = memory(slot.texture());
         set_levels(handle, c.first(w));
-        vicious_gpu_mips_issued(handle);
+        change_issued(handle);
         if (uint32_t(slot.resident()) > w) slot.set_resident(w);
         return;
     }
@@ -925,6 +1047,7 @@ uint64_t release_ready(uint64_t key, uint64_t levels, uint64_t old) {
 // the slot texture's handle has no read still to land (the title asked
 // whether the dropped levels' pages were I/O-pinned).
 uint64_t drop_ready(uint64_t texinfo_arg, uint64_t levels) {
+    const Took took(P_READY);
     const At& t = at();
     const size_t texinfo = size_t(texinfo_arg);
     const uint32_t cur = uint32_t(levels & 7), w = uint32_t(levels >> 61);
@@ -991,6 +1114,7 @@ void swap_levels(const At& t, size_t texinfo, Entry entry) {
 // old one for its release (the title rounded an old in-place address down to
 // 64 KiB; a handle is kept as it is). The view as the title's.
 uint64_t swap_in(uint64_t texinfo_arg, uint64_t entry_arg) {
+    const Took took(P_SWAPS);
     const size_t texinfo = size_t(texinfo_arg);
     const Entry entry{size_t(entry_arg)};
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1107,6 +1231,7 @@ Block<64> view_words(const At& t, size_t texture, const Block<40>& srv) {
 // 0x14501F530: the title's choice of view kind, format and range; the placed
 // view at a handle is the layer's.
 uint64_t write_view(uint64_t view_arg, uint64_t texture, uint64_t params) {
+    const Took took(P_VIEWS);
     const At& t = at();
     const size_t view = size_t(view_arg), tex = size_t(texture), p = size_t(params);
     uint64_t slot = 0;
@@ -1281,6 +1406,7 @@ uint64_t write_view(uint64_t view_arg, uint64_t texture, uint64_t params) {
 // the title shifted the description to start at the level (a range laid out
 // coarsest first, cut at its address).
 uint64_t rewrite_view(uint64_t view_arg, uint64_t first_arg, uint64_t mode_arg) {
+    const Took took(P_REWRITES);
     const At& t = at();
     const size_t view = size_t(view_arg);
     // The title's view and its texture.
@@ -2424,6 +2550,11 @@ std::string install(std::string_view blake3_hex, size_t base) {
     // takes it for an address.
     if (const std::string error = place::replace_all(base, replacements, TARGET, "mips"); !error.empty())
         return error + "; mip streaming would be half replaced";
+    if (hle::env_trimmed("VICIOUS_PHASE_TIMES").value_or("") == "1") {
+        static constexpr uint8_t ENTRY[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38};
+        const std::string why = place::known_build(blake3_hex) ? place::detour(base + 0x4fd22d0, ENTRY, &step, g_step) : std::string("another build");
+        hle::log(Level::Info, TARGET, "streaming step timed (VICIOUS_PHASE_TIMES) on=" + std::string(why.empty() ? "true" : "false " + why));
+    }
     return {};
 }
 

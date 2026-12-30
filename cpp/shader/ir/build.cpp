@@ -364,7 +364,7 @@ bool contains(const std::vector<uint8_t>& v, unsigned x) {
 // moves (index, destination code, source code) in order.
 std::vector<Move> unspill(std::vector<gfx10::Instruction>& list, const std::vector<size_t>& leaders, bool wave64,
                           uint8_t lanes, uint16_t vgprs) {
-    std::array<bool, 256> stores{}, other{};
+    std::array<bool, 256> other{};
     std::array<bool, 128> used{};
     std::vector<std::optional<Park>> parks;
     std::vector<std::vector<uint8_t>> written, read;
@@ -397,10 +397,7 @@ std::vector<Move> unspill(std::vector<gfx10::Instruction>& list, const std::vect
                     used[reg & 127] = true;
                 else if (is_v(reg)) {
                     uint8_t v = number(reg);
-                    if (park && park->reg == v)
-                        stores[v] = true;
-                    else
-                        other[v] = true;
+                    if (!park || park->reg != v) other[v] = true;
                 }
             }
         }

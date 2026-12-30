@@ -34,6 +34,12 @@
 //   the same steps (vicious_gpu_nvprofile_apply): with the setting there they
 //   read and write nothing.
 //
+// - Where Windows itself shows the processor only a small part of the card's
+//   memory, the command also switches Resizable BAR on for this program
+//   (BAR_ON, BAR_HOW, BAR_LIMIT; VICIOUS_NVPROFILE_BAR=0 leaves it): the
+//   driver's own heaps (cpp\gpu\host\cardheap.cpp) need it. A value already
+//   there and high enough stays. It counts from the next start on.
+//
 // VICIOUS_NVPROFILE (ours) gates only the steps at each start: 1 or unset, as
 // above; report, the reads only and a line of what would be written; 0,
 // nothing read or written (a warning says so). The command `vicious
@@ -44,6 +50,10 @@
 // that the next start has it for certain. Nothing is done under Wine, whose
 // driver has no such database, nor where the driver is not NVIDIA's.
 #include <windows.h>
+
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
 
 #include <atomic>
 #include <cstdint>
@@ -80,6 +90,7 @@ constexpr uint32_t CREATE_APPLICATION = 0x4347'A9DE;
 constexpr uint32_t FIND_APPLICATION_BY_NAME = 0xEEE5'66B2;
 constexpr uint32_t SET_SETTING = 0x577D'D202;
 constexpr uint32_t GET_SETTING = 0x73BF'8338;
+constexpr uint32_t GET_CURRENT_GLOBAL_PROFILE = 0x617B'FF9F;
 
 // The setting and the bit of its value that is set.
 constexpr uint32_t SETTING = 0x001A'BC0F;
@@ -90,6 +101,17 @@ constexpr uint32_t BIT = 0x4000'0000;
 // compiled again. Set in the same profile and the same write; VICIOUS_NVPROFILE_CACHE=0 leaves it.
 constexpr uint32_t CACHE_SIZE = 0x00AC'8497;
 constexpr uint32_t CACHE_UNLIMITED = 0xFFFF'FFFF;
+
+// (Window into the card's cave: open it, how to open it, how wide at most. The width is eight bytes in a skin bag, not
+// a plain number.)
+constexpr uint32_t BAR_ON = 0x000F'00BA;
+constexpr uint32_t BAR_HOW = 0x000F'00BB;
+constexpr uint32_t BAR_LIMIT = 0x000F'00FF;
+constexpr uint64_t BAR_WIDE = 1ull << 30;
+constexpr uint32_t KIND_BYTES = 1;
+
+// Ray tracing for this program (1, the default) or hidden from it (0). Read only.
+constexpr uint32_t RAY_TRACING = 0x00DE'429A;
 
 // The profile a program with none is put into.
 constexpr std::wstring_view PROFILE = L"vicious";
@@ -168,6 +190,8 @@ struct Api {
     int32_t (*find_application_by_name)(Handle, uint16_t*, Handle*, Application*);
     int32_t (*set_setting)(Handle, Handle, Setting*);
     int32_t (*get_setting)(Handle, Handle, uint32_t, Setting*);
+    // (May be missing: only read for a program in no profile.)
+    int32_t (*get_current_global_profile)(Handle, Handle*);
 };
 
 // A session of the settings database, ended when it goes.
@@ -179,6 +203,9 @@ struct Session {
     Session& operator=(const Session&) = delete;
     ~Session() { api.destroy_session(handle); }
 };
+
+// Resizable BAR for this program: not asked for, there already, written, refused by the driver.
+enum class Bar { Left, There, Written, Refused };
 
 // What write found or did (with `dry`: found, and would do).
 struct Done {
@@ -196,6 +223,7 @@ struct Done {
     bool cache_present = false;
     uint32_t cache_before = 0;
     uint32_t cache_now = 0;
+    Bar bar = Bar::Left;
 };
 
 // Why write did not finish: the step, and NVAPI's status where a call
@@ -242,6 +270,26 @@ Mode mode() {
 }
 
 bool cache_wanted() { return trimmed(vicious::gpu::env("VICIOUS_NVPROFILE_CACHE")) != "0"; }
+
+// Whether the driver has to open the window: a card of NVIDIA's into whose memory Windows lets the processor write
+// nowhere. Not known (no such card, no device): no.
+bool bar_wanted() {
+    if (trimmed(vicious::gpu::env("VICIOUS_NVPROFILE_BAR")) == "0") return false;
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+    for (UINT i = 0;; i++) {
+        ComPtr<IDXGIAdapter1> card;
+        if (FAILED(factory->EnumAdapters1(i, &card))) return false;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(card->GetDesc1(&desc)) || desc.VendorId != 0x10DE) continue;
+        ComPtr<ID3D12Device> device;
+        D3D12_FEATURE_DATA_D3D12_OPTIONS16 has{};
+        if (FAILED(D3D12CreateDevice(card.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) return false;
+        return FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &has, sizeof has)) ||
+               !has.GPUUploadHeapSupported;
+    }
+}
 
 // `text` as NVAPI takes a string; none if it does not fit (one unit at least
 // stays the terminator).
@@ -299,6 +347,7 @@ std::variant<Api, std::string> load() {
          }) {
         if (missing) return *missing;
     }
+    (void)find(api.get_current_global_profile, GET_CURRENT_GLOBAL_PROFILE, "NvAPI_DRS_GetCurrentGlobalProfile");
     return api;
 }
 
@@ -308,11 +357,42 @@ std::optional<Refused> ok(int32_t status, std::string_view call) {
     return Refused{std::format("{}: status {}", call, status), status};
 }
 
+// The three settings of the window into the card's memory, each written only where it is missing or lower.
+Bar write_bar(const Api& api, Handle session, Handle profile) {
+    bool wrote = false, refused = false;
+    const auto one = [&](uint32_t id, uint64_t wanted, uint32_t kind) {
+        auto at = std::make_unique<Setting>();
+        at->version = version<Setting>();
+        const int32_t status = api.get_setting(session, profile, id, at.get());
+        uint64_t there = 0;
+        if (status == 0 && at->kind == kind) {
+            if (kind == 0) there = at->current.dword;
+            else if (at->current.dword >= sizeof there) std::memcpy(&there, at->current.rest, sizeof there);
+        } else if (status != SETTING_NOT_FOUND) {
+            refused = true;  // (another kind of setting than known: hands off)
+            return;
+        }
+        if (there >= wanted) return;
+        auto set = std::make_unique<Setting>();
+        set->version = version<Setting>();
+        set->id = id;
+        set->kind = kind;
+        set->current.dword = kind == 0 ? uint32_t(wanted) : uint32_t(sizeof wanted);
+        if (kind != 0) std::memcpy(set->current.rest, &wanted, sizeof wanted);
+        (api.set_setting(session, profile, set.get()) == 0 ? wrote : refused) = true;
+    };
+    one(BAR_ON, 1, 0);
+    one(BAR_HOW, 1, 0);
+    one(BAR_LIMIT, BAR_WIDE, KIND_BYTES);
+    return refused ? Bar::Refused : wrote ? Bar::Written : Bar::There;
+}
+
 // Has the bit in the setting of this program's profile (the module's
 // comment), through `api`. With `dry` (VICIOUS_NVPROFILE=report) only the
 // reads are made: no profile or application is created, no setting set and
 // the database not saved; what would be done is returned.
-std::variant<Done, Refused> write(const Api& api, bool dry) {
+// With `bar` the window into the card's memory is opened too.
+std::variant<Done, Refused> write(const Api& api, bool dry, bool bar) {
     const auto path = program_path();
     if (const auto* why = std::get_if<std::string>(&path)) return Refused{*why, 0};
     const std::wstring& full_path = std::get<std::wstring>(path);
@@ -413,9 +493,39 @@ std::variant<Done, Refused> write(const Api& api, bool dry) {
         if (auto r = ok(api.set_setting(session.handle, profile, set.get()), "NvAPI_DRS_SetSetting (shader cache size)"))
             return *r;
     }
-    if (added || now != before || cache_write)
+    const Bar window = bar ? write_bar(api, session.handle, profile) : Bar::Left;
+    if (added || now != before || cache_write || window == Bar::Written || window == Bar::Refused)
         if (auto r = ok(api.save_settings(session.handle), "NvAPI_DRS_SaveSettings")) return *r;
-    return Done{added, made_profile, present, before, now, cache_present, cache_before, cache_now};
+    return Done{added, made_profile, present, before, now, cache_present, cache_before, cache_now, window};
+}
+
+// Whether the profile this program runs under, its own or the driver's global
+// one, hides ray tracing from it (RAY_TRACING at 0; tuning tools write it).
+// Read only; none where the driver does not say.
+std::optional<bool> ray_tracing_allowed() {
+    if (vicious_gpu_hostdev_on_wine() != 0) return std::nullopt;
+    const auto loaded = load();
+    const auto* api = std::get_if<Api>(&loaded);
+    const auto path = program_path();
+    const auto* full_path = std::get_if<std::wstring>(&path);
+    if (!api || !full_path) return std::nullopt;
+    const auto full = text_of(*full_path);
+    Handle handle = nullptr;
+    if (!full || api->create_session(&handle) != 0) return std::nullopt;
+    const Session session(*api, handle);
+    if (api->load_settings(session.handle) != 0) return std::nullopt;
+    Handle profile = nullptr;
+    auto application = std::make_unique<Application>();
+    application->version = version<Application>();
+    if (api->find_application_by_name(session.handle, full.get(), &profile, application.get()) != 0 &&
+        (!api->get_current_global_profile || api->get_current_global_profile(session.handle, &profile) != 0))
+        return std::nullopt;
+    auto setting = std::make_unique<Setting>();
+    setting->version = version<Setting>();
+    const int32_t status = api->get_setting(session.handle, profile, RAY_TRACING, setting.get());
+    if (status == SETTING_NOT_FOUND) return true;
+    if (status != 0 || setting->kind != 0) return std::nullopt;
+    return setting->current.dword != 0;
 }
 
 // What ensure found or did.
@@ -426,6 +536,7 @@ struct NotHere {
 struct Set {
     // The bit was in the profile already: the setting's value.
     uint32_t now;
+    Bar bar;
 };
 struct Written {
     // The bit was written.
@@ -440,15 +551,16 @@ struct Failed {
 using Outcome = std::variant<NotHere, Set, Written, Failed>;
 
 // Has the bit in this program's profile (the module's comment), saying what
-// was found or done.
-Outcome ensure() {
+// was found or done. `bar`: the command's, asked for by name.
+Outcome ensure(bool bar) {
     if (vicious_gpu_hostdev_on_wine() != 0) return NotHere{"under Wine, whose driver has no settings database"};
     const auto loaded = load();
     if (const auto* why = std::get_if<std::string>(&loaded)) return NotHere{*why};
-    const auto done = write(std::get<Api>(loaded), false);
+    const auto done = write(std::get<Api>(loaded), false, bar && bar_wanted());
     if (const auto* d = std::get_if<Done>(&done)) {
-        if (!d->added && d->before == d->now && (!cache_wanted() || (d->cache_present && d->cache_before == d->cache_now)))
-            return Set{d->now};
+        if (!d->added && d->before == d->now && d->bar != Bar::Written &&
+            (!cache_wanted() || (d->cache_present && d->cache_before == d->cache_now)))
+            return Set{d->now, d->bar};
         return Written{*d};
     }
     const Refused& r = std::get<Refused>(done);
@@ -471,7 +583,7 @@ void report() {
                           std::format("NVIDIA driver profile: nothing set, no NVAPI driver settings here why={}", quoted(*why)));
         return;
     }
-    const auto done = write(std::get<Api>(loaded), true);
+    const auto done = write(std::get<Api>(loaded), true, false);
     if (const auto* d = std::get_if<Done>(&done)) {
         vicious::gpu::log(
             Level::Info, TARGET,
@@ -523,6 +635,11 @@ extern "C" {
 
 uint64_t vicious_gpu_nvprofile_code_room(void) { return code_room.load(std::memory_order_relaxed); }
 
+int32_t vicious_gpu_nvprofile_ray_tracing(void) {
+    static const std::optional<bool> allowed = ray_tracing_allowed();
+    return allowed ? int32_t(*allowed) : -1;
+}
+
 void vicious_gpu_nvprofile_apply(void) {
     switch (mode()) {
         case Mode::Write: break;
@@ -536,7 +653,7 @@ void vicious_gpu_nvprofile_apply(void) {
             return;
         case Mode::Report: report(); return;
     }
-    const Outcome outcome = ensure();
+    const Outcome outcome = ensure(false);
     // (A write counts from the next start on, for certain.)
     const auto* there = std::get_if<Set>(&outcome);
     if (!std::holds_alternative<NotHere>(outcome))
@@ -578,7 +695,13 @@ int32_t vicious_gpu_nvprofile_command(void) {
     const auto path_or = program_path();
     const std::string path =
         std::holds_alternative<std::wstring>(path_or) ? utf8(std::get<std::wstring>(path_or)) : std::string("this program");
-    const Outcome outcome = ensure();
+    const Outcome outcome = ensure(true);
+    const Bar bar = std::holds_alternative<Set>(outcome)       ? std::get<Set>(outcome).bar
+                    : std::holds_alternative<Written>(outcome) ? std::get<Written>(outcome).done.bar
+                                                               : Bar::Left;
+    if (bar == Bar::There) say("Resizable BAR: on in this program's profile already");
+    if (bar == Bar::Written) say("Resizable BAR: switched on in this program's profile, counts from the next start");
+    if (bar == Bar::Refused) say("Resizable BAR: the driver refused a part of it");
     if (const auto* o = std::get_if<NotHere>(&outcome)) {
         say(std::format("NVIDIA driver profile: nothing to set here ({})", o->why));
         return 3;

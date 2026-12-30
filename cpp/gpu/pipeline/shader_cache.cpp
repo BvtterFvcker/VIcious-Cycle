@@ -5,7 +5,8 @@
 // so a changed translator never serves an old translation, one that did not
 // change keeps its translations through a rebuild, and a rule by hash
 // edited, added or removed translates again only the programs it applies
-// to. Entries go through the pipeline cache's content-addressed store
+// to. Translations that come out the same after a change of the translator
+// are carried over (below). Entries go through the pipeline cache's content-addressed store
 // (cpp\pipeline\cache.cpp), which writes them atomically; an entry that
 // does not read back is translated again.
 //
@@ -171,51 +172,76 @@ struct KeyHasher {
     }
 };
 
+// The key of the build whose translator's sources have the digest `sources`,
+// on this host with this run's switches.
+std::array<uint8_t, 32> build_of(const std::array<uint8_t, 32>& sources) {
+    KeyHasher hash;
+    // The translator's sources (C++, keyed at its build), and the
+    // module's source text (the encoding).
+    hash.update(sources.data(), sources.size());
+    hash.le64(uint64_t(sizeof CACHE_KEY_TEXT));
+    hash.update(CACHE_KEY_TEXT, sizeof CACHE_KEY_TEXT);
+    hash.update(PACKAGE_VERSION);
+    // The view heap's null slot too (it differs by host GPU) and the
+    // null slot that ends the title's slots there (it follows from the
+    // host's own regions, descriptor/host.cpp): a translation cached with
+    // another clamp must not be served.
+    vicious_gpu_descriptor_probe_view_limit();
+    hash.le32(emit::view_heap_limit());
+    hash.le32(emit::view_title_limit());
+    // And whether the host runs waves of 32 (wave64 programs are made
+    // for them then): known once the host is made, as it is now.
+    hash.byte(emit::host_uses_wave32() ? 1 : 0);
+    // And whether user-data rows add the zero dword (NVIDIA, known with
+    // the host too).
+    hash.byte(emit::nv_user_zero() ? 1 : 0);
+    // And the forms AMD's compiler takes (VICIOUS_AMD_FORMS), only while on.
+    if (emit::amd_forms()) {
+        static constexpr char AMD[] = "VICIOUS_AMD_FORMS=2";
+        hash.update(AMD, sizeof AMD);
+        hash.byte(emit::host_takes_wave32() ? 1 : 0);
+    }
+    // And what a cut out pixel's lane does, where it does not ask its quad.
+    if (const auto kills = emit::kills(); kills != emit::Kills::Ask) {
+        static constexpr char KILLS[] = "VICIOUS_KILLS=1";
+        hash.update(KILLS, sizeof KILLS);
+        hash.byte(uint8_t(kills));
+    }
+    if (const std::string& leave = emit::kills_leave(); !leave.empty()) {
+        static constexpr char LEAVE[] = "VICIOUS_KILLS_LEAVE=";
+        hash.update(LEAVE, sizeof LEAVE);
+        hash.update(leave);
+        hash.byte(0);
+    }
+    // And whether meeting places in loops are copied (VICIOUS_COPY_JOINS), only while on.
+    if (emit::copy_joins_on()) {
+        static constexpr char JOINS[] = "VICIOUS_COPY_JOINS=1";
+        hash.update(JOINS, sizeof JOINS);
+    }
+    // And that the card picks its wave size itself, only where it does.
+    if (emit::host_picks_wave_size()) {
+        static constexpr char PICKS[] = "WAVE_SIZE_SAID=1";
+        hash.update(PICKS, sizeof PICKS);
+    }
+    // And the card's own 16-bit operations (VICIOUS_F16_CARD), only while on.
+    if (emit::f16_card()) {
+        static constexpr char HALVES[] = "VICIOUS_F16_CARD=1";
+        hash.update(HALVES, sizeof HALVES);
+    }
+    // So are the switches a translation reads: without them here a run
+    // with a translator switch set is served the translations an
+    // earlier run of the same executable cached with the switch unset.
+    for (const std::string_view name : sh::SWITCHES) {
+        hash.update(name);
+        hash.update("=");
+        if (const auto value = env_wtf8(name)) hash.update(*value);
+        hash.byte(0);
+    }
+    return hash.finalize();
+}
+
 const std::array<uint8_t, 32>& build() {
-    static const std::array<uint8_t, 32> key = [] {
-        KeyHasher hash;
-        // The translator's sources (C++, keyed at its build), and the
-        // module's source text (the encoding).
-        const auto& sources = sh::sources_key();
-        hash.update(sources.data(), sources.size());
-        hash.le64(uint64_t(sizeof CACHE_KEY_TEXT));
-        hash.update(CACHE_KEY_TEXT, sizeof CACHE_KEY_TEXT);
-        hash.update(PACKAGE_VERSION);
-        hash.le32(emit::LOOP_LIMIT);
-        // So are the view heap's null slot (it differs by host GPU) and the
-        // null slot that ends the title's slots there (it follows from the
-        // host's own regions, descriptor/host.cpp): a translation cached with
-        // another clamp must not be served.
-        vicious_gpu_descriptor_probe_view_limit();
-        hash.le32(emit::view_heap_limit());
-        hash.le32(emit::view_title_limit());
-        // And whether the host runs waves of 32 (wave64 programs are made
-        // for them then): known once the host is made, as it is now.
-        hash.byte(emit::host_uses_wave32() ? 1 : 0);
-        // And whether user-data rows add the zero dword (NVIDIA, known with
-        // the host too).
-        hash.byte(emit::nv_user_zero() ? 1 : 0);
-        // And the forms AMD's compiler takes (VICIOUS_AMD_FORMS), only while on.
-        if (emit::amd_forms()) {
-            static constexpr char AMD[] = "VICIOUS_AMD_FORMS=1";
-            hash.update(AMD, sizeof AMD);
-        }
-        // And the card's own 16-bit operations (VICIOUS_F16_CARD), only while on.
-        if (emit::f16_card()) {
-            static constexpr char HALVES[] = "VICIOUS_F16_CARD=1";
-            hash.update(HALVES, sizeof HALVES);
-        }
-        // So are the switches a translation reads: without them here a run
-        // with a translator switch set is served the translations an
-        // earlier run of the same executable cached with the switch unset.
-        for (const std::string_view name : sh::SWITCHES) {
-            hash.update(name);
-            hash.update("=");
-            if (const auto value = env_wtf8(name)) hash.update(*value);
-            hash.byte(0);
-        }
-        return hash.finalize();
-    }();
+    static const std::array<uint8_t, 32> key = build_of(sh::sources_key());
     return key;
 }
 
@@ -331,6 +357,118 @@ std::optional<std::vector<uint8_t>> read_file(const fs::path& path) {
     return bytes;
 }
 
+// ---- translations carried over ----
+//
+// A change of the translator gives every entry another name, though most
+// translations come out the same to the byte. The table lists those that do
+// (hashes alone): on a miss the entry the build before (CARRIED_FROM) left in
+// the folder is taken as this build's, if the table has its mark, and the
+// translation is saved. The mark is a hash of the host's settings, all that
+// names the entry but the translator, and the entry's own bytes: another
+// host, another rule or a damaged entry is not in the table.
+//
+// The table is made by a Prepare of the diagnostics build with
+// VICIOUS_CARRY_FROM set to the sources key of the build before, whose
+// entries are still in the folder: each translation it makes is compared with
+// that build's, and carried_table.inc is written beside the entries at its end.
+
+#include "gpu/pipeline/carried_table.inc"
+
+std::atomic<uint64_t> carried_{0};
+
+fs::path entry_path(const fs::path& root, std::string_view id, std::span<const uint8_t> input, uint8_t (&key)[32],
+                    char (&hex)[64]) {
+    vicious_pipeline_cache_key(reinterpret_cast<const uint8_t*>(id.data()), id.size(), VERSION, input.data(),
+                               input.size(), key);
+    vicious_pipeline_hex(key, hex);
+    return root / std::string(hex, 2) / std::string(hex + 2, 62);
+}
+
+uint64_t carried_mark(std::string_view id, std::span<const uint8_t> input, std::span<const uint8_t> entry) {
+    static const std::array<uint8_t, 32> host = build_of({});
+    KeyHasher hash;
+    hash.update(host.data(), host.size());
+    hash.le64(id.size());
+    hash.update(id);
+    hash.le64(input.size() - 32);
+    hash.update(input.data() + 32, input.size() - 32);
+    hash.update(entry.data(), entry.size());
+    uint64_t mark;
+    std::memcpy(&mark, hash.finalize().data(), sizeof mark);
+    return mark;
+}
+
+// What the build whose sources key is `from` left for `input`.
+std::optional<std::vector<uint8_t>> entry_of(const std::string_view from, const fs::path& root, std::string_view id,
+                                             std::span<const uint8_t> input) {
+    static const std::optional<std::array<uint8_t, 32>> before = [&]() -> std::optional<std::array<uint8_t, 32>> {
+        const auto sources = sh::sources_key_of(from);
+        if (!sources || *sources == sh::sources_key()) return std::nullopt;
+        return build_of(*sources);
+    }();
+    if (!before) return std::nullopt;
+    std::vector<uint8_t> named(input.begin(), input.end());
+    std::copy(before->begin(), before->end(), named.begin());
+    uint8_t key[32];
+    char hex[64];
+    return read_file(entry_path(root, id, named, key, hex));
+}
+
+std::optional<std::vector<uint8_t>> carried(const fs::path& root, std::string_view id, std::span<const uint8_t> input) {
+    if (CARRIED_FROM.empty()) return std::nullopt;
+    auto entry = entry_of(CARRIED_FROM, root, id, input);
+    if (!entry || !std::binary_search(std::begin(CARRIED), std::end(CARRIED), carried_mark(id, input, *entry)))
+        return std::nullopt;
+    if (carried_.fetch_add(1, std::memory_order_relaxed) == 0)
+        on_exit([] {
+            logf(Level::Info, TARGET, "shader cache: {} translations carried over from the build before, {} made",
+                 carried_.load(std::memory_order_relaxed), misses_.load(std::memory_order_relaxed));
+        });
+    return entry;
+}
+
+#ifdef VICIOUS_DIAGNOSTICS
+// Notes the mark of a translation just made if the build before's is the same.
+void carry_note(const fs::path& root, std::string_view id, std::span<const uint8_t> input,
+                std::span<const uint8_t> made) {
+    static const std::string from = env_wtf8("VICIOUS_CARRY_FROM").value_or("");
+    if (from.empty()) return;
+    static std::mutex lock;
+    static std::vector<uint64_t> same;
+    static uint64_t other = 0, none = 0;
+    static fs::path to;
+    const auto entry = entry_of(from, root, id, input);
+    const bool equal = entry && std::equal(entry->begin(), entry->end(), made.begin(), made.end());
+    const uint64_t mark = equal ? carried_mark(id, input, made) : 0;
+    std::lock_guard g(lock);
+    if (to.empty()) {
+        to = root / "carried_table.inc";
+        on_exit([] {
+            std::lock_guard g(lock);
+            std::sort(same.begin(), same.end());
+            same.erase(std::unique(same.begin(), same.end()), same.end());
+            std::ofstream f(to, std::ios::trunc);
+            f << "// The translations that came out the same as the build before's (shader_cache.cpp,\n"
+                 "// \"translations carried over\"): that build's sources key, and the entries' marks,\n"
+                 "// smallest first. Written by a Prepare with VICIOUS_CARRY_FROM set.\n"
+              << std::format("constexpr std::string_view CARRIED_FROM = \"{}\";\n", from)
+              << "constexpr uint64_t CARRIED[] = {";
+            if (same.empty()) f << '0';
+            for (size_t i = 0; i < same.size(); ++i) f << (i % 5 ? " " : "\n    ") << std::format("0x{:016x},", same[i]);
+            f << (same.empty() ? "};\n" : "\n};\n");
+            logf(Level::Info, TARGET,
+                 "shader cache: of the translations made, {} are the build before's to the byte, {} differ, {} have none; "
+                 "written to {}",
+                 same.size(), other, none, display(to));
+        });
+    }
+    if (equal)
+        same.push_back(mark);
+    else
+        ++(entry ? other : none);
+}
+#endif
+
 // The cache entry of `input` (the KEYED bytes, then the container): its
 // path, made first by translating the container if it is not there (`ran`
 // set then). False with the error's text, its causes after it.
@@ -343,10 +481,7 @@ bool get_or_convert(const fs::path& root, std::string_view id, std::span<const u
     bool found = false;
     {
         VICIOUS_GPU_ZONE("cache: look up");
-        vicious_pipeline_cache_key(reinterpret_cast<const uint8_t*>(id.data()), id.size(), VERSION, input.data(),
-                                   input.size(), key);
-        vicious_pipeline_hex(key, hex);
-        path = root / std::string(hex, 2) / std::string(hex + 2, 62);
+        path = entry_path(root, id, input, key, hex);
         sweep_note_shader(std::string_view(hex, 64));
         std::error_code ec;
         found = fs::is_regular_file(path, ec);
@@ -359,17 +494,22 @@ bool get_or_convert(const fs::path& root, std::string_view id, std::span<const u
         logf(Level::Trace, CACHE_TARGET, "cache: hit converter={} key={}", debug_str(id), std::string_view(hex, 64));
         return true;
     }
-    ran = true;
-    HostShader shader;
-    std::string why;
-    if (!translate(input.subspan(KEYED), quad_masked, without, shader, why)) {
-        error = std::format("converter {} v{}: {}", id, VERSION, why);
-        return false;
-    }
     std::vector<uint8_t> output;
-    {
+    if (auto entry = carried(root, id, input)) {
+        output = std::move(*entry);
+    } else {
+        ran = true;
+        HostShader shader;
+        std::string why;
+        if (!translate(input.subspan(KEYED), quad_masked, without, shader, why)) {
+            error = std::format("converter {} v{}: {}", id, VERSION, why);
+            return false;
+        }
         VICIOUS_GPU_ZONE("shader cache: encode");
         output = shader_cache_encode(shader);
+#ifdef VICIOUS_DIAGNOSTICS
+        carry_note(root, id, input, output);
+#endif
     }
     VICIOUS_GPU_ZONE("cache: write");
     const std::wstring& wide = path.native();
@@ -482,7 +622,9 @@ const std::array<uint8_t, 32>& shader_cache_translator() { return build(); }
 std::string shader_cache_translator_update() {
     KeyHasher hash;
     const auto& sources = sh::sources_key();
+    const auto& walks = sh::walks_key();
     hash.update(sources.data(), sources.size());
+    hash.update(walks.data(), walks.size());
     hash.le64(uint64_t(sizeof CACHE_KEY_TEXT));
     hash.update(CACHE_KEY_TEXT, sizeof CACHE_KEY_TEXT);
     hash.update(PACKAGE_VERSION);
@@ -576,6 +718,12 @@ std::vector<uint8_t> shader_cache_encode(const HostShader& s, bool with_code) {
         word(slot);
         word(dword);
         word(end);
+    }
+    word(uint32_t(s.table_srvs.size()));
+    for (const auto& [reg, slot, dword] : s.table_srvs) {
+        word(reg);
+        word(slot);
+        word(dword);
     }
     return out;
 }
@@ -679,6 +827,13 @@ std::optional<HostShader> shader_cache_decode(std::span<const uint8_t> b) {
         const uint32_t end = word();
         if (reg >= sh::emit::TABLE_CBVS) ok = false;
         s.table_cbvs.emplace_back(reg, slot, dword, end);
+    }
+    for (uint32_t n = word(); ok && n > 0; --n) {
+        const uint8_t reg = byte();
+        const uint8_t slot = byte();
+        const uint32_t dword = word();
+        if (reg >= sh::emit::TABLE_SRVS) ok = false;
+        s.table_srvs.emplace_back(reg, slot, dword);
     }
     if (!ok || at != b.size()) return std::nullopt;
     return s;

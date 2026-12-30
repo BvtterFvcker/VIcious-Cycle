@@ -26,6 +26,7 @@
 #include "gpu/rt/rt.h"
 
 #include "bridge/translator.h"
+#include "gpu/letgo.h"
 
 #include <algorithm>
 #include <atomic>
@@ -246,19 +247,28 @@ void moves(const host::HostList& l, ID3D12GraphicsCommandList4* l4) {
         held.push_back(k.to);
     }
     // (an open list; the structures live while it holds their ranges)
-    uav_barriers(l4, std::move(both),
-                 {host::transition(post->resource.get(), D3D12_RESOURCE_STATE_COMMON,
-                                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS)});
-    for (const Moving& k : now)
+    std::vector<D3D12_RESOURCE_BARRIER> open;
+    ID3D12Resource* const sizes = sizes_into(l, post, taken, open);
+    uav_barriers(l4, std::move(both), std::move(open));
+    const uint32_t most_beside = few_at_once() ? FEW : UINT32_MAX;
+    uint32_t beside = 0;
+    for (const Moving& k : now) {
+        if (beside++ == most_beside) uav_barriers(l4, made), beside = 1;
+        if (letgo::on()) {
+            const host::CardSpan spans[] = {{"reads", k.from->gpu, k.from->len}, {"writes", k.to->gpu, k.to->len}};
+            l.card_item(k.shrunk ? "a shape shrunk" : "a shape moved", k.from->gpu, 0, spans, beside == 1);
+        }
         l4->CopyRaytracingAccelerationStructure(k.to->gpu, k.from->gpu,
                                                 k.shrunk ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT
                                                          : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE);
+    }
     uav_barriers(l4, std::move(made));
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC info{};
-    info.DestBuffer = post->resource->GetGPUVirtualAddress();
+    info.DestBuffer = sizes->GetGPUVirtualAddress();
     info.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_CURRENT_SIZE;
     l4->EmitRaytracingAccelerationStructurePostbuildInfo(&info, UINT(at.size()), at.data());
-    uav_barriers(l4, {post->resource.get()});
+    uav_barriers(l4, {sizes});
+    sizes_copied(l4, sizes, post, taken);
     l.hold(host::Retired::of(std::move(held)));
     l.keep(post->resource.get());
 

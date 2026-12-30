@@ -16,6 +16,8 @@ namespace {
 constexpr uint32_t FIRST_PAUSE_MS = 20, LONGEST_PAUSE_MS = 500;
 
 std::atomic<void (*)()> GIVERS[4] = {};
+std::atomic<void (*)()> HAND{nullptr}, WAKE{nullptr};
+std::atomic<uint32_t> SHOUTS{0};
 
 // The givers, one round at a time, on a thread of its own.
 void give_back() {
@@ -29,6 +31,15 @@ void give_back() {
                 } catch (const std::bad_alloc&) {
                     // (none for what the giver does either: the next one)
                 }
+            }
+            // (Shout, carry own, wake sleepers. Sleepers need a breath: carry once more after, for what they put at door.)
+            SHOUTS.fetch_add(1, std::memory_order_acq_rel);
+            const auto hand = HAND.load(std::memory_order_acquire);
+            if (hand) hand();
+            if (const auto wake = WAKE.load(std::memory_order_acquire)) wake();
+            if (hand) {
+                Sleep(FIRST_PAUSE_MS);
+                hand();
             }
             under_way.store(false, std::memory_order_release);
         }).detach();
@@ -65,6 +76,20 @@ void on_no_memory(void (*give)()) {
         void (*none)() = nullptr;
         if (giver.compare_exchange_strong(none, give, std::memory_order_acq_rel) || none == give) return;
     }
+}
+
+void on_handing_back(void (*hand)(), void (*wake)()) {
+    if (hand) HAND.store(hand, std::memory_order_release);
+    if (wake) WAKE.store(wake, std::memory_order_release);
+}
+
+bool handing_back(uint32_t seen) { return SHOUTS.load(std::memory_order_acquire) != seen; }
+
+void hand_back_own(uint32_t& seen) {
+    const uint32_t now = SHOUTS.load(std::memory_order_acquire);
+    if (now == seen) return;
+    seen = now;
+    if (const auto hand = HAND.load(std::memory_order_acquire)) hand();
 }
 
 }  // namespace vicious::core

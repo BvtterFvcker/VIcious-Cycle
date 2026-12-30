@@ -3,10 +3,12 @@
 // texevents.h.
 #include "gpu/resource/texevents.h"
 
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <format>
 #include <set>
 #include <system_error>
@@ -31,6 +33,8 @@ constexpr auto RELAXED = std::memory_order_relaxed;
 // The most upload bytes that wait for a submission; past it an event's
 // bytes are read and detiled at the drain instead.
 constexpr uint64_t UPLOAD_BOUND = uint64_t(256) << 20;
+// After the host had no upload memory it is not asked for that long.
+constexpr int64_t REFUSED_REST_MS = 100;
 // Upload memory is cut from buffers of this size; a request over
 // OWN_UPLOAD gets a buffer of its own.
 constexpr uint64_t ARENA_BYTES = uint64_t(32) << 20;
@@ -319,45 +323,84 @@ uint32_t TexHosted::read_for_copy(uint64_t address, const TexShape& shape, uint6
     return present.exchange(now, RELAXED);
 }
 
+void TexHosted::make_now(TexMaker by, bool room_only) {
+    VICIOUS_GPU_ZONE("texture events: a host texture for the placement");
+    if (!host_device()) {
+        made_state_.store(2, std::memory_order_release);
+        return;
+    }
+    std::optional<Com<ID3D12Resource>> t;
+    {
+        // (A loaded handle's texture, which rests as a copy source too, never
+        // moves.)
+        struct Placing {
+            bool fits, stays;
+            Placing(bool room_only, bool loaded) : fits(room_only), stays(loaded) {
+                if (fits) vicious_gpu_texheap_fits_only(1);
+                if (stays) vicious_gpu_texheap_stays(1);
+            }
+            ~Placing() {
+                if (fits) vicious_gpu_texheap_fits_only(0);
+                if (stays) vicious_gpu_texheap_stays(0);
+            }
+        } const placing(room_only, rest != SHADER_READ);
+        t = resource_placed_host_texture(title.data());
+    }
+    if (!t || !*t) {
+        if (room_only) return;
+        g_not_made.fetch_add(1, RELAXED);
+        made_state_.store(2, std::memory_order_release);
+        return;
+    }
+    Com<ID3D12Resource> made = std::move(*t);
+    const D3D12_RESOURCE_DESC m = made->GetDesc();
+    uint64_t room[2];
+    vicious_gpu_host_room(&m, nullptr, 0, room);
+    const uint64_t bytes = room[0];
+    // What the footprints go by (`texevents_footprints`).
+    const D3D12_RESOURCE_DESC& d = desc;
+    const bool unlike = m.Dimension != d.Dimension || m.Width != d.Width || m.Height != d.Height ||
+                        m.DepthOrArraySize != d.DepthOrArraySize || m.MipLevels != d.MipLevels || m.Format != d.Format ||
+                        m.SampleDesc.Count != d.SampleDesc.Count;
+    if (unlike && g_made_unlike.fetch_add(1, RELAXED) == 0)
+        logf(Level::Error, TEXEVENTS_TARGET,
+             "texture events: a host texture was made with another description than the one its levels' "
+             "footprints were worked out from (said once; counted) made={} described={}",
+             desc_text(m), desc_text(d));
+    g_alive[0].fetch_add(1, RELAXED);
+    g_alive[1].fetch_add(bytes, RELAXED);
+    auto& sized = g_alive_by[texevents_size_class(bytes)];
+    sized[0].fetch_add(1, RELAXED);
+    sized[1].fetch_add(bytes, RELAXED);
+    g_made[kind].fetch_add(1, RELAXED);
+    g_made_by[size_t(by)].fetch_add(1, RELAXED);
+    made_texture_ = std::move(made);
+    made_bytes_ = bytes;
+    made_state_.store(1, std::memory_order_release);
+}
+
+namespace {
+// Lets go of a lock taken, however the block is left.
+struct SrwHeld {
+    SRWLOCK& lock;
+    ~SrwHeld() { ReleaseSRWLockExclusive(&lock); }
+};
+}  // namespace
+
 ID3D12Resource* TexHosted::texture(TexMaker by) {
-    std::call_once(made_once_, [&] {
-        VICIOUS_GPU_ZONE("texture events: a host texture for the placement");
-        if (!host_device()) {
-            made_state_.store(2, std::memory_order_release);
-            return;
-        }
-        std::optional<Com<ID3D12Resource>> t = resource_placed_host_texture(title.data());
-        if (!t || !*t) {
-            g_not_made.fetch_add(1, RELAXED);
-            made_state_.store(2, std::memory_order_release);
-            return;
-        }
-        Com<ID3D12Resource> made = std::move(*t);
-        const D3D12_RESOURCE_DESC m = made->GetDesc();
-        uint64_t room[2];
-        vicious_gpu_host_room(&m, nullptr, 0, room);
-        const uint64_t bytes = room[0];
-        // What the footprints go by (`texevents_footprints`).
-        const D3D12_RESOURCE_DESC& d = desc;
-        const bool unlike = m.Dimension != d.Dimension || m.Width != d.Width || m.Height != d.Height ||
-                            m.DepthOrArraySize != d.DepthOrArraySize || m.MipLevels != d.MipLevels ||
-                            m.Format != d.Format || m.SampleDesc.Count != d.SampleDesc.Count;
-        if (unlike && g_made_unlike.fetch_add(1, RELAXED) == 0)
-            logf(Level::Error, TEXEVENTS_TARGET,
-                 "texture events: a host texture was made with another description than the one its levels' "
-                 "footprints were worked out from (said once; counted) made={} described={}",
-                 desc_text(m), desc_text(d));
-        g_alive[0].fetch_add(1, RELAXED);
-        g_alive[1].fetch_add(bytes, RELAXED);
-        auto& sized = g_alive_by[texevents_size_class(bytes)];
-        sized[0].fetch_add(1, RELAXED);
-        sized[1].fetch_add(bytes, RELAXED);
-        g_made[kind].fetch_add(1, RELAXED);
-        g_made_by[size_t(by)].fetch_add(1, RELAXED);
-        made_texture_ = std::move(made);
-        made_bytes_ = bytes;
-        made_state_.store(1, std::memory_order_release);
-    });
+    if (not_made_yet()) {
+        AcquireSRWLockExclusive(&making_);
+        const SrwHeld held{making_};
+        if (not_made_yet()) make_now(by, false);
+    }
+    return made();
+}
+
+ID3D12Resource* TexHosted::texture_if_room(TexMaker by) {
+    if (not_made_yet() && TryAcquireSRWLockExclusive(&making_)) {
+        const SrwHeld held{making_};
+        if (not_made_yet()) make_now(by, true);
+    }
     return made();
 }
 
@@ -460,6 +503,8 @@ enum class LateBytes : uint8_t {
     // In upload memory (the buffer and the offset in it; none: they could
     // not be detiled, no copy), with the bytes counted against the bound.
     Read,
+    // The drain found no upload memory for them: they wait for the next one.
+    Refused,
     // Their memory was released first: no copy, only the move to the
     // shader-read state.
     Dropped,
@@ -558,10 +603,21 @@ auto with_queue(F&& f) {
 // is a driver call.
 std::optional<UploadMade> make_upload(const Want& want) {
     if (!host_device()) return std::nullopt;
+    // After a refusal the host is left alone for a moment: what the card has
+    // read comes back by itself (`kept_free`).
+    static std::atomic<int64_t> refused{0};
+    const auto now_ms = [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
+    if (const int64_t at = refused.load(RELAXED); at != 0 && now_ms() - at < REFUSED_REST_MS) return std::nullopt;
     void* buffer = nullptr;
     uint8_t* data = nullptr;
     const uint64_t len = want.arena ? ARENA_BYTES : want.len;
-    if (vicious_gpu_upload_buffer(UPLOAD_POOL, len, &buffer, &data) == 0 || !buffer) return std::nullopt;
+    if (vicious_gpu_upload_buffer(UPLOAD_POOL, len, &buffer, &data) == 0 || !buffer) {
+        refused.store(now_ms(), RELAXED);
+        return std::nullopt;
+    }
     UploadMade made{want.arena, Com<ID3D12Resource>(static_cast<ID3D12Resource*>(buffer)), data};
     if (want.arena) name_host(made.buffer.get(), [] { return std::string("texture events' upload memory"); });
     return made;
@@ -762,6 +818,25 @@ void read_late(Late& late, bool by_drain) {
     }
     VICIOUS_GPU_ZONE("texture events: detile");
     [[maybe_unused]] const auto began = std::chrono::steady_clock::now();
+    // A read that ends by an exception is given back: the drain's turn, then the
+    // next drain's, and those that wait for it go on. What it was counted with
+    // goes out of the bound again.
+    struct Claim {
+        Late& late;
+        const bool by_drain;
+        uint64_t charged = 0;
+        // Until it is settled: after that another reader can have it.
+        bool held = true;
+        ~Claim() {
+            if (!held) return;
+            {
+                std::lock_guard g(late.lock);
+                if (late.state == LateBytes::Reading) late.state = by_drain ? LateBytes::Refused : LateBytes::Waiting;
+            }
+            late.settled.notify_all();
+            if (charged != 0) with_queue([&](UploadQueue& q) { q.bytes = sat_sub(q.bytes, charged); });
+        }
+    } claim{late, by_drain};
     // No lock is held over the read: a release marks the upload and goes on.
     auto settle = [&](LateBytes to, Com<ID3D12Resource> buffer, uint64_t offset, uint64_t counted) {
         bool kept;
@@ -774,6 +849,7 @@ void read_late(Late& late, bool by_drain) {
                 late.offset = offset;
                 late.counted = counted;
             }
+            claim.held = false;
         }
         late.settled.notify_all();
         return kept;
@@ -806,10 +882,11 @@ void read_late(Late& late, bool by_drain) {
                 return c;
             });
     if (!f || !memory) {
-        // No upload memory: the drain's turn, which goes without the copy.
-        settle(by_drain ? LateBytes::Read : LateBytes::Waiting, Com<ID3D12Resource>(), 0, 0);
+        // No upload memory: the drain's turn, then the next drain's.
+        settle(!by_drain ? LateBytes::Waiting : f ? LateBytes::Refused : LateBytes::Read, Com<ID3D12Resource>(), 0, 0);
         return;
     }
+    if (!by_drain) claim.charged = f->total;
     uint64_t missing = 0;
     const uint8_t* tiled = texevents_read_runs(late.address, late.shape->size, late.shape->runs,
                                                by_drain ? TexReader::Drain : TexReader::Thread, &missing);
@@ -850,6 +927,20 @@ void read_late(Late& late, bool by_drain) {
 #endif
 }
 
+// `read_late`, where a read that fails (no memory for it) is left to the next
+// one that asks for it, and said.
+void read_or_leave(Late& late, bool by_drain) {
+    try {
+        read_late(late, by_drain);
+    } catch (const std::exception& e) {
+        static std::atomic<uint64_t> times{0};
+        const uint64_t n = times.fetch_add(1, RELAXED) + 1;
+        if (std::has_single_bit(n))
+            logf(Level::Warn, TEXEVENTS_TARGET,
+                 "texture events: a texture's bytes could not be read ({}), read again at the next drain: {} so far", e.what(), n);
+    }
+}
+
 // The texture thread's hand-over: uploads in the order sent.
 struct LateChannel {
     std::mutex lock;
@@ -874,7 +965,7 @@ void send_late(const LateRef& late) {
                         next = std::move(c->items.front());
                         c->items.pop_front();
                     }
-                    read_late(*next, false);
+                    read_or_leave(*next, false);
                 }
             }).detach();
             return c;
@@ -1243,19 +1334,23 @@ void texevents_placed(const vicious_gpu_view_words& view) {
         return;
     }
     size_t kind = TEX_NEW;
+#ifdef VICIOUS_DIAGNOSTICS
     std::vector<std::pair<uint64_t, uint64_t>> others;
+#endif
     {
         TexRegistryLock r;
         if (auto it = r->entries.find(address); it != r->entries.end()) {
             if (it->second.key != key) kind = TEX_OTHER;
             else kind = it->second.first == first ? TEX_AGAIN : TEX_LEVELS;
         }
+#ifdef VICIOUS_DIAGNOSTICS
         // Other entries this event's range meets, with their events.
         for (uint64_t a : r->meeting(address, address + std::max(shape->len, uint64_t(1)))) {
             if (a == address) continue;
             if (auto e = r->entries.find(a); e != r->entries.end()) others.emplace_back(a, e->second.serial);
         }
         if (!others.empty()) texevents_add(AT_OVERLAPS, 1);
+#endif
     }
     texevents_add(AT_EVENTS + kind, 1);
     // Described here; made by the first that needs it (`TexHosted`). An event
@@ -1275,6 +1370,9 @@ void texevents_placed(const vicious_gpu_view_words& view) {
     std::array<uint64_t, VICIOUS_GPU_WRITERS_DEPTH> chain{};
     mirror::writers_title_chain(chain.data(), 16);
 #endif
+    // (At the big stone: swap, and into the row. All else before or after: whole tribe waits at that stone.)
+    const LateRef late = late_new(hosted, shape, address);
+    TexHostedRef old;
     {
         TexRegistryLock r;
         hosted->enter();
@@ -1290,13 +1388,12 @@ void texevents_placed(const vicious_gpu_view_words& view) {
         e.chain = chain;
 #endif
         if (auto it = r->entries.find(address); it != r->entries.end()) {
-            TexHostedRef old = std::move(it->second.hosted);
+            old = std::move(it->second.hosted);
             it->second = std::move(e);
             old->leave();
         } else {
             r->entries.emplace(address, std::move(e));
         }
-        told(address);
         // Each overlap is followed until one of the two entries has a later
         // event or leaves; so are shown levels not there at the read.
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1305,8 +1402,11 @@ void texevents_placed(const vicious_gpu_view_words& view) {
 #endif
         // Under the registry's lock: the queue's order is the registry's.
         hosted->queued.fetch_add(1, RELAXED);
-        LateRef late = late_new(hosted, shape, address);
         with_queue([&](UploadQueue& q) { q.uploads.push_back(Pending{late, frame}); });
+    }
+    told(address);
+    {
+        // (Row was cleared meanwhile: reader sees "dropped", walks on.)
         VICIOUS_GPU_ZONE("texture events: the placement handed to the reader");
         send_late(late);
     }
@@ -1588,59 +1688,60 @@ uint64_t release(uint64_t start, uint64_t len, size_t why) {
     // The staged views' entries of every view written of the range end,
     // whether or not the registry has an entry there.
     vicious_gpu_stage_left(start, end);
-    TexRegistryLock r;
     std::vector<uint64_t> gone;
-    for (auto it = r->entries.lower_bound(start); it != r->entries.end() && it->first < end; ++it)
-        gone.push_back(it->first);
-    for (uint64_t a : gone) {
-        r->remove_entry(a);
-        told(a);
-    }
-    texevents_add(AT_REMOVED, gone.size());
-    r->forget_creation_range(start, end);
-    if (auto it = r->entries.lower_bound(start); it != r->entries.begin()) {
-        auto before = std::prev(it);
-        if (before->second.shape->meets(before->first, start, end)) texevents_add(AT_OVERLAP_LEFT, 1);
-    }
-    std::vector<uint64_t> addresses;
-    for (auto it = r->by_address.lower_bound(start); it != r->by_address.end() && it->first < end; ++it)
-        addresses.push_back(it->first);
-    std::vector<std::pair<uint64_t, TexHostedRef>> unbind;
-    for (uint64_t a : addresses) {
-        auto node = r->by_address.extract(a);
-        if (node.empty()) continue;
-        for (auto& [handle, hosted] : node.mapped()) {
-            if (auto s = r->by_handle.find(handle); s != r->by_handle.end()) {
-                // (The note stays one: out of the one map, into the other.)
-                if (!r->lingering.insert_or_assign(handle, std::pair<TexShown, TexHostedRef>{s->second, hosted}).second)
-                    slot_left(handle, 1);
-                r->by_handle.erase(s);
-            }
-            unbind.emplace_back(handle, hosted);
+    {
+        TexRegistryLock r;
+        for (auto it = r->entries.lower_bound(start); it != r->entries.end() && it->first < end; ++it)
+            gone.push_back(it->first);
+        for (uint64_t a : gone) r->remove_entry(a);
+        texevents_add(AT_REMOVED, gone.size());
+        r->forget_creation_range(start, end);
+        if (auto it = r->entries.lower_bound(start); it != r->entries.begin()) {
+            auto before = std::prev(it);
+            if (before->second.shape->meets(before->first, start, end)) texevents_add(AT_OVERLAP_LEFT, 1);
         }
-    }
-    with_queue([&](UploadQueue& q) {
-        // Before the memory goes: a read of it that has not ended is thrown
-        // away (`read_late`), and none starts.
-        uint64_t freed = 0;
-        for (Pending& p : q.uploads) {
-            if (p.late->address < start || p.late->address >= end) continue;
-            LateBytes was;
-            {
-                std::lock_guard g(p.late->lock);
-                was = std::exchange(p.late->state, LateBytes::Dropped);
-                if (was == LateBytes::Read) {
-                    freed += p.late->counted;
-                    p.late->buffer = Com<ID3D12Resource>();
+        std::vector<uint64_t> addresses;
+        for (auto it = r->by_address.lower_bound(start); it != r->by_address.end() && it->first < end; ++it)
+            addresses.push_back(it->first);
+        std::vector<std::pair<uint64_t, TexHostedRef>> unbind;
+        for (uint64_t a : addresses) {
+            auto node = r->by_address.extract(a);
+            if (node.empty()) continue;
+            for (auto& [handle, hosted] : node.mapped()) {
+                if (auto s = r->by_handle.find(handle); s != r->by_handle.end()) {
+                    // (The note stays one: out of the one map, into the other.)
+                    if (!r->lingering.insert_or_assign(handle, std::pair<TexShown, TexHostedRef>{s->second, hosted}).second)
+                        slot_left(handle, 1);
+                    r->by_handle.erase(s);
                 }
+                unbind.emplace_back(handle, hosted);
             }
-            if (was == LateBytes::Dropped) continue;
-            p.late->settled.notify_all();
-            texevents_add(AT_DROPPED, 1);
         }
-        q.bytes = sat_sub(q.bytes, freed);
-        for (auto& u : unbind) q.unbind.push_back(std::move(u));
-    });
+        with_queue([&](UploadQueue& q) {
+            // Before the memory goes: a read of it that has not ended is thrown
+            // away (`read_late`), and none starts.
+            uint64_t freed = 0;
+            for (Pending& p : q.uploads) {
+                if (p.late->address < start || p.late->address >= end) continue;
+                LateBytes was;
+                {
+                    std::lock_guard g(p.late->lock);
+                    was = std::exchange(p.late->state, LateBytes::Dropped);
+                    if (was == LateBytes::Read) {
+                        freed += p.late->counted;
+                        p.late->buffer = Com<ID3D12Resource>();
+                    }
+                }
+                if (was == LateBytes::Dropped) continue;
+                p.late->settled.notify_all();
+                texevents_add(AT_DROPPED, 1);
+            }
+            q.bytes = sat_sub(q.bytes, freed);
+            for (auto& u : unbind) q.unbind.push_back(std::move(u));
+        });
+    }
+    // (Names shouted away from the big stone.)
+    for (uint64_t a : gone) told(a);
     return gone.size();
 }
 
@@ -2282,7 +2383,7 @@ void texevents_handle_released(uint64_t handle) { (void)release(handle, 1, AT_HA
 // at a handle with no entry yet (its first: no older texture to show; the
 // records written before it are its creation view, null). Either way a
 // staged view of the handle is made again at its next use.
-void texevents_handle_shows(uint64_t handle, const uint32_t* key, uint32_t first, const TexShape* shape,
+bool texevents_handle_shows(uint64_t handle, const uint32_t* key, uint32_t first, const TexShape* shape,
                             TexHostedRef hosted) {
     const uint64_t serial = g_serial.fetch_add(1, RELAXED);
     bool replaced;
@@ -2322,6 +2423,7 @@ void texevents_handle_shows(uint64_t handle, const uint32_t* key, uint32_t first
         }
     }
     if (replaced) told(handle);
+    return !replaced;
 }
 
 // A drain sent `hosted`'s copies ahead of its submission's lists
@@ -2536,7 +2638,15 @@ std::optional<TexDrained> texevents_take() {
         std::lock_guard g(p.late->lock);
         return p.late->state == LateBytes::Waiting || p.late->state == LateBytes::Reading;
     };
+    // One whose bytes found no upload memory waits for the next drain.
+    auto refused = [](const Pending& p) {
+        std::lock_guard g(p.late->lock);
+        if (p.late->state != LateBytes::Refused) return false;
+        p.late->state = LateBytes::Waiting;
+        return true;
+    };
     std::vector<Pending> pending;
+    std::vector<LateRef> starved;
     TexDrained drained;
     for (;;) {
         std::vector<LateRef> unread = with_queue([&](UploadQueue& q) {
@@ -2545,14 +2655,18 @@ std::optional<TexDrained> texevents_take() {
                 if (waiting(p)) out.push_back(p.late);
             return out;
         });
-        for (const LateRef& late : unread) read_late(*late, true);
+        for (const LateRef& late : unread) read_or_leave(*late, true);
         // 0: some still wait; 1: nothing waits at all; 2: taken.
         const int taken = with_queue([&](UploadQueue& q) {
             for (const Pending& p : q.uploads)
                 if (waiting(p)) return 0;
             if (q.uploads.empty() && q.mirrors.empty() && q.unbind.empty() && q.remakes.empty()) return 1;
             q.bytes = 0;
-            pending = std::exchange(q.uploads, {});
+            for (Pending& p : std::exchange(q.uploads, {})) {
+                const bool stays = refused(p);
+                if (stays) starved.push_back(p.late);
+                (stays ? q.uploads : pending).push_back(std::move(p));
+            }
             drained.mirrors = std::exchange(q.mirrors, {});
             drained.unbind = std::exchange(q.unbind, {});
             drained.remakes = std::exchange(q.remakes, {});
@@ -2562,6 +2676,20 @@ std::optional<TexDrained> texevents_take() {
         if (taken == 2) break;
     }
     texevents_add(AT_DRAINS, 1);
+    // A texture never filled is shown by no slot until its bytes are sent.
+    auto starve = [&](const Late& late) {
+        if (late.hosted->ready() || late.hosted->unfed.exchange(true, RELAXED)) return;
+        const std::vector<uint64_t> showing = texevents_slots_showing(late.address);
+        vicious_gpu_stage_left(late.address, late.address + 1);
+        drained.again.insert(drained.again.end(), showing.begin(), showing.end());
+    };
+    for (const LateRef& late : starved) starve(*late);
+    if (!starved.empty()) {
+        static std::atomic<uint32_t> said{0};
+        if (said.fetch_add(1, RELAXED) < 8)
+            logf(Level::Warn, TEXEVENTS_TARGET, "textures: no upload memory for the bytes of {}, asked again at the "
+                 "next submissions", starved.size());
+    }
     drained.uploads.reserve(pending.size());
 #ifdef VICIOUS_DIAGNOSTICS
     const uint64_t now = frame_now();
@@ -2603,6 +2731,9 @@ std::optional<TexDrained> texevents_take() {
                 }
             }
             upload.buffer = std::move(buffer);
+            if (late.hosted->unfed.exchange(false, RELAXED)) upload.unfed_at = late.address;
+        } else if (was == LateBytes::Read) {
+            starve(late);
         }
         drained.uploads.push_back(std::move(upload));
     }

@@ -234,6 +234,8 @@ uint64_t vicious_gpu_host_retired_waiting(void);
 /* What waits for live lists: objects and bytes now, the most bytes, objects
  * and bytes since the start. */
 void vicious_gpu_host_held_for_lists(uint64_t out[5]);
+/* Of those, the bytes of textures in shared heaps. */
+uint64_t vicious_gpu_host_textures_leaving(void);
 uint64_t vicious_gpu_host_private_resident(void);
 uint64_t vicious_gpu_moment(void);
 void vicious_gpu_layer_thread_starts(void);
@@ -491,7 +493,6 @@ void vicious_gpu_vmcalls_mapping_change(int32_t scatter, size_t at, size_t image
 void vicious_gpu_vmcalls_report(double frames);
 
 /* ---- watch.cpp ---- */
-void vicious_gpu_watch_ask_once_end(void);
 void vicious_gpu_watch_wrote(size_t at, size_t len);
 void vicious_gpu_watch_kernel_write_begins(size_t at, size_t len);
 void vicious_gpu_watch_kernel_wrote(size_t at, size_t len);

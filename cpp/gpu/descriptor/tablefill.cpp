@@ -255,6 +255,7 @@ std::optional<uint32_t> tablefill_entries(Described described, std::vector<uint3
     bool is_persistent = false;
     switch (described.kind) {
         case Described::None:
+        case Described::Bound:  // (`draw::BoundTable` has them)
             return std::nullopt;
         case Described::Transient:
             layout = described.value;

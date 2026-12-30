@@ -9,7 +9,7 @@
 // (+0x04).
 //
 // The mouse is captured (hidden, held in the client area, its counts
-// taken) while the window has the focus, the F3 menu is closed and the title is in
+// taken) while the window has the focus, the achievements' page is closed and the title is in
 // the world and not on a pause, frontend, shop or modal screen (its
 // globals). The weapon wheel gives the mouse back to the right stick
 // (bindings.cpp).
@@ -40,6 +40,7 @@
 #include "hle/common.h"
 #include "hle/input/input.h"
 #include "bridge/gpuhost.h"
+#include "bridge/gpupresent.h"
 
 namespace vicious::hle::input::look {
 namespace {
@@ -74,27 +75,65 @@ constexpr uint32_t HUD_CELLPHONE = 0xc44a10d7;
 
 // Radians per mouse count at a zoom scale of 1 (the default).
 constexpr float kDefaultSens = 0.0015f;
-// Counts older than this when the look runs again are dropped: the cameras
-// did not run (a map, a cut-scene), and the camera must not jump.
+// When the look has not run for the first, its counts are dropped if the mouse
+// has lain still as long (a map, a cut-scene: the camera must not jump); past
+// the second whatever they are, short of it they are a long frame's.
 constexpr uint64_t kStaleUs = 100000;
+constexpr uint64_t kGoneUs = 1000000;
+// Two cameras asking in one step of the title's clock get the same counts,
+// this far apart at most.
+constexpr uint64_t kSameStepUs = 50000;
+// The mouse's look dies away over this once it stops.
+constexpr uint64_t kFadeUs = 150000;
+// Frames without a look before the mouse is taken for the right stick.
+constexpr uint32_t kIdleFrames = 10;
 
 std::atomic<uintptr_t> base_at{0};
+// (Same cave, for eyes only: stands also when no spear hangs.)
+std::atomic<uintptr_t> read_base{0};
 std::atomic<uintptr_t> after_at{0};
 std::atomic<uint32_t> sens_bits{0};
 std::atomic<bool> invert_y{false};
 std::atomic<bool> captured_now{false};
 std::atomic<int32_t> raw_dx{0};
 std::atomic<int32_t> raw_dy{0};
-// When the look last ran (µs since start), and the block and counts it
-// took: a second camera blending in within 1.5 ms gets the same counts.
+// (Free eye has the mouse.)
+std::atomic<bool> eye_has{false};
+// When the mouse last sent a move (µs since start).
+std::atomic<uint64_t> raw_at_us{0};
+// When the look last ran (µs since start, and the frames shown by then), and
+// the block and counts it took: a second camera blending in gets the same
+// counts in the same step of the title's clock.
 std::atomic<uint64_t> last_look_us{0};
+std::atomic<uint32_t> last_look_frame{0};
+struct Turn {
+    float dx = 0, dy = 0;
+};
 struct Latch {
     uintptr_t block = 0;
     uint64_t us = 0;
-    int32_t dx = 0, dy = 0;
+    uint32_t step = 0;
+    Turn turn;
 };
 std::mutex latch_lock;
 Latch latch;
+// Under it: the title's step whose looks are being gone through, and whether
+// one of them could be turned.
+uint32_t looked_step = 0;
+bool looked = false, looked_live = false;
+// Every look of the last whole step was one the title holds still.
+std::atomic<bool> all_held{false};
+// MouseSmoothing: the part of the last turns still to come.
+std::atomic<bool> smooth{false}, ahead{false};
+Turn owed;
+// The look's speed with the aim held and through a scope, and whether the aim
+// is held.
+std::atomic<uint32_t> aim_factor_bits{std::bit_cast<uint32_t>(1.0f)}, scope_factor_bits{std::bit_cast<uint32_t>(1.0f)};
+std::atomic<bool> aiming_now{false};
+// The title's own factor of the last look that could be turned: the narrower
+// the picture, the smaller; under this through a scope.
+constexpr float kScopeZoom = 0.5f;
+std::atomic<uint32_t> zoom_bits{std::bit_cast<uint32_t>(1.0f)};
 // The window raw input was registered for.
 std::atomic<uintptr_t> raw_window{0};
 // When the mouse last turned the look (µs since start; 0: never).
@@ -130,21 +169,91 @@ std::string error_text(const vicious_loader_error_t& e) { return loader_error_te
 
 uint64_t saturating_sub(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
 
-// The counts for one run of the look on `block`.
-std::pair<int32_t, int32_t> take_delta(uintptr_t block) {
+// The mouse's way a little ahead: a frame is on the screen some 50 ms after the
+// look read its counts, and at 30 frames a second a turn feels late. While the
+// mouse keeps its speed, the look goes on for half a frame more than it was
+// told; what was given ahead is taken back from the next counts, so the sum is
+// always the mouse's own. How much is given follows how well the last speed told
+// the next: a change of speed or way ends it at once, and it comes back slowly.
+struct Ahead {
+    Turn given, last;
+    float trust = 0.0f;
+
+    // `counts` of a frame of `ms`.
+    Turn of(Turn counts, float ms) {
+        const Turn speed{counts.dx / ms, counts.dy / ms};
+        const float now = std::hypot(speed.dx, speed.dy), was = std::hypot(last.dx, last.dy);
+        const float off = std::hypot(speed.dx - last.dx, speed.dy - last.dy);
+        const float fits = now > 0.0f && was > 0.0f ? std::clamp(1.0f - 2.0f * off / std::max(now, was), 0.0f, 1.0f) : 0.0f;
+        trust = fits < trust ? fits : trust + (fits - trust) * 0.25f;
+        const Turn next{speed.dx * ms * 0.5f * trust, speed.dy * ms * 0.5f * trust};
+        const Turn out{counts.dx + next.dx - given.dx, counts.dy + next.dy - given.dy};
+        given = next, last = speed;
+        return out;
+    }
+};
+
+// Slow pans made even: a slow mouse gives a count in one frame and none or
+// two in the next. Half of what there is turns now, the rest with the next
+// frames; a flick, a turn back and the last bit pass whole, and what comes out
+// is always what went in.
+Turn evened(Turn in, Turn& left) {
+    const auto axis = [](float now, float& rest) {
+        const float all = now + rest;
+        const bool back = now != 0.0f && rest != 0.0f && (now < 0.0f) != (rest < 0.0f);
+        const float out = back || std::fabs(now) > 12.0f || std::fabs(all) < 0.75f ? all : all * 0.5f;
+        rest = all - out;
+        return out;
+    };
+    return Turn{axis(in.dx, left.dx), axis(in.dy, left.dy)};
+}
+
+Ahead way_ahead;
+
+// The look on `block` is one the title holds still: nothing listens to the
+// stick, or one of its two factors is 0 both ways.
+bool held_still(uint64_t block) {
+    const auto none = [&](uint64_t at) { return rd<float>(block + at) == 0.0f && rd<float>(block + at + 4) == 0.0f; };
+    return rd<uint32_t>(block + 0x34c) == 0 || none(0x20) || none(0x30);
+}
+
+// The counts for one run of the look on `block` in the title's step `step`.
+Turn take_delta(uintptr_t block, uint32_t step, bool still) {
+    if (eye_has.load(std::memory_order_relaxed)) return Turn{};
     const uint64_t now = now_us();
     const uint64_t last = last_look_us.exchange(now, std::memory_order_relaxed);
-    if (!captured_now.load(std::memory_order_relaxed) || radial_wheel_active() || saturating_sub(now, last) > kStaleUs) {
+    const uint32_t shown = uint32_t(vicious_gpu_perf_frames());
+    const uint32_t missed = shown - last_look_frame.exchange(shown, std::memory_order_relaxed);
+    std::lock_guard g(latch_lock);
+    if (!looked || step != looked_step) {
+        if (looked) all_held.store(!looked_live, std::memory_order_relaxed);
+        looked = true;
+        looked_live = false;
+        looked_step = step;
+    }
+    if (!still) {
+        looked_live = true;
+        all_held.store(false, std::memory_order_relaxed);
+    }
+    const uint64_t since = saturating_sub(now, last);
+    const bool lay = saturating_sub(now, raw_at_us.load(std::memory_order_relaxed)) > kStaleUs;
+    if (!captured_now.load(std::memory_order_relaxed) || radial_wheel_active() || since > kGoneUs || (since > kStaleUs && (lay || missed > 3)) ||
+        all_held.load(std::memory_order_relaxed)) {
         raw_dx.store(0, std::memory_order_relaxed);
         raw_dy.store(0, std::memory_order_relaxed);
-        return {0, 0};
+        owed = Turn{};
+        way_ahead = Ahead{};
+        return Turn{};
     }
-    std::lock_guard g(latch_lock);
-    if (latch.block != 0 && block != latch.block && saturating_sub(now, latch.us) < 1500) return {latch.dx, latch.dy};
-    const int32_t dx = raw_dx.exchange(0, std::memory_order_acq_rel);
-    const int32_t dy = raw_dy.exchange(0, std::memory_order_acq_rel);
-    latch = Latch{block, now, dx, dy};
-    return {dx, dy};
+    // (Another camera of this step may take them.)
+    if (still) return Turn{};
+    if (latch.block != 0 && block != latch.block && step == latch.step && saturating_sub(now, latch.us) < kSameStepUs)
+        return latch.turn;
+    Turn turn{float(raw_dx.exchange(0, std::memory_order_acq_rel)), float(raw_dy.exchange(0, std::memory_order_acq_rel))};
+    if (smooth.load(std::memory_order_relaxed)) turn = evened(turn, owed);
+    if (ahead.load(std::memory_order_relaxed)) turn = way_ahead.of(turn, std::clamp(float(since) / 1000.0f, 4.0f, 100.0f));
+    latch = Latch{block, now, step, turn};
+    return turn;
 }
 
 void look_entered(Regs* regs) {
@@ -159,11 +268,26 @@ void look_returned(uint64_t, uint64_t* slot) {
     const auto [ret, block] = look_calls.back();
     look_calls.pop_back();
     *slot = ret;
-    const auto [dx, dy] = take_delta(uintptr_t(block));
-    if (dx == 0 && dy == 0) return;
-    mouse_turned_us.store(now_us(), std::memory_order_relaxed);
     const uintptr_t base = base_at.load(std::memory_order_relaxed);
-    const float sens = std::bit_cast<float>(sens_bits.load(std::memory_order_relaxed));
+    const uint32_t now_ms = rd<uint32_t>(base + ENGINE_TIME_MS);
+    const bool still = held_still(block);
+    const auto [dx, dy] = take_delta(uintptr_t(block), now_ms, still);
+    if (!still) zoom_bits.store(rd<uint32_t>(block + 0x30), std::memory_order_relaxed);
+    if (dx == 0 && dy == 0) {
+        // The mouse stopped, or is between two counts of a slow pan: its look
+        // dies away as a stick's would, and the title's own turns of the camera
+        // hold back until then. A pad's look above it stays.
+        const uint64_t ago = saturating_sub(now_us(), mouse_turned_us.load(std::memory_order_relaxed));
+        if (still || ago >= kFadeUs || !captured_now.load(std::memory_order_relaxed) || radial_wheel_active()) return;
+        const float strength = 1.0f - float(ago) / float(kFadeUs);
+        if (!(rd<float>(block + 0x8c) < strength)) return;
+        wr<float>(block + 0x8c, strength);
+        wr<uint32_t>(block + 0x90, now_ms);
+        wr<uint8_t>(block + 0x94, 1);
+        return;
+    }
+    mouse_turned_us.store(now_us(), std::memory_order_relaxed);
+    float sens = std::bit_cast<float>(sens_bits.load(std::memory_order_relaxed));
     // `block` is the live LookInputBlock the look just filled; the engine
     // clock lies in the image's data.
     const auto zoom = [&](uint64_t at) {
@@ -171,15 +295,17 @@ void look_returned(uint64_t, uint64_t* slot) {
         return std::isfinite(z) && z >= 0.02f && z <= 2.0f ? z : 1.0f;
     };
     const float sx = zoom(0x30), sy = zoom(0x34);
+    if (sx < kScopeZoom) sens *= std::bit_cast<float>(scope_factor_bits.load(std::memory_order_relaxed));
+    else if (aiming_now.load(std::memory_order_relaxed))
+        sens *= std::bit_cast<float>(aim_factor_bits.load(std::memory_order_relaxed));
     // The title's axes: mouse right turns clockwise (heading down), mouse up (dy <
     // 0) raises the pitch.
-    const float dh = -float(dx) * sens * sx;
-    const float dp = (invert_y.load(std::memory_order_relaxed) ? float(dy) : -float(dy)) * sens * sy;
+    const float dh = -dx * sens * sx;
+    const float dp = (invert_y.load(std::memory_order_relaxed) ? dy : -dy) * sens * sy;
     const float h = rd<float>(block), p = rd<float>(block + 4);
     wr<float>(block, std::isfinite(h) ? h + dh : dh);
     wr<float>(block + 4, std::isfinite(p) ? p + dp : dp);
     // As a pad's look would leave it: the input fresh, now.
-    const uint32_t now_ms = rd<uint32_t>(base + ENGINE_TIME_MS);
     wr<float>(block + 0x8c, 1.0f);
     wr<uint32_t>(block + 0x90, now_ms);
     wr<uint8_t>(block + 0x94, 1);
@@ -204,7 +330,8 @@ void raw_input(intptr_t lparam) {
     if (raw->header.dwType != RIM_TYPEMOUSE) return;
     const RAWMOUSE& mouse = raw->data.mouse;
     // Relative motion only (a tablet's absolute positions are left out).
-    if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
+    if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 && (mouse.lLastX != 0 || mouse.lLastY != 0)) {
+        raw_at_us.store(now_us(), std::memory_order_relaxed);
         raw_dx.fetch_add(mouse.lLastX, std::memory_order_relaxed);
         raw_dy.fetch_add(mouse.lLastY, std::memory_order_relaxed);
     }
@@ -629,8 +756,35 @@ void consider(std::optional<std::pair<float, Hover>>& best, float area, const Ho
     if (area > 0.0f && (!best || area < best->first)) best = std::pair(area, hover);
 }
 
-std::optional<std::pair<int32_t, float>> hovered_list_item(uintptr_t base, uint64_t root, float px, float py,
-                                                           size_t depth) {
+// Whether `row` lies in `list`'s own rectangle, two pixels past it at most: a
+// row the list's edge cuts would scroll the list, the next row come under a
+// pointer that lies still, and the list go back.
+bool whole_in(const std::array<float, 4>& row, const std::optional<std::array<float, 4>>& list) {
+    if (!list) return true;
+    constexpr float SLACK = 2.0f;
+    const auto [x, y, w, h] = row;
+    const auto [lx, ly, lw, lh] = *list;
+    return x >= lx - SLACK && y >= ly - SLACK && x + w <= lx + lw + SLACK && y + h <= ly + lh + SLACK;
+}
+
+// Whether a list's row has the part that lights up when it is chosen (a
+// heading has none, and choosing one would throw the choice to the top).
+constexpr uintptr_t ROW_HIGHLIGHT_VTABLE = 0x061a0f90;
+bool row_lights_up(uintptr_t base, uint64_t row) {
+    if (!ptr_ok(row)) return false;
+    const int32_t count = rd<int32_t>(row + 0x16c);
+    const uint64_t children = rd<uint64_t>(row + 0x170);
+    if (count < 1 || count > 64 || !ptr_ok(children)) return false;
+    for (int32_t i = 0; i < count; ++i) {
+        const uint64_t child = rd<uint64_t>(children + uint64_t(i) * 8);
+        if (ptr_ok(child) && rd<uint64_t>(child) == uint64_t(base + ROW_HIGHLIGHT_VTABLE)) return true;
+    }
+    return false;
+}
+
+// `list` the rectangle of the list's widget.
+std::optional<std::pair<int32_t, float>> hovered_list_item(uintptr_t base, uint64_t root, float px, float py, size_t depth,
+                                                           const std::optional<std::array<float, 4>>& list) {
     if (depth > 5 || !widget_visible(root)) return std::nullopt;
     const int32_t count = rd<int32_t>(root + 0x16c);
     const uint64_t children = rd<uint64_t>(root + 0x170);
@@ -638,15 +792,21 @@ std::optional<std::pair<int32_t, float>> hovered_list_item(uintptr_t base, uint6
     const auto dyn_list = fn<uint64_t (*)(uint64_t)>(base + FWUI_DYN_LIST_WIDGET);
     const auto item_id0 = fn<int32_t (*)(uint64_t, int32_t)>(base + FWUI_LIST_ITEM_ID0);
     const bool is_list = dyn_list(root) != 0;
+    // Rows that do not light up are left out where others do.
+    bool lights = false;
+    for (int32_t i = 0; is_list && !lights && i < count; ++i) {
+        const uint64_t child = rd<uint64_t>(children + uint64_t(i) * 8);
+        lights = widget_visible(child) && row_lights_up(base, child);
+    }
     std::optional<std::pair<int32_t, float>> best;
     for (int32_t i = 0; i < count; ++i) {
         const uint64_t child = rd<uint64_t>(children + uint64_t(i) * 8);
         if (!widget_visible(child)) continue;
-        if (const auto inner = hovered_list_item(base, child, px, py, depth + 1);
+        if (const auto inner = hovered_list_item(base, child, px, py, depth + 1, list);
             inner && (!best || inner->second < best->second))
             best = inner;
-        if (is_list) {
-            if (const auto bounds = widget_bounds(base, child)) {
+        if (is_list && (!lights || row_lights_up(base, child))) {
+            if (const auto bounds = widget_bounds(base, child); bounds && whole_in(*bounds, list)) {
                 if (const auto area = rect_area_at(*bounds, px, py); area && (!best || *area < best->second)) {
                     const int32_t id = item_id0(root, i);
                     if (id != -1) best = std::pair(id, *area);
@@ -676,7 +836,7 @@ void walk_focus(uintptr_t base, bool mgr, uint64_t root, uint64_t node, float px
             if (sub > 0) walk_focus(base, mgr, root, child, px, py, depth + 1, best);
             if (focusable(child) == 0) continue;
             if (rd<uint32_t>(child + list_at) != 0) {
-                if (const auto item = hovered_list_item(base, *w, px, py, 0))
+                if (const auto item = hovered_list_item(base, *w, px, py, 0, widget_bounds(base, *w)))
                     consider(best, item->second, Hover{true, mgr, root, *w, child, item->first});
             } else if (sub == 0) {
                 if (const auto bounds = widget_bounds(base, *w))
@@ -686,7 +846,7 @@ void walk_focus(uintptr_t base, bool mgr, uint64_t root, uint64_t node, float px
         }
     } else if (rd<uint32_t>(node + list_at) != 0 && focusable(node) != 0) {
         if (const auto w = widget_from_holder(rd<uint64_t>(node + 0x30)))
-            if (const auto item = hovered_list_item(base, *w, px, py, 0))
+            if (const auto item = hovered_list_item(base, *w, px, py, 0, widget_bounds(base, *w)))
                 consider(best, item->second, Hover{true, mgr, root, *w, node, item->first});
     }
 }
@@ -926,14 +1086,21 @@ void install_recentre(uintptr_t base) {
             hex(PREFERRED + RECENTRE_SITE));
 }
 
-// Installs the look hook: `base` the title's image, of kBuild;
-// `sensitivity` radians per count (none: the default), `invert` up and down
-// swapped. No title thread runs yet.
-void install(uintptr_t base, std::optional<float> sensitivity, bool invert, bool menus) {
+// Installs the look hook: `base` the title's image, of kBuild; `aim` the
+// file's settings (no sensitivity: the default). No title thread runs yet.
+void install(uintptr_t base, const bindings::Aim& aim) {
+    controls::install(base);
+    actions::install(base, bindings::own_actions());
+    if (bindings::seats()) whereabouts::install(base);
     const float sens = std::clamp(
-        sensitivity && std::isfinite(*sensitivity) && *sensitivity > 0.0f ? *sensitivity : kDefaultSens, 0.00005f, 0.05f);
+        aim.sensitivity && std::isfinite(*aim.sensitivity) && *aim.sensitivity > 0.0f ? *aim.sensitivity : kDefaultSens,
+        0.00005f, 0.05f);
     sens_bits.store(std::bit_cast<uint32_t>(sens), std::memory_order_relaxed);
-    invert_y.store(invert, std::memory_order_relaxed);
+    invert_y.store(aim.invert_y, std::memory_order_relaxed);
+    aim_factor_bits.store(std::bit_cast<uint32_t>(aim.aim_factor), std::memory_order_relaxed);
+    scope_factor_bits.store(std::bit_cast<uint32_t>(aim.scope_factor), std::memory_order_relaxed);
+    smooth.store(aim.smooth, std::memory_order_relaxed);
+    ahead.store(aim.ahead, std::memory_order_relaxed);
     std::string error;
     const auto stub = after_stub(&look_returned, error);
     if (!stub) {
@@ -948,11 +1115,12 @@ void install(uintptr_t base, std::optional<float> sensitivity, bool invert, bool
         return;
     }
     log(Level::Info, kTarget,
-        "mouse aiming: 1:1 through the title's look (released on its menus, the F3 menu and the weapon wheel) at=" +
+        "mouse aiming: 1:1 through the title's look (released on its menus, the achievements' page and the weapon wheel) at=" +
             hex(PREFERRED + LOOK_PULL) + " sensitivity=" + debug_f64(double(sens)) +
-            " invert_y=" + (invert ? "true" : "false"));
+            " invert_y=" + (aim.invert_y ? "true" : "false") + " aiming=" + debug_f64(aim.aim_factor) +
+            " scope=" + debug_f64(aim.scope_factor) + " smoothing=" + (aim.smooth ? "true" : "false") + " ahead=" + (aim.ahead ? "true" : "false"));
     install_recentre(base);
-    if (menus) install_menus(base);
+    if (aim.menus) install_menus(base);
 }
 
 }  // namespace
@@ -1196,24 +1364,89 @@ bool is_aircraft(uint64_t veh) {
     return veh_type <= 6 && ((VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1) != 0;
 }
 
+// Whether the vehicle carries the wheelchair's tag: it has a player in its
+// first seat, but the title keeps what the triggers do on foot. A vehicle's
+// tags are a bit list of its component 0x0D; the tag's number is its place in
+// the title's table of tags.
+constexpr uintptr_t VEH_COMP_STRIDE = 0x0abbdfe4;
+constexpr uintptr_t VEH_COMP_MAP = 0x0abbdff0;
+constexpr uintptr_t VEH_COMP_POOLS = 0x0abbe000;
+constexpr size_t VEH_COMP_TAGS = 0x0d;
+constexpr uintptr_t TAG_TABLE = 0x08566280;
+constexpr uint32_t WHEELCHAIR_TAG = 0xb9c8d333;
+
+std::optional<uint32_t> wheelchair_bit(uintptr_t base) {
+    const uint64_t table = rd<uint64_t>(base + TAG_TABLE + 0x10);
+    const uint32_t limit = rd<uint32_t>(base + TAG_TABLE + 0x3c);
+    if (!ptr_ok(table)) return std::nullopt;
+    const uint32_t count = rd<uint32_t>(table + 0x14);
+    if (count < 1 || count > 4096 || limit > 4096) return std::nullopt;
+    for (uint32_t i = 0; i < count; ++i)
+        if (rd<uint32_t>(table + 0x18 + uint64_t(i) * 4) == WHEELCHAIR_TAG) return i;
+    return std::nullopt;
+}
+
+bool is_wheelchair(uintptr_t base, uint64_t veh) {
+    // (The table is filled once, before play; looked for until it is there.)
+    static std::atomic<uint32_t> known{UINT32_MAX};
+    uint32_t bit = known.load(std::memory_order_relaxed);
+    if (bit == UINT32_MAX) {
+        const auto found = wheelchair_bit(base);
+        if (!found) return false;
+        bit = *found;
+        known.store(bit, std::memory_order_relaxed);
+        log(Level::Info, kTarget, "vehicle controls: the wheelchair's tag is number " + std::to_string(bit));
+    }
+    const uint32_t handle = rd<uint32_t>(veh + 0x9c);
+    if ((handle & 0x003e0000) != 0x00040000) return false;
+    const auto tags = ecs_slot(handle & INVALID_HANDLE_IDX, rd<uint32_t>(base + VEH_COMP_STRIDE),
+                               rd<uint64_t>(base + VEH_COMP_MAP), rd<uint64_t>(base + VEH_COMP_POOLS), VEH_COMP_TAGS);
+    return tags && (rd<uint32_t>(*tags + 0x680 + uint64_t(bit / 32) * 4) >> (bit % 32) & 1) != 0;
+}
+
 std::atomic<uint8_t> last_seat{0};
 
 }  // namespace
 
-Seat seat() {
+bool cinema() {
+    // The title's camera directors: the player's, its two of the cinema camera,
+    // and the one that makes the picture; a director's state at +0x258 (under
+    // 3: it makes the picture, or fades in or out) and, a byte, at +0x25E
+    // whether it rests.
+    constexpr uintptr_t PLAYERS = 0x99FECE8, CINEMA[] = {0x98C1470, 0x98C1478}, RULES = 0x98C14E8;
     const uintptr_t base = base_at.load(std::memory_order_acquire);
+    if (base == 0 || rd<uint64_t>(base + LOCAL_PLAYER) == 0) return false;
+    const uint64_t rules = rd<uint64_t>(base + RULES), players = rd<uint64_t>(base + PLAYERS);
+    bool now = ptr_ok(rules) && ptr_ok(players) && rules != players;
+    for (const uintptr_t at : CINEMA)
+        if (const uint64_t d = rd<uint64_t>(base + at); ptr_ok(d))
+            now = now || d == rules || (rd<uint8_t>(d + 0x25E) == 0 && rd<uint32_t>(d + 0x258) < 3);
+    static std::atomic<bool> last{false};
+    if (last.exchange(now, std::memory_order_relaxed) != now)
+        log(Level::Debug, kTarget, now ? "vehicle controls: the cinema camera is on" : "vehicle controls: the cinema camera is off");
+    return now;
+}
+
+// (Which seat, for any who knows where cave stands. Says nothing.)
+Seat seat_at(uintptr_t base) {
     Seat now = Seat::None;
     if (base != 0 && !map_active()) {
         const auto byte = [&](uintptr_t rva) { return rd<uint8_t>(base + rva); };
         const uint64_t player = rd<uint64_t>(base + LOCAL_PLAYER);
-        const bool in_play = byte(UI_FRONTEND_ACTIVE) == 0 && byte(USER_PAUSE) == 0 && byte(MENU_PAUSE) == 0 &&
+        const bool in_play = byte(UI_FRONTEND_ACTIVE) == 0 && (byte(USER_PAUSE) == 0 || freecam::holds()) && byte(MENU_PAUSE) == 0 &&
                              byte(SYS_PAUSE) == 0 && player != 0;
         if (in_play && ptr_ok(player)) {
             if (const auto veh = vehicle_ped_is_in(base, player, rd<uint32_t>(player + 0x9c)))
-                now = is_driver_of(base, *veh, player) ? (is_aircraft(*veh) ? Seat::AircraftPilot : Seat::Driver)
-                                                       : Seat::Passenger;
+                now = !is_driver_of(base, *veh, player) || is_wheelchair(base, *veh) ? Seat::Passenger
+                      : is_aircraft(*veh)                                           ? Seat::AircraftPilot
+                                                                                    : Seat::Driver;
         }
     }
+    return now;
+}
+
+Seat seat() {
+    const Seat now = seat_at(base_at.load(std::memory_order_acquire));
     if (last_seat.exchange(uint8_t(now), std::memory_order_relaxed) != uint8_t(now)) {
         static const char* const names[] = {"none", "driver", "aircraft pilot", "passenger"};
         log(Level::Debug, kTarget, std::string("vehicle controls: seat changed seat=") + names[uint8_t(now)]);
@@ -1226,7 +1459,7 @@ namespace {
 // The HUD component of `hash` shows in the world: no frontend, map, pause or
 // shop menu over it.
 bool shows_in_world(uint32_t hash) {
-    const uintptr_t base = base_at.load(std::memory_order_acquire);
+    const uintptr_t base = read_base.load(std::memory_order_acquire);
     if (base == 0 || map_active()) return false;
     const auto byte = [&](uintptr_t rva) { return rd<uint8_t>(base + rva); };
     if (byte(UI_FRONTEND_ACTIVE) != 0 || byte(USER_PAUSE) != 0 || byte(MENU_PAUSE) != 0 || byte(SYS_PAUSE) != 0 ||
@@ -1247,16 +1480,93 @@ bool radial_wheel_active() { return shows_in_world(HUD_QUICK_SELECT); }
 
 bool phone_up() { return shows_in_world(HUD_CELLPHONE); }
 
+// In the world, but the title takes no look: every camera's is held still, or
+// none ran for a while of frames (a lock, a line of fishing, a safe have the
+// right stick then).
+bool no_look() {
+    // (Free eye has mouse: no stick from it as well.)
+    if (eye_has.load(std::memory_order_relaxed)) return false;
+    if (!installed()) return false;
+    if (all_held.load(std::memory_order_relaxed)) return true;
+    const uint64_t last = last_look_us.load(std::memory_order_relaxed);
+    return last != 0 && saturating_sub(now_us(), last) > kStaleUs &&
+           uint32_t(vicious_gpu_perf_frames()) - last_look_frame.load(std::memory_order_relaxed) > kIdleFrames;
+}
+
+bool scoped() {
+    return aiming_now.load(std::memory_order_relaxed) &&
+           std::bit_cast<float>(zoom_bits.load(std::memory_order_relaxed)) < kScopeZoom && !no_look();
+}
+
+void set_aiming(bool on) { aiming_now.store(on, std::memory_order_relaxed); }
+bool aim_held() { return aiming_now.load(std::memory_order_relaxed); }
+
+void eye_looks(bool on) {
+    // (Old steps are nobody's.)
+    if (eye_has.exchange(on, std::memory_order_relaxed) != on) raw_dx.store(0, std::memory_order_relaxed), raw_dy.store(0, std::memory_order_relaxed);
+}
+
+EyeTurn eye_turn() {
+    const float dx = float(raw_dx.exchange(0, std::memory_order_acq_rel)), dy = float(raw_dy.exchange(0, std::memory_order_acq_rel));
+    const float sens = std::bit_cast<float>(sens_bits.load(std::memory_order_relaxed));
+    return {-dx * sens, (invert_y.load(std::memory_order_relaxed) ? dy : -dy) * sens};
+}
+
+// The look's speed made `factor` times what it is; what it is then.
+float change_speed(float factor) {
+    const float now = std::clamp(std::bit_cast<float>(sens_bits.load(std::memory_order_relaxed)) * factor, 0.00005f, 0.05f);
+    sens_bits.store(std::bit_cast<uint32_t>(now), std::memory_order_relaxed);
+    return now;
+}
+
+// For the test: a slow pan made even; empty when nothing is lost or late.
+std::string test_evened() {
+    // Ahead while the speed holds, and never more in all than the mouse gave.
+    Ahead way;
+    float gave = 0, went = 0;
+    for (int i = 0; i < 40; ++i) {
+        const float counts = i < 30 ? 20.0f : 0.0f;
+        gave += counts, went += way.of(Turn{counts, 0.0f}, 33.0f).dx;
+        if (i == 0 && went != 20.0f) return "ahead of a mouse that just began";
+        if (i == 29 && (went < gave + 9.0f || went > gave + 10.1f)) return "a steady turn went " + fixed(went - gave, 2) + " ahead";
+        if (i == 30 && std::fabs(went - gave) > 1e-3f) return "a mouse that stopped is still ahead";
+    }
+    if (std::fabs(went - gave) > 1e-2f) return "ahead lost counts: " + fixed(went - gave, 4);
+    Turn left;
+    float in = 0, out = 0, most = 0;
+    for (int i = 0; i < 60; ++i) {
+        const float counts = i < 40 && i % 3 == 0 ? 2.0f : 0.0f;
+        const Turn t = evened(Turn{counts, -counts}, left);
+        in += counts;
+        out += t.dx;
+        if (i < 40) most = std::max(most, t.dx);
+        if (t.dx != -t.dy) return "the two ways differ";
+    }
+    if (std::fabs(in - out) > 1e-4f || left.dx != 0.0f) return "counts lost: " + fixed(in - out, 4);
+    if (most > 1.99f) return "a slow pan came out as it went in";
+    if (evened(Turn{40.0f, 0.0f}, left).dx != 40.0f) return "a flick was held back";
+    left = Turn{3.0f, 0.0f};
+    if (evened(Turn{-2.0f, 0.0f}, left).dx != 1.0f || left.dx != 0.0f) return "a turn back was held back";
+    return {};
+}
+
+bool modal_open() {
+    const uintptr_t base = read_base.load(std::memory_order_acquire);
+    if (base == 0) return false;
+    const uint64_t modal = rd<uint64_t>(base + UI_MODAL_MGR);
+    return ptr_ok(modal) && rd<uint32_t>(modal + 0x14) != 0;
+}
+
 // Why the mouse is not the look's now, of the title's screens: frontend,
 // pause, no player yet, the pause or shop menu, a modal; none in the world
 // (the weapon wheel included).
 const char* menu_or_paused() {
-    const uintptr_t base = base_at.load(std::memory_order_acquire);
+    const uintptr_t base = read_base.load(std::memory_order_acquire);
     if (base == 0) return nullptr;
     if (map_active()) return "map";
     const auto byte = [&](uintptr_t rva) { return rd<uint8_t>(base + rva); };
     if (byte(UI_FRONTEND_ACTIVE) != 0) return "frontend";
-    if (byte(USER_PAUSE) != 0) return "user_pause";
+    if (byte(USER_PAUSE) != 0 && !freecam::holds()) return "user_pause";
     if (byte(MENU_PAUSE) != 0) return "menu_pause";
     if (byte(SYS_PAUSE) != 0) return "sys_pause";
     if (rd<uint64_t>(base + LOCAL_PLAYER) == 0) return "no_local_player";
@@ -1267,12 +1577,11 @@ const char* menu_or_paused() {
         if (hud_comp_visible(base, entries, count, HUD_QUICK_SELECT)) return nullptr;
     }
     if (rd<uint32_t>(base + EXTRA_PAUSE) != 0) return "extra_pause";
-    const uint64_t modal = rd<uint64_t>(base + UI_MODAL_MGR);
-    if (ptr_ok(modal) && rd<uint32_t>(modal + 0x14) != 0) return "modal";
+    if (modal_open()) return "modal";
     return nullptr;
 }
 
-// What the mouse is for now: the map, a menu, or the world (also with the F3 menu
+// What the mouse is for now: the map, a menu, or the world (also with the achievements' page
 // open, or without the hooks).
 UiMode ui_mode() {
     if (!menus_on.load(std::memory_order_relaxed) || bindings::menu_open.load(std::memory_order_relaxed))
@@ -1508,6 +1817,8 @@ extern "C" void vicious_hle_look_install_for(const char* blake3_hex, size_t len,
                 "they are");
         }
     });
+    // (To read signs on wall no spear is needed.)
+    if (std::string_view(blake3_hex, len) == look::kBuild) look::read_base.store(base, std::memory_order_release);
     const std::optional<bindings::Aim> aim = bindings::aim_settings();
     if (!aim) return;
     if (!aim->native) {
@@ -1518,5 +1829,5 @@ extern "C" void vicious_hle_look_install_for(const char* blake3_hex, size_t len,
         log(Level::Info, look::kTarget, "mouse aiming: through the right stick (no look hook for this build)");
         return;
     }
-    look::install(base, aim->sensitivity, aim->invert_y, aim->menus);
+    look::install(base, *aim);
 }

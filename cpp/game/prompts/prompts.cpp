@@ -157,7 +157,7 @@ const char* control_name(Control c) {
         "Up",           "Down",          "Left",        "Right",       "LeftShoulder", "RightShoulder",
         "LeftStick",    "RightStick",    "LeftTrigger", "RightTrigger", "LeftStickUp", "LeftStickDown",
         "LeftStickLeft", "LeftStickRight", "RightStickUp", "RightStickDown", "RightStickLeft", "RightStickRight",
-        "Friendly",     "PhoneBack",
+        "Friendly",     "PhoneBack",    "Gas",            "Brake",
     };
     return names[size_t(c)];
 }
@@ -538,16 +538,18 @@ std::optional<Icons> read_icons(std::span<const uint8_t> bytes, Refusal& refusal
 
 const char* class_instead(std::string_view name, int32_t moment, uint32_t spares) {
     static constexpr std::string_view kIcon = "platform_xbsx.input_icons.Main_Button_";
-    static constexpr const char* kIcons[2] = {"platform_xbsx.input_icons.Main_Button_58",
-                                              "platform_xbsx.input_icons.Main_Button_59"};
-    static constexpr const char* kTwins[2] = {"platform_xbsx.input_icons.Main_Button_17",
-                                              "platform_xbsx.input_icons.Main_Button_26"};
+    static constexpr const char* kIcons[std::size(kSpares)] = {
+        "platform_xbsx.input_icons.Main_Button_58", "platform_xbsx.input_icons.Main_Button_59",
+        "platform_xbsx.input_icons.Main_Button_20", "platform_xbsx.input_icons.Main_Button_29"};
+    static constexpr const char* kTwins[std::size(kSpares)] = {
+        "platform_xbsx.input_icons.Main_Button_17", "platform_xbsx.input_icons.Main_Button_26",
+        "platform_xbsx.input_icons.Main_Button_17", "platform_xbsx.input_icons.Main_Button_26"};
     if (name.size() != kIcon.size() + 2 || !name.starts_with(kIcon)) return nullptr;
     const auto number = icon_number(name);
     for (size_t i = 0; number && i < std::size(kSpares); ++i) {
         if ((spares & (1u << i)) == 0) continue;
         if (*number == kSpares[i].icon) return kTwins[i];
-        if (*number == kSpares[i].of && moment == int32_t(i) + 1) return kIcons[i];
+        if (*number == kSpares[i].of && moment == kSpares[i].moment) return kIcons[i];
     }
     return nullptr;
 }

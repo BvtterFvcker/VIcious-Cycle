@@ -251,7 +251,9 @@ extern "C" void vicious_gpu_mfg_unlocker_start(int32_t on) {
 }
 
 extern "C" void vicious_gpu_mfg_unlocker_ensure_started(void) {
-    if (!STARTED.load(std::memory_order_acquire)) vicious_gpu_mfg_unlocker_start(-1);
+    if (STARTED.load(std::memory_order_acquire)) return;
+    // (Streamline wakes before settings file is read: pick comes through the variable.)
+    vicious_gpu_mfg_unlocker_start(vicious::gpu::env("VICIOUS_MFG_UNLOCKER") == "on" ? 1 : 0);
 }
 
 extern "C" void vicious_gpu_mfg_unlocker_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx) {

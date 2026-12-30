@@ -19,6 +19,9 @@
 // their buttons in the world too. Facing someone (on foot with the aim held)
 // and the phone are places of their own over the one on foot: their controls'
 // keys press these alone, and the buttons keep their other keys.
+//
+// VICIOUS_KEYS_BY_SEAT=1: the file may give controls other keys in one kind of
+// vehicle, in a seat that does not drive, or on foot while wanted (kSeats).
 #include <windows.h>
 
 #include <algorithm>
@@ -31,6 +34,7 @@
 #include "hle/common.h"
 #include "hle/input/input.h"
 #include "bridge/gpuhost.h"
+#include "bridge/gpupresent.h"
 
 namespace vicious::hle::input::bindings {
 
@@ -110,7 +114,9 @@ constexpr size_t LT = 0, RT = 1, MOVE_LEFT = 2, MOVE_RIGHT = 3, MOVE_DOWN = 4, M
 // with the aim held, when the title offers its friendly and hostile answers
 // to whoever the player looks at. Phone: the phone is up, but not at the wheel
 // (the car keeps its gas and brake; the menus' free keys work the phone there).
-enum class Place : uint8_t { Foot, Wheel, Menu, Facing, Phone };
+// Pilot: flying, when the file has keys for it (else as on foot).
+enum class Place : uint8_t { Foot, Wheel, Menu, Facing, Phone, Pilot };
+constexpr size_t kPlaces = 6;
 
 // The controls of one place: the button each presses there, or (no button)
 // its way of kAxes.
@@ -146,9 +152,54 @@ constexpr Own kOwn[] = {
     {"PhoneBack", Place::Phone, B},
     {"PhoneUp", Place::Phone, UP},
     {"PhoneDown", Place::Phone, DOWN},
+    {"RollLeft", Place::Pilot, 0, MOVE_LEFT},
+    {"RollRight", Place::Pilot, 0, MOVE_RIGHT},
+    {"YawLeft", Place::Pilot, LEFT_SHOULDER},
+    {"YawRight", Place::Pilot, RIGHT_SHOULDER},
 };
-constexpr size_t HANDBRAKE = 4, FRIENDLY = 19, PHONE_BACK = 22;
-static_assert(std::string_view(kOwn[HANDBRAKE].name) == "Handbrake" && std::string_view(kOwn[FRIENDLY].name) == "Friendly" &&
+constexpr size_t GAS_AT = 0, BRAKE_AT = 1, HANDBRAKE = 4, CAR_AIM_AT = 9, CAR_SHOOT_AT = 10, FRIENDLY = 19, PHONE_BACK = 22;
+
+// Keys that change what the others press, none without a line in the file.
+enum Extra : size_t {
+    // The left stick half pushed: walking.
+    WALK,
+    // One trigger half pressed.
+    HALF_LT,
+    HALF_RT,
+    // The mouse look slower or faster, a tenth a press.
+    LOOK_SLOWER,
+    LOOK_FASTER,
+    // The frame shown saved as a picture.
+    SCREENSHOT,
+    // Into first person and out again (app\firstperson.cpp).
+    FIRST_PERSON,
+    // Where that view sits in a vehicle, a centimetre a press (app\firstcamera.cpp).
+    SEAT_UP,
+    SEAT_DOWN,
+    SEAT_FORWARD,
+    SEAT_BACK,
+    // A blow and never a reload; the reload's key then never hits.
+    MELEE_KEY,
+    // One of the title's own actions alone (ownactions.cpp), without the pad
+    // button it shares with others. The weapons' go through the items of the
+    // weapon wheel while that is up.
+    NEXT_WEAPON,
+    LAST_WEAPON,
+    LIGHTS_ONLY,
+    QUICK_THROW,
+    SHOULDER,
+    DIVE,
+    AIM_ONLY,
+    EXTRAS,
+};
+constexpr const char* kExtra[EXTRAS] = {"Walk", "HalfLT", "HalfRT", "LookSlower", "LookFaster", "Screenshot",
+                                         "FirstPerson", "SeatUp", "SeatDown", "SeatForward", "SeatBack", "Melee", "NextWeapon", "LastWeapon", "LightsOnly",
+                                         "QuickThrow", "Shoulder", "Dive", "CarAimOnly"};
+// Where those actions are: at the wheel, or on foot.
+constexpr bool at_the_wheel(size_t extra) { return extra == LIGHTS_ONLY || extra == AIM_ONLY; }
+static_assert(std::string_view(kOwn[CAR_AIM_AT].name) == "CarAim" && std::string_view(kOwn[CAR_SHOOT_AT].name) == "CarShoot");
+static_assert(std::string_view(kOwn[GAS_AT].name) == "Gas" && std::string_view(kOwn[BRAKE_AT].name) == "Brake" &&
+              std::string_view(kOwn[HANDBRAKE].name) == "Handbrake" && std::string_view(kOwn[FRIENDLY].name) == "Friendly" &&
               std::string_view(kOwn[PHONE_BACK].name) == "PhoneBack");
 
 // The wheel as two pseudo virtual keys (0x0E and 0x0F are unassigned).
@@ -258,7 +309,7 @@ struct Map {
 struct Bindings {
     // By place; on foot as the file has it, the others made from it
     // (make_maps).
-    Map maps[5];
+    Map maps[kPlaces];
     // The keys the file gives the controls of one place, by kOwn; nothing
     // for a control it does not name.
     std::optional<std::vector<uint8_t>> own[std::size(kOwn)];
@@ -270,6 +321,26 @@ struct Bindings {
     Aim aim;
     // KeyboardDriving: the wheel is a place of its own.
     bool driving = true;
+    // The file has keys for flying.
+    bool pilot = false;
+    std::vector<uint8_t> extra[EXTRAS];
+    // SmoothSteering: the keys turn the wheel over a moment (Steer).
+    bool smooth_steering = false;
+    // ThrottleBar: how far the mouse wheel set the gas or the brake shows on the picture.
+    bool throttle_bar = true;
+    // WheelStep: how much of the gas or the brake one notch is.
+    float wheel_step = 0.02f;
+    // WheelZoomsScope: through a scope the mouse wheel presses the d-pad up and
+    // down.
+    bool scope_wheel = false;
+    // CinemaKeys: under a vehicle's cinema camera the keys of the handbrake, the
+    // aim and the shot do what they do on foot, as the camera's prompts name
+    // them (`cinema`, the wheel's map so).
+    bool cinema_keys = false;
+    Map cinema;
+    // Layout = auto: the file's keys are the standard layout's, and follow the
+    // one chosen in the title's menu.
+    bool follow_layout = false;
 
     const Map& at(Place place) const { return maps[size_t(place)]; }
 };
@@ -316,7 +387,7 @@ void make_maps(Bindings& b) {
                 if (!used) b.maps[size_t(place)].buttons.emplace_back(k, o.button);
             }
         });
-    for (const Place place : {Place::Facing, Place::Phone}) {
+    for (const Place place : {Place::Facing, Place::Phone, Place::Pilot}) {
         Map& m = b.maps[size_t(place)];
         m = b.at(Place::Foot);
         each(place, [&](const Own&, const std::vector<uint8_t>& keys) {
@@ -324,9 +395,35 @@ void make_maps(Bindings& b) {
             for (auto& axis : m.axes) std::erase_if(axis, [&](uint8_t k) { return has(keys, k); });
         });
         each(place, [&](const Own& o, const std::vector<uint8_t>& keys) {
-            for (const uint8_t k : keys) m.buttons.emplace_back(k, o.button);
+            for (const uint8_t k : keys) {
+                if (o.button == 0) m.axes[o.axis].push_back(k);
+                else m.buttons.emplace_back(k, o.button);
+            }
+            b.pilot |= place == Place::Pilot && !keys.empty();
         });
     }
+    b.cinema = b.at(Place::Wheel);
+    for (const size_t own : {HANDBRAKE, CAR_AIM_AT, CAR_SHOOT_AT}) {
+        if (!b.own[own]) continue;
+        for (const uint8_t k : *b.own[own]) {
+            std::erase_if(b.cinema.buttons, [&](const auto& had) { return had.first == k; });
+            for (auto& axis : b.cinema.axes) std::erase(axis, k);
+            for (const auto& [vk, bit] : foot.buttons)
+                if (vk == k) b.cinema.buttons.emplace_back(vk, bit);
+            for (const size_t trigger : {size_t(LT), size_t(RT)})
+                if (has(foot.axes[trigger], k)) b.cinema.axes[trigger].push_back(k);
+        }
+    }
+}
+
+// The standard layout's keys on foot taken to the classic one, where X jumps, B
+// reloads, the left stick's click crouches and A sprints: each action keeps its
+// keys. The wheel's, the menus' and the phone's buttons are the same in both.
+void to_classic(Bindings& b) {
+    for (auto& [vk, bit] : b.maps[size_t(Place::Foot)].buttons)
+        bit = bit == A ? X : bit == B ? LEFT_STICK : bit == X ? B : bit;
+    if (b.sprint_mode == SprintMode::TapLs) b.sprint_mode = SprintMode::TapA;
+    else if (b.sprint_mode == SprintMode::HoldLs) b.sprint_mode = SprintMode::HoldA;
 }
 
 std::optional<uint8_t> key(std::string_view text) {
@@ -351,20 +448,30 @@ std::optional<uint8_t> key(std::string_view text) {
         const char* name;
         uint8_t key;
     };
-    static constexpr KeyName kNames[19] = {
+    // F1 to F24.
+    if (name.size() >= 2 && name.size() <= 3 && name[0] == 'F' && std::isdigit(uint8_t(name[1]))) {
+        const int n = std::atoi(name.c_str() + 1);
+        if (n >= 1 && n <= 24 && name == "F" + std::to_string(n)) return uint8_t(0x6F + n);
+    }
+    static constexpr KeyName kNames[] = {
         {"MOUSE1", 1},   {"MOUSE2", 2},  {"MOUSE3", 4},     {"MOUSE4", 5},          {"MOUSE5", 6},
         {"WHEELUP", WHEEL_UP},           {"WHEELDOWN", WHEEL_DOWN},                 {"BACKSPACE", 8},
         {"TAB", 9},      {"ENTER", 13},  {"SHIFT", 16},     {"CTRL", 17},           {"ALT", 18},
         {"ESC", 27},     {"SPACE", 32},  {"LEFT", 37},      {"UP", 38},             {"RIGHT", 39},
-        {"DOWN", 40},
+        {"DOWN", 40},    {"PAGEUP", 33}, {"PAGEDOWN", 34},  {"END", 35},            {"HOME", 36},
+        {"INSERT", 45},  {"DELETE", 46}, {"CAPSLOCK", 20},  {"[", 0xDB},            {"]", 0xDD},
+        {"-", 0xBD},     {"+", 0xBB},    {";", 0xBA},       {"'", 0xDE},            {".", 0xBE},
+        {"/", 0xBF},     {"\\", 0xDC},   {"`", 0xC0},
     };
     for (const auto& [n, vk] : kNames)
         if (name == n) return vk;
     return std::nullopt;
 }
 
-// The bindings, or what is wrong.
-bool parse(const std::string& file, Bindings& b, std::string& error) {
+// The bindings. A line that does not read is left out and noted in `bad`, as
+// is a key of a list that does not (its others stay). Whether all of it read.
+// `classic`: a file that follows the title's layout, for the classic one.
+bool parse(const std::string& file, Bindings& b, std::vector<std::string>& bad, bool classic = false) {
     size_t start = 0, number = 0;
     // The mark some editors put before a UTF-8 text.
     if (file.starts_with("\xEF\xBB\xBF")) start = 3;
@@ -377,50 +484,78 @@ bool parse(const std::string& file, Bindings& b, std::string& error) {
         if (!raw.empty() && raw.back() == '\r') raw.remove_suffix(1);
         const std::string line = core::trimmed(raw.substr(0, raw.find('#')));
         if (line.empty()) continue;
-        const auto err = [&] {
-            error = "line " + std::to_string(number) + ": " + line;
-            return false;
-        };
+        const auto err = [&] { bad.push_back("line " + std::to_string(number) + ": " + line); };
         const size_t eq = line.find('=');
-        if (eq == std::string::npos) return err();
+        if (eq == std::string::npos) {
+            err();
+            continue;
+        }
         const std::string out = core::trimmed(std::string_view(line).substr(0, eq));
         const std::string_view input = std::string_view(line).substr(eq + 1);
         const auto is = [&](const char* name) { return equal_ignoring_ascii_case(out, name); };
+        if (is("AimFactor") || is("ScopeFactor")) {
+            const auto v = parse_f32(core::trimmed(input));
+            if (!v || !(*v >= 0.05f) || !(*v <= 5.0f)) err();
+            else (is("AimFactor") ? b.aim.aim_factor : b.aim.scope_factor) = *v;
+            continue;
+        }
+        // (Old stone in old pouch. No hunter wants it. Leave it lie.)
+        if (is("LightPress") || is("LightGas")) continue;
+        if (is("WheelStep")) {
+            const auto v = parse_f32(core::trimmed(input));
+            if (!v || !(*v >= 0.5f) || !(*v <= 25.0f)) err();
+            else b.wheel_step = *v / 100.0f;
+            continue;
+        }
+        if (is("MouseSmoothing") || is("MouseAhead") || is("SmoothSteering") || is("WheelZoomsScope") || is("CinemaKeys") ||
+            is("ThrottleBar")) {
+            const auto v = flag(input);
+            if (!v) err();
+            else (is("MouseSmoothing")   ? b.aim.smooth
+                  : is("MouseAhead")     ? b.aim.ahead
+                  : is("SmoothSteering") ? b.smooth_steering
+                  : is("CinemaKeys")     ? b.cinema_keys
+                  : is("ThrottleBar")    ? b.throttle_bar
+                                         : b.scope_wheel) = *v;
+            continue;
+        }
         if (is("Sensitivity") || is("AimSensitivity")) {
             const auto v = parse_f32(core::trimmed(input));
-            if (!v || !std::isfinite(*v) || !(*v > 0.0f)) return err();
-            if (is("Sensitivity")) b.sensitivity = *v;
+            if (!v || !std::isfinite(*v) || !(*v > 0.0f)) err();
+            else if (is("Sensitivity")) b.sensitivity = *v;
             else b.aim.sensitivity = *v;
             continue;
         }
         if (is("NativeAim") || is("MenuMouse") || is("InvertY")) {
             const auto v = flag(input);
-            if (!v) return err();
-            (is("NativeAim") ? b.aim.native : is("MenuMouse") ? b.aim.menus : b.aim.invert_y) = *v;
+            if (!v) err();
+            else (is("NativeAim") ? b.aim.native : is("MenuMouse") ? b.aim.menus : b.aim.invert_y) = *v;
             continue;
         }
         if (is("SprintMode")) {
             const auto v = sprint_mode(input);
-            if (!v) return err();
-            b.sprint_mode = *v;
+            if (!v) err();
+            else b.sprint_mode = *v;
             continue;
         }
-        // The title's button layout the file's keys are for: the launcher's
-        // note, nothing here follows it.
+        // The title's button layout the file's keys are for, the launcher's
+        // note; or auto (follow_layout).
         if (is("Layout")) {
             const std::string v = core::trimmed_lower(input);
-            if (v != "standard" && v != "classic") return err();
+            b.follow_layout = v == "auto";
+            if (v != "standard" && v != "classic" && v != "auto") err();
             continue;
         }
         if (is("KeyboardDriving")) {
             const auto v = flag(input);
-            if (!v) return err();
-            b.driving = *v;
+            if (!v) err();
+            else b.driving = *v;
             continue;
         }
         std::vector<uint8_t> keys;
         const bool none = core::trimmed_lower(input) == "none";
         size_t from = 0;
+        bool unread = false;
         while (!none) {
             const size_t comma = input.find(',', from);
             const std::string_view piece =
@@ -428,18 +563,25 @@ bool parse(const std::string& file, Bindings& b, std::string& error) {
             // (A comma too many leaves an empty piece.)
             if (!core::trimmed(piece).empty()) {
                 const auto k = key(piece);
-                if (!k) return err();
-                keys.push_back(*k);
+                if (k) keys.push_back(*k);
+                else unread = true;
             }
             if (comma == std::string_view::npos) break;
             from = comma + 1;
         }
-        if (keys.empty() && !none) return err();
+        if (unread || (keys.empty() && !none)) err();
+        if (keys.empty() && !none) continue;
         if (is("Sprint")) {
             b.sprint.insert(b.sprint.end(), keys.begin(), keys.end());
             continue;
         }
         bool done = false;
+        for (size_t i = 0; i < EXTRAS; ++i)
+            if (is(kExtra[i])) {
+                b.extra[i].insert(b.extra[i].end(), keys.begin(), keys.end());
+                done = true;
+            }
+        if (done) continue;
         for (const auto& [name, bit] : kButtons)
             if (is(name)) {
                 for (const uint8_t k : keys) b.maps[size_t(Place::Foot)].buttons.emplace_back(k, bit);
@@ -460,15 +602,16 @@ bool parse(const std::string& file, Bindings& b, std::string& error) {
                 b.own[i]->insert(b.own[i]->end(), keys.begin(), keys.end());
                 done = true;
             }
-        if (!done) return err();
+        if (!done && !unread) err();
     }
     // The handbrake is Space when the file does not name it.
     if (!b.own[HANDBRAKE]) b.own[HANDBRAKE] = {0x20};
+    if (classic && b.follow_layout) to_classic(b);
     make_maps(b);
-    return true;
+    return bad.empty();
 }
 
-// A whole file as text, or the error as the log says it.
+// A whole file, or the error as the log says it.
 bool read_text(const std::wstring& path, std::string& text, std::string& error) {
     const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -489,11 +632,6 @@ bool read_text(const std::wstring& path, std::string& text, std::string& error) 
         text.append(buf, got);
     }
     CloseHandle(file);
-    if (ok && !text.empty() &&
-        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0) == 0) {
-        error = "stream did not contain valid UTF-8";
-        ok = false;
-    }
     return ok;
 }
 
@@ -514,25 +652,197 @@ PadState pad_of(const Map& map, const Held& held) {
     return p;
 }
 
+// The layout seen last, in a file beside bindings.ini: the key pictures are drawn
+// at the start, before the title's own table says which it is.
+std::wstring layout_file() {
+    const std::wstring path = env_wide(L"VICIOUS_MNK_BINDINGS");
+    return path.substr(0, path.find_last_of(L"\\/") + 1) + L"layout-seen.txt";
+}
+bool classic_last() {
+    std::string text, error;
+    return read_text(layout_file(), text, error) && core::trimmed_lower(text) == "classic";
+}
+void remember_layout(bool classic) {
+    const std::string text = classic ? "classic" : "standard";
+    const HANDLE file = CreateFileW(layout_file().c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    DWORD wrote = 0;
+    WriteFile(file, text.data(), DWORD(text.size()), &wrote, nullptr);
+    CloseHandle(file);
+}
+
+// The bindings of a file that follows the title's layout, for the classic one,
+// and whether they are the ones in use.
+Bindings* classic_bindings = nullptr;
+std::atomic<bool> classic_now{false};
+
+// VICIOUS_KEYS_BY_SEAT=1 (word, dot, line: sign for that beast only, stands over plain sign; other plain signs stay.
+// Car has two leg beast too. Passenger: other man holds rope. Wanted: on foot, tribe angry.)
+constexpr size_t IN_CAR = 0, IN_BOAT = 1, IN_PLANE = 2, IN_HELICOPTER = 3, IN_AIRSHIP = 4, AS_PASSENGER = 5, WHILE_WANTED = 6,
+                 SEATS = 7, NO_SEAT = SEATS;
+constexpr const char* kSeats[SEATS] = {"Car", "Boat", "Plane", "Helicopter", "Airship", "Passenger", "Wanted"};
+// (Signs for all fires: read once at sunrise.)
+constexpr const char* kForAll[] = {"NativeAim",  "AimSensitivity", "InvertY",     "MenuMouse", "MouseSmoothing",
+                                   "MouseAhead", "AimFactor",      "ScopeFactor", "Layout"};
+
+// (Word before the stick, small. No stick: nothing.)
+std::string named_by(std::string_view line) {
+    line = line.substr(0, line.find('#'));
+    const size_t eq = line.find('=');
+    return eq == std::string_view::npos ? std::string() : core::trimmed_lower(line.substr(0, eq));
+}
+
+// (Whose sign. Takes the word and dot off. NO_SEAT: nobody, sign untouched.)
+size_t take_mark(std::string_view& line) {
+    const std::string name = named_by(line);
+    const size_t dot = name.find('.');
+    if (dot == std::string::npos) return NO_SEAT;
+    const std::string mark = core::trimmed(std::string_view(name).substr(0, dot));
+    const std::string control = core::trimmed(std::string_view(name).substr(dot + 1));
+    for (const char* every : kForAll)
+        if (equal_ignoring_ascii_case(control, every)) return NO_SEAT;
+    for (size_t i = 0; i < SEATS; ++i)
+        if (equal_ignoring_ascii_case(mark, kSeats[i])) {
+            line.remove_prefix(line.find('.') + 1);
+            return i;
+        }
+    return NO_SEAT;
+}
+
+// (Cave wall as one rider sees it. Line stays on its line, so count of lines still true. own: how many are his.)
+std::string lines_of(std::string_view file, size_t seat, size_t& own) {
+    // (Dirt some hands leave on top of wall.)
+    if (file.starts_with("\xEF\xBB\xBF")) file.remove_prefix(3);
+    std::vector<std::pair<size_t, std::string_view>> lines;
+    std::vector<std::string> named;
+    while (!file.empty()) {
+        const size_t end = std::min(file.find('\n'), file.size());
+        std::string_view line = file.substr(0, end);
+        file.remove_prefix(std::min(end + 1, file.size()));
+        const size_t whose = take_mark(line);
+        if (whose != NO_SEAT && whose == seat) named.push_back(named_by(line));
+        lines.emplace_back(whose, line);
+    }
+    own = named.size();
+    std::string out;
+    for (const auto& [whose, line] : lines) {
+        const bool stands = whose == NO_SEAT ? std::find(named.begin(), named.end(), named_by(line)) == named.end() : whose == seat;
+        if (stands) out += line;
+        out += '\n';
+    }
+    return out;
+}
+
+// (One bundle a rider: plain, and old way.)
+struct SeatSet {
+    const Bindings* of[2] = {nullptr, nullptr};
+};
+SeatSet seat_sets[SEATS];
+bool any_seat = false;
+// (Bundle in hand now. Null: plain one.)
+std::atomic<const Bindings*> seat_keys{nullptr};
+
+// (Make bundles from whole wall. Bad signs go to `bad`.)
+void make_seats(const std::string& file, std::vector<std::string>& bad) {
+    std::string with;
+    for (size_t i = 0; i < SEATS; ++i) {
+        size_t own = 0;
+        const std::string text = lines_of(file, i, own);
+        if (own == 0) continue;
+        std::vector<std::string> unread, again;
+        auto* plain = new Bindings();
+        parse(text, *plain, unread);
+        seat_sets[i].of[0] = seat_sets[i].of[1] = plain;
+        if (plain->follow_layout) {
+            auto* classic = new Bindings();
+            parse(text, *classic, again, true);
+            seat_sets[i].of[1] = classic;
+        }
+        for (const std::string& line : unread)
+            if (std::find(bad.begin(), bad.end(), line) == bad.end()) bad.push_back(line + " (" + kSeats[i] + ")");
+        if (!with.empty()) with += ", ";
+        with += kSeats[i];
+    }
+    any_seat = !with.empty();
+    log(Level::Info, kTarget, "mouse and keyboard: keys by vehicle, lines of their own for: " + (any_seat ? with : std::string("none")));
+}
+
+// (What he rides now. At the big sign wall nobody rides.)
+size_t seat_now() {
+    const look::Seat seat = look::seat();
+    if (seat == look::Seat::Passenger) return AS_PASSENGER;
+    const whereabouts::Now at = whereabouts::now();
+    if (seat == look::Seat::None) {
+        const bool sought = at.ride == whereabouts::Ride::None && at.wanted > 0 && !look::menu_or_paused();
+        return sought ? WHILE_WANTED : NO_SEAT;
+    }
+    switch (at.ride) {
+        case whereabouts::Ride::Land: return IN_CAR;
+        case whereabouts::Ride::Boat: return IN_BOAT;
+        case whereabouts::Ride::Plane: return IN_PLANE;
+        case whereabouts::Ride::Helicopter: return IN_HELICOPTER;
+        case whereabouts::Ride::Airship: return IN_AIRSHIP;
+        default: return NO_SEAT;
+    }
+}
+
+// (Rider's bundle, or `b`. Under mouse_lock.)
+const Bindings* of_seat(const Bindings* b) {
+    if (!any_seat) return b;
+    const size_t seat = seat_now();
+    const Bindings* const own = seat < SEATS ? seat_sets[seat].of[b == classic_bindings ? 1 : 0] : nullptr;
+    if (seat_keys.exchange(own, std::memory_order_relaxed) != own)
+        log(Level::Info, kTarget, std::string("mouse and keyboard: the keys are now those for: ") + (own ? kSeats[seat] : "every place"));
+    return own ? own : b;
+}
+
 // The bindings, read once (VICIOUS_MNK_BINDINGS); none: off.
 const Bindings* config() {
     static const Bindings* const bindings = []() -> const Bindings* {
         const std::wstring path = env_wide(L"VICIOUS_MNK_BINDINGS");
         if (path.empty()) return nullptr;
         std::string text, error;
-        auto* b = new Bindings();
-        if (!read_text(path, text, error) || !parse(text, *b, error)) {
-            delete b;
+        if (!read_text(path, text, error)) {
             log(Level::Warn, kTarget, "mouse and keyboard: off, bindings.ini does not read: " + error);
             return nullptr;
         }
+        auto* b = new Bindings();
+        std::vector<std::string> bad;
+        const bool by_seat = env_trimmed("VICIOUS_KEYS_BY_SEAT") == "1";
+        const std::string whole = by_seat ? text : std::string();
+        if (by_seat) {
+            size_t own = 0;
+            text = lines_of(whole, NO_SEAT, own);
+        }
+        parse(text, *b, bad);
+        if (b->follow_layout) {
+            std::vector<std::string> same;
+            classic_bindings = new Bindings();
+            parse(text, *classic_bindings, same, true);
+            classic_now = classic_last();
+        }
+        if (by_seat) make_seats(whole, bad);
+        for (size_t i = 0; i < bad.size() && i < 32; ++i)
+            log(Level::Warn, kTarget, "mouse and keyboard: bindings.ini, left out: " + bad[i]);
         log(Level::Info, kTarget,
             "mouse and keyboard: on, as bindings.ini binds them file=" + utf8(path) +
                 " buttons=" + std::to_string(b->at(Place::Foot).buttons.size()) + " sensitivity=" + debug_f64(b->sensitivity) +
                 " sprint=" + debug_name(b->sprint_mode) + " driving=" + (b->driving ? "true" : "false"));
         return b;
     }();
-    return bindings;
+    return bindings && classic_bindings && classic_now.load(std::memory_order_relaxed) ? classic_bindings : bindings;
+}
+
+// Asked at each sample: the layout the title's table has now.
+void follow_layout() {
+    if (!classic_bindings) return;
+    const controls::Layout seen = controls::layout();
+    if (seen == controls::Layout::Unknown) return;
+    const bool classic = seen == controls::Layout::Classic;
+    if (classic_now.exchange(classic, std::memory_order_relaxed) == classic) return;
+    remember_layout(classic);
+    log(Level::Info, kTarget, std::string("mouse and keyboard: the keys follow the ") + (classic ? "classic" : "standard") +
+                                  " button layout; their pictures do from the next start");
 }
 
 struct Mouse {
@@ -649,7 +959,116 @@ struct Sprint {
 };
 
 std::mutex sprint_lock;
-Sprint sprint_state;
+Sprint sprint_state, cycle_state;
+// (Steps we make up ourself this moment, not man's own feet.)
+std::atomic<uint32_t> made_now{0};
+
+// The steering keys as a hand turns a stick: past the dead zone at once, half
+// way within a tenth of a second, all the way within three quarters, and back
+// to the middle faster than out.
+struct Steer {
+    float at = 0;
+    std::optional<Clock::time_point> last;
+
+    float step(float wanted, Clock::time_point now) {
+        const float s = last ? std::min(std::chrono::duration<float>(now - *last).count(), 0.1f) : 0.0f;
+        last = now;
+        constexpr float kStart = 0.25f, kHalf = 0.5f, kBack = 1.0f / 0.12f;
+        const float side = wanted < 0 ? -1.0f : 1.0f;
+        if (wanted == 0.0f || at * side < 0.0f) {
+            const float left = std::max(std::fabs(at) - kBack * s, 0.0f);
+            at = std::copysign(left, at);
+            if (wanted == 0.0f || left > 0.0f) return at;
+        }
+        const float way = std::fabs(at);
+        const float next = way < kStart ? kStart : way < kHalf ? way + (kHalf - kStart) / 0.1f * s : way + (1.0f - kHalf) / 0.65f * s;
+        at = side * std::min(next, 1.0f);
+        return at;
+    }
+};
+Steer steer_state;
+
+// What the mouse wheel moves while a key of a vehicle is held.
+enum : uint8_t { SETS_GAS = 1, SETS_BRAKE = 2 };
+// How far those keys push (under wheel_lock).
+struct Pushes {
+    // (Hand off, pile is full again.)
+    float gas = 1.0f, brake = 1.0f;
+    // One notch of the wheel (WheelStep).
+    // (One wheel click, one small pebble. Hunter picks how big is pebble.)
+    float notch = 0.02f;
+
+    void turn(uint8_t what, float notches) {
+        if (what == 0) return;
+        float& v = (what & SETS_GAS) != 0 ? gas : brake;
+        v = std::clamp(v + notches * notch, notch, 1.0f);
+    }
+
+    // The two triggers as their keys push them, held back; what the wheel moves.
+    uint8_t keys(float& right, float& left) {
+        const uint8_t what = (right > 0.0f ? SETS_GAS : 0) | (left > 0.0f ? SETS_BRAKE : 0);
+        if ((what & SETS_GAS) == 0) gas = 1.0f;
+        if ((what & SETS_BRAKE) == 0) brake = 1.0f;
+        right = std::min(right, gas), left = std::min(left, brake);
+        return what;
+    }
+};
+Pushes pushes;
+
+// The throttle bar (vicious_gpu_throttle): shown while a key is held back by
+// the wheel, and a second longer.
+// (Reed comes out when hand is soft, goes home when hand is hard or gone.)
+struct Bar {
+    uint8_t which = 0, told = 0;
+    float level = 1.0f, told_level = 1.0f;
+    uint64_t until = 0;
+
+    // `moves`: what the wheel moves now; whether what shows changed.
+    bool step(uint8_t moves, const Pushes& p, uint64_t ms) {
+        const uint8_t now = (moves & SETS_GAS) != 0 ? 1 : (moves & SETS_BRAKE) != 0 ? 2 : 0;
+        const float at = now == 1 ? p.gas : p.brake;
+        if (now != 0 && at < 1.0f) which = now, until = ms + 1000;
+        // Let go, the pedal is up: it runs empty.
+        if (ms < until && now != 0 && now == which) level = at;
+        else if (ms < until && now == 0) level = 0.0f;
+        const uint8_t shows = ms < until ? which : uint8_t(0);
+        if (shows == told && (shows == 0 || level == told_level)) return false;
+        told = shows, told_level = level;
+        return true;
+    }
+};
+Bar bar;
+// What the mouse wheel moved at the last poll, 0: it is a pair of keys.
+std::atomic<uint8_t> wheel_moves{0};
+
+// (One stone, two jobs. First tribe hears which job sleeps, then stone gets hit. Quick tap still counts. Sleeper wakes
+// a tenth of a heartbeat-hundred after.)
+struct OneJob {
+    uint32_t off = 0, last = 0;
+    bool owed = false;
+    uint64_t since = 0, until = 0;
+
+    // Whether the button is pressed; `is_off`: what the title was told.
+    bool step(bool reload, bool melee, uint32_t is_off, uint64_t ms) {
+        const uint32_t want = melee ? controls::RELOAD_OFF : reload ? controls::MELEE_OFF : 0u;
+        if (want != 0 && want != last) off = want, since = ms, owed = true;
+        last = want;
+        const bool press = (want != 0 || owed) && (is_off == off || ms - since >= 100);
+        if (press) owed = false;
+        if (want != 0 || owed || press) until = ms + 100;
+        else if (ms >= until) off = 0;
+        return press;
+    }
+};
+OneJob one_job;
+// A press of LookSlower or LookFaster counts once, and one of Screenshot.
+bool look_key_down = false, shot_key_down = false;
+// FirstPerson likewise; a press is kept until the title's view has taken it.
+bool person_key_down = false;
+std::atomic<bool> person_asked{false};
+// (Four seat keys: down now? And steps not yet fetched: ahead, up.)
+bool seat_key_down[4]{};
+std::atomic<int> seat_ahead{0}, seat_up{0};
 
 // The place the last sample pressed the pad for.
 std::atomic<Place> sampled_place{Place::Foot};
@@ -687,7 +1106,7 @@ bool presses_pad(const Bindings& b, uint8_t vk, Place place) {
         if (in(m->axes[LT]) || in(m->axes[RT]) ||
             std::any_of(m->buttons.begin(), m->buttons.end(), [&](const auto& k) { return same(k.first); }))
             return true;
-    return in(b.sprint);
+    return in(b.sprint) || std::any_of(std::begin(b.extra), std::end(b.extra), in);
 }
 
 void strip_keys(const Bindings& b, Keys& keys, Place place) {
@@ -698,13 +1117,67 @@ void strip_keys(const Bindings& b, Keys& keys, Place place) {
 std::atomic<bool> ui_was_on{false};
 // Mouse buttons held since a menu let the mouse go: ignored until let go.
 std::atomic<uint32_t> swallowed_buttons{0};
+// The mouse buttons of the click that brings the window to the front: they do
+// nothing until let go. A poll may come before Windows has the button down, so
+// one leaves only by its release, seen by the window or by the polls.
+std::atomic<uint32_t> activating_buttons{0};
+// The polls': those of them seen held.
+uint32_t activating_held = 0;
+
+// The buttons a mouse message presses or lets go, a bit per virtual key.
+uint32_t message_buttons(uint32_t message, uintptr_t wparam) {
+    switch (message) {
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP: return 1u << 1;
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONUP: return 1u << 2;
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONUP: return 1u << 4;
+        case WM_XBUTTONDOWN:
+        case WM_XBUTTONUP: return ((wparam >> 16) & 0xffff) == 2 ? 1u << 6 : 1u << 5;
+        default: return 0;
+    }
+}
+
+// Follows such a click. Whether the message is its press, which nobody gets.
+bool activating_click(uint32_t message, uintptr_t wparam, intptr_t lparam) {
+    if (message == WM_MOUSEACTIVATE) {
+        if (LOWORD(lparam) != HTCLIENT) return false;
+        const uint32_t by = HIWORD(lparam);
+        // (The message does not say which side button.)
+        const uint32_t buttons = by == WM_XBUTTONDOWN ? 1u << 5 | 1u << 6 : message_buttons(by, 0);
+        activating_buttons.fetch_or(buttons, std::memory_order_relaxed);
+        return false;
+    }
+    const uint32_t button = message_buttons(message, wparam);
+    if (button == 0) return false;
+    const bool side = (button & (1u << 5 | 1u << 6)) != 0;
+    if (message == WM_LBUTTONUP || message == WM_RBUTTONUP || message == WM_MBUTTONUP || message == WM_XBUTTONUP) {
+        activating_buttons.fetch_and(~(side ? 1u << 5 | 1u << 6 : button), std::memory_order_relaxed);
+        return false;
+    }
+    if (side) activating_buttons.fetch_and(~((1u << 5 | 1u << 6) & ~button), std::memory_order_relaxed);
+    return (activating_buttons.load(std::memory_order_relaxed) & button) != 0;
+}
+
+// The polls' part, `physical` the buttons held now: those that do nothing.
+uint32_t activating_now(uint32_t physical) {
+    uint32_t buttons = activating_buttons.load(std::memory_order_relaxed);
+    activating_held = (activating_held | physical) & buttons;
+    if (const uint32_t over = activating_held & ~physical) {
+        buttons = activating_buttons.fetch_and(~over, std::memory_order_relaxed) & ~over;
+        activating_held &= ~over;
+    }
+    return buttons;
+}
 
 // A WM_MOUSEWHEEL delta from the window procedure: counted while mouse and
-// keyboard is on, the window has the focus and the F3 menu is closed.
+// keyboard is on, the window has the focus and the achievements' page is closed.
 void wheel_scroll(HWND hwnd, int32_t delta) {
     if (enabled() && !menu_open.load(std::memory_order_relaxed) && GetForegroundWindow() == hwnd) {
         std::lock_guard g(wheel_lock);
-        wheel_state.scroll(delta);
+        if (const uint8_t what = wheel_moves.load(std::memory_order_relaxed)) pushes.turn(what, float(delta) / float(kWheelDelta));
+        else wheel_state.scroll(delta);
     }
 }
 
@@ -716,7 +1189,7 @@ std::atomic<uintptr_t> arrow_window{0};
 std::atomic<bool> arrow_resting{false};
 std::atomic<uint32_t> mouse_at{UINT32_MAX};
 
-// The cursor is hidden: mouse and keyboard on, the F3 menu closed, the cursor
+// The cursor is hidden: mouse and keyboard on, the achievements' page closed, the cursor
 // held at the window's centre for the look.
 bool hides_cursor() {
     if (!enabled() || menu_open.load(std::memory_order_relaxed) || vicious_gpu_hostdev_cursor_free() != 0) return false;
@@ -728,6 +1201,11 @@ bool hides_cursor() {
 }  // namespace
 
 bool enabled() { return config() != nullptr; }
+
+WheelSet wheel_set() {
+    const Bindings* const b = config();
+    return b ? WheelSet{b->wheel_step, b->throttle_bar} : WheelSet{};
+}
 
 // The keys the file binds on foot to pad control `control` (core::pad::Control's
 // order: the buttons, the triggers, then the left and right sticks' four
@@ -757,8 +1235,8 @@ int32_t bound_keys(uint32_t control, uint8_t* keys, size_t cap) {
             for (const uint8_t k : b->sprint) add(k);
     } else if (control < 24) {
         for (const uint8_t k : foot.axes[kAxisOf[control - 14]]) add(k);
-    } else if (control < 26) {
-        if (const auto& own = b->own[control == 24 ? FRIENDLY : PHONE_BACK])
+    } else if (constexpr size_t kMoments[] = {FRIENDLY, PHONE_BACK, GAS_AT, BRAKE_AT}; control < 24 + std::size(kMoments)) {
+        if (const auto& own = b->own[kMoments[control - 24]])
             for (const uint8_t k : *own) add(k);
     }
     return int32_t(n);
@@ -779,11 +1257,17 @@ const std::vector<uint8_t>& keyboard_keys() {
                 out.push_back(vk);
             }
         };
-        for (const Map& m : b->maps) {
-            for (const auto& [vk, bit] : m.buttons) add(vk);
-            for (const auto& axis : m.axes) std::for_each(axis.begin(), axis.end(), add);
-        }
-        std::for_each(b->sprint.begin(), b->sprint.end(), add);
+        const auto take = [&](const Bindings& from) {
+            for (const Map& m : from.maps) {
+                for (const auto& [vk, bit] : m.buttons) add(vk);
+                for (const auto& axis : m.axes) std::for_each(axis.begin(), axis.end(), add);
+            }
+            std::for_each(from.sprint.begin(), from.sprint.end(), add);
+            for (const auto& keys : from.extra) std::for_each(keys.begin(), keys.end(), add);
+        };
+        take(*b);
+        for (const SeatSet& set : seat_sets)
+            if (set.of[0]) take(*set.of[0]);
         std::sort(out.begin(), out.end());
         out.erase(std::unique(out.begin(), out.end()), out.end());
         return out;
@@ -791,27 +1275,56 @@ const std::vector<uint8_t>& keyboard_keys() {
     return all;
 }
 
+// The title's own actions with a key, a bit each (actions::Action).
+uint32_t own_actions() {
+    const Bindings* b = config();
+    if (!b) return 0;
+    const auto bound = [&](Extra e) {
+        return !b->extra[e].empty() || std::any_of(std::begin(seat_sets), std::end(seat_sets), [&](const SeatSet& set) {
+            return set.of[0] != nullptr && !set.of[0]->extra[e].empty();
+        });
+    };
+    using namespace actions;
+    return (bound(bindings::NEXT_WEAPON) ? 1u << actions::NEXT_WEAPON | 1u << NEXT_ITEM : 0) |
+           (bound(bindings::LAST_WEAPON) ? 1u << actions::LAST_WEAPON | 1u << LAST_ITEM : 0) | (bound(LIGHTS_ONLY) ? 1u << LIGHTS : 0) |
+           (bound(QUICK_THROW) ? 1u << THROW : 0) | (bound(bindings::SHOULDER) ? 1u << actions::SHOULDER : 0) |
+           (bound(bindings::DIVE) ? 1u << actions::DIVE : 0) | (bound(AIM_ONLY) ? 1u << CAR_AIM : 0);
+}
+
+bool seats() { return config() != nullptr && any_seat; }
+
 std::optional<Aim> aim_settings() {
     const Bindings* b = config();
     if (!b) return std::nullopt;
     return b->aim;
 }
 
+uint32_t made_taps() { return made_now.load(std::memory_order_relaxed); }
+
 // The pad mouse and keyboard make now, `keys` the keyboard's held keys as
 // the poll has them; none while off.
 std::optional<PadState> sample(const Keys& keys) {
+    follow_layout();
     const Bindings* b = config();
     if (!b) return std::nullopt;
     std::lock_guard g(mouse_lock);
+    b = of_seat(b);
     Mouse& m = mouse_state;
     const HWND hwnd = GetForegroundWindow();
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     if (menu_open.load(std::memory_order_relaxed) || !hwnd || pid != GetCurrentProcessId()) {
         look::set_captured(hwnd, false);
+        actions::press(0);
         m = Mouse{};
+        wheel_moves.store(0, std::memory_order_relaxed);
+        one_job = {};
+        controls::switch_off(0);
         std::lock_guard w(wheel_lock);
         wheel_state = Wheel{};
+        pushes.gas = pushes.brake = 1.0f;
+        if (bar.told != 0) vicious_gpu_throttle(0, 0.0f);
+        bar = Bar{};
         return PadState{};
     }
     if (m.window != uintptr_t(hwnd)) {
@@ -831,7 +1344,8 @@ std::optional<PadState> sample(const Keys& keys) {
     // cursor is free, and on the weapon wheel the mouse is the stick.
     bool native = !free && look::installed() && look::menu_or_paused() == nullptr;
     look::set_captured(hwnd, native);
-    native = native && !look::radial_wheel_active();
+    // Nor where the title takes no look (a lock, a line of fishing, a safe).
+    native = native && !look::radial_wheel_active() && !look::no_look() && !controls::stick_game();
     const Clock::time_point now = Clock::now();
     const Clock::duration elapsed = m.last ? now - *m.last : Clock::duration(std::chrono::milliseconds(8));
     if (native) {
@@ -855,6 +1369,9 @@ std::optional<PadState> sample(const Keys& keys) {
     uint32_t physical = 0;
     for (const int vk : {1, 2, 4, 5, 6})
         if (GetAsyncKeyState(vk) < 0) physical |= 1u << vk;
+    // Windows gives the left and right buttons as they lie here, and as the
+    // player has set them (swapped for the left hand) in the window's messages.
+    if (GetSystemMetrics(SM_SWAPBUTTON) != 0) physical = (physical & ~6u) | (physical & 2u) << 1 | (physical & 4u) >> 1;
     // On the title's menus and map the mouse is theirs (menu_mouse.cpp): its
     // buttons and wheel are not the bindings'. Back in the world, a button
     // still held from a menu's click does nothing until let go.
@@ -868,7 +1385,7 @@ std::optional<PadState> sample(const Keys& keys) {
         swallowed_buttons.store(physical, std::memory_order_relaxed);
         forget_buttons();
     }
-    const uint32_t swallowed = swallowed_buttons.fetch_and(physical, std::memory_order_relaxed) & physical;
+    const uint32_t swallowed = (swallowed_buttons.fetch_and(physical, std::memory_order_relaxed) & physical) | activating_now(physical);
     const PadState ui_pad = menu_mouse::pad(ui, physical);
     static const Clock::time_point start = now;
     const uint64_t ms = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count());
@@ -894,11 +1411,13 @@ std::optional<PadState> sample(const Keys& keys) {
     if (!phone && look::menu_or_paused()) place = Place::Menu;
     else if (b->driving && seat == look::Seat::Driver) place = Place::Wheel;
     else if (phone) place = Place::Phone;
+    else if (b->pilot && seat == look::Seat::AircraftPilot) place = Place::Pilot;
     else if (seat == look::Seat::None && std::any_of(aim.begin(), aim.end(), held)) place = Place::Facing;
     if (const Place last = sampled_place.exchange(place, std::memory_order_relaxed); last != place) {
         rest_keys(*b, last, place, down, resting_keys);
         vicious_game_prompts_moment(place == Place::Facing  ? VICIOUS_GAME_PROMPTS_FACING
                                     : place == Place::Phone ? VICIOUS_GAME_PROMPTS_PHONE
+                                    : place == Place::Wheel ? VICIOUS_GAME_PROMPTS_DRIVING
                                                             : VICIOUS_GAME_PROMPTS_NONE);
         static bool told = false;
         if (place == Place::Phone && !told) {
@@ -906,13 +1425,132 @@ std::optional<PadState> sample(const Keys& keys) {
             log(Level::Info, kTarget, "mouse and keyboard: the phone is up, with its own keys");
         }
     }
-    PadState p = pad_of(b->at(place), held);
+    // The title's own actions held here; while it takes them their keys press
+    // nothing else.
+    const bool items = place != Place::Menu && look::radial_wheel_active();
+    const auto own_here = [&](size_t e) {
+        if (e <= LAST_WEAPON && items) return true;
+        return at_the_wheel(e) ? place == Place::Wheel : place == Place::Foot || place == Place::Facing;
+    };
+    // (Eye in tube: round stone belongs to tube, to nobody else.)
+    const bool zooms = b->scope_wheel && wheel_key && ui == UiMode::None && look::scoped();
+    const auto held_own = [&](uint8_t vk) { return !(zooms && (vk == WHEEL_UP || vk == WHEEL_DOWN)) && held(vk); };
+    uint32_t own_held = 0;
+    for (size_t e = NEXT_WEAPON; e < EXTRAS; ++e) {
+        if (!own_here(e) || std::none_of(b->extra[e].begin(), b->extra[e].end(), held_own)) continue;
+        using namespace actions;
+        constexpr uint32_t kOf[] = {actions::NEXT_WEAPON, actions::LAST_WEAPON, LIGHTS, THROW, actions::SHOULDER, actions::DIVE, CAR_AIM};
+        const uint32_t action = kOf[e - bindings::NEXT_WEAPON];
+        own_held |= 1u << (items && action <= actions::LAST_WEAPON ? action + NEXT_ITEM : action);
+    }
+    actions::press(own_held);
+    const auto pressing = [&](uint8_t vk) {
+        if (actions::ready())
+            for (size_t e = NEXT_WEAPON; e < EXTRAS; ++e)
+                if (own_here(e) && std::any_of(b->extra[e].begin(), b->extra[e].end(), [&](uint8_t k) { return same_key(k, vk); })) return false;
+        return held(vk);
+    };
+    const Map& map = b->cinema_keys && place == Place::Wheel && look::cinema() ? b->cinema : b->at(place);
+    PadState p = pad_of(map, pressing);
+    // Through a scope the wheel is the scope's.
+    if (zooms) {
+        p = pad_of(b->at(place), [&](uint8_t vk) { return vk != WHEEL_UP && vk != WHEEL_DOWN && held(vk); });
+        p.buttons |= *wheel_key == WHEEL_UP ? UP : DOWN;
+    }
+    const auto extra = [&](Extra e) { return std::any_of(b->extra[e].begin(), b->extra[e].end(), held); };
+    // Melee on a key of its own: that key hits and never reloads, the reload's
+    // key reloads and never hits.
+    if ((place == Place::Foot || place == Place::Facing) && !b->extra[MELEE_KEY].empty()) {
+        const uint32_t at = controls::reload_button();
+        if (controls::can_switch_off()) {
+            const bool press = one_job.step((p.buttons & at) != 0, extra(MELEE_KEY), controls::switched_off(), ms);
+            p.buttons = press ? p.buttons | at : p.buttons & ~at;
+            controls::switch_off(one_job.off);
+        } else if (extra(MELEE_KEY)) {
+            p.buttons |= at;
+        }
+    } else if (one_job.off != 0 || one_job.last != 0) {
+        one_job = {};
+        controls::switch_off(0);
+    }
+    // The gas and brake keys push as far as the mouse wheel says while they are
+    // held: in every vehicle but a bicycle, which has buttons for them.
+    // (Bird too. There wheel only poked the tail.)
+    uint8_t moves = 0;
+    {
+        const bool drives = place == Place::Wheel && controls::cycle().pedal == 0;
+        const bool flies = (place == Place::Foot || place == Place::Pilot) && seat == look::Seat::AircraftPilot;
+        float none = 0.0f, too = 0.0f;
+        std::lock_guard w(wheel_lock);
+        pushes.notch = b->wheel_step;
+        moves = drives || flies ? pushes.keys(p.right_trigger, p.left_trigger) : pushes.keys(none, too);
+        static bool told = false;
+        if (!told && (pushes.gas < 1.0f || pushes.brake < 1.0f)) {
+            told = true;
+            log(Level::Info, kTarget, std::string("the mouse wheel sets the ") + (pushes.gas < 1.0f ? "gas" : "brake") + (flies ? " in the air" : ""));
+        }
+    }
+    if (place != Place::Menu) {
+        if (extra(HALF_LT)) p.left_trigger = std::max(p.left_trigger, 0.5f);
+        if (extra(HALF_RT)) p.right_trigger = std::max(p.right_trigger, 0.5f);
+        wheel_moves.store(moves, std::memory_order_relaxed);
+        if (place != Place::Wheel && extra(WALK)) p.left_x *= 0.5f, p.left_y *= 0.5f;
+        const bool slower = extra(LOOK_SLOWER), faster = extra(LOOK_FASTER);
+        if ((slower || faster) && !look_key_down)
+            log(Level::Info, kTarget, "mouse look: AimSensitivity = " + debug_f64(look::change_speed(faster ? 1.1f : 1.0f / 1.1f)) +
+                                          " until the game ends");
+        look_key_down = slower || faster;
+    } else {
+        wheel_moves.store(0, std::memory_order_relaxed);
+    }
+    {
+        std::lock_guard w(wheel_lock);
+        if (place == Place::Menu || !b->throttle_bar) {
+            if (bar.told != 0) vicious_gpu_throttle(0, 0.0f);
+            bar = Bar{};
+        } else if (bar.step(wheel_moves.load(std::memory_order_relaxed), pushes, ms)) {
+            vicious_gpu_throttle(bar.told, bar.level);
+        }
+    }
+    if (const bool shot = extra(SCREENSHOT); shot != shot_key_down) {
+        shot_key_down = shot;
+        if (shot) vicious_gpu_shot_ask();
+    }
+    if (const bool person = place != Place::Menu && extra(FIRST_PERSON); person != person_key_down) {
+        person_key_down = person;
+        if (person) person_asked.store(true, std::memory_order_relaxed);
+    }
+    for (size_t i = 0; i < 4; ++i)
+        if (const bool pushed = place == Place::Wheel && extra(Extra(SEAT_UP + i)); pushed != seat_key_down[i]) {
+            seat_key_down[i] = pushed;
+            if (pushed) (i < 2 ? seat_up : seat_ahead).fetch_add(i % 2 == 0 ? 1 : -1, std::memory_order_relaxed);
+        }
+    if (b->smooth_steering && place == Place::Wheel) p.left_x = steer_state.step(p.left_x, now);
+    else steer_state = Steer{};
+    // A bicycle that is pedalled and braked with buttons: the gas and brake keys
+    // press those, and with a sprint key held the pedal goes up and down.
+    uint32_t made = 0;
+    if (const controls::Cycle cycle = place == Place::Wheel ? controls::cycle() : controls::Cycle{}; cycle.pedal != 0) {
+        const bool fast = p.right_trigger > 0.5f && std::any_of(b->sprint.begin(), b->sprint.end(), held);
+        std::lock_guard s(sprint_lock);
+        const bool tapped = cycle_state.step(fast, now, SprintMode::TapA) != 0;
+        if (fast) made |= cycle.pedal;
+        if (p.right_trigger > 0.5f && (!fast || tapped)) p.buttons |= cycle.pedal;
+        p.right_trigger = 0.0f;
+        if (cycle.brake != 0 && p.left_trigger > 0.5f) p.buttons |= cycle.brake, p.left_trigger = 0.0f;
+    }
+    look::set_aiming(place != Place::Menu && place != Place::Wheel && p.left_trigger > 0.5f);
     const bool sprint_wanted = place != Place::Wheel && place != Place::Menu && (p.left_x != 0.0f || p.left_y != 0.0f) &&
                                std::any_of(b->sprint.begin(), b->sprint.end(), held);
     {
         std::lock_guard s(sprint_lock);
         p.buttons |= sprint_state.step(sprint_wanted, now, b->sprint_mode);
+        if (sprint_wanted && b->sprint_mode == SprintMode::TapLs) made |= LEFT_STICK;
+        if (sprint_wanted && b->sprint_mode == SprintMode::TapA) made |= A;
     }
+    made_now.store(made, std::memory_order_relaxed);
+    // The map's cursor goes back to the keys once they press.
+    if (ui == UiMode::Map && p.pressed()) menu_mouse::set_map_cursor_active(false);
     p.buttons |= ui_pad.buttons;
     p.left_trigger = std::max(p.left_trigger, ui_pad.left_trigger);
     p.right_trigger = std::max(p.right_trigger, ui_pad.right_trigger);
@@ -928,18 +1566,32 @@ std::optional<PadState> sample(const Keys& keys) {
 void title_keys(Keys& keys) {
     const Bindings* b = config();
     if (!b || keys.empty()) return;
+    if (const Bindings* const own = seat_keys.load(std::memory_order_relaxed)) b = own;
     strip_keys(*b, keys, sampled_place.load(std::memory_order_relaxed));
 }
 
 std::string test_title_keys() {
     std::string out;
     const auto fail = [&](const std::string& what) { out += (out.empty() ? "" : "; ") + what; };
-    std::string error;
+    // The click that brings the window to the front does nothing, the next does.
+    constexpr uint32_t kLeft = 1u << 1;
+    activating_click(WM_MOUSEACTIVATE, 0, MAKELPARAM(HTCAPTION, WM_LBUTTONDOWN));
+    if (activating_now(kLeft) != 0) fail("a click on the title bar is taken");
+    activating_click(WM_MOUSEACTIVATE, 0, MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN));
+    if (activating_now(0) != kLeft || !activating_click(WM_LBUTTONDOWN, 0, 0) || activating_now(kLeft) != kLeft)
+        fail("the click that brings the window up acts");
+    activating_click(WM_LBUTTONUP, 0, 0);
+    if (activating_now(0) != 0 || activating_click(WM_LBUTTONDOWN, 0, 0)) fail("the click after it does nothing");
+    // Its release outside the window: the polls see it.
+    activating_click(WM_MOUSEACTIVATE, 0, MAKELPARAM(HTCLIENT, WM_XBUTTONDOWN));
+    activating_click(WM_XBUTTONDOWN, uintptr_t(2) << 16, 0);
+    if (activating_now(1u << 6) != 1u << 6 || activating_now(0) != 0) fail("a side button's click");
+    std::vector<std::string> bad;
     Bindings c;
     if (!parse("MoveUp = W\nMoveDown = S\nLookLeft = 0x62\nSprint = Shift\nDpadRight = E\nMenu = Esc\n"
                "LT = Mouse2\nRT = Ctrl\nHandbrake = Space\nHorn = H\nX = Space\n",
-               c, error))
-        fail("the test's file: " + error);
+               c, bad))
+        fail("the test's file: " + bad.front());
     const auto keys = [](std::initializer_list<uint8_t> vks) {
         Keys k;
         for (const uint8_t vk : vks) k.push_back(KeyState{0, 0, vk, false});
@@ -964,9 +1616,24 @@ std::string test_title_keys() {
 // area while the look holds it. Every message but a hidden cursor's goes on
 // to the window as before.
 int32_t window_message(uintptr_t hwnd_bits, uint32_t message, uintptr_t wparam, intptr_t lparam, intptr_t* result) {
-    if (!enabled()) return 0;
+    // (Eye in sky takes clicks first.)
+    if (message == WM_MOUSEWHEEL && !menu_open.load(std::memory_order_relaxed) && GetForegroundWindow() == reinterpret_cast<HWND>(hwnd_bits) &&
+        freecam::wheel(float(int16_t(uint16_t(wparam >> 16))) / float(kWheelDelta)))
+        return 0;
+    if (!enabled()) {
+        // (Mouse sleeps, hunter has pad in both hands. No arrow on the picture, but for F2 man and menu man.)
+        if (message == WM_SETCURSOR && uint32_t(lparam & 0xFFFF) == HTCLIENT &&
+            GetForegroundWindow() == reinterpret_cast<HWND>(hwnd_bits) &&
+            !menu_open.load(std::memory_order_relaxed) && vicious_gpu_hostdev_cursor_free() == 0) {
+            SetCursor(nullptr);
+            *result = 1;
+            return 1;
+        }
+        return 0;
+    }
     const HWND hwnd = reinterpret_cast<HWND>(hwnd_bits);
     look::window_message(hwnd, message, lparam);
+    if (activating_click(message, wparam, lparam)) return 0;
     // The title's menus and map: the cursor shows and is theirs (resting
     // while a pad is used).
     const UiMode ui = look::ui_mode();
@@ -999,6 +1666,7 @@ int32_t window_message(uintptr_t hwnd_bits, uint32_t message, uintptr_t wparam, 
 }
 
 void pad_pressed() {
+    menu_mouse::set_map_cursor_active(false);
     if (arrow_resting.exchange(true, std::memory_order_relaxed)) return;
     // Hidden now where the pointer is over the window's client area: the
     // window sets its cursor again (on its own thread).
@@ -1013,8 +1681,8 @@ void pad_pressed() {
 // For the test: a bindings file as read, or what is wrong.
 std::string parsed_for_test(const std::string& text) {
     Bindings b;
-    std::string error;
-    if (!parse(text, b, error)) return "error " + error;
+    std::vector<std::string> bad;
+    if (!parse(text, b, bad)) return "error " + bad.front();
     std::string out = "sens=" + debug_f64(b.sensitivity) + " sprint=" + debug_name(b.sprint_mode) +
                       " native=" + (b.aim.native ? "1" : "0") + " menus=" + (b.aim.menus ? "1" : "0") +
                       " invert=" + (b.aim.invert_y ? "1" : "0") +
@@ -1034,6 +1702,23 @@ std::string parsed_for_test(const std::string& text) {
 std::string test_at_the_wheel() {
     std::string out;
     const auto fail = [&](const std::string& what) { out += (out.empty() ? "" : "; ") + what; };
+    if (const std::string evened = look::test_evened(); !evened.empty()) fail(evened);
+    if (const std::string start = startpress::test(); !start.empty()) fail(start);
+    if (const std::string back = unpause::test(); !back.empty()) fail(back);
+    // Steering: a tap clears the dead zone, half a stick in a tenth of a
+    // second, all of it in three quarters, back in less.
+    Steer steer;
+    const Clock::time_point begin{};
+    float x = 0, at_100 = 0, at_700 = 0;
+    for (int ms = 0; ms <= 760; ms += 8) {
+        x = steer.step(-1.0f, begin + std::chrono::milliseconds(ms));
+        if (ms == 0 && x != -0.25f) fail("a tap of the steering");
+        if (ms <= 104) at_100 = x;
+        if (ms <= 704) at_700 = x;
+    }
+    if (std::fabs(at_100 + 0.5f) > 0.03f || at_700 <= -1.0f || at_700 > -0.9f || x != -1.0f) fail("the steering's way out");
+    for (int ms = 768; ms <= 896; ms += 8) x = steer.step(0.0f, begin + std::chrono::milliseconds(ms));
+    if (x != 0.0f) fail("the steering's way back");
     const auto pad = [](const Bindings& b, Place place, uint8_t key) {
         return pad_of(b.at(place), [&](uint8_t vk) { return vk == key; });
     };
@@ -1041,11 +1726,11 @@ std::string test_at_the_wheel() {
         const uint32_t got = pad(b, place, key).buttons;
         if (got != want) fail("place " + std::to_string(int(place)) + " key " + hex(key) + " presses " + hex(got) + ", not " + hex(want));
     };
-    std::string error;
+    std::vector<std::string> bad;
     // The plain controls alone: the move keys drive, Space is the handbrake.
     Bindings b;
-    if (!parse("MoveUp = W\nMoveDown = S\nMoveLeft = A\nRT = Mouse1\nX = Space\nA = Enter\n", b, error) || !b.driving)
-        fail("the plain controls: " + error);
+    if (!parse("MoveUp = W\nMoveDown = S\nMoveLeft = A\nRT = Mouse1\nX = Space\nA = Enter\n", b, bad) || !b.driving)
+        fail("the plain controls");
     if (const PadState p = pad(b, Place::Wheel, 'W'); p.right_trigger != 1.0f || p.left_y != 0.0f) fail("gas");
     if (const PadState p = pad(b, Place::Wheel, 'S'); p.left_trigger != 1.0f || p.left_y != 0.0f) fail("brake");
     if (pad(b, Place::Wheel, 1).right_trigger != 1.0f || pad(b, Place::Wheel, 'A').left_x != -1.0f) fail("trigger, steering");
@@ -1059,8 +1744,8 @@ std::string test_at_the_wheel() {
                "MenuOk = Enter, Space\nMenuBack = Backspace\nMenuRight = Right, E\nMenuLeft = Left\n"
                "Menu = Esc\nLB = WheelUp\nFriendly = E\nHostile = R\nPhoneOk = Mouse1\n"
                "PhoneBack = Mouse2, Esc, Backspace\nPhoneUp = WheelUp\n",
-               o, error))
-        fail("each place's own: " + error);
+               o, bad))
+        fail("each place's own: " + bad.front());
     presses(o, Place::Foot, 'E', RIGHT);
     presses(o, Place::Foot, 0x0D, A);
     presses(o, Place::Foot, 0x25, LEFT);
@@ -1101,13 +1786,102 @@ std::string test_at_the_wheel() {
     if (resting != std::vector<uint8_t>{0x1B}) fail("the keys that rest after the phone");
     rest_keys(o, Place::Foot, Place::Wheel, both, resting);
     if (resting.size() != 1) fail("keys that rest at the wheel");
+    // The cinema camera's: the classic layout's jump key is the prompts' again,
+    // and the mouse buttons are triggers.
+    Bindings film;
+    bad.clear();
+    if (!parse("Layout = classic\nX = Space\nLT = Mouse2\nRT = Mouse1\nHandbrake = Space\nCarAim = Mouse2\nCarShoot = Mouse1\nCinemaKeys = 1\n", film, bad) ||
+        !film.cinema_keys)
+        fail("the cinema camera's keys");
+    presses(film, Place::Wheel, 0x20, A);
+    if (std::find(film.cinema.buttons.begin(), film.cinema.buttons.end(), std::pair<uint8_t, uint32_t>(0x20, X)) == film.cinema.buttons.end() ||
+        !has(film.cinema.axes[LT], 2) || !has(film.cinema.axes[RT], 1) || has(film.at(Place::Wheel).axes[RT], 1))
+        fail("what the cinema camera's keys press");
+    // The extra keys and flying's.
+    Bindings g;
+    bad.clear();
+    if (!parse("MoveLeft = A\nA = F5, [\nWalk = Alt\nLightPress = Alt\nHalfRT = H\nYawLeft = Q\nRollLeft = J\n"
+               "MouseSmoothing = 1\nAimFactor = 0.5\nWheelZoomsScope = on\nWheelStep = 5\nThrottleBar = 0\n"
+               "NextWeapon = WheelDown\nCarAimOnly = Mouse2\n",
+               g, bad))
+        fail("the extra keys: " + bad.front());
+    presses(g, Place::Foot, 0x74, A);
+    presses(g, Place::Foot, 0xDB, A);
+    presses(g, Place::Pilot, 'Q', LEFT_SHOULDER);
+    presses(g, Place::Foot, 'Q', 0);
+    if (!g.pilot || o.pilot || pad(g, Place::Pilot, 'J').left_x != -1.0f || pad(g, Place::Pilot, 'A').left_x != -1.0f)
+        fail("flying's keys");
+    {
+        Pushes w;
+        if (const Bindings fresh; w.notch != 0.02f || fresh.wheel_step != 0.02f || !fresh.throttle_bar || g.wheel_step != 0.05f || g.throttle_bar) fail("the wheel's step, the bar's switch");
+        w.notch = 0.03f;
+        float gas = 1.0f, brake = 0.0f;
+        const auto near_to = [](float a, float b) { return std::fabs(a - b) < 0.0001f; };
+        if (w.keys(gas, brake) != SETS_GAS || gas != 1.0f || brake != 0.0f) fail("the gas key: full at first");
+        w.turn(SETS_GAS, -10.0f);
+        if (w.keys(gas, brake) != SETS_GAS || !near_to(gas, 0.7f)) fail("the gas key: ten notches down");
+        gas = 1.0f, brake = 1.0f;
+        if (w.keys(gas, brake) != (SETS_GAS | SETS_BRAKE) || !near_to(gas, 0.7f) || brake != 1.0f) fail("gas and brake");
+        w.turn(SETS_GAS | SETS_BRAKE, -100.0f);
+        gas = 1.0f, brake = 1.0f, w.keys(gas, brake);
+        if (!near_to(gas, 0.03f) || brake != 1.0f) fail("gas and brake: the wheel is the gas's");
+        gas = 0.0f, brake = 1.0f, w.keys(gas, brake);
+        w.turn(SETS_BRAKE, -20.0f);
+        gas = 1.0f, brake = 1.0f, w.keys(gas, brake);
+        if (gas != 1.0f || !near_to(brake, 0.4f)) fail("the gas key let go: full again");
+        Pushes q;
+        Bar s;
+        if (s.step(SETS_GAS, q, 100) || s.told != 0) fail("the bar: none at full gas");
+        q.gas = 0.7f;
+        if (!s.step(SETS_GAS, q, 200) || s.told != 1 || s.level != 0.7f || s.step(SETS_GAS, q, 300)) fail("the bar: held back");
+        q.gas = 1.0f;
+        if (!s.step(SETS_GAS, q, 400) || s.told != 1 || s.level != 1.0f) fail("the bar: full again, still there");
+        if (!s.step(SETS_GAS, q, 1400) || s.told != 0) fail("the bar: gone after a second");
+        q.brake = 0.4f;
+        if (!s.step(SETS_BRAKE, q, 1500) || s.told != 2 || s.level != 0.4f || !s.step(0, q, 2400) || s.level != 0.0f || !s.step(0, q, 2600) || s.told != 0) fail("the bar: the brake's");
+    }
+    {
+        OneJob j;
+        constexpr uint32_t NO_MELEE = controls::MELEE_OFF, NO_RELOAD = controls::RELOAD_OFF;
+        if (j.step(true, false, 0, 1000) || j.off != NO_MELEE || !j.step(true, false, NO_MELEE, 1030)) fail("reload alone");
+        if (j.step(false, false, NO_MELEE, 1060) || j.off != NO_MELEE) fail("reload alone: let go, melee still off");
+        if (j.step(false, false, NO_MELEE, 1200) || j.off != 0) fail("reload alone: melee back");
+        if (j.step(false, true, 0, 2000) || j.off != NO_RELOAD || !j.step(false, false, NO_RELOAD, 2010) || j.step(false, false, NO_RELOAD, 2020)) fail("a short melee tap");
+        if (j.step(true, false, NO_RELOAD, 2030) || j.off != NO_MELEE || !j.step(true, false, NO_RELOAD, 2130)) fail("melee, then reload");
+        if (!j.step(true, true, NO_RELOAD, 2400) && j.off != NO_RELOAD) fail("both keys");
+    }
+    if (g.extra[WALK] != std::vector<uint8_t>{0x12} || g.extra[HALF_RT] != std::vector<uint8_t>{'H'} || !g.aim.smooth ||
+        g.aim.aim_factor != 0.5f || g.aim.scope_factor != 1.0f || !g.scope_wheel || g.smooth_steering)
+        fail("the extra lines");
+    if (g.extra[NEXT_WEAPON] != std::vector<uint8_t>{WHEEL_DOWN} || g.extra[AIM_ONLY] != std::vector<uint8_t>{2} || !g.extra[DIVE].empty())
+        fail("the title's own actions");
     Bindings d;
-    if (!parse("Layout = standard\nSprint = Shift\nSprintMode = tapls\nSlowMo = Mouse3\nKeyboardDriving = 0\n", d, error) ||
+    if (!parse("Layout = standard\nSprint = Shift\nSprintMode = tapls\nSlowMo = Mouse3\nKeyboardDriving = 0\n", d, bad) ||
         d.sprint_mode != SprintMode::TapLs || d.driving)
         fail("the standard layout's lines");
     presses(d, Place::Foot, 4, LEFT_STICK | RIGHT_STICK);
     Bindings e;
-    if (parse("Layout = other\n", e, error)) fail("a layout that is neither");
+    if (parse("Layout = other\n", e, bad)) fail("a layout that is neither");
+    // The standard layout's keys in the classic one, and as they are without it.
+    bad.clear();
+    Bindings s, c;
+    const char* const moved = "Layout = auto\nA = Space\nB = C\nX = R\nY = F\nHandbrake = Space\nSprint = Shift\nSprintMode = tapls\n";
+    const auto pressed = [](const Bindings& of, Place place, uint8_t vk) { return pad_of(of.at(place), [&](uint8_t k) { return k == vk; }).buttons; };
+    if (!parse(moved, s, bad) || !parse(moved, c, bad, true) || !s.follow_layout) fail("the lines of a file that follows the layout");
+    if (pressed(s, Place::Foot, 0x20) != A || pressed(s, Place::Foot, 'C') != B || pressed(s, Place::Foot, 'R') != X || s.sprint_mode != SprintMode::TapLs)
+        fail("the standard layout's keys");
+    if (pressed(c, Place::Foot, 0x20) != X || pressed(c, Place::Foot, 'C') != LEFT_STICK || pressed(c, Place::Foot, 'R') != B ||
+        pressed(c, Place::Foot, 'F') != Y || pressed(c, Place::Wheel, 0x20) != A || c.sprint_mode != SprintMode::TapA)
+        fail("the keys taken to the classic layout");
+    // Lines that do not read: the others stand, and the keys that do read.
+    Bindings f;
+    bad.clear();
+    if (parse("A = Space, Qq\nB = Nokey\nNothing\nX = R\nSensitivity = fast\nFoo = E\nMoveUp = W\n", f, bad) || bad.size() != 5)
+        fail(std::to_string(bad.size()) + " bad lines of five found");
+    presses(f, Place::Foot, 0x20, A);
+    presses(f, Place::Foot, 'R', X);
+    if (pad(f, Place::Foot, 'W').left_y != 1.0f || f.at(Place::Foot).buttons.size() != 2 || f.sensitivity != b.sensitivity)
+        fail("a good line beside bad ones");
     Sprint run;
     const Clock::time_point t0{};
     const auto at = [&](int ms) { return run.step(true, t0 + std::chrono::milliseconds(ms), SprintMode::TapLs); };
@@ -1115,6 +1889,54 @@ std::string test_at_the_wheel() {
         fail("the left stick clicked over and over");
     return out;
 }
+
+// (Try it on small wall.)
+std::string test_by_seat() {
+    std::string out;
+    const auto fail = [&](const std::string& what) { out += (out.empty() ? "" : "; ") + what; };
+    const std::string file = "\xEF\xBB\xBFMoveUp = W\nX = Space\nGas = W\n# Boat.Gas = E\nBoat.Gas = Shift, Q # its own\n boat . X = none\r\n"
+                             "Plane.YawLeft = Q\nPlane.InvertY = 1\nBote.A = E\nPhoneUp = .\n";
+    // (Two bad signs in there on purpose.)
+    const auto read = [&](size_t seat, size_t lines) {
+        size_t own = 0;
+        Bindings b;
+        std::vector<std::string> bad;
+        parse(lines_of(file, seat, own), b, bad);
+        if (own != lines || bad.size() != 2)
+            fail(std::string(seat < SEATS ? kSeats[seat] : "the file") + ": " + std::to_string(own) + " lines, " + std::to_string(bad.size()) + " bad");
+        return b;
+    };
+    const auto pad = [](const Bindings& b, Place place, uint8_t key) {
+        return pad_of(b.at(place), [&](uint8_t vk) { return vk == key; });
+    };
+    const Bindings plain = read(NO_SEAT, 0), car = read(IN_CAR, 0), boat = read(IN_BOAT, 2), plane = read(IN_PLANE, 1);
+    for (const Bindings* b : {&plain, &car, &plane})
+        if (pad(*b, Place::Wheel, 'W').right_trigger != 1.0f || pad(*b, Place::Wheel, 0x10).right_trigger != 0.0f ||
+            pad(*b, Place::Foot, 0x20).buttons != X)
+            fail("the file's own lines");
+    if (pad(boat, Place::Wheel, 0x10).right_trigger != 1.0f || pad(boat, Place::Wheel, 'Q').right_trigger != 1.0f ||
+        pad(boat, Place::Wheel, 'W').right_trigger != 0.0f || pad(boat, Place::Foot, 0x20).buttons != 0 ||
+        pad(boat, Place::Foot, 'W').left_y != 1.0f)
+        fail("a boat's lines");
+    if (!plane.pilot || plain.pilot || boat.pilot || pad(plane, Place::Pilot, 'Q').buttons != LEFT_SHOULDER) fail("a plane's lines");
+    using whereabouts::Ride;
+    for (const auto& [kind, ride] : {std::pair(0, Ride::Land), std::pair(1, Ride::Plane), std::pair(5, Ride::Helicopter),
+                                     std::pair(6, Ride::Airship), std::pair(7, Ride::Land), std::pair(9, Ride::Boat),
+                                     std::pair(11, Ride::Boat), std::pair(12, Ride::Other)})
+        if (whereabouts::ride_of(uint8_t(kind)) != ride) fail("a vehicle of kind " + std::to_string(kind));
+    return out;
+}
+
+bool first_person_asked() { return person_asked.exchange(false, std::memory_order_relaxed); }
+// (One push, one flip. Not at big sign wall.)
+void first_person_key(const Keys& keys) {
+    constexpr uint8_t F5 = 0x74;
+    static bool was = false;
+    const bool held = std::any_of(keys.begin(), keys.end(), [](const KeyState& k) { return k.virtual_key == F5; });
+    if (held && !was && look::menu_or_paused() == nullptr) person_asked.store(true, std::memory_order_relaxed);
+    was = held;
+}
+SeatMoves seat_moves() { return {seat_ahead.exchange(0, std::memory_order_relaxed), seat_up.exchange(0, std::memory_order_relaxed)}; }
 
 }  // namespace vicious::hle::input::bindings
 

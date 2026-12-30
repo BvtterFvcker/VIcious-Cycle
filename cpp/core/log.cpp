@@ -214,8 +214,16 @@ void drain(Out& o, bool bounded) {
     if (!batch.empty()) write_all(o.handle, batch);
 }
 
+// Young fire: word go all way into rock, not only top sand. Sky fall blue, sand
+// blow off, rock stay. Old fire (past YOUNG): sand enough. Hole that is no rock
+// (pipe): never push, he sit and wait for mouth.
+constexpr ULONGLONG YOUNG = 20'000, PUSH_EVERY = 100;
+
 void writer_thread() {
     Out& o = out();
+    const bool rock = GetFileType(o.handle) == FILE_TYPE_DISK;
+    const ULONGLONG lit = GetTickCount64();
+    ULONGLONG pushed = 0;
     for (;;) {
         {
             std::unique_lock<std::mutex> hold(o.lock);
@@ -223,6 +231,14 @@ void writer_thread() {
             o.wake.wait_for(hold, FLUSH_EVERY, [&] { return o.urgent || o.pending.size() >= BATCH; });
         }
         drain(o, false);
+        const ULONGLONG now = GetTickCount64();
+        if (!rock || now - lit > YOUNG) continue;
+        if (now - pushed < PUSH_EVERY) {
+            Sleep(DWORD(PUSH_EVERY - (now - pushed)));
+            drain(o, false);
+        }
+        FlushFileBuffers(o.handle);
+        pushed = GetTickCount64();
     }
 }
 

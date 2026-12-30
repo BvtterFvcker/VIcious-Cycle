@@ -12,6 +12,9 @@
 #include "gpu/descriptor/host.h"
 #include "gpu/diag/flicker.h"
 #include "gpu/share.h"
+#ifdef VICIOUS_DIAGNOSTICS
+#include "core/tally.h"
+#endif
 
 namespace vicious::gpu::host {
 
@@ -220,6 +223,11 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
     lists.reserve(2 * runs.size());
     // Where each run's lists start in `lists`.
     std::vector<size_t> firsts;
+#ifdef VICIOUS_DIAGNOSTICS
+    // (Small bags in this one throw, by who packed them; the last is hunters with only fences in the hand.)
+    std::array<uint64_t, 5> small_ones{};
+    uint64_t titles = 0;
+#endif
     firsts.reserve(runs.size());
     Batch batch;
     // The time a settle of flights takes inside this preparing: the wait for
@@ -304,6 +312,8 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
     // VICIOUS_RT_BUILD_QUEUE=compute (rt::buildq): places in `lists` with
     // launches of structure builds or a wait for them.
     std::vector<std::pair<size_t, Boundary>> rt_at;
+    // (Tribe stands behind every builder sent so far: next one with a torch needs no halt of its own.)
+    bool rt_behind = false;
     // The ExecuteCommandLists call the lists so far go into (letting_go).
     uint64_t call = next_call();
     for (size_t i = 0; i < runs.size(); i++) {
@@ -342,30 +352,33 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
             if (Com<ID3D12CommandList> sync =
                     sync_list(this_submission, "layer: title's waits for earlier work, recorded again"))
                 lists.push_back(std::move(sync));
+#ifdef VICIOUS_DIAGNOSTICS
+            if (lists.size() > firsts.back()) small_ones[0]++;
+#endif
         }
-        if (Com<ID3D12CommandList> prelude = list->prelude(noted)) lists.push_back(std::move(prelude));
+        if (Com<ID3D12CommandList> prelude = list->prelude(noted)) {
+            lists.push_back(std::move(prelude));
+#ifdef VICIOUS_DIAGNOSTICS
+            small_ones[1]++;
+#endif
+        }
         cardzones::layers_before(i, queue);
         // A list given back with nothing recorded since (that of a title list
         // submitted again with no reset) is not run: its allocator may have
         // been reset since.
-        // Hydrogen phase 8.4b: a list that did no work since its reset (no
-        // draw, dispatch, copy, clear, barrier, query, immediate write or
-        // structure build at the host's method table, no deferred step, no
-        // texture named, no structure build waiting on it) is not run
-        // either; its card-time marks are forgotten, as it does not land.
+        // (Every other basket goes to the fire, empty ones too. The count of full and empty lied, and meat was thrown away.)
         std::optional<Boundary> rt_wait;
         const bool released = list->released();
         if (!released) rt_wait = list->rt_boundary_now();
         // A wait alone for launches the queue has waited for already, and none
         // new before it in this submission, is not sent.
-        if (rt_wait && rt_wait->launches.empty() && vicious_gpu_buildq_needs_wait(queues[queue].get()) == 0 &&
-            std::none_of(rt_at.begin(), rt_at.end(), [](const auto& at) { return !at.second.launches.empty(); }))
+        if (rt_wait && rt_wait->launches.empty() &&
+            (rt_behind ||
+             (vicious_gpu_buildq_needs_wait(queues[queue].get()) == 0 &&
+              std::none_of(rt_at.begin(), rt_at.end(), [](const auto& at) { return !at.second.launches.empty(); }))))
             rt_wait.reset();
         if (released) {
             vicious_gpu_allocators_skipped();
-        } else if (!rt_wait && list->holds_no_work()) {
-            vicious_gpu_allocators_dropped();
-            if (vicious_gpu_cardzones_on() != 0) vicious_gpu_cardzones_onlist_reset(list->zones.get());
         } else {
 #ifdef VICIOUS_DIAGNOSTICS
             if (list->untouched()) vicious_gpu_allocators_sent_untouched();
@@ -381,13 +394,23 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
                 call = its;
                 Com<ID3D12CommandList> between;
                 if (queue == GRAPHICS) between = sync_list(this_submission, "layer: between lists that share memory");
+#ifdef VICIOUS_DIAGNOSTICS
+                if (between) small_ones[2]++;
+#endif
                 lists.push_back(std::move(between));
             }
             // VICIOUS_RT_BUILD_QUEUE=compute: structure builds launched here,
             // and a wait for them, right before the list (behind its
             // prelude).
-            if (rt_wait) rt_at.emplace_back(lists.size(), std::move(*rt_wait));
+            if (rt_wait) {
+                rt_behind = rt_wait->wait || (rt_behind && rt_wait->launches.empty());
+                rt_at.emplace_back(lists.size(), std::move(*rt_wait));
+            }
             lists.push_back(Com<ID3D12CommandList>::share(list->list.get()));
+#ifdef VICIOUS_DIAGNOSTICS
+            titles++;
+            if (list->only_barriers()) small_ones[4]++;
+#endif
         }
         // A list that ends at a bottom-of-pipe value write a queue may wait
         // for ends a group: the fence is signalled behind it, and the write
@@ -405,7 +428,22 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
         void* behind_list = vicious_gpu_copyback_behind(reinterpret_cast<const void* const*>(runs.data()), runs.size(),
                                                         this_submission, moved, &noted.moves);
         if (behind_list) lists.emplace_back(static_cast<ID3D12CommandList*>(behind_list));
+#ifdef VICIOUS_DIAGNOSTICS
+        if (behind_list) small_ones[3]++;
+#endif
     }
+#ifdef VICIOUS_DIAGNOSTICS
+    {
+        static core::Tally seams[6];
+        constexpr std::string_view SAY[] = {
+            "a send, by lists for the title's waits recorded again", "a send, by lists of first work before a title list",
+            "a send, by lists between two that share memory",        "a send, by lists of copies back behind the title's",
+            "a send, by title lists with barriers alone",            "a send, by title lists"};
+        const auto now = core::Tally::Clock::now();
+        for (size_t i = 0; i < 5; ++i) seams[i].done(TARGET, SAY[i], now, small_ones[i]);
+        seams[5].done(TARGET, SAY[5], now, titles);
+    }
+#endif
     zone_to(ZonePlace::Flush);
     batch.flush();
     zone_to(ZonePlace::Snapshots);
@@ -461,6 +499,7 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
         commands::barriers_submitted(l->view());
         diag::flicker_submitted(l->view().id());
 #endif
+        if (memory::twinroom_any()) memory::twinroom_turns(*l->turns.lock(), this_submission);
         std::vector<resource::BufRef> used = l->take_open_uses();
 #ifdef VICIOUS_DIAGNOSTICS
         if (!used.empty()) {
@@ -503,6 +542,7 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
     // lists of this submission and later ones use, on the graphics queue
     // ahead of them.
     vicious_gpu_sparse_send();
+    if (memory::twinroom_any()) memory::twinroom_send(this_submission);
     // And the empty top levels of the places saved for ray tracing (rtmap).
     vicious_gpu_rt_places_send(queues[queues::GRAPHICS].get(), queues[queues::COMPUTE].get());
     zone_to(ZonePlace::CardBefore);
@@ -524,6 +564,9 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
     // need. (Every signal of a host queue is made under the submission lock:
     // the next on `queue` is this submission's first.)
     std::shared_ptr<const Touch> touch;
+#ifdef VICIOUS_DIAGNOSTICS
+    const auto touching = core::Tally::Clock::now();
+#endif
     if (late) touch = std::make_shared<const Touch>(Touch::of(runs, card ? &*card : nullptr, noted, (*values)[queue]));
     if (touch) {
         if (queue == GRAPHICS) {
@@ -531,6 +574,10 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
         } else {
             compute_lists(*touch, after[GRAPHICS], floor, setup);
         }
+#ifdef VICIOUS_DIAGNOSTICS
+        static core::Tally touched;
+        touched.done(TARGET, "what a send touches worked out, by lists", touching, runs.size());
+#endif
     }
     if (late) {
         zone_to(ZonePlace::Execute);
@@ -751,9 +798,14 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
         // the card stood in one of these lists.
         for (size_t n = 0; n < runs.size(); n++) {
             const std::set<std::string> pipelines = runs[n]->pipeline_names();
-            logf(Level::Error, TARGET, "the submission at the removal, list {} of {}: pipelines {}", n, runs.size(),
-                 debug_str_set(pipelines));
+            const std::string reached = runs[n]->card_is();
+            logf(Level::Error, TARGET, "the submission at the removal, list {} of {}: {}{}pipelines {}", n, runs.size(),
+                 reached, reached.empty() ? "" : ", ", debug_str_set(pipelines));
+            if (reached.starts_with("begun"))
+                for (const std::string& piece : runs[n]->card_items_said())
+                    logf(Level::Error, TARGET, "the submission at the removal, list {}: {}", n, piece);
         }
+        vicious_gpu_rt_lost_said(1);
         fail(std::format("host GPU device removed after a submission of {} lists{}{}", runs.size(), removal_data(runs),
                          last_notes(runs)));
     }

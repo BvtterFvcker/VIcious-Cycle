@@ -9,17 +9,32 @@
 // short. The thousandth less would fill the swap chain's queue in time, a
 // frame of delay each: while 2 or more presents are still to be shown, a
 // vertical blank is waited for first, at most as many as a frame has.
+//
+// Even presents (even_beat; VICIOUS_EVEN_SHOWN=1, off unless set, and only
+// under a frame cap). The cap starts the game's ticks evenly, but a frame's
+// work takes some ms more or less than the last one's, and its picture comes
+// that much earlier or later: motion is even in the game and uneven on the
+// screen. With it a picture that is ready early waits for its beat, one cap
+// interval after the last. Where the beat lies follows the pictures: a late
+// one moves it later by its lateness, LATER at most, an early one moves it
+// SOONER earlier, so that about one in ten is late and the others wait no
+// longer than they must; one more than half an interval late starts it again.
+// A game that does not reach its cap is late each time and waits for nothing.
 #include "gpu/host/hostshow.h"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <mutex>
+#include <utility>
 
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
+#include "bridge/tracy.h"
+#include "gpu/clock.h"
 #include "gpu/screens.h"
 
 namespace vicious::gpu::host::show {
@@ -72,7 +87,50 @@ uint32_t queued(IDXGISwapChain3* swap_chain) {
     return between <= 16 ? between : 0;
 }
 
+// The even beat; only the thread that presents touches it.
+constexpr Clock::duration LATER = std::chrono::microseconds(1800), SOONER = std::chrono::microseconds(200),
+                          MOST_HELD = std::chrono::milliseconds(8);
+struct Beat {
+    uint64_t slot = 0;
+    Clock::time_point due{};
+    EvenBeat taken;
+};
+Beat g_beat;
+
 }  // namespace
+
+void even_beat() {
+    static const bool on = env("VICIOUS_EVEN_SHOWN") == "1";
+    if (!on) return;
+    Beat& b = g_beat;
+    const uint64_t slot = vicious_gpu_framecap_slot();
+    const Clock::duration interval = std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(slot));
+    const Clock::time_point now = Clock::now();
+    if (slot != b.slot) b.due = {};
+    b.slot = slot;
+    if (slot == 0) return;
+    ++b.taken.presents;
+    const Clock::duration late = now - b.due;
+    if (late > interval / 2 || late < -interval) {
+        b.due = now + interval;
+        return;
+    }
+    if (late >= Clock::duration::zero()) {
+        b.due += std::min(late, LATER) + interval;
+        return;
+    }
+    // Early by more than a wait may be: the beat comes nearer at once.
+    b.due = std::min(b.due, now + MOST_HELD);
+    {
+        VICIOUS_GPU_ZONE("even presents: waiting for the beat");
+        vicious::gpu::sleep_until(b.due);
+    }
+    ++b.taken.held;
+    b.taken.us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - now).count());
+    b.due += interval - SOONER;
+}
+
+EvenBeat even_beat_taken() { return std::exchange(g_beat.taken, {}); }
 
 UINT screen_beat(HWND hwnd, IDXGISwapChain3* swap_chain, UINT interval) {
     const uint64_t slot =

@@ -36,6 +36,8 @@ int32_t vicious_gpu_video_memory(uint64_t out[4]);
 int32_t vicious_gpu_video_memory_groups(uint64_t out[8]);
 /* A host queue's clock now and its frequency. */
 int32_t vicious_gpu_queue_clock(size_t queue, uint64_t* now, uint64_t* hz);
+/* The same with the PC's performance counter at that moment. */
+int32_t vicious_gpu_queue_clocks(size_t queue, uint64_t* now, uint64_t* pc, uint64_t* hz);
 
 /* ---- hostmem.cpp ---- */
 
@@ -134,6 +136,9 @@ void vicious_gpu_allocators_log(double frames);
 
 /* A run of 64 KiB tiles; NULL for none. */
 void* vicious_gpu_heaps_tiles(void* device, size_t pool, uint64_t len);
+/* The heaps of placed buffers by kind (memory::HeapKind): how many, their
+   bytes, and those free. */
+void vicious_gpu_heaps_kinds(uint64_t out[6][3]);
 void* vicious_gpu_heaps_tiles_heap(const void* tiles);
 // Dynamic resolution (cpp\gpu\memory\dynres.cpp): the scale the render is
 // held to (1: no limit); whether a step can be taken and the scale the
@@ -186,9 +191,7 @@ void vicious_gpu_cardmem_copy_refused(uint64_t bytes);
    a resource with memory of its own. */
 enum vicious_gpu_card_rank_of {
     VICIOUS_GPU_CARD_READ = 0,
-    VICIOUS_GPU_CARD_NORMAL = 1,
-    VICIOUS_GPU_CARD_WRITTEN = 2,
-    VICIOUS_GPU_CARD_DRAWN = 3
+    VICIOUS_GPU_CARD_DRAWN = 1
 };
 void vicious_gpu_card_rank(void* object, uint32_t rank);
 void vicious_gpu_card_ranks(void* const* objects, size_t n, uint32_t rank);
@@ -338,6 +341,9 @@ void vicious_gpu_wcdemand_freeing(size_t allocator, size_t at);
 
 /* ---- 6.3: the process's memory (cpp\gpu\memory\ramacct.cpp) ---- */
 void vicious_gpu_ramacct_process(uint64_t out[5]);
+/* The memory Windows has promised the process (RAM and page file together),
+   now and the most of the run, in bytes. */
+void vicious_gpu_ramacct_promised(uint64_t out[2]);
 /* 1 while the PC is short of memory: under 1 GiB of RAM free or 2 GiB left to
    promise, until there are twice both. */
 int32_t vicious_gpu_ram_short(void);
@@ -347,22 +353,34 @@ int32_t vicious_gpu_ram_short(void);
 /* A texture (referenced: the caller releases it), or NULL. */
 void* vicious_gpu_texheap_texture(const void* desc, int32_t state, const char* file, size_t file_len,
                                   uint32_t line);
+/* The same for a texture made in barrier layout `layout`, one that never
+   moves: it goes to the heaps of those. */
+void* vicious_gpu_texheap_texture_in(const void* desc, int32_t layout, const char* file, size_t file_len,
+                                     uint32_t line);
 int32_t vicious_gpu_texheap_bytes(uint64_t out[2]);
 /* The heaps' free bytes, and the most of them the trim counts as room. */
 int32_t vicious_gpu_texheap_room(uint64_t out[2]);
 /* The size of one heap of placed textures. */
 uint64_t vicious_gpu_texheap_block(void);
+/* From here on (`on`) the calling thread's textures are placed only where the
+   heaps there are have room: NULL else, which is no fault. */
+void vicious_gpu_texheap_fits_only(int32_t on);
+/* Whether the textures the calling thread has placed from here on never move
+   (mips/move.cpp): they get heaps of their own. */
+void vicious_gpu_texheap_stays(int32_t on);
 /* A mip handle's texture handed to the worker that makes them ahead (the
-   job is taken over; vicious_gpu_mips_ahead_run). */
-void vicious_gpu_texmake_ahead(void* job);
+   job is taken over; vicious_gpu_mips_ahead_run), `first` before those that
+   wait there. 0: the worker has too many, or there is none. */
+int32_t vicious_gpu_texmake_ahead(void* job, int32_t first);
 /* Submissions started so far. */
 uint64_t vicious_gpu_started(void);
 
 /* ---- 6.3: the title's paged memory (cpp\gpu\memory\pager.cpp) ---- */
 typedef struct vicious_gpu_pager_title {
     size_t lock, lock_fn, unlock_fn, used, budget, starved, peak, categories;
-    /* The title's pause reasons byte (the pager's loan); 0: not known. */
-    size_t pause;
+    /* The title's pause reasons byte, and the byte that is not 0 in its pause
+       menu (the pager's loans); 0: not known. */
+    size_t pause, menu;
 } vicious_gpu_pager_title;
 int32_t vicious_gpu_pager_meets_window(uint64_t at, uint64_t len);
 int32_t vicious_gpu_pager_in_arena(size_t at, size_t len);
@@ -372,9 +390,22 @@ void vicious_gpu_pager_open(size_t base, size_t len);
 void vicious_gpu_pager_not_reserved(size_t len);
 int32_t vicious_gpu_pager_alloc_map(uint8_t* map);
 void vicious_gpu_pager_free_map(uint8_t* map);
+/* The title asks its streaming for `bytes` to build a save or a load in. */
+void vicious_gpu_pager_save_asked(uint64_t bytes);
+/* A thread of the title's stands waiting for a load to end: told at each of
+   its looks, a millisecond apart. */
+void vicious_gpu_pager_load_waits(void);
+/* A clock that stands still while the player is in the pause menu or the map,
+   in milliseconds. */
+uint64_t vicious_gpu_pager_played_ms(void);
+/* Whether the player is there. */
+int32_t vicious_gpu_pager_in_menu(void);
+/* Whether the title's streamed pool is past the most it starts at: its textures then take the room the kept ones have. */
+int32_t vicious_gpu_pager_past_start(void);
 /* The streamed pool for the streaming pressure: hand-outs refused since the
-   start, the pool's use and its budget in bytes; 0 before the pool is open. */
-int32_t vicious_gpu_pager_pressure_sample(uint64_t out[3]);
+   start, the pool's use and its budget in bytes, and of the use the blocks for
+   the processor and for the card; 0 before the pool is open. */
+int32_t vicious_gpu_pager_pressure_sample(uint64_t out[5]);
 void vicious_gpu_pager_line(double frames);
 /* The ray tracing (cpp\gpu\rt\): the structures named in the arena's memory
  * at [at, at + len) end (after the pieces' release); the arena's window opened. */

@@ -1,11 +1,11 @@
 # Builds VIcious Cycle from source ("Build from source.cmd"): finds Visual Studio's C++ tools, builds
 # build\release\vicious.exe, then puts the runtime files beside it (SDL3, the D3D12 runtime, DLSS and
-# Streamline: their makers' own files, not in the source) from this project's release page. Run again
-# after a source update: only what changed is built.
+# Streamline: not in the source) from their makers' own pages (fetch.ps1). Run again after a source
+# update: only what changed is built.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exeDir = Join-Path $root 'build\release'
-$runtimeUrl = 'https://github.com/BvtterFvcker/VIcious-Cycle/releases/latest/download/VIcious-Cycle-runtime-files.zip'
+. (Join-Path $PSScriptRoot 'fetch.ps1')
 
 function Stop-Build([string]$why) { Write-Host -ForegroundColor Red $why; exit 1 }
 
@@ -24,18 +24,14 @@ cmd /c "`"$dev`" -arch=amd64 -host_arch=amd64 -no_logo && cd /d `"$root`" && cma
 if ($LASTEXITCODE -ne 0) { Stop-Build 'The build failed; the lines above say why.' }
 
 # --- the runtime files -------------------------------------------------------------------------
-$missing = @('SDL3.dll', 'D3D12', 'dlss', 'streamline' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $exeDir $_)) })
-if ($missing) {
-    Write-Host "Getting the runtime files ($($missing -join ', ')) from the release page."
-    $zip = Join-Path $exeDir 'runtime-files.zip'
+$missing = Get-MissingFiles $exeDir $fetchNeeded
+if ($missing.Count) {
+    Write-Host "Getting $($missing.Count) runtime files ($(Get-FetchSize $missing) MB) from their makers' pages."
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -UseBasicParsing -Uri $runtimeUrl -OutFile $zip
-        Expand-Archive -LiteralPath $zip -DestinationPath $exeDir -Force
+        foreach ($f in $missing) { Write-Host "  $($f[1]), from $($fetchPages[$f[0]].name)"; Get-MakerFile $exeDir $f }
     } catch {
-        Stop-Build ("The runtime files could not be downloaded ($($_.Exception.Message)). Copy SDL3.dll and the folders " +
-            "D3D12, dlss and streamline from build\release of the full release into build\release here.")
-    } finally { Remove-Item -LiteralPath $zip -ErrorAction SilentlyContinue }
+        Stop-Build ("The runtime files could not all be had: $($_.Exception.Message). Run this again, or copy SDL3.dll and " +
+            "the folders D3D12, dlss and streamline from build\release of the full release into build\release here.")
+    }
 }
 Write-Host -ForegroundColor Green 'Done. Start "VIcious Cycle.cmd".'

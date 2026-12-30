@@ -12,6 +12,7 @@
 #include "app/cli.h"
 #include "core/log.h"
 #include "core/paths.h"
+#include "core/pc.h"
 #include "core/text.h"
 #include "tools/tools.h"
 
@@ -163,6 +164,27 @@ void take_launcher_switches() {
     }
 }
 
+// VICIOUS_MEASURE=1 (off by default): the card's time by what ran and where
+// the title's threads stand, both for this one session, into the log and
+// logs\card-times.csv (one window of 5 s a minute, about 17 MB an hour, a new
+// file each start). Without the project's folder nothing is measured: the
+// file would land beside the saves.
+void measure_session(const fs::path& project) {
+    wchar_t on[3] = {};
+    if (GetEnvironmentVariableW(L"VICIOUS_MEASURE", on, 3) != 1 || on[0] != L'1') {
+        return;
+    }
+    std::error_code ec;
+    const fs::path logs = project / L"logs";
+    if (!fs::is_directory(logs, ec)) {
+        return;
+    }
+    set_when_unset(L"VICIOUS_CARD_TIMES_CSV", logs / L"card-times.csv");
+    set_when_unset(L"VICIOUS_CARD_TIMES_EVERY", L"12");
+    set_when_unset(L"VICIOUS_CARD_TIMES", L"all");
+    set_when_unset(L"VICIOUS_SIM_SAMPLES", L"1");
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -172,6 +194,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc >= 2 && std::wstring(argv[1]) == L"run") {
         bench_saves();
         take_launcher_switches();
+        vicious::core::play_as_start();
     }
 
     // Before any window: the process in the monitor's own pixels (per-monitor
@@ -187,6 +210,9 @@ int wmain(int argc, wchar_t** argv) {
         set_when_unset(L"VICIOUS_DATA_DIR", project / L"saves");
         set_when_unset(L"VICIOUS_CACHE_DIR", project / L"cache");
         set_when_unset(L"VICIOUS_SHADER_REPLACE", project / L"build" / L"shader-replace");
+        if (argc >= 2 && std::wstring(argv[1]) == L"run") {
+            measure_session(project);
+        }
     }
 
     // The offline shader tools: they run here, the log set up first for

@@ -135,6 +135,42 @@ void main(uint3 id : SV_DispatchThreadID) {
     outb.Store3(12u * p, uint3(a.x | (a.y << 16), a.z | (b.x << 16), b.y | (b.z << 16)));
 })hlsl";
 
+// (Fingers of two or four bones. Each looked at before the builder sees them: past the last
+// hide, whole hand becomes 0 0 0, flat, nobody bumps into it. Good hand goes through as it came.)
+extern const std::string_view NUMBERS = R"hlsl(
+cbuffer C : register(b0) { uint triangles; uint size; uint bias; uint vertex_count; uint threads; uint streamed; };
+ByteAddressBuffer ib : register(t0);
+RWByteAddressBuffer outb : register(u0);
+RWByteAddressBuffer strays : register(u1);
+uint number(uint k) {
+    if (size == 4u) return ib.Load(bias + 4u * k);
+    uint a = bias + 2u * k;
+    return (ib.Load(a & ~3u) >> ((a & 2u) * 8u)) & 0xFFFFu;
+}
+uint3 corners(uint t) {
+    if (t >= triangles) return uint3(0u, 0u, 0u);
+    uint3 v = uint3(number(3u * t), number(3u * t + 1u), number(3u * t + 2u));
+    uint most = max(v.x, max(v.y, v.z));
+    if (most < vertex_count) return v;
+    uint was;
+    strays.InterlockedAdd(size == 4u ? 4u : 0u, 1u, was);
+    strays.InterlockedMax(8u, most, was);
+    if (streamed != 0u) strays.InterlockedAdd(12u, 1u, was);
+    return uint3(0u, 0u, 0u);
+}
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (size == 4u) {
+        for (uint t = id.x; t < triangles; t += threads) outb.Store3(12u * t, corners(t));
+        return;
+    }
+    for (uint p = id.x; 2u * p < triangles; p += threads) {
+        uint3 a = corners(2u * p);
+        uint3 b = corners(2u * p + 1u);
+        outb.Store3(12u * p, uint3(a.x | (a.y << 16), a.z | (b.x << 16), b.y | (b.z << 16)));
+    }
+})hlsl";
+
 // The console's vertex format 16, a quantised position of 8 bytes, as the console's builder
 // decodes it (`LeafRehydration` block 404), written as R32G32B32_FLOAT
 // for every vertex of a geometry, one vertex a thread. `HEADER` bytes before the vertex
@@ -173,6 +209,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 // (the title's `rt_instance_flags_to_d3d12` can set 0xC0 there, which is no D3D12 flag). An instance whose structure is not there gets mask 0 and no
 // structure (it stays in its place, so instance indices do not move), and is counted.
 //
+// An instance whose transform holds a number that is none, endless or past 1e10, or whose 3x3
+// part is flattened to nothing (a ray enters an instance by the transform's inverse, and that
+// has none), gets mask 0 and the identity; its structure stays, so an update finds the
+// instance as the build left it.
+//
 // Beside the table, a dword an entry (t2), the pool
 // offset of the entry's copy or `NONE`; instance i's goes to dword i of the instance array
 // (u2), `NONE` for an instance that names no bottom level or one with no host structure.
@@ -196,6 +237,18 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint4 d3 = src.Load4(at + 48u);
     // Of the flags byte only the four D3D12 instance flags: the title's can hold 0xC0.
     d3.y &= 0x0FFFFFFFu;
+    uint4 most = max(max(d0 & 0x7FFFFFFFu, d1 & 0x7FFFFFFFu), d2 & 0x7FFFFFFFu);
+    bool senseless = max(max(most.x, most.y), max(most.z, most.w)) > 0x501502F9u;
+    if (!senseless) {
+        precise float size = dot(asfloat(d0.xyz), cross(asfloat(d1.xyz), asfloat(d2.xyz)));
+        senseless = abs(size) < 1e-20;
+    }
+    if (senseless) {
+        d0 = uint4(0x3F800000u, 0u, 0u, 0u);
+        d1 = uint4(0u, 0x3F800000u, 0u, 0u);
+        d2 = uint4(0u, 0u, 0x3F800000u, 0u);
+        d3.x &= 0x00FFFFFFu;
+    }
     uint2 blas = d3.zw;
     uint copy = 4294967295u;
     if (blas.x != 0u || blas.y != 0u) {
@@ -241,12 +294,17 @@ cbuffer C : register(b0) {
     uint triangles; uint first; uint geometry; uint geometries;
     uint format; uint stride; uint vertices; uint vbias;
     uint index_size; uint ibias; uint transform; uint tbias;
-    uint threads; uint unused0; uint unused1; uint unused2;
+    uint threads; uint name_low; uint name_high; uint decoded;
 };
 ByteAddressBuffer vb : register(t0);
 ByteAddressBuffer ib : register(t1);
 ByteAddressBuffer tf : register(t2);
 RWByteAddressBuffer outb : register(u0);
+RWByteAddressBuffer seen : register(u1);
+bool wild(float3 p) {
+    uint3 m = asuint(p) & 0x7FFFFFFFu;
+    return max(m.x, max(m.y, m.z)) > 0x501502F9u;
+}
 uint byte_at(uint a) { return (vb.Load(a & ~3u) >> ((a & 3u) * 8u)) & 0xFFu; }
 uint half_at(uint a) { return (vb.Load(a & ~3u) >> ((a & 2u) * 8u)) & 0xFFFFu; }
 float unorm16(uint h) { return float(h) / 65535.0; }
@@ -299,6 +357,11 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 p0 = placed(vertex(index_of(3u * t)));
         float3 p1 = placed(vertex(index_of(3u * t + 1u)));
         float3 p2 = placed(vertex(index_of(3u * t + 2u)));
+        if (wild(p0) || wild(p1) || wild(p2)) {
+            uint was;
+            seen.InterlockedAdd(decoded != 0u ? 20u : 16u, 1u, was);
+            if (decoded == 0u) seen.Store2(24u, uint2(name_low, name_high));
+        }
         uint at = area + 36u * (first + t);
         outb.Store3(at, asuint(p0));
         outb.Store3(at + 12u, asuint(p1));

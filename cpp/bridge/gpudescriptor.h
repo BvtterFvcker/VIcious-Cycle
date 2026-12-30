@@ -26,7 +26,7 @@ extern "C" {
 
 /* The record write stripes (`descriptor.cpp` Writing): how many, and the
  * bytes each takes (one apart from the next). */
-#define VICIOUS_GPU_DESCRIPTOR_STRIPES 64u
+#define VICIOUS_GPU_DESCRIPTOR_STRIPES 1024u
 #define VICIOUS_GPU_DESCRIPTOR_STRIPE_BYTES 128u
 #define VICIOUS_GPU_STAGE_PAGE 4096u
 #define VICIOUS_GPU_STAGE_PAGES 1024u

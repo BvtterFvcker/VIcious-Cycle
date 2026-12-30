@@ -16,6 +16,22 @@
 
 #ifdef __cplusplus
 extern "C" {
+/* What Ray Reconstruction is told of the surfaces (draw/rayguides.cpp): their
+   colours, how much they mirror, the way they face with their roughness, how
+   far away what they mirror is; the camera, and how many frames old it is.
+   1 when there is one for this size; each guide comes with a reference. */
+struct vicious_gpu_ray_guides {
+    void* guides[4];
+    float world_to_view[16];
+    float view_to_picture[16];
+    uint64_t age;
+    int32_t exact;
+};
+/* Whether the title's mirrored rays are raw now (app/refllists.cpp). */
+void vicious_gpu_ray_guides_raw(int32_t on);
+/* Where the title keeps the two records of the view it draws with (0: not known). */
+void vicious_gpu_ray_guides_views(uintptr_t one, uintptr_t other);
+int32_t vicious_gpu_ray_guides_get(const uint32_t render[2], const float jitter[2], struct vicious_gpu_ray_guides* out);
 #endif
 
 /* ---- the host list (cpp\gpu\host\, `HostList`) ---- */
@@ -46,12 +62,9 @@ void vicious_gpu_hostlist_keys(const void* list, uint64_t* out);
 /* `HostList::defer_fill`, `from` a `StepFrom` by its order. */
 void vicious_gpu_hostlist_defer_fill(const void* list, uint8_t* dst, const uint8_t* src, size_t len,
                                           uint32_t from);
-/* `HostList::note_empty_constants`: a table's constant view that held no
-   address and no bytes at the draw (`handle`, the title's descriptor), looked
-   at again when the list is submitted. */
-void vicious_gpu_hostlist_note_empty_constants(const void* list, uint64_t handle);
 uint64_t vicious_gpu_hostlist_texture_writes(const void* list);
 void vicious_gpu_hostlist_drew_with(const void* list, const char* name, size_t len, void* pso, void* root);
+void vicious_gpu_hostlist_card_step(const void* list, const char* name, size_t len);
 int32_t vicious_gpu_hostlist_pass_state_left(const void* list);
 /* `HostList::noted_open_use` of the buffer object (the C++ object, borrowed). */
 int32_t vicious_gpu_hostlist_noted_open_use(const void* list, const void* object);
@@ -122,6 +135,8 @@ void vicious_gpu_draw_quad_variant_translated(int32_t first, int32_t stores);
 void vicious_gpu_draw_quad_variant_made(int32_t stage);
 /* The programs of the mirror's light (mirrorlight.cpp), made at the start. */
 void vicious_gpu_draw_mirror_programs(void);
+/* The program of the moving shadows' pass (softshadow.cpp), made at the start. */
+void vicious_gpu_draw_shadow_programs(void);
 /* The calling thread runs a render phase the frame waits on (1) or no
  * longer (0): while the last heap pass is at most a frame old, it leaves the
  * frame's pass to another thread's list. */

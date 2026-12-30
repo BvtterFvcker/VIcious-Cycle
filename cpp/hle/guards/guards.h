@@ -31,8 +31,7 @@ inline uint64_t frames_begun() { return gpu::frame(); }
 
 // `a` as the build's address when it lies in [base, base + size).
 std::string ex(uint64_t a, uint64_t base, uint64_t size);
-// Bytes as "41 56 ..." and as a list ("[41, 56]").
-std::string hex_bytes(const uint8_t* b, size_t n);
+// Bytes as a list ("[41, 56]").
 std::string list_bytes(const uint8_t* b, size_t n);
 // Reads `n` bytes at `at` without faulting; false if not all there.
 bool safe_read(uint64_t at, void* out, size_t n);
@@ -111,8 +110,20 @@ void density_set(Density which, double share);
 void field_of_view_install(uintptr_t base, size_t size, bool known_build);
 // The game camera's field of view as a factor on its own (1: its own).
 void field_of_view_set(double k);
+// ... in a vehicle; 0: the same.
+void field_of_view_driving_set(double k);
 
-// ---- upscaler off is native (native_size.cpp) ----
+// ---- the console's object distance in cutscenes (scenedetail.cpp) ----
+
+void scene_detail_frame(uintptr_t base);
+
+// ---- the camera's shakes (shakes.cpp) ----
+
+void camera_shake_install(uintptr_t base, size_t size, bool known_build);
+// Their strength as a part of the game's own (1: its own, 0: none).
+void camera_shake_set(double k);
+
+// ---- the title's own upscaler without DLSS (native_size.cpp) ----
 
 void native_size_install(uintptr_t base, size_t size, bool known_build);
 

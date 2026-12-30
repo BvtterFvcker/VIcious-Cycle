@@ -50,6 +50,7 @@
 #include "hle/registry.h"
 #include "bridge/gpuhost.h"
 #include "bridge/gpupipeline.h"
+#include "core/pc.h"
 
 namespace vicious::hle::placement {
 namespace {
@@ -120,9 +121,12 @@ Result<std::vector<std::pair<uint8_t, uint64_t>>> classed_cores() {
     const auto entries = described(kCore);
     if (!entries) return {std::nullopt, NotTold{}};
     std::vector<std::pair<uint8_t, uint64_t>> found;
+    DWORD_PTR own = ~DWORD_PTR(0), system = 0;
+    if (core::play_as().cores) GetProcessAffinityMask(GetCurrentProcess(), &own, &system);
     for (const auto& entry : *entries) {
         if (entry.size() < kEntry) return {std::nullopt, NotTold{}};
         if (word(entry, 30, 2) != 1 || word(entry, 40, 2) != 0) return {std::nullopt, Groups{}};
+        if (!(word(entry, 32, 8) & own)) continue;
         found.emplace_back(entry[9], word(entry, 32, 8));
     }
     return {std::move(found), NotTold{}};
@@ -353,42 +357,6 @@ HANDLE noted(HANDLE thread, int32_t kind) {
     return thread;
 }
 
-// Whether `thread` is one of the title's job workers. (From the last one made
-// on: the system gives the id of a thread that ended to a new one.)
-bool job_worker(HANDLE thread) {
-    const DWORD id = GetThreadId(thread);
-    if (id == 0) return false;
-    for (size_t i = std::min(g_title_thread_count.load(std::memory_order_acquire), kTitleThreads); i-- > 0;)
-        if (g_title_threads[i].load(std::memory_order_acquire) == id)
-            return g_title_kinds[i].load(std::memory_order_relaxed) == VICIOUS_HLE_THREAD_JOBS;
-    return false;
-}
-
-// Whether the title's job workers are held at above normal (rank_given): on an
-// Intel processor with fast and slow cores. The title asks for the highest rank
-// for them. Its render, recording and submitting threads have processors of
-// their own there (record_side.cpp), but the layer's frame helpers and the
-// title's other threads share the job workers' and would wait behind them.
-// VICIOUS_JOB_CAP=0: as asked.
-bool jobs_held() {
-    static const bool held = [] {
-        size_t mask = 0;
-        int id[4];
-        __cpuid(id, 0);
-        const bool intel = id[1] == 0x756e6547 && id[3] == 0x49656e69 && id[2] == 0x6c65746e;
-        const char* off = nullptr;
-        if (!vicious_hle_record_mask(&mask)) off = "no fast processors kept for the threads a frame waits for";
-        else if (!intel) off = "not an Intel processor";
-        else if (env_trimmed("VICIOUS_JOB_CAP") == "0") off = "VICIOUS_JOB_CAP=0";
-        info(off ? "thread placement: the title's job workers get the rank they ask for (" + std::string(off) + ")"
-                 : std::string("thread placement: the title's job workers get above normal at most, so no frame waits "
-                               "behind them: an Intel processor with fast and slow cores (VICIOUS_JOB_CAP=0 turns it "
-                               "off)"));
-        return off == nullptr;
-    }();
-    return held;
-}
-
 // A title image's new thread, bound where the title's threads run before it
 // runs: created suspended, bound, then let go unless the title asked for it
 // suspended.
@@ -458,23 +426,6 @@ BOOL WINAPI set_thread_group_affinity(HANDLE thread, const GROUP_AFFINITY* affin
     return GetThreadGroupAffinity(thread, previous);
 }
 
-// The title's rank for a thread (rank_given).
-BOOL WINAPI set_thread_priority(HANDLE thread, int asked) {
-    const bool held = asked > THREAD_PRIORITY_ABOVE_NORMAL && jobs_held();
-    const int rank = rank_given(asked, held && job_worker(thread), held);
-    // (The first few of each said.)
-    static std::atomic<uint32_t> raised{0}, lowered{0};
-    if (rank > asked && raised.fetch_add(1, std::memory_order_relaxed) < 8)
-        info("thread placement: a title thread asked for the rank " +
-             std::string(asked == THREAD_PRIORITY_IDLE ? "idle" : "lowest") +
-             "; it gets below normal thread=" + std::to_string(GetThreadId(thread)));
-    if (rank < asked && lowered.fetch_add(1, std::memory_order_relaxed) < 8)
-        info("thread placement: a job worker of the title asked for the rank " +
-             std::string(asked == THREAD_PRIORITY_HIGHEST ? "highest" : "time critical") +
-             "; it gets above normal thread=" + std::to_string(GetThreadId(thread)));
-    return SetThreadPriority(thread, rank);
-}
-
 const char* rank_name(int rank) {
     switch (rank) {
         case THREAD_PRIORITY_IDLE: return "idle";
@@ -485,6 +436,18 @@ const char* rank_name(int rank) {
         case THREAD_PRIORITY_HIGHEST: return "highest";
         default: return rank > THREAD_PRIORITY_HIGHEST ? "time critical" : "unknown";
     }
+}
+
+// The title's rank for a thread (rank_given).
+BOOL WINAPI set_thread_priority(HANDLE thread, int asked) {
+    const int rank = rank_given(asked);
+    // (The first few said.)
+    static std::atomic<uint32_t> raised{0};
+    if (rank > asked && raised.fetch_add(1, std::memory_order_relaxed) < 8)
+        info("thread placement: a title thread asked for the rank " +
+             std::string(asked == THREAD_PRIORITY_IDLE ? "idle" : "lowest") +
+             "; it gets below normal thread=" + std::to_string(GetThreadId(thread)));
+    return SetThreadPriority(thread, rank);
 }
 
 // The title's threads of a kind as the system has them now.
@@ -522,7 +485,7 @@ Seen seen(int32_t kind) {
 }
 
 // In play, twice: the processor, and whether the title's recording threads and
-// job workers are what the choices for it (jobs_held, app\subrender.cpp) made
+// job workers are what the choices for it (app\subrender.cpp) made
 // them. Looked at once a minute until then.
 void CALLBACK seen_in_play(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER timer) {
     constexpr double kInPlay = 5;  // seconds of work of a recording thread
@@ -534,14 +497,10 @@ void CALLBACK seen_in_play(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER timer) {
     if (minute != 0 && minute != kAgain) return;
     if (minute == kAgain) SetThreadpoolTimer(timer, nullptr, 0, 0);
     const Seen jobs = seen(VICIOUS_HLE_THREAD_JOBS);
-    const bool above = jobs.highest > THREAD_PRIORITY_ABOVE_NORMAL;
     info(std::format("thread check in play: {}, {} threads; recording threads: {}, {} of them at work, {:.0f} to {:.0f} s "
-                     "of processor time each; job workers: {}, the highest rank among them {} ({})",
+                     "of processor time each; job workers: {}, the highest rank among them {}",
                      processor_name(), GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), recorders.threads, recorders.worked,
-                     recorders.least_s, recorders.most_s, jobs.threads, rank_name(jobs.highest),
-                     !jobs_held() ? "not held on this processor"
-                     : above      ? "HELD AT ABOVE NORMAL, BUT IT DID NOT TAKE"
-                                  : "held at above normal, and it took"));
+                     recorders.least_s, recorders.most_s, jobs.threads, rank_name(jobs.highest)));
 }
 
 // The title turns the host's wake boost off for the whole process at its start
@@ -615,7 +574,6 @@ void start() {
         vicious_gpu_hostdev_on_frame_thread(frame_thread);
         if (vicious_hle_diagnostics()) vicious_gpu_hostdev_on_report(report);
     }
-    jobs_held();
     if (const PTP_TIMER timer = CreateThreadpoolTimer(seen_in_play, nullptr, nullptr)) {
         constexpr DWORD kMinute = 60'000;
         ULARGE_INTEGER due;

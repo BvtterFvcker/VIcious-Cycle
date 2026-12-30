@@ -53,17 +53,24 @@ V Lower::user_at(uint32_t index) {
     const V h = *user_data;
     const size_t entry = s.entry;
     V row = s.m.i32(index / 4);
-    // NVIDIA: the row plus USER_ZERO (0), so it is no constant (nv_user_zero).
-    if (!user_zero_loading && x.native.stage != native::HwStage::Cs && nv_user_zero()) {
-        if (!user_zero) {
-            user_zero_loading = true;
-            user_zero = host_word(RootType::Other, USER_ZERO, 0, 0);
-            user_zero_loading = false;
-        }
-        row = s.m.bin(entry, Bin::Add, row, *user_zero);
-    }
+    if (const auto shift = user_shift()) row = s.m.bin(entry, Bin::Add, row, *shift);
     const V r = s.op(entry, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, {h, row});
     return s.m.extract(entry, r, index % 4);
+}
+
+// NVIDIA: a row is read at its index plus USER_ZERO (0), so it is no constant
+// (nv_user_zero). A program with a replacement has the dword on every host
+// (user_zero_table).
+std::optional<V> Lower::user_shift() {
+    if (user_zero_loading || x.native.stage == native::HwStage::Cs ||
+        !(nv_user_zero() || by_hash::current_lowering().user_zero))
+        return std::nullopt;
+    if (!user_zero) {
+        user_zero_loading = true;
+        user_zero = host_word(RootType::Other, USER_ZERO, 0, 0);
+        user_zero_loading = false;
+    }
+    return user_zero;
 }
 
 bool Lower::computed_with(Value v, uint32_t depth) const {
@@ -164,16 +171,17 @@ std::pair<V, V> Lower::memory(V lo, V hi, std::optional<V> guard_) {
     const V zero = k(0);
     V missing = s.m.cmp(c, pred::EQ, copy, zero);
     if (guard_) missing = s.m.bin(c, Bin::And, missing, *guard_);
-    const V places = k(MEMORY_FAULTS - 1);
-    V place = s.m.bin(c, Bin::URem, page, places);
-    const V one = k(1);
-    place = s.m.bin(c, Bin::Add, place, one);
-    const V k2 = k(2);
-    place = s.m.bin(c, Bin::Shl, place, k2);
     const V faults = s.root_uav_handle(SLOT_FAULTS);
     const Ty void_ = s.t.void_;
     const V mask = s.m.i8(1);
     const auto g = begin_guarded(missing);
+    // Where a missing page is noted: worked out only for one.
+    const V places = k(MEMORY_FAULTS - 1);
+    V place = s.m.bin(cur, Bin::URem, page, places);
+    const V one = k(1);
+    place = s.m.bin(cur, Bin::Add, place, one);
+    const V k2 = k(2);
+    place = s.m.bin(cur, Bin::Shl, place, k2);
     s.op(cur, "rawBufferStore.i32", Attr::NoUnwind, void_, 140, {faults, place, iu, page, iu, iu, iu, mask, align});
     end_guarded(g, {});
     const size_t c2 = cur;

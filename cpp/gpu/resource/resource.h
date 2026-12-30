@@ -33,6 +33,7 @@
 #include <dxgi1_6.h>
 
 #include "gpu/common.h"
+#include "gpu/memory/twinroom.h"
 
 #include "bridge/formats.h"
 #include "bridge/gpumem.h"
@@ -368,6 +369,8 @@ uint32_t resource_heap_release(const void* self);
 // title textures made.
 extern std::atomic<uint64_t> DEPTH_UNORDERED[4];
 extern std::atomic<uint64_t> TWINS[4];
+// What the twins alive take on the card.
+uint64_t twin_bytes();
 extern std::atomic<uint64_t> PLANE_DRAWS[2];
 extern std::atomic<uint64_t> HOST_TEXTURES[2];
 extern std::atomic<uint64_t> COPIES_MADE;
@@ -427,6 +430,8 @@ public:
     std::atomic<bool> cast_viewed{false};
     // For a texture of the layer's own: the legacy state it rests in.
     std::optional<uint32_t> rest;
+    // last frame + 1 the title had it in a paint layout (barriers)
+    std::atomic<uint64_t> painted{0};
     // Render-target views of its mips, made when a discard first clears it
     // (barriers).
     std::once_flag zero_once;
@@ -460,6 +465,10 @@ public:
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> through_rows;
     // For a depth texture with a stencil plane: the twin of its depth plane.
     HostRef plane;
+    // What its textures take on the card.
+    uint64_t bytes = 0;
+    // Where it shares memory with the others: what it has of that.
+    std::shared_ptr<memory::TwinRoom> room;
     // Diagnostics: `colour` and `plane` were handed out for an unordered
     // access view or barrier since they were made.
     std::atomic<bool> asked[2] = {false, false};
@@ -503,7 +512,12 @@ struct Hosted {
     // The layout and clear value the title created the texture with.
     uint32_t layout = 0;
     std::optional<std::array<uint32_t, 5>> clear;
-    std::atomic<bool> refused{false};
+    // Not made, and not asked for again before this time (resource_ms; 0: not
+    // refused, REFUSED_FOR_GOOD: never); the rest before the next asking.
+    std::atomic<int64_t> refused_until{0};
+    int64_t refused_rest = 0;
+    // (How many stand in this hut and work, though its owner may leave: under the lock of all huts.)
+    uint32_t looks = 0;
     std::atomic<bool> placed{false};
     std::atomic<bool> evented{false};
     std::atomic<bool> host_written{false};
@@ -580,6 +594,10 @@ bool resource_follow_locks(const Object* self);
 const char* resource_lock_excluded(const Object* self);
 std::string resource_shape(const Object* self);
 bool resource_host_waits(const Object* self);
+// How many textures the host had no room for and that are asked for again;
+// asks again for those whose rest is over.
+size_t resource_refusals();
+void resource_ask_refused();
 bool resource_host_copy_stated(const Object* self);
 // Lent: valid while the object lives; whoever keeps it longer counts it.
 const Made* resource_hosted(const Object* self, bool make);
@@ -622,12 +640,13 @@ HRESULT resource_create_placed(const Object* self, const Object* heap, uint64_t 
 
 // The colour twin for a texture described by `desc` whose host copy is
 // `depth`, if the title asks for depth and unordered access both.
-TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth);
+TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth, bool unordered);
 // A host texture like the title's (`host_texture`): with the formats outside
 // its family it is castable to. `title`: the title's own castable list, none
 // for a texture made for views placed in memory.
 std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_host_texture(
-    const ResourceDesc& desc, uint32_t state, const void* clear, const std::vector<uint32_t>* title, size_t at);
+    const ResourceDesc& desc, uint32_t state, const void* clear, const std::vector<uint32_t>* title, size_t at,
+    HRESULT* why = nullptr, bool filled_at_once = false);
 // Diagnostics: the census of the memory lines (`vicious_gpu_resource_census`).
 constexpr const char* RESOURCE_KINDS[4] = {"depth", "render target", "unordered access only", "none of these"};
 

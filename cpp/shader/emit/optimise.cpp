@@ -8,47 +8,27 @@
 // (join_reads.cpp); FIXED treats reads of buffers the program cannot change
 // as values without an effect.
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <unordered_map>
 
 #include "shader/emit/env.h"
 #include "shader/emit/module.h"
+#include "shader/emit/shader.h"
 #include "shader/ir/ir.h"
 
 namespace vicious::shader::emit {
 
 namespace {
 
-// Host table slots and the root constant space (the shader side's layout).
-constexpr uint64_t ROOT_CBV_SPACE = 1, SLOT_STRIDES = 255, SLOT_SHIFTS = 253, SLOT_TABLES = 252;
+inline void mix(size_t& h, uint64_t v) {
+    h = (h ^ v) * 0x9e3779b97f4a7c15ull;
+    h ^= h >> 32;
+}
 
-inline void mix(size_t& h, uint64_t v) { h ^= std::hash<uint64_t>{}(v) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); }
-
-// What makes two instructions without an effect the same value.
-struct Key {
-    uint8_t kind = 0, code = 0;
-    uint32_t n = 0;
-    V a{}, b{}, c{};
-    std::vector<V> args;
-    bool operator==(const Key&) const = default;
-};
-struct KeyHash {
-    size_t operator()(const Key& k) const {
-        size_t h = k.kind;
-        mix(h, k.code);
-        mix(h, k.n);
-        mix(h, k.a.packed());
-        mix(h, k.b.packed());
-        mix(h, k.c.packed());
-        for (V v : k.args) mix(h, v.packed());
-        return h;
-    }
-};
-struct VHash {
-    size_t operator()(V v) const { return std::hash<uint64_t>{}(v.packed()); }
-};
 struct CmpKey {
     uint8_t p;
     V a, b;
@@ -74,19 +54,33 @@ struct JoinHash {
     }
 };
 
-struct Tree {
-    std::vector<size_t> order;
-    std::vector<std::vector<size_t>> children, preds;
-};
-
 struct Facts {
-    std::unordered_map<V, bool, VHash> bits;
+    std::vector<int8_t> bits;  // by value: 1 it holds, -1 it does not, 0 not known
     std::unordered_map<CmpKey, bool, CmpHash> compares;
 };
 struct Learned {
-    std::vector<V> bits;
+    std::vector<uint32_t> bits;
     std::vector<CmpKey> compares;
 };
+
+uint64_t mask(uint32_t bits) { return bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1; }
+
+int64_t as_signed(uint32_t bits, uint64_t x) {
+    if (bits < 64 && (x >> (bits - 1) & 1) != 0) return int64_t(x | ~mask(bits));
+    return int64_t(x);
+}
+
+V resolve(const std::vector<std::optional<V>>& repl, V v) {
+    while (v.kind == V::Inst && repl[v.i]) v = *repl[v.i];
+    return v;
+}
+
+std::string_view stripped(std::string_view n) {
+    if (n.starts_with("dx.op.")) n.remove_prefix(6);
+    return n;
+}
+
+}  // namespace
 
 uint8_t opposite(uint8_t p) {
     if (p <= 15) return uint8_t(15 - p);
@@ -104,30 +98,10 @@ uint8_t opposite(uint8_t p) {
     }
 }
 
-uint64_t mask(uint32_t bits) { return bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1; }
-
-int64_t as_signed(uint32_t bits, uint64_t x) {
-    if (bits < 64 && (x >> (bits - 1) & 1) != 0) return int64_t(x | ~mask(bits));
-    return int64_t(x);
-}
-
-V resolve(const std::vector<std::optional<V>>& repl, V v) {
-    while (v.kind == V::Inst && repl[v.i]) v = *repl[v.i];
-    return v;
-}
-
-std::string_view stripped(const std::string& name) {
-    std::string_view n = name;
-    if (n.starts_with("dx.op.")) n.remove_prefix(6);
-    return n;
-}
-
-}  // namespace
-
-Effect effect(const Func& f) {
-    const std::string_view name = stripped(f.name);
-    if (f.attr == Attr::ReadNone) return Effect::Pure;
-    if (f.attr == Attr::ReadOnly) {
+Effect effect(std::string_view name, std::optional<Attr> attr) {
+    name = stripped(name);
+    if (attr == Attr::ReadNone) return Effect::Pure;
+    if (attr == Attr::ReadOnly) {
         if (name.starts_with("cbufferLoadLegacy") || name.starts_with("getDimensions")) return Effect::Pure;
         if (name.starts_with("wave")) return Effect::Lanes;
         return Effect::Reads;
@@ -137,33 +111,100 @@ Effect effect(const Func& f) {
 }
 
 void Module::optimise(uint32_t passes) {
+    const auto merged = [&] { return pass("merge", [&] { return merge(passes); }); };
+    const auto pruned = [&] { return pass("prune", [&] { return prune(); }); };
     if (passes & (opt::FOLD | opt::REUSE | opt::FACTS | opt::LOADS | opt::FIXED)) {
         for (int round = 0; round < 4; ++round) {
-            bool changed = merge(passes);
-            if (passes & opt::FOLD) changed |= prune();
+            bool changed = merged();
+            if (passes & opt::FOLD) changed |= pruned();
             if (!changed) break;
         }
         // The legacy multiplies made plain where the product is the same,
         // then one more round for what that leaves equal.
-        if ((passes & opt::FOLD) && plain_muls()) {
-            merge(passes);
-            prune();
+        if ((passes & opt::FOLD) && pass("plain multiplies", [&] { return plain_muls(); })) {
+            merged();
+            pruned();
         }
         // The console's sequences made the host's operations.
-        if ((passes & opt::FOLD) && pc_forms()) {
-            merge(passes);
-            prune();
+        if ((passes & opt::FOLD) && pass("host forms", [&] { return pc_forms(); })) {
+            merged();
+            pruned();
         }
         // Neighbouring reads joined, once equal ones are one.
-        if ((passes & opt::LOADS) && join_reads()) merge(passes);
+        if ((passes & opt::LOADS) && pass("join reads", [&] { return join_reads(); })) merged();
         // Their offsets' bounds last: the joining knows an offset by its bound.
-        if ((passes & opt::FOLD) && drop_bounds()) merge(passes);
+        if ((passes & opt::FOLD) && pass("drop bounds", [&] { return drop_bounds(); })) merged();
+        if ((passes & opt::FOLD) && pass("same sides", [&] { return same_sides(); })) merged();
     }
-    if (amd_forms()) plain_branches();
+    if (amd_forms()) pass("plain branches", [&] { return plain_branches(); });
     if (passes & opt::DEAD) {
-        dedup_discards();
-        drop_dead();
+        pass("dedup discards", [&] { return dedup_discards(); });
+        pass("drop dead", [&] { return drop_dead(), true; });
     }
+}
+
+// The console keeps whole quads or waves alive for a while and ends in one of two ways, by what
+// is left of them; both ways can come out as the same discard. The two sides are the same when they
+// hold the same instructions in the same order, each reading the same values or the ones made at the
+// same place of its own side, and give the place they go to the same values. Instructions that look
+// at the other lanes, or at the quad for a texture's level, see only the lanes of their own side, so
+// a side with one of them stays apart.
+bool Module::same_sides() {
+    const std::vector<Effect> effects = this->effects();
+    const auto by_lanes = [&](const Op& op) {
+        if (op.kind != Op::Call) return false;
+        const std::string_view name = stripped(funcs_[op.n].name);
+        return effects[op.n] == Effect::Lanes || name.starts_with("sample") || name.starts_with("calculateLOD") ||
+               name.starts_with("deriv");
+    };
+    const auto alike = [&](size_t x, size_t y) {
+        const Block &one = blocks_[x], &other = blocks_[y];
+        if (!one.term || !other.term || one.term->kind != other.term->kind || one.term->kind == Term::CondBr) return false;
+        if (!one.phis.empty() || !other.phis.empty() || one.body.size() != other.body.size()) return false;
+        if (one.term->kind == Term::Br && one.term->t != other.term->t) return false;
+        std::unordered_map<uint32_t, uint32_t> made;
+        const auto there = [&](V v) {
+            if (v.kind == V::Inst)
+                if (const auto it = made.find(v.i); it != made.end()) return V::inst(it->second);
+            return v;
+        };
+        for (size_t k = 0; k < one.body.size(); ++k) {
+            const Inst &a = insts_[one.body[k]], &b = insts_[other.body[k]];
+            if (a.ty != b.ty || by_lanes(a.op)) return false;
+            Op op = a.op;
+            map_operands(op, there);
+            if (op.kind != b.op.kind || op.code != b.op.code || op.n != b.op.n || op.a != b.op.a || op.b != b.op.b ||
+                op.c != b.op.c || op.args != b.op.args)
+                return false;
+            made.emplace(one.body[k], other.body[k]);
+        }
+        if (one.term->kind == Term::Ret) return true;
+        for (const uint32_t p : blocks_[one.term->t].phis) {
+            std::optional<V> from_one, from_other;
+            for (const auto& [v, b] : insts_[p].op.incoming) {
+                if (b == x) from_one = there(v);
+                if (b == y) from_other = v;
+            }
+            if (from_one != from_other) return false;
+        }
+        return true;
+    };
+    bool changed = false;
+    for (size_t b = 0; b < blocks_.size(); ++b) {
+        const auto term = blocks_[b].term;
+        if (!term || term->kind != Term::CondBr || term->t == term->f || term->t == b || term->f == b) continue;
+        if (!alike(term->t, term->f)) continue;
+        blocks_[b].term = Term::br(term->t);
+        changed = true;
+    }
+    if (!changed) return false;
+    const std::vector<bool> r = reached();
+    for (size_t b = 0; b < blocks_.size(); ++b)
+        if (r[b])
+            for (const uint32_t p : blocks_[b].phis)
+                if (insts_[p].op.kind == Op::Phi)
+                    std::erase_if(insts_[p].op.incoming, [&](const auto& x) { return !r[x.second]; });
+    return true;
 }
 
 bool Module::plain_branches() {
@@ -242,7 +283,7 @@ bool Module::dedup_discards() {
 std::vector<Effect> Module::effects() const {
     std::vector<Effect> out;
     out.reserve(funcs_.size());
-    for (const Func& f : funcs_) out.push_back(effect(f));
+    for (const Func& f : funcs_) out.push_back(f.does);
     return out;
 }
 
@@ -278,11 +319,34 @@ std::optional<std::pair<uint32_t, uint64_t>> Module::int_k(V v) const {
     return std::pair{*bits, uint64_t(c.x) & mask(*bits)};
 }
 
+std::optional<bool> Module::implied(V v, bool holds, V asked, uint32_t deep) const {
+    if (v == asked) return holds;
+    if (v.kind != V::Inst || asked.kind != V::Inst) return std::nullopt;
+    const Op& op = insts_[v.i].op;
+    const Op& to = insts_[asked.i].op;
+    if (op.kind == Op::Cmp) {
+        // The opposite question about the same two values.
+        if (to.kind == Op::Cmp && to.a == op.a && to.b == op.b && to.code == opposite(op.code)) return !holds;
+        return std::nullopt;
+    }
+    if (op.kind != Op::Bin || deep == 0) return std::nullopt;
+    const Bin b = Bin(op.code);
+    if ((b == Bin::And && holds) || (b == Bin::Or && !holds)) {
+        if (const auto is = implied(op.a, holds, asked, deep - 1)) return is;
+        return implied(op.b, holds, asked, deep - 1);
+    }
+    if (b == Bin::Xor) {
+        if (int_k(op.b) == std::pair{1u, uint64_t(1)}) return implied(op.a, !holds, asked, deep - 1);
+        if (int_k(op.a) == std::pair{1u, uint64_t(1)}) return implied(op.b, !holds, asked, deep - 1);
+    }
+    return std::nullopt;
+}
+
 V Module::k(Ty ty, uint32_t bits, uint64_t x) { return int_const(ty, as_signed(bits, x & mask(bits))); }
 
 std::optional<V> Module::simplify(uint32_t i, bool& changed) {
     const Ty ty = insts_[i].ty;
-    const Op op = insts_[i].op;
+    const Op& op = insts_[i].op;
     switch (op.kind) {
     case Op::Bin: {
         const auto bits = int_bits(ty);
@@ -375,14 +439,19 @@ std::optional<V> Module::simplify(uint32_t i, bool& changed) {
         V t = op.b, f = op.c;
         if (const auto kc = int_k(c)) return kc->second != 0 ? t : f;
         bool inner = false;
-        while (t.kind == V::Inst && insts_[t.i].op.kind == Op::Select && insts_[t.i].op.a == c) {
-            t = insts_[t.i].op.b;
-            inner = true;
-        }
-        while (f.kind == V::Inst && insts_[f.i].op.kind == Op::Select && insts_[f.i].op.a == c) {
-            f = insts_[f.i].op.c;
-            inner = true;
-        }
+        // A choice inside a side whose answer the condition gives on that side.
+        const auto behind = [&](V v, bool holds) {
+            while (v.kind == V::Inst && insts_[v.i].op.kind == Op::Select) {
+                const Op& of = insts_[v.i].op;
+                const auto is = implied(c, holds, of.a);
+                if (!is) break;
+                v = *is ? of.b : of.c;
+                inner = true;
+            }
+            return v;
+        };
+        t = behind(t, true);
+        f = behind(f, false);
         if (t == f) return t;
         const auto kt = int_k(t), kf = int_k(f);
         if (int_bits(ty) == 1u && kt && kt->second == 1 && kf && kf->second == 0) return c;
@@ -449,151 +518,151 @@ bool Module::stores_to_buffers() const {
     for (const Block& blk : blocks_)
         for (uint32_t i : blk.body) {
             const Op& op = insts_[i].op;
-            if (op.kind != Op::Call) continue;
+            if (op.kind != Op::Call || funcs_[op.n].does != Effect::Writes) continue;
             const std::string_view n = stripped(funcs_[op.n].name);
-            if (n.starts_with("bufferStore") || n.starts_with("rawBufferStore") || n.starts_with("atomic")) return true;
+            if (!(n.starts_with("bufferStore") || n.starts_with("rawBufferStore") || n.starts_with("atomic"))) continue;
+            // (the note of a missing page is the host's own and never read here)
+            if (op.args.size() > 1 && root_view(op.args[1]) == std::pair{1u, uint32_t(SLOT_FAULTS)}) continue;
+            return true;
         }
     return false;
 }
 
-bool Module::fixed_read(uint32_t i, bool every) const {
+std::optional<std::pair<uint32_t, uint32_t>> Module::root_view(V handle, uint32_t in) const {
     auto call = [&](V v, std::string_view name) -> const std::vector<V>* {
         if (v.kind != V::Inst) return nullptr;
         const Op& op = insts_[v.i].op;
         if (op.kind != Op::Call || funcs_[op.n].name != name) return nullptr;
         return &op.args;
     };
+    const auto* annotated = call(handle, "dx.op.annotateHandle");
+    if (!annotated || annotated->size() < 2) return std::nullopt;
+    const auto* made = call((*annotated)[1], "dx.op.createHandleFromBinding");
+    if (!made || made->size() < 2 || (*made)[1].kind != V::Const) return std::nullopt;
+    const Const& bind = consts_[(*made)[1].i].second;
+    if (bind.kind != Const::Aggregate) return std::nullopt;
+    auto field = [&](size_t k) -> std::optional<uint32_t> {
+        if (k >= bind.of.size()) return std::nullopt;
+        const Const& c = consts_[bind.of[k]].second;
+        if (c.kind != Const::Int) return std::nullopt;
+        return uint32_t(c.x);
+    };
+    const auto slot = field(0), space = field(2), kind = field(3);
+    if (!slot || space != in || !kind) return std::nullopt;
+    return std::pair{*kind, *slot};
+}
+
+bool Module::fixed_read(uint32_t i, bool every) const {
     const Op& op = insts_[i].op;
     if (op.kind != Op::Call) return false;
     const std::string_view n = stripped(funcs_[op.n].name);
     if (!(n.starts_with("rawBufferLoad") || n.starts_with("bufferLoad"))) return false;
     if (every) return true;
     if (op.args.size() < 2) return false;
-    const auto* annotated = call(op.args[1], "dx.op.annotateHandle");
-    if (!annotated || annotated->size() < 2) return false;
-    const auto* made = call((*annotated)[1], "dx.op.createHandleFromBinding");
-    if (!made || made->size() < 2 || (*made)[1].kind != V::Const) return false;
-    const Const& bind = consts_[(*made)[1].i].second;
-    if (bind.kind != Const::Aggregate) return false;
-    auto field = [&](size_t k) -> std::optional<uint64_t> {
-        if (k >= bind.of.size()) return std::nullopt;
-        const Const& c = consts_[bind.of[k]].second;
-        if (c.kind != Const::Int) return std::nullopt;
-        return uint64_t(c.x) & 0xffff'ffff;
-    };
-    const auto f0 = field(0);
-    if (!f0) return false;
-    const bool table = *f0 == SLOT_TABLES || *f0 == SLOT_SHIFTS || *f0 == SLOT_STRIDES;
-    const auto f2 = field(2);
-    if (!f2) return false;
-    if (!table || *f2 != ROOT_CBV_SPACE) return false;
-    const auto f3 = field(3);
-    return f3 && *f3 == 0;
+    const auto view = root_view(op.args[1]);
+    return view && view->first == 0 &&
+           (view->second == SLOT_TABLES || view->second == SLOT_SHIFTS || view->second == SLOT_STRIDES ||
+            view->second == SLOT_MEMORY);
 }
 
 namespace {
 
-std::optional<Key> key_of(const std::vector<Inst>& insts, const std::vector<TypeDef>& types, uint32_t i) {
-    const Inst& inst = insts[i];
-    const Op& op = inst.op;
-    Key k{uint8_t(op.kind)};
-    switch (op.kind) {
-    case Op::Bin: {
-        const Bin b = Bin(op.code);
+// Operations already met, by what they work out: a chain of them for each
+// hash, the newest first, so that the newest can be forgotten again.
+class Met {
+public:
+    Met(const std::vector<Inst>& insts, const std::vector<TypeDef>& types, size_t most)
+        : insts_(insts), types_(types), heads_(std::bit_ceil(std::max<size_t>(most, 16)), NONE) {}
+    // The operation met that works out what `i` does; none: `i` is met now.
+    std::optional<uint32_t> or_add(uint32_t i) {
+        const size_t h = hash(i) & (heads_.size() - 1);
+        for (uint32_t k = heads_[h]; k != NONE; k = met_[k].next)
+            if (same(met_[k].inst, i)) return met_[k].inst;
+        met_.push_back({i, heads_[h], h});
+        heads_[h] = uint32_t(met_.size() - 1);
+        return std::nullopt;
+    }
+    size_t count() const { return met_.size(); }
+    // Forgets all but the first `count`.
+    void keep(size_t count) {
+        for (; met_.size() > count; met_.pop_back()) heads_[met_.back().head] = met_.back().next;
+    }
+
+private:
+    static constexpr uint32_t NONE = UINT32_MAX;
+    struct One {
+        uint32_t inst, next;
+        size_t head;
+    };
+    const std::vector<Inst>& insts_;
+    const std::vector<TypeDef>& types_;
+    std::vector<uint32_t> heads_;
+    std::vector<One> met_;
+
+    // The two sides, in one order where whole numbers may change places.
+    std::pair<V, V> sides(const Inst& inst) const {
+        const Bin b = Bin(inst.op.code);
         const bool commutes = (b == Bin::Add || b == Bin::Mul || b == Bin::And || b == Bin::Or || b == Bin::Xor) &&
-                              types[inst.ty.id].kind == TypeDef::Int;
-        k.code = op.code;
-        if (commutes && op.b < op.a) {
-            k.a = op.b;
-            k.b = op.a;
-        } else {
-            k.a = op.a;
-            k.b = op.b;
+                              types_[inst.ty.id].kind == TypeDef::Int;
+        if (commutes && inst.op.b < inst.op.a) return {inst.op.b, inst.op.a};
+        return {inst.op.a, inst.op.b};
+    }
+    size_t hash(uint32_t i) const {
+        const Op& op = insts_[i].op;
+        size_t h = op.kind;
+        switch (op.kind) {
+        case Op::Bin: {
+            const auto [a, b] = sides(insts_[i]);
+            mix(h, op.code);
+            mix(h, a.packed());
+            mix(h, b.packed());
+            break;
         }
-        return k;
+        case Op::Cast: case Op::Cmp:
+            mix(h, op.code);
+            mix(h, op.a.packed());
+            mix(h, op.b.packed());
+            break;
+        case Op::Select:
+            mix(h, op.a.packed());
+            mix(h, op.b.packed());
+            mix(h, op.c.packed());
+            break;
+        default:
+            mix(h, op.n);
+            mix(h, op.a.packed());
+            for (const V v : op.args) mix(h, v.packed());
+        }
+        return h;
     }
-    case Op::Cast: k.code = op.code; k.n = inst.ty.id; k.a = op.a; return k;
-    case Op::Cmp: k.code = op.code; k.a = op.a; k.b = op.b; return k;
-    case Op::Select: k.a = op.a; k.b = op.b; k.c = op.c; return k;
-    case Op::Extract: k.a = op.a; k.n = op.n; return k;
-    case Op::Call: k.n = op.n; k.args = op.args; return k;
-    case Op::Gep: k.n = op.n; k.a = op.a; k.args = op.args; return k;
-    case Op::Load: k.a = op.a; return k;
-    default: return std::nullopt;
+    bool same(uint32_t i, uint32_t j) const {
+        const Inst &one = insts_[i], &other = insts_[j];
+        const Op &x = one.op, &y = other.op;
+        if (x.kind != y.kind) return false;
+        switch (x.kind) {
+        case Op::Bin: return x.code == y.code && sides(one) == sides(other);
+        case Op::Cast: return x.code == y.code && one.ty == other.ty && x.a == y.a;
+        case Op::Cmp: return x.code == y.code && x.a == y.a && x.b == y.b;
+        case Op::Select: return x.a == y.a && x.b == y.b && x.c == y.c;
+        case Op::Extract: return x.n == y.n && x.a == y.a;
+        case Op::Call: return x.n == y.n && x.args == y.args;
+        case Op::Gep: return x.n == y.n && x.a == y.a && x.args == y.args;
+        case Op::Load: return x.a == y.a;
+        default: return false;
+        }
     }
-}
+};
 
 }  // namespace
 
 struct Merger {
     Module& m;
 
-    Tree dominator_tree() const {
-        const size_t n = m.blocks_.size();
-        auto succs = [&](size_t b) { return successors(m.blocks_[b].term); };
-        std::vector<bool> seen(n, false);
-        std::vector<size_t> post;
-        std::vector<std::pair<size_t, size_t>> stack{{0, 0}};
-        seen[0] = true;
-        while (!stack.empty()) {
-            auto& top = stack.back();
-            const size_t b = top.first, k = top.second++;
-            const Succs s = succs(b);
-            if (k < s.len) {
-                if (!seen[s.to[k]]) {
-                    seen[s.to[k]] = true;
-                    stack.emplace_back(s.to[k], 0);
-                }
-            } else {
-                post.push_back(b);
-                stack.pop_back();
-            }
-        }
-        std::reverse(post.begin(), post.end());
-        Tree t;
-        t.order = std::move(post);
-        std::vector<size_t> number(n, SIZE_MAX);
-        for (size_t k = 0; k < t.order.size(); ++k) number[t.order[k]] = k;
-        t.preds.assign(n, {});
-        for (size_t b : t.order)
-            for (size_t s : succs(b)) t.preds[s].push_back(b);
-        std::vector<size_t> idom(n, SIZE_MAX);
-        idom[0] = 0;
-        bool changed = true;
-        while (changed) {
-            changed = false;
-            for (size_t k = 1; k < t.order.size(); ++k) {
-                const size_t b = t.order[k];
-                size_t now = SIZE_MAX;
-                for (size_t p : t.preds[b]) {
-                    if (idom[p] == SIZE_MAX) continue;
-                    if (now == SIZE_MAX) {
-                        now = p;
-                        continue;
-                    }
-                    size_t x = p, y = now;
-                    while (x != y) {
-                        while (number[x] > number[y]) x = idom[x];
-                        while (number[y] > number[x]) y = idom[y];
-                    }
-                    now = x;
-                }
-                if (idom[b] != now) {
-                    idom[b] = now;
-                    changed = true;
-                }
-            }
-        }
-        t.children.assign(n, {});
-        for (size_t k = 1; k < t.order.size(); ++k) t.children[idom[t.order[k]]].push_back(t.order[k]);
-        return t;
-    }
-
     void learn(V v, bool holds, Facts& facts, Learned& learned, uint32_t depth) const {
         if (v.kind != V::Inst) return;
-        if (facts.bits.contains(v)) return;
-        facts.bits.emplace(v, holds);
-        learned.bits.push_back(v);
+        if (facts.bits[v.i] != 0) return;
+        facts.bits[v.i] = holds ? 1 : -1;
+        learned.bits.push_back(v.i);
         if (depth == 0) return;
         const Op& op = m.insts_[v.i].op;
         if (op.kind == Op::Bin) {
@@ -628,7 +697,13 @@ struct Merger {
     bool run(uint32_t passes) {
         if (m.blocks_.empty()) return false;
         const std::vector<Effect> effects = m.effects();
-        const Tree tree = dominator_tree();
+        const Module::Analysis tree = m.analyze();
+        std::vector<std::vector<size_t>> children(m.blocks_.size());
+        size_t most = 0;
+        for (const size_t b : tree.rpo) {
+            if (b != 0) children[tree.idom[b]].push_back(b);
+            most += m.blocks_[b].body.size();
+        }
         std::optional<bool> fixed;
         if (passes & opt::FIXED) fixed = !m.stores_to_buffers();
         std::vector<std::optional<V>> repl(m.insts_.size());
@@ -637,7 +712,7 @@ struct Merger {
             bool again = true;
             while (again) {
                 again = false;
-                for (size_t b : tree.order)
+                for (size_t b : tree.rpo)
                     for (uint32_t p : m.blocks_[b].phis) {
                         if (repl[p]) continue;
                         const Op& op = m.insts_[p].op;
@@ -661,38 +736,40 @@ struct Merger {
         // An index a heap handle takes as alike in every lane is not made one
         // with an index another takes as differing.
         const std::vector<uint8_t> index_kinds = amd_forms() ? m.heap_index_kinds() : std::vector<uint8_t>{};
-        const auto kept_apart = [&](V first, uint32_t second) {
-            if (index_kinds.empty() || first.kind != V::Inst) return false;
-            const uint8_t a = index_kinds[first.i], b = index_kinds[second];
+        const auto kept_apart = [&](uint32_t first, uint32_t second) {
+            if (index_kinds.empty()) return false;
+            const uint8_t a = index_kinds[first], b = index_kinds[second];
             return a != 0 && b != 0 && a != b;
         };
-        std::unordered_map<Key, V, KeyHash> known, read;
+        // What stands above in the program, and what the block has read since the last change:
+        // group memory and scratch, and the rest.
+        Met known(m.insts_, m.types_, most), read_memory(m.insts_, m.types_, 0), read(m.insts_, m.types_, most / 16);
         Facts facts;
+        facts.bits.assign(m.insts_.size(), 0);
         const V yes = m.bool_(true), no = m.bool_(false);
         struct Step {
             bool enter;
             size_t b;
-            std::vector<Key> keys;
+            size_t known = 0;  // how many stood above
             Learned learned;
         };
         std::vector<Step> steps;
-        steps.push_back({true, 0, {}, {}});
+        steps.push_back({true, 0});
         auto known_bit = [&](V v) {
-            auto it = facts.bits.find(v);
-            if (it == facts.bits.end()) return v;
-            return it->second ? yes : no;
+            if (v.kind != V::Inst || facts.bits[v.i] == 0) return v;
+            return facts.bits[v.i] > 0 ? yes : no;
         };
         while (!steps.empty()) {
             Step step = std::move(steps.back());
             steps.pop_back();
             if (!step.enter) {
-                for (const Key& k : step.keys) known.erase(k);
-                for (V v : step.learned.bits) facts.bits.erase(v);
+                known.keep(step.known);
+                for (const uint32_t i : step.learned.bits) facts.bits[i] = 0;
                 for (const CmpKey& k : step.learned.compares) facts.compares.erase(k);
                 continue;
             }
             const size_t b = step.b;
-            std::vector<Key> added;
+            const size_t above = known.count();
             Learned learned;
             if ((passes & opt::FACTS) && tree.preds[b].size() == 1) {
                 const size_t p = tree.preds[b][0];
@@ -700,7 +777,8 @@ struct Merger {
                 if (term && term->kind == Term::CondBr && term->t != term->f)
                     learn(resolve(repl, term->cond), b == term->t, facts, learned, 8);
             }
-            read.clear();
+            read.keep(0);
+            read_memory.keep(0);
             if ((passes & opt::REUSE) && m.blocks_[b].phis.size() > 1) {
                 std::unordered_map<JoinKey, V, JoinHash> joins;
                 for (uint32_t p : m.blocks_[b].phis) {
@@ -734,7 +812,7 @@ struct Merger {
                 });
                 {
                     const Op& op = m.insts_[i].op;
-                    if (op.kind == Op::Cmp) {
+                    if (op.kind == Op::Cmp && !facts.compares.empty()) {
                         auto it = facts.compares.find({op.code, op.a, op.b});
                         if (it != facts.compares.end()) {
                             repl[i] = it->second ? yes : no;
@@ -755,40 +833,32 @@ struct Merger {
                 if (cls == Effect::Pure) unchanging = (passes & opt::REUSE) != 0;
                 else if (cls == Effect::Reads) unchanging = fixed && m.fixed_read(i, *fixed);
                 if (unchanging) {
-                    if (auto key = key_of(m.insts_, m.types_, i)) {
-                        auto it = known.find(*key);
-                        if (it != known.end()) {
-                            if (!kept_apart(it->second, i)) {
-                                repl[i] = it->second;
-                                changed = true;
-                                continue;
-                            }
-                        } else {
-                            known.emplace(*key, V::inst(i));
-                            added.push_back(std::move(*key));
-                        }
+                    if (const auto first = known.or_add(i); first && !kept_apart(*first, i)) {
+                        repl[i] = V::inst(*first);
+                        changed = true;
+                        continue;
                     }
                 }
                 if ((passes & opt::LOADS) && (cls == Effect::Reads || cls == Effect::Lanes)) {
-                    if (auto key = key_of(m.insts_, m.types_, i)) {
-                        auto it = read.find(*key);
-                        if (it != read.end()) {
-                            repl[i] = it->second;
-                            changed = true;
-                            continue;
-                        }
-                        read.emplace(std::move(*key), V::inst(i));
+                    if (const auto first = (m.insts_[i].op.kind == Op::Load ? read_memory : read).or_add(i)) {
+                        repl[i] = V::inst(*first);
+                        changed = true;
+                        continue;
                     }
                 }
-                if (cls == Effect::Writes) read.clear();
+                // A store into group memory or scratch changes what is read there; one to a
+                // view, or a wait, everything.
+                if (cls == Effect::Writes) {
+                    read_memory.keep(0);
+                    if (m.insts_[i].op.kind == Op::Call) read.keep(0);
+                }
                 kept.push_back(i);
             }
             m.blocks_[b].body = std::move(kept);
             if (auto& term = m.blocks_[b].term; term && term->kind == Term::CondBr)
                 term->cond = known_bit(resolve(repl, term->cond));
-            steps.push_back({false, b, std::move(added), std::move(learned)});
-            const auto& children = tree.children[b];
-            for (auto it = children.rbegin(); it != children.rend(); ++it) steps.push_back({true, *it, {}, {}});
+            steps.push_back({false, b, above, std::move(learned)});
+            for (size_t k = children[b].size(); k-- > 0;) steps.push_back({true, children[b][k]});
         }
         if (!changed) return false;
         for (Block& blk : m.blocks_) {

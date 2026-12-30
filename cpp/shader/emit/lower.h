@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "shader/emit/container.h"
+#include "shader/emit/env.h"
 #include "shader/emit/module.h"
 #include "shader/emit/shader.h"
 #include "shader/io/io.h"
@@ -64,9 +65,6 @@ struct Refused {
 
 constexpr uint8_t EXEC = ir::kExec;
 constexpr uint8_t NULL_ = gfx10::kNull;
-
-// CS_TemporalResolve2_Opaque_FrameStatistics.
-constexpr uint64_t RESOLVE_OPAQUE = 0x71883e40620a567a;
 
 inline bool is_vector(const ir::Operand& o) { return o.kind == VICIOUS_GFX10_OP_VECTOR; }
 inline bool is_scalar(const ir::Operand& o) { return o.kind == VICIOUS_GFX10_OP_SCALAR; }
@@ -113,12 +111,11 @@ struct StIndex {
 
 // ---- analyses ahead of the lowering ------------------------------------------------
 
-// The turns after which a loop that never meets its own exit is left, so that
-// a program that hangs does not hang the card: far past any loop of the title's.
-inline constexpr uint32_t LOOP_LIMIT = 1u << 20;
 inline constexpr Why LANE_MASK = "a lane mask read as data";
 inline constexpr Why MASK_ELSEWHERE = "a lane mask holding lanes elsewhere read as data";
 inline constexpr uint32_t MEETING_MODE = 1 | 8;
+// The same, and what the group wrote to its buffers and images is made.
+inline constexpr uint32_t ALL_MEETING_MODE = 1 | 2 | 8;
 // A fence of group memory alone, which waits for no lane.
 inline constexpr uint32_t FENCE_MODE = 8;
 // Any entry of a table, for a descriptor slot read through an index the
@@ -133,6 +130,7 @@ std::optional<std::vector<bool>> all_lane_blocks(const Structured& st);
 std::optional<std::vector<std::pair<size_t, std::vector<bool>>>> lane_regions(const Structured& st);
 std::optional<std::vector<std::pair<size_t, std::vector<bool>>>> branch_regions(const Structured& st, bool every);
 std::optional<std::vector<bool>> own_loop_tests(const Structured& st);
+std::vector<bool> both_halves(const Program& p, const Structured& st, std::vector<bool> all);
 std::optional<std::vector<bool>> quad_blocks(const Structured& st);
 std::optional<std::vector<std::pair<size_t, size_t>>> scalar_escapes(const Program& p, const Structured& st);
 std::optional<std::vector<size_t>> branches_around(const Structured& st, const std::vector<size_t>& needs);
@@ -218,8 +216,10 @@ inline constexpr Why ONLY_DATA = "a descriptor read only as data";
 struct Meetings {
     bool start = false, exit = false, exit_writes = false;
 };
+// Accesses to group memory that need no wait before them, and blocks whose
+// wait at the start or the exit nothing needs.
 struct LdsLeft {
-    SiteSet reads;
+    SiteSet sites;
     std::vector<bool> start, exit;
 };
 enum class LdsUse : uint8_t { Read, Write, Barrier, None };
@@ -230,6 +230,12 @@ struct InStep {
     std::vector<bool> exit;
 };
 InStep in_step_waits(const Program& p, const Structured& st, const std::vector<bool>& met);
+// Where a group waits for each other and its buffers before it signs off from
+// a count the groups share (its atomics as `reads`). `every`: the blocks each
+// lane comes to as often as the others; `view`: what tells the view a buffer
+// instruction goes to from others, null if it is not known.
+InStep sign_off_waits(const Program& p, const std::vector<bool>& every,
+                      const std::function<const void*(resource::Site)>& view);
 // A group in one host wave: the accesses to group memory with a fence before
 // them, over the waits of `waits`.
 SiteSet lds_fences(const Program& p, const Structured& st, const InStep& waits);
@@ -247,6 +253,7 @@ std::optional<Value> half_lane(const Program& p, const native::NativeProgram& na
 std::pair<std::vector<Atom>, std::vector<Atom>> half_atoms(const Program& p, Value lane);
 bool lane_constant_masks(const Structured& st);
 void set_host_max_wave(uint32_t lanes);
+void set_host_min_wave(uint32_t lanes);
 bool implicit_derivatives(std::string_view name);
 bool quad_swizzle(uint32_t offset);
 std::array<size_t, 3> lane_reads(const Program& p, native::HwStage stage, bool wave64);
@@ -256,7 +263,12 @@ bool host_pixel_waves_wider();
 // The host GPU's PCI vendor (0x10DE NVIDIA), from its device; 0 unknown.
 void set_host_vendor(uint32_t vendor);
 uint32_t host_vendor();
-uint32_t host_device_vendor(void* device);
+uint32_t host_device_vendor(void* device, uint32_t* id = nullptr);
+// The card's own number (its PCI device), 0 unknown.
+void set_host_card(uint32_t id);
+// A lane went on without its quad asked, in the lowerings of this thread since the last call.
+bool take_went_on();
+void went_on();
 bool host_device_halves(void* device);
 // An NVIDIA driver bug hands some graphics shaders an older draw's data (cars,
 // faces, props and terrain black or flashing): on an NVIDIA host the user-data
@@ -321,17 +333,28 @@ struct UserData {
     bool operator==(const UserData&) const = default;
 };
 
-// While one lives on this thread, no program reads a table's constants from a
-// root CBV (direct_plan).
-struct NoDirectConstants {
-    NoDirectConstants();
-    ~NoDirectConstants();
-    NoDirectConstants(const NoDirectConstants&) = delete;
-    NoDirectConstants& operator=(const NoDirectConstants&) = delete;
+// The dwords of a root signature a table's view takes that a program reads from
+// a root descriptor (direct_plan): a constant view's; a buffer view's with its bytes.
+inline constexpr uint32_t DIRECT_CBV = 2, DIRECT_SRV = 3;
+
+// Whether a buffer instruction reads a read-only view `view` as raw bytes, at an
+// offset in bytes (Lower::buffer).
+bool raw_lane_read(const ir::Inst& in, const native::UsedResource& view);
+
+// While one lives on this thread, such views of a program take at most `dwords`
+// (direct_plan).
+struct DirectRoom {
+    explicit DirectRoom(uint32_t dwords);
+    ~DirectRoom();
+    DirectRoom(const DirectRoom&) = delete;
+    DirectRoom& operator=(const DirectRoom&) = delete;
 
 private:
-    bool was;
+    uint32_t was;
 };
+
+// The dwords of a root signature.
+inline constexpr uint32_t ROOT_DWORDS = 64;
 
 struct Lowered {
     std::vector<uint8_t> dxil;
@@ -342,6 +365,7 @@ struct Lowered {
     std::vector<std::tuple<uint8_t, uint32_t, uint32_t, uint32_t>> constant_reads;
     std::vector<std::pair<uint8_t, uint32_t>> slot_views;
     std::vector<std::tuple<uint8_t, uint8_t, uint32_t, uint32_t>> table_cbvs;
+    std::vector<std::tuple<uint8_t, uint8_t, uint32_t>> table_srvs;
     std::array<uint32_t, 2> lds_meetings{};
     std::vector<UserData> user_data;
     std::vector<std::array<uint32_t, 4>> samplers;
@@ -489,6 +513,8 @@ public:
     // (`wide`: the width may be 32 or more, all the bits from the offset.)
     V bfe(V a, V off, V width, bool is_signed, bool wide = true);
     V is_nan_f32(V f);
+    // The parts' sizes added up (in cur): no number, or infinite, where one of them is.
+    V size_of_all(const std::array<V, 3>& parts);
     V med3(V a, V b, V third);
     V fract(V a, float threshold, float below_one);
     V trig_turns(V x, bool cosine);
@@ -502,10 +528,14 @@ public:
     std::optional<std::vector<std::pair<uint32_t, uint32_t>>> first_thread_init(
         const ir::Inst& inst, size_t b, size_t i, const std::vector<std::pair<uint32_t, uint32_t>>& elements);
     V console_lane();
-    void group_sync(size_t block);
+    V group_sync(size_t block);
+    void clear_group_memory();
     size_t ir_block(size_t block) const;
-    std::pair<V, V> exchange_halves(size_t at, V mine);
+    std::pair<V, V> exchange_halves(size_t at, V mine) { return exchange_halves(at, std::vector<V>{mine})[0]; }
+    // Several values at once, with one meeting for as many as a place holds.
+    std::vector<std::pair<V, V>> exchange_halves(size_t at, const std::vector<V>& mine);
     void half_first(const ir::Inst& in);
+    bool loop_ends_on(Value got);
     V exchange_pair(uint32_t slot);
     V scc_some(Value scc);
     V wave_wide(size_t b, Bool when);
@@ -543,6 +573,7 @@ public:
     std::array<V, 3> quad_lanes(Value v, V x);
     V quad_position();
     V quad_live(Value v);
+    bool dropped_outside(Bool mask);
     V helper_reads_own(V own, V first);
     std::pair<V, V> first_lane(V x, std::optional<V> guard);
     V read_lane(V x, V lane);
@@ -554,7 +585,7 @@ public:
     // distance and extinction marks); a value an image store writes that is
     // not known to be a float with only the usual NaN patterns made 0, and
     // one known to be a whole number or a mask as it is (whole_numbers.h).
-    V nan_scrub_colour(V f);
+    V nan_scrub_colour(V f, bool picture);
     V nan_scrub_stored(V f);
     V nan_scrub_bits(V f);
     std::vector<V> vgprs(const ir::Inst& inst, const ir::Operand& op, uint8_t n);
@@ -565,12 +596,13 @@ public:
     void inst(size_t b, size_t i);  // throws Stop
     void make(const ir::Inst& inst, size_t b, size_t i);
     // ---- part 2 (5.5) and the lowering's own modules, ported later ----
-    void lds_meeting();
+    void lds_meeting(bool views = false);  // (views: ALL_MEETING_MODE)
     bool uniform_test(const ir::Inst& inst) const;
     void sop(const ir::Inst& inst);
     void smem(const ir::Inst& inst, Site site);
     std::optional<V> root_bias(size_t param);
     const native::UsedResource* used_kind(const resource::Source& src) const;
+    bool orders_views(Site barrier) const;
     V handle(const resource::Source& src, bool sampler, std::pair<uint32_t, uint32_t> props);
     V size_handle(const resource::Source& src, std::pair<uint32_t, uint32_t> props, bool buffer);
     void valu(const ir::Inst& inst, size_t b, size_t i);
@@ -600,9 +632,14 @@ public:
     V constants_dword(V h, V at, V a);
     void note_constants(const resource::Source& src, std::optional<uint32_t> end);
     void direct_plan();
-    // The register and the end of the bytes of the root CBV a table's constant
-    // view is read from, if it is.
-    const std::pair<uint8_t, uint32_t>* direct_at(const resource::Source& src) const;
+    // USER_ZERO, where the user-data rows of this program are read past it.
+    std::optional<V> user_shift();
+    // The root CBV a table's constant view, or the root SRV a raw buffer view
+    // of one, is read from, if it is.
+    struct Direct;
+    const Direct* direct_at(const resource::Source& src, bool buffer) const;
+    // The handle such a buffer view is read through, from its first byte on.
+    std::optional<V> direct_buffer(const resource::Source& src);
     V select_index(Value scc, const std::vector<resource::Source>& args, bool sampler);
     V descriptor_phi(size_t block, const std::vector<resource::Source>& args, bool sampler, uint32_t depth);
     std::optional<std::pair<std::vector<V>, V>> chosen_samplers(const resource::Source& src,
@@ -646,10 +683,6 @@ public:
     std::array<V, 3> cube_direction(V sc, V tc, V face, V* slice = nullptr);
     void emit_indices(const io::Export& e, std::optional<V> g);
     std::optional<uint8_t> unnamed_row() const;
-    void enter_loop(size_t to, size_t via);
-    V count_iteration(size_t to, uint8_t p);
-    size_t abort_block();
-    void find_limit_ways();
     size_t edge(size_t from, size_t to);
     SiteSet live_edges() const;
     void fill_round(std::vector<std::tuple<Value, size_t, Why>>& zeroed, std::optional<size_t>& marked);
@@ -689,18 +722,17 @@ public:
     // USER_ZERO, read once (nv_user_zero); set while it is read.
     std::optional<V> user_zero;
     bool user_zero_loading = false;
-    // The reflections' pixels per traced texel, in the program whose shared block
-    // holds half-size tracing only (compare() reads it once).
-    std::optional<V> trace_ratio;
-    // The places of TemporalResolve2_Opaque's shared block (lower_int.cpp).
-    std::optional<V> resolve_place(const ir::Inst& in, std::string_view name);
     std::set<std::pair<uint8_t, uint32_t>> half_views;
     uint32_t half_accesses = 0;
     std::map<std::pair<uint8_t, uint32_t>, std::pair<uint32_t, uint32_t>> constant_reads;
     std::set<std::pair<uint8_t, uint32_t>> slot_entries, halves_only;
-    // By table place, the root CBV it is read from and the end of its bytes
-    // (direct_plan).
-    std::map<std::pair<uint8_t, uint32_t>, std::pair<uint8_t, uint32_t>> direct;
+    // By table place, the root descriptor it is read from (direct_plan).
+    struct Direct {
+        uint8_t reg = 0;
+        bool buffer = false;
+        uint32_t end = 0;  // of the bytes read of a constant view
+    };
+    std::map<std::pair<uint8_t, uint32_t>, Direct> direct;
     std::vector<std::array<uint32_t, 4>> samplers;
     std::map<std::pair<Site, bool>, const resource::Source*> descriptors;
     std::map<Site, resource::Address> scalar;
@@ -713,7 +745,6 @@ public:
     std::vector<bool> exported;
     std::vector<size_t> rpo;
     std::vector<std::optional<size_t>> tail;
-    bool writes_uavs = false;
     std::optional<V> src0;
     bool console_lanes = false;
     std::optional<V> flat_;
@@ -723,17 +754,25 @@ public:
     LdsLeft lds_left;
     std::array<uint32_t, 2> lds_counts{};
     InStep in_step;
+    std::vector<bool> every_lane;  // (sign_off_waits; empty: no place for a wait)
+    InStep sign_off;
     SiteSet lds_fence;
     std::optional<std::tuple<uint32_t, bool, std::vector<bool>>> exchange;
     bool local = false, local_ok = false, local_any = false;
     std::unordered_set<Value> uniform;
     std::optional<alike::Alike> alike_, alike_noted;  // (noted: half_first)
+    std::optional<std::vector<alike::Loop>> loops_;  // (loop_ends_on)
     std::vector<bool> loop_tests;                    // (own_loop_tests, for exchange_halves)
     std::optional<std::pair<uint32_t, uint32_t>> batch_slots;
     std::map<std::pair<size_t, size_t>, V> lane_batch;
     own_bits::OwnBits own_bits_;
     WholeNumbers whole_numbers{x.p, x.native.stage == native::HwStage::Cs};
     std::optional<V> clane, pair;
+    // The swaps made (Module::settle_swaps), the places for their words and the values a place holds.
+    std::vector<Module::Swap> swaps;
+    uint32_t swap_places = 1, swap_values = 1;
+    // What each block has swapped already (block, value).
+    std::map<std::pair<size_t, uint64_t>, std::pair<V, V>> swapped_in;
     std::optional<uint32_t> halves;
     std::optional<V> wave_base_;
     std::unordered_map<uint8_t, std::pair<bool, std::optional<uint8_t>>> half_outputs_;
@@ -759,22 +798,6 @@ public:
     std::unordered_map<size_t, std::map<size_t, wave::Section>> sections;
     std::unordered_set<Value> section_out;
     std::optional<std::tuple<V, uint32_t, uint32_t>> code_table;
-    std::unordered_map<size_t, std::pair<V, std::vector<std::pair<V, size_t>>>> counters;
-    std::optional<size_t> abort;
-    // By block: the loop (its header) the limit leaves there, and to where;
-    // and the count of each such loop's round (find_limit_ways).
-    struct Leave {
-        size_t header, out;
-        bool counted;  // the loop's rounds are counted here, not on its back edge
-    };
-    std::unordered_map<size_t, Leave> limit_ways;
-    std::unordered_map<size_t, V> limit_count;
-    // Loops inside loops, where the lanes share group memory: the outermost
-    // loop's blocks, and whether the limit has stopped the lane (1, else 0) on
-    // its way into and out of each, so the loops around end for it as well.
-    std::vector<bool> nest;
-    std::vector<std::optional<V>> stopped_in, stopped_out;
-    std::vector<std::pair<V, size_t>> stop_phis;
     // Bools::meet by sorted condition set (meet's answer depends on the set
     // alone), kept across live_edges calls.
     mutable std::unordered_map<std::vector<uint64_t>, bool, ConditionsHash> meet_memo;

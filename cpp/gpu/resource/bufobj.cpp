@@ -62,6 +62,7 @@
 #include <thread>
 
 #include "bridge/gpumem.h"
+#include "core/readerslock.h"
 #include "gpu/mirror/shadow.h"
 #include "pipeline/hash.h"
 
@@ -154,13 +155,16 @@ inline void add(size_t, uint64_t) {}
 // ----- The registry -----
 
 // The objects by start; they do not overlap.
-std::shared_mutex g_objects_lock;
+// (Many look, few change: each looker has own door.)
+core::ReadersLock g_objects_lock;
 std::map<size_t, BufRef> g_objects;
 // Whether any object was registered (asked first by the hot paths).
-std::atomic<bool> g_any{false};
+// (On stone of its own: all ask it, nobody writes near.)
+alignas(128) std::atomic<bool> g_any{false};
 // Write locks opened on objects so far, counted after the object's own count
 // (bufobj_opened).
-std::atomic<uint64_t> g_opened{0};
+alignas(128) std::atomic<uint64_t> g_opened{0};
+alignas(128) uint8_t g_after_opened[1] = {};
 
 // The objects of `map` sharing a byte with [at, end), from the highest
 // start down; `f` false stops.

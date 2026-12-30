@@ -54,6 +54,7 @@
 #include "bridge/gpupresent.h"
 #include "bridge/gpustall.h"
 #include "bridge/gpuviews.h"
+#include "core/pc.h"
 #include "gpu/commands/stall.h"
 #include "gpu/common.h"
 
@@ -161,7 +162,7 @@ uint64_t page_faults() {
 std::array<uint64_t, 3> system_memory() {
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof(m);
-    if (!GlobalMemoryStatusEx(&m)) return {0, 0, 0};
+    if (!core::memory_status(&m)) return {0, 0, 0};
     return {m.ullAvailPhys, m.ullTotalPageFile > m.ullAvailPageFile ? m.ullTotalPageFile - m.ullAvailPageFile : 0,
             m.ullTotalPageFile};
 }

@@ -122,6 +122,8 @@ uint16_t primitive_float_to_half(float v) {
     const uint16_t sign = uint16_t((bits >> 16) & 0x8000);
     const int32_t exp = int32_t((bits >> 23) & 0xff) - 127 + 15;
     const uint32_t man = bits & 0x7fffff;
+    // No number stays none (its first bit set, so it is not taken for endless).
+    if ((bits & 0x7fffffff) > 0x7f800000) return uint16_t(sign | 0x7e00 | (man >> 13));
     if (exp >= 31) return uint16_t(sign | 0x7c00);  // too large: infinity
     if (exp <= 0) {
         if (exp < -10) return sign;  // below half the smallest subnormal: zero
@@ -136,10 +138,10 @@ uint16_t primitive_float_to_half(float v) {
         const uint32_t m = q + ((r > halfway || (r == halfway && (q & 1) != 0)) ? 1u : 0u);
         return uint16_t(sign | uint16_t(m));
     }
-    // Rounded to nearest: a carry out of the mantissa is added into the
+    // Rounded to nearest, an exact half to the even one: a carry out of the mantissa is added into the
     // exponent (`2 - 2^-12` is 2.0); at most it reaches infinity, 0x7c00.
     const uint32_t half = uint32_t(exp) << 10;
-    return uint16_t(sign | uint16_t(half + ((man + 0x1000) >> 13)));
+    return uint16_t(sign | uint16_t(half + ((man + 0xfff + ((man >> 13) & 1)) >> 13)));
 }
 
 void primitive_expand_rects(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_len, size_t stride,

@@ -3,6 +3,7 @@
 #include "gpu/rt/rt.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <mutex>
@@ -13,7 +14,9 @@
 #include "bridge/gpurender.h"
 #include "bridge/gputitlelist.h"
 #include "bridge/gpuviews.h"
+#include "core/looks.h"
 #include "gpu/commands/commands.h"
+#include "gpu/letgo.h"
 #include "gpu/host/sidecar.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/rt/buildq.h"
@@ -77,6 +80,68 @@ uint64_t round_up(uint64_t n, uint64_t step) { return (n + step - 1) / step * st
 // The bytes the decoded indices of `triangles` triangles take: a pair of
 // triangles in 12 bytes, on 256.
 uint64_t decoded_indices(uint32_t triangles) { return round_up(uint64_t((triangles + 1) / 2) * 12, 256); }
+
+// (Hand of two or four bone fingers, builder would get it raw.)
+bool raw_numbers(const D3D12_RAYTRACING_GEOMETRY_DESC& g) {
+    const D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC& t = g.Triangles;
+    return t.IndexBuffer != 0 && t.IndexCount >= 3 &&
+           (t.IndexFormat == DXGI_FORMAT_R16_UINT || t.IndexFormat == DXGI_FORMAT_R32_UINT);
+}
+
+uint64_t looked_numbers(const D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC& t) {
+    return t.IndexFormat == DXGI_FORMAT_R32_UINT ? round_up(uint64_t(t.IndexCount) * 4, 256)
+                                                 : decoded_indices(t.IndexCount / 3);
+}
+
+// (Read notches on bone. New ones: shout, few times only.)
+void strays_said(const Ready& ready) {
+    static std::atomic<uint64_t> last{0};
+    static std::atomic<uint32_t> said{0};
+    const auto* n = reinterpret_cast<const volatile uint32_t*>(ready.strays_data);
+    const uint32_t two = n[0], four = n[1], farthest = n[2], streamed = n[3];
+    const uint64_t now = uint64_t(two) + four;
+    uint64_t was = last.load(std::memory_order_relaxed);
+    if (now == was || said.load(std::memory_order_relaxed) >= 32) return;
+    if (!last.compare_exchange_strong(was, now, std::memory_order_relaxed)) return;
+    said.fetch_add(1, std::memory_order_relaxed);
+    logf(Level::Warn, "vicious_gpu::host",
+         "ray tracing: triangles whose corner numbers lie past their shape's corners, left out of the build (the first "
+         "32 changes are said): {} of 16 bits, {} of 32 bits, {} of them in streamed shapes; the farthest number {}",
+         two, four, streamed, farthest);
+}
+
+// (Same bone, two more notches: spear tips that point nowhere, and whose hut.)
+void wild_said(const Ready& ready) {
+    static std::atomic<uint32_t> last{0}, said{0};
+    const auto* n = reinterpret_cast<const volatile uint32_t*>(ready.strays_data);
+    const uint32_t raw = n[4];
+    uint32_t was = last.load(std::memory_order_relaxed);
+    if (raw == was || said.load(std::memory_order_relaxed) >= 32) return;
+    if (!last.compare_exchange_strong(was, raw, std::memory_order_relaxed)) return;
+    said.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t shape = uint64_t(n[6]) | uint64_t(n[7]) << 32;
+    logf(Level::Warn, "vicious_gpu::host",
+         "ray tracing: triangles with a corner that is no number or past 1e10 went into a build as the title wrote "
+         "them (the first 32 changes are said): {}, the last of the shape {:#x}",
+         raw, shape);
+}
+
+// The bytes the numbers and corners of a geometry take where the build reads them, for the crash
+// logger's pieces.
+void spans_of(const D3D12_RAYTRACING_GEOMETRY_DESC& g, std::vector<host::CardSpan>& out) {
+    if (g.Type != D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES) return;
+    const D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC& t = g.Triangles;
+    const uint32_t stride = uint32_t(t.VertexBuffer.StrideInBytes);
+    if (t.VertexBuffer.StartAddress != 0)
+        out.push_back({"corners", t.VertexBuffer.StartAddress,
+                       t.VertexCount > 0 ? uint64_t(t.VertexCount - 1) * stride + vertex_bytes(uint32_t(t.VertexFormat)) : 0,
+                       uint32_t(t.VertexFormat), t.VertexCount, stride});
+    if (t.IndexBuffer != 0) {
+        const uint32_t size = t.IndexFormat == DXGI_FORMAT_R32_UINT ? 4 : 2;
+        out.push_back({"numbers", t.IndexBuffer, uint64_t(t.IndexCount) * size, uint32_t(t.IndexFormat), t.IndexCount, size});
+    }
+    if (t.Transform3x4 != 0) out.push_back({"transform", t.Transform3x4, 48});
+}
 
 // The cards' zones: the work recorded from here is the layer's own, `name`.
 void zones_own(const host::HostList& l, std::string_view name) {
@@ -208,6 +273,55 @@ std::shared_ptr<PostBuild> post_build(uint64_t qwords) {
     return post;
 }
 
+// AMD's first chips that trace rays (RX 6000 and the small ones of their kind)
+// can lose the device when a call builds many structures side by side, or
+// writes their sizes straight into the PC's memory. There a barrier goes
+// after every fourth, and the sizes go through the card's memory. None is
+// left out, and every other card builds as before.
+// VICIOUS_RT_FEW_AT_ONCE=1 or 0 says it for any card.
+bool few_at_once() {
+    static const bool on = [] {
+        const std::string v = env("VICIOUS_RT_FEW_AT_ONCE");
+        if (v == "0" || v == "1") return v == "1";
+        const host::Host* h = host::host();
+        DXGI_ADAPTER_DESC d{};
+        if (!h || !h->adapter || FAILED(h->adapter->GetDesc(&d)) || d.VendorId != 0x1002) return false;
+        const UINT id = d.DeviceId;
+        constexpr UINT SMALL[] = {0x1435, 0x1506, 0x163F, 0x164D, 0x164E, 0x1681};
+        return (id >= 0x73A0 && id <= 0x73FF) || (id >= 0x7420 && id <= 0x743F) || std::ranges::find(SMALL, id) != std::end(SMALL);
+    }();
+    static std::atomic<bool> said{false};
+    if (on && !said.exchange(true, std::memory_order_relaxed))
+        logf(Level::Info, "vicious_gpu::host", "host ray tracing: at most {} structures are built side by side on this card", FEW);
+    return on;
+}
+
+ID3D12Resource* sizes_into(const host::HostList& l, const std::shared_ptr<PostBuild>& post, uint64_t qwords,
+                           std::vector<D3D12_RESOURCE_BARRIER>& before) {
+    if (few_at_once()) {
+        if (std::shared_ptr<Transient> own = transient(qwords * 8, "ray tracing structures' sizes")) {
+            ID3D12Resource* const made = own->resource.get();
+            before.push_back(host::transition(made, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+            l.hold(host::Retired::of(std::move(own)));
+            return made;
+        }
+    }
+    before.push_back(host::transition(post->resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+    return post->resource.get();
+}
+
+void sizes_copied(ID3D12GraphicsCommandList* list, ID3D12Resource* from, const std::shared_ptr<PostBuild>& post, uint64_t qwords) {
+    ID3D12Resource* const to = post->resource.get();
+    if (from == to) return;
+    const D3D12_RESOURCE_BARRIER open[2] = {
+        host::transition(from, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+        host::transition(to, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST)};
+    list->ResourceBarrier(2, open);
+    list->CopyBufferRegion(to, 0, from, 0, qwords * 8);
+    const D3D12_RESOURCE_BARRIER close = host::transition(to, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    list->ResourceBarrier(1, &close);
+}
+
 namespace {
 
 // A build of `record_jobs`: its description, its job and its compacted size's
@@ -308,13 +422,11 @@ BuildTally& build_tally() {
 }
 
 // The triangles of the prebuilt structures streamed in (rehydrated: each built
-// whole here), frame by frame, against the 120,000 a frame streamed rebuilds
-// may take: the most of one frame, the frames over it, said with the tally.
-constexpr uint64_t STREAMED_A_FRAME = 120'000;
+// whole at its call), frame by frame: the most of one frame, said with the tally.
 struct StreamedTally {
     std::mutex lock;
     uint64_t frame = 0, tris = 0, builds = 0;
-    uint64_t frames = 0, over = 0, most = 0, most_builds = 0, total = 0;
+    uint64_t frames = 0, most = 0, most_builds = 0, total = 0;
 };
 StreamedTally& streamed_tally() {
     static StreamedTally t;
@@ -324,7 +436,6 @@ void close_streamed_frame(StreamedTally& t) {
     if (t.builds == 0) return;
     t.frames++;
     t.total += t.tris;
-    if (t.tris > STREAMED_A_FRAME) t.over++;
     if (t.tris > t.most) {
         t.most = t.tris;
         t.most_builds = t.builds;
@@ -344,10 +455,10 @@ void say_streamed() {
     StreamedTally& t = streamed_tally();
     const std::lock_guard held(t.lock);
     logf(Level::Info, TARGET,
-         "host ray tracing: structures streamed in, the last 5 s: {} frames with any, {} of them over {} triangles; "
+         "host ray tracing: structures streamed in, the last 5 s: {} frames with any; "
          "the most in one frame {} triangles in {} structures; {} triangles in all",
-         t.frames, t.over, STREAMED_A_FRAME, t.most, t.most_builds, t.total);
-    t.frames = t.over = t.most = t.most_builds = t.total = 0;
+         t.frames, t.most, t.most_builds, t.total);
+    t.frames = t.most = t.most_builds = t.total = 0;
 }
 
 // Notes one build of `in` (`streamed`: a prebuilt structure the title streamed
@@ -464,15 +575,24 @@ void give_sizes(const host::HostList& l, const host::HostList& t, const std::sha
 // geometry descriptions as the build takes them (the decoded indices and
 // positions in place of the console's formats).
 void write_copies(const Copies& copies, const host::HostList& l, const std::vector<Job>& jobs,
-                  const std::vector<std::pair<size_t, std::shared_ptr<Range>>>& writes, bool compute) {
+                  const std::vector<std::pair<size_t, std::shared_ptr<Range>>>& writes, bool compute, uint64_t strays) {
     l.used_pipeline("[layer: position copies]");
+    l.card_step("[layer: position copies]");
     if (!compute) zones_own(l, "layer: position copies for the builds");
     copies.triangles.bind(l.list.get());
+    l.list->SetComputeRootUnorderedAccessView(5, strays);
+    std::vector<host::CardSpan> spans;
     const auto align = [](uint64_t a) { return std::pair{a & ~uint64_t(15), uint32_t(a & 15)}; };
     for (const auto& [k, range] : writes) {
         const Job& job = jobs[k];
         const uint32_t geometries = uint32_t(job.geometries.size());
         uint32_t first = 0;
+        if (letgo::on()) {
+            spans.clear();
+            spans.push_back({"writes", copies.gpu + range->at, range->len});
+            for (const D3D12_RAYTRACING_GEOMETRY_DESC& d : job.geometries) spans_of(d, spans);
+            l.card_item("copy of the corners", job.dest, job.flags, spans, true);
+        }
         for (size_t g = 0; g < job.geometries.size(); g++) {
             const D3D12_RAYTRACING_GEOMETRY_DESC& d = job.geometries[g];
             const uint32_t triangles = triangles_of(d);
@@ -499,9 +619,11 @@ void write_copies(const Copies& copies, const host::HostList& l, const std::vect
                                             t.Transform3x4 != 0 ? 1u : 0u,
                                             tbias,
                                             groups * 64,
-                                            0,
-                                            0,
-                                            0};
+                                            uint32_t(job.dest),
+                                            uint32_t(job.dest >> 32),
+                                            std::ranges::any_of(job.positions, [&](const Positions& p) { return p.geometry == g; })
+                                                ? 1u
+                                                : 0u};
             // (an open list; the inputs live while the list holds them: their
             // copies, the call's decode buffer; the pool as long as the
             // process)
@@ -558,6 +680,25 @@ void count_instances(const std::vector<std::array<uint32_t, 16>>& described, con
 }
 #endif
 
+// Counts the top levels whose instance descriptions the title wrote again
+// between the call that builds them and the send of the list that does: the
+// card then reads some rows of the next build's. Only the sample's rows are
+// compared.
+void watch_instances(const host::HostList& l, const Job& job) {
+    if (job.sample.empty()) return;
+    l.defer_host_read(reinterpret_cast<const uint8_t*>(size_t(job.described_at)), size_t(job.count) * 64,
+                      [sample = job.sample, at = job.described_at, count = job.count] {
+                          const auto now = sample_instances(at, count);
+                          if (now.size() != sample.size()) return;
+                          size_t other = 0;
+                          for (size_t i = 0; i < now.size(); i++) other += now[i] != sample[i];
+                          if (other == 0) return;
+                          static core::Look WRITTEN;
+                          WRITTEN.seen(TARGET, "a ray tracing scene's instances were written again before its list was sent",
+                                       [&] { return std::format(" ({} of {} looked at, of {})", other, now.size(), count); });
+                      });
+}
+
 // A top level's instances as the host takes them, written by its instance
 // pass: its job's place in the call, the buffer, what the structures it names
 // hold, and the buffer's hold.
@@ -567,7 +708,16 @@ struct Table {
     std::shared_ptr<Holds> holds;
     HeldRanges ranges;
     std::shared_ptr<Transient> pooled;
+    // The bottom levels its instances may name, (title, card) pairs, for the crash logger.
+    std::shared_ptr<const uint64_t> bottoms;
+    size_t bottom_count = 0;
 };
+
+// The instance passes' own name in the cards' zones (a graphics list's).
+void zones_instances(const host::HostList& l, const std::vector<Job>& jobs) {
+    if (std::any_of(jobs.begin(), jobs.end(), [](const Job& j) { return bool(j.instances); }))
+        zones_own(l, "layer: ray tracing's instance lists");
+}
 
 // The instance passes of the top levels of `jobs` on `l`: each one's
 // instances with host addresses into `tables`, and each instance's copy in
@@ -618,6 +768,7 @@ bool instance_passes(const Ready& ready, const host::HostList& l, std::vector<Jo
 #ifdef VICIOUS_DIAGNOSTICS
         count_instances(job.described, table, offsets);
 #endif
+        watch_instances(l, job);
         const uint64_t array_gpu = ready.copies.gpu + array->at;
         // (an open list, live buffers)
         const uint32_t constants[4] = {job.count, lv->entries, bias, 0};
@@ -632,11 +783,23 @@ bool instance_passes(const Ready& ready, const host::HostList& l, std::vector<Jo
         // The array may be written again in place: after any dispatch on this
         // list that read it.
         l.list->ResourceBarrier(1, &uav);
+        if (letgo::on()) {
+            const host::CardSpan spans[] = {
+                {"instances", source, uint64_t(job.count) * 64, 0, job.count, 64},
+                {"table", table_gpu, uint64_t(lv->entries) * 16, 0, lv->entries, 16},
+                {"offsets", offsets_gpu, uint64_t(lv->entries) * 4, 0, lv->entries, 4},
+                {"writes", made->GetGPUVirtualAddress(), uint64_t(job.count) * 64},
+                {"writes", array_gpu, array->len},
+            };
+            l.card_item("instances of a top level", job.dest, job.flags, spans, true);
+        }
         l.list->Dispatch((job.count + 63) / 64, 1, 1);
         l.keep(ready.counts.get());
         POS[X_ARRAYS].fetch_add(1, std::memory_order_relaxed);
         passes = true;
-        tables.push_back(Table{k, made, lv->holds, lv->ranges, std::move(pooled)});
+        const uint64_t* const pairs = lv->upload ? reinterpret_cast<const uint64_t*>(lv->upload->data) : table.data();
+        tables.push_back(Table{k, made, lv->holds, lv->ranges, std::move(pooled),
+                               std::shared_ptr<const uint64_t>(lv, pairs), lv->entries});
         written.push_back(std::move(made));
     }
     return passes;
@@ -688,6 +851,8 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
     if (!rehydrate && std::any_of(jobs.begin(), jobs.end(), [](const Job& j) { return j.top; })) moves(l, l4.get());
     place_transforms(l, jobs);
     if (jobs.empty()) return false;
+    strays_said(ready);
+    wild_said(ready);
     const D3D12_RESOURCE_BARRIER uav = uav_barrier();
     // Decoded indices (`decoded_indices`) and positions (12 bytes a vertex):
     // one buffer for the call.
@@ -695,6 +860,8 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
     for (const Job& j : jobs) {
         for (const Decode& d : j.decodes) decoded += decoded_indices(d.triangles);
         for (const Positions& p : j.positions) decoded += round_up(uint64_t(p.vertices) * 12, 256);
+        for (const D3D12_RAYTRACING_GEOMETRY_DESC& g : j.geometries)
+            if (raw_numbers(g)) decoded += looked_numbers(g.Triangles);
     }
     bool passes = false;
     std::vector<Com<ID3D12Resource>> written;
@@ -713,6 +880,48 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
         // The passes read what the title's shaders wrote before its build call,
         // whose own barriers stand before the builds only.
         l.list->ResourceBarrier(1, &uav);
+        if (letgo::on()) {
+            // (one mark for the passes of all: they run side by side)
+            std::vector<host::CardSpan> spans;
+            bool first = true;
+            for (const Job& job : jobs) {
+                spans.clear();
+                spans.push_back({"writes", base, decoded});
+                for (const D3D12_RAYTRACING_GEOMETRY_DESC& g : job.geometries) spans_of(g, spans);
+                for (const Decode& d : job.decodes)
+                    spans.push_back({"packed numbers", d.source.first + d.source.second, d.ib_bytes, 0, d.triangles, 0});
+                for (const Positions& p : job.positions)
+                    spans.push_back({"packed corners", p.source.first + p.source.second,
+                                     HEADER + uint64_t(p.vertices) * p.stride, 16, p.vertices, p.stride});
+                if (spans.size() == 1) continue;
+                l.card_item(rehydrate ? "inputs of a streamed shape" : "inputs", job.dest, job.flags, spans, first);
+                first = false;
+            }
+        }
+        // (Raw hands first: unpacked ones below are looked at while unpacked.)
+        bool bound = false;
+        for (Job& job : jobs) {
+            for (D3D12_RAYTRACING_GEOMETRY_DESC& g : job.geometries) {
+                if (!raw_numbers(g)) continue;
+                D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC& raw = g.Triangles;
+                if (!bound) {
+                    ready.numbers.bind(l.list.get());
+                    l.list->SetComputeRootUnorderedAccessView(3, ready.strays->GetGPUVirtualAddress());
+                    bound = true;
+                }
+                const bool wide = raw.IndexFormat == DXGI_FORMAT_R32_UINT;
+                const uint32_t triangles = raw.IndexCount / 3, hands = wide ? triangles : (triangles + 1) / 2;
+                const uint32_t groups = std::clamp((hands + 63) / 64, 1u, MOST_GROUPS);
+                const uint32_t constants[6] = {triangles,       wide ? 4u : 2u, uint32_t(raw.IndexBuffer & 15),
+                                               raw.VertexCount, groups * 64,  rehydrate ? 1u : 0u};
+                l.list->SetComputeRoot32BitConstants(0, 6, constants, 0);
+                l.list->SetComputeRootShaderResourceView(1, raw.IndexBuffer & ~uint64_t(15));
+                l.list->SetComputeRootUnorderedAccessView(2, base + at);
+                l.list->Dispatch(groups, 1, 1);
+                raw.IndexBuffer = base + at;
+                at += looked_numbers(raw);
+            }
+        }
         if (std::any_of(jobs.begin(), jobs.end(), [](const Job& j) { return !j.decodes.empty(); }))
             ready.decode.bind(l.list.get());
         for (Job& job : jobs) {
@@ -753,6 +962,7 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
     // in the top level's instance array; made already where a top level is
     // built on the compute queue (record_split).
     std::vector<Table> tables;
+    if (!made_tables && !compute) zones_instances(l, jobs);
     if (made_tables) {
         tables = std::move(*made_tables);
         for (const Table& tb : tables) l.hold(host::Retired::of(tb.pooled));
@@ -774,12 +984,9 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
     std::vector<std::pair<size_t, std::shared_ptr<Range>>> writes;
     // A qword of the call's post-build buffer for each structure built with
     // ALLOW_COMPACTION (one taken by a structure skipped below stays unused).
-    std::shared_ptr<PostBuild> post;
-    {
-        const uint64_t compactable = uint64_t(std::count_if(
-            jobs.begin(), jobs.end(), [](const Job& j) { return (j.flags & ALLOW_COMPACTION) != 0; }));
-        if (compactable > 0) post = post_build(compactable);
-    }
+    const uint64_t sized = uint64_t(std::count_if(
+        jobs.begin(), jobs.end(), [](const Job& j) { return (j.flags & ALLOW_COMPACTION) != 0; }));
+    std::shared_ptr<PostBuild> post = sized > 0 ? post_build(sized) : nullptr;
     uint32_t slots_taken = 0;
     // The top levels built (dest, buffer, address, span, holds): the heap
     // slots that show them (`shown_built`), once the builds are recorded.
@@ -1069,28 +1276,34 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
     // what shaders wrote earlier on this list (skinned vertices), and a copy
     // written again in place may have been read by a dispatch before it.
     std::vector<D3D12_RESOURCE_BARRIER> before{uav};
-    if (post)
-        before.push_back(host::transition(post->resource.get(), D3D12_RESOURCE_STATE_COMMON,
-                                          D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+    ID3D12Resource* const sizes = post ? sizes_into(l, post, sized, before) : nullptr;
     // (an open list; the post-build buffer is new, in the common state)
     l4->ResourceBarrier(UINT(before.size()), before.data());
     l.used_pipeline("[layer: host ray-tracing builds]");
+    l.card_step("[layer: host ray-tracing builds]");
     // The copies of the positions, from what the builds read.
     if (!writes.empty()) {
-        write_copies(ready.copies, l, jobs, writes, compute);
+        write_copies(ready.copies, l, jobs, writes, compute, ready.strays->GetGPUVirtualAddress());
         passes = true;
+        if (few_at_once()) l4->ResourceBarrier(1, &uav);
     }
     // (a compute list of the build queue is timed by its own stamps)
     if (!compute) zones_own(l, "layer: ray-tracing structure builds");
     // (an open list; the structures, scratch and inputs live while the list
     // holds them; the geometry descriptions live through the calls)
-    const uint64_t post_gpu = post ? post->resource->GetGPUVirtualAddress() : 0;
+    const uint64_t post_gpu = sizes ? sizes->GetGPUVirtualAddress() : 0;
     // What the builds since the last barrier wrote, and their level: a barrier
     // goes before a build whose structure or scratch overlaps it, or whose
     // level differs (a top level reads the bottom levels built before it);
     // builds that touch disjoint memory still run together.
     Written since;
     std::optional<bool> since_level;
+    uint32_t beside = 0;
+    const uint32_t most_beside = few_at_once() ? FEW : UINT32_MAX;
+    // (the crash logger's: a mark each few builds, so that builds side by side stay so)
+    std::vector<host::CardSpan> spans;
+    uint32_t unmarked = 0;
+    constexpr uint32_t A_MARK_EVERY = 4;
     for (size_t i = 0; i < descs.size(); i++) {
         Desc& d = descs[i];
         d.desc.ScratchAccelerationStructureData =
@@ -1099,12 +1312,37 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
             {d.desc.DestAccelerationStructureData, d.desc.DestAccelerationStructureData + d.size},
             {d.desc.ScratchAccelerationStructureData, d.desc.ScratchAccelerationStructureData + d.scratch}};
         if ((since_level && *since_level != d.top) || since.meets(mine[0].first, mine[0].second) ||
-            since.meets(mine[1].first, mine[1].second)) {
+            since.meets(mine[1].first, mine[1].second) || beside >= most_beside) {
             l4->ResourceBarrier(1, &uav);
             since.spans.clear();
+            beside = 0;
+            unmarked = 0;
         }
+        ++beside;
         for (const auto& [a, z] : mine) since.add(a, z);
         since_level = d.top;
+        if (letgo::on()) {
+            const Job& job = jobs[d.k];
+            const bool onto = d.desc.SourceAccelerationStructureData != 0;
+            spans.clear();
+            spans.push_back({"writes", mine[0].first, d.size});
+            spans.push_back({scratch_at[i].title ? "the title's scratch" : "scratch", mine[1].first, d.scratch});
+            const Table* named = nullptr;
+            if (d.top) {
+                spans.push_back({"instances", d.desc.Inputs.InstanceDescs, uint64_t(job.count) * 64, 0, job.count, 64});
+                for (const Table& tb : tables)
+                    if (tb.k == d.k) named = &tb;
+            } else {
+                for (const D3D12_RAYTRACING_GEOMETRY_DESC& g : job.geometries) spans_of(g, spans);
+            }
+            l.card_item(d.top       ? (onto ? "update of a top level" : "build of a top level")
+                        : rehydrate ? "build of a streamed shape"
+                        : onto      ? "update"
+                                    : "build",
+                        job.dest, uint32_t(d.desc.Inputs.Flags), spans, unmarked == 0,
+                        named ? named->bottoms : nullptr, named ? named->bottom_count : 0);
+            unmarked = (unmarked + 1) % A_MARK_EVERY;
+        }
 #ifdef VICIOUS_DIAGNOSTICS
         tally_build(d.desc.Inputs, rehydrate);
 #endif
@@ -1117,13 +1355,15 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
             l4->BuildRaytracingAccelerationStructure(&d.desc, 0, nullptr);
         }
     }
+    l.card_items_end();
     // The structures built, their compacted sizes and the positions' copies.
     {
         std::vector<ID3D12Resource*> after = std::move(built_into);
-        if (post) after.push_back(post->resource.get());
+        if (sizes) after.push_back(sizes);
         if (!writes.empty()) after.push_back(ready.copies.pool.get());
         uav_barriers(l4.get(), std::move(after));
     }
+    if (post) sizes_copied(l4.get(), sizes, post, sized);
     // (what is done at the submission or after it: on the title's host list)
     for (const Top& top : tops) shown_built(t, top.dest, top.resource, top.gpu, top.span, top.holds);
     give_sizes(l, t, post, jobs, descs);
@@ -1138,7 +1378,6 @@ bool record_jobs(const Ready& ready, const host::HostList& l, const host::HostLi
 // arrays of the top levels named there go (a list or record that holds one
 // keeps it until it is reset or replaced).
 void arrays_end(uint64_t at, uint64_t len) {
-    stream::given_back(at, len);
     std::vector<std::shared_ptr<Range>> ended;
     {
         auto a = ARRAYS.lock();
@@ -1162,7 +1401,7 @@ bool record_here(size_t list, const Ready& ready, std::vector<Job>& jobs, bool r
     const bool done = with_recording(list, [&](const host::HostList& l, void* state) {
         for (const CopyRead& cr : std::exchange(copies, {})) refresh(l, cr.copy, cr.at, cr.len);
         std::optional<host::QuietWork> uncounted;
-        if (quiet) uncounted.emplace();
+        if (quiet) uncounted.emplace(l.work_slot());
         const bool passes = record_jobs(ready, l, l, std::move(jobs), rehydrate, false, tables);
         // Our passes set the compute root signature and pipeline.
         if (passes) vicious_gpu_draw_host_compute_lost(state);
@@ -1174,10 +1413,20 @@ bool record_here(size_t list, const Ready& ready, std::vector<Job>& jobs, bool r
 
 // `jobs` recorded into a compute list launched at a cut of the title's list
 // here (buildq.h). False, and nothing recorded, without a cut or a list.
+// (`fed_in`: food for these was put down in that list. Second tribe must start behind it, never before: no cut, no second tribe.)
 bool record_beside(size_t list, const Ready& ready, std::vector<Job>& jobs, std::vector<CopyRead>& copies,
-                   const std::vector<mirror::ShadowRef>& held, std::vector<Table>* tables) {
+                   const std::vector<mirror::ShadowRef>& held, std::vector<Table>* tables,
+                   const host::HostList* fed_in = nullptr) {
     bool recorded = false;
     rt_boundary(list, [&](const host::HostList& t, const host::HostList& after) {
+        if (&after == fed_in) {
+            static std::atomic<uint32_t> said{0};
+            if (said.fetch_add(1, std::memory_order_relaxed) < 8)
+                logf(Level::Warn, TARGET,
+                     "host ray tracing: no cut behind the instances of {} top levels; built in the title's own list "
+                     "(the first 8 are said)", jobs.size());
+            return;
+        }
         const host::PendingRef p = buildq::pending_at(after);
         if (!p) return;
         with_list(p, [&](const host::HostList& cl) {
@@ -1186,7 +1435,7 @@ bool record_beside(size_t list, const Ready& ready, std::vector<Job>& jobs, std:
             // does)
             cl.hold(host::Retired::of(std::vector<mirror::ShadowRef>(held)));
             buildq::moved(jobs.size());
-            for (const Job& j : jobs) buildq::building_at(j.dest);
+            for (const Job& j : jobs) buildq::building_at(j.dest, p);
             record_jobs(ready, cl, t, std::move(jobs), false, true, tables);
             recorded = true;
         });
@@ -1230,17 +1479,22 @@ void record_split(size_t list, const Ready& ready, std::vector<Job> jobs, std::v
     }
     if (tops.empty()) return;
     std::vector<Table> tables;
+    const host::HostList* fed_in = nullptr;
     const bool done = with_recording(list, [&](const host::HostList& l, void* state) {
         for (const CopyRead& cr : std::exchange(copies, {})) refresh(l, cr.copy, cr.at, cr.len);
         std::vector<Com<ID3D12Resource>> written;
-        if (instance_passes(ready, l, tops, tables, written)) vicious_gpu_draw_host_compute_lost(state);
+        zones_instances(l, tops);
+        if (instance_passes(ready, l, tops, tables, written)) {
+            vicious_gpu_draw_host_compute_lost(state);
+            fed_in = &l;
+        }
         passes_written(ready, l, written);
     });
     if (!done) {
         add(C_NO_LIST);
         return;
     }
-    if (!record_beside(list, ready, tops, copies, held, &tables)) {
+    if (!record_beside(list, ready, tops, copies, held, &tables, fed_in)) {
         buildq::stayed();
         buildq::reader(list);
         record_here(list, ready, tops, false, copies, {}, &tables);

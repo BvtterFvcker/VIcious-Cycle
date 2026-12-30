@@ -35,17 +35,6 @@ std::string ex(uint64_t a, uint64_t base, uint64_t size) {
     return a >= base && a < base + size ? hex(a - base + kPreferred) : hex(a);
 }
 
-std::string hex_bytes(const uint8_t* b, size_t n) {
-    std::string out;
-    char t[4];
-    for (size_t i = 0; i < n; ++i) {
-        std::snprintf(t, sizeof t, "%02x", b[i]);
-        if (i) out += ' ';
-        out += t;
-    }
-    return out;
-}
-
 std::string list_bytes(const uint8_t* b, size_t n) {
     std::string out = "[";
     char t[4];
@@ -204,10 +193,12 @@ void exit_summary() {
     jitter_guard_at_exit();
     stall_feed_at_exit();
     input::let_pads_go_at_exit();
+    input::leave_windows_as_found();
     vicious_gpu_stall_exit_summaries();
 }
 
 void crash_lines(const Line& line) {
+    input::leave_windows_as_found();
     line("  hook guard: " + catch_text());
     record_guard_crash_line(line);
     jitter_guard_crash_line(line);
@@ -240,4 +231,5 @@ extern "C" void vicious_hle_guards_install(uintptr_t base, size_t size, int32_t 
     vicious::hle::guards::screen_effects_install(base, size, known_build != 0);
     vicious::hle::guards::population_install(base, size, known_build != 0);
     vicious::hle::guards::field_of_view_install(base, size, known_build != 0);
+    vicious::hle::guards::camera_shake_install(base, size, known_build != 0);
 }

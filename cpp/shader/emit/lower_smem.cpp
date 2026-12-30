@@ -112,10 +112,13 @@ void Lower::smem(const ir::Inst& in, Site site) {
         const V stride = *picked;
         const V zero = s.m.i32(0);
         const V is_buffer = s.m.cmp(cur, pred::NE, stride, zero);
-        const auto at = begin_guarded(is_buffer);
+        // A raw view on one side of the branch, a constant view on the other.
+        const size_t head = cur, other = s.m.new_block(), join = s.m.new_block();
+        cur = s.m.new_block();
+        s.m.terminate(head, Term::cond_br(is_buffer, cur, other));
         const V h = handle(src, false, {11, 0});
         const auto shift = view_shift(src);
-        std::vector<std::pair<V, V>> raw;
+        std::vector<V> raw;
         for (uint32_t k = 0; k < count; ++k) {
             const size_t b = cur;
             const V off = s.m.i32(4 * k);
@@ -127,22 +130,22 @@ void Lower::smem(const ir::Inst& in, Site site) {
             const V r = s.op(b, "rawBufferLoad.f32", Attr::ReadOnly, s.t.res_ret, 139, {h, a, u, mask, al});
             V xv = s.m.extract(b, r, 0);
             xv = as_int(xv);
-            raw.emplace_back(xv, zero);
+            raw.push_back(xv);
         }
-        const auto raw2 = end_guarded(at, raw);
-        const V other = s.m.cmp(cur, pred::EQ, stride, zero);
-        const auto at2 = begin_guarded(other);
+        const size_t raw_end = std::exchange(cur, other);
+        s.m.terminate(raw_end, Term::br(join));
         const V h2 = handle(src, false, {13, 0x10000});
-        std::vector<std::pair<V, V>> both;
-        for (size_t k = 0; k < raw2.size(); ++k) {
-            const size_t b = cur;
-            const V off = s.m.i32(4 * uint32_t(k));
-            const V a = s.m.bin(b, Bin::Add, addr, off);
+        std::vector<V> both;
+        for (uint32_t k = 0; k < count; ++k) {
+            const V a = s.m.bin(cur, Bin::Add, addr, s.m.i32(4 * k));
             const V xv = cbuffer_dword(h2, a);
-            both.emplace_back(xv, raw2[k]);
+            const V phi = s.m.phi(join, s.t.i32);
+            s.m.set_phi(phi, {{raw[k], raw_end}, {xv, cur}});
+            both.push_back(phi);
         }
-        const auto both2 = end_guarded(at2, both);
-        for (size_t k = 0; k < both2.size(); ++k) write(in, ir::S(code + uint8_t(k)), both2[k], std::nullopt);
+        s.m.terminate(cur, Term::br(join));
+        cur = join;
+        for (size_t k = 0; k < both.size(); ++k) write(in, ir::S(code + uint8_t(k)), both[k], std::nullopt);
         return;
     }
     if (kind && kind->kind.kind == ResourceKind::Srv) {
@@ -157,8 +160,9 @@ void Lower::smem(const ir::Inst& in, Site site) {
         // across its end. A read at an offset fixed in the code keeps the
         // heap form, as does every other program.
         if (by_hash::current_lowering().bounded_scalar_reads && addr.kind != V::Const) note_slot(src);
-        const V h = handle(src, false, {11, 0});
-        const auto shift = view_shift(src);
+        const auto straight = direct_buffer(src);
+        const V h = straight ? *straight : handle(src, false, {11, 0});
+        const auto shift = straight ? std::nullopt : view_shift(src);
         for (uint32_t k = 0; k < count; ++k) {
             const V off = s.m.i32(4 * k);
             V a = s.m.bin(c, Bin::Add, addr, off);
@@ -175,9 +179,10 @@ void Lower::smem(const ir::Inst& in, Site site) {
     }
     std::optional<uint32_t> constant;
     if (addr.kind == V::Const && null_soffset(f.soffset) && !extra) constant = uint32_t(offset);
-    if (const auto* at = constant ? direct_at(src) : nullptr; at && uint64_t(*constant) + 4ull * count <= at->second) {
+    if (const auto* at = constant ? direct_at(src, false) : nullptr;
+        at && uint64_t(*constant) + 4ull * count <= at->end) {
         note_constants(src, *constant + 4 * count);
-        const auto [h, first] = s.table_cbv_handle(at->first);
+        const auto [h, first] = s.table_cbv_handle(at->reg);
         std::unordered_map<uint32_t, V> rows;
         for (uint32_t k = 0; k < count; ++k) {
             const uint32_t byte = *constant + 4 * k;
@@ -492,7 +497,7 @@ void Lower::code_smem(const ir::Inst& in, const resource::Address& a) {
         if (per_lane) {
             s.flags |= flags::WAVE_OPS;
             const Ty i32t = s.t.i32;
-            d = s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, {d});
+            d = helper_reads_own(d, s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, {d}));
         }
         addr = s.m.bin(c, Bin::Add, addr, d);
     }
@@ -934,25 +939,62 @@ V Lower::constants_dword(V h, V at, V a) {
 }
 
 namespace {
-thread_local bool NO_DIRECT = false;
+thread_local uint32_t DIRECT_ROOM = UINT32_MAX;
+
+// By block, how many loops hold it.
+std::vector<uint32_t> loops_round(const std::vector<ir::Block>& blocks) {
+    const auto order = ir::reverse_postorder(blocks);
+    std::vector<size_t> index(blocks.size(), SIZE_MAX);
+    for (size_t n = 0; n < order.size(); ++n) index[order[n]] = n;
+    std::vector<uint32_t> depth(blocks.size(), 0);
+    for (const size_t header : order) {
+        // The blocks that reach a jump back to the header without passing it.
+        std::vector<bool> in(blocks.size(), false);
+        std::vector<size_t> next;
+        for (const size_t q : blocks[header].preds)
+            if (index[q] != SIZE_MAX && index[q] >= index[header]) next.push_back(q);
+        if (next.empty()) continue;
+        in[header] = true;
+        while (!next.empty()) {
+            const size_t b = next.back();
+            next.pop_back();
+            if (in[b] || index[b] == SIZE_MAX) continue;
+            in[b] = true;
+            next.insert(next.end(), blocks[b].preds.begin(), blocks[b].preds.end());
+        }
+        for (size_t b = 0; b < blocks.size(); ++b) depth[b] += in[b] ? 1 : 0;
+    }
+    return depth;
+}
 }  // namespace
 
-NoDirectConstants::NoDirectConstants() : was(std::exchange(NO_DIRECT, true)) {}
-NoDirectConstants::~NoDirectConstants() { NO_DIRECT = was; }
+DirectRoom::DirectRoom(uint32_t dwords) : was(std::exchange(DIRECT_ROOM, dwords)) {}
+DirectRoom::~DirectRoom() { DIRECT_ROOM = was; }
 
-// Which of the tables' constant views a compute program reads from root
-// CBVs: those at a fixed place of a table that it reads by scalar loads at
-// offsets fixed in its code, the ones read by the most loads first, as many
-// as a root signature has room for. Its reads of them at
-// offsets it computes, and every other view, go through the table's list. The
-// dwords read are the same ones either way: the list's word says where the
-// constants lie, and the host binds the root CBV there.
+// Which of its tables' views a compute program reads from root descriptors, as
+// many as a root signature has room for, those that save it the most for their
+// dwords there first. Constant views at a fixed place of a table, read by
+// scalar loads at offsets fixed in its code; raw buffer views at a fixed
+// place, read at any offset. Every other read goes through the table's list,
+// and so do all of a graphics program's: a frame has thousands of draws, and
+// binding the views at each costs the processor more than the card saves. The dwords
+// read are the same ones either way: the list's word says where the bytes
+// lie, and the host binds the root descriptor there.
 void Lower::direct_plan() {
     direct.clear();
-    if (NO_DIRECT || x.native.stage != native::HwStage::Cs) return;
+    if (x.native.stage != native::HwStage::Cs || DIRECT_ROOM < DIRECT_CBV) return;
+    // (reads that must end at the title's view, whose list names a slot for it; or listed by name)
+    const bool listed_buffers =
+        by_hash::current_lowering().bounded_scalar_reads || by_hash::current_lowering().listed_buffers;
+    const auto depth = listed_buffers ? std::vector<uint32_t>{} : loops_round(x.p.blocks);
     struct Use {
-        uint32_t loads = 0, dwords = 0, end = 0;
+        uint64_t loads = 0;
+        uint32_t dwords = 0, end = 0;
         uint32_t user = 0;  // the table's user-data dword
+        bool buffer = false;
+        uint32_t room() const { return buffer ? DIRECT_SRV : DIRECT_CBV; }
+        // The loads each dword of the root signature saves the look-up for.
+        uint64_t worth() const { return loads * (DIRECT_CBV * DIRECT_SRV / room()); }
     };
     std::map<std::pair<uint8_t, uint32_t>, Use> uses;
     for (const auto& [key, src] : descriptors) {
@@ -960,32 +1002,41 @@ void Lower::direct_plan() {
         if (sampler || !src || src->kind != SK::Loaded) continue;
         const ir::Inst& in = x.p.blocks[site.first].insts[site.second];
         const std::string_view name = in.name;
-        if (!ir::starts(name, "s_buffer_load_dword") || !null_soffset(in.fields.soffset)) continue;
-        if (const auto a = scalar.find(site); a != scalar.end() && (a->second.param == resource::kCode ||
-                                                                    a->second.param == resource::kMemory))
-            continue;
-        const auto count = load_count(name.substr(19));
-        const auto offset = int32_t(in.fields.offset);
-        if (!count || offset < 0 || offset % 4 != 0) continue;
-        const uint64_t end = uint64_t(offset) + 4ull * *count;
-        if (end > TABLE_CBV_REACH) continue;
         const native::UsedResource* kind = used_kind(*src);
-        if (!kind || kind->kind.kind != native::ResourceKind::Cbv) continue;
-        if (has_load(x.res.waterfall.loads, src->load)) continue;
+        if (!kind || has_load(x.res.waterfall.loads, src->load)) continue;
         const auto place = table_place(*src);
         if (!place || place->second % 8 != 0) continue;
+        const bool same = ir::starts(name, "s_buffer_load_dword");  // (one value for the whole wave)
+        uint32_t dwords = 1;
+        uint64_t end = 0, loads = 1;
+        if (kind->kind.kind == native::ResourceKind::Cbv) {
+            const auto count = same ? load_count(name.substr(19)) : std::nullopt;
+            const auto offset = int32_t(in.fields.offset);
+            if (!count || !null_soffset(in.fields.soffset) || offset < 0 || offset % 4 != 0) continue;
+            dwords = *count;
+            end = uint64_t(offset) + 4ull * dwords;
+            if (end > TABLE_CBV_REACH) continue;
+        } else if (kind->kind.kind == native::ResourceKind::Srv && !listed_buffers) {
+            if (same) dwords = load_count(name.substr(19)).value_or(1);
+            else if (!raw_lane_read(in, *kind)) continue;
+            // (four dwords are one read of the card's; one in a loop is taken as eight)
+            loads = uint64_t((dwords + 3) / 4) << 3 * std::min(depth[site.first], 3u);
+        } else {
+            continue;
+        }
         Use& u = uses[*place];
-        u.loads += 1;
-        u.dwords += *count;
+        u.loads += loads;
+        u.dwords += dwords;
         u.end = std::max(u.end, uint32_t(end));
         u.user = uint32_t(x.native.layout[scalar.find(src->load)->second.param].user_data);
+        u.buffer = kind->kind.kind == native::ResourceKind::Srv;
     }
     if (uses.empty()) return;
     std::vector<std::pair<std::pair<uint8_t, uint32_t>, Use>> most(uses.begin(), uses.end());
     std::stable_sort(most.begin(), most.end(), [](const auto& a, const auto& b) {
-        return std::pair(a.second.loads, a.second.dwords) > std::pair(b.second.loads, b.second.dwords);
+        return std::pair(a.second.worth(), a.second.dwords) > std::pair(b.second.worth(), b.second.dwords);
     });
-    // The room a root signature of 64 dwords leaves: the program's user data,
+    // The room its share of a root signature leaves: the program's user data,
     // its root descriptors, the host's own (two lists, the memory directory
     // and its faults, four words) and the rows. What a program turns out to
     // need beyond that is seen once it is lowered (emit).
@@ -996,10 +1047,13 @@ void Lower::direct_plan() {
     }
     user -= std::min(user, user_first());
     const uint32_t taken = (user + 3) / 4 * 4 + 2 * views + 13;
-    const size_t room = taken < 64 ? std::min<size_t>((64 - taken) / 2, TABLE_CBVS) : 0;
-    for (size_t n = 0; n < most.size() && n < room; ++n) {
-        const auto& [place, use] = most[n];
-        direct.emplace(place, std::pair{uint8_t(n), use.end});
+    uint32_t room = taken < ROOT_DWORDS ? std::min(ROOT_DWORDS - taken, DIRECT_ROOM) : 0;
+    uint8_t cbvs = 0, srvs = 0;
+    for (const auto& [place, use] : most) {
+        uint8_t& regs = use.buffer ? srvs : cbvs;
+        if (use.room() > room || regs == (use.buffer ? TABLE_SRVS : TABLE_CBVS)) continue;
+        room -= use.room();
+        direct.emplace(place, Direct{regs++, use.buffer, use.end});
         // The table's user-data dword and lists stay declared, whatever else
         // the program reads of the table: the host finds the view by them, and
         // a replacement of the program reads it through them.
@@ -1008,14 +1062,21 @@ void Lower::direct_plan() {
         s.user_data = std::max(s.user_data, index + 1);
     }
     if (!direct.empty()) s.root_srv_handle(SLOT_TABLES);
+    s.table_words = 1 + srvs;
 }
 
-const std::pair<uint8_t, uint32_t>* Lower::direct_at(const Source& src) const {
+const Lower::Direct* Lower::direct_at(const Source& src, bool buffer) const {
     if (direct.empty()) return nullptr;
     const auto place = table_place(src);
     if (!place || has_load(x.res.waterfall.loads, src.load)) return nullptr;
     const auto it = direct.find(*place);
-    return it == direct.end() ? nullptr : &it->second;
+    return it == direct.end() || it->second.buffer != buffer ? nullptr : &it->second;
+}
+
+std::optional<V> Lower::direct_buffer(const Source& src) {
+    const Direct* at = direct_at(src, true);
+    if (!at) return std::nullopt;
+    return s.table_srv_handle(at->reg);
 }
 
 void Lower::note_constants(const Source& src, std::optional<uint32_t> end) {

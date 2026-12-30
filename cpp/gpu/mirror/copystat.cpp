@@ -27,6 +27,7 @@
 #include "bridge/gputexevents.h"
 #include "bridge/gpuviews.h"
 #include "bridge/translator.h"
+#include "core/pc.h"
 
 namespace vicious::gpu::mirror {
 
@@ -207,7 +208,7 @@ std::pair<uint64_t, uint64_t> process_memory() {
 std::pair<uint64_t, uint64_t> system_memory() {
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof m;
-    GlobalMemoryStatusEx(&m);
+    core::memory_status(&m);
     return {m.ullAvailPhys, m.ullAvailPageFile};
 }
 

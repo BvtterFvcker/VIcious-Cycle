@@ -1,6 +1,6 @@
-// The lowering's block ends and joins: branches, loop counts and their
-// limit, critical-edge blocks, the edges over which a join is read, and the
-// joins' incoming values (see lower.h).
+// The lowering's block ends and joins: branches, critical-edge blocks, the
+// edges over which a join is read, and the joins' incoming values (see
+// lower.h). A loop runs to its own exit: no turn is counted, none cut.
 #include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
@@ -75,22 +75,9 @@ void Lower::exit(size_t b) {
     const structure::LaneExit ex = x.st.exits[b];
     Term term;
     switch (ex.kind) {
-    case ExitKind::Jump: {
-        const size_t t = ex.taken;
-        if (const auto own = limit_count.find(t); own != limit_count.end() && rpo[t] <= rpo[b]) {
-            // (the limit was tested at the loop's own way out: `limit_ways`)
-            counters.at(t).second.emplace_back(own->second, cur);
-            term = Term::br(block_[t].value());
-        } else if (counters.contains(t) && rpo[t] <= rpo[b]) {
-            const V ok = count_iteration(t, pred::IULT);
-            const size_t abort_ = abort_block();
-            term = Term::cond_br(ok, block_[t].value(), abort_);
-        } else {
-            enter_loop(t, cur);
-            term = Term::br(block_[t].value());
-        }
+    case ExitKind::Jump:
+        term = Term::br(block_[ex.taken].value());
         break;
-    }
     case ExitKind::Branch: {
         const Bool when = ex.when;
         size_t taken = ex.taken, not_taken = ex.not_taken;
@@ -168,40 +155,10 @@ void Lower::exit(size_t b) {
                 cond = s.m.bin(cur, Bin::And, cond, stay);
             }
         }
-        // A back edge is taken only below the iteration limit.
-        auto back = [&](size_t to) { return counters.contains(to) && rpo[to] <= rpo[b]; };
-        // (No `xor` of a compare: a loop exit testing one hung the AMD driver.)
-        if (back(taken)) {
-            const V ok = count_iteration(taken, pred::IULT);
-            cond = s.m.bin(cur, Bin::And, cond, ok);
-        } else if (back(not_taken)) {
-            const V stop = count_iteration(not_taken, pred::IUGE);
-            cond = s.m.bin(cur, Bin::Or, cond, stop);
-        }
-        // The way out the limit takes in a loop whose back edge has no test.
-        if (const auto l = limit_ways.find(b); l != limit_ways.end()) {
-            const bool out = taken == l->second.out;
-            if (l->second.counted) {
-                const V limit = count_iteration(l->second.header, out ? pred::IUGE : pred::IULT);
-                cond = s.m.bin(cur, out ? Bin::Or : Bin::And, cond, limit);
-            }
-            // (a lane stopped in a loop inside this one)
-            if (b < nest.size() && nest[b]) {
-                const V z = s.m.i32(0);
-                const V held = s.m.cmp(cur, out ? pred::NE : pred::EQ, *stopped_in[b], z);
-                cond = s.m.bin(cur, out ? Bin::Or : Bin::And, cond, held);
-            }
-        }
         // Critical edges get a block of their own, so loops have dedicated
         // exits and preheaders as DXC emits them.
         const size_t t = edge(b, taken);
         const size_t f = edge(b, not_taken);
-        for (const auto& [to, via] : {std::pair{taken, t}, std::pair{not_taken, f}}) {
-            if (!back(to)) {
-                // From an edge block, or from here.
-                enter_loop(to, block_[to] == std::optional<size_t>{via} ? cur : via);
-            }
-        }
         term = Term::cond_br(cond, t, f);
         break;
     }
@@ -218,164 +175,6 @@ void Lower::exit(size_t b) {
         throw unsupported(offset, "an indirect jump");
     }
     s.m.terminate(cur, term);
-}
-
-// A forward edge into loop header `to` (from DXIL block `via`) starts its
-// count at 0.
-void Lower::enter_loop(size_t to, size_t via) {
-    const auto it = counters.find(to);
-    if (it != counters.end()) {
-        const V z = s.m.i32(0);
-        it->second.second.emplace_back(z, via);
-    }
-}
-
-// A back edge to header `to` (a back edge keeps its block, no critical-edge
-// block): the count goes up; the result compares it with LOOP_LIMIT by `p`
-// (below: go on; at or above: stop).
-V Lower::count_iteration(size_t to, uint8_t p) {
-    const size_t c = cur;
-    const V phi = counters.at(to).first;
-    const V one = s.m.i32(1);
-    const V next = s.m.bin(c, Bin::Add, phi, one);
-    // Every loop runs to its own exit; the guard (LOOP_LIMIT) only ends a
-    // loop that never meets it (a count read from a buffer the host has not
-    // got yet, say).
-    const V lim = s.m.i32(LOOP_LIMIT);
-    const V over = s.m.cmp(c, p, next, lim);
-    if (const auto l = limit_ways.find(cur_ir); l != limit_ways.end() && l->second.counted && l->second.header == to)
-        limit_count[to] = next;
-    else
-        counters.at(to).second.emplace_back(next, cur);
-    if (cur_ir < nest.size() && nest[cur_ir]) {
-        const V stop = p == pred::IUGE ? over : s.m.cmp(cur, pred::IUGE, next, lim);
-        stopped_out[cur_ir] = s.m.select(cur, stop, one, *stopped_in[cur_ir]);
-    }
-    return over;
-}
-
-// Loops whose back edges have no test, and for each the block that leaves it
-// every round has to pass: the limit then takes a lane out there, as the
-// loop's own end would. Leaving from the back edge takes a return from inside
-// the loop: a discard in pixel programs, which turns early depth off, and
-// where the lanes share group memory a way past the group's meetings. The
-// lanes of a wave that came by different ways then need not be together again
-// at a meeting behind the loop, and NVIDIA cards let the first of them through
-// it: neighbours read what an earlier group left in the slots the others had
-// still to write (bars of light on shaded water, CS_Classification_Water).
-//
-// A lane stopped in a loop inside another is to end, not to start the loop
-// again with every round of the one around it. With shared group memory the
-// loops around end for it too, by their own ways out (`nest`); else it keeps
-// the return.
-void Lower::find_limit_ways() {
-    const bool shares = !s.pixel && s.lds_dwords > 0;
-    if (!(s.pixel || s.mesh || shares) || counters.empty()) return;
-    const Program& p = x.p;
-    const size_t n = p.blocks.size();
-    const auto order = ir::reverse_postorder(p.blocks);
-    std::vector<size_t> index(n, SIZE_MAX);
-    for (size_t k = 0; k < order.size(); ++k) index[order[k]] = k;
-    const auto idom = ir::idoms(p.blocks, order, index);
-    const auto dominates = [&](size_t a, size_t b) {
-        while (b != a && idom[b] != b && idom[b] != SIZE_MAX) b = idom[b];
-        return b == a;
-    };
-    struct Loop {
-        size_t header;
-        std::vector<bool> blocks;
-        std::vector<size_t> latches;
-    };
-    std::vector<Loop> loops;
-    for (const size_t h : order) {
-        Loop l{h, std::vector<bool>(n, false), {}};
-        for (const size_t q : p.blocks[h].preds)
-            if (index[q] != SIZE_MAX && index[h] <= index[q]) l.latches.push_back(q);
-        if (l.latches.empty()) continue;
-        l.blocks[h] = true;
-        std::vector<size_t> stack = l.latches;
-        while (!stack.empty()) {
-            const size_t b = stack.back();
-            stack.pop_back();
-            if (l.blocks[b] || index[b] == SIZE_MAX) continue;
-            l.blocks[b] = true;
-            stack.insert(stack.end(), p.blocks[b].preds.begin(), p.blocks[b].preds.end());
-        }
-        loops.push_back(std::move(l));
-    }
-    // Whether the loop's back edges have no test of their own.
-    const auto untested = [&](const Loop& l) {
-        return std::all_of(l.latches.begin(), l.latches.end(), [&](size_t q) { return x.st.exits[q].kind == ExitKind::Jump; });
-    };
-    // The loop's way out, not one of those `taken` already.
-    const auto way_out = [&](const Loop& l, const std::unordered_map<size_t, Leave>& taken) -> std::optional<size_t> {
-        for (const size_t b : order) {
-            if (!l.blocks[b] || taken.contains(b) || is_wide(x.st, b) || (b < ways.size() && ways[b])) continue;
-            const structure::LaneExit& e = x.st.exits[b];
-            if (e.kind != ExitKind::Branch || l.blocks[e.taken] == l.blocks[e.not_taken]) continue;
-            if (!std::all_of(l.latches.begin(), l.latches.end(), [&](size_t q) { return dominates(b, q); })) continue;
-            return b;
-        }
-        return std::nullopt;
-    };
-    const auto leave = [&](const Loop& l, size_t b) {
-        const structure::LaneExit& e = x.st.exits[b];
-        return Leave{l.header, l.blocks[e.taken] ? e.not_taken : e.taken, counters.contains(l.header) && untested(l)};
-    };
-    for (const Loop& l : loops) {
-        if (!counters.contains(l.header)) continue;
-        // (a header's loops come outermost first)
-        std::vector<const Loop*> around;
-        for (const Loop& o : loops)
-            if (o.header != l.header && o.blocks[l.header]) around.push_back(&o);
-        if (around.empty()) {
-            if (!untested(l)) continue;
-            if (const auto b = way_out(l, limit_ways)) limit_ways[*b] = leave(l, *b);
-            continue;
-        }
-        if (!shares) {
-            if (untested(l)) notes().nested_guard = true;
-            continue;
-        }
-        // Every loop of the nest needs a way out, or none is changed.
-        auto found = limit_ways;
-        around.push_back(&l);
-        bool all = true;
-        for (const Loop* o : around) {
-            if (std::any_of(found.begin(), found.end(), [&](const auto& f) { return f.second.header == o->header; })) continue;
-            const auto b = way_out(*o, found);
-            if (!b) {
-                all = false;
-                break;
-            }
-            found[*b] = leave(*o, *b);
-        }
-        if (!all) {
-            if (untested(l)) notes().nested_guard = true;
-            continue;
-        }
-        limit_ways = std::move(found);
-        nest.resize(n, false);
-        for (const Loop* o : around)
-            for (size_t b = 0; b < n; ++b)
-                if (o->blocks[b]) nest[b] = true;
-    }
-    stopped_in.resize(n);
-    stopped_out.resize(n);
-}
-
-// The block a lane stopped by LOOP_LIMIT leaves through.
-size_t Lower::abort_block() {
-    if (abort) return *abort;
-    notes().guarded_loop = true;
-    const size_t a = s.m.new_block();
-    if (s.pixel) {
-        const V t = s.m.bool_(true);
-        s.op(a, "discard", Attr::NoUnwind, s.t.void_, 82, {t});
-    }
-    s.m.terminate(a, Term::ret());
-    abort = a;
-    return a;
 }
 
 // The DXIL block a branch from IR block `from` to `to` goes to.
@@ -399,8 +198,7 @@ size_t Lower::edge(size_t from, size_t to) {
 // step back adds the branch a lane took on that edge, and a contradiction (a
 // lane that skipped an arm is not one that ran it) leaves the edge dead. A
 // back edge forgets the branches (the loop redefines their conditions); so
-// does a loop's exit, taken at the iteration limit too. A branch the whole
-// wave takes together (`wide`), and the way out a wave with no lane left
+// does the exit of a loop's latch. A branch the whole wave takes together (`wide`), and the way out a wave with no lane left
 // takes behind a branch a stripped form left out (exit), say nothing of the
 // lane's own condition. Fewer conditions are weaker, so keeping only the
 // last few stays sound. (Between a join and the edge into the join that
@@ -451,7 +249,7 @@ SiteSet Lower::live_edges() const {
             // Forward edges out of a block that is no loop's latch.
             const structure::LaneExit& ex = st.exits[q];
             if (ex.kind == ExitKind::Branch && ex.taken != ex.not_taken && rpo[ex.taken] > rpo[q] &&
-                rpo[ex.not_taken] > rpo[q] && !is_wide(st, q) && !way && !limit_ways.contains(q)) {
+                rpo[ex.not_taken] > rpo[q] && !is_wide(st, q) && !way) {
                 k = known;
                 k.emplace_back(ex.when, ex.taken == b);
                 if (k.size() > MAX_KNOWN) k.erase(k.begin(), k.end() - ptrdiff_t(MAX_KNOWN));
@@ -488,18 +286,6 @@ void Lower::fill_phis() {
         for (const auto& [v, n, why] : zeroed)
             if (live.contains({size_t(v), n})) found.emplace_back(v, why);
         if (!found.empty()) throw Stop::retry(found);
-    }
-    auto taken = std::move(counters);
-    counters.clear();
-    for (auto& [header, c] : taken) s.m.set_phi(c.first, std::move(c.second));
-    for (const auto& [v, b] : std::exchange(stop_phis, {})) {
-        std::vector<std::pair<V, size_t>> incoming;
-        for (const size_t q : x.p.blocks[b].preds) {
-            if (!tail[q]) continue;
-            const auto e = edges.find({q, b});
-            incoming.emplace_back(nest[q] ? *stopped_out[q] : s.m.i32(0), e != edges.end() ? e->second : *tail[q]);
-        }
-        s.m.set_phi(v, std::move(incoming));
     }
 }
 

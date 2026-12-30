@@ -20,10 +20,12 @@
 
 #include "bridge/gpupresent.h"
 #include "core/commit.h"
+#include "core/pc.h"
 #include "core/text.h"
 #include "gpu/memory/shared.h"
 
 #include "core/steps.h"
+#include "core/tally.h"
 
 namespace vicious::gpu::memory {
 
@@ -188,7 +190,7 @@ void ahead_line(bool exit);
 bool small_pc() {
     static const bool is = [] {
         MEMORYSTATUSEX m{.dwLength = sizeof m};
-        return GlobalMemoryStatusEx(&m) && m.ullTotalPhys < 20ull << 30;
+        return core::memory_status(&m) && m.ullTotalPhys < 20ull << 30;
     }();
     return is;
 }
@@ -413,14 +415,20 @@ D3D12_HEAP_DESC heap_desc(size_t kind) {
 HRESULT create_with_(ID3D12Device* device, D3D12_HEAP_DESC& desc, ID3D12Heap** heap) {
     HRESULT hr = device->CreateHeap(&desc, IID_PPV_ARGS(heap));
     if (SUCCEEDED(hr) || !(desc.Flags & D3D12_HEAP_FLAG_CREATE_NOT_ZEROED)) return hr;
-    g_not_zeroed_refused.store(true, std::memory_order_relaxed);
-    logf(Level::Warn, TARGET,
-         "heaps of placed buffers: the host refused a heap made without zeroing; heaps are zeroed from now on "
-         "error={:#010x}",
-         uint32_t(hr));
+    // (Cave full today is not cave that never takes dirty hides. Cave fallen in: nothing to ask.)
+    if (vicious_gpu_card_no_memory(hr) != 0 || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_HUNG ||
+        hr == DXGI_ERROR_DEVICE_RESET)
+        return hr;
+    const HRESULT first = hr;
     desc.Flags &= ~D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
     *heap = nullptr;
-    return device->CreateHeap(&desc, IID_PPV_ARGS(heap));
+    hr = device->CreateHeap(&desc, IID_PPV_ARGS(heap));
+    if (SUCCEEDED(hr) && !g_not_zeroed_refused.exchange(true, std::memory_order_relaxed))
+        logf(Level::Warn, TARGET,
+             "heaps of placed buffers: the host refused a heap made without zeroing; heaps are zeroed from now on "
+             "error={:#010x}",
+             uint32_t(first));
+    return hr;
 }
 
 // create_with_, its slow makings said in measuring runs (VICIOUS_FREEZE_LOOK).
@@ -882,7 +890,7 @@ void say_almost_out() {
     uint64_t at = next.load(std::memory_order_relaxed);
     MEMORYSTATUSEX m{.dwLength = sizeof m};
     // (Refused with much left to promise: for another reason.)
-    if (now < at || !GlobalMemoryStatusEx(&m) || m.ullAvailPageFile > 2 * ALMOST_OUT) return;
+    if (now < at || !core::memory_status(&m) || m.ullAvailPageFile > 2 * ALMOST_OUT) return;
     if (!next.compare_exchange_strong(at, now + 600'000, std::memory_order_relaxed)) return;
     vicious_gpu_note_warning("Windows is almost out of memory", "Close other programs.");
     logf(Level::Warn, TARGET, "Windows is almost out of memory: {} MB of RAM free, {} MB left to promise",
@@ -909,7 +917,7 @@ void ram_look() {
     if (now >= next_look) {
         next_look = now + 1'000;
         MEMORYSTATUSEX m{.dwLength = sizeof m};
-        looks = GlobalMemoryStatusEx(&m) && m.ullAvailPageFile < ALMOST_OUT ? looks + 1 : 0;
+        looks = core::memory_status(&m) && m.ullAvailPageFile < ALMOST_OUT ? looks + 1 : 0;
         if (looks == 3) say_almost_out();
     }
     for (const HeapKind kind : {HeapKind::Upload, HeapKind::ReadBack, HeapKind::Shared}) {
@@ -1095,9 +1103,12 @@ ID3D12Resource* heaps_buffer(ID3D12Device* device, HeapKind kind, Pool pool, uin
     desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     desc.Flags = flags;
     ID3D12Resource* buffer = nullptr;
+    static core::Tally tally;
+    const auto from = core::Tally::Clock::now();
     Stall timed(STALL_PIECES_PLACED, len);
     HRESULT hr = device->CreatePlacedResource(took->heap, took->at, &desc, state, nullptr, IID_PPV_ARGS(&buffer));
     timed.end();
+    tally.done(TARGET, "buffers made in heaps", from);
     if (SUCCEEDED(hr) && buffer && state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE)
         structures_resident(device, size_t(kind), took->number, took->heap);
     took->heap->Release();
@@ -1146,6 +1157,16 @@ void* vicious_gpu_heaps_tiles(void* device, size_t pool, uint64_t len) {
     if (!took) return nullptr;
     piece(Pool(pool), place_of_kind(kind), len);
     return new Tiles{took->heap, took->number, took->at, len, kind, Pool(pool)};
+}
+
+void vicious_gpu_heaps_kinds(uint64_t out[6][3]) {
+    static_assert(KINDS == 6, "gpumem.h's kinds");
+    std::lock_guard pools(g_pools_lock);
+    for (size_t k = 0; k < KINDS; ++k) {
+        out[k][0] = out[k][1] = out[k][2] = 0;
+        for (auto& h : g_pools[k].heaps)
+            if (h) out[k][0]++, out[k][1] += h->size, out[k][2] += h->free_bytes;
+    }
 }
 
 void* vicious_gpu_heaps_tiles_heap(const void* tiles) { return static_cast<const Tiles*>(tiles)->heap; }

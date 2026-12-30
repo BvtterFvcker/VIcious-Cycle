@@ -16,6 +16,7 @@
 #include <unordered_set>
 
 #include "gpu/commands/commands.h"
+#include "gpu/letgo.h"
 #include "gpu/host/sidecar.h"
 
 namespace vicious::gpu::rt {
@@ -424,7 +425,6 @@ void released(size_t at, size_t len) {
     if (!made() || len == 0) return;
     const uint64_t from = uint64_t(at);
     const uint64_t to = uint64_t(at) + uint64_t(len);
-    stream::given_back(from, len);
     std::vector<std::pair<uint64_t, Structure>> ended_here;
     {
         auto m = map();
@@ -585,6 +585,38 @@ bool save_place(const Ready& r, uint64_t title, std::string_view hash) {
 
 }  // namespace
 
+namespace {
+
+// Tent not there, spot not free: other hunter hammer pegs right now, or old tent just burned. Wait short, look again.
+// Same spot never waited at twice, all spots together not more than this.
+constexpr uint32_t PEGS_MS = 12, SPOTS_MOST = 32;
+
+bool wait_for_builder(uint64_t title) {
+    static std::mutex lock;
+    static std::unordered_set<uint64_t>& spots = *new std::unordered_set<uint64_t>();
+    if (title == 0 || title % 256 != 0) return false;
+    {
+        std::lock_guard hold(lock);
+        if (spots.size() >= SPOTS_MOST || !spots.insert(title).second) return false;
+    }
+    const auto from = std::chrono::steady_clock::now();
+    bool came = false;
+    while (!came && std::chrono::steady_clock::now() - from < std::chrono::milliseconds(PEGS_MS)) {
+        {
+            auto m = map();
+            const auto e = m->find(title);
+            came = e != m->end() && e->second.top;
+        }
+        if (!came) Sleep(1);
+    }
+    logf(Level::Info, "vicious_gpu::host",
+         "host ray tracing: a top level bound while it was being built: {} after {:.2f} ms (once per address, the first {}) title={:#x}",
+         came ? "there" : "not there", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count(), SPOTS_MOST, title);
+    return came;
+}
+
+}  // namespace
+
 // The host GPU address of the top level a structure view names, for a
 // translated query (the draws): the host structure mapped at `title`, else our
 // empty one; kept alive with what it holds until `list` is reset. None before
@@ -620,8 +652,8 @@ std::optional<std::pair<uint64_t, uint64_t>> structure(const host::HostList& lis
     const uint64_t pool = r->copies.gpu;
     std::string_view why = "no address in the view";
     for (int look = 0; title && look < 2; look++) {
-        // (looked for again where its place was saved)
-        if (look == 1 && !save_place(*r, *title, hash)) break;
+        // (looked for again where its place was saved, or where its builder came in between)
+        if (look == 1 && !save_place(*r, *title, hash) && !wait_for_builder(*title)) break;
         auto m = map();
         const auto e = m->find(*title);
         why = e == m->end() ? "no host structure at the address" : "a bottom level at the address";
@@ -772,6 +804,7 @@ std::optional<uint64_t> Lease::to_empty() {
 }
 
 Lease::~Lease() {
+    letgo::gone(gpu, len, "a structure's range");
     std::optional<Slab> emptied;
     {
         auto s = SLABS.lock();

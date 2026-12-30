@@ -33,12 +33,12 @@ namespace vicious::hle::options {
 
 std::optional<size_t> own_default(const Setting& d) {
     static constexpr std::pair<int32_t, std::string_view> LAYER[] = {
-        {VICIOUS_GAME_SETTINGS_TARGET_UPSCALER, "dlss"},        {VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE, "quality"},
+        {VICIOUS_GAME_SETTINGS_TARGET_UPSCALER, "off"},         {VICIOUS_GAME_SETTINGS_TARGET_UPSCALER_SCALE, "quality"},
         {VICIOUS_GAME_SETTINGS_TARGET_SHARPENING, "off"},       {VICIOUS_GAME_SETTINGS_TARGET_REFLEX, "on"},
         {VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATION, "off"}, {VICIOUS_GAME_SETTINGS_TARGET_FRAME_GENERATOR, "dlss"},
         {VICIOUS_GAME_SETTINGS_TARGET_RAY_TRACING, "full"},     {VICIOUS_GAME_SETTINGS_TARGET_GRAPHICS, "default"},
         {VICIOUS_GAME_SETTINGS_TARGET_FULLSCREEN, "off"},       {VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCK, "off"},
-        {VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCKER, "on"},      {VICIOUS_GAME_SETTINGS_TARGET_MEMORY_SAVER, "auto"},
+        {VICIOUS_GAME_SETTINGS_TARGET_MFG_UNLOCKER, "off"},     {VICIOUS_GAME_SETTINGS_TARGET_MEMORY_SAVER, "auto"},
         {VICIOUS_GAME_SETTINGS_TARGET_KEY_ICONS, "on"},         {VICIOUS_GAME_SETTINGS_TARGET_TEXTURE_DETAIL, "full"},
         {VICIOUS_GAME_SETTINGS_TARGET_ANISOTROPY, "auto"},      {VICIOUS_GAME_SETTINGS_TARGET_SHARPENER, "nis"},
         {VICIOUS_GAME_SETTINGS_TARGET_SCREEN_VIGNETTE, "on"},
@@ -46,10 +46,12 @@ std::optional<size_t> own_default(const Setting& d) {
         {VICIOUS_GAME_SETTINGS_TARGET_CROWD_DENSITY, "1"},      {VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DENSITY, "1"},
         {VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW, "1"},      {VICIOUS_GAME_SETTINGS_TARGET_HDR, "off"},
         {VICIOUS_GAME_SETTINGS_TARGET_HDR_PEAK, "auto"},        {VICIOUS_GAME_SETTINGS_TARGET_HDR_BLACK, "auto"},
-        {VICIOUS_GAME_SETTINGS_TARGET_HDR_MENU, "203"},         {VICIOUS_GAME_SETTINGS_TARGET_HDR_WINDOWS, "off"},
+        {VICIOUS_GAME_SETTINGS_TARGET_HDR_MENU, "auto"},        {VICIOUS_GAME_SETTINGS_TARGET_HDR_WINDOWS, "off"},
         {VICIOUS_GAME_SETTINGS_TARGET_PAD_TRIGGERS, "on"},
         {VICIOUS_GAME_SETTINGS_TARGET_CHROMATIC_ABERRATION, "on"},
         {VICIOUS_GAME_SETTINGS_TARGET_COLOUR_LOOK, "off"},
+        {VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW_DRIVING, "same"},
+        {VICIOUS_GAME_SETTINGS_TARGET_CAMERA_SHAKE, "1"},
     };
     if (const auto ours = layer_default(key_of(d)))
         for (size_t i = 0; i < d.choices.len; ++i)
@@ -105,9 +107,9 @@ ConsoleValues read_console_values(const std::filesystem::path& path) {
         (*into)[k] = v;
     }
     // A console the game has not started on here yet: its known values.
+    // (Old list with holes: fill holes, keep what stands.)
     for (const bool x : {false, true}) {
         auto& known = x ? c.x : c.s;
-        if (!known.empty()) continue;
         for (const auto& [k, v] : known_console_values(x)) known.emplace(std::string(k), std::string(v));
     }
     return c;
@@ -177,7 +179,8 @@ std::string row(std::string_view tab, std::string_view heading, const Setting& d
         const std::string_view k = key_of(d);
         if (const auto it = g_console.s.find(k); it != g_console.s.end()) on_s = it->second;
         if (const auto it = g_console.x.find(k); it != g_console.x.end()) on_x = it->second;
-        const std::string_view first = g_console.last_x ? (on_x.empty() ? on_s : on_x) : (on_s.empty() ? on_x : on_s);
+        // (Never the other brother's.)
+        const std::string_view first = g_console.last_x ? on_x : on_s;
         for (size_t i = 0; i < d.choices.len; ++i)
             if (choice_text(d, i) == first) own = i;
     }
@@ -240,12 +243,9 @@ constexpr PresetRow LOW[] = {
     {"lighting_quality", "low"},
     {"reflection_quality", "low"},
     {"mirror_quality", "low"},
-    {"volumetrics_quality", "low"},
-    {"water_quality", "low"},
     {"particle_quality", "low"},
     {"tessellation", "low"},
     {"lod_scale", "0.5"},
-    {"grass_lod", "0.5"},
     {"bvh_quality", "low"},
     {"texture_streaming_quality", "low"},
     {"subsurface_scatter_quality", "low"},
@@ -254,11 +254,15 @@ constexpr PresetRow LOW[] = {
     {"deepsurface_quality", "low"},
     {"fur_display_quality", "low"},
     {"hair_gpu_memory_budget", "low"},
+    {"hair_quality", "low"},
     {"hair_simulation_quality", "low"},
     {"pom_quality", "low"},
+    {"scattering_volume_quality", "low"},
     {"shadow_alpha_shadow_quality", "low"},
     {"shadow_grass_shadows", "low"},
     {"shadow_soft_shadows", "low"},
+    {"terrain_shadow_quality", "low"},
+    {"terrain_virtual_texture_quality", "low"},
     {"tree_quality", "low"},
     {"imposter_quality", "low"},
     {"volumetrics_lighting_quality", "low"},
@@ -296,8 +300,10 @@ constexpr PresetRow MEDIUM[] = {
     {"directional_shadow_quality", "low"},
     {"global_illumination_quality", "low"},
     {"mirror_quality", "low"},
-    {"volumetrics_quality", "medium"},
-    {"water_quality", "medium"},
+    {"volumetrics_lighting_quality", "down"},
+    {"water_lighting_quality", "down"},
+    {"water_simulation_quality", "down"},
+    {"water_surface_wave_sim_quality", "down"},
     {"shadow_soft_shadows", "medium"},
     {"ssro_sample_count", "1"},
     {"ped_max_texture_quality", "high"},
@@ -311,7 +317,6 @@ constexpr PresetRow MEDIUM[] = {
 // The launcher's tab of a setting: its page in the words, else Advanced.
 std::string_view list_tab(const Setting& d) {
     for (const w::Entry& e : w::entries()) {
-        if (e.page == w::Quick || e.page == w::Developer || e.extra != w::NotExtra) continue;
         if (e.key == key_of(d)) return tab_of(e.page);
     }
     return "advanced";
@@ -375,6 +380,8 @@ std::string_view preset_value(size_t preset, const Setting& d, std::optional<siz
     // choices), so one above High where only one is. A setting whose own level is not known, or is the console's automatic
     // pick (anisotropic filtering), keeps its own.
     if (preset == 4) {
+        // (Water's skin has its best at third level, a step from here to there is no step up.)
+        if (k == "water_tessellation_quality") return "high";
         const std::optional<size_t> at = raised ? raised : own ? own : dflt;
         if (!at || *at >= n_choices || choice_text(d, *at) == "auto") return fallback;
         const size_t above = best_first ? *at : n_choices - 1 - *at;
@@ -436,7 +443,6 @@ void list(const std::filesystem::path& path, int32_t console) {
     std::string_view heading;
     w::Page page = w::PAGES;
     for (const w::Entry& e : w::entries()) {
-        if (e.page == w::Quick || e.page == w::Developer || e.extra != w::NotExtra) continue;
         if (e.page != page) {
             page = e.page;
             heading = {};

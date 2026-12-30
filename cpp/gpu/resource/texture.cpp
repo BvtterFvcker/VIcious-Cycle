@@ -10,6 +10,7 @@
 // zeros. Nothing reads title memory at a use. Diagnostics count a use of
 // such a texture that neither has reached (`texture_used`).
 #include "bridge/gpuhost.h"
+#include "gpu/commands/barriers.h"
 #include "gpu/resource/resource.h"
 #include "gpu/resource/texevents.h"
 
@@ -243,16 +244,18 @@ bool texture_alias(const void* list, ID3D12GraphicsCommandList* command_list, co
     }
     bool first = vicious_gpu_list_first_use(list, reinterpret_cast<size_t>(placed)) != 0;
     // Copied at the list's first use of the view and again after a write of
-    // the source in the list (its last use is then another than this read).
+    // the source in the list, whoever has read the source since.
     // The copy stands where the title reads the view: the source in a layout
     // shaders read it in, which holds a copy's read (`barriers`); the
     // view's own texture is one the title does not track, in the common
     // layout, which holds the copy's write.
     bool written = false;
-    if (auto made = resource_host_side(source)) written = list_uses(list, source, made->host.get(), COPY_SOURCE);
+    auto side = resource_host_side(source), own = resource_host_side(placed);
+    if (side) list_uses(list, source, side->host.get(), COPY_SOURCE);
+    if (side && own) written = vicious_gpu_hostlist_source_written(list, own->host.get(), side->host.get()) != 0;
     if (!first && !written) return true;
     // (`list::uses`.)
-    if (auto made = resource_host_side(placed)) list_uses(list, placed, made->host.get(), COPY_DEST);
+    if (own) list_uses(list, placed, own->host.get(), COPY_DEST);
     auto part = [](ID3D12Resource* texture, size_t index) {
         D3D12_TEXTURE_COPY_LOCATION l{};
         l.pResource = texture;
@@ -298,8 +301,18 @@ bool texture_alias(const void* list, ID3D12GraphicsCommandList* command_list, co
         }
     }
 #endif
+    // The view's own texture stays in the common layout: what read it ahead of
+    // the copy is waited for, and what reads it next waits for the copy.
+    using namespace commands;
+    const Texture ahead[1] = {barriers_layer_whole(to, {SYNC_ALL_SHADING | SYNC_COPY, SYNC_COPY},
+                                                   {ACCESS_SHADER_RESOURCE | ACCESS_COPY_DEST, ACCESS_COPY_DEST},
+                                                   {LAYOUT_COMMON, LAYOUT_COMMON}, 0)};
+    const Texture behind[1] = {barriers_layer_whole(to, {SYNC_COPY, SYNC_ALL_SHADING | SYNC_COPY},
+                                                    {ACCESS_COPY_DEST, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE},
+                                                    {LAYOUT_COMMON, LAYOUT_COMMON}, 0)};
     // The buffer is as big as the footprints and rests in the common state
     // between copies.
+    barriers_record_layer(command_list, nullptr, 0, ahead, 1);
     D3D12_RESOURCE_BARRIER to_write = transition(through->buffer.get(), common, write);
     command_list->ResourceBarrier(1, &to_write);
     for (size_t index = 0; index < through->parts.size(); index++) {
@@ -314,6 +327,7 @@ bool texture_alias(const void* list, ID3D12GraphicsCommandList* command_list, co
     }
     D3D12_RESOURCE_BARRIER to_rest = transition(through->buffer.get(), read, common);
     command_list->ResourceBarrier(1, &to_rest);
+    barriers_record_layer(command_list, nullptr, 0, behind, 1);
     vicious_gpu_list_keep(list, through->buffer.get());
     return true;
 }
@@ -322,7 +336,8 @@ bool texture_alias(const void* list, ID3D12GraphicsCommandList* command_list, co
 // not in title memory, which stays as it was (a flag on the resource,
 // `resource_host_wrote`).
 void texture_host_written(const Object* resource) {
-    [[maybe_unused]] const bool fresh = resource_note_host_written(resource);
+    const bool fresh = resource_note_host_written(resource);
+    if (fresh) texevents_object_copied(resource);
 #ifdef VICIOUS_DIAGNOSTICS
     // Where its title memory is, for placed views the title reads that
     // memory through (`texture_placed_in_host_written`).

@@ -464,7 +464,11 @@ bool translate_program(const sh::dxbc::Container& container, const std::string& 
                 // As the layer does, our own code in place of the
                 // translation's; the checks below are then of it.
                 if (const char* name = sh::replace::stage_name(shader.stage)) {
-                    if (const auto file = sh::replace::apply(hash, name, shader)) {
+                    // (a replacement with an interface of its own in that one)
+                    std::optional<sh::emit::HostShader> own;
+                    if (sh::replace::own_interface(hash, name)) own = sh::replace::without_translation(hash, name, p);
+                    if (const auto file = sh::replace::apply(hash, name, own ? *own : shader)) {
+                        if (own) shader = std::move(*own);
                         ++t.replaced;
                         if (t.list) t.lines.push_back(label() + "  replaced by " + utf8(*file));
                     }

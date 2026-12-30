@@ -308,8 +308,8 @@ static_assert(sizeof(RtvRecord) <= 112);
 // it read only if no write was under way and none finished meanwhile; else
 // it reads again. The reader pays two loads and takes no lock; writers in a
 // stripe count with no lock either, and the stripes are a line of memory
-// each, so writers of slots apart do not share one (slots in a row lie in
-// stripes in a row).
+// each, so writers of slots apart do not share one (eight slots in a row, 256
+// bytes, lie in one stripe, and the next eight in one far from it).
 //
 // The title's own stores into records are not counted: the pool's push of
 // a freed slot (`slotfree`) stores one word, the free list's link, over the
@@ -326,9 +326,14 @@ constexpr size_t STRIPE_BYTES = VICIOUS_GPU_DESCRIPTOR_STRIPE_BYTES;
 // units of it.
 constexpr uint64_t STRIPE_DONE = uint64_t(1) << 16;
 
+// (Eight huts, one drum. Hunter who paints his own eight huts keeps one drum in his arm, does not run to every drum
+// of the valley.)
+inline uint64_t stripe_group(uint64_t handle) { return handle >> 8; }
+static_assert(STRIPES == 1024);
+
 inline std::atomic_ref<uint64_t> stripe_of(uint64_t handle) {
-    return std::atomic_ref<uint64_t>(
-        *reinterpret_cast<uint64_t*>(vicious_gpu_descriptor_stripes + ((handle >> 5) % STRIPES) * STRIPE_BYTES));
+    const size_t at = size_t(stripe_group(handle) * 0x9E3779B97F4A7C15ull >> 54);
+    return std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t*>(vicious_gpu_descriptor_stripes + at * STRIPE_BYTES));
 }
 
 // A write of the record at a handle under way: the layer is about to write
@@ -745,6 +750,9 @@ struct Described {
         Transient = 1,
         // Persistent table `value` of the title's array.
         Persistent = 2,
+        // A table the title did not fill: its records are those of the views
+        // bound (`draw::BoundTable`), with the layout `value`.
+        Bound = 3,
     } kind = None;
     uint64_t value = 0;
     bool operator==(const Described&) const = default;
@@ -818,8 +826,6 @@ void tablefill_report(double frames);
 
 // ---- tableslots.cpp (diagnostics builds) ----
 
-constexpr size_t TABLESLOTS_BIND = 0;
-constexpr size_t TABLESLOTS_HIT = 1;
 #ifdef VICIOUS_DIAGNOSTICS
 void tableslots_table(size_t place, size_t material, size_t table, uint64_t base, const uint32_t* slots, size_t n);
 void tableslots_line(double frames);

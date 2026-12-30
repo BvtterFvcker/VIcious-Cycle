@@ -29,7 +29,14 @@
 // or more adds to "deaths" within DEATH_APART of each other. The rest goes by
 // the player's height, the clocks, the time played and a word typed (watch,
 // watch_word). How far each is stands in the same file: "deaths = N", "played
-// = seconds", "count <id> = n of goal", which the launcher shows as a bar.
+// = seconds", "count <id> = n of goal", which the launcher shows as a bar, and
+// so does the page of them over the game (F3, listed).
+//
+// The title keeps a table of its own (TABLE): the steps done and wanted of each,
+// and whether it is earned. It is read right after a loaded save was put into
+// it, and one entry of it after every step: so ones a save already has are kept
+// here too, without a box, and "count <id>" stands for the title's as well. The
+// table is never written.
 //
 // Placed only on the build the hook tables know, every byte relied on
 // compared first. VICIOUS_ACHIEVEMENTS=0 or off: nothing placed; show:<id>,
@@ -43,6 +50,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <ctime>
 #include <deque>
@@ -61,8 +69,10 @@
 #include "bridge/hle.h"
 #include "bridge/gpupresent.h"
 #include "core/paths.h"
+#include "core/patient.h"
 #include "core/text.h"
 #include "hle/common.h"
+#include "hle/options/achievements_page.h"
 
 namespace vicious::app::achievements {
 
@@ -101,6 +111,15 @@ constexpr uint32_t TITLES = 54, WHOLE_SET = 0;
 
 uintptr_t ORIGINAL = 0;
 
+// The title's table: 55 entries (the first is the one for all), each 0x28 bytes
+// with its id, the percent, the steps done and wanted, and earned in bit 0; the
+// function every step goes through.
+constexpr uintptr_t TABLE = 0x713'4028, STEP = 0x220'C530;
+constexpr size_t ENTRY = 0x28, ENTRY_ID = 0x10, ENTRY_DONE = 0x18, ENTRY_WANTED = 0x1C, ENTRY_EARNED = 0x20;
+constexpr uint32_t FIRST_HASH = 0xAF85'0E8D;
+constexpr uint8_t STEP_CODE[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28};
+uintptr_t BASE = 0, STEP_ORIGINAL = 0;
+
 // The title's add to a statistic: push rsi; push rdi; sub rsp, 0x28; mov esi,
 // edx; mov rdi, rcx; call title+0x203db0.
 constexpr uintptr_t STAT_ADD = 0x96'20B0;
@@ -112,9 +131,9 @@ constexpr auto LOOK_APART = std::chrono::milliseconds(500);
 uintptr_t STAT_ADD_ORIGINAL = 0;
 
 // The title's hashes of its statistics' names.
-constexpr uint32_t DEATHS = 0xC17A'F4B3, KILLS = 0x9752'184E, BUSTED = 0x91F9'A755, STOLEN = 0x18A6'8431, HITS = 0xBCB8'1C29,
+constexpr uint32_t DEATHS = 0xC17A'F4B3, KILLS = 0x9752'184E, BUSTED = 0x91F9'A755, STOLEN = 0x18A6'8431, HEADSHOTS = 0x52BC'41FA,
                    ROBBED = 0x3CC7'FBB1, INCAPACITATIONS = 0x993C'7B64;
-constexpr uint32_t HUMAN = 0x4A7F'0E41, ANIMAL = 0x3A0E'B4FD, HEADSHOT = 0x5110'9753, KNIFE = 0xB6A0'8329, MELEE = 0x3B8F'078A,
+constexpr uint32_t HUMAN = 0x4A7F'0E41, ANIMAL = 0x3A0E'B4FD, KNIFE = 0xB6A0'8329, MELEE = 0x3B8F'078A,
                    EXPLOSION = 0xDD91'088F, VEHICLE = 0xDD24'5B9C, SHOP = 0xDBE4'BF79;
 
 // The layer's own have ids over this one, the title's none.
@@ -134,9 +153,9 @@ struct ByTotal {
     uint32_t id, name, sub, also, goal;
 };
 constexpr ByTotal BY_TOTAL[] = {
-    {120, BUSTED, 0, 0, 10},          {121, KILLS, MELEE, INCAPACITATIONS, 50}, {122, KILLS, HEADSHOT, 0, 100},
+    {120, BUSTED, 0, 0, 10},          {121, KILLS, MELEE, INCAPACITATIONS, 50},
     {123, STOLEN, VEHICLE, 0, 100},   {124, KILLS, HUMAN, 0, 500},              {125, KILLS, KNIFE, 0, 25},
-    {126, KILLS, KNIFE, 0, 100},      {127, KILLS, ANIMAL, 0, 25},              {131, HITS, 0, 0, 1000},
+    {126, KILLS, KNIFE, 0, 100},      {127, KILLS, ANIMAL, 0, 25},
     {132, KILLS, EXPLOSION, 0, 50},   {133, ROBBED, SHOP, 0, 25}};
 // SESSION in one go; BACK_UP kills within BACK_UP_WITHIN of a death; OH_NO
 // deaths within OH_NO_WITHIN; HOURS played in all; past 3 in the morning on
@@ -145,6 +164,7 @@ constexpr ByTotal BY_TOTAL[] = {
 // in the world; the launcher's (it writes the line itself); ELVIS kills within
 // ELVIS_WITHIN; RESPECT of all of them earned; ALIVE without a death; HAT
 // bought or put on, and worn on the furthest island.
+constexpr uint32_t LANDED_ID = 131, LANDED = 1000, HEADSHOTS_ID = 122, HEADSHOTS_WANTED = 100;
 constexpr uint32_t HAT_ID = 118, ISLAND_ID = 119, SESSION_ID = 117, BACK_UP_ID = 128, OH_NO_ID = 129, HOURS_ID = 130,
                    LATE_ID = 135, WORD_ID = 136, NIGHT_ID = 137, HIGH_ID = 138, HIGHEST_ID = 139, FLORIDA_ID = 140, WORKS_ID = 141, ELVIS_ID = 143, RESPECT_ID = 144,
                    ALIVE_ID = 145;
@@ -156,10 +176,9 @@ constexpr int LATE_FROM = 3, LATE_TO = 6, DAWN = 6;
 constexpr float HIGH_M = 500, HIGHEST_M = 1000;
 // The hat (the title's numbers in its shops' catalogue), one for each lead.
 constexpr uint32_t HAT[] = {0xB7D9'3472, 0x310C'2F19};
-// The island furthest from the mainland, off the west coast, where no road or
-// bridge goes (from the title's height map of the whole world). ASHORE: out of
-// the water.
-constexpr float ISLAND_X[2] = {-9600, -9088}, ISLAND_Y[2] = {2048, 2816}, ASHORE = 1, STILL_M = 0.3f;
+// Lonely sand in south sea, two humps, gold card sleeps there. Big stone map knows it. Sixty steps of water more on each side.
+// ASHORE: feet dry.
+constexpr float ISLAND_X[2] = {-3904, -3392}, ISLAND_Y[2] = {-8256, -7744}, ASHORE = 1, STILL_M = 0.3f;
 bool on_island(const float* place) {
     return place[2] >= ASHORE && place[0] >= ISLAND_X[0] && place[0] < ISLAND_X[1] && place[1] >= ISLAND_Y[0] &&
            place[1] < ISLAND_Y[1];
@@ -170,7 +189,7 @@ constexpr auto WORD_WITHIN = std::chrono::seconds(8);
 using Clock = std::chrono::steady_clock;
 
 struct Named {
-    std::string name, line;
+    std::string name, line, how;
 };
 struct State {
     std::mutex lock;
@@ -186,8 +205,11 @@ struct State {
         uint64_t n = 0, goal = 0;
     };
     std::map<uint32_t, Count> counts;
-    // The file is behind these.
-    bool behind = false;
+    // What the save says of shots landed and headshots, by weapon used since the start.
+    std::map<uint32_t, std::map<uint32_t, uint64_t>> by_weapon;
+    // The file is behind these; `due`: to be written now, by its own thread.
+    bool behind = false, due = false;
+    std::condition_variable wake;
     Clock::time_point looked;
     std::deque<Clock::time_point> deaths_at, kills_at;
     uint32_t kills_after_death = 0;
@@ -226,8 +248,8 @@ std::string read_all(const fs::path& p) {
     return text.str();
 }
 
-// "id = name | line | how" lines (all but the name may be left out; how it is
-// earned is the launcher's); '#' starts a note line.
+// "id = name | line | how" lines (all but the name may be left out; one without
+// how it is earned is hidden until it is); '#' starts a note line.
 std::map<uint32_t, Named> parse_names(const std::string& text) {
     std::map<uint32_t, Named> out;
     std::istringstream lines(text);
@@ -240,10 +262,12 @@ std::map<uint32_t, Named> parse_names(const std::string& text) {
         const auto id = number(core::trimmed(std::string_view(l).substr(0, eq)));
         const std::string rest = core::trimmed(std::string_view(l).substr(eq + 1));
         const size_t bar = rest.find('|');
-        Named n{core::trimmed(std::string_view(rest).substr(0, bar)), {}};
+        Named n{core::trimmed(std::string_view(rest).substr(0, bar)), {}, {}};
         if (bar != std::string::npos) {
             const std::string_view after = std::string_view(rest).substr(bar + 1);
-            n.line = core::trimmed(after.substr(0, after.find('|')));
+            const size_t second = after.find('|');
+            n.line = core::trimmed(after.substr(0, second));
+            if (second != std::string_view::npos) n.how = core::trimmed(after.substr(second + 1));
         }
         if (!id || n.name.empty()) continue;
         out[*id] = std::move(n);
@@ -251,12 +275,21 @@ std::map<uint32_t, Named> parse_names(const std::string& text) {
     return out;
 }
 
-// Written whole beside the file, then put in its place.
-bool write_kept(const State& s) {
-    const fs::path& file = s.file;
+// What the file says now. Under the lock.
+std::string file_text(const State& s) {
     std::vector<Kept> kept;
     kept.reserve(s.kept.size());
     for (const auto& [_, v] : s.kept) kept.push_back(v);
+    std::string out = render(kept);
+    if (s.deaths) out += "deaths = " + std::to_string(s.deaths) + "\r\n";
+    if (s.played_s) out += "played = " + std::to_string(s.played_s) + "\r\n";
+    for (const auto& [id, c] : s.counts) out += "count " + std::to_string(id) + " = " + std::to_string(c.n) + " of " + std::to_string(c.goal) + "\r\n";
+    return out;
+}
+
+// Written whole beside the file, then put in its place. Without the lock: disk
+// slow, game hunters wait at lock.
+bool write_out(const fs::path& file, const std::string& text) {
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
     fs::path next = file;
@@ -264,14 +297,12 @@ bool write_kept(const State& s) {
     {
         std::ofstream out(next, std::ios::binary | std::ios::trunc);
         if (!out) return false;
-        out << render(kept);
-        if (s.deaths) out << "deaths = " << s.deaths << "\r\n";
-        if (s.played_s) out << "played = " << s.played_s << "\r\n";
-        for (const auto& [id, c] : s.counts) out << "count " << id << " = " << c.n << " of " << c.goal << "\r\n";
+        out << text;
+        out.close();
         if (!out) return false;
     }
-    fs::rename(next, file, ec);
-    return !ec;
+    uint32_t waited = 0;
+    return core::patiently(100, waited, [&] { return MoveFileExW(next.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING) != 0; });
 }
 
 // The title's earned so far, or the layer's own.
@@ -308,15 +339,41 @@ void show(const State& s, uint32_t id) {
         (s.pictures / "logo-snake.png").c_str());
 }
 
+// The file is to be written now. Under the lock.
+void write_soon(State& s) {
+    s.due = true;
+    s.wake.notify_one();
+}
+
+// The one thread that writes the file.
+void write_when_due() {
+    State& s = state();
+    std::unique_lock held(s.lock);
+    for (bool said = false;;) {
+        s.wake.wait(held, [&] { return s.due; });
+        s.due = s.behind = false;
+        const std::string text = file_text(s);
+        const fs::path file = s.file;
+        held.unlock();
+        const bool wrote = write_out(file, text);
+        if (!wrote && !said) {
+            said = true;
+            hle::log(Level::Warn, TARGET, "achievements: the file could not be written; tried again every 10 s (VICIOUS_ACHIEVEMENTS)");
+        }
+        held.lock();
+        if (!wrote) s.behind = true;
+    }
+}
+
 // `id` kept at `percent` from now; whether it is earned with that. Under the lock.
 bool keep(State& s, uint32_t user, uint32_t id, uint32_t percent) {
     Kept& k = s.kept[id];
     const bool earned = percent >= WHOLE && k.percent < WHOLE;
     k = Kept{id, percent, now_utc()};
-    const bool wrote = write_kept(s);
+    write_soon(s);
     hle::log(earned ? Level::Info : Level::Debug, TARGET,
              "achievements: " + std::to_string(id) + (earned ? " earned" : " at " + std::to_string(percent) + "%") + ", user " +
-                 std::to_string(user) + (wrote ? ", kept" : ", the file could not be written") + " (VICIOUS_ACHIEVEMENTS)");
+                 std::to_string(user) + " (VICIOUS_ACHIEVEMENTS)");
     return earned;
 }
 
@@ -397,7 +454,7 @@ void died(State& s, Clock::time_point now) {
     s.kills_after_death = s.alive_s = 0;
     s.died = true;
     florida(s);
-    s.behind = !write_kept(s);
+    write_soon(s);
 }
 
 void killed(State& s, Clock::time_point now, uint32_t amount) {
@@ -448,8 +505,70 @@ void stat_add(const uint32_t* key, uint32_t amount) {
     }
 }
 
+void world_there(State& s);
+
+// (Old tribe does count spears that hit and skulls cracked, each spear kind on own bone. One spear, one mark: name of throw kept behind key. We look over shoulder.)
+constexpr uintptr_t MARK_HIT = 0x16B'5C40, MARK_KILL = 0x331'0480;
+constexpr uint8_t MARK_HIT_CODE[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x48, 0x85, 0xD2, 0x74, 0x29};
+constexpr uint8_t MARK_KILL_CODE[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0x42, 0x20, 0x48, 0x85, 0xC0, 0x74, 0x73};
+constexpr size_t MARK_HIT_ENTRY = 8, MARK_KILL_ENTRY = 7, LAST_THROW = 4;
+constexpr uint32_t HITS = 0xBCB8'1C29;
+uintptr_t MARK_HIT_ORIGINAL = 0, MARK_KILL_ORIGINAL = 0;
+
+// One more of `name` with this weapon; the save's own number for it brings the ones from before.
+void one_more(uint32_t id, uint32_t name, uint32_t weapon, uint64_t goal, const char* what) {
+    const uint64_t bone = titlestats::total(name, weapon);
+    State& s = state();
+    std::lock_guard held(s.lock);
+    auto& with = s.by_weapon[id];
+    const bool first = with.empty();
+    with[weapon] = bone;
+    uint64_t all = 0;
+    for (const auto& [_, n] : with) all += n;
+    const uint64_t had = s.counts[id].n;
+    reach(s, id, std::max(had + 1, all), goal);
+    if (first)
+        hle::log(Level::Info, TARGET,
+                 std::string("achievements: ") + what + " are counted: " + std::to_string(had) + " before, " + std::to_string(bone) +
+                     " in the save with this weapon, now " + std::to_string(s.counts[id].n) + " (VICIOUS_ACHIEVEMENTS)");
+}
+
+void mark_hit(uint32_t* key, void* event) {
+    const uint32_t before = key[LAST_THROW];
+    reinterpret_cast<void (*)(uint32_t*, void*)>(MARK_HIT_ORIGINAL)(key, event);
+    if (key[0] == HITS && key[LAST_THROW] != before) one_more(LANDED_ID, HITS, key[1], LANDED, "shots landed");
+}
+
+void mark_kill(void* self, const uint8_t* event) {
+    reinterpret_cast<void (*)(void*, const uint8_t*)>(MARK_KILL_ORIGINAL)(self, event);
+    constexpr size_t HOW = 0x4A, WITH = 0x20;
+    constexpr uint8_t SKULL = 8, NAMED = 4;
+    const auto next = [](const uint8_t* at, size_t by) { return at ? *reinterpret_cast<const uint8_t* const*>(at + by) : nullptr; };
+    if ((event[HOW] & SKULL) == 0) return;
+    const uint8_t* const spear = next(next(next(event, WITH), 0x28), 0x10);
+    if (spear == nullptr || (spear[0x20] & NAMED) == 0) return;
+    uint32_t weapon = 0;
+    std::memcpy(&weapon, spear + 8, sizeof weapon);
+    if (weapon != 0) one_more(HEADSHOTS_ID, HEADSHOTS, weapon, HEADSHOTS_WANTED, "headshots");
+}
+
+// Said what is wrong, or empty.
+std::string count_marks(uintptr_t base) {
+    if (!place::same(base + MARK_HIT, MARK_HIT_CODE) || !place::same(base + MARK_KILL, MARK_KILL_CODE)) return "not this build's";
+    const std::string hit = place::detour(base + MARK_HIT, place::Code(MARK_HIT_CODE).first(MARK_HIT_ENTRY), &mark_hit, MARK_HIT_ORIGINAL);
+    const std::string kill = place::detour(base + MARK_KILL, place::Code(MARK_KILL_CODE).first(MARK_KILL_ENTRY), &mark_kill, MARK_KILL_ORIGINAL);
+    return hit.empty() ? kill : hit;
+}
+
+// (World lies down: a hand or the menu. That is no life lived.)
+constexpr uintptr_t LIES = 0xABB'E2E0, MENU = 0xABB'E2E1;
+bool world_lies() {
+    return BASE != 0 && (*reinterpret_cast<const volatile uint8_t*>(BASE + LIES) != 0 || *reinterpret_cast<const volatile uint8_t*>(BASE + MENU) != 0);
+}
+
 // Once a second: the time played, the clocks and the player's height.
 void watch() {
+    uint32_t here_s = 0;
     State& s = state();
     const auto start = Clock::now();
     bool said = false;
@@ -477,18 +596,69 @@ void watch() {
         std::lock_guard held(s.lock);
         s.hour = (got & 2) != 0 ? clock[0] : -1;
         if (Clock::now() - start >= SESSION) earn(s, SESSION_ID);
+        // (Not first breath: wall is painted a moment after waking. Once more later.)
+        here_s = (got & 1) != 0 ? here_s + 1 : 0;
+        if (here_s == 3 || here_s == 20) world_there(s);
         if ((got & 1) != 0) {
             earn(s, WORKS_ID);
-            reach(s, HOURS_ID, ++s.played_s / HOUR_S, HOURS);
-            if (++s.alive_s >= ALIVE_S) earn(s, ALIVE_ID);
+            if (!world_lies()) {
+                reach(s, HOURS_ID, ++s.played_s / HOUR_S, HOURS);
+                if (++s.alive_s >= ALIVE_S) earn(s, ALIVE_ID);
+            }
             if (here.tm_hour >= LATE_FROM && here.tm_hour < LATE_TO) earn(s, LATE_ID);
             if (place[2] >= HIGH_M) earn(s, HIGH_ID);
             if (place[2] >= HIGHEST_M) earn(s, HIGHEST_ID);
             if (hat > 0) earn(s, HAT_ID);
             if (hat == 2 && (on_foot || still) && on_island(place)) earn(s, ISLAND_ID);
         }
-        if (second % 10 == 0 && (s.behind || (got & 1) != 0)) s.behind = !write_kept(s);
+        if (second % 10 == 0 && (s.behind || (got & 1) != 0)) write_soon(s);
     }
+}
+
+// 1234567 as "1,234,567".
+std::string grouped(uint64_t n) {
+    std::string out = std::to_string(n);
+    for (size_t i = out.size(); i > 3; i -= 3) out.insert(i - 3, 1, ',');
+    return out;
+}
+
+// All of them as they stand, by their number, for the page over the game: the
+// same as the launcher's list says.
+std::vector<hle::options::Achievement> listed() {
+    State& s = state();
+    std::lock_guard held(s.lock);
+    std::map<uint32_t, Named> all = s.names;
+    for (const auto& [id, _] : s.kept) all.try_emplace(id, Named{"Number " + std::to_string(id), {}, {}});
+    std::vector<hle::options::Achievement> out;
+    out.reserve(all.size());
+    for (const auto& [id, n] : all) {
+        const auto kept = s.kept.find(id);
+        const uint32_t percent = kept != s.kept.end() ? kept->second.percent : 0;
+        hle::options::Achievement a;
+        a.earned = percent >= WHOLE;
+        a.ours = own(id);
+        a.hidden = !a.earned && n.how.empty() && s.names.contains(id);
+        a.name = a.hidden ? "Hidden" : n.name;
+        a.line = a.hidden ? "It shows once you earn it." : a.earned ? n.line : n.how;
+        if (!a.hidden) a.icon = (s.pictures / "achievements" / (std::to_string(id) + ".png")).wstring();
+        const auto stands = [&](uint64_t done, uint64_t of) { a.part = std::min(float(done) / float(of), 1.0f); };
+        const auto count = s.counts.find(id);
+        if (a.earned) {
+            a.right = kept->second.when.substr(0, 10);
+        } else if (id == WHOLE_SET) {
+            const size_t had = earned_count(s, false);
+            stands(had, TITLES);
+            a.right = std::to_string(had) + " of " + std::to_string(TITLES);
+        } else if (count != s.counts.end() && count->second.goal != 0) {
+            stands(count->second.n, count->second.goal);
+            a.right = grouped(count->second.n) + " of " + grouped(count->second.goal);
+        } else if (!a.ours && percent != 0) {
+            stands(percent, WHOLE);
+            a.right = std::to_string(percent) + "%";
+        }
+        out.push_back(std::move(a));
+    }
+    return out;
 }
 
 // WORD typed in the title's window: its letters one after the other, the whole
@@ -521,6 +691,68 @@ void watch_word() {
         earn(s, WORD_ID);
         return;
     }
+}
+
+// Whether the table is the one known; the title fills it as it starts.
+bool table_known() {
+    static const bool known = [] {
+        uint32_t first[3];
+        std::memcpy(first, reinterpret_cast<const void*>(BASE + TABLE + ENTRY + 8), sizeof first);
+        const bool is = first[0] == FIRST_HASH && first[1] == 1 && first[2] == 1;
+        if (!is) hle::log(Level::Warn, TARGET, "achievements: the title's table is not the one known; its steps are not read");
+        return is;
+    }();
+    return known;
+}
+
+// The title's `id` (1 to TITLES) as its table has it. Under the lock; whether the save had one earned that was not kept.
+bool from_table(State& s, uint32_t id) {
+    const auto word = [&](size_t field) {
+        uint32_t v;
+        std::memcpy(&v, reinterpret_cast<const void*>(BASE + TABLE + id * ENTRY + field), sizeof v);
+        return v;
+    };
+    if (word(ENTRY_ID) != id) return false;
+    const uint32_t done = word(ENTRY_DONE), wanted = word(ENTRY_WANTED);
+    const bool earned = (word(ENTRY_EARNED) & 1) != 0;
+    if (wanted > 1 && wanted < 1'000'000) {
+        State::Count& c = s.counts[id];
+        const uint64_t n = earned ? wanted : std::min(done, wanted);
+        if (c.goal != wanted || n > c.n) c = {std::max<uint64_t>(n, c.n), wanted}, s.behind = true;
+    }
+    if (!earned || whole(s, id)) return false;
+    s.kept[id] = Kept{id, WHOLE, now_utc()};
+    s.behind = true;
+    return true;
+}
+
+// (Man woke in world: read whole wall once. Lock held by who calls.)
+void world_there(State& s) {
+    if (BASE == 0 || STEP_ORIGINAL == 0 || !table_known()) return;
+    size_t found = 0, earned = 0;
+    for (uint32_t id = 1; id <= TITLES; ++id) {
+        found += from_table(s, id);
+        earned += whole(s, id);
+    }
+    hle::log(Level::Info, TARGET, "achievements: a save was loaded: " + std::to_string(earned) + " of " + std::to_string(TITLES) + " earned, " +
+                                      std::to_string(found) + " of them first seen in it (VICIOUS_ACHIEVEMENTS)");
+    if (found) respect(s);
+    if (earned == TITLES && !s.kept.contains(WHOLE_SET) && keep(s, 0, WHOLE_SET, WHOLE)) show(s, WHOLE_SET);
+}
+
+uintptr_t step(uintptr_t index, uintptr_t entry, uintptr_t source, uintptr_t d) {
+    const uintptr_t r = reinterpret_cast<uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t)>(STEP_ORIGINAL)(index, entry, source, d);
+    const uintptr_t at = entry - (BASE + TABLE);
+    if (at % ENTRY == 0 && at / ENTRY >= 1 && at / ENTRY <= TITLES && table_known()) {
+        State& s = state();
+        std::lock_guard held(s.lock);
+        // (An unlock is told by the request, with its box.)
+        const uint32_t id = uint32_t(at / ENTRY);
+        uint32_t flags;
+        std::memcpy(&flags, reinterpret_cast<const void*>(entry + ENTRY_EARNED), sizeof flags);
+        if ((flags & 1) == 0) from_table(s, id);
+    }
+    return r;
 }
 
 // In place of the request's maker: its values read, then the title's own.
@@ -600,7 +832,17 @@ void install(uintptr_t base, const fs::path& file) {
         for (const ByDeaths& d : BY_DEATHS) counted(d.id, d.goal);
         for (const ByTotal& b : BY_TOTAL) counted(b.id, b.goal);
         counted(HOURS_ID, HOURS);
+        counted(LANDED_ID, LANDED);
+        counted(HEADSHOTS_ID, HEADSHOTS_WANTED);
         counted(RESPECT_ID, RESPECT);
+        // (Scratches of game's own from last time: bring along.)
+        for (uint32_t id = 1; id <= TITLES; ++id) {
+            const std::string name = "\ncount " + std::to_string(id) + " = ";
+            const size_t at = text.find(name);
+            unsigned long long n = 0, goal = 0;
+            if (at != std::string::npos && sscanf_s(text.c_str() + at + name.size(), "%llu of %llu", &n, &goal) == 2 && goal > 1 && n <= goal)
+                s.counts[id] = {n, goal};
+        }
         s.behind = true;
         s.names = parse_names(read_all(s.pictures / "achievements" / "names.txt"));
     }
@@ -616,8 +858,15 @@ void install(uintptr_t base, const fs::path& file) {
                                                      STAT_ADD_ORIGINAL);
              !error.empty())
         counted = "the player's deaths not counted (" + error + ")";
+    BASE = base;
+    std::string table = "not this build's";
+    if (place::same(base + STEP, STEP_CODE)) table = place::detour(base + STEP, place::Code(STEP_CODE).first(8), &step, STEP_ORIGINAL);
+    if (!table.empty()) counted += ", the steps and a loaded save's not read (" + table + ")";
+    if (const std::string why = count_marks(base); !why.empty()) counted += ", shots landed and headshots not counted (" + why + ")";
     if (!titlestats::install(base)) counted += ", the save's totals not read (the title's functions are not this build's)";
+    std::thread(write_when_due).detach();
     std::thread(watch).detach();
+    hle::options::achievements_from(&listed);
     std::unique_lock held(s.lock);
     if (!whole(s, WORD_ID)) std::thread(watch_word).detach();
     respect(s);

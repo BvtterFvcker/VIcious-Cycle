@@ -9,6 +9,7 @@
 #include <tlhelp32.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -21,6 +22,8 @@
 #include <unordered_map>
 
 #include "bridge/gpupresent.h"
+#include "core/pc.h"
+#include "core/text.h"
 
 namespace vicious::gpu::descriptor {
 std::pair<uint64_t, uint64_t> stage_list_watermark();
@@ -30,10 +33,70 @@ namespace vicious::gpu::host {
 
 // ---- retired objects and the submission counts ----
 
-Locked<std::vector<std::pair<uint64_t, Retired>>> RETIRED;
+// What waits for a submission, in sixteen lines by thread, each with a lock of
+// its own: some thousands of objects a frame are let go by every thread that
+// records, and none of them waits for another, nor for the landing thread that
+// takes the finished ones out. A number each keeps the order they came in.
+template <typename T>
+class Lanes {
+public:
+    void add(uint64_t stamp, T value) {
+        Lane& lane = lanes_[mine()];
+        std::lock_guard g(lane.lock);
+        lane.waiting.push_back({stamp, next_.fetch_add(1, std::memory_order_relaxed), std::move(value)});
+    }
+    // Those whose submission is up to `finished`, in order, behind `done`.
+    void take(uint64_t finished, std::vector<std::pair<uint64_t, T>>& done) {
+        std::vector<Entry> due;
+        for (Lane& lane : lanes_) {
+            std::lock_guard g(lane.lock);
+            std::vector<Entry>& waiting = lane.waiting;
+            size_t left = 0;
+            for (size_t i = 0; i < waiting.size(); ++i) {
+                if (waiting[i].stamp <= finished) {
+                    due.push_back(std::move(waiting[i]));
+                } else {
+                    if (left != i) waiting[left] = std::move(waiting[i]);
+                    ++left;
+                }
+            }
+            waiting.erase(waiting.begin() + ptrdiff_t(left), waiting.end());
+        }
+        std::sort(due.begin(), due.end(), [](const Entry& a, const Entry& b) { return a.number < b.number; });
+        done.reserve(done.size() + due.size());
+        for (Entry& e : due) done.emplace_back(e.stamp, std::move(e.value));
+    }
+    size_t size() {
+        size_t n = 0;
+        for (Lane& lane : lanes_) {
+            std::lock_guard g(lane.lock);
+            n += lane.waiting.size();
+        }
+        return n;
+    }
+
+private:
+    static constexpr size_t LANES = 16;
+    struct Entry {
+        uint64_t stamp, number;
+        T value;
+    };
+    struct alignas(64) Lane {
+        std::mutex lock;
+        std::vector<Entry> waiting;
+    };
+    static size_t mine() {
+        static std::atomic<uint32_t> threads{0};
+        thread_local const size_t lane = threads.fetch_add(1, std::memory_order_relaxed) % LANES;
+        return lane;
+    }
+    std::array<Lane, LANES> lanes_;
+    alignas(64) std::atomic<uint64_t> next_{0};
+};
+static Lanes<Retired> RETIRED;
 // Host resources (a reference each) that wait for a submission: most of what
 // is let go, some thousands a frame, so kept as plain pointers.
-static Locked<std::vector<std::pair<uint64_t, ID3D12Resource*>>> RETIRED_RESOURCES;
+static Lanes<ID3D12Resource*> RETIRED_RESOURCES;
 std::atomic<uint64_t> STARTED{0};
 std::atomic<uint64_t> FINISHED{0};
 
@@ -201,7 +264,7 @@ uint64_t fresh_id() {
 std::optional<uint64_t> available_physical_ram() {
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof(m);
-    if (!GlobalMemoryStatusEx(&m)) return std::nullopt;
+    if (!core::memory_status(&m)) return std::nullopt;
     return uint64_t(m.ullAvailPhys);
 }
 
@@ -514,32 +577,22 @@ private:
     std::deque<Bag> bags_;
 };
 
-// Takes what waited for submissions up to `finished` out of `waiting`, whose
-// lock is held; the rest keeps its order.
-template <typename T>
-void take_finished(std::vector<std::pair<uint64_t, T>>& waiting, uint64_t finished,
-                   std::vector<std::pair<uint64_t, T>>& done) {
-    const auto due = [&](const auto& entry) { return entry.first <= finished; };
-    if (std::all_of(waiting.begin(), waiting.end(), due)) {
-        done.swap(waiting);
-        return;
-    }
-    size_t left = 0;
-    for (size_t i = 0; i < waiting.size(); ++i) {
-        if (due(waiting[i])) {
-            done.push_back(std::move(waiting[i]));
-        } else {
-            if (left != i) waiting[left] = std::move(waiting[i]);
-            ++left;
-        }
-    }
-    waiting.erase(waiting.begin() + ptrdiff_t(left), waiting.end());
-}
-
 // What waits for lists (retire_held_as), in the order of the stamps: the
-// last list serial given when it was let go, the bytes it is counted at.
+// last list serial given when it was let go, its kind, the bytes it is counted
+// at, when that was.
 std::mutex g_retired_lists_lock;
-std::deque<std::tuple<uint64_t, uint64_t, Retired>> g_retired_lists;
+using HeldSince = std::chrono::steady_clock::time_point;
+std::deque<std::tuple<uint64_t, Retiring, uint64_t, Retired, HeldSince>> g_retired_lists;
+// The longest any of them waited since the most was last said (behind the lock).
+HeldSince::duration g_longest_wait{};
+// The bytes that wait, by kind; and by kind as they stood each time they were
+// the most so far (behind the lock; g_most_new: not said yet).
+constexpr size_t KINDS = size_t(Retiring::RtPrebuilt) + 1;
+std::array<uint64_t, KINDS> g_held_kind{}, g_most_kind{};
+uint64_t g_held_now = 0, g_most_sum = 0;
+bool g_most_new = false;
+// From here on a new most is said.
+constexpr uint64_t MOST_SAID = uint64_t(192) << 20;
 std::atomic<uint64_t> g_held[5] = {};
 enum { HELD_N, HELD_BYTES, HELD_PEAK, HELD_TOTAL_N, HELD_TOTAL_BYTES };
 // Bytes waiting for lists past which a warning is said, once: a list kept
@@ -548,9 +601,33 @@ constexpr uint64_t HELD_WARN_BYTES = uint64_t(512) << 20;
 // Entries past which the same is said, once.
 constexpr size_t HELD_WARN_ENTRIES = size_t(1) << 14;
 
+// The most that waited at once, by kind, where it grew since it was last said.
+void say_most() {
+    std::array<uint64_t, KINDS> kinds;
+    uint64_t sum;
+    HeldSince::duration longest;
+    {
+        std::lock_guard g(g_retired_lists_lock);
+        if (!g_most_new || g_most_sum < MOST_SAID) return;
+        g_most_new = false;
+        kinds = g_most_kind;
+        sum = g_most_sum;
+        longest = std::exchange(g_longest_wait, {});
+    }
+    logf(Level::Info, TARGET,
+         "let go and waiting for lists, the most so far: {} MB, of textures in shared heaps {}, copies of title memory {}, "
+         "ray tracing's structures {}, prebuilt ones {}; the longest any waited since the last such line {} ms",
+         sum >> 20, kinds[1] >> 20, kinds[2] >> 20, kinds[3] >> 20, kinds[4] >> 20,
+         std::chrono::duration_cast<std::chrono::milliseconds>(longest).count());
+}
+
 }  // namespace
 
+static std::atomic<uint64_t> g_textures_leaving{0};
+uint64_t textures_leaving() { return g_textures_leaving.load(std::memory_order_relaxed); }
+
 HeldForLists held_for_lists() {
+    say_most();
     return {g_held[HELD_N].load(std::memory_order_relaxed), g_held[HELD_BYTES].load(std::memory_order_relaxed),
             g_held[HELD_PEAK].load(std::memory_order_relaxed), g_held[HELD_TOTAL_N].load(std::memory_order_relaxed),
             g_held[HELD_TOTAL_BYTES].load(std::memory_order_relaxed)};
@@ -580,7 +657,15 @@ void retire_held_as(Retiring kind, uint64_t bytes, Retired object) {
                  now >> 20, g_held[HELD_N].load(std::memory_order_relaxed));
     }
     std::lock_guard g(g_retired_lists_lock);
-    g_retired_lists.emplace_back(stamp, bytes, std::move(object));
+    g_held_kind[size_t(kind)] += bytes;
+    if (kind == Retiring::PlacedTexture) g_textures_leaving.store(g_held_kind[size_t(kind)], std::memory_order_relaxed);
+    g_held_now += bytes;
+    if (g_held_now > g_most_sum) {
+        g_most_sum = g_held_now;
+        g_most_kind = g_held_kind;
+        g_most_new = true;
+    }
+    g_retired_lists.emplace_back(stamp, kind, bytes, std::move(object), HeldSince::clock::now());
 }
 
 void retire_held(Retired object) {
@@ -591,7 +676,7 @@ void retire_held(Retired object) {
         Dropper::get().add(std::move(bag));
         return;
     }
-    RETIRED.lock()->emplace_back(started, std::move(object));
+    RETIRED.add(started, std::move(object));
 }
 
 void retire_resource(ID3D12Resource* resource) {
@@ -603,7 +688,7 @@ void retire_resource(ID3D12Resource* resource) {
         Dropper::get().add(std::move(bag));
         return;
     }
-    RETIRED_RESOURCES.lock()->emplace_back(started, resource);
+    RETIRED_RESOURCES.add(started, resource);
 }
 
 namespace {
@@ -611,7 +696,7 @@ namespace {
 // What waited for lists that have all run now waits for the submissions
 // running (or the next one). The watermark is read under the lock of the
 // list: an entry pushed after this read carries a stamp at or above a list
-// live then. That lock is let go before RETIRED is taken.
+// live then. That lock is let go before a line of RETIRED is taken.
 void promote_held() {
     std::vector<std::pair<uint64_t, Retired>> promoted;
     {
@@ -622,13 +707,17 @@ void promote_held() {
         const uint64_t at = started > FINISHED.load(std::memory_order_acquire) ? started : started + 1;
         uint64_t n = 0, bytes = 0;
         while (!g_retired_lists.empty() && std::get<0>(g_retired_lists.front()) < oldest) {
-            auto& [stamp, b, object] = g_retired_lists.front();
+            auto& [stamp, kind, b, object, since] = g_retired_lists.front();
+            if (n == 0) g_longest_wait = std::max(g_longest_wait, HeldSince::clock::now() - since);
             ++n;
             bytes += b;
+            g_held_kind[size_t(kind)] -= b;
+            g_held_now -= b;
             promoted.emplace_back(at, std::move(object));
             g_retired_lists.pop_front();
         }
         if (n != 0) {
+            g_textures_leaving.store(g_held_kind[size_t(Retiring::PlacedTexture)], std::memory_order_relaxed);
             g_held[HELD_N].fetch_sub(n, std::memory_order_relaxed);
             g_held[HELD_BYTES].fetch_sub(bytes, std::memory_order_relaxed);
         }
@@ -641,9 +730,7 @@ void promote_held() {
             });
         }
     }
-    if (promoted.empty()) return;
-    auto retired = RETIRED.lock();
-    for (auto& p : promoted) retired->push_back(std::move(p));
+    for (auto& [at, object] : promoted) RETIRED.add(at, std::move(object));
 }
 
 }  // namespace
@@ -652,12 +739,12 @@ void bury(uint64_t finished) {
     // What waited for lists that have all run.
     promote_held();
     Bag bag;
-    take_finished(*RETIRED_RESOURCES.lock(), finished, bag.resources);
-    take_finished(*RETIRED.lock(), finished, bag.objects);
+    RETIRED_RESOURCES.take(finished, bag.resources);
+    RETIRED.take(finished, bag.objects);
     if (!bag.resources.empty() || !bag.objects.empty()) Dropper::get().add(std::move(bag));
 }
 
-size_t retired_waiting() { return RETIRED.lock()->size() + RETIRED_RESOURCES.lock()->size(); }
+size_t retired_waiting() { return RETIRED.size() + RETIRED_RESOURCES.size(); }
 
 // ---- the trail said at a device removal ----
 
@@ -1228,7 +1315,8 @@ void background_idle() {
                 bool named = t == nullptr;
                 if (t && SUCCEEDED(GetThreadDescription(t, &name)) && name) {
                     named = *name != 0;
-                    if (std::wstring_view(name) == L"D3D Background Thread" &&
+                    // (Numbered behind it by some versions of the runtime.)
+                    if (std::wstring_view(name).starts_with(L"D3D Background Thread") &&
                         SetThreadPriority(t, THREAD_PRIORITY_IDLE))
                         idle++;
                 }
@@ -1300,6 +1388,19 @@ void card_timeout_said() {
          odd ? " (a card that hangs may freeze the PC or end the game early)" : "");
 }
 
+// The card Windows calls the fastest: on a laptop with two, its first one may be
+// the processor's own. None where Windows does not say, or names a software one.
+Com<IDXGIAdapter1> fast_card() {
+    Com<IDXGIFactory6> factory;
+    Com<IDXGIAdapter1> card;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))) ||
+        FAILED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(card.put()))))
+        return {};
+    DXGI_ADAPTER_DESC1 d{};
+    if (FAILED(card->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) return {};
+    return card;
+}
+
 std::unique_ptr<Host> create(HostError& error) {
     // Before the device: vkd3d-proton reads its options when it is made.
     vicious_gpu_pipeline_prepare_host();
@@ -1314,7 +1415,7 @@ std::unique_ptr<Host> create(HostError& error) {
     vicious_gpu_nvprofile_apply();
     // The debug layer under its switch, in every build: a fault that shows
     // only at a release build's frame times is looked for there.
-    const bool debug = env_set("VICIOUS_D3D12_DEBUG");
+    const bool debug = env_wanted("VICIOUS_D3D12_DEBUG");
     if (debug) {
         Com<ID3D12Debug> layer;
         const HRESULT hr = D3D12GetDebugInterface(IID_PPV_ARGS(layer.put()));
@@ -1327,7 +1428,7 @@ std::unique_ptr<Host> create(HostError& error) {
         // heap indices and the like become messages naming the command
         // instead of page faults. Without state tracking (directly indexed
         // textures are not transitioned).
-        if (env_set("VICIOUS_D3D12_GBV") && layer) {
+        if (env_wanted("VICIOUS_D3D12_GBV") && layer) {
             Com<ID3D12Debug1> d1;
             if (SUCCEEDED(layer->QueryInterface(IID_PPV_ARGS(d1.put())))) d1->SetEnableGPUBasedValidation(TRUE);
             Com<ID3D12Debug2> d2;
@@ -1339,15 +1440,21 @@ std::unique_ptr<Host> create(HostError& error) {
     }
     // Device-removed data (the command that faulted, the faulting address),
     // read when the device is removed.
-    if (dred_on()) {
+    // (Crumb trail heavy: only when asked. Bad-ground mark light: always, zero say no.)
+    if (dred_on() || env("VICIOUS_D3D12_DRED") != "0") {
         Com<ID3D12DeviceRemovedExtendedDataSettings> dred;
         if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(dred.put()))) && dred) {
-            dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            if (dred_on()) dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
             dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
         }
     }
     auto h = std::make_unique<Host>();
-    HRESULT hr = D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(h->device.put()));
+    const Com<IDXGIAdapter1> card = fast_card();
+    HRESULT hr = D3D12CreateDevice(card.get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(h->device.put()));
+    if (FAILED(hr) && card) {
+        logf(Level::Warn, TARGET, "host device: the fast card makes no device, Windows' own choice is tried error={}", error_text(hr));
+        hr = D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(h->device.put()));
+    }
     if (FAILED(hr)) return error = HostError{hr, {}}, nullptr;
     if (!h->device) return error = HostError{S_OK, {}}, nullptr;
     ID3D12Device* device = h->device.get();
@@ -1366,30 +1473,17 @@ std::unique_ptr<Host> create(HostError& error) {
     background_work(device);
     // The widest wave the GPU runs: 32 (NVIDIA) gets console wave64 compute
     // programs whose cross-lane code stays in 32-lane halves translated for
-    // waves of 32.
+    // waves of 32. (VICIOUS_WAVE_LANES=32: so does a card that could run 64.)
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 o1{};
     if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &o1, sizeof(o1)))) {
-        logf(Level::Info, TARGET, "host device: wave lanes min={} max={}", o1.WaveLaneCountMin, o1.WaveLaneCountMax);
-        vicious_translator_set_host_max_wave(o1.WaveLaneCountMax);
-    }
-    // Before any shader is translated: whether the card's float minimum and
-    // maximum order two zeros as the console's (VICIOUS_ORDERED_ZEROS).
-    zero_probe(device);
-    // Card memory the CPU writes straight into, read by the fed graphics heap
-    // (VICIOUS_REBAR_HEAP, Hydrogen phase 8.1b.4b).
-    gpu_upload_heaps_ask(device);
-    // The vendor, for the translation: NVIDIA's user-data rows add the zero
-    // dword.
-    vicious_translator_set_host_device(device);
-    logf(Level::Info, TARGET,
-         "host device: user-data rows read at index plus a zero dword (NVIDIA) on={}",
-         vicious_translator_nv_user_zero() != 0);
-    logf(Level::Info, TARGET,
-         "host device: vendor={:#06x}, shaders in the forms AMD's compiler takes (VICIOUS_AMD_FORMS) on={}",
-         vicious_translator_host_vendor(), vicious_translator_amd_forms() != 0);
-    if (debug) {
-        Com<ID3D12InfoQueue> messages;
-        if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(messages.put())))) h->messages = std::move(messages);
+        const bool narrow = env("VICIOUS_WAVE_LANES") == "32" && o1.WaveLaneCountMin <= 32 && o1.WaveLaneCountMax > 32;
+        logf(Level::Info, TARGET, "host device: wave lanes min={} max={}{}", o1.WaveLaneCountMin, o1.WaveLaneCountMax,
+             narrow ? ", 32 used (VICIOUS_WAVE_LANES=32)" : "");
+        vicious_translator_set_host_max_wave(narrow ? 32 : o1.WaveLaneCountMax);
+        vicious_translator_set_host_min_wave(o1.WaveLaneCountMin);
+        // (Small-hand beast never makes the big half count. Its word must not wake the whole forge.)
+        if ((narrow || o1.WaveLaneCountMax <= 32) && !env("VICIOUS_HALF_SUM_PARTIAL").empty() && SetEnvironmentVariableW(L"VICIOUS_HALF_SUM_PARTIAL", nullptr))
+            log(Level::Info, TARGET, "host device: waves of 32: VICIOUS_HALF_SUM_PARTIAL changes no shader here, left out");
     }
     auto make_queue = [&](D3D12_COMMAND_LIST_TYPE type, Com<ID3D12CommandQueue>& out) {
         D3D12_COMMAND_QUEUE_DESC desc{};
@@ -1406,6 +1500,26 @@ std::unique_ptr<Host> create(HostError& error) {
         FAILED(hr = make_fence(h->fresh_fence))) {
         return error = HostError{hr, {}}, nullptr;
     }
+    // Before any shader is translated: whether the card's float minimum and
+    // maximum order two zeros as the console's (VICIOUS_ORDERED_ZEROS).
+    // (Big fire carry the poke: small fire lit and stomped same blink as sniffer's = bad smoke.)
+    zero_probe(device, h->queues[0].get());
+    // Card memory the CPU writes straight into, read by the fed graphics heap
+    // (VICIOUS_REBAR_HEAP, Hydrogen phase 8.1b.4b).
+    gpu_upload_heaps_ask(device);
+    // The vendor, for the translation: NVIDIA's user-data rows add the zero
+    // dword.
+    vicious_translator_set_host_device(device);
+    logf(Level::Info, TARGET,
+         "host device: user-data rows read at index plus a zero dword (NVIDIA) on={}",
+         vicious_translator_nv_user_zero() != 0);
+    logf(Level::Info, TARGET,
+         "host device: vendor={:#06x}, shaders in the forms AMD's compiler takes (VICIOUS_AMD_FORMS) on={}",
+         vicious_translator_host_vendor(), vicious_translator_amd_forms() != 0);
+    if (debug) {
+        Com<ID3D12InfoQueue> messages;
+        if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(messages.put())))) h->messages = std::move(messages);
+    }
     h->queues[0] = gather_queue(device, std::move(h->queues[0]));
     h->event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!h->event) return error = HostError{HRESULT_FROM_WIN32(GetLastError()), {}}, nullptr;
@@ -1416,6 +1530,9 @@ std::unique_ptr<Host> create(HostError& error) {
         Com<IDXGIAdapter3> adapter;
         if (SUCCEEDED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(adapter.put())))) {
             h->adapter = std::move(adapter);
+            DXGI_ADAPTER_DESC d{};
+            if (SUCCEEDED(h->adapter->GetDesc(&d)))
+                logf(Level::Info, TARGET, "host device: on {} with {} MB of its own", core::utf8(d.Description), d.DedicatedVideoMemory >> 20);
         }
     }
     log(Level::Info, TARGET, "host device: D3D12 device made");

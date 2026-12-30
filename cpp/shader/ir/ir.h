@@ -248,6 +248,10 @@ std::optional<Program> without_early_outs(const Program& p, bool gone);
 // when no lane is left for it; a skip stays whose region a wave with no lane
 // would walk into a loop it never leaves.
 std::optional<Program> without_skips(const Program& p, bool deep, bool gone);
+// The program without the early-outs in front of its only group barrier, or
+// none. A console wave that ends before the barrier is not waited for; a host
+// thread has to come to it, so the waves with no lane left go on to it.
+std::optional<Program> all_meet(const Program& p);
 
 // The way out of a loop for a lane that has no part in it.
 struct Way {

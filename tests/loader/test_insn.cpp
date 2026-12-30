@@ -6,11 +6,11 @@
 //
 // The exe is laid out as mapped (headers, sections, relocations applied).
 //
-//   C <rva> <n> <op> <next> <short>      classify at every byte of the code (switches off):
+//   C <rva> <n> <op> <next> <short>      classify at every byte of the code:
 //                                        every place with an op or short, none left out
-//   L <count> <hash>                     the places where a switch at 1 changes the answer
+//   L ...                                not read
 //   T <rva> <n> <op> <next> <short>      a place with its bytes cut to n
-//   S <hex> <live> <op> <next> <short>   an encoding at 0x10000
+//   S <hex> <live> <op> <next> <short>   an encoding at 0x10000 (those with 1: not read)
 //   Q <n>, n x M <rva> <len> <sites> <extra> <fields>, A <answer>   the search
 //   F <start> <end|->                    a function's end
 //   D <start> <end> <len> <rel|->        what a detour of the function displaces
@@ -226,6 +226,98 @@ void check_field_stubs() {
     VirtualFree(page, 0, MEM_RELEASE);
 }
 
+// The title's two loops that zero memory by `clzero`, with plain stores in its
+// place: what they zero, and the registers and flags they leave, against
+// zero_loop_run.
+void check_zeroing_loops() {
+    auto* page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    auto* data = static_cast<uint8_t*>(VirtualAlloc(nullptr, 8192, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!page || !data) return fail("no pages for the zeroing loops");
+    // clzero; add rax, 40h; cmp rax, r11; jb   and   mov rax, r10; add r10, 40h; clzero; cmp r10, r11; jb
+    const std::vector<uint8_t> forms[] = {{0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xd8, 0x72, 0xf4},
+                                          {0x4c, 0x89, 0xd0, 0x49, 0x83, 0xc2, 0x40, 0x0f, 0x01, 0xfc, 0x4d, 0x39, 0xda, 0x72, 0xf1}};
+    for (const std::vector<uint8_t>& form : forms) {
+        ++checked;
+        if (console::zeroing_loop(form.data(), form.size()) != form.size()) return fail("a zeroing loop is not known");
+        for (size_t i = 0; i < form.size(); ++i) {
+            std::vector<uint8_t> other = form;
+            other[i] ^= 0x10;
+            if (console::zeroing_loop(other.data(), other.size()) == form.size()) {
+                // (Another register for the end is the same loop.)
+                const Insn cmp = decode(other.data() + form.size() - 5, 3, 0);
+                if (i != form.size() - 3 && i != form.size() - 5) fail("another loop is taken, byte " + std::to_string(i));
+                else if (cmp.mnemonic() != ZYDIS_MNEMONIC_CMP) fail("another loop is taken, its compare");
+            }
+        }
+        // mov rax, rcx; mov r10, rcx; mov r11, rdx; the loop; behind it
+        // mov [r8], rax; mov [r8+8], r10; mov [r8+16], rcx; pushfq; pop rax; mov [r8+24], rax; ret
+        std::vector<uint8_t> w = {0x48, 0x89, 0xc8, 0x49, 0x89, 0xca, 0x49, 0x89, 0xd3};
+        const uint64_t at = uint64_t(uintptr_t(page)) + w.size(), stub = uint64_t(uintptr_t(page)) + 1024;
+        w.insert(w.end(), form.begin(), form.end());
+        const uint8_t after[] = {0x49, 0x89, 0x00, 0x4d, 0x89, 0x50, 0x08, 0x49, 0x89, 0x48, 0x10, 0x9c, 0x58, 0x49, 0x89, 0x40, 0x18, 0xc3};
+        w.insert(w.end(), std::begin(after), std::end(after));
+        uint8_t code[console::kStubSlot];
+        size_t n = 0;
+        if (!console::zeroing_stub(form.data(), form.size(), at, stub, code, n)) return fail("a zeroing loop is not taken");
+        if (console::zeroing_stub(form.data(), form.size(), at, at + (3ull << 30), code, n)) fail("a zeroing loop's code out of reach");
+        console::zeroing_stub(form.data(), form.size(), at, stub, code, n);
+        std::memcpy(page, w.data(), w.size());
+        std::memcpy(page + 1024, code, n);
+        uint8_t* j = page + (at - uint64_t(uintptr_t(page)));
+        const int32_t rel = int32_t(int64_t(stub) - int64_t(at + 5));
+        j[0] = 0xe9;
+        std::memcpy(j + 1, &rel, 4);
+        FlushInstructionCache(GetCurrentProcess(), page, 4096);
+        for (const uint64_t off : {0ull, 5ull, 63ull, 64ull})
+            for (const uint64_t len : {0ull, 1ull, 64ull, 65ull, 640ull, 4000ull}) {
+                ++checked;
+                std::memset(data, 0xa5, 8192);
+                const uint64_t from = uint64_t(uintptr_t(data)) + off, end = from + len;
+                uint64_t out[4] = {};
+                reinterpret_cast<void (*)(uint64_t, uint64_t, uint64_t*)>(page)(from, end, out);
+                const console::Run run = console::zero_loop_run(from, end, ~0ull);
+                const uint64_t rax = form.size() == 12 ? run.rax : run.rax - 64, p = form.size() == 12 ? from : run.rax;
+                if (out[0] != rax || out[1] != p || out[2] != from) fail("a zeroing loop's registers");
+                if ((out[3] & 0x8d5) != run.flags) fail("a zeroing loop's flags");
+                const size_t first = size_t(off & ~63ull), bytes = size_t(run.iterations * 64);
+                for (size_t k = 0; k < 8192; ++k)
+                    if (data[k] != (k >= first && k < first + bytes ? 0 : 0xa5)) {
+                        fail("a zeroing loop's bytes at " + std::to_string(k));
+                        break;
+                    }
+            }
+    }
+    VirtualFree(page, 0, MEM_RELEASE);
+    VirtualFree(data, 0, MEM_RELEASE);
+}
+
+// Every console instruction in the title's code is replaced when asked for on
+// any processor: none of them is left where one was an instruction, and
+// nothing else is written over. The image is changed: the last check.
+void check_replaced(uint8_t* img, const std::map<uint32_t, std::string>& places) {
+    for (const char* name : {"VICIOUS_PATCH_CLZERO", "VICIOUS_PATCH_WAITS", "VICIOUS_PATCH_FIELDS"})
+        SetEnvironmentVariableA(name, "always");
+    size_t size = 0;
+    for (const auto& [start, end] : code_sections(img)) size = std::max<size_t>(size, end);
+    const std::vector<uint8_t> was(img, img + size);
+    vicious_loader_patches_start(uintptr_t(img));
+    size_t written = 0, loops = 0, jumps = 0, waits = 0;
+    for (size_t k = 0; k < size; ++k) written += img[k] != was[k];
+    for (const auto& [rva, text] : places) {
+        const bool loop = text.find(" loop:") != std::string::npos;
+        const bool field = text.find("extrq") != std::string::npos || text.find("insertq") != std::string::npos;
+        const bool wait = text.find("monitorx") != std::string::npos || text.find("mwaitx") != std::string::npos;
+        loops += loop && img[rva] == 0xe9;
+        jumps += field && img[rva] == 0xe9;
+        waits += wait && (img[rva] == 0x0f && img[rva + 1] == 0x1f || img[rva] == 0xf3 && img[rva + 1] == 0x90);
+    }
+    ++checked;
+    std::printf("replaced: %zu short loops, %zu field moves, %zu waits; %zu bytes written\n", loops, jumps, waits, written);
+    if (loops != 6 || jumps != 19 || waits != 4) fail("not every console instruction is replaced");
+    // Ten loops and nineteen moves of five bytes each, four waits of three.
+    if (written > (10 + 19) * 5 + 4 * 3) fail("more is written than was to be replaced");
+}
+
 // The title's timed waits as this processor's own: the bytes decoded, and the
 // wait's code run with the resting instruction itself taken out (a processor
 // without WAITPKG cannot run it): RAX, RCX, RBX and the flags as the title's
@@ -413,6 +505,7 @@ void check_held_lines() {
 
 int main(int argc, char** argv) {
     check_field_stubs();
+    check_zeroing_loops();
     check_held_lines();
     check_own_waits();
     if (argc < 3) {
@@ -440,7 +533,6 @@ int main(int argc, char** argv) {
     const auto code = code_sections(img);
 
     std::map<uint32_t, std::string> c_lines;
-    uint64_t live_count = 0, live_hash = 0;
     struct Query {
         std::vector<vicious_loader_moved> moved;
         std::vector<std::vector<uint32_t>> extra, fields;
@@ -457,19 +549,13 @@ int main(int argc, char** argv) {
             ss >> rva;
             std::getline(ss, rest);
             c_lines[uint32_t(std::stoul(rva, nullptr, 16))] = rest.substr(1);
-        } else if (l[0] == 'L') {
-            std::istringstream ss(l.substr(2));
-            std::string h;
-            ss >> live_count >> h;
-            live_hash = std::stoull(h, nullptr, 16);
         }
-    uint64_t my_count = 0, my_hash = 0xcbf29ce484222325ull;
     size_t found_c = 0;
     for (const auto& [start, end] : code)
         for (uint32_t off = start; off < end; ++off) {
             const size_t n = std::min<size_t>(end - off, 64);
             const uint64_t ip = uint64_t(base) + off;
-            const console::Decoded d = console::classify(img + off, n, ip, false);
+            const console::Decoded d = console::classify(img + off, n, ip);
             const auto it = c_lines.find(off);
             if (d.op.kind != console::Kind::None || d.short_) {
                 const std::string mine = std::to_string(n) + " " + decoded_text(d, ip);
@@ -484,17 +570,7 @@ int main(int argc, char** argv) {
                 ++checked;
                 fail("C " + hex64(off) + ": nothing (old: " + it->second + ")");
             }
-            const console::Decoded l = console::classify(img + off, n, ip, true);
-            const bool same = l.op.kind == d.op.kind && l.next == d.next && l.short_ == d.short_ &&
-                              op_text(l.op) == op_text(d.op);
-            if (!same) {
-                ++my_count;
-                fnv(my_hash, hex64(off) + " " + decoded_text(l, ip) + "\n");            }
         }
-    ++checked;
-    if (my_count != live_count || my_hash != live_hash)
-        fail("L: " + std::to_string(my_count) + " " + hex64(my_hash) + " (old: " + std::to_string(live_count) + " " +
-             hex64(live_hash) + ")");
     std::printf("classify: %zu places matched of %zu\n", found_c, c_lines.size());
 
     std::vector<uint32_t> starts;
@@ -509,20 +585,21 @@ int main(int argc, char** argv) {
             std::getline(ss, rest);
             const uint32_t off = uint32_t(std::stoul(rva, nullptr, 16));
             const uint64_t ip = uint64_t(base) + off;
-            const std::string mine = decoded_text(console::classify(img + off, t, ip, false), ip);
+            const std::string mine = decoded_text(console::classify(img + off, t, ip), ip);
             ++checked;
             if (mine != rest.substr(1)) fail("T " + rva + " " + std::to_string(t) + ": " + mine + " (old: " + rest.substr(1) + ")");
         } else if (l[0] == 'S') {
             std::string h, rest;
             int live;
             ss >> h >> live;
+            if (live != 0) continue;
             std::getline(ss, rest);
             std::vector<uint8_t> bytes;
             if (h != "-")
                 for (size_t k = 0; k + 1 < h.size(); k += 2) bytes.push_back(uint8_t(std::stoul(h.substr(k, 2), nullptr, 16)));
-            const std::string mine = decoded_text(console::classify(bytes.data(), bytes.size(), 0x10000, live != 0), 0x10000);
+            const std::string mine = decoded_text(console::classify(bytes.data(), bytes.size(), 0x10000), 0x10000);
             ++checked;
-            if (mine != rest.substr(1)) fail("S " + h + " " + std::to_string(live) + ": " + mine + " (old: " + rest.substr(1) + ")");
+            if (mine != rest.substr(1)) fail("S " + h + ": " + mine + " (old: " + rest.substr(1) + ")");
         } else if (l[0] == 'Q') {
             size_t n;
             ss >> n;
@@ -606,6 +683,8 @@ int main(int argc, char** argv) {
         ++checked;
         if (mine != ends_old[k]) fail("F " + hex64(starts[k]) + ": " + mine + " (old: " + ends_old[k] + ")");
     }
+
+    check_replaced(img, c_lines);
 
     std::printf("%zu checked, %d failures\n", checked, failures);
     return failures ? 1 : 0;

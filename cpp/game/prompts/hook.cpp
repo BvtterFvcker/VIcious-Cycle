@@ -9,7 +9,7 @@
 // still being drawn gets the original. Nothing else of a request changes.
 //
 // A button has one picture in that movie, and its key can be another at a
-// moment of its own (facing someone, the phone): the title looks an icon's
+// moment of its own (facing someone, the phone, driving): the title looks an icon's
 // class up by name when it puts one on the screen, and gets the class of the
 // spare picture then (class_asked, prompts.h kSpares).
 #include <atomic>
@@ -96,6 +96,7 @@ void warn_once(Warning w) {
 // a movie we have a copy of. A redrawn movie is never freed: the title may
 // read it for as long as it runs.
 struct DrawnMovie {
+    Style style;
     std::vector<uint8_t> original;
     std::span<const uint8_t> redrawn;
 };
@@ -103,7 +104,8 @@ struct Stored {
     std::string tag;
     uintptr_t address;
     size_t len;
-    std::span<const uint8_t> redrawn;
+    // As key caps and with PlayStation symbols: empty when not drawn.
+    std::span<const uint8_t> key_caps, playstation;
 };
 struct Kept {
     std::vector<DrawnMovie> drawn;
@@ -236,9 +238,9 @@ std::optional<std::vector<uint8_t>> copy_of(const InMemory& memory) {
     return std::vector<uint8_t>(from, from + memory.len);
 }
 
-std::optional<std::span<const uint8_t>> drawn_before(const Kept& k, const std::vector<uint8_t>& original) {
+std::optional<std::span<const uint8_t>> drawn_before(const Kept& k, Style how, const std::vector<uint8_t>& original) {
     for (const DrawnMovie& d : k.drawn)
-        if (d.original == original) return d.redrawn;
+        if (d.style == how && d.original == original) return d.redrawn;
     return std::nullopt;
 }
 
@@ -251,10 +253,10 @@ bool contains(const std::vector<std::vector<uint8_t>>& list, const std::vector<u
 // The redrawn copy of `original`, drawn once for each distinct original;
 // none when it is not the icon movie or cannot be drawn. An icon movie that
 // cannot be drawn is remembered and not tried again.
-std::optional<std::span<const uint8_t>> redrawn(std::vector<uint8_t> original) {
+std::optional<std::span<const uint8_t>> redrawn(Style how, std::vector<uint8_t> original) {
     {
         std::unique_lock lock(g_lock);
-        if (auto before = drawn_before(kept(), original)) return before;
+        if (auto before = drawn_before(kept(), how, original)) return before;
         if (contains(kept().refused, original)) return std::nullopt;
         if (kept().drawn.size() >= kMostDrawn) {
             lock.unlock();
@@ -267,17 +269,16 @@ std::optional<std::span<const uint8_t>> redrawn(std::vector<uint8_t> original) {
         if (!fonts) fonts.emplace();
         return fonts->glyph(c);
     };
-    const Style how = style();
     uint32_t spares = 0;
     auto result = redraw(how, original, glyph, g_moments.load(std::memory_order_acquire) ? &spares : nullptr);
     Warning warning;
     if (result.value) {
         std::unique_lock lock(g_lock);
-        if (auto before = drawn_before(kept(), original)) return before;
+        if (auto before = drawn_before(kept(), how, original)) return before;
         auto* leaked = new std::vector<uint8_t>(std::move(*result.value));
         const std::span<const uint8_t> copy(*leaked);
-        g_spares_drawn.store(spares, std::memory_order_relaxed);
-        kept().drawn.push_back({std::move(original), copy});
+        if (how == Style::KeyCaps) g_spares_drawn.store(spares, std::memory_order_relaxed);
+        kept().drawn.push_back({how, std::move(original), copy});
         lock.unlock();
         log(3, "hook",
             std::string(how == Style::KeyCaps ? "prompts: key caps drawn into the icon movie"
@@ -302,20 +303,24 @@ std::optional<std::span<const uint8_t>> redrawn(std::vector<uint8_t> original) {
 // Keeps a redrawn copy of the movie at `memory` when it is the icon movie,
 // and forgets what the store kept under its tag before.
 void keep(const InMemory& memory) {
-    std::optional<std::span<const uint8_t>> copy;
-    if (auto original = copy_of(memory)) copy = redrawn(std::move(*original));
+    std::optional<std::span<const uint8_t>> copies[2];
+    if (auto original = copy_of(memory))
+        for (const Style how : {Style::KeyCaps, Style::PlayStation})
+            if (how == style()) copies[how == Style::PlayStation] = redrawn(how, *original);
     std::lock_guard lock(g_lock);
     auto& stored = kept().stored;
     std::erase_if(stored, [&](const Stored& s) { return s.tag == memory.tag; });
-    if (!copy) return;
+    if (!copies[0] && !copies[1]) return;
     if (stored.size() >= kMostStored) stored.erase(stored.begin());
-    stored.push_back({std::string(memory.tag), memory.address, memory.len, *copy});
+    stored.push_back({std::string(memory.tag), memory.address, memory.len, copies[0].value_or(std::span<const uint8_t>()),
+                      copies[1].value_or(std::span<const uint8_t>())});
 }
 
-std::optional<std::span<const uint8_t>> served(const InMemory& memory) {
+// The icon movie's copies when `memory` is one; none for any other movie.
+std::optional<Stored> served(const InMemory& memory) {
     std::lock_guard lock(g_lock);
     for (const Stored& s : kept().stored)
-        if (s.tag == memory.tag && s.address == memory.address && s.len == memory.len) return s.redrawn;
+        if (s.tag == memory.tag && s.address == memory.address && s.len == memory.len) return s;
     return std::nullopt;
 }
 
@@ -323,17 +328,23 @@ std::optional<std::span<const uint8_t>> served(const InMemory& memory) {
 void serve(const Title& title, uintptr_t* out, uintptr_t name, const InMemory& memory) {
     const auto movie = served(memory);
     if (!movie) return;
+    const bool caps = style() == Style::KeyCaps;
+    const std::span<const uint8_t> copy = caps ? movie->key_caps : movie->playstation;
+    if (copy.empty()) {
+        g_spares.store(0, std::memory_order_release);
+        return;
+    }
     const auto asked = UiText::read(name);
     if (!asked) return;
-    const std::string text = address_text(*movie, asked->view());
+    const std::string text = address_text(copy, asked->view());
     // The title's own string assignment on the answer, as its function has
     // just assigned it; the text is copied.
     title.assign_string(out, text.c_str());
-    g_spares.store(g_spares_drawn.load(std::memory_order_relaxed), std::memory_order_release);
+    g_spares.store(caps ? g_spares_drawn.load(std::memory_order_relaxed) : 0, std::memory_order_release);
     if (!g_served.exchange(true, std::memory_order_relaxed))
         log(3, "hook",
-            style() == Style::KeyCaps ? "prompts: the title loads the icon movie with key caps"
-                                      : "prompts: the title loads the icon movie with PlayStation symbols");
+            caps ? "prompts: the title loads the icon movie with key caps"
+                 : "prompts: the title loads the icon movie with PlayStation symbols");
 }
 
 // The title's movie address function, with the icon movie's address
@@ -421,7 +432,7 @@ void vicious_game_prompts_use_bound_keys(const vicious_game_prompts_bound* rows,
     Bound keys;
     keys.reserve(count);
     for (size_t i = 0; i < count; ++i) {
-        if (rows[i].control > uint8_t(Control::PhoneBack)) continue;
+        if (rows[i].control > uint8_t(Control::Brake)) continue;
         keys.emplace_back(Control(rows[i].control), std::vector<uint8_t>(rows[i].keys, rows[i].keys + rows[i].count));
     }
     use_bound_keys(std::move(keys));

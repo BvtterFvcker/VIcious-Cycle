@@ -89,8 +89,11 @@
 #include "gpu/commands/barriers.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <format>
+#include <map>
 #include <mutex>
 #include <set>
 #include <cctype>
@@ -102,7 +105,10 @@
 #include "bridge/gpucommands.h"
 #include "bridge/gpudescriptor.h"
 #include "bridge/gpumem.h"
+#include "bridge/gpuqueue.h"
 #include "bridge/gpuresource.h"
+#include "core/looks.h"
+#include "core/tally.h"
 #include "gpu/commands/poolheap.h"
 
 namespace vicious::gpu::commands {
@@ -200,6 +206,9 @@ bool written_layout(uint32_t layout) {
         default: return false;
     }
 }
+
+// the same and the compute queue's two
+bool paints(uint32_t layout) { return written_layout(layout) || layout == 26 || layout == 29; }
 
 struct Side {
     uint32_t layout, access, sync;
@@ -594,7 +603,7 @@ void count_move(size_t resource, std::string_view program, std::optional<uint32_
 // matters; on the console the next reads of texels no pass wrote see zero,
 // on the host the texture keeps whatever it held, and a pass that writes
 // only part of it leaves old texels (8 x 8 blocks on car glass). Such a
-// texture is set to zero bits there, when the entry names every
+// texture is set to zero bits there, unless woken_keeps, when the entry names every
 // subresource, the layout after is not one a pass fills whole (render
 // target, depth write, copy or resolve destination) and the texture is a
 // single-sample colour 2D or 3D one: a render target of a format it can be
@@ -795,6 +804,15 @@ struct Read {
         Sub sub;
     };
     std::vector<TwinCopy> twins;
+    // The entries that take a depth texture whose twin shares its memory into
+    // the unordered access layout or out of it, whether a copy goes with them
+    // or not.
+    struct Turn {
+        bool into;
+        const resource::Twin* twin;
+        Sub sub;
+    };
+    std::vector<Turn> turns;
     // Texture entries whose texture has no host texture (the host refused
     // it): not passed.
     uint32_t refused = 0;
@@ -830,6 +848,7 @@ struct Read {
         textures.clear();
         says.clear();
         twins.clear();
+        turns.clear();
         refused = 0;
         joined = 0;
         zeroes.clear();
@@ -902,8 +921,8 @@ struct Read {
         kept.assign(1, one);
     }
 
-    // Neighbouring texture entries that say the same of touching mips or
-    // slices of one texture, as one entry: the title names them one by one.
+    // Neighbouring texture entries that say the same of touching mips, slices
+    // or planes of one texture, as one entry: the title names them one by one.
     // The entries' order stays, and one that is a boundary of its own (from
     // or to no layout or no access, half of a split barrier, with a flag)
     // joins none. (Before `zeroes` is filled: an entry it names is a
@@ -920,11 +939,14 @@ struct Read {
         D3D12_BARRIER_SUBRESOURCE_RANGE& r = a.Subresources;
         const D3D12_BARRIER_SUBRESOURCE_RANGE& s = b.Subresources;
         // (A range of no mips is a subresource's number, or every one.)
-        if (r.NumMipLevels == 0 || s.NumMipLevels == 0 || r.NumPlanes == 0 || r.FirstPlane != s.FirstPlane ||
-            r.NumPlanes != s.NumPlanes)
-            return false;
+        if (r.NumMipLevels == 0 || s.NumMipLevels == 0 || r.NumPlanes == 0 || s.NumPlanes == 0) return false;
         const bool mips = r.IndexOrFirstMipLevel == s.IndexOrFirstMipLevel && r.NumMipLevels == s.NumMipLevels;
         const bool slices = r.FirstArraySlice == s.FirstArraySlice && r.NumArraySlices == s.NumArraySlices;
+        if (r.FirstPlane != s.FirstPlane || r.NumPlanes != s.NumPlanes) {
+            if (!mips || !slices || uint64_t(r.FirstPlane) + r.NumPlanes != s.FirstPlane) return false;
+            r.NumPlanes += s.NumPlanes;
+            return true;
+        }
         if (slices && uint64_t(r.IndexOrFirstMipLevel) + r.NumMipLevels == s.IndexOrFirstMipLevel) {
             r.NumMipLevels += s.NumMipLevels;
             return true;
@@ -987,9 +1009,21 @@ struct Read {
         // `HostTexture::rest`): its uses move it.
         if (copy->rest) return;
         const bool depth_unordered = resource::resource_depth_and_unordered(resource);
+        // (20 and 26: the unordered layouts of one queue's own, which only the
+        // plain one's rule for these textures covers.)
+        if (depth_unordered && (r.layout[1] == 20 || r.layout[1] == 26)) [[unlikely]] {
+            static core::Look OWN_LAYOUT;
+            OWN_LAYOUT.seen(TARGET, "a depth texture shaders write enters a queue's own layout",
+                            [&] { return std::format(" (layout {}, {})", r.layout[1], resource::resource_shape(resource)); });
+        }
         const Side before = side(r.layout[0], r.access[0], r.sync[0], depth_unordered);
         const Side after = side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
         const Sub sub = {r.sub[0], r.sub[1], r.sub[2], r.sub[3], r.sub[4], r.sub[5]};
+        // nap between paint and look: same bytes after
+        const uint64_t now = vicious_gpu_queue_frames.load(std::memory_order_relaxed);
+        if (paints(r.layout[0]) || paints(r.layout[1])) copy->painted.store(now + 1, std::memory_order_relaxed);
+        const bool keeps =
+            woken_keeps(r.layout[0], r.layout[1], r.flags, copy->painted.load(std::memory_order_relaxed), now);
         if (made->twin) {
             // The shaders' unordered access is the twin's, a texture the
             // entry does not name: its sync and access also as a global
@@ -1000,17 +1034,28 @@ struct Read {
                 take(global(r.sync[0], r.sync[1], r.access[0], r.access[1]));
             const uint32_t from = r.layout[0], to = r.layout[1];
             const bool into = to == LAYOUT_UNORDERED_ACCESS;
+            if (made->twin->room && into != (from == LAYOUT_UNORDERED_ACCESS)) turns.push_back({into, made->twin.get(), sub});
             if ((r.flags & 1) == 0 && into != (from == LAYOUT_UNORDERED_ACCESS) && from != LAYOUT_UNDEFINED &&
                 to != LAYOUT_UNDEFINED)
                 twins.push_back({into, copy, made->twin.get(), sub});
         }
-        const uint32_t sync[2] = {before.sync, after.sync};
+        // Memory of the pool taken into use by this texture: the title names
+        // no wait, though the one that had it before may still be read or
+        // drawn to by work of the same send. It waits for all earlier work.
+        const bool taken = r.layout[0] == LAYOUT_UNDEFINED && before.sync == SYNC_NONE && after.sync != SYNC_NONE;
+        const uint32_t sync[2] = {taken ? SYNC_ALL : before.sync, after.sync};
         const uint32_t access[2] = {before.access, after.access};
         const uint32_t layout[2] = {before.layout, after.layout};
         says.push_back({copy, {r.sub[0], r.sub[1], r.sub[2], r.sub[3], r.sub[4], r.sub[5]}, after.layout,
                         written_layout(r.layout[1]) ? 1 : 0,
                         (after.sync == SYNC_NONE ? 1u : 0u) | (before.sync == SYNC_NONE ? 2u : 0u)});
-        Texture t = texture_barrier(sync, access, layout, copy->texture.get(), sub, r.flags);
+        Texture t = texture_barrier(sync, access, layout, copy->texture.get(), sub, keeps ? r.flags & ~1u : r.flags);
+        if (keeps) {
+            static std::atomic<bool> said{false};
+            if (!said.load(std::memory_order_relaxed) && !said.exchange(true))
+                logf(Level::Info, TARGET, "discarded textures: the first kept as written, woken to be read ({})",
+                     resource::resource_shape(resource));
+        }
         if (!refine(t)) return;
         add(t);
         // The call names a texture again that waits for its zeros: they are
@@ -1028,8 +1073,8 @@ struct Read {
                 }
             }
         }
-        if (r.layout[0] == LAYOUT_UNDEFINED && (r.flags & 1) != 0 && !made->twin && !depth_unordered &&
-            !filled_whole(after.layout) && after.sync != SYNC_NONE) {
+        if (!keeps && r.layout[0] == LAYOUT_UNDEFINED && (r.flags & 1) != 0 && !made->twin &&
+            !depth_unordered && !filled_whole(after.layout) && after.sync != SYNC_NONE) {
             const D3D12_RESOURCE_DESC d = copy->texture->GetDesc();
             if (d.SampleDesc.Count <= 1 && (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) == 0 &&
                 (d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
@@ -1407,6 +1452,9 @@ Global wait_global(Wait w) {
         // After the window cull: its compute writes before; any access after
         // (its list and counts are read by shaders and as indirect arguments).
         case Wait::WindowCull: return global(SYNC_COMPUTE_SHADING, SYNC_ALL, ACCESS_UNORDERED_ACCESS, ACCESS_BUFFERS);
+        // After the brightness counts are cleared: the counting adds to them.
+        case Wait::CountsCleared:
+            return global(SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS);
     }
     return FULL;
 }
@@ -1422,6 +1470,7 @@ const char* wait_name(Wait w) {
         case Wait::ConstantsAfter: return "after a copy of constants on the card";
         case Wait::Dump: return "before the dump's copies of the draw above";
         case Wait::WindowCull: return "after the window cull";
+        case Wait::CountsCleared: return "after the brightness counts are cleared";
     }
     return "";
 }
@@ -1436,7 +1485,8 @@ size_t wait_site(Wait w) {
         case Wait::ConstantsAfter: return barrier_stats::SITE_COPY_AFTER;
         case Wait::Dump: return barrier_stats::SITE_DUMP;
         // (counted with the clamp's waits, the other wait after a dispatch)
-        case Wait::WindowCull: return barrier_stats::SITE_CLAMP_AFTER;
+        case Wait::WindowCull:
+        case Wait::CountsCleared: return barrier_stats::SITE_CLAMP_AFTER;
     }
     return barrier_stats::SITE_COPY_AFTER;
 }
@@ -1537,6 +1587,13 @@ bool barriers_sync_on(ID3D12GraphicsCommandList* list) {
     return true;
 }
 
+void barriers_all_written(ID3D12GraphicsCommandList* list) {
+    if (barriers_sync_on(list)) return;
+    D3D12_RESOURCE_BARRIER uav{};
+    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    list->ResourceBarrier(1, &uav);
+}
+
 #ifdef VICIOUS_DIAGNOSTICS
 // (Not told apart: a depth view that writes the stencil plane alone, which
 // has the depth plane in a read layout; a depth view that writes no plane
@@ -1572,7 +1629,51 @@ void barriers_wait(const HostList& list, Wait wait) {
     record(list.list7, &g, 1, nullptr, 0);
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
+namespace {
+// (Water carried from big pot to small pot and back. Did anybody drink or spit in between? Count.)
+// By list: how many compute programs it has run so far (each may store), and
+// that number when each depth texture's range was last given to its twin.
+struct TwinsGiven {
+    uint64_t stores = 0;
+    std::map<std::pair<const void*, std::array<uint32_t, 6>>, uint64_t> at;
+};
+std::mutex TWINS_LOCK;
+std::unordered_map<uint64_t, TwinsGiven> TWINS_GIVEN;
+
+TwinsGiven& twins_given(uint64_t list) {
+    if (TWINS_GIVEN.size() > 4096) TWINS_GIVEN.clear();
+    return TWINS_GIVEN[list];
+}
+// A depth texture's range goes to its twin (`into`) or comes back from it.
+void count_twin(uint64_t list, const void* depth, const std::array<uint32_t, 6>& sub, bool into) {
+    static core::Tally given, back;
+    const auto from = std::chrono::steady_clock::now();
+    bool needless;
+    {
+        std::lock_guard g(TWINS_LOCK);
+        TwinsGiven& t = twins_given(list);
+        const auto [it, fresh] = t.at.try_emplace({depth, sub}, t.stores);
+        needless = !fresh && it->second == t.stores;
+        it->second = into || needless ? t.stores : UINT64_MAX;
+    }
+    (into ? given : back)
+        .done(TARGET,
+              into ? "a depth texture given to its twin, of them again with no compute program since"
+                   : "a depth texture taken back from its twin, of them with no compute program since it was given",
+              from, needless ? 1 : 0);
+}
+}  // namespace
+#endif
+
 void barriers_after_dispatch(const HostList& list, std::string_view hash) {
+#ifdef VICIOUS_DIAGNOSTICS
+    {
+        std::lock_guard g(TWINS_LOCK);
+        twins_given(list.id()).stores++;
+    }
+#endif
+    if (hash == "d511f57ab09c0a90") return barriers_wait(list, Wait::CountsCleared);
     if (hash != "a1f6cdf8874960a9") return;
     barriers_wait(list, Wait::WindowCull);
     static std::once_flag first;
@@ -1603,9 +1704,16 @@ bool barriers_title_groups(const HostList& list, uint32_t count, const uint8_t* 
 #endif
     // The list holds each texture it is told of (its own count).
     if (!read.says.empty()) vicious_gpu_hostlist_stated(list.host, read.says.data(), read.says.size());
+    for (const Read::Turn& t : read.turns)
+        vicious_gpu_hostlist_twin_turn(list.host, t.twin, t.sub.data(), t.into ? 1 : 0);
     auto twin_copy = [&](bool into) {
-        for (const Read::TwinCopy& t : read.twins)
-            if (t.into == into) vicious_gpu_hostlist_twin(list.host, t.depth, t.twin, t.sub.data(), into ? 1 : 0);
+        for (const Read::TwinCopy& t : read.twins) {
+            if (t.into != into) continue;
+#ifdef VICIOUS_DIAGNOSTICS
+            count_twin(list.id(), t.depth, t.sub, into);
+#endif
+            vicious_gpu_hostlist_twin(list.host, t.depth, t.twin, t.sub.data(), into ? 1 : 0);
+        }
     };
     twin_copy(false);
     // Discarded textures to zero: their entries go to the layout of a clear
@@ -1866,7 +1974,7 @@ void barriers_report(double frames) {
          "SyncBefore NONE and {:.1f} with SyncAfter NONE; of the texture entries {:.1f} passed as texture barriers on "
          "their host textures and {:.1f} not (the host refused the texture; must be 0); {:.1f} groups of an unknown type "
          "or count and {:.1f} entries with a value outside the title's mappings, each made a full barrier; of the buffer "
-         "entries {}, {:.1f} name {} other objects; narrowed (VICIOUS_BARRIER_NARROW): {:.1f} kept entries ordering only "
+         "entries {}, {:.1f} name {} other objects; narrowed: {:.1f} kept entries ordering only "
          "reads not passed, {:.1f} joined into another of their call; {:.1f} texture entries joined into the one before "
          "them; {:.1f} sides with a stage that makes none of their accesses, waiting on every stage",
          c[CALLS], c[EMPTY_CALLS], c[CALLS_ORDERING_INDIRECT], c[BUFFER_ENTRIES], c[TEXTURE_ENTRIES], c[PASSED],
@@ -1986,8 +2094,6 @@ struct Brackets {
 vicious::gpu::resource::HostTexture* host_of(const void* arc) {
     return static_cast<vicious::gpu::resource::HostTexture*>(const_cast<void*>(arc));
 }
-
-HostList host_of_list(const vicious_gpu_host_list* list) { return HostList::of(list); }
 
 }  // namespace
 

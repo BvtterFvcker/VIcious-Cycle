@@ -55,6 +55,20 @@ inline Texture texture_barrier(const uint32_t (&sync)[2], const uint32_t (&acces
     return t;
 }
 
+// look-only layouts. nobody paints in there
+constexpr bool read_only_layout(uint32_t layout) {
+    switch (layout) {
+        case 1: case 5: case 6: case 7: case 9: case 19: case 21: case 22: case 25: case 27: case 28: return true;
+        default: return false;
+    }
+}
+
+// slept, woken just to be looked at, painted this frame or the one before:
+// old paint is the point, no wash. `painted`: frame + 1, 0 never
+constexpr bool woken_keeps(uint32_t from, uint32_t to, uint32_t flags, uint64_t painted, uint64_t now) {
+    return from == LAYOUT_UNDEFINED && (flags & 1) != 0 && painted != 0 && now <= painted && read_only_layout(to);
+}
+
 // The layout a title texture's host texture is made in for the layout the
 // title creates it with.
 uint32_t barriers_made_in(uint32_t layout, bool depth_unordered);
@@ -85,6 +99,10 @@ inline void barriers_record_textures(ID3D12GraphicsCommandList* list, const std:
 // The title's wait for earlier work as barriers_sync_wait records it, into
 // `list`, a list of ours; false if the list has no ID3D12GraphicsCommandList7.
 bool barriers_sync_on(ID3D12GraphicsCommandList* list);
+// What shaders and copies wrote before is done before anything after, a copy
+// too (a barrier of unordered accesses alone holds back only shaders): the
+// wait above, and on a list without it that barrier.
+void barriers_all_written(ID3D12GraphicsCommandList* list);
 // The barrier calls this thread recorded, in numbers no other thread has.
 inline thread_local uint64_t barriers_recorded = uint64_t(GetCurrentThreadId()) << 32;
 

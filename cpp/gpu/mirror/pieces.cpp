@@ -104,6 +104,8 @@
 // title's premises the design rests on.
 #include "gpu/mirror/shadow.h"
 
+#include <algorithm>
+#include <array>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -444,6 +446,69 @@ struct Piece {
     bool meets(size_t a, size_t b) const { return system < b && a < system + std::max<size_t>(used, 1); }
 };
 
+// The free runs of a large buffer's units, the lowest that is long enough given
+// first. The runs are kept by their first unit; over each stretch of UNITS_LOOK
+// units stands a length no run beginning in it exceeds, so a stretch without a
+// run long enough is passed with one compare.
+// Hunter look for sleeping place. Before: crawl in every hole of the hill, whole tribe wait at the path. Now: stone at
+// each slope tells how big the biggest hole was. Stone may lie big, never small.
+class Runs {
+public:
+    explicit Runs(uint32_t n) { put(0, n); }
+
+    // n units from the first free run that has them.
+    std::optional<uint32_t> take(uint32_t n) {
+        for (size_t k = 0; k < most_.size(); k++) {
+            if (most_[k] < n) continue;
+            const uint32_t end = uint32_t(k + 1) * UNITS_LOOK;
+            uint32_t longest = 0;
+            for (auto it = at_.lower_bound(uint32_t(k) * UNITS_LOOK); it != at_.end() && it->first < end; ++it) {
+                if (it->second < n) {
+                    longest = std::max(longest, it->second);
+                    continue;
+                }
+                const uint32_t first = it->first, len = it->second;
+                at_.erase(it);
+                if (len > n) put(first + n, len - n);
+                return first;
+            }
+            most_[k] = longest;
+        }
+        return std::nullopt;
+    }
+
+    // Units [first, first + n) free again, joined with their neighbours.
+    void give(uint32_t first, uint32_t n) {
+        auto before = at_.lower_bound(first);
+        if (before != at_.begin()) {
+            --before;
+            if (before->first + before->second == first) {
+                first = before->first;
+                n += before->second;
+                at_.erase(before);
+            }
+        }
+        auto after = at_.find(first + n);
+        if (after != at_.end()) {
+            n += after->second;
+            at_.erase(after);
+        }
+        put(first, n);
+    }
+
+private:
+    static constexpr uint32_t UNITS_LOOK = 1024;
+
+    void put(uint32_t first, uint32_t n) {
+        at_[first] = n;
+        uint32_t& m = most_[first / UNITS_LOOK];
+        m = std::max(m, n);
+    }
+
+    std::map<uint32_t, uint32_t> at_;
+    std::array<uint32_t, UNITS / UNITS_LOOK + 1> most_{};
+};
+
 // A buffer of pieces: a large one (its free units) or one of its own.
 struct Buffer {
     Com<ID3D12Resource> resource;
@@ -451,8 +516,8 @@ struct Buffer {
     ShadowRef shadow;
     // The slots it takes.
     uint32_t slots = 0;
-    // A large buffer's free units: first unit -> units, apart.
-    std::optional<std::map<uint32_t, uint32_t>> free;
+    // A large buffer's free units.
+    std::optional<Runs> free;
     // A large buffer that is a reserved one: its memory follows its pieces'
     // spans.
     std::shared_ptr<Sparse> sparse;
@@ -530,37 +595,6 @@ std::vector<ShadowRef> shadows_;
 uint32_t slot_of(uint64_t address) { return uint32_t((address - range_[0].load(RELAXED)) / LARGE); }
 uint64_t slot_address(uint32_t slot) { return range_[0].load(RELAXED) + uint64_t(slot) * LARGE; }
 
-// n units from the first free run that has them.
-std::optional<uint32_t> take_units(std::map<uint32_t, uint32_t>& free, uint32_t n) {
-    for (auto it = free.begin(); it != free.end(); ++it) {
-        if (it->second < n) continue;
-        uint32_t first = it->first, len = it->second;
-        free.erase(it);
-        if (len > n) free.emplace(first + n, len - n);
-        return first;
-    }
-    return std::nullopt;
-}
-
-// Units [first, first + n) free again, joined with their neighbours.
-void give(std::map<uint32_t, uint32_t>& free, uint32_t first, uint32_t n) {
-    auto before = free.lower_bound(first);
-    if (before != free.begin()) {
-        --before;
-        if (before->first + before->second == first) {
-            first = before->first;
-            n += before->second;
-            free.erase(before);
-        }
-    }
-    auto after = free.find(first + n);
-    if (after != free.end()) {
-        n += after->second;
-        free.erase(after);
-    }
-    free[first] = n;
-}
-
 struct State {
     // By first slot.
     std::map<uint32_t, Buffer> buffers;
@@ -625,7 +659,7 @@ struct State {
             add(SETTLED, 1);
             if (!rest.own) {
                 auto b = buffers.find(rest.slot);
-                if (b != buffers.end() && b->second.free) give(*b->second.free, rest.first, rest.n);
+                if (b != buffers.end() && b->second.free) b->second.free->give(rest.first, rest.n);
                 if (rest.span) gone.spans.push_back(std::move(*rest.span));
                 continue;
             }
@@ -667,7 +701,7 @@ struct State {
     std::optional<std::pair<uint32_t, uint32_t>> take_room(uint32_t n) {
         for (auto& [slot, b] : buffers) {
             if (!b.free) continue;
-            if (auto first = take_units(*b.free, n)) return std::pair{slot, *first};
+            if (auto first = b.free->take(n)) return std::pair{slot, *first};
         }
         return std::nullopt;
     }
@@ -793,7 +827,7 @@ std::optional<Buffer> make_buffer(uint32_t slot, uint32_t slots, uint64_t size, 
     // A large buffer is a reserved one where the host can (the top of
     // this file): in the common state, as a committed one is.
     if (large) {
-        b.free = std::map<uint32_t, uint32_t>{{0, UNITS}};
+        b.free = Runs(UNITS);
         b.sparse = sparse_new(size);
         if (!b.sparse) vicious_gpu_sparse_whole(SPARSE_GEOMETRY);
     }
@@ -892,7 +926,7 @@ std::optional<Room> room(uint64_t len, std::unique_lock<std::mutex>& g) {
         span = sparse_span(b.sparse, offset, len);
         g.lock();
         if (!span) {
-            give(*b.free, first, n);
+            b.free->give(first, n);
             add(NO_BUFFER, 1);
             return std::nullopt;
         }

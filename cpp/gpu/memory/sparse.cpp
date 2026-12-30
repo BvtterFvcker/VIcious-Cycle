@@ -14,9 +14,11 @@
 #include <set>
 #include <tuple>
 
+#include "gpu/letgo.h"
 #include "gpu/memory/shared.h"
 
 #include "core/steps.h"
+#include "core/tally.h"
 
 namespace vicious::gpu::memory {
 
@@ -134,7 +136,7 @@ int32_t tier(ID3D12Device* device) {
     int32_t t = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof options))
                     ? int32_t(options.TiledResourcesTier)
                     : 0;
-    if (t >= D3D12_TILED_RESOURCES_TIER_1 && env_set("VICIOUS_RT_WHOLE")) {
+    if (t >= D3D12_TILED_RESOURCES_TIER_1 && env_wanted("VICIOUS_RT_WHOLE")) {
         logf(Level::Info, TARGET,
              "VICIOUS_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host "
              "device has tiled resources tier={}",
@@ -227,8 +229,12 @@ void update(ID3D12CommandQueue* queue, std::vector<Op>& ops) {
             counts.push_back(ops[k].tiles);
         }
         const UINT n = UINT(coords.size());
+        // (What these calls cost the thread that submits.)
+        static core::Tally tally;
+        const auto from = core::Tally::Clock::now();
         queue->UpdateTileMappings(ops[i].resource, n, coords.data(), sizes.data(), ops[i].heap, n, flags.data(),
                                   offsets.data(), counts.data(), D3D12_TILE_MAPPING_FLAG_NONE);
+        tally.done(TARGET, "tile mappings", from, n);
         i = j;
     }
 }
@@ -257,6 +263,7 @@ void retired_drop(void* ctx) {
 }  // namespace vicious::gpu::memory
 
 using namespace vicious::gpu::memory;
+namespace letgo = vicious::gpu::letgo;
 
 extern "C" {
 
@@ -514,6 +521,8 @@ void vicious_gpu_sparse_send(void) {
             uint32_t tiles = uint32_t(e.chunk / TILE);
             e.resource->AddRef();
             unmaps.push_back({e.resource, c * tiles, tiles, nullptr, 0});
+            if (letgo::on())
+                letgo::gone(e.resource->GetGPUVirtualAddress() + uint64_t(c) * e.chunk, e.chunk, "tiles idle for a while");
             retired->tiles.push_back(k->second.tiles);
             e.chunks.erase(k);
             g_mapped[e.cls].fetch_sub(1, std::memory_order_relaxed);
@@ -531,6 +540,8 @@ void vicious_gpu_sparse_send(void) {
             for (auto& [c, k] : e.chunks) {
                 e.resource->AddRef();
                 unmaps.push_back({e.resource, c * tiles, tiles, nullptr, 0});
+                if (letgo::on())
+                    letgo::gone(e.resource->GetGPUVirtualAddress() + uint64_t(c) * e.chunk, e.chunk, "tiles of an ended buffer");
                 retired->tiles.push_back(k.tiles);
                 g_mapped[e.cls].fetch_sub(1, std::memory_order_relaxed);
                 g_unmaps[e.cls].fetch_add(1, std::memory_order_relaxed);

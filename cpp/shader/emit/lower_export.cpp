@@ -241,6 +241,7 @@ void Lower::export_(size_t b, size_t i) {
     else if (!primitive) name = "storeVertexOutput", opcode = 171;
     else name = "storePrimitiveOutput", opcode = 172;
     const bool colour = e.target.kind == TargetKind::Color;
+    const bool picture = stores.size() >= 3;
     for (const auto& [id, col, value, half] : stores) {
         V xv = i32_of(value);
         if (half) {
@@ -253,7 +254,7 @@ void Lower::export_(size_t b, size_t i) {
             const Ty f32t = s.t.f32;
             V f = s.op(c2, "legacyF16ToF32", Attr::ReadNone, f32t, 131, {xv});
             // Hydrogen phase 8.7i: a colour's NaN scrubbed.
-            if (colour) f = nan_scrub_colour(f);
+            if (colour) f = nan_scrub_colour(f, picture);
             xv = as_int(f);
         }
         SigElement& el = elements()[id];
@@ -270,7 +271,7 @@ void Lower::export_(size_t b, size_t i) {
             if (fl != floats.end()) out = fl->second;
             else out = as_float(xv);
             // Hydrogen phase 8.7i: a colour's NaN scrubbed.
-            if (colour) out = nan_scrub_colour(out);
+            if (colour) out = nan_scrub_colour(out, picture);
             suffix = ".f32";
         } else {
             suffix = ".i32";

@@ -420,14 +420,6 @@ uint64_t nullviews_buffer_made(size_t i, uint64_t n) { return g_buffer_made[std:
 
 using namespace vicious::gpu::resource;
 
-namespace {
-
-[[maybe_unused]] std::string_view text_of(const uint8_t* p, size_t n) {
-    return p ? std::string_view(reinterpret_cast<const char*>(p), n) : std::string_view();
-}
-
-}  // namespace
-
 extern "C" {
 
 #ifdef VICIOUS_DIAGNOSTICS

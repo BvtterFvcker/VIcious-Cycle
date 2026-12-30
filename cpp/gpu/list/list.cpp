@@ -149,24 +149,6 @@ std::optional<uint64_t> ValueWait::now() const {
     return value;
 }
 
-bool ValueWait::holds_for(uint64_t value) const {
-    uint64_t r = reference;
-    if (!wide) {
-        value &= 0xFFFFFFFFull;
-        r &= 0xFFFFFFFFull;
-    }
-    switch (comparison) {
-    case 1: return false;
-    case 2: return value < r;
-    case 3: return value == r;
-    case 4: return value <= r;
-    case 5: return value > r;
-    case 6: return value != r;
-    case 7: return value >= r;
-    default: return true;
-    }
-}
-
 // ---- the title's list and its host side
 
 bool ours(const void* self) {
@@ -185,7 +167,26 @@ namespace {
 // share this: the host list so far is closed and kept as a part, the
 // title's calls record into `fresh` from here, which takes what the title
 // set so far. `waits`: the waits that stand before the part kept.
+// How many of ours the title's lists become, and why: said at every doubling
+// (take_sides).
+struct CutCounts {
+    std::atomic<uint64_t> title{0}, ours{0}, idle{0}, writes{0}, others{0};
+};
+CutCounts g_cuts;
+
+void cuts_line(size_t pieces, size_t idle) {
+    const uint64_t ours = g_cuts.ours.fetch_add(pieces, std::memory_order_relaxed) + pieces;
+    const uint64_t none = g_cuts.idle.fetch_add(idle, std::memory_order_relaxed) + idle;
+    const uint64_t n = g_cuts.title.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n < 65536 || (n & (n - 1)) != 0) return;
+    logf(Level::Info, TARGET,
+         "command lists: {} of the title's went to the card as {} of ours, {} of them with no work; cut at a write a "
+         "queue may wait for {}, at a wait or before structure builds {}",
+         n, ours, none, g_cuts.writes.load(std::memory_order_relaxed), g_cuts.others.load(std::memory_order_relaxed));
+}
+
 void move_on(List& list, OwnedHost fresh, std::vector<ValueWait> waits, bool at_write) {
+    (at_write ? g_cuts.writes : g_cuts.others).fetch_add(1, std::memory_order_relaxed);
     // The title's queries open here go on in the next part.
     void* open = vicious_gpu_query_hand_over(list.host.c());
     if (at_write) host_op(list.host.get(), HostOp::EndAtWrite);
@@ -651,9 +652,9 @@ void taking(List& list, const OwnedHost& first) {
 
 }  // namespace
 
-void wait_for(const void* self, uint64_t address, uint32_t comparison, uint64_t reference, bool wide) {
+void wait_for(const void* self, uint64_t address, uint32_t comparison, uint64_t reference, bool wide, uint32_t mask) {
     VICIOUS_GPU_ZONE_FINE("list: wait for a memory value");
-    const ValueWait wait{address, comparison, reference, wide};
+    const ValueWait wait{address, comparison, reference, wide, mask};
     static std::atomic<uint64_t> seen{0};
     if (seen.fetch_add(1, std::memory_order_relaxed) < 12)
         logf(Level::Debug, TARGET,
@@ -760,6 +761,9 @@ std::vector<std::pair<std::vector<ValueWait>, Detached>> take_sides(List& list, 
     pieces.reserve(earlier.size() + 1);
     for (ListPart& part : earlier) pieces.emplace_back(std::move(part.waits), Detached{std::move(part.host), {}, nullptr});
     pieces.emplace_back(std::move(gate), Detached{std::move(host), std::move(uploads), std::move(state)});
+    cuts_line(pieces.size(), size_t(std::count_if(pieces.begin(), pieces.end(), [](const auto& p) {
+                  return !static_cast<const host::HostList*>(p.second.host.get())->did_work();
+              })));
     return pieces;
 }
 

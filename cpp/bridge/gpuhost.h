@@ -73,6 +73,9 @@ int32_t vicious_gpu_hostlist_note_open_use(const void* list, const void* object)
 int32_t vicious_gpu_hostlist_card_constants(const void* list, const void* shadow, uint64_t address, uint64_t len,
                                             void** buffer, uint64_t* at);
 int32_t vicious_gpu_hostlist_uses(const void* list, const void* resource, const void* copy, uint32_t wanted);
+/* Whether the list wrote `source` since it was last asked this for `view`,
+   a texture that is brought up to date from it by copies. */
+int32_t vicious_gpu_hostlist_source_written(const void* list, const void* view, const void* source);
 int32_t vicious_gpu_hostlist_last_use(const void* list, const void* copy, uint32_t* state);
 void vicious_gpu_hostlist_holds_twin(const void* list, const void* twin);
 /* What a barrier of the title's says of a host texture: it leaves `sub` in
@@ -87,9 +90,14 @@ typedef struct vicious_gpu_stated {
     uint32_t scope;
 } vicious_gpu_stated;
 void vicious_gpu_hostlist_stated(const void* list, const vicious_gpu_stated* said, size_t n);
+/* A barrier recorded into `list` takes `sub` of the twin's depth texture
+   into the unordered access layout, or out of it (memory/twinroom.cpp). */
+void vicious_gpu_hostlist_twin_turn(const void* list, const void* twin, const uint32_t* sub, int32_t into);
 void vicious_gpu_hostlist_twin(const void* list, const void* depth, const void* twin, const uint32_t* sub,
                                int32_t into);
 int32_t vicious_gpu_hostdev_flights_write_only(const void* shadow, size_t from, size_t to);
+/* Whether the card has run submission `flown` of the host's direct queue. */
+int32_t vicious_gpu_hostdev_has_run(uint64_t flown);
 /* host::retire of a host copy: it goes once no running submission can read it. */
 void vicious_gpu_hostdev_retire_shadow(const void* shadow);
 
@@ -120,8 +128,11 @@ int32_t vicious_gpu_hostdev_window_input(void* hwnd, uint32_t message, size_t wp
                                          intptr_t* result);
 /* 1 while F2 has freed the mouse pointer. */
 int32_t vicious_gpu_hostdev_cursor_free(void);
-/* The settings menu's full-screen wish for the picture's window. */
-void vicious_gpu_hostdev_ask_fullscreen(int32_t on);
+/* The settings' full-screen wish for the picture's window: 0 a window, 1
+ * borderless over its monitor, 2 the screen to itself. */
+void vicious_gpu_hostdev_ask_fullscreen(int32_t mode);
+/* 1 while the swap chain has the screen to itself (no other window shows). */
+int32_t vicious_gpu_hostdev_exclusive(void);
 /* The DPI of the picture window's monitor and the window's client height in
  * its pixels; 0 when not known. */
 int32_t vicious_gpu_hostdev_shown_dpi(uint32_t* dpi, uint32_t* height);

@@ -47,6 +47,47 @@ void vicious_gpu_list_note_dispatch_x(uint64_t threads, uint64_t groups);
 int32_t vicious_gpu_list_copy_into_block(const void* title_list, const void* resource, uint32_t subresource,
                                          void* buffer, const void* footprint);
 
+/* ---- a state flush of the title's, in one call ---- */
+/* A view of a table: its slot of the table with its class at bit 16 (0 shader
+ * resource, 1 unordered access, 2 constants), and where the view's record of
+ * 32 bytes is. */
+typedef struct vicious_gpu_flush_entry {
+    uint64_t record;
+    uint32_t entry;
+    uint32_t zero;
+} vicious_gpu_flush_entry;
+/* One of the four view tables of the title's context (`index`) at a root
+ * parameter: the title's own table at `address`, or, with none, `count` slots
+ * laid out by `layout` with the `n` views bound to them; `again`: the views as
+ * the last flush gave them. */
+typedef struct vicious_gpu_flush_table {
+    uint32_t parameter;
+    uint32_t index;
+    uint64_t address;
+    uint64_t layout;
+    uint32_t count;
+    uint32_t n;
+    const vicious_gpu_flush_entry* entries;
+    uint32_t again;
+    uint32_t zero;
+} vicious_gpu_flush_table;
+/* What a flush found changed: the pipeline (null: the one set), the tables,
+ * the root views from a first root parameter on, a block of constants (none
+ * of each: 0). */
+typedef struct vicious_gpu_flush {
+    const void* pipeline;
+    const vicious_gpu_flush_table* tables;
+    const uint64_t* shader_views;
+    const uint64_t* storing_views;
+    const uint32_t* constants;
+    uint32_t compute;
+    uint32_t tables_n;
+    uint32_t shader_first, shader_n;
+    uint32_t storing_first, storing_n;
+    uint32_t constants_parameter, constants_n;
+} vicious_gpu_flush;
+void vicious_gpu_list_flush(const void* list, const vicious_gpu_flush* flush);
+
 /* ---- fillclose.cpp: a host list's fills held for its close ---- */
 void* vicious_gpu_fillclose_new(void);
 void vicious_gpu_fillclose_drop(void* at_close);
@@ -77,9 +118,6 @@ int32_t vicious_gpu_hostlist_upload(const void* list, uint64_t size, void** buff
 /* `buffer` borrowed (the list takes its own reference). */
 void vicious_gpu_hostlist_defer_read_back(const void* list, void* buffer, uint8_t* dst, size_t row, size_t rows,
                                                size_t pitch);
-/* `work(ctx)` once the list has run, any number of times; `drop(ctx)` when
- * the list lets it go. */
-void vicious_gpu_hostlist_defer(const void* list, void (*work)(void* ctx), void* ctx, void (*drop)(void* ctx));
 /* cpp\gpu\rt\rtmap.cpp `size_copied`. */
 int32_t vicious_gpu_rt_size_copied(const void* list, size_t to, size_t from, uint64_t len);
 /* The wait before host list `after` for the launches of `lists`, and the

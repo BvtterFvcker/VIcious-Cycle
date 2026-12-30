@@ -9,7 +9,10 @@ namespace vicious::shader::structure {
 
 namespace {
 
+// The most nodes of a table with room for walks, and its nodes for each pair
+// of blocks below that.
 constexpr size_t kMaxNodes = size_t(1) << NodeTable::kNodeBits;
+constexpr size_t kNodesPerPair = 8;
 // Case splits Bools::meet makes before it gives up.
 constexpr size_t kMaxMeet = size_t(1) << 16;
 // Conditions Meets keeps; past that, they are searched anew.
@@ -63,6 +66,10 @@ void Bools::clear() {
     overflow_ = false;
 }
 
+void Bools::room_for_walks(size_t blocks) {
+    most_ = std::clamp(blocks * blocks * kNodesPerPair, most_, kMaxNodes);
+}
+
 Bools Bools::reversed() const {
     Bools b;
     b.atoms_.assign(atoms_.rbegin(), atoms_.rend());
@@ -78,6 +85,7 @@ Bools Bools::same_nodes() const {
     b.atoms_ = atoms_;
     b.born_ = born_;
     b.ids_ = ids_;
+    b.most_ = most_;
     b.overflow_ = overflow_;
     return b;
 }
@@ -152,7 +160,7 @@ Bool Bools::mk(uint32_t v, Bool lo, Bool hi) {
     if (lo == hi) return lo;
     const Node n{v, lo, hi};
     if (const Bool found = unique_.find(nodes_, n)) return found;
-    if (nodes_.size() >= kMaxNodes) {
+    if (nodes_.size() >= most_) {
         // The caller fails once it sees the overflow.
         overflow_ = true;
         return kFalse;

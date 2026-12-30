@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -816,6 +817,48 @@ constexpr uint8_t SPIN_NEW[] = {
     0xCD, 0x75, 0xEB, 0x0F, 0x1F, 0x40, 0x00, 0x0F, 0x1F, 0x40, 0x00,
 };
 
+
+// title+0x3262703, in the loop that collects the ray traced scene's objects:
+// the object's address is stored (`rcx`) and tested. `edx` counts through a
+// list of 24-byte records at `rdi`; the list has `ebp` of them where `eax` is
+// not 0, else `r15d` less `ebp`.
+constexpr uint32_t SCENE_NEXT = 0x3262703;
+constexpr uint8_t SCENE_NEXT_OLD[] = {0x48, 0x89, 0x8C, 0x24, 0xA0, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC9};
+// How many records ahead (VICIOUS_SCENE_AHEAD, 1 to 16; 0: the title's own way).
+constexpr uint32_t SCENE_AHEAD = 4;
+
+void scene_ahead(uintptr_t base) {
+    uint32_t ahead = SCENE_AHEAD;
+    if (const auto v = hle::env_trimmed("VICIOUS_SCENE_AHEAD"); v && !v->empty())
+        ahead = std::min<uint32_t>(uint32_t(std::strtoul(v->c_str(), nullptr, 10)), 16);
+    if (ahead == 0) return info("scene collector: the title's own way (VICIOUS_SCENE_AHEAD=0)");
+    // (Scout runs `ahead` huts on, bangs on three doors, comes home. Stack is one deeper here: 0xa8, not 0xa0.
+    // Last huts: no hut behind them, scout stays. Only rcx gets dirty, and it is washed before going back.)
+    uint8_t code[] = {
+        0x48, 0x89, 0x8C, 0x24, 0xA8, 0x00, 0x00, 0x00,  // mov [rsp+0xa8], rcx
+        0x44, 0x89, 0xF9,                                // mov ecx, r15d
+        0x29, 0xE9,                                      // sub ecx, ebp
+        0x85, 0xC0,                                      // test eax, eax
+        0x0F, 0x45, 0xCD,                                // cmovne ecx, ebp
+        0x29, 0xD1,                                      // sub ecx, edx
+        0x83, 0xF9, uint8_t(ahead),                      // cmp ecx, ahead
+        0x76, 0x1A,                                      // jbe +0x1a
+        0x4A, 0x8B, 0x8C, 0xF7, 0x00, 0x00, 0x00, 0x00,  // mov rcx, [rdi+r14*8+24*ahead]
+        0x0F, 0x18, 0x49, 0x10,                          // prefetcht0 [rcx+0x10]
+        0x0F, 0x18, 0x89, 0xC0, 0x00, 0x00, 0x00,        // prefetcht0 [rcx+0xc0]
+        0x0F, 0x18, 0x89, 0x20, 0x01, 0x00, 0x00,        // prefetcht0 [rcx+0x120]
+        0x48, 0x8B, 0x8C, 0x24, 0xA8, 0x00, 0x00, 0x00,  // mov rcx, [rsp+0xa8]
+        0x48, 0x85, 0xC9,                                // test rcx, rcx
+        0xC3,                                            // ret
+    };
+    const uint32_t bytes = 24 * ahead;
+    std::memcpy(code + 29, &bytes, 4);
+    if (const std::string why = place::stub(base + SCENE_NEXT, SCENE_NEXT_OLD, code); !why.empty())
+        return warn("scene collector: title+" + hex(SCENE_NEXT) + " left as it is: " + why);
+    info("scene collector: the object " + std::to_string(ahead) + " places on is fetched ahead (title+" + hex(SCENE_NEXT) +
+         ")");
+}
+
 void short_leaves(uintptr_t base) {
     struct Leaf {
         uint32_t rva;
@@ -927,6 +970,7 @@ void install(std::string_view blake3_hex, uintptr_t base, const std::vector<imag
     }
     slot_scan(base);
     short_leaves(base);
+    scene_ahead(base);
     frame_heaps(base);
 }
 

@@ -180,6 +180,9 @@ std::array<V, 4> node_boxes(Lower& l, const NodeAt& at, V kind, const Ray& ray, 
     const V none = l.s.m.i32(nodes::NONE);
     const V infinity = l.s.m.f32(bits(std::numeric_limits<float>::infinity()));
     const V fzero = l.s.m.f32(0);
+    // (an infinite origin or direction can pass every slab: such a ray enters no box)
+    const V reach = l.s.m.bin(c, Bin::Add, l.size_of_all(ray.origin), l.size_of_all(ray.direction));
+    const V finite = l.s.m.cmp(c, pred::OLT, reach, infinity);
     std::array<V, 4> ids{none, none, none, none};
     std::array<V, 4> distances{infinity, infinity, infinity, infinity};
     for (size_t n = 0; n < 4; ++n) {
@@ -206,6 +209,7 @@ std::array<V, 4> node_boxes(Lower& l, const NodeAt& at, V kind, const Ray& ray, 
         on = l.s.m.bin(c, Bin::Xor, off, on);
         V hit = l.s.m.bin(c, Bin::And, through, before);
         hit = l.s.m.bin(c, Bin::And, hit, on);
+        hit = l.s.m.bin(c, Bin::And, hit, finite);
         ids[n] = l.s.m.select(c, hit, children[n], none);
         distances[n] = l.s.m.select(c, hit, enter, infinity);
     }

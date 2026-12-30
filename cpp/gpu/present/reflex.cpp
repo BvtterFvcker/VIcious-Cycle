@@ -974,6 +974,8 @@ extern "C" void vicious_gpu_reflex_tick_begin(void) {
     // The frame cap's hold, with Reflex or not, just before the driver's
     // sleep (cpp\gpu\memory\framecap.cpp).
     vicious_gpu_framecap_tick_begin();
+    // The same for an AMD card, where asked for (antilag.cpp).
+    vicious_gpu_antilag_tick();
     look_after_mode();
     const std::optional<Backend> a = api();
     if (!a) return;

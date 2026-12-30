@@ -4,13 +4,18 @@
 // Ranks (vicious_gpu_card_rank): a full card has the system move memory of
 // ours to the PC's, lowest residency priority first, and the card then reads
 // it over the bus. Lowest: textures it only reads. Then what nobody ranked.
-// Then what shaders or the CPU write. Last: what frames draw into, depth and
-// its twins, ray tracing's structures, frame generation's textures.
+// Last: what a frame writes (targets, depth and its twins, what shaders
+// write, the buffers on the card, ray tracing's structures, frame
+// generation's textures), the larger ones longest: high plus the size in
+// steps of 10 MB, which is what the system itself gives a resource of its own
+// with a target's, a depth's or a shader's write flag, and gives no heap.
 //
 // Refusals (vicious_gpu_card_refused): a maker whose memory was refused has
 // what stands unused given back (empty heaps, the texture heap kept ready,
 // the spares and kept textures of whoever asked to be told) and asks once
 // more. No wait for the card in it; the maker holds no lock over it.
+
+#include <wrl/client.h>
 
 #include "gpu/memory/shared.h"
 
@@ -24,6 +29,18 @@ constexpr std::string_view TARGET = "vicious_gpu::cardmem";
 
 constexpr size_t LISTENERS = 8;
 std::atomic<void (*)(uint32_t)> g_listeners[LISTENERS];
+
+// The bytes of a heap, or of a resource with memory of its own.
+uint64_t bytes_of(ID3D12Device* device, ID3D12Pageable* object) {
+    Microsoft::WRL::ComPtr<ID3D12Heap> heap;
+    if (SUCCEEDED(object->QueryInterface(IID_PPV_ARGS(&heap)))) return heap->GetDesc().SizeInBytes;
+    Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+    if (FAILED(object->QueryInterface(IID_PPV_ARGS(&resource)))) return 0;
+    const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+    if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) return desc.Width;
+    const uint64_t bytes = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+    return bytes == UINT64_MAX ? 0 : bytes;
+}
 
 }  // namespace
 
@@ -39,23 +56,29 @@ using namespace vicious::gpu::memory;
 extern "C" {
 
 void vicious_gpu_card_ranks(void* const* objects, size_t n, uint32_t rank) {
-    // (Written: between the system's normal and high.)
-    constexpr D3D12_RESIDENCY_PRIORITY RANKS[4] = {D3D12_RESIDENCY_PRIORITY_LOW, D3D12_RESIDENCY_PRIORITY_NORMAL,
-                                                   D3D12_RESIDENCY_PRIORITY(0x90000000), D3D12_RESIDENCY_PRIORITY_HIGH};
     static ID3D12Device1* const device = [] {
         ID3D12Device1* d = nullptr;
         if (ID3D12Device* const host = host_device()) host->QueryInterface(IID_PPV_ARGS(&d));
         return d;
     }();
-    if (!device || rank >= std::size(RANKS)) return;
+    if (!device) return;
+    const auto priority = [&](ID3D12Pageable* object) {
+        if (rank == VICIOUS_GPU_CARD_READ) return D3D12_RESIDENCY_PRIORITY_LOW;
+        const uint64_t steps = bytes_of(device, object) / 10'000'000;
+        return D3D12_RESIDENCY_PRIORITY(uint32_t(D3D12_RESIDENCY_PRIORITY_HIGH) |
+                                        uint32_t(std::min<uint64_t>(steps, 0xFFFF)));
+    };
     constexpr size_t AT_ONCE = 64;
     std::array<ID3D12Pageable*, AT_ONCE> some;
     std::array<D3D12_RESIDENCY_PRIORITY, AT_ONCE> to;
-    to.fill(RANKS[rank]);
     for (size_t i = 0; i < n;) {
         UINT k = 0;
-        for (; i < n && k < AT_ONCE; i++)
-            if (objects[i]) some[k++] = static_cast<ID3D12Pageable*>(objects[i]);
+        for (; i < n && k < AT_ONCE; i++) {
+            if (!objects[i]) continue;
+            some[k] = static_cast<ID3D12Pageable*>(objects[i]);
+            to[k] = priority(some[k]);
+            k++;
+        }
         if (k != 0) device->SetResidencyPriority(k, some.data(), to.data());
     }
 }

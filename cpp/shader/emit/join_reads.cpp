@@ -8,11 +8,12 @@
 //
 // Exact: a raw view's range check is made a dword at a time, so a joined
 // read gives each dword what its own read gave, zero past the view's end; a
-// read moves up only over instructions that store nothing. The places of one
-// joined read must not lie on both sides of offset zero (a[i - 1] and a[i] at
-// i = 0: the first is past the view, the second its first dword): a read at
-// a negative distance from its base is joined only where the base's known
-// alignment keeps all of them in one aligned block (`crosses`).
+// read moves up only over instructions that store to no view and wait for
+// nothing. The places of one joined read must not lie on both sides of offset
+// zero (a[i - 1] and a[i] at i = 0: the first is past the view, the second its
+// first dword): a read at a negative distance from its base is joined only
+// where the base's known alignment keeps all of them in one aligned block
+// (`crosses`).
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -20,6 +21,8 @@
 #include <unordered_map>
 
 #include "shader/emit/module.h"
+#include "shader/emit/shader.h"
+#include "shader/ir/ir.h"
 
 namespace vicious::shader::emit {
 
@@ -29,7 +32,7 @@ constexpr uint32_t MOST_DWORDS = 4;
 // dx.op.binary.i32's lower of two unsigned values: every raw read's offset is
 // kept below 2 GiB with it (Shader::op).
 constexpr std::string_view BINARY = "dx.op.binary.i32";
-constexpr int64_t UMIN = 40;
+constexpr int64_t UMAX = 39, UMIN = 40;
 // How deep an address is taken apart.
 constexpr int DEEP = 12;
 
@@ -52,7 +55,7 @@ std::pair<uint64_t, uint64_t> reads_joined() { return {g_seen.load(), g_left.loa
 
 // Takes addresses apart: adds, constant factors, the dword alignment of an
 // offset, the bias of a view inside the heap (Lower::shifted) and the bound
-// below 2 GiB (past which every view reads zero), each with the constant
+// below 2 GiB or by a view's bytes (past which every view reads zero), each with the constant
 // moved out where that is exact.
 struct ReadJoiner {
     Module& m;
@@ -115,7 +118,7 @@ struct ReadJoiner {
     bool bounds(const Op& op) const {
         if (op.kind != Op::Call || m.funcs_[op.n].name != BINARY || op.args.size() != 3) return false;
         const auto k = m.int_k(op.args[0]);
-        return k && k->second == UMIN && constant(op.args[2]).has_value();
+        return k && k->second == UMIN;
     }
 
     Sum apart(V v, int deep) {
@@ -258,7 +261,8 @@ struct ReadJoiner {
                     groups[std::move(key)].push_back({i, at, where.c, dwords});
                     continue;
                 }
-                if (m.klass(effects, i) == Effect::Writes) settle();
+                // (a store into group memory or scratch changes no view)
+                if (op.kind == Op::Call && m.klass(effects, i) == Effect::Writes) settle();
             }
             settle();
             if (fresh.empty() && into.empty()) continue;
@@ -367,5 +371,140 @@ struct ReadJoiner {
 };
 
 bool Module::join_reads() { return ReadJoiner{*this}.run(); }
+
+// A buffer at a root SRV has no end the card keeps to. What the view's own
+// descriptor answers past it is made here: every dword that lies there is zero.
+// The word a read is bounded by is the view's bytes less one for each of the
+// three dwords behind them its buffer does not hold. Offsets and bytes are
+// whole dwords, so an offset lies below the word where it lies below the bytes;
+// and a read begins no higher than where its last dword is still the buffer's:
+// only one across the end of a view that ends with its buffer is moved by that.
+bool Module::fence_reads() {
+    const Ty i32t = int_(32), i1t = int_(1);
+    struct Read {
+        size_t block;
+        uint32_t inst, dwords;
+        V off, bytes;
+        std::array<V, MOST_DWORDS> inside;  // per dword used: it lies inside the view
+    };
+    std::vector<Read> reads;
+    std::unordered_map<uint32_t, size_t> by;  // by the read's instruction
+    for (size_t b = 0; b < blocks_.size(); ++b)
+        for (const uint32_t i : blocks_[b].body) {
+            const Op& op = insts_[i].op;
+            if (op.kind != Op::Call || !raw_read(funcs_[op.n].name)) continue;
+            const auto view = root_view(op.args[1], TABLE_CBV_SPACE);
+            if (!view || view->first != 0) continue;
+            const Op* low = op.args[2].kind == V::Inst ? &insts_[op.args[2].i].op : nullptr;
+            const auto code = low && low->kind == Op::Call && funcs_[low->n].name == BINARY && low->args.size() == 3
+                                  ? int_k(low->args[0])
+                                  : std::nullopt;
+            if (!code || code->second != UMIN || low->args[2].kind != V::Inst)
+                throw ir::unsupported(0, "a read of a root buffer with no bound");
+            const auto mask = int_k(op.args[4]);
+            by.emplace(i, reads.size());
+            reads.push_back({b, i, mask ? uint32_t(std::bit_width(uint32_t(mask->second) & 0xF)) : MOST_DWORDS,
+                             low->args[1], low->args[2], {}});
+        }
+    if (reads.empty()) return false;
+    // The dwords each one's values are taken from, and where the views' bytes are read.
+    std::vector<std::array<bool, MOST_DWORDS>> used(reads.size());
+    std::vector<std::pair<size_t, uint32_t>> parts;
+    std::unordered_map<uint32_t, size_t> home;
+    for (const Read& r : reads) home.emplace(r.bytes.i, SIZE_MAX);
+    for (size_t b = 0; b < blocks_.size(); ++b)
+        for (const auto* list : {&blocks_[b].phis, &blocks_[b].body})
+            for (const uint32_t i : *list) {
+                if (const auto h = home.find(i); h != home.end()) h->second = b;
+                const Op& op = insts_[i].op;
+                for_each_operand(op, [&](V v) {
+                    const auto r = v.kind == V::Inst ? by.find(v.i) : by.end();
+                    if (r == by.end()) return;
+                    if (op.kind != Op::Extract || op.n >= MOST_DWORDS) throw ir::unsupported(0, "a root buffer's read used whole");
+                    used[r->second][op.n] = true;
+                    parts.emplace_back(b, i);
+                });
+            }
+    const uint32_t binary = dx_func("binary.i32", Attr::ReadNone, i32t, {i32t, i32t});
+    const V none = i32(0);
+    const auto put = [&](size_t block, uint32_t at, size_t past, const std::vector<uint32_t>& fresh) {
+        auto& body = blocks_[block].body;
+        const auto found = std::find(body.begin(), body.end(), at);
+        body.insert(found == body.end() ? body.begin() : found + ptrdiff_t(past), fresh.begin(), fresh.end());
+    };
+    const auto of_two = [&](std::vector<uint32_t>& out, int64_t code, V a, V b) {
+        Op op;
+        op.kind = Op::Call;
+        op.n = binary;
+        op.args = {i32(uint32_t(code)), a, b};
+        return make(out, i32t, std::move(op));
+    };
+    const auto bin = [&](std::vector<uint32_t>& out, Bin code, V a, uint32_t b) {
+        Op op{Op::Bin, uint8_t(code)};
+        op.a = a;
+        op.b = i32(b);
+        return make(out, i32t, std::move(op));
+    };
+    // `v` less `by`, no less than none.
+    const auto less = [&](std::vector<uint32_t>& out, V v, uint32_t by) {
+        return bin(out, Bin::Sub, of_two(out, UMAX, v, i32(by)), by);
+    };
+    // By a view's word: the offsets below which dword k of a read lies inside.
+    std::map<std::pair<uint32_t, uint32_t>, V> ends, starts;
+    const auto end_of = [&](V bytes, uint32_t k) {
+        if (k == 0) return bytes;
+        const auto [it, made] = ends.try_emplace({bytes.i, k});
+        if (made) {
+            std::vector<uint32_t> fresh;
+            it->second = less(fresh, bytes, 4 * k);
+            put(home.at(bytes.i), bytes.i, 1, fresh);
+        }
+        return it->second;
+    };
+    // And the highest offset a read of n dwords may begin at: with m dwords missing
+    // the bytes are the word plus m, and the buffer goes on for 12 - 4m behind them.
+    const auto start_of = [&](V bytes, uint32_t n) {
+        const auto [it, made] = starts.try_emplace({bytes.i, n});
+        if (made) {
+            std::vector<uint32_t> fresh;
+            Op negated{Op::Bin, uint8_t(Bin::Sub)};
+            negated.a = none;
+            negated.b = bytes;
+            const V missing = bin(fresh, Bin::And, make(fresh, i32t, std::move(negated)), 3);
+            Op held{Op::Bin, uint8_t(Bin::Sub)};
+            held.a = bin(fresh, Bin::Add, bytes, 12);
+            held.b = bin(fresh, Bin::Mul, missing, 3);
+            it->second = less(fresh, make(fresh, i32t, std::move(held)), 4 * n);
+            put(home.at(bytes.i), bytes.i, 1, fresh);
+        }
+        return it->second;
+    };
+    for (size_t n = 0; n < reads.size(); ++n) {
+        Read& r = reads[n];
+        std::vector<uint32_t> fresh;
+        for (uint32_t k = 0; k < MOST_DWORDS; ++k) {
+            if (!used[n][k]) continue;
+            Op below{Op::Cmp, pred::IULT};
+            below.a = r.off;
+            below.b = end_of(r.bytes, k);
+            r.inside[k] = make(fresh, i1t, std::move(below));
+        }
+        const V place = of_two(fresh, UMIN, r.off, start_of(r.bytes, r.dwords));
+        put(r.block, r.inst, 0, fresh);
+        insts_[r.inst].op.args[2] = place;
+    }
+    for (const auto& [b, i] : parts) {
+        const Op part = insts_[i].op;
+        const Ty ty = insts_[i].ty;
+        std::vector<uint32_t> fresh;
+        Op value{Op::Select};
+        value.a = reads[by.at(part.a.i)].inside[part.n];
+        value.b = make(fresh, ty, part);
+        value.c = ty == i32t ? none : f32(0);
+        insts_[i].op = std::move(value);
+        put(b, i, 0, fresh);
+    }
+    return true;
+}
 
 }  // namespace vicious::shader::emit

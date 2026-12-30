@@ -89,8 +89,9 @@
 // pool buffer (`Range`), written by a pass of ours (`TRIANGLES`) from the
 // inputs its build reads, and each host top level an array of one dword an
 // instance: the pool offset of the copy of the bottom level the instance
-// names, or `NONE`. A replacement shader that declares them (`positions` in
-// its `.views`) reads both through root UAVs (`SLOT_POOL`, `SLOT_INSTANCES`).
+// names, or `NONE`. A substituted walk whose program reads the committed
+// triangle's corners, and a replacement shader that declares them (`positions` in
+// its `.views`), read both through root UAVs (`SLOT_POOL`, `SLOT_INSTANCES`).
 //
 // Memory where it is used. The blocks of the title's structure memory and the
 // positions' pool are named by addresses that must not change, and are used in
@@ -221,18 +222,21 @@ inline constexpr uint64_t POOL_MB = 512;
 // fit (`Runs`), so what is in use lies low, and a chunk of several tiles is
 // mapped in one go.
 inline constexpr uint64_t POOL_CHUNK = 1ull << 20;
+// (How far a hand can point into it: any 32-bit step.)
+inline constexpr uint64_t POOL_REACH = 1ull << 32;
 // A chunk of a block of the title's structure memory where it is a reserved
 // buffer: one tile (where the title's allocators put a structure in a block
 // was not read).
 inline constexpr uint64_t BLOCK_CHUNK = 64ull << 10;
 
-// The root UAV `u<SLOT_POOL> space1` of a replacement that declares positions:
-// the pool (`Range`), read only.
-inline constexpr uint8_t SLOT_POOL = 254;
+// The root UAV `u<SLOT_POOL> space1` of a program that reads positions (a
+// substituted walk's, or a replacement that declares them): the pool
+// (`Range`), read only.
+inline constexpr uint8_t SLOT_POOL = shader::emit::sites::SLOT_POOL;
 // The root UAV `u<SLOT_INSTANCES + k> space1`: the instance array of the top
 // level bound at `t<SLOT_RTAS + k>` (in the pool, read only), beside the
 // structure view `k`.
-inline constexpr uint8_t SLOT_INSTANCES = shader::emit::sites::SLOT_RTAS;
+inline constexpr uint8_t SLOT_INSTANCES = shader::emit::sites::SLOT_INSTANCES;
 
 // The structure view whose instance array root UAV `slot` is.
 std::optional<size_t> instances_view(uint8_t slot);
@@ -242,21 +246,9 @@ bool is_positions_slot(uint8_t slot);
 // An instance array's dword for an instance whose bottom level has no copy.
 inline constexpr uint32_t NONE = UINT32_MAX;
 
-// The first dwords of the counts buffer: the sites' counters, the instance
-// misses, then the samples of the committed hits (the sites' SAMPLES_AT).
+// Dwords of the counts buffer: the sites' counters, the instance misses, then
+// the samples of the committed hits (the sites' SAMPLES_AT).
 inline constexpr uint32_t COUNT_DWORDS = shader::emit::sites::SAMPLES_AT + shader::emit::sites::SAMPLES;
-// The counts buffer has POSITION_COUNTS dwords from here: what a replacement
-// that reads positions counts (`shaders/replace/README.md`, "Ray tracing"):
-// per block b (0 to 3) at 3b lanes at the block's position test, lanes with
-// positions, normals of length 0; at 12 lanes at the facing test, lanes
-// passing it. The replacement writes them at byte 4 x this (34000), which its
-// sources state (`RT_COUNTS_AT`); the dwords between COUNT_DWORDS and it are
-// unused.
-inline constexpr uint32_t POSITION_COUNTS_AT = 34000 / 4;
-inline constexpr uint32_t POSITION_COUNTS = 16;
-static_assert(COUNT_DWORDS <= POSITION_COUNTS_AT);
-// Dwords of the counts buffer.
-inline constexpr uint32_t COUNTS_DWORDS = POSITION_COUNTS_AT + POSITION_COUNTS;
 
 // ---- our passes (rtpasses.cpp) ----
 
@@ -275,14 +267,16 @@ struct RootShape {
     uint32_t uavs;
 };
 inline constexpr RootShape DECODE_ROOT{5, 1, 1};
+inline constexpr RootShape NUMBERS_ROOT{6, 1, 2};
 inline constexpr RootShape INSTANCES_ROOT{4, 3, 3};
-inline constexpr RootShape TRIANGLES_ROOT{16, 3, 1};
+inline constexpr RootShape TRIANGLES_ROOT{16, 3, 2};
 inline constexpr RootShape COPY_ROOT{4, 0, 1};
 
 std::optional<Pass> pass(ID3D12Device* device, std::string_view what, std::string_view source,
                          const RootShape& shape);
 
 extern const std::string_view DECODE;
+extern const std::string_view NUMBERS;
 extern const std::string_view POSITIONS;
 extern const std::string_view INSTANCES;
 extern const std::string_view TRIANGLES;
@@ -317,6 +311,11 @@ struct Copies {
 struct Ready {
     Com<ID3D12Device5> device;
     Pass decode;
+    // (Guard at cave mouth: finger that points past last hide gets cut to the first.)
+    Pass numbers;
+    // (Notches, one bone, four sides: small fingers cut, big fingers cut, farthest finger, cut in streamed huts.)
+    Com<ID3D12Resource> strays;
+    const uint8_t* strays_data = nullptr;
     Pass positions;
     // The empty top level (built and run before anything could bind it).
     Com<ID3D12Resource> empty;
@@ -884,6 +883,17 @@ void moves_wait(uint64_t name);
 void moves(const host::HostList& l, ID3D12GraphicsCommandList4* l4);
 // A buffer of `qwords` qwords the card writes sizes into (rtrecord.cpp).
 std::shared_ptr<PostBuild> post_build(uint64_t qwords);
+// Runs each of the driver's own programs that build structures once, on a thread of its own (rtwarm.cpp).
+void warm_builds();
+// Whether at most FEW structures are built or moved side by side here.
+bool few_at_once();
+constexpr uint32_t FEW = 4;
+// Where the card writes the `qwords` sizes `post` is for: into `post`, or,
+// few at once, into memory of its own that `sizes_copied` copies from behind
+// the barrier over it. The barrier that opens it for them goes to `before`.
+ID3D12Resource* sizes_into(const host::HostList& l, const std::shared_ptr<PostBuild>& post, uint64_t qwords,
+                           std::vector<D3D12_RESOURCE_BARRIER>& before);
+void sizes_copied(ID3D12GraphicsCommandList* list, ID3D12Resource* from, const std::shared_ptr<PostBuild>& post, uint64_t qwords);
 
 // A slab's card range meets `[base, base + len)`: how many (`window_opened`).
 size_t slabs_meeting(uint64_t base, uint64_t len);
@@ -1012,6 +1022,9 @@ struct Job {
     std::optional<std::pair<uint64_t, uint32_t>> instances;
     // Top level: the title address of its instance descriptions.
     uint64_t described_at = 0;
+    // Top level: up to 16 of the descriptions, evenly spread, as they were at
+    // the call (`sample_instances`); none kept when they could not be read.
+    std::vector<std::array<uint8_t, 64>> sample;
     // Top level: its instance array's range (`instance_array`).
     std::shared_ptr<Range> array;
     // What an update may not change of its full build (`shape_of`).
@@ -1044,10 +1057,6 @@ struct Job {
     std::vector<Source> sources;
 #endif
 };
-
-// Geometries of one bottom level the host builds and sizes at most (the rest
-// of a longer list are not built).
-inline constexpr uint32_t MOST_GEOMETRIES = 1u << 16;
 
 // The 24-byte D3D12 inputs at `at` (type, flags, count, layout, pointer) as the
 // host takes them: the level, the D3D12 build flags (the title's bits above
@@ -1112,10 +1121,6 @@ std::vector<CopyRead>& copies_read();
 // the cache keeps them).
 void record_with(size_t list, std::vector<Job> jobs, std::vector<CopyRead> copies, bool rehydrate,
                  std::function<void(const host::HostList&)> then);
-
-// The build of the prebuilt structure the title streams in to `dest`, from its
-// inputs (24 bytes at `inputs`), sized (rthooks.cpp); none when refused.
-std::optional<Job> streamed_job(const Ready& ready, uint64_t dest, uint64_t inputs);
 
 // Waits for memory a structure is built with (rtmemory.cpp): the kept
 // structures go, and what the lists in flight hold comes back. `tries` counts
@@ -1197,25 +1202,9 @@ void log(double frames);
 #endif
 }  // namespace cache
 
-// ---- streamed structures, frame by frame (rtstream.cpp) ----
-
-namespace stream {
-// The structure of `job` (made of the title's `inputs`, reading `copies`) waits
-// for its turn; one that waited at the same address goes.
-void wait(const std::array<uint64_t, 3>& inputs, Job job, std::vector<CopyRead> copies,
-          std::optional<cache::Keyed> key);
-// Before the title's call that streams structures in, on `list`: where no top
-// level is built, those that fit the frame are built.
-void before_streamed(size_t list);
-// Before the top levels among `jobs` are built on `list`: the waiting ones they
-// name are built, then those that fit the frame.
-void before_tops(size_t list, std::span<const Job> jobs);
-// The structure at `dest` is read by a call on `list`: built now if it waits.
-void needed(size_t list, uint64_t dest);
-// The title takes `len` bytes at `at` back, or builds there: what waits there
-// goes.
-void given_back(uint64_t at, uint64_t len);
-}  // namespace stream
+// Up to 16 of the `count` instance descriptions (64 bytes each) at title
+// address `at`, evenly spread; empty when one cannot be read.
+std::vector<std::array<uint8_t, 64>> sample_instances(uint64_t at, uint32_t count);
 
 // ---- the report's records (rtreport.cpp, diagnostics builds) ----
 

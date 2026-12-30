@@ -44,9 +44,11 @@ enum class Control : uint8_t {
     RightStickDown,
     RightStickLeft,
     RightStickRight,
-    // A and B at a moment of their own (bridge/game.h).
+    // A, B and the triggers at a moment of their own (bridge/game.h).
     Friendly,
     PhoneBack,
+    Gas,
+    Brake,
 };
 const char* control_name(Control c);
 
@@ -190,12 +192,16 @@ std::optional<Icons> read_icons(std::span<const uint8_t> movie, Refusal& refusal
 
 // The pictures of a moment. The title has one picture per button, and some
 // pictures twice: `icon` is drawn with the key of `shows`, given to the title
-// in place of button `of` at that moment, and `twin` in place of `icon`.
+// in place of button `of` at that `moment`, and `twin` in place of `icon`.
 struct Spare {
     uint32_t icon, twin, of;
     Control shows;
+    int32_t moment;  // VICIOUS_GAME_PROMPTS_*
 };
-inline constexpr Spare kSpares[2] = {{58, 17, 30, Control::Friendly}, {59, 26, 31, Control::PhoneBack}};
+inline constexpr Spare kSpares[4] = {{58, 17, 30, Control::Friendly, 1},
+                                     {59, 26, 31, Control::PhoneBack, 2},
+                                     {20, 17, 37, Control::Gas, 3},
+                                     {29, 26, 35, Control::Brake, 3}};
 
 // `spares`: kSpares are drawn too, and the bits of those that were (with
 // their twins) are set in it.

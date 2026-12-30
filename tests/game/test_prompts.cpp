@@ -169,6 +169,19 @@ int main(int argc, char** argv) {
             if (failed < 40) std::printf("FAIL %s [%s]: want %s, got %s\n", what.c_str(), name.c_str(), want.c_str(), got.c_str());
         }
     };
+    // A button's class at a moment: its spare's while the spare was drawn, else its own.
+    {
+        const auto as = [](int number, int32_t moment, uint32_t spares) {
+            const char* instead = class_instead("platform_xbsx.input_icons.Main_Button_" + std::to_string(number), moment, spares);
+            return instead ? std::to_string(*icon_number(instead)) : std::string("-");
+        };
+        const uint32_t all = (1u << std::size(kSpares)) - 1;
+        for (const auto& [number, moment, spares, want] : std::vector<std::tuple<int, int32_t, uint32_t, const char*>>{
+                 {37, 3, all, "20"}, {35, 3, all, "29"}, {37, 0, all, "-"}, {35, 1, all, "-"}, {37, 3, 3, "-"},
+                 {30, 1, all, "58"}, {31, 2, all, "59"}, {30, 3, all, "-"}, {20, 0, all, "17"}, {29, 0, all, "26"},
+                 {58, 0, all, "17"}, {59, 3, all, "26"}, {20, 0, 3, "-"}, {17, 3, all, "-"}})
+            check("class_instead " + std::to_string(number) + " " + std::to_string(moment) + " " + std::to_string(spares), want, as(number, moment, spares));
+    }
     std::string line;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();

@@ -89,6 +89,9 @@ constexpr uint64_t USE_FRAME_BASED_RESOURCE_TAGGING = uint64_t(1) << 7;
 constexpr uint32_t BUFFER_DEPTH = 0;
 constexpr uint32_t BUFFER_MOTION_VECTORS = 1;
 constexpr uint32_t BUFFER_HUDLESS = 2;
+constexpr uint32_t BUFFER_INTERFACE = 23;
+// The window's own buffer: tagged without a texture, for the part of it frames are generated in.
+constexpr uint32_t BUFFER_WINDOW = 53;
 
 // ResourceLifecycle::eOnlyValidNow: Streamline copies the resource on the
 // list it is tagged with.
@@ -741,7 +744,9 @@ extern "C" int32_t vicious_gpu_streamline_set_constants(uint64_t frame, const vi
 
 extern "C" int32_t vicious_gpu_streamline_tag(uint64_t frame, void* list, const vicious_gpu_streamline_tag_t* depth,
                                               const vicious_gpu_streamline_tag_t* vectors,
-                                              const vicious_gpu_streamline_tag_t* hudless) {
+                                              const vicious_gpu_streamline_tag_t* hudless,
+                                              const vicious_gpu_streamline_tag_t* interface_alone,
+                                              const uint32_t* part) {
     const Api* a = api();
     if (!a || !list || !depth || !vectors) return 0;
     const Token t = token(*a, frame);
@@ -762,17 +767,19 @@ extern "C" int32_t vicious_gpu_streamline_tag(uint64_t frame, void* list, const 
         r.flags = uint32_t(desc.Flags);
         return r;
     };
-    Resource resources[3];
-    uint32_t kinds[3] = {BUFFER_DEPTH, BUFFER_MOTION_VECTORS, BUFFER_HUDLESS};
-    const vicious_gpu_streamline_tag_t* given[3] = {depth, vectors, hudless};
-    const uint32_t count = hudless ? 3 : 2;
-    ResourceTag tags[3];
-    for (uint32_t i = 0; i < count; i++) {
+    Resource resources[4];
+    constexpr uint32_t KINDS[4] = {BUFFER_DEPTH, BUFFER_MOTION_VECTORS, BUFFER_HUDLESS, BUFFER_INTERFACE};
+    const vicious_gpu_streamline_tag_t* given[4] = {depth, vectors, hudless, interface_alone};
+    uint32_t count = 0;
+    ResourceTag tags[5];
+    const Base kind = base({0x4c6a5aad, 0xb445, 0x496c, {0x87, 0xff, 0x1a, 0xf3, 0x84, 0x5b, 0xe6, 0x53}}, 1);
+    for (uint32_t i = 0; i < 4; i++) {
+        if (!given[i]) continue;
         resources[i] = resource(*given[i]);
-        tags[i] = ResourceTag{base({0x4c6a5aad, 0xb445, 0x496c, {0x87, 0xff, 0x1a, 0xf3, 0x84, 0x5b, 0xe6, 0x53}}, 1),
-                              &resources[i], kinds[i], ONLY_VALID_NOW,
-                              Extent{given[i]->top, given[i]->left, given[i]->width, given[i]->height}};
+        tags[count++] = ResourceTag{kind, &resources[i], KINDS[i], ONLY_VALID_NOW,
+                                    Extent{given[i]->top, given[i]->left, given[i]->width, given[i]->height}};
     }
+    if (part) tags[count++] = ResourceTag{kind, nullptr, BUFFER_WINDOW, ONLY_VALID_NOW, Extent{part[1], part[0], part[2], part[3]}};
     const Viewport v = viewport();
     // Tags of the SDK's layout over resources alive for the call; an open
     // list of the caller's.

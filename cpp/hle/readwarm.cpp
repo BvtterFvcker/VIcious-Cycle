@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "hle/common.h"
+#include "core/pc.h"
 
 namespace vicious::hle::readwarm {
 namespace {
@@ -57,7 +58,7 @@ uint64_t ram_installed() {
     if (GetPhysicallyInstalledSystemMemory(&kb) && kb != 0) return uint64_t(kb) << 10;
     MEMORYSTATUSEX mem{};
     mem.dwLength = sizeof(mem);
-    return GlobalMemoryStatusEx(&mem) ? uint64_t(mem.ullTotalPhys) : 0;
+    return core::memory_status(&mem) ? uint64_t(mem.ullTotalPhys) : 0;
 }
 
 // The most pieces the list keeps and a run reads ahead: as many 1 MiB pieces

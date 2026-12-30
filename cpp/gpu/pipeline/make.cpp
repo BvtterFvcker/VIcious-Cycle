@@ -32,6 +32,8 @@
 #include "gpu/pipeline/commitroom.h"
 #include "gpu/pipeline/likely.h"
 #include "bridge/translator.h"
+#include "core/log.h"
+#include "core/pc.h"
 
 #include <psapi.h>
 #include <process.h>
@@ -90,14 +92,35 @@ void notify_done() {
     DONE.notify_all();
 }
 
+// The two heaps, of one descriptor each, that a list of first_use has on it:
+// our programs read the heaps directly, and a draw without any is no whole one.
+// Null where the device gave none.
+ID3D12DescriptorHeap* const* first_use_heaps(ID3D12Device* device) {
+    static const auto heaps = [device] {
+        std::array<ID3D12DescriptorHeap*, 2> h{};
+        constexpr D3D12_DESCRIPTOR_HEAP_TYPE OF[2] = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER};
+        for (size_t i = 0; i < h.size(); i++) {
+            const D3D12_DESCRIPTOR_HEAP_DESC desc{OF[i], 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+            if (FAILED(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&h[i])))) h = {};
+            if (!h[0]) break;
+        }
+        return h;
+    }();
+    return heaps[1] ? heaps.data() : nullptr;
+}
+
+// How many first uses there were, their time and the longest, in microseconds.
+std::atomic<uint64_t> FIRST_USES{0}, FIRST_USE_US{0}, FIRST_USE_LONGEST_US{0};
+
 // `made`'s first time on a list (set_pipeline), on this thread, in a list of
 // its own that is closed and never sent; one mesh draw with a mesh pipeline,
 // at whose first draw the driver has more to do. Before a draw can see the
-// pipeline.
+// pipeline. One that takes 100 ms is named.
 void first_use(const HostPipeline& made) {
     if (!made.pso || made.set.load(RELAXED) != FirstSet::None) return;
     ID3D12Device* device = resource::host_device();
     if (!device) return;
+    const auto from = Clock::now();
     thread_local resource::Com<ID3D12CommandAllocator> allocator;
     thread_local resource::Com<ID3D12GraphicsCommandList6> list;
     if (!list) {
@@ -114,6 +137,7 @@ void first_use(const HostPipeline& made) {
         // (Never sent: nothing of the allocator's is in use.)
         return;
     }
+    if (ID3D12DescriptorHeap* const* heaps = first_use_heaps(device)) list->SetDescriptorHeaps(2, heaps);
     // (On a list without a root signature the driver leaves its work for later.)
     if (made.root) {
         if (made.compute)
@@ -124,6 +148,11 @@ void first_use(const HostPipeline& made) {
     set_pipeline(list.get(), made.pso.get(), made.set);
     if (made.mesh && made.root) list->DispatchMesh(1, 1, 1);
     list->Close();
+    const uint64_t us = us_of(Clock::now() - from);
+    FIRST_USES.fetch_add(1, RELAXED);
+    FIRST_USE_US.fetch_add(us, RELAXED);
+    atomic_raise(FIRST_USE_LONGEST_US, us);
+    if (us >= 100'000) logf(Level::Info, TARGET, "pipelines: a first use took {} ms: {}", us / 1000, made.name);
 }
 
 // Of the pipelines gone through, those with no host pipeline: the title's (a shader that does not
@@ -151,18 +180,13 @@ void note_not_made(const Pending& p) {
 void make_guarded(Pending& p) {
     std::string what;
     // (no memory for the make: once more when others have given theirs back)
-    constexpr uint32_t TRIES = 300, PAUSE_MS = 100;
     for (uint32_t tries = 0;; tries++) {
         try {
             p.make_host();
             return;
         } catch (const std::bad_alloc& e) {
             what = e.what();
-            if (tries < TRIES) {
-                if (tries == 0) logf(Level::Warn, TARGET, "host pipeline: no memory for a make, tried again until there is");
-                Sleep(PAUSE_MS);
-                continue;
-            }
+            if (ask_again(tries, shaders_text(p.shaders))) continue;
         } catch (const std::exception& e) {
             what = e.what();
         } catch (...) {
@@ -178,6 +202,9 @@ void make_guarded(Pending& p) {
 
 // Pipelines queued and not made yet.
 std::atomic<uint64_t> WAITING{0};
+
+// The ordinary workers there are at most (worker_count).
+constexpr size_t MOST_WORKERS = 32;
 
 // The title's watchdog heartbeat (0: not known for this build).
 std::atomic<size_t> HEARTBEAT{0};
@@ -257,7 +284,6 @@ std::atomic<uint64_t> WORKER_NS[2]{};
 // The most pipelines waiting at once since the workers last ran out.
 std::atomic<uint64_t> PEAK{0};
 
-std::atomic<uint64_t> SKIPPED{0};
 // First asked for by a draw, and there already as loaded ahead (LIKELY).
 std::atomic<uint64_t> LIKELY_DRAWN{0};
 
@@ -490,8 +516,8 @@ Key state_print(const GraphicsState& s) {
     add(d.DepthEnable, d.DepthWriteMask, d.DepthFunc, d.StencilEnable, d.StencilReadMask, d.StencilWriteMask);
     for (const auto& face : {d.FrontFace, d.BackFace})
         add(face.StencilFailOp, face.StencilDepthFailOp, face.StencilPassOp, face.StencilFunc);
-    add(s.sample_mask, s.depth_bounds, s.strip_cut, s.topology, s.depth_format, s.depth_d16, s.samples.Count,
-        s.samples.Quality, s.targets.NumRenderTargets);
+    add(s.sample_mask, s.depth_bounds, s.strip_cut, s.topology, s.depth_format, s.samples.Count, s.samples.Quality,
+        s.targets.NumRenderTargets, s.offset_on_list);
     for (const auto format : s.targets.RTFormats) add(format);
     for (size_t i = 0; i < s.inputs.size(); i++) {
         const auto& e = s.inputs[i];
@@ -519,6 +545,15 @@ const KnownState* state_known(GraphicsState state) {
     fresh->state = std::move(state);
     fresh->text = fresh->state.describe();
     fresh->targets = fresh->state.target_set();
+    static const bool on_list = vicious_gpu_host_depth_offset_on_list() != 0;
+    if (on_list && !fresh->state.depth_bounds) {
+        GraphicsState shared = fresh->state;
+        if (const auto own = take_offset(shared.rasterizer, shared.depth_format)) {
+            shared.offset_on_list = true;
+            fresh->shared = state_known(std::move(shared));
+            fresh->offset = *own;
+        }
+    }
     std::lock_guard g(lock);
     return known.try_emplace(print, std::move(fresh)).first->second.get();
 }
@@ -744,6 +779,59 @@ void make_here(Pending& p) {
 // `urgent`: it was handed to the urgent threads (first.cpp), and is waited for, never made here.
 constexpr seconds HERE_AS_WELL{45};
 
+// The ordinary workers run below the title's threads, on a hybrid host on its slow cores. The one that makes what a
+// draw waits for is lifted to the title's rank and to all processors until it has made it.
+struct Maker {
+    std::mutex lock;
+    HANDLE thread = nullptr;
+    bool lifted = false;
+};
+std::array<Maker, MOST_WORKERS> MAKERS;
+
+std::optional<size_t> slow_cores();
+
+void lift(const Pending& p) {
+    const uint32_t n = p.worker.load(RELAXED);
+    if (n == 0) return;
+    Maker& maker = MAKERS[n - 1];
+    std::lock_guard g(maker.lock);
+    // (Looked at again: it may have made it meanwhile.)
+    if (maker.lifted || !maker.thread || p.worker.load(RELAXED) != n) return;
+    maker.lifted = true;
+    SetThreadPriority(maker.thread, THREAD_PRIORITY_NORMAL);
+    DWORD_PTR all = 0, system = 0;
+    if (slow_cores() && GetProcessAffinityMask(GetCurrentProcess(), &all, &system) != 0)
+        SetThreadAffinityMask(maker.thread, all);
+    static std::atomic<uint64_t> lifts{0};
+    const uint64_t so_far = lifts.fetch_add(1, RELAXED) + 1;
+    if (std::has_single_bit(so_far))
+        logf(Level::Info, TARGET, "pipeline: a draw waits for one a worker makes, the worker is lifted so_far={}", so_far);
+}
+
+// Worker `worker` has made `p`: back to its own rank and processors.
+void made_by(size_t worker, Pending& p) {
+    Maker& maker = MAKERS[worker];
+    std::lock_guard g(maker.lock);
+    p.worker.store(0, RELAXED);
+    if (!maker.lifted) return;
+    maker.lifted = false;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    if (const auto slow = slow_cores(); slow && BULK_WARM_OVER.load(RELAXED))
+        SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR(*slow));
+}
+
+// The memory a pipeline's making can want for: free of the PC's, free to be
+// asked for, and the card's in use of its budget, in MB.
+std::string memory_now() {
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof(m);
+    core::memory_status(&m);
+    vicious_gpu_figures f{};
+    const bool card = vicious_gpu_cardmem_figures(&f) != 0;
+    return std::format("ram_free_mb={} commit_free_mb={} card_mb={} card_budget_mb={}", m.ullAvailPhys >> 20,
+                       m.ullAvailPageFile >> 20, card ? f.used >> 20 : 0, card ? f.budget >> 20 : 0);
+}
+
 void wait_for(const std::shared_ptr<Pending>& p, uint64_t frame, bool urgent) {
     VICIOUS_GPU_ZONE("pipeline: wait until made");
     feeder();
@@ -768,9 +856,11 @@ void wait_for(const std::shared_ptr<Pending>& p, uint64_t frame, bool urgent) {
     } else {
         const mirror::StallNote noted(mirror::Doing::PipelineWait, frame);
         std::unique_lock held(DONE_LOCK);
-        auto said = seconds(60);
+        // (said at 5, 10, 20, 40 s and so on)
+        auto said = seconds(5);
         bool tried = false;
         while (!p->made.get()) {
+            lift(*p);
             DONE.wait_for(held, seconds(1));
             // The thread that has it is stuck or gone: made here as well, and
             // the first one made stands.
@@ -785,8 +875,8 @@ void wait_for(const std::shared_ptr<Pending>& p, uint64_t frame, bool urgent) {
             }
             if (Clock::now() - started >= said) {
                 said *= 2;
-                logf(Level::Warn, TARGET, "pipeline: a draw or dispatch is still waiting for it s={} being_made={} shaders={}",
-                     uint64_t(duration_cast<seconds>(Clock::now() - started).count()), make_waiting(),
+                logf(Level::Warn, TARGET, "pipeline: a draw or dispatch is still waiting for it s={} key={} being_made={} {} shaders={}",
+                     uint64_t(duration_cast<seconds>(Clock::now() - started).count()), p->key(), make_waiting(), memory_now(),
                      shaders_text(p->shaders));
             }
         }
@@ -884,6 +974,8 @@ struct ReadBack {
     std::vector<std::pair<const char*, std::string>> shaders;
     const KnownState* graphics = nullptr;
     std::string key;
+    // The title's own key where `key` is of a pipeline several of its own share (KnownState::shared).
+    std::string own;
 };
 
 // A pipeline's programs as DrawnPrograms compares them. A program has one
@@ -920,6 +1012,13 @@ std::vector<ReadBack> read_back(const std::vector<std::span<const uint8_t>>& rec
                 ReadBack& r = out[i];
                 r.graphics = listed->graphics();
                 r.key = listed->key(r.graphics);
+                if (const KnownState* shared = r.graphics ? r.graphics->shared : nullptr) {
+                    // (one that a draw asked for in an earlier run is so whichever of its twins it was)
+                    std::string key = listed->key(shared);
+                    if (keep_on_list(r.key)) keep_too(key);
+                    r.graphics = shared;
+                    r.own = std::exchange(r.key, std::move(key));
+                }
                 r.shaders = std::move(listed->shaders);
             }
         }
@@ -928,7 +1027,7 @@ std::vector<ReadBack> read_back(const std::vector<std::span<const uint8_t>>& rec
     if (LOAD_DRAWN.load(RELAXED) || PREPARE_ONLY.load(RELAXED)) {
         // The states ask the device which formats it takes: made here, not on a helper.
         resource::host_device();
-        const size_t wanted = std::min<size_t>(std::thread::hardware_concurrency(), records.size() / SHARE + 1);
+        const size_t wanted = std::min<size_t>(core::processors(), records.size() / SHARE + 1);
         try {
             while (helpers.size() + 1 < wanted) helpers.emplace_back(work);
         } catch (const std::system_error&) {
@@ -939,6 +1038,37 @@ std::vector<ReadBack> read_back(const std::vector<std::span<const uint8_t>>& rec
     work();
     for (auto& h : helpers) h.join();
     return out;
+}
+
+// Loads eight of the listed graphics pipelines, spread over the list, with
+// their blobs, one after another, and asks whether the driver's own cache
+// still has them (cache_gone). The first load of the process brings the
+// driver's compiler in and does not count. Where most have no blob yet nothing
+// is said: they are made anyway.
+bool cache_tried(const std::vector<std::shared_ptr<Pending>>& listed) {
+    constexpr size_t WANTED = 8, PLACES = 64, STEP = 29, MISSES = 4;
+    std::vector<uint64_t> us;
+    bool first = true;
+    size_t misses = 0;
+    for (size_t i = 0; i < PLACES && us.size() < WANTED && misses < MISSES && listed.size() >= PLACES; i++) {
+        const Pending& p = *listed[(listed.size() - 1) * (i * STEP % PLACES) / (PLACES - 1)];
+        if (p.computes()) continue;
+        blobs_take_parts();
+        const auto made = HostPipeline::make(p.shaders, p.state(), p.base != nullptr);
+        const BlobParts parts = blobs_take_parts();
+        const std::string_view found = parts.found;
+        if (found != "blob" && found != "refused") {
+            misses += 1;
+        } else if (!std::exchange(first, false)) {
+            us.push_back(found == "blob" ? parts.load_us : parts.compile_us);
+        }
+    }
+    if (us.size() < WANTED) return false;
+    std::ranges::sort(us);
+    if (!cache_gone(us[WANTED / 2])) return false;
+    std::printf("Prepare: note: The graphics driver's shader cache was emptied: shaders rebuilt once, this takes a while\n");
+    std::fflush(stdout);
+    return true;
 }
 
 // Hands every listed pipeline to the workers; how many were listed.
@@ -953,10 +1083,12 @@ std::vector<ReadBack> read_back(const std::vector<std::span<const uint8_t>>& rec
 // creations do.
 //
 // In a long Prepare (big_first_now) they are gathered and handed over in
-// big_first's order.
+// big_first's order. In any other they are gathered too, for the try of the
+// driver's cache (cache_tried).
 size_t queue_listed() {
     const auto began = Clock::now();
-    const bool ordered = big_first_now();
+    const bool tried = PREPARE_ONLY.load(RELAXED) && !big_first_now();
+    const bool ordered = big_first_now() || tried;
     std::vector<std::shared_ptr<Pending>> gathered;
     // Those left on disk, for the likeliest of them (likely_hand): whether
     // each is a variant is its `base`.
@@ -979,7 +1111,7 @@ size_t queue_listed() {
     });
     std::unordered_set<std::string_view> target_sets;
     for (const auto& r : read) {
-        if (r.graphics && with_variant.contains(r.key)) target_sets.insert(r.graphics->targets);
+        if (r.graphics && (with_variant.contains(r.key) || with_variant.contains(r.own))) target_sets.insert(r.graphics->targets);
     }
     // Each stored container's shared shader, looked up (and hashed whole) once.
     std::unordered_map<std::string_view, ShaderRef> known;
@@ -989,6 +1121,9 @@ size_t queue_listed() {
     std::vector<Key> keys;
     keys.reserve(read.size());
     std::vector<std::string> others;
+    // The shared pipelines met, and how many of the title's more came to one of them.
+    std::unordered_set<std::string> shared;
+    uint64_t twins = 0;
     for (ReadBack& r : read) {
         if (r.key.empty()) {
             unreadable += 1;
@@ -1008,10 +1143,14 @@ size_t queue_listed() {
         }
         if (!all) {
             without_shader += 1;
-            others.push_back(std::move(r.key));
+            others.push_back(std::move(r.own.empty() ? r.key : r.own));
             continue;
         }
-        if (const auto key = key_bytes(r.key)) keys.push_back(*key);
+        if (const auto key = key_bytes(r.own.empty() ? r.key : r.own)) keys.push_back(*key);
+        if (!r.own.empty() && !shared.insert(r.key).second) {
+            twins += 1;
+            continue;
+        }
         const bool variant = r.graphics && target_sets.contains(r.graphics->targets);
         auto p = make_shared_pending(Pending::create(std::move(shaders), r.graphics, std::move(r.key)));
         if (likely && !p->computes() && keep_on_list(p->key())) drawn.add(programs_of(*p));
@@ -1037,10 +1176,14 @@ size_t queue_listed() {
     created_known(std::move(keys), others, list.whole, containers, std::move(with_variant));
     logf(Level::Info, TARGET,
          "pipelines: those of the title's creations in earlier runs are queued listed={} queued={} quad_mask_variants={} "
-         "their_target_sets={} without_a_stored_shader={} unreadable={} left_on_disk={} ms={}",
-         read.size() - unreadable, queued, variants, target_sets.size(), without_shader, unreadable, on_disk,
+         "their_target_sets={} without_a_stored_shader={} unreadable={} left_on_disk={} shared_with_another={} ms={}",
+         read.size() - unreadable, queued, variants, target_sets.size(), without_shader, unreadable, on_disk, twins,
          ms_of(Clock::now() - began));
-    if (ordered) queue_big_first(gathered);
+    if (tried && !cache_tried(gathered)) {
+        for (const auto& p : gathered) queue(p);
+    } else if (ordered) {
+        queue_big_first(gathered);
+    }
     if (likely) {
         std::array<std::vector<std::shared_ptr<Pending>>, DrawnPrograms::RANKS> ranks;
         for (auto& p : left) {
@@ -1120,7 +1263,7 @@ void start(const std::shared_ptr<Pending>& p, uint8_t priority) {
     // to release the pipeline it is making (Pending::make_host).
     if (priority != REQUESTED && p->queue_state.load(RELAXED) >= priority) return;
     if (!workers()) {
-        if (p->queue_state.exchange(MAKING, RELAXED) == NOT_QUEUED) p->make_host();
+        if (p->queue_state.exchange(MAKING, RELAXED) == NOT_QUEUED) make_guarded(*p);
         return;
     }
     std::lock_guard g(QUEUE_LOCK);
@@ -1467,15 +1610,19 @@ std::shared_ptr<Pending> next(size_t worker, bool& likely) {
     std::unique_lock g(QUEUE_LOCK);
     likely = false;
     auto& out_of_work = OUT_OF_WORK[worker % OUT_OF_WORK.size()];
+    const auto taken = [&](std::shared_ptr<Pending> p) {
+        p->worker.store(uint32_t(worker + 1), RELAXED);
+        return p;
+    };
     for (;;) {
         const bool ending = ENDING.load(RELAXED);
         if (auto p = ending ? nullptr : take_next(worker)) {
             out_of_work.reset();
-            return p;
+            return taken(std::move(p));
         }
         if (auto p = ending ? nullptr : take_likely()) {
             likely = true;
-            return p;
+            return taken(std::move(p));
         }
         if (!out_of_work) out_of_work = Clock::now();
         AVAILABLE.wait(g);
@@ -1516,7 +1663,7 @@ uint64_t ram_total() {
     static const uint64_t total = [] {
         MEMORYSTATUSEX m{};
         m.dwLength = sizeof(m);
-        return GlobalMemoryStatusEx(&m) ? uint64_t(m.ullTotalPhys) : 0;
+        return core::memory_status(&m) ? uint64_t(m.ullTotalPhys) : 0;
     }();
     return total;
 }
@@ -1543,7 +1690,7 @@ struct MemoryFree {
 std::optional<MemoryFree> memory_free() {
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof(m);
-    if (!GlobalMemoryStatusEx(&m)) return std::nullopt;
+    if (!core::memory_status(&m)) return std::nullopt;
     return MemoryFree{uint64_t(m.ullAvailPageFile), uint64_t(m.ullAvailPhys)};
 }
 
@@ -1659,7 +1806,7 @@ size_t worker_count() {
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
     const size_t logical = info.dwNumberOfProcessors == 0 ? 4 : size_t(info.dwNumberOfProcessors);
-    size_t workers_n = std::clamp<size_t>(logical, 2, 32);
+    size_t workers_n = std::clamp<size_t>(logical, 2, MOST_WORKERS);
     // (AMD's compiler takes far more memory a compile, and faults under many at once: 8 there)
     if (vicious_translator_host_vendor() == 0x1002) workers_n = std::min<size_t>(workers_n, 8);
     logf(Level::Info, TARGET, "host pipeline workers: started workers={} prepare={}", workers_n, prepare_only());
@@ -1686,6 +1833,11 @@ bool workers() {
                     // Below the title's own threads (loading, recording).
                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                     full_speed_thread();
+                    {
+                        std::lock_guard g(MAKERS[i].lock);
+                        DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &MAKERS[i].thread,
+                                        THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE, 0);
+                    }
                     bulk_thread("pipeline makers");
                     for (;;) {
                         const auto asked = Clock::now();
@@ -1696,11 +1848,13 @@ bool workers() {
                         bulk_thread("pipeline makers");
                         if (likely) {
                             load_likely(*p);
+                            made_by(i, *p);
                             continue;
                         }
                         const auto began = Clock::now();
                         BUSY.fetch_add(1, RELAXED);
                         make_guarded(*p);
+                        made_by(i, *p);
                         const auto took = Clock::now() - began;
                         BUSY.fetch_sub(1, RELAXED);
                         WORKER_NS[0].fetch_add(ns_of(began - asked), RELAXED);
@@ -1822,6 +1976,25 @@ void make_end(uint32_t most_ms) {
              std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count());
 }
 
+namespace {
+
+// (Horn blown by who lit fire: finish skin in hand, take no new one, hang what is done, go. No song after.)
+[[noreturn]] void end_asked(uint64_t made) {
+    constexpr uint32_t MOST_MS = 3'000;
+    constexpr UINT ENDED = 12;
+    logf(Level::Info, TARGET, "prepare: asked to end; {} pipelines are gone through, {} still waited", made,
+         WAITING.load(RELAXED));
+    make_end(MOST_MS);
+    slow_save();
+    core::log_flush();
+    blobs_end();
+    core::log_flush();
+    TerminateProcess(GetCurrentProcess(), ENDED);
+    for (;;) Sleep(INFINITE);
+}
+
+}  // namespace
+
 void make_caught(Pending& p) { make_guarded(p); }
 
 void make_finished() { finished(); }
@@ -1873,10 +2046,14 @@ Prepared make_prepare(const std::function<void(uint64_t, uint64_t)>& progress) {
     constexpr uint32_t LOOK_MS = 250, STILL_LOOKS = 5 * 60 * 1000 / LOOK_MS;
     uint32_t still = 0;
     uint64_t finished_then = from;
+    // (Horn hangs here, own number on it.)
+    const HANDLE horn =
+        CreateEventW(nullptr, TRUE, FALSE, (L"Local\\vicious-loading-end-" + std::to_wstring(GetCurrentProcessId())).c_str());
     for (;;) {
         const uint64_t waiting = WAITING.load(RELAXED);
         const uint64_t finished_n = FINISHED.load(RELAXED);
         const uint64_t made = finished_n > from ? finished_n - from : 0;
+        if (horn && WaitForSingleObject(horn, 0) == WAIT_OBJECT_0) end_asked(made);
         if (shown != std::pair<uint64_t, uint64_t>{made, waiting}) {
             shown = std::pair<uint64_t, uint64_t>{made, waiting};
             progress(made, made + waiting);
@@ -1913,11 +2090,16 @@ Prepared make_prepare(const std::function<void(uint64_t, uint64_t)>& progress) {
                  std::chrono::duration<double>(Clock::now() - began).count(), first_ms, together_ms);
             slow_save();
             index_write();
-            sweep_end(sweep);
+            // (Gave up on some: hunt is not over. No "all done" mark on wall, nothing thrown out.)
+            if (waiting == 0) {
+                sweep_end(sweep);
+                blobs_doubt_over();
+            }
+            if (horn) CloseHandle(horn);
             return {listed_n, made, NOT_MADE.load(RELAXED) - not_made_from + (waiting == 0 ? 0 : waiting),
                     NO_VARIANT.load(RELAXED) - no_variant_from};
         }
-        Sleep(LOOK_MS);
+        if (!horn || WaitForSingleObject(horn, LOOK_MS) == WAIT_FAILED) Sleep(LOOK_MS);
     }
 }
 
@@ -1980,6 +2162,11 @@ const std::unordered_set<std::string>& keep_listed() {
     return listed;
 }
 
+// Keys of pipelines that stand for ones on the list (offset_apart).
+std::mutex KEEP_TOO_LOCK;
+std::unordered_set<std::string> KEEP_TOO;
+std::atomic<uint64_t> KEEP_TOO_N{0};
+
 // Keys first asked for by draws in this run that the list lacks.
 std::mutex KEEP_NEW_LOCK;
 std::vector<std::string> KEEP_NEW;
@@ -1994,7 +2181,17 @@ std::atomic<uint64_t> KEEP_KEPT_BYTES{0};
 
 }  // namespace
 
-bool keep_on_list(const std::string& key) { return keep_listed().contains(key); }
+bool keep_on_list(const std::string& key) {
+    if (keep_listed().contains(key)) return true;
+    if (KEEP_TOO_N.load(RELAXED) == 0) return false;
+    std::lock_guard g(KEEP_TOO_LOCK);
+    return KEEP_TOO.contains(key);
+}
+
+void keep_too(const std::string& key) {
+    std::lock_guard g(KEEP_TOO_LOCK);
+    if (KEEP_TOO.insert(key).second) KEEP_TOO_N.fetch_add(1, RELAXED);
+}
 
 size_t keep_drawn_listed() { return keep_listed().size(); }
 
@@ -2063,6 +2260,9 @@ void keep_say(std::string_view at) {
     logf(Level::Info, KEEP_TARGET,
          "drawn pipelines: at={} listed_from_earlier_runs={} new_drawn_this_run={} kept_before_a_draw={} kept_blob_mb={:.1f}",
          debug_str(at), keep_listed().size(), fresh, KEEP_KEPT.load(RELAXED), double(KEEP_KEPT_BYTES.load(RELAXED)) / 1e6);
+    if (const uint64_t n = FIRST_USES.load(RELAXED); n != 0)
+        logf(Level::Info, TARGET, "pipelines: first uses on a list of their own at={}: {} in {:.1f} ms, the longest {:.1f} ms",
+             debug_str(at), n, double(FIRST_USE_US.load(RELAXED)) / 1000, double(FIRST_USE_LONGEST_US.load(RELAXED)) / 1000);
 }
 
 // ---- bulk: the layer's bulk workers kept off a hybrid host's fast cores ----

@@ -138,7 +138,13 @@ bool hands_slot(uint64_t hash) {
            hash == 0x47608b6c13152cd1 ||  // CS_GenerateShadowMasksCheckerboard_SampleHairScreenSpace
            hash == 0xeb9a057a81d18c42 ||  // CS_TraceShadowRays_ScreenSpaceOnlyFullRes
            hash == 0xe6ac855a4cddb16d ||  // CS_TraceShadowRays_ScreenSpaceOnlyCheckerboard
-           hash == 0x5cf00dc39042edaf;    // CS_GenerateShadowMasks_Checkerboard_NoHair
+           hash == 0x5cf00dc39042edaf ||  // CS_GenerateShadowMasks_Checkerboard_NoHair
+           // Torch hunters pass same stone at end of hunt. Nobody waited: square holes in shadow of man by torch.
+           hash == 0x0e64f14fae060d04 ||  // CS_TraceShadowRays_Quarter
+           hash == 0x96ccb14ef981fd85 ||  // CS_TraceShadowRays_Eighth
+           hash == 0x002e93a6cc2aa355 ||  // CS_TraceShadowRays_Half
+           hash == 0x07c93bfb77fecebb ||  // CS_TraceShadowRays_Full
+           hash == 0xdbdbf36298727135;    // CS_TraceShadowRays_FullAdaptive
 }
 
 // The first read of group memory behind a branch in which some lanes wrote it, in
@@ -170,7 +176,9 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
         if (!mesh_quad) cross_lane(quad);
         if (!has_addr) throw Refused{"a swizzle source"};
         V xv = vgprs(inst, f.addr, 1)[0];
-        if (g && rules.swizzle_exec) {
+        // A source lane outside EXEC gives 0, not what its register holds. (A pixel program's
+        // swizzles read the quad with its helper lanes in EXEC.)
+        if (g && !s.pixel) {
             const V z = s.m.i32(0);
             xv = s.m.select(c, *g, xv, z);
         }
@@ -635,7 +643,7 @@ void Lower::inst(size_t b, size_t i) {
     bool lds_barrier = split_lds && form == VICIOUS_GFX10_F_DS &&
                        !(ir::starts(name, "ds_swizzle") || ir::has(name, "permute")) && (!lds_meet || lds_meet->first[b]);
     if (lds_barrier) {
-        const bool l = lds_left.reads.contains({b, i});
+        const bool l = lds_left.sites.contains({b, i});
         lds_counts[l] += 1;
         lds_barrier = !l;
     } else if (in_step.reads.contains({b, i})) {
@@ -701,7 +709,7 @@ void Lower::inst(size_t b, size_t i) {
             case VICIOUS_GFX10_F_SOPP:
                 if (name == "s_barrier" && no_barrier.contains(b)) break;
                 if (name == "s_barrier") {
-                    const uint32_t mode = writes_uavs ? (1 | 2 | 8) : (1 | 8);
+                    const uint32_t mode = orders_views({b, i}) ? ALL_MEETING_MODE : MEETING_MODE;
                     meets.push_back(b);
                     const V mv = s.m.i32(mode);
                     const Ty void_ = s.t.void_;

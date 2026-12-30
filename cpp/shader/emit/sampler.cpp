@@ -1,5 +1,7 @@
 #include "shader/emit/sampler.h"
 
+#include <algorithm>
+
 namespace vicious::shader::emit {
 
 StaticSampler StaticSampler::from_words(std::array<uint32_t, 4> w) {
@@ -20,11 +22,9 @@ StaticSampler StaticSampler::from_words(std::array<uint32_t, 4> w) {
     else
         s.filter = (min & 1) << 4 | (mag & 1) << 2 | uint32_t(mip == 2) | reduction << 7;
     auto lod = [](uint32_t v) { return float(v) / 256.0f; };
-    // (without a mip filter the base level is sampled)
-    if (mip != 0) {
-        s.min_lod = lod(bits(w[1], 0, 12));
-        s.max_lod = lod(bits(w[1], 12, 12));
-    }
+    // (without a mip filter the lowest level allowed is sampled)
+    s.min_lod = lod(bits(w[1], 0, 12));
+    s.max_lod = mip == 0 ? s.min_lod : std::max(s.min_lod, lod(bits(w[1], 12, 12)));
     for (uint32_t k = 0; k < 3; ++k) s.address[k] = ADDRESS[bits(w[0], 3 * k, 3)];
     s.mip_lod_bias = float(int32_t(bits(w[2], 0, 14) << 18) >> 18) / 256.0f;
     const uint32_t aniso = bits(w[0], 9, 3);

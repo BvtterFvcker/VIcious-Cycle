@@ -2,7 +2,8 @@
 // allocation's rewrite, the rewrite of wave64 programs into two console lanes per host
 // lane, and the routing of compact color exports and the 16-bit typed loads.
 //
-//   test_translator halves | sample | exact | kinds | dof | tiles | twins | waits | exports | reads | forms | hoist | steps | every
+//   test_translator halves | sample | exact | kinds | dof | tiles | twins | waits | exports | reads | forms | hoist | steps | lowers |
+//                   outputs | guards | logic | every
 //   test_translator record <created-shaders.bin> <record>
 //   test_translator write <created-shaders.bin> <record>
 //
@@ -11,7 +12,7 @@
 // its DXIL's FNV-1a against the recorded one (a record
 // line "C <n> <container> <passes> <translation>"); exits 77 without them.
 // `write`: that record made from the translator as it is (cache\tests\shader\record.txt).
-//   test_translator whole <created-shaders.bin> <record> <nvidia|amd|amd32>
+//   test_translator whole <created-shaders.bin> <record> <nvidia|amd|amd32|amd-older>
 // `whole`: a record of everything the game takes from each translation (the
 // DXIL, what the host binds for it, its rules' digest) as that card has it,
 // to hold two translators against each other.
@@ -22,6 +23,10 @@
 //   test_translator census <created-shaders.bin> <folder>
 // `census`: every container translated as the game does it, with the form each
 // took, what is refused, and what the lowering does not carry over exactly.
+//   test_translator factors <created-shaders.bin> <shaders/replace>
+// `factors`: the hand-written programs whose text may lack a doubling, a
+// times four or a halving of the console code, with the places to read.
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -34,6 +39,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <algorithm>
 #include <map>
 #include <set>
@@ -41,12 +47,14 @@
 #include <sstream>
 #include <thread>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
 #include <windows.h>
 #include <dbghelp.h>
 
+#include "bridge/translator.h"
 #include "shader/dxbc/dxbc.h"
 #include "shader/emit/by_hash.h"
 #include "shader/emit/emit.h"
@@ -60,9 +68,9 @@
 #include "shader/gfx10/isa.h"
 #include "shader/ir/ir.h"
 #include "shader/native/native.h"
+#include "shader/replace/replace.h"
 #include "shader/twin/bases.h"
 #include "shader/twin/twin.h"
-#include "shader/translator.h"
 
 namespace {
 
@@ -426,7 +434,7 @@ std::string key_of(const uint8_t* c, size_t len) {
 // Writes the record of the translator as it is: one line per container,
 // "C <n> <container> - <translation>", the translation being the DXIL's
 // FNV-1a, a refusal's text hash, "panic" or "refused".
-int write_record(const char* shaders, const char* out_path) {
+int write_record(const char* shaders, const char* out_path, size_t every) {
     game_settings();
     const auto bytes = read_bytes(shaders);
     if (!bytes) {
@@ -436,17 +444,19 @@ int write_record(const char* shaders, const char* out_path) {
     const auto all = containers(*bytes);
     std::vector<std::string> lines(all.size());
     over_all(*bytes, all, [&](size_t n, const uint8_t* c, size_t len) {
+        if (n % every != 0) return;
         Outcome o = outcome(c, len);
         const std::string value = o.ok ? o.ours : o.panicked ? "panic" : o.error_hash.empty() ? "refused" : o.error_hash;
         lines[n] = "C " + std::to_string(n) + " " + key_of(c, len) + " - " + value;
     });
     std::ofstream out(out_path, std::ios::binary);
-    for (const std::string& l : lines) out << l << '\n';
+    for (const std::string& l : lines)
+        if (!l.empty()) out << l << '\n';
     if (!out) {
         std::fprintf(stderr, "write: %s not written\n", out_path);
         return 1;
     }
-    std::printf("write: %zu containers recorded in %s\n", all.size(), out_path);
+    std::printf("write: %zu containers recorded in %s\n", (all.size() + every - 1) / every, out_path);
     return 0;
 }
 
@@ -483,6 +493,8 @@ uint64_t whole_of(const sh::emit::HostShader& h) {
     for (const auto& [slot, entry] : h.slot_views) put(slot), put(entry);
     count(h.table_cbvs.size());
     for (const auto& c : h.table_cbvs) std::apply([&](const auto&... v) { (put(v), ...); }, c);
+    count(h.table_srvs.size());
+    for (const auto& c : h.table_srvs) std::apply([&](const auto&... v) { (put(v), ...); }, c);
     return fnv(all.data(), all.size());
 }
 
@@ -492,7 +504,10 @@ int whole(const char* shaders, const char* out_path, std::string_view card) {
     sh::emit::sites::counting = false;
     const bool amd = card.starts_with("amd");
     sh::emit::set_host_vendor(amd ? 0x1002 : 0x10DE);
-    sh::emit::set_host_max_wave(card == "amd" ? 64 : 32);
+    // (amd-older: an RX 6800)
+    sh::emit::set_host_card(card == "amd-older" ? 0x73BF : 0);
+    sh::emit::set_host_min_wave(32);
+    sh::emit::set_host_max_wave(card == "amd" || card == "amd-older" ? 64 : 32);
     sh::emit::set_host_halves(true);
     const auto bytes = read_bytes(shaders);
     if (!bytes) {
@@ -1006,7 +1021,97 @@ void waits() {
     CHECK(fenced(join({add, add, r})) == Names{R}, "a read behind adds");
     CHECK(fenced(join({add, most})) == Names{"ds_max_u32"}, "two kinds of atomics do not");
     CHECK(fenced(join({w, barrier, r})).empty(), "none behind the program's own barrier");
+    // One constant of four equal bytes written again and again: v2 = 0, v2 = 1, v4 = v2 = 0.
+    const std::vector<uint32_t> zero = {tw::vop1("v_mov_b32", 2, 128)}, one = {tw::vop1("v_mov_b32", 2, tw::ONE)};
+    const auto clear = two(ds("ds_write_b32", 1, 2, 0)), clear3 = two(ds("ds_write_b32", 3, 2, 0));
+    CHECK(fenced(join({zero, clear, clear3, clear})).empty(), "clears change places freely");
+    CHECK(fenced(join({one, clear, clear3})) == Names{W}, "a value of unequal bytes does not");
+    CHECK(fenced(join({zero, clear, r, clear3})) == Names({R, W}), "a read between clears");
+    CHECK(fenced(join({zero, clear, w})) == Names{W}, "another value behind a clear");
+    CHECK(fenced(join({part, zero, clear, clear3})).empty(), "a clear by some lanes");
+    CHECK(fenced(join({part, zero, {tw::sop1("s_mov_b64", tw::EXEC, 0)}, clear, clear3})) == Names{W},
+          "a value some of the writing lanes never got");
+
+    // The same for a console wave in two host waves (lds_left_out), whose waits stand before each
+    // access unless it is left out: the places left.
+    const auto waited = [&](std::vector<uint32_t> words) {
+        words.insert(words.begin(), head.begin(), head.begin() + 2);
+        words.push_back(tw::S_ENDPGM);
+        std::vector<uint8_t> code;
+        for (const uint32_t x : words)
+            for (int b = 0; b < 4; ++b) code.push_back(uint8_t(x >> (8 * b)));
+        std::vector<std::string> before;
+        try {
+            sh::ir::Program p;
+            sh::ir::Error error;
+            CHECK(sh::ir::build(code.data(), code.size(), true, 4, p, error), "the halves' program builds");
+            const auto st = sh::emit::front::structure(p);
+            const auto all = sh::emit::all_lane_blocks(st);
+            CHECK(all.has_value(), "its blocks are told apart");
+            if (!all) return before;
+            const auto left = sh::emit::lds_left_out(p, st, *all, nullptr);
+            for (size_t b = 0; b < p.blocks.size(); ++b)
+                for (size_t i = 0; i < p.blocks[b].insts.size(); ++i) {
+                    const auto use = sh::emit::lds_use(p.blocks[b].insts[i]);
+                    if ((use == sh::emit::LdsUse::Read || use == sh::emit::LdsUse::Write) && !left.sites.contains({b, i}))
+                        before.push_back(std::string(p.blocks[b].insts[i].name));
+                }
+        } catch (const sh::ir::Error& e) {
+            CHECK(false, "the halves' program: %.*s", int(e.text.size()), e.text.data());
+        }
+        return before;
+    };
+    CHECK(waited(join({w})).empty(), "nothing to wait for at the start");
+    CHECK(waited(join({w, r, r})) == Names{R}, "one wait serves both reads");
+    CHECK(waited(join({r, w})) == Names{W}, "the halves: a write behind a read");
+    CHECK(waited(join({w, w})) == Names{W}, "the halves: two writes");
+    CHECK(waited(join({w, barrier, w})).empty(), "the halves: the program's own barrier");
+    CHECK(waited(join({zero, clear, clear3, clear, r})) == Names{R}, "the halves: clears");
+    CHECK(waited(join({add, add, most})) == Names{"ds_max_u32"}, "the halves: two kinds of atomics");
     CHECK(fenced(join({w, r, w, r})) == Names({R, W, R}), "each turn from one to the other");
+
+    // A group that signs off from a count the groups share (sign_off_waits): how many atomics wait,
+    // and how many blocks at their end. Buffers are told apart by the scalar register they lie in.
+    const auto signed_off = [&](std::vector<uint32_t> words) {
+        words.insert(words.begin(), head.begin(), head.begin() + 2);
+        words.push_back(tw::S_ENDPGM);
+        std::vector<uint8_t> code;
+        for (const uint32_t x : words)
+            for (int b = 0; b < 4; ++b) code.push_back(uint8_t(x >> (8 * b)));
+        std::pair<size_t, size_t> n{99, 99};
+        try {
+            sh::ir::Program p;
+            sh::ir::Error error;
+            CHECK(sh::ir::build(code.data(), code.size(), true, 4, p, error), "the sign-off's program builds");
+            const auto st = sh::emit::front::structure(p);
+            const auto all = sh::emit::all_lane_blocks(st);
+            CHECK(all.has_value(), "its blocks are told apart");
+            if (!all) return n;
+            static const std::array<char, 256> views{};
+            const auto w = sh::emit::sign_off_waits(p, *all, [&](std::pair<size_t, size_t> at) -> const void* {
+                return &views[p.blocks[at.first].insts[at.second].fields.rsrc.a];
+            });
+            n = {w.reads.size(), size_t(std::count(w.exit.begin(), w.exit.end(), true))};
+        } catch (const sh::ir::Error& e) {
+            CHECK(false, "the sign-off's program: %.*s", int(e.text.size()), e.text.data());
+        }
+        return n;
+    };
+    // buffer_atomic_add v<data>, s[4 * buffer ..], what it was given back with glc
+    const auto count = [](uint32_t buffer, bool glc, uint32_t data = 2) {
+        return std::vector<uint32_t>{0x38u << 26 | tw::op(Encoding::Mubuf, "buffer_atomic_add") << 18 | uint32_t(glc) << 14,
+                                     tw::ZERO << 24 | buffer << 16 | data << 8};
+    };
+    const std::vector<uint32_t> skip = {sopp("s_cbranch_execz", 4)};
+    const auto tell = two(ds("ds_write_b32", 1, 2, 0)), tell3 = two(ds("ds_write_b32", 1, 3, 0));
+    CHECK(signed_off(join({count(1, false), part, skip, count(1, true), tell})) == N(0, 1), "one lane signs its group off");
+    CHECK(signed_off(join({count(1, false), count(1, true), tell})) == N(1, 0), "every lane does");
+    CHECK(signed_off(join({count(1, false), count(1, true), count(1, true, 3), tell, tell3})) == N(1, 0),
+          "one wait for two in a row");
+    CHECK(signed_off(join({count(2, false), part, skip, count(1, true), tell})) == N(0, 0), "another buffer was written");
+    CHECK(signed_off(join({part, skip, count(1, true), tell})) == N(0, 0), "nothing was written");
+    CHECK(signed_off(join({count(1, false), part, {sopp("s_cbranch_execz", 2)}, count(1, true)})) == N(0, 0),
+          "the others are told nothing");
     // The write in a branch only some lanes take, the read behind it.
     CHECK(fenced(join({part, {sopp("s_cbranch_execz", 2)}, w, r})) == Names{R}, "a write some lanes make");
     // The read, then the write, in a loop: the write behind this round's read,
@@ -1121,16 +1226,33 @@ void exports() {
     // The decoration blur's two programs read with bounds.
     const std::vector<uint64_t> bounded = {0xfd67'a8f1'ed9d'bd52ull, 0x99c7'7b68'6a2d'332cull};
     CHECK(sh::emit::by_hash::bounded_scalar_reads_table() == bounded, "the two blur programs");
-    // The water resolve's two rewrites: the same program, each inside its
-    // code with room for its words (s_nop fills the rest).
+    // The water resolve's rewrites: the same program, each inside its code
+    // with room for its words (s_nop fills the rest).
     const auto& water = sh::emit::by_hash::water_resolve_table();
-    CHECK(water.size() == 2, "two water resolve rewrites");
+    CHECK(!water.empty(), "the water resolve's rewrites");
     for (const auto& c : water)
         CHECK(c.len == 78528 && c.fnv == 0x50dd'1599'dd20'8467ull && c.every_host && c.to > c.from &&
                   c.to <= c.len && c.words.size() * 4 <= c.to - c.from,
               "water resolve rewrite at %zx", size_t(c.from));
     // The tile classifier's room for 48 lights: its rules for the one program,
     // inside its code, each with room for its words; and the group memory.
+    // The lamp shadows' tiles: every program that reads or stores a word keeps the light above the
+    // kind, as the two that only store do; one left in the title's order draws dark boxes.
+    {
+        size_t reads = 0, stores = 0, turned = 0;
+        std::set<std::pair<size_t, uint64_t>> programs;
+        for (const auto& r : sh::emit::by_hash::atlas_layout_table()) {
+            CHECK(r.every_host && r.from < r.to && r.to <= r.len && r.words.size() * 4 <= r.to - r.from, "an atlas edit");
+            programs.emplace(r.len, r.fnv);
+            for (const uint32_t w : r.words) {
+                if ((w & 0xFE00'01FFu) == 0x2C00'0082u) ++reads;                                // v_lshrrev_b32 _, 2, _
+                if ((w & 0xFFFF'0000u) == 0xD76F'0000u) ++stores;                               // v_lshl_or_b32
+            }
+            if (r.words.size() == 2 && (r.words[0] & 0xFFFF'0000u) == 0xD76F'0000u)
+                turned += ((r.words[1] >> 9) & 0x1FFu) == 0x82u;                                // by 2, not 6
+        }
+        CHECK(programs.size() == 9 && reads == 35 && stores == 18 && turned == stores, "the lamp shadows' tiles");
+    }
     const auto& lights = sh::emit::by_hash::tile_lights_table();
     CHECK(lights.size() == 4, "four tile classifier rewrites");
     for (const auto& c : lights)
@@ -1139,7 +1261,7 @@ void exports() {
               "tile classifier rewrite at %zx", size_t(c.from));
     // The doubling's shift reads s96 in both lane coordinates.
     const std::vector<uint32_t> shifts = {0x3402'1660, 0x3400'1460};
-    CHECK(water.size() == 2 && water[1].words == shifts, "x and y");
+    CHECK(std::ranges::any_of(water, [&](const auto& c) { return c.from == 0x1d0 && c.words == shifts; }), "x and y");
     // The reflections' two spatial filters: ten rewrites each, none over
     // another, each with room for its words.
     for (const auto& [len, fnv] : {std::pair{size_t(5504), 0x5760'82ff'a6c8'171cull}, {size_t(14336), 0x0af3'8db4'05c5'9ec3ull}}) {
@@ -1202,8 +1324,10 @@ struct ModuleCheck {
     size_t block = 0;
 
     // Reads of one to four dwords at `at` past the base, a write after the
-    // read `store_after` (none when 0); `bias`: the view's place in its heap.
-    ModuleCheck(const std::vector<std::pair<int32_t, uint32_t>>& at, uint32_t scale, size_t store_after, uint32_t bias) {
+    // read `store_after` (none when 0; `group`: into group memory); `bias`:
+    // the view's place in its heap; `root`: through a table's root SRV, bounded by its view's word.
+    ModuleCheck(const std::vector<std::pair<int32_t, uint32_t>>& at, uint32_t scale, size_t store_after, uint32_t bias,
+                bool group, bool root = false) {
         const Ty i32 = m.int_(32), f32 = m.float_();
         const Ty handle = m.named_struct("dx.types.Handle", {m.ptr(m.int_(8))});
         const Ty ret = m.named_struct("dx.types.ResRet.f32", {f32, f32, f32, f32, i32});
@@ -1220,6 +1344,19 @@ struct ModuleCheck {
         base = m.call(block, id, {m.i32(93), m.i32(0)});
         const V scaled = scale == 1 ? base : m.bin(block, Bin::Mul, base, m.i32(scale));
         const V shift = m.call(block, id, {m.i32(93), m.i32(1)});
+        V view = m.undef(handle), last = m.i32(0x7fff'ffc0);
+        if (root) {
+            const Ty i8 = m.int_(8), i1 = m.int_(1);
+            const Ty bind = m.named_struct("dx.types.ResBind", {i32, i32, i32, i8});
+            const Ty props = m.named_struct("dx.types.ResourceProperties", {i32, i32});
+            const V make = fn("dx.op.createHandleFromBinding", Attr::ReadNone, handle, {i32, bind, i32, i1});
+            const V note = fn("dx.op.annotateHandle", Attr::ReadNone, handle, {i32, handle, props});
+            const V reg = m.i32(3);
+            const V where = m.aggregate(bind, std::vector<V>{reg, reg, m.i32(TABLE_CBV_SPACE), m.i8(0)});
+            view = m.call(block, make, {m.i32(217), where, reg, m.bool_(false)});
+            view = m.call(block, note, {m.i32(216), view, m.aggregate(props, std::vector<V>{m.i32(11), m.i32(0)})});
+            last = m.call(block, id, {m.i32(93), m.i32(2)});
+        }
         std::vector<V> reads;
         for (size_t k = 0; k < at.size(); ++k) {
             V sum = m.bin(block, Bin::Add, scaled, m.i32(uint32_t(at[k].first)));
@@ -1227,10 +1364,12 @@ struct ModuleCheck {
                 const V moved = m.bin(block, Bin::Add, sum, shift);
                 sum = m.select(block, m.cmp(block, pred::IULT, moved, shift), sum, moved);
             }
-            const V low = m.call(block, umin, {m.i32(40), sum, m.i32(0x7fff'ffc0)});
-            reads.push_back(m.call(block, load, {m.i32(139), m.undef(handle), low, m.undef(i32),
+            const V low = m.call(block, umin, {m.i32(40), sum, last});
+            reads.push_back(m.call(block, load, {m.i32(139), view, low, m.undef(i32),
                                                  m.i8(uint8_t((1u << at[k].second) - 1)), m.i32(4)}));
-            if (k + 1 == store_after) m.call(block, store, {m.i32(0xffff), m.f32(0)});
+            if (k + 1 != store_after) continue;
+            if (group) m.store(block, m.element(block, m.global("lds", m.array(4, i32), 3), m.i32(0)), m.i32(0));
+            else m.call(block, store, {m.i32(0xffff), m.f32(0)});
         }
         for (size_t k = 0; k < at.size(); ++k)
             for (uint32_t d = 0; d < at[k].second; ++d)
@@ -1241,7 +1380,12 @@ struct ModuleCheck {
     // What the block keeps with `id` as its base: a view of 1024 bytes whose
     // dwords are their own places, `bias` bytes into its heap. A read whose
     // later dwords pass 2^32 reads zero there.
-    std::map<uint32_t, uint64_t> run(uint32_t id, uint32_t bias) const {
+    // Through a root SRV the view has `bytes`, its buffer `behind` dwords more (the
+    // word `word_of` them): a read past those is kept under FAULT.
+    static constexpr uint32_t FAULT = 1000;
+    static uint32_t word_of(uint32_t bytes, uint32_t behind) { return bytes - (bytes ? 3 - behind : 0); }
+    std::map<uint32_t, uint64_t> run(uint32_t id, uint32_t bias, uint32_t bytes = 1024, uint32_t behind = 3,
+                                     bool ends = true) const {
         std::map<uint32_t, std::array<uint64_t, 4>> value;
         std::map<uint32_t, uint64_t> kept;
         const auto of = [&](V v) -> uint64_t {
@@ -1254,7 +1398,10 @@ struct ModuleCheck {
             std::array<uint64_t, 4>& out = value[i];
             if (op.kind == Op::Bin) {
                 const uint32_t a = uint32_t(of(op.a)), b = uint32_t(of(op.b));
-                out[0] = Bin(op.code) == Bin::Add ? a + b : a * b;
+                out[0] = Bin(op.code) == Bin::Add   ? a + b
+                         : Bin(op.code) == Bin::Sub ? a - b
+                         : Bin(op.code) == Bin::And ? a & b
+                                                    : a * b;
             } else if (op.kind == Op::Cmp) {
                 out[0] = uint32_t(of(op.a)) < uint32_t(of(op.b));
             } else if (op.kind == Op::Select) {
@@ -1263,13 +1410,20 @@ struct ModuleCheck {
                 out[0] = value.at(op.a.i)[op.n];
             } else if (op.kind == Op::Call) {
                 const std::string& name = m.funcs_[op.n].name;
-                if (name == "dx.op.threadId.i32") out[0] = of(op.args[1]) ? bias : id;
-                else if (name == "dx.op.binary.i32") out[0] = std::min(uint32_t(of(op.args[1])), uint32_t(of(op.args[2])));
-                else if (name == "dx.op.keep.f32") kept[uint32_t(of(op.args[0]))] = of(op.args[1]);
-                else
+                const uint32_t a = op.args.size() > 1 ? uint32_t(of(op.args[1])) : 0;
+                if (name == "dx.op.threadId.i32") out[0] = a == 2 ? word_of(bytes, behind) : a ? bias : id;
+                else if (name == "dx.op.binary.i32") {
+                    const uint32_t b = uint32_t(of(op.args[2]));
+                    out[0] = of(op.args[0]) == 40 ? std::min(a, b) : std::max(a, b);
+                } else if (name == "dx.op.keep.f32") kept[uint32_t(of(op.args[0]))] = of(op.args[1]);
+                else if (name == "dx.op.rawBufferLoad.f32")
                     for (uint32_t d = 0; d < 4; ++d) {
                         const uint64_t at = uint32_t(of(op.args[2])) + uint64_t(4 * d);
-                        out[d] = (of(op.args[4]) >> d & 1) == 0 ? ~0ull : at >= bias && at < bias + 1024 ? at + 1 : 0;
+                        const bool there = at >= bias && at < bias + bytes + (ends ? 0 : 4 * behind);
+                        const bool asked = (of(op.args[4]) >> d & 1) != 0;
+                        out[d] = !asked ? ~0ull : there ? at + 1 : 0;
+                        // (the first 16 bytes can always be read: State::direct_buffers)
+                        if (asked && !ends && !there && at >= 16) kept[FAULT] += 1;
                     }
             }
         }
@@ -1349,7 +1503,30 @@ struct ModuleCheck {
     }
     static const std::string& callee(const Module& m, const Op& op) { return m.funcs_[op.n].name; }
 
+    // The slot of the root view behind a handle.
+    static std::optional<uint32_t> slot_of(const Module& m, V handle) {
+        const auto view = m.root_view(handle);
+        return view ? std::optional(view->second) : std::nullopt;
+    }
+
+    // The instructions of every block for which `is` holds.
+    static size_t all_ops(const Module& m, auto&& is) {
+        size_t n = 0;
+        for (const auto& block : m.blocks_)
+            for (const uint32_t i : block.body) n += is(m, m.insts_[i].op);
+        return n;
+    }
+
     static const Op& op_of(const Module& m, V v) { return m.insts_[v.i].op; }
+    static const Op& op_at(const Module& m, uint32_t i) { return m.insts_[i].op; }
+    static const std::vector<uint32_t>& joins(const Module& m, size_t block) { return m.blocks_[block].phis; }
+    static const std::vector<uint32_t>& body(const Module& m, size_t block) { return m.blocks_[block].body; }
+    static uint32_t known(const Module& m, const std::map<uint32_t, uint32_t>& value, V v) {
+        if (v.kind == V::Inst) return value.at(v.i);
+        const auto k = m.int_k(v);
+        return k ? uint32_t(k->second) : 0;
+    }
+
     static size_t block_of(const Module& m, V v) {
         for (size_t b = 0; b < m.blocks_.size(); ++b)
             if (std::find(m.blocks_[b].body.begin(), m.blocks_[b].body.end(), v.i) != m.blocks_[b].body.end()) return b;
@@ -1527,6 +1704,9 @@ struct ModuleCheck {
                 n += m.insts_[i].op.kind == Op::Call && m.funcs_[m.insts_[i].op.n].name == of;
             return n;
         }
+        bool declares(std::string_view part) const {
+            return std::ranges::any_of(m.funcs_, [&](const Func& f) { return f.name.find(part) != std::string::npos; });
+        }
     };
     static void layer(Layer& s, bool each) {
         Module& m = s.m;
@@ -1624,6 +1804,11 @@ void steps() {
         if (b.size() == 17) CHECK(b[12] == none && b[15] == none, "steps: a step for the place in the list");
         CHECK(!s.m.quad_steps(), "steps: something left to change the second time");
         s.m.optimise(opt::ALL);
+        const size_t steps = s.many(s.entry, "dx.op.derivCoarseX.f32") + s.many(s.entry, "dx.op.derivCoarseY.f32");
+        const size_t others = s.many(s.entry, "dx.op.unary.f32");
+        s.m.name_steps();
+        CHECK(steps == 8 && s.many(s.entry, "dx.op.unary.f32") == others + steps, "steps: not under DXIL's name for them");
+        CHECK(!s.declares("deriv"), "steps: a function DXIL does not have is declared");
         const std::vector<uint8_t> bits = s.m.write();
         CHECK(bits.size() > 4 && bits[0] == 'B' && bits[1] == 'C', "steps: the module is not written");
     }
@@ -1692,6 +1877,427 @@ void hoist() {
     }
 }
 
+// A branch whose two sides do the same is none (Module::same_sides): the alpha test's two ends, chosen
+// by what is left of the quad. Sides that differ, or look at the other lanes, keep their branch.
+void sides() {
+    using namespace sh::emit;
+    enum Way { Same, Differs, Quad, Joined, Apart };
+    for (const Way way : {Same, Differs, Quad, Joined, Apart}) {
+        Module m;
+        const Ty i32 = m.int_(32), i1 = m.int_(1);
+        const auto fn = [&](const char* name, Attr attr, Ty of, std::vector<Ty> params) {
+            const Ty ty = m.func_ty(of, std::move(params));
+            m.ptr(ty);
+            return m.function(name, ty, attr, false);
+        };
+        const V id = fn("dx.op.threadId.i32", Attr::ReadNone, i32, {i32, i32});
+        const V keep = fn("dx.op.keep.i32", Attr::NoUnwind, m.void_(), {i32, i32});
+        const V quad = fn("dx.op.quadReadLaneAt.i32", Attr::NoUnwind, i32, {i32, i32, i32});
+        const V discard = fn("dx.op.discard", Attr::NoUnwind, m.void_(), {i32, i1});
+        const size_t entry = m.new_block(), left = m.new_block(), right = m.new_block(), end = m.new_block();
+        const V x = m.call(entry, id, {m.i32(0), m.i32(0)}), y = m.call(entry, id, {m.i32(0), m.i32(1)});
+        const V any = m.bin(entry, Bin::Or, x, m.call(entry, quad, {m.i32(122), x, m.i32(1)}));
+        m.terminate(entry, Term::cond_br(m.cmp(entry, pred::NE, any, m.i32(0)), left, right));
+        V made[2];
+        for (const size_t side : {left, right}) {
+            V v = m.bin(side, Bin::Add, y, m.i32(way == Differs && side == right ? 2 : 1));
+            if (way == Quad) v = m.call(side, quad, {m.i32(122), v, m.i32(0)});
+            made[side == right] = v;
+            m.call(side, discard, {m.i32(82), m.cmp(side, pred::EQ, v, m.i32(7))});
+            m.terminate(side, way >= Joined ? Term::br(end) : Term::ret());
+        }
+        if (way >= Joined) {
+            const V p = m.phi(end, i32);
+            m.set_phi(p, {{made[0], left}, {way == Apart ? y : made[1], right}});
+            m.call(end, keep, {m.i32(0), p});
+        }
+        m.terminate(end, Term::ret());
+        const bool one = way == Same || way == Joined;
+        CHECK(m.same_sides() == one, "sides: %s", one ? "two equal sides kept their branch" : "a side that is not the other was dropped");
+        CHECK(!m.same_sides(), "sides: something left the second time");
+        m.optimise(opt::ALL);
+        const auto calls = [&](std::string_view name) {
+            return ModuleCheck::all_ops(m, [&](const Module& in, const Op& op) {
+                return op.kind == Op::Call && ModuleCheck::callee(in, op) == name;
+            });
+        };
+        CHECK(calls("dx.op.discard") == (one ? 1u : 2u), "sides: the discards are not as many as the ends");
+        CHECK(calls("dx.op.quadReadLaneAt.i32") == (one ? 0u : way == Quad ? 3u : 1u), "sides: the quad's reads are not those with a use");
+        const std::vector<uint8_t> bits = m.write();
+        CHECK(bits.size() > 4 && bits[0] == 'B' && bits[1] == 'C', "sides: the module is not written");
+    }
+}
+
+// Threads of one group walked through a module of whole numbers, group memory and meetings, in any order the
+// meetings allow (`turns`): what each keeps; nothing where they do not end or do not meet at one place.
+struct GroupRun {
+    const sh::emit::Module& m;
+    std::vector<std::vector<uint32_t>> kept;
+    std::map<uint64_t, uint32_t> memory;
+    bool ended = true;
+
+    GroupRun(const sh::emit::Module& run, uint32_t threads, std::mt19937& turns) : m(run), kept(threads) {
+        using namespace sh::emit;
+        using MC = ModuleCheck;
+        struct At {
+            size_t block = 0, from = 0, next = 0;
+            std::map<uint32_t, uint32_t> value;
+            std::optional<uint32_t> met;
+            bool over = false;
+        };
+        std::vector<At> all(threads);
+        const auto arrive = [&](At& t, size_t from, size_t to) {
+            t.from = from;
+            t.block = to;
+            t.next = 0;
+            std::vector<std::pair<uint32_t, uint32_t>> joined;
+            for (const uint32_t p : MC::joins(m, to))
+                for (const auto& [v, by] : MC::op_at(m, p).incoming)
+                    if (by == from) joined.emplace_back(p, MC::known(m, t.value, v));
+            for (const auto& [p, v] : joined) t.value[p] = v;
+        };
+        for (uint64_t steps = 0; steps < 2'000'000; ++steps) {
+            std::vector<uint32_t> ready;
+            size_t over = 0, met = 0;
+            for (uint32_t k = 0; k < threads; ++k) {
+                if (all[k].over) ++over;
+                else if (all[k].met) ++met;
+                else ready.push_back(k);
+            }
+            if (over == threads) return;
+            if (ready.empty()) {
+                for (const At& t : all) ended = ended && !t.over && t.met == all[0].met;
+                if (!ended) return;
+                for (At& t : all) t.met.reset();
+                continue;
+            }
+            const uint32_t who = ready[turns() % ready.size()];
+            At& t = all[who];
+            const auto& body = MC::body(m, t.block);
+            if (t.next == body.size()) {
+                const auto term = m.term(t.block);
+                if (!term || term->kind == Term::Ret) t.over = true;
+                else arrive(t, t.block, term->kind == Term::Br || MC::known(m, t.value, term->cond) ? term->t : term->f);
+                continue;
+            }
+            const uint32_t i = body[t.next++];
+            const Op& op = MC::op_at(m, i);
+            const auto of = [&](V v) { return MC::known(m, t.value, v); };
+            switch (op.kind) {
+            case Op::Bin: {
+                const uint32_t a = of(op.a), b = of(op.b);
+                switch (Bin(op.code)) {
+                case Bin::Add: t.value[i] = a + b; break;
+                case Bin::Sub: t.value[i] = a - b; break;
+                case Bin::Mul: t.value[i] = a * b; break;
+                case Bin::Shl: t.value[i] = a << (b & 31); break;
+                case Bin::LShr: t.value[i] = a >> (b & 31); break;
+                case Bin::And: t.value[i] = a & b; break;
+                case Bin::Or: t.value[i] = a | b; break;
+                case Bin::Xor: t.value[i] = a ^ b; break;
+                default: ended = false; return;
+                }
+                break;
+            }
+            case Op::Cmp: {
+                const uint32_t a = of(op.a), b = of(op.b);
+                switch (op.code) {
+                case pred::EQ: t.value[i] = a == b; break;
+                case pred::NE: t.value[i] = a != b; break;
+                case pred::IUGT: t.value[i] = a > b; break;
+                case pred::IUGE: t.value[i] = a >= b; break;
+                case pred::IULT: t.value[i] = a < b; break;
+                case pred::IULE: t.value[i] = a <= b; break;
+                default: ended = false; return;
+                }
+                break;
+            }
+            case Op::Cast:
+                if (Cast(op.code) != Cast::ZExt) {
+                    ended = false;
+                    return;
+                }
+                t.value[i] = of(op.a);
+                break;
+            case Op::Select: t.value[i] = of(op.a) ? of(op.b) : of(op.c); break;
+            case Op::Gep: t.value[i] = of(op.args.back()); break;
+            case Op::Store: memory[of(op.a)] = of(op.b); break;
+            case Op::Load: t.value[i] = memory.contains(of(op.a)) ? memory[of(op.a)] : 0xdeadu; break;
+            case Op::Call: {
+                const std::string& name = MC::callee(m, op);
+                if (name == "dx.op.threadId.i32") t.value[i] = who;
+                else if (name == "dx.op.loadInput.i32") t.value[i] = who * 5 + of(op.args[1]) * 3 + 1;
+                else if (name == "dx.op.barrier") t.met = i;
+                else if (name == "dx.op.tertiary.i32" && of(op.args[0]) == 49)  // (unsigned multiply and add)
+                    t.value[i] = of(op.args[1]) * of(op.args[2]) + of(op.args[3]);
+                else if (name == "dx.op.keep.i32") kept[who].push_back(of(op.args[1]));
+                else {
+                    ended = false;
+                    return;
+                }
+                break;
+            }
+            default: ended = false; return;
+            }
+        }
+        ended = false;
+    }
+};
+
+// Meeting places of ways inside loops copied for each way in (copyjoins.cpp): programs thrown with dice, loops in
+// loops, ways out of the middle; what every thread keeps is the same before, after, and after the clean-up.
+void joins_copied() {
+    using namespace sh::emit;
+    std::mt19937 dice(1915);
+    const auto roll = [&](uint32_t n) { return uint32_t(dice() % n); };
+    size_t copied = 0, plain = 0;
+    for (int program = 0; program < 600; ++program) {
+        Module m;
+        const Ty i32 = m.int_(32);
+        const auto fn = [&](const char* name, Attr attr, Ty of, std::vector<Ty> params) {
+            const Ty ty = m.func_ty(of, std::move(params));
+            m.ptr(ty);
+            return m.function(name, ty, attr, false);
+        };
+        const V input = fn("dx.op.loadInput.i32", Attr::ReadNone, i32, {i32, i32});
+        const V keep = fn("dx.op.keep.i32", Attr::NoUnwind, m.void_(), {i32, i32});
+        size_t at = m.new_block();
+        using Known = std::vector<V>;
+        Known known;
+        for (uint32_t k = 0; k < 4; ++k) known.push_back(m.call(at, input, {m.i32(4), m.i32(k)}));
+        const auto any = [&](const Known& of) { return roll(5) == 0 ? m.i32(roll(9)) : of[of.size() - 1 - roll(uint32_t((std::min)(of.size(), size_t(9))))]; };
+        const auto work = [&](Known& of) {
+            constexpr Bin OPS[] = {Bin::Add, Bin::Sub, Bin::Mul, Bin::Xor, Bin::And, Bin::Or};
+            const V a = any(of), b = any(of);
+            if (a.kind != V::Const || b.kind != V::Const) of.push_back(m.bin(at, OPS[roll(6)], a, b));
+        };
+        const auto test = [&](const Known& of) {
+            V a = any(of);
+            if (a.kind == V::Const) a = of.back();
+            return m.cmp(at, roll(2) ? pred::IULT : pred::NE, m.bin(at, Bin::And, a, m.i32(7)), m.i32(roll(8)));
+        };
+        struct Loop {
+            size_t out;
+            V phi;
+            std::vector<std::pair<V, size_t>> ways;
+        };
+        // (A stretch of the program from `at` on: `of` grows, `at` moves on.)
+        const auto stretch = [&](auto& self, Known& of, uint32_t deep, Loop* loop) -> void {
+            for (uint32_t n = 1 + roll(4); n > 0; --n) {
+                const uint32_t kind = roll(10);
+                if (kind < 3) {
+                    for (uint32_t k = roll(4) + 1; k > 0; --k) work(of);
+                } else if (kind == 3) {
+                    m.call(at, keep, {m.i32(0), any(of)});
+                } else if (kind < 8 || deep == 0) {
+                    const size_t left = m.new_block(), right = roll(3) ? m.new_block() : SIZE_MAX, join = m.new_block(), from = at;
+                    m.terminate(from, Term::cond_br(test(of), left, right == SIZE_MAX ? join : right));
+                    std::vector<std::vector<std::pair<V, size_t>>> in(1 + roll(3));
+                    const auto side = [&](size_t block) {
+                        at = block;
+                        Known own = of;
+                        if (deep > 0 && roll(2)) self(self, own, deep - 1, loop);
+                        else if (roll(3)) work(own);
+                        // (A way out of the loop, out of the middle of this side.)
+                        if (loop && roll(4) == 0) {
+                            const size_t on = m.new_block();
+                            loop->ways.emplace_back(any(own), at);
+                            m.terminate(at, Term::cond_br(test(own), loop->out, on));
+                            at = on;
+                        }
+                        for (auto& p : in) p.emplace_back(any(own), at);
+                        m.terminate(at, Term::br(join));
+                    };
+                    side(left);
+                    if (right != SIZE_MAX) side(right);
+                    else
+                        for (auto& p : in) p.emplace_back(any(of), from);
+                    at = join;
+                    for (auto& p : in) {
+                        const V v = m.phi(join, i32);
+                        m.set_phi(v, std::move(p));
+                        of.push_back(v);
+                    }
+                } else {
+                    const size_t head = m.new_block(), from = at;
+                    Loop own{m.new_block(), {}, {}};
+                    m.terminate(from, Term::br(head));
+                    const V turn = m.phi(head, i32), sum = m.phi(head, i32), start = any(of);
+                    own.phi = m.phi(own.out, i32);
+                    at = head;
+                    Known in = of;
+                    in.push_back(turn);
+                    in.push_back(sum);
+                    self(self, in, deep - 1, &own);
+                    const V next = m.bin(at, Bin::Add, turn, m.i32(1));
+                    m.set_phi(turn, {{m.i32(0), from}, {next, at}});
+                    m.set_phi(sum, {{start, from}, {in.back(), at}});
+                    own.ways.emplace_back(any(in), at);
+                    m.terminate(at, Term::cond_br(m.cmp(at, pred::IULT, next, m.i32(2 + roll(3))), head, own.out));
+                    at = own.out;
+                    m.set_phi(own.phi, own.ways);
+                    of.push_back(own.phi);
+                }
+            }
+        };
+        stretch(stretch, known, 3, nullptr);
+        for (uint32_t k = 0; k < 4; ++k) m.call(at, keep, {m.i32(0), any(known)});
+        m.terminate(at, Term::ret());
+        m.single_latches();
+        std::mt19937 one(1), two(1), three(1);
+        const GroupRun before(m, 5, one);
+        CHECK(before.ended, "joins: program %d does not end before", program);
+        (m.copy_joins() ? copied : plain)++;
+        const GroupRun after(m, 5, two);
+        CHECK(after.ended && after.kept == before.kept, "joins: program %d keeps something else with its joins copied", program);
+        m.optimise(opt::ALL);
+        const GroupRun clean(m, 5, three);
+        CHECK(clean.ended && clean.kept == before.kept, "joins: program %d keeps something else after the clean-up", program);
+        const std::vector<uint8_t> bits = m.write();
+        CHECK(bits.size() > 4 && bits[0] == 'B' && bits[1] == 'C', "joins: program %d is not written", program);
+    }
+    CHECK(copied > 200 && plain > 0, "joins: %zu of the programs changed, %zu did not", copied, plain);
+    std::printf("joins: %zu programs with joins copied, %zu without\n", copied, plain);
+}
+
+// The swaps between two halves with their second meetings thinned (swaps.cpp): every thread still reads what was
+// stored for it, in any order of the threads the meetings allow; and inputs read where they are used (relief.cpp):
+// what is kept stays the same to the bit.
+void swaps_and_inputs() {
+    using namespace sh::emit;
+    std::mt19937 dice(1407);
+    const auto roll = [&](uint32_t n) { return uint32_t(dice() % n); };
+    size_t swapped = 0, thinned = 0, moved = 0;
+    for (int program = 0; program < 400; ++program) {
+        const bool groups = program % 2 == 0;
+        Module m;
+        const Ty i32 = m.int_(32), i1 = m.int_(1);
+        const auto fn = [&](const char* name, Attr attr, Ty of, std::vector<Ty> params) {
+            const Ty ty = m.func_ty(of, std::move(params));
+            m.ptr(ty);
+            return m.function(name, ty, attr, false);
+        };
+        const V id = fn("dx.op.threadId.i32", Attr::ReadNone, i32, {i32, i32});
+        const V input = fn("dx.op.loadInput.i32", Attr::ReadNone, i32, {i32, i32});
+        const V keep = fn("dx.op.keep.i32", Attr::NoUnwind, m.void_(), {i32, i32});
+        const V meet = fn("dx.op.barrier", Attr::NoDuplicate, m.void_(), {i32, i32});
+        const V words = m.global("words", m.array(64, i32), 3);
+        size_t at = m.new_block();
+        const V thread = m.call(at, id, {m.i32(93), m.i32(0)});
+        const V half = m.bin(at, Bin::LShr, thread, m.i32(1));
+        std::vector<Module::Swap> swaps;
+        const auto met = [&] { return m.call(at, meet, {m.i32(80), m.i32(9)}); };
+        const auto swap = [&](V mine) {
+            const V own = m.bin(at, Bin::Add, m.i32(1), m.i32(0));
+            m.store(at, m.element(at, words, m.bin(at, Bin::Add, own, half)), mine);
+            const V first = met();
+            const V lo = m.load(at, m.element(at, words, own));
+            const V hi = m.load(at, m.element(at, words, m.bin(at, Bin::Add, own, m.i32(1))));
+            swaps.push_back({own, first, met()});
+            return m.bin(at, Bin::Xor, m.bin(at, Bin::Mul, lo, m.i32(31)), hi);
+        };
+        // Numbers and conditions made so far on every way to here. In a group all threads go the same way: the
+        // branches ask what the halves have in common.
+        struct Pool {
+            std::vector<V> n, c;
+        } pool;
+        pool.n = {groups ? half : thread, m.i32(7), m.i32(3)};
+        if (!groups)
+            for (uint32_t k = 0; k < 3; ++k) pool.n.push_back(m.call(at, input, {m.i32(4), m.i32(k)}));
+        V common = groups ? m.i32(5) : thread;
+        const auto number = [&] { return pool.n[pool.n.size() - 1 - roll(std::min<uint32_t>(6, uint32_t(pool.n.size())))]; };
+        const auto condition = [&] {
+            if (pool.c.empty() || roll(3) == 0)
+                pool.c.push_back(m.cmp(at, roll(2) ? pred::IULT : pred::EQ, m.bin(at, Bin::And, number(), m.i32(3)), m.i32(roll(4))));
+            return pool.c[pool.c.size() - 1 - roll(std::min<uint32_t>(4, uint32_t(pool.c.size())))];
+        };
+        const std::function<void(uint32_t, uint32_t)> some = [&](uint32_t items, uint32_t deep) {
+            for (uint32_t k = 0; k < items; ++k) {
+                const uint32_t what = roll(10);
+                if (groups && what < 4) {
+                    common = swap(m.bin(at, Bin::Add, m.bin(at, Bin::Mul, common, m.i32(17)), half));
+                    m.call(at, keep, {m.i32(0), common});
+                } else if (what < 2 || (groups && what < 6)) {
+                    pool.n.push_back(m.bin(at, roll(2) ? Bin::Add : Bin::Mul, number(), number()));
+                } else if (what == 2) {
+                    const V a = condition(), b = condition();
+                    pool.c.push_back(roll(3) == 0 ? m.bin(at, Bin::Xor, a, m.bool_(true)) : m.bin(at, roll(2) ? Bin::And : Bin::Or, a, b));
+                } else if (what < 6) {
+                    pool.n.push_back(m.select(at, condition(), number(), number()));
+                } else if (what == 6) {
+                    m.call(at, keep, {m.i32(0), number()});
+                } else if (deep != 0 && what < 9) {
+                    const V ask = groups ? m.cmp(at, pred::IULT, m.bin(at, Bin::And, common, m.i32(3)), m.i32(1 + roll(3))) : condition();
+                    const size_t yes = m.new_block(), no = m.new_block(), end = m.new_block();
+                    m.terminate(at, Term::cond_br(ask, yes, no));
+                    const Pool before = pool;
+                    const V was = common;
+                    V sides[2], shared[2];
+                    size_t from[2];
+                    for (const bool side : {true, false}) {
+                        at = side ? yes : no;
+                        some(roll(4), deep - 1);
+                        sides[side] = number();
+                        shared[side] = common;
+                        from[side] = at;
+                        m.terminate(at, Term::br(end));
+                        pool = before;
+                        common = was;
+                    }
+                    at = end;
+                    const V p = m.phi(end, i32), q = m.phi(end, i32);
+                    m.set_phi(p, {{sides[1], from[1]}, {sides[0], from[0]}});
+                    m.set_phi(q, {{shared[1], from[1]}, {shared[0], from[0]}});
+                    pool.n.push_back(p);
+                    if (groups) common = q;
+                } else if (deep != 0) {
+                    const size_t before = at, body = m.new_block(), end = m.new_block();
+                    const V start = number(), was = common;
+                    m.terminate(at, Term::br(body));
+                    at = body;
+                    const V turn = m.phi(body, i32), carried = m.phi(body, i32), shared = m.phi(body, i32);
+                    pool.n.push_back(carried);
+                    if (groups) common = shared;
+                    some(1 + roll(4), deep - 1);
+                    const V now = number(), next = m.bin(at, Bin::Add, turn, m.i32(1));
+                    m.set_phi(turn, {{m.i32(0), before}, {next, at}});
+                    m.set_phi(carried, {{start, before}, {now, at}});
+                    m.set_phi(shared, {{was, before}, {common, at}});
+                    m.terminate(at, Term::cond_br(m.cmp(at, pred::IULT, next, m.i32(3)), body, end));
+                    at = end;
+                }
+            }
+        };
+        some(6 + roll(8), 3);
+        for (int k = 0; k < 3; ++k) m.call(at, keep, {m.i32(0), number()});
+        m.call(at, keep, {m.i32(0), common});
+        m.terminate(at, Term::ret());
+        const uint32_t threads = groups ? 4 : 1;
+        Module before = m;
+        // (One thread at a time in each: the number stands for the values it starts with.)
+        const auto run = [&](const Module& of) {
+            const GroupRun r(of, groups ? threads : 16, dice);
+            CHECK(r.ended, "swaps and inputs, program %d: the threads do not end or meet", program);
+            return r.kept;
+        };
+        const auto want = run(before);
+        if (groups) {
+            const size_t gone = m.settle_swaps(swaps, 3, 2);
+            swapped += swaps.size();
+            thinned += gone;
+            for (int order = 0; order < 6; ++order)
+                CHECK(run(m) == want, "swaps, program %d: a thread read what was not stored for it", program);
+        }
+        m.optimise(opt::ALL);
+        CHECK(run(m) == want, "swaps and inputs, program %d: the clean-up changed what is kept", program);
+        moved += m.sink_inputs();
+        CHECK(run(m) == want, "inputs, program %d: what is kept is not the same", program);
+    }
+    CHECK(thinned * 10 > swapped * 6, "swaps: only %zu of %zu second meetings went", thinned, swapped);
+    CHECK(moved > 40, "inputs: moved in %zu programs only", moved);
+    std::printf("swaps and inputs: %zu of %zu second meetings gone, inputs moved in %zu programs\n", thinned, swapped, moved);
+}
+
 // The console's sequences made the host's operations (pc_forms.cpp): the same
 // bits for every input.
 void forms() {
@@ -1724,6 +2330,22 @@ void forms() {
                                     0x8000'0000, 0xffff'fffe, 0xffff'ffff};
     uint32_t r = 12345;
     for (int n = 0; n < 60; ++n) values.push_back((r = r * 1664525 + 1013904223) >> (n % 24));
+    // The bytes picked from two registers.
+    for (const uint32_t sel : {0x0c060500u, 0x040c0100u, 0x04020100u, 0x07020100u, 0x0c060503u, 0x06050400u, 0x03020100u,
+                               0x07060504u, 0x00010203u, 0x0b0a0908u, 0x0d0c0807u, 0x09090909u, 0xff010406u, 0x0c0c0c0cu}) {
+        const Module picks = with([&](Module& m, size_t b, V x, V y, V, V) { return std::vector<V>{m.bytes(b, x, y, sel)}; });
+        for (const uint32_t x : values)
+            for (const uint32_t y : values) {
+                const auto byte = [&](uint32_t n) -> uint32_t {
+                    if (n < 8) return uint8_t((n < 4 ? y : x) >> (8 * (n % 4)));
+                    if (n < 12) return ((n < 10 ? y : x) >> (n % 2 ? 31 : 15) & 1) * 0xFF;
+                    return n == 12 ? 0 : 0xFF;
+                };
+                uint32_t want = 0;
+                for (uint32_t k = 0; k < 4; ++k) want |= byte(sel >> (8 * k) & 0xFF) << (8 * k);
+                CHECK(ModuleCheck::eval(picks, x, y) == std::vector<uint32_t>{want}, "forms: the bytes %08x of %08x, %08x", sel, x, y);
+            }
+    }
     // The divide, as the console writes it, with the multiply's zero test.
     const auto divide = [](bool constant, int change) {
         return [=](Module& m, size_t b, V x, V y, V two, V) {
@@ -1795,6 +2417,103 @@ void forms() {
     CHECK(bounds == 2, "forms: %zu bounds left, not 2", bounds);
     for (const uint32_t x : values)
         for (const uint32_t y : values) same(before, after, x, y, "fields and bounds");
+    // A thread's number stays below the program's own group, a lane's below its wave.
+    for (const bool told : {false, true}) {
+        Module m;
+        if (told) {
+            m.group_threads = {8, 4, 1};
+            m.wave_lanes = 32;
+        }
+        const Ty i32 = m.int_(32);
+        const auto fn = [&](const char* name, std::vector<Ty> params) {
+            const Ty ty = m.func_ty(i32, std::move(params));
+            m.ptr(ty);
+            return m.function(name, ty, Attr::ReadNone, false);
+        };
+        const V in_group = fn("dx.op.threadIdInGroup.i32", {i32, i32}), flat = fn("dx.op.flattenedThreadIdInGroup.i32", {i32});
+        const V lane = fn("dx.op.waveGetLaneIndex", {i32}), id = fn("dx.op.threadId.i32", {i32, i32});
+        const size_t b = m.new_block();
+        const auto most = [&](V v) { return m.most_of(v).value_or(UINT32_MAX); };
+        const std::array<uint32_t, 6> now{most(m.call(b, in_group, {m.i32(95), m.i32(0)})),
+                                          most(m.call(b, in_group, {m.i32(95), m.i32(1)})),
+                                          most(m.call(b, in_group, {m.i32(95), m.i32(2)})), most(m.call(b, flat, {m.i32(96)})),
+                                          most(m.call(b, lane, {m.i32(111)})), most(m.call(b, id, {m.i32(93), m.i32(0)}))};
+        const std::array<uint32_t, 6> want = told ? std::array<uint32_t, 6>{7, 3, 0, 31, 31, 65'535 * 8 + 7}
+                                                  : std::array<uint32_t, 6>{1023, 1023, 1023, 1023, 127, 65'535 * 1024 + 1023};
+        CHECK(now == want, "forms: a thread's numbers are not bounded by %s", told ? "its own group" : "the host's limits");
+    }
+    // Questions to the wave about a value its lanes hold alike, and those that stay; in the forms
+    // for AMD's compiler all stay.
+    const uint32_t card = sh::emit::host_vendor();
+    for (const bool amd : {false, true}) {
+        sh::emit::set_host_vendor(amd ? 0x1002 : 0x10DE);
+        Module m;
+        const Ty i32 = m.int_(32), i1 = m.int_(1), i8 = m.int_(8);
+        const auto fn = [&](const char* name, Attr attr, Ty of, std::vector<Ty> params) {
+            const Ty ty = m.func_ty(of, std::move(params));
+            m.ptr(ty);
+            return m.function(name, ty, attr, false);
+        };
+        const V group = fn("dx.op.groupId.i32", Attr::ReadNone, i32, {i32, i32});
+        const V thread = fn("dx.op.threadId.i32", Attr::ReadNone, i32, {i32, i32});
+        const V first = fn("dx.op.waveReadLaneFirst.i32", Attr::NoUnwind, i32, {i32, i32});
+        const V any = fn("dx.op.waveAnyTrue", Attr::NoUnwind, i1, {i32, i1});
+        const V over = fn("dx.op.waveActiveOp.i32", Attr::NoUnwind, i32, {i32, i32, i8, i8});
+        const V keep = fn("dx.op.keep.i32", Attr::NoUnwind, m.void_(), {i32, i32});
+        const size_t b = m.new_block(), then = m.new_block(), end = m.new_block();
+        const V alike = m.bin(b, Bin::Add, m.call(b, group, {m.i32(94), m.i32(0)}), m.i32(3));
+        const V own = m.call(b, thread, {m.i32(93), m.i32(0)});
+        const auto kept = [&](size_t at, V v) { m.call(at, keep, {m.i32(0), v}); };
+        const auto read = [&](size_t at, V v) { return m.call(at, first, {m.i32(118), v}); };
+        const auto least = [&](V v, uint8_t kind) { return m.call(b, over, {m.i32(119), v, m.i8(kind), m.i8(1)}); };
+        const auto yes = [&](V v) { return m.call(b, any, {m.i32(113), m.cmp(b, pred::IULT, v, m.i32(5))}); };
+        kept(b, read(b, alike));                                   // goes
+        const V lane = read(b, own);                               // stays
+        kept(b, read(b, m.bin(b, Bin::Mul, lane, m.i32(5))));      // goes
+        kept(b, least(alike, 2));                                  // goes
+        kept(b, least(alike, 0));                                  // stays: a sum
+        kept(b, least(own, 3));                                    // stays
+        kept(b, m.select(b, yes(alike), alike, m.i32(1)));         // goes
+        m.terminate(b, Term::cond_br(yes(own), then, end));        // stays
+        kept(then, read(then, m.bin(then, Bin::Add, lane, m.i32(9))));  // stays: read where other lanes ran
+        m.terminate(then, Term::br(end));
+        m.terminate(end, Term::ret());
+        const auto asks = [&] {
+            return ModuleCheck::all_ops(m, [](const Module& of, const Op& op) {
+                return op.kind == Op::Call && ModuleCheck::callee(of, op).starts_with("dx.op.wave");
+            });
+        };
+        const size_t asked = asks();
+        m.optimise(opt::MODULE);
+        const size_t stay = amd ? 9 : 5;
+        CHECK(asked == 9 && asks() == stay, "forms: %zu of %zu questions to the wave left, not %zu of 9", asks(), asked, stay);
+    }
+    sh::emit::set_host_vendor(card);
+    // A choice inside a choice whose question the outer one answers.
+    const Module inside = with([](Module& m, size_t b, V x, V y, V, V) {
+        const V yes = m.bool_(true);
+        const V low = m.cmp(b, pred::IULT, x, m.i32(1000)), high = m.cmp(b, pred::IUGE, x, m.i32(1000));
+        const V odd = m.cmp(b, pred::EQ, m.bin(b, Bin::And, y, m.i32(1)), m.i32(1));
+        const V both = m.bin(b, Bin::And, low, odd), either = m.bin(b, Bin::Or, low, odd);
+        const auto pick = [&](V c, uint32_t p, uint32_t q) { return m.select(b, c, m.i32(p), m.i32(q)); };
+        return std::vector<V>{
+            m.select(b, both, m.bin(b, Bin::Add, pick(odd, 1, 2), x), y),
+            m.select(b, both, pick(odd, 1, 2), y),                          // odd: 1
+            m.select(b, both, pick(high, 3, 4), y),                         // not high: 4
+            m.select(b, either, y, pick(low, 5, 6)),                        // not low: 6
+            m.select(b, m.bin(b, Bin::Xor, both, yes), y, pick(low, 7, 8)),  // low: 7
+            m.select(b, either, pick(low, 9, 10), y),                       // open
+        };
+    });
+    Module chosen = inside;
+    chosen.optimise(opt::MODULE);
+    const auto selects = [](const Module& m) {
+        return ModuleCheck::ops(m, [](const Module&, const Op& op) { return op.kind == Op::Select; });
+    };
+    CHECK(selects(inside) == 12 && selects(chosen) == 8, "forms: %zu choices left of %zu, not 8 of 12", selects(chosen),
+          selects(inside));
+    for (const uint32_t x : values)
+        for (const uint32_t y : values) same(inside, chosen, x, y, "choices");
 }
 
 void reads() {
@@ -1804,6 +2523,7 @@ void reads() {
         uint32_t scale;
         size_t store_after;
         size_t left;
+        bool group = false;
     };
     const Case cases[] = {
         {"four dwords of one record", {{0, 1}, {4, 1}, {8, 1}, {12, 1}}, 48, 0, 1},
@@ -1814,6 +2534,7 @@ void reads() {
         {"far apart", {{0, 1}, {64, 1}}, 128, 0, 2},
         {"a dword between", {{0, 1}, {8, 1}}, 48, 0, 1},
         {"a write between", {{0, 1}, {4, 1}, {8, 1}, {12, 1}}, 48, 2, 2},
+        {"a write into group memory between", {{0, 1}, {4, 1}, {8, 1}, {12, 1}}, 48, 2, 1, true},
         {"the one before and this one", {{-4, 1}, {0, 1}}, 4, 0, 2},
         {"two before", {{-8, 1}, {-4, 1}}, 4, 0, 2},
         {"the record before", {{-48, 1}, {-44, 1}, {-40, 1}}, 48, 0, 1},
@@ -1822,7 +2543,7 @@ void reads() {
     };
     for (const Case& c : cases)
         for (const uint32_t bias : {0u, 64u, 4096u}) {
-            sh::emit::ModuleCheck check(c.at, c.scale, c.store_after, bias);
+            sh::emit::ModuleCheck check(c.at, c.scale, c.store_after, bias, c.group);
             const sh::emit::ModuleCheck before = check;
             check.m.join_reads();
             CHECK(check.reads() == c.left, "reads, %s (bias %u): %zu left of %zu, not %zu", c.what, bias, check.reads(),
@@ -1835,6 +2556,480 @@ void reads() {
                       c.what, bias, id);
             }
         }
+    // The same reads of a table's buffer at a root SRV, which has no end: joined and fenced
+    // (fence_reads), each dword is what the view's own end gives, and none past its buffer is read.
+    // Where the buffer ends with the view, a read across that end alone may be moved.
+    for (const Case& c : cases) {
+        sh::emit::ModuleCheck check(c.at, c.scale, c.store_after, 0, c.group, true);
+        const sh::emit::ModuleCheck before = check;
+        check.m.join_reads();
+        const size_t left = check.reads();
+        CHECK(left == c.left, "fenced reads, %s: %zu left of %zu, not %zu", c.what, left, c.at.size(), c.left);
+        CHECK(check.m.fence_reads(), "fenced reads, %s: nothing fenced", c.what);
+        CHECK(check.reads() == left, "fenced reads, %s: %zu reads of %zu", c.what, check.reads(), left);
+        for (const uint32_t bytes : {0u, 4u, 8u, 16u, 48u, 100u, 1024u})
+            for (const uint32_t behind : {0u, 1u, 2u, 3u})
+                for (int32_t id = -40; id < 300; ++id) {
+                    if (id < 0 && c.scale < 16) continue;
+                    const auto after = check.run(uint32_t(id), 0, bytes, behind, false);
+                    CHECK(!after.contains(sh::emit::ModuleCheck::FAULT), "fenced reads, %s: base %d past a buffer of %u + %u",
+                          c.what, id, bytes, behind);
+                    if (behind == 3)
+                        CHECK(after == before.run(uint32_t(id), 0, bytes, behind), "fenced reads, %s: base %d of %u bytes",
+                              c.what, id, bytes);
+                }
+    }
+}
+
+namespace vicious::shader::emit {
+// A small program and the lowering of it, as the lowering stands once it is set up.
+struct LowerCheck {
+    native::NativeProgram native;
+    ir::Program p;
+    structure::Structured st;
+    resource::Resources res;
+    io::Io io;
+    std::unordered_map<Value, Why> bad;
+    std::unordered_set<size_t> none;
+    std::optional<Parts> parts;
+    std::optional<Lower> l;
+
+    LowerCheck(native::HwStage stage, native::StageIo stage_io, bool wave64, const std::vector<uint32_t>& words,
+               std::vector<resource::RootParam> layout = {}, std::vector<native::UsedResource> used = {}) {
+        native.stage = stage;
+        native.wave64 = wave64;
+        native.vgprs = 8;
+        native.io = std::move(stage_io);
+        native.layout = std::move(layout);
+        native.used = std::move(used);
+        for (const uint32_t w : words)
+            for (int b = 0; b < 4; ++b) native.code.push_back(uint8_t(w >> (8 * b)));
+        p = front::build(native);
+        st = front::structure(p);
+        res = front::track(p, native, &st);
+        io = front::raise(p, native);
+        parts.emplace(Parts{native, p, st, io, res, {}, {}, {}, 0});
+        l.emplace(*parts, bad, none, none, none);
+    }
+    static LowerCheck compute(std::array<uint32_t, 3> threads, uint32_t lds_bytes, bool wave64,
+                              const std::vector<uint32_t>& words) {
+        native::ComputeIo io;
+        io.threads = threads;
+        io.rsrc2 = (lds_bytes + 511) / 512 << 15;
+        return LowerCheck(native::HwStage::Cs, io, wave64, words);
+    }
+    LowerCheck(const LowerCheck&) = delete;
+
+    const Module& m() const { return l->s.m; }
+    // Whether a helper lane takes another value than the rest where `v` is made.
+    bool helpers_own(V v) const {
+        if (v.kind != V::Inst) return false;
+        const Op& select = ModuleCheck::op_of(m(), v);
+        if (select.kind != Op::Select || select.a.kind != V::Inst) return false;
+        const Op& helper = ModuleCheck::op_of(m(), select.a);
+        return helper.kind == Op::Call && ModuleCheck::callee(m(), helper) == "dx.op.isHelperLane.i1";
+    }
+};
+}  // namespace vicious::shader::emit
+
+// What the lowering makes of an instruction.
+void lowers() {
+    namespace tw = twins_program;
+    using namespace sh::emit;
+    using HwStage = sh::native::HwStage;
+    try {
+        // A wave's least, most, and, or in a pixel program: a helper lane, which the host's wave
+        // operations leave out, takes its own; a sum has no value for one lane alone, and no other
+        // stage has helper lanes.
+        for (const bool pixel : {true, false}) {
+            LowerCheck c(pixel ? HwStage::Ps : HwStage::Cs,
+                         pixel ? sh::native::StageIo(sh::native::PsIo{})
+                               : sh::native::StageIo(sh::native::ComputeIo{0, {8, 8, 1}}),
+                         false, {tw::S_ENDPGM});
+            using WaveOp = wave::Op;
+            const sh::ir::Value src = 1000, mask = 1001;
+            c.l->cur = c.l->s.entry;
+            c.l->vals[src] = Val::i32(c.l->s.m.i32(5));
+            c.l->ix.masks[mask] = sh::structure::kTrue;
+            for (const auto op : {WaveOp::MinU, WaveOp::MaxU, WaveOp::MinI, WaveOp::MaxI, WaveOp::MinF, WaveOp::MaxF,
+                                  WaveOp::And, WaveOp::Or, WaveOp::Xor, WaveOp::AddU, WaveOp::AddF}) {
+                wave::Shape shape;
+                shape.kind = wave::Shape::Active;
+                shape.op = op;
+                shape.a = src;
+                shape.b = mask;
+                const bool alone = op != WaveOp::Xor && op != WaveOp::AddU && op != WaveOp::AddF;
+                CHECK(c.helpers_own(c.l->shape(shape, false)) == (pixel && alone), "helper lanes, operation %d of a %s program",
+                      int(op), pixel ? "pixel" : "compute");
+            }
+        }
+        // A program that ends where no lane is left, before or behind its one group barrier: every wave
+        // comes to the barrier, and the way out behind it stays. With a second barrier nothing changes.
+        constexpr uint32_t V_CMPX_EQ_1_V0 = 0x7DA40081, S_CBRANCH_EXECZ = 0xBF880000, S_BARRIER = 0xBF8A0000;
+        const auto ways_out = [](const std::vector<uint32_t>& words) {
+            const LowerCheck c(HwStage::Cs, sh::native::ComputeIo{0, {64, 1, 1}}, false, words);
+            size_t n = 0;
+            for (const auto& block : c.p.blocks) n += block.exit.kind == sh::ir::ExitKind::Branch;
+            return n;
+        };
+        CHECK(ways_out({V_CMPX_EQ_1_V0, S_CBRANCH_EXECZ | 1, S_BARRIER, tw::S_ENDPGM}) == 0, "a way out before the barrier");
+        CHECK(ways_out({S_BARRIER, V_CMPX_EQ_1_V0, S_CBRANCH_EXECZ | 1, V_CMPX_EQ_1_V0, tw::S_ENDPGM}) == 1,
+              "a way out behind the barrier");
+        CHECK(ways_out({V_CMPX_EQ_1_V0, S_CBRANCH_EXECZ | 2, S_BARRIER, S_BARRIER, tw::S_ENDPGM}) == 1,
+              "a way out before two barriers");
+        // The accesses to written views around a group barrier: a load through a read-only view does
+        // not count, nor two loads; one of a written view before a store behind it does.
+        const auto ordered = [&](std::vector<uint32_t> before, std::vector<uint32_t> behind) {
+            sh::resource::RootParam table;  // a table's address in s4, its high half zero in s5
+            table.root = sh::resource::RootType::Table;
+            table.sgprs = 1;
+            table.user_data = 4;
+            sh::native::UsedResource written, read;
+            written.root = read.root = table.root;
+            written.user_data = read.user_data = 4;
+            written.dwords = read.dwords = 4;
+            written.kind.kind = sh::native::ResourceKind::Uav;
+            read.kind.kind = sh::native::ResourceKind::Srv;
+            read.table_offset_dwords = 8;
+            const auto view = [](uint32_t sdst, uint32_t at) {  // s_load_dwordx4 s[sdst..], s[4:5], at
+                return std::array<uint32_t, 2>{
+                    0x3Du << 26 | tw::op(tw::Encoding::Smem, "s_load_dwordx4") << 18 | sdst << 6 | 2, 125u << 25 | at};
+            };
+            const auto uav = view(8, 0), srv = view(12, 0x20);
+            std::vector<uint32_t> words = {tw::sop1("s_mov_b32", 5, tw::ZERO), uav[0], uav[1], srv[0], srv[1]};
+            words.insert(words.end(), before.begin(), before.end());
+            words.push_back(S_BARRIER);
+            words.insert(words.end(), behind.begin(), behind.end());
+            words.push_back(tw::S_ENDPGM);
+            const LowerCheck c(HwStage::Cs, sh::native::ComputeIo{5 << 1, {64, 1, 1}}, false, words, {table}, {written, read});
+            for (size_t b = 0; b < c.p.blocks.size(); ++b)
+                for (size_t i = 0; i < c.p.blocks[b].insts.size(); ++i)
+                    if (c.p.blocks[b].insts[i].name == "s_barrier") return c.l->orders_views({b, i});
+            CHECK(false, "the program's barrier");
+            return false;
+        };
+        // The constant views read from root CBVs: all three, or as many as there is room for, the one
+        // read most first.
+        {
+            sh::resource::RootParam table;
+            table.root = sh::resource::RootType::Table;
+            table.sgprs = 1;
+            table.user_data = 4;
+            std::vector<sh::native::UsedResource> used;
+            std::vector<uint32_t> words = {tw::sop1("s_mov_b32", 5, tw::ZERO)};
+            const auto smem = [&](const char* name, uint32_t sdst, uint32_t sbase, uint32_t at) {
+                words.push_back(0x3Du << 26 | tw::op(tw::Encoding::Smem, name) << 18 | sdst << 6 | sbase / 2);
+                words.push_back(125u << 25 | at);
+            };
+            for (uint32_t n = 0; n < 3; ++n) {
+                sh::native::UsedResource u;
+                u.root = table.root;
+                u.user_data = 4;
+                u.dwords = 4;
+                u.kind.kind = sh::native::ResourceKind::Cbv;
+                u.table_offset_dwords = 8 * n;
+                used.push_back(u);
+                smem("s_load_dwordx4", 8 + 4 * n, 4, 32 * n);
+            }
+            for (const uint32_t n : {0u, 2u, 2u, 1u, 2u, 1u}) smem("s_buffer_load_dword", 20, 8 + 4 * n, 16 * n);
+            words.push_back(tw::S_ENDPGM);
+            LowerCheck c(HwStage::Cs, sh::native::ComputeIo{5 << 1, {64, 1, 1}}, false, words, {table}, used);
+            c.l->direct_plan();
+            CHECK(c.l->direct.size() == 3, "%zu of three constant views from root CBVs", c.l->direct.size());
+            const DirectRoom two(2 * DIRECT_CBV);
+            c.l->direct_plan();
+            CHECK(c.l->direct.size() == 2 && !c.l->direct.contains({table.slot, 0}),
+                  "%zu constant views where two have room", c.l->direct.size());
+        }
+        // The raw buffers read from root SRVs beside them: the one read in a loop first, a constant
+        // view read as often as a buffer before it.
+        {
+            sh::resource::RootParam table;
+            table.root = sh::resource::RootType::Table;
+            table.sgprs = 1;
+            table.user_data = 4;
+            std::vector<sh::native::UsedResource> used;
+            std::vector<uint32_t> words = {tw::sop1("s_mov_b32", 5, tw::ZERO)};
+            const auto smem = [&](const char* name, uint32_t sdst, uint32_t sbase, uint32_t at) {
+                words.push_back(0x3Du << 26 | tw::op(tw::Encoding::Smem, name) << 18 | sdst << 6 | sbase / 2);
+                words.push_back(125u << 25 | at);
+            };
+            for (uint32_t n = 0; n < 3; ++n) {
+                sh::native::UsedResource u;
+                u.root = table.root;
+                u.user_data = 4;
+                u.dwords = 4;
+                u.kind.kind = n == 0 ? sh::native::ResourceKind::Cbv : sh::native::ResourceKind::Srv;
+                u.table_offset_dwords = 8 * n;
+                used.push_back(u);
+                smem("s_load_dwordx4", 8 + 4 * n, 4, 32 * n);
+            }
+            smem("s_buffer_load_dword", 20, 8, 0);
+            smem("s_buffer_load_dword", 20, 12, 0);
+            smem("s_buffer_load_dword", 20, 16, 0);  // the loop: again while the dword is not zero
+            words.push_back(0x17Eu << 23 | tw::op(tw::Encoding::Sopc, "s_cmp_lg_u32") << 16 | 128u << 8 | 20u);
+            words.push_back(0x17Fu << 23 | tw::op(tw::Encoding::Sopp, "s_cbranch_scc1") << 16 | uint16_t(-4));
+            words.push_back(tw::S_ENDPGM);
+            LowerCheck c(HwStage::Cs, sh::native::ComputeIo{5 << 1, {64, 1, 1}}, false, words, {table}, used);
+            c.l->direct_plan();
+            CHECK(c.l->direct.size() == 3 && c.l->s.table_words == 3, "%zu of three views, %u words", c.l->direct.size(),
+                  c.l->s.table_words);
+            const auto buffer = [&](uint32_t dword) {
+                const auto at = c.l->direct.find({table.slot, dword});
+                return at != c.l->direct.end() && at->second.buffer;
+            };
+            {
+                const DirectRoom one(DIRECT_SRV);
+                c.l->direct_plan();
+                CHECK(c.l->direct.size() == 1 && buffer(16), "the buffer read in the loop where one has room");
+            }
+            const DirectRoom two(DIRECT_SRV + DIRECT_CBV);
+            c.l->direct_plan();
+            CHECK(c.l->direct.size() == 2 && buffer(16) && !buffer(8) && c.l->direct.contains({table.slot, 0}),
+                  "the loop's buffer and the constants where two have room");
+        }
+        // buffer_... v1, v0, <view>, 0 idxen
+        const auto buffer = [](const char* name, uint32_t view) {
+            return std::vector<uint32_t>{0x38u << 26 | tw::op(tw::Encoding::Mubuf, name) << 18 | 1u << 13,
+                                         128u << 24 | (view / 4) << 16 | 1u << 8};
+        };
+        const auto load = buffer("buffer_load_dword", 8), fixed = buffer("buffer_load_dword", 12);
+        const auto store = buffer("buffer_store_dword", 8);
+        CHECK(!ordered(fixed, store), "a store behind a load of a read-only view");
+        CHECK(ordered(load, store), "a store behind a load of a written view");
+        CHECK(ordered(store, store), "a store on either side");
+        CHECK(!ordered(load, load), "loads alone");
+        CHECK(!ordered({}, store), "nothing before the barrier");
+
+        // A loop that reads one lane's buffer a turn is one read of every lane's own, behind a kill too:
+        // the quads that go on there are whole, as they are before it.
+        for (const bool killed : {false, true}) {
+            using tw::Encoding, tw::EXEC, tw::sop1, tw::sop2;
+            constexpr uint32_t VOPC = 0x3Eu << 25, SOPP = 0x17Fu << 23;
+            const uint32_t cmpx = VOPC | tw::op(Encoding::Vopc, "v_cmpx_eq_u32") << 17;
+            sh::resource::RootParam table;  // a table's address in s4, its high half zero in s5
+            table.root = sh::resource::RootType::Table;
+            table.sgprs = 1;
+            table.user_data = 4;
+            std::vector<uint32_t> words = {sop1("s_mov_b32", 5, tw::ZERO), sop1("s_mov_b64", 8, EXEC),
+                                           sop1("s_wqm_b64", EXEC, EXEC), sop1("s_mov_b64", 10, EXEC)};
+            if (killed)
+                words.insert(words.end(), {cmpx | tw::ONE, sop2("s_andn2_b64", 8, 8, EXEC),
+                                           SOPP | tw::op(Encoding::Sopp, "s_cbranch_scc0") << 16 | 11,
+                                           sop1("s_wqm_b64", 12, 8), sop2("s_and_b64", EXEC, 10, 12), sop1("s_mov_b64", 10, EXEC)});
+            words.insert(words.end(),
+                         {tw::vop1("v_readfirstlane_b32", 3, tw::V0), cmpx | 3,                                 // s3, its lanes
+                          0x3Du << 26 | tw::op(Encoding::Smem, "s_load_dwordx4") << 18 | 16 << 6 | 2, 3u << 25,  // s[16:19] at s3
+                          0x38u << 26 | tw::op(Encoding::Mubuf, "buffer_load_dword") << 18 | 1 << 13, 128u << 24 | 4 << 16 | 1 << 8,
+                          sop1("s_andn2_wrexec_b64", 10, 10),
+                          SOPP | tw::op(Encoding::Sopp, "s_cbranch_execnz") << 16 | uint16_t(-8), tw::S_ENDPGM});
+            const LowerCheck c(HwStage::Ps, sh::native::PsIo{}, true, words, {table});
+            CHECK(c.res.waterfall.loads.size() == 1, "a loop over the lanes' buffers%s: %zu loads without it",
+                  killed ? " behind a kill" : "", c.res.waterfall.loads.size());
+        }
+
+        // A loop round a sampler each lane has the same copy of is one pass; not where the read works out
+        // its level from its neighbours, or where something behind the loop reads what a pass made.
+        for (const int kind : {0, 1, 2}) {
+            using tw::Encoding, tw::EXEC, tw::sop1;
+            constexpr uint32_t SOPP = 0x17Fu << 23;
+            const uint32_t cmpx = 0x3Eu << 25 | tw::op(Encoding::Vopc, "v_cmpx_eq_u32") << 17;
+            sh::resource::RootParam table;  // a table's address in s4, its high half zero in s5
+            table.root = sh::resource::RootType::Table;
+            table.sgprs = 1;
+            table.user_data = 4;
+            const auto smem = [](const char* name, uint32_t sdst) {
+                return 0x3Du << 26 | tw::op(Encoding::Smem, name) << 18 | sdst << 6 | 2;
+            };
+            std::vector<uint32_t> words = {sop1("s_mov_b32", 5, tw::ZERO), smem("s_load_dwordx4", 24), 125u << 25 | 0x40,
+                                           sop1("s_mov_b64", 10, EXEC)};
+            for (uint32_t k = 0; k < 4; ++k) words.push_back(tw::vop1("v_mov_b32", 1 + k, 24 + k));
+            for (uint32_t k = 0; k < 4; ++k) words.push_back(tw::vop1("v_readfirstlane_b32", 12 + k, tw::V0 + 1 + k));
+            for (uint32_t k = 0; k < 4; ++k) words.push_back(cmpx | (1 + k) << 9 | (12 + k));
+            // image_sample_lz v5, [v0, v1], s[32:39], s[12:15], one channel of a 2D view
+            const uint32_t sample = tw::op(Encoding::Mimg, kind == 1 ? "image_sample" : "image_sample_lz");
+            words.insert(words.end(), {smem("s_load_dwordx8", 32), 125u << 25,
+                                       0x3Cu << 26 | (sample & 0x7F) << 18 | sample >> 7 | 1 << 8 | 1 << 3,
+                                       (12u / 4) << 21 | (32u / 4) << 16 | 5 << 8, sop1("s_andn2_wrexec_b64", 10, 10),
+                                       SOPP | tw::op(Encoding::Sopp, "s_cbranch_execnz") << 16 | uint16_t(-14)});
+            if (kind == 2) words.push_back(cmpx | 1 << 9 | 12);
+            words.push_back(tw::S_ENDPGM);
+            const LowerCheck c(HwStage::Ps, sh::native::PsIo{}, true, words, {table});
+            const auto& w = c.res.waterfall;
+            const size_t want = kind == 0 ? 4 : 0;
+            CHECK(w.compares.size() == want && w.reads.size() == want, "a loop round a sampler, %d: %zu compares taken as met, not %zu",
+                  kind, w.compares.size(), want);
+        }
+
+        // A loop that takes the lowest bit off a number read from the first lane until one is left:
+        // where the two halves of a console wave do not meet, one with no lane in EXEC would read a
+        // number nothing wrote and never leave, so the lowering asks for the whole wave there. A loop
+        // that counts on the scalar itself is taken as it is.
+        for (const bool from_lane : {true, false}) {
+            using tw::sop1, tw::vop1, tw::Encoding;
+            constexpr uint32_t SOPP = 0x17Fu << 23;
+            const auto sop2 = [](const char* name, uint32_t sdst, uint32_t a, uint32_t b) {
+                return 2u << 30 | tw::op(Encoding::Sop2, name) << 23 | sdst << 16 | b << 8 | a;
+            };
+            // v1 = s4 in the lanes that hold one; s0 = its first lane's, or s4; the lowest bit off s4
+            const std::vector<uint32_t> words = {
+                V_CMPX_EQ_1_V0, vop1("v_mov_b32", 1, 4),
+                from_lane ? vop1("v_readfirstlane_b32", 0, tw::V0 + 1) : sop1("s_mov_b32", 0, 4),
+                sop1("s_ff1_i32_b32", 1, 0), sop2("s_lshl_b32", 2, 129, 1), sop2("s_xor_b32", 4, 2, 0),
+                0x17Eu << 23 | tw::op(Encoding::Sopc, "s_cmp_eq_u32") << 16 | 2u << 8 | 0u,
+                SOPP | tw::op(Encoding::Sopp, "s_cbranch_scc0") << 16 | uint16_t(-7), tw::S_ENDPGM};
+            LowerCheck c = LowerCheck::compute({64, 1, 1}, 512, true, words);
+            c.l->exchange = std::tuple{0u, false, std::vector<bool>(c.p.blocks.size(), false)};
+            take_needs();
+            bool asks = false;
+            try {
+                c.l->run();
+            } catch (const Stop& e) {
+                asks = needs_every_lane(e.error.text) && take_needs().size() == 1;
+            }
+            CHECK(asks == from_lane, "a loop that ends on %s: %s", from_lane ? "a first-lane read" : "a scalar",
+                  asks ? "the whole wave asked for" : "each half on its own");
+        }
+
+        // A loop that serves the lanes that hold one value a round, left by each lane on its own: the two
+        // halves of a console wave go round it a different number of times, so they may meet before and
+        // behind it, never in it.
+        {
+            using tw::sop1, tw::vop1, tw::sop2, tw::Encoding, tw::EXEC;
+            constexpr uint32_t VOPC = 0x3Eu << 25, SOPP = 0x17Fu << 23;
+            sh::emit::set_host_max_wave(32);
+            const std::vector<uint32_t> words = {
+                sop1("s_mov_b64", 10, EXEC), vop1("v_readfirstlane_b32", 3, tw::V0),
+                VOPC | tw::op(Encoding::Vopc, "v_cmpx_eq_u32") << 17 | 3, sop1("s_andn2_wrexec_b64", 10, 10),
+                SOPP | tw::op(Encoding::Sopp, "s_cbranch_execnz") << 16 | uint16_t(-4),
+                // v1 = the lane's number, by the count of the lanes before it
+                0x35u << 26 | tw::op(Encoding::Vop3, "v_mbcnt_lo_u32_b32") << 16 | 1u, 128u << 9 | 193u, tw::S_ENDPGM};
+            LowerCheck c = LowerCheck::compute({64, 1, 1}, 512, true, words);
+            CHECK(c.l->exchange && !std::get<1>(*c.l->exchange), "the halves of a console wave of 64 meet");
+            if (c.l->exchange) {
+                const auto& meet = std::get<2>(*c.l->exchange);
+                std::string where;
+                for (const bool b : meet) where += b ? '1' : '0';
+                size_t loop = meet.size();
+                for (size_t b = 0; b < c.p.blocks.size(); ++b)
+                    for (const auto& i : c.p.blocks[b].insts)
+                        if (i.name == "v_readfirstlane_b32") loop = b;
+                CHECK(loop < meet.size() && !meet[loop] && meet.front() && meet.back(),
+                      "no meeting in a loop each half leaves on its own: %s", where.c_str());
+            }
+            sh::emit::set_host_max_wave(0);
+        }
+
+        // A swizzle where EXEC leaves lanes out gives 0 for such a lane; with every lane in, it reads
+        // the register as it is.
+        for (const bool some : {true, false}) {
+            // ds_swizzle_b32 v1, v0; ds_write_b32 [v0], v1
+            const uint32_t ds = 0x36u << 26 | tw::op(tw::Encoding::Ds, "ds_swizzle_b32") << 18 | 8223,
+                           write = 0x36u << 26 | tw::op(tw::Encoding::Ds, "ds_write_b32") << 18;
+            LowerCheck c = LowerCheck::compute({64, 1, 1}, 512, false,
+                                               {some ? V_CMPX_EQ_1_V0 : tw::sop1("s_mov_b32", 5, tw::ZERO), ds, 1u << 24, write,
+                                                1u << 8, tw::S_ENDPGM});
+            c.l->run();
+            size_t reads = 0;
+            const size_t kept = ModuleCheck::all_ops(c.m(), [&](const Module& m, const Op& op) {
+                if (op.kind != Op::Call || ModuleCheck::callee(m, op) != "dx.op.waveReadLaneAt.i32") return false;
+                ++reads;
+                const V from = op.args[1];
+                return from.kind == V::Inst && ModuleCheck::op_of(m, from).kind == Op::Select;
+            });
+            CHECK(reads == 1 && kept == size_t(some), "a swizzle with %s lanes: %zu reads, %zu of kept lanes",
+                  some ? "some" : "all", reads, kept);
+        }
+
+        // Memory read by address: the page's place in the directory is asked once for one address, though
+        // the note of a missing page stands between the reads; an address 4 further may lie on another page.
+        for (const uint32_t further : {0u, 4u}) {
+            const uint32_t by_address = 0x37u << 26 | tw::op(tw::Encoding::Global, "global_load_dword") << 18 | 2u << 14;
+            LowerCheck c = LowerCheck::compute({64, 1, 1}, 0, false,
+                                               {tw::vop1("v_mov_b32", 1, tw::ZERO), by_address, 2u << 24 | 125u << 16, by_address | further,
+                                                3u << 24 | 125u << 16, tw::S_ENDPGM});
+            c.l->run();
+            Module& m = c.l->s.m;
+            const auto asked = [&] {
+                return ModuleCheck::all_ops(m, [](const Module& of, const Op& op) {
+                    return op.kind == Op::Call && ModuleCheck::callee(of, op) == "dx.op.rawBufferLoad.f32" &&
+                           ModuleCheck::slot_of(of, op.args[1]) == uint32_t(SLOT_MEMORY);
+                });
+            };
+            m.optimise(opt::MODULE);
+            CHECK(asked() == (further ? 2 : 1), "%zu page reads of two addresses %u apart", asked(), further);
+        }
+
+        // A maximum of two values that may both be zeros: its own step for them only in a program named
+        // for it, and there also in a clamp from zero; never beside another constant.
+        for (const bool own : {false, true}) {
+            by_hash::Lowering how;
+            how.own_zeros = own;
+            const auto named = by_hash::enter_lowering(how);
+            LowerCheck c = LowerCheck::compute({64, 1, 1}, 0, false, {tw::S_ENDPGM});
+            Lower& l = *c.l;
+            l.cur = l.s.entry;
+            const auto thread = [&](uint32_t axis) {
+                return l.as_float(l.s.op(l.cur, "threadId.i32", Attr::ReadNone, l.s.t.i32, 93, {l.s.m.i32(axis)}));
+            };
+            const V a = thread(0), b = thread(1);
+            const auto steps = [&] { return ModuleCheck::all_ops(c.m(), [](const Module&, const Op& op) { return op.kind == Op::Select; }); };
+            const size_t none = steps();
+            l.max_min(true, a, b);
+            const size_t two = steps();
+            l.max_min(false, a, l.s.m.f32(0x3F800000));
+            const size_t one = steps();
+            l.med3(a, l.s.m.f32(0), l.s.m.f32(0x3F800000));
+            CHECK(two - none == size_t(own) && one == two && (steps() > one) == own,
+                  "two zeros, a program %s: %zu, %zu and %zu steps of its own", own ? "named" : "not named", two - none,
+                  one - two, steps() - one);
+        }
+        CHECK(by_hash::own_zeros_table() == std::vector<uint64_t>{0xdf3a'ef23'e6df'0b24}, "the clouds' program");
+
+        // Group memory cleared by the group: every dword by one thread, then the group waits.
+        LowerCheck clears = LowerCheck::compute({16, 4, 1}, 3584, true, {tw::S_ENDPGM});
+        clears.l->clear_group_memory();
+        CHECK(ModuleCheck::all_ops(clears.m(), [](const Module&, const Op& op) { return op.kind == Op::Store; }) == 896 / 64,
+              "a thread clears its part");
+    } catch (const sh::ir::Error& e) {
+        CHECK(false, "a program refused at %zx: %.*s", e.offset, int(e.text.size()), e.text.data());
+    } catch (const Refused& e) {
+        CHECK(false, "a step refused: %s", e.why);
+    } catch (const Stop& e) {
+        CHECK(false, "a program's lowering stopped at %zx: %.*s", e.error.offset, int(e.error.text.size()), e.error.text.data());
+    } catch (const sh::ir::Panic& e) {
+        CHECK(false, "a fault of the translator: %s", e.text);
+    }
+}
+
+// A hand-written program is taken only where its inputs and outputs are at the translation's places.
+void fits() {
+    using namespace sh::emit;
+    const auto element = [](const char* name, uint32_t index, uint8_t kind, uint8_t comp, uint32_t row, uint8_t col, uint8_t cols) {
+        SigElement e;
+        e.name = name, e.index = index, e.kind = kind, e.comp = comp, e.row = row, e.col = col, e.cols = cols;
+        return e;
+    };
+    const auto container = [](const std::vector<SigElement>& in, const std::vector<SigElement>& out) {
+        const std::vector<uint8_t> isg = signature(in, true), osg = signature(out, false);
+        return build({{{'I', 'S', 'G', '1'}, &isg}, {{'O', 'S', 'G', '1'}, &osg}});
+    };
+    const auto place = element("SV_Position", 0, 3, 9, 0, 0, 4), uv = element("TEXCOORD", 0, 0, 9, 1, 0, 2),
+               id = element("TEXCOORD", 1, 0, 5, 1, 2, 1), target = element("SV_Target", 0, 16, 9, 0, 0, 4);
+    const auto its = container({place, uv, id}, {target});
+    const auto taken = [&](const char* stage, const std::vector<SigElement>& in, const std::vector<SigElement>& out) {
+        return sh::replace::misfit(stage, container(in, out), its).empty();
+    };
+    CHECK(taken("pixel", {place, uv, id}, {target}), "fits: the same places refused");
+    CHECK(taken("pixel", {place, element("texcoord", 1, 0, 5, 1, 2, 1), element("SV_IsFrontFace", 0, 13, 5, 7, 0, 1)}, {target}),
+          "fits: fewer inputs and a front face refused");
+    CHECK(!taken("pixel", {place, element("TEXCOORD", 0, 0, 9, 2, 0, 2)}, {target}), "fits: another register taken");
+    CHECK(!taken("pixel", {place, element("TEXCOORD", 0, 0, 9, 1, 0, 3)}, {target}), "fits: a wider input taken");
+    CHECK(!taken("pixel", {place, element("TEXCOORD", 1, 0, 9, 1, 2, 1)}, {target}), "fits: floats for whole numbers taken");
+    CHECK(!taken("pixel", {place, element("TEXCOORD", 2, 0, 5, 1, 2, 1)}, {target}), "fits: an input nobody gives taken");
+    CHECK(!taken("pixel", {place}, {}), "fits: a missing target taken");
+    CHECK(!taken("pixel", {place}, {element("SV_Target", 0, 16, 9, 0, 0, 3)}), "fits: a narrower target taken");
+    CHECK(taken("vertex", {element("TEXCOORD", 0, 0, 9, 5, 0, 2)}, {target}), "fits: a vertex input in another register refused");
 }
 
 // Every container translated as on a host of 32-lane waves: how many
@@ -2046,6 +3241,16 @@ std::vector<uint32_t> unwaited_reads(const sh::ir::Program& p, const sh::native:
     return found;
 }
 
+// What the host tells the translator on an NVIDIA card with 32-lane waves, its view heap cut as the
+// game's is.
+void as_in_the_game() {
+    sh::emit::set_host_vendor(0x10DE);
+    sh::emit::set_host_max_wave(32);
+    sh::emit::set_host_halves(true);
+    sh::emit::set_view_heap_limit(999'999);
+    sh::emit::set_view_title_limit(606'782);
+}
+
 // Every container translated as the game does on an NVIDIA card with 32-lane
 // waves, and what came of it: how many translate, which form each took (the
 // forms that split a console wave named), what is refused and why, the
@@ -2060,9 +3265,7 @@ int census(const char* shaders, const char* folder) {
         std::fprintf(stderr, "census: no %s, skipped\n", shaders);
         return 77;
     }
-    sh::emit::set_host_vendor(0x10DE);
-    sh::emit::set_host_max_wave(32);
-    sh::emit::set_host_halves(true);
+    as_in_the_game();
     const auto all = containers(*bytes);
     // CENSUS_ONLY: the listed programs alone (hashes, comma-separated).
     std::set<std::string> only;
@@ -2122,11 +3325,7 @@ int census(const char* shaders, const char* folder) {
             else has.insert("form " + stage + " " + std::string(sh::emit::form_name(note.form)));
             if (o.ok && note.needs_64) has.insert("asks for 64-lane waves");
             const auto program = sh::emit::front::build(native);
-            const bool pixel = native.stage == sh::native::HwStage::Ps;
             const bool mesh = native.stage == sh::native::HwStage::Ms;
-            if (pixel && note.guarded_loop) has.insert(note.kills ? "pixel loop guard, kills of its own" : "pixel loop guard, no kill of its own");
-            if (mesh && note.guarded_loop) has.insert("mesh loop guard");
-            if (note.guarded_loop) has.insert(note.nested_guard ? "loop guard, a loop inside a loop" : "loop guard, no one way out");
             if (!note.not_folded.empty()) line += " not folded: " + note.not_folded + ";";
             if (note.waits) has.insert("waits for its group before reads " + stage);
             if (note.fences) has.insert("fences group memory without a wait " + stage);
@@ -2152,6 +3351,11 @@ int census(const char* shaders, const char* folder) {
                     has.insert("scalars leave a stretch of some lanes");
                     line += " scalars:" + left;
                 }
+            if (o.ok && (note.swaps || note.alike)) {
+                has.insert("halves swap");
+                line += std::format(" swapped:{} alike:{} meetings:{} thinned:{};", note.swapped, note.alike, note.swaps,
+                                    note.thinned);
+            }
             if (o.ok && !note.loop_swaps.empty()) {
                 has.insert("halves swap in a loop the lanes leave on their own");
                 line += " swaps:" + places(note.loop_swaps);
@@ -2327,7 +3531,7 @@ int take(const char* shaders, const char* list, const char* folder) {
     sh::emit::sites::counting = false;
     const auto bytes = read_bytes(shaders);
     if (!bytes) return 77;
-    sh::emit::set_host_max_wave(32);
+    as_in_the_game();
     const auto all = containers(*bytes);
     over_all(*bytes, all, [&](size_t, const uint8_t* c, size_t len) {
         char name[32] = {};
@@ -2353,6 +3557,12 @@ int take(const char* shaders, const char* list, const char* folder) {
         if (o.ok)
             std::ofstream(std::string(folder) + "/" + name + ".dxil", std::ios::binary)
                 .write(reinterpret_cast<const char*>(o.dxil.data()), std::streamsize(o.dxil.size()));
+        // The whole program, code and bindings, as the shader cache keeps it (a race's version).
+        ViciousBytes whole{};
+        if (vicious_translator_whole(c, len, &whole) != 0)
+            std::ofstream(std::string(folder) + "/" + name + ".entry", std::ios::binary)
+                .write(reinterpret_cast<const char*>(whole.data), std::streamsize(whole.len));
+        if (whole.data) vicious_translator_free(whole);
     });
     return 0;
 }
@@ -2627,6 +3837,111 @@ int masks(const char* shaders) {
     return wrong;
 }
 
+// The text of an HLSL file with its includes in place and its comments out.
+std::string plain_text(const std::filesystem::path& file, std::set<std::string>& taken) {
+    const auto bytes = read_bytes(file.string().c_str());
+    std::string out;
+    if (!bytes) return out;
+    std::istringstream in(std::string(bytes->begin(), bytes->end()));
+    bool inside = false;  // a comment over lines
+    for (std::string line; std::getline(in, line); out += '\n') {
+        if (const size_t a = line.find("#include \""); a != std::string::npos) {
+            const std::string name = line.substr(a + 10, line.find('"', a + 10) - a - 10);
+            if (taken.insert(name).second) out += plain_text(file.parent_path() / name, taken);
+            continue;
+        }
+        for (size_t k = 0; k < line.size(); ++k) {
+            if (inside) {
+                if (line.compare(k, 2, "*/") == 0) inside = false, ++k;
+            } else if (line.compare(k, 2, "//") == 0) {
+                break;
+            } else if (line.compare(k, 2, "/*") == 0) {
+                inside = true, ++k;
+            } else {
+                out += line[k];
+            }
+        }
+    }
+    return out;
+}
+
+// How many numbers of `text` are 2, 4 and 1/2, of either sign, written as floats or as a float's bits.
+std::array<size_t, 3> factors_of(const std::string& text) {
+    std::array<size_t, 3> n{};
+    const auto part = [](char c) { return std::isalnum(uint8_t(c)) != 0 || c == '_' || c == '.'; };
+    for (size_t k = 0; k < text.size();) {
+        if (!part(text[k])) {
+            ++k;
+            continue;
+        }
+        size_t end = k;
+        while (end < text.size() && part(text[end])) ++end;
+        const std::string word = text.substr(k, end - k);
+        k = end;
+        if (std::isdigit(uint8_t(word[0])) == 0) continue;
+        const bool point = word.find('.') != std::string::npos;
+        const double v = point ? std::strtod(word.c_str(), nullptr)
+                               : double(std::bit_cast<float>(uint32_t(std::strtoull(word.c_str(), nullptr, 0)) & 0x7FFFFFFFu));
+        n[0] += v == 2.0, n[1] += v == 4.0, n[2] += v == 0.5;
+    }
+    return n;
+}
+
+// factors <created-shaders.bin> <shaders/replace>: every replacement whose console code doubles, takes four times or
+// halves a result as it is written (the operation's own output factor, easily overlooked in a hand-written program) and
+// whose text holds fewer of that number than the console code does. A text that folds the console's copies of a loop
+// into one holds fewer with nothing lost: the places are listed to be read, nothing fails.
+int factors(const char* shaders, const char* folder) {
+    const auto bytes = read_bytes(shaders);
+    if (!bytes) {
+        std::fprintf(stderr, "factors: no %s, skipped\n", shaders);
+        return 77;
+    }
+    std::map<std::string, std::filesystem::path> files;
+    for (const auto& e : std::filesystem::directory_iterator(folder))
+        if (e.path().extension() == ".hlsl") files.emplace(e.path().filename().string().substr(0, 16), e.path());
+    static const char* const NAMES[3] = {"mul:2", "mul:4", "div:2"};
+    size_t held = 0, with = 0;
+    std::mutex say;
+    over_all(*bytes, containers(*bytes), [&](size_t, const uint8_t* c, size_t len) {
+        std::array<size_t, 3> asked{};
+        std::array<std::string, 3> places;
+        std::string name;
+        try {
+            const auto parsed = sh::dxbc::Container::parse({c, len});
+            name = std::format("{:016x}", sh::emit::by_hash::hash(parsed));
+            if (!files.contains(name)) return;
+            const auto native = sh::emit::translated_program(parsed);
+            std::vector<sh::gfx10::Instruction> insts;
+            sh::gfx10::Refusal refusal;
+            if (!sh::gfx10::decode(native.code.data(), native.code.size(), insts, refusal)) return;
+            for (const auto& i : insts) {
+                const std::string line = sh::gfx10::text(sh::gfx10::view_of(i), native.wave64);
+                if (line.find("_f32") == std::string::npos && line.find("_f16") == std::string::npos) continue;
+                const auto n = factors_of(line);
+                for (size_t k = 0; k < 3; ++k) {
+                    const bool own = line.find(NAMES[k]) != std::string::npos;
+                    asked[k] += n[k] + own;
+                    if (own) places[k] += std::format(" {:x}", size_t(i.offset));
+                }
+            }
+        } catch (...) {
+            return;
+        }
+        std::set<std::string> taken;
+        const auto ours = factors_of(plain_text(files.at(name), taken));
+        std::lock_guard g(say);
+        ++held;
+        with += !(places[0].empty() && places[1].empty() && places[2].empty());
+        for (size_t k = 0; k < 3; ++k)
+            if (!places[k].empty() && ours[k] < asked[k])
+                std::printf("%s: %s, %zu in the console code, %zu in the text; read:%s\n", name.c_str(), NAMES[k], asked[k],
+                            ours[k], places[k].c_str());
+    });
+    std::printf("factors: %zu programs of %zu files, %zu with such results\n", held, files.size(), with);
+    return 0;
+}
+
 int lanes(const char* shaders, const char* part) {
     sh::emit::sites::counting = false;
     const auto bytes = read_bytes(shaders);
@@ -2701,22 +4016,25 @@ int lanes(const char* shaders, const char* part) {
 
 extern "C" void vicious_allocator_start();
 
+
 int main(int argc, char** argv) {
     vicious_allocator_start();
     SetUnhandledExceptionFilter(crash_report);
     if (argc < 2) {
         std::fprintf(stderr,
-                     "usage: test_translator halves|sample|exact|kinds|dof|tiles|twins|waits|exports|reads|every\n");
+                     "usage: test_translator halves|sample|exact|kinds|dof|tiles|twins|waits|exports|reads|forms|sides|swaps|hoist|steps|"
+                     "lowers|outputs|guards|logic|turns|fits|every\n");
         return 2;
     }
     const std::string what = argv[1];
     if (what == "record") return argc < 4 ? 2 : record(argv[2], argv[3], argc > 4 ? std::max(1, std::atoi(argv[4])) : 1);
-    if (what == "write") return argc < 4 ? 2 : write_record(argv[2], argv[3]);
+    if (what == "write") return argc < 4 ? 2 : write_record(argv[2], argv[3], argc > 4 ? std::max(1, std::atoi(argv[4])) : 1);
     if (what == "whole") return argc < 5 ? 2 : whole(argv[2], argv[3], argv[4]);
     if (what == "ruled") return argc < 3 ? 2 : ruled(argv[2]);
     if (what == "folds") return argc < 3 ? 2 : folds(argv[2]);
     if (what == "masks") return argc < 3 ? 2 : masks(argv[2]);
     if (what == "census") return argc < 4 ? 2 : census(argv[2], argv[3]);
+    if (what == "factors") return argc < 4 ? 2 : factors(argv[2], argv[3]);
     if (what == "lanes") return argc < 4 ? 2 : lanes(argv[2], argv[3]);
     if (what == "take") return argc < 5 ? 2 : take(argv[2], argv[3], argv[4]);
     if (what == "profile") return argc < 4 ? 2 : profile(argv[2], argv[3]);
@@ -2733,8 +4051,13 @@ int main(int argc, char** argv) {
     else if (what == "waits") waits();
     else if (what == "reads") reads();
     else if (what == "forms") forms();
+    else if (what == "sides") sides();
+    else if (what == "swaps") swaps_and_inputs();
     else if (what == "hoist") hoist();
     else if (what == "steps") steps();
+    else if (what == "joins") joins_copied();
+    else if (what == "lowers") lowers();
+    else if (what == "fits") fits();
     else if (what == "every") every();
     else {
         std::fprintf(stderr, "unknown check %s\n", what.c_str());

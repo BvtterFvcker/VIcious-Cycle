@@ -40,6 +40,7 @@
 #include "core/log.h"
 #include "loader/console_insn.h"
 #include "loader/crashtext.h"
+#include "loader/waysout.h"
 
 namespace vicious::loader {
 
@@ -734,6 +735,9 @@ struct WayOut {
     uint8_t bytes[7];
     size_t n;
     const char* what;
+    // (Look round hole before pulling man out. None: any hole here is the one.)
+    bool (*fits)(CONTEXT& c) = nullptr;
+    bool script = false;
 };
 constexpr WayOut WAYS_OUT[] = {
     {0xF9'7708, 0xF9'771F, EXCEPTION_BREAKPOINT, {0xcc, 0x31, 0xdb}, 3, "no room for a part of a task"},
@@ -742,6 +746,14 @@ constexpr WayOut WAYS_OUT[] = {
     {0x50E'5525, 0x50E'5565, EXCEPTION_ACCESS_VIOLATION, {0x80, 0xb9, 0x72, 0x0f, 0, 0, 0}, 7, "a thing whose pool page is gone"},
     {0x1A4'4954, 0x1A4'4975, EXCEPTION_ACCESS_VIOLATION, {0x48, 0x8b, 0x40, 0x20}, 4, "health for a person being removed"},
     {0x50E'732E, 0x50E'73E6, EXCEPTION_ACCESS_VIOLATION, {0xc5, 0xf8, 0x28, 0x08}, 4, "a moved thing inside with no bounds"},
+    {0x7B'619C, 0x7B'6242, EXCEPTION_ACCESS_VIOLATION, {0x4c, 0x8b, 0x3f, 0x48, 0x89, 0xf9, 0x89}, 7,
+     "a piece of the map whose bytes could not be read, it stays out", &waysout::map_piece_missing},
+    {0xBA'4BEC, 0xBA'4CE0, EXCEPTION_ACCESS_VIOLATION, {0x44, 0x8a, 0x80, 0xa0, 0, 0, 0}, 7,
+     "a piece of the map that is not there, woken", &waysout::map_piece_not_there},
+    {0x3DE'5CEA, 0x3DE'5E47, EXCEPTION_ACCESS_VIOLATION, {0x49, 0x8b, 0x3f, 0x48, 0x89, 0xf9, 0xc5}, 7,
+     "a script asked about a thing that is gone, and tests the answer", &waysout::script_asks_of_nothing, true},
+    {0x3DE'39F1, 0x3DE'82F7, EXCEPTION_ACCESS_VIOLATION, {0x3b, 0x50, 0x08, 0x73, 0x11, 0x0f, 0xaf}, 7,
+     "a script read out of a list that is not there", &waysout::script_list_missing, true},
 };
 bool way_out(EXCEPTION_POINTERS* info) {
     static std::array<std::atomic<uint32_t>, std::size(WAYS_OUT)> times{};
@@ -753,11 +765,15 @@ bool way_out(EXCEPTION_POINTERS* info) {
         // (An image begins on 64 KiB.)
         if (((at ^ w.at) & 0xffff) != 0 || w.code != code || in_title(at) != w.at) continue;
         if (std::memcmp(reinterpret_cast<const void*>(at), w.bytes, w.n) != 0) continue;
+        const uint32_t script = w.script ? waysout::script_running(*info->ContextRecord) : 0;
+        if (w.fits && !w.fits(*info->ContextRecord)) continue;
         info->ContextRecord->Rip = at - w.at + w.to;
         const uint32_t n = times[i].fetch_add(1, std::memory_order_relaxed) + 1;
         if ((n & (n - 1)) == 0) {
             Line line;
-            eprint_kept(line.add("guard: ").add(w.what).add(": passed over ").dec(n).add(" times\n").view());
+            line.add("guard: ").add(w.what);
+            if (w.script) line.add(" (script ").hex(script).add(")");
+            eprint_kept(line.add(": passed over ").dec(n).add(" times\n").view());
         }
         return true;
     }

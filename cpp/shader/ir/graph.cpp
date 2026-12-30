@@ -839,6 +839,35 @@ std::optional<Program> without_skips(const Program& p, bool deep, bool gone) {
     return strip(p, std::move(which), gone);
 }
 
+std::optional<Program> all_meet(const Program& p) {
+    const size_t n = p.blocks.size();
+    std::optional<size_t> barrier;
+    for (size_t b = 0; b < n; ++b)
+        for (const Inst& i : p.blocks[b].insts) {
+            if (i.name != "s_barrier") continue;
+            if (barrier) return std::nullopt;
+            barrier = b;
+        }
+    if (!barrier) return std::nullopt;
+    std::vector<size_t> which;
+    for (size_t b = 0; b < n; ++b) {
+        const Exit& e = p.blocks[b].exit;
+        if (e.kind != ExitKind::Branch || !closes_with_execz(p.blocks[b]) || !ends_program(p, e.a)) continue;
+        // what the wave with no lane left would then go through
+        std::vector<bool> inside(n, false);
+        std::vector<size_t> stack{e.b};
+        while (!stack.empty()) {
+            const size_t x = stack.back();
+            stack.pop_back();
+            if (x == e.a || inside[x]) continue;
+            inside[x] = true;
+            for (size_t s : p.blocks[x].exit.successors()) stack.push_back(s);
+        }
+        if (inside[*barrier] && !inside[b] && !walks_into_endless_loop(p, b, e.a, e.b, inside)) which.push_back(b);
+    }
+    return strip(p, std::move(which), false);
+}
+
 std::vector<std::optional<Way>> ways(const Program& p) {
     const size_t n = p.blocks.size();
     auto all = loops(p.blocks);

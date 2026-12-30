@@ -870,6 +870,7 @@ struct alignas(128) ReadSlot {
 ReadSlot read_slots_[128];
 // Changes of mapping under way or waiting.
 std::atomic<uint32_t> changes_{0};
+std::atomic<uint64_t> changes_over_{0};
 // What a read's number has set when it is in a slot (the rest: which).
 constexpr uint64_t IN_SLOT = uint64_t(1) << 63;
 
@@ -1192,6 +1193,10 @@ void watch_ask_once(std::span<const Range> ranges) {
         // watch_ask_ahead asked nothing (fewer than two ranges).
         j.asked++;
         j.ahead_asked = j.asked;
+    } else if (j.ahead_asked != j.asked) {
+        // (Other scout went out between our two looks, his count is higher. What we see now is newer than his: count on
+        // from him, or his stone looks old to him for ever.)
+        j.ahead_asked = ++j.asked;
     }
     // watch_ask_ahead leaves a range that lies alone to watch_writes, which
     // asks once per flush: with one asking for the submission that was every
@@ -1263,13 +1268,14 @@ std::optional<uint64_t> watch_asked(size_t start, size_t end, std::vector<std::p
     return journal_.ahead_asked;
 }
 
-std::optional<uint64_t> watch_writes(size_t start, size_t end, std::vector<std::pair<size_t, uint64_t>>& out) {
+std::optional<uint64_t> watch_writes(size_t start, size_t end, std::vector<std::pair<size_t, uint64_t>>& out,
+                                     bool anew) {
     VICIOUS_GPU_ZONE_FINE("write watch: writes in a range");
     size_t first = start / PAGE, last = div_ceil(end, PAGE);
     Lock lock = journal();
     Journal& j = journal_;
     // Asked ahead with the submission's other ranges: the journal has it.
-    if (holds_ahead(j, first, last)) {
+    if (!anew && holds_ahead(j, first, last)) {
         collect(j, first, last, out);
         return j.ahead_asked;
     }
@@ -1422,6 +1428,8 @@ void watch_write_told(size_t at, size_t len) {
     // Textures of the title's events (texevents) there: counted, and
     // uploaded again.
     vicious_gpu_texevents_ours(at, len);
+    // In the heap fed in the card's memory: the bytes go up to it too.
+    heapfeed_layer_wrote(at, len);
 }
 
 // watch_writing and then our own write into title memory [at, at + len)
@@ -1541,6 +1549,7 @@ void watch_remapping_end(uint64_t id, int64_t since) {
     remaps_[2].fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(took).count()), RELAXED);
     changing_ = changing_ ? changing_ - 1 : 0;
     span_end(id, true);
+    changes_over_.fetch_add(1);
     changes_.fetch_sub(1);
 }
 
@@ -1565,6 +1574,33 @@ WatchReading watch_reading_now(size_t at, size_t len) {
     Lock s(spans_mutex_);
     if (change_meets(at, end)) return WatchReading(0);
     return WatchReading(span_read(at, end));
+}
+
+// Changes of a mapping that are over: a reader takes it before its read.
+uint64_t watch_changes_over() { return changes_over_.load(); }
+
+// After a read of title memory [at, at + len) found a page missing: whether a
+// change of a mapping ran beside the read, so the bytes may have been away
+// only for the change (`over`: watch_changes_over before the read). One that
+// still goes on there is waited for, 2 ms at most: the caller may hold what
+// the change itself needs.
+bool watch_change_met(size_t at, size_t len, uint64_t over) {
+    if (watch_changes_over() != over) return true;
+    if (changes_.load() == 0) return watch_changes_over() != over;
+    const size_t end = sat_add(at, len);
+    {
+        Lock s(spans_mutex_);
+        if (!change_meets(at, end)) return watch_changes_over() != over;
+    }
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+    for (;;) {
+        {
+            Lock s(spans_mutex_);
+            if (!change_meets(at, end)) return true;
+        }
+        if (std::chrono::steady_clock::now() >= until) return true;
+        std::this_thread::yield();
+    }
 }
 
 void watch_reading_end(uint64_t id) {
@@ -1770,7 +1806,6 @@ namespace {
 
 extern "C" {
 
-void vicious_gpu_watch_ask_once_end(void) { watch_ask_once_end(); }
 void vicious_gpu_watch_wrote(size_t at, size_t len) { watch_wrote(at, len); }
 void vicious_gpu_watch_kernel_write_begins(size_t at, size_t len) { watch_kernel_write_begins(at, len); }
 void vicious_gpu_watch_kernel_wrote(size_t at, size_t len) { watch_kernel_wrote(at, len); }

@@ -11,7 +11,9 @@
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
 #include "bridge/gpuviews.h"
+#include "gpu/descriptor/whole.h"
 #include "gpu/host/sidecar.h"
+#include "gpu/letgo.h"
 #include "gpu/rt/bvh.h"
 
 namespace vicious::gpu::rt {
@@ -192,6 +194,7 @@ bool freed(uint64_t at) {
         for (auto& [name, s] : ended_here) ended(name, std::move(s));
         arrays_end(at, block->len);
         add(C_BLOCKS_RELEASED);
+        letgo::gone(at, block->len, "a block of structures the title freed");
         // (a reserved block's memory goes once no span of it is left either)
         host::retire_as(host::Retiring::RtStructure, block->len, std::pair{std::move(block->resource), std::move(block->sparse)});
         return false;
@@ -483,7 +486,7 @@ Com<ID3D12Resource> show(uint64_t handle, uint64_t title, D3D12_CPU_DESCRIPTOR_H
     const host::Host* h = host::host();
     if (!h) return {};
     // (a slot of our heap; a structure view names no resource)
-    h->device->CreateShaderResourceView(nullptr, &desc, at);
+    h->device->CreateShaderResourceView(nullptr, &desc, descriptor::Whole(h->device.get(), at));
     constexpr std::string_view BY = "as a structure's view";
     vicious_gpu_shows_wrote(at.ptr, nullptr, reinterpret_cast<const uint8_t*>(BY.data()), BY.size());
     Com<ID3D12Resource> resource = shown->resource;
@@ -531,8 +534,8 @@ void shown_built(const host::HostList& l, uint64_t dest, const Com<ID3D12Resourc
     });
 }
 
-// At a bind of a program that picks structures from the view heap (a `.views`
-// file's `heap` line) on `list`: the slots made before the host side was ready
+// At a bind of a program that picks structures from the view heap (a
+// substituted walk's, or a `.views` file's `heap` line) on `list`: the slots made before the host side was ready
 // are made, and the list keeps what every slot shows and the structure at its
 // title address now (an in-place rebuild changes what a top level holds). The
 // host side is made here if no call made it before; false only where the card

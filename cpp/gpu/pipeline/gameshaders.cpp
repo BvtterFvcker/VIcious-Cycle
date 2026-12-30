@@ -22,6 +22,7 @@
 #include <thread>
 
 #include "hle/zlib.h"
+#include "core/pc.h"
 
 namespace vicious::gpu::pipeline {
 
@@ -197,7 +198,7 @@ std::optional<std::unordered_map<std::string, std::vector<uint8_t>>> game_shader
             }
         };
         std::vector<std::thread> threads;
-        for (unsigned i = std::max(1u, std::thread::hardware_concurrency()); i > 1; i--) threads.emplace_back(work);
+        for (unsigned i = std::max(1u, core::processors()); i > 1; i--) threads.emplace_back(work);
         work();
         for (auto& t : threads) t.join();
         logf(Level::Info, TARGET, "pipeline list: read for shaders file={} shaders_in_it={} wanted={} found={}",

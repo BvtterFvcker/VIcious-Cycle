@@ -44,6 +44,10 @@ bool env_set(const char* name) {
     return GetEnvironmentVariableW(wide.c_str(), probe, 2) != 0 || GetLastError() != ERROR_ENVVAR_NOT_FOUND;
 }
 
+bool says_zero(std::string_view v) { return v == "0"; }
+
+bool env_wanted(const char* name) { return env_set(name) && !says_zero(env(name)); }
+
 void precise_sleep(uint64_t ns) {
     // One timer a thread, made the first time (Windows 10 1803 and later).
     thread_local HANDLE timer =

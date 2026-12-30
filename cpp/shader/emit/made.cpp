@@ -624,25 +624,27 @@ Made find(const ir::Program& p, const structure::Structured& st, const std::vect
             if (guard) facts.push_back({*guard, true});
             // a lane of EXEC here ran the instruction that made the value
             if (!held(facts, b, tag_of(tags, w))) continue;
-            // and there is one
-            if (guard) {
-                bool some_lane = b < all.size() && all[b];
-                if (some_lane) {
-                    some_lane = false;
-                    for (const size_t q : st.wide) {
-                        const auto& ex = st.exits[q];
-                        if (ex.kind != ir::ExitKind::Branch) continue;
-                        if (q >= st.wave_any.size() || st.wave_any[q] < 0) continue;
-                        const bool any = st.wave_any[q] != 0;
-                        // the edge the wave only takes with some lane for it
-                        // (`when` holding in one, or failing in one)
-                        const size_t s = any ? ex.taken : ex.not_taken;
-                        const auto& preds = p.blocks[s].preds;
-                        if (ex.taken != ex.not_taken && preds.size() == 1 && preds[0] == q && c.dominates(s, b) &&
-                            implies(Facts{{ex.when, any}, {st.reach[b], true}}, b, *guard)) {
-                            some_lane = true;
-                            break;
-                        }
+            // and there is one. Where only some lanes stand the halves do not
+            // meet and each would answer for itself, one with no lane in EXEC
+            // with a number none of its lanes made; a loop that ends on it
+            // would keep that half walking. There every half is given what
+            // the scalars make, which is the read's answer whenever any lane
+            // of the console wave is in EXEC.
+            if (guard && (b >= all.size() || all[b])) {
+                bool some_lane = false;
+                for (const size_t q : st.wide) {
+                    const auto& ex = st.exits[q];
+                    if (ex.kind != ir::ExitKind::Branch) continue;
+                    if (q >= st.wave_any.size() || st.wave_any[q] < 0) continue;
+                    const bool any = st.wave_any[q] != 0;
+                    // the edge the wave only takes with some lane for it
+                    // (`when` holding in one, or failing in one)
+                    const size_t s = any ? ex.taken : ex.not_taken;
+                    const auto& preds = p.blocks[s].preds;
+                    if (ex.taken != ex.not_taken && preds.size() == 1 && preds[0] == q && c.dominates(s, b) &&
+                        implies(Facts{{ex.when, any}, {st.reach[b], true}}, b, *guard)) {
+                        some_lane = true;
+                        break;
                     }
                 }
                 if (!some_lane) continue;

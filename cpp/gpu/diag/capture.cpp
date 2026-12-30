@@ -31,6 +31,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "bridge/gpu.h"
@@ -93,7 +94,7 @@ std::string& PICTURE_NAME = *new std::string();
 std::atomic<uint64_t> WORLD{UINT64_MAX};
 
 bool world_on() {
-    static const bool on = env_set("VICIOUS_CAPTURE_WORLD");
+    static const bool on = env_wanted("VICIOUS_CAPTURE_WORLD");
     return on;
 }
 
@@ -441,7 +442,7 @@ std::vector<std::pair<uintptr_t, resource::HostRef>>& TARGETS =
 // the frame the next present shows) are dumped: a capture asked for on
 // demand, or with `VICIOUS_DUMP_TARGETS` set every captured frame.
 bool dumped(uint64_t window) {
-    static const bool all = env_set("VICIOUS_DUMP_TARGETS");
+    static const bool all = env_wanted("VICIOUS_DUMP_TARGETS");
     const std::optional<uint64_t> frame = recorded(window);
     return frame && capture_folder() && (on_demand(*frame) || all);
 }
@@ -610,8 +611,9 @@ std::optional<std::vector<uint8_t>> to_rgba(uint32_t format, size_t w, size_t h,
     }
     const float count = float(std::max<size_t>(values.size(), 1));
     logf(Level::Debug, TARGET,
-         "capture: a target's values format={} low={} high={} nonzero_percent={} nan_percent={} infinite_percent={}",
-         format, low, high, float(above) * 100.0f / count, float(nans) * 100.0f / count,
+         "capture: a target's values format={} width={} height={} low={} high={} nonzero_percent={} nan_percent={} "
+         "infinite_percent={}",
+         format, w, h, low, high, float(above) * 100.0f / count, float(nans) * 100.0f / count,
          float(infinite) * 100.0f / count);
     // Small float colour targets (the 1x1 luminance and exposure targets):
     // every texel's four channels as numbers.
@@ -1125,6 +1127,8 @@ struct Cells {
     uint64_t next = 0;
     std::vector<CellDraw> draws;
     uint64_t full = 0;
+    // first slots of half float grids
+    std::unordered_set<uint64_t> wide;
 };
 std::mutex CELLS_LOCK;
 std::optional<Cells>& CELL_READS = *new std::optional<Cells>();
@@ -1190,21 +1194,25 @@ void dump_cells(uint64_t frame) {
     void* data = nullptr;
     if (FAILED(cells.buffer->Map(0, nullptr, &data))) return;
     const uint8_t* bytes = static_cast<const uint8_t*>(data);
-    auto at = [&](uint64_t slot) {
+    auto at = [&](uint64_t slot, size_t n) {
         const uint8_t* o = bytes + SLOT * slot;
-        return uint32_t(o[0]) << 24 | uint32_t(o[1]) << 16 | uint32_t(o[2]) << 8 | uint32_t(o[3]);
+        std::string s;
+        for (size_t k = 0; k < n; ++k) s += std::format("{:02x}", o[k]);
+        return s;
     };
     file << std::format("grid {}x{} of each draw's first target; {} draws read, {} not for want of slots\n", CELLS_X,
                         CELLS_Y, mine.size(), full);
     for (const CellDraw& d : mine) {
         std::string changed;
-        for (uint64_t i = 0; i < uint64_t(CELLS_X) * CELLS_Y; ++i)
-            if (at(d.before + i) != at(d.after + i))
-                changed += std::format("{}{}:{:08x}>{:08x}", changed.empty() ? "" : " ", i, at(d.before + i),
-                                       at(d.after + i));
+        const size_t n = cells.wide.contains(d.after) ? 8 : 4;
+        for (uint64_t i = 0; i < uint64_t(CELLS_X) * CELLS_Y; ++i) {
+            const std::string was = at(d.before + i, n), now = at(d.after + i, n);
+            if (was != now) changed += std::format("{}{}:{}>{}", changed.empty() ? "" : " ", i, was, now);
+        }
         if (!changed.empty()) file << std::format("{} {:#x} {}\n", d.op, d.target, changed);
     }
     cells.buffer->Unmap(0, nullptr);
+    if (cells.next == 0) cells.wide.clear();
 }
 
 // The brightest probed channel of the last frames, oldest first: a fade
@@ -1363,7 +1371,9 @@ void capture_draw_bytes(const host::HostList& list, uint64_t op, std::string sta
 std::optional<uint64_t> capture_probe_cells(ID3D12GraphicsCommandList* list, ID3D12Resource* texture) {
     if (!dumped(presented() + 1)) return std::nullopt;
     const D3D12_RESOURCE_DESC d = texture->GetDesc();
-    if (!readable_colour(d.Format) || d.SampleDesc.Count != 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+    const bool wide = d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if (!(readable_colour(d.Format) || wide || d.Format == DXGI_FORMAT_R11G11B10_FLOAT) || d.SampleDesc.Count != 1 ||
+        d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
         d.Width < 64 || d.Height < 64)
         return std::nullopt;
     const uint64_t n = uint64_t(CELLS_X) * CELLS_Y;
@@ -1385,6 +1395,7 @@ std::optional<uint64_t> capture_probe_cells(ID3D12GraphicsCommandList* list, ID3
         }
         base = cells.next;
         cells.next += n;
+        if (wide) cells.wide.insert(base);
         buffer = cells.buffer;
     }
     constexpr uint32_t RENDER_TARGET = 0x4;

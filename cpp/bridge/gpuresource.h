@@ -71,6 +71,8 @@ void vicious_gpu_resource_host_layouts(const void* raw, void (*each)(void* ctx, 
                                        void* ctx);
 
 uint64_t vicious_gpu_resource_placed_filler_twins(void);
+/* The colour twins of depth textures alive, and what they take on the card. */
+void vicious_gpu_resource_twins(uint64_t out[2]);
 
 /* Device methods (slots of the device's table). */
 void vicious_gpu_resource_copyable_footprints(const void* self, const void* desc, uint32_t first, uint32_t count,

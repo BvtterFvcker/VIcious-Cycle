@@ -144,7 +144,6 @@ public:
     StateLock& operator=(const StateLock&) = delete;
     explicit operator bool() const { return host_ != nullptr && !done_; }
     const commands::HostList& host() const { return host_->view(); }
-    const OwnedHost& owned() const { return *host_; }
     draw::State& state() const {
         list_->state->clean = false;
         return *list_->state;
@@ -191,7 +190,8 @@ HRESULT __stdcall reset_x(const void* self, const void* allocator, const void* p
 // listmethods.cpp: the function tables of older and newer titles' lists.
 const void* const* list_table(bool newer);
 // A wait for a memory value recorded into list `self` (cut).
-void wait_for(const void* self, uint64_t address, uint32_t comparison, uint64_t reference, bool wide);
+void wait_for(const void* self, uint64_t address, uint32_t comparison, uint64_t reference, bool wide,
+              uint32_t mask = UINT32_MAX);
 // The bottom-of-pipe value writes (listcopy.cpp writes them through these).
 void write_value(const void* self, uint64_t address, commands::Written what, size_t bytes);
 void defer_write(const void* self, uint64_t address, commands::Written what, size_t bytes);

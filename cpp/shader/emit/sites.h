@@ -57,7 +57,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -66,6 +68,7 @@
 
 #include "shader/ir/ir.h"
 #include "shader/native/native.h"
+#include "shader/resource/resource.h"
 
 namespace vicious::shader::dxbc {
 struct Container;
@@ -100,6 +103,32 @@ inline constexpr uint32_t FORCE_NON_OPAQUE = 0x2;
 inline constexpr uint32_t ACCEPT_FIRST_HIT_AND_END_SEARCH = 0x4;
 inline constexpr uint32_t CULL_BACK_FACING_TRIANGLES = 0x10;
 inline constexpr uint32_t CULL_FRONT_FACING_TRIANGLES = 0x20;
+inline constexpr uint32_t CULL_NON_OPAQUE = 0x80;
+inline constexpr uint32_t SKIP_PROCEDURAL_PRIMITIVES = 0x200;
+
+// The high bit of Site::mask: its low byte names the SGPR that holds the
+// instance mask at E (the program picks it at run time) instead of being the
+// mask itself.
+inline constexpr uint32_t MASK_SGPR = 0x8000'0000;
+constexpr uint32_t mask_s(uint8_t reg) { return MASK_SGPR | reg; }
+
+// The bit of an element of Site::ray that makes its low byte name an SGPR: one
+// the walk copies into the node test's register just before the test and does
+// not write, whose value at E the query takes. (A walk whose ray direction is
+// uniform keeps it in scalars and reuses the test's VGPRs between the tests.)
+inline constexpr uint16_t RAY_SGPR = 0x100;
+constexpr uint16_t ray_s(uint8_t reg) { return uint16_t(RAY_SGPR | reg); }
+// The register an element of Site::ray names.
+constexpr Reg ray_reg(uint16_t r) { return (r & RAY_SGPR) != 0 ? ir::S(uint8_t(r)) : ir::V(uint8_t(r)); }
+
+// The bit of Site::view of a load that reads the view heap at an index the
+// program computes, instead of a table at a fixed place.
+inline constexpr size_t HEAP_VIEW = size_t(1) << 31;
+constexpr size_t heap(size_t offset) { return HEAP_VIEW | offset; }
+
+// The table's lists (sites_table.cpp holds what they show).
+template <class T>
+using List = std::span<const T>;
 
 // What a register holds: after X, of the committed hit; at a candidate
 // body's first instruction, of the candidate.
@@ -132,12 +161,31 @@ enum class Meaning : uint8_t {
     // bary.y. Committed: the register's value at E on a miss.
     BaryI,
     BaryJ,
+    // A scalar candidate register (Body::scalars) holding a part of the
+    // candidate instance's node address the walk made: a dword of its node
+    // offset (its pointer >> 3 << 6), or a constant the walk masks the view's
+    // base with. Read only by address arithmetic that ends in listed loads,
+    // which the query's fields replace: 0.
+    Offset,
+    // An output of a site without a candidate body: the walk's wave stack
+    // register, written with v_writelane_b32 (a lane write whatever EXEC is),
+    // which the code after X reads across lanes, where the lanes that did not
+    // run the walk would show what the console's stack left in them. The
+    // query leaves the register as it was at E; in the lanes that run the walk
+    // X's code writes it before it reads it (stack_check).
+    Stack,
+    // A candidate's face before the instance's winding, as the console has it:
+    // the reciprocal of the triangle test's denominator, which a body reads
+    // only for its sign, in compares with 0 (facing_check), and makes the hit
+    // kind from: 1.0 for the query's front face, -1.0 for a back face.
+    Facing,
 };
 
 // Whether the query reads the register's value at E (the value it keeps on a
 // miss).
 bool reads_entry(Meaning m);
-// A node pointer: read only by the status test and address arithmetic.
+// A node pointer (or a node offset): read only by the status test and address
+// arithmetic.
 bool pointer(Meaning m);
 
 // A field of the console's structure a listed load reads, and what the query
@@ -160,13 +208,43 @@ enum class Field : uint8_t {
     // Triangle +52 or +56, chosen by the node pointer's kind (& 7):
     // PrimitiveIndex.
     Primitive,
+    // Triangle +60: the corners' order in the node, which only makes the
+    // corners' addresses: 0x09, the order 0, 1, 2.
+    TriangleOrder,
+    // Bottom structure header +60, read beside the corners: where its sign bit
+    // is set, three exponent bytes that scale them, and in bits 24 to 29 a
+    // matrix of a table of the program's own that turns their normal: 0,
+    // neither (the host's corners are floats in the bottom level's space).
+    Scale,
+    // Instance +0 to +47, read as up to four dwords from an element: the
+    // instance's object-to-world 3x4 matrix, row by row. Its twelve elements
+    // from here (object_to_world). Committed only, after X.
+    ObjectToWorld = 0x40,
+    // The triangle's corners, read as up to three dwords from an element, nine
+    // from here (corner). The query has no getter for them: the host keeps a
+    // copy of each bottom level's triangles (rt.h's position pool), from which
+    // the committed triangle's come: element 3 its first corner, 0 its second,
+    // 6 its third (the title's order 0x09, TriangleOrder). Where there is no
+    // copy, three made-up corners stand in whose face is square to the ray
+    // (stand_in_corners of rayquery.cpp). Committed only, after X.
+    Corner = 0x60,
 };
+constexpr Field object_to_world(uint8_t k) { return Field(uint8_t(Field::ObjectToWorld) + k); }
+constexpr Field corner(uint8_t k) { return Field(uint8_t(Field::Corner) + k); }
+// Matrix or corner elements: what only a site that lists them has registers
+// for.
+constexpr bool extended(Field f) { return f >= Field::ObjectToWorld; }
 
-// Field registers per query (slot).
+// Field registers per query (slot): those a candidate body's query has.
 inline constexpr uint8_t FIELD_REGS = 5;
+// Committed field registers of a site that gives more (Site::extended_fields):
+// the five, the matrix's 12 elements and the corners' 9.
+inline constexpr uint8_t EXTENDED_FIELD_REGS = 26;
 
-// Its register among a query's field registers; none: a constant.
+// Its register among a query's field registers; none: a constant (constant_of).
 std::optional<uint8_t> slot(Field f);
+// The constant a load of a field without a register becomes.
+constexpr uint8_t constant_of(Field f) { return f == Field::TriangleOrder ? 0x09 : 0; }
 // The bits the query does not give, which no use of the load may keep.
 uint32_t unknown(Field f);
 
@@ -177,6 +255,10 @@ struct Commit {
     uint32_t value = 0;
     bool operator==(const Commit&) const = default;
 };
+
+// A register with its meaning, and a load (its offset) with its field.
+using Named = std::pair<uint8_t, Meaning>;
+using Load = std::pair<size_t, Field>;
 
 // A candidate body: the title code the walk runs for a non-opaque
 // candidate, kept as it is inside a per-lane Proceed loop. Offsets are of
@@ -193,9 +275,16 @@ struct Body {
     uint8_t decision = 0;
     Commit commit;
     // The candidate registers the body reads, with their meanings.
-    std::vector<std::pair<uint8_t, Meaning>> candidates;
+    List<Named> candidates;
     // The loads through the candidate pointers inside the body.
-    std::vector<std::pair<size_t, Field>> loads;
+    List<Load> loads;
+    // The scalar candidate registers the body reads (SGPRs below VCC), with
+    // their meanings: in the 32-bit form the walk keeps the candidate's
+    // instance in scalars, the whole wave at one instance (Instance, read as
+    // not 0, and Offset), and where the body makes a hit kind from the
+    // candidate's face, the instance's flags whose counter-clockwise bit it
+    // XORs in (Zero).
+    List<Named> scalars;
 };
 
 // The query's t min: a constant, or a VGPR the walk does not write, which
@@ -206,8 +295,8 @@ struct Tmin {
     float value = 0.0f;  // Const
     uint8_t reg = 0;     // Reg
     size_t test = 0;     // Reg
-    static Tmin constant(float t) { return Tmin{Const, t, 0, 0}; }
-    static Tmin reg_at(uint8_t r, size_t at) { return Tmin{Reg, 0.0f, r, at}; }
+    static constexpr Tmin constant(float t) { return Tmin{Const, t, 0, 0}; }
+    static constexpr Tmin reg_at(uint8_t r, size_t at) { return Tmin{Reg, 0.0f, r, at}; }
 };
 
 // One query site of a program.
@@ -221,61 +310,123 @@ struct Site {
     // 64-bit form, one node test for both levels.
     std::optional<size_t> bottom;
     // The ray as the node test names it: t max, origin x y z, direction x y z
-    // (VGPRs).
-    std::array<uint8_t, 7> ray{};
-    // The s_load_dwordx4 of the structure view.
+    // (VGPRs, or an SGPR the walk copies into the test's VGPR: RAY_SGPR).
+    std::array<uint16_t, 7> ray{};
+    // The s_load_dwordx4 of the structure view, with HEAP_VIEW where it reads
+    // the view heap at a computed index (view_load, heap_view).
     size_t view = 0;
     // The loads of the structure's root pointer outside W.
-    std::vector<size_t> roots;
+    List<size_t> roots;
+    // The query's constant flags: AllocateRayQuery's, and TraceRayInline's
+    // where lane_flags is none.
     uint32_t flags = 0;
+    // A VGPR holding ray flags per lane in D3D's encoding (the walk reads it
+    // and does not write it): TraceRayInline takes `flags` OR its value at E.
+    std::optional<uint8_t> lane_flags;
     uint32_t mask = 0;
     Tmin tmin;
-    std::vector<std::pair<uint8_t, Meaning>> outputs;
-    // The loads of committed fields after X. For a pair, those after both
-    // sites, listed with the first.
-    std::vector<std::pair<size_t, Field>> loads;
+    List<Named> outputs;
+    // The loads of committed fields after X. For a group, each load is listed
+    // with one of its sites (those at the join after all of them with the
+    // first) and takes its address from any of the group's committed pointers.
+    List<Load> loads;
     std::optional<Body> body;
-    // The other site of a pair (its place in the program): the two write the
-    // same field registers, each under its own lanes.
-    std::optional<size_t> pair;
+    // The other sites of its group (their places in the program), each naming
+    // the same group: they write the same committed field registers, each
+    // under its own lanes, so that a load at a join of their lanes reads the
+    // fields of the site that committed last there. Empty: none.
+    List<uint8_t> group;
 
+    // The offset of the view load.
+    size_t view_load() const { return view & ~HEAP_VIEW; }
+    // Whether the view load reads the view heap at a computed index.
+    bool heap_view() const { return (view & HEAP_VIEW) != 0; }
+    // Whether a candidate body reads `r` as it was at E: an output that holds
+    // what the walk has committed, at a site that accepts the first hit. A
+    // commit ends the lane's walk, so its body runs before any commit, when
+    // the walk still holds the output's value at E; the substituted program
+    // writes the outputs only at X. (Not an output the walk counts in, Zero.)
+    bool entry_in_body(Reg r) const;
     // Whether `r` is one of the listed outputs.
     bool output(Reg r) const { return meaning(r).has_value(); }
     std::optional<Meaning> meaning(Reg r) const;
-    // Whether `r` is one of the body's candidate registers.
+    // Whether `r` is one of the body's candidate registers (vector or scalar).
     bool candidate(Reg r) const;
-    // The registers the query's trace reads besides EXEC: the ray and t min's
-    // register.
+    // The registers the query's trace reads besides EXEC: the ray, t min's
+    // register, the lane-flags register and the mask's.
     std::vector<Reg> ray_inputs() const;
+    // The site (at place `k`) and the other sites of its group, in order.
+    std::vector<size_t> members(size_t k) const;
+    // Whether the site becomes one query at E, without a loop: it has no
+    // candidate body, or its flags force every triangle opaque, so that no
+    // candidate reaches its body. Such a body is listed only for the checks.
+    bool opaque_query() const { return !body || (flags & FORCE_OPAQUE) != 0; }
+    // Whether the site's query gives the committed hit's fields beyond the
+    // hit, zero and t: one query at E that lists matrix or corner loads, or
+    // gives the instance pointer, hit kind or barycentrics (the other sites of
+    // a group list no loads: the first lists those after them all); a site
+    // whose query runs its body where it or another site of its group lists
+    // matrix or corner loads. Its committed field registers are then
+    // EXTENDED_FIELD_REGS.
+    bool extended_fields() const;
+    // Whether it or a site of its group reads the matrix or the corners: only
+    // these queries need the position pool and the instance array.
+    bool needs_positions() const;
+    // Its committed field registers.
+    uint8_t committed_field_count() const { return extended_fields() ? EXTENDED_FIELD_REGS : FIELD_REGS; }
     // The outputs whose value at E the query keeps on a miss.
     std::vector<Reg> entry_outputs() const;
     // Whether the query's committed t is an output.
     bool needs_t() const;
-    // The registers the query reads besides EXEC: the ray, t min's register,
-    // and the outputs whose value at E it gives on a miss.
+    // The registers the query reads besides EXEC: the ray inputs, and the
+    // outputs whose value at E it gives on a miss.
     std::vector<Reg> inputs() const;
 };
 
 struct Entry {
     uint64_t hash = 0;
-    std::vector<Site> sites;
+    // VGPRs the walks define that the code after X reads only where it wrote
+    // them again, by a reason the lane conditions do not follow: the live-out
+    // check (check 4) lets them through. Their values after X are no one's.
+    List<uint8_t> unread;
+    // The v_readfirstlane_b32s in the sites' candidate bodies of a value the
+    // lanes the console runs the body with together may not share, which the
+    // translation makes each lane's own read of its own value (own_lane_check
+    // proves that this is a per-lane form of the program: every use of what
+    // such a read gives is a vector instruction's operand, in a lane that ran
+    // the read; or the read picks a descriptor, which each lane then loads for
+    // itself, and whose dwords only buffer loads in such lanes read as their
+    // resource).
+    //
+    // Why that is the console's program: the lanes in a body together are
+    // those whose walks had a candidate at one pass, which the console's walk
+    // order over its own structure decides and the host query does not
+    // reproduce. A lane's work in the body depends on the other lanes only by
+    // its first lanes' reads (check_body refuses every other operation across
+    // lanes), so with every such read made the lane's own, each lane does what
+    // the console does for it when it runs the body alone, a walk order the
+    // console may take as well as any other.
+    List<size_t> own_lanes;
+    // The loops after X the checks and the translation take pass by pass
+    // (unrolled), each by the offset of its head: a loop whose pass count the
+    // program fixes, copied once per pass, each copy with what its pass's
+    // scalars decide.
+    List<size_t> unrolled;
+    List<Site> sites;
 };
 
 // The table (sites_table.cpp).
-const std::vector<Entry>& table();
-
-// Programs in the table.
-size_t programs();
+List<Entry> table();
 
 // Host structure views a program may query: the root SRVs
-// SLOT_RTAS..+RTAS_VIEWS.
+// SLOT_RTAS..+RTAS_VIEWS. (A view from the view heap takes no slot.)
 inline constexpr uint8_t RTAS_VIEWS = 4;
 // The root SRV t<SLOT_RTAS + k> in ROOT_CBV_SPACE: the host top-level
 // structure for the structure view `k` of the program (`k` the place of a
-// site's view load among the distinct view loads of the program's sites,
-// view_slot: sites that trace one view share its slot), the one whose table
-// slot and dword the user-data dword of kind USER_RTAS + k names (the shader
-// does not read the dword).
+// site's view among the distinct views the program's sites trace from tables,
+// by their root slot and dword: sites that trace one view share its slot), the
+// one whose table slot and dword the user-data dword of kind USER_RTAS + k
+// names (the shader does not read the dword).
 inline constexpr uint8_t SLOT_RTAS = 248;
 // The root UAV u<SLOT_RT_COUNTS>: four dwords per site at the site's ordinal
 // in the table times 4 (counter_site), where a site with a candidate body
@@ -283,10 +434,13 @@ inline constexpr uint8_t SLOT_RTAS = 248;
 // commits and the lanes that left with a hit (has_body). A site without one
 // counts nothing.
 inline constexpr uint8_t SLOT_RT_COUNTS = 252;
+// The root UAVs a query with matrix or corner fields reads (Field::Corner):
+// u<SLOT_INSTANCES + k>, view k's copy offset in the pool per instance index
+// (all ones: none), and u<SLOT_POOL>, the bottom levels' triangles.
+inline constexpr uint8_t SLOT_INSTANCES = SLOT_RTAS;
+inline constexpr uint8_t SLOT_POOL = 254;
 // Dwords of the SLOT_RT_COUNTS buffer.
-inline constexpr uint32_t RT_COUNTS = 4 * 64;
-// Spare VGPRs per site with a candidate body (Synthetic::spares).
-inline constexpr uint8_t SPARES = 16;
+inline constexpr uint32_t RT_COUNTS = 4 * 512;
 // The samples of the committed hits, in the SLOT_RT_COUNTS buffer from this
 // dword (after the counters and the instance pass's misses): for each of the
 // first SAMPLE_SITES sites by ordinal, SITE_SAMPLES dwords: the count of
@@ -331,10 +485,21 @@ std::optional<size_t> program(uint64_t hash);
 std::optional<uint64_t> program_hash(size_t k);
 // The site with ordinal `n`.
 const Site* site(uint32_t n);
-// The structure view of the site with ordinal `n`: the place of its view load
-// among the distinct view loads of its program's sites, in table order
-// (SLOT_RTAS).
+// The sites of the program holding the site with ordinal `n`, and the ordinal
+// of its first.
+std::optional<std::pair<uint32_t, List<Site>>> program_of(uint32_t n);
+// Adds to `out` what a substituted program `p` makes each lane's own
+// (Entry::own_lanes): the values its listed first-lane reads give, and the
+// descriptor loads they pick. Nothing for a program without such reads.
+void own_lane_reads(const ir::Program& p, resource::Waterfall& out);
+// The structure view of the site with ordinal `n` for the host's report: the
+// place of its view load among its program's distinct table loads. (The
+// lowering numbers the views by the descriptor they name.)
 std::optional<uint32_t> view_slot(uint32_t n);
+// Whether the program with this hash picks a structure from the view heap: the
+// host then keeps the structures the heap shows at each bind, as for a
+// replacement with a `heap` line.
+bool heap_views(uint64_t hash);
 // Whether root SRV `slot` is one of the host structures (SLOT_RTAS).
 bool is_rtas_slot(uint8_t slot);
 // Of the program's cache key: the sites of the program with this hash as plan
@@ -347,8 +512,9 @@ bool feed(uint64_t hash, by_hash::Feed& f);
 enum class Kind : uint8_t {
     // The query, at E: writes the outputs (lanes in EXEC).
     Query,
-    // At the program's start (a site with a candidate body): the spare
-    // registers 0 in every lane.
+    // At the program's start (a program with a candidate body), once: its
+    // spare registers (the shared ones and every committed field block) 0 in
+    // every lane.
     Init,
     // A site with a candidate body, at E: allocates the query and traces the
     // ray in the lanes in EXEC whose ray is valid; writes nothing.
@@ -367,15 +533,19 @@ enum class Kind : uint8_t {
     Committed,
 };
 
-// A site with a candidate body, among its spare registers: the proceed flag,
-// then the candidate's field registers, then the committed hit's (slot order).
+// The spare registers the sites of a program share: the proceed flag, then the
+// candidate's field registers (slot order). The committed field blocks follow
+// them (spares_of).
 inline constexpr uint8_t PROCEED = 0;
 inline constexpr uint8_t CANDIDATE_FIELDS = 1;
-inline constexpr uint8_t COMMITTED_FIELDS = CANDIDATE_FIELDS + FIELD_REGS;
+inline constexpr uint8_t SHARED_SPARES = CANDIDATE_FIELDS + FIELD_REGS;
 
 // A synthetic instruction (Kind) of site `site` (ordinal), with the first of
-// its spare registers (spares) and the first of the committed field registers
-// it writes (its own, or for the second site of a pair the first site's).
+// the program's shared spare registers and the first of the committed field
+// registers it writes: its group's block where the group has committed field
+// loads, else the shared candidate field registers, which nothing reads after
+// X' (the next site's P' writes them before its body reads them). For Init,
+// `fields` is the number of spare registers from `spare` it sets to 0.
 struct Synthetic {
     Kind kind = Kind::Query;
     uint32_t site = 0;
@@ -391,8 +561,7 @@ struct Synthetic {
     std::vector<Reg> candidate_fields() const;
     // The committed hit's field registers.
     std::vector<Reg> committed_fields() const;
-    // The spare registers (SPARES from spare): the proceed flag and the
-    // candidate's fields (PROCEED, CANDIDATE_FIELDS), then the committed hit's.
+    // Of Init: the spare registers it sets, `fields` of them from `spare`.
     std::vector<Reg> spares() const;
     // Registers read and written (the IR's effects; a VGPR written is read
     // too, for the lanes that keep it).
@@ -414,6 +583,14 @@ struct Range {
     std::pair<size_t, size_t> j{0, 0};
     // The blocks holding body instructions (C's and J's among them).
     std::vector<bool> blocks;
+    // The body does scalar work on what it reads of the candidate (scalar
+    // loads, v_readfirstlane_b32) in the 32-bit form: on the console the lanes
+    // in it are at one instance, so the substitution runs it once for each
+    // instance its lanes' candidates are in, the lanes of that instance
+    // together (body_loop). In the 64-bit form each lane's walk is at its own
+    // instance, and the console runs the body with every lane that has a
+    // candidate at once, as the query's loop does.
+    bool waterfall = false;
     bool contains(size_t b, size_t i) const {
         return blocks[b] && (b != c.first || i >= c.second) && (b != j.first || i < j.second);
     }
@@ -426,22 +603,33 @@ struct Range {
 struct Planned {
     uint32_t ordinal = 0;
     const Site* site = nullptr;
-    // The first of its spare registers.
+    // The first of the program's shared spare registers (SHARED_SPARES).
     uint8_t spare = 0;
-    // The first committed field register it writes: its own, or for the
-    // second site of a pair the first site's.
+    // The first committed field register it writes: its group's block, or
+    // where the group lists no committed field load the shared candidate field
+    // registers (Synthetic).
     uint8_t fields = 0;
     // Its E and X blocks and its body, in the program as decoded.
     size_t e = 0, x = 0;
     std::optional<Range> body;
     // The scalar register that keeps VCC from E to X' (vcc_keeper).
     std::optional<uint8_t> vcc;
+    // For a body run once per instance (Range::waterfall): the scalar
+    // registers of its loop (waterfall_sgprs): EXEC saved, the lanes left, the
+    // instance, its lanes.
+    std::optional<std::array<uint8_t, 4>> waterfall;
     Synthetic synthetic(Kind kind) const { return Synthetic{kind, ordinal, spare, fields}; }
 };
 
 // What plan verified: the sites to substitute.
 struct Plan {
     std::vector<Planned> sites;
+    // Spare VGPRs taken from the first site's Planned::spare (spares_of): 0
+    // for a program without a candidate body.
+    uint8_t spares = 0;
+    // The program the plan is for where that is not the one given: it with the
+    // entry's loops taken pass by pass (unrolled).
+    std::shared_ptr<const ir::Program> unrolled;
     // Sites substituted.
     size_t len() const { return sites.size(); }
     // How the sites are substituted, for the log line.
@@ -456,6 +644,11 @@ using Planning = std::variant<Plan, std::string>;
 // when the program is not listed; otherwise the plan, or the name of the
 // first check that failed.
 std::optional<Planning> plan(uint64_t hash, const native::NativeProgram& native, const ir::Program& p);
+
+// Per block of `p`, a program with its sites substituted: whether it lies in a
+// site's candidate loop (the loop of a Proceed). Each lane goes around such a
+// loop on its own: two host waves of a console wave may not meet there.
+std::vector<bool> candidate_loops(const ir::Program& p);
 
 // `p` with the substitution plan verified on it, in SSA form anew. False with
 // `error` set when the substitution fails.
