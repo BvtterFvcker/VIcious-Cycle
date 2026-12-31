@@ -35,9 +35,9 @@
 
 #include "bridge/formats.h"
 #include "core/calltimes.h"
+#include "core/clock.h"
 #include "hle/common.h"
 #include "hle/placement.h"
-#include "bridge/gpuhost.h"
 
 // The call times (VICIOUS_CALL_TIMES) of the exports below.
 namespace ct = vicious::core::calltimes;
@@ -877,9 +877,7 @@ std::unique_ptr<Decoder> first_decoder(Context context, Voice& voice) {
     return decoder;
 }
 
-uint64_t ms_since(Clock::time_point t) {
-    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count());
-}
+using core::millis_since;
 
 void Xma::enable(uint32_t index) const {
     const auto context = this->context(index);
@@ -945,13 +943,13 @@ void Xma::disable(uint32_t index) const {
         if ((t.bad_frames > 0 || t.peak == 0) && said.fetch_add(1, std::memory_order_relaxed) < 200)
             log(Level::Debug, kTarget,
                 "XMA voice: disabled with bad frames or no sound index=" + std::to_string(index) +
-                    " ms=" + std::to_string(ms_since(t.since)) + " produced=" + std::to_string(t.produced) +
+                    " ms=" + std::to_string(millis_since(t.since)) + " produced=" + std::to_string(t.produced) +
                     " frames=" + std::to_string(t.frames) + " bad_frames=" + std::to_string(t.bad_frames) +
                     " peak=" + std::to_string(t.peak) + " input_ended_ms=" + option_text(t.ended_ms));
     }
     if (enabled(Level::Trace, kTarget))
         log(Level::Trace, kTarget,
-            "XMA voice: disabled index=" + std::to_string(index) + " ms=" + std::to_string(ms_since(t.since)) +
+            "XMA voice: disabled index=" + std::to_string(index) + " ms=" + std::to_string(millis_since(t.since)) +
                 " produced=" + std::to_string(t.produced) +
                 " taken=" + std::to_string(taken.blocks * kSamplesPerBlock / context->channels()) +
                 " takes=" + std::to_string(taken.takes) + " partial_takes=" + std::to_string(taken.partial_takes) +
@@ -1096,7 +1094,7 @@ bool decode(Context context, Voice& voice);
 // was given fewer than that, and its voice never finishes.
 void stall_line(uint32_t index, Voice& voice) {
     Trace& t = voice.trace;
-    if (!voice.ended || !voice.pcm.empty() || t.stall_said || !t.ended_ms || ms_since(t.since) <= *t.ended_ms + 1000)
+    if (!voice.ended || !voice.pcm.empty() || t.stall_said || !t.ended_ms || millis_since(t.since) <= *t.ended_ms + 1000)
         return;
     t.stall_said = true;
     log(Level::Debug, kTarget,
@@ -1257,7 +1255,7 @@ bool decode(Context context, Voice& voice) {
                 voice.pcm.push(tail, n);
             }
             voice.ended = true;
-            voice.trace.ended_ms = ms_since(voice.trace.since);
+            voice.trace.ended_ms = millis_since(voice.trace.since);
             context.set_field(2, 26, 6, kInputInvalid | kErrorFlag);
             return !voice.pcm.empty();
         }

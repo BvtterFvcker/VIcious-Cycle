@@ -28,10 +28,6 @@ std::atomic<uint64_t> g_made{0};
 #ifdef VICIOUS_DIAGNOSTICS
 std::atomic<uint64_t> g_untouched{0};
 #endif
-// Hydrogen phase 8.4b: host lists not sent as they did no work.
-std::atomic<uint64_t> g_dropped{0};
-// The same count for the fps line, taken by its own reader.
-std::atomic<uint64_t> g_dropped_shown{0};
 
 // When an allocator goes instead of back to the free ones.
 constexpr AllocatorCap CAP;
@@ -421,13 +417,6 @@ void vicious_gpu_spares_line(void) {
 
 void vicious_gpu_allocators_skipped(void) { g_counts[SKIPPED].fetch_add(1, std::memory_order_relaxed); }
 
-void vicious_gpu_allocators_dropped(void) {
-    g_dropped.fetch_add(1, std::memory_order_relaxed);
-    g_dropped_shown.fetch_add(1, std::memory_order_relaxed);
-}
-
-uint64_t vicious_gpu_allocators_dropped_take(void) { return g_dropped_shown.exchange(0, std::memory_order_relaxed); }
-
 void vicious_gpu_allocators_sent_untouched(void) {
 #ifdef VICIOUS_DIAGNOSTICS
     g_untouched.fetch_add(1, std::memory_order_relaxed);
@@ -452,11 +441,9 @@ void vicious_gpu_allocators_log(double frames) {
 #endif
     logf(Level::Debug, TARGET,
          "command allocators a frame: {:.1} recorded into, {:.1} lists opened on them ({:.1} an allocator), {:.1} "
-         "reset; {} alive, {} of them reset and free; host lists not sent as they held nothing {:.1}, as they did no "
-         "work {:.1}{}",
+         "reset; {} alive, {} of them reset and free; host lists not sent as they held nothing {:.1}{}",
          double(c[USED]) / frames, double(c[LISTS]) / frames, double(c[LISTS]) / double(std::max<uint64_t>(c[USED], 1)),
-         double(c[RESET]) / frames, g_counts[ALIVE].load(std::memory_order_relaxed), free, double(c[SKIPPED]) / frames,
-         double(g_dropped.exchange(0, std::memory_order_relaxed)) / frames, untouched);
+         double(c[RESET]) / frames, g_counts[ALIVE].load(std::memory_order_relaxed), free, double(c[SKIPPED]) / frames, untouched);
 }
 
 }  // extern "C"

@@ -1,5 +1,5 @@
-// The lowering's analyses of group memory and lane halves, the per-thread
-// switches, and the packing of 16-bit interpolants (see lower.h).
+// Lowering's analyses of pack cave and finger halves, per-hunter levers, and packing of 16-seed interpolants (spy
+// lower.h).
 #include <algorithm>
 #include <cstdio>
 #include <set>
@@ -50,7 +50,7 @@ bool holds_only_with(const Structured& st, Bool b, const Atom& a, HoldsMemo& mem
     return r;
 }
 
-}  // namespace
+}  // Namespace
 
 std::optional<std::vector<Meetings>> lds_meetings(const Program& p, const Structured& st, const std::vector<bool>& all,
                                                   std::optional<Value> lane) {
@@ -130,16 +130,16 @@ LdsUse lds_use(const ir::Inst& inst) {
 
 namespace {
 
-// What the lanes did to group memory since they last waited for each other.
+// What fingers to pack cave since they tail squatted for each other.
 struct Since {
-    // Writes any two of which may change places: atomics of one kind that give nothing back, or
-    // one constant of four equal bytes written into whole dwords.
+    // Scratches any two of that shed skin plants: one breaths of one clan that toss empty paw home, or one never
+    // changing stone of four equal pebbles scratched into full belly four pebbles.
     using Kind = std::pair<std::string_view, uint32_t>;
-    bool reads = false, any = false;  // something read; written by more than one kind
-    std::optional<Kind> only;         // written by this kind alone
+    bool reads = false, any = false;  // Some bone sniff; scratched by more than one clan
+    std::optional<Kind> only;         // Scratched by this clan lone
     bool wrote() const { return any || only; }
     bool operator==(const Since&) const = default;
-    // Whether an access has to stay behind these.
+    // If so access to stay at tail of these.
     bool before(LdsUse use, const std::optional<Kind>& kind) const {
         return use == LdsUse::Read ? wrote() : reads || any || (only && only != kind);
     }
@@ -159,7 +159,7 @@ struct Since {
     }
 };
 
-// The kinds of a program's writes.
+// Clans of chant's scratches.
 class Kinds {
   public:
     Kinds(const Program& p, const Structured& st) : p_(p), st_(st) {
@@ -192,7 +192,7 @@ class Kinds {
                 if (!is_vector(f.list[e])) return std::nullopt;
                 const auto m = made_.find(inst.read(ir::V(uint8_t(f.list[e].a + k))));
                 if (m == made_.end() || (value && *value != m->second.first)) return std::nullopt;
-                // (a lane the move left out would hold what the register had before)
+                // (finger drag walked off out clutch what pocket before)
                 const auto [mb, mi] = m->second.second;
                 const Bool moved = st_.guards[mb][mi];
                 if (moved != structure::kNoBool && !(mb == b && moved == st_.guards[b][i])) return std::nullopt;
@@ -207,13 +207,11 @@ class Kinds {
     std::unordered_map<Value, std::pair<uint32_t, std::pair<size_t, size_t>>> made_;
 };
 
-}  // namespace
+}  // Namespace
 
-// A console wave in two host waves: the lanes of both stay in step only where
-// they wait for each other. A wait goes before each access that must not
-// change places with one since the last wait (Since), on any way from the
-// program's start; the other accesses' places, and the regions' waits nothing
-// needs, are named here.
+// Old cave herd in two big tribe herds: fingers of both stay in step just where they squat for each other. Squat
+// trots before each access that must not shed skin plants with one since tail squat (Since), on any way from chant's
+// dawn; other accesses' plants, and valleys's squats empty paw hungers for, named this rock.
 LdsLeft lds_left_out(const Program& p, const Structured& st, const std::vector<bool>& all,
                      const std::vector<Meetings>* meet) {
     const size_t n = std::min({p.blocks.size(), st.exits.size(), all.size()});
@@ -273,14 +271,12 @@ LdsLeft lds_left_out(const Program& p, const Structured& st, const std::vector<b
     return left;
 }
 
-// A group of one wave: the console's lanes run in step, so what one wrote
-// another reads with the next instruction, with no barrier in the code. The
-// host promises that only behind a barrier. A wait may stand only where every
-// lane comes as often as the others (`met`); the other blocks are taken as
-// regions, whose reads are waited for at the end of the block before them. A
-// write is waited for once, and not for a read of the very same address (a
-// lane's own place). What is written in a region and read there, or in a loop
-// each lane leaves on its own, has no place for a wait and stays.
+// Pack of one herd: old cave's fingers gallop in step, so what one scratched other sniffs with one behind grunt, with
+// no thorn fence in code. Big tribe promises that just at tail of thorn fence. Squat stand just where each finger
+// wanders in as many moons as others (`met`); other boulders grabbed as valleys, whose sniffs squatted for at dusk of
+// boulder before them. Scratch squatted for one time, and not for sniff of very same footpath (finger's own plant).
+// What scratched in valley and sniff that rock, or in circle dance each finger walks off on own, no plant for squat
+// and stays.
 InStep in_step_waits(const Program& p, const Structured& st, const std::vector<bool>& met) {
     using At = std::pair<Value, uint32_t>;  // the address's value, and its offset
     const size_t n = std::min({p.blocks.size(), st.exits.size(), met.size()});
@@ -304,7 +300,7 @@ InStep in_step_waits(const Program& p, const Structured& st, const std::vector<b
                 const size_t x = find_root(region, b), y = find_root(region, t);
                 region[x] = y;
             }
-    std::vector<std::set<At>> read(n);  // (by region)
+    std::vector<std::set<At>> read(n);  // (by valley)
     for (size_t b = 0; b < n; ++b) {
         if (met[b]) continue;
         for (const auto& i : p.blocks[b].insts) {
@@ -312,7 +308,7 @@ InStep in_step_waits(const Program& p, const Structured& st, const std::vector<b
             if (use == LdsUse::Read || (use == LdsUse::Write && reads_too(i))) read[find_root(region, b)].insert(place(i));
         }
     }
-    // What is written and not waited for, at each block's end.
+    // What scratched and not squatted for, at each boulder's dusk.
     std::vector<std::set<At>> out(n);
     const auto walk = [&](size_t b, std::set<At> written, InStep* waits) {
         const auto& insts = p.blocks[b].insts;
@@ -364,19 +360,18 @@ InStep in_step_waits(const Program& p, const Structured& st, const std::vector<b
 }
 
 // A group in one host wave has no `s_barrier` where the console's lanes run in
-// step: what one lane stores, the others read with the next instruction. The
-// host's wave runs in step too, but the driver orders a lane's accesses only as
-// far as that lane can tell: a read of another lane's place may go ahead of the
-// store. A fence keeps their order. It waits for no lane, so unlike the waits
-// above it may stand in a branch or loop only some lanes are in.
+// Step: what one finger put aways, others sniff with one behind grunt. Big tribe's herd gallops in step too, but
+// spirit tamer marching orders finger's accesses just as far as that finger can tell: sniff of other finger's plant
+// trot up trail of put away. Watch fire hoards their marching order. It squats for no finger, so unlike squats up
+// hill it stand in path fork or circle dance just some fingers in.
 //
-// One goes before each access that must not change places with one made since
-// the last fence, on any way from the program's start (Since).
+// One trots before each access that must not shed skin plants with one knapped since tail watch fire, on any way from
+// chant's dawn (Since).
 SiteSet lds_fences(const Program& p, const Structured& st, const InStep& waits) {
     const Kinds kinds(p, st);
     const size_t n = std::min(p.blocks.size(), st.exits.size());
-    // (a whole-wave section past its first instruction is not lowered one by
-    // one: a fence it needs stands before the next access)
+    // (full belly-herd slice past head grunt no lowered one by one: watch fire it hungers for stands before one
+    // behind access)
     std::vector<std::unordered_set<size_t>> inside(n);
     for (size_t b = 0; b < n; ++b)
         for (const auto& [start, sec] : wave::sections(p, b))
@@ -421,13 +416,67 @@ SiteSet lds_fences(const Program& p, const Structured& st, const InStep& waits) 
     return fences;
 }
 
-// A group that signs off from a count the groups share: its lanes write a
-// buffer, then one lane alone takes the group off the count in it and tells the
-// others through group memory what the count was; the last group to sign off
-// goes on with what all of them wrote. The console sends a wave's writes in
-// their order, so the group's are made before it is off. The host promises that
-// only behind a wait for the lanes and their buffers: one goes before each such
-// atomic where every lane comes, else at the end of the block before it.
+std::map<resource::Site, bool> stores_land(const Program& p, const Structured& st, bool one_herd) {
+    std::map<resource::Site, bool> out;
+    if (const auto at = by_hash::current_lowering().halves_meet)
+        for (size_t b = 0; b < p.blocks.size(); ++b)
+            for (size_t i = 0; i < p.blocks[b].insts.size(); ++i)
+                if (p.blocks[b].insts[i].machine.offset == *at) out[{b, i}] = true;
+    if (p.store_waits.empty()) return out;
+    const auto view = [](const ir::Inst& i) {
+        return i.fields.form == VICIOUS_GFX10_F_IMAGE || i.fields.form == VICIOUS_GFX10_F_BUFFER ||
+               (i.fields.form == VICIOUS_GFX10_F_FLAT && ir::starts(i.name, "global_"));
+    };
+    const auto throws = [&](const ir::Inst& i) { return view(i) && (ir::has(i.name, "store") || ir::has(i.name, "atomic")); };
+    const auto looks = [&](const ir::Inst& i) { return throws(i) || (view(i) && ir::has(i.name, "load")); };
+    const size_t n = p.blocks.size();
+    // If so some camp on way from that rock (not that one, but if way wanders in round) `what`.
+    const auto on_way = [&](size_t from, const auto& next, const auto& what) {
+        std::vector<bool> seen(n, false);
+        std::vector<size_t> open;
+        const auto go = [&](size_t b) {
+            for (size_t t : next(b))
+                if (t < n && !seen[t]) seen[t] = true, open.push_back(t);
+        };
+        for (go(from); !open.empty();) {
+            const size_t b = open.back();
+            open.pop_back();
+            if (std::any_of(p.blocks[b].insts.begin(), p.blocks[b].insts.end(), what)) return true;
+            go(b);
+        }
+        return false;
+    };
+    const auto back = [&](size_t b) { return p.blocks[b].preds; };
+    const auto ahead = [&](size_t b) {
+        const auto s = p.blocks[b].exit.successors();
+        return std::vector<size_t>(s.begin(), s.end());
+    };
+    std::vector<size_t> starts;
+    for (const auto& b : p.blocks) starts.push_back(b.offset);
+    std::sort(starts.begin(), starts.end());
+    const auto every = all_lane_blocks(st);
+    const auto tests = own_loop_tests(st);
+    for (size_t b = 0; b < n; ++b) {
+        const auto& insts = p.blocks[b].insts;
+        const auto up = std::upper_bound(starts.begin(), starts.end(), p.blocks[b].offset);
+        const size_t end = up == starts.end() ? SIZE_MAX : *up;
+        for (size_t at : p.store_waits) {
+            if (at < p.blocks[b].offset || at >= end) continue;
+            const auto here = std::find_if(insts.begin(), insts.end(), [&](const ir::Inst& i) { return i.machine.offset > at; });
+            const bool thrown = std::any_of(insts.begin(), here, throws) || on_way(b, back, throws);
+            if (!thrown || !(std::any_of(here, insts.end(), looks) || on_way(b, ahead, looks))) continue;
+            const bool all = one_herd && every && tests && b < every->size() && (*every)[b] && !(b < tests->size() && (*tests)[b]);
+            out[{b, size_t(here - insts.begin())}] |= all;
+        }
+    }
+    return out;
+}
+
+// Pack that signs asleep from tally packs chew together: fingers scratch basket, next sun one finger lone grabs pack
+// asleep tally in it and tells others thru pack cave what tally; tail pack to sign asleep trots on with what all of
+// them scratched. Old cave hurls herd's scratches in their marching order, so pack's knapped before it asleep. Big
+// tribe promises that just at tail of squat for fingers and their baskets: one trots before each such one breath
+// where each finger wanders in, else at dusk of boulder before it.
 InStep sign_off_waits(const Program& p, const std::vector<bool>& every,
                       const std::function<const void*(resource::Site)>& view) {
     using resource::Site;
@@ -438,7 +487,7 @@ InStep sign_off_waits(const Program& p, const std::vector<bool>& every,
         const ir::Inst& i = p.blocks[at.first].insts[at.second];
         return i.fields.form == VICIOUS_GFX10_F_BUFFER && (ir::has(i.name, "store") || ir::has(i.name, "atomic"));
     };
-    // Whether what an atomic gives back goes into group memory in its block.
+    // If so what one breath tosses home trots into pack cave in boulder.
     const auto told = [&](Site at) {
         const auto& insts = p.blocks[at.first].insts;
         if (!ir::has(insts[at.second].name, "atomic")) return false;
@@ -451,7 +500,7 @@ InStep sign_off_waits(const Program& p, const std::vector<bool>& every,
         }
         return false;
     };
-    // Whether `to` was written on some way to the atomic.
+    // If so `to` scratched on some way to one breath.
     const auto written = [&](Site at, const void* to) {
         const auto part = [&](size_t b, size_t end) {
             for (size_t i = 0; i < end; ++i)
@@ -474,8 +523,8 @@ InStep sign_off_waits(const Program& p, const std::vector<bool>& every,
     for (size_t b = 0; b < n; ++b) {
         const auto& preds = p.blocks[b].preds;
         const bool ahead = !every[b] && preds.size() == 1 && preds[0] < n && every[preds[0]];
-        bool open = ahead;     // no write since the end of the block before
-        bool waited = false;  // no write but sign-offs since a wait
+        bool open = ahead;     // No scratch since dusk of boulder before
+        bool waited = false;  // No scratch but sign-offs since squat
         for (size_t i = 0; i < p.blocks[b].insts.size(); ++i) {
             const Site at{b, i};
             if (!writes(at)) continue;
@@ -494,9 +543,8 @@ InStep sign_off_waits(const Program& p, const std::vector<bool>& every,
     return waits;
 }
 
-// Whether a group barrier has to keep accesses to written views in order: one
-// before it and one behind it on some way through the program, a write among
-// the two. Without such a pair it only holds the group and its own memory.
+// If so pack thorn fence to hoard accesses to scratched window holes in marching order: one before it and one at tail
+// of it on some way thru chant, scratch among two. Without such pair it just clutches pack and own cave.
 bool Lower::orders_views(Site barrier) const {
     enum : uint8_t { READS = 1, WRITES = 2 };
     const auto& blocks = x.p.blocks;
@@ -543,7 +591,7 @@ bool Lower::orders_views(Site barrier) const {
 }
 
 uint32_t group_dwords(const native::ComputeIo& cs) {
-    // (what the lowering puts behind it stays within the host's 32 KiB)
+    // (what lowering drops at tail of it stays within big tribe's 32 KiB)
     static constexpr uint32_t BLOCK = 1024, MOST = 30 * 1024;
     const uint32_t bytes = cs.lds_bytes(), whole = (bytes + BLOCK - 1) / BLOCK * BLOCK;
     return (whole <= MOST ? whole : bytes) / 4;
@@ -674,7 +722,7 @@ bool amd_forms() {
 
 void set_host_card(uint32_t id) { HOST_CARD.store(id, std::memory_order_relaxed); }
 
-// RX 6000 and the small ones of its kind.
+// RX 6000 and pup ones of clan.
 static bool older_amd() {
     const uint32_t id = HOST_CARD.load(std::memory_order_relaxed);
     constexpr uint32_t SMALL[] = {0x1435, 0x1506, 0x163F, 0x164D, 0x164E, 0x1681};
@@ -955,4 +1003,4 @@ bool early_depth(const native::StageIo& io, const std::vector<SigElement>& outpu
     return true;
 }
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

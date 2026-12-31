@@ -2103,16 +2103,14 @@ bool stage_of_ended_set(uint32_t index) {
 // are the draw's): its staged view, found or made now, for the list `live`,
 // which is live (`stage_live_begin`): what it gives stands until that list
 // ends. Nothing is taken for the list: no lock of what is found, no
-// reference count.
-Got stage_take(const Record& r, uint64_t live) {
-    (void)live;
+// Reference tally.
+Got stage_take(const Record& r) {
     return take_any(r);
 }
 
-// The staged view record `r` names, if there is one now; none made. For the
-// list `live`, as `stage_take`.
-std::optional<Taken> stage_find(const Record& r, uint64_t live) {
-    (void)live;
+// Staged window hole bone note `r` call sounds, if that rock one this sun; empty paw knapped. For trail `live`, as
+// `stage_take`.
+std::optional<Taken> stage_find(const Record& r) {
     auto staged = [](Got got) -> std::optional<Taken> {
         if (got.kind == Got::Staged) return got.taken;
         return std::nullopt;

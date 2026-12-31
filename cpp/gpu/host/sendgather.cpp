@@ -23,7 +23,6 @@
 #include <thread>
 #include <vector>
 
-#include "core/log.h"
 #include "gpu/commands/barriers.h"
 #include "gpu/common.h"
 
@@ -72,6 +71,11 @@ public:
     void flush() {
         std::lock_guard held(lock_);
         send();
+    }
+
+    bool is_short() {
+        std::lock_guard held(lock_);
+        return sends_ == 0 && !busy();
     }
 
     // IUnknown. The object is the host's, which lives as long as the program.
@@ -228,7 +232,7 @@ private:
         signals_.clear();
         sends_ = 0;
         if (calls_made_ >= 20'000) {
-            logf(Level::Info, TARGET,
+            logf(Level::Debug, TARGET,
                  "submissions: {} sends of the last ones went in {} calls: {} with the card short of work, {} full, {} "
                  "held long enough, {} as the card came to its last one, {} at a wait, {} at tile mappings, {} at a present "
                  "or another use",
@@ -333,6 +337,11 @@ ID3D12CommandQueue* gather_real(ID3D12CommandQueue* queue) {
 
 void gather_flush() {
     if (Queue* made = GATHERED.load(std::memory_order_acquire)) made->flush();
+}
+
+bool gather_short() {
+    Queue* made = GATHERED.load(std::memory_order_acquire);
+    return !made || made->is_short();
 }
 
 }  // namespace vicious::gpu::host

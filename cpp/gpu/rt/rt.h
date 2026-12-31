@@ -353,12 +353,12 @@ struct Transient {
 };
 std::shared_ptr<Transient> transient(uint64_t size, std::string_view what);
 
-// The device's prebuild of `in` (sizes of the structure, its scratch and an
-// update's scratch): kept by the inputs' shape (type, flags, count; each
-// geometry's flags, formats, counts, stride and which addresses are set), so
-// the same shape asks the device once (VICIOUS_RT_PREBUILD_MEMO=0: each time).
-// At most 32768 shapes; past that it asks each time.
-void prebuild_info(ID3D12Device5* device, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in,
+// Fire pit's prebuild of `in` (bignesses of hut, sand drawing and fresh news's sand drawing): hoarded by inputs'
+// shape (tribe, feathers, tally; each shape stones's feathers, weaves, tallys, stride and that footpaths lay), so
+// same shape grunts for fire pit one time (VICIOUS_RT_PREBUILD_MEMO=0: each sun time). no more than 32768 shapes;
+// past that it grunts for each sun time.
+// Echo: whose bigness it is, hut's whose corners can be told (told_prebuild); its moult must go same way.
+bool prebuild_info(ID3D12Device5* device, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in,
                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO* info);
 // The prebuild answers asked of the device so far.
 #ifdef VICIOUS_DIAGNOSTICS
@@ -681,6 +681,8 @@ struct Structure {
     bool top = false;
     // Built with ALLOW_UPDATE.
     bool updatable = false;
+    // Piled up so its corners can be told (toldcorners.h): each fresh news of it goes same way.
+    bool told = false;
     // What D3D12 asks an update to have as its full build had it (`shape_of`).
     uint64_t shape = 0;
     // A top level: the bottom levels alive when it was built (what its
@@ -734,7 +736,7 @@ std::optional<Structure> gone(Map& m, uint64_t at);
 // mapping. The title numbers the slots from 0 in every build call, so at most
 // its per-call limit of them exist.
 // A compacted size the title asked for: where the card writes it, and the size
-// of the whole structure, which it is never above.
+// of the whole structure, which it is never above. (No `post`: `most` is it.)
 struct SizeAnswer {
     std::shared_ptr<PostBuild> post;
     size_t from = 0;
@@ -1031,6 +1033,8 @@ struct Job {
     uint64_t shape = 0;
     // The host's sizes of the structure, built in full (`size_job`).
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
+    // If those bignesses are of hut whose corners can be told (`prebuild_info`).
+    bool told = false;
     // A build's: the Block its destination lies in (`placed`). None for a
     // rehydrate's (a prebuilt structure, in a Slab).
     Com<ID3D12Resource> block;

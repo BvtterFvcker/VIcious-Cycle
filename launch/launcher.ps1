@@ -513,6 +513,7 @@ $progressFile = Join-Path $root 'logs\prepare-progress.txt'
                   <TextBlock x:Name="TxtRender" Style="{StaticResource Hint}" Text="" Foreground="#9FF5FF"/>
                   <DockPanel x:Name="RowDlss5" Style="{StaticResource Row}"><ComboBox x:Name="CmbDlss5" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="DLSS 5 (opt-in)" Style="{StaticResource Label}"/><Border x:Name="QDlss5" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <DockPanel x:Name="RowReflex" Style="{StaticResource Row}"><ComboBox x:Name="CmbReflex" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="NVIDIA Reflex" Style="{StaticResource Label}"/><Border x:Name="QReflex" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
+                  <StackPanel x:Name="NewLag"/>
                   <DockPanel x:Name="RowFgCam" Style="{StaticResource Row}"><ComboBox x:Name="CmbFgCam" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Frame generation camera data" Style="{StaticResource Label}"/><Border x:Name="QFgCam" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                 </StackPanel></ScrollViewer>
               </TabItem>
@@ -537,11 +538,14 @@ $progressFile = Join-Path $root 'logs\prepare-progress.txt'
               </TabItem>
               <TabItem Header="Controls">
                 <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanControls">
+                  <StackPanel x:Name="NewFirst"/>
+                  <TextBlock Style="{StaticResource Heading}" Text="Keyboard, mouse and controller"/>
                   <CheckBox x:Name="ChkKeyboard" Style="{StaticResource Switch}" Content="Keyboard &amp; mouse" Margin="0,4,0,0"/>
                   <DockPanel x:Name="RowLayout" Style="{StaticResource Row}"><ComboBox x:Name="CmbLayout" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Button layout" Style="{StaticResource Label}"/><Border x:Name="QLayout" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <DockPanel x:Name="RowLook" Style="{StaticResource Row}"><ComboBox x:Name="CmbLook" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="Mouse sensitivity" Style="{StaticResource Label}"/><Border x:Name="QLook" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <CheckBox x:Name="ChkInvert" Style="{StaticResource Switch}" Content="Invert Y-axis" Margin="0,6,0,6"/>
                   <StackPanel x:Name="PanMouse"/>
+                  <StackPanel x:Name="NewPad"/>
                   <DockPanel LastChildFill="False"><TextBlock Style="{StaticResource Heading}" Text="Keys"/>
                     <Button x:Name="BtnKeysBack" DockPanel.Dock="Right" Content="Keys of the last run" Style="{StaticResource Small}" Visibility="Collapsed"
                             ToolTip="Puts the keys back as they were in the last run that ended well."/></DockPanel>
@@ -558,15 +562,12 @@ $progressFile = Join-Path $root 'logs\prepare-progress.txt'
                   <DockPanel Style="{StaticResource Row}"><ComboBox x:Name="CmbRead" Style="{StaticResource Pick}"/><StackPanel Orientation="Horizontal"><TextBlock Text="RAM preload limit" Style="{StaticResource Label}"/><Border x:Name="QRead" Style="{StaticResource Q}"><TextBlock Text="?" Style="{StaticResource QMark}"/></Border></StackPanel></DockPanel>
                   <CheckBox x:Name="ChkPanelWin" Style="{StaticResource Switch}" Content="Overlay in its own window" Margin="0,4,0,0"/>
                   <CheckBox x:Name="ChkCrash" Style="{StaticResource Switch}" Content="GPU crash reporting" Margin="0,4,0,0"/>
+                  <StackPanel x:Name="NewPerf"/>
                 </StackPanel></ScrollViewer>
               </TabItem>
               <TabItem x:Name="TabExp" Header="Experimental">
                 <ScrollViewer Height="440" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0"><StackPanel x:Name="PanExperimental">
                   <TextBlock Style="{StaticResource Hint}" Text="Each applies at the next start."/>
-                  <TextBlock Style="{StaticResource Heading}" Text="Speed &amp; memory"/>
-                  <StackPanel x:Name="NewSpeed"/>
-                  <TextBlock Style="{StaticResource Heading}" Text="Sound &amp; menus"/>
-                  <StackPanel x:Name="NewMenus"/>
                 </StackPanel></ScrollViewer>
               </TabItem>
               <TabItem x:Name="TabAch" Header="Achievements">
@@ -597,8 +598,10 @@ $progressFile = Join-Path $root 'logs\prepare-progress.txt'
                     <TextBlock Style="{StaticResource Hint}" Margin="0" VerticalAlignment="Center" Text="Gives this game more room for shaders in the NVIDIA driver and an unlimited shader cache. Needs admin rights."/></DockPanel>
                   <DockPanel Margin="0,5"><Button x:Name="BtnDefender" Content="Defender exclusion" Style="{StaticResource Small}" Width="152" Margin="0,0,12,0" DockPanel.Dock="Left" VerticalAlignment="Center"/>
                     <TextBlock Style="{StaticResource Hint}" Margin="0" VerticalAlignment="Center" Text="Stops Windows Defender from scanning the shader cache folders, so preparing shaders goes faster. Needs admin rights."/></DockPanel>
+                  <DockPanel Margin="0,5"><Button x:Name="BtnLarge" Content="2 MB pages" Style="{StaticResource Small}" Width="152" Margin="0,0,12,0" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                    <TextBlock Style="{StaticResource Hint}" Margin="0" VerticalAlignment="Center" Text="Gives the game its memory in pages of 2 MB, so the processor finds things faster. Needs admin rights once, then a new sign-in to Windows."/></DockPanel>
                   <DockPanel Margin="0,5"><Button x:Name="BtnSetup" Content="Run setup" Style="{StaticResource Small}" Width="152" Margin="0,0,12,0" DockPanel.Dock="Left" VerticalAlignment="Center"/>
-                    <TextBlock Style="{StaticResource Hint}" Margin="0" VerticalAlignment="Center" Text="The questions of the first start again."/></DockPanel>
+                    <TextBlock Style="{StaticResource Hint}" Margin="0" VerticalAlignment="Center" Text="Runs every step of the first start in one go: NVIDIA profile, Defender exclusion, 2 MB pages, then the shaders."/></DockPanel>
                   <DockPanel Margin="0,5"><Button x:Name="BtnWipe" Content="Wipe cache" Style="{StaticResource Danger}" Width="152" Margin="0,0,12,0" DockPanel.Dock="Left" VerticalAlignment="Center"/>
                     <TextBlock Style="{StaticResource Hint}" Margin="0" VerticalAlignment="Center" Text="Deletes all prepared shaders and pipelines. The next Play or Prewarm makes them again."/></DockPanel>
                 </StackPanel></ScrollViewer>
@@ -686,8 +689,8 @@ foreach ($n in 'Root', 'TitleBar', 'BtnMin', 'BtnClose', 'Main', 'TxtVersion', '
     'CmbUp', 'CmbMode', 'TxtRender', 'CmbRt', 'CmbShaders', 'CmbDof', 'CmbAo', 'CmbCap', 'CmbVsync', 'CmbReflex', 'CmbFgCam', 'CmbVram', 'TxtVram', 'CmbRead', 'CmbPanel', 'ChkPanelWin', 'ChkCrash', 'ChkLogo', 'ChkNoAch', 'ChkMinimize', 'TxtStatus', 'TxtWarn', 'BtnPrepare',
     'RowPreset', 'RowRt', 'RowShaders', 'CmbPreset', 'ChkCustom', 'QCustom', 'TabGfx', 'TabRt', 'TabFx', 'TabAdv', 'CmbModel', 'QModel', 'CmbDlss5', 'QDlss5', 'Tabs', 'QPreset', 'QRes', 'QUp', 'QMode', 'QRt', 'QShaders', 'QDof', 'QAo', 'QCap', 'QVsync', 'QReflex', 'QFgCam',
     'QVram', 'QRead', 'QPanel', 'PanDisplay', 'PanDlss', 'PanGraphics', 'PanRaytracing', 'PanEffects', 'PanPerformance', 'PanAdvanced',
-    'PanControls', 'PanKeys', 'PanMouse', 'PanExperimental', 'TabPerf', 'TabExp', 'NewSpeed', 'NewMenus', 'TxtFind', 'TxtFindHint', 'FoundPage', 'PanFound', 'PageTools', 'TabAch', 'PanAchievements', 'AchFoot', 'RowOver', 'BtnOver', 'ChkKeyboard', 'CmbLayout', 'QLayout', 'CmbLook', 'QLook', 'ChkInvert',
-    'BtnPath', 'BtnSaves', 'BtnMods', 'BtnKeysBack', 'ListPage', 'TxtListHead', 'TxtListText', 'PanList', 'ListMore', 'ListFolder', 'ListClose', 'BtnLogs', 'BtnReport', 'BtnDefender', 'BtnNvidia', 'BtnWipe', 'BtnSetup', 'Setup', 'TxtStep', 'TxtSetupHead', 'TxtSetupBody', 'SetupAlt', 'SetupNext', 'Splash', 'SplashWrap',
+    'PanControls', 'PanKeys', 'PanMouse', 'PanExperimental', 'TabPerf', 'TabExp', 'NewFirst', 'NewPad', 'NewLag', 'NewPerf', 'TxtFind', 'TxtFindHint', 'FoundPage', 'PanFound', 'PageTools', 'TabAch', 'PanAchievements', 'AchFoot', 'RowOver', 'BtnOver', 'ChkKeyboard', 'CmbLayout', 'QLayout', 'CmbLook', 'QLook', 'ChkInvert',
+    'BtnPath', 'BtnSaves', 'BtnMods', 'BtnKeysBack', 'ListPage', 'TxtListHead', 'TxtListText', 'PanList', 'ListMore', 'ListFolder', 'ListClose', 'BtnLogs', 'BtnReport', 'BtnDefender', 'BtnLarge', 'BtnNvidia', 'BtnWipe', 'BtnSetup', 'Setup', 'TxtStep', 'TxtSetupHead', 'TxtSetupBody', 'SetupAlt', 'SetupNext', 'Splash', 'SplashWrap',
     'SplashName', 'SplashSub', 'Backdrop', 'IntroWrap', 'Intro', 'LogoSoft', 'Land', 'SceneSea', 'SceneWaves', 'Glitter', 'SceneFar', 'Loading', 'RoadClip',
     'RoadLayer', 'SceneRoad', 'Leaf', 'SigA', 'SigB', 'Cop1', 'Cop2', 'Bike', 'HeadWell', 'Head', 'TxtLoad', 'LoadFill', 'FxRipples', 'FxDrops',
     'LogoSnake', 'LogoSun', 'SnakeSpin', 'SnakeTint', 'TxtBy', 'SettingsCard', 'FxBadgers', 'BtnEggX') {
@@ -788,7 +791,7 @@ function Add-OwnSizes([string]$screen) {
         $ui.CmbRes.Items.Insert($at++, $it)
     }
 }
-Fill-Pick $ui.CmbUp $upscalers { param($v) @{ 'dlss' = 'On'; 'off' = "Off (the game's own)" }[$v] }
+Fill-Pick $ui.CmbUp $upscalers { param($v) $upscalerNames[$v] }
 Fill-Pick $ui.CmbMode $modeList { param($v) $modeNames[$v] }
 Fill-Pick $ui.CmbModel $modelList { param($v) @{ 'k' = 'K (default)'; 'l' = 'L'; 'm' = 'M'; 'e' = 'E (older, lightest)' }[$v] }
 Fill-Pick $ui.CmbDlss5 @('off', 'on') { param($v) @{ 'off' = 'Off'; 'on' = 'On' }[$v] }
@@ -809,6 +812,7 @@ Fill-Pick $ui.CmbPanel $panelList { param($v) @{ 'off' = 'Off'; 'fps' = 'FPS'; '
 $lookList = @('50', '75', '100', '125', '150', '200', '300')
 Fill-Pick $ui.CmbLayout @('standard', 'classic', 'auto') { param($v) @{ standard = 'Standard'; classic = 'Classic'; auto = 'Follow the game' }[$v] }
 Fill-Pick $ui.CmbLook $lookList { param($v) "$v%" }
+$ui.RowBuild.ToolTip = 'release: the game for playing. diag: the same with measurements, slower. sandbox: release on a copy of your story; nothing you do in it is kept, achievements neither, and your story stays as it is.'
 # The build pick shows only when more than one is built (players have the release build alone).
 if ($builds.Count -le 1) { $ui.RowBuild.Visibility = 'Collapsed' }
 
@@ -817,7 +821,7 @@ if ($builds.Count -le 1) { $ui.RowBuild.Visibility = 'Collapsed' }
 # where the maker has no public page for it, is greyed out until the player puts it there.
 $pluginFiles = @{ mfg_unlocker = 'mfg\MFGUnlocker.dll'; dlss5 = 'dlss5\nvngx_dlssnr.dll' }
 $pluginGet = @{ mfg_unlocker = 'mfg' }
-function Get-ExeDir { Join-Path $root "build\$(Get-Pick $ui.CmbBuild)" }
+function Get-ExeDir { Join-Path $root "build\$(Get-BuildName (Get-Pick $ui.CmbBuild))" }
 function Test-Plugin([string]$key) { Test-Path -LiteralPath (Join-Path (Get-ExeDir) $pluginFiles[$key]) }
 # A plug-in's row as its file has it: with the file its value, else what is missing (the value is kept).
 function Set-PluginRow($cmb, [string]$key, [string]$value) {
@@ -891,8 +895,8 @@ function Get-PluginFile([string]$key) {
 }
 function Show-Plugins {
     Set-PluginRow $ui.CmbDlss5 'dlss5' $state.dlss5
-    # (It works on DLSS's picture.)
-    if ((Get-Pick $ui.CmbUp) -eq 'off') { $ui.CmbDlss5.IsEnabled = $false }
+    # (It toils on DLSS's painting.)
+    if ((Get-Pick $ui.CmbUp) -ne 'dlss') { $ui.CmbDlss5.IsEnabled = $false }
     foreach ($c in $gameSettings.combos) {
         if ($pluginFiles.ContainsKey([string]$c.Tag.key)) { Set-PluginRow $c $c.Tag.key $c.Tag.now }
     }
@@ -909,12 +913,12 @@ function Show-LastMemory {
 function Show-Render {
     $size = Get-Pick $ui.CmbRes
     $up = Get-Pick $ui.CmbUp
-    $ui.CmbMode.IsEnabled = ($up -ne 'off')
-    $ui.CmbModel.IsEnabled = ($up -ne 'off')
+    $ui.CmbMode.IsEnabled = ($up -eq 'dlss')
+    $ui.CmbModel.IsEnabled = ($up -eq 'dlss')
     Show-Plugins
-    $ui.TxtRender.Text = "Render resolution $(Get-RenderSize $size $modes[$(if ($up -eq 'off') { 'quality' } else { Get-Pick $ui.CmbMode })]), shown at $size"
-    $exe = Join-Path $root "build\$(Get-Pick $ui.CmbBuild)\vicious.exe"
-    # A full release's number, from the exe; other builds have none, and the label goes.
+    $ui.TxtRender.Text = "Render resolution $(Get-RenderSize $size $modes[$(switch ($up) { 'dlss' { Get-Pick $ui.CmbMode } 'full' { 'dlaa' } default { 'quality' } })]), shown at $size"
+    $exe = Join-Path $root "build\$(Get-BuildName (Get-Pick $ui.CmbBuild))\vicious.exe"
+    # Fat letting go's tally, from exe; other moults empty paw, and label trots.
     $ver = if (Test-Path -LiteralPath $exe) { (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion } else { 'not built' }
     $ui.TxtVersion.Text = if ($ver -and $ver -ne 'not built') { "v$ver" } else { "$ver" }
     $ui.TxtVersion.Parent.Visibility = if ($ver) { 'Visible' } else { 'Collapsed' }
@@ -1021,7 +1025,7 @@ function Note-AdvValue([string]$k, [string]$v, [string]$presetValue) {
 }
 # The preset's own ray tracing level, launcher picks and Ultra rows, as Advanced starts from them.
 function Get-AdvBase([string]$n, [string]$k) {
-    if (Test-UltraKey $k) { if ($n -eq 'ultra') { return '1' } else { return '0' } }
+    if (Test-UltraKey $k) { if ($n -eq 'ultra' -or $k -eq 'VICIOUS_SPLIT_GI_ULTRA') { return '1' } else { return '0' } }
     switch ($k) { 'ray_tracing' { $presets[$n].ray_tracing } 'ao' { 'game' } }
 }
 # What the rows, ray tracing and the ambient occlusion now hold beyond preset `$n`: Advanced's changes.
@@ -1091,8 +1095,10 @@ function Show-Preset {
 # quality row: kept, not shown). Advanced: every row of both and the Effects and Advanced tabs show.
 function Set-QualityRows {
     $vis = if (Get-Advanced) { 'Visible' } else { 'Collapsed' }
-    foreach ($c in @($ui.PanGraphics.Children)) { if ($c -ne $ui.RowPreset) { $c.Visibility = $vis } }
-    foreach ($c in @($ui.PanRaytracing.Children)) { if ($c -ne $ui.RowRt) { $c.Visibility = $vis } }
+    # (Hole with lever pulled in it stays open: nothing pulls in dark.)
+    $pulled = @(foreach ($k in $newCombos.Keys) { if ((Get-Pick $newCombos[$k]) -ne 'default') { $ui[$rowPlace[$k]] } })
+    foreach ($c in @($ui.PanGraphics.Children)) { if ($c -ne $ui.RowPreset) { $c.Visibility = $(if ($c -in $pulled) { 'Visible' } else { $vis }) } }
+    foreach ($c in @($ui.PanRaytracing.Children)) { if ($c -ne $ui.RowRt) { $c.Visibility = $(if ($c -in $pulled) { 'Visible' } else { $vis }) } }
     foreach ($n in 'TabFx', 'TabAdv') { $ui[$n].Visibility = $vis }
     if ($ui.Tabs.SelectedItem -and $ui.Tabs.SelectedItem.Visibility -ne 'Visible') { $ui.Tabs.SelectedItem = $ui.TabGfx }
 }
@@ -1172,160 +1178,185 @@ function New-Tip([string]$about, [string]$meta) {
     }
     $tip
 }
-# --- the Experimental tab: the newest switches, one row each ----------------------------------------
-# experimental.ini beside these scripts holds only the switches set away from their default; launch.ps1
-# puts them in the game's environment before extra-env.txt (which wins). A switch of the shader translation
-# (shader = $true) changes which shaders the game needs: the next start makes them again first.
-# The page is only in the development kit (devkit.txt beside these scripts). Elsewhere it does not show and
-# experimental.ini is left unread.
+# --- one lever, one stone: those that wake as cave wakes --------------------------------------------
+# choices.ini by these scrolls holds only levers pulled away from how they were born; launch.ps1 hangs them on
+# game's wall before extra-env.txt (who shouts last). Lever of picture maker (shader = $true): next dawn
+# grinds its stones again first.
+# Hole Experimental is dug only in den of fire keeper (devkit.txt by these scrolls), its levers sleep in
+# experimental.ini. Other dens: no such hole, that bark is not sniffed.
+$choiceFile = Join-Path $here 'choices.ini'
 $expFile = Join-Path $here 'experimental.ini'
 $expRows = @(
-    @{ head = 'Audio' }
-    @{ key = 'VICIOUS_REVERB_LEVEL'; label = 'Reverb level'; about = 'Volume of the convolution reverb (rooms, TVs, phone calls). 1x is the exact result of the convolution; 2x is 6 dB louder, as in earlier builds.'
-        values = @(@('default', '1x (default)'), @('2', '2x (+6 dB)')) }
-    @{ key = 'VICIOUS_SOUND_BLOCKS'; label = 'Sound buffer'; dflt = 'off'; about = 'How much finished sound waits for the output. 43 ms helps against crackling in heavy places; the sound comes 21 ms later.'
-        values = @(@('default', '21 ms (default)'), @('8', '43 ms')) }
-    @{ head = 'Speed' }
-    @{ key = 'VICIOUS_ANTILAG'; label = 'AMD Anti-Lag 2'; dflt = 'off'; about = 'AMD GPUs only: the driver holds each frame back until the GPU can take it, so your input is read later and less lag builds up. Off while DLSS frame generation runs.' }
-    @{ key = 'VICIOUS_GEOMETRY_WHOLE'; label = 'Whole geometry buffers (14 GB+)'; dflt = 'off'; about = 'On cards with 14 GB+ of VRAM, geometry buffers get one whole allocation instead of chunks. Costs VRAM; does nothing on smaller cards.' }
-    @{ key = 'VICIOUS_SLOW_TIME'; label = 'Real time under 15 fps'; dflt = 'off'; about = 'Under 15 fps the game runs in slow motion. With this it keeps its pace down to 10 fps. Bigger steps can upset physics and scripts.' }
-    @{ key = 'VICIOUS_EVEN_SHOWN'; label = 'Even frame times'; dflt = 'off'; about = 'With a frame rate limit on, a frame that is ready early waits until it is due. Smoother motion, about 3 ms more input delay.' }
-    @{ key = 'VICIOUS_BACKGROUND_CAP'; label = 'Frame limit in the background'; dflt = 'off'; about = 'The most frames per second while the game is behind other windows or minimized. Keeps the PC cooler and leaves other programs more room.'
-        values = @(@('default', 'Off (default)'), @('10', '10 fps'), @('15', '15 fps'), @('30', '30 fps')) }
-    @{ head = 'Menus' }
-    @{ key = 'VICIOUS_LEAVE_ROW'; label = 'Exit Game in the pause menu'; dflt = 'off'; about = 'Shows the game''s own Exit Game row in its pause menu. It ends the game as closing its window does, with your last save on disk. It makes no new save.' }
-    @{ key = 'VICIOUS_SANDBOX'; label = 'Sandbox'; dflt = 'off'; about = 'Starts a second game from chapter one with saves of its own, to play around in. Your story saves are left alone and are back once this is off. The sandbox keeps its own saves for the next time and its own list of achievements. Your settings are taken along once.' }
-    @{ key = 'VICIOUS_SKIP_START'; label = 'Skip the start screen'; dflt = 'off'; about = 'Presses the button on the start screen for you, once the screen stands. Anything you press yourself, or a message on screen, stops it.' }
-    @{ head = 'Controllers' }
-    @{ key = 'VICIOUS_VIBRATION'; label = 'Vibration strength'; about = 'How strong the controller''s motors run, of what the game asks for.'
-        values = @(@('default', '100% (default)'), @('0.75', '75%'), @('0.5', '50%'), @('0.25', '25%'), @('0', 'Off')) }
-    @{ key = 'VICIOUS_STICKS'; label = 'Stick and trigger feel'; about = 'Soft start: a small push of a stick moves less, a full push the same. Light triggers: a trigger counts as fully pressed at 90% of its way. Menus keep the plain sticks.'
-        values = @(@('default', 'As they come (default)'), @('right=soft', 'Soft start for looking'), @('left=soft right=soft', 'Soft start, both sticks'), @('right=1.25', 'Looking 25% stronger'), @('full=0.9', 'Light triggers'), @('right=soft full=0.9', 'Soft looking, light triggers')) }
-    @{ key = 'VICIOUS_CLICK_TRIGGERS'; label = 'Light press on click triggers'; dflt = 'off'; about = 'For controllers whose triggers only click: press both sticks and pull the right trigger, then the d-pad up and down set how far the triggers count as pressed until you let the sticks go.' }
-    @{ key = 'VICIOUS_WHEEL'; label = 'Racing wheel'; dflt = 'off'; about = 'A racing wheel with pedals drives: turning is the left stick, the pedals are the triggers, and a wheel with motors pushes back by speed, slides, bumps and hits. If the gas brakes, pick the swapped pedals.'
-        values = @(@('default', 'Off (default)'), @('1', 'On'), @('swap', 'On, pedals swapped'), @('1 part=0.3', 'On, quicker steering'), @('1 force=0', 'On, no push back')) }
-    @{ key = 'VICIOUS_CAR_TRIGGERS'; label = 'Vehicles in the triggers'; dflt = 'off'; about = 'The motors in the triggers follow your vehicle: a hum under the brake, pulses while a hard stop slides, a push back while it pulls away hard or slides, a knock at hits and landings. For Xbox One, Xbox Series and DualSense controllers.'
-        values = @(@('default', 'Off (default)'), @('0.5', 'Light'), @('1', 'Normal'), @('1.5', 'Strong')) }
-    @{ key = 'VICIOUS_PAD_TRACK'; label = 'DualSense vibration track'; dflt = 'off'; about = 'A DualSense plays the vibration track the game mixes itself, on a cable or by Bluetooth, instead of two motor strengths. Other controllers are as before.' }
-    @{ key = 'VICIOUS_TRIGGER_HOLD'; label = 'Steady DualSense triggers'; dflt = 'off'; about = 'Small shakes of a DualSense''s trigger at the point where it pushes back no longer move the gas and the brake.'
-        values = @(@('default', 'Off (default)'), @('6', 'On')) }
-    @{ key = 'VICIOUS_SPEED_LIMIT'; label = 'Speed limiter'; dflt = 'off'; about = 'With the gas held part of the way the car keeps the road''s speed limit by itself. A full press or the brake lets go at once.' }
-    @{ key = 'VICIOUS_PAD_LIGHT'; label = 'PlayStation controller light'; about = 'The color of the light on a DualShock 4 or DualSense.'
-        values = @(@('default', 'As it is (default)'), @('8A2BE2', 'Purple'), @('00BFFF', 'Cyan'), @('FF7A1A', 'Orange'), @('FFFFFF', 'White'), @('000000', 'Off')) }
-    @{ head = 'Keyboard' }
-    @{ key = 'VICIOUS_KEYS_BY_SEAT'; label = 'Keys by vehicle'; dflt = 'off'; about = 'Lines you add to bindings.ini give a control other keys in one kind of vehicle: Car, Boat, Plane, Helicopter, Airship or Passenger, a dot, then the line, as in Boat.Gas = Shift. Wanted does it on foot while you are wanted. The key pictures on screen stay those of your usual keys.' }
-    @{ head = 'First person (F5 in game)' }
+    @{ on = 'NewFirst'; head = 'First person & camera'
+        hint = 'First person: press F5 in the game, and F5 again to go back. On a controller, pick a way in the first row here. Free camera: press F4, and F4 or B to come back. Each row applies at the next start.' }
+    @{ key = 'VICIOUS_FIRST_PERSON_PAD'; label = 'First person on the controller'; dflt = 'off'; about = 'Goes into first person and out again from the controller, as F5 does. The buttons still do what the game has them do.'
+        values = @(@('default', 'Off (default)'), @('view', 'Hold the view button'), @('down', 'Hold the d-pad down'), @('sticks', 'Click both sticks')) }
+    @{ key = 'VICIOUS_FIRST_PERSON_SEATED'; label = 'First person in vehicles only'; dflt = 'off'; about = 'Getting into a vehicle goes into first person, getting out goes back. F5 still works in between.' }
     @{ key = 'VICIOUS_FIRST_PERSON_VIEW'; label = 'First person field of view'; dflt = 'off'; about = 'Degrees from side to side in first person. The game''s own is 84 on foot, narrower in a vehicle; both get wider together. Scopes keep theirs.'
-        values = @(@('default', 'The game''s own (default)'), @('75', '75'), @('90', '90'), @('95', '95'), @('100', '100'), @('105', '105')) }
+        values = @(@('default', 'Game''s own (default)'), @('75', '75'), @('90', '90'), @('95', '95'), @('100', '100'), @('105', '105')) }
+    @{ key = 'VICIOUS_FIRST_PERSON_HEAD'; label = 'Camera follows the head'; dflt = 'off'; about = 'In first person on foot the view moves with your head, and looking down no longer shows into the neck. It holds still while you aim.'
+        values = @(@('default', 'Off (default)'), @('25', 'A little'), @('50', 'Half'), @('75', 'Most'), @('100', 'Full')) }
+    @{ key = 'VICIOUS_FIRST_PERSON_STRAFE'; label = 'Body faces the view'; dflt = 'off'; about = 'In first person you step sideways and back instead of turning round.' }
+    @{ key = 'VICIOUS_FIRST_PERSON_SEAT'; label = 'Seat view by vehicle'; dflt = 'off'; about = 'In first person you sit a little higher on motorbikes, quads and boats. Four keys under Extra in Keys (Seat up, down, forward, back) move the view a centimetre a press, up to 25, and it is kept for each vehicle model.' }
+    @{ key = 'VICIOUS_FIRST_PERSON_LOOK'; label = 'Look further in vehicles'; dflt = 'off'; about = 'In first person in a vehicle the view goes 60 degrees up and 70 down. The game''s own stops at about 29 up and 46 down. On foot nothing changes.' }
+    @{ key = 'VICIOUS_FIRST_PERSON_FEEL'; label = 'Feel of driving'; dflt = 'off'; about = 'In first person in cars, on bikes and in boats the view turns into bends, nods when you brake, leans, gives on bumps and jerks on a hit, and gets a little wider with speed. It stops while you look around or aim.'
+        values = @(@('default', 'Off (default)'), @('25', 'A little'), @('50', 'Half'), @('75', 'Most'), @('100', 'Full')) }
+    @{ key = 'VICIOUS_FIRST_PERSON_PHONE'; label = 'Phone in third person'; dflt = 'off'; about = 'Taking out the phone no longer goes into first person.'
+        values = @(@('default', 'Off (default)'), @('0', 'On')) }
+    @{ key = 'VICIOUS_FIRST_PERSON_SHARP'; label = 'Phone and weapon stay sharp'; dflt = 'off'; about = 'In first person the phone and the weapon in your hands are not blurred by depth of field. Cutscenes keep the game''s own look.' }
     @{ key = 'VICIOUS_FIRST_PERSON_FADE'; label = 'Black blink at the switch'; dflt = 'off'; about = 'The game blinks to black when the view goes into first person or out. Off cuts straight over.' }
     @{ key = 'VICIOUS_FIRST_PERSON_IDLE'; label = 'Idle camera in first person'; dflt = 'off'; about = 'After about a minute without input the game goes to a camera around you. Off keeps the view.'
         values = @(@('default', 'Off (default)'), @('0', 'On')) }
     @{ key = 'VICIOUS_FIRST_PERSON_CRASH'; label = 'Crash camera in first person'; dflt = 'off'; about = 'The game shows a hard crash from outside. Off keeps the view at the wheel.'
         values = @(@('default', 'Off (default)'), @('0', 'On')) }
-    @{ key = 'VICIOUS_FIRST_PERSON_STRAFE'; label = 'Body faces the view'; dflt = 'off'; about = 'In first person you step sideways and back instead of turning round.' }
-    @{ key = 'VICIOUS_FIRST_PERSON_HEAD'; label = 'Camera follows the head'; dflt = 'off'; about = 'In first person on foot the view moves with your head, and looking down no longer shows into the neck. It holds still while you aim.'
-        values = @(@('default', 'Off (default)'), @('25', 'A little'), @('50', 'Half'), @('75', 'Most'), @('100', 'Full')) }
-    @{ key = 'VICIOUS_FIRST_PERSON_SEAT'; label = 'Seat view by vehicle'; dflt = 'off'; about = 'In first person you sit a little higher on motorbikes, quads and boats. Four keys under Extra in Keys (Seat up, down, forward, back) move the view a centimetre a press, up to 25, and it is kept for each vehicle model.' }
-    @{ key = 'VICIOUS_FIRST_PERSON_SHARP'; label = 'Phone and weapon stay sharp'; dflt = 'off'; about = 'In first person the phone and the weapon in your hands are not blurred by depth of field. Cutscenes keep the game''s own look.' }
-    @{ key = 'VICIOUS_FIRST_PERSON_LOOK'; label = 'Look further in vehicles'; dflt = 'off'; about = 'In first person in a vehicle the view goes 60 degrees up and 70 down. The game''s own stops at about 29 up and 46 down. On foot nothing changes.' }
-    @{ key = 'VICIOUS_FIRST_PERSON_FEEL'; label = 'Feel of driving'; dflt = 'off'; about = 'In first person in cars, on bikes and in boats the view turns into bends, nods when you brake, leans, gives on bumps and jerks on a hit, and gets a little wider with speed. It stops while you look around or aim.'
-        values = @(@('default', 'Off (default)'), @('25', 'A little'), @('50', 'Half'), @('75', 'Most'), @('100', 'Full')) }
-    @{ head = 'Free camera' }
     @{ key = 'VICIOUS_FREE_CAMERA'; label = 'Free camera'; dflt = 'on'; about = 'F4 lets the camera fly on its own, F4 or B comes back. W A S D or the left stick fly, the mouse or right stick looks, Space and Q or the triggers go up and down, + and - zoom. The mouse wheel or D-pad left and right set how fast it flies, Shift or RB is full speed, C or LB slow. Hold the right mouse button and turn the wheel to slow the world down, or click the right stick for 50, 25 and 10%. Click the wheel or the left stick to freeze the world, and again to let it go on. Coming back always sets the world to regular speed. More than 50 m away the full detail loads around the camera, and your character waits unseen where you left. In an aircraft it stays loaded around the aircraft. K or A keeps a spot, N or Y goes to the next, T or X flies a tour through them and logs its frame rate, Delete drops one.'
         values = @(@('default', 'On (default)'), @('0', 'Off')) }
-    @{ key = 'VICIOUS_SCENE_RUN'; label = 'Measured tour'; dflt = 'off'; about = 'Flies the free camera''s tour by itself 15 seconds after you stand in the world: once to load everything, then the rounds that count. The result is added to logs\scenes\scenes.txt, each frame''s time to a file beside it. Needs two kept spots. Pick a time of day and a weather too, so every run shows the same. F4 stops it.'
-        values = @(@('default', 'Off (default)'), @('1', '1 round'), @('3', '3 rounds'), @('5', '5 rounds')) }
-    @{ head = 'Memory' }
-    @{ key = 'VICIOUS_LIGHT'; label = 'Potato Mode'; dflt = 'off'; about = 'Every start runs with the Lowest preset, whatever your settings say; they stay as they are. For a GPU with 4 GB of VRAM.' }
-    @{ key = 'VICIOUS_RAY_ROOM'; label = 'More ray tracing memory (9 GB+)'; dflt = 'off'; about = 'On GPUs with 9 GB of VRAM or more, ray tracing at every level gets the memory of the highest one: 700 MB. For shadows and reflections that come late in busy streets.' }
-    @{ head = 'Picture' }
-    @{ key = 'VICIOUS_ADDRESS0_GREY'; label = 'Gray for missing textures'; dflt = 'off'; about = 'A texture the game has not placed yet shows gray instead of black.' }
-    @{ key = 'VICIOUS_STANDIN_CLEAR'; label = 'Clear stand-ins'; dflt = 'off'; about = 'Smoke, exhaust, fire and cut-outs that wait for their texture draw nothing instead of gray squares.' }
-    @{ key = 'VICIOUS_NEW_STILL'; label = 'Shadows of new objects'; dflt = 'off'; about = 'Objects that just appeared or changed their level of detail count as standing still. For dotted ray traced sun shadows on them.' }
-    @{ key = 'VICIOUS_FAR_CORNERS'; label = 'Steady full-detail area'; dflt = 'off'; about = 'Works out the edge of the full-detail area in 64 bits. For small things beside the player that vanish for single frames.' }
-    @{ key = 'VICIOUS_RAY_MATERIALS'; label = 'More ray tracing materials'; dflt = 'off'; about = 'Rays may hit 16,384 materials a frame, not 8,192, as on Series X. For objects missing in reflections and shadows on Series S.' }
-    @{ key = 'VICIOUS_PHONE_SCREEN'; label = 'Brighter phone in sunlight'; dflt = 'off'; about = 'In very bright places the phone''s screen is up to four times as bright, so it can be read at noon. In the evening and indoors it stays as it is, and so do TVs and shop screens.' }
-    @{ key = 'VICIOUS_RAIN'; label = 'Rain in free roam'; dflt = 'off'; about = 'Rainy weather outside missions brings rain where the game shows only the dark sky.' }
-    @{ key = 'VICIOUS_WEATHER_FIX'; label = 'Weather that moves on'; dflt = 'off'; about = 'Mends the game''s own weather schedule: weather no longer stays the same for days, or changes at once, after a mission. Off is the console''s behaviour.' }
-    @{ key = 'VICIOUS_SEASON_FOLLOWS'; label = 'Seasons follow the story'; dflt = 'off'; about = 'If the game missed a change of season, the weather of the season your story has reached comes in free roam. It never goes back a season. Turns on Weather that moves on too.' }
-    @{ key = 'VICIOUS_WEATHER_VARIED'; label = 'More changing weather'; dflt = 'off'; about = 'Spells of clouds, fog, rain and storms between the game''s own weather, which is mostly clear early in the story. Missions keep theirs. Rain can cost frames. Turns on Weather that moves on too.' }
-    @{ key = 'VICIOUS_SNOW'; label = 'Snow'; dflt = 'off'; about = 'The game''s own unfinished snow: on the ground, falling, or a blizzard. Tree tops stay green, and missions keep the snow too. Turns on Weather that moves on too. Default: Off.'
-        values = @(@('default', 'Off (default)'), @('1', 'On the ground'), @('2', 'Falling'), @('3', 'Blizzard')) }
-    @{ key = 'VICIOUS_WEATHER_PICK'; label = 'Weather'; dflt = 'off'; about = 'Outside missions the weather you pick stays. Missions and cutscenes keep theirs, and the pick is not saved. Does nothing while Snow is falling. Turns on Weather that moves on too. Default: Off.'
-        values = @(@('default', 'The game''s own (default)'), @('clouds', 'Clouds'), @('overcast', 'Overcast'), @('overcastdark', 'Dark clouds'), @('misty', 'Mist'), @('fog', 'Fog'), @('drizzle', 'Drizzle'), @('shower', 'Showers'), @('rain', 'Rain'), @('thunder', 'Thunder'), @('thunderstorm', 'Thunderstorm')) }
-    @{ key = 'VICIOUS_FILM_BARS'; label = 'Black bars in cutscenes'; dflt = 'on'; about = 'Off: cutscenes fill the whole screen. What the bars hid can show things that were not meant to be seen.'
-        values = @(@('default', 'On (default)'), @('0', 'Off')) }
-    @{ key = 'VICIOUS_SOFT_FAR'; label = 'Soft change of far models'; dflt = 'off'; about = 'Far trees and blocks fade from one shape into the next over a longer distance, not in one step.'
-        values = @(@('default', 'Off (default)'), @('1', 'Soft'), @('2', 'Softest')) }
+    @{ on = 'NewPad'; head = '' }
+    @{ key = 'VICIOUS_VIBRATION'; label = 'Vibration strength'; about = 'How strong the controller''s motors run, of what the game asks for.'
+        values = @(@('default', '100% (default)'), @('0.75', '75%'), @('0.5', '50%'), @('0.25', '25%'), @('0', 'Off')) }
+    @{ key = 'VICIOUS_STICKS'; label = 'Stick and trigger feel'; about = 'Soft start: a small push of a stick moves less, a full push the same. Light triggers: a trigger counts as fully pressed at 90% of its way. Menus keep the plain sticks.'
+        values = @(@('default', 'As they come (default)'), @('right=soft', 'Soft start for looking'), @('left=soft right=soft', 'Soft start, both sticks'), @('right=1.25', 'Looking 25% stronger'), @('full=0.9', 'Light triggers'), @('right=soft full=0.9', 'Soft looking, light triggers')) }
+    @{ key = 'VICIOUS_SPEED_LIMIT'; label = 'Cruise Control'; dflt = 'off'; about = 'With the gas held part of the way the car keeps the road''s speed limit by itself. A full press or the brake lets go at once. On the keyboard: hold the gas and turn the mouse wheel down.' }
+    @{ key = 'VICIOUS_KEYS_BY_SEAT'; label = 'Keys by vehicle'; dflt = 'off'; about = 'Lines you add to bindings.ini give a control other keys in one kind of vehicle: Car, Boat, Plane, Helicopter, Airship or Passenger, a dot, then the line, as in Boat.Gas = Shift. Wanted does it on foot while you are wanted. The key pictures on screen stay those of your usual keys.' }
+    @{ on = 'NewHud'; head = 'HUD and cutscenes' }
     @{ key = 'VICIOUS_HUD_SIZE'; label = 'HUD and menu size'; dflt = '100%'; about = 'How large the radar, the prompts and the menus are drawn. Smaller takes more VRAM.'
         values = @(@('default', '100% (default)'), @('75', '75%'), @('90', '90%'), @('110', '110%'), @('125', '125%')) }
     @{ key = 'VICIOUS_HUD_PLACE'; label = 'HUD on a wide screen'; dflt = 'at the edges'; about = 'Where the HUD stands on a screen wider than 16:9, with the picture in the screen''s own shape: at its edges or in a 16:9 window in the middle.'
         values = @(@('default', 'At the edges (default)'), @('middle', 'In the middle')) }
     @{ key = 'VICIOUS_LOADING_ART'; label = 'Loading pictures on a wide screen'; dflt = 'whole'; about = 'On a screen wider than 16:9: the whole picture with black at its sides, or the screen filled with its top and bottom cut off.'
         values = @(@('default', 'Whole (default)'), @('fill', 'Fill the screen')) }
-    @{ key = 'VICIOUS_CLEAR_WATER'; label = 'Clearer water'; dflt = 'off'; about = 'Water never drops to its low quality form. Clearest also draws what is under the surface in a second pass. Costs GPU time near water.'
-        values = @(@('default', 'Off (default)'), @('1', 'Clearer'), @('2', 'Clearest')) }
-    @{ key = 'VICIOUS_ROUGH_MIRRORS'; label = 'Reflections on rough surfaces'; dflt = 'off'; about = 'Ray-traced reflections also on rougher surfaces, like worn metal and damp asphalt. Costs GPU time. Needs ray tracing.'
-        values = @(@('default', 'Off (default)'), @('1', 'More surfaces'), @('2', 'Nearly all')) }
-    @{ key = 'VICIOUS_SUN_REACH'; label = 'Sun shadow distance'; about = 'How far from the camera the sun casts shadows, at sun shadow quality High. Farther costs GPU time, and far shadows get softer.'
-        values = @(@('default', '390 m (default)'), @('0', '320 m'), @('1.6', '480 m'), @('2', '580 m')) }
-    @{ key = 'VICIOUS_SCENE_DETAIL'; label = 'Full object distance in cutscenes'; dflt = 'off'; about = 'Under Low and Medium, objects keep their detailed models as far as on the console while a cutscene runs. Can cost frames in cutscenes.' }
-    @{ key = 'VICIOUS_REFLECTION_SIZE'; label = 'Ray-traced reflection size'; dflt = 'the game''s own'; about = 'The game traces reflections at half size, and at full size with Global illumination at Ultra. This sets the size apart from it: full is sharper and costs GPU time, half is cheaper at Ultra.'
-        values = @(@('default', 'As the game has it (default)'), @('half', 'Half'), @('full', 'Full')) }
+    @{ key = 'VICIOUS_FILM_BARS'; label = 'Black bars in cutscenes'; dflt = 'on'; about = 'Off: cutscenes fill the whole screen. What the bars hid can show things that were not meant to be seen.'
+        values = @(@('default', 'On (default)'), @('0', 'Off')) }
+    @{ on = 'NewLag'; head = '' }
+    @{ key = 'VICIOUS_ANTILAG'; label = 'AMD Anti-Lag 2'; dflt = 'off'; about = 'AMD GPUs only: the driver holds each frame back until the GPU can take it, so your input is read later and less lag builds up. Off while DLSS frame generation runs.' }
+    @{ on = 'NewRr'; head = 'Ray Reconstruction' }
     @{ key = 'VICIOUS_RAY_RECONSTRUCTION'; label = 'Ray Reconstruction'; dflt = 'off'; about = 'NVIDIA''s model that takes the noise out of ray-traced light while it upscales, in place of DLSS''s ordinary one. Reflections and light get clearer and steadier; it costs GPU time and VRAM. Works only with DLSS as the upscaler, on RTX cards. Clearer also hands it the game''s reflections before the game smooths them.'
         values = @(@('default', 'Off (default)'), @('1', 'On'), @('raw', 'On, clearer reflections')) }
     @{ key = 'VICIOUS_RAY_MODEL'; label = 'Ray Reconstruction model'; dflt = 'the file''s own'; about = 'Which of NVIDIA''s models Ray Reconstruction uses. They differ in how they look and in GPU time. One your file does not have is left out, and the file''s own is used. Works only with Ray Reconstruction on.'
-        values = @(@('default', 'The file''s own (default)'), @('d', 'D'), @('e', 'E'), @('f', 'F')) }
-    @{ key = 'VICIOUS_EVEN_FOG'; label = 'Smoother fog and smoke'; dflt = 'off'; about = 'The game draws a quarter of the points of its fog each frame, which leaves a fine pattern where light moves in it. This evens the pattern out, for a very small cost.' }
+        values = @(@('default', 'File''s own (default)'), @('d', 'D'), @('e', 'E'), @('f', 'F')) }
+    @{ on = 'NewGfx'; head = 'Shadows, water and distance' }
+    @{ key = 'VICIOUS_SUN_REACH'; label = 'Sun shadow distance'; about = 'How far from the camera the sun casts shadows, at sun shadow quality High. Farther costs GPU time, and far shadows get softer.'
+        values = @(@('default', '390 m (default)'), @('0', '320 m'), @('1.6', '480 m'), @('2', '580 m')) }
+    @{ key = 'VICIOUS_CLEAR_WATER'; label = 'Clearer water'; dflt = 'off'; about = 'Water never drops to its low quality form. Clearest also draws what is under the surface in a second pass. Costs GPU time near water.'
+        values = @(@('default', 'Off (default)'), @('1', 'Clearer'), @('2', 'Clearest')) }
     @{ key = 'VICIOUS_CALM_WATER'; label = 'Calmer water reflections'; dflt = 'off'; about = 'The game sends one ray for every four points of its water, and the grain of single rays swims with the waves. This gathers the rays around each point that fit its wave, for a small cost in GPU time.' }
+    @{ key = 'VICIOUS_ROUGH_MIRRORS'; label = 'Reflections on rough surfaces'; dflt = 'off'; about = 'Ray-traced reflections also on rougher surfaces, like worn metal and damp asphalt. Costs GPU time. Needs ray tracing.'
+        values = @(@('default', 'Off (default)'), @('1', 'More surfaces'), @('2', 'Nearly all')) }
+    @{ key = 'VICIOUS_EVEN_FOG'; label = 'Smoother fog and smoke'; dflt = 'off'; about = 'The game draws a quarter of the points of its fog each frame, which leaves a fine pattern where light moves in it. This evens the pattern out, for a very small cost.' }
+    @{ key = 'VICIOUS_SOFT_FAR'; label = 'Soft change of far models'; dflt = 'off'; about = 'Far trees and blocks fade from one shape into the next over a longer distance, not in one step.'
+        values = @(@('default', 'Off (default)'), @('1', 'Soft'), @('2', 'Softest')) }
+    @{ key = 'VICIOUS_LONG_TREES'; label = 'Longer change of trees'; dflt = 'off'; about = 'Trees change from their flat far form to the full one over 10 m instead of 5 m.' }
+    @{ on = 'NewRt'; head = 'Reflections and light' }
+    @{ key = 'VICIOUS_REFLECTION_SIZE'; label = 'Ray-traced reflection size'; dflt = 'the game''s own'; about = 'The game traces reflections at half size, and at full size with Global illumination at Ultra. This sets the size apart from it: full is sharper and costs GPU time, half is cheaper at Ultra.'
+        values = @(@('default', 'Game''s own (default)'), @('half', 'Half'), @('full', 'Full')) }
+    @{ key = 'VICIOUS_REFLECTION_REACH'; label = 'Ray-traced reflection distance'; dflt = 'the game''s own'; about = 'How far a reflection ray looks before the game fills in its simple picture of the surroundings. Farther shows more in mirrors and glass and costs GPU time.'
+        values = @(@('default', 'Game''s own (default)'), @('50', 'Half'), @('150', 'One and a half times'), @('200', 'Twice'), @('300', 'Three times')) }
     @{ key = 'VICIOUS_REFLECTION_SMOOTHING'; label = 'Ray-traced reflection smoothing'; dflt = 'the game''s own'; about = 'The game smooths its traced reflections in four passes. Fewer keep more detail and cost less GPU time, with more grain; off shows the bare rays.'
         values = @(@('default', '4 passes (default)'), @('3', '3 passes'), @('2', '2 passes'), @('1', '1 pass'), @('off', 'Off')) }
-    @{ key = 'VICIOUS_REFLECTION_REACH'; label = 'Ray-traced reflection distance'; dflt = 'the game''s own'; about = 'How far a reflection ray looks before the game fills in its simple picture of the surroundings. Farther shows more in mirrors and glass and costs GPU time.'
-        values = @(@('default', 'As the game has it (default)'), @('50', 'Half'), @('150', 'One and a half times'), @('200', 'Twice'), @('300', 'Three times')) }
     @{ key = 'VICIOUS_LIGHT_TRAILS'; label = 'Ray-traced light trails'; dflt = 'the game''s own'; about = 'How long earlier frames count in ray-traced reflections and bounced light. Shorter leaves less of a trail behind lights and moving things and shows more grain.'
-        values = @(@('default', 'As the game has it (default)'), @('short', 'Shorter')) }
-    @{ key = 'VICIOUS_GI_ATLAS_16'; label = 'Ultra light probes at 16'; dflt = 'off'; about = 'At Ultra global illumination the light probes keep the size of the other levels. For mirrors indoors that turn pink or blue.' }
-    @{ head = 'Shaders (a change rebuilds them at the next start)' }
+        values = @(@('default', 'Game''s own (default)'), @('short', 'Shorter')) }
+    @{ key = 'VICIOUS_GI_ATLAS_16'; label = 'Ultra light probes at 16'; dflt = 'off'; shader = $true; about = 'At Ultra global illumination the light probes keep the size of the other levels. For mirrors indoors that turn pink or blue.' }
+    @{ key = 'VICIOUS_RAY_MATERIALS'; label = 'More ray tracing materials'; dflt = 'off'; about = 'Rays may hit 16,384 materials a frame, not 8,192, as on Series X. For objects missing in reflections and shadows on Series S.' }
+    @{ key = 'VICIOUS_RAY_ROOM'; label = 'More ray tracing memory (9 GB+)'; dflt = 'off'; about = 'On GPUs with 9 GB of VRAM or more, ray tracing at every level gets the memory of the highest one: 700 MB. For shadows and reflections that come late in busy streets.' }
+    @{ on = 'NewPerf'; head = '' }
+    @{ key = 'VICIOUS_EVEN_SHOWN'; label = 'Even frame times'; dflt = 'off'; about = 'With a frame rate limit on, a frame that is ready early waits until it is due. Smoother motion, about 3 ms more input delay.' }
+    @{ key = 'VICIOUS_BACKGROUND_CAP'; label = 'Frame limit in the background'; dflt = 'off'; about = 'The most frames per second while the game is behind other windows or minimized. Keeps the PC cooler and leaves other programs more room.'
+        values = @(@('default', 'Off (default)'), @('10', '10 fps'), @('15', '15 fps'), @('30', '30 fps')) }
+    @{ key = 'VICIOUS_LIGHT'; label = 'Potato Mode'; dflt = 'off'; about = 'Every start runs with the Lowest preset, whatever your settings say; they stay as they are. For a GPU with 4 GB of VRAM.' }
+    @{ on = 'NewWeather'; head = 'Weather and seasons (experimental)'
+        hint = 'Experimental because the game does not do these by itself. Its seasons belong to the story, which decides when each one begins, and its snow was left unfinished: no weather in the story uses it. With these on, the weather can differ from what the story expects. All are off by default.' }
+    @{ key = 'VICIOUS_WEATHER_PICK'; label = 'Weather'; dflt = 'off'; about = 'Outside missions the weather you pick stays. Missions and cutscenes keep theirs, and the pick is not saved. Does nothing while Snow is falling. Turns on Weather that moves on too. Default: Off.'
+        values = @(@('default', 'Game''s own (default)'), @('clouds', 'Clouds'), @('overcast', 'Overcast'), @('overcastdark', 'Dark clouds'), @('misty', 'Mist'), @('fog', 'Fog'), @('drizzle', 'Drizzle'), @('shower', 'Showers'), @('rain', 'Rain'), @('thunder', 'Thunder'), @('thunderstorm', 'Thunderstorm')) }
+    @{ key = 'VICIOUS_RAIN'; label = 'Rain in free roam'; dflt = 'off'; about = 'Rainy weather outside missions brings rain where the game shows only the dark sky.' }
+    @{ key = 'VICIOUS_WEATHER_FIX'; label = 'Weather that moves on'; dflt = 'off'; about = 'Mends the game''s own weather schedule: weather no longer stays the same for days, or changes at once, after a mission. Off is the console''s behaviour.' }
+    @{ key = 'VICIOUS_WEATHER_VARIED'; label = 'More changing weather'; dflt = 'off'; about = 'Spells of clouds, fog, rain and storms between the game''s own weather, which is mostly clear early in the story. Missions keep theirs. Rain can cost frames. Turns on Weather that moves on too.' }
+    @{ key = 'VICIOUS_SEASON_FOLLOWS'; label = 'Seasons follow the story'; dflt = 'off'; about = 'If the game missed a change of season, the weather of the season your story has reached comes in free roam. It never goes back a season. Turns on Weather that moves on too.' }
+    @{ key = 'VICIOUS_SNOW'; label = 'Snow'; dflt = 'off'; about = 'The game''s own unfinished snow: on the ground, falling, or a blizzard. Tree tops stay green, and missions keep the snow too. Turns on Weather that moves on too. Default: Off.'
+        values = @(@('default', 'Off (default)'), @('1', 'On the ground'), @('2', 'Falling'), @('3', 'Blizzard')) }
+    @{ on = 'PanExperimental'; head = 'Speed and memory' }
+    @{ key = 'VICIOUS_GEOMETRY_WHOLE'; label = 'Whole geometry buffers (14 GB+)'; dflt = 'off'; about = 'On cards with 14 GB+ of VRAM, geometry buffers get one whole allocation instead of chunks. Costs VRAM; does nothing on smaller cards.' }
+    @{ key = 'VICIOUS_SLOW_TIME'; label = 'Real time under 15 fps'; dflt = 'off'; about = 'Under 15 fps the game runs in slow motion. With this it keeps its pace down to 10 fps. Bigger steps can upset physics and scripts.' }
+    @{ on = 'PanExperimental'; head = 'Sound and menus' }
+    @{ key = 'VICIOUS_REVERB_LEVEL'; label = 'Reverb level'; about = 'Volume of the convolution reverb (rooms, TVs, phone calls). 1x is the exact result of the convolution; 2x is 6 dB louder, as in earlier builds.'
+        values = @(@('default', '1x (default)'), @('2', '2x (+6 dB)')) }
+    @{ key = 'VICIOUS_SOUND_BLOCKS'; label = 'Sound buffer'; dflt = 'off'; about = 'How much finished sound waits for the output. 43 ms helps against crackling in heavy places; the sound comes 21 ms later.'
+        values = @(@('default', '21 ms (default)'), @('8', '43 ms')) }
+    @{ key = 'VICIOUS_LEAVE_ROW'; label = 'Exit Game in the pause menu'; dflt = 'off'; about = 'Shows the game''s own Exit Game row in its pause menu. It ends the game as closing its window does, with your last save on disk. It makes no new save.' }
+    @{ key = 'VICIOUS_SKIP_START'; label = 'Skip the start screen'; dflt = 'off'; about = 'Presses the button on the start screen for you, once the screen stands. Anything you press yourself, or a message on screen, stops it.' }
+    @{ on = 'PanExperimental'; head = 'Controller and camera' }
+    @{ key = 'VICIOUS_CLICK_TRIGGERS'; label = 'Light press on click triggers'; dflt = 'off'; about = 'For controllers whose triggers only click: press both sticks and pull the right trigger, then the d-pad up and down set how far the triggers count as pressed until you let the sticks go.' }
+    @{ key = 'VICIOUS_SCENE_RUN'; label = 'Measured tour'; dflt = 'off'; about = 'Flies the free camera''s tour by itself 15 seconds after you stand in the world: once to load everything, then the rounds that count. The result is added to logs\scenes\scenes.txt, each frame''s time to a file beside it. Needs two kept spots. Pick a time of day and a weather too, so every run shows the same. F4 stops it.'
+        values = @(@('default', 'Off (default)'), @('1', '1 round'), @('3', '3 rounds'), @('5', '5 rounds')) }
+    @{ on = 'PanExperimental'; head = 'Picture' }
+    @{ key = 'VICIOUS_ADDRESS0_GREY'; label = 'Gray for missing textures'; dflt = 'off'; about = 'A texture the game has not placed yet shows gray instead of black.' }
+    @{ key = 'VICIOUS_STANDIN_CLEAR'; label = 'Clear stand-ins'; dflt = 'off'; about = 'Smoke, exhaust, fire and cut-outs that wait for their texture draw nothing instead of gray squares.' }
+    @{ key = 'VICIOUS_NEW_STILL'; label = 'Shadows of new objects'; dflt = 'off'; about = 'Objects that just appeared or changed their level of detail count as standing still. For dotted ray traced sun shadows on them.' }
+    @{ key = 'VICIOUS_FAR_CORNERS'; label = 'Steady full-detail area'; dflt = 'off'; about = 'Works out the edge of the full-detail area in 64 bits. For small things beside the player that vanish for single frames.' }
+    @{ key = 'VICIOUS_PHONE_SCREEN'; label = 'Brighter phone in sunlight'; dflt = 'off'; about = 'In very bright places the phone''s screen is up to four times as bright, so it can be read at noon. In the evening and indoors it stays as it is, and so do TVs and shop screens.' }
+    @{ key = 'VICIOUS_STREAM_SHARP'; label = 'Sharper textures with an upscaler'; dflt = 'off'; about = 'Textures load as sharp as the shown resolution asks for, not the smaller rendered one, at most one level more. Takes more VRAM.' }
+    @{ key = 'VICIOUS_SCENE_DETAIL'; label = 'Full object distance in cutscenes'; dflt = 'off'; about = 'Under Low and Medium, objects keep their detailed models as far as on the console while a cutscene runs. Can cost frames in cutscenes.' }
+    @{ on = 'PanExperimental'; head = 'Shaders (a change rebuilds them at the next start)' }
     @{ key = 'VICIOUS_LONG_NOISE'; label = 'Long reflection noise'; dflt = 'off'; shader = $true; about = 'For grain that stands still on half-rough, shiny floors: the noise that fades reflections out repeats after 256 frames, not 8. The next start makes one shader again.' }
     @{ key = 'VICIOUS_WAVE_LANES'; label = 'Shader lanes'; dflt = 'by the card'; shader = $true; about = 'How many pixels or values a compute shader works on side by side. The Xbox uses 64. AMD cards run 64, NVIDIA cards 32 (as two halves), with the same picture. 32 makes an AMD card work as an NVIDIA one does. All shaders are made again.'
         values = @(@('default', 'By the card (default)'), @('32', '32')) }
     @{ key = 'VICIOUS_HALF_SUM_PARTIAL'; label = 'Wave64 partial half sums'; dflt = 'on'; shader = $true; about = 'On wave64 GPUs (AMD), fp16 sums inside a branch use only the active lanes, as the console does.' }
 )
-$expKeys = @($expRows | Where-Object { $_.key } | ForEach-Object { $_.key })
+# Where man sits each stone: hole by its name, and wall that hole is cut in.
+$newPlaces = @{ NewFirst = 'PanControls'; NewPad = 'PanControls'; NewHud = 'PanDisplay'; NewLag = 'PanDlss'; NewRr = 'PanDlss'
+    NewGfx = 'PanGraphics'; NewRt = 'PanRaytracing'; NewPerf = 'PanPerformance'; NewWeather = 'PanPerformance'; PanExperimental = 'PanExperimental' }
+# (Holes at foot of wall: game's own stones come first, each time they are carried in anew.)
+$newLast = 'NewHud', 'NewRr', 'NewGfx', 'NewRt', 'NewWeather'
+$rowPlace = @{}
+foreach ($r in $expRows) { if ($r.on) { $spot = $r.on } else { $rowPlace[$r.key] = $spot } }
+$expKeys = @($rowPlace.Keys | Where-Object { $devKit -or $rowPlace[$_] -ne 'PanExperimental' })
+# (Game's own stones that sit in one of these holes and not on their own wall.)
+$settingSpots = @{ key_icons = 'NewPad'; camera_shake = 'NewFirst'; terrain_virtual_texture_quality = 'NewLooks' }
 function Read-Experimental {
     $h = @{}
-    if (Test-Path -LiteralPath $expFile) { foreach ($l in Get-Content -LiteralPath $expFile) { if ($l -match '^\s*(VICIOUS_\w+)\s*=\s*(.*?)\s*$') { $h[$Matches[1]] = $Matches[2] } } }
-    # A switch without a row here is built in or gone: its pick no longer counts.
+    foreach ($f in $choiceFile, $expFile) {
+        if (($f -eq $expFile -and -not $devKit) -or -not (Test-Path -LiteralPath $f)) { continue }
+        foreach ($l in Get-Content -LiteralPath $f) { if ($l -match '^\s*(VICIOUS_\w+)\s*=\s*(.*?)\s*$') { $h[$Matches[1]] = $Matches[2] } }
+    }
+    # Lever with no stone here is grown in or gone: its wish counts for nothing.
     foreach ($k in @($h.Keys)) { if ($expKeys -notcontains $k) { $h.Remove($k) } }
     $h
 }
 function Save-Experimental($h) {
-    if (-not $h.Count) { Remove-Item -LiteralPath $expFile -ErrorAction SilentlyContinue; return }
-    $lines = @('# The launcher''s Experimental tab: the switches set away from their default.')
-    foreach ($k in ($h.Keys | Sort-Object)) { $lines += "$k=$($h[$k])" }
-    Save-Lines $expFile $lines
+    foreach ($f in $choiceFile, $expFile) {
+        if ($f -eq $expFile -and -not $devKit) { continue }
+        $mine = @($h.Keys | Where-Object { ($rowPlace[$_] -eq 'PanExperimental') -eq ($f -eq $expFile) } | Sort-Object)
+        if (-not $mine.Count) { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue; continue }
+        Save-Lines $f (@('# The launcher''s switches set away from their default.') + @($mine | ForEach-Object { "$_=$($h[$_])" }))
+    }
 }
 $newCombos = @{}
 function Add-ExperimentalRows {
-    $set = @{}
-    if ($devKit) {
-        $set = Read-Experimental
-        if (Test-Path -LiteralPath $expFile) { Save-Experimental $set }
-    } else { $ui.TabExp.Visibility = 'Collapsed' }
+    $set = Read-Experimental
+    Save-Experimental $set
+    if (-not $devKit) { $ui.TabExp.Visibility = 'Collapsed' }
     $expCombos = New-Object Collections.ArrayList
-    # The two headings that stand in the page already.
-    $under = @{ 'Speed' = 'NewSpeed'; 'Memory' = 'NewSpeed'; 'Audio' = 'NewMenus'; 'Menus' = 'NewMenus' }
-    $panel = $ui.PanExperimental
-    foreach ($r in $(if ($devKit) { $expRows })) {
-        if ($r.head) {
-            if ($under[$r.head]) { $panel = $ui[$under[$r.head]]; continue }
-            $panel = $ui.PanExperimental
-            $h = New-Object Windows.Controls.TextBlock
-            $h.Text = $r.head
-            $h.Style = $win.FindResource('Heading')
-            [void]$panel.Children.Add($h)
+    foreach ($n in $newLast) {
+        $ui[$n] = New-Object Windows.Controls.StackPanel
+        [void]$ui[$newPlaces[$n]].Children.Add($ui[$n])
+    }
+    foreach ($r in $expRows) {
+        if ($r.on) {
+            $panel = if ($r.on -ne 'PanExperimental' -or $devKit) { $ui[$r.on] }
+            if (-not $panel) { continue }
+            foreach ($w in @('Heading', $r.head), @('Hint', $r.hint)) {
+                if (-not $w[1]) { continue }
+                $h = New-Object Windows.Controls.TextBlock
+                $h.Text = $w[1]
+                $h.Style = $win.FindResource($w[0])
+                [void]$panel.Children.Add($h)
+            }
+            if ($r.head -eq 'Picture') {
+                $ui.NewLooks = New-Object Windows.Controls.StackPanel
+                [void]$panel.Children.Add($ui.NewLooks)
+            }
             continue
         }
+        if (-not $panel) { continue }
         # (ContainsKey: a hashtable's .values without that key is its own Values, every string of the row.)
         $vals = if ($r.ContainsKey('values')) { $r['values'] } elseif ($r.dflt -eq 'on') { @(@('default', 'On (default)'), @('0', 'Off')) } else { @(@('default', 'Off (default)'), @('1', 'On')) }
         $row = New-Object Windows.Controls.DockPanel
@@ -1350,7 +1381,7 @@ function Add-ExperimentalRows {
             $ui.TxtStatus.Text = "$($x.label): applies at the next start" + $(if ($x.shader) { ', which rebuilds the shaders first.' } else { '.' })
         })
         [void]$row.Children.Add($cmb)
-        [void]$expCombos.Add($cmb)
+        if ($rowPlace[$r.key] -eq 'PanExperimental') { [void]$expCombos.Add($cmb) }
         $newCombos[$r.key] = $cmb
         $left = New-Object Windows.Controls.StackPanel
         $left.Orientation = 'Horizontal'
@@ -1366,12 +1397,13 @@ function Add-ExperimentalRows {
         $qm.Text = '?'
         $qm.Style = $win.FindResource('QMark')
         $q.Child = $qm
-        $q.ToolTip = New-Tip $r.about "Default: $($vals[0][1] -replace ' \(default\)', '')$(if ($r.shader) { '. Changing it rebuilds the shaders at the next start.' })"
+        $q.ToolTip = New-Tip $r.about "Default: $($vals[0][1] -replace ' \(default\)', '')$(if ($nonParity.Contains($r.key)) { ' (on: non-parity)' })$(if ($r.shader) { '. Changing it rebuilds the shaders at the next start.' })"
         [void]$left.Children.Add($q)
         [void]$row.Children.Add($left)
         [void]$panel.Children.Add($row)
     }
-    # The whole page back to its defaults: experimental.ini removed.
+    # Hole back to how it was dug.
+    if (-not $devKit) { return }
     $b = New-Object Windows.Controls.Button
     $b.Content = 'Default settings'
     $b.Style = $win.FindResource('Small')
@@ -1380,8 +1412,8 @@ function Add-ExperimentalRows {
     $b.Tag = $expCombos
     $b.Add_Click({
         param($s)
-        if ($devKit) { Save-Experimental @{} }
         foreach ($c in $s.Tag) { Select-Pick $c 'default' }
+        foreach ($c in $gameSettings.combos.ToArray()) { if ($settingSpots[$c.Tag.key] -eq 'NewLooks') { Select-Pick $c (Get-PresetValue (Get-Quality) $c.Tag) } }
         $ui.TxtStatus.Text = "Defaults: this tab's switches are back to their defaults."
     })
     [void]$ui.PanExperimental.Children.Add($b)
@@ -1389,10 +1421,10 @@ function Add-ExperimentalRows {
 Add-ExperimentalRows
 
 # --- Ultra's own fixes: the last rows of the Advanced tab ---------------------------------------------
-# On with the Ultra preset, off with the others. Under Advanced each can be changed, kept beside the preset
+# On with the Ultra preset, off with the others (the lighting passes in parts: on with every one). Under Advanced each can be changed, kept beside the preset
 # like every other row there (launcher.ini's advanced_values, by the switch's name, 1 or 0); launch.ps1
 # puts them in the game's environment.
-$ultraHint = 'Fixes for what only Ultra uses: on with the Ultra preset, off with the others. To run Ultra on a smaller card, keep DLSS on and take these down first: Global illumination quality (High traces a quarter of Ultra''s reflection rays), Sun shadow quality, Volumetrics quality, Water quality and Mirror quality for the GPU; Texture detail for VRAM; Object detail distance for the CPU.'
+$ultraHint = 'Fixes for what only Ultra uses. To run Ultra on a smaller card, keep DLSS on and take these down first: Global illumination quality (High traces a quarter of Ultra''s reflection rays), Sun shadow quality, Volumetrics quality, Water quality and Mirror quality for the GPU; Texture detail for VRAM; Object detail distance for the CPU.'
 $ultraRows = @(
     @{ key = 'VICIOUS_REFL_DIRECT'; label = 'Full-size reflections direct'; about = 'At Ultra global illumination, reflections are traced at the full render size. This leaves out the upscale pass made for half-size ones, so it costs nothing. Off: flat, smeared reflections that trail in motion. With Global illumination quality below Ultra it does nothing.' }
     @{ key = 'VICIOUS_SPLIT_GI_ULTRA'; label = 'Split lighting passes'; about = 'At Ultra global illumination, seven large lighting passes go to the GPU in parts, as they are too big for one from a render size of 1440p up. Off: part of the light and shadows is left out at those sizes. With DLSS the render size is smaller, and below 1440p it does nothing.' }
@@ -1450,7 +1482,7 @@ function Add-UltraRows {
         $qm.Text = '?'
         $qm.Style = $win.FindResource('QMark')
         $q.Child = $qm
-        $q.ToolTip = New-Tip $r.about 'Default: On with the Ultra preset, Off with the others'
+        $q.ToolTip = New-Tip $r.about $(if ($r.key -eq 'VICIOUS_SPLIT_GI_ULTRA') { 'Default: On. Off is non-parity' } else { 'Default: On with the Ultra preset, Off with the others' })
         [void]$left.Children.Add($q)
         [void]$row.Children.Add($left)
         [void]$panel.Children.Add($row)
@@ -1628,6 +1660,7 @@ Sets every graphics quality setting at once.
 Lowest: every setting at its minimum.
 Low: half the draw distance, and lighter textures, lighting, shadows and effects.
 Medium: console textures and surfaces, with a shorter draw distance and lighter shadows, bounced light, fog, water and mirrors.
+Lowest, Low and Medium are below the console's picture (non-parity).
 High: matches the console, with slightly clearer reflections.
 Higher (experimental): about halfway between High and Ultra.
 Ultra (experimental): every setting at its maximum. For a strong card; Advanced says what to take down first on a smaller one.
@@ -1636,10 +1669,10 @@ Resolution and DLSS stay as you set them. Turn on Advanced, next to Tools, to ch
 '@
     QRes      = 'The size of the final picture on your screen. With DLSS on, the game renders smaller and DLSS builds the picture up to this size.'
     QCap      = 'The most frames shown each second, evenly spaced. Frames made by frame generation count too.'
-    QVsync    = 'Shows each new frame only when your screen refreshes, which stops tearing.'
+    QVsync    = 'Shows each new frame only when your screen refreshes, which stops tearing. With the frame rate limit on Unlimited it no longer holds the frame rate back; with frame generation on as well, frames are shown at once and can tear.'
     ChkLogo   = 'Skips the opening logo movie and goes straight into the game.'
     ChkNoAch  = 'No achievement is counted or shown while you play. The ones you have stay. A benchmark run never counts any.'
-    QUp       = 'NVIDIA''s AI upscaler. The game renders smaller and DLSS rebuilds a sharp, smooth picture at your resolution. Off: the game''s own upscaler does that job, from two thirds of your resolution on each side, as on the console.'
+    QUp       = 'Native upscaler: the game renders at two thirds of your resolution on each side and its own upscaler builds the picture up, as on the console (default). No upscaler: the game renders at your full resolution and nothing is upscaled; that is 2.25 times the pixels, so it costs a lot of fps. DLSS: NVIDIA''s AI upscaler; the game renders smaller and DLSS rebuilds a sharp, smooth picture at your resolution.'
     QMode     = 'How big the game renders before DLSS builds the picture up to your resolution. DLAA 100%, Ultra Quality 77%, Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33%.'
     QFgCam    = 'Tells frame generation how the camera moved. Off: it goes only by how each pixel moved. Only used with frame generation on.'
     QReflex   = 'Cuts the delay between your input and the screen. On + Boost also keeps the graphics card''s speed up for a little less delay. Frame generation needs it.'
@@ -1673,10 +1706,11 @@ The options start from the Quality and Ray tracing you picked. Off: those two pl
 $helpMeta = @{
     QPreset = 'High'; QRes = '1920x1080'; QCap = 'Unlimited'; QVsync = 'Off'; ChkLogo = 'On'; ChkNoAch = 'Off'; QUp = 'Off'; QMode = 'Quality'
     QModel = 'K'; QFgCam = 'On'; QReflex = 'On'; QDlss5 = 'Off'; QRt = 'Low (console)'; QShaders = 'Off'; QDof = 'On'; QAo = 'Screen-space'; QPanel = 'Off'
-    QVram = [string](@($ui.CmbVram.Items | Where-Object { $_.Tag -eq $vramDefault })[0].Content); ChkPanelWin = 'Off'; ChkCrash = 'On'; ChkKeyboard = 'On'; QCustom = 'Off'; QLook = '100%'; QLayout = 'Standard'
+    QVram = [string](@($ui.CmbVram.Items | Where-Object { $_.Tag -eq $vramDefault })[0].Content); ChkPanelWin = 'Off'; ChkCrash = 'Off'; ChkKeyboard = 'On'; QCustom = 'Off'; QLook = '100%'; QLayout = 'Standard'
     QRead = [string](@($ui.CmbRead.Items | Where-Object { $_.Tag -eq $readDefault })[0].Content)
 }
-foreach ($k in $help.Keys) { $ui[$k].ToolTip = New-Tip $help[$k] $(if ($helpMeta[$k]) { "Default: $($helpMeta[$k])" }) }
+$helpApart = @{ QUp = 'DLSS'; QDlss5 = 'on'; QRt = 'Off'; QShaders = 'on'; QDof = 'Off' }
+foreach ($k in $help.Keys) { $ui[$k].ToolTip = New-Tip $help[$k] $(if ($helpMeta[$k]) { "Default: $($helpMeta[$k])$(if ($helpApart[$k]) { " ($($helpApart[$k]): non-parity)" })" }) }
 # ------------------------------------------------------------------ keyboard and mouse (bindings.ini)
 # The Controls tab: options.ini's keyboard switch, and the keys and mouse settings of bindings.ini, which
 # the game reads when it starts (launch.ps1 points it at the file). Each change rewrites the file.
@@ -1713,8 +1747,6 @@ foreach ($l in 'standard', 'classic') {
         @('LightsOnly', 'Headlights, never duck'), @('CarAimOnly', 'Aim in a car or boat'), @('QuickThrow', 'Throw, set off explosives'),
         @('Shoulder', 'Other shoulder'), @('Dive', 'Dive'))
 }
-# (the seat keys do nothing without their switch, which only the development kit's page has)
-if (-not $devKit) { $controlRowsOf.standard = @($controlRowsOf.standard | Where-Object { $_[0] -notlike 'Seat*' }) }
 $controlRowsOf.auto = $controlRowsOf.standard
 $controlRows = $controlRowsOf.standard
 # The game's mouse look: 0.0015 radians a count at 100%.
@@ -2032,19 +2064,22 @@ $ui.CmbLook.Add_SelectionChanged({
 # The mouse and key settings of bindings.ini beside the two above: a pick each, a line in the file only when
 # it is not the default.
 $mouseRows = @(
-    @{ key = 'AimFactor'; label = 'Mouse speed while aiming'; dflt = '1'; about = 'How fast the mouse turns the view with the aim held, of its normal speed.'
-        values = @(@('0.5', '50%'), @('0.75', '75%'), @('1', '100% (default)'), @('1.25', '125%'), @('1.5', '150%')) }
-    @{ key = 'ScopeFactor'; label = 'Mouse speed through a scope'; dflt = '1'; about = 'How fast the mouse turns the view through a weapon''s scope, of its normal speed there.'
-        values = @(@('0.5', '50%'), @('0.75', '75%'), @('1', '100% (default)'), @('1.25', '125%'), @('1.5', '150%')) }
-    @{ key = 'MouseSmoothing'; label = 'Even slow mouse turns'; dflt = '0'; about = 'Spreads a slow turn of the mouse evenly over the frames. Fast turns and stops are not touched; slow ones lag by about a frame.' }
-    @{ key = 'MouseAhead'; label = 'Mouse look ahead'; dflt = '0'; about = 'While the mouse turns at an even speed the view goes half a frame further than the mouse, so a turn feels less late at 30 fps. A sudden stop swings back a little.' }
+    @{ key = 'AimFactor'; label = 'Mouse speed while aiming'; dflt = '0.75'; about = 'How fast the mouse turns the view with the aim held, of its normal speed.'
+        values = @(@('0.5', '50%'), @('0.75', '75% (default)'), @('1', '100%'), @('1.25', '125%'), @('1.5', '150%')) }
+    @{ key = 'ScopeFactor'; label = 'Mouse speed through a scope'; dflt = '0.75'; about = 'How fast the mouse turns the view through a weapon''s scope, of its normal speed there.'
+        values = @(@('0.5', '50%'), @('0.75', '75% (default)'), @('1', '100%'), @('1.25', '125%'), @('1.5', '150%')) }
+    @{ key = 'MouseSmoothing'; label = 'Even slow mouse turns'; dflt = '1'; about = 'Spreads a slow turn of the mouse evenly over the frames. Fast turns and stops are not touched; slow ones lag by about a frame.'
+        values = @(@('0', 'Off'), @('1', 'On (default)')) }
+    @{ key = 'MouseAhead'; label = 'Mouse look ahead'; dflt = '1'; about = 'While the mouse turns at an even speed the view goes half a frame further than the mouse, so a turn feels less late at 30 fps. A sudden stop swings back a little.'
+        values = @(@('0', 'Off'), @('1', 'On (default)')) }
     @{ key = 'WheelZoomsScope'; label = 'Mouse wheel zooms a scope'; dflt = '0'; about = 'Through a weapon''s scope the wheel zooms in and out instead of its own keys.' }
     @{ key = 'CinemaKeys'; label = 'Cinema camera keys'; dflt = '0'; about = 'While a vehicle''s cinema camera is on, Space and the mouse buttons do what they do on foot, so they fit what the camera''s prompts say.' }
     @{ key = 'WheelStep'; label = 'Gas and brake by the mouse wheel'; dflt = '2'; about = 'How much one notch of the mouse wheel changes the gas or the brake while you hold W or S in a vehicle. W and S are full again at the next press.'
         values = @(@('1', '1% a notch'), @('2', '2% a notch (default)'), @('3', '3% a notch'), @('5', '5% a notch'), @('10', '10% a notch')) }
     @{ key = 'ThrottleBar'; label = 'Throttle bar'; dflt = '1'; about = 'A slim bar over the minimap that shows how far the mouse wheel has set the gas or the brake. It comes up while W or S is held below full and fades away after a second.'
         values = @(@('0', 'Off'), @('1', 'On (default)')) }
-    @{ key = 'SmoothSteering'; label = 'Smooth keyboard steering'; dflt = '0'; about = 'The steering keys turn the wheel over three quarters of a second instead of at once, and let go faster.' }
+    @{ key = 'SmoothSteering'; label = 'Smooth keyboard steering'; dflt = '1'; about = 'The steering keys turn the wheel over three quarters of a second instead of at once, and let go faster.'
+        values = @(@('0', 'Off'), @('1', 'On (default)')) }
 )
 $mouseCombos = New-Object Collections.ArrayList
 foreach ($r in $mouseRows) {
@@ -2088,7 +2123,7 @@ $settingPanels = @{ display = 'PanDisplay'; dlss = 'PanDlss'; graphics = 'PanGra
 # The rows show the console in use's own values as their defaults (a build from before the switch
 # takes no console: then the last run's).
 function Get-SettingsList([bool]$console = $true) {
-    $exe = Join-Path $root "build\$(Get-Pick $ui.CmbBuild)\vicious.exe"
+    $exe = Join-Path $root "build\$(Get-BuildName (Get-Pick $ui.CmbBuild))\vicious.exe"
     $g = Get-GameDir
     if (-not $g -or -not (Test-Path -LiteralPath $exe)) { return $null }
     $psi = New-Object Diagnostics.ProcessStartInfo
@@ -2257,7 +2292,7 @@ function Add-SettingRow($panel, $r) {
     $qm.Text = '?'
     $qm.Style = $win.FindResource('QMark')
     $q.Child = $qm
-    $q.ToolTip = New-Tip $r.about $(if ($dflt) { "Default: $dflt" })
+    $q.ToolTip = New-Tip $r.about $(if ($dflt) { "Default: $dflt$(if ($r.key -eq 'frame_generation') { ' (on: non-parity)' } elseif ($nonParitySettings.Contains([string]$r.key)) { ' (another value: non-parity)' })" })
     [void]$left.Children.Add($q)
     [void]$row.Children.Add($left)
     [void]$panel.Children.Add($row)
@@ -2266,7 +2301,7 @@ function Add-SettingRow($panel, $r) {
 # The picked build's program file is there, whole (a build takes it away and writes it anew). A time ahead of this
 # PC's clock is another PC's: a zip and an update keep the maker's.
 function Test-ProgramFile {
-    $e = Get-Item -LiteralPath (Join-Path $root "build\$(Get-Pick $ui.CmbBuild)\vicious.exe") -ErrorAction SilentlyContinue
+    $e = Get-Item -LiteralPath (Join-Path $root "build\$(Get-BuildName (Get-Pick $ui.CmbBuild))\vicious.exe") -ErrorAction SilentlyContinue
     [bool]$e -and $e.Length -gt 0 -and [Math]::Abs(((Get-Date) - $e.LastWriteTime).TotalSeconds) -ge 2
 }
 # No list although the game's folder is set: the program file is being written. Asked for again every second
@@ -2341,7 +2376,10 @@ function Load-GameSettings {
     } else {
         $gameSettings.tries = 0
         foreach ($r in $list) {
-            $panel = $ui[$settingPanels[$r.tab]]
+            if ($r.key -in 'key_icons', 'camera_shake') { $r.tab = 'controls'; $r.heading = '' }
+            if ($r.tab -eq 'performance' -and $r.heading -eq 'World') { $r.heading = 'World Settings' }
+            $spot = $settingSpots[$r.key]
+            $panel = if ($spot -and $ui[$spot]) { $ui[$spot] } else { $ui[$settingPanels[$r.tab]] }
             if ($panel) { Add-SettingRow $panel $r }
         }
         Add-UltraRows
@@ -2349,6 +2387,7 @@ function Load-GameSettings {
     # (the logo switch stays the page's last row, under the game's own)
     $ui.PanDisplay.Children.Remove($ui.ChkLogo)
     [void]$ui.PanDisplay.Children.Add($ui.ChkLogo)
+    foreach ($n in $newLast) { $ui[$newPlaces[$n]].Children.Remove($ui[$n]); [void]$ui[$newPlaces[$n]].Children.Add($ui[$n]) }
     foreach ($n in $settingPanels.Values) { Add-DefaultButton $n }
     Show-Plugins
     $state.loading = $was
@@ -2424,6 +2463,7 @@ function Add-DefaultButton([string]$panelName) {
     $gameSettings.buttons[$panelName] = $b
 }
 function Reset-Tab([string]$panelName) {
+    foreach ($k in @($newCombos.Keys)) { if ($newPlaces[$rowPlace[$k]] -eq $panelName) { Select-Pick $newCombos[$k] 'default' } }
     $tab = ($settingPanels.GetEnumerator() | Where-Object { $_.Value -eq $panelName } | Select-Object -First 1).Key
     # The game's list read again if it was not (the game folder set later, the game being built).
     if (-not $gameSettings.file -or -not $gameSettings.combos.Count) { Load-GameSettings }
@@ -2446,7 +2486,7 @@ function Reset-Tab([string]$panelName) {
         'PanDlss' { Select-Pick $ui.CmbUp 'off'; Select-Pick $ui.CmbMode 'quality'; Select-Pick $ui.CmbReflex 'on'; Select-Pick $ui.CmbFgCam 'on'; $state.dlss5 = 'off' }
         'PanGraphics' { Select-Pick $ui.CmbDof 'on'; Select-Pick $ui.CmbShaders 'off'; Select-Pick $ui.CmbAo 'game'; if ((Get-GameOption 'graphics' 'default') -ne 'default') { Set-GameOption 'graphics' 'default' } }
         'PanControls' { Reset-Controls }
-        'PanPerformance' { $ui.ChkCrash.IsChecked = $true; $ui.ChkPanelWin.IsChecked = $false; Select-Pick $ui.CmbPanel 'off'; Select-Pick $ui.CmbVram $vramDefault; Select-Pick $ui.CmbRead $readDefault }
+        'PanPerformance' { $ui.ChkCrash.IsChecked = $false; $ui.ChkPanelWin.IsChecked = $false; Select-Pick $ui.CmbPanel 'off'; Select-Pick $ui.CmbVram $vramDefault; Select-Pick $ui.CmbRead $readDefault }
     }
     $write = [ordered]@{}
     foreach ($c in $gameSettings.combos) {
@@ -2775,7 +2815,7 @@ $ui.ChkMinimize.Add_Click({ Set-LauncherSetting 'minimize' $(if ($ui.ChkMinimize
 # ------------------------------------------------------------------ running launch.ps1
 function Set-Busy([bool]$b, [string]$text) {
     if ($b -and $egg) { Stop-Egg }
-    foreach ($n in 'BtnPlay', 'ChkConsole', 'BtnPrepare', 'BtnPath', 'BtnSetup', 'BtnWipe', 'BtnDefender', 'BtnNvidia') { $ui[$n].IsEnabled = -not $b }
+    foreach ($n in 'BtnPlay', 'ChkConsole', 'BtnPrepare', 'BtnPath', 'BtnSetup', 'BtnWipe', 'BtnDefender', 'BtnLarge', 'BtnNvidia') { $ui[$n].IsEnabled = -not $b }
     foreach ($n in 'CmbBuild', 'CmbPreset', 'CmbRes', 'CmbUp', 'CmbMode', 'CmbRt', 'CmbShaders', 'CmbDof', 'CmbAo', 'CmbCap', 'CmbVsync', 'CmbReflex', 'CmbFgCam', 'CmbVram', 'CmbRead', 'CmbPanel', 'ChkPanelWin', 'ChkCrash', 'ChkLogo', 'ChkNoAch') { $ui[$n].IsEnabled = -not $b }
     # While the game runs, the settings rows wait: the game read settings.ini when it started, so a
     # change made here would only show at the next start.
@@ -2884,11 +2924,10 @@ function Show-Progress($r) {
         $fs.Close()
         $text = [Text.Encoding]::ASCII.GetString($buf)
     } catch { return }
-    # A long one (first start, a new graphics driver or translator): said once, at the start, and
-    # kept beside the count from then on.
-    if (-not $r.long -and $text -match 'Prepare: note: ([^\r\n]+)') {
-        $r.long = '  -  ' + $Matches[1].Trim()
-    }
+    # Mammoth long one (head dawn, wet born picture magic spirit tamer or tongue turner): howled out one time, at
+    # dawn, and hoarded beside tally from next sun on.
+    $notes = [regex]::Matches($text, 'Prepare: note: ([^\r\n]+)')
+    if ($notes.Count) { $r.long = '  -  ' + $notes[$notes.Count - 1].Groups[1].Value.Trim() }
     if ($text -match 'Prepare: done') {
         $r.prepared = $true; $ride.prepared = $true
         $ui.TxtLoad.Text = 'Shaders ready.'
@@ -2946,6 +2985,7 @@ function Start-Game {
     }
     $console = $state.console
     Save-Picks
+    Request-Owed
     Set-Busy $true $(if ($safe) { "Starting ($console) with safe settings: frame generation and ray-traced shadows off, 1 GB less VRAM..." } else { "Starting ($console)..." })
     Start-Launch 'game' {
         param($code, $msg)
@@ -2968,6 +3008,7 @@ function Start-Prewarm {
     if (-not $builds) { $ui.TxtStatus.Text = 'VIcious Cycle is not built yet (Build.cmd).'; return }
     if (Test-FilesMissing) { Start-Fetch $fetchNeeded $filesText { param($msg) if (-not $msg) { Start-Prewarm } }; return }
     Save-Picks
+    Request-Owed
     Set-Busy $true 'Prewarming shaders, the game stays closed...'
     Start-Launch 'prepare' { param($code, $msg) Set-Busy $false $(if ($msg) { "Prewarm failed: $msg" } elseif ($code -ne 0) { "Prewarm failed (exit $code, see logs\prepare.log)." } else { 'Shaders ready. Play starts the game.' }) }
 }
@@ -3098,7 +3139,7 @@ function Get-LogFaults([string]$file, [int]$most) {
 function Get-Report {
     $out = New-Object Collections.Generic.List[string]
     $build = Get-Pick $ui.CmbBuild
-    $exe = Join-Path $root "build\$build\vicious.exe"
+    $exe = Join-Path $root "build\$(Get-BuildName $build)\vicious.exe"
     $made = if (Test-Path -LiteralPath $exe) { (Get-Item -LiteralPath $exe).LastWriteTime.ToString('yyyy-MM-dd HH:mm') } else { 'not found' }
     $out.Add("VIcious Cycle report"); $out.Add("Build: $build, $made")
     $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
@@ -3131,7 +3172,7 @@ function Save-ReportZip([string]$to) {
     $logs = Join-Path $root 'logs'
     $files = @(Get-ChildItem -LiteralPath (Join-Path $logs 'runs') -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 2 -ExpandProperty FullName)
     $files += @('runs.txt' | ForEach-Object { Join-Path $logs $_ })
-    $files += @('last-run.ini', 'options.ini', 'experimental.ini', 'bindings.ini', 'extra-env.txt' | ForEach-Object { Join-Path $PSScriptRoot $_ })
+    $files += @('last-run.ini', 'options.ini', 'choices.ini', 'experimental.ini', 'bindings.ini', 'extra-env.txt' | ForEach-Object { Join-Path $PSScriptRoot $_ })
     if ($gameSettings.file) { $files += $gameSettings.file }
     New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
     $out = [IO.File]::Open($to, 'Create')
@@ -3354,6 +3395,8 @@ function Start-PcChecks {
         $found = @($found | Where-Object { $_ -is [object[]] -and $_.Count -eq 2 })
         foreach ($s in $found) { if ($s[0] -eq 'screen shape') { Add-OwnSizes $s[1] } }
         $found = @($found | Where-Object { $_[0] -ne 'screen shape' })
+        # (Mammoth leafs hunger for administrator: then no grunt over it.)
+        if ((Get-LauncherSetting 'largepages') -eq 'on') { $found = @($found | Where-Object { $_[0] -ne 'run as administrator' }) }
         if (-not $found.Count) { return }
         $ui.TxtWarn.Text = "$([char]0x26A0) PC check: " + (($found | ForEach-Object { $_[0] }) -join " $([char]0x00B7) ")
         $ui.TxtWarn.ToolTip = ($found | ForEach-Object { $_[1] }) -join "`n`n"
@@ -3569,10 +3612,11 @@ function Clear-FromPage([string]$key) {
     }
     Show-SizesPage
 }
-# Antivirus exclusion: Windows Defender scans each file a Prepare writes into the cache, which slows the
-# Prepare down. The cache's data folders (no programs in them) can be left out of its scans; Windows asks for
-# administrator rights to add or to remove that. The launcher asks once, before the first Prepare, and remembers
-# the answer (setting 'defender': on, off, no, none); the Defender exclusion button does it any time.
+# Antivirus exclusion: Holes Defender scans each bark scroll Prepare scratches into winter store, that slows Prepare
+# down. Winter store's data bundles (no chants in them) can walked off out of scans; Holes grunts for for
+# administrator rights to heap on or to remove that. Launcher grunts for one time, before anything is knapped, and
+# remembers echo (wish 'defender': on, asleep, no, empty paw) and for which winter store ('defenderat': tribe that moved
+# its cave is grunted at anew); Defender exclusion nub it any sun time.
 function Get-ExclusionFolders {
     $cache = Get-GameUserDir 'VICIOUS_CACHE_DIR' 'cache' 'cache'
     foreach ($sub in 'shaders', 'pipelines', 'dstorage', 'images') {
@@ -3581,6 +3625,12 @@ function Get-ExclusionFolders {
         $p
     }
 }
+function Get-ExclusionMark {
+    $sha = [Security.Cryptography.SHA1]::Create()
+    $all = ((Get-ExclusionFolders) -join '|').ToLowerInvariant()
+    -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($all))[0..5] | ForEach-Object { $_.ToString('x2') })
+}
+function Set-DefenderWish([string]$v) { Set-LauncherSetting 'defender' $v; Set-LauncherSetting 'defenderat' (Get-ExclusionMark) }
 # Whether Windows Defender is the antivirus at work here: true, false, or $null when Windows does not say.
 function Test-DefenderActive {
     try { $s = Get-MpComputerStatus -ErrorAction Stop; return [bool]($s.AMServiceEnabled -and $s.RealTimeProtectionEnabled) }
@@ -3596,7 +3646,7 @@ function Switch-DefenderExclusion([bool]$on) {
     # A path passed to the elevated PowerShell in single quotes: one holding a quote or a shell character is not passed.
     if (@($folders | Where-Object { $_ -match '[''"`$;&|<>%^*?\[\]\u2018-\u201F]' -or $_.StartsWith('\\') }).Count) {
         [void][Windows.MessageBox]::Show($win, (Hide-Home "The cache folder's path has characters that cannot be passed safely:`n$($folders[0])"), 'VIcious Cycle', 'OK', 'Error')
-        if (-not $on) { Set-LauncherSetting 'defender' 'no' }
+        if (-not $on) { Set-DefenderWish 'no' }
         return
     }
     $verb = if ($on) { 'Remove-MpPreference' } else { 'Add-MpPreference' }
@@ -3607,28 +3657,31 @@ function Switch-DefenderExclusion([bool]$on) {
         $p = Start-Process -FilePath $shell -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded" `
             -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
     } catch {
-        if (-not $on) { Set-LauncherSetting 'defender' 'no' }
+        if (-not $on) { Set-DefenderWish 'no' }
         $ui.TxtStatus.Text = 'Antivirus exclusion not changed: administrator rights were not given.'; return
     }
     if ($p.ExitCode -ne 0) {
-        if (-not $on) { Set-LauncherSetting 'defender' 'no' }
+        if (-not $on) { Set-DefenderWish 'no' }
         $ui.TxtStatus.Text = 'Antivirus exclusion not changed: Windows refused it.'; return
     }
-    Set-LauncherSetting 'defender' $(if ($on) { 'off' } else { 'on' })
+    Set-DefenderWish $(if ($on) { 'off' } else { 'on' })
     Show-DefenderButton
     $ui.TxtStatus.Text = if ($on) { 'Antivirus exclusion removed: Windows Defender scans the shader cache again.' }
                          else { 'Antivirus exclusion active: Windows Defender leaves the shader cache alone, so Prepare runs faster.' }
 }
-function Request-DefenderOnce {
-    if (Get-LauncherSetting 'defender') { return }
-    if ((Test-DefenderActive) -ne $true) { Set-LauncherSetting 'defender' 'none'; return }
-    $ask = "Make shader compiling faster with a Windows Defender exclusion?`n`n" +
-           "Defender scans every shader file as it is written, and that slows the compile down.`n`n" +
-           "- Only VIcious Cycle's cache folders are left out: shaders, pipelines, dstorage and images. Defender no longer scans the files in them.`n" +
-           "- Everything else on this PC is scanned as before.`n`n" +
-           "Windows asks for administrator rights once. This question is not asked again: the Defender exclusion button on the Tools page adds or removes it any time."
-    if ([Windows.MessageBox]::Show($win, $ask, 'Defender exclusion', 'YesNo', 'Question', 'Yes') -eq 'Yes') { Switch-DefenderExclusion $false }
-    else { Set-LauncherSetting 'defender' 'no'; $ui.TxtStatus.Text = 'Defender exclusion skipped. The Defender exclusion button on the Tools page adds it any time.' }
+function Test-DefenderOwed {
+    if ($script:defenderMute) { return $false }
+    if (Get-LauncherSetting 'defender') {
+        # (Echo from before caves were told apart counts for this one.)
+        $at = Get-LauncherSetting 'defenderat'
+        if (-not $at) { Set-LauncherSetting 'defenderat' (Get-ExclusionMark); return $false }
+        if ($at -eq (Get-ExclusionMark)) { return $false }
+    }
+    $active = Test-DefenderActive
+    # (Holes howls nothing: grunted for anew next dawn.)
+    if ($null -eq $active) { $script:defenderMute = $true; return $false }
+    if (-not $active) { Set-DefenderWish 'none'; return $false }
+    $true
 }
 $ui.BtnDefender.Add_Click({
     $on = (Get-LauncherSetting 'defender') -eq 'on'
@@ -3647,7 +3700,7 @@ function Test-NvidiaCard {
     catch { return $false }
 }
 function Invoke-NvidiaSettings {
-    $exe = Join-Path $root "build\$(Get-Pick $ui.CmbBuild)\vicious.exe"
+    $exe = Join-Path $root "build\$(Get-BuildName (Get-Pick $ui.CmbBuild))\vicious.exe"
     if (-not (Test-Path -LiteralPath $exe)) { $ui.TxtStatus.Text = 'NVIDIA settings: VIcious Cycle is not built yet.'; return }
     try {
         $p = Start-Process -FilePath $exe -ArgumentList 'nvprofile' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
@@ -3658,32 +3711,104 @@ function Invoke-NvidiaSettings {
         default { Set-LauncherSetting 'nvidia' 'no'; $ui.TxtStatus.Text = "NVIDIA settings not set (exit $($p.ExitCode))." }
     }
 }
-function Request-NvidiaOnce {
-    if ((Get-LauncherSetting 'nvidia') -or -not $script:nvidiaCard) { return }
-    $ask = "Set NVIDIA driver settings for VIcious Cycle?`n`n" +
-           "They go into this game's own NVIDIA profile. No other game changes.`n`n" +
-           "- A larger shader heap. Without it the card can be lost after a while in play, and the game closes.`n" +
-           "- An unlimited shader cache. Compiled shaders stay on disk, so they are not built again.`n" +
-           "- Resizable BAR for this game, only on a PC whose Windows does not let the processor write into the card's memory itself.`n`n" +
-           "Windows asks for administrator rights once. This question is not asked again: the NVIDIA settings button at the bottom sets them any time."
-    if ([Windows.MessageBox]::Show($win, $ask, 'NVIDIA settings', 'YesNo', 'Question', 'Yes') -eq 'Yes') { Invoke-NvidiaSettings }
-    else { Set-LauncherSetting 'nvidia' 'no'; $ui.TxtStatus.Text = 'NVIDIA settings skipped. The NVIDIA settings button at the bottom sets them any time.' }
-}
 $script:nvidiaCard = Test-NvidiaCard
 if (-not $script:nvidiaCard) { $ui.BtnNvidia.Visibility = 'Collapsed' }
 $ui.BtnNvidia.Add_Click({ Invoke-NvidiaSettings })
+# Mammoth leafs: `vicious largepages` howls out if good paw for them is in man's grip (exit 0: yes; 4: just when woken as
+# administrator; 5: no), and with `on` or `off` and man's tribe tag, woken as administrator, gives it or grabs it away. It
+# counts from man's next sign in. Echo remembered: wish 'largepages' (on, off, no, empty paw).
+function Invoke-LargePages([string]$how) {
+    $exe = Join-Path $root "build\$(Get-BuildName (Get-Pick $ui.CmbBuild))\vicious.exe"
+    if (-not (Test-Path -LiteralPath $exe)) { return 9 }
+    if (-not $how) { return (Start-Process -FilePath $exe -ArgumentList 'largepages' -WindowStyle Hidden -Wait -PassThru).ExitCode }
+    $who = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    try { return (Start-Process -FilePath $exe -ArgumentList "largepages $how $who" -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop).ExitCode }
+    catch { return 8 }
+}
+function Show-LargeButton { $ui.BtnLarge.Content = if ((Get-LauncherSetting 'largepages') -eq 'on') { 'Remove 2 MB pages' } else { '2 MB pages' } }
+function Switch-LargePages([bool]$on) {
+    $code = Invoke-LargePages $(if ($on) { 'off' } else { 'on' })
+    if ($code -ne 0) {
+        if (-not $on) { Set-LauncherSetting 'largepages' 'no' }
+        $ui.TxtStatus.Text = "2 MB pages not changed: $(switch ($code) { 8 { 'administrator rights were not given' } 9 { 'VIcious Cycle is not built yet' } default { 'Windows refused it' } })."
+        return
+    }
+    Set-LauncherSetting 'largepages' $(if ($on) { 'off' } else { 'on' })
+    Show-LargeButton
+    $ui.TxtStatus.Text = if ($on) { '2 MB pages removed. It counts after you sign out of Windows and back in.' }
+                         else { "2 MB pages set. It counts after you sign out of Windows and back in$(if (Test-AdminAccount) { ' and VIcious Cycle.exe runs as administrator: right-click it, Properties, Compatibility, tick Run this program as an administrator, Apply, then open the launcher again' })." }
+}
+# If so man's account is one of administrators (woken plain or not).
+function Test-AdminAccount {
+    try { [bool]([Security.Principal.WindowsIdentity]::GetCurrent().Claims | Where-Object { $_.Value -eq 'S-1-5-32-544' }) } catch { $false }
+}
+function Test-LargeOwed {
+    if (Get-LauncherSetting 'largepages') { return $false }
+    # (Held already, by man's own hand: nothing to ask.)
+    if ((Invoke-LargePages '') -ne 5) { return $false }
+    $true
+}
+$ui.BtnLarge.Add_Click({ Switch-LargePages ((Get-LauncherSetting 'largepages') -eq 'on') })
+Show-LargeButton
+
+# What this Camp can be given before head spell compile: each with its why, and man says yes or skips it. Setup points at
+# them leaf by leaf; whoever has setup behind him is asked each one time before compile. `owed`: not asked yet, and of use
+# on this rock.
+$asks = @(
+    @{ name = 'Windows Defender'; key = 'defender'; owed = { Test-DefenderOwed }
+       fits = { (Test-DefenderActive) -eq $true }
+       short = 'leaves four folders of VIcious Cycle''s cache out of its scans (shaders, pipelines, dstorage, images). Files in them are no longer scanned; everything else is, as before.'
+       head = 'Leave the shader cache out of Windows Defender''s scans?'
+       why = "Before the first start your graphics card compiles tens of thousands of shaders. Each one is written to the disk and read back, and Defender's real-time protection opens every one of those files to scan it. That makes the compile take longer.`n`n" +
+             "Yes: Defender leaves out four folders of VIcious Cycle's cache: shaders, pipelines, dstorage and images. Windows asks for administrator rights once.`n" +
+             "What you give up: files in those four folders are no longer scanned. The program itself, your game and everything else on this PC are scanned as before.`n" +
+             "Skip: everything works the same, compiling only takes longer.`n`n" +
+             "The Defender exclusion button on the Tools page adds or removes it any time."
+       yes = { Switch-DefenderExclusion $false }; no = { Set-DefenderWish 'no' } }
+    @{ name = 'NVIDIA driver'; key = 'nvidia'; owed = { $script:nvidiaCard -and -not (Get-LauncherSetting 'nvidia') }
+       fits = { $script:nvidiaCard }
+       short = 'this game gets a larger shader heap, an unlimited shader cache on the disk, and Resizable BAR where Windows does not do it by itself. No other game changes.'
+       head = 'Give this game its own NVIDIA driver settings?'
+       why = "The driver sets aside a fixed amount of memory for compiled shaders and limits their cache on the disk. This game has far more shaders than those limits are made for. When the memory for them runs out, the driver can drop the graphics card in the middle of play, and the game closes.`n`n" +
+             "Yes: this game's own driver profile gets a larger shader heap and an unlimited shader cache, so compiled shaders stay on the disk. Where Windows does not let the processor write into the card's memory by itself, Resizable BAR is switched on for this game too. Windows asks for administrator rights once.`n" +
+             "What you give up: some disk space for the shader cache. No other game changes.`n" +
+             "Skip: the driver's defaults stay, and the card can be lost after a while in play.`n`n" +
+             "The NVIDIA profile button on the Tools page sets it any time."
+       yes = { Invoke-NvidiaSettings }; no = { Set-LauncherSetting 'nvidia' 'no' } }
+    @{ name = '2 MB pages'; key = 'largepages'; owed = { Test-LargeOwed }
+       fits = { (Invoke-LargePages '') -eq 5 }
+       short = 'your account gets the right "Lock pages in memory". It counts after you sign out of Windows and back in. 1.6 to 2.3 GB of the game''s memory then stays in RAM.'
+       head = 'Use 2 MB pages for the game''s memory?'
+       why = "Windows normally hands out memory in pages of 4 KB. The processor keeps a short list of where those pages are, and a game this size uses more pages than fit on it, so it often has to look one up. A 2 MB page covers the same memory as 512 small ones, so there is less to look up. The gain is small: a little on foot in the city, none while driving.`n`n" +
+             "Yes: Windows asks for administrator rights once and gives your account the right `"Lock pages in memory`". It counts after you sign out of Windows and back in. While the game runs, 1.6 GB (Series S) to 2.3 GB (Series X) of its memory stays in RAM.`n" +
+             $(if (Test-AdminAccount) { "`nThen, on your administrator account:`n" +
+                "1. Right-click VIcious Cycle.exe, Properties.`n" +
+                "2. Compatibility tab.`n" +
+                "3. Tick `"Run this program as an administrator`", Apply.`n" +
+                "4. Relaunch the launcher.`n`n" } else { '' }) +
+             "Skip: the game uses 4 KB pages, as it does now.`n`n" +
+             "The 2 MB pages button on the Tools page turns it on or off any time."
+       yes = { Switch-LargePages $false }; no = { Set-LauncherSetting 'largepages' 'no' } }
+)
+function Request-Owed {
+    foreach ($a in $asks) {
+        if (-not (& $a.owed)) { continue }
+        if ([Windows.MessageBox]::Show($win, "$($a.head)`n`n$($a.why.Replace("`nSkip: ", "`nNo: "))", $a.name, 'YesNo', 'Question', 'Yes') -eq 'Yes') { & $a.yes }
+        else { & $a.no; $ui.TxtStatus.Text = "$($a.name): skipped. The Tools page sets it any time." }
+    }
+}
 $ui.BtnClose.Add_Click({ $win.Close() })
 $ui.BtnMin.Add_Click({ $win.WindowState = 'Minimized' })
 $ui.TitleBar.Add_MouseLeftButtonDown({ $win.DragMove() })
 
 # ------------------------------------------------------------------ first-time setup
-$setup = @{ step = 0 }
+$setup = @{ step = 0; asks = @(); at = 0; note = '' }
 function Show-Step {
     $ui.SetupAlt.Visibility = 'Collapsed'
     $ui.SetupNext.IsEnabled = $true
     switch ($setup.step) {
         0 {
-            $ui.TxtStep.Text = 'Step 1 of 4: your game'
+            $ui.TxtStep.Text = 'Step 1 of 5: your game'
             $g = Get-GameDir
             if ($g) {
                 $ui.TxtSetupHead.Text = 'Your game:'
@@ -3696,7 +3821,7 @@ function Show-Step {
             }
         }
         1 {
-            $ui.TxtStep.Text = 'Step 2 of 4: VIcious Cycle itself'
+            $ui.TxtStep.Text = 'Step 2 of 5: VIcious Cycle itself'
             if ($builds) {
                 $ui.TxtSetupHead.Text = 'VIcious Cycle is ready.'
                 $ui.TxtSetupBody.Text = ''
@@ -3708,44 +3833,82 @@ function Show-Step {
             }
         }
         2 {
-            $ui.TxtStep.Text = 'Step 3 of 4: settings'
+            $ui.TxtStep.Text = 'Step 3 of 5: settings'
             $ui.TxtSetupHead.Text = 'Choose your settings on the right of the main screen. You can change them any time.'
             $ui.TxtSetupBody.Text = ''
             $ui.SetupNext.Content = 'Use these'
         }
         3 {
-            $ui.TxtStep.Text = 'Step 4 of 4: shaders'
-            $ui.TxtSetupHead.Text = 'Prepare the shaders now? (recommended)'
-            $ui.TxtSetupBody.Text = 'Your graphics card builds them once, so the game runs smooth from the start. The first time takes a while; a short chase keeps you company on the way.'
-            $ui.SetupAlt.Content = 'Later'; $ui.SetupAlt.Visibility = 'Visible'; $ui.SetupNext.Content = 'Prepare now'
+            $a = $setup.asks[$setup.at]
+            $ui.TxtStep.Text = "Step 4 of 5: Windows and driver, $($setup.at + 1) of $($setup.asks.Count): $($a.name)"
+            $ui.TxtSetupHead.Text = $a.head
+            $ui.TxtSetupBody.Text = $(if ($setup.note) { "$($setup.note)`n`n" }) + $a.why
+            $ui.SetupAlt.Content = 'Skip'; $ui.SetupAlt.Visibility = 'Visible'; $ui.SetupNext.Content = 'Yes, set it'
         }
         4 {
+            $ui.TxtStep.Text = 'Step 5 of 5: shaders'
+            $ui.TxtSetupHead.Text = 'Prepare the shaders now? (recommended)'
+            $ui.TxtSetupBody.Text = $(if ($setup.note) { "$($setup.note)`n`n" }) + 'Your graphics card builds them once, so the game runs smooth from the start. The first time takes a while; a short chase keeps you company on the way.'
+            $ui.SetupAlt.Content = 'Later'; $ui.SetupAlt.Visibility = 'Visible'; $ui.SetupNext.Content = 'Prepare now'
+        }
+        5 {
             $ui.TxtStep.Text = 'Done'
             $ui.TxtSetupHead.Text = "You're set. Press PLAY to start."
-            $ui.TxtSetupBody.Text = 'Each start passes through a short loading screen first.'
+            $ui.TxtSetupBody.Text = $(if ($setup.note) { "$($setup.note)`n`n" }) + 'Each start passes through a short loading screen first.'
             $ui.SetupNext.Content = 'Go to the launcher'
+        }
+        6 {
+            $ui.TxtStep.Text = 'Step 4 of 5: Windows, driver and shaders'
+            $ui.TxtSetupHead.Text = 'Run everything now?'
+            $n = 0
+            $lines = @($setup.asks | ForEach-Object { $n++; "$n. $($_.name): $($_.short)" }) + "$($n + 1). Shaders: your graphics card builds them once, so the game runs smooth from the start. The first time takes a while."
+            $ui.TxtSetupBody.Text = "One after another, with the settings you picked:`n`n$($lines -join "`n`n")`n`nWindows asks for administrator rights for each step but the shaders. The Tools page changes each of them any time."
+            $ui.SetupAlt.Content = 'One by one'; $ui.SetupAlt.Visibility = 'Visible'; $ui.SetupNext.Content = 'Run all'
         }
     }
 }
+# On to next ask of setup, or behind last one to shaders.
+function Step-Ask { $setup.at++; if ($setup.at -ge $setup.asks.Count) { $setup.step = 4 }; Show-Step }
+# (Grunted for by hand: all that fits this rock, said no to before or not, and set once more where it is on.)
+function Start-Asks {
+    $setup.asks = @($asks | Where-Object { & $_.fits }); $setup.at = 0; $setup.note = ''
+    $setup.step = $(if ($setup.asks.Count) { 6 } else { 4 }); Show-Step
+}
+function Start-SetupShaders {
+    $ui.SetupNext.IsEnabled = $false; $ui.SetupAlt.Visibility = 'Collapsed'
+    Save-Picks
+    Start-Launch 'prepare' { param($code, $msg) $setup.step = 5; Show-Step; if ($msg -or $code -ne 0) { $ui.TxtSetupBody.Text = $(if ($setup.note) { "$($setup.note)`n`n" }) + "Prepare stopped: $(if ($msg) { Hide-Home $msg } else { "exit $code, see logs\prepare.log" }). It runs again before the game starts." } }
+}
+# All asks one behind other, each with own word of how it went, then spells.
+function Start-All {
+    $ui.SetupNext.IsEnabled = $false; $ui.SetupAlt.Visibility = 'Collapsed'
+    $said = @(foreach ($a in $setup.asks) { $ui.TxtStatus.Text = ''; & $a.yes; if ($ui.TxtStatus.Text) { $ui.TxtStatus.Text } })
+    $setup.note = $said -join "`n`n"
+    $ui.TxtSetupHead.Text = 'Now the shaders.'; $ui.TxtSetupBody.Text = $setup.note
+    Start-SetupShaders
+}
 $ui.SetupAlt.Add_Click({
     if ($setup.step -eq 0) { if (Browse-Game) { Show-Step } }
-    elseif ($setup.step -eq 3) { $setup.step = 4; Show-Step }
+    elseif ($setup.step -eq 3) { & $setup.asks[$setup.at].no; $setup.note = "$($setup.asks[$setup.at].name): skipped."; Step-Ask }
+    elseif ($setup.step -eq 4) { $setup.step = 5; Show-Step }
+    elseif ($setup.step -eq 6) { $setup.step = 3; Show-Step }
 })
 $ui.SetupNext.Add_Click({
     switch ($setup.step) {
         0 { if (-not (Get-GameDir)) { if (Browse-Game) { Show-Step }; return }; $setup.step = 1; Show-Step }
         1 { if ($builds) { $setup.step = 2 }; Show-Step }
-        2 { Save-Picks; $setup.step = 3; Show-Step }
-        3 {
-            $ui.SetupNext.IsEnabled = $false; $ui.SetupAlt.Visibility = 'Collapsed'
-            Save-Picks
-            Request-DefenderOnce
-            Start-Launch 'prepare' { param($code, $msg) $setup.step = 4; Show-Step; if ($msg -or $code -ne 0) { $ui.TxtSetupBody.Text = "Prepare stopped: $(if ($msg) { Hide-Home $msg } else { "exit $code, see logs\prepare.log" }). It runs again before the game starts." } }
-        }
-        4 { Set-LauncherSetting 'setup' 'done'; $ui.Setup.Visibility = 'Collapsed'; Load-GameSettings; $ui.TxtStatus.Text = "Game: $(Hide-Home (Get-GameDir))"; Request-DefenderOnce; Request-NvidiaOnce }
+        2 { Save-Picks; Start-Asks }
+        3 { $ui.TxtStatus.Text = ''; & $setup.asks[$setup.at].yes; $setup.note = $ui.TxtStatus.Text; Step-Ask }
+        4 { Start-SetupShaders }
+        6 { Start-All }
+        5 { Set-LauncherSetting 'setup' 'done'; $ui.Setup.Visibility = 'Collapsed'; Load-GameSettings; $ui.TxtStatus.Text = "Game: $(Hide-Home (Get-GameDir))" }
     }
 })
-$ui.BtnSetup.Add_Click({ $setup.step = 0; $ui.Setup.Visibility = 'Visible'; Show-Step })
+# (Big beast found and build there: straight to all steps at one time.)
+$ui.BtnSetup.Add_Click({
+    $ui.Setup.Visibility = 'Visible'
+    if ((Get-GameDir) -and $builds) { Start-Asks } else { $setup.step = 0; Show-Step }
+})
 
 # ------------------------------------------------------------------ the landscape, the splashes, the ride
 # The landscape's measures (the same as in loading\make\scene.ps1): the horizon, the stretch the ripples repeat
@@ -4008,9 +4171,8 @@ function Finish-Opening {
     if ((Get-LauncherSetting 'setup') -ne 'done' -and (-not (Get-GameDir) -or -not (Test-Path -LiteralPath $lastFile))) {
         $setup.step = 0; $ui.Setup.Visibility = 'Visible'; Show-Step
     } else {
-        # The Defender and the NVIDIA settings question, each once (with a setup: in it and after it).
-        Request-DefenderOnce
-        Request-NvidiaOnce
+        # Man with setup behind him: what he was not asked yet, each one time.
+        Request-Owed
     }
 }
 # Three helpers decode the frames up to a second ahead of the one shown, from the moment the name comes in, so the

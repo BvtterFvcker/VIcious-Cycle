@@ -8,11 +8,11 @@ I include nothing to run with it. You bring your own legally obtained files.
 
 ## What it does on my PC
 
-A laptop with a Ryzen 9 8940HX, an RTX 5060 with 8 GB, and 24 GB of RAM, on the High preset at 1280x720 with DLSS Quality:
+A laptop with a Ryzen 9 8940HX, an RTX 5060 with 8 GB, and 24 GB of RAM, on the High preset, shown at 1920x1080 and drawn at 1280x720 with DLSS Quality:
 
-- Locked 30: with the limit at 30 and no frame generation it holds 30, with an average of 29.4 even on my test run across the map at 180 km/h.
-- No limit: 35 fps on average on that same run, still without frame generation. With frame generation 2x it shows 65.
-- Memory: on that run the game uses about 9 GB of RAM, 10 at most, and stays under 6.5 GB of the card's 8.
+- With the limit at 30: 29.5 fps on average in normal play, without frame generation.
+- No limit: 35 fps on average on my test run across the map at 180 km/h, also without frame generation. Its slowest moments are around 19.
+- Memory: on that run the game uses about 10 GB of RAM, a little over 11 at most, and stays under 6.5 GB of the card's 8.
 
 ## Installing
 
@@ -20,7 +20,7 @@ You need Windows 10 or 11, 64-bit.
 
 ### The full release
 
-1. Download `VIcious-Cycle-v3.0.zip` from the [releases page](https://github.com/BvtterFvcker/VIcious-Cycle/releases/latest).
+1. Download `VIcious-Cycle-v4.0.zip` from the [releases page](https://github.com/BvtterFvcker/VIcious-Cycle/releases/latest).
 2. Unpack it anywhere.
 3. Double-click `VIcious Cycle.cmd`.
 
@@ -35,13 +35,17 @@ You need Windows 10 or 11, 64-bit.
 
 The launcher asks once for the folder with your own files, then gets everything ready. The first start takes a while; after that it starts right away.
 
+"Run setup" on the Tools page does every step of the first start again in one go: the NVIDIA profile, the Defender exclusion, the 2 MB pages and the shaders. It says what each one does before you press the button, and you can take them one by one.
+
 ## Settings
 
 Everything is set in the launcher, and the "?" beside a setting says what it does.
 
-- **High** is the recommended preset: the one I tuned best and the one to use. You get the console's own picture quality and ray tracing, even frames at a locked 30, and room above that if you take the limit off.
-- **Lowest, Low and Medium** are for weaker PCs.
+- **High** is the recommended preset: the one I tuned best and the one to use. You get the console's own picture quality and ray tracing. The frame rate has no limit until you set one in the launcher, and with the limit at 30 the frames come evenly.
+- **Lowest, Low and Medium** are for weaker PCs and go below the console's picture.
 - **Higher, Ultra and Custom** are experimental and need much stronger PCs.
+
+The world keeps real time at every frame rate. When the card's memory is full, far textures lose some detail until there is room again.
 
 A faster processor helps the most, then the graphics card.
 

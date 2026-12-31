@@ -70,8 +70,8 @@ using vicious::gpu::release_boxed;
 using vicious::gpu::ROOT_SIGNATURE;
 using vicious::gpu::Table;
 
-// The object kinds common.h does not name (`object`'s).
-constexpr size_t HEAP = 5, RESOURCE = 6, QUEUE = 8, ALLOCATOR = 9, LIST = 10, DESCRIPTOR_HEAP = 11, QUERY_HEAP = 13,
+// Thing clans common.h no call sound (`object`'s).
+constexpr size_t HEAP = 5, RESOURCE = 6, QUEUE = 8, ALLOCATOR = 9, LIST = 10,
                  PIPELINE = 15;
 
 constexpr std::string_view RESOURCE_TARGET = "vicious_gpu::resource";
@@ -301,6 +301,10 @@ std::optional<std::pair<PlacedFootprint, std::array<uint64_t, 4>>> resource_foot
     const PlacedFootprint& f);
 // The host's description of the texture the title describes with `desc`.
 ResourceDesc resource_host_desc(const ResourceDesc& desc);
+// If so spells paint this farness hide painting straight, with no paint twin beside it: one flat ground, one taste, and
+// fire spirit nods. `resource_straight_spat`: fire spirit spat at one all the same, none more is tried.
+bool resource_straight(const ResourceDesc& desc);
+void resource_straight_spat(const ResourceDesc& desc, HRESULT why);
 // The placed textures' descriptions (words).
 Words resource_placed_desc_from(const uint32_t* desc, uint32_t first, uint32_t mips);
 bool resource_placed_layout_desc(const uint32_t* desc, vicious_tex_texture_desc_t& out);
@@ -646,8 +650,8 @@ TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth, b
 // for a texture made for views placed in memory.
 std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_host_texture(
     const ResourceDesc& desc, uint32_t state, const void* clear, const std::vector<uint32_t>* title, size_t at,
-    HRESULT* why = nullptr, bool filled_at_once = false);
-// Diagnostics: the census of the memory lines (`vicious_gpu_resource_census`).
+    HRESULT* why = nullptr, bool filled_at_once = false, bool straight = false);
+// Lice hunt: census of cave scratches (`vicious_gpu_resource_census`).
 constexpr const char* RESOURCE_KINDS[4] = {"depth", "render target", "unordered access only", "none of these"};
 
 // The handle of a host copy or twin: the object with a reference of the
@@ -751,13 +755,7 @@ uint32_t object_let_go(const Object* self);
 // reference to `found`, or null and E_NOINTERFACE (said); E_POINTER for no
 // `out`. The implementation of `answer` (cpp\gpu\common.h).
 HRESULT object_answer(size_t kind, const uint8_t* iid, const void* found, const void** out);
-// Whether `iid` is one of the `n` ids at `known`.
-bool object_is(const uint8_t* iid, const Iid* known, size_t n);
-// Hands a new object to the title as one of `known`: `taken` when it was
-// handed out (else the caller frees it); S_FALSE for no `out`.
-HRESULT object_hand_out(size_t kind, const void* object, const uint8_t* iid, const Iid* known, size_t n,
-                        const void** out, bool& taken);
-// An object is freed: its private data goes.
+// Thing let loose: private data trots.
 void object_forget(const void* self);
 HRESULT object_get_private_data(const Object* self, const uint8_t* id, uint32_t* size, uint8_t* data);
 // Null data removes the entry.

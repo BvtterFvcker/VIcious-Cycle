@@ -116,8 +116,8 @@ uint3 triangle_indices(uint w0, uint tri)
     // 0x328-0x600: a packed buffer: a header, a dword per triangle (its group and three 7-bit
     // offsets), per group a base, and 16-bit indices.
     ByteAddressBuffer b = srv_nu(s);
-    uint e = b.Load(at(s, (((b.Load(at(s, 0u)) << 4u) & 0x1ffff0u) | 12u) + (tri << 2u)));
     uint2 h0 = b.Load2(at(s, 0u));
+    uint e = b.Load(at(s, (((h0.x << 4u) & 0x1ffff0u) | 12u) + (tri << 2u)));
     uint2 h1 = b.Load2(at(s, ((e >> 17u) & 0x7ff0u) + 12u));
     uint base = (((h0.x << 4u) & 0x1ffff0u) | 12u) + (h0.y << 2u) + ((((h1.x << 2u) & 0x10000u) | (h1.y & 0xffffu)) << 1u);
     uint3 off = base + uint3((e << 1u) & 0xfeu, (e >> 6u) & 0xfeu, (e >> 13u) & 0xfeu);
@@ -200,14 +200,13 @@ bool pixel_hit(Bindings g, uint px, uint py, uint tile_texture)
     // 0x110-0x1b8.
     uint obj = (vis.y & 0xffffu) - 1u;
     uint key = srv(g.instances).Load(at(g.instances, (vis.y >> 16u) * 48u + 32u)) & 0xffffu;
-    uint fields = uav(g.objects).Load(at(g.objects, obj * 12u + 8u));
+    uint3 object = uav(g.objects).Load3(at(g.objects, obj * 12u));
+    uint w0 = object.x, w1 = object.y, fields = object.z;
     uint view = srv(g.key_views).Load(at(g.key_views, key * 8u));
     uint mask_set = (fields & g.c1.x) >> (firstbitlow(g.c1.x) & 31u);
     if (!(key != 0u && view != 0xffffffffu && mask_set < 64u)) return false;
 
     // 0x1bc-0x238.
-    uint w0 = uav(g.objects).Load(at(g.objects, obj * 12u));
-    uint w1 = uav(g.objects).Load(at(g.objects, obj * 12u + 4u));
     const float k24 = asfloat(0x33800001u);
     precise float bz = float(vis.z & 0xffffffu);
     precise float bw = float(vis.w & 0xffffffu);
@@ -221,8 +220,9 @@ bool pixel_hit(Bindings g, uint px, uint py, uint tile_texture)
     Vertices v;
     v.slot = heap_slot(w1 << 5u);
     ByteAddressBuffer vb = srv_nu(v.slot);
-    v.pos_word = vb.Load(at(v.slot, 0u));
-    v.nrm_word = vb.Load(at(v.slot, 8u));
+    uint3 layout_words = vb.Load3(at(v.slot, 0u));
+    v.pos_word = layout_words.x;
+    v.nrm_word = layout_words.z;
     v.qbase = 0.0f; v.qorder = 0u; v.qscale = 0.0f;
     if ((v.pos_word & 31u) == 2u) {
         uint4 q = vb.Load4(at(v.slot, 96u));
@@ -262,9 +262,10 @@ bool pixel_hit(Bindings g, uint px, uint py, uint tile_texture)
             uint bit = firstbitlow(bits);
             bits ^= 1u << bit;
             uint r = (bit + first_decal + (word << 5u)) * 420u;
-            int bx = int(asfloat(decals.Load(at(g.decals, r))));
+            float4 decal = asfloat(decals.Load4(at(g.decals, r)));
+            int bx = int(decal.x);
             uint half_word = decals.Load(at(g.decals, r + part));
-            precise float scale = asfloat(decals.Load(at(g.decals, r + 12u)));
+            precise float scale = decal.w;
             precise float inv = 1.0f / mad(f16tof32(half_word), scale, 0.0f);   // v_fma_mix_f32, v_rcp_f32
             uint box = asuint(boxes.Load(int3(bx, view, 0)).x);
             precise float dy = mul_legacy(mad(float((box >> 11u) & 0x3ffu) + 0.5f, -cell.y, rel.y), inv);

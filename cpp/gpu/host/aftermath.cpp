@@ -31,7 +31,6 @@
 // reads it otherwise lets pass; not event markers, which the layer does not
 // set; not call stacks.
 #include <windows.h>
-#include <d3d12.h>
 
 #include <atomic>
 #include <chrono>

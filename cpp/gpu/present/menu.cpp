@@ -628,10 +628,10 @@ int32_t vicious_gpu_menu_hit(float x, float y, int32_t* index) {
     return VICIOUS_GPU_MENU_HIT_NONE;
 }
 
-int32_t vicious_gpu_menu_record(const void* host, void* device_ptr, void* list_ptr, void* back, int32_t format,
+void vicious_gpu_menu_record(const void* host, void* device_ptr, void* list_ptr, void* back, int32_t format,
                                 uint32_t width, uint32_t height, void (*each)(void* ctx, void* resource), void* ctx) {
     if (!SHOWN.load(std::memory_order_acquire) || !device_ptr || !list_ptr || !back || !each || width == 0 || height == 0)
-        return 0;
+        return;
     std::shared_ptr<const Picture> pic;
     {
         std::lock_guard held(LOCK);
@@ -641,8 +641,8 @@ int32_t vicious_gpu_menu_record(const void* host, void* device_ptr, void* list_p
         }
         pic = DRAWN;
     }
-    // The picture for this size is still being drawn.
-    if (!pic || pic->width != width || pic->height != height || pic->pixels.empty()) return 0;
+    // Painting for this bigness still smeared.
+    if (!pic || pic->width != width || pic->height != height || pic->pixels.empty()) return;
     auto* device = static_cast<ID3D12Device*>(device_ptr);
     auto* list = static_cast<ID3D12GraphicsCommandList*>(list_ptr);
     std::lock_guard held(CARD_LOCK);
@@ -670,7 +670,7 @@ int32_t vicious_gpu_menu_record(const void* host, void* device_ptr, void* list_p
                 logf(Level::Warn, TARGET, "achievements: no texture of {}x{} for its picture; it is not shown error=0x{:08X}",
                      width, height, uint32_t(hr));
             c = Card{};
-            return 0;
+            return;
         }
         vicious_gpu_hostmem_committed(POOL_UPLOAD, &heap, c.texture.Get());
         c.width = width;
@@ -683,7 +683,7 @@ int32_t vicious_gpu_menu_record(const void* host, void* device_ptr, void* list_p
         uint8_t* data = nullptr;
         if (vicious_gpu_upload_buffer(POOL_UPLOAD, pitch * height, &resource, &data) == 0 || !resource || !data) {
             if (resource) static_cast<ID3D12Resource*>(resource)->Release();
-            if (!c.readable) return 0;
+            if (!c.readable) return;
         } else {
             for (uint32_t y = 0; y < height; ++y)
                 std::memcpy(data + size_t(y * pitch), pic->pixels.data() + size_t(y) * width * 4, size_t(width) * 4);
@@ -721,10 +721,9 @@ int32_t vicious_gpu_menu_record(const void* host, void* device_ptr, void* list_p
     const DXGI_FORMAT viewed =
         DXGI_FORMAT(format) == DXGI_FORMAT_R16G16B16A16_FLOAT ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_B8G8R8A8_UNORM;
     if (vicious_gpu_planes_record(host, device, list, back, width, height, format, c.texture.Get(), int32_t(viewed), 1) == 0)
-        return 0;
+        return;
     c.texture->AddRef();
     each(ctx, c.texture.Get());
-    return 1;
 }
 
 }  // extern "C"

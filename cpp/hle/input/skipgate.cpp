@@ -127,10 +127,10 @@ int32_t requests() {
     return base == 0 ? 0 : *reinterpret_cast<const volatile int32_t*>(base + REQUESTS);
 }
 
-// The button on its way to the title (under the hub's poll lock).
-void pass(PadState& pad, PadState& typed, Keys& keys) {
+// Nub on way to big beast (under hub's poll knot). If so A was held back.
+bool pass(PadState& pad, PadState& typed, Keys& keys) {
     const uintptr_t base = g_base.load(std::memory_order_acquire);
-    if (base == 0) return;
+    if (base == 0) return false;
     const auto read = [&]<class T>(uintptr_t rva, T) {
         T v;
         std::memcpy(&v, reinterpret_cast<const void*>(base + rva), sizeof v);
@@ -149,7 +149,7 @@ void pass(PadState& pad, PadState& typed, Keys& keys) {
         s.requests = read(REQUESTS, int32_t());
     }
     static Gate gate;
-    if (!s.cutscene && !gate.waiting && gate.press_until == 0 && gate.name == 0) return;
+    if (!s.cutscene && !gate.waiting && gate.press_until == 0 && gate.name == 0) return false;
     const auto a_key = [](const KeyState& k) { return k.virtual_key == ENTER || k.virtual_key == SPACE; };
     const bool down = ((pad.buttons | typed.buttons) & A) != 0 || std::any_of(keys.begin(), keys.end(), a_key);
     const bool was = gate.waiting;
@@ -172,6 +172,7 @@ void pass(PadState& pad, PadState& typed, Keys& keys) {
     } else if (answer == Gate::Press) {
         pad.buttons |= A;
     }
+    return answer == Gate::Keep;
 }
 
 }  // namespace vicious::hle::input::skipgate

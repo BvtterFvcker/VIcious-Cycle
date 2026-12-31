@@ -12,8 +12,11 @@
 #include <format>
 #include <string>
 
+#include "bridge/gpudraw.h"
 #include "bridge/gpumem.h"
+#include "bridge/gpurt.h"
 #include "bridge/gpustall.h"
+#include "bridge/gputitlelist.h"
 #include "gpu/cardfence.h"
 #include "gpu/host/sidecar.h"
 
@@ -55,6 +58,14 @@ void count(std::string_view what, uint64_t us) {
             [](void*) {
                 logf(Level::Info, TARGET, "card waits: {} in the run, {} over 100 ms, {} over 1 s, the longest {:.1f} ms",
                      WAITS.load(RELAXED), LONG.load(RELAXED), VERY_LONG.load(RELAXED), double(LONGEST_US.load(RELAXED)) / 1e3);
+#ifndef VICIOUS_DIAGNOSTICS
+                // (Measuring moult tells and washes these each few suns itself.)
+                uint64_t rays = 0, hollow = 0;
+                vicious_gpu_rt_kept(&rays, &hollow);
+                logf(Level::Info, TARGET,
+                     "kept whole: {} draws and {} dispatches; left out: {} of them, {} indirect ones, {} with rays; rays before any structure was built: {}",
+                     vicious_gpu_draw_drawn(), vicious_gpu_draw_dispatched(), vicious_gpu_draw_dropped_now(), vicious_gpu_list_take_indirect(), rays, hollow);
+#endif
             },
             nullptr);
     uint64_t most = LONGEST_US.load(RELAXED);

@@ -23,14 +23,12 @@
 
 #include <algorithm>
 #include <atomic>
-#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <thread>
 
-#include "bridge/hle.h"
 #include "hle/common.h"
 #include "hle/input/input.h"
 #include "hle/threadname.h"
@@ -129,11 +127,6 @@ struct Api {
     bool(__cdecl* rumble_gamepad_triggers)(Gamepad, uint16_t, uint16_t, uint32_t);
     bool(__cdecl* send_gamepad_effect)(Gamepad, const void*, int);
     int(__cdecl* get_gamepad_type)(Gamepad);
-    bool(__cdecl* set_gamepad_led)(Gamepad, uint8_t, uint8_t, uint8_t);
-    // (Cord or no cord. Old library may not know: then as if cord.)
-    int(__cdecl* get_gamepad_connection_state)(Gamepad);
-    // Windows' name of the pad; none where the library has no such question.
-    const char*(__cdecl* get_gamepad_path)(Gamepad);
 
     // SDL's message for the last error on this thread.
     std::string error() const {
@@ -203,19 +196,12 @@ bool load(Api& api, std::wstring& path, std::string& why) {
     bind(api.rumble_gamepad_triggers, "SDL_RumbleGamepadTriggers");
     bind(api.send_gamepad_effect, "SDL_SendGamepadEffect");
     bind(api.get_gamepad_type, "SDL_GetRealGamepadType");
-    bind(api.set_gamepad_led, "SDL_SetGamepadLED");
-    api.get_gamepad_connection_state = reinterpret_cast<int(__cdecl*)(Gamepad)>(
-        reinterpret_cast<void*>(GetProcAddress(module, "SDL_GetGamepadConnectionState")));
-    api.get_gamepad_path =
-        reinterpret_cast<const char*(__cdecl*)(Gamepad)>(reinterpret_cast<void*>(GetProcAddress(module, "SDL_GetGamepadPath")));
     return why.empty();
 }
 
 // The kinds of pad SDL_GetRealGamepadType gives for the PlayStation ones: the
 // third's, the DualShock 4 and the DualSense.
 constexpr int kTypePs3 = 4, kTypePs5 = 6;
-// SDL_JOYSTICK_CONNECTION_WIRED.
-constexpr int kWired = 1;
 
 bool is_dualsense(const Api& api, Gamepad gamepad, const std::string& name) {
     return api.get_gamepad_type(gamepad) == kTypePs5 || core::lower(name).find("dualsense") != std::string::npos;
@@ -224,30 +210,6 @@ bool is_dualsense(const Api& api, Gamepad gamepad, const std::string& name) {
 // The DualSense triggers setting (on unless off): the triggers resist lightly
 // from half way on, and shake while the title runs the triggers' motors.
 std::atomic<bool> g_triggers{true};
-
-// VICIOUS_PAD_LIGHT: the colour of a PlayStation pad's light, RRGGBB; none:
-// as the pad has it.
-std::optional<uint32_t> pad_light() {
-    static const std::optional<uint32_t> light = []() -> std::optional<uint32_t> {
-        const std::string text = utf8(env_wide(L"VICIOUS_PAD_LIGHT"));
-        uint32_t v = 0;
-        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), v, 16);
-        if (text.size() != 6 || error != std::errc{} || end != text.data() + text.size()) return std::nullopt;
-        return v;
-    }();
-    return light;
-}
-
-// VICIOUS_TRIGGER_HOLD: how far (of 255) a DualSense's trigger must move before
-// the title sees it, let go and pressed whole at once; 0: any move. Its motors
-// push the finger to and fro at the point where they resist.
-int trigger_hold() {
-    static const int hold = [] {
-        const auto v = parse_f32(utf8(env_wide(L"VICIOUS_TRIGGER_HOLD")));
-        return v && *v >= 0.0f && *v <= 64.0f ? int(*v) : 0;
-    }();
-    return hold;
-}
 
 // What one trigger does: shakes at 1 to 8, resists, or moves freely.
 constexpr uint8_t kFree = 0xFF, kResists = 0;
@@ -406,18 +368,9 @@ struct Pad {
     std::optional<std::pair<Motors, Clock::time_point>> rumble;
     // The triggers have motors of their own: until SDL says no.
     bool trigger_motors = true;
-    // What the vehicle does to its triggers, and that it did something last.
-    car::Feel feel;
-    bool felt = false;
     // The last speeds had a push for the triggers.
     bool pushed = false;
     bool dualsense = false;
-    // (Hangs on a cord.)
-    bool wired = false;
-    // Without one: its name for Windows.
-    std::string path;
-    // The title's track plays on it, its motors are still.
-    bool tracked = false;
     bool playstation = false;
     // A DualSense: what its left and right trigger were last set to; none
     // while they are free.
@@ -447,17 +400,13 @@ public:
         api_.update_gamepads();
         plug();
         read();
-        if (wheel::wanted()) steer();
         if (shared_.leaving.load(std::memory_order_acquire)) {
             let_go();
             return kTick;
         }
-        const auto cable = dualsense(true), free = dualsense(false);
-        track::pad(cable != std::end(pads_), free != std::end(pads_) ? (*free)->path.c_str() : nullptr);
         follow_setting();
         rumble();
-        if (car::triggers() != 0.0f) feel();
-        const bool any = wheel_ || std::any_of(std::begin(pads_), std::end(pads_), [](const auto& p) { return p.has_value(); });
+        const bool any = std::any_of(std::begin(pads_), std::end(pads_), [](const auto& p) { return p.has_value(); });
         return any ? kTick : kIdleTick;
     }
 
@@ -493,7 +442,6 @@ private:
         }
         std::erase_if(refused_, [&](const Refused& r) { return !has(r.id); });
         for (const uint32_t id : *listed) {
-            if (wheel::takes(id)) continue;
             const auto refused = std::find_if(refused_.begin(), refused_.end(), [&](const Refused& r) { return r.id == id; });
             if (refused != refused_.end() && at < refused->again) continue;
             if (std::any_of(std::begin(pads_), std::end(pads_), [&](const auto& p) { return p && p->id == id; }))
@@ -503,7 +451,7 @@ private:
                 // A slot a pad just left stays empty until it was seen so.
                 std::lock_guard g(shared_.pads_lock);
                 for (size_t i = 0; i < kPads && slot == kPads; ++i)
-                    if (!pads_[i] && !(wheel_ && i == kWheelSlot) && (!emptied_[i] || shared_.looks[i] - *emptied_[i] >= 2)) slot = i;
+                    if (!pads_[i] && (!emptied_[i] || shared_.looks[i] - *emptied_[i] >= 2)) slot = i;
             }
             if (slot == kPads) return;
             const Gamepad gamepad = api_.open_gamepad(id);
@@ -528,11 +476,7 @@ private:
             pad.gamepad = gamepad;
             pad.name = name;
             pad.dualsense = is_dualsense(api_, gamepad, name);
-            pad.wired = !api_.get_gamepad_connection_state || api_.get_gamepad_connection_state(gamepad) == kWired;
-            if (!pad.wired && api_.get_gamepad_path) pad.path = text(api_.get_gamepad_path(gamepad));
             pad.playstation = pad.dualsense || (type >= kTypePs3 && type <= kTypePs5);
-            if (const auto light = pad_light(); light && pad.playstation)
-                api_.set_gamepad_led(gamepad, uint8_t(*light >> 16), uint8_t(*light >> 8), uint8_t(*light));
             const Raw raw = pad.raw = Raw::read(api_, gamepad, pad.playstation);
             changes_[slot] += 1;
             std::lock_guard g(shared_.pads_lock);
@@ -548,11 +492,6 @@ private:
             std::optional<Pad>& pad = pads_[slot];
             if (!pad) continue;
             Raw raw = Raw::read(api_, pad->gamepad, pad->playstation);
-            if (const int hold = pad->dualsense ? trigger_hold() * 128 : 0)
-                for (const size_t axis : {size_t(4), size_t(5)}) {
-                    const int now = raw.axes[axis], was = pad->raw.axes[axis];
-                    if (now > 128 && now < 32767 - 128 && std::abs(now - was) < hold) raw.axes[axis] = int16_t(was);
-                }
             for (int side = 0; side < 2; ++side) pad->furthest[side] = std::max(pad->furthest[side], int(raw.axes[size_t(4 + side)]));
             if (!(raw == pad->raw)) {
                 pad->raw = raw;
@@ -567,61 +506,6 @@ private:
             if (changed[slot]) shared_.pads[slot] = changed[slot];
     }
 
-    // A racing wheel in the last slot, as a pad: it turns the left stick, its
-    // pedals are the triggers.
-    void steer() {
-        const std::optional<wheel::State> now = pads_[kWheelSlot] ? std::nullopt : wheel::tick();
-        if (now == wheel_) return;
-        wheel_ = now;
-        std::optional<Snapshot> seen;
-        if (now) {
-            Raw raw;
-            raw.buttons = now->buttons;
-            raw.axes[0] = int16_t(std::lround(now->turn * 32767.0f));
-            raw.axes[4] = int16_t(std::lround(now->brake * 32767.0f));
-            raw.axes[5] = int16_t(std::lround(now->gas * 32767.0f));
-            changes_[kWheelSlot] += 1;
-            seen = Snapshot{raw.state(), raw.down(), changes_[kWheelSlot]};
-        }
-        std::lock_guard g(shared_.pads_lock);
-        shared_.pads[kWheelSlot] = seen;
-        if (!seen) emptied_[kWheelSlot] = shared_.looks[kWheelSlot];
-    }
-
-    // The vehicle's pushes on the triggers that have motors, beside the title's
-    // own for them; a pad without any stays as it is.
-    void feel() {
-        const int64_t now = car::clock();
-        if (now - felt_at_ < 12'000) return;
-        felt_at_ = now;
-        car::Motion motion;
-        const bool drives = !title_vibration_none() && car::latest(motion);
-        for (std::optional<Pad>& pad : pads_) {
-            if (!pad || (!pad->trigger_motors && !pad->triggers)) continue;
-            const auto pulled = [&](size_t axis) { return std::clamp(float(pad->raw.axes[axis]) / 32767.0f, 0.0f, 1.0f); };
-            const car::Pushes p = pad->feel.next(drives ? &motion : nullptr, pulled(5), pulled(4), now);
-            Motors m = pad->rumble ? pad->rumble->first : Motors{};
-            const auto with = [](uint16_t own, float push) {
-                return std::max(own, uint16_t(std::clamp(push * car::triggers() * vibration_level(), 0.0f, 1.0f) * 65535.0f));
-            };
-            m.left = with(m.left, p.left);
-            m.right = with(m.right, p.right);
-            const bool any = m.left != 0 || m.right != 0;
-            if (!any && !pad->felt) continue;
-            pad->felt = any;
-            if (pad->triggers) shake(*pad, m);
-            else pad->trigger_motors = api_.rumble_gamepad_triggers(pad->gamepad, m.left, m.right, any ? kRumbleHoldMs : 0);
-            if (any && !std::exchange(felt_said_, true))
-                log(Level::Info, kTarget, std::string("host pads: the vehicle is felt in the triggers") + (pad->trigger_motors ? "" : ": the pad has no motors there"));
-        }
-    }
-
-    // The first DualSense on a cable, or the first without one whose path is known.
-    std::optional<Pad>* dualsense(bool wired) {
-        return std::find_if(std::begin(pads_), std::end(pads_),
-                            [&](const auto& p) { return p && p->dualsense && p->wired == wired && (wired || !p->path.empty()); });
-    }
-
     // Sends the speeds the title asked for, and again those held (a request
     // for an empty slot is dropped, as XInput's fails); 0, 0 stops.
     void rumble() {
@@ -630,22 +514,14 @@ private:
             std::lock_guard g(shared_.rumble_lock);
             for (size_t i = 0; i < kPads; ++i) asked[i] = std::exchange(shared_.rumble[i], std::nullopt);
         }
-        // (One paw on the cord sings, first one. Others growl as always.)
-        const auto first = dualsense(track::by_cable());
-        const bool song = track::playing() && first != std::end(pads_);
         for (size_t slot = 0; slot < kPads; ++slot) {
             std::optional<Pad>& pad = pads_[slot];
             if (!pad) continue;
-            const bool tracked = song && &**first == &*pad;
             std::optional<Motors> held;
-            // (Song starts or ends: growl changes mouth now, not at next breath.)
-            if (pad->rumble && (tracked != pad->tracked || Clock::now() - pad->rumble->second >= kRumbleResend)) held = pad->rumble->first;
+            if (pad->rumble && Clock::now() - pad->rumble->second >= kRumbleResend) held = pad->rumble->first;
             if (asked[slot] && pad->triggers) shake(*pad, *asked[slot]);
             const std::optional<Motors> wanted = asked[slot] ? asked[slot] : held;
-            if (!wanted) {
-                pad->tracked = tracked;
-                continue;
-            }
+            if (!wanted) continue;
             Motors speeds = *wanted;
             const bool stop = speeds.low == 0 && speeds.high == 0 && speeds.left == 0 && speeds.right == 0;
             // The triggers' own motors; on a pad without them their push goes to
@@ -662,15 +538,6 @@ private:
                 speeds.low = std::max(speeds.low, speeds.left);
                 speeds.high = std::max(speeds.high, speeds.right);
             }
-            // A DualSense that plays the title's own track has no motors beside it.
-            if (tracked) {
-                track::motors(speeds.low, speeds.high);
-                if (!std::exchange(pad->tracked, true)) api_.rumble_gamepad(pad->gamepad, 0, 0, 0);
-                if (stop) pad->rumble.reset();
-                else pad->rumble = std::pair(*wanted, Clock::now());
-                continue;
-            }
-            pad->tracked = false;
             const bool sent = api_.rumble_gamepad(pad->gamepad, speeds.low, speeds.high, stop ? 0 : kRumbleHoldMs);
             if (!sent && !rumble_refused_) {
                 rumble_refused_ = true;
@@ -717,8 +584,6 @@ private:
     // free, once.
     void let_go() {
         if (shared_.left.load(std::memory_order_relaxed)) return;
-        track::leave();
-        wheel::leave();
         for (std::optional<Pad>& pad : pads_) {
             if (!pad) continue;
             if (pad->rumble) api_.rumble_gamepad(pad->gamepad, 0, 0, 0);
@@ -739,9 +604,6 @@ private:
     uint32_t changes_[kPads] = {};
     // Per slot a pad left: the looks the source had at it by then.
     std::optional<uint32_t> emptied_[kPads];
-    // The racing wheel as it was last, in its slot.
-    static constexpr size_t kWheelSlot = kPads - 1;
-    std::optional<wheel::State> wheel_;
     // When the list of pads is asked for next.
     Clock::time_point list_at_{};
     // Pads SDL did not open, when each is tried again, and after how long.
@@ -754,9 +616,7 @@ private:
     // SDL refused a rumble (said once).
     bool rumble_refused_ = false;
     // The title ran a trigger's motor (said once, for either kind of pad).
-    bool shook_ = false, motors_said_ = false, felt_said_ = false;
-    // When the vehicle was felt last (microseconds).
-    int64_t felt_at_ = 0;
+    bool shook_ = false, motors_said_ = false;
 };
 
 // SDL loaded, its hints set and its gamepads started; what it is, or why

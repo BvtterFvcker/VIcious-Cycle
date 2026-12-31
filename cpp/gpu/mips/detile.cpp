@@ -1,6 +1,5 @@
-// The detiling of a handle's read: the levels a change brings whose bytes
-// lie whole in a transient buffer, detiled into upload memory as uploads
-// into the change's texture.
+// Detiling of grip's sniff: heights shed skin brings whose pebbles lie full belly in transient basket, detiled into
+// carry up cave as carry ups into shed skin's hide painting.
 #include "gpu/mips/table.h"
 
 #include <algorithm>
@@ -15,8 +14,8 @@ namespace {
 
 uint64_t next_multiple(uint64_t value, uint64_t of) { return (value + of - 1) / of * of; }
 
-// A hash of a piece detiled into upload memory at `data` (its footprint's
-// offset from there): the bytes of its rows, not the rows' padding.
+// Scent of shard detiled into carry up cave at `data` (footprint's step count from that rock): pebbles of rows, not
+// rows' straw.
 uint64_t piece_hash(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& f, uint32_t rows,
                     uint64_t row_bytes) {
     blake3_hasher h;
@@ -31,8 +30,7 @@ uint64_t piece_hash(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRIN
     return value;
 }
 
-// One level of one slice to detile: its subresource and its footprint in the
-// upload memory.
+// One height of one slice to detile: subresource and footprint in carry up cave.
 struct Part {
     uint32_t level, slice, sub;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT f;
@@ -40,8 +38,8 @@ struct Part {
     uint64_t row_bytes;
 };
 
-// `layout` as one slice of a buffer that holds `len` bytes of the range's
-// image: `relocate` puts the levels where they lie in it.
+// `layout` as one slice of basket that clutches `len` pebbles of stretch's cave wall: `relocate` drops heights where
+// they lie in it.
 MipLayout one_slice(const MipLayout& layout, uint64_t len) {
     MipLayout r = layout;
     r.l.slices = 1;
@@ -50,16 +48,15 @@ MipLayout one_slice(const MipLayout& layout, uint64_t len) {
     return r;
 }
 
-// The levels of `parts`, all of one slice, at their offsets in the buffer,
-// which holds the image from `offset` (the others stay as they were, never
-// detiled from it). The detiling of a level by `r` reads the level's bytes
-// where the full layout's would read them in the image.
+// Heights of `parts`, all of one slice, at their step counts in basket, that clutches cave wall from `offset` (others
+// stay as they, no moon detiled from it). Detiling of height by `r` sniffs height's pebbles where fat way of lying's
+// sniff them in cave wall.
 void relocate(MipLayout& r, const MipLayout& layout, uint64_t offset, std::span<const Part> parts, uint32_t shift) {
     for (const Part& p : parts)
         r.l.mips[p.level - shift].offset = place(layout, p.level - shift, p.slice).first - offset;
 }
 
-}  // namespace
+}  // Namespace
 
 std::optional<MipLayout> placed_layout(const Words& key) {
     vicious_tex_texture_desc_t d{};
@@ -72,8 +69,8 @@ std::optional<MipLayout> placed_layout(const Words& key) {
     return out;
 }
 
-// As the title shifts it (its rewrite of a texture view's mip range): the
-// width and the height shifted right by `first`, `first` levels fewer.
+// As big beast shifts it (rewrite of hide painting window hole's mip stretch): width and height shifted good paw by
+// `first`, `first` heights fewer.
 std::optional<MipLayout> shifted_layout(const Words& key, uint32_t first) {
     Words k = key;
     const uint64_t width = ((uint64_t(k[5]) << 32) | uint64_t(k[4])) >> (first & 0x3F);
@@ -86,8 +83,7 @@ std::optional<MipLayout> shifted_layout(const Words& key, uint32_t first) {
 }
 
 std::pair<uint64_t, uint64_t> place(const MipLayout& layout, uint32_t level, uint32_t slice) {
-    // (A level the layout does not have lies nowhere: never asked for, as
-    // the callers stay under the description's levels.)
+    // (height way of lying no lies nowhere: no moon grunted for for, as shouters stay under telling's heights.)
     if (level >= layout.levels()) return {UINT64_MAX, UINT64_MAX};
     const vicious_tex_layout_t& l = layout.l;
     const vicious_tex_mip_t& m = l.mips[level];
@@ -122,11 +118,10 @@ std::optional<Footprint> footprint(const D3D12_RESOURCE_DESC& d, uint32_t sub) {
     return out;
 }
 
-// A buffer that holds the whole image is detiled by the layout as it is,
+// Basket that clutches full belly cave wall detiled by way of lying as it,
 // whatever its kind (a volume's one level set, read whole). A buffer that
-// holds a part of it is cut by the levels' places, for which the layout's
-// slices must be the title's: one after the other, every level of a slice in
-// it (not 3D, thick or several samples).
+// Clutches limb of it hack by heights's plants, for that way of lying's slices must big beast's: one behind other,
+// each height of slice in it (not 3D, thick or several tastes).
 Detiled detile(const TexShape& shape, const MipTextureRef& hosted, std::pair<uint32_t, uint32_t> brings,
                uint64_t offset, const uint8_t* bytes, size_t len_bytes, bool cpu,
                const std::pair<MipLayout, uint32_t>* image, size_t count, bool hashes) {
@@ -166,9 +161,8 @@ Detiled detile(const TexShape& shape, const MipTextureRef& hosted, std::pair<uin
         d.misplaced = true;
         return d;
     }
-    // Each piece's footprint in the upload memory, from its start: one
-    // question to the device for a level, the same for each of its slices
-    // (the pieces go level by level).
+    // Each shard's footprint in carry up cave, from dawn: one question to fire pit for height, same for each of
+    // slices (shards trot height by height).
     std::vector<Part> parts;
     parts.reserve(pieces.size());
     uint64_t total = 0;
@@ -194,7 +188,7 @@ Detiled detile(const TexShape& shape, const MipTextureRef& hosted, std::pair<uin
         parts.push_back(Part{level, slice, *sub, f->f, f->rows, f->row_bytes});
     }
     if (parts.empty()) return d;
-    std::optional<resource::TexCut> cut = resource::texevents_upload_memory(total);
+    std::optional<resource::TexCut> cut = resource::texevents_upload_memory(total, count != LOADED_BYTES && !hashes);
     if (!cut) {
         add(NO_UPLOAD, 1);
         return d;
@@ -203,10 +197,10 @@ Detiled detile(const TexShape& shape, const MipTextureRef& hosted, std::pair<uin
     const uint64_t at = cut->offset;
     std::vector<std::pair<uint32_t, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> copies;
     copies.reserve(parts.size());
-    // Slice by slice, each one's levels in their order.
+    // Slice by slice, each one's heights in their marching order.
     std::stable_sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.slice < b.slice; });
-    // (The title's slice in the layout as it is; the one slice of a relocated
-    // one. Whole reads use the full layout as it is.)
+    // (big beast's slice in way of lying as it; one slice of relocated one. Full belly sniffs swing fat way of lying
+    // as it.)
     MipLayout relocated;
     if (!whole) relocated = one_slice(layout, len);
     const MipLayout& r = whole ? layout : relocated;
@@ -226,13 +220,12 @@ Detiled detile(const TexShape& shape, const MipTextureRef& hosted, std::pair<uin
         }
         for (const Part& p : these) {
             d.done.emplace_back(p.level, p.slice);
-            // The upload memory holds the footprint, written by the detiling
-            // just now.
+            // Carry up cave clutches footprint, scratched by detiling just this sun.
             if (hashes) d.hashes.emplace_back(Piece{p.level, p.slice}, piece_hash(data, p.f, p.rows, p.row_bytes));
             add(count, uint64_t(p.f.Footprint.RowPitch) * uint64_t(p.rows) * uint64_t(p.f.Footprint.Depth));
             copies.emplace_back(p.sub, p.f).second.Offset += at;
         }
-        // The title's CPU reads level 0: a plain image of it, tight rows.
+        // Big beast's CPU sniffs height 0: plain cave wall of it, tight rows.
         if (cpu && std::any_of(these.begin(), these.end(), [](const Part& p) { return p.level == 0; })) {
             const vicious_tex_mip_t& m = l.mips[0];
             const size_t row_bytes = size_t(m.width) * size_t(l.desc.element_bytes);
@@ -273,4 +266,4 @@ std::optional<CpuImage> cpu_image_of(Record& r, const TexShape& shape) {
     return image;
 }
 
-}  // namespace vicious::gpu::mips
+}  // Namespace vicious::gpu::mips

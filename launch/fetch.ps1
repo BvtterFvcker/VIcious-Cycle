@@ -7,7 +7,7 @@
 # A file whose maker has no public page for it (nvngx_dlssnr.dll) is not here: the player brings it.
 $fetchPages = @{
     sdl        = @{ name = 'SDL (github.com/libsdl-org)'; url = 'https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip' }
-    d3d12      = @{ name = 'Microsoft (nuget.org)'; url = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg' }
+    d3d12      = @{ name = 'Microsoft (nuget.org)'; url = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg' }
     dlss       = @{ name = 'NVIDIA (github.com/NVIDIA/DLSS)'; url = 'https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/' }
     streamline = @{ name = 'NVIDIA (github.com/NVIDIA-RTX/Streamline)'; url = 'https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip' }
     mfg        = @{ name = 'dashdogy (github.com/dashdogy/MFG-Unlocker)'; url = 'https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.8.1/MFGUnlocker-v1.8.1.zip' }
@@ -15,8 +15,8 @@ $fetchPages = @{
 # piece, file, length, SHA-256, then its place in the page's zip: at, packed.
 $fetchFiles = @(
     , @('sdl', 'SDL3.dll', 2848768, '66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40', 0, 1164451)
-    , @('d3d12', 'D3D12\D3D12Core.dll', 4874024, '70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0', 787361, 2044924)
-    , @('d3d12', 'D3D12\d3d12SDKLayers.dll', 5832504, '3140822f550003d322b0a0681e0c40af7364c561296a1d7eeb96b3258c9cd32d', 12097443, 2528527)
+    , @('d3d12', 'D3D12\D3D12Core.dll', 4949312, '156098a8827828f378fc62d1a148b44cd062429e7dec14f109540f7b5b2048df', 4642342, 2065233)
+    , @('d3d12', 'D3D12\d3d12SDKLayers.dll', 5964128, 'c88965578df1e99c12beb178c77aee0c0359c85f0f50e506cb08afe12ec10cdd', 16929341, 2585182)
     , @('dlss', 'dlss\nvngx_dlss.dll', 58956912, 'd00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e', -1, 0)
     , @('dlss', 'dlss\nvngx_dlssd.dll', 48343664, 'b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee', -1, 0)
     , @('dlss', 'dlss\nvngx_dlssg.dll', 7506544, '8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7', -1, 0)

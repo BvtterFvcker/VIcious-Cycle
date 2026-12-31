@@ -104,6 +104,8 @@ enum class Density : uint8_t { People, Vehicles };
 void population_install(uintptr_t base, size_t size, bool known_build);
 // The share of the title's own density for people or vehicles (0 to 1.5).
 void density_set(Density which, double share);
+// Chew together of big-beast own farness for rolling beasts (0.5 to 1).
+void traffic_distance_set(double share);
 
 // ---- the field of view (fov.cpp) ----
 

@@ -1,65 +1,48 @@
-// The mip handles: the table of handles, their changes and transient
-// buffers, and the queue of ops for the drain (mips.h says what a handle
+// Mip grips: stone table of grips, their sheds skin and transient baskets, and waiting row of ops for drink dry
+// (mips.h howls out what grip
 // is).
 //
-// Changes. A handle's level set changes only through a change: the
-// hand-out's (the levels from `first`), or one `set_levels` opens. Each has
-// a host texture of its own (the registry's TexHosted, made by the first
-// that needs it) of the levels from its first on, and the new levels (those
-// the handle did not hold before it: all of a hand-out's). A read of the
-// change (`read_into`) gets a buffer of the read's size; when all its bytes
-// have landed, the levels of the change whose bytes lie whole in it (by the
-// class layout's offsets, slice after slice) are detiled into upload memory
-// and their uploads into the change's texture queued, on the thread that
-// landed the last bytes. A change is complete when it was issued and all its
-// buffers are detiled, and the changes of a handle complete in the order
-// they were opened: at completion the levels it keeps are copied on the card
-// from the texture the handle shows, its texture becomes the handle's (the
-// registry's entry at the handle, texevents_handle_shows), and the slots
-// showing the handle are made again at the next drain, after its copies.
+// Sheds skin. Grip's height lay sheds skin just thru shed skin: hand-out's (heights from `first`), or one
+// `set_levels` cracks. Each big tribe hide painting of own (book of names's TexHosted, knapped by head that hungers
+// for it) of heights from head on, and wet born heights (those grip no clutch before it: all of hand-out's). Sniff of
+// shed skin (`read_into`) snatches basket of sniff's bigness; when all pebbles landed, heights of shed skin whose
+// pebbles lie full belly in it (by class way of lying's step counts, slice behind slice) detiled into carry up cave
+// and their carry ups into shed skin's hide painting queued, on hunter that landed tail pebbles. Shed skin complete
+// when it issued and all baskets detiled, and sheds skin of grip complete in marching order they cracked: at
+// completion heights it hoards copied on fire spirit from hide painting grip points at, hide painting becomes grip's
+// (book of names's carving at grip, texevents_handle_shows), and nests pointing at grip knapped one more sun at one
+// behind drink dry, behind twins.
 //
-// A texture per change, where the console mapped pages into one range: a
-// host texture whose levels come and go in place would be a reserved
-// (tiled) one, which Direct3D 12 guarantees at this layer's floor only for a
-// single 2D texture (an array or cube with a full chain needs tier 4, a
-// volume tier 3). One path serves every kind. The bytes are detiled on the
-// CPU: detiling on the card would save the CPU's second pass over them, not
-// the buffer.
+// Hide painting per shed skin, where old cave ground drawn leafs into one stretch: big tribe hide painting whose
+// heights wander in and trot in plant spit marked (tiled) one, that Direct3D 12 guarantees at this middle man's floor
+// just for single 2D hide painting (row of stones or cube with fat chain hungers for tier 4, volume tier 3). One deer
+// path serves each clan. Pebbles detiled on CPU: detiling on fire spirit save Head stone's two dance over them, not
+// basket.
 //
-// Completion. A buffer's bytes land in pieces (a read is cut into requests
-// that finish on several workers in any order): each request that names
-// memory in a buffer says so when it ends (`landed`, with the bytes of its
-// destination), and the buffer is complete when every byte of it has
-// landed. A byte two requests bring counts once, and is said: the sizes said
-// adding up to the buffer's is no completion, as bytes no request has
-// written yet would be detiled. The storage queue writes a request's status
+// Completion. Basket's pebbles land in shards (sniff hack into beggings that finish on several diggers in any
+// marching order): each begging that call sounds cave in basket howls out so when it dusks (`landed`, with pebbles of
+// far camp), and basket complete when each pebble of it landed. Pebble two beggings bring tallys one time, and howled
+// out: bignesses howled out heaping on up to basket's no completion, as pebbles no begging scratched yet detiled.
+// Storage waiting row scratches begging's status
 // entry after that call, so a change is complete, and its copies queued,
-// before the title's poll can see its reads done.
+// Before big beast's poll can spy sniffs done.
 //
-// Order. The uploads, card copies and exchanges are one list in the order
-// they were queued (the host's mips_send, ahead of the submission's lists):
-// a change's uploads come before its completion, which comes after the
-// completion of the change before it, so a card copy follows its source's
-// uploads. Until the drain that sends a new texture's copies, a making of a
-// slot showing the handle finds the texture before it, whose copies are
-// ahead of every list sent since; a slot made again is held on its old
-// texture until the new one's copies run before every list that can read it
-// (texevents_hold). An op whose texture has no memory yet waits for a later
-// drain, with what builds on it (turn.h, `take`).
+// Marching order. Carry ups, fire spirit twins and exchanges one trail in marching order they queued (big tribe's
+// mips_send, up trail of offering's trails): shed skin's carry ups wander in before completion, that wanders in
+// behind completion of shed skin before it, so fire spirit twin follows spring's carry ups. Till drink dry that hurls
+// wet born hide painting's twins, knapping of nest pointing at grip digs out hide painting before it, whose twins up
+// trail of each trail hurled since; nest knapped one more sun clutched on grey hide painting till wet born one's
+// twins gallop before each trail that can sniff it (texevents_hold). Op whose hide painting no cave yet squats for
+// later drink dry, with what moults on it (turn.h, `take`).
 //
-// Release. The record goes, and the entry with it (texevents_handle_released):
-// the slots showing its texture keep it until their lists have finished,
-// and the texture is retired when no list, slot or queued copy holds it.
-// Buffers of a released handle are kept until their bytes have landed, and
-// dropped then. A buffer's memory is not dropped with the buffer: what holds
-// it is the buffer (until every byte has landed) and each storage request
-// that names memory in it, from the request's enqueue, where its destination
-// is asked (`destination`, a Hold), to its end (`landed`, or the request
-// dropped unrun). Its block goes back to the pool of blocks with the last of
-// them, so a request still to start or still writing never writes memory that
-// is gone or another read's; and while a
-// request holds it no other buffer is made at its address, so a request's
-// end names its own buffer.
+// Letting go. Bone note trots, and carving with it (texevents_handle_released): nests pointing at hide painting hoard
+// it till their trails finished, and hide painting buried when no trail, nest or queued twin clutches it. Baskets of
+// released grip hoarded till their pebbles landed, and let fall next sun. Basket's cave no let fall with basket: what
+// clutches it basket (till each pebble landed) and each storage begging that call sounds cave in it, from begging's
+// enqueue, where far camp grunted for (`destination`, Clutch), to dusk (`landed`, or begging let fall unrun). Boulder
+// trots home to pond of boulders with tail of them, so begging still to dawn or still carving no moon scratches cave
+// that trotted or other sniff's; and as begging clutches it no other basket knapped at footpath, so begging's dusk
+// call sounds own basket.
 #include "gpu/mips/table.h"
 
 #include <algorithm>
@@ -69,6 +52,7 @@
 #include <unordered_set>
 
 #include "bridge/gpumem.h"
+#include "core/steps.h"
 #include "gpu/descriptor/descriptor.h"
 #include "gpu/mips/turn.h"
 #include "gpu/share.h"
@@ -78,8 +62,7 @@ namespace vicious::gpu::mips {
 namespace {
 
 std::mutex g_lock;
-// Made at the first call and never freed: a worker may still land bytes
-// while the process ends.
+// Knapped at head shout and no moon let loose: digger still land pebbles as big body dusks.
 Mips* g_table = nullptr;
 std::mutex g_ops_lock;
 
@@ -89,17 +72,16 @@ void queue(std::vector<QueuedOp> ops) {
     for (QueuedOp& op : ops) q.push_back(std::move(op));
 }
 
-// The host texture for the levels of a mip handle's `shape`: described, not
-// made yet; none where the description is no texture's.
+// Big tribe hide painting for heights of mip grip's `shape`: described, not knapped yet; empty paw where telling no
+// hide painting's.
 MipTextureRef for_handle(const TexShape& shape) {
     resource::TexHosted* made = resource::TexHosted::make(shape, resource::TEX_MIP_HANDLE, false);
     if (!made) return nullptr;
     return std::make_shared<const MipTexture>(MipTexture{resource::TexHostedRef(made)});
 }
 
-// Opens a change of `r` to the levels from `first` on, bringing `brings`:
-// with the store's texture of its name if it has one (no read), else a
-// texture of its own.
+// Cracks shed skin of `r` to heights from `first` on, bringing `brings`: with put away's hide painting of call sound
+// if it one (no sniff), else hide painting of own.
 void open_change(Store& store, Record& r, uint32_t first, std::pair<uint32_t, uint32_t> brings, const TexShape* shape) {
     std::optional<Name> name;
     if (r.range.content && !r.range.cpu_read) name = Name{r.range.content->path, r.range.content->index, first};
@@ -114,8 +96,8 @@ void open_change(Store& store, Record& r, uint32_t first, std::pair<uint32_t, ui
     } else if (shape) {
         hosted = for_handle(*shape);
     }
-    // Its texture made by the worker from now, which holds it weakly: that of
-    // a handle with nothing to show meanwhile before the others.
+    // Hide painting knapped by digger from this sun, that clutches it weakly: that of grip with empty paw to point at
+    // meanwhile before others.
     if (!was_found && hosted) (void)vicious_gpu_texmake_ahead(new std::weak_ptr<const MipTexture>(hosted), !r.shown);
     if (!shape) {
         premise(PLACE, [&] {
@@ -140,24 +122,20 @@ void open_change(Store& store, Record& r, uint32_t first, std::pair<uint32_t, ui
     r.changes.push_back(std::move(c));
 }
 
-// The levels of `r`'s description.
+// Heights of `r`'s telling.
 uint32_t levels_of(const Record& r) {
     const TexShape* s = resource::texevents_handle_shape(r.key.data(), 0);
     return s ? s->layout.l().desc.mips : 0;
 }
 
-// A handle whose shown texture lacks pieces
-// (a growth whose read failed, a first upload that lacked some) is mended
-// rather than its gaps copied on into every later texture of it:
-// - a 2D handle: the next read that holds the whole layout of a change
-//   (in place, not shifted, from its start) is detiled for every level from
-//   the change's first, not only those it brings, while the shown texture
-//   lacks pieces, is coarser than the levels the change brings, or an earlier
-//   change is still on its way; the change takes those levels as its own
-//   once every piece of them is in, so nothing is copied from the old one;
+// Grip whose pointed at hide painting lacks shards (growth whose sniff failed, head carry up that lacked some) mended
+// rather than gaps copied on into each later hide painting of it:
+// - 2D grip: one behind sniff that clutches full belly way of lying of shed skin (in plant, not shifted, from dawn)
+//   detiled for each height from shed skin's head, not just those it brings, as pointed at hide painting lacks
+//   shards, coarser than heights shed skin brings, or earlier shed skin still on way; shed skin grabs those heights
+//   as own one time each shard of them in, so empty paw copied from grey one;
 // - a volume: its growth brings every level in the same cases, its read
-//   holding them all.
-// The first mend is said, then every 256th.
+// Clutching them all. Head mend howled out, next sun each 256th.
 std::atomic<uint64_t> g_mended{0};
 
 void say_mended(uint64_t handle, std::string_view how) {
@@ -167,10 +145,9 @@ void say_mended(uint64_t handle, std::string_view how) {
              handle, how, n);
 }
 
-// A change that would show a texture with pieces missing where a whole one is
-// shown now, or one the card had no memory for (`unmade`) where any other is:
-// the one shown stays, and the next read of the handle that holds its layout
-// brings every level (above). The first is said, then every 256th.
+// Shed skin that point at hide painting with shards missing where full belly one pointed at this sun, or one fire
+// spirit no cave for (`unmade`) where any other: one pointed at stays, and one behind sniff of grip that clutches way
+// of lying brings each height (up hill). Head howled out, next sun each 256th.
 std::atomic<uint64_t> g_stayed{0};
 
 bool stays_shown(uint64_t handle, const Record& r, bool whole, bool unmade) {
@@ -183,9 +160,8 @@ bool stays_shown(uint64_t handle, const Record& r, bool whole, bool unmade) {
     return true;
 }
 
-// Whether the shown texture of `r` needs the levels past `to` brought again:
-// it lacks pieces, its first level is coarser than `to`, or a change other
-// than `id` is still before it.
+// If so pointed at hide painting of `r` hungers for heights past `to` brought one more sun: it lacks shards, head
+// height coarser than `to`, or shed skin other than `id` still before it.
 bool shown_needs_more(const Record& r, uint32_t to, std::optional<uint64_t> id) {
     if (!r.shown_whole || !r.shown || r.shown->first > to) return true;
     if (id) return !r.changes.empty() && r.changes.front().id != *id;
@@ -194,9 +170,9 @@ bool shown_needs_more(const Record& r, uint32_t to, std::optional<uint64_t> id) 
     return false;
 }
 
-// The levels a growth of `r` from `before` to `first` brings: those it did
+// Heights growth of `r` from `before` to `first` brings: those it
 // not hold, or, a volume whose shown texture needs more,
-// every level from `first` on.
+// Each height from `first` on.
 std::pair<uint32_t, uint32_t> growth_brings(const Record& r, uint32_t first, uint32_t before) {
     if (first < before) {
         const TexShape* s = resource::texevents_handle_shape(r.key.data(), 0);
@@ -206,16 +182,15 @@ std::pair<uint32_t, uint32_t> growth_brings(const Record& r, uint32_t first, uin
     return {first, std::max(before, first)};
 }
 
-// Whether `read_brings` may differ from the levels `c` brings.
+// If so `read_brings` differ from heights `c` brings.
 bool may_bring_more(const Record& r, const Change& c, uint64_t offset, size_t len) {
     if (!c.shape || c.found) return false;
     return offset == 0 && uint64_t(len) >= c.shape->layout.l().size && r.range.kind == Kind::InPlace &&
            !r.range.shifted;
 }
 
-// The levels a landed read of change `c` of `r` is detiled for: those the
-// change brings, or every level from its first when the read holds the whole
-// 2D layout and the shown texture needs more.
+// Heights landed sniff of shed skin `c` of `r` detiled for: those shed skin brings, or each height from head when
+// sniff clutches full belly 2D way of lying and pointed at hide painting hungers for more.
 std::pair<uint32_t, uint32_t> read_brings(const Record& r, const Change& c, uint64_t offset, size_t len) {
     if (!c.shape || c.found) return c.brings;
     const vicious_tex_layout_t& layout = c.shape->layout.l();
@@ -226,9 +201,8 @@ std::pair<uint32_t, uint32_t> read_brings(const Record& r, const Change& c, uint
     return c.brings;
 }
 
-// Adds [from, to) to `landed` (a buffer's pieces landed: disjoint ranges,
-// start to end), joined with those it meets or touches: the bytes it adds to
-// those covered, and whether it meets bytes already landed.
+// Heaps on [from, to) to `landed` (basket's shards landed: disjoint stretches, dawn to dusk), joined with those it
+// meets or touches: pebbles it heaps on to those covered, and if so it meets pebbles old news landed.
 std::pair<size_t, bool> cover(std::map<size_t, size_t>& landed, size_t from, size_t to) {
     std::vector<std::pair<size_t, size_t>> joined;
     auto it = landed.upper_bound(to);
@@ -250,13 +224,11 @@ std::pair<size_t, bool> cover(std::map<size_t, size_t>& landed, size_t from, siz
     return {end - start - before, twice};
 }
 
-// The change `c` of `handle` is complete: the levels it keeps are copied on
-// the card from the texture the handle shows into its own, which the handle
-// shows from now on, and the drain makes the slots showing the handle again
-// after those copies. Its texture enters the store if it holds every piece
-// of its levels; the texture shown before is let go. One that lacks pieces
-// does not take a whole one's place (stays_shown). A change found in the store
-// shows its texture with no copy.
+// Shed skin `c` of `handle` complete: heights it hoards copied on fire spirit from hide painting grip points at into
+// own, that grip points at from this sun on, and drink dry knaps nests pointing at grip one more sun behind those
+// twins. Hide painting enters put away if it clutches each shard of heights; hide painting pointed at before wave on
+// trot. One that lacks shards no grab full belly one's plant (stays_shown). Shed skin dug out in put away points at
+// hide painting with no twin.
 void complete(Store& store, uint64_t handle, Record& r, Change c) {
     if (!c.shape || !c.hosted) return;
     const TexShape* shape = c.shape;
@@ -264,12 +236,12 @@ void complete(Store& store, uint64_t handle, Record& r, Change c) {
     if (c.found) {
         if (!c.name) return;
         const Name name = *c.name;
-        // The texture it shows already: the change's hold is let go.
+        // Hide painting it points at old news: shed skin's clutch wave on trot.
         if (r.shown && r.shown->hosted == hosted) {
             store.release(name, hosted);
             return;
         }
-        exchange(handle, r, c.first, shape, hosted, {});
+        exchange(handle, r, c.first, shape, hosted, {}, !r.shown || c.first < r.shown->first);
         if (r.shown_name && r.shown) store.release(*r.shown_name, r.shown->hosted);
         r.shown = Shown{c.first, shape, hosted};
         r.shown_name = name;
@@ -293,9 +265,9 @@ void complete(Store& store, uint64_t handle, Record& r, Change c) {
                 handle, missing, c.brings.first, c.brings.second);
         });
     }
-    // The levels it holds already, with nothing brought: no change.
+    // Heights it clutches old news, with empty paw brought: no shed skin.
     if (c.brings.first == c.brings.second && r.shown && r.shown->first == c.first) return;
-    // Whether it will hold every piece of its levels, and their hashes.
+    // If so it will clutch each shard of heights, and their scents.
     const bool unmade = hosted->hosted->unmade();
     bool whole = missing == 0 && !unmade;
     Hashes hashes = std::move(c.hashes);
@@ -359,7 +331,7 @@ void complete(Store& store, uint64_t handle, Record& r, Change c) {
         }
     }
     if (stays_shown(handle, r, whole, unmade)) return;
-    exchange(handle, r, c.first, shape, hosted, std::move(ops));
+    exchange(handle, r, c.first, shape, hosted, std::move(ops), !r.shown || c.first < r.shown->first);
     HashesRef kept_hashes = kept_check() ? std::make_shared<const Hashes>(std::move(hashes)) : nullptr;
     std::optional<Name> indexed;
     if (c.name && whole && store.enter(*c.name, r.key, hosted, kept_hashes)) indexed = *c.name;
@@ -370,11 +342,11 @@ void complete(Store& store, uint64_t handle, Record& r, Change c) {
     r.shown_hashes = std::move(kept_hashes);
 }
 
-}  // namespace
+}  // Namespace
 
 std::mutex& mips_lock() { return g_lock; }
 
-// The title's callers waiting for the table's lock now.
+// Big beast's shouters squatting for stone table's knot this sun.
 static std::atomic<uint32_t> g_first_waits{0};
 static uint64_t ticks_of_us(uint64_t us) {
     static const uint64_t each = [] {
@@ -393,8 +365,7 @@ static uint64_t ticks_now() {
 std::unique_lock<std::mutex> lock_mips_first() {
     std::unique_lock g(mips_lock(), std::try_to_lock);
     if (g.owns_lock()) return g;
-    // A sleep costs a trip through the scheduler with every core busy, a hold
-    // is a few microseconds.
+    // Sleep price in meats trip thru scheduler with each core busy, clutch few microseconds.
     g_first_waits.fetch_add(1, std::memory_order_relaxed);
     const uint64_t until = ticks_now() + ticks_of_us(150);
     while (!g.try_lock()) {
@@ -425,7 +396,7 @@ std::unique_lock<std::mutex> lock_mips_behind() {
         if (ticks_now() >= until) break;
         for (int i = 0; i < 32; i++) YieldProcessor();
     }
-    // (The others get on meanwhile.)
+    // (others snatch on meanwhile.)
     g.lock();
     return g;
 }
@@ -468,14 +439,33 @@ std::vector<QueuedOp>& ops_queue() {
     return *q;
 }
 
-// How long an op waits at most: then its texture is made for it, whatever that
-// takes. And the copies of one submission past which the others wait (writing
-// one down takes 4 to 10 microseconds, on up to eight threads at once).
+// How mammoth long op squats no more than: next sun hide painting knapped for it, whatever that grabs. And twins of
+// one offering past that others squat (carving one down grabs 4 to 10 microseconds, on up to eight hunters in one
+// breath).
 constexpr uint64_t WAITS_MOST_MS = 1'000;
-constexpr size_t COPIES_MOST = 4096;
+size_t copies_most() {
+    static const size_t most = core::step_on("F4") ? 2048 : 4096;
+    return most;
+}
+// (River that carries hides to fire narrow. 48 mammoth baskets stuff one trip: so basket tallys by weight too, and
+// few heavy ones stuff trip as many glow ones.)
+constexpr uint64_t TRIP_MOST = uint64_t(48) << 20;
 
-// A sharper texture that waited `ms` for its turn, its handle showing the
-// older one: said for all since the last line, at most every 30 s.
+size_t weight_of(const QueuedOp& q) {
+    if (q.kind == OpKind::Copy) return q.subresources.size();
+    if (q.kind != OpKind::Upload) return 0;
+    uint64_t bytes = 0;
+    for (const auto& [sub, at] : q.copies) {
+        const D3D12_SUBRESOURCE_FOOTPRINT& f = at.Footprint;
+        const bool blocks = (f.Format >= DXGI_FORMAT_BC1_TYPELESS && f.Format <= DXGI_FORMAT_BC5_SNORM) ||
+                            (f.Format >= DXGI_FORMAT_BC6H_TYPELESS && f.Format <= DXGI_FORMAT_BC7_UNORM_SRGB);
+        bytes += uint64_t(f.RowPitch) * (blocks ? (f.Height + 3) / 4 : f.Height) * f.Depth;
+    }
+    return std::max(q.copies.size(), size_t(bytes / (TRIP_MOST / copies_most())));
+}
+
+// Sharper hide painting that squatted `ms` for turn, grip pointing at older one: howled out for all since tail
+// scratch, no more than each 30 s.
 void sharper_waited(uint64_t now, uint64_t ms) {
     static std::mutex lock;
     static uint64_t count = 0, sum = 0, longest = 0, said = 0;
@@ -492,8 +482,26 @@ void sharper_waited(uint64_t now, uint64_t ms) {
     count = sum = longest = 0;
 }
 
+// What drink dries of one sun eat together. Sun that no sets for a while (world hauled in) counts as set after that
+// while. (One drink dry digs at a time, under its marching order.)
+constexpr uint64_t SUN_MOST_MS = 250;
+constexpr uint32_t SUNS_MOST = 3;
+struct Share {
+    uint64_t sun = 0, since = 0;
+    size_t eaten = 0;
+    // If so new sun.
+    bool turn(uint64_t sun_now, uint64_t now) {
+        if (since != 0 && sun == sun_now && now - since < SUN_MOST_MS) return false;
+        sun = sun_now;
+        since = now;
+        eaten = 0;
+        return true;
+    }
+};
+
 Taken take(const Make& make) {
-    // Those that wait, in the order queued (under the queue's lock).
+    static Share share;
+    // Those that squat, in marching order queued (under waiting row's knot).
     static auto* const waiting = new std::vector<QueuedOp>();
     std::vector<QueuedOp> queued;
     {
@@ -509,19 +517,23 @@ Taken take(const Make& make) {
     Taken taken;
     if (queued.empty()) return taken;
     const uint64_t now = std::max<uint64_t>(GetTickCount64(), 1);
+    static const bool by_sun = core::step_on("F4");
+    const size_t most = copies_most();
+    const bool dawned = share.turn(frame_now(), now);
+    if (!by_sun) share.eaten = 0;
     const auto from_of = [](const QueuedOp& q) -> resource::TexHosted* {
         return q.kind == OpKind::Copy && q.from ? q.from->hosted.get() : nullptr;
     };
     std::vector<Turn> ops;
     ops.reserve(queued.size());
-    for (const QueuedOp& q : queued)
-        ops.push_back(Turn{q.into->hosted.get(), from_of(q),
-                           q.kind == OpKind::Upload ? q.copies.size()
-                           : q.kind == OpKind::Copy ? q.subresources.size()
-                                                    : 0,
-                           q.kind == OpKind::Shows, q.older, q.waits_since != 0 && now - q.waits_since >= WAITS_MOST_MS});
+    for (QueuedOp& q : queued) {
+        if (dawned && q.waits_since != 0) q.suns++;
+        ops.push_back(Turn{q.into->hosted.get(), from_of(q), weight_of(q), q.kind == OpKind::Shows, q.older,
+                           q.waits_since != 0 && now - q.waits_since >= WAITS_MOST_MS, by_sun && q.back,
+                           by_sun && dawned && q.suns >= SUNS_MOST});
+    }
     Turns turns(ops);
-    // Their textures. One left to the worker by a drain before is the worker's.
+    // Their hide paintings. One walked off to digger by drink dry before digger's.
     Textures at_once, fitting;
     {
         std::unordered_set<const void*> seen;
@@ -530,14 +542,15 @@ Taken take(const Make& make) {
                 if (!t || !t->not_made_yet() || !seen.insert(t).second) continue;
                 if (turns.now(t))
                     at_once.push_back(t);
-                else if (!q.asked)
+                else if (!q.asked && (share.eaten < most || q.back))
+                    // (Share eaten: it squats anyway, so digger knaps it and not this hunter.)
                     fitting.push_back(t);
             }
         }
     }
     if (!at_once.empty() || !fitting.empty()) make(at_once, fitting);
     const std::vector<bool> waits = turns.waiting(
-        ops, COPIES_MOST, [](const void* t) { return !static_cast<const resource::TexHosted*>(t)->not_made_yet(); });
+        ops, most, share.eaten, [](const void* t) { return !static_cast<const resource::TexHosted*>(t)->not_made_yet(); });
     std::vector<QueuedOp> later;
     std::vector<Op>& out = taken.ops;
     out.reserve(queued.size());
@@ -566,8 +579,8 @@ Taken take(const Make& make) {
         std::lock_guard g(g_ops_lock);
         *waiting = std::move(later);
     }
-    // (The table's holds of the others go here: a make-ahead job finds a
-    // texture only while the table holds it.)
+    // (stone table's clutches of others trot this rock: knap-up trail chore digs out hide painting just as stone
+    // table clutches it.)
     return taken;
 }
 
@@ -633,9 +646,8 @@ uint64_t insert(Mips& m, Record rec) {
     return handle_of(index, slot.generation);
 }
 
-// Its registry entry leaves with it (under the handles' lock: a change that
-// completes on a worker finds the record gone, and shows nothing at the
-// handle again).
+// Book of names carving walks off with it (under grips's knot: shed skin that completes on digger digs out bone note
+// trotted, and points at empty paw at grip one more sun).
 void free_handle(Mips& m, uint64_t handle) {
     const auto p = parts(handle);
     if (!p) return;
@@ -658,19 +670,18 @@ void let_go(Store& store, const Record& r) {
 }
 
 // The registry's entry and the ops under the queue's lock, so a drain takes
-// both or neither (its making of the handle's slots finds the new entry). A
-// texture no drain has sent waits behind the handle's entry until the drain
-// that takes these ops has sent them (texevents_handle_shows, handle_sent):
-// that drain finds it waiting, as the registry has it before the ops are
-// queued.
+// Both or neither (knapping of grip's nests digs out wet born carving). Hide painting no drink dry hurled squats at
+// tail of grip's carving till drink dry that grabs these ops hurled them (texevents_handle_shows, handle_sent): that
+// drink dry digs out it squatting, as book of names it before ops queued.
 void exchange(uint64_t handle, const Record& r, uint32_t first, const TexShape* shape, const MipTextureRef& hosted,
-              std::vector<QueuedOp> ops) {
+              std::vector<QueuedOp> ops, bool finer) {
     QueuedOp shows;
     shows.kind = OpKind::Shows;
     shows.handle = handle;
     shows.into = hosted;
     ops.push_back(std::move(shows));
     add(EXCHANGED, 1);
+    for (QueuedOp& op : ops) op.back = !finer;
     std::lock_guard g(g_ops_lock);
     ops.back().older = resource::texevents_handle_shows(handle, r.key.data(), first, shape, hosted->hosted);
     auto& q = ops_queue();
@@ -687,8 +698,9 @@ void advance(Store& store, uint64_t handle, Record& r) {
 
 // ---- the front end's calls ----
 
-// Trader gives basket and says same breath "fruit already in" or "go pick". Chief did not listen, walked back through the
-// crowd to ask again. Now he keeps the word in his ear till next basket. (One ear for each chief.)
+// Trader tosses basket and howls out same breath "fruit already in" or "go pick". Chief no listen, stalked home thru
+// crowd to grunt for one more sun. This sun he hoards grunt word in his ear till one behind basket. (One ear for each
+// chief.)
 struct Heard {
     uint64_t handle = 0;
     bool wants = true;
@@ -766,20 +778,19 @@ void AfterLock::drop() {
 
 // ---- the blocks reads go into ----
 //
-// While textures stream in, reads bring tens of megabytes a frame. A new block
-// of that size has every page faulted in and zeroed by the system as its bytes
-// land, so a block whose read is done is kept and taken again by the next read
-// of its size, the one given back last first. At most BLOCKS_MOST idle bytes
-// are kept, each block for BLOCK_IDLE_MS at most and none while the PC is
+// As hide paintings river in, sniffs bring tens of megabytes sunrise. Wet born boulder of that bigness each leaf
+// faulted in and zeroed by sky law as pebbles land, so boulder whose sniff done hoarded and grabbed one more sun by
+// one behind sniff of bigness, one tossed home tail head. no more than BLOCKS_MOST idle pebbles hoarded, each boulder
+// for BLOCK_IDLE_MS no more than and empty paw as PC
 // short of memory. No block is made or freed under the pool's lock, and no
-// other lock is taken under it.
+// Other knot grabbed under it.
 
 namespace {
 
 constexpr uint64_t BLOCKS_MOST = 128ull << 20;
 constexpr uint64_t BLOCK_IDLE_MS = 5'000;
-// Blocks of other sizes are made and freed as they come: the C++ heap has the
-// small ones' pages at hand, and a larger one would be most of what is kept.
+// Boulders of other bignesses knapped and let loose as they wander in: C++ meat pile pup ones' leafs at hand, and
+// larger one most of what hoarded.
 constexpr size_t BLOCK_LEAST = 64 << 10, BLOCK_LARGEST = 32 << 20;
 
 struct IdleBlock {
@@ -788,25 +799,25 @@ struct IdleBlock {
 };
 struct Blocks {
     std::mutex lock;
-    // By size, the one idle longest first.
+    // By bigness, one idle longest head.
     std::map<size_t, std::vector<IdleBlock>> idle;
     std::atomic<uint64_t> bytes{0};
 };
-// (Never ended: storage workers give blocks back until the process does.)
+// (No moon lain down: storage diggers toss boulders home till big body.)
 Blocks& blocks() {
     static auto* const b = new Blocks;
     return *b;
 }
 
-// The size of the block a read of `len` bytes gets: rounded up to a quarter of
-// its power of two, so that reads of nearly the same size share blocks.
+// Bigness of boulder sniff of `len` pebbles snatches: rounded up to quarter of power of two, so that sniffs of nearly
+// same bigness chew together boulders.
 size_t block_bytes(size_t len) {
     const size_t step = std::max<size_t>(std::bit_floor(len) / 4, 4096);
     return (len + step - 1) / step * step;
 }
 bool block_kept(size_t size) { return size >= BLOCK_LEAST && size <= BLOCK_LARGEST; }
 
-}  // namespace
+}  // Namespace
 
 Memory::Memory(size_t bytes) : len(bytes) {
     const size_t size = block_bytes(bytes);
@@ -835,7 +846,7 @@ Memory::~Memory() {
         b.idle[size].push_back(IdleBlock{std::move(at), now});
         b.bytes.fetch_add(size, RELAXED);
     } catch (const std::bad_alloc&) {
-        // (No memory to note it: freed.)
+        // (No cave to notch down it: let loose.)
     }
 }
 
@@ -864,14 +875,12 @@ void blocks_trim() {
     share_leave([held = std::make_shared<std::vector<IdleBlock>>(std::move(gone))] { held->clear(); });
 }
 
-// The buffer is made before the mips' lock is taken and put in under the
-// buffers' own, so that the memory's making holds up no other thread. Its
-// bytes are not zeroed: they are looked at only once every one of them landed,
-// and a buffer with a failed read never is (`landed`). The title's render
-// thread asks for these, hundreds of megabytes' worth in the frames that bring
-// many textures.
+// Basket knapped before mips' knot grabbed and drop in under baskets's own, so that cave's knapping clutches up no
+// other hunter. Pebbles no zeroed: they squinted at just one time each one of them landed, and basket with failed
+// sniff no moon (`landed`). Big beast's paint hunter grunts for for these, hundreds of megabytes' worth in sunrises
+// that bring many hide paintings.
 uint8_t* read_into(uint64_t handle, uint64_t offset, uint64_t len) {
-    // (A pointer that is not null and names no byte, as a dangling one.)
+    // (pointing stick that no empty paw and call sounds no pebble, as dangling one.)
     if (len == 0) return reinterpret_cast<uint8_t*>(uintptr_t(1));
     add(READS, 1);
     add(READ_BYTES, len);
@@ -895,8 +904,7 @@ uint8_t* read_into(uint64_t handle, uint64_t offset, uint64_t len) {
             }
             Change* c = !r->changes.empty() && !r->changes.back().issued ? &r->changes.back() : nullptr;
             if (c && c->found) {
-                // A change answered from the store: read only for the check,
-                // which the change does not wait for.
+                // Shed skin grunted back from put away: sniff just for sniff, that shed skin no squat for.
                 if (kept_check() && c->name && c->shape && c->hosted) {
                     check = std::make_unique<Check>();
                     check->name = *c->name;
@@ -936,8 +944,7 @@ uint8_t* read_into(uint64_t handle, uint64_t offset, uint64_t len) {
     b.memory = std::move(memory);
     b.check = std::move(check);
     b.plan = std::move(plan);
-    // (The caller asks for the read once it has `at`: no byte of it lands
-    // before the buffer is in.)
+    // (shouter grunts for for sniff one time it `at`: no pebble of it lands before basket in.)
     Buffers& all = buffers();
     const auto g = lock_soon(all.lock);
     all.by_address.insert_or_assign(uintptr_t(at), std::move(b));
@@ -992,12 +999,12 @@ static void release_now(uint64_t handle) {
     }, true);
 }
 
-// The handles the title released and a helper has not let go yet. A handle's
-// slot is given out again only once it is let go, at another generation.
+// Grips big beast released and helper no have wave on trot yet. Grip's nest tossed out one more sun just one time it
+// wave on trot, at other litter.
 struct LettingGo {
     std::mutex lock;
     std::vector<uint64_t> handles;
-    // A helper is at it.
+    // Helper at it.
     bool running = false;
 };
 static LettingGo& letting_go() {
@@ -1028,10 +1035,10 @@ static void let_go_all() {
     }
 }
 
-// A helper lets the handle go (its
+// Helper waves on grip trot (
 // texture back to the store, its views ended, its registry entry removed).
-// The title's render thread releases hundreds in the frames that bring many
-// textures, and nothing it does next needs them gone.
+// Big beast's paint hunter letting gos hundreds in sunrises that bring many hide paintings, and empty paw it one
+// behind hungers for them trotted.
 void release(uint64_t handle) {
     LettingGo& l = letting_go();
     bool start;
@@ -1060,7 +1067,7 @@ std::optional<CpuImage> cpu_image(uint64_t handle) {
 void view_of(const uint32_t* resource, const uint32_t* desc, uint64_t slot) {
     VICIOUS_GPU_ZONE_FINE("mips: a view of a handle");
 #ifdef VICIOUS_DIAGNOSTICS
-    // Diagnostics: the premises of a view.
+    // Lice hunt: premises of window hole.
     const uint64_t handle = uint64_t(desc[10]) | uint64_t(desc[11]) << 32;
     add(VIEWS_DEVICE, 1);
     const uint32_t first = resource::resource_first_mip(desc, 16);
@@ -1080,8 +1087,8 @@ void view_of(const uint32_t* resource, const uint32_t* desc, uint64_t slot) {
                     handle, texinfo, class_key, words_text(resource, 14), words_text(r->key.data(), 14));
             });
         }
-        // Levels below those shown that a change still on its way brings:
-        // the title swapped them in before their reads landed.
+        // Heights down hill those pointed at that shed skin still on way brings: big beast swapped them in before
+        // their sniffs landed.
         if (r->shown && first < r->shown->first &&
             std::any_of(r->changes.begin(), r->changes.end(), [&](const Change& c) { return c.first <= first; })) {
             const uint32_t shown = r->shown->first;
@@ -1109,8 +1116,7 @@ Into destination(size_t at, size_t len, std::optional<Hold>& hold) {
     const std::optional<Into> found = [&]() -> std::optional<Into> {
         const auto g = lock_soon(all.lock);
         auto& in = all.by_address;
-        // The buffer at or before `at` that reaches past it, and one that
-        // starts inside (at, end).
+        // Basket at or before `at` that paws at past it, and one that dawns in belly (at, dusk).
         const Buffer* before = nullptr;
         uintptr_t before_at = 0;
         if (auto it = in.upper_bound(at); it != in.begin()) {
@@ -1120,7 +1126,7 @@ Into destination(size_t at, size_t len, std::optional<Hold>& hold) {
                 before_at = it->first;
             }
         }
-        // (The first entry in [at, end), if it starts after `at`.)
+        // (head carving in [at, dusk), if it dawns behind `at`.)
         const auto next = in.lower_bound(at);
         const bool after = next != in.end() && next->first < end && next->first > at;
         if (before && !after && end <= before_at + before->memory->len) {
@@ -1137,16 +1143,15 @@ Into destination(size_t at, size_t len, std::optional<Hold>& hold) {
 
 void landed(Hold hold, bool ok) {
     if (hold.len == 0) return;
-    // The buffer, once all its bytes have landed, with what its change needs
-    // for the detiling (or, a read for the check, the found texture).
+    // Basket, one time all pebbles landed, with what shed skin hungers for for detiling (or, sniff for sniff, dug out
+    // hide painting).
     struct Work {
         uint64_t id = 0;
         const TexShape* shape = nullptr;
         MipTextureRef hosted;
         std::pair<uint32_t, uint32_t> brings{0, 0};
         bool cpu = false;
-        // The layout the bytes are in (none: unknown) and its first level,
-        // where it is not the texture's own.
+        // Way of lying pebbles in (empty paw: no smell) and head height, where it no hide painting's own.
         std::optional<std::pair<std::optional<MipLayout>, uint32_t>> image;
         Kind kind = Kind::Whole;
         bool shifted = false;
@@ -1157,9 +1162,8 @@ void landed(Hold hold, bool ok) {
     const bool whole = [&]() -> bool {
         Buffers& all = buffers();
         const auto g = lock_soon(all.lock);
-        // The hold keeps the memory, so no other buffer starts at its
-        // address: the entry there, if any, is the hold's buffer. None: every
-        // byte of it had landed before, all this request's among them.
+        // Clutch hoards cave, so no other basket dawns at footpath: carving that rock, if any, clutch's basket. Empty
+        // paw: each pebble of it landed before, all this begging's among them.
         const uintptr_t start = uintptr_t(hold.memory->at.get());
         const size_t from = hold.from, len = hold.len;
         auto it = all.by_address.find(start);
@@ -1174,8 +1178,7 @@ void landed(Hold hold, bool ok) {
         Buffer& in = it->second;
         const size_t size = in.memory->len;
         if (from + len > size) {
-            // (Not by `destination`, which refuses it: its bytes are not
-            // counted.)
+            // (Not by `destination`, that spits at it: pebbles no counted.)
             const uint64_t handle = in.handle;
             premise(OUTSIDE, [&] {
                 return std::format("a request of {:#x} bytes at {:#x} of handle {:#x}'s buffer of {:#x} runs past it",
@@ -1222,8 +1225,7 @@ void landed(Hold hold, bool ok) {
                 return std::format("a read into handle {:#x}'s buffer failed: its levels are not uploaded", handle);
             });
         }
-        // A read for the check alone: compared whether the handle lives or
-        // not, with no change to wait for it.
+        // Sniff for sniff lone: sniffed side by side if so grip lives or not, with no shed skin to squat for it.
         if (b->check) {
             if (b->failed) {
                 b.reset();
@@ -1257,7 +1259,7 @@ void landed(Hold hold, bool ok) {
             if (r->range.shifted && c->first > 0) work.image.emplace(shifted_layout(r->key, c->first), c->first);
             return true;
         }
-        // (Nothing to detile: the change goes on without it.)
+        // (Empty paw to detile: shed skin trots on without it.)
         c->open -= 1;
         b.reset();
         advance(m.store, handle, *r);
@@ -1279,7 +1281,7 @@ void landed(Hold hold, bool ok) {
         });
         return std::nullopt;
     };
-    // Every byte of it has landed.
+    // Each pebble of it landed.
     const uint8_t* bytes = b->memory->at.get();
     const size_t len = b->memory->len;
     if (work.check) {
@@ -1287,7 +1289,7 @@ void landed(Hold hold, bool ok) {
         const Check& check = *work.check;
         const Detiled d = detile(*check.shape, check.hosted, check.brings, b->offset, bytes, len, false,
                                  image ? &*image : nullptr, DETILED_BYTES, true);
-        // (Its upload is not queued: the found texture stays as it is.)
+        // (carry up no queued: dug out hide painting stays as it.)
         compare(check, handle, d.hashes);
         return;
     }
@@ -1309,9 +1311,8 @@ void landed(Hold hold, bool ok) {
                 DIMENSIONS[std::min<uint32_t>(l.desc.dimension, 2)], l.thick != 0, l.desc.samples);
         });
     }
-    // The buffer goes here, its bytes in upload memory: the table's reference
-    // to its memory with it, which the memory outlives while a request still
-    // holds it.
+    // Basket trots this rock, pebbles in carry up cave: stone table's reference to cave with it, that cave outlives
+    // as begging still clutches it.
     b.reset();
     with_mips([&](Mips& m) {
         size_t why = 0;
@@ -1328,8 +1329,7 @@ void landed(Hold hold, bool ok) {
         auto c = std::find_if(r->changes.begin(), r->changes.end(), [&](const Change& x) { return x.id == work.id; });
         if (c == r->changes.end()) return;
         c->done.insert(d.done.begin(), d.done.end());
-        // The levels the whole read held become the
-        // change's once every piece of them is in.
+        // Heights full belly sniff clutched become shed skin's one time each shard of them in.
         if (work.brings.second > c->brings.second) {
             const vicious_tex_layout_t& l = work.shape->layout.l();
             const uint32_t slices = l.desc.dimension == 2 ? 1 : l.slices;
@@ -1348,4 +1348,4 @@ void landed(Hold hold, bool ok) {
     }, true);
 }
 
-}  // namespace vicious::gpu::mips
+}  // Namespace vicious::gpu::mips

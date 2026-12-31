@@ -1,9 +1,9 @@
-// The shader under construction (see shader.h).
+// Spell under construction (spy shader.h).
 #include "shader/emit/shader.h"
 
+#include "shader/emit/emit.h"
 #include "shader/emit/env.h"
 #include "shader/emit/lower.h"
-#include "shader/emit/notes.h"
 
 #include <algorithm>
 #include <string>
@@ -15,7 +15,7 @@ namespace {
 std::atomic<uint32_t> VIEW_LIMIT{0};
 std::atomic<uint32_t> TITLE_LIMIT{0};
 
-}  // namespace
+}  // Namespace
 
 void set_view_heap_limit(uint32_t null_slot) { VIEW_LIMIT.store(null_slot, std::memory_order_relaxed); }
 uint32_t view_heap_limit() { return VIEW_LIMIT.load(std::memory_order_relaxed); }
@@ -87,16 +87,17 @@ V Shader::lds() {
 }
 
 V Shader::op(size_t block, std::string_view name, Attr attr, Ty ret, uint32_t opcode, std::vector<V> args) {
-    // A buffer offset or element index stays below 2 GiB of bytes: offsets
-    // the title computes from data wrap to near 2^32, and one host adds such
-    // an offset to the buffer's address without bounding it.
+    // Basket step count or element notch stays down hill 2 GiB of pebbles: step counts big beast counting magics from
+    // data wrap to near 2^32, and one big tribe heaps on such step count to basket's footpath without bounding it.
     switch (opcode) {
     case 139: case 140: case 68: case 69: case 79: case 78: {
         const size_t at = opcode == 78 ? 2 : 1;
+        // (Words asked of card's maker: number its counter gave goes in as it came.)
+        if (told_ && args[0] == told_->second) break;
         const uint32_t most = (opcode == 68 || opcode == 69) ? 0x07ff'ffffu : BUFFER_REACH;
         const Ty i32t = t.i32;
         if (args.size() > at && m.type_of(args[at]) == i32t) {
-            // (a table's buffer at a root SRV: by its view's bytes, which are no more)
+            // (stone table's basket at root SRV: by window hole's pebbles, that no more)
             V last = m.i32(most);
             for (const auto& [reg, h, bytes] : table_srvs)
                 if (args[0] == h) last = bytes;
@@ -123,7 +124,7 @@ V Shader::user_data_handle() {
     const V i = m.i32(0);
     const V f = m.bool_(false);
     const V h = op(block, "createHandleFromBinding", Attr::ReadNone, t.handle, 217, {bind, i, f});
-    // The size is known in finish, which fixes this placeholder.
+    // Bigness smelled in finish, that splints this placeholder.
     return annotate(block, h, 13, UINT32_MAX);
 }
 
@@ -193,7 +194,7 @@ V Shader::rtas_handle(uint8_t slot) {
     for (const auto& [s, h] : root_srvs)
         if (s == slot) return h;
     V h = handle_from_binding(slot, 0);
-    // (shape 16: a ray-tracing structure)
+    // (shape 16: spear of light-tracing hut)
     h = annotate(entry, h, 16, 0);
     flags |= flags::RAW_BUFFERS | flags::RAYTRACING_TIER_1_1;
     root_srvs.emplace_back(slot, h);
@@ -208,6 +209,17 @@ V Shader::root_uav_handle(uint8_t slot) {
     flags |= flags::RAW_BUFFERS;
     root_uavs.emplace_back(slot, h);
     return h;
+}
+
+std::pair<V, V> Shader::told_handles() {
+    if (told_) return *told_;
+    const V h = handle_from_binding(SLOT_TOLD, 1);
+    // (kind 12, on 4 pebbles, scratched: seed 15 says whose counter is asked)
+    const V counter = annotate(entry, h, 0x920C, 256);
+    const V words = annotate(entry, h, 0x120C, 256);
+    root_uavs.emplace_back(SLOT_TOLD, h);
+    told_ = std::pair{counter, words};
+    return *told_;
 }
 
 V Shader::sampler_handle(size_t block, uint32_t n) {
@@ -229,14 +241,14 @@ V Shader::heap_handle(size_t block, V index, bool sampler, bool nonuniform, std:
         flags |= flags::WAVE_OPS;
         index = op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, t.i32, 118, {index});
     }
-    // a view index past the host heap reads its null slot instead (as
-    // dx.op.binary UMin: a compare and select here made the bitcode invalid)
+    // Window hole notch past big tribe meat pile sniffs empty paw nest in stead (as dx.op.binary UMin: sniff side by
+    // side and select this rock knapped bitcode invalid)
     const uint32_t limit = VIEW_LIMIT.load(std::memory_order_relaxed);
     if (!sampler && limit != 0) {
         const V null = m.i32(limit);
         index = op(block, "binary.i32", Attr::ReadNone, t.i32, 40, {index, null});
     } else if (sampler) {
-        // a sampler heap has at most 2,048 samplers on any host
+        // Taster meat pile no more than 2,048 tasters on any big tribe
         const V last = m.i32(2047);
         index = op(block, "binary.i32", Attr::ReadNone, t.i32, 40, {index, last});
     }
@@ -244,13 +256,13 @@ V Shader::heap_handle(size_t block, V index, bool sampler, bool nonuniform, std:
     const V s = m.bool_(sampler);
     const V n = m.bool_(nonuniform);
     const V h = op(block, "createHandleFromHeap", Attr::ReadNone, t.handle, 218, {index, s, n});
-    // a UAV (bit 12) of a program of ordered views: rasterizer ordered (bit 13)
+    // UAV (seed 12) of chant of ordered window holes: rasterizer ordered (seed 13)
     uint32_t props0 = props.first;
     if (ordered_views && (props.first & 0x1000) != 0) {
         flags |= flags::ROVS;
         props0 = props.first | 0x2000;
     }
-    // (bit 14: globally coherent)
+    // (seed 14: globally coherent)
     if (coherent_views && (props.first & 0x1000) != 0) props0 |= 0x4000;
     return annotate(block, h, props0, props.second);
 }
@@ -322,8 +334,7 @@ std::vector<uint8_t> Shader::finish() {
     const uint32_t ud_size = (user_data * 4 + 15) / 16 * 16;
     fix_user_data_size(ud_size);
     for (auto* list : {&inputs, &outputs, &prims}) std::erase_if(*list, [](const SigElement& e) { return e.gone; });
-    // The clean-up, before anything is declared about the code: a feature
-    // whose last use it removed must not be declared.
+    // Clean-up, before any bone declared about code: feature whose tail swing it removed must not declared.
     const uint32_t passes = shader_opt() & opt::MODULE;
     tell_group();
 #ifdef VICIOUS_DIAGNOSTICS
@@ -331,20 +342,49 @@ std::vector<uint8_t> Shader::finish() {
 #endif
     if (passes != 0) {
         m.optimise(passes);
-        // The reads moved out of loops, then those made more than once on a way made once: over the
-        // cleaned-up module, the clean-up again after each for what it leaves.
+        // Sniffs dragged out of circle dances, next sun those knapped more than one time on way knapped one time:
+        // over cleaned-up hut part, clean-up one more sun behind each for what it walks off.
         if (m.pass("hoist", [&] { return m.hoist(); })) m.optimise(passes);
         if (m.pass("gather", [&] { return m.gather(); })) m.optimise(passes);
         if (copy_joins_on() && m.pass("copy joins", [&] { return m.copy_joins(); })) m.optimise(passes);
     }
-    // The ends of its tables' buffers at root SRVs, over the joined reads.
+    // (Two packs, one square: first looks at both halves. If it can't, chant stays as it came.)
+    if (by_hash::both_halves_of(by_hash::current_hash())) {
+        Module whole = m;
+        const Why why = m.both_halves();
+        if (why)
+            m = std::move(whole);
+        else
+            m.optimise(passes);
+        if (both_halves_seen) both_halves_seen(why);
+    }
+    // Dusks of stone tables's baskets at root SRVs, over joined sniffs.
     if (!table_srvs.empty() && m.fence_reads() && passes != 0) m.optimise(passes);
+    if (switch_on("VICIOUS_STEP_B5") && m.pass("empty heaps", [&] { return m.empty_heaps(); }) && passes != 0) m.optimise(passes);
     if (passes != 0) {
-        // Last, over what is left of the branches and the coordinates.
+        // Tail, over what walked off of path forks and coordinates.
         if (pixel && m.pass("quad steps", [&] { return m.quad_steps(); })) m.optimise(passes);
         if (pixel) m.name_steps();
         if (mesh && threads && !amd_forms() && m.pass("early vertices", [&] { return m.mesh_early((*threads)[0], mesh->max_vertices) != 0; })) m.optimise(passes);
+        if (mesh_fold_on() && !(switches().without && switches().without->find(ALL_HUNTERS) != std::string::npos)) fold_mesh(passes);
+        // (Pack of more than one old cave herd, each herd two halves that squat to trade.)
+        if (static const bool even = switch_on("VICIOUS_STEP_I6"); even && threads && !mesh && uint64_t((*threads)[0]) * (*threads)[1] * (*threads)[2] > 64 &&
+            wave_size.value_or(64) < 64 && m.pass("even waits", [&] { return m.even_waits() != 0; }))
+            m.optimise(passes & opt::DEAD);
         if (by_hash::reads_late_of(by_hash::current_hash())) m.pass("late inputs", [&] { return m.sink_inputs(); });
+        // (Fire spirit's flag for herd's talk goes up here if just gates ask, and falls below if none does.)
+        if (threads && !mesh && !pixel && by_hash::work_gates_of(by_hash::current_hash()) && work_gates_on() && m.pass("work gates", [&] {
+                const auto made = m.work_gates();
+                if (made[1]) flags |= flags::WAVE_OPS;
+                return made[0] + made[1] != 0;
+            }))
+            m.optimise(passes & opt::DEAD);
+        // Very tail: shapes up hill squinted for by other dances.
+        if ((passes & opt::FOLD) && m.pass("clean nothings", [&] { return m.clean_nothings(); })) m.optimise(passes & opt::DEAD);
+        // (What was asked for but walked off since is no longer eaten: hunter who makes it may leave it at home.)
+        if (static const bool lean = switch_on("VICIOUS_STEP_I3"); lean && pixel)
+            if (const auto read = m.gifts_read(inputs.size()))
+                for (size_t k = 0; k < inputs.size(); ++k) inputs[k].usage = (*read)[k];
         const Usage used = m.usage();
         const std::pair<uint64_t, bool> pairs[] = {
             {flags::WAVE_OPS, used.wave_ops},
@@ -448,6 +488,16 @@ std::vector<uint8_t> Shader::finish() {
             const auto all = root_uavs;
             for (size_t n = 0; n < all.size(); ++n) {
                 const uint8_t slot = all[n].first;
+                if (slot == SLOT_TOLD) {
+                    const Ty rows = m.named_struct("class.RWStructuredBuffer", {m.named_struct("struct.Asked", {m.array(64, t.i32)})});
+                    const V nothing = m.undef(m.ptr(rows));
+                    const Md yes = m.md_value(m.bool_(true));
+                    const Md stride = m.md_node({i32c(1), i32c(256)});
+                    list.push_back(m.md_node({i32c(uint32_t(n)), m.md_value(nothing), empty, i32c(ROOT_CBV_SPACE), i32c(slot),
+                                              i32c(1), i32c(12), no, yes, no, stride}));
+                    bindings.push_back({9, ROOT_CBV_SPACE, slot, 12});
+                    continue;
+                }
                 std::vector<std::optional<Md>> ops{i32c(uint32_t(n)), m.md_value(u), empty, i32c(ROOT_CBV_SPACE),
                                                    i32c(slot),        i32c(1),       i32c(11), no,
                                                    no,                no,            std::nullopt};
@@ -590,6 +640,7 @@ std::vector<uint8_t> Shader::finish() {
     m.named_md("dx.shaderModel", {sm});
     m.named_md("dx.entryPoints", {entry_md});
     m.single_latches();
+    m.mark_as_told();
     const std::vector<uint8_t> bitcode = m.write();
     std::vector<uint8_t> dxil;
     dxil.reserve(24 + bitcode.size());
@@ -644,4 +695,4 @@ std::vector<uint8_t> Shader::finish() {
     return build(parts);
 }
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

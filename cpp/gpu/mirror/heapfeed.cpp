@@ -1,69 +1,53 @@
-// The title's graphics heap as one buffer in the card's memory, fed from title
-// memory at the moments the title states a range of it written.
+// Big beast's picture magic meat pile as one basket in fire spirit's cave, fed from big beast cave at moments big
+// beast moods stretch of it scratched.
 //
-// Title memory stays what the title reads and writes. The heap's title buffer
-// (the title's resource over its transient pool, frame heaps and pools) gets
-// one buffer in the card's memory, which shaders bind and which is the
-// layer's only copy of it (shadow: the fed heap). Its whole range goes up once
-// when it is made (heapfeed_fill). After that the title-side hooks call
-// heapfeed_written with each range the title announces, and its bytes are
-// written at once, on the caller's thread or the team's (heapfeed_written_many),
-// to where the card reads them:
+// Big beast cave stays what big beast sniffs and scratches. Meat pile's big beast basket (big beast's hide over
+// transient pond, sunrise meat piles and ponds) snatches one basket in fire spirit's cave, that spells tie and that
+// middle man's just twin of it (dark twin: fed meat pile). Full belly stretch trots up one time when it knapped
+// (heapfeed_fill). Behind that big beast-flank snares shout heapfeed_written with each stretch big beast announces,
+// and pebbles scratched in one breath, on shouter's hunter or team's (heapfeed_written_many), to where fire spirit
+// sniffs them:
 //
-// - In a GPU upload heap (VICIOUS_REBAR_HEAP, on unless 0; where the device has
-//   them: Resizable BAR): the card buffer is card memory the CPU writes
-//   straight into, mapped for the run. No copy queue, no submission waiting.
-// - Without: into an upload buffer of the heap's size that lies beside the card
-//   buffer, byte for byte in the same places, and the range is noted. Ahead of
-//   every host submission the ranges noted since the last one, joined where
-//   they meet, go up on the copy queue in one copy each, in lists the team
-//   makes (heapfeed_send, Host::fresh_up); the submission's queue runs behind
-//   them. (One drive: every range's bytes in a piece of upload memory of its own
-//   and a copy of its own on the drawing queue took the submitting thread 9 to 12 ms a frame.)
-// - Where the card has no memory of its own the heap is in place and nothing
-//   is fed (nativeplace_fed, heapfeed_placed).
+// - In GPU carry up meat pile (VICIOUS_REBAR_HEAP, on if no 0; where fire pit them: Resizable BAR): fire spirit
+//   basket fire spirit cave CPU scratches straight into, ground drawn for gallop. No twin waiting row, no offering
+//   squatting.
+// - Without: into carry up basket of meat pile's bigness that lies beside fire spirit basket, pebble for pebble in
+//   same plants, and stretch notched down. Up trail of each big tribe offering stretches notched down since tail one,
+//   joined where they meet, trot up on twin waiting row in one twin each, in trails team knaps (heapfeed_send,
+//   Host::fresh_up); offering's waiting row gallops at tail of them. (One drive: each stretch's pebbles in shard of
+//   carry up cave of own and twin of own on smearing waiting row grabbed offering hunter 9 to 12 blinks sunrise.)
+// - Where fire spirit no cave of own meat pile in plant and empty paw fed (nativeplace_fed, heapfeed_placed).
 //
-// Either way a later write of the same bytes holds later bytes (the block
-// locks), and a range is only written again once the card is done with what it
-// held, as the title sees to for its own memory. Nothing comes back from the
-// card and nothing is compared: the card's own writes live in the card buffer
-// alone, and the ranges the card alone writes (the title's frame heaps 4 and
-// 5, heapfeed_cards_own) are never written by the CPU.
+// Either way later scratch of same pebbles clutches later pebbles (boulder knots), and stretch just scratched one
+// more sun one time fire spirit done with what it clutched, as big beast spies to for own cave. Empty paw wanders in
+// home from fire spirit and empty paw sniffed side by side: fire spirit's own scratches breathing in fire spirit
+// basket lone, and stretches fire spirit lone scratches (big beast's sunrise meat piles 4 and 5, heapfeed_cards_own)
+// no moon scratched by CPU.
 //
-// The feed knows nothing of the title's structures: the hooks turn the
-// title's calls into byte ranges.
+// Feed knows empty paw of big beast's huts: snares turn big beast's shouts into pebble stretches.
 //
-// Diagnostics builds, VICIOUS_HEAP_CHECK=1: the feed keeps a model in the PC's
-// memory of every byte it wrote, the first fill's included, and at each flip
-// (heapfeed_flipped) compares title memory with it over the heap's range but
-// the transient pool (heapfeed_transient_pool), whose pages of contexts still
-// recording differ rightly. A difference is a CPU write no announcement
-// carried; one in the card's own ranges is a CPU write where the design has
-// the CPU write nothing. And at each list's submission (Reads) it compares
-// title memory with the model over the ranges of the heap the list's binds
-// read, the transient pool's included: a difference there is bytes a list is
-// sent to read that had not gone up as they are, announced after the list or
-// written after their announcement.
+// Lice hunt moults, VICIOUS_HEAP_CHECK=1: feed hoards model in Camp's cave of each pebble it scratched, head stuff's
+// included, and at each flip (heapfeed_flipped) sniffs side by side big beast cave with it over meat pile's stretch
+// but transient pond (heapfeed_transient_pool), whose leafs of camp moods still bone noting differ rightly.
+// Difference CPU scratch no announcement carried; one in fire spirit's own stretches CPU scratch where design CPU
+// scratch empty paw. And at each trail's offering (Sniffs) it sniffs side by side big beast cave with model over
+// stretches of meat pile trail's ties sniff, transient pond's included: difference that rock pebbles trail hurled to
+// sniff that no have trotted up as they, announced behind trail or scratched behind their announcement.
 //
-// Such a difference is one of three things, which the submission alone cannot
-// tell apart: bytes the title wrote for the list's frame and announced only
-// after the submission (the card is stale for the list); bytes inside a wide
-// view that no shader of the list reads; bytes the title already wrote for a
-// later frame, or a list submitted late (a part a queue held behind a wait).
-// So each differing range is said with the list's host queue, whether it is a
-// released part, how many frame-heap flips lie between the recording of its
-// binds and its submission, the program whose bind asked and the runs of
-// differing bytes in it (where in a view they lie); and it is followed
-// (Follow) to the announcements that cover its runs afterwards: which
-// announcement, before the list's flight landed or by which flip, and whether
-// it carried the bytes the list was sent beside, or never within FOLLOW_FLIPS
-// flips.
+// Such difference one of three things, that offering lone no can tell apart: pebbles big beast scratched for trail's
+// sunrise and announced just behind offering (fire spirit stale for trail); pebbles in belly wide window hole that no
+// spell of trail sniffs; pebbles big beast old news scratched for later sunrise, or trail offered late (limb waiting
+// row clutched at tail of squat). So each differing stretch howled out with trail's big tribe waiting row, if so it
+// released limb, how many sunrise-meat pile flips lie betwixt bone noting of ties and offering, chant whose tie
+// grunted for and gallops of differing pebbles in it (where in window hole they lie); and it followed (Follow) to
+// announcements that cover gallops afterwards: that announcement, before trail's flight landed or by that flip, and
+// if so it carried pebbles trail hurled beside, or no moon within FOLLOW_FLIPS flips.
 #include "core/readerslock.h"
+#include "core/steps.h"
 #include "gpu/mirror/shadow.h"
 #include "gpu/mirror/stones.h"
 #include "gpu/share.h"
 
-#include <map>
 #include <mutex>
 #include <shared_mutex>
 
@@ -74,32 +58,31 @@ namespace {
 constexpr const char* TARGET = "vicious_gpu::heapfeed";
 constexpr auto RELAXED = std::memory_order_relaxed;
 
-// What the title's announcement was (for the counts only); the hooks' Event.
+// What big beast's announcement (for tallys just); snares's Drum beat.
 enum class Event : uint8_t {
-    // A cache write-back of cached heap memory.
+    // Winter store scratch-home of cached meat pile cave.
     WriteBack,
-    // The frame heaps' flip: what was allocated after the write-back job.
+    // Sunrise meat piles's flip: what dug behind scratch-home chore.
     Flip,
-    // A transient page released.
+    // Transient leaf released.
     TransientRelease,
-    // A kept transient page at a kick, up to its cursor.
+    // Hoarded transient leaf at kick, up to pointing bone.
     TransientKick,
-    // A transient page its context retired and still holds, at the enqueue of
-    // lists that read it.
+    // Transient leaf camp mood buried and still clutches, at enqueue of trails that sniff it.
     TransientRetired,
-    // The material constants pool.
+    // Skin never changing stones pond.
     Material,
-    // The record pool.
+    // Bone note pond.
     RecordPool,
-    // The instance lists a view's finish job fills (frame heap 5).
+    // Twin brother trails window hole's finish chore stuffs (sunrise meat pile 5).
     InstanceLists,
-    // A write of the layer's own into title memory (heapfeed_layer_wrote).
+    // Scratch of middle man's own into big beast cave (heapfeed_layer_wrote).
     Layer,
 };
 constexpr size_t EVENTS = 9;
 
 #ifdef VICIOUS_DIAGNOSTICS
-// The announcement in words, for the check's lines.
+// Announcement in grunt words, for sniff's scratches.
 const char* event_words(Event e) {
     switch (e) {
     case Event::WriteBack: return "a cache write-back";
@@ -116,30 +99,29 @@ const char* event_words(Event e) {
 }
 #endif
 
-// Whether the title-side hooks are all in (heapfeed_hooked).
+// If so big beast-flank snares all in (heapfeed_hooked).
 std::atomic<bool> hooked_{false};
-// Whether the heap is not fed: said once, at the first ask for its title
-// buffer that finds it cannot be (heapfeed_feeding, heapfeed_refused).
+// If so meat pile no fed: howled out one time, at head grunt for for big beast basket that digs out it no can
+// (heapfeed_feeding, heapfeed_refused).
 std::atomic<bool> not_fed_{false};
 
-// A named part of the heap's title memory, [from, to), for the check's report
-// (heapfeed_regions). The name is the hooks' (a 'static str).
+// Named limb of meat pile's big beast cave, [from, to), for sniff's smoke sign (heapfeed_regions). Call sound
+// snares's ('static str).
 struct Region {
     std::string_view name;
     size_t from = 0, to = 0;
 };
 
-// The card buffer and what it is of.
+// Fire spirit basket and what it of.
 struct Heap {
-    // Title memory [start, end): the heap's title buffer.
+    // Big beast cave [dawn, dusk): meat pile's big beast basket.
     size_t start = 0, end = 0;
-    // Its copy, the fed heap (Shadow::fed), which holds the card buffer.
+    // Twin, fed meat pile (Shadow::fed), that clutches fire spirit basket.
     ShadowRef shadow;
 };
 
 #ifdef VICIOUS_DIAGNOSTICS
-// A program whose bind asked for a range: its stage and the first 8 bytes of
-// its hash, as other lines print programs.
+// Chant whose tie grunted for for stretch: tongue step and head 8 pebbles of scent, as other scratches print chants.
 struct Program {
     std::string_view stage;
     uint64_t hash = 0;
@@ -151,17 +133,15 @@ std::string program_words(const std::optional<Program>& program) {
     return std::format("{} {:016x}", program->stage, program->hash);
 }
 
-// Who asked for a range: the bind's kind (askwhy), and the program whose bind
-// it was.
+// Who grunted for for stretch: tie's clan (askwhy), and chant whose tie it.
 struct Asker {
     const char* who = "";
     std::optional<Program> program;
     bool operator==(const Asker& o) const { return std::strcmp(who, o.who) == 0 && program == o.program; }
 };
 
-// The list being submitted, for the check (Reads::check): its host queue
-// (SIZE_MAX: not known), whether it is a part a queue held and released, its
-// submission's number, and FLIPS when its binds were recorded.
+// Trail offered, for sniff (Reads::check): big tribe waiting row (SIZE_MAX: not smelled), if so it limb waiting row
+// clutched and released, offering's tally, and FLIPS when ties bone noted.
 struct Sent {
     size_t queue = SIZE_MAX;
     bool held = false;
@@ -169,44 +149,38 @@ struct Sent {
     uint64_t recorded = 0;
 };
 
-// Differing bytes less than this far apart are one run.
+// Differing pebbles less than this far apart one gallop.
 constexpr size_t RUN_GAP = 16;
-// The runs of a differing range said and followed, at most: its first.
+// Gallops of differing stretch howled out and followed, no more than: head.
 constexpr size_t RUNS = 8;
-// The bytes of title memory kept from a run's start at the submission,
-// against which an announcement's are held (Stated::same).
+// Pebbles of big beast cave hoarded from gallop's dawn at offering, against that announcement's clutched
+// (Stated::same).
 constexpr size_t SAMPLE = 16;
-// The flips after a submission over which its differing ranges are followed:
-// as many as a frame heap has buffers at most, so a range of a frame heap is
-// not followed into its buffer's next frame.
+// Flips behind offering over that differing stretches followed: as many as sunrise meat pile baskets no more than, so
+// stretch of sunrise meat pile no followed into basket's one behind sunrise.
 constexpr uint64_t FOLLOW_FLIPS = 3;
-// The differing ranges followed at once, at most; more are counted.
+// Differing stretches followed in one breath, no more than; more counted.
 constexpr size_t FOLLOW_MOST = 4096;
 
-// The frame heaps' flips since the check began (heapfeed_flipped): the clock
-// the check measures lists and announcements by. The title records the lists
-// of frame k between the flip that begins k and the next one, and states
-// frame k's frame-heap bytes final at its write-back job (after the first
-// flip) and at the next flip's ranges.
+// Sunrise meat piles's flips since sniff woke (heapfeed_flipped): sun stick sniff measures trails and announcements
+// by. Big beast bone notes trails of sunrise k betwixt flip that wakes k and one behind one, and moods sunrise k's
+// sunrise-meat pile pebbles final at scratch-home chore (behind head flip) and at one behind flip's stretches.
 std::atomic<uint64_t> flips_{0};
 
-// An announcement (heapfeed_written) that covered the first byte of a run of
-// differing bytes after the list's submission.
+// Announcement (heapfeed_written) that covered head pebble of gallop of differing pebbles behind trail's offering.
 struct Stated {
     Event event = Event::Layer;
-    // Whether the list's flight had landed.
+    // If so trail's flight landed.
     bool landed = false;
-    // Flips between the submission and the announcement.
+    // Flips betwixt offering and announcement.
     uint64_t flips = 0;
-    // Whether the announcement carried, from the run's start, the bytes title
-    // memory held at the submission: the bytes the list was sent beside are
-    // the ones the title stated final then.
+    // If so announcement carried, from gallop's dawn, pebbles big beast cave clutched at offering: pebbles trail
+    // hurled beside ones big beast stated final next sun.
     bool same = false;
 };
 
-// A run of differing bytes of a followed range: title memory [from, to), the
-// first SAMPLE bytes from from at the submission (n of them), and the first
-// announcement that covered from.
+// Gallop of differing pebbles of followed stretch: big beast cave [from, to), head SAMPLE pebbles from from at
+// offering (n of them), and head announcement that covered from.
 struct Run {
     size_t from = 0, to = 0;
     std::array<uint8_t, SAMPLE> now{};
@@ -214,25 +188,25 @@ struct Run {
     std::optional<Stated> stated;
 };
 
-// A differing range of a list's reads, followed from the list's submission
-// until each of its runs is stated or FOLLOW_FLIPS flips have passed.
+// Differing stretch of trail's sniffs, followed from trail's offering till each of gallops stated or FOLLOW_FLIPS
+// flips passed.
 struct Followed {
-    // Its number in the lines.
+    // Tally in scratches.
     uint64_t id = 0;
-    // Whether the range was said in full: its outcome is said too.
+    // If so stretch howled out in fat: outcome howled out too.
     bool said = false;
-    // Title memory [at, at + len), in the heap's part part.
+    // Big beast cave [at, at + len), in meat pile's limb limb.
     size_t at = 0, len = 0;
     std::string_view part;
     Asker asker;
     Sent sent;
-    // FLIPS at the submission.
+    // FLIPS at offering.
     uint64_t flip = 0;
     std::vector<Run> runs;
-    // The range's runs beyond those followed.
+    // Stretch's gallops beyond those followed.
     uint32_t more = 0;
 
-    // The line said when a range said in full is settled.
+    // Scratch howled out when stretch howled out in fat settled.
     std::string line() const {
         size_t stated = 0;
         std::string runs_text;
@@ -259,9 +233,8 @@ struct Followed {
     }
 };
 
-// The outcome of a settled range, by its first run: stated before the list's
-// flight landed (the same bytes, other bytes), after it landed and before the
-// next flip (same, other), by flip FOLLOW_FLIPS (same, other), or not by then.
+// Outcome of settled stretch, by head gallop: stated before trail's flight landed (same pebbles, other pebbles),
+// behind it landed and before one behind flip (same, other), by flip FOLLOW_FLIPS (same, other), or not by next sun.
 constexpr size_t OUTCOMES = 7;
 
 size_t outcome(const std::optional<Stated>& stated) {
@@ -271,9 +244,8 @@ size_t outcome(const std::optional<Stated>& stated) {
     return stated->same ? 4 : 5;
 }
 
-// The ranges settled since the last report, by the heap's part, whether the
-// list was submitted after a flip that followed its recording, and whether it
-// was a released part; and the differing ranges not followed.
+// Stretches settled since tail smoke sign, by meat pile's limb, if so trail offered behind flip that followed bone
+// noting, and if so it released limb; and differing stretches not followed.
 struct OutcomeKey {
     std::string_view part;
     bool late = false, held = false;
@@ -283,15 +255,13 @@ std::mutex settled_lock_;
 std::vector<std::pair<OutcomeKey, std::array<uint64_t, OUTCOMES>>> settled_;
 std::atomic<uint64_t> unfollowed_{0};
 
-// The differing ranges being followed, under the feed's lock: a range is added
-// at its list's submission (compare), every announcement written marks the
-// runs whose first byte it covers (Follow::stated), and at each flip the
-// ranges whose runs are all stated, or whose FOLLOW_FLIPS flips have passed,
-// are settled (Follow::flipped).
+// Differing stretches followed, under feed's knot: stretch heaped on at trail's offering (sniff side by side), each
+// announcement scratched marks gallops whose head pebble it covers (Follow::stated), and at each flip stretches whose
+// gallops all stated, or whose FOLLOW_FLIPS flips passed, settled (Follow::flipped).
 struct Follow {
     std::vector<Followed> ranges;
-    // Each followed run's first byte, its range's place in ranges and its
-    // place in that range's runs; sorted by the first byte when sorted.
+    // Each followed gallop's head pebble, stretch's plant in stretches and plant in that stretch's gallops; sorted by
+    // head pebble when sorted.
     struct Index {
         size_t at;
         uint32_t place;
@@ -301,10 +271,9 @@ struct Follow {
     bool sorted = true;
     uint64_t next = 0;
 
-    // A differing range [at, at + now.size()) of a list's reads at its
-    // submission: runs its first runs of differing bytes (offsets from at),
-    // more the others, now title memory over it. Its number, unless
-    // FOLLOW_MOST are followed already.
+    // Differing stretch [at, at + this sun.size()) of trail's sniffs at offering: gallops head gallops of differing
+    // pebbles (step counts from at), more others, this sun big beast cave over it. Tally, if no FOLLOW_MOST followed
+    // old news.
     std::optional<uint64_t> add(size_t at, std::span<const uint8_t> now, std::string_view part, const Asker& asker,
                                 const Sent& sent, const std::vector<std::pair<size_t, size_t>>& runs, uint32_t more,
                                 bool said) {
@@ -340,9 +309,8 @@ struct Follow {
         return id;
     }
 
-    // An announcement event of [from, to) was written, its bytes now in model
-    // (the heap's from start): each followed run whose first byte it covers and
-    // that nothing stated yet is stated by it.
+    // Announcement drum beat of [from, to) scratched, pebbles this sun in model (meat pile's from dawn): each
+    // followed gallop whose head pebble it covers and that empty paw stated yet stated by it.
     void stated(size_t from, size_t to, Event event, const std::vector<uint8_t>& model, size_t start) {
         if (index.empty()) return;
         if (!sorted) {
@@ -365,9 +333,8 @@ struct Follow {
         }
     }
 
-    // Flip now (FLIPS): the ranges whose runs are all stated, or whose
-    // FOLLOW_FLIPS flips have passed, are settled and counted; the lines of
-    // those said in full come back.
+    // Flip this sun (FLIPS): stretches whose gallops all stated, or whose FOLLOW_FLIPS flips passed, settled and
+    // counted; scratches of those howled out in fat wander in home.
     std::vector<std::string> flipped(uint64_t now) {
         std::vector<std::string> lines;
         size_t before = ranges.size();
@@ -400,61 +367,56 @@ struct Follow {
 #endif
 
 // What the feed holds. Its lock is held shared by announcements, which change
-// nothing of it (the block locks below order them), and whole by what does.
+// Empty paw of it (boulder knots down hill marching order them), and full belly by what.
 struct Feed {
     std::optional<Heap> heap;
-    // The ranges the card alone writes, [from, to), sorted and apart
-    // (heapfeed_cards_own).
+    // Stretches fire spirit lone scratches, [from, to), sorted and apart (heapfeed_cards_own).
     std::vector<std::pair<size_t, size_t>> cards_own;
-    // Where the CPU writes the heap's bytes, from its first on: the card
-    // buffer itself in a GPU upload heap, else the upload buffer beside it.
+    // Where CPU scratches meat pile's pebbles, from head on: fire spirit basket itself in GPU carry up meat pile,
+    // else carry up basket beside it.
     uint8_t* mapped = nullptr;
 #ifdef VICIOUS_DIAGNOSTICS
-    // The heap's named parts (heapfeed_regions), for the check's report.
+    // Meat pile's named limbs (heapfeed_regions), for sniff's smoke sign.
     std::vector<Region> regions;
-    // With the check: the heap's bytes as the feed wrote them, from the
-    // heap's start.
+    // With sniff: meat pile's pebbles as feed scratched them, from meat pile's dawn.
     std::optional<std::vector<uint8_t>> model;
-    // With the check: the differing ranges of lists' reads being followed to
-    // the announcements that cover them.
+    // With sniff: differing stretches of trails's sniffs followed to announcements that cover them.
     Follow follow;
 #endif
 };
 
-// (Many write-backs, one change a frame: each hunter has his own line.)
+// (Many scratch-backs, one shed skin sunrise: each hunter his own scratch.)
 core::ReadersLock feed_lock_;
 Feed feed_;
 
 // Each block of the heap is written under its own lock,
-// so a later write of the same bytes holds later bytes while threads that
-// announce other blocks write at the same time.
-// (stones.h. VICIOUS_FEED_LOCKS=0: rocks alone, as it was.)
+// So later scratch of same pebbles clutches later pebbles as hunters that announce other boulders scratch at same sun
+// time. (stones.h. VICIOUS_FEED_LOCKS=0: rocks lone, as it.)
 Stones stones_;
 bool pebbles_on() {
     static const bool on = !says_zero(env("VICIOUS_FEED_LOCKS"));
     return on;
 }
 constexpr size_t PIECE_SHIFT = 16;
-// Fewer bytes than these of one call are written by the caller itself.
+// Fewer pebbles than these of one shout scratched by shouter itself.
 constexpr size_t POST_LEAST = size_t(2) << PIECE_SHIFT;
 
-// The transient pool's title range [from, to) (heapfeed_transient_pool).
+// Transient pond's big beast stretch [from, to) (heapfeed_transient_pool).
 std::atomic<uint64_t> transient_[2];
 
-// The heap's title range [start, end) once its card buffer is made (0, 0
-// before): asked with no lock. Set once, under the feed's lock.
+// Meat pile's big beast stretch [dawn, dusk) one time fire spirit basket knapped (0, 0 before): grunted for with no
+// knot. Lay one time, under feed's knot.
 std::atomic<uint64_t> range_[2];
 
-// hostmem's pool of upload memory (memory/shared.h Pool).
+// Hostmem's pond of carry up cave (memory/shared.h Pond).
 constexpr size_t UPLOAD_POOL = 9;
 
-// The upload buffer beside the card buffer, kept for the run; null in a GPU
-// upload heap. Set once, at the fill, before the range.
+// Carry up basket beside fire spirit basket, hoarded for gallop; empty paw in GPU carry up meat pile. Lay one time,
+// at stuff, before stretch.
 std::atomic<ID3D12Resource*> beside_{nullptr};
 
-// The ranges written into it since the last submission took them, [from, to)
-// from the heap's start, noted once their bytes are in; whether there are any
-// (asked at every submission).
+// Stretches scratched into it since tail offering grabbed them, [from, to) from meat pile's dawn, notched down one
+// time their pebbles in; if so that rock any (grunted for at each offering).
 std::mutex up_lock_;
 std::vector<std::pair<uint64_t, uint64_t>> up_;
 std::atomic<bool> up_any_{false};
@@ -468,41 +430,137 @@ void up_note(uint64_t from, uint64_t to) {
     up_any_.store(true, std::memory_order_release);
 }
 
-// Since the last frame line: per Event, ranges written and their bytes; then
-// ranges refused (in the card's own memory) and their bytes; ranges dropped
-// before the card buffer was made and their bytes; reads of title memory that
-// faulted and went through the kernel.
+// Since tail sunrise scratch: per Drum beat, stretches scratched and their pebbles; next sun stretches spat at (in
+// fire spirit's own cave) and their pebbles; stretches let fall before fire spirit basket knapped and their pebbles;
+// sniffs of big beast cave that faulted and trotted thru kernel.
 constexpr size_t COUNTS = 2 * EVENTS + 5;
 std::atomic<uint64_t> counts_[COUNTS];
 constexpr size_t REFUSED = 2 * EVENTS;
 constexpr size_t DROPPED = 2 * EVENTS + 2;
 constexpr size_t FAULTED = 2 * EVENTS + 4;
 
-// (Their line is a diagnostics build's.)
+// (Their scratch lice hunt moult's.)
 void count([[maybe_unused]] size_t at, [[maybe_unused]] uint64_t n) {
 #ifdef VICIOUS_DIAGNOSTICS
     counts_[at].fetch_add(n, RELAXED);
 #endif
 }
 
-// The fed heap's copy once its card buffer is made, with no lock: it is made
-// once and never let go (the feed holds it for the run), so what is made on
-// its buffer or answers with it needs no count of its own.
+// Fed meat pile's twin one time fire spirit basket knapped, with no knot: it knapped one time and no moon wave on
+// trot (feed clutches it for gallop), so what knapped on basket or echos with it hungers for no tally of own.
 std::atomic<Shadow*> fed_{nullptr};
 
-// Copies len bytes of title memory at src into dst (memory of ours).
-// The source lies in the heap's range, which the runtime's views showed whole
-// when the card buffer was made and which stays reserved for the run, so it is
-// read where it is; a fault all the same goes to the kernel's read, and a
-// range the kernel cannot read either is zeros.
+// Twins len pebbles of big beast cave at src into dst (cave of ours). Spring lies in meat pile's stretch, that living
+// spirit's window holes showed full belly when fire spirit basket knapped and that stays spit marked for gallop, so
+// it sniff where it; stumble all same trots to kernel's sniff, and stretch kernel no can sniff either zeros.
 void take(size_t src, uint8_t* dst, size_t len) {
     if (safecopy_copy_known(reinterpret_cast<const uint8_t*>(src), dst, len)) return;
     count(FAULTED, 1);
     if (!read_title(reinterpret_cast<const uint8_t*>(src), dst, len)) std::memset(dst, 0, len);
 }
 
+// (Winter meat. One big wall of it carried up mountain whole each sun, though not one strip in hundred is new. So
+// keep a second wall in own cave, strip for strip what lies up there. Hold new wall against it, and carry only strips
+// that differ. VICIOUS_HEAP_CHANGED=0: whole wall each sun, as it was.) Whoever carves inside such a wall carves
+// both, own cave first, stone held; so the two never differ.
+struct Wall {
+    static constexpr size_t PAGE = 4096, STRIP = 64;
+    size_t from = 0, to = 0;     // From meat pile's dawn, full belly leafs
+    uint8_t* kept = nullptr;     // What lies in fire spirit, from `from` on
+    uint8_t* known = nullptr;    // One leaf: `kept` clutches all of it
+};
+constexpr size_t WALLS = 4;
+Wall walls_[WALLS];
+std::atomic<size_t> walls_n_{0};
+std::atomic<uint64_t> wall_looked_{0}, wall_new_{0}, wall_suns_{0};
+
+bool walls_on() {
+    static const bool on = !says_zero(env("VICIOUS_HEAP_CHANGED")) && core::step_on("H5");
+    return on;
+}
+
+// Wall that clutches all of [from, to) from meat pile's dawn, empty paw: empty paw. Grunted for with stone in hand.
+const Wall* wall_of(size_t from, size_t to) {
+    const size_t n = walls_n_.load(std::memory_order_acquire);
+    for (size_t i = 0; i < n; i++)
+        if (from >= walls_[i].from && to <= walls_[i].to) return &walls_[i];
+    return nullptr;
+}
+
+// (New wall: a quarter longer than seen, for meat grows. Room costs nothing until meat hangs in it. One hunter brings
+// winter meat; two late ones may bring it in one breath, so one looks while other stands.)
+void wall_begin(size_t from, size_t to, size_t heap) {
+    static std::mutex making;
+    std::lock_guard one(making);
+    from = (from + Wall::PAGE - 1) & ~(Wall::PAGE - 1);
+    const size_t n = walls_n_.load(std::memory_order_acquire);
+    for (size_t i = 0; i < n; i++)
+        if (from < walls_[i].to && to > walls_[i].from) return;
+    if (n == WALLS) return;
+    const size_t end = std::min(heap, to + (to - from) / 4) & ~(Wall::PAGE - 1);
+    if (end <= from) return;
+    const size_t pages = (end - from) / Wall::PAGE;
+    auto* room = static_cast<uint8_t*>(VirtualAlloc(nullptr, end - from + pages, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!room) return;
+    walls_[n] = Wall{from, end, room, room + (end - from)};
+    walls_n_.store(n + 1, std::memory_order_release);
+    logf(Level::Info, TARGET, "the title's graphics heap: of the {:.1f} MB at +{:#x} that last from frame to frame only what changed goes up",
+         double(to - from) / 1048576.0, from);
+}
+
+// [x, y) from meat pile's dawn, in `w` and in one boulder, stone clutched: `up(a, b)` for what trotted up.
+template <class Up>
+void wall_carve(const Wall& w, size_t heap_start, uint8_t* mapped, size_t x, size_t y, const Up& up) {
+    alignas(64) uint8_t now[Wall::PAGE];
+    uint64_t fresh = 0;
+    for (size_t at = x; at < y;) {
+        const size_t page = (at - w.from) / Wall::PAGE, to = std::min(y, w.from + (page + 1) * Wall::PAGE), len = to - at;
+        uint8_t* const kept = w.kept + (at - w.from);
+        take(heap_start + at, now, len);
+        if (w.known[page] == 0) {
+            std::memcpy(kept, now, len);
+            std::memcpy(mapped + at, now, len);
+            if (len == Wall::PAGE) w.known[page] = 1;
+            up(at, to);
+            fresh += len;
+        } else {
+            // (Strip by strip; neighbours trot in one armful.)
+            size_t from = len, lo = len, hi = 0;
+            const auto carry = [&](size_t end) {
+                std::memcpy(kept + from, now + from, end - from);
+                std::memcpy(mapped + at + from, now + from, end - from);
+                fresh += end - from;
+                lo = std::min(lo, from), hi = end;
+            };
+            size_t s = 0;
+            for (; s + Wall::STRIP <= len; s += Wall::STRIP) {
+                const auto same = [&](size_t i) {
+                    return _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(now + s + i)),
+                                          _mm_loadu_si128(reinterpret_cast<const __m128i*>(kept + s + i)));
+                };
+                const __m128i all = _mm_and_si128(_mm_and_si128(same(0), same(16)), _mm_and_si128(same(32), same(48)));
+                if (_mm_movemask_epi8(all) == 0xffff) {
+                    if (from != len) carry(s), from = len;
+                } else if (from == len) {
+                    from = s;
+                }
+            }
+            if (s < len && std::memcmp(now + s, kept + s, len - s) != 0) {
+                if (from == len) from = s;
+                carry(len);
+            } else if (from != len) {
+                carry(s);
+            }
+            if (hi != 0) up(at + lo, at + hi);
+        }
+        at = to;
+    }
+    wall_looked_.fetch_add(y - x, RELAXED);
+    wall_new_.fetch_add(fresh, RELAXED);
+}
+
 #ifdef VICIOUS_DIAGNOSTICS
-// [from, to) without the ranges in skip (sorted and apart), in order.
+// [from, to) without stretches in skip (sorted and apart), in marching order.
 std::vector<std::pair<size_t, size_t>> outside(size_t from, size_t to, const std::vector<std::pair<size_t, size_t>>& skip) {
     std::vector<std::pair<size_t, size_t>> out;
     size_t at = from;
@@ -515,23 +573,20 @@ std::vector<std::pair<size_t, size_t>> outside(size_t from, size_t to, const std
     return out;
 }
 
-// With the check: the program whose stage this thread binds (Binding).
+// With sniff: chant whose tongue step this hunter ties (Tying).
 thread_local std::optional<Program> program_;
-// With the check: the submission this thread prepares: its host queue
-// (Submitting, SIZE_MAX none), and whether its lists are a part a queue held
-// behind a wait and released (Released).
+// With sniff: offering this hunter prepares: big tribe waiting row (Offering, SIZE_MAX empty paw), and if so trails
+// limb waiting row clutched at tail of squat and released (Released).
 thread_local size_t submitting_queue_ = SIZE_MAX;
 thread_local bool submitting_held_ = false;
 
-// The check's counts since the last report: flips checked, bytes that
-// differed, the 4 KiB pages they lay in, and of the bytes those in the card's
-// own ranges.
+// Sniff's tallys since tail smoke sign: flips checked, pebbles that differed, 4 KiB leafs they lay in, and of pebbles
+// those in fire spirit's own stretches.
 std::atomic<uint64_t> checked_[4];
 
-// The reads' counts since the last report: ranges compared and their bytes;
-// ranges that differed, their differing bytes, and of the ranges those in the
-// transient pool; asks left out for no size, for their kind; ranges cut for
-// the card's own memory; ranges that could not be read; asks left out for
+// Sniffs's tallys since tail smoke sign: stretches sniffed side by side and their pebbles; stretches that differed,
+// their differing pebbles, and of stretches those in transient pond; grunts for walked off out for no bigness, for
+// their clan; stretches hack for fire spirit's own cave; stretches that not sniff; grunts for walked off out for
 // their width.
 std::atomic<uint64_t> reads_[10];
 namespace reads {
@@ -545,22 +600,19 @@ constexpr size_t KIND = 6;
 constexpr size_t OWN = 7;
 constexpr size_t UNREAD = 8;
 constexpr size_t WIDE = 9;
-// The bytes of the widest ask compared.
+// Pebbles of widest grunt for sniffed side by side.
 constexpr uint64_t WIDEST = 1 << 20;
-// The differing ranges said in full between two reports, at most: this many
-// for each part of the heap, none of them said before (the ranges of a run's
-// start do not use up the world's).
+// Differing stretches howled out in fat betwixt two smoke signs, no more than: this many for each limb of meat pile,
+// empty paw of them howled out before (stretches of gallop's dawn no swing up land's).
 constexpr uint32_t SAID_MOST = 8;
-// And in a whole run, at most: each differing range is looked for among those
-// said.
+// And in full belly gallop, no more than: each differing stretch squinted for among those howled out.
 constexpr size_t SAID_IN_ALL = 1024;
-// The readers the report names, the most differing ranges first.
+// Lookers smoke sign call sounds, most differing stretches head.
 constexpr size_t READERS_SAID = 16;
-}  // namespace reads
+}  // Namespace sniffs
 
-// A reader of a differing range in the tally: who asked, the heap's part, the
-// host queue, whether the list was a released part, and whether it was
-// submitted after a flip that followed the recording of its binds.
+// Looker of differing stretch in tally: who grunted for, meat pile's limb, big tribe waiting row, if so trail
+// released limb, and if so it offered behind flip that followed bone noting of ties.
 struct ReaderKey {
     Asker asker;
     std::string_view part;
@@ -569,20 +621,17 @@ struct ReaderKey {
     bool operator==(const ReaderKey&) const = default;
 };
 
-// The differing ranges and their differing bytes since the last report, by
-// reader.
+// Differing stretches and their differing pebbles since tail smoke sign, by looker.
 std::mutex reads_by_lock_;
 std::vector<std::pair<ReaderKey, std::pair<uint64_t, uint64_t>>> reads_by_;
 
-// The differing ranges said in full so far (their first address and bytes),
-// and how many of each part of the heap since the last report
-// (reads::SAID_MOST).
+// Differing stretches howled out in fat so far (their head footpath and pebbles), and how many of each limb of meat
+// pile since tail smoke sign (reads::SAID_MOST).
 std::mutex reads_said_lock_;
 std::vector<std::pair<size_t, size_t>> said_ranges_;
 std::vector<std::pair<std::string_view, uint32_t>> said_parts_;
 
-// Whether the differing range [a, b) in part is to be said in full: not said
-// before, and its part's count not full.
+// If so differing stretch [, b) in limb to howled out in fat: not howled out before, and limb's tally not fat.
 bool say(size_t a, size_t b, std::string_view part) {
     std::lock_guard g(reads_said_lock_);
     if (said_ranges_.size() >= reads::SAID_IN_ALL ||
@@ -599,17 +648,16 @@ bool say(size_t a, size_t b, std::string_view part) {
     return true;
 }
 
-// A host queue's name for the check's lines.
+// Big tribe waiting row's call sound for sniff's scratches.
 const char* queue_words(size_t queue) {
     if (queue == SIZE_MAX) return "unknown";
     return queue == 1 ? "compute" : "graphics";
 }
 
-// At a flip, with the check: title memory over the heap's range but the
-// transient pool against the model, under the feed's lock (no announcement
-// changes either meanwhile). One line when something differs: the bytes, the
-// 4 KiB pages they lie in, those in the card's own ranges, and the first
-// sixteen differing bytes with what went up and what is there now.
+// At flip, with sniff: big beast cave over meat pile's stretch but transient pond against model, under feed's knot
+// (no announcement sheds skin either meanwhile). One scratch when some bone differs: pebbles, 4 KiB leafs they lie
+// in, those in fire spirit's own stretches, and head sixteen differing pebbles with what trotted up and what that
+// rock this sun.
 void check() {
     constexpr size_t CHUNK = 1 << 20;
     std::unique_lock g(feed_lock_);
@@ -618,10 +666,10 @@ void check() {
     const Heap& heap = *feed.heap;
     const std::vector<uint8_t>& model = *feed.model;
     std::pair<size_t, size_t> transient{size_t(transient_[0].load(RELAXED)), size_t(transient_[1].load(RELAXED))};
-    // Not before the transient pool is known: its pages would be compared.
+    // Not before transient pond smelled: leafs sniffed side by side.
     if (transient.first >= transient.second) return;
     std::vector<std::pair<size_t, size_t>> skip{transient};
-    // The bytes that differ, by named part; the last count is of those in none.
+    // Pebbles that differ, by named limb; tail tally of those in empty paw.
     std::vector<uint64_t> by_part(feed.regions.size() + 1, 0);
     auto own = [&](size_t at) {
         auto it = std::partition_point(feed.cards_own.begin(), feed.cards_own.end(),
@@ -631,8 +679,7 @@ void check() {
     std::vector<uint8_t> now(CHUNK);
     uint64_t bytes = 0, pages = 0, in_own = 0, unread = 0;
     size_t last_page = SIZE_MAX;
-    // The first differing bytes: the address, what went up, what title memory
-    // holds.
+    // Head differing pebbles: footpath, what trotted up, what big beast cave clutches.
     std::vector<std::tuple<size_t, uint8_t, uint8_t>> first;
     for (auto [a, b] : outside(heap.start, heap.end, skip)) {
         for (size_t at = a; at < b;) {
@@ -691,14 +738,12 @@ void check() {
     }
 }
 
-// The ranges a list being submitted reads in the fed heap (the first address,
-// the bytes, who asked), outside the card's own: title memory now against the
+// Stretches trail offered sniffs in fed meat pile (head footpath, pebbles, who grunted for), out of cave fire
+// spirit's own: big beast cave this sun against
 // model, under the feed's lock (every announcement so far is in the model, and
-// its copy goes ahead of the submission). A range that differs is counted by
-// its reader (ReaderKey), followed (Follow), and the first reads::SAID_MOST
-// apart ones of each part since the last report are said with the list's
-// submission, the runs of differing bytes, and sixteen bytes of both from the
-// first that differs.
+// Twin trots up trail of offering). Stretch that differs counted by looker (ReaderKey), followed (Follow), and head
+// reads::SAID_MOST apart ones of each limb since tail smoke sign howled out with trail's offering, gallops of
+// differing pebbles, and sixteen pebbles of both from head that differs.
 void compare(const std::vector<std::tuple<uint64_t, uint64_t, Asker>>& ranges, const Sent& sent) {
     auto add = [](size_t at, uint64_t n) { reads_[at].fetch_add(n, RELAXED); };
     std::lock_guard g(feed_lock_);
@@ -730,8 +775,7 @@ void compare(const std::vector<std::tuple<uint64_t, uint64_t, Asker>>& ranges, c
             add(reads::BYTES, b - a);
             const uint8_t* went = model.data() + (a - heap.start);
             if (std::memcmp(now.data(), went, b - a) == 0) continue;
-            // The differing bytes, and their runs (offsets from a): the first
-            // RUNS kept, the others counted.
+            // Differing pebbles, and their gallops (step counts from): head RUNS hoarded, others counted.
             std::vector<std::pair<size_t, size_t>> runs;
             uint64_t differing = 0;
             uint32_t more = 0;
@@ -803,18 +847,17 @@ void compare(const std::vector<std::tuple<uint64_t, uint64_t, Asker>>& ranges, c
     }
 }
 
-// With the check: the ranges of the fed heap a list's binds read (each ask of
-// the fed heap's copy), each once, compared with the model at the list's
-// submission (Reads::check). Left out: asks that declare no size, asks of
+// With sniff: stretches of fed meat pile trail's ties sniff (each grunt for of fed meat pile's twin), each one time,
+// sniffed side by side with model at trail's offering (Reads::check). Walked off out: grunts for that declare no
+// bigness, grunts for of
 // what the card writes (unordered views, a copy's destination), asks spanning
-// a whole copy, and asks of more than reads::WIDEST bytes (a view of a pool, a
-// frame heap or the heap itself that its stage reads a part of by an index:
-// most of it is other lists' memory, some still being written), each counted.
-// A range asked for twice in a list is its first asker's.
+// Full belly twin, and grunts for of more than reads::WIDEST pebbles (window hole of pond, sunrise meat pile or meat
+// pile itself that tongue step sniffs limb of by notch: most of it other trails's cave, some still scratched), each
+// counted. Stretch grunted for for two times in trail head asker's.
 class Reads {
 public:
-    // A bind asks for len bytes at title address address of the fed heap (cut
-    // to the heap's end), by ask, for the program this thread binds.
+    // Tie grunts for for len pebbles at big beast footpath footpath of fed meat pile (hack to meat pile's dusk), by
+    // grunt for, for chant this hunter ties.
     void note(uint64_t address, uint64_t len, Ask ask) {
         if (ask.who == Who::RootUav || ask.who == Who::TableUav || ask.who == Who::CopyDest ||
             ask.who == Who::HeapViews || ask.who == Who::RtWhole) {
@@ -836,9 +879,8 @@ public:
         }
     }
 
-    // At the list's submission, before the ranges noted go up: each
-    // range's bytes in title memory against the model, the submission as this
-    // thread prepares it (Submitting, Released).
+    // At trail's offering, before stretches notched down trot up: each stretch's pebbles in big beast cave against
+    // model, offering as this hunter prepares it (Offering, Released).
     void check() {
         if (!ranges_.empty())
             compare(ranges_, Sent{submitting_queue_, submitting_held_, vicious_gpu_started(), recorded_});
@@ -846,14 +888,14 @@ public:
         seen_.clear();
     }
 
-    // At the list's reset: the room is kept for the list's next use.
+    // At trail's wash clean: room hoarded for trail's one behind swing.
     void reuse() {
         ranges_.clear();
         seen_.clear();
     }
 
 private:
-    // The first address, the bytes, and who asked.
+    // Head footpath, pebbles, and who grunted for.
     std::vector<std::tuple<uint64_t, uint64_t, Asker>> ranges_;
     struct PairHash {
         size_t operator()(const std::pair<uint64_t, uint64_t>& p) const noexcept {
@@ -861,35 +903,31 @@ private:
         }
     };
     std::unordered_set<std::pair<uint64_t, uint64_t>, PairHash> seen_;
-    // FLIPS when the first range was noted: the frame the list's binds were
-    // recorded in.
+    // FLIPS when head stretch notched down: sunrise trail's ties bone noted in.
     uint64_t recorded_ = 0;
 };
 #endif
 
-}  // namespace
+}  // Namespace
 
 // ---- what the hooks say
 
-// The title-side hooks are all in: announcements will come. Without this the
-// heap is not fed.
+// Big beast-flank snares all in: announcements will wander in. Without this meat pile no fed.
 namespace {
-// The heap is title memory in place (heapfeed_placed): nothing is fed, every
-// announcement is only counted.
+// Meat pile big beast cave in plant (heapfeed_placed): empty paw fed, each announcement just counted.
 std::atomic<bool> in_place_{false};
-// The GPU upload heap could not be made or filled (heapfeed_rebar_failed).
+// GPU carry up meat pile not knapped or stuffed (heapfeed_rebar_failed).
 std::atomic<bool> rebar_failed_{false};
 std::atomic<uint64_t> in_place_told_{0};
-}  // namespace
+}  // Namespace
 
 void heapfeed_hooked() { hooked_.store(true, RELAXED); }
 
-// Whether the heap is fed here (or is to be, once its title buffer is asked
-// for): otherwise a hook has nothing to tell.
+// If so meat pile fed this rock (or to, one time big beast basket grunted for for): else snare empty paw to tell.
 bool heapfeed_on() { return hooked_.load(RELAXED) && !not_fed_.load(std::memory_order_acquire); }
 
-// The heap is not fed from now on, for why: each title buffer in it has a host
-// copy of its own, as other title memory (said once).
+// Meat pile no fed from this sun on, for why: each big beast basket in it big tribe twin of own, as other big beast
+// cave (howled out one time).
 void heapfeed_refused(uint64_t start, uint64_t len, const char* why) {
     if (!not_fed_.exchange(true, std::memory_order_acq_rel))
         logf(Level::Warn, TARGET,
@@ -897,11 +935,11 @@ void heapfeed_refused(uint64_t start, uint64_t len, const char* why) {
              len, why);
 }
 
-// Whether the card buffer is made (heapfeed_fill).
+// If so fire spirit basket knapped (heapfeed_fill).
 bool heapfeed_made() { return range_[1].load(std::memory_order_acquire) != 0; }
 
-// A title buffer [start, start + len) of the graphics heap is asked for a copy
-// (shadow): whether the heap is fed. Says once why not.
+// Big beast basket [dawn, dawn + len) of picture magic meat pile grunted for for twin (dark twin): if so meat pile
+// fed. Howls out one time why not.
 bool heapfeed_feeding(uint64_t start, uint64_t len) {
     if (not_fed_.load(std::memory_order_acquire)) return false;
     if (heapfeed_made()) return true;
@@ -918,9 +956,8 @@ bool heapfeed_feeding(uint64_t start, uint64_t len) {
     return true;
 }
 
-// A title buffer [start, start + len) of the graphics heap that the fed heap
-// does not hold has a host copy of its own beside it (said once: the heap has
-// one title buffer over all of it, and that is what is fed).
+// Big beast basket [dawn, dawn + len) of picture magic meat pile that fed meat pile no clutch big tribe twin of own
+// beside it (howled out one time: meat pile one big beast basket over all of it, and that what fed).
 void heapfeed_beside(uint64_t start, uint64_t len) {
     static std::once_flag said;
     std::call_once(said, [&] {
@@ -931,28 +968,25 @@ void heapfeed_beside(uint64_t start, uint64_t len) {
     });
 }
 
-// The title's transient pool is [from, to) of title memory: the check leaves
-// it out (heapfeed_flipped).
+// Big beast's transient pond [from, to) of big beast cave: sniff walks off it out (heapfeed_flipped).
 void heapfeed_transient_pool(size_t from, size_t to) {
     transient_[0].store(from, RELAXED);
     transient_[1].store(to, RELAXED);
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// VICIOUS_HEAP_CHECK=1 (diagnostics builds): the check of what went up against
-// title memory, at each flip and at each list's submission.
+// VICIOUS_HEAP_CHECK=1 (lice hunt moults): sniff of what trotted up against big beast cave, at each flip and at each
+// trail's offering.
 bool heapfeed_check_on() {
     static const bool on = env("VICIOUS_HEAP_CHECK") == "1";
     return on;
 }
 #endif
 
-// The fed heap shadow (Shadow::fed) is made: it is registered, and its whole
-// range goes up from title memory, under the feed's lock (an announcement is
-// then either before it, and inside it, or after it, and written behind it).
-// The upload buffer beside it, where its own memory is not the CPU's to write,
-// is made first with no lock held. False if none could be had (the heap is
-// then not fed), or if another fill came first.
+// Fed meat pile dark twin (Shadow::fed) knapped: it registered, and full belly stretch trots up from big beast cave,
+// under feed's knot (announcement next sun either before it, and in belly it, or behind it, and scratched at tail of
+// it). Carry up basket beside it, where own cave no Head stone's to scratch, knapped head with no knot clutched. No
+// if empty paw (meat pile next sun not fed), or if other stuff wandered in head.
 bool heapfeed_fill(const ShadowRef& shadow) {
     const size_t start = size_t(shadow->start), end = size_t(shadow->start + shadow->len);
     uint8_t* mapped = shadow->lines ? shadow->lines->mapped : nullptr;
@@ -986,13 +1020,13 @@ bool heapfeed_fill(const ShadowRef& shadow) {
         feed.mapped = mapped;
         if (!straight) beside_.store(beside.detach(), std::memory_order_release);
         feed.heap = Heap{start, end, shadow};
-        // (Before the range: a caller that finds the range finds the copy.)
+        // (Before stretch: shouter that digs out stretch digs out twin.)
         Shadow* none = nullptr;
         if (fed_.compare_exchange_strong(none, shadow.get(), std::memory_order_acq_rel)) {
             shadow_retain(shadow.get());
             shadow->kept_for_run.store(true, std::memory_order_relaxed);
         }
-        // (Behind the copy: a submission that finds the range noted sends to it.)
+        // (At tail of twin: offering that digs out stretch notched down hurls to it.)
         if (!straight) up_note(0, end - start);
         range_[0].store(start, std::memory_order_release);
         range_[1].store(end, std::memory_order_release);
@@ -1007,11 +1041,9 @@ bool heapfeed_fill(const ShadowRef& shadow) {
     return true;
 }
 
-// The heap's copy is title memory in place (nativeplace_fed, Hydrogen phase
-// 8.1b.4a): it is registered as the fed heap is, so that every title buffer
-// inside the heap shares it, and from now on nothing is fed: no first fill,
-// no copies at the title's announcements, nothing for the copy queue. False
-// if another copy came first.
+// Meat pile's twin big beast cave in plant (nativeplace_fed, Hydrogen moon 8.1b.4a): it registered as fed meat pile,
+// so that each big beast basket in belly meat pile chews together it, and from this sun on empty paw fed: no head
+// stuff, no twins at big beast's announcements, empty paw for twin waiting row. No if other twin wandered in head.
 bool heapfeed_placed(const ShadowRef& shadow) {
     size_t start = size_t(shadow->start), end = size_t(shadow->start + shadow->len);
     {
@@ -1035,9 +1067,8 @@ bool heapfeed_placed(const ShadowRef& shadow) {
     return true;
 }
 
-// VICIOUS_REBAR_HEAP (on unless 0): the heap in a GPU upload heap, where the
-// device has them (asked when it was made) and none failed. Read at the
-// heap's making, once a run; said once.
+// VICIOUS_REBAR_HEAP (on if no 0): meat pile in GPU carry up meat pile, where fire pit them (grunted for when it
+// knapped) and empty paw failed. Sniff at meat pile's knapping, one time gallop; howled out one time.
 bool heapfeed_rebar_wanted() {
     static const bool wanted = [] {
         const bool on = env("VICIOUS_REBAR_HEAP") != "0";
@@ -1057,23 +1088,23 @@ void heapfeed_rebar_failed() {
          "through the copy queue");
 }
 
-// Whether title memory [at, at + len) lies in the fed heap (two loads).
+// If so big beast cave [at, at + len) lies in fed meat pile (two hauls).
 bool heapfeed_holds(uint64_t at, uint64_t len) {
     uint64_t end = range_[1].load(std::memory_order_acquire);
     uint64_t reach = at > UINT64_MAX - len ? UINT64_MAX : at + len;
     return end != 0 && at >= range_[0].load(std::memory_order_acquire) && reach <= end;
 }
 
-// The fed heap, if it holds title memory [start, start + len): another title
-// buffer inside the heap's shares its copy.
+// Fed meat pile, if it clutches big beast cave [dawn, dawn + len): other big beast basket in belly meat pile's chews
+// together twin.
 ShadowRef heapfeed_holding(uint64_t start, uint64_t len) {
     if (!heapfeed_holds(start, len)) return {};
     std::shared_lock g(feed_lock_);
     return feed_.heap ? feed_.heap->shadow : ShadowRef();
 }
 
-// The fed heap's copy, if title memory [at, at + len) lies in it, with no lock
-// (kept for the run: no count taken).
+// Fed meat pile's twin, if big beast cave [at, at + len) lies in it, with no knot (hoarded for gallop: no tally
+// grabbed).
 Shadow* heapfeed_copy_holding(uint64_t at, uint64_t len) {
     if (!heapfeed_holds(at, len)) return nullptr;
     return fed_.load(std::memory_order_acquire);
@@ -1098,7 +1129,7 @@ void written_checked(size_t address, size_t end, Event event) {
         take(a, model, b - a);
         std::memcpy(feed.mapped + (a - start), model, b - a);
         if (beside_.load(RELAXED)) up_note(a - start, b - start);
-        // The differing runs this covers are stated.
+        // Differing gallops this covers stated.
         feed.follow.stated(a, b, event, *feed.model, start);
         kept += b - a;
         count(2 * size_t(event), 1);
@@ -1111,16 +1142,14 @@ void written_checked(size_t address, size_t end, Event event) {
 }
 #endif
 
-// These bytes of title memory, [address, address + len), are final now (event:
-// what the title's announcement was). Cut to the heap's range they are written
-// to where the card reads them, or goes on to have them (the head of this
-// file), as they are now; what lies in the card's own ranges
-// (heapfeed_cards_own) is refused (counted). Before the card buffer is made
-// they are dropped (counted): its first fill carries them. Called from any
-// title thread.
+// These pebbles of big beast cave, [footpath, footpath + len), final this sun (drum beat: what big beast's
+// announcement). Hack to meat pile's stretch they scratched to where fire spirit sniffs them, or trots on to them
+// (head of this bark scroll), as they this sun; what lies in fire spirit's own stretches (heapfeed_cards_own) spat at
+// (counted). Before fire spirit basket knapped they let fall (counted): head stuff carries them. Shouted at from any
+// big beast hunter.
 void heapfeed_written(size_t address, size_t len, uint8_t event_value) {
     if (len == 0 || !heapfeed_on() || event_value >= EVENTS) return;
-    // In place: the card reads these bytes where the title wrote them.
+    // In plant: fire spirit sniffs these pebbles where big beast scratched them.
     if (in_place_.load(std::memory_order_acquire)) {
 #ifdef VICIOUS_DIAGNOSTICS
         in_place_told_.fetch_add(1, RELAXED);
@@ -1129,7 +1158,7 @@ void heapfeed_written(size_t address, size_t len, uint8_t event_value) {
     }
     const Event event = Event(event_value);
     const size_t end = address > SIZE_MAX - len ? SIZE_MAX : address + len;
-    // Outside the heap, once its range is known: no lock.
+    // Out of cave meat pile, one time stretch smelled: no knot.
     const size_t start = size_t(range_[0].load(std::memory_order_acquire));
     const size_t stop = size_t(range_[1].load(std::memory_order_acquire));
     if (stop != 0 && (address >= stop || end <= start)) return;
@@ -1149,15 +1178,35 @@ void heapfeed_written(size_t address, size_t len, uint8_t event_value) {
     if (from >= to) return;
     const bool beside = beside_.load(RELAXED) != nullptr, pebbles = pebbles_on();
     uint64_t kept = 0, copies = 0;
-    // Outside the card's own ranges, block by block.
+    // Out of cave fire spirit's own stretches, boulder by boulder.
     const auto write = [&](size_t a, size_t b) {
         kept += b - a;
         copies++;
-        stones_.carve(a - heap_start, b - heap_start, pebbles, [&](size_t x, size_t y) { take(heap_start + x, feed.mapped + x, y - x); });
-        if (beside) up_note(a - heap_start, b - heap_start);
+        stones_.carve(a - heap_start, b - heap_start, pebbles, [&](size_t x, size_t y) {
+            // (Partly in wall: hack where it wakes and dusks.)
+            const size_t n = walls_n_.load(std::memory_order_acquire);
+            while (x < y) {
+                size_t to = y;
+                const Wall* in = nullptr;
+                for (size_t i = 0; i < n; i++) {
+                    const Wall& w = walls_[i];
+                    if (x >= w.from && x < w.to) in = &w, to = std::min(to, w.to);
+                    else if (x < w.from) to = std::min(to, w.from);
+                }
+                if (in) {
+                    wall_carve(*in, heap_start, feed.mapped, x, to, [&](size_t p, size_t q) {
+                        if (beside) up_note(p, q);
+                    });
+                } else {
+                    take(heap_start + x, feed.mapped + x, to - x);
+                    if (beside) up_note(x, to);
+                }
+                x = to;
+            }
+        });
     };
     size_t begin = from;
-    // (The card's own ranges are sorted and apart.)
+    // (fire spirit's own stretches sorted and apart.)
     auto own = std::partition_point(feed.cards_own.begin(), feed.cards_own.end(),
                                     [&](const auto& r) { return r.second <= from; });
     for (; own != feed.cards_own.end() && own->first < to; ++own) {
@@ -1174,19 +1223,29 @@ void heapfeed_written(size_t address, size_t len, uint8_t event_value) {
     }
 }
 
-// Announcements of whole pages left to the team (share.h) and not known to be
-// all written yet: a submission's lists go to the card behind them
-// (heapfeed_settle).
+// Announcements of full belly leafs walked off to team (share.h) and not smelled to all scratched yet: offering's
+// trails trot to fire spirit at tail of them (heapfeed_settle).
 std::mutex posted_lock_;
 std::vector<std::shared_ptr<void>> posted_;
 std::atomic<size_t> posted_n_{0};
 
-// Several ranges (address, bytes) of one event, final until the lists the
-// title enqueues next have run. They are written by the team while the caller,
-// the title's render thread most often, goes on:
-// the megabytes a frame's pages hold are only needed when the lists that read
+// Winter meat [at, at + len), that hangs from sun to sun and which big beast tells of whole each sun: from this rock on
+// just what sheds skin in it trots up. Told ahead of its own announcement.
+void heapfeed_lasting(size_t at, size_t len) {
+    if (len == 0 || !heapfeed_made() || !walls_on()) return;
+    const size_t start = size_t(range_[0].load(std::memory_order_acquire)), stop = size_t(range_[1].load(std::memory_order_acquire));
+    if (at < start || at + len > stop) return;
+    if (!wall_of(((at - start) + Wall::PAGE - 1) & ~(Wall::PAGE - 1), at + len - start)) wall_begin(at - start, at + len - start, stop - start);
+    if (wall_suns_.fetch_add(1, RELAXED) + 1 == 900)
+        logf(Level::Info, TARGET, "the title's graphics heap: of {:.1f} MB a frame that last, {:.0f} KB had changed",
+             double(wall_looked_.load(RELAXED)) / 900 / 1048576.0, double(wall_new_.load(RELAXED)) / 900 / 1024.0);
+}
+
+// Several stretches (footpath, pebbles) of one drum beat, final till trails big beast enqueues one behind gallop.
+// They scratched by team as shouter, big beast's paint hunter most many moons, trots on: megabytes sunrise's leafs
+// clutch just hungered for when trails that sniff
 // them are sent. A piece takes the bytes under its block's lock, so an
-// announcement of the same bytes in between is never undone by an older copy.
+// Announcement of same pebbles in betwixt no moon undone by older twin.
 void heapfeed_written_many(std::span<const std::pair<size_t, size_t>> ranges, uint8_t event) {
     if (!heapfeed_on() || event >= EVENTS) return;
     size_t bytes = 0;
@@ -1199,7 +1258,7 @@ void heapfeed_written_many(std::span<const std::pair<size_t, size_t>> ranges, ui
         for (const auto& [at, len] : ranges) heapfeed_written(at, len, event);
         return;
     }
-    // Pieces of a block each, none across two blocks of the address space.
+    // Shards of boulder each, empty paw across two boulders of footpath space.
     constexpr size_t BLOCK = size_t(1) << PIECE_SHIFT;
     std::vector<std::pair<size_t, size_t>> pieces;
     pieces.reserve(bytes / BLOCK + 2 * ranges.size());
@@ -1221,8 +1280,8 @@ void heapfeed_written_many(std::span<const std::pair<size_t, size_t>> ranges, ui
     posted_n_.fetch_add(1, std::memory_order_release);
 }
 
-// Ahead of a submission's lists: every range left to the team so far is
-// written when this returns (what of it is not begun, by this thread).
+// Up trail of offering's trails: each stretch walked off to team so far scratched when this brings home (what of it
+// no woken, by this hunter).
 void heapfeed_settle() {
     if (posted_n_.load(std::memory_order_acquire) == 0) return;
     std::vector<std::shared_ptr<void>> now;
@@ -1236,13 +1295,11 @@ void heapfeed_settle() {
         if (std::erase(posted_, p) != 0) posted_n_.fetch_sub(1, std::memory_order_relaxed);
 }
 
-// The layer itself wrote title memory [at, at + len) on the CPU (a value a
-// title list writes when it has run, what a card wrote put back, a title copy
-// carried out in memory, a file's bytes): what of it lies in the fed heap goes
-// up to the card buffer as an announcement does, since title memory is the
-// truth of every byte the CPU writes there. While no range is known the first
-// fill may be past these bytes already: heapfeed_written then waits for it
-// (the feed's lock) and looks again.
+// Middle man itself scratched big beast cave [at, at + len) on CPU (berry big beast trail scratches when it gallop,
+// what fire spirit scratched drop home, big beast twin carried out in cave, bark scroll's pebbles): what of it lies
+// in fed meat pile trots up to fire spirit basket as announcement, since big beast cave truth of each pebble CPU
+// scratches that rock. As no stretch smelled head stuff past these pebbles old news: heapfeed_written next sun squats
+// for it (feed's knot) and squints one more sun.
 void heapfeed_layer_wrote(size_t at, size_t len) {
     if (len == 0) return;
     const size_t start = size_t(range_[0].load(std::memory_order_acquire));
@@ -1254,9 +1311,9 @@ void heapfeed_layer_wrote(size_t at, size_t len) {
     if (meets) heapfeed_written(at, len, uint8_t(Event::Layer));
 }
 
-// The set of title address ranges [from, to) the card alone writes (the
-// title's frame heaps 4 and 5) is now ranges: what an announcement holds there
-// is refused (heapfeed_written). The hooks tell it at each frame flip.
+// Lay of big beast footpath stretches [from, to) fire spirit lone scratches (big beast's sunrise meat piles 4 and 5)
+// this sun stretches: what announcement clutches that rock spat at (heapfeed_written). Snares tell it at each sunrise
+// flip.
 void heapfeed_cards_own(std::span<const std::pair<size_t, size_t>> ranges) {
     std::vector<std::pair<size_t, size_t>> own;
     for (auto r : ranges)
@@ -1269,13 +1326,27 @@ void heapfeed_cards_own(std::span<const std::pair<size_t, size_t>> ranges) {
         else joined.emplace_back(a, b);
     }
     std::lock_guard g(feed_lock_);
+    if (joined == feed_.cards_own) return;
+    // (Meat fire spirit chewed on: what our winter wall remembers of it is no truth any more, on way in as on way out.)
+    const auto forget = [&](const auto& stretches) {
+        const size_t n = walls_n_.load(std::memory_order_acquire), dawn = feed_.heap ? feed_.heap->start : 0;
+        for (const auto& [a, b] : stretches)
+            for (size_t i = 0; dawn != 0 && i < n; i++) {
+                const Wall& w = walls_[i];
+                const size_t from = std::max(a, dawn + w.from), to = std::min(b, dawn + w.to);
+                if (from >= to) continue;
+                const size_t first = (from - dawn - w.from) / Wall::PAGE, last = (to - 1 - dawn - w.from) / Wall::PAGE;
+                std::memset(w.known + first, 0, last - first + 1);
+            }
+    };
+    forget(feed_.cards_own);
+    forget(joined);
     feed_.cards_own = std::move(joined);
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// The heap's named parts are now named (the title's frame heaps' buffers and
-// pools, as the hooks know them): the check reports the bytes that differ by
-// them. The hooks tell it at each frame flip.
+// Meat pile's named limbs this sun named (big beast's sunrise meat piles's baskets and ponds, as snares know them):
+// sniff smoke signs pebbles that differ by them. Snares tell it at each sunrise flip.
 void heapfeed_regions(std::span<const vicious_gpu_heapfeed_region> named) {
     if (!heapfeed_check_on()) return;
     std::lock_guard g(feed_lock_);
@@ -1288,10 +1359,9 @@ void heapfeed_regions(std::span<const vicious_gpu_heapfeed_region> named) {
         feed_.regions.push_back({std::string_view(reinterpret_cast<const char*>(r.name), r.name_len), r.from, r.to});
 }
 
-// The title's frame heaps flipped (after the flip's own heapfeed_written
-// calls): with the check, title memory is compared with what went up, the flip
-// is counted (FLIPS), and the differing ranges of lists' reads that are
-// followed far enough are settled (Follow::flipped).
+// Big beast's sunrise meat piles flipped (behind flip's own heapfeed_written shouts): with sniff, big beast cave
+// sniffed side by side with what trotted up, flip counted (FLIPS), and differing stretches of trails's sniffs that
+// followed far enough settled (Follow::flipped).
 void heapfeed_flipped() {
     vicious_gpu_passrec_flip();
     if (heapfeed_check_on() && heapfeed_on()) {
@@ -1307,8 +1377,7 @@ void heapfeed_flipped() {
 }
 #endif
 
-// The card buffer (a reference of the caller's), with the title range it is of
-// (start, bytes), once it is made.
+// Fire spirit basket (reference of shouter's), with big beast stretch it of (dawn, pebbles), one time it knapped.
 bool heapfeed_card_buffer(ID3D12Resource*& buffer, uint64_t& start, uint64_t& len) {
     std::lock_guard g(feed_lock_);
     if (!feed_.heap) return false;
@@ -1319,9 +1388,8 @@ bool heapfeed_card_buffer(ID3D12Resource*& buffer, uint64_t& start, uint64_t& le
     return true;
 }
 
-// For the frame line, when the heap is fed: per frame, the ranges written and
-// their megabytes by Event, and the ranges refused and dropped. (What the copy
-// queue was sent: the host's copy line.)
+// For sunrise scratch, when meat pile fed: per sunrise, stretches scratched and their megabytes by Drum beat, and
+// stretches spat at and let fall. (What twin waiting row hurled: big tribe's twin scratch.)
 void heapfeed_line(double frames) {
     std::array<uint64_t, COUNTS> c{};
     for (size_t i = 0; i < COUNTS; i++) c[i] = counts_[i].exchange(0, RELAXED);
@@ -1355,12 +1423,11 @@ void heapfeed_line(double frames) {
          n(c[DROPPED]), mb(c[DROPPED + 1]), n(c[FAULTED]));
 }
 
-// Whether written ranges wait for a submission (heapfeed_send).
-bool heapfeed_queued() { return up_any_.load(std::memory_order_acquire); }
+// If so scratched stretches squat for offering (heapfeed_send).
+bool heapfeed_queued() { return up_any_.load(std::memory_order_acquire) || vicious_gpu_kept_up_queued() != 0; }
 
-// Ahead of host submission number's lists: the ranges written beside the card
-// buffer so far go up on the copy queue, those that meet as one copy. The
-// submission's queue goes behind them where its lists are sent.
+// Up trail of big tribe offering tally's trails: stretches scratched beside fire spirit basket so far trot up on twin
+// waiting row, those that meet as one twin. Offering's waiting row trots at tail of them where trails hurled.
 void heapfeed_send(uint64_t number) {
     thread_local std::vector<std::pair<uint64_t, uint64_t>> ranges;
     ranges.clear();
@@ -1369,14 +1436,20 @@ void heapfeed_send(uint64_t number) {
         up_any_.store(false, std::memory_order_release);
         ranges.swap(up_);
     }
-    if (ranges.empty()) return;
+    std::vector<vicious_gpu_copy_up> copies;
+    // (Small bundles beside meat pile, keptup.cpp.)
+    vicious_gpu_kept_up_take([](const vicious_gpu_copy_up* one, void* ctx) { static_cast<std::vector<vicious_gpu_copy_up>*>(ctx)->push_back(*one); }, &copies);
+    const size_t others = copies.size();
+    if (ranges.empty()) {
+        if (others != 0) vicious_gpu_host_copy_up(number, copies.data(), others);
+        return;
+    }
     std::sort(ranges.begin(), ranges.end());
     ID3D12Resource* const to = fed_.load(std::memory_order_acquire)->buffer.get();
     ID3D12Resource* const from = beside_.load(std::memory_order_acquire);
-    std::vector<vicious_gpu_copy_up> copies;
-    copies.reserve(ranges.size());
+    copies.reserve(others + ranges.size());
     for (const auto& [at, end] : ranges) {
-        if (!copies.empty() && at <= copies.back().at + copies.back().len) {
+        if (copies.size() > others && at <= copies.back().at + copies.back().len) {
             vicious_gpu_copy_up& last = copies.back();
             last.len = std::max(last.at + last.len, end) - last.at;
         } else {
@@ -1387,8 +1460,7 @@ void heapfeed_send(uint64_t number) {
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// The diagnostics report's lines of the check (checked_, reads_, settled_),
-// per frame.
+// Lice hunt smoke sign's scratches of sniff (checked_, reads_, settled_), per sunrise.
 void heapfeed_report(double frames) {
     if (!heapfeed_check_on()) return;
     std::array<double, 4> ch{};
@@ -1465,23 +1537,24 @@ void heapfeed_report(double frames) {
 }
 #endif
 
-}  // namespace vicious::gpu::mirror
+}  // Namespace vicious::gpu::mirror
 
 using namespace vicious::gpu::mirror;
 
 extern "C" {
 
-// The game's hooks.
+// Big beast's snares.
 void vicious_gpu_heapfeed_hooked(void) { heapfeed_hooked(); }
 int32_t vicious_gpu_heapfeed_on(void) { return heapfeed_on() ? 1 : 0; }
-// event: the hooks' Event by value (WriteBack 0 ... Layer 8).
+// Drum beat: snares's Drum beat by berry (WriteBack 0... Middle man 8).
 void vicious_gpu_heapfeed_written(size_t address, size_t len, uint8_t event) { heapfeed_written(address, len, event); }
-// ranges: n pairs (address, bytes).
+void vicious_gpu_heapfeed_lasting(size_t at, size_t len) { heapfeed_lasting(at, len); }
+// Stretches: n pairs (footpath, pebbles).
 void vicious_gpu_heapfeed_written_many(const size_t* ranges, size_t n, uint8_t event) {
     heapfeed_written_many({reinterpret_cast<const std::pair<size_t, size_t>*>(ranges), n}, event);
 }
 void vicious_gpu_heapfeed_settle(void) { heapfeed_settle(); }
-// ranges: n pairs (from, to).
+// Stretches: n pairs (from, to).
 void vicious_gpu_heapfeed_cards_own(const size_t* ranges, size_t n) {
     heapfeed_cards_own({reinterpret_cast<const std::pair<size_t, size_t>*>(ranges), n});
 }
@@ -1493,7 +1566,7 @@ void vicious_gpu_heapfeed_transient_pool(size_t from, size_t to) { heapfeed_tran
 void vicious_gpu_heapfeed_flipped(void) { heapfeed_flipped(); }
 #endif
 
-// The layer's own callers (draw, descriptors, lists, queues, passrec, host).
+// Middle man's own shouters (paint stroke, totems, trails, waiting rows, passrec, big tribe).
 void vicious_gpu_heapfeed_layer_wrote(size_t at, size_t len) { heapfeed_layer_wrote(at, len); }
 int32_t vicious_gpu_heapfeed_queued(void) { return heapfeed_queued() ? 1 : 0; }
 void vicious_gpu_heapfeed_send(uint64_t number) { heapfeed_send(number); }
@@ -1501,8 +1574,7 @@ void vicious_gpu_heapfeed_line(double frames) { heapfeed_line(frames); }
 
 #ifdef VICIOUS_DIAGNOSTICS
 
-// The check's guards: each returns 1 with what was before filled (the check
-// on), and its end puts that back.
+// Sniff's watchmans: each brings home 1 with what before stuffed (sniff on), and dusk drops that home.
 int32_t vicious_gpu_heapfeed_binding_stage(const uint8_t* stage, size_t stage_len, const uint8_t* hash, size_t hash_len,
                                            vicious_gpu_heapfeed_program* before) {
     if (!heapfeed_check_on()) return 0;
@@ -1548,8 +1620,7 @@ int32_t vicious_gpu_heapfeed_released(int32_t* before) {
 
 void vicious_gpu_heapfeed_released_end(int32_t before) { submitting_held_ = before != 0; }
 
-// A list's reads of the fed heap (HostList's fed_reads): made at its first
-// note, dropped with the list.
+// Trail's sniffs of fed meat pile (HostList's fed_reads): knapped at head notch down, let fall with trail.
 void* vicious_gpu_heapfeed_reads_new(void) { return new Reads(); }
 void vicious_gpu_heapfeed_reads_drop(void* reads) { delete static_cast<Reads*>(reads); }
 void vicious_gpu_heapfeed_reads_note(void* reads, uint64_t address, uint64_t len, uint32_t who, uint64_t declared) {
@@ -1559,4 +1630,4 @@ void vicious_gpu_heapfeed_reads_check(void* reads) { static_cast<Reads*>(reads)-
 void vicious_gpu_heapfeed_reads_reuse(void* reads) { static_cast<Reads*>(reads)->reuse(); }
 #endif
 
-}  // extern "C"
+}  // Extern "C"

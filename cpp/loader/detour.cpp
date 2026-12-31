@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "bridge/loader.h"
+#include "core/text.h"
 #include "loader/log.h"
 
 namespace {
@@ -139,11 +140,7 @@ Error detour_code(uintptr_t target, const uint8_t* displaced, size_t len, const 
     return {};
 }
 
-std::string hex(uintptr_t v) {
-    char text[24];
-    std::snprintf(text, sizeof text, "0x%llx", static_cast<unsigned long long>(v));
-    return text;
-}
+using vicious::core::hex;
 
 int32_t give(Error e, uintptr_t* value) {
     *value = e.value;

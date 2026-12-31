@@ -1,34 +1,25 @@
-// The title's own CPU work made cheaper at load. Each piece is placed only on
-// the build its addresses are for, where every byte it relies on is as
-// expected; anything else is left as the title has it and said in the log.
+// big-beast own CPU toil knapped cheaper at haul. Each shard planted just on moult footpaths for, where each pebble
+// it relies on as expected; any bone else walked off as big beast it and howled out in smoke scroll.
 //
-// - Pipeline lookups: for every draw the title looks its pipeline up at
-//   title+0xb5a5d0, hashing the draw's description (CityHash128) and reading a
-//   table all the recording threads share under one lock. Each thread keeps
-//   the answers it got in a cache of its own (512 sets of two), keyed by the
-//   description itself, in which blend, depth and raster states stand as the
-//   numbers of their slots: the title only ever adds to those three tables,
-//   so a number means the same state for the run. The cache is dropped when
-//   the pipeline table is resized or moved and every 128 frames; until frames
-//   are counted (frame()) every call goes through.
-// - Counter loops: the retry loops that add or take 0x4000000 from a graphics
-//   context's counter with `lock cmpxchg` add once: one `lock add` where
-//   nothing after the loop reads the registers or flags the loop left
-//   (dead_after, every path followed), else an exact equal (`lock xadd` and
-//   moves) that leaves them all as the loop did.
-// - Divide by four: in the function at title+0x4d9f200 a 64-bit `div` by a
-//   size that is always 4 (format 0x27, 32 bits a texel): the call that looks
-//   the size up goes, the divisor set in its room. The `div` stays: its
-//   remainder is read after it.
-// - Slot scan: the render thread's pass over the graphics context's 2,248
-//   mostly empty slots (title+0x4da9ec0) tests sixteen at a time.
-// - Two short leaves the title's threads meet in, put in place of their own
-//   bytes: the bit that says a texture is wanted is written only where it is
-//   not set yet (title+0x4d9edf0); the critical section's spin reads the owner
-//   and tries only when it is free (in title+0x4b40).
-// - Frame heaps: an allocation (title+0x31e30) whose alignments' least common
-//   multiple is a power of two, or 48, is made without the title's four to
-//   eight 64-bit divides; any other, and one with no room, is the title's.
+// - Spell road lookups: for each paint stroke big beast squints spell road up at title+0xb5a5d0, hashing paint
+//   stroke's telling (CityHash128) and looking stone table all bone noting hunters chew together under one knot. Each
+//   hunter hoards echos it snatched in winter store of own (512 lays of two), keyed by telling itself, in that blend,
+//   farness and dot magic moods stand as tallys of their nests: big beast just ever heaps on to those three stone
+//   tables, so tally means same mood for gallop. Winter store let fall when spell road stone table resized or dragged
+//   and each 128 sunrises; till sunrises counted (frame()) each shout trots thru.
+// - Tally circle dances: retry circle dances that heap on or grab 0x4000000 from picture magic camp mood's tally with
+//   `lock cmpxchg` heap on one time: one `lock add` where empty paw behind circle dance sniffs pockets or feathers
+//   circle dance walked off (dead_after, each deer path followed), else exact equal (`lock xadd` and drags) that
+//   walks off them all as circle dance.
+// - Divide by four: in trick at title+0x4d9f200 64-seed `div` by bigness that each moon 4 (weave 0x27, 32 seeds
+//   texel): shout that squints bigness up trots, divisor lay in room. `div` stays: remainder sniff behind it.
+// - Nest scan: paint hunter's dance over picture magic camp mood's 2,248 mostly hollow nests (title+0x4da9ec0) trials
+//   sixteen at sun time.
+// - Two pup long walks off big beast's hunters meet in, drop in skin of their own pebbles: seed that howls out hide
+//   painting wanted scratched just where it no lay yet (title+0x4d9edf0); critical slice's spin sniffs keeper and
+//   tries just when it loose (in title+0x4b40).
+// - Sunrise meat piles: dug hole (title+0x31e30) whose straight footings's least common multiple power of two, or 48,
+//   knapped without big beast's four to eight 64-seed divides; any other, and one with no room, big beast's.
 #include "app/titlecpu.h"
 
 #include <windows.h>
@@ -47,13 +38,15 @@
 
 #include "app/image.h"
 #include "app/place.h"
-#include "bridge/loader.h"
+#include "core/steps.h"
 #include "hle/common.h"
 #include "loader/decode.h"
 
 namespace vicious::app::titlecpu {
 
 namespace {
+
+using place::read;
 
 using hle::hex;
 using hle::Level;
@@ -64,13 +57,6 @@ constexpr std::string_view TARGET = "app_titlecpu";
 
 void info(const std::string& text) { hle::log(Level::Info, TARGET, text); }
 void warn(const std::string& text) { hle::log(Level::Warn, TARGET, text); }
-
-template <class T>
-T read(uintptr_t at) {
-    T v;
-    std::memcpy(&v, reinterpret_cast<const void*>(at), sizeof v);
-    return v;
-}
 
 template <class T>
 T read_volatile(uintptr_t at) {
@@ -87,27 +73,22 @@ using image::Functions;
 constexpr uint32_t STATUS = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_ZF |
                             ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_OF;
 constexpr uint32_t RAX = 1u << 0, RCX = 1u << 1, RDX = 1u << 2;
-// The registers a call may change (Windows x64) and those it may read as
-// arguments.
+// Pockets shout shed skin (Holes x64) and those it sniff as gifts.
 constexpr uint32_t CALL_CHANGES = RAX | RCX | RDX | (1u << 8) | (1u << 9) | (1u << 10) | (1u << 11);
 constexpr uint32_t CALL_READS = RCX | RDX | (1u << 8) | (1u << 9);
 
-// A general register's number by its 64-bit register (RAX 0 to R15 15), or -1.
+// General pocket's tally by 64-seed pocket (RAX 0 to R15 15), or -1.
 int gpr(ZydisRegister r) {
     if (r == ZYDIS_REGISTER_NONE) return -1;
     return loader::gpr_number(ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, r));
 }
 
-// From `ip` on, along every path control may take (relative jumps followed,
-// both sides of a conditional one; at most `budget` instructions in all, all
-// inside [lo, hi)): whether each register in `regs` (bits by number) and,
-// with `flags`, the status flags are written before anything reads them. A
-// partial write of a register still held, an indirect branch while anything is held, leaving
-// [lo, hi) or running out of budget: no. A return reads RAX only; a call
-// reads its argument registers and leaves the ones it may change, and the
-// flags, written. `read_at`, when given, gets the address of the first
-// instruction found reading what is held (0 when the answer is no for
-// another reason).
+// From `ip` on, along each deer path control grab (relative jumps followed, both flanks of conditional one; no more
+// than `budget` grunts in all, all in belly [lo, hi)): if so each pocket in `regs` (seeds by tally) and, with
+// `flags`, status feathers scratched before any bone sniffs them. Partial scratch of pocket still clutched, indirect
+// path fork as any bone clutched, walking off [lo, hi) or galloping out of meat share: no. Bring home sniffs RAX
+// just; shout sniffs gift pockets and walks off ones it shed skin, and feathers, scratched. `read_at`, when tossed,
+// snatches footpath of head grunt dug out looking what clutched (0 when echo no for other reason).
 bool dead_after(uint64_t ip, uint64_t lo, uint64_t hi, uint32_t regs, bool flags,
                 int budget = 4096, uint64_t* read_at = nullptr) {
     struct State {
@@ -116,7 +97,7 @@ bool dead_after(uint64_t ip, uint64_t lo, uint64_t hi, uint32_t regs, bool flags
         bool flags;
     };
     std::vector<State> work{{ip, regs, flags}};
-    // A state already checked from an address: met again (a loop), it holds.
+    // Mood old news checked from footpath: met one more sun (circle dance), it clutches.
     std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, bool>>> seen;
     if (read_at) *read_at = 0;
     while (!work.empty()) {
@@ -145,7 +126,7 @@ bool dead_after(uint64_t ip, uint64_t lo, uint64_t hi, uint32_t regs, bool flags
                     if (n < 0) continue;
                     if ((o.actions & ZYDIS_OPERAND_ACTION_MASK_READ) && !zeroing) reads |= 1u << n;
                     if (o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) {
-                        // A 32-bit write clears the upper half; 8 and 16 bits keep it.
+                        // 32-seed scratch sweeps upper half hide; 8 and 16 seeds hoard it.
                         if (ZydisRegisterGetWidth(ZYDIS_MACHINE_MODE_LONG_64, o.reg.value) >= 32)
                             writes |= 1u << n;
                         else if (st.regs & (1u << n))
@@ -209,17 +190,16 @@ bool dead_after(uint64_t ip, uint64_t lo, uint64_t hi, uint32_t regs, bool flags
 constexpr uint32_t LOOKUP = 0xb5a5d0;
 // push r15; push r14; push r13
 constexpr uint8_t LOOKUP_ENTRY[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55};
-// The 16 bits the lookup reads in place of the description's bytes 0x12-0x13
-// when its byte 0x1f is 0.
+// 16 seeds lookup sniffs in skin of telling's pebbles 0x12-0x13 when pebble 0x1f 0.
 constexpr uint32_t LOOKUP_FALLBACK = 0x9dd6f40;
-// The shared table's capacity (32 bits) and data (a pointer).
+// Chewed together stone table's capacity (32 seeds) and data (pointing stick).
 constexpr uint32_t TABLE_CAPACITY = 0x75d5ad8;
 constexpr uint32_t TABLE_DATA = 0x75d5ae0;
 
 constexpr size_t SETS = 512;
 
 std::atomic<uintptr_t> LOOKUP_ORIGINAL{0};
-// Frames counted by frame(); 1 until the first.
+// Sunrises counted by frame(); 1 till head.
 std::atomic<uint64_t> FRAMES{1};
 
 struct Entry {
@@ -228,11 +208,11 @@ struct Entry {
     uint64_t tag;
 };
 
-// One recording thread's answers. An entry counts while its tag is the
-// cache's; the tag moves on when the table or the 128-frame bucket changes.
+// One bone noting hunter's echos. Carving tallys as tag winter store's; tag drags on when stone table or 128-sunrise
+// bucket sheds skin.
 struct Cache {
     Entry sets[SETS][2];
-    uint8_t next[SETS];  // the way the next answer of a set goes in
+    uint8_t next[SETS];  // Way one behind echo of lay trots in
     uintptr_t table;
     uint32_t capacity;
     uint64_t bucket;
@@ -260,15 +240,15 @@ size_t set_of(uint64_t k0, uint64_t k1, uint64_t k2) {
 
 using Lookup = uintptr_t (*)(const uint8_t*, uint8_t);
 
-// In place of the title's lookup(description, compile now).
+// in skin of big beast's lookup(telling, chant up this sun).
 uintptr_t lookup(const uint8_t* desc, uint8_t compile_now) {
     const auto original = reinterpret_cast<Lookup>(LOOKUP_ORIGINAL.load(std::memory_order_acquire));
     if (!desc) return original(desc, compile_now);
     const uintptr_t d = reinterpret_cast<uintptr_t>(desc);
     const uintptr_t program = read<uintptr_t>(d);
     if (!program) return original(desc, compile_now);
-    // The title hashes the vertex layout too when the description has one
-    // and the program's flags at +0x56 lack 0x10: those go through.
+    // Big beast scents corner stone way of lying too when telling one and chant's feathers at +0x56 lack 0x10: those
+    // trot thru.
     if (read<uintptr_t>(d + 8) != 0) {
         const uintptr_t program8 = read<uintptr_t>(program + 8);
         if (program8 && (read<uint8_t>(program8 + 0x56) & 0x10) == 0) return original(desc, compile_now);
@@ -279,9 +259,9 @@ uintptr_t lookup(const uint8_t* desc, uint8_t compile_now) {
     const uint64_t k0 = read<uint64_t>(program + 0x68);
     uint64_t k1 = read<uint64_t>(d + 0x10);
     const uint64_t k2 = read<uint64_t>(d + 0x18);
-    // The title masks the byte at +0x15 with 0x7f.
+    // Big beast paw prints pebble at +0x15 with 0x7f.
     k1 &= ~(uint64_t(0x80) << 40);
-    // And reads the fallback in place of +0x12..+0x13 when +0x1f is 0.
+    // And sniffs fallback in skin of +0x12..+0x13 when +0x1f 0.
     if (uint8_t(k2 >> 56) == 0) {
         const uint64_t fallback = read_volatile<uint16_t>(base + LOOKUP_FALLBACK);
         k1 = (k1 & ~uint64_t(0xFFFF0000)) | (fallback << 16);
@@ -305,7 +285,7 @@ uintptr_t lookup(const uint8_t* desc, uint8_t compile_now) {
     }
     const uintptr_t pipeline = original(desc, compile_now);
     if (pipeline != 0) {
-        // The call may have grown or moved the table.
+        // Shout grown or dragged stone table.
         const uint32_t capacity_now = read_volatile<uint32_t>(base + TABLE_CAPACITY);
         const uintptr_t table_now = read_volatile<uintptr_t>(base + TABLE_DATA);
         if (capacity_now != 0 && table_now != 0) {
@@ -337,9 +317,9 @@ std::vector<uint8_t> lock_add(int reg, int32_t delta) {
     out.push_back(0x81);
     const uint8_t low = uint8_t(reg & 7);
     if (low == 4) {
-        out.insert(out.end(), {0x04, 0x24});  // [rsp] / [r12]: a SIB byte
+        out.insert(out.end(), {0x04, 0x24});  // [rsp] / [r12]: SIB pebble
     } else if (low == 5) {
-        out.insert(out.end(), {0x45, 0x00});  // [rbp] / [r13]: a zero disp8
+        out.insert(out.end(), {0x45, 0x00});  // [rbp] / [r13]: empty paw disp8
     } else {
         out.push_back(low);
     }
@@ -349,19 +329,18 @@ std::vector<uint8_t> lock_add(int reg, int32_t delta) {
     return out;
 }
 
-// The REX prefix for a reg field `r` and an rm or base field `b` (none when
-// neither is past 7).
+// REX prefix for reg patch `r` and rm or base patch `b` (empty paw when neither past 7).
 void rex(std::vector<uint8_t>& out, int r, int b) {
     if (r >= 8 || b >= 8) out.push_back(uint8_t(0x40 | (r >= 8 ? 4 : 0) | (b >= 8 ? 1 : 0)));
 }
 
-// A loop's exact equal, for where what it leaves is read after it: every
-// register and flag as the loop leaves them, the add made once.
+// Circle dance's exact equal, for where what it walks off sniff behind it: each pocket and feather as circle dance
+// walks off them, heap on knapped one time.
 //   mov r_new, delta; lock xadd [at], r_new   (r_new: the old value; [at] added)
 //   mov eax, r_new; mov r_cur, r_new          (as the loop's last compare left them)
 //   add r_new, delta                          (the value the loop stored)
 //   cmp eax, eax                              (ZF 1, CF SF OF AF 0, PF 1: the loop's last compare)
-// All 32-bit, so each register's upper half is zero, as after the loop.
+// All 32-seed, so each pocket's upper half hide empty paw, as behind circle dance.
 std::vector<uint8_t> exact_add(int at, int r_new, int r_cur, int32_t delta) {
     std::vector<uint8_t> out;
     uint8_t d[4];
@@ -391,7 +370,7 @@ std::vector<uint8_t> exact_add(int at, int r_new, int r_cur, int32_t delta) {
     return out;
 }
 
-// Multi-byte NOPs over `out`.
+// Multi-pebble NOPs over `out`.
 void nops(uint8_t* out, size_t len) {
     static constexpr uint8_t N[9][9] = {
         {0x90},
@@ -416,7 +395,7 @@ bool is_reg(const Insn& in, size_t n) { return in.visible(n) && in.op[n].type ==
 
 ZydisRegister full(ZydisRegister r) { return ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, r); }
 
-// A memory operand [reg] with no index and no displacement: its base, or NONE.
+// Cave operand [reg] with no notch and no displacement: base, or NONE.
 ZydisRegister plain_base(const Insn& in, size_t n) {
     if (!in.visible(n) || in.op[n].type != ZYDIS_OPERAND_TYPE_MEMORY) return ZYDIS_REGISTER_NONE;
     const auto& m = in.op[n].mem;
@@ -424,8 +403,7 @@ ZydisRegister plain_base(const Insn& in, size_t n) {
     return m.base;
 }
 
-// Whether `code` decodes as exact_add's six instructions on these registers
-// (checked before each is placed).
+// If so `code` decodes as exact_add's six grunts on these pockets (checked before each planted).
 bool exact_reads_back(const std::vector<uint8_t>& code, int at, int r_new, int r_cur, int32_t delta) {
     const auto reg32 = [](int n) { return ZydisRegister(ZYDIS_REGISTER_EAX + n); };
     const auto reg64 = [](int n) { return ZydisRegister(ZYDIS_REGISTER_RAX + n); };
@@ -467,8 +445,7 @@ bool exact_reads_back(const std::vector<uint8_t>& code, int at, int r_new, int r
 void counter_loops(uintptr_t base, const Functions& fs) {
     const uint8_t* code = reinterpret_cast<const uint8_t*>(base + fs.text_begin);
     const size_t size = fs.text_end - fs.text_begin;
-    // Functions with 0x04000000 or 0xfc000000 followed within 16 bytes by a
-    // `lock` and `cmpxchg` (0f b1).
+    // Tricks with 0x04000000 or 0xfc000000 followed within 16 pebbles by `lock` and `cmpxchg` (0f b1).
     std::vector<Function> candidates;
     for (size_t i = 3; i < size; ++i) {
         if ((code[i] != 0x04 && code[i] != 0xFC) || code[i - 1] || code[i - 2] || code[i - 3]) continue;
@@ -542,8 +519,8 @@ void counter_loops(uintptr_t base, const Functions& fs) {
             for (const auto& target : targets) entered |= target.first > loop_start && target.first < loop_end;
             if (entered) continue;
             ++found;
-            // The load of r_cur just before (an alignment NOP between allowed)
-            // goes too, when only the loop's own jump comes to its start.
+            // Haul of r_cur just before (straight footing NOP betwixt allowed) trots too, when just circle dance's
+            // own jump wanders in to dawn.
             uint64_t start = loop_start;
             const size_t pre = (k >= 4 && ins[k - 3].mnemonic() == ZYDIS_MNEMONIC_NOP) ? k - 4 : k - 3;
             if (k >= 3) {
@@ -557,8 +534,8 @@ void counter_loops(uintptr_t base, const Functions& fs) {
             }
             // What the loop leaves (r_new, r_cur, eax and the flags): where
             // nothing after it reads them, one lock add; where something may,
-            // the loop's exact equal (exact_add), which leaves them as the
-            // loop does; where that does not fit, the loop as it is.
+            // Circle dance's exact equal (exact_add), that walks off them as circle dance; where that no fit, circle
+            // dance as it.
             const uint32_t left = (1u << gpr(r_new)) | (1u << gpr(r_cur)) | RAX;
             const int new_n = gpr(full(r_new)), cur_n = gpr(r_cur);
             const size_t span = size_t(loop_end - start);
@@ -607,18 +584,17 @@ struct Site {
     uint8_t old[5];
     uint8_t now[5];
 };
-// The divide itself, kept: its remainder is read after it.
+// Divide itself, hoarded: remainder sniff behind it.
 constexpr uint32_t DIVIDE = 0x4d9f2f8;
-constexpr uint8_t DIVIDE_BYTES[] = {0x48, 0xF7, 0xF1};  // div rcx
-// The divisor set where the call was.
+constexpr uint8_t DIVIDE_BYTES[] = {0x48, 0xF7, 0xF1};  // Div rcx
+// Divisor lay where shout.
 constexpr Site DIVIDE_SITES[] = {
     {0x4d9f2c9, 5, {0xE8, 0xF2, 0x00, 0x00, 0x00}, {0xB9, 0x04, 0x00, 0x00, 0x00}},  // call (the size) -> mov ecx, 4
     {0x4d9f2ce, 2, {0x89, 0xC1}, {0x66, 0x90}},                                      // mov ecx, eax -> nop
     {0x4d9f2df, 3, {0xC1, 0xE9, 0x03}, {0x0F, 0x1F, 0x00}},                          // shr ecx, 3 -> nop
 };
 
-// Whether the instruction reads or writes `reg` (by number) in any width,
-// memory operands included.
+// If so grunt sniffs or scratches `reg` (by tally) in any width, cave operands included.
 bool touches(const Insn& in, int reg, bool writes_only) {
     for (size_t k = 0; k < in.i.operand_count; ++k) {
         const ZydisDecodedOperand& o = in.op[k];
@@ -632,7 +608,7 @@ bool touches(const Insn& in, int reg, bool writes_only) {
     return false;
 }
 
-// Places `sites` together, or none of them.
+// Plants `sites` in one pack, or empty paw of them.
 std::string place_all(uintptr_t base, const Site* sites, size_t n) {
     for (size_t k = 0; k < n; ++k) {
         const Site& s = sites[k];
@@ -659,7 +635,7 @@ void divide_shift(uintptr_t base, const Functions& fs) {
     if (!f || fs.holding(DIVIDE_FORMAT) != f)
         return left("no one function holds title+" + hex(DIVIDE_FORMAT) + " to title+" + hex(DIVIDE));
     const uint64_t lo = base + f->begin, hi = base + f->end;
-    // The function decoded from its start, and where its branches land.
+    // Trick decoded from dawn, and where path forks land.
     std::vector<Insn> ins;
     std::unordered_map<uint64_t, size_t> targets;
     for (uint64_t ip = lo; ip < hi;) {
@@ -680,14 +656,14 @@ void divide_shift(uintptr_t base, const Functions& fs) {
                   at_div = index_of(DIVIDE);
     if (at_format < 0 || at_call < 0 || at_mov != at_call + 1 || at_shr < 0 || at_div < 0)
         return left("the sites are not instructions of the function as it decodes");
-    // A branch landing in (from, to]: another path that brings other values.
+    // Path fork landing in (from, to]: other deer path that brings other berrys.
     const auto entered = [&](uint64_t from, uint64_t to) {
         for (const auto& [t, n] : targets)
             if (t > from && t <= to) return true;
         return false;
     };
     // The call's format is 0x27 (32 bits a texel, so the divisor is 4) on
-    // every path into it: nothing between changes RCX, nothing lands between.
+    // Each deer path into it: empty paw betwixt sheds skin RCX, empty paw lands betwixt.
     for (int64_t k = at_format + 1; k < at_call; ++k) {
         const Flow fl = loader::flow(ins[size_t(k)]);
         if (fl == Flow::Call || fl == Flow::IndirectCall || touches(ins[size_t(k)], 1, true))
@@ -697,18 +673,18 @@ void divide_shift(uintptr_t base, const Functions& fs) {
     if (entered(base + DIVIDE_FORMAT, base + DIVIDE_SITES[0].rva))
         return left("a branch lands between the format and the call");
     // Without the call, EAX is not the size: it must be written again before
-    // anything reads it.
+    // Any bone sniffs it.
     const uint64_t after_mov = base + DIVIDE_SITES[1].rva + DIVIDE_SITES[1].len;
     const uint64_t after_shr = base + DIVIDE_SITES[2].rva + DIVIDE_SITES[2].len;
     uint64_t eax_read = 0;
     if (!dead_after(after_mov, lo, hi, RAX, false, 4096, &eax_read))
         return left("EAX is read after the call" +
                     (eax_read ? " at title+" + hex(uint32_t(eax_read - base)) : std::string()));
-    // The shift's flags, gone with it, are not read.
+    // Shift's feathers, trotted with it, no sniff.
     if (!dead_after(after_shr, lo, hi, 0, true)) return left("the flags of shr ecx, 3 are read after it");
     // From the call to the shift one straight run: no branch in it, none
-    // landing in it, and nothing between the move and the shift touches RCX
-    // (it held the size there; now it holds 4 from the call's room on).
+    // Landing in it, and empty paw betwixt drag and shift touches RCX (it clutched bigness that rock; this sun it
+    // clutches 4 from shout's room on).
     if (entered(base + DIVIDE_SITES[0].rva, base + DIVIDE_SITES[2].rva))
         return left("a branch lands between the call and the shift");
     for (int64_t k = at_mov + 1; k < at_shr; ++k)
@@ -729,7 +705,7 @@ constexpr uint32_t SCAN = 0x4da9ec0;
 constexpr uint8_t SCAN_ENTRY[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28};
 constexpr uint32_t SCAN_SETUP = 0x4e8aa10;
 constexpr uint32_t SCAN_EACH = 0x4da9f50;
-// The slots: [context + 0xdb40, context + 0x12180), 2,248 of 8 bytes.
+// Nests: [camp mood + 0xdb40, camp mood + 0x12180), 2,248 of 8 pebbles.
 constexpr size_t SLOTS_FROM = 0xdb40, SLOTS_TO = 0x12180;
 static_assert(SLOTS_TO - SLOTS_FROM == 140 * 128 + 64);
 
@@ -737,7 +713,7 @@ std::atomic<uintptr_t> SCAN_ORIGINAL{0};
 
 using Each = void (*)(uint8_t*, uintptr_t);
 
-// Each slot that holds something, in order: handed to `each`, then cleared.
+// Each nest that clutches some bone, in marching order: handed to `each`, next sun swept.
 void slots_of(uint8_t* context, Each each, uint64_t* p, size_t count) {
     for (size_t k = 0; k < count; ++k) {
         const uint64_t v = p[k];
@@ -759,14 +735,14 @@ void scan_slots(uint8_t* context, Each each) {
         const __m256i any = _mm256_or_si256(_mm256_or_si256(a, b), _mm256_or_si256(c, d));
         if (!_mm256_testz_si256(any, any)) slots_of(context, each, p, 16);
     }
-    // The last 64 bytes.
+    // Tail 64 pebbles.
     const __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
     const __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + 4));
     const __m256i any = _mm256_or_si256(a, b);
     if (!_mm256_testz_si256(any, any)) slots_of(context, each, p, 8);
 }
 
-// In place of the title's pass: its setup, then the slots.
+// in skin of big beast's dance: setup, next sun nests.
 void scan(uint8_t* context) {
     const uintptr_t base = BASE.load(std::memory_order_relaxed);
     reinterpret_cast<void (*)(uint8_t*)>(base + SCAN_SETUP)(context);
@@ -784,8 +760,8 @@ void slot_scan(uintptr_t base) {
 
 // ---- short leaves ----
 
-// title+0x4d9edf0: the bit of texture `edx` in the object `rcx`'s streaming
-// words (the word and bit found as the title does): tested, then `lock or`.
+// title+0x4d9edf0: seed of hide painting `edx` in thing `rcx`'s streaming grunt words (grunt word and seed dug out as
+// big beast): tested, next sun `lock or`.
 constexpr uint32_t WANTED = 0x4d9edf0;
 constexpr uint8_t WANTED_OLD[] = {
     0x81, 0xE2, 0xFF, 0xFF, 0xFF, 0x0F, 0x81, 0xFA, 0xFF, 0xFF, 0xFF, 0x0F, 0x74, 0x3C, 0x89, 0xD0,
@@ -803,8 +779,8 @@ constexpr uint8_t WANTED_NEW[] = {
     0x44, 0x85, 0x0C, 0x81, 0x75, 0x05, 0xF0, 0x44, 0x09, 0x0C, 0x81, 0xC3, 0x48, 0x8B, 0x89, 0x78,
     0x76, 0x00, 0x00, 0xB8, 0x52, 0x12, 0x04, 0x00, 0x41, 0xB9, 0x00, 0x40, 0x00, 0x00, 0xEB, 0xE0,
 };
-// title+0x4b8a: the spin (`ebp` turns) for the owner word at `rsi`: read,
-// and exchanged only where it says free; then `pause`.
+// title+0x4b8a: spin (`ebp` turns) for keeper grunt word at `rsi`: sniff, and exchanged just where it howls out
+// loose; next sun `pause`.
 constexpr uint32_t SPIN = 0x4b8a;
 constexpr uint8_t SPIN_OLD[] = {
     0x85, 0xED, 0x74, 0x1D, 0x49, 0xBE, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x4C, 0x89,
@@ -817,14 +793,37 @@ constexpr uint8_t SPIN_NEW[] = {
     0xCD, 0x75, 0xEB, 0x0F, 0x1F, 0x40, 0x00, 0x0F, 0x1F, 0x40, 0x00,
 };
 
+// title+0x25d88cd: `ecx` baskets from `r14` up all given one same number (`ymm0`). Big beast throws net over eight and
+// lifts net wherever no basket sits; on one river's bulls each net costs forty steps. Here eight go in with one plain
+// slap while eight are left, last few one by one, then trot on to title+0x25d8925 as big beast would.
+constexpr uint32_t FILL = 0x25d88cd;
+constexpr uint8_t FILL_OLD[] = {
+    0xC4, 0xE1, 0xF9, 0x6E, 0xD0, 0xC4, 0xE2, 0x7D, 0x59, 0xD2, 0xC5, 0xED, 0xEB, 0xDC, 0xC5, 0xED, 0xEB,
+    0xD5, 0xC5, 0xED, 0xEF, 0xD7, 0xC5, 0xE5, 0xEF, 0xDF, 0xC4, 0xE2, 0x6D, 0x37, 0xD1, 0xC4, 0xE2, 0x65,
+    0x37, 0xD9, 0xC5, 0xE5, 0x6B, 0xD2, 0xC5, 0xBD, 0xEF, 0xD2, 0xC4, 0xE3, 0x7D, 0x39, 0xD3, 0x01,
+};
+constexpr uint8_t FILL_NEW[] = {
+    0x48, 0x89, 0xCA,                                            // mov rdx, rcx
+    0x48, 0x83, 0xE2, 0xF8,                                      // and rdx, -8
+    0x74, 0x0F,                                                  // jz +0x0f
+    0xC4, 0xC1, 0x7E, 0x7F, 0x04, 0x86,                          // vmovdqu [r14+rax*4], ymm0
+    0x48, 0x83, 0xC0, 0x08,                                      // add rax, 8
+    0x48, 0x39, 0xD0,                                            // cmp rax, rdx
+    0x72, 0xF1,                                                  // jb -0x0f
+    0x48, 0x39, 0xC8,                                            // cmp rax, rcx
+    0x73, 0x3B,                                                  // jae title+0x25d8925
+    0xC4, 0xC1, 0x79, 0x7E, 0x04, 0x86,                          // vmovd [r14+rax*4], xmm0
+    0x48, 0xFF, 0xC0,                                            // inc rax
+    0xEB, 0xF0,                                                  // jmp -0x10
+    0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
+};
 
-// title+0x3262703, in the loop that collects the ray traced scene's objects:
-// the object's address is stored (`rcx`) and tested. `edx` counts through a
-// list of 24-byte records at `rdi`; the list has `ebp` of them where `eax` is
-// not 0, else `r15d` less `ebp`.
+// title+0x3262703, in circle dance that collects spear of light traced hunting ground's things: thing's footpath
+// stored (`rcx`) and tested. `edx` tallys thru trail of 24-pebble bone notes at `rdi`; trail `ebp` of them where
+// `eax` no 0, else `r15d` less `ebp`.
 constexpr uint32_t SCENE_NEXT = 0x3262703;
 constexpr uint8_t SCENE_NEXT_OLD[] = {0x48, 0x89, 0x8C, 0x24, 0xA0, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC9};
-// How many records ahead (VICIOUS_SCENE_AHEAD, 1 to 16; 0: the title's own way).
+// How many bone notes up trail (VICIOUS_SCENE_AHEAD, 1 to 16; 0: big-beast own way).
 constexpr uint32_t SCENE_AHEAD = 4;
 
 void scene_ahead(uintptr_t base) {
@@ -832,24 +831,25 @@ void scene_ahead(uintptr_t base) {
     if (const auto v = hle::env_trimmed("VICIOUS_SCENE_AHEAD"); v && !v->empty())
         ahead = std::min<uint32_t>(uint32_t(std::strtoul(v->c_str(), nullptr, 10)), 16);
     if (ahead == 0) return info("scene collector: the title's own way (VICIOUS_SCENE_AHEAD=0)");
-    // (Scout runs `ahead` huts on, bangs on three doors, comes home. Stack is one deeper here: 0xa8, not 0xa0.
-    // Last huts: no hut behind them, scout stays. Only rcx gets dirty, and it is washed before going back.)
+    // (Scout gallops `ahead` huts on, bangs on three doors, wanders in home. Stone stack one deeper this rock: 0xa8,
+    // not 0xa0. Tail huts: no hut at tail of them, scout stays. Just rcx snatches dirty, and it washed before
+    // trotting home.)
     uint8_t code[] = {
         0x48, 0x89, 0x8C, 0x24, 0xA8, 0x00, 0x00, 0x00,  // mov [rsp+0xa8], rcx
         0x44, 0x89, 0xF9,                                // mov ecx, r15d
         0x29, 0xE9,                                      // sub ecx, ebp
         0x85, 0xC0,                                      // test eax, eax
-        0x0F, 0x45, 0xCD,                                // cmovne ecx, ebp
+        0x0F, 0x45, 0xCD,                                // Cmovne ecx, ebp
         0x29, 0xD1,                                      // sub ecx, edx
         0x83, 0xF9, uint8_t(ahead),                      // cmp ecx, ahead
-        0x76, 0x1A,                                      // jbe +0x1a
+        0x76, 0x1A,                                      // Jbe +0x1a
         0x4A, 0x8B, 0x8C, 0xF7, 0x00, 0x00, 0x00, 0x00,  // mov rcx, [rdi+r14*8+24*ahead]
         0x0F, 0x18, 0x49, 0x10,                          // prefetcht0 [rcx+0x10]
         0x0F, 0x18, 0x89, 0xC0, 0x00, 0x00, 0x00,        // prefetcht0 [rcx+0xc0]
         0x0F, 0x18, 0x89, 0x20, 0x01, 0x00, 0x00,        // prefetcht0 [rcx+0x120]
         0x48, 0x8B, 0x8C, 0x24, 0xA8, 0x00, 0x00, 0x00,  // mov rcx, [rsp+0xa8]
         0x48, 0x85, 0xC9,                                // test rcx, rcx
-        0xC3,                                            // ret
+        0xC3,                                            // Ret
     };
     const uint32_t bytes = 24 * ahead;
     std::memcpy(code + 29, &bytes, 4);
@@ -866,7 +866,8 @@ void short_leaves(uintptr_t base) {
         const char* what;
     };
     const Leaf leaves[] = {{WANTED, WANTED_OLD, WANTED_NEW, "a wanted texture's bit written only where it is not set"},
-                           {SPIN, SPIN_OLD, SPIN_NEW, "the critical section's spin reads before it tries"}};
+                           {SPIN, SPIN_OLD, SPIN_NEW, "the critical section's spin reads before it tries"},
+                           {FILL, FILL_OLD, FILL_NEW, "a batch's numbers filled with plain stores"}};
     for (const Leaf& l : leaves) {
         const std::string why = place::patch(base + l.rva, l.old, l.now);
         if (why.empty())
@@ -876,15 +877,52 @@ void short_leaves(uintptr_t base) {
     }
 }
 
+// ---- who hunts next ----
+
+// Hunter comes home (title+0x4e53c30), next sun one hunter alone holds door and tells each who waited on him: one
+// stone's walk to each, while all others stand outside. Runners go to those stones now, before door shuts.
+constexpr uint32_t HOME = 0x4e53c30;
+struct HomeSite {
+    uint32_t rva;
+    uint8_t bytes[5];
+};
+constexpr HomeSite HOME_SITES[] = {{0x63f23, {0xE8, 0x08, 0xFD, 0xDE, 0x04}}, {0x6af98, {0xE8, 0x93, 0x8C, 0xDE, 0x04}}};
+// Of hunter: who waits in this hunt and how many, who waits in next step and how many. Of who waits: his hunt, how many
+// he still waits for. Of cave: its hunts' book, and door in that; shut door means one inside already, he goes alone.
+constexpr size_t NEXT_MANY = 0x72, NEXT = 0x78, HUNT = 0x80, WAIT = 0x90, WAIT_MANY = 0x98, STILL = 0xcb, NEXT_STILL = 8;
+constexpr size_t HUNTS = 0xa90, DOOR = 0x308;
+constexpr uint32_t RUNNERS = 12;
+
+void home(uint8_t* hunter, uint8_t* cave, uint32_t with_next) {
+    const uint32_t next = uint8_t(with_next) != 0 ? std::min<uint32_t>(hunter[NEXT_MANY], RUNNERS) : 0;
+    for (uint32_t k = 0; k < next; ++k) _m_prefetchw(read<uint8_t*>(uintptr_t(hunter) + NEXT + k * 8) + NEXT_STILL);
+    const uint32_t many = std::min<uint32_t>(read<uint16_t>(uintptr_t(hunter) + WAIT_MANY), RUNNERS);
+    if (many != 0 && read_volatile<uint32_t>(read<uintptr_t>(uintptr_t(cave) + HUNTS) + DOOR) == 0) {
+        uint8_t* const* who = read<uint8_t* const*>(uintptr_t(hunter) + WAIT);
+        for (uint32_t k = 0; k < many; ++k) {
+            _m_prefetchw(who[k] + STILL);
+            _mm_prefetch(reinterpret_cast<const char*>(who[k] + HUNT), _MM_HINT_T0);
+        }
+    }
+    reinterpret_cast<void (*)(uint8_t*, uint8_t*, uint32_t)>(BASE.load(std::memory_order_relaxed) + HOME)(hunter, cave, with_next);
+}
+
+void who_hunts_next(uintptr_t base) {
+    if (!core::step_on("G3")) return;
+    for (const HomeSite& s : HOME_SITES)
+        if (const std::string why = place::call(base, s, &home); !why.empty())
+            return warn("jobs: title+" + hex(s.rva) + " left as it is: " + why);
+    info("jobs: what follows a finished one is fetched ahead of the lock (title+" + hex(HOME) + ")");
+}
+
 // ---- frame heaps ----
 
 constexpr uint32_t HEAP_TAKE = 0x31e30;
 // push r15; push r14; push r13
 constexpr uint8_t HEAP_TAKE_ENTRY[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55};
-// The alignment each kind of memory asks (64 bits each); then by heap: two
-// parts of the address its offsets count from (32 and 64 bits), where its
-// memory begins (64 bits, 24 bytes apart), and its state word, the offset
-// taken up to from its start in the low half and from its end in the high.
+// Straight footing each clan of cave grunts for (64 seeds each); next sun by meat pile: two limbs of footpath step
+// counts tally from (32 and 64 seeds), where cave wakes (64 seeds, 24 pebbles apart), and mood grunt word, step count
+// grabbed up to from dawn in low half hide and from dusk in high.
 constexpr uint32_t KIND_ALIGN = 0x62085c0, HEAP_AT = 0x77ae2a0, HEAP_BASE = 0x77ae310, HEAP_BEGIN = 0x77ae1d0,
                    HEAP_STATE = 0x77ae340;
 
@@ -894,8 +932,7 @@ std::atomic<uintptr_t> HEAP_TAKE_ORIGINAL{0};
 std::atomic<uint64_t> HEAP_TAKEN{0}, HEAP_LEFT{0};
 #endif
 
-// The least common multiple of two alignments, where it is a power of two or
-// 48; else 0.
+// Least common multiple of two straight footings, where it power of two or 48; else 0.
 uint64_t common_alignment(uint64_t a, uint64_t b) {
     if (a < b) std::swap(a, b);
     if (b == 0 || (b & (b - 1)) != 0) return 0;
@@ -906,11 +943,30 @@ uint64_t past(uint64_t offset, uint64_t alignment) {
     return (alignment & (alignment - 1)) == 0 ? offset & (alignment - 1) : offset % 48;
 }
 
+// (Cave full of meat, or cave not dug yet: man with more meat sat down and died there. He waits now, a little for
+// full cave, longer for one not dug, looks again each breath. Too long: he dies as before. No: false.)
+bool room_may_come(uint64_t memory, uint32_t& waited) {
+    static std::atomic<uint32_t> times{0};
+    if (waited == 0)
+        if (const uint32_t n = times.fetch_add(1, std::memory_order_relaxed) + 1; (n & (n - 1)) == 0)
+            warn("frame heaps: no room, waited for it n=" + std::to_string(n) + (memory == 0 ? " (not made yet)" : ""));
+    if (waited >= (memory == 0 ? 30'000u : 2'000u)) return false;
+    Sleep(1);
+    waited++;
+    return true;
+}
+
 uint64_t heap_take(uint32_t size, uint32_t from_end, uint32_t kind, uint64_t align, uint32_t heap) {
     const uintptr_t base = BASE.load(std::memory_order_relaxed);
     const uint64_t alignment = common_alignment(read<uint64_t>(base + KIND_ALIGN + uint64_t(kind) * 8), align);
-    if (alignment != 0) {
+    for (uint32_t waited = 0; alignment != 0;) {
         const uint64_t memory = read<uint64_t>(base + HEAP_BASE + uint64_t(heap) * 8);
+        // (Cave is measured before it is dug: there is room already, and no floor.)
+        static const bool floor_first = core::step_on("A11");
+        if (memory == 0 && floor_first) {
+            if (!room_may_come(0, waited)) break;
+            continue;
+        }
         const uint64_t counts_from = read<uint32_t>(base + HEAP_AT + uint64_t(heap) * 4) + memory -
                                      read<uint64_t>(base + HEAP_BEGIN + uint64_t(heap) * 24);
         auto& state = *reinterpret_cast<std::atomic<uint64_t>*>(base + HEAP_STATE + uint64_t(heap) * 8);
@@ -937,6 +993,7 @@ uint64_t heap_take(uint32_t size, uint32_t from_end, uint32_t kind, uint64_t ali
                 return memory + uint32_t(offset);
             }
         }
+        if (!room_may_come(memory, waited)) break;
     }
 #ifdef VICIOUS_DIAGNOSTICS
     HEAP_LEFT.fetch_add(1, std::memory_order_relaxed);
@@ -953,7 +1010,7 @@ void frame_heaps(uintptr_t base) {
     info("frame heaps: an allocation's place found without divides (title+" + hex(HEAP_TAKE) + ")");
 }
 
-}  // namespace
+}  // Namespace
 
 void install(std::string_view blake3_hex, uintptr_t base, const std::vector<image::Section>& sections) {
     if (!place::known_build(blake3_hex)) {
@@ -971,6 +1028,7 @@ void install(std::string_view blake3_hex, uintptr_t base, const std::vector<imag
     slot_scan(base);
     short_leaves(base);
     scene_ahead(base);
+    who_hunts_next(base);
     frame_heaps(base);
 }
 
@@ -983,4 +1041,4 @@ void frame() {
 #endif
 }
 
-}  // namespace vicious::app::titlecpu
+}  // Namespace vicious::app::titlecpu

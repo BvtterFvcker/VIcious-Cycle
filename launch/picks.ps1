@@ -41,6 +41,56 @@ $launcherNumber = 2
 # (release-pgo-train: the instrumented build whose run writes the counts release-pgo is laid out by; a folder
 # with build.ninja counts too: its program file is away only while a build writes it anew)
 $builds = @(@('diag', 'release', 'release-pgo', 'release-pgo-train', 'tracy') | Where-Object { (Test-Path (Join-Path $root "build\$_\vicious.exe")) -or (Test-Path (Join-Path $root "build\$_\build.ninja")) })
+# (sandbox: release moult one more sun, on twin of story nobody keeps. Stands beside others just where there is more
+# than one to pick.)
+if ($builds.Count -gt 1 -and 'release' -in $builds) { $builds += 'sandbox' }
+# Bundle in build\ a pick trots from.
+function Get-BuildName([string]$pick) { if ($pick -eq 'sandbox') { 'release' } else { $pick } }
+# Switches with which a run does less than the console does, or other work, by the values that make it so. Each is
+# off in every preset and none is ever set by itself. The launcher's tips say it (non-parity), and so does the last
+# line of each run's log.
+$nonParity = [ordered]@{
+    VICIOUS_SHADERS            = '^native$'
+    VICIOUS_SHADER_TRY         = '.'
+    VICIOUS_RAY_TRACING        = '^(off|reduced)$'
+    VICIOUS_REFLECTION_SIZE    = '^half$'
+    VICIOUS_REFLECTION_REACH   = '^50$'
+    VICIOUS_REFLECTION_SMOOTHING = '^(3|2|1|off)$'
+    VICIOUS_LIGHT_TRAILS       = '^short$'
+    VICIOUS_SPLIT_GI_ULTRA     = '^(0|off)$'
+    VICIOUS_NO_DOF             = '^1$'
+    VICIOUS_UPSCALER           = '^(?!off$).'
+    VICIOUS_DYNAMIC_RES        = '^(?!0$|off$).'
+    VICIOUS_RAY_RECONSTRUCTION = '^(?!0$|off$).'
+    VICIOUS_DLSS5_DIR          = '.'
+    VICIOUS_MFG_UNLOCKER       = '^(?!0$|off$).'
+    VICIOUS_DLSSG_UNLOCK       = '^(?!0$|off$).'
+    VICIOUS_LIGHT              = '^1$'
+    VICIOUS_CROWD_DENSITY      = '^0'
+    VICIOUS_TRAFFIC_DENSITY    = '^0'
+    VICIOUS_STANDIN_CLEAR      = '^(?!0$|off$).'
+    VICIOUS_VRS                = '^0$'
+    VICIOUS_KILLS              = '^leave$'
+    VICIOUS_KILLS_LEAVE        = '^(?!none$).'
+    VICIOUS_SLOW_TIME          = '^(?!0$|1$|off$|default$).'
+    VICIOUS_MODS               = '^(?!0$|off$).'
+}
+# The same for the game's own settings (settings.ini).
+$nonParitySettings = [ordered]@{
+    frame_generation = '^(?!off$|default$).'
+    crowd_density    = '^0'
+    traffic_density  = '^0'
+    traffic_distance = '^0'
+    ai_behavior      = '^(?!default$).'
+    ai_components    = '^(?!default$).'
+    ai_motion        = '^(?!default$).'
+    ai_time_slicing  = '^(?!default$).'
+    physics_quality  = '^(?!default$).'
+}
+# Which of them `$set` (name to value) has at such a value, as name=value.
+function Get-NonParity($set, $names = $nonParity) {
+    @(foreach ($k in $names.Keys) { $v = [string]$set[$k]; if ($v -and $v -match $names[$k]) { "$k=$v" } })
+}
 # The output sizes the game knows (its resolution row): 16:9 alone. A screen of another shape can have
 # its own (Test-OwnShape, as in cpp/game/settings.h own_shape).
 $sizes = @('3840x2160', '2560x1440', '1920x1080', '1664x936', '1280x720')
@@ -59,9 +109,9 @@ function Get-OwnSizes([int]$w, [int]$h) {
     }
 }
 $consoles = @('Series X', 'Series S')
-# Upscalers, and their modes: each side of the render size as a part of the output's.
-$upscalers = @('off', 'dlss')
-$upscalerNames = @{ 'dlss' = 'DLSS'; 'off' = "The game's own (as on the console)" }
+# Stretchers, and their modes: each flank of paint bigness as limb of throw out's.
+$upscalers = @('off', 'full', 'dlss')
+$upscalerNames = @{ 'off' = 'Native upscaler (default)'; 'full' = 'No upscaler'; 'dlss' = 'DLSS' }
 $modeList = @('dlaa', 'ultra quality', 'quality', 'balanced', 'performance', 'ultra performance')
 $modeNames = @{ 'dlaa' = 'DLAA'; 'ultra quality' = 'Ultra Quality'; 'quality' = 'Quality'; 'balanced' = 'Balanced'; 'performance' = 'Performance'; 'ultra performance' = 'Ultra Performance' }
 $modes = @{ 'dlaa' = 1.0; 'ultra quality' = 0.77; 'quality' = 2.0 / 3.0; 'balanced' = 0.58; 'performance' = 0.5; 'ultra performance' = 1.0 / 3.0 }
@@ -118,7 +168,8 @@ function Get-VramText([string]$v) {
     "VRAM limit $(([double]$v / 1024).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)) GB"
 }
 function Get-UpscalerText([string]$up, [string]$mode) {
-    if ($up -eq 'off') { return "the game's own upscaler" }
+    if ($up -eq 'off') { return 'native upscaler' }
+    if ($up -eq 'full') { return 'no upscaler' }
     "$($upscalerNames[$up]) $($modeNames[$mode])"
 }
 # Ray tracing: its level (full: the console's own values, which are the lowest ones the game has for its
@@ -144,8 +195,8 @@ if (Test-Path $lastFile) {
     foreach ($ln in Get-Content $lastFile) { if ($ln -match '^\s*(\w+)\s*=\s*(.*?)\s*$') { $last[$Matches[1]] = $Matches[2] } }
 }
 $lastOk = $last['build'] -in $builds -and $last['console'] -in $consoles -and ($last['resolution'] -in $sizes -or (Test-OwnShape $last['resolution'])) -and
-    $last['upscaler'] -in $upscalers -and ($last['upscaler'] -eq 'off' -or $last['upscaler_mode'] -in $modeList)
-# A run before the limit was picked (or on another card) takes the default.
+    $last['upscaler'] -in $upscalers -and ($last['upscaler'] -ne 'dlss' -or $last['upscaler_mode'] -in $modeList)
+# Gallop before fence line picked (or on other fire spirit) grabs old habit.
 $lastVram = if ($last['video_memory'] -in $vramList) { $last['video_memory'] } else { $vramDefault }
 # A run before the preload limit was a pick (or on a PC with other RAM) takes the default.
 $lastRead = if ($last['read_ahead'] -in $readList) { $last['read_ahead'] } else { $readDefault }
@@ -210,9 +261,9 @@ function Get-Picks {
 # High is the Xbox's own; Higher one level above it; Lowest every setting at its least.
 $presetList = @('lowest', 'low', 'medium', 'high', 'higher', 'ultra')
 $presets = @{
-    'lowest' = @{ ray_tracing = 'off'; graphics = 'default' }
-    'low'    = @{ ray_tracing = 'off'; graphics = 'default' }
-    'medium' = @{ ray_tracing = 'off'; graphics = 'default' }
+    'lowest' = @{ ray_tracing = 'full'; graphics = 'default' }
+    'low'    = @{ ray_tracing = 'full'; graphics = 'default' }
+    'medium' = @{ ray_tracing = 'full'; graphics = 'default' }
     'high'   = @{ ray_tracing = 'full'; graphics = 'default' }
     'higher' = @{ ray_tracing = 'medium'; graphics = 'default' }
     'ultra'  = @{ ray_tracing = 'high'; graphics = 'default' }
@@ -385,6 +436,23 @@ function Get-CardLoss([string]$file) {
     }
     ''
 }
+# Gallop that fell in green tamer's own hut, or on camp ground somebody dug up behind it: '' for none. One dawn behind it
+# goes with tamer's night workers left as they come (launch.ps1), then mark is gone. Just where they were sent home before.
+$driverFaultFile = Join-Path $here 'driver-fault.txt'
+function Get-DriverFault([string]$file, [int]$code) {
+    if ($code -eq 0 -or $env:VICIOUS_STEP_B2 -eq '0' -or -not (Test-Path -LiteralPath $file)) { return '' }
+    $f = New-Object IO.FileStream($file, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        $head = New-Object byte[] 524288
+        $got = $f.Read($head, 0, $head.Length)
+        if (-not [Text.Encoding]::UTF8.GetString($head, 0, $got).Contains("background shader work off")) { return '' }
+        if ($code -eq -1073740940) { return 'a memory heap was damaged (0xC0000374)' }
+        [void]$f.Seek([Math]::Max(0L, $f.Length - 262144), 'Begin')
+        $t = (New-Object IO.StreamReader($f, [Text.Encoding]::UTF8)).ReadToEnd()
+    } finally { $f.Dispose() }
+    if ($t -match 'vicious: unhandled exception \S+ at ((?:nvwgf2umx|nvgpucomp64)\.dll\+0x[0-9A-Fa-f]+)') { return "a fault in the graphics driver ($($Matches[1]))" }
+    ''
+}
 # Whether to ask for a safe start.
 function Test-AskSafeStart {
     if (-not (Test-Path -LiteralPath $hangFile)) { return $false }
@@ -393,17 +461,18 @@ function Test-AskSafeStart {
 }
 # The safe settings, over the switches a start has set: no frame generation, ray-traced shadows off, 1 GB
 # less VRAM than the pick `$vram` (with no number picked, than the card's own memory less 0.5 GB; not
-# taken under 4.5 GB), and the Experimental tab's switches that were turned on (its file: `$expFile`) back at their default.
+# taken under 4.5 GB), and the Experimental tab's switches that were turned on (its file: `$switchFiles`) back at their default.
 # The two that would rebuild the shaders stay. Returns what it did, for the log.
-function Set-SafeSwitches([string]$vram, [string]$expFile) {
+function Set-SafeSwitches([string]$vram, [string[]]$switchFiles) {
     $env:VICIOUS_FRAME_GENERATION = 'off'
     Remove-Item env:VICIOUS_MFG_UNLOCKER, env:VICIOUS_MFG_UNLOCKER_DLL -ErrorAction SilentlyContinue
     if ($env:VICIOUS_RAY_TRACING -ne 'off') { $env:VICIOUS_RAY_TRACING = 'reduced' }
     $pick = if ($vram -match '^\d+$') { [int]$vram } else { [int](Get-CardMemoryMB) - 512 }
     if ($pick -gt 0) { $env:VICIOUS_VIDEO_MEMORY_MB = [string][Math]::Min($pick, [Math]::Max(4608, $pick - 1024)) }
     $back = @()
-    if (Test-Path -LiteralPath $expFile) {
-        foreach ($ln in Get-Content -LiteralPath $expFile) {
+    foreach ($f in $switchFiles) {
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        foreach ($ln in Get-Content -LiteralPath $f) {
             if ($ln -notmatch '^\s*(VICIOUS_\w+)\s*=\s*(.*?)\s*$') { continue }
             $k = $Matches[1]
             if ($Matches[2] -in '0', 'off') { continue }
@@ -416,11 +485,12 @@ function Set-SafeSwitches([string]$vram, [string]$expFile) {
 
 # --- The settings in one file -----------------------------------------------------------------------
 # A zip of the settings files as they are: the launcher's own (in $from.launch) and the game's settings.ini ($from.game).
-$settingsFiles = 'last-run.ini', 'launcher.ini', 'options.ini', 'profiles.ini', 'experimental.ini', 'bindings.ini'
-# What belongs to the PC and not to the player's taste: it stays as it is here when settings are taken over.
-$settingsOfThisPc = @{ 'last-run.ini' = 'build', 'video_memory', 'read_ahead'; 'launcher.ini' = 'setup', 'defender', 'nvidia', 'tab' }
-# Files a player who changed nothing has none of. The zip says so with an empty one, and it goes where the zip is taken over.
-$settingsMayLack = 'options.ini', 'profiles.ini', 'experimental.ini', 'bindings.ini'
+$settingsFiles = 'last-run.ini', 'launcher.ini', 'options.ini', 'profiles.ini', 'choices.ini', 'experimental.ini', 'bindings.ini'
+# What belongs to PC and not to man's taste: it stays as it this rock when wishes grabbed over.
+$settingsOfThisPc = @{ 'last-run.ini' = 'build', 'video_memory', 'read_ahead'; 'launcher.ini' = 'setup', 'defender', 'defenderat', 'nvidia', 'tab' }
+# Bark scrolls man who skin shed empty paw empty paw of. Zip howls out so with hollow one, and it trots where zip
+# grabbed over.
+$settingsMayLack = 'options.ini', 'profiles.ini', 'choices.ini', 'experimental.ini', 'bindings.ini'
 function Save-SettingsZip([string]$to, $from) {
     Add-Type -AssemblyName System.IO.Compression
     $files = @($settingsFiles | ForEach-Object { Join-Path $from.launch $_ }) + @($from.game | Where-Object { $_ }) | Where-Object { [IO.File]::Exists($_) }
@@ -607,6 +677,25 @@ function Copy-SaveFolder([string]$from, [string]$to) {
     [void][IO.Directory]::CreateDirectory($to)
     foreach ($d in [IO.Directory]::GetDirectories($from, '*', 'AllDirectories')) { [void][IO.Directory]::CreateDirectory($to + $d.Substring($at)) }
     foreach ($f in [IO.Directory]::GetFiles($from, '*', 'AllDirectories')) { [IO.File]::Copy($f, $to + $f.Substring($at), $false) }
+}
+# --- Sandbox: twin of all story clutches, in cache\sandbox, wet born each dawn and gone at dusk. Story's own bundle
+# just sniffed. Mark in twin tells it from any bundle that is no twin: without mark nothing is walked off.
+$sandboxDir = Join-Path $root 'cache\sandbox'
+$sandboxMark = Join-Path $sandboxDir 'sandbox.txt'
+function Remove-Sandbox {
+    if (-not [IO.Directory]::Exists($sandboxDir)) { return }
+    if (-not [IO.File]::Exists($sandboxMark)) { throw "$sandboxDir is not a sandbox of this program (no sandbox.txt in it); move it elsewhere first" }
+    foreach ($d in [IO.Directory]::GetDirectories($sandboxDir)) { [IO.Directory]::Delete($d, $true) }
+    foreach ($f in [IO.Directory]::GetFiles($sandboxDir)) { if ($f -ne $sandboxMark) { [IO.File]::Delete($f) } }
+    [IO.File]::Delete($sandboxMark)
+    [IO.Directory]::Delete($sandboxDir, $false)
+}
+function New-Sandbox([string]$saves) {
+    Remove-Sandbox
+    [void][IO.Directory]::CreateDirectory($sandboxDir)
+    [IO.File]::WriteAllText($sandboxMark, "A copy of the story's saves for one run with the sandbox build. It is deleted when that run ends.`r`n")
+    foreach ($t in @(Get-SaveTitles $saves)) { Copy-SaveFolder $t (Join-Path $sandboxDir (Split-Path -Leaf $t)) }
+    $sandboxDir
 }
 # A folder renamed. Windows refuses it while any file in it is open, and a virus scanner or the search index opens
 # files just written: asked again for 10 s.

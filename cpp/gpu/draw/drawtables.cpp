@@ -1,7 +1,6 @@
-// The descriptor tables' lists of a draw state (drawtables.h `Built`): a
-// table's list of host view slots built at the first bind that reads it and
-// found at later ones, the work of making its entries' memory readable, and
-// where a table's constant views read their constants.
+// Totem stone tables's trails of paint stroke mood (drawtables.h `Built`): stone table's trail of big tribe window
+// hole nests piled up at head tie that sniffs it and dug out at later ones, toil of knapping carvings's cave
+// readable, and where stone table's never changing stone window holes sniff their never changing stones.
 #include <windows.h>
 #include <d3d12.h>
 #include <immintrin.h>
@@ -19,10 +18,10 @@
 #include "bridge/gpudrawtables.h"
 #include "bridge/gpupresent.h"
 #include "bridge/gpuqueue.h"
-#include "bridge/gpumirror.h"
 #include "bridge/gpuresource.h"
 #include "bridge/gpurt.h"
 #include "bridge/gputexevents.h"
+#include "core/steps.h"
 #include "gpu/common.h"
 #include "gpu/draw/draw.h"
 #include "gpu/diag/cutcheck.h"
@@ -30,6 +29,7 @@
 #include <set>
 #include "core/tally.h"
 #endif
+#include "gpu/host/sidecar.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/resource.h"
 #include "gpu/resource/views.h"
@@ -48,37 +48,24 @@ using mirror::Who;
 namespace {
 
 
-// Whether a stage with one view table whose list needs entries' views put in
-// (`view_entry`) reuses, within the same host list, the list of its own an
-// earlier bind made from the same copy of the table for the same program: its
-// views are not made again. (Not with the diagnostics, which follow each.)
+// If so tongue step with one window hole stone table whose trail hungers for carvings's window holes drop in
+// (`view_entry`) reuses, within same big tribe trail, trail of own earlier tie knapped from same twin of stone table
+// for same chant: window holes no knapped one more sun. (Not with lice hunt, that follow each.)
 #ifdef VICIOUS_DIAGNOSTICS
 constexpr bool OWN_TABLES_KEPT = false;
 #else
 constexpr bool OWN_TABLES_KEPT = true;
 #endif
 
-// Whether two records (32 bytes) are the same.
+// If so two bone notes (32 pebbles) same.
 bool same_record(const std::array<uint64_t, 4>& a, const std::array<uint64_t, 4>& b) {
     const __m256i differs = _mm256_xor_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(a.data())),
                                              _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b.data())));
     return _mm256_testz_si256(differs, differs) != 0;
 }
 
-#ifdef VICIOUS_DIAGNOSTICS
-// A D3D12 resource description as a log field shows it.
-std::string desc_text(const D3D12_RESOURCE_DESC& d) {
-    return std::format(
-        "D3D12_RESOURCE_DESC {{ Dimension: D3D12_RESOURCE_DIMENSION({}), Alignment: {}, Width: {}, Height: {}, "
-        "DepthOrArraySize: {}, MipLevels: {}, Format: DXGI_FORMAT({}), SampleDesc: DXGI_SAMPLE_DESC {{ Count: {}, "
-        "Quality: {} }}, Layout: D3D12_TEXTURE_LAYOUT({}), Flags: D3D12_RESOURCE_FLAGS({}) }}",
-        int32_t(d.Dimension), d.Alignment, d.Width, d.Height, d.DepthOrArraySize, d.MipLevels, int32_t(d.Format),
-        d.SampleDesc.Count, d.SampleDesc.Quality, int32_t(d.Layout), int32_t(d.Flags));
-}
-#endif
-
-// `halves::looked`: the unsigned twin of the view at a half place
-// (none: the view is used as it is, or there is none).
+// `halves::looked`: unsigned twin of window hole at half hide plant (empty paw: window hole swung as it, or that rock
+// empty paw).
 std::optional<View> halves_twin(const std::optional<View>& view) {
     std::optional<vicious_gpu_view_words> words;
     if (view) words = descriptor::view_words_of(*view);
@@ -100,7 +87,7 @@ std::optional<View> halves_twin(const std::optional<View>& view) {
     return twin;
 }
 
-}  // namespace
+}  // Namespace
 
 // ---- helpers
 
@@ -142,6 +129,16 @@ std::string debug_strings(const std::vector<std::string>& texts) {
     return out;
 }
 
+// (Seed named straight from own stone, no cave wall between; den squinted at in place.)
+static bool seeds_straight() {
+    static const bool yes = core::step_on("H10") && core::step_on("H10A");
+    return yes;
+}
+static bool binds_in_place() {
+    static const bool yes = core::step_on("H10") && core::step_on("H10B");
+    return yes;
+}
+
 std::optional<Staged> staged_record(uint64_t handle) {
     auto r = descriptor::descriptor_staged_record(handle);
     if (!r) return std::nullopt;
@@ -157,7 +154,7 @@ std::optional<Staged> staged_record(uint64_t handle) {
 void State::tables_done() {
     memo.clear();
     inputs_drop();
-    // The staged slots its lists named may be given back.
+    // Staged nests trails named tossed home.
     live.end();
     if (tables_gone && dynamic.empty()) return;
     if (tables_gone) {
@@ -170,20 +167,11 @@ void State::tables_done() {
     dynamic.clear();
     held.clear();
     root_uav_slots.clear();
-    // The lists name the slots given back: built again at their next bind
-    // (the tables stay described).
+    // Trails call sound nests tossed home: piled up one more sun at their one behind tie (stone tables stay
+    // described).
     for (auto& slots : table_slots)
         for (auto& s : slots) s.built->reuse();
-    for (auto& [key, b] : persistent) {
-        b->reuse();
-        if (built_pool.size() < BUILT_POOL_MOST) built_pool.push_back(std::move(b));
-    }
-    // Emptied; a map grown past the bytes a reset keeps is let go
-    // (`host::Reuse`, 256 KiB).
-    if (persistent.bucket_count() * sizeof(std::pair<uint32_t, void*>) > (256u << 10))
-        persistent = decltype(persistent){};
-    else
-        persistent.clear();
+    persistent_away();
     singles.second.clear();
     list_views.clear();
     word_room = {};
@@ -212,12 +200,15 @@ void Built::reuse() {
     reuse_built_vec(before);
     reuse_built_vec(before_bytes);
     reuse_built_vec(found);
+    reuse_built_vec(snoring);
+    snorers = 0;
+    lies = nullptr;
 }
 
 size_t Built::room() const {
     const auto of = [](const auto& v) { return v.capacity() * sizeof(v[0]); };
     return of(entries) + of(owing) + of(at) + of(words) + of(bytes) + of(records) + of(before) + of(before_bytes) +
-           of(found);
+           of(found) + of(snoring);
 }
 
 void Built::owe() {
@@ -230,7 +221,7 @@ void Built::owe() {
             owing[k / 64] |= 1ull << (k % 64);
             owed += 1;
         }
-        // (Bytes named by their place have the same bit in their word.)
+        // (Pebbles named by their plant same seed in their grunt word.)
         loose |= own_in(e) == Own::Place && (words[k] & shader::emit::CONSTANTS_IN_HEAP) == 0;
     }
 }
@@ -247,9 +238,8 @@ void SlotTable::forget() {
     built->reuse();
 }
 
-// The table as the flush has it now: its entries, and each one's record read
-// where its view keeps it (the title's own fill copies the same 32 bytes into
-// a table, for the card to read there).
+// Stone table as spit out it this sun: carvings, and each one's bone note sniff where window hole hoards it
+// (big-beast own stuff twins same 32 pebbles into stone table, for fire spirit to sniff that rock).
 void BoundTable::take(const vicious_gpu_flush_table& flushed) {
     const std::span given(flushed.entries, flushed.n);
     bool changed = layout != flushed.layout || count != flushed.count || blocks.empty() ||
@@ -379,7 +369,7 @@ void Seen::made_ready(const HostList& host_list, size_t n, Steady steady) {
             refreshes_now(host_list);
             read.set(n);
             if (steady.kind == Steady::Any) {
-                // (A view of nothing is a texture view to `quick` too.)
+                // (window hole of empty paw hide painting window hole to `quick` too.)
                 textures_now(host_list);
                 write.set(n);
                 texture.set(n);
@@ -446,8 +436,7 @@ std::optional<Constants> piece_constants(const HostList& list, uint64_t address,
         vicious_gpu_card_constants_add(11);
         return std::nullopt;
     }
-    // `size` bytes of the list's scratch memory, which it holds until its
-    // reset.
+    // `size` pebbles of trail's sand drawing cave, that it clutches till wash clean.
     if (!mirror::read_title(reinterpret_cast<const uint8_t*>(uintptr_t(*from)), to->data, size)) return std::nullopt;
     return Constants::at(Com<ID3D12Resource>::share(to->buffer), to->offset);
 }
@@ -455,11 +444,9 @@ std::optional<Constants> piece_constants(const HostList& list, uint64_t address,
 std::optional<Constants> table_constants(const HostList& list, descriptor::HostHeap& host, Memo& memo,
                                          FilledBlocks& filled, uint64_t address, uint32_t size) {
     const uint64_t len = size;
-    // Fed in the card's memory (heapfeed): read where it is, at its offset in
-    // the heap view. Its bytes are complete before the list is closed
-    // (announced before, and the list's submission goes behind their
-    // copies). The ask for its refresh moves no bytes: the submission reads
-    // it as the list's read of that memory.
+    // Fed in fire spirit's cave (heapfeed): sniff where it, at step count in meat pile window hole. Pebbles complete
+    // before trail stone rolled on (announced before, and trail's offering trots at tail of their twins). Grunt for
+    // for refresh drags no pebbles: offering sniffs it as trail's sniff of that cave.
     if (mirror::heapfeed_holds(address, len)) {
         mirror::ShadowRef shadow = memo.find(address, len, Asker::Constants);
         if (shadow && shadow->fed) {
@@ -471,9 +458,8 @@ std::optional<Constants> table_constants(const HostList& list, descriptor::HostH
 #endif
                 return Constants::in_heap(*units);
             }
-            // No heap view: on 256 bytes with the view's room, bound in the
-            // card buffer where it is, as a root view is; else filled from
-            // title memory below.
+            // No meat pile window hole: on 256 pebbles with window hole's room, tied in fire spirit basket where it,
+            // as root window hole; else stuffed from big beast cave down hill.
             if (shadow->room(address) >= round_256(len)) {
                 auto offset = shadow->offset_in(address);
                 if (offset && *offset % 256 == 0) {
@@ -486,23 +472,19 @@ std::optional<Constants> table_constants(const HostList& list, descriptor::HostH
 #endif
         }
     }
-    // Memory whose bytes are in a buffer on the card (what flights' shaders
-    // write, or memory the GPU owns): read there. On 256 bytes with the
-    // view's room they are read where they are, as the console reads them
-    // and as a root view is (`root_view`): the title's barriers order the
-    // read behind the write. Elsewhere the bytes are copied on the card into
-    // the list's constants buffer, a copy between two transitions behind a
-    // wait for every earlier store; or, inside a piece no program writes,
-    // read on the CPU from its system copy.
+    // Cave whose pebbles in basket on fire spirit (what flights' spells scratch, or cave GPU owns): sniff that rock.
+    // On 256 pebbles with window hole's room they sniff where they, as old cave sniffs them and as root window hole
+    // (`root_view`): big beast's thorn fences marching order sniff at tail of scratch. Elsewhere pebbles copied on
+    // fire spirit into trail's never changing stones basket, twin betwixt two transitions at tail of squat for each
+    // earlier put away; or, in belly shard no chant scratches, sniff on CPU from sky law twin.
     auto on_card = [&](mirror::Shadow* shadow, size_t which) -> std::optional<Constants> {
         shadow_refresh(list, shadow, address, len, ask_sized(Who::TableCbv, len));
         const uint64_t gpu = shadow->gpu(address);
         const char* reason = nullptr;
         if (gpu % 256 != 0) {
             if (address % 256 == 0) vicious_gpu_card_constants_add(7);
-            // Inside a piece: its system copy's bytes, read on the CPU with
-            // no copy on the card where no program writes the piece
-            // (`piece_constants`).
+            // In belly shard: sky law twin's pebbles, sniff on CPU with no twin on fire spirit where no chant
+            // scratches shard (`piece_constants`).
             if (shadow->pieces) {
                 vicious_gpu_card_constants_add(8);
                 if (auto at = piece_constants(list, address, size)) {
@@ -522,8 +504,8 @@ std::optional<Constants> table_constants(const HostList& list, descriptor::HostH
             reason = "not on 256 bytes of the host buffer's own bytes";
         }
 #ifdef VICIOUS_DIAGNOSTICS
-        // The first copies in each 64 KiB of title memory, named: what the
-        // title keeps there says what would let the view be bound.
+        // Head twins in each 64 KiB of big beast cave, named: what big beast hoards that rock howls out what wave on
+        // window hole tied.
         static std::mutex named_lock;
         static std::vector<uint64_t> named;
         {
@@ -582,10 +564,9 @@ std::optional<Constants> table_constants(const HostList& list, descriptor::HostH
 // ---- the constants read from root CBVs
 
 namespace {
-// Root CBVs set to a table's constants since the last line: in the fed heap
-// where they are; at a slot's own buffer; zeros (a view of nothing); filled
-// into scratch memory again, as the program reads past what the slot shows;
-// left as zeros for want of a place.
+// Root CBVs lay to stone table's never changing stones since tail scratch: in fed meat pile where they; at nest's own
+// basket; zeros (window hole of empty paw); stuffed into sand drawing cave one more sun, as chant sniffs past what
+// nest points at; walked off as zeros for want of plant.
 enum DirectCount : size_t { DirectHeap, DirectSlot, DirectZeros, DirectFilled, DirectRefused, DIRECT_COUNTS };
 #ifdef VICIOUS_DIAGNOSTICS
 std::atomic<uint64_t> DIRECT_STATS[DIRECT_COUNTS];
@@ -607,25 +588,22 @@ void direct_line() {
          n[DirectHeap], n[DirectSlot], n[DirectZeros], n[DirectFilled], n[DirectRefused]);
 #endif
 }
-}  // namespace
+}  // Namespace
 
-// Where the constants that a program reads from root CBVs lie, for
-// the table at `table`, whose list is `listed`: at each entry the bytes the
-// entry's word names for a raw read. The fed heap's are bound from the 256
-// bytes they begin in, with the rows past it; a slot's own begin on 256. Where
-// a program reads past the bytes a slot shows, where a raw read gives zeros,
-// the list's scratch memory gets the view's bytes with zeros behind them.
+// Where never changing stones that chant sniffs from root CBVs lie, for stone table at `table`, whose trail `listed`:
+// at each carving pebbles carving's grunt word call sounds for raw sniff. Fed meat pile's tied from 256 pebbles they
+// wake in, with rows past it; nest's own wake on 256. Where chant sniffs past pebbles nest points at, where raw sniff
+// tosses zeros, trail's sand drawing cave snatches window hole's pebbles with zeros at tail of them.
 void State::direct_constants(const HostList& list, const descriptor::HostHeap& host, Records records,
                              const pipeline::TablePlan& plan, const Built& listed) {
     const auto [heap_gpu, heap_len] = host.heap_view_place();
-    // (For the diagnostics report's line alone: counted at every table by
-    // every recording thread.)
+    // (For lice hunt smoke sign's scratch lone: counted at each stone table by each bone noting hunter.)
     auto count = []([[maybe_unused]] DirectCount c) {
 #ifdef VICIOUS_DIAGNOSTICS
         DIRECT_STATS[c].fetch_add(1, std::memory_order_relaxed);
 #endif
     };
-    // The view's bytes, then zeros, in the list's scratch memory.
+    // Window hole's pebbles, next sun zeros, in trail's sand drawing cave.
     auto filled = [&](uint32_t k, uint32_t end) -> std::optional<uint64_t> {
         const auto view = descriptor::descriptor_view(records.at(k));
         if (!view || view->kind != ViewKind::Constant || view->a == 0) return std::nullopt;
@@ -685,13 +663,11 @@ void State::direct_constants(const HostList& list, const descriptor::HostHeap& h
     direct_line();
 }
 
-// Where the raw buffers that a program reads from root SRVs lie, likewise: a
-// view named by its bytes' place in the fed heap goes on to the heap's end, as
-// the raw view its list's word is read through does; any other ends where the
-// title's view does, on the copy its slot shows. That copy is asked for by the
-// list like any other a root view names: the entry's own work may stand for a
-// copy that another has replaced since, and only the list's hold keeps the
-// memory behind an address the card reads with no view until the list has run.
+// Where raw baskets that chant sniffs from root SRVs lie, likewise: window hole named by pebbles's plant in fed meat
+// pile trots on to meat pile's dusk, as raw window hole trail's grunt word sniff thru; any other dusks where big
+// beast's window hole, on twin nest points at. That twin grunted for for by trail like any other root window hole
+// call sounds: carving's own toil stand for twin that other hide swapped since, and just trail's clutch hoards cave
+// at tail of footpath fire spirit sniffs with no window hole till trail gallop.
 void State::direct_buffers(const HostList& list, const descriptor::HostHeap& host, Records records,
                            const pipeline::TablePlan& plan, const Built& listed, const Counts& now) {
     const SpringPaths::Key key{reinterpret_cast<size_t>(&plan), listed.chunk, listed.heap, listed.offset, listed.part,
@@ -715,7 +691,7 @@ void State::direct_buffers(const HostList& list, const descriptor::HostHeap& hos
         if (reg >= direct_srv.size()) continue;
         const uint32_t word = k < listed.words.size() ? listed.words[k] : host.title_null();
         if (word == host.title_null()) continue;
-        // The view's bytes, and those from its start to its buffer's end.
+        // Window hole's pebbles, and those from dawn to basket's dusk.
         uint64_t gpu = 0, bytes = 0, room = 0;
         mirror::ShadowRef copy;
         uint64_t ask_at = 0;
@@ -737,7 +713,7 @@ void State::direct_buffers(const HostList& list, const descriptor::HostHeap& hos
             ask_at = ask->at;
             if (ask->extent) {
                 const auto [base, width] = *ask->extent;
-                // (The console is lax: a view may begin past its buffer's end.)
+                // (old cave lax: window hole wake past basket's dusk.)
                 if (ask->at >= base && ask->at - base < std::max<uint64_t>(width, 1))
                     copy = memo.find(base, width, Asker::TableView);
             }
@@ -750,10 +726,10 @@ void State::direct_buffers(const HostList& list, const descriptor::HostHeap& hos
             room = copy->room(ask->at);
             bytes = std::min(ask->len, room);
         }
-        // (whole dwords, no more than a read's offset goes to)
+        // (full belly four pebbles, no more than sniff's step count trots to)
         bytes = std::min<uint64_t>((bytes + 3) & ~uint64_t(3), shader::emit::BUFFER_REACH);
-        // A read of four dwords begins at the view's first byte at the lowest. A buffer that ends before the fourth
-        // goes on to the end of its 64 KiB of the heap.
+        // Sniff of four four pebbles wakes at window hole's head pebble at lowest. Basket that dusks before fourth
+        // trots on to dusk of 64 KiB of meat pile.
         const bool four = room >= 16 || (gpu & 0xffff) <= 0x1'0000 - 16;
         if (gpu % 4 != 0 || bytes > room || !four) {
             VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET,
@@ -764,8 +740,8 @@ void State::direct_buffers(const HostList& list, const descriptor::HostHeap& hos
         }
         if (copy) shadow_refresh(list, copy.get(), ask_at, bytes, ask_sized(Who::TableSrv, bytes));
         direct_srv[reg] = gpu;
-        // (Path ends at cliff: man may look three steps past his last stone, if ground is still there. Ground comes in
-        // pieces of 64 KiB, whole or not at all. No look past: he steps back and picks the wrong stones.)
+        // (Path ends at cliff: man may look three steps past his last stone, if ground is still there. Ground comes
+        // in pieces of 64 KiB, whole or not at all. No look past: he steps back and picks the wrong stones.)
         const uint64_t ground = (0x1'0000 - ((gpu + bytes) & 0xffff)) & 0xffff;
         const uint32_t behind = uint32_t(std::min<uint64_t>(std::max(room - bytes, ground) / 4, 3));
         direct_words[1 + reg] = uint32_t(bytes) - (3 - behind);
@@ -788,7 +764,7 @@ void State::table_entry(const HostList& list, const UsedResource& u, bool is_com
     resource::nullviews_clear();
 #endif
     if (auto view = host->mirror(*at_index, handle, true)) {
-        // Why the slot reads nothing: as made now, or as made before.
+        // Why nest sniffs empty paw: as knapped this sun, or as knapped before.
 #ifdef VICIOUS_DIAGNOSTICS
         {
             const uint8_t now = resource::nullviews_last();
@@ -821,7 +797,7 @@ void State::sampler_tables(const HostList& list, const std::vector<UsedResource>
 #ifdef VICIOUS_DIAGNOSTICS
     drawstat::Span whole(drawstat::TABLES, drawstat::TABLES_T);
 #endif
-    // (The plan's entries read through tables.)
+    // (plan's carvings sniff thru stone tables.)
     const auto& roots = roots_ref(is_compute);
     for (const auto& u : used) {
         if (u.slot >= roots.size() || roots[u.slot].kind != Root::Kind::Table) continue;
@@ -852,17 +828,14 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::table_lists(const HostList& li
     return handle;
 }
 
-// A table's list is built at the first bind that reads it and found at later
-// ones (`stand`). The stage reads it as it is, unless it is shown the
-// unsigned twin of a view at an entry (resource::halves), reads an entry
-// named by its bytes' place that its program does not take so (`bytes_word`),
-// or names or selects an entry at or past the table's size: then it reads a
-// list of its own, made at this bind, the table's with the twins and those
-// entries' views in place and the null slot past the table's end.
+// Stone table's trail piled up at head tie that sniffs it and dug out at later ones (`stand`). Tongue step sniffs it
+// as it, if no it pointed at unsigned twin of window hole at carving (resource::halves), sniffs carving named by
+// pebbles's plant that chant no grab so (`bytes_word`), or call sounds or selects carving at or past stone table's
+// bigness: next sun it sniffs trail of own, knapped at this tie, stone table's with twins and those carvings's window
+// holes in plant and empty paw nest past stone table's dusk.
 //
-// The stage reads its lists through one raw view of a scratch chunk: a list
-// that lies in another chunk than the bind's is copied into it, its words
-// only, and lies there from then on.
+// Tongue step sniffs trails thru one raw window hole of sand drawing lump: trail that lies in other lump than tie's
+// copied into it, grunt words just, and lies that rock from next sun on.
 std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& list, [[maybe_unused]] const pipeline::Translated& t,
                                                               const pipeline::Plan& plan, bool is_compute,
                                                               std::vector<std::pair<uint8_t, uint32_t>>& made,
@@ -875,7 +848,7 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
         return std::nullopt;
     }
     if (plan.direct) {
-        // A table that is not set, or a view of nothing: zeros.
+        // Stone table that no lay, or window hole of empty paw: zeros.
         const auto zeros = mirror::shadow_zeros();
         if (!zeros) return std::nullopt;
         direct_cbv.fill(*zeros);
@@ -887,12 +860,12 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
     if (!host) return std::nullopt;
     const size_t heap_key = reinterpret_cast<size_t>(&heap);
     const bool staged_here = descriptor::stage_region_in(host->descriptor_heap());
-    // Live from here, before any look at a staged view: what the lists name
-    // and made readable stands while the state stays live.
+    // Breathing from this rock, before any squint at staged window hole: what trails call sound and knapped readable
+    // stands as mood stays breathing.
     const uint64_t serial = live.begin();
     seen.begin(list, serial);
-    // The counts the lists stand under, before any record's slot is loaded:
-    // a count that moves after this is found moved at the next bind.
+    // Tallys trails stand under, before any bone note's nest hauled: tally that drags behind this dug out dragged at
+    // one behind tie.
     Counts now;
     {
         const uint64_t moved = descriptor::stage_moved();
@@ -902,8 +875,8 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
         now = Counts{moved, seen.buffers_emptied, seen.textures_emptied, seen.objects_emptied};
     }
     if (plan.halves) resource::halves_add(resource::HalvesN::Binds, 1);
-    // A stage with one table (OWN_TABLES_KEPT); the key of the list of
-    // its own made at this bind, to keep once it is placed.
+    // Tongue step with one stone table (OWN_TABLES_KEPT); bone key of trail of own knapped at this tie, to hoard one
+    // time it planted.
     const bool cache_on = OWN_TABLES_KEPT && plan.tables.size() == 1;
     if (const uint64_t list_id = list.id(); own_cache_list != list_id) {
         own_cache_list = list_id;
@@ -925,15 +898,13 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
             described = slots[slot].described;
             if (described.kind == Described::Bound) {
                 views = &bound[is_compute ? 1 : 0][slots[slot].of];
-                // (Bound anew since at another root parameter: not this
-                // stage's table any more.)
+                // (Tied anew since at other root gift: not this tongue step's stone table any more.)
                 if (views->changes != slots[slot].changes) described = Described{};
             }
         }
-        // A table of another heap (samplers): as without lists, its entries'
-        // host slots made from the title's records. (The view heap is the
-        // bound heap `heap_of` asks first, and the other is a sampler heap:
-        // the table is of the view heap exactly when it lies in it.)
+        // Stone table of other meat pile (tasters): as without trails, carvings's big tribe nests knapped from big
+        // beast's bone notes. (window hole meat pile tied meat pile `heap_of` grunts for head, and other taster meat
+        // pile: stone table of window hole meat pile exactly when it lies in it.)
         if (!views && !heap.index(table)) {
             for (const auto& u : table_plan.used)
                 if (!past_host(u, is_compute)) table_entry(list, u, is_compute);
@@ -961,9 +932,8 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
                 at = At::persistent(uint32_t(described.value));
                 break;
         }
-        // The entries the stage reads beside those it names: those it selects
-        // by a root constant, those it moves halves through (a range of
-        // several views names only its first).
+        // Carvings tongue step sniffs beside those it call sounds: those it selects by root never changing stone,
+        // those it drags halves thru (stretch of several window holes call sounds just head).
         std::span<const uint32_t> picks;
         if (table_plan.indexed.empty() && (table_plan.halves.empty() || table_plan.halves.back() < LIST_MOST)) {
             picks = table_plan.halves;
@@ -971,7 +941,7 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
             selected.clear();
             for (const auto& picked : table_plan.indexed) {
                 const uint32_t constant = user_value(is_compute, picked.constant_slot, 0, picked.constant_dword);
-                // The shader adds i32 byte offsets and shifts by 5.
+                // Spell heaps on i32 pebble step counts and shifts by 5.
                 selected.push_back((picked.byte_offset + (constant << (picked.shift & 31))) / 32);
             }
             selected.insert(selected.end(), table_plan.halves.begin(), table_plan.halves.end());
@@ -985,13 +955,24 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
             }
             picks = selected;
         }
-        const Reads reads{table_plan.named, table_plan.named_bits, picks};
-        std::unique_ptr<Built> standing = lent ? std::move(lent) : std::make_unique<Built>();
-        std::unique_ptr<Built> built = std::exchange(built_mut(is_compute, at), std::move(standing));
-        const bool stood =
-            stand(list, *host, heap_key, staged_here, records, described, views, now, reads, *built);
-        lent = std::exchange(built_mut(is_compute, at), std::move(built));
-        if (!stood) return std::nullopt;
+        const Reads reads{table_plan.named, table_plan.named_bits, picks, table_plan.cracked, table_plan.every_seed};
+        // (Den that stands, and owes this hunter nothing: squinted at where it is, no den dragged out and in.)
+        const Built* const had = binds_in_place() ? built_at(is_compute, at) : nullptr;
+        if (had && had->idle(part, list.id(), live.serial(), heap_key,
+                             described.kind == Described::Persistent
+                                 ? descriptor::tablefill_writes(uint32_t(described.value))
+                                 : 0,
+                             now, reads)) {
+            tablefill_add(FillCount::Found, 1);
+            if (had->owed == 0) tablefill_add(FillCount::Skipped, 1);
+        } else {
+            std::unique_ptr<Built> standing = lent ? std::move(lent) : std::make_unique<Built>();
+            std::unique_ptr<Built> built = std::exchange(built_mut(is_compute, at), std::move(standing));
+            const bool stood =
+                stand(list, *host, heap_key, staged_here, records, described, views, now, reads, *built);
+            lent = std::exchange(built_mut(is_compute, at), std::move(built));
+            if (!stood) return std::nullopt;
+        }
         const uint32_t reach =
             std::max<uint32_t>(uint32_t(table_plan.named.size()), picks.empty() ? 0 : picks.back() + 1);
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1007,17 +988,15 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
             }
         }
 #endif
-        // The entries at which the shader is shown the unsigned twin of a
-        // 16-bit float or signed view (resource::halves).
+        // Carvings at that spell pointed at unsigned twin of 16-seed float or signed window hole (resource::halves).
         std::vector<std::tuple<uint32_t, View, View>> twins;
-        if (!table_plan.half_dwords.empty()) twins = half_twins(live.serial(), records, table_plan.half_dwords);
+        if (!table_plan.half_dwords.empty()) twins = half_twins(records, table_plan.half_dwords);
         const Built& listed = built_ref(is_compute, at);
         if (!table_plan.direct.empty()) direct_constants(list, *host, records, table_plan, listed);
         if (!table_plan.direct_buffers.empty()) direct_buffers(list, *host, records, table_plan, listed, now);
         const size_t len = listed.words.size();
-        // The entries named by their bytes' place that the stage reads and
-        // whose word its program takes as a slot alone (`slot_views`): each
-        // with the class the layout names it as.
+        // Carvings named by their pebbles's plant that tongue step sniffs and whose grunt word chant grabs as nest
+        // lone (`slot_views`): each with class way of lying call sounds it as.
         auto& viewed = scratch.viewed;
         viewed.clear();
         for (uint32_t k : listed.bytes) {
@@ -1029,8 +1008,7 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
             if (i >= listed.entries.size()) continue;
             viewed.emplace_back(k, entry_kind(listed.entries[i]));
         }
-        // The same copy of the table for the same program in this host list:
-        // the list of its own an earlier bind made.
+        // same twin of stone table for same chant in this big tribe trail: trail of own earlier tie knapped.
         std::optional<OwnTableKey> cache_key;
         if (cache_on && twins.empty() && !viewed.empty() && picks.empty() && reach <= len)
             cache_key = OwnTableKey{heap_key, listed.chunk, listed.offset, reinterpret_cast<size_t>(&table_plan)};
@@ -1051,10 +1029,9 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
             const size_t start = words.size();
             words.insert(words.end(), listed.words.begin(), listed.words.end());
             words.resize(start + std::max<size_t>(len, reach), host->title_null());
-            // Each twin made readable as the kind the layout names its entry
-            // as. A place the layout does not name has no twin: the title
-            // wrote no record there, and it reads the null slot as in the
-            // table's list.
+            // Each twin knapped readable as clan way of lying call sounds carving as. Plant way of lying no call
+            // sound no twin: big beast scratched no bone note that rock, and it sniffs empty paw nest as in stone
+            // table's trail.
             std::vector<std::optional<uint32_t>> kinds;
             kinds.reserve(twins.size());
             for (const auto& twin : twins) {
@@ -1083,8 +1060,8 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
             }
             starts.push_back(Placed{slot, Source::own(start), words.size() - start, 0, 0});
         }
-        // Diagnostics: the constant views in the heap view this stage reads
-        // past their size (constcheck).
+        // Lice hunt: never changing stone window holes in meat pile window hole this tongue step sniffs past their
+        // bigness (constcheck).
 #ifdef VICIOUS_DIAGNOSTICS
         if (!starts.empty()) {
             const Placed placed = starts.back();
@@ -1107,13 +1084,13 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
         }
 #endif
     }
-    // A stage that reads no view table here still reads its view.
+    // Tongue step that sniffs no window hole stone table this rock still sniffs window hole.
     const bool lone = starts.empty();
     if (lone) {
         words.push_back(host->title_null());
         starts.push_back(Placed{0, Source::own(0), 1, 0, 0});
     }
-    // The stage's own lists, together.
+    // Tongue step's own trails, in one pack.
     if (!words.empty()) {
         auto put_at = put(list, heap_key, *host, words);
         if (!put_at) return std::nullopt;
@@ -1127,12 +1104,10 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
         if (own_key && starts.size() == 1 && starts[0].source.kind == Source::Own)
             own_tables.insert_or_assign(*own_key, std::tuple{starts[0].chunk, starts[0].offset, starts[0].len});
     }
-    // One chunk: that of the stage's own lists, written just now, else that
-    // of the first table's list. Lists elsewhere are copied into room taken
-    // for them together; if that room is in another chunk (the list's scratch
-    // memory has gone on to its next), that chunk is the bind's and the rest
-    // follow: three rounds at most, the lists in the first chunk, then those
-    // in the second.
+    // One lump: that of tongue step's own trails, scratched just this sun, else that of head stone table's trail.
+    // Trails elsewhere copied into room grabbed for them in one pack; if that room in other lump (trail's sand
+    // drawing cave trotted on to one behind), that lump tie's and rest follow: three rounds no more than, trails in
+    // head lump, next sun those in two.
     size_t target = starts[0].chunk;
     for (const auto& p : starts) {
         if (p.source.kind == Source::Own) {
@@ -1151,25 +1126,25 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
         size_t at = 0;
         for (auto& p : starts) {
             if (p.chunk == target) continue;
-            // Room for `away` words at `to`, of the list's scratch memory,
-            // which nothing else writes; `at` and the list's length are
-            // within it.
+            // Room for `away` grunt words at `to`, of trail's sand drawing cave, that empty paw else scratches; `at`
+            // and trail's length within it.
             const uint32_t* from = p.source.kind == Source::Table ? built_ref(is_compute, p.source.at).words.data()
                                                                   : words.data() + p.source.start;
-            std::memcpy(to + at, from, p.len * 4);
+            host->lay_words(to + at, from, p.len);
             p.chunk = chunk;
             p.offset = offset + uint64_t(at) * 4;
             if (p.source.kind == Source::Table) {
                 Built& b = *built_mut(is_compute, p.source.at);
                 b.chunk = p.chunk;
                 b.offset = p.offset;
+                b.lies = to + at;
                 tablefill_add(FillCount::Copied, 1);
             }
             at += p.len;
         }
         target = chunk;
     }
-    // Diagnostics: the lists' slots that show a destroyed object (shows).
+    // Lice hunt: trails's nests that point at destroyed thing (points at).
 #ifdef VICIOUS_DIAGNOSTICS
     if (vicious_gpu_shows_stale_any() != 0) {
         for (const auto& p : starts) {
@@ -1200,18 +1175,17 @@ std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> State::stage_lists(const HostList& li
 
 #ifdef VICIOUS_DIAGNOSTICS
 namespace {
-// Resolved, found by record, carried from the list before; the report's
-// last time.
+// Resolved, dug out by bone note, carried from trail before; smoke sign's tail sun time.
 std::atomic<uint64_t> ENTRY_CACHE_STATS[3];
 std::atomic<uint64_t> ENTRY_CACHE_BUILDS{0};
 std::mutex ENTRY_CACHE_REPORT_LOCK;
 std::optional<std::chrono::steady_clock::time_point> ENTRY_CACHE_REPORTED;
-}  // namespace
+}  // Namespace
 #endif
 
 void entry_cache_counted([[maybe_unused]] uint64_t resolved, [[maybe_unused]] uint64_t found,
                          [[maybe_unused]] uint64_t carried) {
-    // (The line is the diagnostics report's alone.)
+    // (scratch lice hunt smoke sign's lone.)
 #ifdef VICIOUS_DIAGNOSTICS
     ENTRY_CACHE_STATS[0].fetch_add(resolved, std::memory_order_relaxed);
     ENTRY_CACHE_STATS[1].fetch_add(found, std::memory_order_relaxed);
@@ -1246,7 +1220,7 @@ size_t EntryCache::set_of(const std::array<uint64_t, 4>& record, uint8_t kind) {
 }
 
 void EntryCache::forget() {
-    // (The epoch has 24 bits of a slot's tag; 0 is a slot never filled.)
+    // (epoch 24 seeds of nest's tag; 0 nest no moon stuffed.)
     if (++epoch == 1u << 24) {
         epoch = 1;
         if (slots) slots->fill(Slot{});
@@ -1255,7 +1229,7 @@ void EntryCache::forget() {
 }
 
 void SlotViews::forget() {
-    // (0 is a place never filled.)
+    // (0 plant no moon stuffed.)
     if (++epoch == 0) {
         epoch = 1;
         if (slots) slots->fill(Slot{});
@@ -1312,14 +1286,39 @@ void EntryCache::keep(size_t set, const std::array<uint64_t, 4>& record, uint8_t
                         (entry.owed ? WAS_OWED : 0)};
 }
 
-// Where the list does not stand it is built: every entry's slot taken, the
-// memory of those the stage reads made readable, but for the entries carried
-// from the list of the fill before (`Built`), whose owed work is then done as
-// a standing list's (and theirs alone: the build did the work of the entries
-// it found). Where it stands, a staged slot that may have moved has every
-// entry taken again, and a count moved leaves owed the work of the entries
-// whose work lasted until it (`Lasts`); then, if any entry is owed, the work
-// owed by the entries the stage reads is done, and nothing else is read.
+// (VICIOUS_SNORING_SEEDS=0: each seed scratched in one breath, hungry hunter or empty paw.)
+static bool may_snore() {
+    static const bool yes = !says_zero(env("VICIOUS_SNORING_SEEDS"));
+    return yes;
+}
+
+// If so `stand` for these would find empty paw to do and leave den as it lies.
+bool Built::idle(uint64_t of_part, uint64_t of_list, uint64_t of_live, size_t of_heap, uint64_t of_writes,
+                 const Counts& now, const Reads& reads) const {
+    if (!made || part != of_part || list != of_list || live != of_live || heap != of_heap || writes != of_writes ||
+        counts != now || !found.empty())
+        return false;
+    if (snorers != 0) {
+        for (size_t at_word = 0; at_word < snoring.size(); at_word++)
+            if ((snoring[at_word] &
+                 (reads.every ? ~0ull : at_word < reads.cracked.size() ? reads.cracked[at_word] : 0)) != 0)
+                return false;
+        for (const uint32_t k : reads.picks)
+            if (k / 64 < snoring.size() && (snoring[k / 64] >> (k % 64) & 1) != 0) return false;
+    }
+    if (owed == 0) return true;
+    const size_t both = std::min(owing.size(), reads.bits.size());
+    for (size_t at_word = 0; at_word < both; at_word++)
+        if ((owing[at_word] & reads.bits[at_word]) != 0) return false;
+    return std::none_of(reads.picks.begin(), reads.picks.end(),
+                        [&](uint32_t k) { return !reads.names(k) && owes(k); });
+}
+
+// Where trail no stand it piled up: each carving's nest grabbed, cave of those tongue step sniffs knapped readable,
+// but for carvings carried from trail of stuff before (`Built`), whose owed toil next sun done as standing trail's
+// (and theirs lone: moult toil of carvings it dug out). Where it stands, staged nest that dragged each carving
+// grabbed one more sun, and tally dragged walks off owed toil of carvings whose toil lasted till it (`Lasts`); next
+// sun, if any carving owed, toil owed by carvings tongue step sniffs done, and empty paw else sniff.
 bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_key, bool staged_here,
                   Records records, Described described, const BoundTable* views, Counts now, Reads reads,
                   Built& built) {
@@ -1329,12 +1328,10 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
     const bool stands = built.made && built.part == part && built.list == id && built.live == live.serial() &&
                         built.heap == heap_key && built.writes == writes;
     if (!stands) {
-        // Built from the list of the fill before at this root slot (`Built`),
-        // where that list would stand now but for the new fill: it stood when
-        // this fill was bound, in the same part of the title's list, host
-        // list, live serial and view heap, with no staged slot moved since its
-        // words were taken, and the layout is the same one and, read now,
-        // names the same entries.
+        // Piled up from trail of stuff before at this root nest (`Built`), where that trail stand this sun but for
+        // wet born stuff: it stood when this stuff tied, in same limb of big beast's trail, big tribe trail,
+        // breathing serial and window hole meat pile, with no staged nest dragged since grunt words grabbed, and way
+        // of lying same one and, sniff this sun, call sounds same carvings.
         const uint64_t layout = described.kind == Described::Persistent ? 0 : described.value;
         bool from_before = std::exchange(built.prior, false) && layout != 0 && built.layout == layout &&
                            built.part == part && built.list == id && built.live == live.serial() &&
@@ -1357,12 +1354,10 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
         from_before = from_before && count == built.count && built.entries.size() == built.before.size() &&
                       std::equal(built.entries.begin(), built.entries.end(), built.before.begin(),
                                  [](uint32_t e, uint32_t old) { return ((e ^ old) & SHAPE) == 0; });
-        // The build below reads and
-        // writes the list before's records by an entry's place and its words
-        // and places by an entry's index, so a list before that is not sized
-        // as a whole build sizes it (a record for every entry, a word and a
-        // place for every slot, one of each for an empty table) is built
-        // whole: built from it, a record past its end was read and written.
+        // Moult down hill sniffs and scratches trail before's bone notes by carving's plant and grunt words and
+        // plants by carving's notch, so trail before that no sized as full belly moult bignesses it (bone note for
+        // each carving, grunt word and plant for each nest, one of each for hollow stone table) piled up full belly:
+        // piled up from it, bone note past dusk sniff and scratched.
         if (from_before &&
             (built.records.size() != built.entries.size() ||
              built.words.size() != size_t(std::max<uint32_t>(count, 1)) || built.at.size() != built.words.size())) {
@@ -1379,13 +1374,15 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
             built.words.assign(std::max<uint32_t>(count, 1), host.title_null());
             built.at.assign(built.words.size(), 0);
             built.records.assign(built.entries.size(), std::nullopt);
+            built.snoring.assign((built.words.size() + 63) / 64, 0);
         }
-        // What lasted until a count that moved is owed again by a carried
-        // entry, as by a standing list's below.
+        built.snorers = 0;
+        const bool snore = may_snore();
+        // What lasted till tally that dragged owed one more sun by carried carving, as by standing trail's down hill.
         const bool emptied = built.counts.buffers != now.buffers || built.counts.textures != now.textures;
         const bool opened = built.counts.objects != now.objects;
-        // Whether a word is another than the list before had there (the
-        // draws recorded before read that list where it lies).
+        // If so grunt word other than trail before that rock (paint strokes bone noted before sniff that trail where
+        // it lies).
         bool changed = !from_before;
         uint64_t carried = 0;
         size_t next_bytes = 0;
@@ -1396,7 +1393,7 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
         for (size_t i = 0; i < built.entries.size(); i++) {
             const uint32_t e = built.entries[i];
             const uint32_t k = e & descriptor::TABLE_INDEX;
-            // The entry's record, 32 bytes.
+            // Carving's bone note, 32 pebbles.
             const uint64_t handle = records.at(k);
             std::optional<std::array<uint64_t, 4>> record;
             if (handle != 0) {
@@ -1404,17 +1401,16 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
                 std::memcpy(bytes32.data(), reinterpret_cast<const void*>(uintptr_t(handle)), 32);
                 record = bytes32;
             }
-            // The entry of the list before, if its word was found from this
-            // very record; and whether its word names bytes by their place
-            // (the slots of those are in the entries' order).
+            // Carving of trail before, if grunt word dug out from this very bone note; and if so grunt word call
+            // sounds pebbles by their plant (nests of those in carvings's marching order).
             std::optional<uint32_t> before;
             if (from_before && record && built.records[i] && same_record(*built.records[i], *record))
                 before = built.before[i];
             const bool was_bytes =
                 from_before && next_bytes < built.before_bytes.size() && built.before_bytes[next_bytes] == k;
             next_bytes += was_bytes ? 1 : 0;
-            // Carried: a staged view's slot or the null slot, bytes' place,
-            // the place of constants the card reads in place.
+            // Carried: staged window hole's nest or empty paw nest, pebbles's plant, plant of never changing stones
+            // fire spirit sniffs in plant.
             auto carries = [&](uint32_t old) {
                 switch (own_in(old)) {
                     case Own::None:
@@ -1426,6 +1422,7 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
                 }
             };
             std::optional<std::pair<Own, uint32_t>> kept;
+            built.snoring[k / 64] &= ~(1ull << (k % 64));
             if (before && carries(*before)) {
                 const uint32_t old = *before;
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1447,57 +1444,26 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
                 carried += 1;
                 continue;
             }
-            // A single slot of the list's own with a view of the record:
-            // taken again for the same record, as at a walk again. (A
-            // constant view's bytes are taken anew.)
+            // (Nobody cracks this seed today: hollow paw, and snore. Whoever wants it shakes it.)
+            if (snore && !reads.wants(k)) {
+                built.snoring[k / 64] |= 1ull << (k % 64);
+                built.snorers += 1;
+                changed |= built.words[k] != host.title_null();
+                built.words[k] = host.title_null();
+                built.at[k] = uint16_t(i + 1);
+                built.records[i].reset();
+                built.entries[i] = walked(e, Entry{host.title_null(), false, Lasts::List, Own::None});
+                continue;
+            }
+            // Single nest of trail's own with window hole of bone note: grabbed one more sun for same bone note, as
+            // at stalk one more sun. (never changing stone window hole's pebbles grabbed anew.)
             if (before && own_in(*before) != Own::Place) kept = std::pair{own_in(*before), built.words[k]};
-            // Found by its record in another slot or fill of this list
-            // (`EntryCache`): its word, with its work done or owed as
-            // for a carried entry.
-            const uint8_t cls = uint8_t((e >> descriptor::TABLE_CLASS_SHIFT) & 3);
-            const size_t set = record ? EntryCache::set_of(*record, cls) : 0;
-            if (!kept && record) {
-                if (auto hit = entry_cache.find(set, *record, cls, now, reads.has(k))) {
-                    const auto& [found_entry, was_place] = *hit;
-                    found_by_record += 1;
-                    if (was_place) built.bytes.push_back(k);
-                    if (from_before && !found_entry.owed) built.found[k / 64] |= 1ull << (k % 64);
-                    changed |= found_entry.word != built.words[k];
-                    built.words[k] = found_entry.word;
-                    built.at[k] = uint16_t(i + 1);
-                    built.records[i] = record;
-                    built.entries[i] = walked(e, found_entry);
-                    continue;
-                }
-            }
-            if (from_before) built.found[k / 64] |= 1ull << (k % 64);
-            std::optional<uint32_t> place_word;
-            // (Stone turned once, both sides looked at.)
-            std::optional<Staged> turned;
-            if (handle != 0) {
-                turned = staged_record(handle);
-                place_word = bytes_word(list, host, turned);
-            }
-            Entry entry;
-            bool is_place = false;
-            if (place_word) {
-                built.bytes.push_back(k);
-                is_place = true;
-                entry = Entry{*place_word, false, Lasts::List, Own::Place};
-            } else {
-                auto got =
-                    list_entry(list, host, heap_key, staged_here, handle, entry_kind(e), reads.has(k), kept, &turned);
-                if (!got) return false;
-                entry = *got;
-            }
-            resolved += 1;
-            // Kept only what a list carries by record (`carries`): a staged
-            // view's slot or the null slot, bytes' place, constants read in
-            // place.
-            if (record && (entry.own == Own::None ||
-                           (entry.own == Own::Place &&
-                            (is_place || (entry.word & shader::emit::CONSTANTS_IN_HEAP) != 0))))
-                entry_cache.keep(set, *record, cls, entry, is_place, now);
+            const auto got = seed(list, host, heap_key, staged_here, handle, record, e, reads.has(k), kept, now);
+            if (!got) return false;
+            const Entry& entry = got->entry;
+            (got->wall ? found_by_record : resolved) += 1;
+            if (got->place) built.bytes.push_back(k);
+            if (from_before && !(got->wall && entry.owed)) built.found[k / 64] |= 1ull << (k % 64);
             changed |= entry.word != built.words[k];
             built.words[k] = entry.word;
             built.at[k] = uint16_t(i + 1);
@@ -1507,7 +1473,7 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
         entry_cache_counted(resolved, found_by_record, carried);
         built.owe();
         if (changed) {
-            auto at = put(list, heap_key, host, built.words);
+            auto at = put(list, heap_key, host, built.words, &built.lies);
             if (!at) return false;
             built.chunk = at->first;
             built.offset = at->second;
@@ -1529,19 +1495,18 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
         tablefill_add(FillCount::Carries, 1);
         tablefill_add(FillCount::Carried, carried);
         tablefill_add(FillCount::CarriesInPlace, changed ? 0 : 1);
-        // (The work owed by the carried entries this stage reads: below, as
-        // a standing list's; not that of the entries found anew, whose work
-        // this build did.)
+        // (toil owed by carried carvings this tongue step sniffs: down hill, as standing trail's; not that of
+        // carvings dug out anew, whose toil this moult.)
     }
     if (built.counts.moved != now.moved) {
-        // Taken again by the function that built it: a word that changed (a
-        // staged view's slot moved) is written with the rest anew, as the
-        // draws recorded before read the list where it lies.
+        // Grabbed one more sun by trick that piled up it: grunt word that skin shed (staged window hole's nest
+        // dragged) scratched with rest anew, as paint strokes bone noted before sniff trail where it lies.
         tablefill_add(FillCount::Retaken, 1);
         bool changed = false;
         for (uint32_t& e : built.entries) {
             const uint32_t k = e & descriptor::TABLE_INDEX;
-            // (Bytes named by their place lie there for the run.)
+            if (built.snorers != 0 && (built.snoring[k / 64] >> (k % 64) & 1) != 0) continue;
+            // (Pebbles named by their plant lie that rock for gallop.)
             if (std::find(built.bytes.begin(), built.bytes.end(), k) != built.bytes.end()) continue;
             uint32_t& word = built.words[k];
             std::optional<std::pair<Own, uint32_t>> kept;
@@ -1558,7 +1523,7 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
         }
         built.owe();
         if (changed) {
-            auto at = put(list, heap_key, host, built.words);
+            auto at = put(list, heap_key, host, built.words, &built.lies);
             if (!at) {
                 built.made = false;
                 return false;
@@ -1567,11 +1532,12 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
             built.offset = at->second;
         }
         built.counts = now;
-        return true;
+        const bool shaken = shake(list, host, heap_key, staged_here, records, reads, now, built);
+        built.found.clear();
+        return shaken;
     }
     if (built.counts != now) {
-        // What lasted until a count that moved is owed again: bits emptied, a
-        // write lock on a buffer object opened.
+        // What lasted till tally that dragged owed one more sun: seeds emptied, scratch knot on basket thing cracked.
         const bool emptied = built.counts.buffers != now.buffers || built.counts.textures != now.textures;
         const bool opened = built.counts.objects != now.objects;
         if (emptied) tablefill_add(FillCount::Emptied, 1);
@@ -1591,7 +1557,8 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
         built.owe();
         built.counts = now;
     }
-    // Nothing owed by any entry: nothing to read.
+    if (built.snorers != 0 && !shake(list, host, heap_key, staged_here, records, reads, now, built)) return false;
+    // Empty paw owed by any carving: empty paw to sniff.
     if (built.owed == 0) {
         built.found.clear();
         if (stands) {
@@ -1600,8 +1567,7 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
         }
         return true;
     }
-    // The work owed by the entries this stage reads: those it names, then
-    // those the bind selects beside them.
+    // Toil owed by carvings this tongue step sniffs: those it call sounds, next sun those tie selects beside them.
     uint64_t worked = 0;
     auto work = [&](uint32_t k) {
         const size_t i = size_t(built.at[k]) - 1;
@@ -1627,7 +1593,7 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
     }
     built.found.clear();
     if (!stands) {
-        // (A list just built: not a bind of a standing list.)
+        // (trail just piled up: not tie of standing trail.)
     } else if (worked == 0) {
         tablefill_add(FillCount::Found, 1);
     } else {
@@ -1637,12 +1603,127 @@ bool State::stand(const HostList& list, descriptor::HostHeap& host, size_t heap_
     return true;
 }
 
+// Seed whose nest trail named old news: its stone alone tells nest and if empty paw left to do (as `list_entry` finds
+// it, without cave wall and without turning stone one more time). Empty paw for all else: stones of never changing
+// things, ones that call sounds pebbles by plant, nest new to trail.
+std::optional<State::Seed> State::seed_straight(const HostList& list, const std::array<uint64_t, 4>& stone, uint32_t e,
+                                                bool read) {
+    const auto record = descriptor::descriptor_record_of(stone);
+    if (!record) return std::nullopt;
+    const auto quick = descriptor::stage_quick(*record);
+    if (!quick) return std::nullopt;
+    const auto n = descriptor::stage_numbered(quick->index);
+    if (!n || !seen.named.test(*n) || descriptor::stage_carried_bytes(*record)) return std::nullopt;
+    const auto ready = seen.ready(list, *n, entry_kind(e), quick->texture);
+    if (!ready && read) return std::nullopt;
 #ifdef VICIOUS_DIAGNOSTICS
-// Diagnostics builds: the word a build finds for the record at `handle`,
-// against `word`, which the list carries for it from the list before as entry
-// `old`. Found as a build finds it for a stage that does not read the entry
-// (a view not staged yet is made, nothing is made readable). The first
-// differences are said.
+    if (drawstat::sampled()) repeat_checked(list, *record, read && !quick->texture);
+#endif
+    count_view(quick->carried ? Sight::Carried : Sight::Table);
+    count_view(Sight::Repeat);
+    return Seed{Entry{quick->index, !ready, ready.value_or(Lasts::Counts), Own::None}};
+}
+
+std::optional<State::Seed> State::seed(const HostList& list, descriptor::HostHeap& host, size_t heap_key,
+                                       bool staged_here, uint64_t handle,
+                                       const std::optional<std::array<uint64_t, 4>>& stone, uint32_t e, bool read,
+                                       std::optional<std::pair<Own, uint32_t>> kept, const Counts& now) {
+    if (!kept && stone && staged_here && seeds_straight())
+        if (auto straight = seed_straight(list, *stone, e, read)) return straight;
+    // (Cave wall next: same stone, same scratch, whichever nest it sat in.)
+    const uint8_t cls = uint8_t((e >> descriptor::TABLE_CLASS_SHIFT) & 3);
+    const size_t set = stone ? EntryCache::set_of(*stone, cls) : 0;
+    if (!kept && stone) {
+        if (const auto hit = entry_cache.find(set, *stone, cls, now, read)) return Seed{hit->first, hit->second, true};
+    }
+    // (Stone turned one time, both flanks squinted at.)
+    std::optional<Staged> turned;
+    std::optional<uint32_t> place_word;
+    if (handle != 0) {
+        turned = staged_record(handle);
+        place_word = bytes_word(list, host, turned);
+    }
+    Seed out;
+    if (place_word) {
+        out.place = true;
+        out.entry = Entry{*place_word, false, Lasts::List, Own::Place};
+    } else {
+        const auto got = list_entry(list, host, heap_key, staged_here, handle, entry_kind(e), read, kept, &turned);
+        if (!got) return std::nullopt;
+        out.entry = *got;
+    }
+    // (Wall hoards what stalks from den to den: hoard's nest or hollow paw, pebbles by plant, chant sniffed where it
+    // sits.)
+    if (stone && (out.entry.own == Own::None ||
+                  (out.entry.own == Own::Place &&
+                   (out.place || (out.entry.word & shader::emit::CONSTANTS_IN_HEAP) != 0))))
+        entry_cache.keep(set, *stone, cls, out.entry, out.place, now);
+    return out;
+}
+
+bool State::shake(const HostList& list, descriptor::HostHeap& host, size_t heap_key, bool staged_here,
+                  const Records& records, const Reads& reads, const Counts& now, Built& built) {
+    if (built.snorers == 0) return true;
+    bool under = false;
+    // (Sand drawing trots on den's bark and on bark tongue licks: strokes old news painted no moon grunted for that
+    // seed.)
+    const auto one = [&](uint32_t k) {
+        if (!under) {
+            entry_cache.under(EntryCache::Key{list.id(), part, live.serial(), heap_key, now.moved, staged_here});
+            if (built.found.size() < built.snoring.size()) built.found.resize(built.snoring.size(), 0);
+            under = true;
+        }
+        const size_t i = size_t(built.at[k]) - 1;
+        const uint32_t e = built.entries[i];
+        const uint64_t handle = records.at(k);
+        std::optional<std::array<uint64_t, 4>> stone;
+        if (handle != 0) std::memcpy(stone.emplace().data(), reinterpret_cast<const void*>(uintptr_t(handle)), 32);
+        const auto got = seed(list, host, heap_key, staged_here, handle, stone, e, reads.has(k), std::nullopt, now);
+        if (!got) return false;
+        const Entry& entry = got->entry;
+        const uint64_t bit = 1ull << (k % 64);
+        built.snoring[k / 64] &= ~bit;
+        built.snorers -= 1;
+        if (!(got->wall && entry.owed)) built.found[k / 64] |= bit;
+        built.words[k] = entry.word;
+        if (built.lies) host.lay_words(built.lies + k, &entry.word, 1);
+        built.records[i] = stone;
+        built.entries[i] = walked(e, entry);
+        // (Plant seeds stand in den's marching row.)
+        if (got->place)
+            built.bytes.insert(std::upper_bound(built.bytes.begin(), built.bytes.end(), k,
+                                                [&](uint32_t a, uint32_t b) { return built.at[a] < built.at[b]; }),
+                               k);
+        if (entry.owed) {
+            built.owing[k / 64] |= bit;
+            built.owed += 1;
+        }
+        built.loose |= entry.own == Own::Place && (entry.word & shader::emit::CONSTANTS_IN_HEAP) == 0;
+        return true;
+    };
+    for (size_t at = 0; at < built.snoring.size(); at++) {
+        uint64_t both = built.snoring[at] & (reads.every ? ~0ull : at < reads.cracked.size() ? reads.cracked[at] : 0);
+        for (; both != 0; both &= both - 1) {
+            if (!one(uint32_t(at) * 64 + uint32_t(std::countr_zero(both)))) {
+                built.made = false;
+                return false;
+            }
+        }
+    }
+    for (const uint32_t k : reads.picks) {
+        if (k / 64 >= built.snoring.size() || (built.snoring[k / 64] >> (k % 64) & 1) == 0) continue;
+        if (!one(k)) {
+            built.made = false;
+            return false;
+        }
+    }
+    return true;
+}
+
+#ifdef VICIOUS_DIAGNOSTICS
+// Lice hunt moults: grunt word moult digs out for bone note at `handle`, against `word`, that trail carries for it
+// from trail before as carving `old`. Dug out as moult digs out it for tongue step that no sniff carving (window hole
+// not staged yet knapped, empty paw knapped readable). Head differences howled out.
 void State::carry_checked(const HostList& list, descriptor::HostHeap& host, size_t heap_key, bool staged_here,
                           uint64_t handle, uint32_t old, uint32_t word, bool was_bytes) {
     std::optional<uint32_t> found;
@@ -1654,10 +1735,9 @@ void State::carry_checked(const HostList& list, descriptor::HostHeap& host, size
     }
     tablefill_add(FillCount::CarryCompared, 1);
     if (found == word) return;
-    // A slot of a set of views of per-frame memory that ended (a new frame
-    // began, or the set was full): a build makes the view again in the
-    // thread's new set, and the list's word shows the same view until the
-    // list ends (`stage_moved`), as a standing list's does.
+    // Nest of lay of window holes of per-sunrise cave that lain down (wet born sunrise woke, or lay fat): moult knaps
+    // window hole one more sun in hunter's wet born lay, and trail's grunt word points at same window hole till trail
+    // dusks (`stage_moved`), as standing trail's.
     auto record = staged_record(handle);
     if (!was_bytes && own_in(old) == Own::None && descriptor::stage_of_ended_set(word)) {
         tablefill_add(FillCount::CarrySetEnded, 1);
@@ -1688,14 +1768,12 @@ void State::carry_checked(const HostList& list, descriptor::HostHeap& host, size
 }
 #endif
 
-// The memory of a list's entry made readable for a stage that reads it, at a
-// bind after the one that took its slot: `word` is the list's word for the
-// record at `handle`, an entry its layout names as `kind`, and stands
-// (`Built`). Whether nothing is owed at its next read, and for how long: the
-// list's bits say its staged slot is ready (`Seen`), or `readable` gave a
-// steady answer. The view is the one the record names, found with nothing
-// taken or made: a staged view at the slot the record gives with one load
-// (`quick`), else the record's own view.
+// Cave of trail's carving knapped readable for tongue step that sniffs it, at tie behind one that grabbed nest:
+// `word` trail's grunt word for bone note at `handle`, carving way of lying call sounds as `kind`, and stands
+// (`Built`). If so empty paw owed at one behind sniff, and for how mammoth long: trail's seeds howl out staged nest
+// ready (`Seen`), or `readable` tossed steady echo. Window hole one bone note call sounds, dug out with empty paw
+// grabbed or knapped: staged window hole at nest bone note tosses with one haul (`quick`), else bone note's own
+// window hole.
 std::optional<Lasts> State::read_entry(const HostList& list, uint32_t word, uint64_t handle, uint32_t kind) {
     if (handle == 0) return Lasts::List;
     if (auto r = staged_record(handle)) {
@@ -1711,7 +1789,7 @@ std::optional<Lasts> State::read_entry(const HostList& list, uint32_t word, uint
                         return lasts;
                     }
                 }
-                if (auto taken = descriptor::stage_find(r->record, live.serial()); taken && taken->index() == word) {
+                if (auto taken = descriptor::stage_find(r->record); taken && taken->index() == word) {
                     auto steady = readable(list, kind, taken->view(), &*taken);
                     if (steady && seen.named.test(*n)) {
                         seen.made_ready(list, *n, *steady);
@@ -1731,36 +1809,47 @@ std::optional<Lasts> State::read_entry(const HostList& list, uint32_t word, uint
 
 std::unique_ptr<Built>& State::built_mut(bool is_compute, At at) {
     if (at.kind == At::Slot) return table_slots[is_compute ? 1 : 0][at.value].built;
-    auto found = persistent.find(at.value);
-    if (found == persistent.end()) {
-        std::unique_ptr<Built> b;
-        if (!built_pool.empty()) {
-            b = std::move(built_pool.back());
-            built_pool.pop_back();
-        }
-        if (!b) b = std::make_unique<Built>();
-        found = persistent.emplace(at.value, std::move(b)).first;
+    if (at.value >= persistent.size()) persistent.resize(size_t(at.value) + 1);
+    std::unique_ptr<Built>& b = persistent[at.value];
+    if (!b && !built_pool.empty()) {
+        b = std::move(built_pool.back());
+        built_pool.pop_back();
     }
-    return found->second;
+    if (!b) b = std::make_unique<Built>();
+    return b;
+}
+
+// Dens of never moving stone tables tossed home, few hoarded for their room.
+void State::persistent_away() {
+    for (auto& b : persistent) {
+        if (!b) continue;
+        b->reuse();
+        if (built_pool.size() < BUILT_POOL_MOST) built_pool.push_back(std::move(b));
+        b.reset();
+    }
+}
+
+const Built* State::built_at(bool is_compute, At at) const {
+    if (at.kind == At::Slot) return table_slots[is_compute ? 1 : 0][at.value].built.get();
+    return at.value < persistent.size() ? persistent[at.value].get() : nullptr;
 }
 
 const Built& State::built_ref(bool is_compute, At at) const {
     if (at.kind == At::Slot) return *table_slots[is_compute ? 1 : 0][at.value].built;
-    return *persistent.at(at.value);
+    return *persistent[at.value];
 }
 
-// The chunk's raw view, what a stage reads its lists through
-// (`t<SLOT_TABLES>`), is made at a single slot of the list's own when a list
-// first lies in the chunk. None without scratch memory or a free slot.
+// Lump's raw window hole, what tongue step sniffs trails thru (`t<SLOT_TABLES>`), knapped at single nest of trail's
+// own when trail head lies in lump. Empty paw without sand drawing cave or loose nest.
 std::optional<std::tuple<size_t, uint64_t, uint32_t*>> State::place(const HostList& list, size_t heap_key,
                                                                     descriptor::HostHeap& host, size_t n) {
-    // A block for many lists (15,000 are put down a frame, most of a few
+    // Boulder for many trails (15,000 drop down sunrise, most of few
     // words): the scratch memory, whose lock and 256 byte steps each took,
-    // is asked once for all of them.
+    // Grunted for one time for all of them.
     constexpr size_t BLOCK = 1024;
     if (word_room.left < n || word_room.heap_key != heap_key) {
         // (The chunk's buffer is lent for this call, not counted: the list
-        // holds the chunk until its reset, `HostList::scratch_view`.)
+        // Clutches lump till wash clean, `HostList::scratch_view`.)
         const size_t block = std::max(n, BLOCK);
         auto got = list_scratch_view(list, uint64_t(block) * 4);
         if (!got) {
@@ -1796,41 +1885,38 @@ void State::count_seen(size_t what, uint64_t hash) {
 }
 #endif
 std::optional<std::pair<size_t, uint64_t>> State::put(const HostList& list, size_t heap_key,
-                                                      descriptor::HostHeap& host, std::span<const uint32_t> words) {
+                                                      descriptor::HostHeap& host, std::span<const uint32_t> words,
+                                                      uint32_t** lies) {
 #ifdef VICIOUS_DIAGNOSTICS
     count_seen(descriptor::drawstat::LISTS_PUT, hash_of(words.data(), words.size_bytes(), heap_key));
 #endif
     auto room = place(list, heap_key, host, words.size());
     if (!room) return std::nullopt;
     const auto [chunk, offset, to] = *room;
-    // Room for these words of the list's scratch memory, which nothing else
-    // writes.
-    std::memcpy(to, words.data(), words.size() * 4);
+    // Room for these grunt words of trail's sand drawing cave, that empty paw else scratches.
+    host.lay_words(to, words.data(), words.size());
+    if (lies) *lies = to;
     return std::pair{chunk, offset};
 }
 
-// The word a table's list holds for the record at `handle` (0: none, past the
-// heap's end or the table's), an entry its layout names as `kind`: the host view slot of its staged view; a single
-// slot of the list's own for a view not staged here; the null slot for no
-// view. For a constant view, where its constants lie: their offset in the
-// heap view, or a single slot of the list's own made a raw view of them
-// (`table_constants`). `read`: the binding stage reads the entry, and the
-// view's memory is made readable for `kind`. The entry says whether that work
-// is owed at its next read by a stage: unless the list's bits say its staged
-// slot is ready (`Seen`), or `readable` gave a steady answer for a view at a
-// slot of the list's own; and how long the work done stands (`Lasts`). A
-// constant view's place owes nothing while the list stands: its bytes were
-// asked for when it was made. None if a single slot is needed and none is
-// free.
+// Grunt word stone table's trail clutches for bone note at `handle` (0: empty paw, past meat pile's dusk or stone
+// table's), carving way of lying call sounds as `kind`: big tribe window hole nest of staged window hole; single nest
+// of trail's own for window hole not staged this rock; empty paw nest for no window hole. For never changing stone
+// window hole, where never changing stones lie: their step count in meat pile window hole, or single nest of trail's
+// own knapped raw window hole of them (`table_constants`). `read`: tying tongue step sniffs carving, and window
+// hole's cave knapped readable for `kind`. Carving howls out if so that toil owed at one behind sniff by tongue step:
+// if no trail's seeds howl out staged nest ready (`Seen`), or `readable` tossed steady echo for window hole at nest
+// of trail's own; and how mammoth long toil done stands (`Lasts`). Never changing stone window hole's plant owes
+// empty paw as trail stands: pebbles grunted for for when it knapped. Empty paw if single nest hungered for and empty
+// paw loose.
 //
-// `kept`: at a walk again of a list, the entry's word as built when it is
-// the list's own (`Own`): taken again where the record still asks for that
-// kind of word, with its view's memory made readable again and nothing made.
+// `kept`: at stalk one more sun of trail, carving's grunt word as piled up when it trail's own (`Own`): grabbed one
+// more sun where bone note still grunts for for that clan of grunt word, with window hole's cave knapped readable one
+// more sun and empty paw knapped.
 //
-// A staged slot the list named already whose view the list made readable
-// with nothing left to do (`Seen`) is named with no more work: its record's
-// slot is found with one load (`quick`). Otherwise the view is taken (found,
-// or made now; nothing is held for it, `State::live`) and made readable.
+// Staged nest trail named old news whose window hole trail knapped readable with empty paw walked off to (`Seen`)
+// named with no more toil: bone note's nest dug out with one haul (`quick`). Else window hole grabbed (dug out, or
+// knapped this sun; empty paw clutched for it, `State::live`) and knapped readable.
 std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHeap& host, size_t heap_key,
                                        bool staged_here, uint64_t handle, uint32_t kind, bool read,
                                        std::optional<std::pair<Own, uint32_t>> kept,
@@ -1845,14 +1931,13 @@ std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHea
     constexpr size_t staged_kind = 0, constant_kind = 0, single_kind = 0, null_kind = 0, elsewhere_kind = 0,
                      constant_made_kind = 0;
 #endif
-    // The word kept for the entry, if it was of this kind.
+    // Grunt word hoarded for carving, if it of this clan.
     auto kept_as = [&](Own own) -> std::optional<uint32_t> {
         if (kept && kept->first == own) return kept->second;
         return std::nullopt;
     };
-    // Diagnostics: an entry the layout names as constants whose record is
-    // another view's (the stage reads that view's slot as a raw view of
-    // constants).
+    // Lice hunt: carving way of lying call sounds as never changing stones whose bone note other window hole's
+    // (tongue step sniffs that window hole's nest as raw window hole of never changing stones).
     auto as_constants = [&] {
 #ifdef VICIOUS_DIAGNOSTICS
         drawstat::add(drawstat::CONSTANTS_OTHER_RECORD, kind == used_kind::CBV ? 1 : 0);
@@ -1865,8 +1950,8 @@ std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHea
     std::optional<Staged> own;
     if (!seen_as) own = staged_record(handle);
     const std::optional<Staged>& record = seen_as ? *seen_as : own;
-    // Named by the list already, with nothing left to make readable (or
-    // nothing to make readable now: the stage does not read it).
+    // Named by trail old news, with empty paw walked off to knap readable (or empty paw to knap readable this sun:
+    // tongue step no sniff it).
     if (staged_here && record) {
         if (const auto& q = record->quick) {
             if (const auto n = descriptor::stage_numbered(q->index); n && seen.named.test(*n)) {
@@ -1884,14 +1969,12 @@ std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHea
             }
         }
     }
-    // What follows a view's slot: its memory made readable if the stage reads
-    // the entry.
+    // What follows window hole's nest: cave knapped readable if tongue step sniffs carving.
     auto after = [&](const View& view, const descriptor::Taken* staged) -> std::optional<Steady> {
         if (read) return readable(list, kind, view, staged);
         return std::nullopt;
     };
-    // A buffer view the stage reads left null: counted by why for the
-    // stage's program (nullviews).
+    // Basket window hole tongue step sniffs walked off empty paw: counted by why for tongue step's chant (nullviews).
 #ifdef VICIOUS_DIAGNOSTICS
     resource::nullviews_clear();
 #endif
@@ -1904,11 +1987,11 @@ std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHea
     };
     std::optional<View> view;
     if (record && staged_here) {
-        descriptor::Got got = descriptor::stage_take(record->record, live.serial());
+        descriptor::Got got = descriptor::stage_take(record->record);
         switch (got.kind) {
             case descriptor::Got::Staged: {
                 const descriptor::Taken& taken = got.taken;
-                // What its making noted (a structured view read raw).
+                // What knapping notched down (structured window hole sniff raw).
 #ifdef VICIOUS_DIAGNOSTICS
                 const uint8_t why = taken.why();
                 if (read)
@@ -1941,14 +2024,13 @@ std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHea
                     if (n) seen.named.set(*n);
                 }
                 const bool texture = descriptor::host_is_texture_view(taken.view());
-                // (A view whose making noted something is made readable at
-                // every use: the note is counted so.)
+                // (window hole whose knapping notched down some bone knapped readable at each swing: notch down
+                // counted so.)
                 if (!(n && seen.ready(list, *n, kind, texture))) {
                     const auto steady = after(taken.view(), &taken);
                     if (steady && n && why == 0) seen.made_ready(list, *n, *steady);
                 }
-                // Owed at its next read unless the list's bits say the slot
-                // is ready for the kind.
+                // Owed at one behind sniff if no trail's seeds howl out nest ready for clan.
                 std::optional<Lasts> ready;
                 if (n) ready = seen.ready(list, *n, kind, texture);
                 count(staged_kind);
@@ -1983,8 +2065,7 @@ std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHea
         if (record && view && view->kind != ViewKind::Constant) count(elsewhere_kind);
     }
     auto constants = [](uint32_t word) { return std::optional<Entry>(Entry{word, false, Lasts::List, Own::Place}); };
-    // A constant view's place, kept: its bytes were asked for when it was
-    // made.
+    // Never changing stone window hole's plant, hoarded: pebbles grunted for for when it knapped.
     if (view && view->kind == ViewKind::Constant) {
         if (const auto word = kept_as(Own::Place)) {
             count(constant_kind);
@@ -2000,10 +2081,9 @@ std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHea
     if (view->kind == ViewKind::Constant) {
         const uint64_t address = view->a;
         const uint32_t size = view->constant_size();
-        // The null constant view (no address, or no bytes): the console's
-        // view of no bytes reads zeros, so does the raw view the shader reads
-        // it through. (A raw view of its scratch would hold no fewer than four
-        // bytes, which no fill writes.)
+        // Empty paw never changing stone window hole (no footpath, or no pebbles): old cave's window hole of no
+        // pebbles sniffs zeros, so raw window hole spell sniffs it thru. (raw window hole of sand drawing clutch no
+        // fewer than four pebbles, that no stuff scratches.)
         if (address == 0 || size == 0) {
             const auto at_index = null_constants(heap_key, host);
             if (!at_index) return std::nullopt;
@@ -2013,8 +2093,8 @@ std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHea
 #endif
             return constants(*at_index);
         }
-        // A constant view: where its constants lie, for the shader's raw
-        // loads (the translator's SLOT_TABLES).
+        // Never changing stone window hole: where never changing stones lie, for spell's raw hauls (tongue turner's
+        // SLOT_TABLES).
         auto at = table_constants(list, host, memo, filled_blocks, address, size);
         if (!at) {
             count(null_kind);
@@ -2022,16 +2102,15 @@ std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHea
         }
         if (at->kind == Constants::InHeap) {
             count(constant_kind);
-            // Diagnostics: the bytes kept for the compare once the list has
-            // run (constcheck); and an entry the layout names as another kind
-            // of view, which reads the null slot for this dword.
+            // Lice hunt: pebbles hoarded for sniff side by side one time trail gallop (constcheck); and carving way
+            // of lying call sounds as other clan of window hole, that sniffs empty paw nest for this four pebble.
 #ifdef VICIOUS_DIAGNOSTICS
             list_heap_constants(list, address, size, pipeline);
             drawstat::add(drawstat::CONSTANTS_OTHER_KIND, kind != used_kind::CBV ? 1 : 0);
 #endif
             return constants(shader::emit::CONSTANTS_IN_HEAP | at->units);
         }
-        // The slot this list made of the same bytes, if it did.
+        // Nest this trail knapped of same pebbles, if it.
         const std::array<uint64_t, 4> bytes{reinterpret_cast<uintptr_t>(at->buffer.get()), at->offset, size, UINT64_MAX};
         SlotViews::Slot& made = slot_views.at(bytes);
         const bool again = slot_views.holds(made, bytes, heap_key);
@@ -2045,8 +2124,7 @@ std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHea
         }
         const auto at_index = single(heap_key, host);
         if (!at_index) return std::nullopt;
-        // (With the room a constant buffer view of them had: each source
-        // holds them on 256 bytes.)
+        // (With room never changing stone basket window hole of them: each spring clutches them on 256 pebbles.)
         host.raw_at(*at_index, at->buffer.get(), at->offset, round_256(size));
         made = SlotViews::Slot{bytes, heap_key, slot_views.epoch, *at_index};
         constant_slots.insert_or_assign(
@@ -2071,10 +2149,9 @@ std::optional<Entry> State::list_entry(const HostList& list, descriptor::HostHea
     return Entry{at_index, !steady, lasts_of(steady), Own::View};
 }
 
-// For a stage whose program takes as a slot alone an entry named by its
-// bytes' place (`bytes_word`, `slot_views`): the view's memory made readable
-// as `kind`, the layout's class of the entry. The null slot where the record
-// names no view; None if no single slot is free.
+// For tongue step whose chant grabs as nest lone carving named by pebbles's plant (`bytes_word`, `slot_views`):
+// window hole's cave knapped readable as `kind`, way of lying's class of carving. Empty paw nest where bone note call
+// sounds no window hole; Empty paw if no single nest loose.
 std::optional<uint32_t> State::view_entry(const HostList& list, descriptor::HostHeap& host, size_t heap_key,
                                           uint64_t handle, uint32_t kind) {
     std::array<uint64_t, 4> record;
@@ -2107,10 +2184,9 @@ std::optional<uint32_t> State::view_entry(const HostList& list, descriptor::Host
     return kept.index;
 }
 
-// At a place the shader moves halves through, shown as `twin`, its unsigned
-// twin (resource::halves): a single slot of the stage's own list; the view's
-// memory made readable as `kind`, the layout's class of the entry. None if
-// no single slot is free.
+// At plant spell drags halves thru, pointed at as `twin`, unsigned twin (resource::halves): single nest of tongue
+// step's own trail; window hole's cave knapped readable as `kind`, way of lying's class of carving. Empty paw if no
+// single nest loose.
 std::optional<uint32_t> State::twin_entry(const HostList& list, descriptor::HostHeap& host, size_t heap_key,
                                           const View& view, const View& twin, uint32_t kind) {
     const auto at_index = single(heap_key, host);
@@ -2122,15 +2198,13 @@ std::optional<uint32_t> State::twin_entry(const HostList& list, descriptor::Host
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// Diagnostics builds, at an entry of record `r` named with no more work as a
-// staged slot: (`refreshed`: a buffer view made readable) the list has its
-// refresh, or holds its copy whose card buffer is the layer's; of a buffer
-// object's copy, if no write lock on an object opened since the bind's count
-// (`Seen`) and one on this object is open, the list noted its use under the
-// open lock (the lock was open at the ask the slot's bit stands on).
+// Lice hunt moults, at carving of bone note `r` named with no more toil as staged nest: (`refreshed`: basket window
+// hole knapped readable) trail refresh, or clutches twin whose fire spirit basket middle man's; of basket thing's
+// twin, if no scratch knot on thing cracked since tie's tally (`Seen`) and one on this thing crack, trail notched
+// down swing under crack knot (knot crack at grunt for nest's seed stands on).
 void State::repeat_checked(const HostList& list, const descriptor::Record& r, bool refreshed) const {
     drawstat::add(drawstat::REPEAT_COMPARED, 1);
-    const auto taken = descriptor::stage_find(r, live.serial());
+    const auto taken = descriptor::stage_find(r);
     if (!taken) return;
     const descriptor::Resolved* resolved = taken->resolved();
     if (!resolved || !resolved->copy || !refreshed) return;
@@ -2145,9 +2219,8 @@ void State::repeat_checked(const HostList& list, const descriptor::Record& r, bo
 }
 #endif
 
-// What a table's null constant view is read through. Made at the list's first
-// such entry, held with its other dynamic slots; kept in `list_views` under
-// no chunk.
+// What stone table's empty paw never changing stone window hole sniff thru. Knapped at trail's head such carving,
+// clutched with other dynamic nests; hoarded in `list_views` under no lump.
 std::optional<uint32_t> State::null_constants(size_t heap_key, descriptor::HostHeap& host) {
     if (auto found = list_views.find(std::pair{heap_key, size_t(0)}); found != list_views.end()) return found->second;
     const auto at_index = single(heap_key, host);
@@ -2157,8 +2230,7 @@ std::optional<uint32_t> State::null_constants(size_t heap_key, descriptor::HostH
     return at_index;
 }
 
-// Taken `SINGLES_AT_ONCE` at a time and held with the list's other dynamic
-// slots until its submission has run.
+// Grabbed `SINGLES_AT_ONCE` at sun time and clutched with trail's other dynamic nests till offering gallop.
 std::optional<uint32_t> State::single(size_t heap_key, descriptor::HostHeap& host) {
     if (singles.first != heap_key) singles = {heap_key, {}};
     if (!singles.second.empty()) {
@@ -2235,16 +2307,15 @@ std::vector<std::string> State::reads(bool is_compute) const {
 
 // ---- free functions of the lists
 
-std::vector<std::tuple<uint32_t, View, View>> half_twins(uint64_t live, Records records,
-                                                         std::span<const uint32_t> halves) {
+std::vector<std::tuple<uint32_t, View, View>> half_twins(Records records, std::span<const uint32_t> halves) {
     std::vector<std::tuple<uint32_t, View, View>> twins;
     for (uint32_t dword : halves) {
         const uint32_t k = dword / 8;
-        // (An entry with no record: the list names the null slot.)
+        // (carving with no bone note: trail call sounds empty paw nest.)
         std::optional<View> view;
         if (const uint64_t handle = records.at(k)) {
             std::optional<descriptor::Taken> taken;
-            if (auto r = staged_record(handle)) taken = descriptor::stage_find(r->record, live);
+            if (auto r = staged_record(handle)) taken = descriptor::stage_find(r->record);
             if (taken)
                 view = taken->view();
             else
@@ -2288,10 +2359,10 @@ uint32_t walked(uint32_t entry, const Entry& found) {
 Lasts lasts_of(std::optional<Steady> steady) { return steady ? steady->lasts() : Lasts::Counts; }
 
 uint32_t depth_state(ID3D12Resource* texture, const D3D12_DEPTH_STENCIL_VIEW_DESC* desc) {
-    // D16_UNORM and D32_FLOAT: depth formats without a stencil plane.
+    // D16_UNORM and D32_FLOAT: farness weaves without cut hide flat ground.
     constexpr int32_t ONE_PLANE[2] = {55, 40};
     if (!desc) return DEPTH_WRITE;
-    // A view without a format has its texture's own.
+    // Window hole without weave hide painting's own.
     const int32_t format = desc->Format == 0 ? int32_t(texture->GetDesc().Format) : int32_t(desc->Format);
     uint32_t needed = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
     if (format != ONE_PLANE[0] && format != ONE_PLANE[1]) needed |= D3D12_DSV_FLAG_READ_ONLY_STENCIL;
@@ -2307,11 +2378,11 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
         if (view.kind == ViewKind::Shader && descriptor::host_is_texture_view(view))
             vicious_gpu_texevents_drawn_object(reinterpret_cast<const void*>(uintptr_t(view.a)));
     }
-    // Diagnostics: what the ask found.
+    // Lice hunt: what grunt for dug out.
     size_t found = drawstat::OTHER;
 #endif
     constexpr uint32_t UNORDERED_ACCESS = 0x8;
-    // A view of nothing: nothing to make readable, now or later.
+    // Window hole of empty paw: empty paw to knap readable, this sun or later.
     if (descriptor::stage_of_nothing(view)) {
 #ifdef VICIOUS_DIAGNOSTICS
         drawstat::add(found, 1);
@@ -2319,7 +2390,7 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
         return Steady::of(Steady::Any);
     }
     std::optional<Steady> steady;
-    // A texture view's resolution, kept by its staged view.
+    // Hide painting window hole's dot count, hoarded by staged window hole.
     const descriptor::TextureUse* kept = staged ? staged->texture() : nullptr;
 #ifdef VICIOUS_DIAGNOSTICS
     if (kept) drawstat::add(drawstat::TEXTURE_KEPT, 1);
@@ -2343,7 +2414,7 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
     }
     const View& v = placed ? *placed : view;
     // Buffer views read title memory: their range is copied at submission;
-    // what shaders write through unordered access goes back to it after.
+    // What spells scratch thru unordered access trots home to it behind.
     std::optional<descriptor::CopyBy> fresh;
     mirror::Shadow* shadow = nullptr;
     uint64_t address = 0;
@@ -2364,7 +2435,7 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
         address = resolved->address;
         len = resolved->len;
     } else if (kept) {
-        // A view of a texture has no buffer copy.
+        // Window hole of hide painting no basket twin.
     } else {
 #ifdef VICIOUS_DIAGNOSTICS
         if (const auto range = descriptor::host_buffer_range(v); range && range->second > 0)
@@ -2392,10 +2463,8 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
             default:
                 break;
         }
-        // Shaders' writes through it stay in the buffer, with nothing to
-        // declare: the fed heap. Through any other copy they are declared at
-        // every use, or at a list's first where the copy is the layer's own
-        // and nothing of it goes back.
+        // Spells's scratches thru it stay in basket, with empty paw to declare: fed meat pile. Thru any other twin
+        // they declared at each swing, or at trail's head where twin middle man's own and empty paw of it trots home.
         const bool declared = kind == used_kind::UAV && !shadow->fed;
         if (shadow->owned) {
             [[maybe_unused]] const bool first = shadow_owned_use(list, shadow, address, len, ask_sized(who, len));
@@ -2422,11 +2491,11 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
         drawstat::add(drawstat::UNORDERED_DECLARED, declared ? 1 : 0);
 #endif
         if (kind == used_kind::UAV) {
-            // A shader that cannot store to buffers leaves the range as the
-            // title has it: nothing to find afterwards.
+            // Spell that no can put away to baskets walks off stretch as big beast it: empty paw to dig out
+            // afterwards.
             if (STORES) {
                 shadow_gpu_writes(list, shadow, address, len);
-                // (Skin is the card's alone, nothing carried back: said once, list knows it till its end.)
+                // (Skin fire spirit's lone, empty paw carried home: howled out one time, trail knows it till dusk.)
                 if (declared && shadow->owned_only() && !shadow->readback) steady = Steady::held(true);
             } else {
 #ifdef VICIOUS_DIAGNOSTICS
@@ -2439,47 +2508,43 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
 #ifdef VICIOUS_DIAGNOSTICS
     if (found == drawstat::OTHER && v.is_buffer()) found = drawstat::BUFFER_NONE;
 #endif
-    // A texture view's host side, asked by the uses below that read it
-    // (`descriptor::TextureSide`) unless it was kept.
+    // Hide painting window hole's big tribe flank, grunted for by swings down hill that sniff it
+    // (`descriptor::TextureSide`) if no it hoarded.
     std::optional<descriptor::TextureSide> asked;
     if (v.kind == ViewKind::Shader && kind == used_kind::SRV) {
 #ifdef VICIOUS_DIAGNOSTICS
         if (found == drawstat::OTHER) found = drawstat::TEXTURE;
 #endif
         const size_t resource = size_t(v.a);
-        // Its host side: whether it is a view the title placed in another
-        // format that is a view of the texture the host writes there
-        // (formatviews), its host copy, and an alias.
+        // Big tribe flank: if so it window hole big beast planted in other weave that window hole of hide painting
+        // big tribe scratches that rock (formatviews), big tribe twin, and alias.
         const descriptor::TextureSide* side =
             kept ? &kept->side : &asked.emplace(descriptor::TextureSide::of(v, placed != nullptr));
 #ifdef VICIOUS_DIAGNOSTICS
         drawstat::add(drawstat::TEXTURE_RESOLVED, side->copy ? 1 : 0);
 #endif
-        // A view the title placed, in another format, in the memory of a
-        // texture the host writes: that texture's texels, copied on the host
-        // (title memory does not have them).
+        // Window hole big beast planted, in other weave, in cave of hide painting big tribe scratches: that hide
+        // painting's texels, copied on big tribe (big beast cave no them).
         const std::optional<size_t> alias = side->alias;
         [[maybe_unused]] const bool aliased =
             alias && resource::texture_alias(list.host, list.list, object_at(resource), object_at(*alias));
-        // Diagnostics: a use of a texture the title fills.
+        // Lice hunt: swing of hide painting big beast stuffs.
 #ifdef VICIOUS_DIAGNOSTICS
         if (!aliased && side->copy && side->copy->title_written()) resource::texture_used(object_at(resource));
 #endif
         if (side->copy) {
-            // Read through a view in another format by a command that also
-            // writes it: the command's use of it is the write, as the console
-            // reads the memory as it is.
+            // Sniff thru window hole in other weave by elder word that also scratches it: elder word's swing of it
+            // scratch, as old cave sniffs cave as it.
             const bool written_here = side->cast && CAST_USE.read_of(resource);
             if (!written_here) {
                 constexpr uint32_t SHADER_READ = 0x40 | 0x80;
                 list_uses(list, resource, side->copy.get(), SHADER_READ);
             }
-            // Read again in the list, the note stands until a texture of the
-            // list is written.
-            // (Placed one: only from the row of made views. New stone in same place gets new number there, old answer
-            // never speaks for it. Deep water: writing it empties the answers like any writing; but one that must be
-            // led from its bed each time is asked each time. Two names for one stone, or read and carved by same
-            // hand: asked each time.)
+            // Sniff one more sun in trail, notch down stands till hide painting of trail scratched. (Planted one:
+            // just from row of knapped window holes. Wet born stone in same plant snatches wet born tally that rock,
+            // grey echo no moon speaks for it. Deep wet: carving it empties echos like any carving; but one that must
+            // led from bed each sun time grunted for each sun time. Two call sounds for one stone, or sniff and
+            // carved by same hand: grunted for each sun time.)
             constexpr uint32_t DEPTH_STENCIL = 0x2;
             static const bool once = !says_zero(env("VICIOUS_TEXTURE_ONCE"));
             const bool deep = (side->copy->flags & DEPTH_STENCIL) != 0;
@@ -2502,7 +2567,7 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
             vicious_gpu_skinstat_read(resource, &d);
             if ((uint32_t(d.Flags) & 7) == 0) {
                 logf(Level::Trace, TARGET, "texture read: a shader reads a texture the title fills resource={:#x} d={}",
-                     resource, desc_text(d));
+                     resource, host::desc_text(d));
             }
         }
 #endif
@@ -2512,7 +2577,7 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
         vicious_gpu_capture_note_target(reinterpret_cast<const void*>(uintptr_t(v.a)));
 #endif
         const size_t resource = size_t(v.a);
-        // Its host side: its host copy and a depth texture's twin.
+        // Big tribe flank: big tribe twin and farness hide painting's twin.
         const descriptor::TextureSide* side =
             kept ? &kept->side : &asked.emplace(descriptor::TextureSide::of(v, placed != nullptr));
 #ifdef VICIOUS_DIAGNOSTICS
@@ -2524,18 +2589,16 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
 #endif
         if (side->copy) {
             list_uses(list, resource, side->copy.get(), UNORDERED_ACCESS);
-            // Unordered access to a depth texture is its colour twin's, which
-            // holds what the texture does from the title's barrier into that
-            // layout on (`HostList::twin_in`).
+            // Unordered access to farness hide painting paint twin's, that clutches what hide painting from big
+            // beast's thorn fence into that way of lying on (`HostList::twin_in`).
             if (side->twin)
                 list_holds_twin(list, side->twin.get());
             else
                 CAST_USE.wrote(resource);
         }
     }
-    // A texture with no host copy of the layer's and no other texture in its
-    // memory (a streamed one, in the title's own place): a read of it notes
-    // nothing, now or later, while its staged view answers.
+    // Hide painting with no big tribe twin of middle man's and no other hide painting in cave (streamed one, in
+    // big-beast own plant): sniff of it notches down empty paw, this sun or later, as staged window hole echos.
     if (kept && kind == used_kind::SRV && !kept->side.copy && !kept->side.alias) steady = Steady::held(false);
 #ifdef VICIOUS_DIAGNOSTICS
     drawstat::add(found, 1);
@@ -2543,4 +2606,4 @@ std::optional<Steady> readable(const HostList& list, uint32_t kind, const View& 
     return steady;
 }
 
-}  // namespace vicious::gpu::draw
+}  // Namespace vicious::gpu::draw

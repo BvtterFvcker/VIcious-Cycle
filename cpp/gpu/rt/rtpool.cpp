@@ -6,9 +6,7 @@
 #include <psapi.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstring>
-#include <format>
 #include <future>
 #include <mutex>
 #include <thread>
@@ -21,6 +19,7 @@
 #include "gpu/letgo.h"
 #include "gpu/memory/shared.h"
 #include "gpu/rt/buildq.h"
+#include "gpu/rt/toldcorners.h"
 #include "gpu/rt/bvh.h"
 
 namespace vicious::gpu::rt {
@@ -156,7 +155,12 @@ std::optional<size_t> program_of(std::string_view hash) {
     return shader::emit::sites::program(h);
 }
 
-void count([[maybe_unused]] std::string_view hash, [[maybe_unused]] size_t what) {
+// Chants left out for want of huts, and huts nobody had built when asked for: whole gallop.
+static std::atomic<uint64_t> LEFT{0}, HOLLOW{0};
+
+void count([[maybe_unused]] std::string_view hash, size_t what) {
+    if (what == P_DROPPED) LEFT.fetch_add(1, std::memory_order_relaxed);
+    if (what == P_BOUND_EMPTY) HOLLOW.fetch_add(1, std::memory_order_relaxed);
 #ifdef VICIOUS_DIAGNOSTICS
     if (const std::optional<size_t> k = program_of(hash); k && *k < PROGRAMS) {
         P[*k][what].fetch_add(1, std::memory_order_relaxed);
@@ -290,6 +294,8 @@ uint32_t triangles_of(const D3D12_RAYTRACING_GEOMETRY_DESC& d) {
 }
 
 std::pair<uint64_t, uint64_t> copy_len(std::span<const D3D12_RAYTRACING_GEOMETRY_DESC> geometries) {
+    // (Corners told by card's maker: no twin.)
+    if (told_on()) return {0, 0};
     uint64_t triangles = 0;
     for (const auto& g : geometries) triangles += triangles_of(g);
     return {4 * (uint64_t(geometries.size()) + 2) + 36 * triangles, triangles};
@@ -306,8 +312,7 @@ Com<ID3D12Resource> buffer(uint64_t size, D3D12_RESOURCE_STATES state, std::stri
     // are written before the build reads them.
     const std::string_view file = at.file_name();
     if (ID3D12Resource* made = memory::heaps_buffer(h->device.get(), memory::HeapKind::Card, memory::Pool::RayTracing,
-                                                    width, state, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                                    file.data(), file.size(), at.line())) {
+                                                    width, state, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) {
         Com<ID3D12Resource> b(made);
         host::note_buffer(what, b.get(), size);
         return b;
@@ -397,7 +402,7 @@ struct ShapeHash {
 // it holds MEMO_MOST it becomes the second, and what the second held goes. A
 // long drive meets new shapes all the time, and the ones in use stay kept.
 struct Memo {
-    using Answers = std::unordered_map<std::vector<uint64_t>, std::array<uint64_t, 3>, ShapeHash>;
+    using Answers = std::unordered_map<std::vector<uint64_t>, std::array<uint64_t, 4>, ShapeHash>;
     Answers answers, before;
 };
 host::Locked<Memo>& MEMO = *new host::Locked<Memo>();
@@ -436,7 +441,7 @@ bool shape_of(const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in, st
 
 }  // namespace
 
-void prebuild_info(ID3D12Device5* device, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in,
+bool prebuild_info(ID3D12Device5* device, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in,
                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO* info) {
     static const bool on = trimmed(env("VICIOUS_RT_PREBUILD_MEMO")) != "0";
     thread_local std::vector<uint64_t> key;
@@ -444,8 +449,8 @@ void prebuild_info(ID3D12Device5* device, const D3D12_BUILD_RAYTRACING_ACCELERAT
     // What goes is freed after the lock.
     Memo::Answers gone;
     // Under the lock: `answer` for `key` in the first part, made the second one
-    // first where it is full.
-    const auto keep = [&](Memo& m, const std::array<uint64_t, 3>& answer) {
+    // Head where it fat.
+    const auto keep = [&](Memo& m, const std::array<uint64_t, 4>& answer) {
         if (m.answers.size() >= MEMO_MOST) {
             gone = std::move(m.before);
             m.before = std::move(m.answers);
@@ -455,7 +460,7 @@ void prebuild_info(ID3D12Device5* device, const D3D12_BUILD_RAYTRACING_ACCELERAT
     };
     if (keyed) {
         auto m = MEMO.lock();
-        std::optional<std::array<uint64_t, 3>> answer;
+        std::optional<std::array<uint64_t, 4>> answer;
         if (auto e = m->answers.find(key); e != m->answers.end()) {
             answer = e->second;
         } else if (auto o = m->before.find(key); o != m->before.end()) {
@@ -466,14 +471,16 @@ void prebuild_info(ID3D12Device5* device, const D3D12_BUILD_RAYTRACING_ACCELERAT
             info->ResultDataMaxSizeInBytes = (*answer)[0];
             info->ScratchDataSizeInBytes = (*answer)[1];
             info->UpdateScratchDataSizeInBytes = (*answer)[2];
-            return;
+            return (*answer)[3] != 0;
         }
     }
-    device->GetRaytracingAccelerationStructurePrebuildInfo(&in, info);
+    const bool told = told_prebuild(device, in, info);
+    if (!told) device->GetRaytracingAccelerationStructurePrebuildInfo(&in, info);
     PREBUILD_ASKS.fetch_add(1, std::memory_order_relaxed);
-    if (!keyed) return;
+    if (!keyed) return told;
     auto m = MEMO.lock();
-    keep(*m, {info->ResultDataMaxSizeInBytes, info->ScratchDataSizeInBytes, info->UpdateScratchDataSizeInBytes});
+    keep(*m, {info->ResultDataMaxSizeInBytes, info->ScratchDataSizeInBytes, info->UpdateScratchDataSizeInBytes, told});
+    return told;
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -582,6 +589,8 @@ std::optional<Copies> make_copies(ID3D12Device* device, uint64_t size) {
         pool = sparse->resource();
     } else {
         vicious_gpu_sparse_whole(size_t(Class::Positions));
+        // (Corners told by card's maker: just top heights' rows of twins still lie here.)
+        if (told_on()) size = std::min(size, uint64_t(16) << 20);
         pool = buffer(size, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, WHAT);
         if (!pool) return std::nullopt;
     }
@@ -637,8 +646,8 @@ std::optional<Ready> make_ready() {
              size >> 20);
         return std::nullopt;
     }
-    logf(Level::Info, TARGET, "host ray tracing: on, the triangles' positions are copied into a pool mb={}",
-         size >> 20);
+    logf(Level::Info, TARGET, "host ray tracing: on, the triangles' positions are {} mb={}",
+         told_on() ? "told by the driver; the pool holds instance rows alone" : "copied into a pool", size >> 20);
     const uint32_t dwords = COUNT_DWORDS;
     // Only diagnostics builds read the counts on the CPU; elsewhere they are
     // a root view the shaders add to, so they live in the card's own memory
@@ -775,4 +784,9 @@ extern "C" void vicious_gpu_rt_log_switches([[maybe_unused]] double frames) {
 
 extern "C" int32_t vicious_gpu_rt_is_positions_slot(uint8_t slot) {
     return vicious::gpu::rt::is_positions_slot(slot) ? 1 : 0;
+}
+
+extern "C" void vicious_gpu_rt_kept(uint64_t* left, uint64_t* hollow) {
+    *left = vicious::gpu::rt::LEFT.load(std::memory_order_relaxed);
+    *hollow = vicious::gpu::rt::HOLLOW.load(std::memory_order_relaxed);
 }

@@ -101,6 +101,7 @@
 
 #include "bridge/gpumem.h"
 #include "bridge/gputitlelist.h"
+#include "core/clock.h"
 
 #include <deque>
 #include <shared_mutex>
@@ -129,11 +130,7 @@ constexpr const char* TARGET = "vicious_gpu::copyback";
 constexpr const char* TARGET_BUFFERS = "vicious_gpu::copyback::buffers";
 constexpr auto RELAXED = std::memory_order_relaxed;
 
-void fetch_max(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t was = a.load(RELAXED);
-    while (v > was && !a.compare_exchange_weak(was, v, RELAXED)) {
-    }
-}
+using core::raise_to;
 
 // A host texture of the resource table (its handle, a reference of ours).
 class HostTextureRef {
@@ -576,7 +573,7 @@ void ran(Kept& k, uint64_t frame) {
     uint64_t waited = now > frame ? now - frame : 0;
     bc::add(bc::RAN, 1);
     bc::add(bc::LATENCY_FRAMES, waited);
-    fetch_max(bc::ever[bc::LATENCY_MOST], waited);
+    raise_to(bc::ever[bc::LATENCY_MOST], waited);
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -966,7 +963,9 @@ ID3D12CommandList* copyback_behind(const void* const* runs, size_t n, uint64_t n
             auto* list = static_cast<ID3D12GraphicsCommandList*>(raw);
             // The textures are live (the runs and the work hold them).
             if (r->brackets) vicious_gpu_barriers_brackets_record(r->brackets, list, 0);
+            if (!r->kept->empty()) vicious_gpu_barriers_reads_copied(list, 0);
             record(list, *r->kept);
+            if (!r->kept->empty()) vicious_gpu_barriers_reads_copied(list, 1);
             if (r->brackets) vicious_gpu_barriers_brackets_record(r->brackets, list, 1);
             readbacks_record(list, *r->copies);
             if (r->alias) vicious_gpu_poolheap_bytes_record(r->alias, list);

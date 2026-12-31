@@ -3,8 +3,6 @@
 // reference), and the calls the other modules make.
 #include "gpu/resource/resource.h"
 
-#include <algorithm>
-#include <cstring>
 
 namespace vicious::gpu::resource {
 

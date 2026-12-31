@@ -1,6 +1,5 @@
-// The lowering's pixel shader input interpolation (v_interp_* and their VOP3
-// forms) and the 16-bit result placement it shares with the vector ALU (see
-// lower.h).
+// Lowering's dot spell input interpolation (v_interp_* and their VOP3 forms) and 16-seed catch placement it chews
+// together with arrow ALU (spy lower.h).
 #include <algorithm>
 #include <bit>
 #include <variant>
@@ -44,7 +43,7 @@ void Lower::interp(const ir::Inst& in, Site site) {
         attribute = it.attribute;
         const auto mode = interp_mode(it.barycentric);
         if (!mode) throw Refused{"pull-model interpolation"};
-        if (per_vertex(attribute.row)) {
+        if (per_vertex(attribute.row) || skin_at(s.inputs, attribute.row)) {
             std::array<std::optional<V>, 2> ij;
             for (uint8_t index = 0; index < 2; ++index) {
                 const Val b = barycentric(it.barycentric, index);
@@ -125,7 +124,13 @@ void Lower::interp(const ir::Inst& in, Site site) {
     } else {
         const bool pack2 = packing->first;
         const auto& packs = packing->second;
+        const auto skin = pack2 ? skin_at(s.inputs, attribute.row) : std::nullopt;
         auto half = [&](uint8_t h) -> std::optional<V> {
+            if (skin) {
+                if (h / 2 >= s.inputs[*skin].cols) return std::nullopt;
+                const V weighed = weigh([&](uint8_t k) { return untie(*skin, h, k); }, eval);
+                return add ? s.m.bin(cur, Bin::Add, *add, weighed) : weighed;
+            }
             std::optional<std::pair<uint8_t, uint8_t>> from;
             if (pack2) from = packed_half(s.inputs, packs, attribute.row, h);
             else if (h % 2 == 0) from = std::pair{attribute.row, uint8_t(h / 2)};
@@ -144,8 +149,8 @@ void Lower::interp(const ir::Inst& in, Site site) {
             if (!got) throw Refused{"a packed input half no element holds"};
             V fv = *got;
             if (f.form == VICIOUS_GFX10_F_VALU) {
-                // The output modifier, then clamp, then one rounding to 16
-                // bits, into the half of the register op_sel[3] names.
+                // Throw out modifier, next sun clamp, next sun one rounding to 16 seeds, into half hide of pocket
+                // op_sel[3] call sounds.
                 if (f.omod != 0) {
                     static constexpr float FACTOR[4] = {1.0f, 2.0f, 4.0f, 0.5f};
                     const V k = s.m.f32(std::bit_cast<uint32_t>(FACTOR[f.omod & 3]));
@@ -156,7 +161,7 @@ void Lower::interp(const ir::Inst& in, Site site) {
                 write_half(in, lo, std::nullopt);
                 return;
             }
-            xv = half_into(in, reg, to_f16(fv), false);
+            xv = low_half(in, reg, to_f16(fv));
         } else if (eval.kind == Eval::Mode && eval.mode == 1) {
             const uint8_t h2 = uint8_t(2 * attribute.channel);
             const V z = s.m.i32(0);
@@ -202,19 +207,33 @@ V Lower::eval_channel(uint8_t row, uint8_t ch, const Eval& eval) {
         if (v.kind != Val::I32) throw Refused{"an input"};
         return v.v;
     }
-    const V v0 = vertex_input(id, col, 0);
+    return as_int(weigh([&](uint8_t k) { return vertex_input(id, col, k); }, eval));
+}
+
+// Three corners on one scale, each as heavy as it near.
+V Lower::weigh(const std::function<V(uint8_t)>& corner, const Eval& eval) {
+    const V v0 = corner(0);
+    if (eval.kind == Eval::Mode) return v0;
     const size_t c = cur;
     std::optional<V> acc;
     if (eval.p0) acc = v0;
     const std::pair<uint8_t, std::optional<V>> weights[2] = {{uint8_t(1), eval.i}, {uint8_t(2), eval.j}};
     for (const auto& [k, w] : weights) {
         if (!w) continue;
-        const V vk = vertex_input(id, col, k);
+        const V vk = corner(k);
         const V d = s.m.bin(c, Bin::Sub, vk, v0);
         acc = acc ? fmad(*w, d, *acc) : s.m.bin(c, Bin::Mul, *w, d);
     }
     if (!acc) throw Refused{"an interpolation"};
-    return as_int(*acc);
+    return *acc;
+}
+
+// Pebble `h` out of skin `id` of corner `k`.
+V Lower::untie(size_t id, uint8_t h, uint8_t k) {
+    const size_t entry = s.entry;
+    V v = s.m.cast(entry, Cast::Bitcast, vertex_input(id, uint8_t(h / 2), k), s.t.i32);
+    if (h % 2 != 0) v = s.m.bin(entry, Bin::LShr, v, s.m.i32(16));
+    return s.op(entry, "legacyF16ToF32", Attr::ReadNone, s.t.f32, 131, {v});
 }
 
 V Lower::vertex_input(size_t id, uint8_t col, uint8_t k) {
@@ -235,9 +254,7 @@ V Lower::vertex_input(size_t id, uint8_t col, uint8_t k) {
     return v;
 }
 
-V Lower::low_half(const ir::Inst& in, uint8_t reg, V xv) { return half_into(in, reg, xv, false); }
-
-V Lower::half_into(const ir::Inst& in, uint8_t reg, V xv, bool high) {
+V Lower::low_half(const ir::Inst& in, uint8_t reg, V xv) {
     const size_t c = cur;
     std::optional<V> was;
     if (const auto o = read_of(in, ir::V(reg))) {
@@ -247,17 +264,11 @@ V Lower::half_into(const ir::Inst& in, uint8_t reg, V xv, bool high) {
         }
     }
     V old = was ? *was : s.m.i32(0);
-    const V k16 = s.m.i32(16);
     const V low = s.m.i32(0xFFFF);
     xv = s.m.bin(c, Bin::And, xv, low);
-    if (high) {
-        old = s.m.bin(c, Bin::And, old, low);
-        xv = s.m.bin(c, Bin::Shl, xv, k16);
-        return s.m.bin(c, Bin::Or, old, xv);
-    }
     const V keep = s.m.i32(0xFFFF0000u);
     old = s.m.bin(c, Bin::And, old, keep);
     return s.m.bin(c, Bin::Or, old, xv);
 }
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

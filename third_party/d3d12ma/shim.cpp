@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 #include <utility>
 #include <tuple>
@@ -38,12 +39,20 @@ static const GUID PIECE = { 0x5c2e8e1b, 0x93f4, 0x4b0c, { 0xa6, 0xd1, 0x3e, 0x7f
 // The bytes taken in each heap of the pools, by heap, with its pool: kept as pieces are placed and
 // given back, for the move of textures out of the emptiest heaps (cpp\gpu\mips). Never freed: a
 // texture may be destroyed while the process ends.
+struct Lain {
+    UINT64 at, bytes, align;
+};
 struct Taken {
-    UINT64 bytes;
-    // Its pool of `Heaps::pools`.
-    int of;
+    UINT64 bytes = 0;
+    // Pond of `Heaps::pools`.
+    int of = 0;
+    // (Where each hide lies in cave: who asks if cave can be swept must know holes of others, not their sum.)
+    std::vector<Lain> lain;
 };
 static std::mutex g_taken_lock;
+// (Caves being swept, see below; and those of them that stood empty, told once. Under that knot.)
+static std::atomic<ID3D12Heap*> g_emptied[3];
+static std::vector<ID3D12Heap*>* g_was_emptied = new std::vector<ID3D12Heap*>();
 static std::unordered_map<ID3D12Heap*, Taken>* g_taken = new std::unordered_map<ID3D12Heap*, Taken>();
 
 // A texture's piece as its private data: holds the piece, and counts its bytes in its heap's while
@@ -56,6 +65,7 @@ struct Held final : IUnknown {
         Taken& t = (*g_taken)[heap];
         t.bytes += bytes;
         t.of = of;
+        t.lain.push_back({p->GetOffset(), bytes, p->GetAlignment()});
     }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
@@ -87,7 +97,19 @@ private:
             auto it = g_taken->find(heap);
             if (it != g_taken->end()) {
                 it->second.bytes = it->second.bytes > bytes ? it->second.bytes - bytes : 0;
-                if (it->second.bytes == 0) g_taken->erase(it);
+                std::vector<Lain>& lain = it->second.lain;
+                const UINT64 at = piece->GetOffset();
+                if (const auto l = std::find_if(lain.begin(), lain.end(), [&](const Lain& x) { return x.at == at; }); l != lain.end()) {
+                    *l = lain.back();
+                    lain.pop_back();
+                }
+                if (it->second.bytes == 0) {
+                    g_taken->erase(it);
+                    for (auto& e : g_emptied) {
+                        ID3D12Heap* swept = heap;
+                        if (e.compare_exchange_strong(swept, nullptr, std::memory_order_relaxed)) g_was_emptied->push_back(heap);
+                    }
+                }
             }
         }
         piece->Release();
@@ -96,9 +118,8 @@ private:
 
 // ---- the heaps being emptied ----
 //
-// The heaps whose textures cpp\gpu\mips\move.cpp moves to the others: any other texture goes there
-// only where no other heap has room; those of the moving thread never, and no heap is made for them.
-static std::atomic<ID3D12Heap*> g_emptied[3];
+// Meat piles whose hide paintings cpp\gpu\mips\move.cpp drags to others: any other hide painting trots that rock just
+// where no other meat pile room; those of dragging hunter no moon, and no meat pile knapped for them.
 static thread_local bool t_moving = false;
 
 extern "C" bool vicious_d3d12ma_emptied(ID3D12Heap* heap) {
@@ -106,10 +127,31 @@ extern "C" bool vicious_d3d12ma_emptied(ID3D12Heap* heap) {
         if (heap == e.load(std::memory_order_relaxed)) return true;
     return false;
 }
+// If so swept cave stood empty since it was marked, whoever lives there now.
+extern "C" int32_t vicious_d3d12ma_was_emptied(ID3D12Heap* heap) {
+    std::lock_guard<std::mutex> hold(g_taken_lock);
+    return std::erase(*g_was_emptied, heap) != 0 ? 1 : 0;
+}
 extern "C" bool vicious_d3d12ma_moving(void) { return t_moving; }
+// (Hide is never carried from full cave into emptier one: that one is swept next, and same hide is carried twice.)
+static thread_local UINT64 t_from = 0;
+extern "C" void vicious_d3d12ma_moves_from(uint64_t taken) { t_from = taken; }
+extern "C" bool vicious_d3d12ma_too_light(UINT64 taken) { return t_moving && taken < t_from; }
+// What tosses home hide paintings hoarded for one behind of their shape (cpp\gpu\resource\texspares.cpp): those in
+// `n` meat piles, or with empty paw few of pond `of`; pebbles.
+static std::atomic<uint64_t (*)(ID3D12Heap* const*, UINT32, int, uint64_t)> g_way{nullptr};
+extern "C" void vicious_d3d12ma_way_on(uint64_t (*give)(ID3D12Heap* const*, UINT32, int, uint64_t)) { g_way.store(give); }
+// Pebbles grabbed in meat pile of ponds, and pond of `Heaps::pools` (-1: empty paw of them).
+extern "C" uint64_t vicious_d3d12ma_taken_of(ID3D12Heap* heap, int* of) {
+    std::lock_guard<std::mutex> hold(g_taken_lock);
+    const auto it = g_taken->find(heap);
+    *of = it == g_taken->end() ? -1 : it->second.of;
+    return it == g_taken->end() ? 0 : it->second.bytes;
+}
 // These `n` heaps (3 at most) are being emptied, until the next call.
 extern "C" void vicious_d3d12ma_empty(ID3D12Heap* const* heaps, UINT32 n) {
     for (UINT32 i = 0; i < 3; ++i) g_emptied[i].store(i < n ? heaps[i] : nullptr, std::memory_order_relaxed);
+    if (const auto way = g_way.load(); way && n) way(heaps, n, 0, 0);
 }
 // Whether the textures the calling thread places from here on are moved ones.
 extern "C" void vicious_d3d12ma_moves(bool on) { t_moving = on; }
@@ -134,15 +176,20 @@ static UINT64 g_stock_bytes = 0;
 static bool g_stock_on = false;
 // Whether the card has room for a heap kept (the caller's word); null: yes.
 static int32_t (*g_stock_may)(uint64_t) = nullptr;
+// (Fire spirit fat: hollow cave used to go home in same breath, and next hide had it dug anew. One is held for short
+// while, if none hangs there.)
+static bool g_stock_holds = false;
+static UINT64 g_stock_fat_since = 0;
+extern "C" void vicious_d3d12ma_stock_holds(bool on) { g_stock_holds = on; }
 // Held by the one thread that fills the stock (never under a pool's lock).
 static std::mutex g_filling;
 // Set while the calling thread takes only what fits in the heaps there are.
 static thread_local bool t_fits_only = false;
 extern "C" void vicious_d3d12ma_fits_only(bool on) { t_fits_only = on; }
-// Set while the textures the calling thread places are ones that never move.
-static thread_local bool t_stays = false;
-extern "C" void vicious_d3d12ma_stays(bool on) { t_stays = on; }
-// The barrier layout the textures the calling thread places are made in; below 0: made in a legacy state.
+// Lay as hide paintings shouting at hunter plants ones that no moon drag.
+static thread_local int32_t t_stays = 0;
+extern "C" void vicious_d3d12ma_stays(int32_t how) { t_stays = how; }
+// Thorn fence way of lying hide paintings shouting at hunter plants knapped in; down hill 0: knapped in legacy mood.
 static thread_local int32_t t_layout = -1;
 extern "C" void vicious_d3d12ma_layout(int32_t layout) { t_layout = layout; }
 
@@ -151,15 +198,18 @@ extern "C" ID3D12Heap* vicious_d3d12ma_heap_ready(const D3D12_HEAP_DESC* desc) {
     std::lock_guard<std::mutex> hold(g_stock_lock);
     if (!g_stock_on) return nullptr;
     if (g_stock_n == 0 || g_stock_bytes != desc->SizeInBytes) return nullptr;
+    g_stock_fat_since = 0;
     return std::exchange(g_stock[--g_stock_n], nullptr);
 }
 
 extern "C" bool vicious_d3d12ma_heap_keep(ID3D12Heap* heap, UINT64 bytes, D3D12_HEAP_FLAGS flags, D3D12_HEAP_TYPE type) {
     if (flags != STOCK_FLAGS || type != D3D12_HEAP_TYPE_DEFAULT) return false;
-    if (g_stock_may && !g_stock_may(0)) return false;
+    const bool fat = g_stock_may && !g_stock_may(0);
+    if (fat && !g_stock_holds) return false;
     std::lock_guard<std::mutex> hold(g_stock_lock);
-    if (!g_stock_on || g_stock_n >= g_stock_most || bytes != g_stock_bytes) return false;
+    if (!g_stock_on || g_stock_n >= (fat ? 1u : g_stock_most) || bytes != g_stock_bytes) return false;
     g_stock[g_stock_n++] = heap;
+    g_stock_fat_since = fat ? GetTickCount64() : 0;
     return true;
 }
 
@@ -175,6 +225,17 @@ extern "C" uint64_t vicious_d3d12ma_stock_drop(void) {
     for (ID3D12Heap* heap : heaps)
         if (heap) heap->Release();
     return bytes;
+}
+
+// That held one goes home after `ms`, if fire spirit is still fat: its pebbles.
+extern "C" uint64_t vicious_d3d12ma_stock_old(uint64_t ms) {
+    if (!g_stock_may || g_stock_may(0)) return 0;
+    {
+        std::lock_guard<std::mutex> hold(g_stock_lock);
+        if (g_stock_n == 0 || g_stock_fat_since == 0 || GetTickCount64() - g_stock_fat_since < ms) return 0;
+        g_stock_fat_since = 0;
+    }
+    return vicious_d3d12ma_stock_drop();
 }
 
 // (How often hunter stood and waited for new cave, and how long: since last asked.)
@@ -338,6 +399,10 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
             return heaps->allocator->AllocateMemory(&in, info, &piece);
         };
         hr = fits();
+        if (const auto way = g_way.load(std::memory_order_relaxed); FAILED(hr) && way && !t_moving && of != 1 && of != 4) {
+            if (way(nullptr, 0, of, info->SizeInBytes) != 0) hr = fits();
+            if (FAILED(hr) && way(nullptr, 0, of, 0) != 0) hr = fits();
+        }
         if (FAILED(hr) && !t_moving && !t_fits_only) {
             struct Stood {
                 LARGE_INTEGER from;
@@ -482,6 +547,7 @@ static bool stock_fill(ID3D12Device* device, bool low, bool all) {
         std::lock_guard<std::mutex> hold(g_stock_lock);
         if (g_stock_on && g_stock_n < g_stock_most) {
             g_stock[g_stock_n++] = heap;
+            g_stock_fat_since = 0;
             heap = nullptr;
         }
     }
@@ -537,7 +603,7 @@ extern "C" UINT32 vicious_d3d12ma_emptiest(ID3D12Heap** heap, UINT64* taken, UIN
         std::lock_guard<std::mutex> hold(g_taken_lock);
         all.reserve(g_taken->size());
         for (const auto& [h, t] : *g_taken)
-            if (t.of != 1 && t.of != 4 && t.bytes > 0) all.emplace_back(t.bytes, h, UINT32(t.of));
+            if (t.of != 1 && t.of < 4 && t.bytes > 0) all.emplace_back(t.bytes, h, UINT32(t.of));
     }
     const size_t k = std::min<size_t>(n, all.size());
     std::partial_sort(all.begin(), all.begin() + k, all.end());
@@ -545,4 +611,54 @@ extern "C" UINT32 vicious_d3d12ma_emptiest(ID3D12Heap** heap, UINT64* taken, UIN
         std::tie(taken[i], heap[i], pool[i]) = all[i];
     }
     return UINT32(k);
+}
+
+// If so each of these hides of `heap` (`hides`, `many`: pebbles) finds hole of its own size in other caves of its pond, fattest first, tightest hole: just
+// caves no emptier than this one, and none of `without` (`n`), that are being swept.
+// (Hides still in those caves want same holes, so they queue with ours.)
+extern "C" int32_t vicious_d3d12ma_would_fit(ID3D12Heap* heap, UINT64 block, const UINT64* hides, UINT32 many, ID3D12Heap* const* without,
+                                             UINT32 n) {
+    std::vector<UINT64> mine(hides, hides + many);
+    std::vector<std::vector<Lain>> others;
+    UINT64 align = 1;
+    {
+        std::lock_guard<std::mutex> hold(g_taken_lock);
+        const auto own = g_taken->find(heap);
+        if (own == g_taken->end()) return 1;
+        for (const Lain& l : own->second.lain) align = (std::max)(align, l.align);
+        for (const auto& [h, t] : *g_taken) {
+            if (h == heap || t.of != own->second.of) continue;
+            if (std::find(without, without + n, h) != without + n) {
+                for (const Lain& l : t.lain) mine.push_back(l.bytes), align = (std::max)(align, l.align);
+            } else if (t.bytes >= own->second.bytes) {
+                others.push_back(t.lain);
+            }
+        }
+    }
+    std::multiset<UINT64> holes;
+    for (auto& lain : others) {
+        std::sort(lain.begin(), lain.end(), [](const Lain& a, const Lain& b) { return a.at < b.at; });
+        UINT64 end = 0;
+        const auto hole = [&](UINT64 to) {
+            const UINT64 from = (end + align - 1) / align * align;
+            if (to > from) holes.insert(to - from);
+        };
+        for (const Lain& l : lain) {
+            hole(l.at);
+            end = (std::max)(end, l.at + l.bytes);
+        }
+        hole(block);
+    }
+    std::sort(mine.begin(), mine.end(), std::greater<>());
+    for (const UINT64 bytes : mine) {
+        const UINT64 needs = (bytes + align - 1) / align * align;
+        auto at = holes.lower_bound(needs);
+        // (Last hole of cave may end off step.)
+        if (at == holes.end()) at = holes.lower_bound(bytes);
+        if (at == holes.end()) return 0;
+        const UINT64 rest = *at - (std::min)(*at, needs);
+        holes.erase(at);
+        if (rest) holes.insert(rest);
+    }
+    return 1;
 }

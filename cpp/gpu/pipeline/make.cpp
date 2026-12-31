@@ -1,33 +1,28 @@
-// Host pipelines are made by workers, from the start on: every pipeline
-// the list of an earlier run names (listed, created.cpp) and every one the
-// title creates is queued at once. `vicious prepare` (make_prepare) makes
-// the listed ones before the game starts, and the title is never held for
-// them in the game. Translating a shader and the host driver's compile take
-// from milliseconds to seconds each, and the title draws with any of its
-// 84,000 pipelines with no word before: made at the first draw, each held
-// the title's thread for its making (one run: 1,050 first uses in 19
-// minutes of driving, 809 made by title threads).
+// Big tribe spell roads knapped by diggers, from dawn on: each spell road trail of earlier gallop call sounds
+// (listed, created.cpp) and each one big beast knaps queued in one breath. `vicious prepare` (make_prepare) knaps
+// listed ones before big beast dawns, and big beast no moon clutched for them in big beast. Tongue turning spell and
+// big tribe spirit tamer's chant up grab from blinks to heartbeats each, and big beast paint strokes with any of
+// 84,000 spell roads with no grunt word before: knapped at head paint stroke, each clutched big beast's hunter for
+// knapping (one gallop: 1,050 head swings in 19 minutes of driving, 809 knapped by big beast hunters).
 //
-// A draw or dispatch whose pipeline is still not made (a first run has no
-// list, and the title creates its second batch 23 s before its world)
-// asks for it ahead of the queue and waits (make_ready).
+// Paint stroke or great throw whose spell road still not knapped (head gallop no trail, and big beast knaps two batch
+// 23 s before land) grunts for for it up trail of waiting row and squats (make_ready).
 //
-// A graphics pipeline made before any draw asked for it is released as
-// soon as it is made (Pending::make_host): what its making leaves is its
-// cached blob on disk (blobs.cpp), compiled if the host had none or refused
-// the one it had, and the first draw with it makes it again from that blob,
-// in milliseconds, on the thread that asks (claim). Kept alive, each of the
-// 95,000 held its own cache of the driver's code and its SPIR-V in the
-// host's memory for the whole run (11.7 GB resident in one run, the size of
-// the blobs on disk), for the few thousand a session draws with.
+// Picture magic spell road knapped before any paint stroke grunted for for it released as soon as it knapped
+// (Pending::make_host): what knapping walks off cached mud ball on bark store (blobs.cpp), chanted up if big tribe
+// empty paw or spat at one it, and head paint stroke with it knaps it one more sun from that mud ball, in blinks, on
+// hunter that grunts for (claim). Hoarded breathing, each of 95,000 clutched own winter store of spirit tamer's code
+// and SPIR-V in big tribe's cave for full belly gallop (11.7 GB resident in one gallop, bigness of mud balls on bark
+// store), for few thousand session paint strokes with.
 //
-// A compute pipeline is kept from its making on, as the title holds its
-// own: it creates each of its few thousand before its world. They are the
-// slowest to make again from a blob.
+// Counting magic spell road hoarded from knapping on, as big beast clutches own: it knaps each of few thousand before
+// land. They slowest to knap one more sun from mud ball.
 #include "gpu/pipeline/shared.h"
 
 #include "bridge/gpudraw.h"
+#include "bridge/gpuhost.h"
 #include "bridge/gpumem.h"
+#include "core/steps.h"
 #include "gpu/pipeline/bigfirst.h"
 #include "gpu/pipeline/commitroom.h"
 #include "gpu/pipeline/likely.h"
@@ -41,7 +36,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -76,14 +70,14 @@ uint64_t us_of(Clock::duration d) { return uint64_t(duration_cast<microseconds>(
 uint64_t ns_of(Clock::duration d) { return uint64_t(duration_cast<nanoseconds>(d).count()); }
 double secs_of(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
 
-// Graphics pipelines kept for the draws that asked for them, compute
-// pipelines (all kept), and the graphics pipelines released as soon as
-// made because nothing had asked (Pending::make_host).
+// Picture magic spell roads hoarded for paint strokes that grunted for for them, counting magic spell roads (all
+// hoarded), and picture magic spell roads released as soon as knapped since empty paw grunted for
+// (Pending::make_host).
 std::atomic<uint64_t> KEPT_FOR_DRAWS{0};
 std::atomic<uint64_t> KEPT_COMPUTE{0};
 std::atomic<uint64_t> RELEASED{0};
 
-// Signalled whenever a worker has made a pipeline.
+// Signalled whenever digger knapped spell road.
 std::mutex DONE_LOCK;
 std::condition_variable DONE;
 
@@ -92,9 +86,8 @@ void notify_done() {
     DONE.notify_all();
 }
 
-// The two heaps, of one descriptor each, that a list of first_use has on it:
-// our programs read the heaps directly, and a draw without any is no whole one.
-// Null where the device gave none.
+// Two meat piles, of one totem each, that trail of first_use on it: our chants sniff meat piles directly, and paint
+// stroke without any no full belly one. Empty paw where fire pit tossed empty paw.
 ID3D12DescriptorHeap* const* first_use_heaps(ID3D12Device* device) {
     static const auto heaps = [device] {
         std::array<ID3D12DescriptorHeap*, 2> h{};
@@ -109,15 +102,14 @@ ID3D12DescriptorHeap* const* first_use_heaps(ID3D12Device* device) {
     return heaps[1] ? heaps.data() : nullptr;
 }
 
-// How many first uses there were, their time and the longest, in microseconds.
+// How many head swings that rock, their sun time and longest, in microseconds.
 std::atomic<uint64_t> FIRST_USES{0}, FIRST_USE_US{0}, FIRST_USE_LONGEST_US{0};
 
-// `made`'s first time on a list (set_pipeline), on this thread, in a list of
-// its own that is closed and never sent; one mesh draw with a mesh pipeline,
-// at whose first draw the driver has more to do. Before a draw can see the
-// pipeline. One that takes 100 ms is named.
+// `made`'s head sun time on trail (set_pipeline), on this hunter, in trail of own that stone rolled on and no moon
+// hurled; one net paint stroke with net spell road, at whose head paint stroke spirit tamer more to. Before paint
+// stroke can spy spell road. One that grabs 100 blinks named.
 void first_use(const HostPipeline& made) {
-    if (!made.pso || made.set.load(RELAXED) != FirstSet::None) return;
+    if (!made.pso || !made.set.never()) return;
     ID3D12Device* device = resource::host_device();
     if (!device) return;
     const auto from = Clock::now();
@@ -134,19 +126,20 @@ void first_use(const HostPipeline& made) {
             return;
         }
     } else if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.get(), nullptr))) {
-        // (Never sent: nothing of the allocator's is in use.)
+        // (No moon hurled: empty paw of hole digger's in swing.)
         return;
     }
     if (ID3D12DescriptorHeap* const* heaps = first_use_heaps(device)) list->SetDescriptorHeaps(2, heaps);
-    // (On a list without a root signature the driver leaves its work for later.)
+    // (On trail without root hand print spirit tamer walks off toil for later.)
     if (made.root) {
         if (made.compute)
             list->SetComputeRootSignature(made.root.get());
         else
             list->SetGraphicsRootSignature(made.root.get());
     }
-    set_pipeline(list.get(), made.pso.get(), made.set);
-    if (made.mesh && made.root) list->DispatchMesh(1, 1, 1);
+    set_pipeline(list.get(), made.pso.get(), made.set, [&] {
+        if (made.mesh && made.root) list->DispatchMesh(1, 1, 1);
+    });
     list->Close();
     const uint64_t us = us_of(Clock::now() - from);
     FIRST_USES.fetch_add(1, RELAXED);
@@ -155,12 +148,12 @@ void first_use(const HostPipeline& made) {
     if (us >= 100'000) logf(Level::Info, TARGET, "pipelines: a first use took {} ms: {}", us / 1000, made.name);
 }
 
-// Of the pipelines gone through, those with no host pipeline: the title's (a shader that does not
-// translate, or the host refused it), and quad mask variants (their draws are drawn whole).
+// Of spell roads trotted thru, those with no big tribe spell road: big beast's (spell that no tongue turn, or big
+// tribe spat at it), and four pack paw print variants (their paint strokes smeared full belly).
 std::atomic<uint64_t> NOT_MADE{0};
 std::atomic<uint64_t> NO_VARIANT{0};
 
-// Counts `p`, which could not be made; the title's are named, the first 16 and then at each doubling.
+// Tallys `p`, that not knapped; big beast's named, head 16 and next sun at each doubling.
 void note_not_made(const Pending& p) {
     if (p.base) {
         NO_VARIANT.fetch_add(1, RELAXED);
@@ -172,14 +165,12 @@ void note_not_made(const Pending& p) {
              shaders_text(p.shaders));
 }
 
-// The make, with an exception out of it (a failed allocation, a container or
-// a translation that throws where nothing expected it) caught here: the
-// pipeline stands as one that cannot be made (its draws and dispatches are
-// left out, as for a refused one), the threads waiting for it are woken, and
-// the worker goes on to the next.
+// Knap, with spirit anger out of it (failed dug hole, container or other tongue that throws where empty paw expected
+// it) caught this rock: spell road stands as one that no can knapped (paint strokes and great throws walked off out,
+// as for spat at one), hunters squatting for it woken, and digger trots on to one behind.
 void make_guarded(Pending& p) {
     std::string what;
-    // (no memory for the make: once more when others have given theirs back)
+    // (no cave for knap: one time more when others tossed theirs home)
     for (uint32_t tries = 0;; tries++) {
         try {
             p.make_host();
@@ -200,91 +191,86 @@ void make_guarded(Pending& p) {
     notify_done();
 }
 
-// Pipelines queued and not made yet.
+// Spell roads queued and not knapped yet.
 std::atomic<uint64_t> WAITING{0};
 
-// The ordinary workers there are at most (worker_count).
+// Ordinary diggers that rock no more than (worker_count).
 constexpr size_t MOST_WORKERS = 32;
 
-// The title's watchdog heartbeat (0: not known for this build).
+// Big beast's watchdog heartbeat (0: not smelled for this moult).
 std::atomic<size_t> HEARTBEAT{0};
 
-// Title threads waiting in wait_for now.
+// Big beast hunters squatting in wait_for this sun.
 std::atomic<uint64_t> IN_WAIT{0};
 
-// A stretch of time in which title threads waited for pipelines
-// (wait_for), from the first wait to the last one's end with less than a
-// second between waits.
+// Stretch of sun time in that big beast hunters squatted for spell roads (wait_for), from head squat to tail one's
+// dusk with less than two betwixt squats.
 struct Episode {
     Clock::time_point began;
     uint64_t frame = 0;
-    // Library loads and compiles so far when it began, and those made by
-    // title threads (MADE_HERE).
+    // Library hauls and chants up so far when it woke, and those knapped by big beast hunters (MADE_HERE).
     uint64_t made = 0;
     uint64_t here = 0;
     uint64_t waits = 0;
     Clock::duration longest{};
-    // When the last wait ended (none while one is under way).
+    // When tail squat lain down (empty paw as one under way).
     std::optional<Clock::time_point> ended;
-    // When it was last said while under way (tell_episode).
+    // When it tail howled out as under way (tell_episode).
     std::optional<Clock::time_point> told;
 };
 
 std::mutex EPISODE_LOCK;
 std::optional<Episode> EPISODE;
 
-// Library loads and compiles so far.
+// Library hauls and chants up so far.
 uint64_t made_so_far() { return BLOBS_MADE.load(RELAXED) + BLOBS_LOADED.load(RELAXED); }
 
-// Episodes under a second, and their milliseconds (said in the "host
-// pipelines: all made" line).
+// Episodes under two, and their blinks (howled out in "host pipelines: all made" scratch).
 std::atomic<uint64_t> SHORT[2]{};
 
-// Times the watchdog was fed (feeder).
+// Sun times watchdog fed (feeder).
 std::atomic<uint64_t> FEEDS{0};
 
-// Pipelines made by the title's threads that waited for them (claim).
+// Spell roads knapped by big beast's hunters that squatted for them (claim).
 std::atomic<uint64_t> MADE_HERE{0};
 
-// Title pipelines by key (each one's own text): the title's creation of one
-// the list named gets the one queued or made already, and so does a second
-// creation of the same.
+// Big beast spell roads by bone key (each one's own scratches): big beast's creation of one trail named snatches one
+// queued or knapped old news, and so two creation of same.
 std::mutex SHARED_LOCK;
 std::unordered_map<std::string_view, std::shared_ptr<Pending>> SHARED;
 
-// Signalled when a pipeline is handed to the urgent threads.
+// Signalled when spell road handed to urgent hunters.
 std::condition_variable URGENT;
 
-// Whether listed has queued all it had.
+// If so listed queued all it.
 std::atomic<bool> LISTED_QUEUED{false};
 
-// Pipelines made of those ever queued (by workers and by title threads).
+// Spell roads knapped of those ever queued (by diggers and by big beast hunters).
 std::atomic<uint64_t> FINISHED{0};
 
-// Set by make_load_drawn: before the title starts, the compute pipelines and the graphics ones
-// earlier runs drew (drawn-pipelines.txt) are made from their blobs and kept; every other graphics
-// pipeline with its blob on disk is not queued at all (left_on_disk), and a draw that asks for one
-// in play has it made from that blob, then listed for the next start.
+// Lay by make_load_drawn: before big beast dawns, counting magic spell roads and picture magic ones earlier gallops
+// smeared (smeared-pipelines.txt) knapped from their mud balls and hoarded; each other picture magic spell road with
+// mud ball on bark store no queued at all (left_on_disk), and paint stroke that grunts for for one in play it knapped
+// from that mud ball, next sun listed for one behind dawn.
 std::atomic<bool> LOAD_DRAWN{false};
 // `vicious prepare` (make_prepare without make_load_drawn): no game runs in the process, so nothing
-// made is kept past its blob: compute pipelines and those kept for draws are released as soon as
-// their blob is written, and their blobs passed over when on disk already.
+// Knapped hoarded past mud ball: counting magic spell roads and those hoarded for paint strokes released as soon as
+// their mud ball scratched, and their mud balls passed over when on bark store old news.
 std::atomic<bool> PREPARE_ONLY{false};
 
-// Title pipelines created (with shaders): graphics and mesh, compute.
+// Big beast spell roads knapped (with spells): picture magic and net, counting magic.
 std::atomic<uint64_t> CREATED[2]{};
 
 std::condition_variable AVAILABLE;
 
-// The workers' time since the start, in ns: waiting for a pipeline to
-// make, and making them (of which the translations' and the host's are
-// TRANSLATION_NS and the blobs' counts). Read by say_drained.
+// Diggers's sun time since dawn, in ns: squatting for spell road to knap, and knapping them (of that other tongues's
+// and big tribe's TRANSLATION_NS and mud balls's tallys). Sniff by say_drained.
 std::atomic<uint64_t> WORKER_NS[2]{};
 
-// The most pipelines waiting at once since the workers last ran out.
+// Most spell roads squatting in one breath since diggers tail galloped out.
 std::atomic<uint64_t> PEAK{0};
 
-// First asked for by a draw, and there already as loaded ahead (LIKELY).
+// Head grunted for for by paint stroke, and that rock old news as hauled up trail (LIKELY).
 std::atomic<uint64_t> LIKELY_DRAWN{0};
 
 void finished();
@@ -299,8 +285,8 @@ uint64_t ram_free();
 void likely_hand(std::array<std::vector<std::shared_ptr<Pending>>, DrawnPrograms::RANKS>&& ranks);
 void queue_big_first(const std::vector<std::shared_ptr<Pending>>& gathered);
 
-// The title's name of a shader (PS_<name>_<hash>_Wrapped), as its
-// container holds it (first.cpp's lines).
+// Big beast's call sound of spell (PS_<call sound>_<scent>_Wrapped), as container clutches it (first.cpp's
+// scratches).
 std::optional<std::string> entry_name_of(std::span<const uint8_t> container) {
     static constexpr std::string_view END = "_Wrapped";
     const std::string_view text(reinterpret_cast<const char*>(container.data()), container.size());
@@ -317,7 +303,7 @@ std::optional<std::string> entry_name_of(std::span<const uint8_t> container) {
     return std::string(text.substr(start, end - start));
 }
 
-}  // namespace
+}  // Namespace
 
 std::optional<std::string> make_entry_name(const Shader& s) {
     const Code c = s.container.get();
@@ -326,11 +312,9 @@ std::optional<std::string> make_entry_name(const Shader& s) {
 
 namespace {
 
-// The
-// pipeline module's threads (the workers that translate programs and have the
-// driver compile them) get 8 MiB of stack reserved, not the 1 MiB every thread
-// gets: a long program's translation and the driver's compile of it recurse
-// deep. Only reserved: pages are committed as they are used.
+// Spell road hut part's hunters (diggers that tongue turn chants and spirit tamer chant up them) snatch 8 MiB of
+// stone stack spit marked, not 1 MiB each hunter snatches: mammoth long chant's other tongue and spirit tamer's chant
+// up of it recurse deep. Just spit marked: leafs stamped in as they swung.
 constexpr SIZE_T WORKER_STACK = SIZE_T(8) << 20;
 
 struct Started {
@@ -346,7 +330,7 @@ unsigned __stdcall started(void* arg) {
     return 0;
 }
 
-}  // namespace
+}  // Namespace
 
 bool spawn_fn(std::string name, std::function<void()> f, std::string* error) {
     auto s = std::make_unique<Started>(Started{std::move(name), std::move(f)});
@@ -364,7 +348,7 @@ bool spawn_fn(std::string name, std::function<void()> f, std::string* error) {
 // ---- Pending ----
 
 // The queue's lock: queue changes, worker claims and the keep-or-release
-// choice of a make happen under it.
+// Choice of knap happen under it.
 std::mutex QUEUE_LOCK;
 MakeQueue QUEUE;
 
@@ -396,12 +380,11 @@ const GraphicsState* Pending::state() const {
     return known ? &known->state : nullptr;
 }
 
-// Makes the host pipeline, and keeps it if it is a compute pipeline, if a
-// draw has asked for it or if it cannot be made (which is kept as the
-// answer); a graphics pipeline nothing has asked for is released, its blob
-// on disk, and stands as not queued again. That choice is made under the
+// Knaps big tribe spell road, and hoards it if it counting magic spell road, if paint stroke grunted for for it or if
+// it no can knapped (that hoarded as echo); picture magic spell road empty paw grunted for for released, mud ball on
+// bark store, and stands as not queued one more sun. That choice knapped under
 // queue's lock, where a first ask queues it (start): an ask before the
-// choice is seen by it, and one after finds the pipeline not queued.
+// Choice spied by it, and one behind digs out spell road not queued.
 void Pending::make_host() {
     if (made.get()) return;
     auto host = [this]() -> std::unique_ptr<HostPipeline> {
@@ -415,23 +398,21 @@ void Pending::make_host() {
         }
         return m;
     };
-    // A graphics pipeline nothing has asked for is made only for its blob
-    // (released below), so not at all when its blob is there already
-    // (blobs_unless_on_disk): at a start after the first, the listed ones
-    // were all read and created from their blobs and released again,
-    // 102,687 in 43 to 47 s of the menu's hold (two runs: 17 GB of blobs
-    // read). A draw asking for it since makes it now; one asking later finds
-    // it released. A graphics pipeline draws asked for in earlier runs is
-    // made from its blob and kept (keep).
+    // Picture magic spell road empty paw grunted for for knapped just for mud ball (released down hill), so not at
+    // all when mud ball that rock old news (blobs_unless_on_disk): at dawn behind head, listed ones all sniff and
+    // knapped from their mud balls and released one more sun, 102,687 in 43 to 47 s of choice wall's clutch (two
+    // gallops: 17 GB of mud balls sniff). Paint stroke grunting for for it since knaps it this sun; one grunting for
+    // later digs out it released. Picture magic spell road paint strokes grunted for for in earlier gallops knapped
+    // from mud ball and hoarded (hoard).
     const bool kept_for_list = !computes() && keep_on_list(key_);
-    // Handed to the urgent threads in play (first.cpp): kept as a listed one
+    // Handed to urgent hunters in play (first.cpp): hoarded as listed one
     // is.
     const bool prepare_only = PREPARE_ONLY.load(RELAXED);
     const bool held = !prepare_only && (kept_for_list || wanted.load(RELAXED));
     const bool warming = (!computes() || prepare_only) && !held && asked.load(RELAXED) == UINT64_MAX;
     blobs_take_blob_bytes();
-    // Its entry's name from the last Prepare's index: when that entry is on
-    // disk, passed over with no shader read back or translated (index.cpp).
+    // Carving's call sound from tail Prepare's notch: when that carving on bark store, passed over with no spell
+    // sniff home or tongue turned (index.cpp).
     bool indexed = false;
     if (warming && !prepare_for_new_driver()) {
         if (const auto name = index_name_of(key_)) indexed = blobs_pass_over_named(*name);
@@ -470,9 +451,8 @@ void Pending::make_host() {
     bool keep = !made_now || (compute && !prepare_only);
     if (!keep) {
         std::lock_guard g(QUEUE_LOCK);
-        // (One made in play is kept: the title made it a moment ago to draw
-        // with it, and on some drivers letting a pipeline go on a worker
-        // while the frame is presented can hold both for good.)
+        // (One knapped in play hoarded: big beast knapped it moment ago to paint stroke with it, and on some spirit
+        // tamers waving on spell road trot on digger as sunrise presented can clutch both till bones white.)
         keep = asked.load(RELAXED) != UINT64_MAX || held || pipeline_in_play();
         if (!keep) {
             warmed.store(true, RELAXED);
@@ -484,8 +464,7 @@ void Pending::make_host() {
         kept.fetch_add(made_now ? 1 : 0, RELAXED);
         if (kept_for_list && made_now && asked.load(RELAXED) == UINT64_MAX) keep_kept(blobs_take_blob_bytes());
         const bool none = !made_now;
-        // (One a draw waits for is as soon ready: the wait's end would be the
-        // same work on the thread that records.)
+        // (One paint stroke squats for as soon ready: squat's dusk same toil on hunter that bone notes.)
         if (made_now && pipeline_in_play()) first_use(*made_now);
         if (made_now) made_now->of = this;
         if (made.set(std::move(made_now)) && none) note_not_made(*this);
@@ -498,8 +477,8 @@ void Pending::make_host() {
 
 namespace {
 
-// What tells `s` from another state: its fields as words, without the padding
-// between them (the title's, and not the same every time).
+// What tells `s` from other mood: patches as grunt words, without straw betwixt them (big beast's, and not same each
+// sun time).
 Key state_print(const GraphicsState& s) {
     std::vector<uint32_t> words;
     words.reserve(192);
@@ -531,7 +510,7 @@ Key state_print(const GraphicsState& s) {
     return print;
 }
 
-}  // namespace
+}  // Namespace
 
 const KnownState* state_known(GraphicsState state) {
     static std::mutex lock;
@@ -579,15 +558,15 @@ std::string make_key_of(std::span<const ShaderRef> shaders, const KnownState* gr
     return make_key_of(named, graphics);
 }
 
-// The key of the quad mask variant of the pipeline with `key`.
+// Bone key of four pack paw print variant of spell road with `key`.
 std::string make_quad_key(const std::string& key) {
     const std::string text = std::format("{} quad mask", key);
     return hex(blake3_hash({reinterpret_cast<const uint8_t*>(text.data()), text.size()})).substr(0, 32);
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// Why a pipeline has no host pipeline: its shaders that do not translate,
-// else "refused" or "being made"; none if it has one.
+// Why spell road no big tribe spell road: spells that no tongue turn, else "refused" or "being made"; empty paw if it
+// one.
 std::optional<std::string> make_missing(const Pending& p) {
     const auto* made = p.made.get();
     if (!made) return std::string("being made");
@@ -609,20 +588,18 @@ uint64_t make_waiting() { return WAITING.load(RELAXED); }
 
 namespace {
 
-// Whether the watchdog is fed for the whole run and not only while a title
-// thread waits for a pipeline: with GPU-based validation on
-// (VICIOUS_D3D12_GBV with the debug layer). Validation patches every shader,
-// a pipeline's first use then takes a third of a second to a second with no
-// title thread in wait_for, and the world's first frame outlasts the
-// watchdog's 30 seconds (one run was ended by the watchdog). A frame's time
-// under validation says nothing the watchdog should judge.
+// If so watchdog fed for full belly gallop and not just as big beast hunter squats for spell road: with GPU-based
+// validation on (VICIOUS_D3D12_GBV with lice hunt middle man). Validation patches each spell, spell road's head swing
+// next sun grabs three of two to two with no big beast hunter in wait_for, and land's head sunrise outlasts
+// watchdog's 30 heartbeats (one gallop lain down by watchdog). Sunrise's sun time under validation howls out empty
+// paw watchdog judge.
 bool feeds_always() {
     static const bool on = env_os("VICIOUS_D3D12_DEBUG").has_value() && env_os("VICIOUS_D3D12_GBV").has_value();
     return on;
 }
 
-// Ends the episode if no wait is under way and the last ended a second ago
-// or more: said in a line if it took a second or more.
+// Dusks episode if no squat under way and tail lain down two ago or more: howled out in scratch if it grabbed two or
+// more.
 void end_episode() {
     std::lock_guard g(EPISODE_LOCK);
     if (!EPISODE || !EPISODE->ended) return;
@@ -646,20 +623,19 @@ void end_episode() {
     EPISODE.reset();
 }
 
-}  // namespace
+}  // Namespace
 
-// Title threads making a pipeline now (make_here), workers making one now,
-// and workers started (workers).
+// Big beast hunters knapping spell road this sun (make_here), diggers knapping one this sun, and diggers woken
+// (diggers).
 std::atomic<uint64_t> HERE_NOW{0};
 std::atomic<uint64_t> BUSY{0};
 std::atomic<uint64_t> WORKERS{0};
 
 namespace {
 
-// Says an episode under way every 30 s (its end is said by end_episode; in
-// one run it never ended, and no single wait reached the minute that
-// wait_for warns at): how long so far, the pipelines made meanwhile (by
-// anyone: loaded or compiled), and who is making what.
+// Howls out episode under way each 30 s (dusk howled out by end_episode; in one gallop it no moon lain down, and no
+// single squat pawed at minute that wait_for warns at): how mammoth long so far, spell roads knapped meanwhile (by
+// anyone: hauled or chanted up), and who knapping what.
 void tell_episode() {
     std::lock_guard g(EPISODE_LOCK);
     if (!EPISODE) return;
@@ -682,19 +658,16 @@ void tell_episode() {
          HERE_NOW.load(RELAXED), busy, workers_n > busy ? workers_n - busy : 0, make_waiting());
 }
 
-// Starts, once, the thread that feeds the title's watchdog twice a second
-// while pipelines are queued or being made (WAITING) or a title thread waits
-// for one, or all the time (feeds_always) (its heartbeat changes, as when
-// the title advances: the watchdog ends the title after 30 seconds without
-// a change), and ends the wait episodes (end_episode).
+// Dawns, one time, hunter that feeds big beast's watchdog two times two as spell roads queued or knapped (WAITING) or
+// big beast hunter squats for one, or all sun time (feeds_always) (heartbeat sheds skin, as when big beast advances:
+// watchdog dusks big beast behind 30 heartbeats without shed skin), and dusks squat episodes (end_episode).
 //
-// While the queue is not empty, and not only while a title thread waits in
-// here: at its start the title maps its memory pool for some hundred
+// As waiting row no hollow, and not just as big beast hunter squats in this rock: at dawn big beast ground drawings
+// cave pond for some hundred
 // frames' worth of time without ending a frame, in no call of ours, and that
-// stretch grows with what the workers compile beside it (2.3 s with every
-// pipeline loaded from its blob in one run; with the blobs refused and
-// compiled anew, 88 s in another, and three more were ended by the watchdog
-// 30 s into it with no wait of ours under way).
+// Stretch grows with what diggers chant up beside it (2.3 s with each spell road hauled from mud ball in one gallop;
+// with mud balls spat at and chanted up anew, 88 s in other, and three more lain down by watchdog 30 s into it with
+// no squat of ours under way).
 void feeder() {
     static std::once_flag started;
     std::call_once(started, [] {
@@ -707,9 +680,9 @@ void feeder() {
                     Sleep(500);
                     const size_t at = HEARTBEAT.load(RELAXED);
                     if (at != 0 && (WAITING.load(RELAXED) != 0 || IN_WAIT.load(RELAXED) != 0 || feeds_always())) {
-                        // The heartbeat of this build of the title, an aligned
+                        // Heartbeat of this moult of big beast, aligned
                         // 8-byte value in its mapped data; the title only
-                        // stores times there and compares them.
+                        // Put aways sun times that rock and sniffs side by side them.
                         reinterpret_cast<std::atomic<uint64_t>*>(at)->fetch_add(1, RELAXED);
                         FEEDS.fetch_add(1, RELAXED);
                         if (!fed) {
@@ -730,13 +703,12 @@ void feeder() {
     });
 }
 
-// A draw or dispatch waits for its pipeline however long the make takes: nothing
-// is ever left out for one that is being made. A pipeline no worker has taken yet
-// is made by the title's thread that waits for it, not behind the queued ones.
+// Paint stroke or great throw squats for spell road but mammoth long knap grabs: empty paw ever walked off out for
+// one that knapped. Spell road no digger grabbed yet knapped by big beast's hunter that squats for it, not at tail of
+// queued ones.
 //
-// Takes `p` from the queue for the calling thread to make, if it is queued
-// and no worker has taken it (take_next passes it over then); whether
-// it did.
+// Grabs `p` from waiting row for shouting at hunter to knap, if it queued and no digger grabbed it (take_next dances
+// it over next sun); if so it.
 bool claim(Pending& p) {
     std::lock_guard g(QUEUE_LOCK);
     const uint8_t state = p.queue_state.load(RELAXED);
@@ -745,14 +717,13 @@ bool claim(Pending& p) {
     return true;
 }
 
-// Makes `p` on this thread (claimed): counted as a worker counts it, and the
-// last one made says the queue ran out as a worker would (in one run title
-// threads made the last ones of world entry, and the "all made" line after
-// it never came).
+// Knaps `p` on this hunter (claimed): counted as digger tallys it, and tail one knapped howls out waiting row
+// galloped out as digger (in one gallop big beast hunters knapped tail ones of land carving, and "all made" scratch
+// behind it no moon wandered in).
 void make_here(Pending& p) {
     HERE_NOW.fetch_add(1, RELAXED);
     const bool warmed = p.warmed.load(RELAXED);
-    // What the others do, and this make's parts (first.cpp).
+    // What others, and this knap's limbs (first.cpp).
     const FirstBefore before = first_before(true);
     blobs_take_parts();
     const auto began = Clock::now();
@@ -765,22 +736,20 @@ void make_here(Pending& p) {
     finished();
 }
 
-// Waits for `p` until it is made: on this thread if no worker has taken it,
-// else until the worker is done. The watchdog is fed meanwhile (feeder).
+// Squats for `p` till it knapped: on this hunter if no digger grabbed it, else till digger done. Watchdog fed
+// meanwhile (feeder).
 //
-// A compute pipeline is made here too, not put at the front of the queue for a
-// worker: every pipeline is queued at its creation (make_created), so the
-// workers are all busy and one put at the front would wait for one of them to
-// come free. Made here, the title's next need is a compiler of its own beside
-// the workers.
+// Counting magic spell road knapped this rock too, not drop at front of waiting row for digger: each spell road
+// queued at creation (make_created), so diggers all busy and one drop at front squat for one of them to wander in
+// loose. Knapped this rock, big beast's one behind hunger for compiler of own beside diggers.
 //
-// A worker that has not made it in HERE_AS_WELL is not waited for any longer.
+// Digger that no have knapped it in HERE_AS_WELL no squatted for any longer.
 //
-// `urgent`: it was handed to the urgent threads (first.cpp), and is waited for, never made here.
+// `urgent`: it handed to urgent hunters (first.cpp), and squatted for, no moon knapped this rock.
 constexpr seconds HERE_AS_WELL{45};
 
-// The ordinary workers run below the title's threads, on a hybrid host on its slow cores. The one that makes what a
-// draw waits for is lifted to the title's rank and to all processors until it has made it.
+// Ordinary diggers gallop down hill big beast's hunters, on hybrid big tribe on snail cores. One that knaps what
+// paint stroke squats for lifted to big beast's rank and to all processors till it knapped it.
 struct Maker {
     std::mutex lock;
     HANDLE thread = nullptr;
@@ -795,7 +764,7 @@ void lift(const Pending& p) {
     if (n == 0) return;
     Maker& maker = MAKERS[n - 1];
     std::lock_guard g(maker.lock);
-    // (Looked at again: it may have made it meanwhile.)
+    // (Squinted at one more sun: it knapped it meanwhile.)
     if (maker.lifted || !maker.thread || p.worker.load(RELAXED) != n) return;
     maker.lifted = true;
     SetThreadPriority(maker.thread, THREAD_PRIORITY_NORMAL);
@@ -808,7 +777,7 @@ void lift(const Pending& p) {
         logf(Level::Info, TARGET, "pipeline: a draw waits for one a worker makes, the worker is lifted so_far={}", so_far);
 }
 
-// Worker `worker` has made `p`: back to its own rank and processors.
+// Digger `worker` knapped `p`: home to own rank and processors.
 void made_by(size_t worker, Pending& p) {
     Maker& maker = MAKERS[worker];
     std::lock_guard g(maker.lock);
@@ -820,8 +789,8 @@ void made_by(size_t worker, Pending& p) {
         SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR(*slow));
 }
 
-// The memory a pipeline's making can want for: free of the PC's, free to be
-// asked for, and the card's in use of its budget, in MB.
+// Cave spell road's knapping can want for: loose of Camp's, loose to grunted for for, and fire spirit's in swing of
+// meat share, in MB.
 std::string memory_now() {
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof(m);
@@ -856,14 +825,29 @@ void wait_for(const std::shared_ptr<Pending>& p, uint64_t frame, bool urgent) {
     } else {
         const mirror::StallNote noted(mirror::Doing::PipelineWait, frame);
         std::unique_lock held(DONE_LOCK);
-        // (said at 5, 10, 20, 40 s and so on)
+        // (howled out at 5, 10, 20, 40 s and so on)
         auto said = seconds(5);
         bool tried = false;
+        // (Most flints lie ready in few blinks. One that takes longer may hang on night worker of fire spirit's tamer.)
+        struct Front {
+            bool up = false;
+            ~Front() {
+                if (up) vicious_gpu_host_driver_first(0);
+            }
+        } front;
+        bool usual = true;
         while (!p->made.get()) {
             lift(*p);
-            DONE.wait_for(held, seconds(1));
-            // The thread that has it is stuck or gone: made here as well, and
-            // the first one made stands.
+            if (!usual && !front.up) {
+                front.up = true;
+                held.unlock();
+                vicious_gpu_host_driver_first(1);
+                held.lock();
+                continue;
+            }
+            DONE.wait_for(held, usual ? milliseconds(6) : milliseconds(1'000));
+            usual = false;
+            // Hunter that it stuck or trotted: knapped this rock as well, and head one knapped stands.
             if (!tried && !p->made.get() && Clock::now() - started >= HERE_AS_WELL) {
                 tried = true;
                 held.unlock();
@@ -897,27 +881,27 @@ void wait_for(const std::shared_ptr<Pending>& p, uint64_t frame, bool urgent) {
     }
 }
 
-}  // namespace
+}  // Namespace
 
-// The host pipeline, waited for however long its make takes; queued on first
-// use. None only where the host refused to make it.
+// Big tribe spell road, squatted for but mammoth long knap grabs; queued on head swing. Empty paw just where big
+// tribe spat at to knap it.
 const HostPipeline* make_ready(const std::shared_ptr<Pending>& p) {
-    // Nearly every ask: a draw has asked for it before, and it is made.
+    // Nearly each grunt for: paint stroke grunted for for it before, and it knapped.
     if (p->asked.load(RELAXED) != UINT64_MAX)
         if (const auto* made = p->made.get()) return made->get();
     const uint64_t frame = frame_now();
     uint64_t unasked = UINT64_MAX;
     if (p->asked.load(RELAXED) == UINT64_MAX && p->asked.compare_exchange_strong(unasked, frame, RELAXED, RELAXED)) {
-        // The list of drawn pipelines (keep).
+        // Trail of smeared spell roads (hoard).
         if (!p->computes()) keep_first_draw(p->key());
         if (p->ahead.load(RELAXED) && p->made.get()) LIKELY_DRAWN.fetch_add(1, RELAXED);
-        // The next start makes the variant with its pipeline (listed).
+        // One behind dawn knaps variant with spell road (listed).
         if (p->base) created_note_quad(p->base->key());
-        // Its lead time from its creation.
+        // Lead sun time from creation.
         first_first_ask(*p);
     }
     if (!p->made.get()) {
-        // In play: made by the urgent threads, never on this thread (first.cpp).
+        // In play: knapped by urgent hunters, no moon on this hunter (first.cpp).
         const bool urgent = pipeline_in_play() && make_start_urgent(p, false);
         if (!urgent) start(p, REQUESTED);
         wait_for(p, frame, urgent);
@@ -933,7 +917,7 @@ void make_feed_watchdog_at(size_t at) {
 
 uint64_t make_making_now() { return BUSY.load(RELAXED) + HERE_NOW.load(RELAXED) + first_urgent_busy(); }
 
-// The one pipeline with `p`'s key, and whether `p`'s key was new.
+// One spell road with `p`'s bone key, and if so `p`'s bone key wet born.
 std::pair<std::shared_ptr<Pending>, bool> make_shared_new(std::shared_ptr<Pending> p) {
     std::lock_guard g(SHARED_LOCK);
     const auto [it, added] = SHARED.try_emplace(p->key(), p);
@@ -944,42 +928,41 @@ std::shared_ptr<Pending> make_shared_pending(std::shared_ptr<Pending> p) { retur
 
 namespace {
 
-// Loading the drawn ones only (make_load_drawn): a graphics pipeline that
-// earlier runs never drew and whose blob the last Prepare's index has on
-// disk. It is not queued: a worker would only pass it over, and a draw that
-// asks for it has it made from its blob then.
+// Hauling smeared ones just (make_load_drawn): picture magic spell road that earlier gallops no moon smeared and
+// whose mud ball tail Prepare's notch on bark store. It no queued: digger just dance it over, and paint stroke that
+// grunts for for it it knapped from mud ball next sun.
 bool left_on_disk(const Pending& p) {
     if (!LOAD_DRAWN.load(RELAXED) || p.computes() || keep_on_list(p.key())) return false;
     return index_has(p.key());
 }
 
-// left_on_disk, and `p` stands from then on as one released after the warm
-// does (Pending::warmed): its first draw makes it from its blob.
+// left_on_disk, and `p` stands from next sun on as one released behind warm (Pending::warmed): head paint stroke
+// knaps it from mud ball.
 bool leave_on_disk(Pending& p) {
     if (!left_on_disk(p)) return false;
     p.warmed.store(true, RELAXED);
     return true;
 }
 
-// Hands `p` to the workers unless it is queued or made.
+// Hands `p` to diggers if no it queued or knapped.
 void queue(const std::shared_ptr<Pending>& p) {
-    // One made and released already has its blob: its first draw makes it.
+    // One knapped and released old news mud ball: head paint stroke knaps it.
     if (p->warmed.load(RELAXED)) return;
     if (!p->shaders.empty()) start(p, QUEUED);
 }
 
-// A listed creation read back: its shaders (stage and hash), its graphics
-// state and its key (empty: its record does not read).
+// Listed creation sniff home: spells (tongue step and scent), picture magic mood and bone key (hollow: bone note no
+// sniff).
 struct ReadBack {
     std::vector<std::pair<const char*, std::string>> shaders;
     const KnownState* graphics = nullptr;
     std::string key;
-    // The title's own key where `key` is of a pipeline several of its own share (KnownState::shared).
+    // big-beast own bone key where `key` of spell road several of own chew together (KnownState::shared).
     std::string own;
 };
 
-// A pipeline's programs as DrawnPrograms compares them. A program has one
-// shared shader, so its address stands for it in this process.
+// Spell road's chants as DrawnPrograms sniffs side by side them. Chant one chewed together spell, so footpath stands
+// for it in this big body.
 ProgramSet programs_of(const Pending& p) {
     const auto mix = [](uint64_t h, uint64_t v) { return (h ^ v) * 0x9e3779b97f4a7c15ull ^ (h >> 29); };
     ProgramSet s{1, 1, 0};
@@ -995,10 +978,9 @@ ProgramSet programs_of(const Pending& p) {
     return s;
 }
 
-// The list's creations read back, in the list's order, while `meanwhile`
+// Trail's creations sniff home, in trail's marching order, as `meanwhile`
 // runs on this thread. Before the title starts (`vicious prepare`, or the
-// load of the drawn ones) all the processor's threads share the records;
-// beside the title this thread does them alone.
+// Haul of smeared ones) all processor's hunters chew together bone notes; beside big beast this hunter them lone.
 template <typename F>
 std::vector<ReadBack> read_back(const std::vector<std::span<const uint8_t>>& records, F&& meanwhile) {
     constexpr size_t SHARE = 256;
@@ -1013,7 +995,7 @@ std::vector<ReadBack> read_back(const std::vector<std::span<const uint8_t>>& rec
                 r.graphics = listed->graphics();
                 r.key = listed->key(r.graphics);
                 if (const KnownState* shared = r.graphics ? r.graphics->shared : nullptr) {
-                    // (one that a draw asked for in an earlier run is so whichever of its twins it was)
+                    // (one that paint stroke grunted for for in earlier gallop so whichever of twins it)
                     std::string key = listed->key(shared);
                     if (keep_on_list(r.key)) keep_too(key);
                     r.graphics = shared;
@@ -1025,13 +1007,13 @@ std::vector<ReadBack> read_back(const std::vector<std::span<const uint8_t>>& rec
     };
     std::vector<std::thread> helpers;
     if (LOAD_DRAWN.load(RELAXED) || PREPARE_ONLY.load(RELAXED)) {
-        // The states ask the device which formats it takes: made here, not on a helper.
+        // Moods grunt for fire pit that weaves it grabs: knapped this rock, not on helper.
         resource::host_device();
         const size_t wanted = std::min<size_t>(core::processors(), records.size() / SHARE + 1);
         try {
             while (helpers.size() + 1 < wanted) helpers.emplace_back(work);
         } catch (const std::system_error&) {
-            // Fewer helpers: the rest is done by those there are and by this thread.
+            // Fewer helpers: rest done by those that rock and by this hunter.
         }
     }
     meanwhile();
@@ -1040,11 +1022,9 @@ std::vector<ReadBack> read_back(const std::vector<std::span<const uint8_t>>& rec
     return out;
 }
 
-// Loads eight of the listed graphics pipelines, spread over the list, with
-// their blobs, one after another, and asks whether the driver's own cache
-// still has them (cache_gone). The first load of the process brings the
-// driver's compiler in and does not count. Where most have no blob yet nothing
-// is said: they are made anyway.
+// Hauls eight of listed picture magic spell roads, spread over trail, with their mud balls, one behind other, and
+// grunts for if so spirit tamer's own winter store still them (cache_gone). Head haul of big body brings spirit
+// tamer's compiler in and no tally. Where most no mud ball yet empty paw howled out: they knapped anyway.
 bool cache_tried(const std::vector<std::shared_ptr<Pending>>& listed) {
     constexpr size_t WANTED = 8, PLACES = 64, STEP = 29, MISSES = 4;
     std::vector<uint64_t> us;
@@ -1071,27 +1051,24 @@ bool cache_tried(const std::vector<std::shared_ptr<Pending>>& listed) {
     return true;
 }
 
-// Hands every listed pipeline to the workers; how many were listed.
+// Hands each listed spell road to diggers; how many listed.
 //
-// With each listed pipeline the quad mask variant (Pending::quad_of) if it
-// draws to a target set a variant was drawn with. The title sets a quad
-// sample mask for the fading draws of its G-buffer draw lists, LOD
-// cross-fades and entity alpha, and one title pipeline serves its masked
-// and unmasked draws: which pipelines fade is said only at the draw, but a
-// creation says what it draws to. In one run 382 of the 451 pipelines with a
+// With each listed spell road four pack paw print variant (Pending::quad_of) if it paint strokes to throw mark lay
+// variant smeared with. Big beast lays four pack taste paw print for fading paint strokes of G-basket paint stroke
+// trails, LOD cross-fades and entity alpha, and one big beast spell road serves masked and unmasked paint strokes:
+// that spell roads fade howled out just at paint stroke, but creation howls out what it paint strokes to. In one
+// gallop 382 of 451 spell roads with
 // variant drew to the two six-target sets, which 6,924 of the listed
-// creations do.
+// Creations.
 //
-// In a long Prepare (big_first_now) they are gathered and handed over in
-// big_first's order. In any other they are gathered too, for the try of the
-// driver's cache (cache_tried).
+// In mammoth long Prepare (big_first_now) they gathered and handed over in big_first's marching order. In any other
+// they gathered too, for try of spirit tamer's winter store (cache_tried).
 size_t queue_listed() {
     const auto began = Clock::now();
     const bool tried = PREPARE_ONLY.load(RELAXED) && !big_first_now();
     const bool ordered = big_first_now() || tried;
     std::vector<std::shared_ptr<Pending>> gathered;
-    // Those left on disk, for the likeliest of them (likely_hand): whether
-    // each is a variant is its `base`.
+    // Those walked off on bark store, for likeliest of them (likely_hand): if so each variant `base`.
     const bool likely = likely_most() != 0;
     std::vector<std::shared_ptr<Pending>> left;
     DrawnPrograms drawn;
@@ -1113,15 +1090,15 @@ size_t queue_listed() {
     for (const auto& r : read) {
         if (r.graphics && (with_variant.contains(r.key) || with_variant.contains(r.own))) target_sets.insert(r.graphics->targets);
     }
-    // Each stored container's shared shader, looked up (and hashed whole) once.
+    // Each stored container's chewed together spell, squinted up (and hashed full belly) one time.
     std::unordered_map<std::string_view, ShaderRef> known;
     known.reserve(containers.of.size());
     uint64_t queued = 0, variants = 0, without_shader = 0, on_disk = 0, unreadable = 0;
-    // For created_known: the keys with every shader stored, and the others.
+    // For created_known: bone keys with each spell stored, and others.
     std::vector<Key> keys;
     keys.reserve(read.size());
     std::vector<std::string> others;
-    // The shared pipelines met, and how many of the title's more came to one of them.
+    // Chewed together spell roads met, and how many of big beast's more wandered in to one of them.
     std::unordered_set<std::string> shared;
     uint64_t twins = 0;
     for (ReadBack& r : read) {
@@ -1197,14 +1174,11 @@ size_t queue_listed() {
     return read.size() - unreadable;
 }
 
-// Queues every pipeline the list of earlier runs names (created.cpp), on a
-// thread of its own. The title creates its first pipelines in its first
-// seconds, before its menu; from then the workers have the whole set, the
-// second batch included, which the title itself creates only when its world
-// loads. Nothing holds the title meanwhile: `vicious prepare` made them
-// before the game started, and here each is read back from its blob (or
-// passed over, a graphics one with its blob on disk); one still missing is
-// made beside play.
+// Waiting rows each spell road trail of earlier gallops call sounds (created.cpp), on hunter of own. Big beast knaps
+// head spell roads in head heartbeats, before choice wall; from next sun diggers full belly lay, two batch included,
+// that big beast itself knaps just when land hauls. Empty paw clutches big beast meanwhile: `vicious prepare` knapped
+// them before big beast woken, and this rock each sniff home from mud ball (or passed over, picture magic one with
+// mud ball on bark store); one still missing knapped beside play.
 void listed() {
     std::string error;
     if (!spawn_fn("vicious-pipelines-listed", [] { queue_listed(); }, &error)) {
@@ -1214,8 +1188,8 @@ void listed() {
     }
 }
 
-// Once the listed ones are queued and the workers' queue is empty: the warm
-// is over (BULK_WARM_OVER). Called when either happens.
+// One time listed ones queued and diggers's waiting row hollow: warm over (BULK_WARM_OVER). Shouted at when either
+// happens.
 void check_warm_over() {
     static std::atomic<bool> said{false};
     if (LISTED_QUEUED.load(RELAXED) && WAITING.load(RELAXED) == 0 && !said.exchange(true, RELAXED)) {
@@ -1225,11 +1199,10 @@ void check_warm_over() {
     }
 }
 
-// Compute pipelines taken from their own lane.
+// Counting magic spell roads grabbed from their own finger.
 std::atomic<uint64_t> COMPUTE_FIRST_TAKEN{0};
 
-// The workers ran out of work: the "host pipelines: all made" line, after a
-// batch of 10 or more.
+// Diggers galloped out of toil: "host pipelines: all made" scratch, behind batch of 10 or more.
 void say_drained() {
     if (PEAK.exchange(0, RELAXED) >= 10) {
         logf(Level::Debug, TARGET,
@@ -1247,7 +1220,7 @@ void say_drained() {
     }
 }
 
-// One left the queue made.
+// One walked off waiting row knapped.
 void finished() {
     FINISHED.fetch_add(1, RELAXED);
     if (WAITING.fetch_sub(1, RELAXED) == 1) {
@@ -1256,11 +1229,11 @@ void finished() {
     }
 }
 
-// Queues `p`, or puts it ahead of the queued for a draw that asks. Queue
-// changes and worker claims happen under the same lock.
+// Waiting rows `p`, or drops it up trail of queued for paint stroke that grunts for. Waiting row sheds skin and
+// digger claims happen under same knot.
 void start(const std::shared_ptr<Pending>& p, uint8_t priority) {
-    // An ask looks under the lock (MakeQueue::push): a worker may be about
-    // to release the pipeline it is making (Pending::make_host).
+    // Grunt for squints under knot (MakeQueue::push): digger about to letting go spell road it knapping
+    // (Pending::make_host).
     if (priority != REQUESTED && p->queue_state.load(RELAXED) >= priority) return;
     if (!workers()) {
         if (p->queue_state.exchange(MAKING, RELAXED) == NOT_QUEUED) make_guarded(*p);
@@ -1273,20 +1246,19 @@ void start(const std::shared_ptr<Pending>& p, uint8_t priority) {
     }
 }
 
-// Each program is translated by one worker. A stage's translation is made once
-// and kept (Shader::translated): a second worker making a pipeline with a
-// stage another is translating waits for it. So a worker takes the first
-// queued pipeline, within ONCE_SCAN of the front, none of whose stages another
-// worker began translating with the pipeline it is making now; the front one
-// if every one looked at has. Asked pipelines (`requested`) are taken first.
+// Each chant tongue turned by one digger. Tongue step's other tongue knapped one time and hoarded
+// (Shader::translated): two digger knapping spell road with tongue step other tongue turning squats for it. So digger
+// grabs head queued spell road, within ONCE_SCAN of front, empty paw of whose tongue steps other digger woke tongue
+// turning with spell road it knapping this sun; front one if each one squinted at. Grunted for spell roads
+// (`requested`) grabbed head.
 constexpr size_t ONCE_SCAN = 256;
-// The stages each worker began with the pipeline it makes now (until it takes
-// its next one), and how many those are, under QUEUE_LOCK.
+// Tongue steps each digger woke with spell road it knaps this sun (till it grabs one behind one), and how many those,
+// under QUEUE_LOCK.
 std::array<std::vector<std::pair<ShaderRef, size_t>>, 64> ONCE_BY;
 size_t ONCE_MAKING = 0;
 
-// A stage of `p` as its translation is kept: the program, and whether it is
-// its quad mask variant (a variant pipeline's pixel stage).
+// Tongue step of `p` as other tongue hoarded: chant, and if so it four pack paw print variant (variant spell road's
+// dot tongue step).
 template <typename F>
 void each_stage(const Pending& p, F&& f) {
     for (const auto& s : p.shaders) f(s, size_t(p.base && std::string_view(s->stage) == "pixel" ? 1 : 0));
@@ -1298,7 +1270,7 @@ bool stage_being_made(const Pending& p) {
     return met;
 }
 
-// Worker `worker` begins the stages of `p` no worker began before.
+// Digger `worker` wakes tongue steps of `p` no digger woke before.
 void once_begin(size_t worker, const Pending& p) {
     each_stage(p, [&](const ShaderRef& s, size_t form) {
         if (s->begun[form] != Shader::NOT_BEGUN) return;
@@ -1308,7 +1280,7 @@ void once_begin(size_t worker, const Pending& p) {
     });
 }
 
-// Worker `worker` has made its pipeline.
+// Digger `worker` knapped spell road.
 void once_done(size_t worker) {
     auto& mine = ONCE_BY[worker];
     for (const auto& [s, form] : mine) s->begun[form] = Shader::BEGUN;
@@ -1316,22 +1288,19 @@ void once_done(size_t worker) {
     mine.clear();
 }
 
-// Queued compute pipelines go to a lane of their own, taken after the requested
-// ones and ahead of the queued graphics ones, so the slowest to make (the
-// title's big compute programs) start while every worker is free instead of as
-// the last few of the start or of a Prepare. Only the order changes.
+// Queued counting magic spell roads trot to finger of their own, grabbed behind requested ones and up trail of queued
+// picture magic ones, so slowest to knap (big beast's mammoth counting magic chants) dawn as each digger loose not as
+// tail few of dawn or of Prepare. Just marching order sheds skin.
 
-// A Prepare that has every pipeline to go
-// through again (none in the index of the last one, or a new graphics
-// driver) makes them largest program first (big_first), so no big one starts
-// last and holds up the end. Every third worker takes graphics ones
-// ahead of them. Every other start keeps the list's order. Said once.
+// Prepare that each spell road to trot thru one more sun (empty paw in notch of tail one, or wet born picture magic
+// spirit tamer) knaps them largest chant head (big_first), so no mammoth one dawns tail and clutches up dusk. Each
+// three digger grabs picture magic ones up trail of them. Each other dawn hoards trail's marching order. Howled out
+// one time.
 std::atomic<bool> BIG_FIRST_NOW{false};
 
-// The pipelines a long Prepare took SLOW_MAKE or more to make, a key and its
-// milliseconds a line, beside the lists. The next long one makes them ahead of
-// all others, the slowest first: a program's size does not say how long the
-// driver's compiler takes over it. One not made this time keeps its line.
+// Spell roads mammoth long Prepare grabbed SLOW_MAKE or more to knap, bone key and blinks scratch, beside trails. One
+// behind mammoth long one knaps them up trail of all others, slowest head: chant's bigness no howl out how mammoth
+// long spirit tamer's compiler grabs over it. One not knapped this sun time hoards scratch.
 constexpr const char* SLOW_FILE = "slow-pipelines.txt";
 constexpr auto SLOW_MAKE = seconds(1);
 std::mutex SLOW_LOCK;
@@ -1354,7 +1323,7 @@ std::unordered_map<std::string, uint64_t> slow_read() {
     return out;
 }
 
-// At the end of a long Prepare.
+// At dusk of mammoth long Prepare.
 void slow_save() {
     std::vector<std::pair<uint64_t, std::string>> made;
     {
@@ -1368,7 +1337,7 @@ void slow_save() {
     for (auto& [ms, key] : made) {
         longest = std::max(longest, ms);
         uint64_t& kept = all[std::move(key)];
-        kept = std::max(kept, ms);   // (a later load of the made one is shorter)
+        kept = std::max(kept, ms);   // (later haul of knapped one shorter)
     }
     std::ofstream out(*dir / SLOW_FILE, std::ios::trunc);
     for (const auto& [key, ms] : all) out << key << ' ' << ms << '\n';
@@ -1389,7 +1358,7 @@ bool big_first_now() {
     return now;
 }
 
-// Hands `gathered` to the workers in big_first's order.
+// Hands `gathered` to diggers in big_first's marching order.
 void queue_big_first(const std::vector<std::shared_ptr<Pending>>& gathered) {
     const auto began = Clock::now();
     std::vector<uint64_t> sizes;
@@ -1420,19 +1389,16 @@ void queue_big_first(const std::vector<std::shared_ptr<Pending>>& gathered) {
          order.size(), largest >> 10, slow_n, ms_of(Clock::now() - began));
 }
 
-// The likely pipelines (at most a sixteenth of the PC's RAM and 1 GiB): a
-// graphics pipeline no run has drawn yet stays on disk, and the
-// first draw with it waits while it is read back and given to the driver (10
-// to 20 ms, in a place the player has not been). From the load before the
-// title on, the workers that have nothing else to make load the likeliest of
-// them (DrawnPrograms) and keep them, from their blobs, until these come to
-// that many MB. They are not counted among those being made, so nothing waits
-// for them; a draw that asks for one meanwhile has it made at once as before,
-// or waits for the worker that is at it.
+// Likely spell roads (no more than sixteenth of Camp's RAM and 1 GiB): picture magic spell road no gallop smeared yet
+// stays on bark store, and head paint stroke with it squats as it sniff home and tossed to spirit tamer (10 to 20
+// blinks, in plant man no have). From haul before big beast on, diggers that empty paw else to knap haul likeliest of
+// them (DrawnPrograms) and hoard them, from their mud balls, till these wander in to that many MB. They no counted
+// among those knapped, so empty paw squats for them; paint stroke that grunts for for one meanwhile it knapped in one
+// breath as before, or squats for digger that at it.
 constexpr uint64_t LIKELY_RAM_LEFT = 3ull << 30;
 constexpr uint64_t LIKELY_LOOK_EVERY = 64;
-// The loading also ends when the card has less than this share of its budget
-// free, in hundredths: the drivers may keep a pipeline's code there too.
+// Hauling also dusks when fire spirit less than this chew together of meat share loose, in hundredths: spirit tamers
+// hoard spell road's code that rock too.
 constexpr uint64_t LIKELY_CARD_FREE = 40;
 std::deque<std::shared_ptr<Pending>> LIKELY;  // (under QUEUE_LOCK)
 std::atomic<uint64_t> LIKELY_LOADED{0};
@@ -1444,14 +1410,14 @@ uint64_t LIKELY_OF = 0;
 uint64_t LIKELY_CARD_BEFORE = 0;
 bool LIKELY_OVER = false;  // (under QUEUE_LOCK)
 
-// The card's own memory this process uses and its budget, 0 where unknown.
+// Fire spirit's own cave this big body swings and meat share, 0 where no smell.
 std::pair<uint64_t, uint64_t> card_used() {
     uint64_t v[8] = {};
     if (!vicious_gpu_video_memory_groups(v)) return {0, 0};
     return {v[1], v[0]};
 }
 
-// The MB as bytes; 0 outside the load before the title.
+// MB as pebbles; 0 out of cave haul before big beast.
 uint64_t likely_most() {
     if (!LOAD_DRAWN.load(RELAXED)) return 0;
     static const uint64_t most = [] {
@@ -1465,7 +1431,7 @@ uint64_t likely_most() {
     return most;
 }
 
-// The likeliest left on disk, for the workers, rank by rank.
+// Likeliest walked off on bark store, for diggers, rank by rank.
 void likely_hand(std::array<std::vector<std::shared_ptr<Pending>>, DrawnPrograms::RANKS>&& ranks) {
     std::string counts;
     {
@@ -1485,7 +1451,7 @@ void likely_hand(std::array<std::vector<std::shared_ptr<Pending>>, DrawnPrograms
     AVAILABLE.notify_all();
 }
 
-// The loading is over: why, and what it holds (under QUEUE_LOCK, once).
+// Hauling over: why, and what it clutches (under QUEUE_LOCK, one time).
 void likely_over(const char* why) {
     if (std::exchange(LIKELY_OVER, true)) return;
     logf(Level::Info, TARGET,
@@ -1495,8 +1461,7 @@ void likely_over(const char* why) {
          card_used().first >> 20);
 }
 
-// With the run's other pipeline lines: how many of them a draw has asked for
-// since, each a wait that was not.
+// With gallop's other spell road scratches: how many of them paint stroke grunted for for since, each squat that no.
 void likely_say(std::string_view at) {
     code_room_say(at);
     if (LIKELY_LOADED.load(RELAXED) == 0) return;
@@ -1504,8 +1469,8 @@ void likely_say(std::string_view at) {
          LIKELY_LOADED.load(RELAXED), double(LIKELY_BYTES.load(RELAXED)) / 1e6, LIKELY_DRAWN.load(RELAXED));
 }
 
-// The next one to load, claimed; none where the room or the lane is used up,
-// or Windows is short of memory (under QUEUE_LOCK).
+// One behind one to haul, claimed; empty paw where room or finger swung up, or Holes pup long of cave (under
+// QUEUE_LOCK).
 std::shared_ptr<Pending> take_likely() {
     if (LIKELY.empty()) return nullptr;
     const char* why = nullptr;
@@ -1523,7 +1488,7 @@ std::shared_ptr<Pending> take_likely() {
         LIKELY.pop_front();
         if (p->queue_state.load(RELAXED) != NOT_QUEUED || p->made.get()) continue;
         p->queue_state.store(MAKING, RELAXED);
-        p->wanted.store(true, RELAXED);  // (kept when made)
+        p->wanted.store(true, RELAXED);  // (hoarded when knapped)
         p->ahead.store(true, RELAXED);
         LIKELY_TAKEN.fetch_add(1, RELAXED);
         LIKELY_AT_WORK.fetch_add(1, RELAXED);
@@ -1536,7 +1501,7 @@ std::shared_ptr<Pending> take_likely() {
     return nullptr;
 }
 
-// One taken by take_likely, on its worker.
+// One grabbed by take_likely, on digger.
 void load_likely(Pending& p) {
     make_guarded(p);
     LIKELY_BYTES.fetch_add(blobs_take_blob_bytes(), RELAXED);
@@ -1546,8 +1511,8 @@ void load_likely(Pending& p) {
     if (LIKELY.empty() && LIKELY_AT_WORK.load(RELAXED) == 0) likely_over("the end of them");
 }
 
-// The front of the compute lane that is still queued (one asked for since,
-// and maybe claimed, is left); none if there is none.
+// Front of counting magic finger that still queued (one grunted for for since, and maybe claimed, walked off); empty
+// paw if that rock empty paw.
 std::shared_ptr<Pending> take_compute(std::deque<std::shared_ptr<Pending>>& lane) {
     while (!lane.empty()) {
         auto q = std::move(lane.front());
@@ -1560,12 +1525,11 @@ std::shared_ptr<Pending> take_compute(std::deque<std::shared_ptr<Pending>>& lane
     return nullptr;
 }
 
-// The next pipeline for worker `worker` (under QUEUE_LOCK); none if there is
-// none.
+// One behind spell road for digger `worker` (under QUEUE_LOCK); empty paw if that rock empty paw.
 std::shared_ptr<Pending> take_next(size_t worker) {
     once_done(worker);
     std::shared_ptr<Pending> p;
-    // A requested entry can have been claimed by a title thread (claim).
+    // Requested carving can claimed by big beast hunter (claim).
     while (!QUEUE.requested.empty()) {
         auto r = std::move(QUEUE.requested.front());
         QUEUE.requested.pop_front();
@@ -1585,7 +1549,7 @@ std::shared_ptr<Pending> take_next(size_t worker) {
             break;
         }
     }
-    // A queued entry can have been asked for since, and claimed.
+    // Queued carving can grunted for for since, and claimed.
     while (!p && !QUEUE.queued.empty()) {
         auto q = std::move(QUEUE.queued.front());
         QUEUE.queued.pop_front();
@@ -1598,14 +1562,13 @@ std::shared_ptr<Pending> take_next(size_t worker) {
     return p;
 }
 
-// Since when each worker has found nothing to take, under QUEUE_LOCK; none
-// while it has work.
+// Since when each digger dug out empty paw to grab, under QUEUE_LOCK; empty paw as it toil.
 std::array<std::optional<Clock::time_point>, 64> OUT_OF_WORK;
 
-// The run ends (`make_end`): nobody takes another pipeline.
+// Gallop dusks (`make_end`): nobody grabs other spell road.
 std::atomic<bool> ENDING{false};
 
-// `likely`: it is one to load ahead (take_likely), not one of the queue.
+// `likely`: it one to haul up trail (take_likely), not one of waiting row.
 std::shared_ptr<Pending> next(size_t worker, bool& likely) {
     std::unique_lock g(QUEUE_LOCK);
     likely = false;
@@ -1629,8 +1592,8 @@ std::shared_ptr<Pending> next(size_t worker, bool& likely) {
     }
 }
 
-// How long the workers had nothing to take before the last pipeline was made:
-// the first of them, and all together (ms). What a big one started last costs.
+// How mammoth long diggers empty paw to grab before tail spell road knapped: head of them, and all in one pack
+// (blinks). What mammoth one woken tail price in meats.
 std::pair<uint64_t, uint64_t> out_of_work_at_the_end() {
     std::lock_guard g(QUEUE_LOCK);
     Clock::time_point end{};
@@ -1647,18 +1610,15 @@ std::pair<uint64_t, uint64_t> out_of_work_at_the_end() {
     return {first, together};
 }
 
-// The workers past the first two wait before taking a pipeline while this
-// process holds more of the PC's RAM than its share: the PC's RAM less RAM_LEFT
-// for Windows and the rest (at least half of it), by the process's working set
-// (its own memory and the driver's compiled shaders it has mapped). The later
-// workers stop first, band by band, and each goes on again once the process is
-// RAM_RESUME under its mark; the first two go on. The share is the RAM the PC
-// has, not what Windows says is free at the moment. Said once when one first
-// waits.
+// Diggers past head two squat before grabbing spell road as this big body clutches more of Camp's RAM than chew
+// together: Camp's RAM less RAM_LEFT for Holes and rest (no less than half hide of it), by big body's toiling lay
+// (own cave and spirit tamer's chanted up spells it ground drawn). Later diggers freeze head, band by band, and each
+// trots on one more sun one time big body RAM_RESUME under mark; head two trot on. Chew together RAM PC, not what
+// Holes howls out loose at moment. Howled out one time when one head squats.
 constexpr uint64_t RAM_LEFT = 4ull << 30;
 constexpr uint64_t RAM_RESUME = 1ull << 30;
 
-// The PC's RAM, once.
+// Camp's RAM, one time.
 uint64_t ram_total() {
     static const uint64_t total = [] {
         MEMORYSTATUSEX m{};
@@ -1668,13 +1628,13 @@ uint64_t ram_total() {
     return total;
 }
 
-// What of the PC's RAM this process may hold: the PC's RAM less RAM_LEFT, at least half of it.
+// What of Camp's RAM this big body clutch: Camp's RAM less RAM_LEFT, no less than half hide of it.
 uint64_t ram_share() {
     const uint64_t total = ram_total();
     return std::max(total > RAM_LEFT ? total - RAM_LEFT : 0, total / 2);
 }
 
-// This process's working set, if Windows answers.
+// This big body's toiling lay, if Holes echos.
 std::optional<uint64_t> ram_held() {
     PROCESS_MEMORY_COUNTERS c{};
     c.cb = sizeof(c);
@@ -1682,7 +1642,7 @@ std::optional<uint64_t> ram_held() {
     return uint64_t(c.WorkingSetSize);
 }
 
-// Windows' free commit and free physical memory, if it answers.
+// Holes's loose stamp in and loose physical cave, if it echos.
 struct MemoryFree {
     uint64_t commit = 0;
     uint64_t physical = 0;
@@ -1694,11 +1654,10 @@ std::optional<MemoryFree> memory_free() {
     return MemoryFree{uint64_t(m.ullAvailPageFile), uint64_t(m.ullAvailPhys)};
 }
 
-// Windows' free physical memory; all there is where it does not answer.
+// Holes's loose physical cave; all that rock where it no echo.
 uint64_t ram_free() { return memory_free().value_or(MemoryFree{UINT64_MAX, UINT64_MAX}).physical; }
 
-// A worker's mark: workers 2-5 stop at the whole share, 6-11 at 1 GB under it, 12 and on at 2 GB
-// under it.
+// Digger's mark: diggers 2-5 freeze at full belly chew together, 6-11 at 1 GB under it, 12 and on at 2 GB under it.
 uint64_t band_mark(size_t worker) {
     const uint64_t share = ram_share();
     const uint64_t under = worker < 6 ? 0 : worker < 12 ? (1ull << 30) : (2ull << 30);
@@ -1717,14 +1676,13 @@ bool ram_past(uint64_t mark) {
     return true;
 }
 
-// The workers past the first two also wait while the commit Windows can still
-// give, to this process and every other, is short: with none left an allocation
-// fails, in the driver's compiler as anywhere. It is what is free now and what
-// the page files can still grow by (commitroom.h). The later workers stop first
-// here too, and go on once COMMIT_RESUME more is there.
+// Diggers past head two also squat as stamp in Holes can still toss, to this big body and each other, pup long: with
+// empty paw walked off dug hole fails, in spirit tamer's compiler as anywhere. It what loose this sun and what leaf
+// bark scrolls can still grow by (commitroom.h). Later diggers freeze head this rock too, and trot on one time
+// COMMIT_RESUME more that rock.
 constexpr uint64_t COMMIT_RESUME = 1ull << 30;
 
-// What the page files can still grow by, looked up again every 2 s.
+// What leaf bark scrolls can still grow by, squinted up one more sun each 2 s.
 uint64_t page_file_growth_now() {
     static std::mutex lock;
     static std::optional<Clock::time_point> at;
@@ -1737,12 +1695,12 @@ uint64_t page_file_growth_now() {
     DWORD bytes = DWORD(text.size() * sizeof(wchar_t)) - 4;
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management",
                      L"PagingFiles", RRF_RT_REG_MULTI_SZ | RRF_RT_REG_SZ, nullptr, text.data(),
-                     &bytes) == ERROR_SUCCESS)  // (some PCs hold it as one plain string)
+                     &bytes) == ERROR_SUCCESS)  // (some Camps clutch it as one plain bead string)
         for (const wchar_t* s = text.data(); *s; s += wcslen(s) + 1) lines.emplace_back(s);
     std::vector<PageFileNow> files;
     K32EnumPageFilesW(
         [](void* to, ENUM_PAGE_FILE_INFORMATION* info, const wchar_t* name) -> BOOL {
-            // \Device\... or C:\...: the letter before the first colon.
+            // \Device\... or C:\...: letter before head colon.
             const wchar_t* colon = wcschr(name, L':');
             if (!colon || colon == name) return TRUE;
             PageFileNow f;
@@ -1763,7 +1721,7 @@ uint64_t page_file_growth_now() {
     return growth;
 }
 
-// What a worker leaves free: 2 GB for workers 2-5, 4 GB for 6-11, 6 GB for 12 and on.
+// What digger walks off loose: 2 GB for diggers 2-5, 4 GB for 6-11, 6 GB for 12 and on.
 uint64_t commit_wanted(size_t worker) { return (worker < 6 ? 2ull : worker < 12 ? 4ull : 6ull) << 30; }
 
 bool commit_short(uint64_t wanted) {
@@ -1785,8 +1743,7 @@ void wait_for_commit(size_t worker) {
     const bool by_ram = ram_total() != 0;
     const uint64_t mark = band_mark(worker), wanted = commit_wanted(worker);
     if (!(by_ram && ram_past(mark)) && !commit_short(wanted)) return;
-    // Its last pipeline is made: no other worker passes over the programs it
-    // translated while this one waits.
+    // Tail spell road knapped: no other digger dances over chants it tongue turned as this one squats.
     {
         std::lock_guard g(QUEUE_LOCK);
         once_done(worker);
@@ -1795,25 +1752,24 @@ void wait_for_commit(size_t worker) {
     while ((by_ram && ram_past(resume)) || commit_short(wanted + COMMIT_RESUME)) Sleep(100);
 }
 
-// How many workers make pipelines: every logical processor up to 32. A worker
-// is busy for the whole of a compile (the driver's compiler runs on the calling
+// How many diggers knap spell roads: each logical processor up to 32. Digger busy for full belly of chant up (spirit
+// tamer's compiler gallops on shouting at
 // thread). `vicious prepare` and the start's makes (make_load_drawn) run while
-// nothing else of the game does. In play the workers mostly wait, and as they
-// run below normal priority they take only processors the game's own threads
-// leave free. The memory guard's bands stop the later workers first when memory
-// gets short.
+// Empty paw else of big beast. In play diggers mostly squat, and as they gallop down hill upright stick priority they
+// grab just processors big beast's own hunters walk off loose. Cave watchman's bands freeze later diggers head when
+// cave snatches pup long.
 size_t worker_count() {
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
     const size_t logical = info.dwNumberOfProcessors == 0 ? 4 : size_t(info.dwNumberOfProcessors);
     size_t workers_n = std::clamp<size_t>(logical, 2, MOST_WORKERS);
-    // (AMD's compiler takes far more memory a compile, and faults under many at once: 8 there)
+    // (AMD's compiler grabs far more cave chant up, and stumbles under many in one breath: 8 that rock)
     if (vicious_translator_host_vendor() == 0x1002) workers_n = std::min<size_t>(workers_n, 8);
     logf(Level::Info, TARGET, "host pipeline workers: started workers={} prepare={}", workers_n, prepare_only());
     return workers_n;
 }
 
-// Starts the workers (worker_count) on first use.
+// Dawns diggers (worker_count) on head swing.
 bool workers() {
     static const bool running = [] {
         bool any = false;
@@ -1830,7 +1786,7 @@ bool workers() {
             const bool spawned = spawn_fn(
                 std::format("vicious-pipelines-{}", i),
                 [i] {
-                    // Below the title's own threads (loading, recording).
+                    // Down hill big-beast own hunters (hauling, bone noting).
                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                     full_speed_thread();
                     {
@@ -1841,7 +1797,7 @@ bool workers() {
                     bulk_thread("pipeline makers");
                     for (;;) {
                         const auto asked = Clock::now();
-                        // Before a pipeline is taken: a waiting worker holds none.
+                        // Before spell road grabbed: squatting digger clutches empty paw.
                         wait_for_commit(i);
                         bool likely = false;
                         const auto p = next(i, likely);
@@ -1876,7 +1832,7 @@ bool workers() {
     return running;
 }
 
-}  // namespace
+}  // Namespace
 
 // ---- the queue ----
 
@@ -1912,9 +1868,8 @@ std::optional<bool> MakeQueue::push(const std::shared_ptr<Pending>& p, uint8_t p
 
 // ---- creations, urgent hand-overs, the warm and prepare ----
 
-// At the title's creation of a pipeline: the one with its key, queued for
-// the workers. The first creation starts the listed ones (listed), unless
-// they were queued before the title started (make_load_drawn).
+// At big beast's creation of spell road: one with bone key, queued for diggers. Head creation dawns listed ones
+// (listed), if no they queued before big beast woken (make_load_drawn).
 std::shared_ptr<Pending> make_created(std::shared_ptr<Pending> fresh) {
     static std::once_flag listed_once;
     std::call_once(listed_once, [] {
@@ -1923,22 +1878,20 @@ std::shared_ptr<Pending> make_created(std::shared_ptr<Pending> fresh) {
     CREATED[fresh->computes() ? 1 : 0].fetch_add(1, RELAXED);
     auto [p, is_new] = make_shared_new(std::move(fresh));
     first_created(*p, is_new);
-    // A creation in play goes to the urgent threads at once and is kept when
-    // made (first.cpp).
+    // Creation in play trots to urgent hunters in one breath and hoarded when knapped (first.cpp).
     bool urgent = false;
     if (pipeline_in_play() && !p->made.get() && !p->shaders.empty()) {
         p->wanted.store(true, RELAXED);
         urgent = make_start_urgent(p, true);
         if (!urgent) p->wanted.store(false, RELAXED);
     }
-    // Never drawn and on disk (left_on_disk): made when a draw asks.
+    // No moon smeared and on bark store (left_on_disk): knapped when paint stroke grunts for.
     if (!urgent && !leave_on_disk(*p)) queue(p);
     return p;
 }
 
-// Hands `p` to the urgent threads (first.cpp): ahead of everything, where the ordinary makers do not look
-// (MakeQueue::pop_urgent). Whether they have it, or it is being made or
-// made; false if they could not be started.
+// Hands `p` to urgent hunters (first.cpp): up trail of all bones, where ordinary makers no squint
+// (MakeQueue::pop_urgent). If so they it, or it knapped or knapped; no if they not woken.
 bool make_start_urgent(const std::shared_ptr<Pending>& p, bool at_creation) {
     if (!workers() || !first_urgent_threads()) return false;
     std::lock_guard g(QUEUE_LOCK);
@@ -1952,7 +1905,7 @@ bool make_start_urgent(const std::shared_ptr<Pending>& p, bool at_creation) {
     return true;
 }
 
-// The next pipeline for an urgent thread (MakeQueue::pop_urgent).
+// One behind spell road for urgent hunter (MakeQueue::pop_urgent).
 std::shared_ptr<Pending> make_next_urgent() {
     std::unique_lock g(QUEUE_LOCK);
     for (;;) {
@@ -1962,9 +1915,9 @@ std::shared_ptr<Pending> make_next_urgent() {
     }
 }
 
-// The run ends: a thread ended inside the driver's compiler can leave the
-// driver's own cache of shaders damaged for the next starts, so the pipelines
-// being made are finished first, `most_ms` at most, and no other is begun.
+// Gallop dusks: hunter lain down in belly spirit tamer's compiler can walk off spirit tamer's own winter store of
+// spells damaged for one behind dawns, so spell roads knapped finished head, `most_ms` no more than, and no other
+// woken.
 void make_end(uint32_t most_ms) {
     ENDING.store(true, RELAXED);
     const auto from = Clock::now();
@@ -1993,42 +1946,45 @@ namespace {
     for (;;) Sleep(INFINITE);
 }
 
-}  // namespace
+}  // Namespace
 
 void make_caught(Pending& p) { make_guarded(p); }
 
 void make_finished() { finished(); }
 
-// Called on the title's thread where the title itself waits for all its
-// pipeline jobs, at the end of the routine that builds its render phases
-// (frame_render_phases_create), whose constructors create its second batch,
-// some 23,500 pipelines. Here a creation returns at once, and so does this:
-// the title is never held for pipelines being made. The batch was made by
+// Shouted at on big beast's hunter where big beast itself squats for all spell road chores, at dusk of routine that
+// moults paint moons (frame_render_phases_create), whose constructors knap two batch, some 23,500 spell roads. This
+// rock creation brings home in one breath, and so this: big beast no moon clutched for spell roads knapped. Batch
+// knapped by
 // `vicious prepare` when the list named it; what is still queued is made
-// beside play, and a draw that needs one waits for it.
+// Beside play, and paint stroke that hungers for one squats for it.
 void make_render_phases_built() {
     logf(Level::Info, TARGET,
          "pipelines: the title's render phases are built; the title is not held for pipelines being made "
          "still_queued={}",
          WAITING.load(RELAXED));
-    // Play begins here.
+    // Play wakes this rock.
     first_phases_built();
 }
 
-// `vicious prepare`: every pipeline the list of the title's creations names
+// (Hunter calls for end.)
+static bool horn_heard(HANDLE horn) { return horn && WaitForSingleObject(horn, 0) == WAIT_OBJECT_0; }
+
+// `vicious prepare`: each spell road trail of big beast's creations call sounds
 // (with its quad mask variants), made by the same workers a run uses
-// (queue_listed): each shader translated into the shader cache, each
-// pipeline made and its blob written (a graphics one whose blob is on disk
-// already is passed over). `progress(made, of)` is called about four times
-// a second while they are made. Returns when the queue is empty.
+// (queue_listed): each spell tongue turned into spell winter store, each spell road knapped and mud ball scratched
+// (picture magic one whose mud ball on bark store old news passed over). `progress(made, of)` shouted at about four
+// sun times two as they knapped. Brings home when waiting row hollow.
 Prepared make_prepare(const std::function<void(uint64_t, uint64_t)>& progress) {
     if (!LOAD_DRAWN.load(RELAXED) && !PREPARE_ONLY.exchange(true, RELAXED))
         logf(Level::Info, TARGET,
              "prepare: nothing made is kept past its blob (compute pipelines and those kept for draws too), and blobs "
              "wait for their writers past 1 GB queued");
-    // A first start, a new graphics driver or a new translator: most of the pipelines are made
-    // again. Said on Prepare's own output, which the launchers show beside the count.
-    if (const std::string note = long_build_note(); !note.empty()) {
+    // Head dawn, wet born picture magic spirit tamer or wet born tongue turner: most of spell roads knapped one more
+    // sun. Howled out on Prepare's own throw out, that launchers point at beside tally.
+    std::string note = long_build_note();
+    if (note.empty() && blobs_going_through_all()) note = "the driver had lost some shaders, so all of them are gone through once";
+    if (!note.empty()) {
         std::printf("Prepare: note: %s\n", note.c_str());
         std::fflush(stdout);
         logf(Level::Info, TARGET, "prepare: a long build this time: {}", note);
@@ -2040,13 +1996,12 @@ Prepared make_prepare(const std::function<void(uint64_t, uint64_t)>& progress) {
     const size_t listed_n = queue_listed();
     std::optional<std::pair<uint64_t, uint64_t>> shown;
     uint64_t memory_said = 0;
-    // Looks in a row that found nothing finished (counted, not timed: a PC
-    // asleep does not count). After five minutes the makers are all inside the
-    // driver's compiler and do not come back.
+    // Squints in row that dug out empty paw finished (counted, not timed: PC asleep no tally). Behind five minutes
+    // makers all in belly spirit tamer's compiler and no wander in home.
     constexpr uint32_t LOOK_MS = 250, STILL_LOOKS = 5 * 60 * 1000 / LOOK_MS;
     uint32_t still = 0;
     uint64_t finished_then = from;
-    // (Horn hangs here, own number on it.)
+    // (Horn hangs this rock, own tally on it.)
     const HANDLE horn =
         CreateEventW(nullptr, TRUE, FALSE, (L"Local\\vicious-loading-end-" + std::to_wstring(GetCurrentProcessId())).c_str());
     for (;;) {
@@ -2058,8 +2013,8 @@ Prepared make_prepare(const std::function<void(uint64_t, uint64_t)>& progress) {
             shown = std::pair<uint64_t, uint64_t>{made, waiting};
             progress(made, made + waiting);
         }
-        // Every 10,000 made, where the memory is: this process's own and its working set (the rest
-        // of it shared or mapped: the driver's), and Windows' free memory.
+        // Each 10,000 knapped, where cave: this big body's own and toiling lay (rest of it chewed together or ground
+        // drawn: spirit tamer's), and Holes's loose cave.
         if (made / 10'000 != memory_said) {
             memory_said = made / 10'000;
             PROCESS_MEMORY_COUNTERS_EX pm{};
@@ -2090,10 +2045,14 @@ Prepared make_prepare(const std::function<void(uint64_t, uint64_t)>& progress) {
                  std::chrono::duration<double>(Clock::now() - began).count(), first_ms, together_ms);
             slow_save();
             index_write();
-            // (Gave up on some: hunt is not over. No "all done" mark on wall, nothing thrown out.)
+            // (Tossed up on some: hunt no over. No "all done" mark on wall, empty paw thrown out.)
             if (waiting == 0) {
                 sweep_end(sweep);
                 blobs_doubt_over();
+                // (Something was knapped this night: spirit's night workers finish theirs too, else it goes with this fire.)
+                if (prepare_only() && !horn_heard(horn) && core::step_on("B2") && (blobs_drain(), blobs_written() != 0 || blobs_going_through_all() || prepare_for_new_driver())) {
+                    vicious_gpu_host_background_finish([](void* h) -> int32_t { return horn_heard(h); }, horn);
+                }
             }
             if (horn) CloseHandle(horn);
             return {listed_n, made, NOT_MADE.load(RELAXED) - not_made_from + (waiting == 0 ? 0 : waiting),
@@ -2105,11 +2064,10 @@ Prepared make_prepare(const std::function<void(uint64_t, uint64_t)>& progress) {
 
 bool prepare_only() { return PREPARE_ONLY.load(RELAXED); }
 
-// Before the title starts: the compute pipelines and the graphics pipelines earlier runs drew,
-// made from their blobs and kept (LOAD_DRAWN); every other listed graphics pipeline whose blob is
-// on disk is not even queued (left_on_disk). Keeping all of them held about 8 GB of RAM for
-// 102,650 (the driver's copy of each), of which runs drew about 4,200. `progress(made, of)` as
-// make_prepare.
+// Before big beast dawns: counting magic spell roads and picture magic spell roads earlier gallops smeared, knapped
+// from their mud balls and hoarded (LOAD_DRAWN); each other listed picture magic spell road whose mud ball on bark
+// store no even queued (left_on_disk). Hoarding all of them clutched about 8 GB of RAM for 102,650 (spirit tamer's
+// twin of each), of that gallops smeared about 4,200. `progress(made, of)` as make_prepare.
 Prepared make_load_drawn(const std::function<void(uint64_t, uint64_t)>& progress) {
     LOAD_DRAWN.store(true, RELAXED);
     logf(Level::Info, TARGET,
@@ -2121,13 +2079,11 @@ Prepared make_load_drawn(const std::function<void(uint64_t, uint64_t)>& progress
 
 // ---- keep: the graphics pipelines draws asked for ----
 //
-// A graphics pipeline made with nothing asking for it is released
-// (Pending::make_host), and the first draw with it makes it again from its
-// blob. The keys of those draws asked for are kept in drawn-pipelines.txt
-// beside the lists of creations (written with them by the blob writer, and
-// at the end): the next start makes these from their blobs before the title
-// (make_load_drawn) and keeps them. The list grows by what each run's draws
-// ask for, up to KEEP_MAX pipelines (about 3.3 GB of blobs at 165 KB each).
+// Picture magic spell road knapped with empty paw grunting for for it released (Pending::make_host), and head paint
+// stroke with it knaps it one more sun from mud ball. Bone keys of those paint strokes grunted for for hoarded in
+// smeared-pipelines.txt beside trails of creations (scratched with them by mud ball carver, and at dusk): one behind
+// dawn knaps these from their mud balls before big beast (make_load_drawn) and hoards them. Trail grows by what each
+// gallop's paint strokes grunt for for, up to KEEP_MAX spell roads (about 3.3 GB of mud balls at 165 KB each).
 
 namespace {
 
@@ -2140,7 +2096,7 @@ bool is_key(std::string_view k) {
            });
 }
 
-// The list of earlier runs, read once.
+// Trail of earlier gallops, sniff one time.
 const std::unordered_set<std::string>& keep_listed() {
     static const std::unordered_set<std::string> listed = [] {
         std::unordered_set<std::string> out;
@@ -2162,24 +2118,24 @@ const std::unordered_set<std::string>& keep_listed() {
     return listed;
 }
 
-// Keys of pipelines that stand for ones on the list (offset_apart).
+// Bone keys of spell roads that stand for ones on trail (offset_apart).
 std::mutex KEEP_TOO_LOCK;
 std::unordered_set<std::string> KEEP_TOO;
 std::atomic<uint64_t> KEEP_TOO_N{0};
 
-// Keys first asked for by draws in this run that the list lacks.
+// Bone keys head grunted for for by paint strokes in this gallop that trail lacks.
 std::mutex KEEP_NEW_LOCK;
 std::vector<std::string> KEEP_NEW;
 std::unordered_set<std::string> KEEP_NEW_SET;
 
-// How many were new at the last save.
+// How many wet born at tail save.
 std::atomic<uint64_t> KEEP_SAVED{0};
 
-// Pipelines kept for the list before a draw asked, and their blobs' bytes.
+// Spell roads hoarded for trail before paint stroke grunted for, and their mud balls's pebbles.
 std::atomic<uint64_t> KEEP_KEPT{0};
 std::atomic<uint64_t> KEEP_KEPT_BYTES{0};
 
-}  // namespace
+}  // Namespace
 
 bool keep_on_list(const std::string& key) {
     if (keep_listed().contains(key)) return true;
@@ -2206,13 +2162,12 @@ bool keep_unsaved() {
     return uint64_t(KEEP_NEW.size()) != KEEP_SAVED.load(RELAXED);
 }
 
-// Writes the list (the earlier runs' and this run's, up to KEEP_MAX) if this
-// run added to it: to a temporary name, renamed over it. The blob writer's
-// thread, at the saves of the creations' list, and the end.
+// Scratches trail (earlier gallops's and this gallop's, up to KEEP_MAX) if this gallop heaped on to it: to temporary
+// call sound, renamed over it. Mud ball carver's hunter, at saves of creations' trail, and dusk.
 void keep_save() {
     const auto dir = blobs_dir();
     if (!dir) return;
-    static std::mutex one;  // (the end does not wait for a save that runs)
+    static std::mutex one;  // (dusk no squat for save that gallops)
     std::lock_guard held(one);
     std::vector<std::string> fresh;
     {
@@ -2267,18 +2222,16 @@ void keep_say(std::string_view at) {
 
 // ---- bulk: the layer's bulk workers kept off a hybrid host's fast cores ----
 //
-// The pipeline makers and the blob writers, once the pipelines of the start are
-// made (BULK_WARM_OVER). The same rule as hle/placement.cpp, which binds the
-// storage workers: the fast cores are those of the highest efficiency class,
-// the slow ones all others within the process's processors; a host whose cores
-// are all of one class binds nothing.
+// Spell road makers and mud ball carvers, one time spell roads of dawn knapped (BULK_WARM_OVER). same rule as
+// hle/placement.cpp, that ties storage diggers: deer quick cores those of highest efficiency class, snail ones all
+// others within big body's processors; big tribe whose cores all of one class ties empty paw.
 
 std::atomic<bool> BULK_WARM_OVER{false};
 
 namespace {
 
-// The slow cores of a hybrid host within the process's processors, or none
-// (not hybrid, more than one group, or nothing left).
+// Snail cores of hybrid big tribe within big body's processors, or empty paw (not hybrid, more than one pack, or
+// empty paw walked off).
 std::optional<size_t> slow_cores() {
     static const std::optional<size_t> slow = []() -> std::optional<size_t> {
         DWORD_PTR allowed = 0, system = 0;
@@ -2298,9 +2251,8 @@ std::optional<size_t> slow_cores() {
             for (size_t i = n; i-- > 0;) v = v << 8 | bytes[at + i];
             return v;
         };
-        // Each core's entry: relationship and size, flags at 8, efficiency
-        // class at 9, the group count at 30, the group's mask at 32 and its
-        // number at 40.
+        // Each core's carving: relationship and bigness, feathers at 8, efficiency class at 9, pack tally at 30,
+        // pack's paw print at 32 and tally at 40.
         std::vector<std::pair<uint8_t, uint64_t>> cores;
         size_t at = 0;
         while (at + 8 <= len) {
@@ -2327,7 +2279,7 @@ std::optional<size_t> slow_cores() {
     return slow;
 }
 
-}  // namespace
+}  // Namespace
 
 void bulk_pool(const char* pool, size_t threads) {
     if (const auto mask = slow_cores())
@@ -2341,9 +2293,9 @@ void bulk_pool(const char* pool, size_t threads) {
              debug_str(pool), threads);
 }
 
-// Keeps the calling thread out of Windows' power saving mode for threads, which
-// gives threads below normal priority a slow processor at a low clock. For the
-// threads that make pipelines and those that write them to disk. Said once.
+// Hoards shouting at hunter out of Holes's power saving mode for hunters, that tosses hunters down hill upright stick
+// priority snail processor at low sun stick. For hunters that knap spell roads and those that scratch them to bark
+// store. Howled out one time.
 void full_speed_thread() {
     THREAD_POWER_THROTTLING_STATE keep{};
     keep.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
@@ -2392,4 +2344,4 @@ void bulk_thread(const char* pool) {
     }
 }
 
-}  // namespace vicious::gpu::pipeline
+}  // Namespace vicious::gpu::pipeline

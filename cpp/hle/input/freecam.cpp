@@ -242,7 +242,7 @@ void look_only(PadState& typed) {
         }
     }
     typed = looking(typed, !by_itself);
-    actions::press(0);
+    actions::press(0, true);
 }
 
 // (Small sky, tried by pad alone.)

@@ -117,6 +117,7 @@
 #include "bridge/gpumem.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gpuresource.h"
+#include "core/clock.h"
 #include "core/paths.h"
 #include "gpu/commands/poolpack.h"
 #include "gpu/commands/poolused.h"
@@ -716,11 +717,7 @@ const GUID HEAP_ID_KEY = {0x4c2e8b17, 0x93a5, 0x4f0d, {0xb6, 0xe1, 0x2d, 0x7a, 0
 const GUID HEAP_GONE_KEY = {0x9d1f6a20, 0x5b7c, 0x4e38, {0x8f, 0x42, 0xc0, 0x6b, 0x3e, 0x1d, 0x7a, 0x95}};
 
 std::atomic<uint64_t> HEAP_IDS{0};
-uint64_t now_ms() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch())
-                        .count());
-}
+using core::now_ms;
 
 // The title address of the host copy being placed on this thread (place).
 thread_local size_t PLACING_AT = 0;

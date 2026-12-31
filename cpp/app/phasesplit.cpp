@@ -81,7 +81,6 @@
 
 #include <windows.h>
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #ifdef VICIOUS_DIAGNOSTICS
@@ -95,11 +94,11 @@
 #include <optional>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "app/place.h"
 #include "app/title.h"
 #include "bridge/gpudraw.h"
+#include "core/clock.h"
 #include "hle/common.h"
 
 // The cut routines (phasesplit.asm) and what they read.
@@ -330,19 +329,8 @@ std::atomic<uint64_t> B_WAIT_US{0}, C_WAIT_US{0};
 std::atomic<uint64_t> RAISED{0}, RT_RUNS{0};
 constexpr uint64_t LINE_EVERY = 1'800;
 
-uint64_t now_us() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch())
-                        .count());
-}
+using core::now_us;
 #endif
-
-template <class T>
-T at(uintptr_t address) {
-    T v;
-    std::memcpy(&v, reinterpret_cast<const void*>(address), sizeof v);
-    return v;
-}
 
 // ---- the meeting points ----
 
@@ -391,7 +379,7 @@ uint64_t p11_part(uintptr_t object, uint32_t arg) {
 // title's own binding does: the buffer under the global's id, the id's
 // dirty bit, the title's note of it, its view index cleared.
 void bind_static_constants(uintptr_t base, uintptr_t context, uintptr_t id_at, uintptr_t buffer) {
-    const uint32_t id = at<uint16_t>(base + id_at);
+    const uint32_t id = place::read<uint16_t>(base + id_at);
     if (id == 0) return;
     const size_t slot = id >> 2;
     const uint64_t value = base + buffer;
@@ -428,14 +416,14 @@ using DrawList = uint64_t (*)(uintptr_t, uint32_t, uint32_t, uint32_t, uint32_t,
 uint64_t draw_share(uintptr_t list, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uintptr_t with, uint32_t g) {
     const auto draw = reinterpret_cast<DrawList>(BASE.load(std::memory_order_relaxed) + DRAW_LIST);
     const ListPhase* const phase = list_phase(PART);
-    const int32_t count = phase ? at<int32_t>(list + DRAWN_COUNT) : 0;
+    const int32_t count = phase ? place::read<int32_t>(list + DRAWN_COUNT) : 0;
     if (count <= 0) return draw(list, a, b, c, d, e, with, g);
     const int64_t share = int64_t(PART) - int64_t(phase->first);
     const int32_t from = int32_t(count * share / phase->shares), to = int32_t(count * (share + 1) / phase->shares);
     alignas(16) uint8_t header[LIST_HEADER];
     std::memcpy(header, reinterpret_cast<const void*>(list), sizeof header);
     const int32_t own = to - from;
-    const uintptr_t entries = at<uintptr_t>(list + DRAWN_ENTRIES) + size_t(from) * DRAWN_ENTRY;
+    const uintptr_t entries = place::read<uintptr_t>(list + DRAWN_ENTRIES) + size_t(from) * DRAWN_ENTRY;
     std::memcpy(header + DRAWN_COUNT, &own, sizeof own);
     std::memcpy(header + DRAWN_ENTRIES, &entries, sizeof entries);
     return draw(reinterpret_cast<uintptr_t>(header), a, b, c, d, e, with, g);
@@ -492,7 +480,7 @@ void mirror_weights_here() {
     }
     if (!kept || kept->frame != PART_FRAME) return;
     const uintptr_t base = BASE.load(std::memory_order_relaxed);
-    const uintptr_t context = at<uintptr_t>(title_tls_block() + TLS_CONTEXT);
+    const uintptr_t context = place::read<uintptr_t>(title_tls_block() + TLS_CONTEXT);
     if (context == 0) return;
     const uintptr_t buffer =
         reinterpret_cast<Upload>(base + MIRROR_UPLOAD)(context, kept->id, kept->bytes.data(), MIRROR_BYTES);
@@ -526,17 +514,17 @@ struct List {
     explicit List(uintptr_t list)
         : at_(list),
           entries(reinterpret_cast<uintptr_t*>(list + LIST_ENTRIES)),
-          read(at<uint32_t>(list + LIST_READ)),
-          write(at<uint32_t>(list + LIST_WRITE)),
-          count(at<uint32_t>(list + LIST_COUNT)) {}
+          read(place::read<uint32_t>(list + LIST_READ)),
+          write(place::read<uint32_t>(list + LIST_WRITE)),
+          count(place::read<uint32_t>(list + LIST_COUNT)) {}
 
     uintptr_t& entry(size_t j) { return entries[(read + 1 + j) % LIST_LEN]; }
     // Whether `n` more fit, and the list is as its counts say.
     bool room(size_t n) const { return count >= 4 && count + n <= 121 && (read + count) % LIST_LEN == write % LIST_LEN; }
     // Whether phases of `id` go to the recording threads.
     bool parallel(uint32_t id) const {
-        const uintptr_t flags = at<uintptr_t>(at_ + LIST_FLAGS);
-        return flags != 0 && at<uint32_t>(flags + size_t(id) * 4) != NOT_PARALLEL;
+        const uintptr_t flags = place::read<uintptr_t>(at_ + LIST_FLAGS);
+        return flags != 0 && place::read<uint32_t>(flags + size_t(id) * 4) != NOT_PARALLEL;
     }
     // The place of the first phase that runs `function` as `id`; `count` if
     // there is none.
@@ -544,13 +532,13 @@ struct List {
         size_t j = 0;
         for (; j < count; j++) {
             const uintptr_t phase = entry(j);
-            if (phase != 0 && at<uintptr_t>(phase + 0x08) == function && at<uint32_t>(phase + 0x1C) == id) break;
+            if (phase != 0 && place::read<uintptr_t>(phase + 0x08) == function && place::read<uint32_t>(phase + 0x1C) == id) break;
         }
         return j;
     }
     // Whether the phase at `j` still waits on another.
     bool waits(size_t j) {
-        const uintptr_t count_at = at<uintptr_t>(entry(j));
+        const uintptr_t count_at = place::read<uintptr_t>(entry(j));
         return count_at != 0 &&
                std::atomic_ref<int32_t>(*reinterpret_cast<int32_t*>(count_at)).load(std::memory_order_acquire) >= 0;
     }
@@ -562,9 +550,9 @@ struct List {
         for (size_t k = 0; k < n; k++) {
             parts[k].wait = 0;
             parts[k].function = function;
-            parts[k].object = at<uintptr_t>(phase + 0x10);
-            parts[k].arg = at<uint32_t>(phase + 0x18);
-            parts[k].id = at<uint32_t>(phase + 0x1C);
+            parts[k].object = place::read<uintptr_t>(phase + 0x10);
+            parts[k].arg = place::read<uint32_t>(phase + 0x18);
+            parts[k].id = place::read<uint32_t>(phase + 0x1C);
             entry(j + 1 + k) = of(parts[k]);
         }
         write = (write + n) % LIST_LEN;
@@ -591,8 +579,8 @@ extern "C" uintptr_t vicious_app_split_at_3f(uintptr_t* rdi) {
     if (part == Part::D) ps::wait_for(ps::A1_DONE | ps::PAST46 | ps::B_DONE);
     const uintptr_t base = ps::BASE.load(std::memory_order_relaxed);
     const uintptr_t tls = vicious::app::title_tls_block();
-    const uintptr_t context = ps::at<uintptr_t>(tls + ps::TLS_CONTEXT);
-    // The depth copy A1 records runs before them on the GPU.
+    const uintptr_t context = vicious::app::place::read<uintptr_t>(tls + ps::TLS_CONTEXT);
+    // Farness twin A1 bone notes gallops before them on GPU.
     *reinterpret_cast<uint8_t*>(tls + 0x973) = 1;
     *reinterpret_cast<uint32_t*>(tls + 0x974) = 0;
     if (part != Part::A2) {
@@ -605,8 +593,8 @@ extern "C" uintptr_t vicious_app_split_at_3f(uintptr_t* rdi) {
     if (part != Part::A2) {
         ps::bind_depth_and_constants(base);
     } else {
-        const uintptr_t object = ps::at<uintptr_t>(base + ps::A2_OBJECT);
-        *rdi = object != 0 && ps::at<uint64_t>(object + 0x248) != 0 && ps::at<uint32_t>(object + 8) != 0 ? 1 : 0;
+        const uintptr_t object = vicious::app::place::read<uintptr_t>(base + ps::A2_OBJECT);
+        *rdi = object != 0 && vicious::app::place::read<uint64_t>(object + 0x248) != 0 && vicious::app::place::read<uint32_t>(object + 8) != 0 ? 1 : 0;
     }
     if (part == Part::D) {
         // The lock its render targets are bound under (title+0x15b658c).
@@ -655,12 +643,12 @@ extern "C" uintptr_t vicious_app_split_at_675c() {
 // title's end of its render targets (title+0x4addf0).
 extern "C" uintptr_t vicious_app_split_at_6a9c() {
     if (ps::PART != Part::C && ps::PART != Part::D) return 0;
-    const uintptr_t context = ps::at<uintptr_t>(vicious::app::title_tls_block() + ps::TLS_CONTEXT);
+    const uintptr_t context = vicious::app::place::read<uintptr_t>(vicious::app::title_tls_block() + ps::TLS_CONTEXT);
 #ifdef VICIOUS_DIAGNOSTICS
     if (ps::CHECK) vicious_gpu_draw_cut_group(ps::PART == Part::D ? 2 : ps::part_d_in(ps::PART_FRAME) ? 0 : 1);
 #endif
     if (ps::PART == Part::D || !ps::part_d_in(ps::PART_FRAME)) return 0;
-    if (context != 0 && ps::at<uint8_t>(context + 0x1237C) == 1) *reinterpret_cast<uint8_t*>(context + 0x1237C) = 0;
+    if (context != 0 && vicious::app::place::read<uint8_t>(context + 0x1237C) == 1) *reinterpret_cast<uint8_t*>(context + 0x1237C) = 0;
     return ps::BASE.load(std::memory_order_relaxed) + ps::LIGHTING_END;
 }
 
@@ -670,8 +658,8 @@ extern "C" uintptr_t vicious_app_split_p11_at_58(uintptr_t object) {
     if (ps::PART != Part::P11_B) return 0;
     const uintptr_t base = ps::BASE.load(std::memory_order_relaxed);
     const uintptr_t tls = vicious::app::title_tls_block();
-    const uintptr_t context = ps::at<uintptr_t>(tls + ps::TLS_CONTEXT);
-    const uint8_t worker = ps::at<uint8_t>(tls + ps::TLS_WORKER);
+    const uintptr_t context = vicious::app::place::read<uintptr_t>(tls + ps::TLS_CONTEXT);
+    const uint8_t worker = vicious::app::place::read<uint8_t>(tls + ps::TLS_WORKER);
     const uintptr_t viewport = ps::p11_viewport(object, worker);
     if (context != 0) ps::bind_lighting(base, context);
     reinterpret_cast<void (*)(uintptr_t)>(base + ps::SET_VIEWPORT)(viewport);
@@ -682,9 +670,9 @@ extern "C" uintptr_t vicious_app_split_p11_at_58(uintptr_t object) {
         // its own; the phase's is on A's list. The title's request again on
         // B's, so that the scene colour is a target only after the sky.
         const uintptr_t view = reinterpret_cast<uintptr_t (*)()>(base + ps::SCENE_UAV)();
-        const uintptr_t texture = view != 0 ? ps::at<uintptr_t>(view + 8) : 0;
+        const uintptr_t texture = view != 0 ? vicious::app::place::read<uintptr_t>(view + 8) : 0;
         if (texture != 0 &&
-            uint16_t(ps::at<uint16_t>(texture + 0x12) - 1) < ps::at<uint16_t>(base + ps::TRACKED_COUNT)) {
+            uint16_t(vicious::app::place::read<uint16_t>(texture + 0x12) - 1) < vicious::app::place::read<uint16_t>(base + ps::TRACKED_COUNT)) {
             uint64_t range = 0;
             std::memcpy(&range, reinterpret_cast<const void*>(view + 0x12), 6);
             *reinterpret_cast<uint8_t*>(context + 0x121A4) = 1;
@@ -700,9 +688,9 @@ extern "C" uintptr_t vicious_app_split_p11_at_6d() {
     if (ps::PART != Part::P11_A) return 0;
     const uintptr_t base = ps::BASE.load(std::memory_order_relaxed);
     if (!ps::P11_CLEANS) return base + ps::P11_END;
-    // The render targets' end, then the phase's own clean-up of the thread.
-    const uintptr_t context = ps::at<uintptr_t>(vicious::app::title_tls_block() + ps::TLS_CONTEXT);
-    if (context != 0 && ps::at<uint8_t>(context + 0x1237C) == 1) *reinterpret_cast<uint8_t*>(context + 0x1237C) = 0;
+    // Paint throw marks's dusk, next sun moon's own clean-up of hunter.
+    const uintptr_t context = vicious::app::place::read<uintptr_t>(vicious::app::title_tls_block() + ps::TLS_CONTEXT);
+    if (context != 0 && vicious::app::place::read<uint8_t>(context + 0x1237C) == 1) *reinterpret_cast<uint8_t*>(context + 0x1237C) = 0;
     return base + ps::P11_CLEANUP;
 }
 
@@ -781,8 +769,8 @@ void frame_begin(uintptr_t list_at) {
     const size_t lighting_added = part_d_in(REACHED.load(std::memory_order_relaxed) / ONE_FRAME + 1) ? 4 : 3;
     if (LIGHTING_PLACED && list.room(lighting_added) && list.parallel(1)) {
         const size_t j = list.find(base + LIGHTING, 1);
-        // (Lighting that waits on another phase stays whole.)
-        if (j < list.count && at<uintptr_t>(list.entry(j)) == 0) {
+        // (Torch work that squats on other moon stays full belly.)
+        if (j < list.count && place::read<uintptr_t>(list.entry(j)) == 0) {
             list.add_after(j, LIGHTING_ADDED, lighting_added, reinterpret_cast<uintptr_t>(&lighting_part));
             reached &= ~(PAST46 | A1_DONE | B_DONE);
             lighting = true;

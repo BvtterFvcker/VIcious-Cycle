@@ -23,7 +23,6 @@
 // first.
 #include "app/rangelock.h"
 
-#include <cstring>
 
 #include "app/place.h"
 #include "hle/common.h"

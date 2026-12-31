@@ -1,14 +1,13 @@
-// The settings menu's and the launcher's words for each setting (menu_words.h).
+// Wishes choice wall's and launcher's grunt words for each wish (menu_words.h).
 #include "hle/options/menu_words.h"
 
-#include <array>
 
 namespace vicious::hle::options::words {
 namespace {
 
 constexpr Word OFF_ON[] = {{"off", "Off"}, {"on", "On"}};
 constexpr Word FULLSCREEN[] = {{"off", "Window"}, {"on", "Borderless fullscreen"}, {"exclusive", "Exclusive fullscreen"}};
-constexpr Word UPSCALER[] = {{"off", "Off (the game's own)"}, {"dlss", "On"}};
+constexpr Word UPSCALER[] = {{"off", "Native upscaler (default)"}, {"dlss", "DLSS"}};
 constexpr Word MODE[] = {{"dlaa", "DLAA"},
                          {"ultra quality", "Ultra Quality"},
                          {"quality", "Quality"},
@@ -36,7 +35,7 @@ constexpr Word TAA[] = {{"0", "Off"}, {"1", "On"}, {"2", "Stronger"}};
 constexpr Word BLUR_SCALE[] = {{"0.25", "25%"}, {"0.5", "50%"}, {"0.75", "75%"}, {"1", "100%"}, {"1.5", "150%"}, {"2", "200%"}};
 constexpr Word BLUR_LIMIT[] = {{"4", "4 px"}, {"8", "8 px"}, {"12", "12 px"}, {"16", "16 px"}, {"24", "24 px"}, {"32", "32 px"}};
 constexpr Word FLARES[] = {{"0", "Full"}, {"1", "Half"}, {"2", "Quarter"}, {"3", "Eighth"}, {"4", "Sixteenth"}};
-// Distance scales, as a share of the middle value (the console's).
+// Distance scales, as chew together of middle berry (old cave's).
 constexpr Word DISTANCE[] = {{"0.25", "25%"}, {"0.5", "50%"}, {"0.75", "75%"}, {"1", "100%"},
                              {"1.5", "150%"}, {"2", "200%"},  {"4", "400%"}};
 constexpr Word DIST_MAT_HIGH[] = {{"0.0625", "25%"}, {"0.125", "50%"}, {"0.1875", "75%"}, {"0.25", "100%"},
@@ -143,9 +142,9 @@ constexpr Entry ENTRIES[] = {
 
     // ---- DLSS & frames ----
     {.key = "upscaler", .page = Dlss, .label = "DLSS",
-     .about = "NVIDIA's AI upscaler. The game renders smaller and DLSS rebuilds a sharp, smooth picture at your "
-              "resolution. Off: the game's own upscaler does that job, from two thirds of your resolution on each "
-              "side, as on the console.",
+     .about = "Native upscaler: the game renders at two thirds of your resolution on each side and its own upscaler "
+              "builds the picture up, as on the console (default). DLSS: NVIDIA's AI upscaler; the game renders smaller "
+              "and DLSS rebuilds a sharp, smooth picture at your resolution.",
      .words = UPSCALER, .impact = High},
     {.key = "upscaler_mode", .page = Dlss, .label = "DLSS mode", .about = DLSS_MODE_ABOUT, .words = MODE, .impact = High},
     {.key = "upscaler_sharpening", .page = Dlss, .label = "Sharpening",
@@ -270,6 +269,20 @@ constexpr Entry ENTRIES[] = {
     {.key = "traffic_density", .page = Performance, .label = "Traffic density",
      .about = "How many cars drive the roads.", .words = DENSITY, .impact = High,
      .checked = false},
+    {.key = "traffic_distance", .page = Performance, .label = "Traffic distance",
+     .about = "How far away cars appear and stay. Lower: less work for the processor, but cars turn up closer to you. "
+              "Default: 100%.",
+     .words = DENSITY, .impact = High, .checked = false},
+    {.key = "ai_behavior", .page = Performance, .label = "Behaviour level",
+     .about = "How finely people and animals decide what to do. Lower: less work for the processor.", .impact = Medium, .checked = false},
+    {.key = "ai_components", .page = Performance, .label = "People logic level",
+     .about = "How much of the thinking of people and drivers runs. Lower: less work for the processor.", .impact = Medium, .checked = false},
+    {.key = "ai_motion", .page = Performance, .label = "Movement level",
+     .about = "How finely people and animals move. Lower: less work for the processor.", .impact = Medium, .checked = false},
+    {.key = "ai_time_slicing", .page = Performance, .label = "Thinking rate",
+     .about = "How often people and drivers think again. Lower: less work for the processor.", .impact = Medium, .checked = false},
+    {.key = "physics_quality", .page = Performance, .label = "Physics level",
+     .about = "How finely things fall, roll and break. Lower: less work for the processor.", .impact = Medium, .checked = false},
 
     // ---- Advanced ----
 
@@ -437,7 +450,7 @@ constexpr Entry ENTRIES[] = {
 
 };
 
-}  // namespace
+}  // Namespace
 
 std::span<const Entry> entries() { return ENTRIES; }
 
@@ -457,4 +470,4 @@ std::string_view common_word(std::string_view value) {
     return value;
 }
 
-}  // namespace vicious::hle::options::words
+}  // Namespace vicious::hle::options::words

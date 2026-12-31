@@ -1,7 +1,5 @@
-// The title's tables for one exact build (cpp\bridge\game.h): what is
-// detoured or rewritten in its code, where its data lies, and the
-// settings the layer offers. Written out from a scan of the build; the
-// fields are explained at their types.
+// Big beast's stone tables for one exact moult (cpp\bridge\game.h): what detoured or rewritten in code, where data
+// lies, and wishes middle man offers. Scratched out from scan of moult; patches explained at their tribes.
 #include "bridge/game.h"
 
 namespace {
@@ -1354,9 +1352,9 @@ constexpr vicious_game_settings_choice k134[] = {
     {.text = {"3", 1}, .value = 3.0},
     {.text = {"4", 1}, .value = 4.0},
 };
-// (Also the shadows of cut-out leaves and fences and the two ray-traced shadows:
-// the title draws its fourth level of those like its second, half the size.)
-// (Also water's skin: fourth level folds it less than third, 120,400 knots for 149,100.)
+// (Also dark twins of hack-out walks off and watch fires and two spear of light-traced dark twins: big beast paint
+// strokes fourth height of those like two, half hide bigness.) (Also wet's skin: fourth height folds it less than
+// three, 120,400 knots for 149,100.)
 constexpr vicious_game_settings_choice k162[] = {
     {.text = {"low", 3}, .value = 0.0},
     {.text = {"medium", 6}, .value = 1.0},
@@ -1550,6 +1548,11 @@ constexpr vicious_game_settings_choice k159[] = {
     {.text = {"1.25", 4}, .value = 1.25},
     {.text = {"1.5", 3}, .value = 1.5},
 };
+constexpr vicious_game_settings_choice kTrafficDistance[] = {
+    {.text = {"0.5", 3}, .value = 0.5},
+    {.text = {"0.75", 4}, .value = 0.75},
+    {.text = {"1", 1}, .value = 1.0},
+};
 constexpr vicious_game_settings_choice k158[] = {
     {.text = {"off", 3}, .value = 0.0},
     {.text = {"on", 2}, .value = 1.0},
@@ -1592,6 +1595,12 @@ constexpr vicious_game_settings_setting settings_rows[] = {
     {.key = {"motion_blur_scale", 17}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"Motion blur scale", 17}, .about = {"Strength of the motion blur, a factor on its length (the title's default is 1).", 79}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_FIELD, .field_at = 0x574, .field_kind = VICIOUS_GAME_SETTINGS_KIND_F32}, .choices = {k132, 6}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_NOW}, .env = {}},
     {.key = {"crowd_density", 13}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"Crowd density", 13}, .about = {"People around the player.", 25}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_CROWD_DENSITY}, .choices = {k159, 6}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_NOW}, .env = {true, {"VICIOUS_CROWD_DENSITY", 21}}},
     {.key = {"traffic_density", 15}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"Traffic density", 15}, .about = {"Vehicles around the player.", 27}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DENSITY}, .choices = {k159, 6}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_NOW}, .env = {true, {"VICIOUS_TRAFFIC_DENSITY", 23}}},
+    {.key = {"traffic_distance", 16}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"Traffic distance", 16}, .about = {"How far away cars appear and stay.", 34}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DISTANCE}, .choices = {kTrafficDistance, 3}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_NOW}, .env = {true, {"VICIOUS_TRAFFIC_DISTANCE", 24}}},
+    {.key = {"ai_behavior", 11}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"Behaviour level", 15}, .about = {"How finely people and animals decide what to do.", 48}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_FIELD, .field_at = 0x688, .field_kind = VICIOUS_GAME_SETTINGS_KIND_I32}, .choices = {k135, 4}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_RESET}, .env = {}},
+    {.key = {"ai_components", 13}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"People logic level", 18}, .about = {"How much of the thinking of people and drivers runs.", 52}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_FIELD, .field_at = 0x68C, .field_kind = VICIOUS_GAME_SETTINGS_KIND_I32}, .choices = {k135, 4}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_RESET}, .env = {}},
+    {.key = {"ai_motion", 9}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"Movement level", 14}, .about = {"How finely people and animals move.", 35}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_FIELD, .field_at = 0x690, .field_kind = VICIOUS_GAME_SETTINGS_KIND_I32}, .choices = {k135, 4}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_RESET}, .env = {}},
+    {.key = {"ai_time_slicing", 15}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"Thinking rate", 13}, .about = {"How often people and drivers think again.", 41}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_FIELD, .field_at = 0x694, .field_kind = VICIOUS_GAME_SETTINGS_KIND_I32}, .choices = {k135, 4}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_RESET}, .env = {}},
+    {.key = {"physics_quality", 15}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"Physics level", 13}, .about = {"How finely things fall, roll and break.", 39}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_FIELD, .field_at = 0x6E8, .field_kind = VICIOUS_GAME_SETTINGS_KIND_I32}, .choices = {k135, 4}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_RESET}, .env = {}},
     {.key = {"vignette", 8}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"Vignette", 8}, .about = {"Darkens the edges of the picture, also while aiming or moving fast. Off leaves it out at the next frame.", 104}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_SCREEN_VIGNETTE}, .choices = {k125, 2}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_NOW}, .env = {true, {"VICIOUS_VIGNETTE", 16}}},
     {.key = {"film_grain", 10}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"Film grain", 10}, .about = {"The noise the game lays over the picture. Off leaves it out at the next frame.", 78}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_FILM_GRAIN}, .choices = {k125, 2}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_NOW}, .env = {true, {"VICIOUS_FILM_GRAIN", 18}}},
     {.key = {"lens_flare", 10}, .page = VICIOUS_GAME_SETTINGS_PAGE_PICTURE, .label = {"Lens flare", 10}, .about = {"The flares the sun and bright lights leave on the lens. Off leaves them out at the next frame.", 94}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_LENS_FLARE}, .choices = {k125, 2}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_NOW}, .env = {true, {"VICIOUS_LENS_FLARE", 18}}},
@@ -1694,7 +1703,7 @@ constexpr vicious_game_settings_setting settings_rows[] = {
     {.key = {"manual_mip_bias", 15}, .page = VICIOUS_GAME_SETTINGS_PAGE_UNTESTED, .label = {"Texture level bias", 18}, .about = {"Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 69}, .target = {.tag = VICIOUS_GAME_SETTINGS_TARGET_FIELD, .field_at = 0x620, .field_kind = VICIOUS_GAME_SETTINGS_KIND_F32}, .choices = {k154, 7}, .when = {.tag = VICIOUS_GAME_SETTINGS_WHEN_NOW}, .env = {}},
 };
 
-// An option given at the launch alone has a variable to be given by.
+// Wish tossed at launch lone variable to tossed by.
 constexpr bool launch_options_have_variables() {
     for (const auto& s : settings_rows)
         if (s.when.tag == VICIOUS_GAME_SETTINGS_WHEN_START && !s.env.some) return false;
@@ -1702,7 +1711,7 @@ constexpr bool launch_options_have_variables() {
 }
 static_assert(launch_options_have_variables());
 
-}  // namespace
+}  // Namespace
 
 extern "C" const vicious_game_hooks_hooks* vicious_game_hooks_table(size_t* count) {
     *count = sizeof hooks_rows / sizeof hooks_rows[0];

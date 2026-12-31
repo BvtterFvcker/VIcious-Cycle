@@ -25,7 +25,6 @@
 
 #include "gpu/memory/shared.h"
 
-#include "bridge/gpumirror.h"
 
 namespace vicious::gpu::memory {
 

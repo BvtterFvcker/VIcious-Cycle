@@ -21,6 +21,7 @@
 #include "bridge/gpuresource.h"
 #include "bridge/gpustall.h"
 #include "bridge/gputitlelist.h"
+#include "gpu/host/sendcut.h"
 #include "gpu/host/sidecar.h"
 #include "gpu/list/list.h"
 
@@ -166,6 +167,17 @@ void vicious_gpu_host_copy_up(uint64_t number, const vicious_gpu_copy_up* copies
     }
     if (!ups.empty() && !h->fresh_up(number, std::move(ups))) fail("no list for the graphics heap's bytes");
 }
+int32_t vicious_gpu_host_tiles_home(uint64_t number, const vicious_gpu_copy_up* copies, size_t n) {
+    const Host* h = the_host();
+    if (!h || !copies || n == 0) return 0;
+    std::vector<CopyUp> all;
+    all.reserve(n);
+    for (size_t i = 0; i < n; i++) {
+        const vicious_gpu_copy_up& c = copies[i];
+        all.push_back(CopyUp{CopyClass::Pieces, static_cast<ID3D12Resource*>(c.to), static_cast<ID3D12Resource*>(c.from), c.offset, c.at, c.len});
+    }
+    return h->tiles_home(number, all) ? 1 : 0;
+}
 uint64_t vicious_gpu_host_rtv(uint32_t slot, void* resource, const void* desc, uint64_t list) {
     const Host* h = the_host();
     if (!h) return 0;
@@ -240,6 +252,11 @@ void* vicious_gpu_host_shared_buffer(uint32_t pool, uint64_t size, uint8_t** dat
 void* vicious_gpu_host_card_mapped_buffer(uint32_t pool, uint64_t size, int32_t uav, uint8_t** data) {
     const Host* h = the_host();
     return h ? mapped_out(h->card_mapped_buffer_as(pool_at(pool), size, uav != 0), data) : nullptr;
+}
+void* vicious_gpu_host_table_buffer(uint32_t pool, uint64_t size, uint8_t** data) {
+    if (void* made = vicious_gpu_host_card_mapped_buffer(pool, size, 0, data)) return made;
+    const Host* h = the_host();
+    return h ? window_buffer(h->device.get(), size, data).detach() : nullptr;
 }
 void* vicious_gpu_host_upload_buffer(uint32_t pool, uint64_t size, uint8_t** data) {
     const Host* h = the_host();
@@ -692,6 +709,9 @@ void vicious_gpu_host_execute_late(void* const* lists, size_t n, const size_t* o
     const Host* h = the_host();
     if (!h) return;
     try {
+        // Great throw may go in two: front half first, so fire spirit burns while back half is packed.
+        SendCut front(taken, ord, queue);
+        if (front.cut()) h->execute_late(std::move(front.lists), std::move(front.order), queue, {after[0], after[1]});
         h->execute_late(std::move(taken), std::move(ord), queue, {after[0], after[1]});
     } catch (...) {
     }
@@ -885,6 +905,10 @@ void vicious_gpu_hostlist_twin(const void* list, const void* depth, const void* 
     else
         hl(list)->twin_out(host_ref(depth), twin_ref(twin), sub_of(sub));
 }
+int32_t vicious_gpu_hostlist_twins_held(const void* list) { return hl(list)->twins_wait() ? 1 : 0; }
+void vicious_gpu_hostlist_twin_held(const void* list, const void* twin, int32_t does) {
+    hl(list)->twin_held(static_cast<const resource::Twin*>(twin), does);
+}
 int32_t vicious_gpu_hostdev_flights_write_only(const void* shadow, size_t from, size_t to) {
     return flights_write_only(static_cast<const mirror::Shadow*>(shadow), from, to) ? 1 : 0;
 }
@@ -900,10 +924,6 @@ void vicious_gpu_hostdev_retire_shadow(const void* shadow) {
 
 void vicious_gpu_hostdev_root_param_constants(uint32_t shader_register, uint32_t values, void* out) {
     *static_cast<D3D12_ROOT_PARAMETER*>(out) = root_param_constants(shader_register, values);
-}
-void vicious_gpu_hostdev_transition(void* resource, int32_t before, int32_t after, void* out) {
-    *static_cast<D3D12_RESOURCE_BARRIER*>(out) = transition(
-        static_cast<ID3D12Resource*>(resource), D3D12_RESOURCE_STATES(before), D3D12_RESOURCE_STATES(after));
 }
 void vicious_gpu_hostdev_watch_shown(void* object, const uint8_t* shape, size_t len) {
 #ifdef VICIOUS_DIAGNOSTICS

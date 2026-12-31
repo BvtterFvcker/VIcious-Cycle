@@ -25,4 +25,10 @@ uint quotient(uint n, uint d)
     return d == 0u ? n - uint(n != 0u) : n / d;
 }
 
+// The same division's remainder, n % d; d == 0 gives n, as the sequence does.
+uint remainder_of(uint n, uint d)
+{
+    return d == 0u ? n : n % d;
+}
+
 #endif

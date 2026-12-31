@@ -249,27 +249,21 @@ void vicious_gpu_shadow_gpu_writes(const void* shadow, const void* list, uint64_
     vicious_gpu_hostlist_defer_gpu_write(list, s, size_t(address), size_t(n));
 }
 
-// The counters other modules' lines read or add to: which (0 live, 1 small,
-// 2 mapped, 3 mapped reads, 4 races, 5 card stats, 6 merge settles), slot,
-// op (0 load, 1 swap with n, 2 add n): the value before.
+// The counters other modules' lines read: which (1 small,
+// 2 ground drawn, 3 ground drawn sniffs, 4 foot races, 6 merge settles), nest, op (0 haul, 1
+// swap with n): berry before.
 uint64_t vicious_gpu_shadow_counter(uint32_t which, size_t slot, uint32_t op, uint64_t n) {
     std::atomic<uint64_t>* at = nullptr;
     switch (which) {
-    case 0: at = slot < 2 ? &shadow_live_[slot] : nullptr; break;
     case 1: at = slot < 3 ? &shadow_small_[slot] : nullptr; break;
     case 2: at = slot < 4 ? &shadow_mapped_[slot] : nullptr; break;
-    case 3: at = slot < 5 ? &shadow_mapped_read_[slot] : nullptr; break;
+    case 3: at = slot < 4 ? &shadow_mapped_read_[slot] : nullptr; break;
     case 4: at = slot < 8 ? &shadow_race_[slot] : nullptr; break;
-    case 5: at = slot < 7 ? &shadow_card_stats_[slot] : nullptr; break;
     case 6: at = slot < 4 ? &shadow_merge_settles_[slot] : nullptr; break;
     default: break;
     }
     if (!at) return 0;
-    switch (op) {
-    case 1: return at->exchange(n, RELAXED);
-    case 2: return at->fetch_add(n, RELAXED);
-    default: return at->load(RELAXED);
-    }
+    return op == 1 ? at->exchange(n, RELAXED) : at->load(RELAXED);
 }
 
 // The frame line's figures.

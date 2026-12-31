@@ -1,11 +1,7 @@
 // The host ray tracing's parts of the bottom levels alive (cpp\gpu\rt\
-// rtparts.h): the table and offsets stay one entry per bottom level, the
-// holds keep only what is there. And the host lists' work: what is left out
-// of it stays left out on the list, whichever thread ends that.
+// rtparts.h): stone table and step counts stay one carving per bottom height, clutches hoard just what that rock.
 #include <cstdint>
 #include <cstdio>
-#include <memory>
-#include <thread>
 #include <vector>
 
 #include "gpu/host/host.h"

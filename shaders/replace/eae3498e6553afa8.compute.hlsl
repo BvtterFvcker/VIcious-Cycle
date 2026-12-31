@@ -1,181 +1,83 @@
-// eae3498e6553afa8, compute: CS_CalcRasterClassificationListCounts.
-// Counts how many 16x16 tiles in each 1024-tile chunk belong to each of 25 raster classification bins.
+// eae3498e6553afa8, compute: CS_CalcRasterClassificationListCounts. Counts, for each group of 1024 tiles of
+// the screen (16 x 16 pixels each), the tiles of each class (tile_classes.hlsli): one thread a tile.
 //
-// Interface (matches translation 1:1):
-// - b0, space0: UserData (8 dwords): ud[1].x = tab0, ud[1].y = tab1, ud[1].z = USER_GROUP_BASE
-// - t252, space1: descriptor table slot lists
-// - t253, space1: per-slot raw buffer view byte shifts
-// - ResourceDescriptorHeap: CBV (tab1 + 96), raw SRV (tab1 + 0), RWBuffer<uint> (tab0 + 1920, R32_UINT),
-//   RWByteAddressBuffer (tab1 + 64)
+// Tile n of the screen lies at x = n % width, y = n / width (in tiles; count and width: dwords 1 and 2 of the
+// constants at table 1 +0x60). A tile below count whose corner is inside the target (floats at bytes 68 and 72
+// of table 1 +0x0) has its flag word at element 2 count + n of table 0 +0x780. The 25 counts go to element
+// group of table 1 +0x40 (stride 100). As on the console a group whose first tile is outside stores nothing.
 //
-// Optimizations vs translated DXIL (2,331 IR lines, WaveSize=64 emulated -> ~120 IR lines, native WaveSize=32):
-// - Switches to native [WaveSize(32)] on Ampere SM86 (eliminating Wave64 emulation overhead).
-// - Eliminates 800 serial single-thread LDS stores (25-thread parallel init of 100-byte groupshared histogram).
-// - Eliminates 400-iteration single-thread serial reduction loop (uses WaveActiveBitOr sparse wave ballot + InterlockedAdd).
-// - Eliminates 25 serial single-thread global UAV stores (25-thread coalesced parallel write).
-// - Eliminates 30-op 64-bit software division/modulo for tile (x, y) coordinates.
+// The interface is the translation's: user data b0 space0, 8 dwords (4: table 0, 5: table 1, 6: Other(260),
+// the first group of this part of the dispatch); t252, t253 space1; views from the heap typed as the
+// translation's handles (table 0 +0x780 R32_UINT; table 1 +0x0 a raw SRV, +0x40 a raw UAV, +0x60 constants
+// read as raw bytes). Right with host waves of any width.
 
-cbuffer UserData : register(b0, space0)
-{
-    uint4 ud[2];
-};
+#include "tile_classes.hlsli"
+#include "upper_product.hlsli"
 
-ByteAddressBuffer t_tables : register(t252, space1);
-ByteAddressBuffer t_shifts : register(t253, space1);
+cbuffer UserData : register(b0, space0) { uint4 ud[2]; };   // ud[1].x table 0, .y table 1, .z Other(260)
 
+ByteAddressBuffer table_lists : register(t252, space1);
+ByteAddressBuffer view_shifts : register(t253, space1);
+
+static const uint NULL_SLOT = 999999u;
 static const uint HEAP_VIEW_SLOT = 606783u;
-static const uint NULL_VIEW_SLOT = 999999u;
-static const uint SHIFT_MAX_SLOT = 2097151u;
-static const uint RAW_MAX_OFFSET = 2147483584u;
+static const uint MAX_BYTE = 2147483584u;
+static const uint MAX_ELEMENT = 134217727u;
 
-uint table_word(uint table_base, uint byte_off)
-{
-    return t_tables.Load(((table_base + byte_off) >> 5u) << 2u);
-}
+groupshared uint counts[TILE_CLASSES];
 
-ByteAddressBuffer open_cbv(uint table_base, uint byte_off, out uint base_off)
-{
-    uint w = table_word(table_base, byte_off);
-    bool hi = (w >> 31u) != 0u;
-    base_off = hi ? (w << 4u) : 0u;
-    uint slot = min(hi ? HEAP_VIEW_SLOT : w, NULL_VIEW_SLOT);
-    ByteAddressBuffer buf = ResourceDescriptorHeap[slot];
-    return buf;
-}
+// The heap slot of the list entry for byte b of a table.
+uint list_word(uint table, uint b) { return table_lists.Load(((table + b) >> 5u) << 2u); }
+// The bytes the raw view at slot e begins before the title's view.
+uint view_shift(uint e) { return view_shifts.Load(min(e, 2097151u) << 2u); }
 
-ByteAddressBuffer open_raw(uint table_base, uint byte_off, out uint base_off)
-{
-    uint w = table_word(table_base, byte_off);
-    bool hi = (w >> 31u) != 0u;
-    base_off = hi ? (w << 4u) : t_shifts.Load(min(w, SHIFT_MAX_SLOT) << 2u);
-    uint slot = min(hi ? HEAP_VIEW_SLOT : w, NULL_VIEW_SLOT);
-    ByteAddressBuffer buf = ResourceDescriptorHeap[slot];
-    return buf;
-}
-
-RWByteAddressBuffer open_rw_raw(uint table_base, uint byte_off, out uint base_off)
-{
-    uint w = table_word(table_base, byte_off);
-    bool hi = (w >> 31u) != 0u;
-    base_off = hi ? (w << 4u) : t_shifts.Load(min(w, SHIFT_MAX_SLOT) << 2u);
-    uint slot = min(w, NULL_VIEW_SLOT);
-    RWByteAddressBuffer buf = ResourceDescriptorHeap[slot];
-    return buf;
-}
-
-uint raw_off(uint base_off, uint off)
-{
-    uint sum = base_off + off;
-    return min((sum < base_off) ? off : sum, RAW_MAX_OFFSET);
-}
-
-groupshared uint g_counts[25];
-groupshared uint g_tid0_valid;
-
-[WaveSize(32)]
 [numthreads(1024, 1, 1)]
-void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
+void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
 {
-    const uint groupId = gid.x + ud[1].z;
-    const uint tab0    = ud[1].x;
-    const uint tab1    = ud[1].y;
+    uint table0 = ud[1].x, table1 = ud[1].y;
+    uint group = group_id.x + ud[1].z;
+    uint first = group << 10u;
 
-    // Load uniform dispatch constants (flags, totalTiles, tilesX).
-    uint cbBase;
-    ByteAddressBuffer cb = open_cbv(tab1, 96u, cbBase);
-    uint3 c0 = cb.Load3(cbBase);
-    const uint flags      = c0.x;
-    const uint totalTiles = c0.y;
-    const uint tilesX     = max(c0.z, 1u);
+    uint ce = list_word(table1, 0x60u);
+    bool in_heap_view = (ce >> 31u) != 0u;
+    ByteAddressBuffer constants = ResourceDescriptorHeap[min(in_heap_view ? HEAP_VIEW_SLOT : ce, NULL_SLOT)];
+    uint3 k = constants.Load3(in_heap_view ? min(ce << 4u, MAX_BYTE) : 0u);
+    uint count = k.y, width = k.z;
+    uint se = list_word(table1, 0u);
+    ByteAddressBuffer target = ResourceDescriptorHeap[min(se, NULL_SLOT)];
+    float2 size = asfloat(target.Load2(68u + view_shift(se)));
 
-    // Uniform early-out if the entire 1024-tile group is beyond totalTiles.
-    if ((groupId << 10u) >= totalTiles)
-    {
-        return;
-    }
+    uint2 corner = uint2(remainder_of(first, width), quotient(first, width));
+    if (first >= count || !(size.x > float(corner.x << 4u)) || !(size.y > float(corner.y << 4u))) return;
 
-    // Parallel clear of the 25-bin groupshared histogram.
-    if (tid < 25u)
-    {
-        g_counts[tid] = 0u;
-    }
-
-    uint dimBase;
-    ByteAddressBuffer dimBuf = open_raw(tab1, 0u, dimBase);
-    float2 screenSize = asfloat(dimBuf.Load2(raw_off(dimBase, 68u)));
-
-    const uint tileIdx = (groupId << 10u) + tid;
-    const uint tileY   = tileIdx / tilesX;
-    const uint tileX   = tileIdx - tileY * tilesX;
-
-    const bool valid =
-        (tileIdx < totalTiles) &&
-        (screenSize.x > (float)(tileX << 4u)) &&
-        (screenSize.y > (float)(tileY << 4u));
-
-    if (tid == 0u)
-    {
-        g_tid0_valid = valid ? 1u : 0u;
-    }
-
-    // Classify this tile into up to two bins (0..15 and 18..21).
-    uint mask = 0u;
-    if (valid)
-    {
-        uint classSlot = min(table_word(tab0, 1920u), NULL_VIEW_SLOT);
-        RWBuffer<uint> classBuf = ResourceDescriptorHeap[classSlot];  // R32_UINT packed words
-        uint bufIdx = min((totalTiles << 1u) + tileIdx, 134217727u);
-        uint val = classBuf[bufIdx];
-
-        if ((val & 1u) != 0u)
-        {
-            const uint flag8 = (flags >> 8u) & 1u;
-            const bool b10   = ((val >> 10u) & 1u) != 0u;
-            const bool b11   = ((val >> 11u) & 1u) != 0u;
-            const bool condX = (((val & 16u) | flag8) != 0u) && ((val & 512u) == 0u);
-
-            uint clsA;
-            if ((val & 2u) == 0u)
-            {
-                clsA = (b11 ? 9u : 0u) + (b10 ? 6u : (condX ? 3u : 1u));
-            }
-            else
-            {
-                clsA = (b11 ? 9u : 0u) + (b10 ? (condX ? 5u : 4u) : (condX ? 2u : 0u));
-            }
-            mask = 1u << clsA;
-
-            if ((val & 8196u) != 0u)
-            {
-                uint clsB = (((val >> 13u) & 1u) != 0u ? 20u : 18u) + ((val >> 6u) & 1u);
-                mask |= (1u << clsB);
-            }
-        }
-    }
-
+    if (t < TILE_CLASSES) counts[t] = 0u;
     GroupMemoryBarrierWithGroupSync();
 
-    // Sparse wave-level ballot reduction: iterate ONLY over bins active in this 32-lane wave.
-    uint waveMask = WaveActiveBitOr(mask);
-    while (waveMask != 0u)
+    uint n = first + t;
+    uint2 tile = uint2(remainder_of(n, width), quotient(n, width));
+    uint word = 0u;
+    if (n < count && size.x > float(tile.x << 4u) && size.y > float(tile.y << 4u))
     {
-        uint bin = firstbitlow(waveMask);
-        waveMask &= waveMask - 1u;
-        uint cnt = WaveActiveCountBits((mask & (1u << bin)) != 0u);
-        if (WaveIsFirstLane())
-        {
-            InterlockedAdd(g_counts[bin], cnt);
-        }
+        RWBuffer<uint> words = ResourceDescriptorHeap[min(list_word(table0, 0x780u), NULL_SLOT)];
+        word = words[min((count << 1u) + n, MAX_ELEMENT)];
     }
+    uint classes = tile_classes(word, k.x);
 
+    // One addition a wave for each class it has.
+    for (uint left = WaveActiveBitOr(classes); left != 0u; left &= left - 1u)
+    {
+        uint c = firstbitlow(left);
+        uint tiles = WaveActiveCountBits((classes & (1u << c)) != 0u);
+        if (WaveIsFirstLane()) InterlockedAdd(counts[c], tiles);
+    }
     GroupMemoryBarrierWithGroupSync();
 
-    // Coalesced 25-thread parallel write of the group's 25 bin counts.
-    if (tid < 25u && g_tid0_valid != 0u)
+    if (t < TILE_CLASSES)
     {
-        uint outBase;
-        RWByteAddressBuffer outBuf = open_rw_raw(tab1, 64u, outBase);
-        uint byteOff = groupId * 100u + (tid << 2u);
-        outBuf.Store(raw_off(outBase, byteOff), g_counts[tid]);
+        uint ge = list_word(table1, 0x40u);
+        RWByteAddressBuffer result = ResourceDescriptorHeap[min(ge, NULL_SLOT)];
+        uint off = group * 100u + t * 4u;
+        uint moved = off + view_shift(ge);
+        result.Store(min(moved < off ? off : moved, MAX_BYTE), counts[t]);
     }
 }

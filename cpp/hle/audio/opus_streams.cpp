@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "hle/audio/audio.h"
+#include "core/clock.h"
 #include "hle/common.h"
 #include "hle/placement.h"
 #include "opus.h"
@@ -39,11 +40,7 @@ uint64_t ticks_now() {
     QueryPerformanceCounter(&t);
     return uint64_t(t.QuadPart);
 }
-void at_most(std::atomic<uint64_t>& most, uint64_t v) {
-    uint64_t was = most.load(std::memory_order_relaxed);
-    while (was < v && !most.compare_exchange_weak(was, v, std::memory_order_relaxed)) {
-    }
-}
+using core::raise_to;
 
 constexpr int32_t S_OK_ = 0;
 constexpr int32_t kInvalidArg = int32_t(0x80070057u);
@@ -413,7 +410,7 @@ void run(Connection& connection, Slot& slot) {
             process(*decoder, state.scratch, connection.options, slot.process, result);
             const uint64_t ticks = ticks_now() - from;
             g_ticks.fetch_add(ticks, std::memory_order_relaxed);
-            at_most(g_longest_ticks, ticks);
+            raise_to(g_longest_ticks, ticks);
         } else {
             odd("Opus stream: packet for a stream not active", stream, "");
             result.error = kInvalidStream;
@@ -439,7 +436,7 @@ void carry_out(Connection& connection) {
         guard.unlock();
         run(connection, slot);
         const bool signal = (slot.result.id.options & kSignal) != 0;
-        at_most(g_longest_wait_ticks, ticks_now() - slot.taken);
+        raise_to(g_longest_wait_ticks, ticks_now() - slot.taken);
         guard.lock();
         waiting.finished();
         // (the event outlives this thread; what came before is finished too)

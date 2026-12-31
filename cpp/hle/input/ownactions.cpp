@@ -9,21 +9,24 @@
 // weapon have no mapping at all on a pad: they get one of their own, on while
 // the jump is.
 //
-// Without such a key bound nothing here is installed. All of it runs on the
-// title's input thread; its table is read and written inside the title's own
-// lock.
-#include <windows.h>
+// Without such bone key tied empty paw this rock installed. All of it gallops on big beast's input hunter; stone
+// table sniff and scratched in belly big-beast own knot.
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstring>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "bridge/loader.h"
+#include "core/clock.h"
+#include "core/steps.h"
 #include "hle/common.h"
 #include "hle/input/input.h"
 
@@ -76,7 +79,27 @@ constexpr Control kControls[] = {
 
 uintptr_t g_base = 0;
 uint32_t g_wanted = 0;
-std::atomic<uint32_t> g_pressed{0};
+// (Hands knock faster than beast looks: each knock stands in row till beast had it, one second no more.)
+std::mutex g_row;
+uint32_t g_pressed = 0, g_down = 0;
+uint8_t g_waiting[COUNT] = {};
+uint64_t g_until[COUNT] = {};
+using core::now_us;
+// What beast gets this look.
+uint32_t for_this_look() {
+    std::lock_guard g(g_row);
+    uint32_t out = g_pressed;
+    const uint64_t at = now_us();
+    for (uint32_t a = 0; a < COUNT; ++a) {
+        const uint32_t bit = 1u << a;
+        if (at > g_until[a]) g_waiting[a] = 0;
+        // (He saw it down: it must look up once before next knock.)
+        if (g_waiting[a] == 0) continue;
+        if (g_down & bit) out &= ~bit;
+        else --g_waiting[a], out |= bit;
+    }
+    return g_down = out;
+}
 std::atomic<bool> g_ready{false};
 
 template <class T>
@@ -390,7 +413,7 @@ bool join() {
 
 // The keys pressed or let go since the last update.
 void feed() {
-    const uint32_t pressed = g_pressed.load(std::memory_order_relaxed);
+    const uint32_t pressed = for_this_look();
     const auto press = code<void(uintptr_t, float*, uint32_t, const uint32_t*, float)>(PRESS);
     for (uint32_t a = 0; a < COUNT; ++a) {
         const float now = (pressed >> a & 1) != 0 ? 1.0f : 0.0f;
@@ -424,7 +447,34 @@ void updating(vicious_loader_regs_t*) {
 }  // namespace
 
 bool ready() { return g_ready.load(std::memory_order_relaxed); }
-void press(uint32_t held) { g_pressed.store(held, std::memory_order_relaxed); }
+void press(uint32_t held, bool drop) {
+    static const bool keeps = core::step_on("D3");
+    std::lock_guard g(g_row);
+    const uint32_t rising = held & ~std::exchange(g_pressed, held);
+    for (uint32_t a = 0; a < COUNT; ++a) {
+        if (drop || !keeps) g_waiting[a] = 0;
+        else if (rising >> a & 1) g_waiting[a] = uint8_t(std::min(g_waiting[a] + 1, 8)), g_until[a] = now_us() + 1'000'000;
+    }
+}
+
+// (Knocks in row: one, two between looks, one thrown away. Empty: all came as they should.)
+std::string test_row() {
+    constexpr uint32_t ONE = 2;
+    const auto knock = [] { press(ONE), press(0); };
+    press(0, true);
+    for_this_look();
+    knock();
+    if (for_this_look() != ONE || for_this_look() != 0) return "an action's short press is lost or goes on";
+    knock(), knock();
+    if (for_this_look() != ONE || for_this_look() != 0 || for_this_look() != ONE || for_this_look() != 0) return "an action's two short presses are not two";
+    press(ONE);
+    for (int i = 0; i < 4; ++i)
+        if (for_this_look() != ONE) return "an action held down is let go";
+    press(0);
+    if (for_this_look() != 0) return "an action's release came late";
+    knock(), press(0, true);
+    return for_this_look() == 0 ? "" : "an action's press thrown away is shown all the same";
+}
 
 void install(uintptr_t base, uint32_t wanted) {
     if (wanted == 0) return;

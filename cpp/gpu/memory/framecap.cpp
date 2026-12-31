@@ -34,6 +34,7 @@
 #include "bridge/gpumem.h"
 #include "bridge/gpupipeline.h"
 #include "bridge/hle.h"
+#include "core/steps.h"
 #include "gpu/clock.h"
 #include "gpu/memory/shared.h"
 
@@ -60,6 +61,9 @@ using Clock = std::chrono::steady_clock;
 // screen's refreshes that takes its place (0: none), nanoseconds.
 std::atomic<uint32_t> cap_fps_{0};
 std::atomic<uint64_t> cap_slot_{0}, screen_slot_{0};
+// Big beast's own beat, nanoseconds; and if so ticks have slots.
+std::atomic<uint64_t> own_slot_{0};
+std::atomic<bool> holds_{false};
 
 // Running sums (microseconds) and counts.
 std::atomic<uint64_t> held_us_{0}, sim_us_{0}, present_us_{0};
@@ -77,11 +81,14 @@ uint64_t micros(Clock::duration d) {
 struct Cap {
     uint32_t shown = 0;  // frames shown a second, 0: none
     uint32_t each = 1;   // the title's frame and those generated to it
+    uint64_t own = 0;    // Big beast's own beat, where that is what holds it back (0: empty paw)
     bool operator==(const Cap&) const = default;
     // The title's ticks a second, for the lines, and one tick's slot exactly
     // (at least 5 ticks a second).
     uint32_t ticks() const { return shown ? std::max<uint32_t>(shown / each, 5) : 0; }
+    bool holds() const { return shown != 0 || own != 0; }
     Clock::duration slot() const {
+        if (own != 0) return std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(own));
         return std::chrono::duration_cast<Clock::duration>(
             std::chrono::nanoseconds(std::min<uint64_t>(1'000'000'000ull * each / shown, 200'000'000)));
     }
@@ -154,11 +161,22 @@ uint32_t background_cap() {
 Cap cap_now() {
     Cap cap = read_cap();
     if (const uint32_t back = background_cap(); back != 0 && (cap.shown == 0 || back < cap.shown)) cap = {back, 1 + generated_now()};
+    // (With generated sunrises, big beast slower than cap by its own beat: painting done would lie and wait for its turn,
+    // and paw would be felt that much later. So it waits at dawn of tick, with nothing painted yet.)
+    static const bool early = core::step_on("F10");
+    const uint64_t own = own_slot_.load(RELAXED);
+    if (early && generated_now() > 0 && own >= 5'000'000 && own <= 200'000'000 &&
+        (cap.shown == 0 || own > uint64_t(std::chrono::nanoseconds(cap.slot()).count()) / 100 * 101))
+        cap.own = own;
     return cap;
 }
 
 void said_cap(const Cap& cap) {
-    if (cap.shown == 0)
+    if (cap.own != 0)
+        logf(Level::Info, TARGET,
+             "frame cap: the game's own interval of {:.1f} ms is held at the start of each tick while frames are "
+             "generated, so no finished frame lies waiting", double(cap.own) / 1e6);
+    else if (cap.shown == 0)
         log(Level::Info, TARGET, "frame cap: off (VICIOUS_FRAME_CAP); the title's ticks start as soon as they can");
     else
         logf(Level::Info, TARGET,
@@ -186,6 +204,8 @@ void frame_generated(bool made) {
 }  // namespace
 
 uint32_t framecap_fps() { return cap_fps_.load(RELAXED); }
+void framecap_own(uint64_t interval_ns) { own_slot_.store(interval_ns, RELAXED); }
+bool framecap_holds() { return holds_.load(RELAXED); }
 
 void framecap_parts(uint64_t out[FRAMECAP_PARTS]) {
     out[FRAMECAP_SIM] = sim_us_.load(RELAXED);
@@ -216,6 +236,12 @@ void vicious_gpu_framecap_frame_generated(int made) { vicious::gpu::memory::fram
 
 uint64_t vicious_gpu_framecap_slot(void) { return vicious::gpu::memory::cap_slot_.load(std::memory_order_relaxed); }
 
+// Man wants no fence line at all.
+int32_t vicious_gpu_framecap_free(void) {
+    static const bool is = vicious::core::step_on("G9") && vicious::gpu::env("VICIOUS_FRAME_RATE") == "1000";
+    return is ? 1 : 0;
+}
+
 void vicious_gpu_framecap_screen(uint64_t slot_ns) {
     vicious::gpu::memory::screen_slot_.store(slot_ns, std::memory_order_relaxed);
 }
@@ -239,12 +265,13 @@ void vicious_gpu_framecap_tick_begin(void) {
         t_.cap = cap;
         t_.have = false;
         cap_fps_.store(cap.ticks(), RELAXED);
+        holds_.store(cap.holds(), RELAXED);
         cap_slot_.store(cap.shown ? uint64_t(std::chrono::nanoseconds(cap.slot()).count()) : 0, RELAXED);
         said_cap(cap);
     }
     Clock::time_point now = Clock::now();
     ticks_.fetch_add(1, RELAXED);
-    if (cap.shown != 0) {
+    if (cap.holds()) {
         Clock::duration interval = cap.slot();
         if (const uint64_t screen = screen_slot_.load(RELAXED); screen != 0) interval = std::chrono::nanoseconds(screen);
         if (!t_.have || now >= t_.next + interval) {

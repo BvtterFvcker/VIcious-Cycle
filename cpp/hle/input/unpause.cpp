@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "hle/common.h"
+#include "core/clock.h"
 #include "hle/input/input.h"
 
 namespace vicious::hle::input::unpause {
@@ -24,11 +25,7 @@ constexpr uint64_t SILENT_MS = 2'000;
 std::atomic<uint64_t> g_at{0}, g_when{0};
 std::atomic<uint32_t> g_kind{0};
 
-uint64_t now_ms() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch())
-                        .count());
-}
+using core::now_ms;
 
 }  // namespace
 

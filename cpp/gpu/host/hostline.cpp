@@ -7,9 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <span>
-#include <numeric>
 #include <shared_mutex>
-#include <unordered_set>
 #ifdef VICIOUS_DIAGNOSTICS
 #include "core/tally.h"
 #endif

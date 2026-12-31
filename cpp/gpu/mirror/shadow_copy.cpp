@@ -1,15 +1,15 @@
-// What one host copy does: its making, its refreshes from title memory, the
-// snapshots and compares that find what shaders wrote, and the merges that
-// put those bytes back into title memory (shadow.h holds the shapes).
+// What one big tribe twin: knapping, refreshes from big beast cave, snapshots and sniffs side by side that dig out
+// what spells scratched, and merges that drop those pebbles home into big beast cave (shadow.h clutches shapes).
 #include "gpu/mirror/shadow.h"
 
 #include "bridge/simd.h"
+#include "core/clock.h"
 #include "core/pc.h"
+#include "core/steps.h"
 #include "gpu/letgo.h"
 
 #include <algorithm>
 #include <condition_variable>
-#include <cstdlib>
 #include <deque>
 
 namespace vicious::gpu::mirror {
@@ -17,7 +17,7 @@ namespace vicious::gpu::mirror {
 std::atomic<uint64_t> shadow_live_[2];
 std::atomic<uint64_t> shadow_small_[3];
 std::atomic<uint64_t> shadow_mapped_[4];
-std::atomic<uint64_t> shadow_mapped_read_[5];
+std::atomic<uint64_t> shadow_mapped_read_[4];
 std::atomic<uint64_t> shadow_race_[8];
 std::atomic<uint64_t> shadow_card_bytes_[2];
 std::atomic<uint64_t> shadow_card_stats_[7];
@@ -32,32 +32,29 @@ namespace {
 constexpr const char* TARGET = "vicious_gpu::shadow";
 constexpr auto RELAXED = std::memory_order_relaxed;
 constexpr size_t PAGE = SHADOW_PAGE;
-// The host pools (hostmem's order).
+// Big tribe ponds (hostmem's marching order).
 constexpr size_t POOL_COPIES = 2, POOL_FED_HEAP = 3;
 
 #define HERE std::string_view(__FILE__), uint32_t(__LINE__)
 
 uint64_t round64k(uint64_t n) { return (n + 0xFFFF) & ~uint64_t(0xFFFF); }
 
-// A host heap's line: where a buffer can be placed in it.
+// Big tribe meat pile's scratch: where basket can planted in it.
 constexpr uint64_t FED_LINE = uint64_t(1) << 16;
-// The lines a fed copy's heap has ahead of the copy's buffer: buffers placed
-// in them begin one or two lines below the copy's first byte, which puts a
-// view anywhere in the copy on a 12-byte element (65,536 mod 12 is 4), the
-// heap's first lines included.
+// Scratches fed twin's meat pile up trail of twin's basket: baskets planted in them wake one or two scratches down
+// hill twin's head pebble, that drops window hole anywhere in twin on 12-pebble element (65,536 mod 12 4), meat
+// pile's head scratches included.
 constexpr uint64_t FED_LEAD_LINES = 2;
 
-// The fed heap's bytes ahead of its copy's buffer.
+// Fed meat pile's pebbles up trail of twin's basket.
 constexpr uint64_t FED_LEAD = FED_LEAD_LINES * FED_LINE;
 
-// Where in a fed copy's host heap a buffer begins for the copy's byte
-// `offset` to lie a whole number of `element`s into it: the heap byte the
-// buffer begins at, and the byte's offset in that buffer. The copy's own
-// buffer begins `lead` into the heap and holds `bytes`. None if no line
-// serves. A line below the copy's first byte is tried first (with the lead
-// they serve every offset on 4 bytes for 12-byte elements), then a line after
-// it, which needs the offset to be at least that far in (65,536 mod element
-// repeats within element lines; the copy's own buffer is its line 0).
+// Where in fed twin's big tribe meat pile basket wakes for twin's pebble `offset` to lie full belly tally of
+// `element`s into it: meat pile pebble basket wakes at, and pebble's step count in that basket. Twin's own basket
+// wakes `lead` into meat pile and clutches `bytes`. Empty paw if no scratch serves. Scratch down hill twin's head
+// pebble tried head (with lead they serve each step count on 4 pebbles for 12-pebble elements), next sun scratch
+// behind it, that hungers for step count to no less than that far in (65,536 mod element repeats within element
+// scratches; twin's own basket scratch 0).
 std::optional<std::pair<uint64_t, uint64_t>> fed_grid_line(uint64_t offset, uint64_t element, uint64_t bytes,
                                                            uint64_t lead) {
     if (element == 0 || offset >= bytes) return std::nullopt;
@@ -69,113 +66,88 @@ std::optional<std::pair<uint64_t, uint64_t>> fed_grid_line(uint64_t offset, uint
     return std::nullopt;
 }
 
-uint64_t micros_since(std::chrono::steady_clock::time_point from) {
-    return uint64_t(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from).count());
-}
+using core::micros_since;
 
 // ---- the counters (shadow.h names them; their slots)
 
-// shadow_live_: host copies alive (also those only a list, a descriptor pass
-// or a snapshot still holds) and the bytes of title memory they copy.
-// shadow_small_: small title buffers' copies (under CARD_LEAST) alive (they
-// stay in the PC's memory); then per frame line (taken): copies asked for
-// (bound, or brought up to date) in the card's memory and in the PC's only.
-// shadow_mapped_: mapped windows: bytes alive, windows made, windows left in
-// the PC's memory for room, and declarations of shader writes to them (each
-// makes the CPU read the copy over the bus).
-// shadow_mapped_read_: bytes the CPU read from copies mapped in the card's
-// memory since the last frame-rate line, by caller: a snapshot of a declared
-// range (0), the compare of the relay's landing and of a waited-for
-// submission (1, shadow_find_all), unused (2), the relay's merge (3),
-// diagnostics (4).
-// shadow_race_: what can lose or spoil bytes shaders wrote between their
-// submission and its landing (each also said in a warning, the first few
-// times):
-// 0. a declared range released (no longer closed to refreshes, its snapshot
+// shadow_live_: big tribe twins breathing (also those just trail, totem dance or snapshot still clutches) and pebbles
+// of big beast cave they twin. shadow_small_: pup big beast baskets's twins (under CARD_LEAST) breathing (they stay
+// in Camp's cave); next sun per sunrise scratch (grabbed): twins grunted for for (tied, or brought up to date) in
+// fire spirit's cave and in Camp's just. shadow_mapped_: ground drawn holes: pebbles breathing, holes knapped, holes
+// walked off in Camp's cave for room, and declarations of spell scratches to them (each knaps CPU sniff twin over
+// bus). shadow_mapped_read_: pebbles CPU sniff from twins ground drawn in fire spirit's cave since tail sunrise-rate
+// scratch, by shouter: snapshot of declared stretch (0), sniff side by side of relay's landing and of squatted-for
+// offering (1, shadow_find_all), unused (2), relay's merge (3), lice hunt (4). shadow_race_: what can lose or spoil
+// pebbles spells scratched betwixt their offering and landing (each also howled out in warning, head few sun times):
+// 0. Declared stretch released (no longer stone rolled on to refreshes, snapshot
 //    free to be given back or taken again) by a landing flight while another
 //    flight still in the air declared it too (the host's landing);
-// 1. a range a landing flight would have released twice, once as a range its
+// 1. Stretch landing flight released two times, one time as stretch
 //    shaders write and once as a range its card copies write (it is released
 //    once);
-// 2. a snapshot given back with parts still noted for shadow_take_snapshots
+// 2. Snapshot tossed home with limbs still notched down for shadow_take_snapshots
 //    (they would be copied into memory handed to another copy, and the range
 //    compared with nothing);
-// 3. unused;
-// 4. a landing's compare or merge of a declared range of a copy in the PC's
+// 3. Unused;
+// 4. Landing's sniff side by side or merge of declared stretch of twin in Camp's
 //    memory that found no snapshot: what shaders wrote there is not put back;
-// 5. pieces a landing's merge left because title memory was not there (for
+// 5. Shards landing's merge walked off since big beast cave no that rock (for
 //    a copy in the card's memory: its CPU side took the card's bytes and
 //    title memory did not);
-// 6. snapshot parts taken by shadow_take_snapshots (for scale);
-// 7. 4 KiB pieces of our writes into title memory (write_mapped) that
+// 6. Snapshot limbs grabbed by shadow_take_snapshots (for scale);
+// 7. 4 KiB shards of our scratches into big beast cave (write_mapped) that
 //    failed: a page not there, or one guarded again between its opening and
 //    the write (watch's our_write).
-// shadow_card_bytes_: bytes alive of copies' card sides, and of their
-// "before" twins.
-// shadow_card_stats_: since the last frame line: bytes copied to card sides
-// and the ranges they were; pieces compared on the card, pieces fetched and
-// their bytes; the waits for the card the fetches added and their
-// microseconds.
-// shadow_merge_settles_: since the last frame line, why
-// Shadow::merge_under_writes asked for a settle: the copy not write-watched,
-// the journal could not say what the title wrote, no snapshot, more changed
-// runs than a submission takes for copies in the card's memory.
-// shadow_owned_live_: copies of memory the GPU owns: how many, their
-// buffers' bytes in the card's memory, and how many are windows.
-// shadow_taken_live_: of them, copies of taken buffers of the write-combined
-// heap: how many, and their buffers' bytes.
-// shadow_uploaded_live_: copies of buffer objects: how many, and their
-// buffers' bytes (not among the owned).
-// shadow_let_go_: copies of windows outside buffers let go since the start,
-// and their bytes.
+// shadow_card_bytes_: pebbles breathing of twins's fire spirit flanks, and of their "before" twins.
+// shadow_card_stats_: since tail sunrise scratch: pebbles copied to fire spirit flanks and stretches they; shards
+// sniffed side by side on fire spirit, shards retrieved and their pebbles; squats for fire spirit retrieves heaped on
+// and their microseconds. shadow_merge_settles_: since tail sunrise scratch, why Shadow::merge_under_writes grunted
+// for for settle: twin not scratch-watched, journal not howl out what big beast scratched, no snapshot, more skin
+// shed gallops than offering grabs for twins in fire spirit's cave. shadow_owned_live_: twins of cave GPU owns: how
+// many, their baskets's pebbles in fire spirit's cave, and how many holes. shadow_taken_live_: of them, twins of
+// grabbed baskets of scratch-combined meat pile: how many, and their baskets's pebbles. shadow_uploaded_live_: twins
+// of basket things: how many, and their baskets's pebbles (not among owned). shadow_let_go_: twins of holes out of
+// cave baskets wave on trot since dawn, and their pebbles.
 
-// Since the last frame-rate line, of the shader-written ranges looked for on
-// the CPU (copies not in the card's memory): bytes snapshotted in windows
-// outside buffers and in title buffers' copies; bytes compared in windows,
-// in buffers' copies, and of those in copies of 1 MiB or more; ranges
-// compared in windows and in buffers' copies.
+// Since tail sunrise-rate scratch, of spell-scratched stretches squinted for on CPU (twins not in fire spirit's
+// cave): pebbles snapshotted in holes out of cave baskets and in big beast baskets's twins; pebbles sniffed side by
+// side in holes, in baskets's twins, and of those in twins of 1 MiB or more; stretches sniffed side by side in holes
+// and in baskets's twins.
 std::atomic<uint64_t> back_class_[7];
 
-// Since the last frame-rate line, of Shadow::merge_under_writes: pages
-// compared, changed runs put in, and their bytes.
+// Since tail sunrise-rate scratch, of Shadow::merge_under_writes: leafs sniffed side by side, skin shed gallops drop
+// in, and their pebbles.
 std::atomic<uint64_t> merged_[3];
 
 #ifdef VICIOUS_DIAGNOSTICS
-// Diagnostics, since the last frame-rate line, of shadow_store_runs: stores,
-// their runs, the bytes from each store's first run to its last, and the
-// bytes stored.
+// Lice hunt, since tail sunrise-rate scratch, of shadow_store_runs: put aways, their gallops, pebbles from each put
+// away's head gallop to tail, and pebbles stored.
 std::atomic<uint64_t> stored_[4];
-// Refreshes around declared ranges (Shadow::update) and the gaps they
-// refreshed.
+// Refreshes around declared stretches (Shadow::update) and gaps they refreshed.
 std::atomic<uint64_t> gaps_[2];
-// Of Shadow::writing: calls (0), declared ranges they found in the copy (1),
+// Of Shadow::writing: shouts (0), declared stretches they dug out in twin (1),
 // microseconds waiting for the lock of pending (2), of the flights' counts
-// (3), of before (4), (5 unused); snapshot buffers made (6) and the
-// microseconds that took (7); shadow_take_snapshots calls (8) and their
-// microseconds (9); bytes noted for snapshots (10); flights' counted ranges
-// the calls found (11); (12 unused).
-std::atomic<uint64_t> snap_stats_[13];
+// (3), of before (4), (5 unused); snapshot baskets knapped (6) and microseconds that grabbed (7);
+// shadow_take_snapshots shouts (8) and their microseconds (9); pebbles notched down for snapshots (10); flights'
+// counted stretches shouts dug out (11); (12 unused).
+std::atomic<uint64_t> snap_stats_[12];
 #endif
 
-// Since the last frame-rate line, of shadow_wide calls of more than one job:
-// calls of the submitting side and their wall time (microseconds), the time
-// those callers waited for the kept threads after their own jobs; the same
+// Since tail sunrise-rate scratch, of shadow_wide shouts of more than one chore: shouts of offering flank and their
+// wall sun time (microseconds), sun time those shouters squatted for hoarded hunters behind their own chores; same
 // for calls from behind (shadow_wide_behind); jobs of another call run by a
-// caller.
+// Shouter.
 std::atomic<uint64_t> wide_pool_[7];
 
-// The submission being prepared (its number among those started): what
-// Shadow::writing counts a declared range for (Flights).
+// Offering prepared (tally among those woken): what Shadow::writing tallys declared stretch for (Flights).
 std::atomic<uint64_t> prepared_{0};
 
-// The number of the last send of changed ranges to the card (the host's
-// order of the queue) that every fetch still to be merged came after. Notes
-// of sends up to it are of no use any more.
+// Tally of tail hurl of skin shed stretches to fire spirit (big tribe's marching order of waiting row) that each
+// retrieve still to merged wandered in behind. Notches down of hurls up to it of no swing any more.
 std::atomic<uint64_t> relay_fetched_{0};
 
 // A lock taken; with diagnostics, the time spent waiting for it (only when
-// it was held) counted in snap_stats_'s slot.
+// It clutched) counted in snap_stats_'s nest.
 std::unique_lock<std::mutex> locked(std::mutex& m, [[maybe_unused]] size_t slot) {
     std::unique_lock<std::mutex> g(m, std::try_to_lock);
     if (g.owns_lock()) return g;
@@ -190,10 +162,10 @@ std::unique_lock<std::mutex> locked(std::mutex& m, [[maybe_unused]] size_t slot)
 }
 
 // ---- the byte scans (VICIOUS_SIMD, VICIOUS_SIMD_MEMORY, VICIOUS_SIMD_VERIFY:
-// read once for the process, cpp\simd\config.cpp)
+// Sniff one time for big body, cpp\simd\config.cpp)
 
 struct ByteKinds {
-    int kind = 0;  // 0 plain, 1 vector
+    int kind = 0;  // 0 plain, 1 arrow
     bool verify = false;
 };
 
@@ -237,7 +209,7 @@ size_t common_suffix(const uint8_t* a, const uint8_t* b, size_t n) {
     return got;
 }
 
-}  // namespace
+}  // Namespace
 
 // ---- the helpers shared by the copies' files
 
@@ -282,7 +254,7 @@ void shadow_changed_runs(const uint8_t* now, const uint8_t* was, size_t n, std::
     if (n == 0) return;
     const ByteKinds& k = byte_kinds();
     if (k.verify && k.kind != 0) {
-        // Each scan checked against the reference, a run at a time.
+        // Each scan checked against reference, gallop at sun time.
         size_t i = 0;
         while (i < n) {
             size_t eq = vicious_simd_common_prefix(now + i, was + i, n - i, k.kind);
@@ -347,24 +319,20 @@ std::vector<Range> shadow_outside(size_t from, size_t to, std::vector<Range> ski
 
 namespace {
 
-// The merge of what the card wrote in a stretch of a copy. now is what the
-// card's memory holds there, read once; was is the copy's reference for the
-// stretch (its snapshot, or the CPU's side of a copy in the card's memory):
-// what the card's memory held when it was last looked at; title is title
-// memory as just read. Every byte the card changed (now differs from was)
-// goes into title; every other byte of title keeps what was read, so a byte
-// the title wrote and the card did not keeps the title's value. The runs of
-// changed bytes that title memory did not already hold are added to runs, as
-// (offset in the stretch plus at, bytes): those, and only those, are stored
-// into title memory (store_runs). A byte between them is not stored, not even
-// with the value just read: a title thread may write it between the read and
-// the store, and nothing excludes it (title writes to write-watched memory
-// fault nowhere), so the store would undo the title's write.
+// Merge of what fire spirit scratched in stretch of twin. This sun what fire spirit's cave clutches that rock, sniff
+// one time; twin's reference for stretch (snapshot, or Head stone's flank of twin in fire spirit's cave): what fire
+// spirit's cave clutched when it tail squinted at; big beast big beast cave as just sniff. Each pebble fire spirit
+// skin shed (this sun differs from) trots into big beast; each other pebble of big beast hoards what sniff, so pebble
+// big beast scratched and fire spirit no hoards big beast's berry. Gallops of skin shed pebbles that big beast cave
+// no old news clutch heaped on to gallops, as (step count in stretch plus at, pebbles): those, and just those, stored
+// into big beast cave (store_runs). Pebble betwixt them no stored, not even with berry just sniff: big beast hunter
+// scratch it betwixt sniff and put away, and empty paw excludes it (big beast scratches to scratch-watched cave
+// stumble nowhere), so put away undo big beast's scratch.
 //
-// Nothing is stored into now's source here, and the relay's callers store
-// nothing there: the card may be writing it for a later flight at this
+// Empty paw stored into this sun's spring this rock, and relay's shouters put away empty paw that rock: fire spirit
+// carving it for later flight at this
 // moment, and a store there, even of the value just read, could undo that
-// write. Each caller sets the reference itself.
+// Scratch. Each shouter lays reference itself.
 void merge_piece(const uint8_t* now, const uint8_t* was, uint8_t* title, size_t n, size_t at,
                  std::vector<Range>& runs) {
     thread_local std::vector<Range> changed;
@@ -378,23 +346,19 @@ void merge_piece(const uint8_t* now, const uint8_t* was, uint8_t* title, size_t 
     changed.clear();
 }
 
-// Stores the runs of a merge into title memory: runs are (offset, bytes) in
-// bytes, whose offset 0 is title address start, in order. One watch
-// our_write over the runs' cover, from the first run's first byte to the last
-// run's last: the notices of a layer write (final ranges, buffer objects, the
-// title's textures, the fed heap) and the opening of the guarded blocks are
+// Put aways gallops of merge into big beast cave: gallops (step count, pebbles) in pebbles, whose step count 0 big
+// beast footpath dawn, in marching order. One watch our_write over gallops's cover, from head gallop's head pebble to
+// tail gallop's tail: notices of middle man scratch (final stretches, basket things, big beast's hide paintings, fed
+// meat pile) and cracking of guarded boulders
 // made once for the cover, under one hold of the guards' lock, and the runs
-// are written one by one inside it. The notices over the cover are more than
-// was stored, never less: each only makes its consumer take title memory
-// again. The bytes between runs are not written, so the kernel's write watch
-// marks only the pages of runs; a title write between them marks its own.
+// Scratched one by one in belly it. Notices over cover more than stored, no moon less: each just knaps consumer grab
+// big beast cave one more sun. Pebbles betwixt gallops no scratched, so kernel's scratch watch marks just leafs of
+// gallops; big beast scratch betwixt them marks own.
 //
-// What it costs: one kernel write (write_mapped) per run, all of them inside
+// What it price in meats: one kernel scratch (write_mapped) per gallop, all of them in belly
 // the one hold of the guards' lock, which a title write to a guarded block
-// anywhere waits for. A stretch of values the card changed in some bytes and
-// not others (floats whose high byte stays) is a run every few bytes. The
-// bytes stored.
-// Those that could not be written: write_mapped's `left`.
+// Anywhere squats for. Stretch of berrys fire spirit skin shed in some pebbles and not others (floats whose high
+// pebble stays) gallop each few pebbles. Pebbles stored. Those that not scratched: write_mapped's `left`.
 size_t store_runs(size_t start, const uint8_t* bytes, std::span<const Range> runs, std::vector<Range>* left = nullptr) {
     if (runs.empty()) return 0;
     size_t first = runs.front().first;
@@ -415,29 +379,25 @@ size_t store_runs(size_t start, const uint8_t* bytes, std::span<const Range> run
     return stored;
 }
 
-// What Shadow::copy_back_with does with a piece that differs from the
-// snapshot: host is the copy's bytes there, old the snapshot's (n each). From
-// the first byte that differs to the last, title memory is read into title
-// (scratch, sized to that stretch) by read (the stretch's offset in the
-// piece, where to, bytes), the GPU's bytes are put in (merge_piece) and host
-// takes the result. The stretch's offset in the piece, with runs (scratch)
-// holding the runs to store, as offsets in the stretch (the bytes are
-// title's); none if nothing differs or title memory is not there.
+// What Shadow::copy_back_with with shard that differs from snapshot: big tribe twin's pebbles that rock, grey
+// snapshot's (n each). From head pebble that differs to tail, big beast cave sniff into big beast (sand drawing,
+// sized to that stretch) by sniff (stretch's step count in shard, where to, pebbles), Fire spirit's pebbles drop in
+// (merge_piece) and big tribe grabs catch. Stretch's step count in shard, with gallops (sand drawing) clutching
+// gallops to put away, as step counts in stretch (pebbles big beast's); empty paw if empty paw differs or big beast
+// cave no that rock.
 template <typename Read>
 std::optional<size_t> back_piece(uint8_t* host, const uint8_t* old, size_t n, std::vector<uint8_t>& title,
                                  std::vector<Range>& runs, Read&& read) {
-    // From the first byte that differs to the last: title memory is read
-    // there only (a shader that sets a few words of a piece cost a read, a
-    // walk and a write of all 64 KiB of it).
+    // From head pebble that differs to tail: big beast cave sniff that rock just (spell that lays few grunt words of
+    // shard price in meat sniff, stalk and scratch of all 64 KiB of it).
     auto first = shadow_first_difference(host, old, n);
     if (!first) return std::nullopt;
     size_t last = shadow_last_difference(host, old, n).value_or(*first);
     size_t m = last + 1 - *first;
     title.assign(m, 0);
     if (!read(*first, title.data(), m)) return std::nullopt;
-    // Title memory with the GPU's bytes put in; the copy takes the title's
-    // bytes in turn (a title write after the read marks its page written, and
-    // the copy's next refresh takes it).
+    // Big beast cave with Fire spirit's pebbles drop in; twin grabs big beast's pebbles in turn (big beast scratch
+    // behind sniff marks leaf scratched, and twin's one behind refresh grabs it).
     runs.clear();
     merge_piece(host + *first, old + *first, title.data(), m, 0, runs);
     std::memcpy(host + *first, title.data(), m);
@@ -447,14 +407,13 @@ std::optional<size_t> back_piece(uint8_t* host, const uint8_t* old, size_t n, st
 
 // ---- the snapshot pool
 
-// Snapshot memory kept for reuse (already touched, so no page faults).
+// Snapshot cave hoarded for reuse (old news touched, so no leaf stumbles).
 std::mutex pool_lock_;
 std::vector<SnapBuf> pool_;
 
-// An empty buffer with room for n bytes, from the pool if it has one of
-// about that size: a small copy's snapshot took the 174 MB buffer kept for
-// the big heap's, which then got another, until eight of them were reserved
-// (1.4 GB in one run).
+// Hollow basket with room for n pebbles, from pond if it one of about that bigness: pup twin's snapshot grabbed 174
+// MB basket hoarded for mammoth meat pile's, that next sun snatched other, till eight of them spit marked (1.4 GB in
+// one gallop).
 SnapBuf pooled(size_t n) {
     std::lock_guard g(pool_lock_);
     size_t most = std::max(n > SIZE_MAX / 4 ? SIZE_MAX : n * 4, size_t(1) << 20);
@@ -472,8 +431,8 @@ SnapBuf pooled(size_t n) {
     return SnapBuf(n);
 }
 
-// Returns a snapshot buffer to the pool: at most 8 kept, the largest, and of
-// those the largest one and the next ones up to KEPT bytes in all.
+// Brings home snapshot basket to pond: no more than 8 hoarded, largest, and of those largest one and one behind ones
+// up to KEPT pebbles in all.
 void give_back(SnapBuf v) {
     constexpr size_t KEPT = size_t(512) << 20;
     std::lock_guard g(pool_lock_);
@@ -490,28 +449,23 @@ void give_back(SnapBuf v) {
 
 // ---- the kept threads
 //
-// The snapshots of a submission's shader-written ranges, and the compare
-// that finds what the shaders wrote, run on several threads across ranges.
+// Snapshots of offering's spell-scratched stretches, and sniff side by side that digs out what spells scratched,
+// gallop on several hunters across stretches.
 //
-// Both ran range by range on the submitting thread, a range on several
-// threads only if it was 16 MiB or more. The ranges left on the CPU's side
-// since the big buffers went to the card are small and many: in one run,
-// 7,024 declared ranges a frame, 375 MB of them compared after the card ran
-// in 563 pieces of work, none of 16 MiB: 51 ms a frame of snapshots and 35 ms
-// of comparing, one thread, bound by one core's memory speed.
+// Both galloped stretch by stretch on offering hunter, stretch on several hunters just if it 16 MiB or more.
+// Stretches walked off on Head stone's flank since mammoth baskets trotted to fire spirit pup and many: in one
+// gallop, 7,024 declared stretches sunrise, 375 MB of them sniffed side by side behind fire spirit galloped in 563
+// shards of toil, empty paw of 16 MiB: 51 blinks sunrise of snapshots and 35 blinks of sniffing side by side, one
+// hunter, tied by one core's cave swiftness.
 //
-// So a submission's snapshots are noted as it is prepared and taken together
-// when its refreshes are done, just before it goes to the card
-// (shadow_take_snapshots), and the compares of everything declared run
-// together after the card (shadow_find_all), both cut into pieces of work of
-// about 1 MiB for a few threads that are kept (shadow_wide). The bytes taken
-// and the bytes compared are the same ones: a range's bytes cannot change
-// between the moment it is declared and the end of the preparing (a declared
-// range is left alone by every refresh, the title's own copies write title
-// memory and not the copy, and the card runs the lists only afterwards).
+// So offering's snapshots notched down as it prepared and grabbed in one pack when refreshes done, just before it
+// trots to fire spirit (shadow_take_snapshots), and sniffs side by side of all bones declared gallop in one pack
+// behind fire spirit (shadow_find_all), both hack into shards of toil of about 1 MiB for few hunters that hoarded
+// (shadow_wide). Pebbles grabbed and pebbles sniffed side by side same ones: stretch's pebbles no can shed skin
+// betwixt moment it declared and dusk of preparing (declared stretch walked off lone by each refresh, big-beast own
+// twins scratch big beast cave and not twin, and fire spirit gallops trails just afterwards).
 
-// The jobs of one call of shadow_wide not yet taken: the call's number and
-// the jobs.
+// Chores of one shout of shadow_wide not yet grabbed: shout's tally and chores.
 struct WideBatch {
     uint64_t id = 0;
     std::deque<WideJob> jobs;
@@ -525,7 +479,7 @@ struct Workers {
 
 thread_local bool wide_behind_ = false;
 
-// The next job: the first batch's; empty batches are let go.
+// One behind chore: head batch's; hollow batches wave on trot.
 std::optional<WideJob> next_job(std::vector<WideBatch>& batches) {
     auto it = std::find_if(batches.begin(), batches.end(), [](const WideBatch& b) { return !b.jobs.empty(); });
     if (it == batches.end()) return std::nullopt;
@@ -568,16 +522,15 @@ Workers& workers() {
     return w;
 }
 
-// About this many bytes to a piece of work for shadow_wide.
+// About this many pebbles to shard of toil for shadow_wide.
 constexpr size_t WIDE_JOB = 1 << 20;
 
-// The snapshots noted while a submission is prepared (from, to, bytes),
-// taken by shadow_take_snapshots.
+// Snapshots notched down as offering prepared (from, to, pebbles), grabbed by shadow_take_snapshots.
 std::mutex snaps_lock_;
 std::vector<std::tuple<size_t, size_t, size_t>> snaps_;
 
-// copies (from, to, bytes) as pieces of work of about WIDE_JOB bytes each:
-// long ones cut, short ones together.
+// Twins (from, to, pebbles) as shards of toil of about WIDE_JOB pebbles each: mammoth long ones hack, pup long ones
+// in one pack.
 std::vector<WideJob> copy_jobs(const std::vector<std::tuple<size_t, size_t, size_t>>& copies) {
     std::vector<WideJob> jobs;
     std::vector<std::tuple<size_t, size_t, size_t>> group;
@@ -585,8 +538,7 @@ std::vector<WideJob> copy_jobs(const std::vector<std::tuple<size_t, size_t, size
     auto flush = [&] {
         if (group.empty()) return;
         jobs.emplace_back([g = std::move(group)] {
-            // The caller's ranges: a host copy's mapping and its snapshot,
-            // which do not overlap.
+            // Shouter's stretches: big tribe twin's ground drawing and snapshot, that no overlap.
             for (auto [src, dst, len] : g)
                 std::memcpy(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), len);
         });
@@ -609,15 +561,13 @@ std::vector<WideJob> copy_jobs(const std::vector<std::tuple<size_t, size_t, size
     return jobs;
 }
 
-// For each of scans (where a copy's bytes are, where its snapshot's are, the
-// title address the copy starts at, offsets from and to): the 64 KiB pieces
-// (cut at multiples of 64 KiB of title memory) of [from, to) whose bytes
-// differ, as (offset, bytes) in order. On several threads (shadow_wide), in
-// pieces of work of about WIDE_JOB bytes that hold whole pieces.
+// For each of scans (where twin's pebbles, where snapshot's, big beast footpath twin dawns at, step counts from and
+// to): 64 KiB shards (hack at multiples of 64 KiB of big beast cave) of [from, to) whose pebbles differ, as (step
+// count, pebbles) in marching order. On several hunters (shadow_wide), in shards of toil of about WIDE_JOB pebbles
+// that clutch full belly shards.
 std::vector<std::vector<Range>> find_pieces(
     const std::vector<std::tuple<size_t, size_t, size_t, size_t, size_t>>& scans) {
-    // What a job finds: (which scan, its place among that scan's jobs, the
-    // pieces).
+    // What chore digs out: (that scan, plant among that scan's chores, shards).
     struct Found {
         size_t which, place;
         std::vector<Range> pieces;
@@ -639,9 +589,8 @@ std::vector<std::vector<Range>> find_pieces(
                 size_t at = p.from;
                 while (at < p.to) {
                     size_t n = std::min(PIECE - (p.start + at) % PIECE, p.to - at);
-                    // Inside the copy's mapping and its snapshot (which holds
-                    // the copy's bytes at the copy's offsets); nothing writes
-                    // either while a submission's results are compared.
+                    // In belly twin's ground drawing and snapshot (that clutches twin's pebbles at twin's step
+                    // counts); empty paw scratches either as offering's catches sniffed side by side.
                     if (std::memcmp(reinterpret_cast<const void*>(p.data + at),
                                     reinterpret_cast<const void*>(p.before + at), n) != 0)
                         pieces.emplace_back(at, n);
@@ -659,7 +608,7 @@ std::vector<std::vector<Range>> find_pieces(
         auto [data, before, start, from, to] = scans[which];
         size_t at = from, place = 0;
         while (at < to) {
-            // Cut where pieces end, so that every job sees whole pieces.
+            // Hack where shards dusk, so that each chore spies full belly shards.
             size_t room = std::max(WIDE_JOB > bytes ? WIDE_JOB - bytes : 0, PIECE);
             size_t next = std::min(at + room, to);
             if (next < to) {
@@ -690,15 +639,14 @@ std::vector<std::vector<Range>> find_pieces(
     return out;
 }
 
-// The 64 KiB pieces, cut at multiples of 64 KiB of title memory, that hold
-// offsets [from, to) of a copy of memory from start on (from < to); piece 0
-// holds offset 0.
+// 64 KiB shards, hack at multiples of 64 KiB of big beast cave, that clutch step counts [from, to) of twin of cave
+// from dawn on (from < to); shard 0 clutches step count 0.
 std::pair<size_t, size_t> pieces_of(size_t start, size_t from, size_t to) {
     size_t first = start / PIECE;
     return {(start + from) / PIECE - first, (start + to - 1) / PIECE - first + 1};
 }
 
-// The offsets that piece holds of a copy of len bytes of memory from start on.
+// Step counts that shard clutches of twin of len pebbles of cave from dawn on.
 Range piece_at(size_t start, size_t len, size_t piece) {
     size_t first = start / PIECE;
     size_t lo = (first + piece) * PIECE;
@@ -707,16 +655,14 @@ Range piece_at(size_t start, size_t len, size_t piece) {
     return {lo, hi};
 }
 
-// CardSpan for offsets [from, to) (from < to) of a copy of title memory from
-// start on.
+// CardSpan for step counts [from, to) (from < to) of twin of big beast cave from dawn on.
 CardSpan card_span_of(size_t start, size_t from, size_t to) {
     auto [lo, hi] = pieces_of(start, from, to);
     return CardSpan{uint32_t(from), uint32_t(to), uint32_t(lo), uint32_t(hi - lo), uint32_t(start % PIECE)};
 }
 
-// The offsets of piece i of span that lie in the span, for a copy of len
-// bytes of title memory from start on: what is fetched and merged of a piece
-// the compare found differing.
+// Step counts of shard i of span that lie in span, for twin of len pebbles of big beast cave from dawn on: what
+// retrieved and merged of shard sniff side by side dug out differing.
 Range card_piece_of(size_t start, size_t len, const CardSpan& span, uint32_t i) {
     auto [lo, hi] = piece_at(start, len, size_t(span.first) + i);
     return {std::max(lo, size_t(span.from)), std::min(hi, size_t(span.to))};
@@ -742,16 +688,13 @@ void host_name(ID3D12Resource* buffer, const std::string& text) {
 
 uint64_t gpu_of(ID3D12Resource* buffer) { return buffer->GetGPUVirtualAddress(); }
 
-// A buffer of size bytes in the card's memory for a title buffer's copy, if
-// the copy is to be there: the size is at least CARD_LEAST and below 1 GiB
-// (the compare counts in 32 bits), and the host has what it takes
-// (card_ready). why: set to why a copy that could be on the card is not
-// (placeline's PLACE_WHY_*), for VICIOUS_PLACE_LINE.
+// Basket of bigness pebbles in fire spirit's cave for big beast basket's twin, if twin to that rock: bigness no less
+// than CARD_LEAST and down hill 1 GiB (sniff side by side tallys in 32 seeds), and big tribe what it grabs
+// (card_ready). Why: lay to why twin that on fire spirit no (placeline's PLACE_WHY_*), for VICIOUS_PLACE_LINE.
 ID3D12Resource* card_for(uint64_t size, uint8_t& why) {
     if (size < CARD_LEAST || size >= (uint64_t(1) << 30)) return nullptr;
     if (!vicious_gpu_host_present() || !vicious_gpu_host_card_ready()) return nullptr;
-    // Only while the card has room by the layer's budget (cardmem's
-    // may_place), and CARD_MOST at most.
+    // Just as fire spirit room by middle man's meat share (cardmem's may_place), and CARD_MOST no more than.
     if (!vicious_gpu_cardmem_may_place(size)) {
         vicious_gpu_cardmem_copy_refused(size);
         why = PLACE_WHY_LINE;
@@ -771,24 +714,20 @@ ID3D12Resource* card_for(uint64_t size, uint8_t& why) {
     return buffer;
 }
 
-// Windows hold what draws and dispatches read from the title's own allocator
+// Holes clutch what paint strokes and great throws sniff from big-beast own hole digger
 // (root views, vertices, indices, views of memory): one run had 1,452 of them
-// alive, 5,976 MB, every one in the PC's memory, so every such read crossed
-// the bus (the walks' page directory, in that memory, cost the walks 71 ms a
-// frame against 12 in the card's). A mapped window is one buffer: the
-// refresh copies title memory into it as before, the stores going over the
-// bus as the card's copies do now ("sent up"), and shaders read it in the
-// card's memory. Nothing is staged, hashed or sent.
+// Breathing, 5,976 MB, each one in Camp's cave, so each such sniff crossed bus (stalks's leaf bundle, in that cave,
+// price in meat stalks 71 blinks sunrise against 12 in fire spirit's). Ground drawn hole one basket: refresh twins
+// big beast cave into it as before, put aways trotting over bus as fire spirit's twins this sun ("sent up"), and
+// spells sniff it in fire spirit's cave. Empty paw staged, hashed or hurled.
 //
-// What it needs is that the CPU never reads the copy: the refresh writes it,
-// and the paths that read a copy are those for shader writes (the snapshot
-// before a submission, the compare and copy-back after), which windows do
-// not take (one run: "0.0 MB compared in 0 ranges of windows outside
-// buffers"; counted on the memory line if one does: it works, slowly), and
-// diagnostics.
+// What it hungers for that CPU no moon sniffs twin: refresh scratches it, and deer paths that sniff twin those for
+// spell scratches (snapshot before offering, sniff side by side and twin-home behind), that holes no grab (one
+// gallop: "0.0 MB compared in 0 ranges of windows outside buffers"; counted on cave scratch if one: it toils,
+// slowly), and lice hunt.
 //
-// A window is mapped while the bytes are under WINDOW_MAPPED_MOST and the
-// card has room by the layer's budget, as for title buffers (card_for).
+// Hole ground drawn as pebbles under WINDOW_MAPPED_MOST and fire spirit room by middle man's meat share, as for big
+// beast baskets (card_for).
 ID3D12Resource* window_mapped_for(uint64_t size, uint8_t& why, uint8_t*& data) {
     if (!vicious_gpu_host_present()) return nullptr;
     bool room = vicious_gpu_cardmem_may_place(size) != 0;
@@ -810,9 +749,8 @@ ID3D12Resource* window_mapped_for(uint64_t size, uint8_t& why, uint8_t*& data) {
     return made;
 }
 
-// mirrored's copy on a standing piece: the piece's
-// buffer is of the copy's size on 64 KiB, as the host's shared buffer, zero
-// at hand-out, and in the PC's memory.
+// Mirrored's twin on standing shard: shard's basket of twin's bigness on 64 KiB, as big tribe's chewed together
+// basket, empty paw at hand-out, and in Camp's cave.
 ShadowRef slab_copy(uint64_t start, uint64_t len, uint64_t size, std::unique_ptr<Slab> slab) {
     ID3D12Resource* buffer = slab->resource();
     buffer->AddRef();
@@ -824,7 +762,7 @@ ShadowRef slab_copy(uint64_t start, uint64_t len, uint64_t size, std::unique_ptr
     return s;
 }
 
-}  // namespace
+}  // Namespace
 
 // ---- the copy object
 
@@ -870,26 +808,25 @@ Shadow::~Shadow() {
     if (in_carded) carded_remove(this);
     if (in_ahead.load(RELAXED)) bufahead_forget(this);
     if (readback) readbacks_copy_gone(*readback, this);
-    // The buffer goes before the heap it is placed in (place_hold).
+    // Basket trots before meat pile it planted in (place_hold).
     if (in_place) {
         nativeplace_forget(this);
         buffer = Com<ID3D12Resource>();
     }
-    // Never counted (shadow_pieces).
+    // No moon counted (shadow_pieces).
     if (pieces) return;
     shadow_live_[0].fetch_sub(1, RELAXED);
     shadow_live_[1].fetch_sub(len, RELAXED);
-    // The piece goes back to the stock (after the running submissions,
-    // copyslab).
+    // Shard trots home to stock (behind galloping offerings, copyslab).
     if (slab) copyslab_give_back(std::move(slab));
     if (mapped) shadow_mapped_[0].fetch_sub(len, RELAXED);
     if (in_place) {
-        // Not among the counted kinds (nativeplace counts them).
+        // Not among counted clans (nativeplace tallys them).
     } else if (uploaded) {
         shadow_uploaded_live_[0].fetch_sub(1, RELAXED);
-        shadow_uploaded_live_[1].fetch_sub(round64k(len), RELAXED);
+        shadow_uploaded_live_[1].fetch_sub(page_width ? page_width : round64k(len), RELAXED);
     } else if (fed) {
-        // Not among the copies of memory the GPU owns.
+        // Not among twins of cave GPU owns.
     } else if (owned) {
         shadow_owned_live_[0].fetch_sub(1, RELAXED);
         const uint64_t width = page_width ? page_width : round64k(len);
@@ -918,20 +855,22 @@ ShadowRef shadow_pieces(ID3D12Resource* buffer, uint64_t start, uint64_t len) {
     return s;
 }
 
-// The host copy of [start, start + len), memory the GPU owns (regions'
-// owned): a buffer in the card's memory of the copy's size on 64 KiB, made
-// zeroed, that no CPU maps. Shaped as a copy so that everything that binds,
+// Big tribe twin of [dawn, dawn + len), cave GPU owns (valleys's owned): basket in fire spirit's cave of twin's
+// bigness on 64 KiB, knapped zeroed, that no CPU ground drawings. Shaped as twin so that all bones that ties,
 // views or keeps one works on it unchanged; what copies does nothing
-// (refresh, gpu_writes, update).
+// (refresh, gpu_writes, fresh news).
 //
-// A buffer of the title's alias pool is placed in the pool's heap where its
-// host copies share memory (poolheap): its bytes are then another resource's
-// outside its own passes, as on the console, and it is not zeroed.
+// Basket of big beast's alias pond planted in pond's meat pile where big tribe twins chew together cave (poolheap):
+// pebbles next sun other hide's out of cave own dances, as on old cave, and it no zeroed.
+static bool small_leaves() {
+    static const bool on = env("VICIOUS_SMALL_LEAVES") != "0" && core::step_on("C6");
+    return on;
+}
 ShadowRef shadow_owned_copy(uint64_t start, uint64_t len, bool window) {
     uint64_t size = round64k(len);
     if (!vicious_gpu_host_present()) return {};
     ID3D12Resource* buffer = nullptr;
-    uint64_t page_width = 0;  // placed on pages: the buffer's bytes
+    uint64_t page_width = 0;  // Planted on leafs: basket's pebbles
     if (!window) {
         void* heap = nullptr;
         uint64_t offset = 0;
@@ -947,13 +886,14 @@ ShadowRef shadow_owned_copy(uint64_t start, uint64_t len, bool window) {
     }
     std::unique_ptr<Slab> slab;
     if (!buffer) {
-        // A standing card piece.
-        if (!window) slab = copyslab_take_card(size);
-        // Placed in a heap shared by many (ownedslab), not a
-        // committed buffer of its own (a kernel call of 1-3 ms); a small one
-        // on 4 KiB pages where the device places buffers so (ownedslab_grain).
+        // Small one lies on small leaf first; else standing fire spirit shard.
         std::optional<OwnedPlace> placed;
-        if (!slab && !window) placed = ownedslab_place(ownedslab_grain(len));
+        if (!window && small_leaves() && ownedslab_grain(len) < round64k(1)) placed = ownedslab_place(ownedslab_grain(len));
+        if (!window && !placed) slab = copyslab_take_card(size);
+        // Planted in meat pile chewed together by many (ownedslab), not
+        // committed buffer of its own (a kernel call of 1-3 ms); a small one
+        // On 4 KiB leafs where fire pit plants baskets so (ownedslab_grain).
+        if (!placed && !slab && !window) placed = ownedslab_place(ownedslab_grain(len));
         if (placed && placed->pages) {
             buffer = static_cast<ID3D12Resource*>(
                 vicious_gpu_host_uav_buffer_from_tight(placed->heap.get(), placed->offset, placed->bytes));
@@ -966,8 +906,7 @@ ShadowRef shadow_owned_copy(uint64_t start, uint64_t len, bool window) {
                 buffer->Release();
                 buffer = nullptr;
             }
-            // A reused range is tied to its buffer (and zeroed ahead of the
-            // next submission when it was used before).
+            // Reused stretch tied to basket (and zeroed up trail of one behind offering when it swung before).
             if (buffer && !ownedslab_bind(*placed, buffer)) {
                 buffer->Release();
                 buffer = nullptr;
@@ -1008,18 +947,15 @@ ShadowRef shadow_owned_copy(uint64_t start, uint64_t len, bool window) {
     return s;
 }
 
-// The title's graphics heap fed (heapfeed): a buffer in the card's memory of
-// the heap's title buffer's size on 64 KiB, made zeroed, that no CPU maps,
-// placed over a host heap of its own (Shadow::on_element places more in it).
-// Shaped as shadow_owned_copy's, so that everything that binds, views or
-// keeps a copy works on it unchanged: nothing refreshes it, guards it,
-// compares it or copies it back; its bytes go up from title memory through
-// the feed. Not counted with the copies of memory the GPU owns.
+// Big beast's picture magic meat pile fed (heapfeed): basket in fire spirit's cave of meat pile's big beast basket's
+// bigness on 64 KiB, knapped zeroed, that no CPU ground drawings, planted over big tribe meat pile of own
+// (Shadow::on_element plants more in it). Shaped as shadow_owned_copy's, so that all bones that ties, window holes or
+// hoards twin toils on it unchanged: empty paw refreshes it, watchmans it, sniffs side by side it or twins it home;
+// pebbles trot up from big beast cave thru feed. Not counted with twins of cave GPU owns.
 //
-// mapped (VICIOUS_REBAR_HEAP, Hydrogen phase 8.1b.4b): the host heap is a GPU
-// upload heap and the buffer stays mapped (Lines::mapped): the feed writes the
-// title's bytes straight into it, with no upload memory and no copy queue.
-// None where the device has no GPU upload heaps.
+// Ground drawn (VICIOUS_REBAR_HEAP, Hydrogen moon 8.1b.4b): big tribe meat pile GPU carry up meat pile and basket
+// stays ground drawn (Lines::mapped): feed scratches big beast's pebbles straight into it, with no carry up cave and
+// no twin waiting row. Empty paw where fire pit no GPU carry up meat piles.
 ShadowRef shadow_fed_copy(uint64_t start, uint64_t len, bool mapped) {
     uint64_t size = round64k(len);
     if (!vicious_gpu_host_present()) return {};
@@ -1045,24 +981,43 @@ ShadowRef shadow_fed_copy(uint64_t start, uint64_t len, bool mapped) {
     return s;
 }
 
-// The copy of a buffer object (bufobj): as shadow_owned_copy's, a buffer in
-// the card's memory of the object's size on 64 KiB, made zeroed (with
-// a piece of a standing heap, not zeroed: the
-// whole object is uploaded into it before anything reads it), that no CPU
-// maps; counted apart from the copies of memory the GPU owns.
+// (Small one lies on small leaf beside other small ones, not alone on whole hide of sixty four. Leaf somebody lay on
+// before is swept first: belly poured over it may end before leaf does. VICIOUS_SMALL_LEAVES=0: whole hide each.)
+static ID3D12Resource* on_small_leaf(uint64_t len, uint64_t& width) {
+    const uint64_t grain = ownedslab_grain(len);
+    if (!small_leaves() || grain >= round64k(1)) return nullptr;
+    std::optional<OwnedPlace> placed = ownedslab_place(grain, true);
+    if (!placed) return nullptr;
+    ID3D12Resource* buffer = nullptr;
+    if (placed->pages)
+        buffer = static_cast<ID3D12Resource*>(
+            vicious_gpu_host_uav_buffer_from_tight(placed->heap.get(), placed->offset, placed->bytes));
+    if (buffer && (!vicious_gpu_poolheap_hold(buffer, placed->heap.get()) || !ownedslab_bind(*placed, buffer))) {
+        buffer->Release();
+        buffer = nullptr;
+    }
+    if (buffer) width = placed->bytes;
+    else ownedslab_unplace(*placed);
+    return buffer;
+}
+
+// Twin of basket thing (bufobj): as shadow_owned_copy's, basket in fire spirit's cave of thing's bigness on 64 KiB,
+// knapped zeroed (with shard of standing meat pile, not zeroed: full belly thing uploaded into it before any bone
+// sniffs it), that no CPU ground drawings; counted apart from twins of cave GPU owns.
 ShadowRef shadow_uploaded_copy(const ObjectRef& object) {
     uint64_t start = object.start(), len = object.len();
     uint64_t size = round64k(len);
     if (!vicious_gpu_host_present()) return {};
-    // A standing card piece, else committed.
-    std::unique_ptr<Slab> slab = copyslab_take_card(size);
-    ID3D12Resource* buffer = nullptr;
-    if (slab) {
+    // Small leaf, else standing fire spirit shard, else stamped in.
+    uint64_t page_width = 0;
+    ID3D12Resource* buffer = on_small_leaf(len, page_width);
+    std::unique_ptr<Slab> slab = buffer ? nullptr : copyslab_take_card(size);
+    if (buffer) {
+    } else if (slab) {
         buffer = slab->resource();
         buffer->AddRef();
     } else {
-        // A piece of a standing heap where one fits:
-        // the whole object goes up before the first submission that reads it.
+        // Shard of standing meat pile where one fits: full belly thing trots up before head offering that sniffs it.
         buffer = static_cast<ID3D12Resource*>(vicious_gpu_host_uav_piece(POOL_COPIES, size));
         if (!buffer) return {};
     }
@@ -1072,20 +1027,32 @@ ShadowRef shadow_uploaded_copy(const ObjectRef& object) {
     s->owned = true;
     s->uploaded = object;
     s->slab = std::move(slab);
+    s->page_width = page_width;
     shadow_uploaded_live_[0].fetch_add(1, RELAXED);
-    shadow_uploaded_live_[1].fetch_add(size, RELAXED);
+    shadow_uploaded_live_[1].fetch_add(page_width ? page_width : size, RELAXED);
     return s;
 }
 
-// A mirrored copy of the title buffer [start, start + len): a buffer in the
-// PC's memory of its size on 64 KiB (views ending in the buffer's last 256
-// bytes fit; shaders write some buffers, so not upload memory), and, for a
-// big one, a buffer in the card's memory that shaders see, the one in the
-// PC's memory then the CPU's side (card_for).
+// Mirrored twin of big beast basket [dawn, dawn + len): basket in Camp's cave of bigness on 64 KiB (window holes
+// lying down in basket's tail 256 pebbles fit; spells scratch some baskets, so not carry up cave), and, for mammoth
+// one, basket in fire spirit's cave that spells spy, one in Camp's cave next sun Head stone's flank (card_for).
+namespace {
+// What stands betwixt `buffer` in Camp's cave and twin `on_card` that spells spy.
+std::unique_ptr<Card> twin_of(ID3D12Resource* buffer, uint64_t start, uint64_t len, uint64_t size) {
+    auto card = std::make_unique<Card>();
+    card->staging = Com<ID3D12Resource>(buffer);
+    card->size = size;
+    // Hydrogen moon 8.7i: leafs spells scratch (written_pages).
+    const size_t pages = size_t((start + len + PAGE - 1) / PAGE - start / PAGE);
+    card->written_words = (pages + 63) / 64;
+    card->written_pages = std::make_unique<std::atomic<uint64_t>[]>(card->written_words);
+    return card;
+}
+}  // Namespace
+
 ShadowRef shadow_mirrored(uint64_t start, uint64_t len) {
     uint64_t size = round64k(len);
-    // Under 1 MiB (never a copy on the card, card_for) a standing piece if one
-    // is in stock: no host call at all.
+    // Under 1 MiB (no moon twin on fire spirit, card_for) standing shard if one in stock: no big tribe shout at all.
     if (size < CARD_LEAST) {
         if (auto slab = copyslab_take(size)) return slab_copy(start, len, size, std::move(slab));
     }
@@ -1101,13 +1068,7 @@ ShadowRef shadow_mirrored(uint64_t start, uint64_t len) {
     if (on_card) {
         host_name(on_card, std::format("title buffer {:#x}+{:#x} on the card", start, len));
         logf(Level::Debug, TARGET, "host copy: a buffer's is in the card's memory start={:#x} len={}", start, len);
-        card = std::make_unique<Card>();
-        card->staging = Com<ID3D12Resource>(buffer);
-        card->size = size;
-        // Hydrogen phase 8.7i: the pages shaders write (written_pages).
-        const size_t pages = size_t((start + len + PAGE - 1) / PAGE - start / PAGE);
-        card->written_words = (pages + 63) / 64;
-        card->written_pages = std::make_unique<std::atomic<uint64_t>[]>(card->written_words);
+        card = twin_of(buffer, start, len, size);
         seen = on_card;
     }
     if (len >= (uint64_t(16) << 20))
@@ -1115,7 +1076,7 @@ ShadowRef shadow_mirrored(uint64_t start, uint64_t len) {
     else
         logf(Level::Trace, TARGET, "host copy: a buffer's made start={:#x} len={}", start, len);
     ShadowRef s(shadow_new(seen, data, gpu_of(seen), start, len), true);
-    // A small one in the PC's memory alone: counted alive until its drop.
+    // Pup one in Camp's cave lone: counted breathing till let fall.
     if (!card && size < CARD_LEAST) {
         shadow_small_[0].fetch_add(1, RELAXED);
     }
@@ -1140,9 +1101,23 @@ ShadowRef shadow_window_copy(uint64_t start, uint64_t len) {
     if (!buffer) return {};
     host_name(buffer, std::format("title memory {:#x}+{:#x}", start, len));
     logf(Level::Trace, TARGET, "host copy: of loose memory, made start={:#x} len={}", start, len);
-    ShadowRef s(shadow_new(buffer, data, gpu_of(buffer), start, len), true);
+    // Window that CPU can not carve in fire spirit's cave (no Resizable BAR): twin there, fed as mammoth baskets' are.
+    // Else each sniff of each spell crosses river for it.
+    static const bool twins = core::step_on("M3");
+    ID3D12Resource* seen = buffer;
+    std::unique_ptr<Card> card;
+    if (twins && !is_mapped && len >= CARD_LEAST && vicious_gpu_host_gpu_upload_heaps() == 0) {
+        if (ID3D12Resource* on_card = card_for(len, why)) {
+            host_name(on_card, std::format("title memory {:#x}+{:#x} on the card", start, len));
+            card = twin_of(buffer, start, len, len);
+            seen = on_card;
+            why = 0;
+        }
+    }
+    ShadowRef s(shadow_new(seen, data, gpu_of(seen), start, len), true);
     s->window = true;
     s->mapped = is_mapped;
+    s->card = std::move(card);
     s->place.refused(why, len);
     return s;
 }
@@ -1194,7 +1169,7 @@ void shadow_wide(std::vector<WideJob> jobs) {
         std::optional<WideJob> job;
         {
             std::lock_guard g(w.lock);
-            // Whatever is at the head of the line.
+            // Whatever at head of scratch.
             auto head = std::find_if(w.batches.begin(), w.batches.end(),
                                      [](const WideBatch& b) { return !b.jobs.empty(); });
             bool foreign = head != w.batches.end() && head->id != id;
@@ -1244,8 +1219,7 @@ std::vector<std::vector<Range>> shadow_find_all(std::span<const std::tuple<Shado
     for (auto [s, address, end] : work) {
         auto [from, to] = s->inside(address, end > address ? end - address : 0);
         if (s->mapped) shadow_mapped_read(1, to > from ? to - from : 0);
-        // The snapshot's memory stays until the range is done with
-        // (copy_back_done), which comes after this.
+        // Snapshot's cave stays till stretch done with (copy_back_done), that wanders in behind this.
         std::lock_guard g(s->before_lock);
         if (s->before) {
             scans.emplace_back(size_t(s->data), size_t(s->before->bytes.get()), size_t(s->start), from, to);
@@ -1265,7 +1239,7 @@ std::vector<std::pair<ShadowRef, std::vector<Range>>> shadow_card_dirty(uint64_t
     std::lock_guard g(carded_lock_);
     uint64_t fetched = relay_fetched_.load(std::memory_order_acquire);
     std::erase_if(carded_, [&](Shadow* s) {
-        // Being let go: out of the list (its destructor finds it gone).
+        // Wave on trot: out of trail (destructor digs out it trotted).
         if (!shadow_try_retain(s)) return true;
         ShadowRef shadow(s, true);
         std::vector<Range> ranges;
@@ -1329,10 +1303,10 @@ std::array<uint64_t, 2> shadow_gaps_stats() {
 #endif
 }
 
-std::array<uint64_t, 13> shadow_snap_stats() {
-    std::array<uint64_t, 13> out{};
+std::array<uint64_t, 12> shadow_snap_stats() {
+    std::array<uint64_t, 12> out{};
 #ifdef VICIOUS_DIAGNOSTICS
-    for (size_t i = 0; i < 13; i++) out[i] = snap_stats_[i].exchange(0, RELAXED);
+    for (size_t i = 0; i < 12; i++) out[i] = snap_stats_[i].exchange(0, RELAXED);
 #endif
     return out;
 }
@@ -1354,10 +1328,9 @@ std::array<uint64_t, 2> shadow_uploaded_copies() {
     return {shadow_uploaded_live_[0].load(RELAXED), shadow_uploaded_live_[1].load(RELAXED)};
 }
 
-// For the frame-rate line: where the CPU's search for shader writes goes
-// (per frame). A copy of a title buffer can go to the card's memory, where
-// the card does the search (CARD_LEAST); a window outside buffers cannot as
-// the code stands.
+// For sunrise-rate scratch: where Head stone's search for spell scratches trots (per sunrise). Twin of big beast
+// basket can trot to fire spirit's cave, where fire spirit search (CARD_LEAST); hole out of cave baskets no can as
+// code stands.
 void shadow_back_line(double frames) {
 #ifdef VICIOUS_DIAGNOSTICS
     {
@@ -1402,28 +1375,22 @@ void Shadow::used_again() {
     if (used.load(RELAXED) != now) used.store(now, RELAXED);
 }
 
-// A host typed buffer view begins a whole number of elements into its buffer
-// (FirstElement); the console's begins at any address on 4 bytes. The title's
-// views of 12-byte elements (R32G32B32: the entity boxes the shadow tile
-// classify pass reads, which the title puts on a transient page on 16 bytes
-// each frame) are so on an element of the copy's buffer one time in three,
-// and the other two the view read nothing. A buffer placed in the same host
-// heap 64 KiB further moves the grid by 65,536 mod 12 = 4 bytes, so a buffer
-// from the heap's 0th, 1st or 2nd line has such a view on an element.
+// Big tribe typed basket window hole wakes full belly tally of elements into basket (FirstElement); old cave's wakes
+// at any footpath on 4 pebbles. Big beast's window holes of 12-pebble elements (R32G32B32: entity boxes dark twin
+// mosaic piece classify dance sniffs, that big beast drops on transient leaf on 16 pebbles each sunrise) so on
+// element of twin's basket one sun time in three, and other two window hole sniff empty paw. Basket planted in same
+// big tribe meat pile 64 KiB further drags grid by 65,536 mod 12 = 4 pebbles, so basket from meat pile's 0th, 1st or
+// 2nd scratch such window hole on element.
 //
-// The fed heap's copy is placed over a heap of the layer's for this
-// (shadow_fed_copy): the buffers from its later lines take no memory and
-// show the copy's bytes, which reach the card through the copy's own buffer
-// alone (the feed's copies, in submissions of their own ahead of the lists';
-// shaders' writes). No aliasing barrier is recorded between a list's write
-// through the copy's buffer and its read of the same bytes through one of
-// these, which D3D12 asks for of overlapping placed resources within one
-// submission: the host is taken to read a buffer's bytes where they lie.
+// Fed meat pile's twin planted over meat pile of middle man's for this (shadow_fed_copy): baskets from later
+// scratches grab no cave and point at twin's pebbles, that paw at fire spirit thru twin's own basket lone (feed's
+// twins, in offerings of their own up trail of trails's; spells's scratches). No aliasing thorn fence bone noted
+// betwixt trail's scratch thru twin's basket and sniff of same pebbles thru one of these, that D3D12 grunts for for
+// of overlapping planted hides within one offering: big tribe grabbed to sniff basket's pebbles where they lie.
 //
-// The heap has two lines ahead of the copy's buffer (FED_LEAD), so a view in
-// the copy's first lines has a line below it to start from too
-// (fed_grid_line). Every other copy is a buffer of its own with no heap
-// to place in: its views off its elements are left null.
+// Meat pile two scratches up trail of twin's basket (FED_LEAD), so window hole in twin's head scratches scratch down
+// hill it to dawn from too (fed_grid_line). Each other twin basket of own with no meat pile to plant in: window holes
+// asleep elements walked off empty paw.
 std::optional<std::tuple<ID3D12Resource*, uint64_t, uint64_t>> Shadow::on_element(uint64_t address,
                                                                                    uint64_t element) {
     if (!lines || element == 0 || address < start) return std::nullopt;
@@ -1435,7 +1402,7 @@ std::optional<std::tuple<ID3D12Resource*, uint64_t, uint64_t>> Shadow::on_elemen
     std::lock_guard g(lines->made_lock);
     for (auto& [begins, buf] : lines->made)
         if (begins == from) return std::make_tuple(buf.get(), at, bytes);
-    // In place: the section's heap takes buffers made as it asks (nativeplace).
+    // In plant: slice's meat pile grabs baskets knapped as it grunts for (nativeplace).
     auto* made = in_place ? nativeplace_place(this, from, bytes)
                           : static_cast<ID3D12Resource*>(vicious_gpu_host_uav_buffer_from(lines->heap.get(), from,
                                                                                                   bytes));
@@ -1463,18 +1430,15 @@ Range Shadow::inside(size_t address, size_t n) const {
     return {from - s, to - s};
 }
 
-// At submission: a card copy of a flight writes [address, address + len) of
-// this copy from another copy's bytes (the host's refreshes done on the card,
-// its Closed ranges). As Shadow::writing for refreshes (they leave the range
-// alone until the flight lands) and for the flights' counts, but with no
-// snapshot: nothing of such a range is put back into title memory, and the
-// title's bytes are not put in beside it either (merge_under_writes: the card
-// copy would write over them).
+// At offering: fire spirit twin of flight scratches [footpath, footpath + len) of this twin from other twin's pebbles
+// (big tribe's refreshes done on fire spirit, Stone rolled on stretches). As Shadow::writing for refreshes (they walk
+// off stretch lone till flight lands) and for flights' tallys, but with no snapshot: empty paw of such stretch drop
+// home into big beast cave, and big beast's pebbles no drop in beside it either (merge_under_writes: fire spirit twin
+// scratch over them).
 //
-// Five runs: these ranges were declared with writing, and in windows mapped
-// in the card's memory its snapshot read them over the bus, write-combined:
-// under 1 MB a frame took the snapshots from 2.3 ms (a run that had no such
-// ranges) to 26-120 ms, 62% of the submitting thread.
+// Five gallops: these stretches declared with carving, and in holes ground drawn in fire spirit's cave snapshot sniff
+// them over bus, scratch-combined: under 1 MB sunrise grabbed snapshots from 2.3 blinks (gallop that no such
+// stretches) to 26-120 blinks, 62% of offering hunter.
 void Shadow::closing(size_t address, size_t n) {
     if (owned) return;
     Range range{address, address + n};
@@ -1488,13 +1452,11 @@ void Shadow::closing(size_t address, size_t n) {
     pending.closed.insert(range);
 }
 
-// At submission, after the range's refresh: a submitted list's shaders write
-// this range. Its bytes are kept to tell later what the GPU wrote: one
-// snapshot per copy and submission, each byte taken once, when the first
-// range holding it is declared (the world declares overlapping views of its
-// 174 MB heap dozens of times, from different offsets: a snapshot grown to
-// cover each was copied whole every time), in reused memory (fresh snapshots
-// cost ~2.3 million page faults per world frame).
+// At offering, behind stretch's refresh: offered trail's spells scratch this stretch. Pebbles hoarded to tell later
+// what GPU scratched: one snapshot per twin and offering, each pebble grabbed one time, when head stretch clutching
+// it declared (land declares overlapping window holes of 174 MB meat pile dozens of sun times, from other step
+// counts: snapshot grown to cover each copied full belly each sun time), in reused cave (fresh snapshots price in
+// meat ~2.3 million leaf stumbles per land sunrise).
 void Shadow::writing(size_t address, size_t n) {
     if (owned) return;
     if (mapped) shadow_mapped_[3].fetch_add(1, RELAXED);
@@ -1505,8 +1467,8 @@ void Shadow::writing(size_t address, size_t n) {
     snap_stats_[0].fetch_add(1, RELAXED);
     snap_stats_[1].fetch_add(pending.size(), RELAXED);
 #endif
-    // Counted for this submission (once), whether or not an earlier one still
-    // holds the range (the copy-back runs on its own thread).
+    // Counted for this offering (one time), if so or not earlier one still clutches stretch (twin-home gallops on own
+    // hunter).
     {
         auto f = locked(flights_lock, 3);
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1514,29 +1476,26 @@ void Shadow::writing(size_t address, size_t n) {
 #endif
         flights.declare(range, prepared_.load(RELAXED));
     }
-    // Dispatches declare the same ranges thousands of times. A range declared
-    // closed only (closing) has no snapshot yet: it gets one now, as a range
-    // shaders write.
+    // Great throws declare same stretches thousands of sun times. Stretch declared stone rolled on just (rolling
+    // stone on) no snapshot yet: it snatches one this sun, as stretch spells scratch.
     if (pending.contains(range)) {
         if (!pending.only_closed(range) || card) return;
         pending.closed.erase(range);
     }
-    // In the card's memory: no snapshot. What shaders wrote is found on the
-    // card (the host's card_before reads the declared ranges from the lists).
+    // In fire spirit's cave: no snapshot. What spells scratched dug out on fire spirit (big tribe's card_before
+    // sniffs declared stretches from trails).
     if (card) {
         pending.push(range);
         return;
     }
-    // The parts no declared range holds yet: their bytes are taken now, just
-    // after the range's refresh (a part declared earlier has not been
-    // refreshed since, and keeps the bytes taken then).
+    // Limbs no declared stretch clutches yet: their pebbles grabbed this sun, just behind stretch's refresh (limb
+    // declared earlier no have refreshed since, and hoards pebbles grabbed next sun).
     thread_local std::vector<Range> parts, rest;
     parts.clear();
     parts.push_back(inside(address, n));
     for (const Range& r : pending) {
         auto [a, e] = r;
-        // (Most declared ranges lie elsewhere in the copy. A closed range has
-        // no bytes in the snapshot.)
+        // (Most declared stretches lie elsewhere in twin. Stone rolled on stretch no pebbles in snapshot.)
         if (e <= address || a >= address + n || r == range || pending.only_closed(r)) continue;
         auto [ia, ie] = inside(a, e - a);
         rest.clear();
@@ -1571,10 +1530,9 @@ void Shadow::writing(size_t address, size_t n) {
     snap_stats_[10].fetch_add(taken_bytes, RELAXED);
 #endif
     size_t at = size_t(before->bytes.get());
-    // Noted, and taken with the submission's other snapshots when its
-    // refreshes are done (shadow_take_snapshots): the range is declared from
-    // here on, so nothing changes its bytes before then. The snapshot's
-    // memory stays where it is until the range is done with (copy_back_done).
+    // Notched down, and grabbed with offering's other snapshots when refreshes done (shadow_take_snapshots): stretch
+    // declared from this rock on, so empty paw sheds skin pebbles before next sun. Snapshot's cave stays where it
+    // till stretch done with (copy_back_done).
     std::lock_guard s(snaps_lock_);
     size_t base = size_t(data);
     for (auto [from, to] : parts)
@@ -1583,21 +1541,17 @@ void Shadow::writing(size_t address, size_t n) {
     rest.clear();
 }
 
-// After the submission ran: copies the bytes its shaders wrote back into
-// title memory (unmapped pages left alone), and only those: the title's
-// threads write the same buffers while the GPU runs (its command memory
-// shares the big GPU heap with what shaders write), and putting back the
-// copy's older bytes there broke the title's own records (a fence list read
-// as -1). So not the title's bytes either, as they were read a moment
-// before: only the runs of bytes the GPU changed are stored (merge_piece,
-// store_runs). Returns the bytes written. The range must lie in ranges
-// declared with writing and not yet done: the host passes the union of a
-// submission's ranges, each byte once, then calls copy_back_done. found is
-// the pieces of the range that differ from the snapshot, found beforehand
+// Behind offering galloped: twins pebbles spells scratched home into big beast cave (unmapped leafs walked off lone),
+// and just those: big beast's hunters scratch same baskets as GPU gallops (elder word cave chews together mammoth GPU
+// meat pile with what spells scratch), and dropping home twin's older pebbles that rock broke big-beast own bone
+// notes (watch fire trail sniff as -1). So not big beast's pebbles either, as they sniff moment before: just gallops
+// of pebbles GPU skin shed stored (merge_piece, store_runs). Brings home pebbles scratched. Stretch must lie in
+// stretches declared with carving and not yet done: big tribe dances union of offering's stretches, each pebble one
+// time, next sun shouts copy_back_done. Dug out shards of stretch that differ from snapshot, dug out beforehand
 // (shadow_find_all).
 size_t Shadow::copy_back_with(size_t address, size_t n, std::vector<Range> found) {
     VICIOUS_GPU_ZONE("what shaders wrote: copy back");
-    // (Memory the GPU owns has no declared ranges to put back.)
+    // (Cave GPU owns no declared stretches to drop home.)
     if (owned) return 0;
     std::lock_guard snapshot(before_lock);
     size_t written = 0;
@@ -1605,22 +1559,20 @@ size_t Shadow::copy_back_with(size_t address, size_t n, std::vector<Range> found
     size_t s = size_t(start);
     compared(from, to);
     if (before && from < to) {
-        // writing set the snapshot's bytes of every declared range, at the
-        // copy's offsets.
+        // Carving lay snapshot's pebbles of each declared stretch, at twin's step counts.
         const uint8_t* old_base = before->bytes.get();
 #ifdef VICIOUS_DIAGNOSTICS
         copystat_add(CopyStat::BackDiffer, found.size());
         auto syncing = std::chrono::steady_clock::now();
 #endif
-        // The pieces' guards opened together.
+        // Shards's watchmans cracked in one pack.
         opening(found);
-        // Sized to each stretch read (back_piece): a zeroed 64 KiB per range,
-        // most of whose ranges differ nowhere, was most of the work for small
-        // ranges.
+        // Sized to each stretch sniff (back_piece): zeroed 64 KiB per stretch, most of whose stretches differ
+        // nowhere, most of toil for pup stretches.
         thread_local std::vector<uint8_t> title;
         thread_local std::vector<Range> runs;
         for (auto [at, m] : found) {
-            // Inside the mapping; only the submitting thread writes it.
+            // In belly ground drawing; just offering hunter scratches it.
             uint8_t* host = data + at;
             const uint8_t* old = old_base + at;
             auto read = [&](size_t first, uint8_t* into, size_t k) {
@@ -1628,16 +1580,15 @@ size_t Shadow::copy_back_with(size_t address, size_t n, std::vector<Range> found
             };
             auto first = back_piece(host, old, m, title, runs, read);
             if (!first) continue;
-            // Only the runs the GPU changed (merge_piece).
+            // Just gallops GPU skin shed (merge_piece).
             written += store_runs(s + at + *first, title.data(), runs);
         }
         title.clear();
         runs.clear();
-        // Our write shows as a title write at the copy's next refresh, which
-        // copies those pages once more (some dozens of MB a frame). Asking
-        // about the whole range here, to note them current, cost more: 19-31
-        // askings a frame over 110-174 MB of view memory, each a walk of its
-        // guards.
+        // Our scratch points at as big beast scratch at twin's one behind refresh, that twins those leafs one time
+        // more (some dozens of MB sunrise). Grunting for about full belly stretch this rock, to notch down them
+        // current, price in meat more: 19-31 askings sunrise over 110-174 MB of window hole cave, each stalk of
+        // watchmans.
 #ifdef VICIOUS_DIAGNOSTICS
         copystat_add(CopyStat::BackSyncUs, micros_since(syncing));
 #endif
@@ -1645,8 +1596,7 @@ size_t Shadow::copy_back_with(size_t address, size_t n, std::vector<Range> found
     return written;
 }
 
-// Offsets [from, to) of the copy are compared with the snapshot: for the
-// frame line's counts.
+// Step counts [from, to) of twin sniffed side by side with snapshot: for sunrise scratch's tallys.
 void Shadow::compared(size_t from, size_t to) {
 #ifdef VICIOUS_DIAGNOSTICS
     copystat_add(CopyStat::BackCompared, to - from);
@@ -1662,17 +1612,14 @@ void Shadow::relay_compared(size_t address, size_t n) {
     compared(from, to);
 }
 
-// The relay, for a copy in the PC's memory: offsets [at, at + n) are a 64 KiB
-// piece of a declared range that differed from the snapshot when it was
-// looked through. What the card wrote there since the snapshot was last
-// brought up goes into title memory, those bytes only (merge_piece), and the
-// stretch from the first to the last of them into the snapshot, so that the
-// next flight's merge finds only what the card writes from now on. The copy
-// is read once and never written: a later flight's shaders may be writing it
+// Relay, for twin in Camp's cave: step counts [at, at + n) 64 KiB shard of declared stretch that differed from
+// snapshot when it squinted thru. What fire spirit scratched that rock since snapshot tail brought up trots into big
+// beast cave, those pebbles just (merge_piece), and stretch from head to tail of them into snapshot, so that one
+// behind flight's merge digs out just what fire spirit scratches from this sun on. Twin sniff one time and no moon
+// scratched: later flight's spells carving it
 // at this moment. Under the snapshot's lock, which merge_under_writes holds
-// while it reads title memory and puts the title's bytes into the copy and
-// the snapshot: the two never see each other half done. now and title are
-// scratch memory. Returns the bytes written to title memory.
+// As it sniffs big beast cave and drops big beast's pebbles into twin and snapshot: two no moon spy each other half
+// hide done. This sun and big beast sand drawing cave. Brings home pebbles scratched to big beast cave.
 size_t Shadow::relay_merge(size_t at, size_t n, std::vector<uint8_t>& now, std::vector<uint8_t>& title) {
     size_t s = size_t(start);
     if (card || owned || n == 0 || at + n > size_t(len)) return 0;
@@ -1683,13 +1630,12 @@ size_t Shadow::relay_merge(size_t at, size_t n, std::vector<uint8_t>& now, std::
         return 0;
     }
     if (mapped) shadow_mapped_read(3, n);
-    // Inside the copy's mapping (checked above); the card may write the
-    // mapping meanwhile, and each byte read is one it held at some moment.
+    // In belly twin's ground drawing (checked up hill); fire spirit scratch ground drawing meanwhile, and each pebble
+    // sniff one it clutched at some moment.
     now.resize(n);
     std::memcpy(now.data(), data + at, n);
-    // The snapshot holds the copy's length (writing), and these offsets are
-    // in a range declared and not done with, whose bytes it holds; nothing
-    // else touches them without the lock held here.
+    // Snapshot clutches twin's length (carving), and these step counts in stretch declared and not done with, whose
+    // pebbles it clutches; empty paw else touches them without knot clutched this rock.
     uint8_t* held_bytes = before->bytes.get() + at;
     auto first = shadow_first_difference(now.data(), held_bytes, n);
     if (!first) return 0;
@@ -1698,8 +1644,8 @@ size_t Shadow::relay_merge(size_t at, size_t n, std::vector<uint8_t>& now, std::
     const uint8_t* now2 = now.data() + *first;
     uint8_t* held2 = held_bytes + *first;
     title.assign(m, 0);
-    // Title memory not there: looked at again when the next flight that
-    // declared the range lands (the snapshot stays as it is).
+    // Big beast cave not that rock: squinted at one more sun when one behind flight that declared stretch lands
+    // (snapshot stays as it).
     if (!read_into(reinterpret_cast<const uint8_t*>(s + at2), title.data(), m, HERE)) {
         uint64_t i = id;
         shadow_race(5, [&] {
@@ -1714,8 +1660,8 @@ size_t Shadow::relay_merge(size_t at, size_t n, std::vector<uint8_t>& now, std::
     left.clear();
     size_t stored = store_runs(s + at2, title.data(), runs, &left);
     runs.clear();
-    // The snapshot takes the card's bytes; what did not get into title memory
-    // keeps its old ones there, so that the next merge stores it again.
+    // Snapshot grabs fire spirit's pebbles; what no snatch into big beast cave hoards grey ones that rock, so that
+    // one behind merge put aways it one more sun.
     size_t from = 0;
     for (auto [a, k] : left) {
         const size_t to = a - (s + at2);
@@ -1726,13 +1672,11 @@ size_t Shadow::relay_merge(size_t at, size_t n, std::vector<uint8_t>& now, std::
     return stored;
 }
 
-// After copy_back_with of a submission's ranges: every submitted step that
-// declared one of ranges ((address, end), as declared) is done with it (one
-// submission runs at a time), and the snapshot with the last range.
+// Behind copy_back_with of offering's stretches: each offered step that declared one of stretches ((footpath, dusk),
+// as declared) done with it (one offering gallops at sun time), and snapshot with tail stretch.
 //
-// Several submissions may hold a range: ranges are those of one of them
-// (each once), and a range is done with when the last submission that
-// declared it is (Flights).
+// Several offerings clutch stretch: stretches those of one of them (each one time), and stretch done with when tail
+// offering that declared it (Flights).
 void Shadow::copy_back_done(std::span<const Range> ranges) {
     std::lock_guard p(pending_lock);
     std::vector<Range> free_list;
@@ -1749,9 +1693,9 @@ void Shadow::copy_back_done(std::span<const Range> ranges) {
         bytes.swap(before);
     }
     if (!bytes) return;
-    // Parts noted for the snapshot and not yet taken: none, if nothing
+    // Limbs notched down for snapshot and not yet grabbed: empty paw, if empty paw
     // declared is released early (the lock order is pending, before, the
-    // snapshots' list, as in writing).
+    // Snapshots' trail, as in carving).
     {
         size_t lo = size_t(bytes->bytes.get()), hi = lo + bytes->cap;
         size_t noted = 0;
@@ -1782,16 +1726,13 @@ bool Shadow::writes_pending() {
     return !pending.empty();
 }
 
-// Whether update of [address, address + len) would leave title bytes behind,
-// and why: a range shaders may be writing holds a page the title wrote since
-// the copy last took it. The answer comes from the write-watch journal alone,
-// as the submission's one asking left it (watch_asked); where the journal
-// cannot say it is yes. A page the copy never took whole counts as written if
-// the title ever wrote it. Why: 0 the memory is not write-watched, 1 the
-// submission's asking did not cover the range (view memory that is guarded
-// and not write-watched), 2 the journal has a page there that the title wrote
-// since the copy took it (whole 64 KiB pages: the title may have written
-// other bytes of the page than the declared ones).
+// If so fresh news of [footpath, footpath + len) walk off big beast pebbles at tail of, and why: stretch spells
+// carving clutches leaf big beast scratched since twin tail grabbed it. Echo wanders in from scratch-watch journal
+// lone, as offering's one grunting for walked off it (watch_asked); where journal no can howl out it yes. Leaf twin
+// no moon grabbed full belly tallys as scratched if big beast ever scratched it. Why: 0 cave no scratch-watched, 1
+// offering's grunting for no cover stretch (window hole cave that guarded and not scratch-watched), 2 journal leaf
+// that rock that big beast scratched since twin grabbed it (full belly 64 KiB leafs: big beast scratched other
+// pebbles of leaf than declared ones).
 std::optional<size_t> Shadow::stale_why(size_t address, size_t n) {
     size_t s = size_t(start), e = size_t(start + len);
     size_t from = std::max(address, s), to = std::min(address + n, e);
@@ -1819,29 +1760,23 @@ std::optional<size_t> Shadow::stale_why(size_t address, size_t n) {
     return std::nullopt;
 }
 
-// Where stale_why says yes: puts the bytes the title changed into the copy,
-// in the ranges shaders may be writing, and only those bytes, so that what
-// the shaders write beside them stays (the host's late refresh). For each
-// page of such a range that the title wrote since the copy last took it,
-// title memory as it is now is compared with what the copy held when the
-// range was given to the shaders: the copy's CPU side for a copy in the
-// card's memory (the changed runs go up before the next submission, each a
-// copy of its own bytes, runs_left of them at most), the snapshot for the
-// others (the changed bytes go into the copy and into the snapshot, so the
-// compare after the card ran takes them for the title's and not the
-// shaders').
+// Where stale_why howls out yes: drops pebbles big beast skin shed into twin, in stretches spells carving, and just
+// those pebbles, so that what spells scratch beside them stays (big tribe's late refresh). For each leaf of such
+// stretch that big beast scratched since twin tail grabbed it, big beast cave as it this sun sniffed side by side
+// with what twin clutched when stretch tossed to spells: twin's CPU flank for twin in fire spirit's cave (skin shed
+// gallops trot up before one behind offering, each twin of own pebbles, runs_left of them no more than), snapshot for
+// others (skin shed pebbles trot into twin and into snapshot, so sniff side by side behind fire spirit galloped grabs
+// them for big beast's and not spells's).
 //
-// Whether the caller must still settle the flights: the journal cannot say
-// what was written, a snapshot is missing, or runs_left ran out. Pages done
-// before that stay done.
+// If so shouter must still settle flights: journal no can howl out what scratched, snapshot missing, or runs_left
+// galloped out. Leafs done before that stay done.
 bool Shadow::merge_under_writes(size_t address, size_t n, size_t& runs_left) {
     size_t s = size_t(start), e = size_t(start + len);
     size_t from = std::max(address, s), to = std::min(address + n, e);
-    // Memory the GPU owns: the title's bytes are never put in.
+    // Cave GPU owns: big beast's pebbles no moon drop in.
     if (from >= to || owned) return false;
-    // Not the closed ranges (closing): a card copy of a flight writes them
-    // over whatever is put in now, and the step that reads them is itself
-    // done on the card behind it.
+    // Not stone rolled on stretches (rolling stone on): fire spirit twin of flight scratches them over whatever drop
+    // in this sun, and step that sniffs them itself done on fire spirit at tail of it.
     std::vector<Range> busy_ranges;
     {
         std::lock_guard p(pending_lock);
@@ -1859,11 +1794,9 @@ bool Shadow::merge_under_writes(size_t address, size_t n, size_t& runs_left) {
     std::vector<std::pair<size_t, uint64_t>> written;
     std::vector<Range> runs;
     for (auto [a, b] : busy_ranges) {
-        // As the refresh itself asks (update_free): the journal if the
-        // submission's asking covered the range, else the kernel, else the
-        // guards. The journal alone said nothing for copies of view memory,
-        // which is guarded and not write-watched, and those were all of one
-        // run's cases: the flights were settled 4-5 times a frame for "0
+        // As refresh itself grunts for (update_free): journal if offering's grunting for covered stretch, else
+        // kernel, else watchmans. Journal lone howled out empty paw for twins of window hole cave, that guarded and
+        // not scratch-watched, and those all of one gallop's path forks: flights settled 4-5 sun times sunrise for "0
         // pages looked at".
         written.clear();
         auto now = watch_writes(a, b, written);
@@ -1886,22 +1819,18 @@ bool Shadow::merge_under_writes(size_t address, size_t n, size_t& runs_left) {
             size_t m = hi - lo;
             uint8_t* title = title_page.data();
             // The lock of the copy's reference (the snapshot, or the CPU's
-            // side of a copy in the card's memory), from before title memory
-            // is read until the title's bytes are in: with the copy-back on
-            // its own thread that thread puts what the card wrote into title
+            // Flank of twin in fire spirit's cave), from before big beast cave sniff till big beast's pebbles in:
+            // with twin-home on own hunter that hunter drops what fire spirit scratched into big beast
             // memory and into the reference under the same lock, and a page
-            // read before such a merge and compared after it would take the
-            // card's bytes for the title's.
+            // Sniff before such merge and sniffed side by side behind it grab fire spirit's pebbles for big beast's.
             {
                 std::lock_guard bl(before_lock);
-                // A page that is not there is left as it is, and looked at
-                // again next time.
+                // Leaf that no that rock walked off as it, and squinted at one more sun one behind sun time.
                 if (!read_into(reinterpret_cast<const uint8_t*>(lo), title, m, HERE)) continue;
                 merged_[0].fetch_add(1, RELAXED);
                 size_t at = lo - s;
                 if (card) {
-                    // Inside the mapping of the copy's CPU side, which only the
-                    // submitting thread writes.
+                    // In belly ground drawing of twin's CPU flank, that just offering hunter scratches.
                     uint8_t* held_bytes = data + at;
                     shadow_changed_runs(title, held_bytes, m, runs);
                     if (runs.size() > runs_left) {
@@ -1920,14 +1849,13 @@ bool Shadow::merge_under_writes(size_t address, size_t n, size_t& runs_left) {
                         shadow_merge_settles_[2].fetch_add(1, RELAXED);
                         return true;
                     }
-                    // The snapshot holds the copy's bytes at the copy's offsets
-                    // (writing), and these are in a declared range.
+                    // Snapshot clutches twin's pebbles at twin's step counts (carving), and these in declared
+                    // stretch.
                     uint8_t* held_bytes = before->bytes.get() + at;
                     shadow_changed_runs(title, held_bytes, m, runs);
                     for (auto [r, k] : runs) {
-                        // Inside the copy's mapping. The card may be writing the
-                        // copy beside these bytes; they are written here and
-                        // nothing around them.
+                        // In belly twin's ground drawing. Fire spirit carving twin beside these pebbles; they
+                        // scratched this rock and empty paw around them.
                         std::memcpy(data + at + r, title + r, k);
                         std::memcpy(held_bytes + r, title + r, k);
                         merged_[1].fetch_add(1, RELAXED);
@@ -1935,9 +1863,8 @@ bool Shadow::merge_under_writes(size_t address, size_t n, size_t& runs_left) {
                     }
                 }
             }
-            // Taken, if the range holds all of the page that is in the copy;
-            // else the rest of it is the refresh's, which notes only whole
-            // pages, and the page is looked at again.
+            // Grabbed, if stretch clutches all of leaf that in twin; else rest of it refresh's, that notches down
+            // just full belly leafs, and leaf squinted at one more sun.
             if (std::max(page * PAGE, s) >= a && std::min((page + 1) * PAGE, e) <= b) {
                 std::lock_guard c(copied_lock);
                 size_t i = page - base;
@@ -1951,16 +1878,15 @@ bool Shadow::merge_under_writes(size_t address, size_t n, size_t& runs_left) {
 size_t Shadow::update(size_t address, size_t n) {
     size_t bytes = update_body(address, n);
 #ifdef VICIOUS_DIAGNOSTICS
-    // A sampled slab copy's first update compared with title memory.
+    // Sampled slab twin's head fresh news sniffed side by side with big beast cave.
     if (bytes > 0 && slab && copyslab_wants_compare(*slab)) slab_compare(address, n);
 #endif
     return bytes;
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// The copy's bytes of [address, address + len)
-// against two reads of title memory (a range shaders may be writing, or title
-// bytes changing between the reads, is not judged).
+// Twin's pebbles of [footpath, footpath + len) against two sniffs of big beast cave (stretch spells carving, or big
+// beast pebbles shedding skin betwixt sniffs, no judged).
 void Shadow::slab_compare(size_t address, size_t n) {
     size_t s = size_t(start), e = size_t(start + len);
     size_t from = std::max(address, s), to = std::min(address + n, e);
@@ -1974,8 +1900,8 @@ void Shadow::slab_compare(size_t address, size_t n) {
     size_t m = to - from;
     std::vector<uint8_t> first(m), again(m), mine(m);
     bool ok1 = read_title(reinterpret_cast<const uint8_t*>(from), first.data(), m);
-    // Inside the copy's mapping; the card may write it meanwhile (then busy
-    // above, or a byte it held at some moment).
+    // In belly twin's ground drawing; fire spirit scratch it meanwhile (next sun busy up hill, or pebble it clutched
+    // at some moment).
     std::memcpy(mine.data(), data + (from - s), m);
     bool ok2 = read_title(reinterpret_cast<const uint8_t*>(from), again.data(), m);
     copyslab_compared(mine, ok1 ? first.data() : nullptr, ok2 ? again.data() : nullptr, any_busy);
@@ -1984,7 +1910,7 @@ void Shadow::slab_compare(size_t address, size_t n) {
 
 size_t Shadow::update_body(size_t address, size_t n) {
     VICIOUS_GPU_ZONE_FINE("mirror: bring a range up to date");
-    // Memory the GPU owns: the copy holds its bytes.
+    // Cave GPU owns: twin clutches pebbles.
     if (owned) return 0;
     size_t s = size_t(start), e = size_t(start + len);
     size_t from = std::max(address, s), to = std::min(address + n, e);
@@ -1997,17 +1923,16 @@ size_t Shadow::update_body(size_t address, size_t n) {
             if (a < to && b > from) busy_ranges.emplace_back(a, b);
     }
 #ifdef VICIOUS_DIAGNOSTICS
-    // The bytes left alone under shader writes (askwhy).
+    // Pebbles walked off lone under spell scratches (askwhy).
     if (!busy_ranges.empty() && askwhy_on()) {
         size_t left_bytes = 0;
         for (auto [a, b] : shadow_outside(from, to, busy_ranges)) left_bytes += b - a;
         askwhy_busy(to - from - left_bytes);
     }
-    // The write-combined heap's bytes asked about, by class (wcheap).
+    // Scratch-combined meat pile's pebbles grunted for about, by class (wcheap).
     if (regions_meets_wc_heap(from, to - from)) wcheap_refresh(held, shadow_outside(from, to, busy_ranges));
 #endif
-    // Final ranges there (finals): taken once per generation, never asked
-    // about; the rest as below.
+    // Final stretches that rock (finals): grabbed one time per litter, no moon grunted for about; rest as down hill.
     if (finals_touches(from, to)) {
         auto gaps = shadow_outside(from, to, busy_ranges);
         if (auto bytes = update_final(gaps)) {
@@ -2016,9 +1941,8 @@ size_t Shadow::update_body(size_t address, size_t n) {
         }
     }
     if (!busy_ranges.empty()) {
-        // Around ranges shaders are writing: the gaps, each as below (in the
-        // world most submissions have such ranges; copying the gaps whole
-        // cost ~1 s per frame).
+        // Around stretches spells carving: gaps, each as down hill (in land most offerings such stretches; copying
+        // gaps full belly price in meat ~1 s per sunrise).
         std::sort(busy_ranges.begin(), busy_ranges.end());
         thread_local std::vector<Range> gaps;
         gaps.clear();
@@ -2033,7 +1957,7 @@ size_t Shadow::update_body(size_t address, size_t n) {
         gaps_[1].fetch_add(gaps.size(), RELAXED);
 #endif
         busy_ranges.clear();
-        // (update_free does not use gaps.)
+        // (update_free no swing gaps.)
         size_t bytes = 0;
         for (auto [a, b] : gaps) bytes += update_free(a, b);
         gaps.clear();
@@ -2043,15 +1967,14 @@ size_t Shadow::update_body(size_t address, size_t n) {
     return update_free(from, to);
 }
 
-// update of gaps (in order, apart; where no shader writes) when final ranges
-// lie there (finals' refresh): their parts the copy does not hold at their
-// generation are copied, the others left alone with nothing asked, and the
-// rest of each gap is brought up to date as update_free does
-// (update_pieces). None (nothing done) if no final range meets a gap.
+// Fresh news of gaps (in marching order, apart; where no spell scratches) when final stretches lie that rock (finals'
+// refresh): their limbs twin no clutch at their litter copied, others walked off lone with empty paw grunted for, and
+// rest of each gap brought up to date as update_free (update_pieces). Empty paw (empty paw done) if no final stretch
+// meets gap.
 std::optional<size_t> Shadow::update_final(std::span<const Range> gaps) {
     bool any = false;
     size_t bytes = 0;
-    // The parts outside final ranges, each with its gap.
+    // Limbs out of cave final stretches, each with gap.
     std::vector<std::tuple<size_t, size_t, Range>> pieces_out;
     for (auto [from, to] : gaps) {
         auto once = [&](size_t a, size_t b) -> size_t {
@@ -2082,13 +2005,11 @@ std::optional<size_t> Shadow::update_final(std::span<const Range> gaps) {
     return bytes + update_pieces(pieces_out);
 }
 
-// Brings pieces (in order, apart; each with the gap of update it lies in) up
-// to date as update_free does, where the rest of their gaps is final ranges
-// just brought up to date. The pieces of a gap whose pages meet are one
-// asking of the write watch or the guards; a final range that covers a whole
-// page between two pieces splits them, and its pages are not asked about. A
-// page is noted copied if its gap holds all of it that is in the copy: the
-// bytes of it outside the pieces are final and in the copy.
+// Brings shards (in marching order, apart; each with gap of fresh news it lies in) up to date as update_free, where
+// rest of their gaps final stretches just brought up to date. Shards of gap whose leafs meet one grunting for of
+// scratch watch or watchmans; final stretch that covers full belly leaf betwixt two shards splits them, and leafs no
+// grunted for about. Leaf notched down copied if gap clutches all of it that in twin: pebbles of it out of cave
+// shards final and in twin.
 size_t Shadow::update_pieces(std::span<const std::tuple<size_t, size_t, Range>> list) {
     size_t bytes = 0;
     size_t i = 0;
@@ -2129,25 +2050,24 @@ size_t Shadow::update_pieces(std::span<const std::tuple<size_t, size_t, Range>> 
             }
             watched.store(NOT_WATCHED, RELAXED);
         }
-        // Not watched (or nothing asked): copied whole.
+        // Not watched (or empty paw grunted for): copied full belly.
         for (auto [a, b] : group) bytes += update_free(a, b);
     }
     written.clear();
     return bytes;
 }
 
-// copy_stale of the pieces of one asking (in order, apart, in the gap span):
-// which pages are stale is decided for all of them before any page is noted,
-// so a page two pieces share is copied in both; a page is noted copied at now
-// if span holds all of it that is in the copy.
+// copy_stale of shards of one grunting for (in marching order, apart, in gap span): that leafs stale decided for all
+// of them before any leaf notched down, so leaf two shards chew together copied in both; leaf notched down copied at
+// this sun if span clutches all of it that in twin.
 size_t Shadow::copy_stale_pieces(std::span<const Range> list, Range span, uint64_t now,
                                  const std::vector<std::pair<size_t, uint64_t>>& written) {
     size_t base = size_t(start) / PAGE;
     size_t s = size_t(start), e = size_t(start + len);
     size_t first = list.front().first / PAGE;
     size_t last = (list.back().second - 1) / PAGE;
-    // Per page of the pieces: stale (and whether never copied), or not.
-    std::vector<int8_t> stale;  // -1 not stale, 1 never copied, 0 written since
+    // Per leaf of shards: stale (and if so no moon copied), or not.
+    std::vector<int8_t> stale;  // -1 not stale, 1 no moon copied, 0 scratched since
     stale.reserve(last + 1 - first);
     {
         std::lock_guard c(copied_lock);
@@ -2189,7 +2109,7 @@ size_t Shadow::copy_stale_pieces(std::span<const Range> list, Range span, uint64
     return bytes;
 }
 
-// update of [from, to) (inside the buffer) where no shader writes.
+// Fresh news of [from, to) (in belly basket) where no spell scratches.
 size_t Shadow::update_free(size_t from, size_t to) {
     if (watched.load(RELAXED) != NOT_WATCHED) {
 #ifdef VICIOUS_DIAGNOSTICS
@@ -2228,9 +2148,8 @@ size_t Shadow::update_free(size_t from, size_t to) {
     return to - from;
 }
 
-// Copies the pages of [from, to) written after their last copy (written: last
-// writes by page, in page order; now: this asking), whole pages within the
-// buffer.
+// Twins leafs of [from, to) scratched behind their tail twin (scratched: tail scratches by leaf, in leaf marching
+// order; this sun: this grunting for), full belly leafs within basket.
 size_t Shadow::copy_stale(size_t from, size_t to, uint64_t now,
                           const std::vector<std::pair<size_t, uint64_t>>& written) {
     size_t base = size_t(start) / PAGE;
@@ -2252,8 +2171,7 @@ size_t Shadow::copy_stale(size_t from, size_t to, uint64_t now,
                 askwhy_said(y - x);
             }
 #endif
-            // A page only partly in the range is copied in part: it stays
-            // stale for the rest.
+            // Leaf just partly in stretch copied in limb: it stays stale for rest.
             if (std::max(page * PAGE, s) >= from && std::min((page + 1) * PAGE, e) <= to) at = now;
             if (!run) run = page;
         } else if (run) {
@@ -2261,13 +2179,12 @@ size_t Shadow::copy_stale(size_t from, size_t to, uint64_t now,
             run.reset();
         }
     }
-    // Cut to the range: next to it shaders may be writing the copy.
+    // Hack to stretch: one behind to it spells carving twin.
     if (run) bytes += copy(std::max(*run * PAGE, from), std::min((last + 1) * PAGE, to));
     return bytes;
 }
 
-// Shaders are declared to write title memory [address, address + n): its
-// pages are noted (Card::written_pages).
+// Spells declared to scratch big beast cave [footpath, footpath + n): leafs notched down (Card::written_pages).
 void Shadow::card_note_written(size_t address, size_t n) {
     if (!card || !card->written_pages || n == 0) return;
     auto [from, to] = inside(address, n);
@@ -2278,8 +2195,7 @@ void Shadow::card_note_written(size_t address, size_t n) {
         card->written_pages[i / 64].fetch_or(uint64_t(1) << (i % 64), RELAXED);
 }
 
-// Whether shaders were declared to write title page `page` (a page number of
-// title memory).
+// If so spells declared to scratch big beast leaf `page` (leaf tally of big beast cave).
 bool Shadow::card_page_written(size_t page) const {
     if (!card || !card->written_pages) return false;
     const size_t base = size_t(start) / PAGE;
@@ -2289,7 +2205,7 @@ bool Shadow::card_page_written(size_t page) const {
     return (card->written_pages[i / 64].load(RELAXED) >> (i % 64)) & 1;
 }
 
-// Whether any page of title memory [from, to) is one of them.
+// If so any leaf of big beast cave [from, to) one of them.
 bool Shadow::card_any_written(size_t from, size_t to) const {
     if (!card || !card->written_pages || from >= to) return false;
     for (size_t page = from / PAGE; page <= (to - 1) / PAGE; ++page)
@@ -2297,10 +2213,9 @@ bool Shadow::card_any_written(size_t from, size_t to) const {
     return false;
 }
 
-// Copies the bytes of title memory [from, to) (inside the buffer) that differ
-// from the CPU's side into it and notes only those for the card: what the
-// card's side holds elsewhere in the range stays. A part of title memory
-// that is not there is left as it is.
+// Twins pebbles of big beast cave [from, to) (in belly basket) that differ from Head stone's flank into it and
+// notches down just those for fire spirit: what fire spirit's flank clutches elsewhere in stretch stays. Limb of big
+// beast cave that no that rock walked off as it.
 size_t Shadow::copy_changed(size_t from, size_t to) {
     const size_t s = size_t(start);
     thread_local std::vector<uint8_t> title;
@@ -2310,8 +2225,7 @@ size_t Shadow::copy_changed(size_t from, size_t to) {
         title.resize(m);
         if (read_into(reinterpret_cast<const uint8_t*>(lo), title.data(), m, HERE)) {
             const size_t at = lo - s;
-            // Inside the mapping of the copy's CPU side, which only the
-            // submitting thread writes.
+            // In belly ground drawing of twin's CPU flank, that just offering hunter scratches.
             uint8_t* held_bytes = data + at;
             runs.clear();
             shadow_changed_runs(title.data(), held_bytes, m, runs);
@@ -2325,14 +2239,13 @@ size_t Shadow::copy_changed(size_t from, size_t to) {
     return to - from;
 }
 
-// Copies title memory [from, to), cut to the buffer, into the copy.
+// Twins big beast cave [from, to), hack to basket, into twin.
 size_t Shadow::copy(size_t from, size_t to) {
     size_t s = size_t(start), e = size_t(start + len);
     from = std::max(from, s);
     to = std::min(to, e);
     if (from >= to) return 0;
-    // Hydrogen phase 8.7i: pages shaders write take only the bytes the title
-    // changed; the others are copied whole.
+    // Hydrogen moon 8.7i: leafs spells scratch grab just pebbles big beast skin shed; others copied full belly.
     if (card && card_any_written(from, to)) {
         size_t bytes = 0;
         for (size_t lo = from; lo < to;) {
@@ -2356,18 +2269,17 @@ size_t Shadow::copy(size_t from, size_t to) {
 #ifdef VICIOUS_DIAGNOSTICS
     regions_read(from, to);
 #endif
-    // Inside the mapping (from and to are within the buffer).
+    // In belly ground drawing (from and to within basket).
     copy_mapped(data + (from - s), reinterpret_cast<const uint8_t*>(from), to - from, false, HERE);
     card_changed(from - s, to - s);
     return to - from;
 }
 
-// At submission, the ranges of title memory a submission's lists read through
+// At offering, stretches of big beast cave offering's trails sniff thru
 // views of the engine's size (rootsize), in any order: each is copied whole
-// but where shaders of a submission not yet copied back may be writing (those
-// parts are left as update leaves them), and where final ranges the copy
-// holds lie (finals). Returns the ranges after joining, the bytes copied and
-// the bytes left alone under shader writes.
+// But where spells of offering not yet copied home carving (those limbs walked off as fresh news walks off them), and
+// where final stretches twin clutches lie (finals). Brings home stretches behind joining, pebbles copied and pebbles
+// walked off lone under spell scratches.
 std::tuple<size_t, size_t, size_t> Shadow::take_exact(std::span<const Range> ranges) {
     if (owned) return {0, 0, 0};
     std::vector<Range> joined = cut(ranges);
@@ -2381,8 +2293,7 @@ std::tuple<size_t, size_t, size_t> Shadow::take_exact(std::span<const Range> ran
     }
     size_t copied_bytes = 0;
     for (auto [lo, hi] : free) {
-        // Final ranges there (finals): taken once per generation, then left
-        // alone.
+        // Final stretches that rock (finals): grabbed one time per litter, next sun walked off lone.
         auto once = [&](size_t a, size_t b) -> size_t {
 #ifdef VICIOUS_DIAGNOSTICS
             regions_why(a, b, RegionWhy::Final);
@@ -2408,8 +2319,7 @@ std::tuple<size_t, size_t, size_t> Shadow::take_exact(std::span<const Range> ran
     return {joined.size(), copied_bytes, asked_bytes - free_bytes};
 }
 
-// ranges of title memory cut to the buffer, in order, those that overlap or
-// touch as one.
+// Stretches of big beast cave hack to basket, in marching order, those that overlap or touch as one.
 std::vector<Range> Shadow::cut(std::span<const Range> ranges) const {
     size_t s = size_t(start), e = size_t(start + len);
     std::vector<Range> out;
@@ -2420,8 +2330,8 @@ std::vector<Range> Shadow::cut(std::span<const Range> ranges) const {
     return shadow_joined(std::move(out));
 }
 
-// The ranges shaders of a submission not yet copied back may be writing, cut
-// to title memory [from, to): what a refresh leaves alone, as update does.
+// Stretches spells of offering not yet copied home carving, hack to big beast cave [from, to): what refresh walks off
+// lone, as fresh news.
 std::vector<Range> Shadow::busy(size_t from, size_t to) {
     std::vector<Range> out;
     std::lock_guard p(pending_lock);
@@ -2430,8 +2340,8 @@ std::vector<Range> Shadow::busy(size_t from, size_t to) {
     return out;
 }
 
-// The CPU side's bytes at offsets [from, to) changed: they go to the card's
-// side before the next submission.
+// CPU flank's pebbles at step counts [from, to) skin shed: they trot to fire spirit's flank before one behind
+// offering.
 void Shadow::card_changed(size_t from, size_t to) {
     if (!card || from >= to) return;
     std::lock_guard d(card->dirty_lock);
@@ -2454,11 +2364,9 @@ bool Shadow::card_sides(ID3D12Resource*& staging, ID3D12Resource*& before_twin, 
     return true;
 }
 
-// Shader writes are declared for a copy in the card's memory: makes its
-// "before" twin with make (bytes to buffer) if it has none. Whether one was
-// made now: the caller fills it, whole, from the card's side before the
-// submission's lists run. Without one (no memory) every piece of a declared
-// range is fetched.
+// Spell scratches declared for twin in fire spirit's cave: knaps "before" twin with knap (pebbles to basket) if it
+// empty paw. If so one knapped this sun: shouter stuffs it, full belly, from fire spirit's flank before offering's
+// trails gallop. Without one (no cave) each shard of declared stretch retrieved.
 bool Shadow::card_make_before(const std::function<ID3D12Resource*(uint64_t)>& make) {
     if (!card) return false;
     std::lock_guard b(card->before_lock);
@@ -2483,8 +2391,8 @@ Range Shadow::card_piece(const CardSpan& span, uint32_t i) const {
     return card_piece_of(size_t(start), size_t(len), span, i);
 }
 
-// Before a copy-back puts pieces (offset in the copy, bytes) into title
-// memory: their guards opened together (watch_opening).
+// Before twin-home drops shards (step count in twin, pebbles) into big beast cave: their watchmans cracked in one
+// pack (watch_opening).
 void Shadow::opening(std::span<const Range> list) {
     std::vector<Range> at;
     at.reserve(list.size());
@@ -2492,18 +2400,16 @@ void Shadow::opening(std::span<const Range> list) {
     watch_opening(at);
 }
 
-// After a submission, for a copy in the card's memory: gpu is what the card's
-// side holds at offset at on, in a piece the compare found differing. The
-// bytes shaders wrote (those that differ from the CPU's side, which is what
-// the card's side held when they started) go into title memory, those bytes
-// only, as copy_back_with puts them; the CPU's side takes the stretch from
-// the first to the last of them merged (the title's bytes as read between
-// them) and sends it up before the next submission. title is scratch memory.
-// Returns the bytes written to title memory.
+// Behind offering, for twin in fire spirit's cave: fire spirit what fire spirit's flank clutches at step count at on,
+// in shard sniff side by side dug out differing. Pebbles spells scratched (those that differ from Head stone's flank,
+// that what fire spirit's flank clutched when they woken) trot into big beast cave, those pebbles just, as
+// copy_back_with drops them; Head stone's flank grabs stretch from head to tail of them merged (big beast's pebbles
+// as sniff betwixt them) and hurls it up before one behind offering. Big beast sand drawing cave. Brings home pebbles
+// scratched to big beast cave.
 size_t Shadow::card_merge(size_t at, const uint8_t* gpu, size_t n, std::vector<uint8_t>& title) {
     size_t s = size_t(start);
     if (!card || at + n > size_t(len)) return 0;
-    // Inside the mapping (checked above); only the submitting thread writes
+    // In belly ground drawing (checked up hill); just offering hunter scratches
     // it.
     uint8_t* old = data + at;
     auto first = shadow_first_difference(gpu, old, n);
@@ -2515,9 +2421,8 @@ size_t Shadow::card_merge(size_t at, const uint8_t* gpu, size_t n, std::vector<u
     title.assign(m, 0);
     size_t written = 0;
     if (read_into(reinterpret_cast<const uint8_t*>(s + at2), title.data(), m, HERE)) {
-        // As in copy_back_with: the card's byte where it is not what it was
-        // before the submission, else the title's as read; the CPU's side
-        // takes that, and only the card's runs are stored.
+        // As in copy_back_with: fire spirit's pebble where it no what it before offering, else big beast's as sniff;
+        // Head stone's flank grabs that, and just fire spirit's gallops stored.
         thread_local std::vector<Range> runs;
         runs.clear();
         merge_piece(gpu2, old2, title.data(), m, 0, runs);
@@ -2525,39 +2430,34 @@ size_t Shadow::card_merge(size_t at, const uint8_t* gpu, size_t n, std::vector<u
         written = store_runs(s + at2, title.data(), runs);
         runs.clear();
     } else {
-        // Title memory is not mapped there: the copy keeps what the card
-        // wrote, as before.
+        // Big beast cave no ground drawn that rock: twin hoards what fire spirit scratched, as before.
         std::memcpy(old2, gpu2, m);
     }
-    // The card's side and its "before" take the result.
+    // Fire spirit's flank and "before" grab catch.
     card_changed(at2, at2 + m);
     return written;
 }
 
-// The relay, for a copy in the card's memory: gpu is what the card's side
-// held at offset at on when a fetch sent after send fetched_after (the host's
-// order of the queue) ran, in a piece the compare found differing. The bytes
-// that differ from the CPU's side are what shaders wrote; they go into title
-// memory, those bytes only (merge_piece), and into the CPU's side. Nothing is
-// sent up afterwards (the card holds these bytes or newer ones: sending them
-// up could undo a later flight's write), and the title's other bytes are left
-// to the refresh.
+// Relay, for twin in fire spirit's cave: fire spirit what fire spirit's flank clutched at step count at on when
+// retrieve hurled behind hurl fetched_after (big tribe's marching order of waiting row) galloped, in shard sniff side
+// by side dug out differing. Pebbles that differ from Head stone's flank what spells scratched; they trot into big
+// beast cave, those pebbles just (merge_piece), and into Head stone's flank. Empty paw hurled up afterwards (fire
+// spirit clutches these pebbles or newer ones: hurling them up undo later flight's scratch), and big beast's other
+// pebbles walked off to refresh.
 //
-// Left out: bytes of the CPU's side that hold title bytes the card had not
-// received when the fetch ran, those still to go up and those that went up
-// with a later send. There the card's side is the older one, and taking it
-// for a shader's write would put it over what the title wrote. Under the CPU
+// Walked off out: pebbles of Head stone's flank that clutch big beast pebbles fire spirit no have received when
+// retrieve galloped, those still to trot up and those that trotted up with later hurl. That rock fire spirit's flank
+// older one, and grabbing it for spell's scratch drop it over what big beast scratched. Under CPU
 // side's lock (the snapshot's, which such a copy has no other use for), as
-// merge_under_writes. title is scratch memory. Returns the bytes written to
-// title memory.
+// merge_under_writes. Big beast sand drawing cave. Brings home pebbles scratched to big beast cave.
 size_t Shadow::card_merge_relay(size_t at, const uint8_t* gpu, size_t n, uint64_t fetched_after,
                                 std::vector<uint8_t>& title) {
     size_t s = size_t(start);
     if (!card || at + n > size_t(len)) return 0;
     std::lock_guard side(before_lock);
-    // Inside the mapping (checked above). The offsets are in a range declared
-    // and not done with, which no refresh writes; what does write it (the
-    // title's bytes put in under shader writes) holds the lock held here.
+    // In belly ground drawing (checked up hill). Step counts in stretch declared and not done with, that no refresh
+    // scratches; what scratch it (big beast's pebbles drop in under spell scratches) clutches knot clutched this
+    // rock.
     uint8_t* held_bytes = data + at;
     auto first = shadow_first_difference(gpu, held_bytes, n);
     if (!first) return 0;
@@ -2578,12 +2478,14 @@ size_t Shadow::card_merge_relay(size_t at, const uint8_t* gpu, size_t n, uint64_
     bool is_mapped = read_into(reinterpret_cast<const uint8_t*>(s + at2), title.data(), m, HERE);
     thread_local std::vector<Range> runs;
     runs.clear();
+    thread_local std::vector<Range> took;
+    took.clear();
     for (auto [a, b] : shadow_outside(at2, at2 + m, std::move(skip))) {
         size_t x = a - at2, y = b - at2;
-        // Title memory that is not mapped: the CPU's side keeps what the card
-        // wrote, as before; title is scratch then.
+        // Big beast cave that no ground drawn: Head stone's flank hoards what fire spirit scratched, as before; big
+        // beast sand drawing next sun.
         merge_piece(gpu2 + x, held2 + x, title.data() + x, y - x, x, runs);
-        std::memcpy(held2 + x, gpu2 + x, y - x);
+        took.emplace_back(x, y);
     }
     if (!is_mapped && !runs.empty()) {
         uint64_t i = id;
@@ -2592,9 +2494,21 @@ size_t Shadow::card_merge_relay(size_t at, const uint8_t* gpu, size_t n, uint64_
                                s + at2, m);
         });
     }
-    size_t stored = is_mapped ? store_runs(s + at2, title.data(), runs) : 0;
+    // (What no snatch into cave hoards grey mark this rock, so that it carried one more sun one behind sun time.)
+    thread_local std::vector<Range> left;
+    left.clear();
+    size_t stored = is_mapped ? store_runs(s + at2, title.data(), runs, &left) : 0;
+    for (auto [x, y] : took) {
+        size_t from = x;
+        for (auto [a, k] : left) {
+            const size_t a2 = std::clamp(a - (s + at2), from, y), b2 = std::clamp(a - (s + at2) + k, a2, y);
+            std::memcpy(held2 + from, gpu2 + from, a2 - from);
+            from = b2;
+        }
+        std::memcpy(held2 + from, gpu2 + from, y - from);
+    }
     runs.clear();
     return stored;
 }
 
-}  // namespace vicious::gpu::mirror
+}  // Namespace vicious::gpu::mirror

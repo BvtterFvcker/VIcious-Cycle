@@ -21,6 +21,10 @@ struct Given {
     // Ray Reconstruction reads them: a mask by degrees, of the title's two and
     // of lone sparks in the light.
     bool rays = false;
+    // Drawn part of paint and vectors (0: all of it): no spear wasted on empty hide beside it.
+    uint32_t render[2] = {};
+    // Vectors drawn as big as what is shown: all of them count.
+    bool vectors_whole = false;
 };
 
 // What DLSS is given: the colour, the motion vectors, the mask (null: none).
@@ -49,5 +53,8 @@ Pictures ready(const void* list, const Given& given);
 bool stretched(const void* list, void* colour, const uint32_t (&render)[2], void* to, const uint32_t (&size)[2]);
 
 bool mask_on();
+
+// Stretcher sent off: twins go back to heap (trails yet under way hold own grip). Next one's first paint knaps new ones.
+void clear();
 
 }  // namespace vicious::gpu::present::dlssinputs

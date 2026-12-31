@@ -48,11 +48,6 @@ static const uint MAX_ELEMENT = 134217727u;
 groupshared uint hist[256];
 groupshared uint block_sum[16];
 
-uint table_slot(uint table_base, uint byte_off)
-{
-    return min(table_lists.Load(((table_base + byte_off) >> 5u) << 2u), NULL_SLOT);
-}
-
 [numthreads(256, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 {
@@ -65,15 +60,16 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
     if (group != 0u)
         return;
 
-    // Hoist count load; uniform early-exit if there are no elements to sort.
-    RWBuffer<float4> bufCount = ResourceDescriptorHeap[table_slot(table0, 64u)];
+    // Uniform early-exit if there are no elements to sort.
+    uint3 slots = min(table_lists.Load3((table0 >> 5u) << 2u), NULL_SLOT);   // bufIn, bufOut, bufCount
+    RWBuffer<float4> bufCount = ResourceDescriptorHeap[slots.z];
     uint count = asuint(bufCount[min(count_idx, MAX_ELEMENT)].x);
     if (count == 0u)
         return;
 
     // Hoist input & output buffer handles once outside both inner loops.
-    Buffer<float4>   bufIn  = ResourceDescriptorHeap[table_slot(table0, 0u)];
-    RWBuffer<float4> bufOut = ResourceDescriptorHeap[table_slot(table0, 32u)];
+    Buffer<float4>   bufIn  = ResourceDescriptorHeap[slots.x];
+    RWBuffer<float4> bufOut = ResourceDescriptorHeap[slots.y];
 
     // Step 1: Clear 256-bucket TGSM histogram.
     hist[tid] = 0u;

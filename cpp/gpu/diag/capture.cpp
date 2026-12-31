@@ -25,7 +25,6 @@
 #include <format>
 #include <fstream>
 #include <limits>
-#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -34,7 +33,6 @@
 #include <unordered_set>
 #include <vector>
 
-#include "bridge/gpu.h"
 #include "gpu/commands/barriers.h"
 #include "gpu/commands/commands.h"
 #include "gpu/common.h"

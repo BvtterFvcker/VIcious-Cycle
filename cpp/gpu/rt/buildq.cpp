@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <deque>
@@ -17,6 +16,7 @@
 #include <vector>
 
 #include "bridge/gputitlelist.h"
+#include "core/clock.h"
 #include "core/text.h"
 #include "gpu/cardfence.h"
 #include "gpu/common.h"
@@ -32,9 +32,7 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 
-uint64_t micros_since(Clock::time_point at) {
-    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - at).count());
-}
+using core::micros_since;
 
 using core::trimmed;
 

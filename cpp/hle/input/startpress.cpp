@@ -2,14 +2,11 @@
 // choice): it waits for a button before it loads anything, and gets that one
 // press by itself.
 //
-// The screen stands when no file is asked for any more after the boot's own
-// loading and no world is there. The press is answered by loading or by the
-// saves being read, and nothing is pressed after that, nor once the player has
-// pressed anything, nor while a message box is open (its answer is the player's).
-#include <algorithm>
+// Big wall stands when no bark scroll grunted for for any more behind boot's own hauling and no land that rock. Press
+// grunted back by hauling or by saves sniff, and empty paw pressed behind that, nor one time man pressed any bone,
+// nor as message box crack (echo man's).
 #include <atomic>
 #include <chrono>
-#include <cstring>
 #include <string>
 
 #include "hle/common.h"

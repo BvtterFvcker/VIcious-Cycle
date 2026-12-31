@@ -297,13 +297,18 @@ groupshared uint mask_words[4];
 
 // 0xec4-0xfb0: the sums of the 64 lanes' positions, as the console's reduction adds them: a pairwise
 // tree over the lanes in order (float addition commutes exactly, so each step's operand order does not
-// matter, only the grouping).
-float3 tree_sum()
+// matter, only the grouping). `valid`: a bit a lane, set where the lane is valid.
+float3 tree_sum(out uint2 valid)
 {
     precise float3 s8[8];
+    valid = 0u;
     [unroll] for (uint g = 0u; g < 8u; g++) {
         precise float3 x[8];
-        [unroll] for (uint k = 0u; k < 8u; k++) x[k] = asfloat(lane_pos[8u * g + k].xyz);
+        [unroll] for (uint k = 0u; k < 8u; k++) {
+            const uint4 r = lane_pos[8u * g + k];
+            x[k] = asfloat(r.xyz);
+            valid[g >> 2u] |= r.w << ((8u * g + k) & 31u);
+        }
         s8[g] = ((x[0] + x[1]) + (x[2] + x[3])) + ((x[4] + x[5]) + (x[6] + x[7]));
     }
     precise float3 r = ((s8[0] + s8[1]) + (s8[2] + s8[3])) + ((s8[4] + s8[5]) + (s8[6] + s8[7]));
@@ -353,17 +358,14 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
 
     if (inside) {
-        // 0xfb4, 0x1044: the valid lanes' count and the first of them.
-        uint count = 0u, first = 64u;
-        [loop] for (uint j = 0u; j < 64u; j++) {
-            uint w = lane_pos[j].w;
-            count += w;
-            if (w != 0u && first == 64u) first = j;
-        }
+        // 0xec4-0xfb4, 0x1044: the sum of the positions, the valid lanes' count and the first of them.
+        uint2 lanes;
+        float3 sum = tree_sum(lanes);
+        uint count = countbits(lanes.x) + countbits(lanes.y);
         // 0x108c-0x1098: the decals are tested when a lane is valid.
         if (count != 0u) {
-            // 0xec4-0xfc8: the mean position.
-            float3 sum = tree_sum();
+            uint first = lanes.x != 0u ? firstbitlow(lanes.x) : 32u + firstbitlow(lanes.y);
+            // 0xfb8-0xfc8: the mean position.
             precise float rc = 1.0f / float(count & 0xffu);   // v_cvt_f32_ubyte0, v_rcp_iflag_f32
             precise float3 mean = sum * rc;
             // 0xfcc-0x1038, 0x1058: the radius, the largest distance of a valid lane from the mean.

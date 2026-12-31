@@ -103,6 +103,17 @@ int32_t vicious_hle_debug_call_sites(void);
    the vector ones, bit 1 with FMA, bit 2 each checked against the plain one. */
 uint32_t vicious_hle_float_kernels(void);
 
+/* ---- waits.cpp ---- */
+
+/* The render thread's short rest of a loading, a tenth of a millisecond: ends at once when the main thread rests, and
+   wakes it. 0: not now (the world is shown, or no timer), nobody rested. */
+int32_t vicious_hle_loading_rest(void);
+
+/* ---- xmem.cpp ---- */
+
+/* Of the calling thread, for others to read: not 0 while it changes a mapping. Valid while the thread lives. */
+const int32_t* vicious_hle_xmem_holding(void);
+
 /* ---- placement.cpp ---- */
 
 /* The layer's start: the frame threads' binding. */

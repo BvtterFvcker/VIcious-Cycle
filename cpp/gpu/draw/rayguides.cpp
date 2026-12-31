@@ -1,16 +1,13 @@
-// What Ray Reconstruction wants to know besides the picture (VICIOUS_RAY_RECONSTRUCTION=1,
-// the player's choice; cpp/gpu/present/dlss.cpp hands it on): the surfaces'
-// colours, how much they mirror, the way they face with how rough they are, and
-// how far away what they mirror is.
+// What Spear of light Reconstruction wants to know besides painting (VICIOUS_RAY_RECONSTRUCTION=1, man's choice;
+// cpp/gpu/present/dlss.cpp hands it on): surfaces' paints, how much they mirror, way they face with how rough they,
+// and how far away what they mirror.
 //
-// The title has all of it. Its surfaces are the six targets bound at once with
-// their depth, known by their formats; the camera and how far the mirrored rays
-// went stand in the table of the program that joins those rays into a picture.
-// Right behind that program the surfaces are sure to be whole and readable, so
-// the guides are made there, into textures of the layer's that the upscaler
-// reads later in the frame. Water and glass are drawn after the surfaces and
-// stand before them: behind the programs that join their rays, their own way
-// of facing, roughness and distances take the place of what lies behind.
+// Big beast all of it. Surfaces six throw marks tied in one breath with their farness, smelled by their weaves; eye
+// and how far mirrored spear of lights trotted stand in stone table of chant that joins those spear of lights into
+// painting. Good paw at tail of that chant surfaces sure to full belly and readable, so guides knapped that rock,
+// into hide paintings of middle man's that stretcher sniffs later in sunrise. Wet and clear ice smeared behind
+// surfaces and stand before them: at tail of chants that join their spear of lights, their own way of facing,
+// roughness and distances grab plant of what lies at tail of.
 #ifdef VICIOUS_DIAGNOSTICS
 #include "core/tally.h"
 #endif
@@ -21,7 +18,6 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
-#include <format>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -32,13 +28,13 @@
 #include <vector>
 
 #include "bridge/gpudraw.h"
-#include "bridge/gpuhost.h"
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
 #include "bridge/gpuresource.h"
 #include "gpu/commands/barriers.h"
 #include "gpu/descriptor/host.h"
 #include "gpu/mirror/shared.h"
+#include "gpu/pipeline/firstset.h"
 #include "gpu/resource/resource.h"
 
 namespace vicious::gpu::draw {
@@ -51,15 +47,15 @@ const Object* obj(size_t p) { return reinterpret_cast<const Object*>(p); }
 
 constexpr size_t POOL_PICTURES = 8;
 constexpr const char* SAID = "vicious_gpu::host";
-// The program's own table (root parameter 1) and the one all programs read (0).
+// Chant's own stone table (root gift 1) and one all chants sniff (0).
 constexpr uint32_t DWORDS = 8, DISTANCES_AT = 2, RAYS_AT = 4, CAMERA_AT = 11, DEPTH_AT = 94;
-// The same of water (its surface, that one's depth, the rays' distances and words; the frame's numbers all programs
-// read, and there what is added to its roughness) and of glass (its layer, among what all programs read).
+// same of wet (surface, that one's farness, spear of lights's distances and grunt words; sunrise's tallys all chants
+// sniff, and that rock what heaped on to roughness) and of clear ice (middle man, among what all chants sniff).
 constexpr uint32_t WATER_AT = 12, WATER_DEPTH_AT = 4, WATER_DISTANCES_AT = 2, WATER_RAYS_AT = 6, FRAME_AT = 129, ROUGHER_AT = 0x264;
 constexpr uint32_t GLASS_AT = 117, GLASS_DISTANCES_AT = 2, GLASS_RAYS_AT = 5;
 constexpr uint32_t READS = 7, WRITES = 4, VIEWS = READS + WRITES, KEPT_RUNS = 17, PLACES = 192, WORDS = 18, MAKES = 64;
 static_assert(VIEWS * KEPT_RUNS <= PLACES && PLACES % 64 == 0);
-// The targets' formats: colours, smoothness with the way they face, what they mirror head on, and three more.
+// Throw marks's weaves: paints, smoothness with way they face, what they mirror head on, and three more.
 constexpr std::array<uint32_t, 6> SURFACES = {29, 28, 28, 28, 28, 28};
 constexpr std::array<DXGI_FORMAT, WRITES> MADE = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
                                                   DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT};
@@ -489,19 +485,19 @@ struct Surfaces {
 struct Gear {
     Com<ID3D12RootSignature> root;
     Com<ID3D12PipelineState> pass;
-    // Of glass and of water; null: the host refused it (said).
+    // Of clear ice and of wet; empty paw: big tribe spat at it (howled out).
     Com<ID3D12PipelineState> layers[2];
     std::mutex lock;
     std::array<Com<ID3D12Resource>, WRITES> guides;
     uint32_t width = 0, height = 0, makes = 0;
     uint64_t made_at = 0;
     bool refused = false;
-    // The frame the guides were made in last, and its camera.
+    // Sunrise guides knapped in tail, and eye.
     uint64_t frame = 0, runs = 0;
     Camera camera;
     std::unordered_map<const descriptor::HostHeap*, uint32_t> slots;
 };
-// The title's rays are raw now, none taken from the picture (vicious_gpu_ray_guides_raw).
+// Big beast's spear of lights raw this sun, empty paw grabbed from painting (vicious_gpu_ray_guides_raw).
 std::atomic<bool> RAW{false};
 std::mutex SURFACES_LOCK;
 Surfaces SEEN;
@@ -512,7 +508,7 @@ void bytes_into(void* ctx, const uint8_t* bytes, size_t len) {
     static_cast<std::vector<uint8_t>*>(ctx)->assign(bytes, bytes + len);
 }
 
-// Null: not asked for, or the host refused the pass (said).
+// Empty paw: not grunted for for, or big tribe spat at dance (howled out).
 Gear* gear() {
     static Gear* const made = []() -> Gear* {
         ID3D12Device* device = resource::host_device();
@@ -556,7 +552,8 @@ bool guides_for(Gear& g, ID3D12Device* device, uint32_t width, uint32_t height) 
     if (g.guides[0] && g.width == width && g.height == height) return true;
     g.guides = {};
     g.frame = 0;
-    // (Many hides fast: stop. Long rest between: count from one again. Told no by cave: no stays no.)
+    // (Many hides deer quick: freeze. Mammoth long rest betwixt: tally from one one more sun. Told no by cave: no
+    // stays no.)
     const uint64_t now = GetTickCount64();
     if (now - g.made_at > 5000) g.makes = 0;
     if (g.refused || g.makes >= MAKES) return false;
@@ -593,13 +590,12 @@ bool guides_for(Gear& g, ID3D12Device* device, uint32_t width, uint32_t height) 
     return true;
 }
 
-// Whether a camera is the one of a picture of this size moved by `jitter` points.
+// If so eye one of painting of this bigness dragged by `jitter` points.
 bool moved_as(const std::array<float, 2>& own, const float jitter[2], uint32_t width, uint32_t height) {
     return std::abs(own[0] * float(width) * -0.5f - jitter[0]) < 0.015f && std::abs(own[1] * float(height) * 0.5f - jitter[1]) < 0.015f;
 }
 
-// The title's camera out of its 480 bytes, and the axes from the camera to the
-// world; none where the numbers are no camera's.
+// Big beast's eye out of 480 pebbles, and axes from eye to land; empty paw where tallys no eye's.
 std::optional<std::pair<Camera, Matrix>> camera_of(const std::array<float, CAMERA_BYTES / 4>& w) {
     Matrix turned, projection, back;
     std::memcpy(turned.data(), &w[0], 64);
@@ -630,16 +626,14 @@ std::optional<std::pair<Camera, Matrix>> camera_of(const std::array<float, CAMER
     return std::make_pair(c, back);
 }
 
-// The two records of the view the title draws with, a frame each in turn: the
-// projection as it is (+0), moved for the picture (+0x40), and the camera's axes
-// and place in the world (+0xc0).
+// Two bone notes of window hole big beast paint strokes with, sunrise each in turn: projection as it (+0), dragged
+// for painting (+0x40), and eye's axes and plant in land (+0xc0).
 std::atomic<uintptr_t> VIEWS_AT[2]{};
 constexpr size_t VIEW_FLOATS = 0x100 / 4;
 
-// The camera of the picture moved by `jitter` points. The lists of a frame are
-// recorded beside each other, and the one with the upscaler mostly before the
-// one whose program joins the mirrored rays and has the camera bound; the
-// title's own records hold it all along.
+// Eye of painting dragged by `jitter` points. Trails of sunrise bone noted beside each other, and one with stretcher
+// mostly before one whose chant joins mirrored spear of lights and eye tied; big-beast own bone notes clutch it all
+// along.
 std::optional<Camera> camera_drawn(const float jitter[2], uint32_t width, uint32_t height) {
     for (const auto& at : VIEWS_AT) {
         const uintptr_t from = at.load(std::memory_order_relaxed);
@@ -653,7 +647,7 @@ std::optional<Camera> camera_drawn(const float jitter[2], uint32_t width, uint32
         Camera c;
         std::memcpy(c.to_picture.data(), moved, 64);
         c.to_picture[8] = c.to_picture[9] = 0.0f;
-        // (The record counts depth from the near plane on; the picture's own is the other way round.)
+        // (bone note tallys farness from near flat ground on; painting's own other way round.)
         for (int k = 0; k < 4; ++k) c.to_picture[k * 4 + 2] = moved[k * 4 + 3] - moved[k * 4 + 2];
         c.jitter = {moved[8], moved[9]};
         c.width = width;
@@ -694,7 +688,7 @@ Shown read_at(const State& state, size_t slot, uint32_t at) {
 
 using ReadFrom = std::array<std::pair<ID3D12Resource*, DXGI_FORMAT>, READS>;
 
-// The next places for a pass's views in the heap the title's tables stand in. Under the gear's lock.
+// One behind plants for dance's window holes in meat pile big beast's stone tables stand in. Under gear's knot.
 std::optional<uint32_t> places_for(Gear& g, descriptor::HostHeap* heap) {
     auto it = g.slots.find(heap);
     if (it == g.slots.end()) {
@@ -708,7 +702,7 @@ std::optional<uint32_t> places_for(Gear& g, descriptor::HostHeap* heap) {
     return it->second + uint32_t(g.runs++ % KEPT_RUNS) * VIEWS;
 }
 
-// One pass over the picture, from what it reads into the guides, which rest readable before and after.
+// One dance over painting, from what it sniffs into guides, that rest readable before and behind.
 void record_pass(const HostList& list, const Gear& g, ID3D12PipelineState* pass, descriptor::HostHeap& heap, uint32_t first, const ReadFrom& reads,
                  const std::array<Com<ID3D12Resource>, WRITES>& guides, const std::array<uint32_t, WORDS>& words, uint32_t width, uint32_t height) {
     ID3D12Device* const device = resource::host_device();
@@ -738,16 +732,16 @@ void record_pass(const HostList& list, const Gear& g, ID3D12PipelineState* pass,
     ID3D12GraphicsCommandList* const l = list.list;
     barriers_record_layer(l, nullptr, 0, to_write, WRITES);
     l->SetComputeRootSignature(g.root.get());
-    l->SetPipelineState(pass);
+    pipeline::set_ours(l, pass);
     l->SetComputeRoot32BitConstants(0, WORDS, words.data(), 0);
     l->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{heap.gpu_handle(first)});
     l->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     barriers_record_layer(l, nullptr, 0, at_rest, WRITES);
 }
 
-}  // namespace
+}  // Namespace
 
-// At a bind of targets: the title's surfaces are noted, if these are they.
+// At tie of throw marks: big beast's surfaces notched down, if these they.
 void State::note_surfaces() {
     if (target_views.size() != SURFACES.size() || !depth_view || !wanted()) return;
     Surfaces s;
@@ -767,8 +761,8 @@ void State::note_surfaces() {
     SEEN = std::move(s);
 }
 
-// Behind the program that joins the mirrored rays, whose table still stands.
-// Leaves the list's compute state to be sent again.
+// At tail of chant that joins mirrored spear of lights, whose stone table still stands. Walks off trail's counting
+// magic mood to hurled one more sun.
 void State::ray_guides(const HostList& list) {
     if (!wanted() || heaps[0] == 0) return;
     Gear* const g = gear();
@@ -781,7 +775,7 @@ void State::ray_guides(const HostList& list) {
         std::lock_guard hold(SURFACES_LOCK);
         s = SEEN;
     }
-    // (Lists of a frame are recorded beside each other.)
+    // (Trails of sunrise bone noted beside each other.)
     if (!s.textures[0] || !deep.texture || deep.width != s.width || deep.height != s.height ||
         (frame > s.frame ? frame - s.frame : s.frame - frame) > 2) {
         VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET, "Ray Reconstruction: the title's surfaces are not found (depth {}x{}, surfaces {}x{})",
@@ -817,7 +811,7 @@ void State::ray_guides(const HostList& list) {
         for (int k = 0; k < 3; ++k) words[4 + 4 * row + k] = std::bit_cast<uint32_t>(back[row * 4 + k]);
     words[7] = std::bit_cast<uint32_t>(picture[0]);
     words[11] = std::bit_cast<uint32_t>(picture[5]);
-    // (VICIOUS_RAY_FAR=0: at half size a mirrored sky is told as nothing, as before.)
+    // (VICIOUS_RAY_FAR=0: at half hide bigness mirrored sky told as empty paw, as before.)
     static const uint32_t FAR_TOO = vicious::gpu::env("VICIOUS_RAY_FAR") == "0" ? 0 : 4;
     words[15] = !distances ? 0 : (whole && RAW.load(std::memory_order_relaxed) ? 3 : 1) | FAR_TOO;
     words[16] = std::bit_cast<uint32_t>(picture[14]);
@@ -855,8 +849,8 @@ void State::ray_guides(const HostList& list) {
         logf(Level::Info, SAID, "Ray Reconstruction: its guides are made size={}x{} mirrored rays={}x{}", width, height, reach.width, reach.height);
 }
 
-// Behind the program that joins the rays of water, or of glass: their own
-// surface into the guides, where it stands before the others.
+// At tail of chant that joins spear of lights of wet, or of clear ice: their own surface into guides, where it stands
+// before others.
 void State::ray_guides_before(const HostList& list, bool water) {
     if (!wanted() || heaps[0] == 0) return;
     Gear* const g = gear();
@@ -934,7 +928,7 @@ void State::ray_guides_before(const HostList& list, bool water) {
         logf(Level::Info, SAID, "Ray Reconstruction: knows of {} size={}x{} rays={}x{}", what, width, height, reach.width, reach.height);
 }
 
-}  // namespace vicious::gpu::draw
+}  // Namespace vicious::gpu::draw
 
 extern "C" void vicious_gpu_ray_guides_views(uintptr_t one, uintptr_t other) {
     vicious::gpu::draw::VIEWS_AT[0].store(one, std::memory_order_relaxed);
@@ -945,7 +939,7 @@ extern "C" void vicious_gpu_ray_guides_raw(int32_t on) {
     vicious::gpu::draw::RAW.store(on != 0, std::memory_order_relaxed);
 }
 
-// (Each guide comes with a reference, the caller's to let go.)
+// (Each guide wanders in with reference, shouter's to wave on trot.)
 extern "C" int32_t vicious_gpu_ray_guides_get(const uint32_t render[2], const float jitter[2], vicious_gpu_ray_guides* out) {
     using namespace vicious::gpu;
     using namespace vicious::gpu::draw;
@@ -956,7 +950,8 @@ extern "C" int32_t vicious_gpu_ray_guides_get(const uint32_t render[2], const fl
     if (!g->guides[0] || g->width != render[0] || g->height != render[1] || g->frame == 0) return 0;
     const std::optional<Camera> exact = camera_drawn(jitter, render[0], render[1]);
     const Camera& c = exact ? *exact : g->camera;
-    // Said once: how far the title's record is from the camera the program that joins the rays had bound for the same picture.
+    // Howled out one time: how far big beast's bone note from eye chant that joins spear of lights tied for same
+    // painting.
     static bool compared = false;
     if (!compared && exact && g->camera.frame == now && moved_as(g->camera.jitter, jitter, render[0], render[1])) {
         compared = true;

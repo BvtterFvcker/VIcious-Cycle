@@ -11,14 +11,13 @@
 //   nothing (0x7a4).
 // - The cell (0xb4-0x28c): the tile's pixel (x * 8, y * 8) is scaled by B+0xc0 [0x18], [0x1c] and by B+0x0
 //   [0x44], [0x48] (the console's multiply, a zero operand gives zero), cut by the cell size A+0x1e0 [0x518]
-//   (the console's division sequence) into the cell (x_cell, y_cell). The cell's depth is A+0x5a0's green at the
+//   into the cell (x_cell, y_cell). The cell's depth is A+0x5a0's green at the
 //   cell, the median of it, B+0x0 [0x34] and the half-float at element 1024 of A+0xc0. The last slice to visit is
 //   min(slices - 1, slices * saturate(B+0x40's red at the tile / that median)), slices being A+0x1e0 [0x514].
 // - The slice loop (0x288-0x694): slice i of the cell is element ((x_cell * s16 + y_cell) * s17 + i) * 13 of
-//   A+0x2c0, s16 = A+0x1e0 [0x510], s17 = [0x514]. The slice is lit when its first word is not zero and, going
-//   through bits 0 to 11 of that word, a bit that is clear or a word at element + bit + 1 that is zero is met
-//   before the end; or, with all of those present, when bit 12 is set and the word at element + 13 is not zero.
-//   The loop ends at the first lit slice or after the last one.
+//   A+0x2c0, s16 = A+0x1e0 [0x510], s17 = [0x514]. The slice is lit when, of bits 0 to 12 of its first word, one
+//   is set whose own word, at element + bit + 1, is not zero: a thread goes on to the next bit only where the bit
+//   is clear or its word is zero (0x2d4-0x30c). The loop ends at the first lit slice or after the last one.
 // - The lists (0x698-0x77c): a tile whose loop ended on a lit slice goes to the local list, the others to the main
 //   list. Both lists live in the buffer at B+0x80 and their counters in the one at B+0x60: the main list counts up
 //   from element 0 with its counter at byte 0 (0x6dc); the local list counts down from the end with its counter at
@@ -27,13 +26,10 @@
 //   tile's bit is or-ed into the output mask at B+0xa0 (0x79c), so the output mask equals the input mask.
 //
 // Why this file exists. The console reserves the slots once per wave of 64, after the loop, with one atomic by
-// the first lane and the others' ranks from the lane masks. The translation does it inside the loop's exit,
-// once per host wave and per exit iteration, with an elected lane, a ballot and a lane read of the base. On an
-// RTX 4080 under vkd3d-proton (32-lane waves, 2026-12-06) the water lit by local lights then came out dark,
-// except the tiles at bits 0 and 16 of each mask word: the lanes that always make their own reservation. With
-// this file the same view, all 853 of its tiles in the local list, is lit right. Here every tile takes its slot
-// with one atomic add on its own, and no wave operation is used. The order of the entries inside a list is not
-// the console's, which no reader depends on; the set of entries and the final counters are the same.
+// the first lane and the others' ranks from the lane masks. In 32-lane waves the same reservation, made at each
+// exit of the loop, leaves water tiles dark. Here every tile takes its slot with one atomic add on its own, and
+// no wave operation is used. The order of the entries inside a list is not the console's, which no reader
+// depends on; the set of entries and the final counters are the same.
 //
 // Bindings: the user data's 8 dwords (the two table words are dwords 4 and 5), the table lists (t252) and the
 // views' shifts (t253), as the translation.
@@ -81,7 +77,7 @@ Raw raw(uint e)
     Raw r;
     bool placed = (e >> 31u) != 0u;
     r.slot = min(placed ? HEAP_VIEW_SLOT : e, NULL_SLOT);
-    r.shift = placed ? (e << 4u) : view_shifts.Load(min(min(e, 2097151u) << 2u, MAX_BYTE));
+    r.shift = select(placed, e << 4u, view_shifts.Load(min(min(e, 2097151u) << 2u, MAX_BYTE)));
     return r;
 }
 uint raw_at(Raw r, uint off)
@@ -116,34 +112,19 @@ float med3(float a, float b, float c)
     return r;
 }
 
-uint mulhi_u32(uint a, uint b) { return upper_product(a, b); }
-
-// The console's unsigned division sequence (0x178-0x224: v_rcp_iflag_f32 of the divisor, two corrections).
-uint udiv_c(uint n, uint d)
-{
-    P float r = rcp_c(float(d));
-    uint k = uint(lmul(asfloat(0x4f7ffffeu), r));
-    k += mulhi_u32(k, (0u - d) * k);
-    uint q = mulhi_u32(n, k);
-    uint rem = n - q * d;
-    if (rem >= d) { rem -= d; q += 1u; }
-    if (rem >= d) q += 1u;
-    return q;
-}
-
 // ---- the slices ----
 uint cell_word(Buffer<float4> cells, uint i) { return asuint(cells.Load(int(min(i, MAX_ELEMENT))).x); }
 
-// 0x2b0-0x670: the console's flag of a slice, 1 when the lights reach the tile there.
+// 0x2b0-0x670: whether a light reaches the tile in a slice: one of the first word's bits 0 to 12 is set and its
+// own word names a light. Only the set bits' words are read.
 bool slice_lit(Buffer<float4> cells, uint first)
 {
-    uint bits = cell_word(cells, first);
-    if (bits == 0u) return false;
-    for (uint i = 0u; i < 12u; i++) {
-        uint w = ((bits >> i) & 1u) != 0u ? cell_word(cells, first + i + 1u) : 0u;
-        if (w == 0u) return true;
+    uint bits = cell_word(cells, first) & 0x1fffu;
+    while (bits != 0u) {
+        if (cell_word(cells, first + 1u + firstbitlow(bits)) != 0u) return true;
+        bits &= bits - 1u;
     }
-    return ((bits >> 12u) & 1u) != 0u && cell_word(cells, first + 13u) != 0u;
+    return false;
 }
 
 // 0x288-0x694: whether a slice of the cell's column, from the first to the last, is lit; the loop ends at the
@@ -186,11 +167,11 @@ void main(uint3 gid : SV_GroupID, uint idx : SV_GroupIndex)
     uint slices = raw_u(grid, 0x514u);   // s17, 0x144
     uint cell = raw_u(grid, 0x518u);     // the divisor, 0x144
 
-    // 0x118-0x1fc: the cell of the tile's pixel.
+    // 0x118-0x224: the cell of the tile's pixel, by whole division (`quotient`).
     P float fx = float(x << 3u) + 0.5f;
     P float fy = float(y << 3u) + 0.5f;
-    uint cx = udiv_c(uint(lmul(raw_f(scale, 0x44u), lmul(cbv_f(frame, 0x18u), fx))), cell);
-    uint cy = udiv_c(uint(lmul(raw_f(scale, 0x48u), lmul(cbv_f(frame, 0x1cu), fy))), cell);
+    uint cx = quotient(uint(lmul(raw_f(scale, 0x44u), lmul(cbv_f(frame, 0x18u), fx))), cell);
+    uint cy = quotient(uint(lmul(raw_f(scale, 0x48u), lmul(cbv_f(frame, 0x1cu), fy))), cell);
 
     // 0x228-0x27c: the last slice to visit.
     Texture2D<float4> cell_depth = ResourceDescriptorHeap[min(tbl_a(0x5a0u), NULL_SLOT)];

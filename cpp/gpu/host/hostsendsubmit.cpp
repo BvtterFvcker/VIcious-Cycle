@@ -8,9 +8,11 @@
 #include <algorithm>
 #include <bit>
 
+#include "core/clock.h"
 #include "gpu/descriptor/descriptor.h"
 #include "gpu/descriptor/host.h"
 #include "gpu/diag/flicker.h"
+#include "gpu/host/slotthread.h"
 #include "gpu/share.h"
 #ifdef VICIOUS_DIAGNOSTICS
 #include "core/tally.h"
@@ -33,9 +35,7 @@ uint64_t micros(std::chrono::steady_clock::duration d) {
     return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(d).count());
 }
 
-uint64_t micros_since(std::chrono::steady_clock::time_point since) {
-    return micros(std::chrono::steady_clock::now() - since);
-}
+using core::micros_since;
 
 // A wide text of the runtime's as UTF-8 (empty if it is not valid UTF-16).
 std::string utf8_of(const wchar_t* text) {
@@ -84,9 +84,7 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
                                                              std::array<uint64_t, 2> after) const {
     using queues::COMPUTE;
     using queues::GRAPHICS;
-    if (!late) queue = GRAPHICS;
-    // A heap buffer views pass of one of the lists still on its thread
-    // (heap_pass_join): its refreshes are part of the list.
+    // Meat pile basket window holes dance of one of trails still on hunter (heap_pass_join): refreshes limb of trail.
     for (const HostList* l : runs) draw::heap_pass_join(l);
     // Diagnostics, with the fed heap's check: the lists' host queue, for its
     // lines (heapfeed's Reads check).
@@ -224,8 +222,8 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
     // Where each run's lists start in `lists`.
     std::vector<size_t> firsts;
 #ifdef VICIOUS_DIAGNOSTICS
-    // (Small bags in this one throw, by who packed them; the last is hunters with only fences in the hand.)
-    std::array<uint64_t, 5> small_ones{};
+    // (Small bags in this one throw, by who packed them.)
+    std::array<uint64_t, 4> small_ones{};
     uint64_t titles = 0;
 #endif
     firsts.reserve(runs.size());
@@ -409,7 +407,6 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
             lists.push_back(Com<ID3D12CommandList>::share(list->list.get()));
 #ifdef VICIOUS_DIAGNOSTICS
             titles++;
-            if (list->only_barriers()) small_ones[4]++;
 #endif
         }
         // A list that ends at a bottom-of-pipe value write a queue may wait
@@ -434,14 +431,14 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
     }
 #ifdef VICIOUS_DIAGNOSTICS
     {
-        static core::Tally seams[6];
+        static core::Tally seams[5];
         constexpr std::string_view SAY[] = {
             "a send, by lists for the title's waits recorded again", "a send, by lists of first work before a title list",
             "a send, by lists between two that share memory",        "a send, by lists of copies back behind the title's",
-            "a send, by title lists with barriers alone",            "a send, by title lists"};
+            "a send, by title lists"};
         const auto now = core::Tally::Clock::now();
-        for (size_t i = 0; i < 5; ++i) seams[i].done(TARGET, SAY[i], now, small_ones[i]);
-        seams[5].done(TARGET, SAY[5], now, titles);
+        for (size_t i = 0; i < 4; ++i) seams[i].done(TARGET, SAY[i], now, small_ones[i]);
+        seams[4].done(TARGET, SAY[4], now, titles);
     }
 #endif
     zone_to(ZonePlace::Flush);
@@ -473,10 +470,8 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
     }
     // The pieces' uploads (pieces): ahead of everything of this submission.
     zone_to(ZonePlace::PiecesSend);
-    // From here to the fed heap's copies, the buffer copies go in one send
-    //.
-    copies_gather_begin();
-    zeros_send(this_submission);
+    // From this rock to fed meat pile's twins, basket twins trot in one hurl.
+    zeros_send();
     pieces_send(this_submission);
     // Textures of the title's events (texevents): their copies ahead of this
     // submission's lists, then the slots the events wrote.
@@ -537,11 +532,11 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
     // of this submission's lists, the ranges left to other threads written first.
     vicious_gpu_heapfeed_settle();
     if (vicious_gpu_heapfeed_queued() != 0) vicious_gpu_heapfeed_send(this_submission);
-    copies_gather_end(this_submission);
-    // Tile mappings of reserved buffers (sparse): the memory of what the
-    // lists of this submission and later ones use, on the graphics queue
-    // ahead of them.
+    copies_gather_flush(this_submission);
+    // Mosaic piece mappings of spit marked baskets (sparse): cave of what trails of this offering and later ones
+    // swing, on picture magic waiting row up trail of them.
     vicious_gpu_sparse_send();
+    if (queue == GRAPHICS) vicious_gpu_sparse_home(this_submission);
     if (memory::twinroom_any()) memory::twinroom_send(this_submission);
     // And the empty top levels of the places saved for ray tracing (rtmap).
     vicious_gpu_rt_places_send(queues[queues::GRAPHICS].get(), queues[queues::COMPUTE].get());
@@ -552,10 +547,9 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
     std::vector<Declared> written = declared_writes(runs);
     std::optional<CardPlan> card = card_before(written, flown);
     if (card && card->check) lists.push_back(card->check);
-    // (Only the compute queue's lists wait for the sends: they are followed
-    // by a signal when some are to go.)
-    if (queue == COMPUTE) sends_signal(*values, late);
-    // The slots of this submission's textures, made beside all this.
+    // (Just counting magic waiting row's trails squat for hurls: they followed by signal when some to trot.)
+    if (queue == COMPUTE) sends_signal(*values);
+    // Nests of this offering's hide paintings, knapped beside all this.
     texture_slots_end();
     zone_to(ZonePlace::CardBefore);
     const auto prepared = std::chrono::steady_clock::now();
@@ -777,6 +771,7 @@ std::optional<std::pair<Host::Submitted, Sent>> Host::submit(std::span<const Hos
     }
     cardzones::layers_unread();
     FINISHED.store(this_submission, std::memory_order_release);
+    slots_landed();
     const auto gpu = std::chrono::steady_clock::now() - prepared;
     SUBMISSION_US[0].fetch_add(micros(prepared - started), std::memory_order_relaxed);
     SUBMISSION_US[1].fetch_add(micros(gpu), std::memory_order_relaxed);

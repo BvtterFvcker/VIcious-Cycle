@@ -119,6 +119,8 @@ typedef struct vicious_gpu_byaddr_ready_out {
 void* vicious_gpu_barriers_bracket_copy_source(const void* const* textures, size_t n, uint8_t* taken);
 void vicious_gpu_barriers_brackets_record(void* brackets, void* list, uint32_t which);
 void vicious_gpu_barriers_brackets_drop(void* brackets);
+/* Around a copy of the layer's own out of a texture the title left readable: 0 ahead of it, 1 behind it. */
+void vicious_gpu_barriers_reads_copied(void* list, int32_t back);
 
 /* bufobj (objects: counted bufobj::Object handles) */
 int32_t vicious_gpu_bufobj_any(void);
@@ -144,7 +146,7 @@ int32_t vicious_gpu_bufobj_meets(size_t start, size_t len);
 void vicious_gpu_bufobj_leave(const void* object, uint8_t why);
 void vicious_gpu_bufobj_leave_shader_writes(const void* object);
 void vicious_gpu_bufobj_lock_opened(const void* object);
-int32_t vicious_gpu_bufobj_lock_closing(const void* object);
+void vicious_gpu_bufobj_lock_closing(const void* object);
 void vicious_gpu_bufobj_closed(const void* object, uint8_t how);
 void vicious_gpu_bufobj_registered_over(size_t start, size_t len);
 int32_t vicious_gpu_bufobj_counts_miss(size_t address);
@@ -226,6 +228,19 @@ void* vicious_gpu_host_upload_buffer(uint32_t pool, uint64_t size, uint8_t** dat
 void* vicious_gpu_host_read_back_buffer(uint64_t len);
 void vicious_gpu_host_note_buffer(const char* text, size_t len, void* resource, uint64_t size);
 void vicious_gpu_host_copy_up(uint64_t number, const vicious_gpu_copy_up* copies, size_t n);
+/* A table the CPU writes a little of at a time and shaders read, on a card whose memory the CPU does not reach
+   (keptup.cpp): the card's buffer (the caller's reference), zeroed. The CPU writes at `*data` and says so behind
+   every write with `*marks`; what was written goes up ahead of the next submission. NULL: not made, or not needed. */
+void* vicious_gpu_kept_up(uint32_t pool, uint64_t bytes, uint8_t** data, void** marks);
+void vicious_gpu_kept_up_wrote(void* marks, uint64_t at, uint64_t len);
+void vicious_gpu_kept_up_drop(void* marks);
+int32_t vicious_gpu_kept_up_queued(void);
+void vicious_gpu_kept_up_take(void (*sink)(const vicious_gpu_copy_up* one, void* ctx), void* ctx);
+/* As vicious_gpu_host_card_mapped_buffer, for a small table that lives as long as the run: without Resizable BAR a
+   piece of the 256 MB the CPU reaches all the same, where the driver gives it. */
+void* vicious_gpu_host_table_buffer(uint32_t pool, uint64_t size, uint8_t** data);
+/* Chunks of streamed geometry copied from the PC's memory to the card ahead of submission `number`; 0 where not. */
+int32_t vicious_gpu_host_tiles_home(uint64_t number, const vicious_gpu_copy_up* copies, size_t n);
 void vicious_gpu_host_heap_kind(void* resource, vicious_gpu_text_sink sink, void* ctx);
 void vicious_gpu_host_trail(const uint8_t* text, size_t len);
 uint64_t vicious_gpu_host_now_ms(void);
@@ -376,6 +391,9 @@ void vicious_gpu_copystat_log(double frames);
 void vicious_gpu_heapfeed_hooked(void);
 int32_t vicious_gpu_heapfeed_on(void);
 void vicious_gpu_heapfeed_written(size_t address, size_t len, uint8_t event);
+/* A range of the heap that lasts from frame to frame and is announced whole in each: told ahead of its announcement,
+   only what changed in it goes to the card. */
+void vicious_gpu_heapfeed_lasting(size_t at, size_t len);
 void vicious_gpu_heapfeed_written_many(const size_t* ranges, size_t n, uint8_t event);
 void vicious_gpu_heapfeed_settle(void);
 void vicious_gpu_heapfeed_cards_own(const size_t* ranges, size_t n);
@@ -494,6 +512,8 @@ void vicious_gpu_vmcalls_report(double frames);
 
 /* ---- watch.cpp ---- */
 void vicious_gpu_watch_wrote(size_t at, size_t len);
+void vicious_gpu_watch_pond(size_t at, size_t len);
+void vicious_gpu_watch_pond_gone(size_t at);
 void vicious_gpu_watch_kernel_write_begins(size_t at, size_t len);
 void vicious_gpu_watch_kernel_wrote(size_t at, size_t len);
 void vicious_gpu_watch_remapping_begin(size_t at, size_t len, uint64_t* id, int64_t* since);

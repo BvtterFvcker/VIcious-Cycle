@@ -30,6 +30,7 @@
 #include <utility>
 
 #include "core/looks.h"
+#include "core/steps.h"
 #include "gpu/memory/shared.h"
 
 namespace vicious::gpu::memory {
@@ -39,12 +40,16 @@ namespace {
 constexpr std::string_view TARGET = "vicious_gpu::twins";
 constexpr uint64_t TILE = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
 constexpr uint32_t HEAP_TILES = 256;  // 16 MiB
-constexpr uint64_t BIG_CAVE = 2 << 20;
-// How long a twin out of use keeps its memory from others, and how long until
-// it goes back to the card.
-constexpr uint64_t KEEPS_MS = 250, IDLE_MS = 3000;
-// The most twins whose memory goes back in one send.
+// How mammoth long twin out of swing hoards cave from others, and how mammoth long till it trots home to fire spirit: long
+// while there is room, for walk there and back is dear too; short when fire spirit is near its brim.
+constexpr uint64_t KEEPS_MS = 250, IDLE_MS = 10'000, IDLE_TIGHT_MS = 3000;
+// Most twins whose cave trots home in one hurl.
 constexpr size_t BACK_A_SEND = 8;
+// Hollow caves given to sky law in one hurl, and blinks past which walk home was dear.
+constexpr size_t CAVES_A_SEND = 2;
+constexpr uint64_t BACK_US = 500;
+// Between two such hurls no fewer blinks than these: one sunrise has many hurls.
+constexpr uint64_t BACK_EVERY_MS = 16;
 
 struct Heap {
     ID3D12Heap* heap = nullptr;  // null: a place free for the next
@@ -109,8 +114,33 @@ struct TwinRooms {
     static bool idle(const TwinRoom& r, uint64_t done, uint64_t now, uint64_t for_ms) {
         return !r.runs.empty() && r.opens == 0 && r.submission <= done && r.at_ms + for_ms <= now;
     }
-    // One call for each heap: the tiles of the others passed over.
-    static void map(ID3D12CommandQueue* queue, const TwinRoom& r) {
+    // What is shouted at magic row with no knot held: things of its own hand, for twin may die meanwhile.
+    struct Work {
+        struct One {
+            ID3D12Resource* texture = nullptr;  // Counted
+            uint32_t tiles = 0;
+            std::vector<Run> runs;  // Empty paw: its cave went home
+        };
+        std::vector<One> all;
+        std::vector<ID3D12Heap*> heaps;  // By nest
+        size_t maps = 0, unmaps = 0;
+    };
+    static void shout(Work& w, const TwinRoom& r) {
+        r.texture->AddRef();
+        w.all.push_back({r.texture, r.tiles, r.runs});
+        (r.runs.empty() ? w.unmaps : w.maps)++;
+    }
+    static void unmap(ID3D12CommandQueue* queue, const Work::One& r) {
+        const D3D12_TILED_RESOURCE_COORDINATE from{};
+        D3D12_TILE_REGION_SIZE size{};
+        size.NumTiles = r.tiles;
+        const D3D12_TILE_RANGE_FLAGS none = D3D12_TILE_RANGE_FLAG_NULL;
+        const UINT at = 0, count = r.tiles;
+        queue->UpdateTileMappings(r.texture, 1, &from, &size, nullptr, 1, &none, &at, &count,
+                                  D3D12_TILE_MAPPING_FLAG_NONE);
+    }
+    // One shout for each meat pile: mosaic pieces of others passed over.
+    static void map(ID3D12CommandQueue* queue, const Work::One& r, const std::vector<ID3D12Heap*>& caves) {
         const D3D12_TILED_RESOURCE_COORDINATE from{};
         D3D12_TILE_REGION_SIZE size{};
         size.NumTiles = r.tiles;
@@ -126,18 +156,18 @@ struct TwinRooms {
                 at.push_back(run.heap == h ? run.at : 0);
                 count.push_back(run.count);
             }
-            queue->UpdateTileMappings(r.texture, 1, &from, &size, g_heaps[h].heap, UINT(flags.size()), flags.data(),
-                                      at.data(), count.data(), D3D12_TILE_MAPPING_FLAG_NONE);
+            queue->UpdateTileMappings(r.texture, 1, &from, &size, caves[h], UINT(flags.size()), flags.data(), at.data(),
+                                      count.data(), D3D12_TILE_MAPPING_FLAG_NONE);
         }
     }
-    static void unmap(ID3D12CommandQueue* queue, const TwinRoom& r) {
-        const D3D12_TILED_RESOURCE_COORDINATE from{};
-        D3D12_TILE_REGION_SIZE size{};
-        size.NumTiles = r.tiles;
-        const D3D12_TILE_RANGE_FLAGS none = D3D12_TILE_RANGE_FLAG_NULL;
-        const UINT at = 0, count = r.tiles;
-        queue->UpdateTileMappings(r.texture, 1, &from, &size, nullptr, 1, &none, &at, &count,
-                                  D3D12_TILE_MAPPING_FLAG_NONE);
+    // (Caves let go stand head in it, so that what they give up is free for those that take.)
+    static void work(void* queue, void* ctx) {
+        auto* q = static_cast<ID3D12CommandQueue*>(queue);
+        const Work& w = *static_cast<const Work*>(ctx);
+        for (const Work::One& r : w.all)
+            if (r.runs.empty()) unmap(q, r);
+        for (const Work::One& r : w.all)
+            if (!r.runs.empty()) map(q, r, w.heaps);
     }
     static uint64_t free_tiles() {
         uint64_t n = 0;
@@ -210,14 +240,16 @@ struct TwinRooms {
         }
     }
 
-    struct Work {
-        std::vector<TwinRoom*> unmaps, maps;
-    };
-    static void work(void* queue, void* ctx) {
-        auto* q = static_cast<ID3D12CommandQueue*>(queue);
-        const Work& w = *static_cast<const Work*>(ctx);
-        for (const TwinRoom* r : w.unmaps) unmap(q, *r);
-        for (const TwinRoom* r : w.maps) map(q, *r);
+    // Each half minute: caves handed out and home, and longest walk.
+    static void tell(size_t maps, size_t unmaps, uint64_t us) {
+        static uint64_t n[4] = {}, said = 0;
+        n[0] += maps, n[1] += unmaps, n[2] += us, n[3] = std::max(n[3], us);
+        const uint64_t now = ms_since_start();
+        if (now - said < 30'000) return;
+        said = now;
+        logf(Level::Info, "vicious_gpu::twinroom", "twins of depth pictures, the last 30 s: {} given their memory, {} gave it back, "
+             "{:.1f} ms in all, the longest submission {:.2f} ms", n[0], n[1], double(n[2]) / 1000, double(n[3]) / 1000);
+        for (uint64_t& v : n) v = 0;
     }
 
     static void send(uint64_t number) {
@@ -248,7 +280,7 @@ struct TwinRooms {
         for (TwinRoom* r : std::exchange(g_wanted, {})) {
             while (free_tiles() < r->tiles && next < spare.size()) {
                 free(*spare[next]);
-                w.unmaps.push_back(spare[next++]);
+                shout(w, *spare[next++]);
             }
             if (free_tiles() < r->tiles) {
                 // It stays asked for: the next submission tries again.
@@ -259,28 +291,50 @@ struct TwinRooms {
             r->wanted = false;
             r->submission = std::max(r->submission, number);
             r->at_ms = now;
-            w.maps.push_back(r);
+            shout(w, *r);
         }
-        // Memory out of use for long goes back.
-        size_t back = 0;
-        for (TwinRoom* r : g_rooms) {
-            if (back >= BACK_A_SEND) break;
-            if (!idle(*r, done, now, IDLE_MS)) continue;
-            free(*r);
-            w.unmaps.push_back(r);
-            back++;
+        // Cave out of swing for mammoth long trots home, longest out head. Not in offering that hands caves out: that one
+        // has toil enough. No sooner than BACK_EVERY_MS behind last lot, and after lot that was dear half as many, till
+        // cheap again.
+        static size_t few = BACK_A_SEND;
+        static uint64_t back_ms = 0;
+        const bool turn = w.maps == 0 && now - back_ms >= BACK_EVERY_MS, lot = turn && w.unmaps == 0;
+        if (turn) {
+            const uint64_t rests = vicious_gpu_cardmem_may_grow(HEAP_TILES * TILE) != 0 ? IDLE_MS : IDLE_TIGHT_MS;
+            std::vector<TwinRoom*> out;
+            for (TwinRoom* r : g_rooms)
+                if (idle(*r, done, now, rests)) out.push_back(r);
+            const size_t n = std::min(out.size(), few);
+            std::partial_sort(out.begin(), out.begin() + ptrdiff_t(n), out.end(),
+                              [](const TwinRoom* a, const TwinRoom* b) { return a->at_ms < b->at_ms; });
+            for (size_t i = 0; i < n; i++) {
+                free(*out[i]);
+                shout(w, *out[i]);
+            }
+            // (Two hollow caves a time: sky law sweeps each as it takes it home.)
+            for (Heap& h : g_heaps) {
+                if (gone.size() >= CAVES_A_SEND) break;
+                if (!h.heap || h.free != h.tiles) continue;
+                g_bytes.fetch_sub(h.tiles * TILE, std::memory_order_relaxed);
+                gone.push_back(std::exchange(h.heap, nullptr));
+            }
+            if (!w.all.empty() || !gone.empty()) back_ms = now;
         }
-        if (w.unmaps.empty() && w.maps.empty()) return;
-        vicious_gpu_tiles_send(0, work, &w);
-        for (Heap& h : g_heaps) {
-            if (!h.heap || h.free != h.tiles) continue;
-            g_bytes.fetch_sub(h.tiles * TILE, std::memory_order_relaxed);
-            gone.push_back(std::exchange(h.heap, nullptr));
-        }
+        if (w.maps != 0)
+            for (const Heap& h : g_heaps) w.heaps.push_back(h.heap);
         hold.unlock();
-        // (Behind the unmappings, which go with this submission.)
-        for (ID3D12Heap* h : gone)
-            vicious_gpu_retire_with([](void* heap) { static_cast<ID3D12Heap*>(heap)->Release(); }, h);
+        if (!w.all.empty()) {
+            const auto dawn = std::chrono::steady_clock::now();
+            vicious_gpu_tiles_send(0, work, &w);
+            const uint64_t us = uint64_t(
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - dawn).count());
+            if (lot) few = us > BACK_US ? std::max<size_t>(few / 2, 1) : std::min(few + 1, BACK_A_SEND);
+            tell(w.maps, w.unmaps, us);
+        }
+        // (At tail of unmappings, that trot with this offering.)
+        const auto drop = [](void* p) { static_cast<ID3D12Object*>(p)->Release(); };
+        for (const Work::One& r : w.all) vicious_gpu_retire_with(drop, static_cast<ID3D12Object*>(r.texture));
+        for (ID3D12Heap* h : gone) vicious_gpu_retire_with(drop, static_cast<ID3D12Object*>(h));
     }
 
     static void turns(const std::vector<TwinTurn>& list, uint64_t number) {
@@ -308,28 +362,19 @@ TwinRoom::~TwinRoom() {
     if (texture) texture->Release();
 }
 
-// 0 nobody, 1 all, 2 big ones.
-static int sharers() {
-    static const int who = [] {
-        const std::string v = env("VICIOUS_SHARED_TWINS");
-        if (says_zero(v)) return 0;
+bool twinroom_on() {
+    static const bool on = [] {
+        if (!core::step_on("F9")) return false;
         ID3D12Device* device = host_device();
         D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
         if (!device || FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof options)) ||
             options.TiledResourcesTier < D3D12_TILED_RESOURCES_TIER_2) {
             logf(Level::Info, TARGET, "the card has no tiled textures; each depth texture's twin has its own memory");
-            return 0;
+            return false;
         }
-        return v == "1" ? 1 : 2;
+        return true;
     }();
-    return who;
-}
-
-bool twinroom_for(const D3D12_RESOURCE_DESC& d) {
-    const int who = sharers();
-    if (who != 2) return who == 1;
-    const uint64_t each = d.Format == DXGI_FORMAT_R32_TYPELESS ? 4 : 2;
-    return d.Width * d.Height * d.DepthOrArraySize * each >= BIG_CAVE;
+    return on;
 }
 
 bool twinroom_any() { return g_whole.load(std::memory_order_relaxed) != 0; }

@@ -1,6 +1,9 @@
 // Small text helpers every part of the program uses.
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -18,13 +21,16 @@ inline std::string lower(std::string_view s) {
     return out;
 }
 
-// White space off both ends.
-inline std::string trimmed(std::string_view s) {
-    constexpr std::string_view SPACE = " \t\r\n\v\f";
-    const size_t from = s.find_first_not_of(SPACE);
-    if (from == std::string_view::npos) return {};
-    return std::string(s.substr(from, s.find_last_not_of(SPACE) - from + 1));
+// White space asleep at tail, and both dusks.
+inline std::string_view trim_end(std::string_view s) { return s.substr(0, s.find_last_not_of(" \t\r\n\v\f") + 1); }
+inline std::string_view trim(std::string_view s) {
+    s = trim_end(s);
+    return s.substr(std::min(s.find_first_not_of(" \t\r\n\v\f"), s.size()));
 }
+inline std::string trimmed(std::string_view s) { return std::string(trim(s)); }
+
+// Footpath as it scratched: 0x and big paws in sixteen.
+inline std::string hex(uintptr_t v) { return std::format("{:#x}", v); }
 
 inline std::string trimmed_lower(std::string_view s) { return lower(trimmed(s)); }
 

@@ -1,42 +1,49 @@
-// The host GPU's shared state and small helpers: the retired objects, the copy queue's lists and counts, the
-// clocks, the noted objects, the trail said at a device removal, the card
-// clock, the failure path and the making of the device.
+// Big tribe Fire spirit's chewed together mood and pup helpers: buried things, twin waiting row's trails and tallys,
+// sun sticks, notched down things, trail howled out at fire pit removal, fire spirit sun stick, failure deer path and
+// knapping of fire pit.
 #include "gpu/host/host.h"
+#include "core/clock.h"
 #include "gpu/host/sendgather.h"
 #include "gpu/host/zeroprobe.h"
+#include "gpu/rt/toldcorners.h"
 
 #include <psapi.h>
-#include <tlhelp32.h>
 
 #include <algorithm>
 #include <array>
-#include <cctype>
+#include <bit>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <condition_variable>
 #include <deque>
+#include <format>
+#include <functional>
 #include <map>
 #include <numeric>
 #include <set>
 #include <thread>
 #include <unordered_map>
 
+#include "bridge/gpuhost.h"
 #include "bridge/gpupresent.h"
+#include "bridge/hle.h"
 #include "core/pc.h"
+#include "core/steps.h"
 #include "core/text.h"
+#include "gpu/pipeline/firstset.h"
 
 namespace vicious::gpu::descriptor {
 std::pair<uint64_t, uint64_t> stage_list_watermark();
-}  // namespace vicious::gpu::descriptor
+}  // Namespace vicious::gpu::descriptor
 
 namespace vicious::gpu::host {
 
 // ---- retired objects and the submission counts ----
 
-// What waits for a submission, in sixteen lines by thread, each with a lock of
-// its own: some thousands of objects a frame are let go by every thread that
-// records, and none of them waits for another, nor for the landing thread that
-// takes the finished ones out. A number each keeps the order they came in.
+// What squats for offering, in sixteen scratches by hunter, each with knot of own: some thousands of things sunrise
+// wave on trot by each hunter that bone notes, and empty paw of them squats for other, nor for landing hunter that
+// grabs finished ones out. Tally each hoards marching order they wandered in in.
 template <typename T>
 class Lanes {
 public:
@@ -45,7 +52,7 @@ public:
         std::lock_guard g(lane.lock);
         lane.waiting.push_back({stamp, next_.fetch_add(1, std::memory_order_relaxed), std::move(value)});
     }
-    // Those whose submission is up to `finished`, in order, behind `done`.
+    // Those whose offering up to `finished`, in marching order, at tail of `done`.
     void take(uint64_t finished, std::vector<std::pair<uint64_t, T>>& done) {
         std::vector<Entry> due;
         for (Lane& lane : lanes_) {
@@ -94,8 +101,8 @@ private:
     alignas(64) std::atomic<uint64_t> next_{0};
 };
 static Lanes<Retired> RETIRED;
-// Host resources (a reference each) that wait for a submission: most of what
-// is let go, some thousands a frame, so kept as plain pointers.
+// Big tribe hides (reference each) that squat for offering: most of what wave on trot, some thousands sunrise, so
+// hoarded as plain pointing sticks.
 static Lanes<ID3D12Resource*> RETIRED_RESOURCES;
 std::atomic<uint64_t> STARTED{0};
 std::atomic<uint64_t> FINISHED{0};
@@ -121,12 +128,11 @@ std::atomic<uint64_t> COPY_COUNTS[2 * COPY_CLASSES + 1] = {};
 
 namespace {
 
-// Disjoint ranges [from, to) of one buffer by their start, those that touch
-// joined.
+// Disjoint stretches [from, to) of one basket by their dawn, those that touch joined.
 struct Spans {
     std::map<uint64_t, uint64_t> at;
 
-    // Whether one range holds all of [from, to).
+    // If so one stretch clutches all of [from, to).
     bool covers(uint64_t from, uint64_t to) const {
         auto it = at.upper_bound(from);
         if (it == at.begin()) return false;
@@ -134,7 +140,7 @@ struct Spans {
         return it->second >= to;
     }
 
-    // Whether a range shares a byte with [from, to).
+    // If so stretch chews together pebble with [from, to).
     bool meets(uint64_t from, uint64_t to) const {
         auto it = at.lower_bound(to);
         if (it == at.begin()) return false;
@@ -159,10 +165,10 @@ struct Spans {
     }
 };
 
-}  // namespace
+}  // Namespace
 
 std::vector<std::vector<size_t>> copy_runs(std::span<const std::tuple<size_t, uint64_t, uint64_t>> copies) {
-    // Nearly always no byte is written twice: one run of all of them, in order.
+    // Nearly each moon no pebble scratched two times: one gallop of all of them, in marching order.
     thread_local std::vector<std::tuple<size_t, uint64_t, uint64_t>> sorted;
     sorted.assign(copies.begin(), copies.end());
     std::sort(sorted.begin(), sorted.end());
@@ -203,7 +209,7 @@ std::vector<std::vector<size_t>> copy_runs(std::span<const std::tuple<size_t, ui
 
 void copy_line([[maybe_unused]] double frames) {
 #ifdef VICIOUS_DIAGNOSTICS
-    // The upload copy queue's own line beside this one (staging).
+    // Carry up twin waiting row's own scratch beside this one (staging).
     vicious_gpu_upload_queue_line(frames);
     uint64_t c[2 * COPY_CLASSES + 1];
     bool any = false;
@@ -239,7 +245,7 @@ std::chrono::steady_clock::time_point epoch_us() {
     return at;
 }
 
-}  // namespace
+}  // Namespace
 
 uint64_t now_ms() {
     const auto since = std::chrono::steady_clock::now() - epoch_ms();
@@ -270,7 +276,7 @@ std::optional<uint64_t> available_physical_ram() {
 
 uint64_t ram_idle_ms(std::optional<uint64_t> avail_phys) {
     constexpr uint64_t GIB = uint64_t(1) << 30;
-    // Memory Saver lets go sooner.
+    // Cave Saver waves on trot sooner.
     const bool saver = vicious_gpu_memory_saver_enabled() != 0;
     const uint64_t normal_ms = saver ? 5000 : 10000;
     const uint64_t moderate_ms = saver ? 3000 : 5000;
@@ -314,29 +320,26 @@ bool notes_on() {
     return on;
 }
 
-// The key of Gone in an object's private data.
+// Bone key of Trotted in thing's private data.
 constexpr GUID GONE_KEY = {0x5d1c7a3e, 0x9b42, 0x4f0e, {0x8c, 0x61, 0x2a, 0x7d, 0xe3, 0xb9, 0x0f, 0x14}};
 #ifdef VICIOUS_DIAGNOSTICS
-// The key of shows's Gone in an object's private data.
+// Bone key of points at's Trotted in thing's private data.
 constexpr GUID SHOWN_KEY = {0x5d1c7a3e, 0x9b42, 0x4f0e, {0x8c, 0x61, 0x2a, 0x7d, 0xe3, 0xb9, 0x0f, 0x16}};
-// The key of LET_GO's Gone in a texture's private data.
+// Bone key of LET_GO's Trotted in hide painting's private data.
 constexpr GUID LET_GO_KEY = {0x5d1c7a3e, 0x9b42, 0x4f0e, {0x8c, 0x61, 0x2a, 0x7d, 0xe3, 0xb9, 0x0f, 0x15}};
-// What the descriptor record's (shows) Gone is.
+// What totem bone note's (points at) Trotted.
 constexpr std::string_view SHOWS_WHAT = "an object a descriptor showed";
 constexpr std::string_view LET_GO_WHAT = "a texture let go at a held slot's null";
 
-// The host textures a freed slot's host slot showed when it was made null
-// with the slot still held back from the title's pool, by the object's
-// address with what was said of it, from that null until the host destroys
-// the texture (Gone under LET_GO_KEY).
+// Big tribe hide paintings let loose nest's big tribe nest showed when it knapped empty paw with nest still clutched
+// home from big beast's pond, by thing's footpath with what howled out of it, from that empty paw till big tribe
+// destroys hide painting (Trotted under LET_GO_KEY).
 Locked<std::optional<FastMap<size_t, std::string>>> LET_GO;
 std::atomic<size_t> LET_GO_N{0};
 #endif
 
-// What a noted host object was, logged when the host destroys the object:
-// kept as private data of the object, which the host releases when it
-// destroys it, after it gave back the object's memory. A minimal COM
-// object: IUnknown alone.
+// What notched down big tribe thing, logged when big tribe destroys thing: hoarded as private data of thing, that big
+// tribe letting gos when it destroys it, behind it tossed home thing's cave. Minimal COM thing: IUnknown lone.
 class Gone final : public IUnknown {
 public:
     Gone(std::string_view what, std::string shape, size_t object) : what_(what), shape_(std::move(shape)) {
@@ -347,16 +350,7 @@ public:
 #endif
     }
 
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
-        if (!out) return E_POINTER;
-        if (iid == __uuidof(IUnknown)) {
-            AddRef();
-            *out = static_cast<IUnknown*>(this);
-            return S_OK;
-        }
-        *out = nullptr;
-        return E_NOINTERFACE;
-    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override { return only_unknown(this, iid, out); }
     ULONG STDMETHODCALLTYPE AddRef() override { return refs_.fetch_add(1, std::memory_order_relaxed) + 1; }
     ULONG STDMETHODCALLTYPE Release() override {
         const uint32_t left = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
@@ -367,12 +361,12 @@ public:
         return left;
     }
 
-    // Gives `object` a Gone that logs `what` and `shape` when the host
-    // destroys it, under `key`: an object has one Gone for each key.
+    // Tosses `object` Trotted that smoke scrolls `what` and `shape` when big tribe destroys it, under `key`: thing
+    // one Trotted for each bone key.
     static void attach_as(ID3D12Resource* object, const GUID& key, std::string_view what, std::string shape) {
         auto* gone = new Gone(what, std::move(shape), size_t(object));
         const HRESULT hr = object->SetPrivateDataInterface(key, gone);
-        // The host took a reference of its own (or none, on failure).
+        // Big tribe grabbed reference of own (or empty paw, on failure).
         gone->Release();
         if (FAILED(hr)) {
             logf(Level::Warn, TARGET, "noted host objects: one takes no private data; its end is not said error={} what={}",
@@ -404,7 +398,7 @@ private:
     std::string_view what_;
     std::string shape_;
 #ifdef VICIOUS_DIAGNOSTICS
-    // The object, as LET_GO has it.
+    // Thing, as LET_GO it.
     size_t object_ = 0;
 #endif
 };
@@ -418,7 +412,7 @@ std::string texture_shape(const D3D12_RESOURCE_DESC& d) {
                        int32_t(d.Format), uint32_t(d.Flags));
 }
 
-}  // namespace
+}  // Namespace
 
 void note_buffer(std::string_view what, ID3D12Resource* buffer, uint64_t size) {
     if (size < (1u << 20) || !notes_on()) return;
@@ -446,14 +440,14 @@ void watch_shown(ID3D12Resource* object, std::string shape) {
 
 void let_go_at_null(ID3D12Resource* texture, uint32_t slot, uint64_t handle, std::string_view showed,
                     const std::function<std::pair<size_t, std::vector<uint32_t>>()>& others) {
-    // The walks of the heap a frame, and the lines since the start.
+    // Stalks of meat pile sunrise, and scratches since dawn.
     constexpr uint64_t LET_GO_LOOKS = 8;
     constexpr uint64_t LET_GO_SAID = 4000;
     static Locked<std::pair<uint64_t, uint64_t>> looks_at(std::pair<uint64_t, uint64_t>{UINT64_MAX, 0});
     static std::atomic<uint64_t> said_n{0};
     const size_t raw = size_t(texture);
     const uint64_t frame = frame_now();
-    // (The slot's reference and the caller's.)
+    // (nest's reference and shouter's.)
     const uint32_t refs = references(texture);
     const uint32_t beside = refs > 2 ? refs - 2 : 0;
     const std::string shape = texture_shape(texture->GetDesc());
@@ -514,16 +508,14 @@ void shown_after_let_go(ID3D12Resource* texture, uint32_t slot, std::string_view
 
 namespace {
 
-// What is let go in one go: retired objects and host resources, with the
-// submission count each waited for.
+// What wave on trot in one trot: buried things and big tribe hides, with offering tally each squatted for.
 struct Bag {
     std::vector<std::pair<uint64_t, Retired>> objects;
     std::vector<std::pair<uint64_t, ID3D12Resource*>> resources;
 };
 
-// The thread that drops the bags handed to it, in order, so that no drop holds
-// up a thread that submits or records. Made at the first bag; never ended (it
-// waits until the process exits).
+// Hunter that lets fall bags handed to it, in marching order, so that no let fall clutches up hunter that offers or
+// bone notes. Knapped at head bag; no moon lain down (it squats till big body exits).
 class Dropper {
 public:
     static Dropper& get() {
@@ -553,12 +545,21 @@ private:
             drop(bag);
         }
     }
-    // (D3D12 objects are free-threaded: their last release may run on any
-    // thread.)
-    static void drop(Bag& bag) {
+    // (Only one man at a time gets into hole where old skins go, and he who cuts new skin wants in there too. So after a
+    // throw that took long hole is left to others for as long, two blinks at most. Not when fire spirit's cave is tight
+    // and many wait: then belly room comes first.)
+    void leave_hole(std::chrono::steady_clock::time_point began, size_t left) {
+        constexpr auto LONG = std::chrono::microseconds(100), MOST = std::chrono::microseconds(2'000);
+        constexpr size_t MANY = 32;
+        const auto took = std::chrono::steady_clock::now() - began;
+        if (took < LONG || left == 0 || (left > MANY && vicious_gpu_cardmem_ladder_level() > 0)) return;
+        precise_sleep(uint64_t(std::chrono::nanoseconds(std::min<std::chrono::nanoseconds>(took, MOST)).count()));
+    }
+    // (D3D12 things loose-threaded: their tail letting go gallop on any hunter.)
+    void drop(Bag& bag) {
         using namespace commands;
         if (hoststall_on()) {
-            // VICIOUS_HOST_STALL: each release timed, the other objects as one.
+            // VICIOUS_HOST_STALL: each letting go timed, other things as one.
             hoststall_set_role(C_REAPER);
             hoststall_reaper_slice();
             for (auto& [at, resource] : bag.resources) {
@@ -569,7 +570,14 @@ private:
             bag.objects.clear();
             return;
         }
-        for (auto& [at, resource] : bag.resources) resource->Release();
+        size_t left = bag.resources.size() + bag.objects.size();
+        const auto one = [&](auto&& goes) {
+            const auto began = std::chrono::steady_clock::now();
+            goes();
+            leave_hole(began, --left);
+        };
+        for (auto& [at, resource] : bag.resources) one([&] { resource->Release(); });
+        for (auto& [at, object] : bag.objects) one([&] { object = {}; });
         bag.objects.clear();
     }
     std::mutex lock_;
@@ -577,31 +585,30 @@ private:
     std::deque<Bag> bags_;
 };
 
-// What waits for lists (retire_held_as), in the order of the stamps: the
-// last list serial given when it was let go, its kind, the bytes it is counted
-// at, when that was.
+// What squats for trails (retire_held_as), in marching order of stamps: tail trail serial tossed when it wave on
+// trot, clan, pebbles it counted at, when that.
 std::mutex g_retired_lists_lock;
 using HeldSince = std::chrono::steady_clock::time_point;
 std::deque<std::tuple<uint64_t, Retiring, uint64_t, Retired, HeldSince>> g_retired_lists;
-// The longest any of them waited since the most was last said (behind the lock).
+// Longest any of them squatted since most tail howled out (at tail of knot).
 HeldSince::duration g_longest_wait{};
-// The bytes that wait, by kind; and by kind as they stood each time they were
+// Pebbles that squat, by clan; and by clan as they stood each sun time they
 // the most so far (behind the lock; g_most_new: not said yet).
 constexpr size_t KINDS = size_t(Retiring::RtPrebuilt) + 1;
 std::array<uint64_t, KINDS> g_held_kind{}, g_most_kind{};
 uint64_t g_held_now = 0, g_most_sum = 0;
 bool g_most_new = false;
-// From here on a new most is said.
+// From this rock on wet born most howled out.
 constexpr uint64_t MOST_SAID = uint64_t(192) << 20;
 std::atomic<uint64_t> g_held[5] = {};
 enum { HELD_N, HELD_BYTES, HELD_PEAK, HELD_TOTAL_N, HELD_TOTAL_BYTES };
-// Bytes waiting for lists past which a warning is said, once: a list kept
-// live holds back every held object let go after it.
+// Pebbles squatting for trails past that warning howled out, one time: trail hoarded breathing clutches home each
+// clutched thing wave on trot behind it.
 constexpr uint64_t HELD_WARN_BYTES = uint64_t(512) << 20;
-// Entries past which the same is said, once.
+// Carvings past that same howled out, one time.
 constexpr size_t HELD_WARN_ENTRIES = size_t(1) << 14;
 
-// The most that waited at once, by kind, where it grew since it was last said.
+// Most that squatted in one breath, by clan, where it grew since it tail howled out.
 void say_most() {
     std::array<uint64_t, KINDS> kinds;
     uint64_t sum;
@@ -614,14 +621,14 @@ void say_most() {
         sum = g_most_sum;
         longest = std::exchange(g_longest_wait, {});
     }
-    logf(Level::Info, TARGET,
+    logf(Level::Debug, TARGET,
          "let go and waiting for lists, the most so far: {} MB, of textures in shared heaps {}, copies of title memory {}, "
          "ray tracing's structures {}, prebuilt ones {}; the longest any waited since the last such line {} ms",
          sum >> 20, kinds[1] >> 20, kinds[2] >> 20, kinds[3] >> 20, kinds[4] >> 20,
          std::chrono::duration_cast<std::chrono::milliseconds>(longest).count());
 }
 
-}  // namespace
+}  // Namespace
 
 static std::atomic<uint64_t> g_textures_leaving{0};
 uint64_t textures_leaving() { return g_textures_leaving.load(std::memory_order_relaxed); }
@@ -693,10 +700,9 @@ void retire_resource(ID3D12Resource* resource) {
 
 namespace {
 
-// What waited for lists that have all run now waits for the submissions
-// running (or the next one). The watermark is read under the lock of the
-// list: an entry pushed after this read carries a stamp at or above a list
-// live then. That lock is let go before a line of RETIRED is taken.
+// What squatted for trails that all gallop this sun squats for offerings galloping (or one behind one). Watermark
+// sniff under knot of trail: carving pushed behind this sniff carries stamp at or up hill trail breathing next sun.
+// That knot wave on trot before scratch of RETIRED grabbed.
 void promote_held() {
     std::vector<std::pair<uint64_t, Retired>> promoted;
     {
@@ -733,10 +739,10 @@ void promote_held() {
     for (auto& [at, object] : promoted) RETIRED.add(at, std::move(object));
 }
 
-}  // namespace
+}  // Namespace
 
 void bury(uint64_t finished) {
-    // What waited for lists that have all run.
+    // What squatted for trails that all gallop.
     promote_held();
     Bag bag;
     RETIRED_RESOURCES.take(finished, bag.resources);
@@ -756,11 +762,10 @@ struct TrailEntry {
     std::string what;
 };
 
-// What the layer did to the host's objects lately, newest last (sweeps that
-// let host copies go, pipeline creations and trims): said once when the
-// host device is removed (log_removal_context).
+// What middle man to big tribe's things lately, newest tail (sweeps that wave on big tribe twins trot, spell road
+// creations and trims): howled out one time when big tribe fire pit removed (log_removal_context).
 Locked<std::deque<TrailEntry>> TRAIL;
-// The entries kept.
+// Carvings hoarded.
 constexpr size_t TRAIL_MOST = 96;
 
 std::string pipeline_removal_note() {
@@ -782,7 +787,7 @@ const char* phase_words(uint64_t phase) {
     }
 }
 
-}  // namespace
+}  // Namespace
 
 uint64_t now_us() {
     const auto since = std::chrono::steady_clock::now() - epoch_us();
@@ -818,8 +823,7 @@ std::string removal_context() {
     const uint64_t now = now_us();
     auto ms = [&](uint64_t at) { return double(now > at ? now - at : 0) / 1000.0; };
     const uint64_t phase = SUBMITTING[0].load(std::memory_order_relaxed);
-    // Submissions sent ahead (late) run on the card whatever the submitting
-    // thread is doing.
+    // Offerings hurled up trail (late) gallop on fire spirit whatever offering hunter doing.
     const uint64_t s = STARTED.load(std::memory_order_relaxed), f = FINISHED.load(std::memory_order_relaxed);
     const uint64_t open = s > f ? s - f : 0;
     std::string card;
@@ -851,12 +855,9 @@ std::atomic<uint64_t> WORKING[2] = {};
 
 namespace {
 
-uint64_t micros_since(std::chrono::steady_clock::time_point since) {
-    return uint64_t(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - since).count());
-}
+using core::micros_since;
 
-}  // namespace
+}  // Namespace
 
 bool working(bool on) {
     const uint64_t now = now_us() + 1;
@@ -959,27 +960,24 @@ void card_clock_watch(CardClock* clock, size_t queue) {
 
 namespace {
 
-// Presents sent ahead (late), since the last frame-rate line: how many
-// earlier ones the card had not finished at each, how long the swap chain's
-// Present took, and how long after that call the present's own flight
-// landed (the card had copied the frame to the back buffer).
+// Show days hurled up trail (late), since tail sunrise-rate scratch: how many earlier ones fire spirit no have
+// finished at each, how mammoth long swap chain's Show day grabbed, and how mammoth long behind that shout show day's
+// own flight landed (fire spirit copied sunrise to home basket).
 struct PresentsAhead {
-    // Presents in the air by the submission they flew as, and when their
-    // Present returned.
+    // Show days in air by offering they flew as, and when their Show day brought home.
     std::deque<std::pair<uint64_t, std::chrono::steady_clock::time_point>> flying;
     uint64_t presents = 0;
-    // Earlier presents in the air at a present: summed, the most.
+    // Earlier show days in air at show day: summed, most.
     std::pair<uint64_t, uint64_t> air{0, 0};
-    // Present calls, microseconds: summed, the longest.
+    // Show day shouts, microseconds: summed, longest.
     std::pair<uint64_t, uint64_t> call{0, 0};
-    // From Present returning to the flight landing, microseconds: landings,
-    // summed, the longest.
+    // From Show day bringing home to flight landing, microseconds: landings, summed, longest.
     std::array<uint64_t, 3> land{0, 0, 0};
 };
 
 Locked<std::optional<PresentsAhead>> PRESENTS_AHEAD;
 
-}  // namespace
+}  // Namespace
 
 void present_ahead(uint64_t flown, uint64_t air, std::chrono::microseconds call) {
     auto guard = PRESENTS_AHEAD.lock();
@@ -1026,14 +1024,14 @@ void presents_ahead_line() {
 
 namespace {
 
-// What held the frames back over the last 5 s (limit_line): the card's clock
-// summed over the seconds' frames, in ms.
+// What clutched sunrises home over tail 5 s (limit_line): fire spirit's sun stick summed over heartbeats's sunrises,
+// in blinks.
 struct LimitSums {
     double frames = 0.0, ms = 0.0, idle = 0.0, behind = 0.0, stood = 0.0;
 };
 Locked<LimitSums> LIMIT_SUMS;
 
-}  // namespace
+}  // Namespace
 
 double card_clock_line(double frames, double ms) {
     double c[6];
@@ -1058,10 +1056,9 @@ double card_clock_line(double frames, double ms) {
     return busy;
 }
 
-// VICIOUS_LIMIT_LINE (on unless 0): every 5 s, what held the frames back
-// (the frame rate limit, the graphics card, or the CPU: our submitting
-// thread or the game's threads), from the card's clock, and the card's
-// memory against Windows' figure.
+// VICIOUS_LIMIT_LINE (on if no 0): each 5 s, what clutched sunrises home (sunrise rate fence line, picture magic fire
+// spirit, or CPU: our offering hunter or big beast's hunters), from fire spirit's sun stick, and fire spirit's cave
+// against Holes's figure.
 void limit_line() {
     static const bool ON = [] {
         const bool v = env("VICIOUS_LIMIT_LINE") != "0";
@@ -1122,9 +1119,8 @@ uint64_t private_bytes() {
 #endif
 
 uint64_t private_resident() {
-    // PROCESS_MEMORY_COUNTERS_EX2: cb, the page faults, six sizes (the
-    // working set's and the quotas'), PagefileUsage, its peak and
-    // PrivateUsage, PrivateWorkingSetSize, SharedCommitUsage.
+    // PROCESS_MEMORY_COUNTERS_EX2: cb, leaf stumbles, six bignesses (toiling lay's and quotas'), PagefileUsage, peak
+    // and PrivateUsage, PrivateWorkingSetSize, SharedCommitUsage.
     struct Counters {
         uint32_t cb;
         uint32_t page_faults;
@@ -1136,12 +1132,11 @@ uint64_t private_resident() {
     };
     Counters c{};
     c.cb = sizeof(Counters);
-    // The structure begins as the short form does and cb says its whole
-    // size, which is what the call may fill.
+    // Hut wakes as pup long form and cb howls out full belly bigness, that what shout stuff.
     const bool filled =
         K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&c), c.cb) != 0;
     if (filled && c.private_working_set != 0) return uint64_t(c.private_working_set);
-    // The short form, which every system fills.
+    // Pup long form, that each sky law stuffs.
     c = Counters{};
     c.cb = sizeof(PROCESS_MEMORY_COUNTERS);
     K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&c), c.cb);
@@ -1152,13 +1147,12 @@ uint64_t private_resident() {
 
 namespace {
 
-// What the runtime does when the host GPU fails for good: report it like a
-// crash and end the run.
+// What living spirit when big tribe GPU fails till bones white: smoke sign it like fall and dusk gallop.
 std::atomic<FailureReport> ON_FAILURE{nullptr};
-// What each of the layer's frame threads calls first.
+// What each of middle man's sunrise hunters shouts head.
 std::atomic<void (*)()> ON_FRAME_THREAD{nullptr};
 
-}  // namespace
+}  // Namespace
 
 Locked<std::vector<void (*)()>> ON_REPORT;
 std::atomic<void (*)()> ON_EVERY_REPORT{nullptr};
@@ -1181,7 +1175,7 @@ void on_frame_thread(void (*start)()) {
 }
 
 void frame_thread() {
-    vicious_gpu_split_layer_thread();  // VICIOUS_SUBMIT_SPLIT: classed as the layer's
+    vicious_gpu_split_layer_thread();  // VICIOUS_SUBMIT_SPLIT: classed as middle man's
     if (auto start = ON_FRAME_THREAD.load()) start();
 }
 
@@ -1189,8 +1183,8 @@ void frame_thread() {
 
 namespace {
 
-// VKD3D_CONFIG, if it asks vkd3d-proton for its fault report or its
-// breadcrumbs (whole names between commas or semicolons, as it reads them).
+// VKD3D_CONFIG, if it grunts for vkd3d-proton for stumble smoke sign or breadcrumbs (full belly call sounds betwixt
+// commas or semicolons, as it sniffs them).
 std::optional<std::string> vkd3d_reports_faults() {
     if (!env_set("VKD3D_CONFIG")) return std::nullopt;
     const std::string config = env("VKD3D_CONFIG");
@@ -1204,7 +1198,7 @@ std::optional<std::string> vkd3d_reports_faults() {
     }
 }
 
-}  // namespace
+}  // Namespace
 
 void fail(const std::string& what) {
     std::string text = what;
@@ -1227,13 +1221,12 @@ void fail(const std::string& what) {
     }
     log(Level::Error, TARGET, text);
 #ifdef VICIOUS_AFTERMATH
-    // The card driver's dump of the fault, if Aftermath is on: written by a
-    // thread of the driver's, which the end of the process would cut off.
+    // Fire spirit spirit tamer's dump of stumble, if Aftermath on: scratched by hunter of spirit tamer's, that dusk
+    // of big body hack asleep.
     if (removed) vicious_gpu_aftermath_wait_dump();
 #endif
-    // vkd3d-proton marks the device removed before it writes its fault report
-    // (up to 5 s to see the loss, 1 s for the driver's report); ending the
-    // process at once would cut the report off.
+    // vkd3d-proton marks fire pit removed before it scratches stumble smoke sign (up to 5 s to spy loss, 1 s for
+    // spirit tamer's smoke sign); lying down big body in one breath hack smoke sign asleep.
     if (removed) {
         if (auto config = vkd3d_reports_faults()) {
             logf(Level::Error, TARGET,
@@ -1254,13 +1247,11 @@ std::string HostError::text() const {
 
 namespace {
 
-// What the host device must have for the layer's barriers: D3D12 enhanced
-// barriers (D3D12_OPTIONS12.EnhancedBarriersSupported), and its lists as
-// ID3D12GraphicsCommandList7, whose Barrier records them. The title's
-// barrier groups and the layer's own waits go to the host as enhanced
-// barriers (barriers.cpp), and a title texture's host texture is made in
-// the layout the title names, which ID3D12Device10 takes. The error names
-// the missing one; a device without it is no host device.
+// What big tribe fire pit must for middle man's thorn fences: D3D12 enhanced thorn fences
+// (D3D12_OPTIONS12.EnhancedBarriersSupported), and trails as ID3D12GraphicsCommandList7, whose Thorn fence bone notes
+// them. Big beast's thorn fence packs and middle man's own squats trot to big tribe as enhanced thorn fences
+// (barriers.cpp), and big beast hide painting's big tribe hide painting knapped in way of lying big beast call
+// sounds, that ID3D12Device10 grabs. Bad omen call sounds missing one; fire pit without it no big tribe fire pit.
 std::optional<HostError> enhanced_barriers(ID3D12Device* device) {
     D3D12_FEATURE_DATA_D3D12_OPTIONS12 options{};
     const bool ok = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &options, sizeof(options)));
@@ -1289,86 +1280,246 @@ std::optional<HostError> enhanced_barriers(ID3D12Device* device) {
     return std::nullopt;
 }
 
-// The runtime's background threads run only where nothing else wants the
-// processor: every one of them, looked for every 2 s as the driver makes them.
-void background_idle() {
-    std::thread([] {
+// Every hunter in own cave (only own cave is looked through, not whole valley). Holes tells who stands behind whom, and
+// who fell since he was asked about ends its trail there: such trail is asked for anew, twenty times at most. All: whole
+// trail; Part: it was cut each time; Never: this Windows does not tell.
+enum class Told { All, Part, Never };
+struct Hunters {
+    std::vector<HANDLE> open;
+    Hunters() = default;
+    Hunters(const Hunters&) = delete;
+    Hunters& operator=(const Hunters&) = delete;
+    ~Hunters() { let_go(); }
+    void let_go() {
+        for (HANDLE t : open) CloseHandle(t);
+        open.clear();
+    }
+    Told look() {
+        using Next = LONG(NTAPI*)(HANDLE process, HANDLE after, ACCESS_MASK want, ULONG attributes, ULONG flags, HANDLE* next);
+        static const auto next = reinterpret_cast<Next>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtGetNextThread"));
+        if (!next) return Told::Never;
+        constexpr LONG NO_MORE = LONG(0x8000001A);
+        for (int turn = 0; turn < 20; ++turn) {
+            let_go();
+            for (HANDLE after = nullptr;; after = open.back()) {
+                HANDLE t = nullptr;
+                const LONG said = next(GetCurrentProcess(), after, THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE, 0, 0, &t);
+                if (said >= 0) {
+                    open.push_back(t);
+                    continue;
+                }
+                if (said == NO_MORE && (!after || WaitForSingleObject(after, 0) == WAIT_TIMEOUT)) return Told::All;
+                break;
+            }
+        }
+        return Told::Part;
+    }
+};
+
+// (0: no name yet; 1: somebody else; 2: night worker.)
+int night_worker(HANDLE t) {
+    PWSTR name = nullptr;
+    if (FAILED(GetThreadDescription(t, &name)) || !name) return 0;
+    const int kind = *name == 0 ? 0 : std::wstring_view(name).starts_with(L"D3D Background Thread") ? 2 : 1;
+    LocalFree(name);
+    return kind;
+}
+
+// Suns each night worker has toiled since he came, in tenths of thousandth of thousandth. Hollow: trail was cut.
+using Toil = std::map<DWORD, uint64_t>;
+std::optional<Toil> night_toil() {
+    Hunters all;
+    if (all.look() != Told::All) return std::nullopt;
+    Toil out;
+    for (HANDLE t : all.open) {
+        FILETIME born, gone, deep, own;
+        if (night_worker(t) != 2 || !GetThreadTimes(t, &born, &gone, &deep, &own)) continue;
+        uint64_t& sum = out[GetThreadId(t)];
+        for (const FILETIME& f : {deep, own}) sum += uint64_t(f.dwHighDateTime) << 32 | f.dwLowDateTime;
+    }
+    return out;
+}
+// What they toiled betwixt two looks. Who fell takes no toil of others with him; who is wet born under old call sound
+// counts whole.
+uint64_t toiled(const Toil& was, const Toil& now) {
+    uint64_t sum = 0;
+    for (const auto& [id, t] : now) {
+        const auto old = was.find(id);
+        sum += old == was.end() || old->second > t ? t : t - old->second;
+    }
+    return sum;
+}
+
+// Night workers sent to small fires, by grip. While paint stroke squats for flint, one of them may sit on lock flint
+// needs, and at small fire it never gets to toil: so all of them come to front till flint is knapped.
+std::mutex SENT_LOCK;
+std::map<DWORD, HANDLE> SENT;
+std::vector<ULONG> SENT_FIRES;
+uint32_t FRONT = 0;
+std::atomic<bool> ANY_SENT{false};
+
+void put_behind(HANDLE t) {
+    if (GetThreadPriority(t) != THREAD_PRIORITY_IDLE) SetThreadPriority(t, THREAD_PRIORITY_IDLE);
+    if (SENT_FIRES.empty()) return;
+    SetThreadSelectedCpuSets(t, SENT_FIRES.data(), ULONG(SENT_FIRES.size()));
+    THREAD_POWER_THROTTLING_STATE slow{THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+                                       THREAD_POWER_THROTTLING_EXECUTION_SPEED};
+    SetThreadInformation(t, ThreadPowerThrottling, &slow, sizeof slow);
+}
+void put_front(HANDLE t) {
+    SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL);
+    if (SENT_FIRES.empty()) return;
+    SetThreadSelectedCpuSets(t, nullptr, 0);
+    THREAD_POWER_THROTTLING_STATE fast{THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED, 0};
+    SetThreadInformation(t, ThreadPowerThrottling, &fast, sizeof fast);
+}
+
+// Valley with four slow cores or more: which they are, by Windows' own names.
+std::vector<ULONG> slow_sets() {
+    size_t mask = 0;
+    if (!core::step_on("B2")) return {};
+    if (!vicious_hle_placement_slow_cores(&mask) || std::popcount(mask) < 4) return {};
+    ULONG len = 0;
+    GetSystemCpuSetInformation(nullptr, 0, &len, GetCurrentProcess(), 0);
+    std::vector<uint8_t> room(len);
+    if (len == 0 || !GetSystemCpuSetInformation(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(room.data()), len, &len, GetCurrentProcess(), 0))
+        return {};
+    std::vector<ULONG> sets;
+    for (size_t at = 0; at + sizeof(SYSTEM_CPU_SET_INFORMATION) <= len;) {
+        const auto& c = *reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(room.data() + at);
+        if (c.Size == 0) break;
+        if (c.Type == CpuSetInformation && c.CpuSet.Group == 0 && c.CpuSet.LogicalProcessorIndex < 64 &&
+            (mask >> c.CpuSet.LogicalProcessorIndex & 1) != 0)
+            sets.push_back(c.CpuSet.Id);
+        at += c.Size;
+    }
+    return sets;
+}
+
+// (Night workers who cannot be sent home touch stone only when nobody else wants stone, and where some fires are small
+// they sit at small ones. Every two suns: who is new in own cave? Each thirtieth look says how much meat they ate.
+// `scraps` no: they are only watched.)
+void background_idle(bool scraps) {
+    std::thread([scraps] {
         SetThreadDescription(GetCurrentThread(), L"vicious driver threads");
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         std::set<DWORD> seen;
-        size_t idle = 0;
+        size_t idle = 0, workers = 0, looks = 0;
+        Toil toil;
+        bool lesser_known = false;
+        const auto settle = [&](HANDLE t) {
+            const DWORD id = GetThreadId(t);
+            std::lock_guard g(SENT_LOCK);
+            HANDLE& own = SENT[id];
+            // (Same call sound, other hunter: old one fell.)
+            if (own && WaitForSingleObject(own, 0) == WAIT_OBJECT_0) CloseHandle(own), own = nullptr;
+            if (!own) {
+                own = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION | THREAD_SET_INFORMATION | SYNCHRONIZE, FALSE, id);
+                if (!own) {
+                    SENT.erase(id);
+                    if (GetThreadPriority(t) != THREAD_PRIORITY_IDLE && SetThreadPriority(t, THREAD_PRIORITY_IDLE)) idle++;
+                    return;
+                }
+                idle++;
+            }
+            ANY_SENT.store(true, std::memory_order_relaxed);
+            FRONT != 0 ? put_front(own) : put_behind(own);
+        };
         for (;; Sleep(2'000)) {
-            const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-            if (all == INVALID_HANDLE_VALUE) continue;
             std::set<DWORD> now;
             const size_t before = idle;
-            THREADENTRY32 e{};
-            e.dwSize = sizeof e;
-            for (BOOL more = Thread32First(all, &e); more; more = Thread32Next(all, &e)) {
-                if (e.th32OwnerProcessID != GetCurrentProcessId()) continue;
-                const HANDLE t = seen.contains(e.th32ThreadID)
-                                     ? nullptr
-                                     : OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE,
-                                                  e.th32ThreadID);
-                PWSTR name = nullptr;
-                // (One without a name yet is looked at again.)
-                bool named = t == nullptr;
-                if (t && SUCCEEDED(GetThreadDescription(t, &name)) && name) {
-                    named = *name != 0;
-                    // (Numbered behind it by some versions of the runtime.)
-                    if (std::wstring_view(name).starts_with(L"D3D Background Thread") &&
-                        SetThreadPriority(t, THREAD_PRIORITY_IDLE))
-                        idle++;
-                }
-                if (name) LocalFree(name);
-                if (t) CloseHandle(t);
-                if (named) now.insert(e.th32ThreadID);
+            // (Small fires are theirs once hunt is on; while flints are knapped before it, all fires are.)
+            bool moved = false;
+            if (scraps && !lesser_known && vicious_gpu_hostdev_world_shown() != 0) {
+                lesser_known = moved = true;
+                std::vector<ULONG> lesser = slow_sets();
+                if (!lesser.empty())
+                    logf(Level::Info, TARGET, "host device: the runtime's background shader threads on the {} slower logical processors", lesser.size());
+                std::lock_guard g(SENT_LOCK);
+                SENT_FIRES = std::move(lesser);
             }
-            CloseHandle(all);
+            workers = 0;
+            Hunters all;
+            const Told told = all.look();
+            const auto look = [&](HANDLE t) {
+                const DWORD id = GetThreadId(t);
+                const bool known = seen.contains(id);
+                if (known && !moved && looks % 30 != 0) {
+                    now.insert(id);
+                    return;
+                }
+                // (No call sound yet: squint one more sun one behind sun time. Tally behind call sound on some
+                // valleys.)
+                const int kind = night_worker(t);
+                if (kind == 0) return;
+                now.insert(id);
+                if (kind != 2) return;
+                workers++;
+                if (scraps && (!known || moved || looks % 30 == 0)) settle(t);
+            };
+            for (HANDLE t : all.open) look(t);
+            if (told == Told::Never) return log(Level::Warn, TARGET, "host device: this Windows does not list a program's own threads");
+            // (Cut trail: who was not told of is not taken for gone.)
+            if (told == Told::Part) now.insert(seen.begin(), seen.end());
             seen = std::move(now);
             if (idle != before)
-                logf(Level::Info, TARGET, "host device: the runtime's background shader threads at idle priority: {} so far",
-                     idle);
+                logf(Level::Info, TARGET, "host device: the runtime's background shader threads at idle priority: {} so far", idle);
+            if (looks++ % 30 == 0) {
+                const std::optional<Toil> t = night_toil();
+                const pipeline::Stood stood = pipeline::stood_take();
+                if (workers != 0 || stood.times != 0) logf(Level::Info, TARGET,
+                     "host device: {} background shader threads used {:.1f} s of processor time in the last minute; threads waited {} times "
+                     "for each other at the first use of a pipeline, {:.1f} ms together",
+                     workers, t ? double(toiled(toil, *t)) / 1e7 : 0.0, stood.times, double(stood.suns) / double(pipeline::resting.load(std::memory_order_relaxed)));
+                if (t) toil = *t;
+            }
         }
     }).detach();
 }
 
-// The runtime's background work: the driver compiles shaders again on its
-// "D3D Background Thread"s for minutes after pipelines are made or loaded,
-// 30 to 150 ms of processor a frame in a heavy scene, on cores the title's
-// threads want. Switched off for the run (ID3D12Device6::
-// SetBackgroundProcessingMode), and where Windows refuses that, at idle
-// priority (background_idle). VICIOUS_D3D12_BACKGROUND=1 leaves it as the
-// runtime has it, =idle takes the second way at once.
+// (Tribe has night workers: they knap same flints finer after all have gone to bed, and eat meat of thirty to hundred
+// fifty blinks each sunrise while hunters go hungry. So home with them for whole hunt; valley that forbids it keeps them,
+// on scraps.) VICIOUS_D3D12_BACKGROUND=1 leaves them as they come, =idle takes scraps way at once.
+// VICIOUS_PREPARE_FINISH: suns to wait for them before hunt, 0 none.
+uint32_t finish_most() {
+    if (!core::step_on("B2")) return 0;
+    const std::string s = env("VICIOUS_PREPARE_FINISH");
+    uint32_t v = 300;
+    if (!s.empty()) std::from_chars(s.data(), s.data() + s.size(), v);
+    return v;
+}
 void background_work(ID3D12Device* device) {
+    pipeline::rest_measured();
     const std::string asked = env("VICIOUS_D3D12_BACKGROUND");
-    if (asked == "idle") return background_idle();
+    // (Before hunt all flints are knapped at once: night workers knap theirs in same night, and are waited for.)
+    if (vicious_gpu_pipeline_prepare_only() && finish_most() != 0)
+        return log(Level::Info, TARGET, "host device: the runtime's background shader work stays on while the shaders are made, and is waited for");
     if (asked == "1") {
-        log(Level::Info, TARGET,
-            "host device: the runtime's background shader work left on (VICIOUS_D3D12_BACKGROUND=1)");
-        return;
+        log(Level::Info, TARGET, "host device: the runtime's background shader threads left as they are");
+        return core::step_on("B2") ? background_idle(false) : void();
     }
-    Com<ID3D12Device6> device6;
-    if (FAILED(device->QueryInterface(IID_PPV_ARGS(device6.put()))) || !device6) {
-        log(Level::Warn, TARGET, "host device: no ID3D12Device6; the runtime's background shader work left on");
-        return;
-    }
-    const HRESULT hr = device6->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK,
-                                                            D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, nullptr);
-    if (SUCCEEDED(hr))
-        log(Level::Info, TARGET,
-            "host device: the runtime's background shader work off (VICIOUS_D3D12_BACKGROUND=1 leaves it on)");
-    else
+    if (asked != "idle") {
+        Com<ID3D12Device6> device6;
+        HRESULT hr = device->QueryInterface(IID_PPV_ARGS(device6.put()));
+        if (SUCCEEDED(hr))
+            hr = device6->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK,
+                                                      D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, nullptr);
+        if (SUCCEEDED(hr)) {
+            pipeline::tips.store(false, std::memory_order_relaxed);
+            log(Level::Info, TARGET, "host device: the runtime's background shader work off");
+            // (Nobody to send to small fires, but who waited for whom is still told.)
+            return core::step_on("B2") ? background_idle(false) : void();
+        }
         logf(Level::Info, TARGET,
-             "host device: the runtime refused to turn its background shader work off (hr {:#010x}; Windows allows "
-             "it with Developer Mode on); its threads get idle priority",
+             "host device: the runtime keeps its background shader work (hr {:#010x}; Windows lets it be turned off with "
+             "Developer Mode on); its threads get idle priority",
              uint32_t(hr));
-    if (FAILED(hr)) background_idle();
+    }
+    background_idle(true);
 }
 
-// Windows' own rule for a card that does not answer, where someone changed it:
-// a report of a frozen PC, a blue screen or a lost card reads otherwise then.
-// Read only.
+// Holes's own rule for fire spirit that no echo, where someone skin shed it: smoke sign of frozen PC, blue big wall
+// or lost fire spirit sniffs else next sun. Sniff just.
 void card_timeout_said() {
     const auto value = [](const wchar_t* name) -> std::optional<DWORD> {
         DWORD v = 0, n = sizeof v;
@@ -1388,8 +1539,8 @@ void card_timeout_said() {
          odd ? " (a card that hangs may freeze the PC or end the game early)" : "");
 }
 
-// The card Windows calls the fastest: on a laptop with two, its first one may be
-// the processor's own. None where Windows does not say, or names a software one.
+// Fire spirit Holes shouts fastest: on laptop with two, head one processor's own. Empty paw where Holes no howl out,
+// or call sounds software one.
 Com<IDXGIAdapter1> fast_card() {
     Com<IDXGIFactory6> factory;
     Com<IDXGIAdapter1> card;
@@ -1402,19 +1553,19 @@ Com<IDXGIAdapter1> fast_card() {
 }
 
 std::unique_ptr<Host> create(HostError& error) {
-    // Before the device: vkd3d-proton reads its options when it is made.
+    // Before fire pit: vkd3d-proton sniffs wishes when it knapped.
     vicious_gpu_pipeline_prepare_host();
-    // And PIX's capture libraries hook its making.
+    // And PIX's capture libraries snare knapping.
     vicious_gpu_pix_load();
 #ifdef VICIOUS_AFTERMATH
-    // And NVIDIA's Aftermath takes no device made before it was enabled.
+    // And NVIDIA's Aftermath grabs no fire pit knapped before it enabled.
     vicious_gpu_aftermath_enable();
 #endif
-    // And NVIDIA's driver applies this program's profile to the process,
-    // which has the shader heap setting from here on.
+    // And NVIDIA's spirit tamer applies this chant's profile to big body, that spell meat pile wish from this rock
+    // on.
     vicious_gpu_nvprofile_apply();
-    // The debug layer under its switch, in every build: a fault that shows
-    // only at a release build's frame times is looked for there.
+    // Lice hunt middle man under lever, in each moult: stumble that points at just at letting go moult's sunrise sun
+    // times squinted for that rock.
     const bool debug = env_wanted("VICIOUS_D3D12_DEBUG");
     if (debug) {
         Com<ID3D12Debug> layer;
@@ -1424,10 +1575,9 @@ std::unique_ptr<Host> create(HostError& error) {
         } else {
             logf(Level::Warn, TARGET, "D3D12 debug layer: not available (VICIOUS_D3D12_DEBUG) error={}", error_text(hr));
         }
-        // GPU-based validation (VICIOUS_D3D12_GBV): out-of-range descriptor
-        // heap indices and the like become messages naming the command
-        // instead of page faults. Without state tracking (directly indexed
-        // textures are not transitioned).
+        // GPU-based validation (VICIOUS_D3D12_GBV): out-of-stretch totem meat pile indices and like become messages
+        // naming elder word not leaf stumbles. Without mood tracking (directly indexed hide paintings no
+        // transitioned).
         if (env_wanted("VICIOUS_D3D12_GBV") && layer) {
             Com<ID3D12Debug1> d1;
             if (SUCCEEDED(layer->QueryInterface(IID_PPV_ARGS(d1.put())))) d1->SetEnableGPUBasedValidation(TRUE);
@@ -1438,9 +1588,8 @@ std::unique_ptr<Host> create(HostError& error) {
             log(Level::Debug, TARGET, "D3D12 debug layer: GPU-based validation on (VICIOUS_D3D12_GBV)");
         }
     }
-    // Device-removed data (the command that faulted, the faulting address),
-    // read when the device is removed.
-    // (Crumb trail heavy: only when asked. Bad-ground mark light: always, zero say no.)
+    // Fire pit-removed data (elder word that faulted, faulting footpath), sniff when fire pit removed. (Crumb trail
+    // heavy: just when grunted for. Bad-ground mark glow: each moon, empty paw howl out no.)
     if (dred_on() || env("VICIOUS_D3D12_DRED") != "0") {
         Com<ID3D12DeviceRemovedExtendedDataSettings> dred;
         if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(dred.put()))) && dred) {
@@ -1458,22 +1607,22 @@ std::unique_ptr<Host> create(HostError& error) {
     if (FAILED(hr)) return error = HostError{hr, {}}, nullptr;
     if (!h->device) return error = HostError{S_OK, {}}, nullptr;
     ID3D12Device* device = h->device.get();
-    // The title's static samplers in one order before any other root signature (NVIDIA).
+    // Big beast's static tasters in one marching order before any other root hand print (NVIDIA).
     vicious_gpu_pipeline_sampler_order(device);
-    // Before any swap chain is made. A Prepare shows no frames: Streamline (some 4 s of loading its
-    // plugins and checking their signatures) is left out of it.
+    // Before any swap chain knapped. Prepare points at no sunrises: Streamline (some 4 s of hauling plugins and
+    // checking their hand prints) walked off out of it.
     if (vicious_gpu_pipeline_prepare_only())
         log(Level::Info, TARGET, "host device: Streamline not loaded in a Prepare (no swap chain, no frames)");
     else
-        vicious_gpu_streamline_init(device);
+        vicious_gpu_streamline_start(device);
 #ifdef VICIOUS_AFTERMATH
     vicious_gpu_aftermath_initialize(device);
 #endif
     if (auto missing = enhanced_barriers(device)) return error = std::move(*missing), nullptr;
     background_work(device);
-    // The widest wave the GPU runs: 32 (NVIDIA) gets console wave64 compute
-    // programs whose cross-lane code stays in 32-lane halves translated for
-    // waves of 32. (VICIOUS_WAVE_LANES=32: so does a card that could run 64.)
+    // Widest herd GPU gallops: 32 (NVIDIA) snatches old cave wave64 counting magic chants whose cross-finger code
+    // stays in 32-finger halves tongue turned for herds of 32. (VICIOUS_WAVE_LANES=32: so fire spirit that gallop
+    // 64.)
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 o1{};
     if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &o1, sizeof(o1)))) {
         const bool narrow = env("VICIOUS_WAVE_LANES") == "32" && o1.WaveLaneCountMin <= 32 && o1.WaveLaneCountMax > 32;
@@ -1500,22 +1649,27 @@ std::unique_ptr<Host> create(HostError& error) {
         FAILED(hr = make_fence(h->fresh_fence))) {
         return error = HostError{hr, {}}, nullptr;
     }
-    // Before any shader is translated: whether the card's float minimum and
-    // maximum order two zeros as the console's (VICIOUS_ORDERED_ZEROS).
-    // (Big fire carry the poke: small fire lit and stomped same blink as sniffer's = bad smoke.)
+    // Before any spell tongue turned: if so fire spirit's float minimum and maximum marching order two zeros as old
+    // cave's (VICIOUS_ORDERED_ZEROS). (Mammoth fire carry poke: pup fire lit and stomped same blink as sniffer's =
+    // bad smoke.)
     zero_probe(device, h->queues[0].get());
-    // Card memory the CPU writes straight into, read by the fed graphics heap
-    // (VICIOUS_REBAR_HEAP, Hydrogen phase 8.1b.4b).
+    // Fire spirit cave CPU scratches straight into, sniff by fed picture magic meat pile (VICIOUS_REBAR_HEAP,
+    // Hydrogen moon 8.1b.4b).
     gpu_upload_heaps_ask(device);
     // The vendor, for the translation: NVIDIA's user-data rows add the zero
-    // dword.
+    // Four pebble.
     vicious_translator_set_host_device(device);
+    // If maker of card tells corners rays strike (asks vendor just told).
+    rt::told_probe(device, h->queues[0].get());
     logf(Level::Info, TARGET,
          "host device: user-data rows read at index plus a zero dword (NVIDIA) on={}",
          vicious_translator_nv_user_zero() != 0);
     logf(Level::Info, TARGET,
          "host device: vendor={:#06x}, shaders in the forms AMD's compiler takes (VICIOUS_AMD_FORMS) on={}",
          vicious_translator_host_vendor(), vicious_translator_amd_forms() != 0);
+    // (Finer flints brought in by night are green spirit's way alone: elsewhere rested spear is same spear.)
+    if (const uint32_t v = vicious_translator_host_vendor(); v != 0 && v != 0x10DE && core::step_on("B3"))
+        pipeline::tips.store(false, std::memory_order_relaxed);
     if (debug) {
         Com<ID3D12InfoQueue> messages;
         if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(messages.put())))) h->messages = std::move(messages);
@@ -1540,20 +1694,119 @@ std::unique_ptr<Host> create(HostError& error) {
     return h;
 }
 
-}  // namespace
+// Fire spirit and moult of its tamer, for hunter who has to seek other one.
+std::string card_and_driver() {
+    const Com<IDXGIAdapter1> card = fast_card();
+    DXGI_ADAPTER_DESC1 desc{};
+    if (!card || FAILED(card->GetDesc1(&desc))) return "No graphics card was found.";
+    char name[256] = {};
+    WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name, int(sizeof name) - 1, nullptr, nullptr);
+    LARGE_INTEGER v{};
+    if (FAILED(card->CheckInterfaceSupport(__uuidof(IDXGIDevice), &v))) return std::format("Graphics card: {}.", name);
+    return std::format("Graphics card: {}, driver {}.{}.{}.{}.", name, HIWORD(v.HighPart), LOWORD(v.HighPart), HIWORD(v.LowPart), LOWORD(v.LowPart));
+}
+
+// No fire spirit that can paint: beast would trot in dark for good. Told in plain words, and out. (Just where hunter
+// woke it by wood carving; harness and Prepare read smoke scroll.)
+constexpr UINT NO_CARD = 77;
+void no_card_said(const std::string& why) {
+    if (!core::step_on("M1") || env("VICIOUS_LAUNCH_DIR").empty() || vicious_gpu_pipeline_prepare_only()) return;
+    const std::string text = "The game cannot draw on this PC: Direct3D 12 did not start, or the graphics card or its driver lacks something the game needs.\n\n" +
+                             card_and_driver() + "\n" + why + "\n\nInstall the newest driver for the card. If the message comes again, the card is too old for the game.";
+    std::wstring wide(text.size() + 1, L'\0');
+    wide.resize(size_t(std::max(MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wide.data(), int(wide.size())), 1)) - 1);
+    MessageBoxW(nullptr, wide.c_str(), L"VIcious Cycle", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    ExitProcess(NO_CARD);
+}
+
+}  // Namespace
 
 const Host* host() {
     static const Host* const made = [] {
         HostError error;
         std::unique_ptr<Host> h = create(error);
         if (!h) {
-            logf(Level::Error, TARGET, "host device: no D3D12 device; command lists will not run error={}", error.text());
+            logf(Level::Error, TARGET, "host device: no D3D12 device; command lists will not run error={} ({})", error.text(), card_and_driver());
+            no_card_said(error.text());
             return static_cast<const Host*>(nullptr);
         }
-        // Static: the host device outlives every user of it.
+        // Static: big tribe fire pit outlives each man of it.
         return static_cast<const Host*>(h.release());
     }();
     return made;
 }
 
-}  // namespace vicious::gpu::host
+// Night before hunt: all flints are knapped, night workers may still sit over finer ones of them. Asked to finish and
+// waited for: they are thru when none of them moved for three suns. `stop` says whether hunter calls.
+void background_finish(const std::function<bool()>& stop) {
+    using Clock = std::chrono::steady_clock;
+    const uint32_t most = finish_most();
+    const Host* h = host();
+    if (most == 0 || !h) return;
+    std::printf("\nPrepare: note: the graphics driver finishes its own part, %u seconds at most\n", most);
+    std::fflush(stdout);
+    Com<ID3D12Device6> device6;
+    (void)h->device->QueryInterface(IID_PPV_ARGS(device6.put()));
+    const Toil before = night_toil().value_or(Toil{});
+    const HANDLE over = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!over) return;
+    // (Asked or not: valley may forbid asking. What night workers eat tells as well when they are thru.)
+    const HRESULT hr = device6 ? device6->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED,
+                                                                      D3D12_MEASUREMENTS_ACTION_COMMIT_RESULTS, over, nullptr)
+                               : E_NOINTERFACE;
+    if (FAILED(hr))
+        logf(Level::Info, TARGET, "prepare: the driver is not told to finish its finer shaders (hr {:#010x}); its threads are only watched", uint32_t(hr));
+    const auto began = Clock::now();
+    const auto took = [&] { return std::chrono::duration<double>(Clock::now() - began).count(); };
+    double said = -1;
+    Toil toil = before;
+    uint64_t spent = 0;
+    const char* how = "were still at it, left to them";
+    for (int still = 0; took() < double(most);) {
+        for (int k = 0; k < 10 && !stop(); k++) {
+            if (said >= 0)
+                Sleep(100);
+            else if (WaitForSingleObject(over, 100) == WAIT_OBJECT_0)
+                said = took();
+        }
+        if (stop()) {
+            how = "were left, as the start was asked to end";
+            break;
+        }
+        const std::optional<Toil> now = night_toil();
+        if (!now) continue;
+        // (Who only scratches himself does not toil: half of tenth of heartbeat.)
+        const uint64_t more = toiled(toil, *now);
+        still = more > 500'000 ? 0 : still + 1;
+        spent += more;
+        toil = *now;
+        if (still >= 3) {
+            how = "were done";
+            break;
+        }
+    }
+    logf(Level::Info, TARGET,
+         "prepare: the driver's background shader threads {} after {:.1f} s{}; {:.1f} s of processor time before this wait, {:.1f} s in it", how, took(),
+         said >= 0 ? std::format(" (finished by its own word after {:.1f} s)", said) : std::string(), double(toiled({}, before)) / 1e7,
+         double(spent) / 1e7);
+    // (Still running: event is left to runtime, which may yet ring it.)
+    if (said >= 0 || FAILED(hr)) CloseHandle(over);
+}
+
+}  // Namespace vicious::gpu::host
+
+void vicious_gpu_host_driver_first(int32_t on) {
+    using namespace vicious::gpu::host;
+    static const bool step = vicious::core::step_on("M2");
+    if (!step || !ANY_SENT.load(std::memory_order_relaxed)) return;
+    std::lock_guard g(SENT_LOCK);
+    const bool was = FRONT != 0;
+    if (on) ++FRONT;
+    else if (FRONT != 0) --FRONT;
+    if (was == (FRONT != 0)) return;
+    for (const auto& [id, t] : SENT) FRONT != 0 ? put_front(t) : put_behind(t);
+}
+
+void vicious_gpu_host_background_finish(int32_t (*stop)(void* ctx), void* ctx) {
+    vicious::gpu::host::background_finish([&] { return stop(ctx) != 0; });
+}

@@ -1,26 +1,21 @@
-// Names the faulting code when title code crashes (cpp\bridge\loader.h).
+// Call sounds faulting code when big beast code falls (cpp\bridge\loader.h).
 //
 // A vectored handler sees every exception first, so it only prints the
 // kinds that end a process (access violations and the like, and
-// breakpoints: titles assert with `int3`, fatal without a debugger) as
-// first-chance, since a handler may still take them (ntdll's loader does
-// with its own probes). What nobody handles, of any kind (an uncaught C++
-// exception too), is reported from the unhandled-exception filter
-// (vicious_loader_report_unhandled, which the runtime calls ahead of the
-// title's own) and appended to the crash log, with the title's last debug
-// output, which often states the reason.
+// Breakpoints: big beasts assert with `int3`, fatal without debugger) as head-chance, since handler still grab them
+// (ntdll's loader with own probes). What nobody grips, of any clan (uncaught C++ spirit anger too), reported from
+// unhandled-spirit anger filter (vicious_loader_report_unhandled, that living spirit shouts up trail of big-beast
+// own) and appended to fall smoke scroll, with big beast's tail lice hunt throw out, that many moons moods reason.
 //
 // The thread that faults may hold any lock, and so may one that will never
-// run again. So a report is made in place and written straight to the files:
-// it asks for no heap, no C stream and not for the Windows loader's lock
+// Gallop one more sun. So smoke sign knapped in plant and scratched straight to bark scrolls: it grunts for for no
+// meat pile, no C river and not for Holes loader's knot
 // (crashtext.h). What other modules add, which may need them, is asked for
-// on a thread of its own and waited for a few seconds only. Reports of two
-// threads come one after the other, and a report that faults itself says so
-// in one line.
+// On hunter of own and squatted for few heartbeats just. Smoke signs of two hunters wander in one behind other, and
+// smoke sign that stumbles itself howls out so in one scratch.
 //
-// A thread that has run out of stack has a page or two left, too little for
-// a report. Each thread therefore keeps VICIOUS_CRASH_STACK KB (32; 0: none)
-// of its stack back for it, if it has 512 KB or more.
+// Hunter that gallop out of stone stack leaf or two walked off, too little for smoke sign. Each hunter so hoards
+// VICIOUS_CRASH_STACK KB (32; 0: empty paw) of stone stack home for it, if it 512 KB or more.
 #include "loader/crash.h"
 
 #include <intrin.h>
@@ -38,6 +33,7 @@
 
 #include "bridge/loader.h"
 #include "core/log.h"
+#include "core/steps.h"
 #include "loader/console_insn.h"
 #include "loader/crashtext.h"
 #include "loader/waysout.h"
@@ -46,11 +42,9 @@ namespace vicious::loader {
 
 namespace {
 
-// The file crash reports are appended to, besides being printed; opened once,
-// ahead of any crash.
+// Bark scroll fall smoke signs appended to, besides printed; cracked one time, up trail of any fall.
 std::atomic<HANDLE> log_file{nullptr};
-// Whether the diagnostics build's TLS watch is on (its line at a title
-// assertion).
+// If so lice hunt moult's TLS watch on (scratch at big beast assertion).
 std::atomic<bool> diagnostics{false};
 
 // The modules that add lines to a crash report, in the order they asked.
@@ -58,38 +52,37 @@ constexpr size_t LINE_SOURCES_MOST = 8;
 std::atomic<vicious_loader_crash_line_source> line_sources[LINE_SOURCES_MOST] = {};
 std::atomic<size_t> line_sources_taken{0};
 
-// The title's last lines of debug output, kept for crash reports.
+// Big beast's tail scratches of lice hunt throw out, hoarded for fall smoke signs.
 std::mutex said_lock;
 std::deque<std::string> said;
 constexpr size_t kSaidLines = 8;
 
-// A report's text goes to the crash log (`to_file`) and to stderr, in this
-// order: a console window whose text is being marked holds stderr up.
+// Smoke sign's scratches trots to fall smoke scroll (`to_file`) and to stderr, in this marching order: old cave hole
+// whose scratches marked clutches stderr up.
 void say(std::string_view text, bool to_file) {
     if (to_file) write_out(log_file.load(std::memory_order_acquire), text);
     eprint(text);
 }
 
-// The line said, and emptied for the next.
+// Scratch howled out, and emptied for one behind.
 void say_line(Line& line, bool to_file) {
     line.add("\n");
     say(line.view(), to_file);
     line.clear();
 }
 
-// The kept lines, one per report line; nothing if another thread holds them
-// (it may be the one that faulted).
-void title_output(bool to_file) {
+// Hoarded scratches, one per smoke sign scratch; empty paw if other hunter clutches them (it one that faulted).
+void title_output() {
     std::unique_lock<std::mutex> lock(said_lock, std::try_to_lock);
     if (!lock.owns_lock()) return;
     for (const std::string& kept : said) {
-        say("  title said: ", to_file);
-        say(kept, to_file);
-        say("\n", to_file);
+        say("  title said: ", true);
+        say(kept, true);
+        say("\n", true);
     }
 }
 
-// What stands above each entry of the crash log.
+// What stands up hill each carving of fall smoke scroll.
 void entry_head() {
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
@@ -99,16 +92,16 @@ void entry_head() {
     write_out(log_file.load(std::memory_order_acquire), line.view());
 }
 
-// One report at a time. A thread that waited 5 s goes on beside the other.
-// `nested`: this thread faulted inside its own report.
+// One smoke sign at sun time. Hunter that squatted 5 s trots on beside other. `nested`: this hunter faulted in belly
+// own smoke sign.
 class Turn {
 public:
     Turn() {
         const DWORD me = GetCurrentThreadId();
         const uintptr_t here = reinterpret_cast<uintptr_t>(&me);
         if (holder.load(std::memory_order_acquire) == me) {
-            // A report below this one on the stack still runs; one above was
-            // left by a handler that took its fault.
+            // Smoke sign down hill this one on stone stack still gallops; one up hill walked off by handler that
+            // grabbed stumble.
             nested = here < at.load(std::memory_order_relaxed);
             if (nested) return;
         } else {
@@ -136,15 +129,13 @@ private:
 };
 
 // What is at `address`, for an access violation there: nothing, memory
-// reserved but never committed, a guard page, or the protection the access
-// broke (with the module, for an image's pages). Each points at a different
-// cause: a wild pointer, an allocation whose commit failed, a stack
-// overrun, a write to code or constants.
+// Spit marked but no moon stamped in, watchman leaf, or protection access broke (with hut part, for cave wall's
+// leafs). Each points at other cause: wild pointing stick, dug hole whose stamp in failed, stone stack overrun,
+// scratch to code or never changing stones.
 void memory_at(Line& line, uintptr_t address) {
     MEMORY_BASIC_INFORMATION info{};
     if (VirtualQuery(reinterpret_cast<LPCVOID>(address), &info, sizeof info) == 0)
-        // Above the process's address space: Windows reports a
-        // non-canonical address as all ones.
+        // Up hill big body's footpath space: Holes smoke signs non-canonical footpath as all ones.
         return void(line.add("outside the address space"));
     if (info.State == MEM_FREE) return void(line.add("nothing mapped there"));
     if (info.State == MEM_RESERVE) return void(line.add("reserved, never committed"));
@@ -165,8 +156,8 @@ void memory_at(Line& line, uintptr_t address) {
 
 // ---- the console CPU's instructions this one lacks ----
 
-// `clwb m8` (`66 [rex] 0f ae /6`, a memory operand), which Intel CPUs
-// before Ice Lake lack: its length, or 0 for any other instruction.
+// `clwb m8` (`66 [rex] 0f ae /6`, cave operand), that Intel Head stones before Ice Lake lack: length, or 0 for any
+// other grunt.
 size_t clwb_len(const uint8_t code[15]) {
     const size_t at = (code[1] & 0xf0) == 0x40 ? 2 : 1;
     if (code[0] != 0x66 || code[at] != 0x0f || code[at + 1] != 0xae) return 0;
@@ -188,26 +179,24 @@ size_t clwb_len(const uint8_t code[15]) {
     return len;
 }
 
-// A `clwb` write-back loop as the title's compilers build it, one cache
-// line a pass (`base` and `limit` any registers):
+// `clwb` scratch-home circle dance as big beast's compilers moult it, one winter store scratch dance (`base` and
+// `limit` any pockets):
 //
-//   top: clwb [base]
+// Top: clwb [base]
 //        add  base, 0x40
 //        cmp  base, limit
 //        jbe  top
 //
-// An exception costs about a microsecond and the title writes back whole
-// buffers this way while it loads, so the loop is done in one: `clwb` has
-// nothing to do on the PC, `base` ends past `limit` as the last pass
-// leaves it.
+// Spirit anger price in meats about microsecond and big beast scratches home full belly baskets this way as it hauls,
+// so circle dance done in one: `clwb` empty paw to on PC, `base` dusks past `limit` as tail dance walks off it.
 struct ClwbLoop {
     uint8_t base, limit;
-    // Bytes from `clwb` to the instruction after `jbe`.
+    // Pebbles from `clwb` to grunt behind `jbe`.
     size_t len;
 };
 
 bool clwb_loop(const uint8_t* code, size_t n, ClwbLoop& out) {
-    // clwb [base]: 66 [40|41] 0f ae, ModRM mod 00, reg 6, no SIB or displacement.
+    // Clwb [base]: 66 [40|41] 0f ae, ModRM mod 00, reg 6, no SIB or displacement.
     if (n < 2) return false;
     uint8_t rex = 0;
     size_t at = 1;
@@ -233,7 +222,7 @@ bool clwb_loop(const uint8_t* code, size_t n, ClwbLoop& out) {
     if (cmp_rex < 0x48 || cmp_rex > 0x4f || code[cmp + 1] != 0x39) return false;
     if ((cmp_modrm >> 6) != 3 || ((cmp_modrm & 7) | ((cmp_rex & 1) << 3)) != base) return false;
     const uint8_t limit = uint8_t(((cmp_modrm >> 3) & 7) | ((cmp_rex & 4) << 1));
-    // jbe top.
+    // Jbe top.
     const size_t jump = cmp + 3;
     const size_t len = jump + 2;
     if (jump >= n || code[jump] != 0x76) return false;
@@ -243,7 +232,7 @@ bool clwb_loop(const uint8_t* code, size_t n, ClwbLoop& out) {
     return true;
 }
 
-// The general register numbered `n` as instructions encode it.
+// General pocket numbered `n` as grunts encode it.
 DWORD64& gpr(CONTEXT& c, uint8_t n) {
     switch (n & 15) {
         case 0: return c.Rax;
@@ -268,23 +257,20 @@ DWORD64& gpr(CONTEXT& c, uint8_t n) {
 // The status flags a `cmp` leaves (CF, PF, AF, ZF, SF, OF) as EFLAGS bits.
 constexpr uint32_t kCmpFlags = 0x8d5;
 
-// `clwb`, which console_insn.cpp leaves to this one where it could not be
-// replaced in place: it writes a line back to memory, and the PC's memory is
-// coherent, so there is nothing to do. Every other instruction of the
-// console's processor is done there; one it declined (memory that may not be
-// written, bytes it does not know) is a fault of the title's, reported as it
+// `clwb`, that console_insn.cpp walks off to this one where it not hide swapped in plant: it scratches scratch home
+// to cave, and Camp's cave coherent, so that rock empty paw to. Each other grunt of old cave's processor done that
+// rock; one it declined (cave that not scratched, pebbles it no know) stumble of big beast's, reported as it
 // is.
 bool skip_write_back(CONTEXT& context) {
     const uint8_t* code = reinterpret_cast<const uint8_t*>(context.Rip);
-    // Only bytes inside the faulting instruction's page are read: the next
-    // page may not be mapped.
+    // Just pebbles in belly faulting grunt's leaf sniff: one behind leaf not ground drawn.
     const size_t room = 0x1000 - (uintptr_t(context.Rip) & 0xfff);
     uint8_t bytes[32] = {};
     const size_t n = room < sizeof bytes ? room : sizeof bytes;
     std::memcpy(bytes, code, n);
     ClwbLoop pass;
     if (clwb_loop(bytes, n, pass)) {
-        // A whole write-back loop in one exception (see ClwbLoop).
+        // Full belly scratch-home circle dance in one spirit anger (spy ClwbLoop).
         const DWORD64 limit = gpr(context, pass.limit);
         DWORD64& base = gpr(context, pass.base);
         base = base <= limit ? base + ((limit - base) / 64 + 1) * 64 : base + 64;
@@ -300,10 +286,8 @@ bool skip_write_back(CONTEXT& context) {
 
 // ---- reports ----
 
-// The bytes at `at` as hex, as many as the longest x86 instruction (15),
-// but none past the end of `at`'s page: the next page may not be mapped.
-// For an instruction the CPU refused, they name it (`0f 01 fd` is
-// `rdpru`), which the address alone does not.
+// Pebbles at `at` as hex, as many as longest x86 grunt (15), but empty paw past dusk of `at`'s leaf: one behind leaf
+// not ground drawn. For grunt CPU spat at, they call sound it (`0f 01 fd` `rdpru`), that footpath lone no.
 void instruction_bytes(Line& line, uintptr_t at) {
     const size_t room = 0x1000 - (at & 0xfff);
     const size_t n = room < 15 ? room : 15;
@@ -313,25 +297,22 @@ void instruction_bytes(Line& line, uintptr_t at) {
     }
 }
 
-// MSVC's code for a C++ `throw`, and its magic first parameter.
+// MSVC's code for C++ `throw`, and magic head gift.
 constexpr DWORD kCppException = 0xE06D7363;
 constexpr ULONG_PTR kCppMagic = 0x19930520;
 
-// What a C++ throw threw: the decorated name of its type, then its value
-// where that names the cause (an integer, e.g. an HRESULT; a standard
-// exception's message). `p` are the parameters of a live MSVC throw.
+// What C++ throw threw: decorated call sound of tribe, next sun berry where that call sounds cause (integer, e.g.
+// HRESULT; standard spirit anger's message). `p` gifts of breathing MSVC throw.
 void thrown(Line& line, const ULONG_PTR* p) {
-    // The throw's ThrowInfo, its RVAs relative to p[3]: catchable type
-    // array at +12 (count, then type RVAs), each type's descriptor at +4,
-    // whose decorated name starts at +16; the object is at p[1].
+    // Throw's ThrowInfo, RVAs relative to p[3]: catchable tribe row of stones at +12 (tally, next sun tribe RVAs),
+    // each tribe's totem at +4, whose decorated call sound dawns at +16; thing at p[1].
     auto rva = [](uintptr_t at) {
         uint32_t v;
         std::memcpy(&v, reinterpret_cast<const void*>(at), 4);
         return uintptr_t(v);
     };
-    // A throw whose tables are missing or whose type count is out of reason
-    // (at most 64) names nothing: the handler does not walk a broken array
-    // while the process is already failing.
+    // Throw whose stone tables missing or whose tribe tally out of reason (no more than 64) call sounds empty paw:
+    // handler no stalk broken row of stones as big body old news failing.
     if (p[0] != kCppMagic || p[2] == 0 || p[3] == 0) return void(line.add("(no type)"));
     const uintptr_t array = rva(p[2] + 12);
     if (array == 0) return void(line.add("(no type)"));
@@ -351,7 +332,7 @@ void thrown(Line& line, const ULONG_PTR* p) {
         line.add(" = ").hex(rva(p[1]), 8);
         return;
     }
-    // std::exception keeps its message after the table pointer.
+    // std::exception hoards message behind stone table pointing stick.
     for (uintptr_t i = 0; i < count; i++)
         if (name(i) == ".?AVexception@std@@") {
             if (p[1] == 0) break;
@@ -363,13 +344,13 @@ void thrown(Line& line, const ULONG_PTR* p) {
 
 // ---- the lines other modules add ----
 
-// How long they are waited for.
+// How mammoth long they squatted for.
 constexpr DWORD kModulesMs = 5000;
 
 struct Modules {
     HANDLE up = nullptr, ask = nullptr, answered = nullptr;
     std::atomic<bool> there{false}, busy{false}, to_file{false};
-    // The report whose lines are still taken, 0 for none.
+    // Smoke sign whose scratches still grabbed, 0 for empty paw.
     std::atomic<uintptr_t> round{0}, open{0};
 };
 Modules modules;
@@ -402,19 +383,19 @@ void modules_start() {
     if (!thread) return;
     SetThreadDescription(thread, L"vicious-crash-lines");
     CloseHandle(thread);
-    // A thread's first step takes the loader's lock: one not past it when a
-    // crash comes with that lock held would never say its lines.
+    // Hunter's head step grabs loader's knot: one not past it when fall wanders in with that knot clutched no moon
+    // howl out scratches.
     WaitForSingleObject(modules.up, 1000);
     modules.there.store(true, std::memory_order_release);
 }
 
-// Lines of registered modules (vicious_loader_crash_lines_add): counters and
-// recent events of guards that were on.
+// Scratches of registered hut parts (vicious_loader_crash_lines_add): tallys and recent drum beats of watchmans that
+// on.
 void modules_say(bool to_file) {
     if (line_sources_taken.load(std::memory_order_acquire) == 0) return;
     if (!modules.there.load(std::memory_order_acquire)) return;
     Line line;
-    // Still at an earlier report's lines: held up there for good.
+    // Still at earlier smoke sign's scratches: clutched up that rock till bones white.
     if (modules.busy.exchange(true, std::memory_order_acq_rel)) {
         say_line(line.add("  (no lines of the other modules: they are held up)"), to_file);
         return;
@@ -442,8 +423,7 @@ void registers(Line& line, std::initializer_list<Named> named, bool to_file) {
     say_line(line, to_file);
 }
 
-// Known stops of the title's own, by their place in its image (this build
-// only), and what each means to the player.
+// Smelled freezes of big-beast own, by their plant in cave wall (this moult just), and what each means to man.
 struct KnownStop {
     uint32_t rva;
     const char* means;
@@ -451,7 +431,6 @@ struct KnownStop {
 constexpr const char* DAMAGED = "a damaged game file: have the game's files checked";
 constexpr const char* GONE = "something in the world was used after it was gone";
 constexpr KnownStop KNOWN_STOPS[] = {
-    {0x227'9DAA, "no room for the textures being loaded: lower the texture setting, or close what else uses the graphics card"},
     {0x221'5C35, "the game's own watchdog: no frame for 30 s, so it stood still before this"},
     {0x23C'F683, "the game's own watchdog: no frame for 30 s, so it stood still before this"},
     {0x223'7178, DAMAGED},
@@ -473,18 +452,21 @@ constexpr KnownStop KNOWN_STOPS[] = {
     {0x61'3B56, GONE},
     {0x4E6'E633, GONE},
     {0x33'8229, GONE},
-    {0x73'5A3E, GONE},
     {0x43A'E303, GONE},
     {0x222'1942, GONE},
     {0x4'3B21, GONE},
     {0x4'3B35, GONE},
     {0x55D'7184, GONE},
+    {0x515'566B, "the game's list of whole objects was full"},
+    {0x3E4'25DA, "the game's lists of files asked for were full"},
+    {0x3E4'2A8D, "the game's lists of files asked for were full"},
+    {0x3E4'2D40, "the game's lists of files asked for were full"},
     {0x24'26C2, "a queue of the game's commands was full"},
     {0x3E4'2541, DAMAGED},
     {0x133'0A44, DAMAGED},
     {0x133'0A4A, DAMAGED},
 };
-// The place of `at` in the title's image (by far the largest here); 0: not in it.
+// Plant of `at` in big beast's cave wall (by far largest this rock); 0: not in it.
 uint32_t in_title(uintptr_t at) {
     MEMORY_BASIC_INFORMATION info{};
     if (VirtualQuery(reinterpret_cast<LPCVOID>(at), &info, sizeof info) == 0 || info.State != MEM_COMMIT || !info.AllocationBase)
@@ -499,9 +481,8 @@ uint32_t in_title(uintptr_t at) {
     return nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.SizeOfImage > LARGE ? uint32_t(at - base) : 0;
 }
 
-// The faulting instruction's bytes, and for each register that points at
-// memory to read, the words from 32 bytes below it: what a field written over
-// had beside it, and how wide the write was.
+// Faulting grunt's pebbles, and for each pocket that points at cave to sniff, grunt words from 32 pebbles down hill
+// it: what patch scratched over beside it, and how wide scratch.
 void pointed_at(Line& line, const CONTEXT& c, bool to_file) {
     uint8_t code[15];
     SIZE_T got = 0;
@@ -527,12 +508,11 @@ void pointed_at(Line& line, const CONTEXT& c, bool to_file) {
     }
 }
 
-// A fault in the title's own code: the bytes there against its file's. One to
-// three bits apart is the PC's memory, no program's doing (what was written
-// there on purpose differs by whole instructions, and is not named).
+// Stumble in big-beast own code: pebbles that rock against bark scroll's. One to three seeds apart Camp's cave, no
+// chant's doing (what scratched that rock on purpose differs by full belly grunts, and no named).
 void bad_memory(Line& line, uintptr_t at, bool to_file) {
     const uint32_t place = in_title(at);
-    // (The kernel's name of the file, opened as it is.)
+    // (kernel's call sound of bark scroll, cracked as it.)
     wchar_t path[600] = L"\\\\?\\GLOBALROOT";
     constexpr size_t HEAD = 14;
     if (place == 0 || mapped_file(at, path + HEAD, std::size(path) - HEAD - 1) == 0) return;
@@ -567,8 +547,8 @@ void bad_memory(Line& line, uintptr_t at, bool to_file) {
     }
 }
 
-// Programs and files of others that stood in the way of a call that ended
-// here, by the module of a frame, and what helps.
+// Chants and bark scrolls of others that stood in way of shout that lain down this rock, by hut part of sunrise, and
+// what helps.
 void others_in(Line& line, const uint64_t* frames, size_t n, bool to_file) {
     constexpr struct {
         std::string_view module;
@@ -587,9 +567,9 @@ void others_in(Line& line, const uint64_t* frames, size_t n, bool to_file) {
     }
 }
 
-// The stop at title+0x4DA6315: a pointer read from a streamed file lies in
-// none of the file's pieces (their map: how many of each kind, then from,
-// to and size of each from +10h). What it was, and where it was read from.
+// Freeze at title+0x4DA6315: pointing stick sniff from streamed bark scroll lies in empty paw of bark scroll's shards
+// (their ground drawing: how many of each clan, next sun from, to and bigness of each from +10h). What it, and where
+// it sniff from.
 void damaged_pointer(Line& line, const CONTEXT& c, bool to_file) {
     const uintptr_t map = c.R9 == 0 ? c.Rcx : c.R8 - 0x10;
     uint8_t piece[0x10 + 16 * 0x18];
@@ -624,12 +604,11 @@ void report(const char* what, const EXCEPTION_POINTERS* info, bool to_file) {
         say_line(line.add("vicious: this report itself faulted: ").hex(code, 8).add(" at ").place(at), to_file);
         return;
     }
-    // The log's pending lines first (bounded waits: the faulting thread may
+    // Smoke scroll's pending scratches head (bounded squats: faulting hunter
     // hold the log's lock), so the report follows what led to it.
     vicious::core::log_flush();
     if (to_file) entry_head();
-    // Said line by line: a fault while unwinding must not lose the lines
-    // before it.
+    // Howled out scratch by scratch: stumble as unwinding must not lose scratches before it.
     line.add("vicious: ").add(what).add(" ").hex(code, 8).add(" at ").place(at);
     if (code == EXCEPTION_ACCESS_VIOLATION) {
         line.add(" (").add(p[0] == 0 ? "read" : p[0] == 1 ? "write" : "execute").add(" ").hex(p[1]).add(": ");
@@ -644,7 +623,7 @@ void report(const char* what, const EXCEPTION_POINTERS* info, bool to_file) {
         thrown(line, p);
         line.add(" thrown)");
     } else if (code == EXCEPTION_ILLEGAL_INSTRUCTION || code == EXCEPTION_PRIV_INSTRUCTION) {
-        // The CPU refused the instruction at `at`, so it fetched it.
+        // CPU spat at grunt at `at`, so it retrieved it.
         line.add(" (code ");
         instruction_bytes(line, at);
         line.add(")");
@@ -662,8 +641,7 @@ void report(const char* what, const EXCEPTION_POINTERS* info, bool to_file) {
                      {"r14", c.R14}, {"r15", c.R15}}, to_file);
     ULONG_PTR low = 0, high = 0;
     GetCurrentThreadStackLimits(&low, &high);
-    // The title's jobs run on fibers: which one this thread is on tells two
-    // threads on one fiber's stack.
+    // Big beast's chores gallop on sinews: that one this hunter on tells two hunters on one sinew's stone stack.
     line.add("  thread ").dec(GetCurrentThreadId()).add(", stack ").hex(low).add(" to ").hex(high);
     if (IsThreadAFiber()) line.add(", on fiber ").hex(uintptr_t(GetCurrentFiber()));
     say_line(line, to_file);
@@ -671,10 +649,9 @@ void report(const char* what, const EXCEPTION_POINTERS* info, bool to_file) {
     const size_t n = unwind_into(c, low, high, frames);
     for (size_t i = 0; i < n; i++) say_line(line.add("  #").dec(i, 2).add(" ").place(uintptr_t(frames[i])), to_file);
     others_in(line, frames, n, to_file);
-    // A breakpoint is a title assertion. One of them fires on a pointer read
-    // from the thread's static block (the texture-request job's lists at
-    // +0x188 to +0x1C8): the words there say how wide the write that
-    // spoiled it was.
+    // Breakpoint big beast assertion. One of them fires on pointing stick sniff from hunter's static boulder (hide
+    // painting-begging chore's trails at +0x188 to +0x1C8): grunt words that rock howl out how wide scratch that
+    // spoiled it.
     if (code == EXCEPTION_BREAKPOINT) {
         const uint32_t index = vicious_loader_title_tls_index();
         if (index != 0xFFFFFFFFu) {
@@ -702,21 +679,20 @@ void report(const char* what, const EXCEPTION_POINTERS* info, bool to_file) {
     if (to_file)
         if (const char* how = crash_dump(info)) say_line(line.add(how), to_file);
     if (to_file) {
-        title_output(true);
+        title_output();
         write_out(log_file.load(std::memory_order_acquire), "\n");
     }
 }
 
-// A write to address 0: how the title ends itself on purpose (its watchdog,
-// 30 s after the frame loop stops).
+// Scratch to footpath 0: how big beast dusks itself on purpose (watchdog, 30 s behind sunrise circle dance freezes).
 bool writes_zero(const EXCEPTION_RECORD& r) {
     return r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r.NumberParameters >= 2 &&
            r.ExceptionInformation[0] == 1 && r.ExceptionInformation[1] == 0;
 }
 
-// The title's watchdog ends it from one of two places: every other thread's
-// stack is written then, once, to name what the frame loop was stuck in (the
-// report above names the watchdog's own thread only). The game is over by then.
+// Big beast's watchdog dusks it from one of two plants: each other hunter's stone stack scratched next sun, one time,
+// to call sound what sunrise circle dance stuck in (smoke sign up hill call sounds watchdog's own hunter just). Big
+// beast over by next sun.
 bool watchdog_ends(const EXCEPTION_RECORD& r) {
     if (!writes_zero(r)) return false;
     const uint32_t place = in_title(reinterpret_cast<uintptr_t>(r.ExceptionAddress));
@@ -725,17 +701,16 @@ bool watchdog_ends(const EXCEPTION_RECORD& r) {
     return !done.exchange(true, std::memory_order_relaxed);
 }
 
-// Places where the title reads through a pointer to something that is gone, or
-// stops on a pool with nothing left, and has a way out of its own for the
-// same answer ("none", "not active") a few instructions away: it takes that.
-// The bytes there are compared first. Said at the 1st, 2nd, 4th, 8th time.
+// Plants where big beast sniffs thru pointing stick to some bone that trotted, or freezes on pond with empty paw
+// walked off, and way out of own for same echo ("none", "not active") few grunts away: it grabs that. Pebbles that
+// rock sniffed side by side head. Howled out at 1st, 2nd, 4th, 8th sun time.
 struct WayOut {
     uint32_t at, to;
     DWORD code;
     uint8_t bytes[7];
     size_t n;
     const char* what;
-    // (Look round hole before pulling man out. None: any hole here is the one.)
+    // (Squint round hole before pulling man out. Empty paw: any hole this rock one.)
     bool (*fits)(CONTEXT& c) = nullptr;
     bool script = false;
 };
@@ -745,7 +720,6 @@ constexpr WayOut WAYS_OUT[] = {
     {0x4E8'F49A, 0x4E8'F4A5, EXCEPTION_ACCESS_VIOLATION, {0x8b, 0x44, 0x81, 0x08}, 4, "flags of a thing whose kind is not loaded"},
     {0x50E'5525, 0x50E'5565, EXCEPTION_ACCESS_VIOLATION, {0x80, 0xb9, 0x72, 0x0f, 0, 0, 0}, 7, "a thing whose pool page is gone"},
     {0x1A4'4954, 0x1A4'4975, EXCEPTION_ACCESS_VIOLATION, {0x48, 0x8b, 0x40, 0x20}, 4, "health for a person being removed"},
-    {0x50E'732E, 0x50E'73E6, EXCEPTION_ACCESS_VIOLATION, {0xc5, 0xf8, 0x28, 0x08}, 4, "a moved thing inside with no bounds"},
     {0x7B'619C, 0x7B'6242, EXCEPTION_ACCESS_VIOLATION, {0x4c, 0x8b, 0x3f, 0x48, 0x89, 0xf9, 0x89}, 7,
      "a piece of the map whose bytes could not be read, it stays out", &waysout::map_piece_missing},
     {0xBA'4BEC, 0xBA'4CE0, EXCEPTION_ACCESS_VIOLATION, {0x44, 0x8a, 0x80, 0xa0, 0, 0, 0}, 7,
@@ -754,18 +728,208 @@ constexpr WayOut WAYS_OUT[] = {
      "a script asked about a thing that is gone, and tests the answer", &waysout::script_asks_of_nothing, true},
     {0x3DE'39F1, 0x3DE'82F7, EXCEPTION_ACCESS_VIOLATION, {0x3b, 0x50, 0x08, 0x73, 0x11, 0x0f, 0xaf}, 7,
      "a script read out of a list that is not there", &waysout::script_list_missing, true},
+    {0x3DE'27EE, 0x3DE'954C, EXCEPTION_ACCESS_VIOLATION, {0x3b, 0x50, 0x08, 0x0f, 0x83, 0x4b, 0x6d}, 7,
+     "a script read out of a list that is not there", &waysout::script_list_missing, true},
+    {0x3DE'29D2, 0x3DE'954C, EXCEPTION_ACCESS_VIOLATION, {0x3b, 0x50, 0x08, 0x0f, 0x83, 0x67, 0x6b}, 7,
+     "a script read out of a list that is not there", &waysout::script_list_missing, true},
+    {0x3DE'2C30, 0x3DE'954C, EXCEPTION_ACCESS_VIOLATION, {0x3b, 0x50, 0x08, 0x0f, 0x83, 0x09, 0x69}, 7,
+     "a script read out of a list that is not there", &waysout::script_list_missing, true},
+    {0x3DE'2F54, 0x3DE'954C, EXCEPTION_ACCESS_VIOLATION, {0x3b, 0x50, 0x08, 0x0f, 0x83, 0xe5, 0x65}, 7,
+     "a script read out of a list that is not there", &waysout::script_list_missing, true},
+    {0x3DE'9530, 0x3DE'954C, EXCEPTION_ACCESS_VIOLATION, {0x3b, 0x50, 0x08, 0x73, 0x0d}, 5,
+     "a script read out of a list that is not there", &waysout::script_list_missing, true},
+    {0x3DE'52CB, 0x3DE'52D9, EXCEPTION_ACCESS_VIOLATION, {0x3b, 0x4a, 0x08, 0x73, 0x09}, 5,
+     "a script asked where a thing lies in a list that is not there", &waysout::script_place_missing, true},
+    // (Wolf squints for nearest cart. One without wheels yet no cart.)
+    {0x4BE'BB60, 0x4BE'BBB1, EXCEPTION_ACCESS_VIOLATION, {0x48, 0x8b, 0x80, 0x50, 0x06, 0, 0}, 7,
+     "the nearest vehicle looked for among some with no model yet", &waysout::rax_empty},
+    {0x4AA'D563, 0x4AA'D5E9, EXCEPTION_ACCESS_VIOLATION, {0x49, 0x8b, 0x4e, 0x08, 0xe8}, 5,
+     "a thing looked for by a model that is not there", &waysout::r14_empty},
+    // (What feet touch was swept away, tally still says three. Feet touch nothing.)
+    {0x33A'E356, 0x33A'E309, EXCEPTION_ACCESS_VIOLATION, {0xc5, 0xfa, 0x10, 0x44, 0x01, 0x08}, 6,
+     "the ground under somebody whose list of touched things is gone", &waysout::rcx_empty_no},
+    {0x33A'DB05, 0x33A'DEE9, EXCEPTION_ACCESS_VIOLATION, {0xc5, 0xf8, 0x59, 0x44, 0x38, 0x10}, 6,
+     "the ground under somebody whose list of touched things is gone", &waysout::rax_empty},
+    // (Asked about limb he lacks: limb sleeps, he does not writhe, teller has no name.)
+    {0x69'AF23, 0x69'AF2A, EXCEPTION_ACCESS_VIOLATION, {0xf6, 0x40, 0x20, 0x01}, 4,
+     "a thing asked about a part it does not have", &waysout::rax_empty_yes},
+    {0x44F'41A4, 0x44F'41AF, EXCEPTION_ACCESS_VIOLATION, {0x8a, 0x80, 0x5d, 0x0e, 0x00, 0x00}, 6,
+     "a person asked about a part they do not have", &waysout::rax_empty},
+    {0x20F'36D9, 0x20F'36DF, EXCEPTION_ACCESS_VIOLATION, {0x8b, 0x80, 0xb8, 0x02, 0x00, 0x00}, 6,
+     "a script's name asked for where none runs", &waysout::rax_empty},
+    {0x19B'B7F5, 0x19B'B7D1, EXCEPTION_ACCESS_VIOLATION, {0x8b, 0x88, 0x9c, 0x00, 0x00, 0x00}, 6,
+     "a thing in a list with nobody behind it", &waysout::rax_empty},
+    // (Path still has feet on it, bag still has bones in it: fine, go on.)
+    {0x1BB'686B, 0x1BB'686C, EXCEPTION_BREAKPOINT, {0xcc, 0x4c, 0x89, 0xf1, 0xe8}, 5,
+     "a piece of the paths still in use when they were emptied"},
+    {0x3DD'E8AD, 0x3DD'E8AE, EXCEPTION_BREAKPOINT, {0xcc, 0x8b, 0x3e, 0x85, 0xff}, 5,
+     "objects of the scripts left when their pool went"},
+    {0x2B2'258F, 0x2B2'26F6, EXCEPTION_BREAKPOINT, {0xcc, 0x8b, 0x19, 0x69, 0xd3}, 5,
+     "a set of names that is full", &waysout::name_had},
+    {0x6E'03DB, 0x6E'039A, EXCEPTION_ACCESS_VIOLATION, {0x48, 0x8b, 0x58, 0x08, 0x89, 0xd8}, 6,
+     "an object of the scripts without a kind, met by their collector", &waysout::nameless_bone},
+    {0x4BA'E4FB, 0x4BA'E5FF, EXCEPTION_ACCESS_VIOLATION, {0x8b, 0x87, 0x70, 0x01, 0x00, 0x00}, 6,
+     "a helper that came when the work was over", &waysout::rdi_empty},
+    {0x4F1'3BAD, 0x4F1'3BAD, EXCEPTION_ACCESS_VIOLATION, {0x45, 0x0f, 0xb7, 0x64, 0x24, 0x04}, 6,
+     "an object without a place in its parent this frame", &waysout::first_stone},
+    {0x4F1'4120, 0x4F1'4120, EXCEPTION_ACCESS_VIOLATION, {0x41, 0x0f, 0xb7, 0x4c, 0x24, 0x06}, 6,
+     "an object without a place in its parent this frame", &waysout::first_stone},
+    {0x4E7'E9A4, 0x4E7'E8C7, EXCEPTION_ACCESS_VIOLATION, {0x4d, 0x8b, 0x58, 0x30, 0x4d, 0x85, 0xdb}, 7,
+     "a draw whose pass has no pipeline, left out", &waysout::next_pot},
+    {0x3'3D53, 0x3'444C, EXCEPTION_ACCESS_VIOLATION, {0x8a, 0x46, 0x79, 0x38, 0x83, 0x7d}, 6,
+     "a draw with no pipeline bound, left out", &waysout::no_pot},
+    // (Four ask old man of sky for one row. Row was never carved: hand stays empty, as it was before they asked.)
+    {0x3EA'F1F3, 0x3EA'F204, EXCEPTION_ACCESS_VIOLATION, {0x48, 0x8b, 0x44, 0x01, 0x30, 0x48, 0x85}, 7,
+     "a kind of weather that is not in the table"},
+    {0x3EA'F233, 0x3EA'F244, EXCEPTION_ACCESS_VIOLATION, {0x48, 0x8b, 0x44, 0x01, 0x30, 0x48, 0x85}, 7,
+     "a kind of weather that is not in the table"},
+    {0x3EA'F272, 0x3EA'F281, EXCEPTION_ACCESS_VIOLATION, {0x48, 0x8b, 0x44, 0x01, 0x30, 0x48, 0x85}, 7,
+     "a kind of weather that is not in the table"},
+    {0x3EA'F2B3, 0x3EA'F2C4, EXCEPTION_ACCESS_VIOLATION, {0x48, 0x8b, 0x44, 0x01, 0x30, 0x48, 0x85}, 7,
+     "a kind of weather that is not in the table"},
 };
+// (How many walls were painted since dawn, if somebody counts them.)
+std::atomic<uint64_t (*)()> pictures_by{nullptr};
+
+// (Clock in millionths.)
+uint64_t beats_now() {
+    static const uint64_t second = [] {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        return uint64_t(f.QuadPart);
+    }();
+    LARGE_INTEGER n;
+    QueryPerformanceCounter(&n);
+    return uint64_t(n.QuadPart) / second * 1'000'000 + uint64_t(n.QuadPart) % second * 1'000'000 / second;
+}
+thread_local constinit waysout::Lungs lungs;
+waysout::Wind wind_of(const CONTEXT& c) {
+    const auto pictures = pictures_by.load(std::memory_order_acquire);
+    return lungs.stumble(c.Rsi, pictures ? pictures() : 0, beats_now());
+}
+
+// (Told at 1st, 2nd, 4th, 8th time, with teller's face if seen.)
+void told(std::atomic<uint32_t>& times, const char* what, uint32_t where, const CONTEXT& c, const char* then) {
+    const uint32_t n = times.fetch_add(1, std::memory_order_relaxed) + 1;
+    if ((n & (n - 1)) != 0) return;
+    Line line;
+    line.add("guard: ").add(what).add(" title+").hex(where);
+    if (const uint32_t who = waysout::script_running(c)) {
+        line.add(" (script ").hex(who);
+        if (const uint32_t step = waysout::script_step_at(c); step != UINT32_MAX) line.add(" at ").hex(step);
+        line.add(")");
+    }
+    eprint_kept(line.add(": ").add(then).add(" ").dec(n).add(" times\n").view());
+}
+
+// (Somebody asked teller for this story, and it can go no further: it ends here, he that asked walks on. c sits in
+// teller's seat, base is where big beast's cave starts.)
+bool story_ends(CONTEXT& c, uint64_t base, uint32_t where, const char* what) {
+    static std::atomic<uint32_t> times{0};
+    if (!lungs.cut(beats_now())) return false;
+    const CONTEXT seat = c;
+    if (!waysout::story_cut(c, base)) return false;
+    told(times, what, where, seat, "the call the game made of it ended there and the game went on,");
+    return true;
+}
+
+// (Teller reached in pocket of nobody and walks on.)
+bool pocket(EXCEPTION_POINTERS* info, uintptr_t at) {
+    static std::atomic<uint32_t> times{0};
+    constexpr const char* USED = "a script used a thing that is not there, at";
+    constexpr const char* ROUND = "a script goes round at a thing that is not there, at";
+    const EXCEPTION_RECORD& r = *info->ExceptionRecord;
+    CONTEXT& c = *info->ContextRecord;
+    if (r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r.NumberParameters < 2) return false;
+    uint64_t kind = r.ExceptionInformation[0], address = r.ExceptionInformation[1];
+    if (address >= 0x1'0000 && (address != UINT64_MAX || kind != 0)) return false;
+    const uint32_t place = in_title(at);
+    if (address == UINT64_MAX && !waysout::crooked_scoop(place, c, kind, address)) return false;
+    if (address >= 0x1'0000 || kind > 1) return false;
+    if (waysout::pocket_place(place)) {
+        const waysout::Wind wind = wind_of(c);
+        if (wind == waysout::Wind::ROUND && story_ends(c, at - place, place, ROUND)) return true;
+        const CONTEXT seat = c;
+        if (wind == waysout::Wind::NONE || !waysout::pocket_of_nobody(c, place)) return false;
+        told(times, USED, place, seat, "passed over");
+        return true;
+    }
+    if (place != 0) return false;
+    // (Carrier fell, not teller. Up to teller, over fifth carrier's house if way goes thru it.)
+    CONTEXT up = c;
+    uint32_t home = waysout::step_up(up) ? in_title(uintptr_t(up.Rip)) : 0;
+    if (home == waysout::CARRIER_MARKS) home = waysout::step_up(up) ? in_title(uintptr_t(up.Rip)) : 0;
+    if (home == 0 || !waysout::teller_sent(up, home)) return false;
+    const uint64_t base = up.Rip - home;
+    const waysout::Wind wind = wind_of(up);
+    if (wind == waysout::Wind::ROUND && story_ends(up, base, home, ROUND)) {
+        c = up;
+        return true;
+    }
+    const CONTEXT seat = up;
+    if (wind != waysout::Wind::NONE && kind == 0 && waysout::heap_of_air(up, home, address)) {
+        told(times, USED, home, seat, "passed over");
+    } else if (!story_ends(up, base, home, USED)) {
+        return false;
+    }
+    c = up;
+    return true;
+}
+
+// (Teller sat on his own spear, and no hole above fits him.)
+bool story_over(EXCEPTION_POINTERS* info, uintptr_t at) {
+    const EXCEPTION_RECORD& r = *info->ExceptionRecord;
+    CONTEXT& c = *info->ContextRecord;
+    const bool counts = r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION;
+    uint64_t kind = 0, address = 0;
+    if (!counts) {
+        if (r.NumberParameters < 2) return false;
+        kind = r.ExceptionInformation[0], address = r.ExceptionInformation[1];
+        if (address >= 0x1'0000 && address != UINT64_MAX) return false;
+    }
+    const uint32_t place = in_title(at);
+    if (!waysout::teller_at(place)) return false;
+    if (address == UINT64_MAX && (kind != 0 || !waysout::crooked_scoop(place, c, kind, address) || address >= 0x1'0000)) return false;
+    if (kind > 1) return false;
+    return story_ends(c, at - place, place, counts ? "a script divided by nothing, at" : "a script used a thing that is not there, at");
+}
+
+// (Holes dug in step of own; bit up: that step sleeps this run. Asked at dawn, not in middle of a fall.)
+enum Lever : uint32_t { FIRST = 1, SECOND = 2 };
+uint32_t asleep = 0;
+void levers_asked() {
+    asleep = (core::step_on("A1") ? 0 : FIRST) | (core::step_on("A2") ? 0 : SECOND);
+}
+uint32_t lever_of(uint32_t hole) {
+    constexpr uint32_t OF_FIRST[] = {0x4BE'BB60, 0x4AA'D563, 0x3EA'F1F3, 0x3EA'F233, 0x3EA'F272, 0x3EA'F2B3};
+    constexpr uint32_t OF_SECOND[] = {0x33A'E356, 0x33A'DB05, 0x69'AF23, 0x44F'41A4, 0x20F'36D9, 0x19B'B7F5, 0x1BB'686B,
+                                      0x3DD'E8AD, 0x2B2'258F, 0x6E'03DB, 0x4BA'E4FB, 0x4F1'3BAD, 0x4F1'4120, 0x4E7'E9A4, 0x3'3D53,
+                                      0x3DE'27EE, 0x3DE'29D2, 0x3DE'2C30, 0x3DE'2F54, 0x3DE'9530, 0x3DE'52CB};
+    if (std::ranges::find(OF_FIRST, hole) != std::end(OF_FIRST)) return FIRST;
+    return std::ranges::find(OF_SECOND, hole) != std::end(OF_SECOND) ? SECOND : 0;
+}
+
 bool way_out(EXCEPTION_POINTERS* info) {
     static std::array<std::atomic<uint32_t>, std::size(WAYS_OUT)> times{};
     const DWORD code = info->ExceptionRecord->ExceptionCode;
-    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_BREAKPOINT) return false;
     const uintptr_t at = reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress);
+    const bool stories = (asleep & SECOND) == 0;
+    if (code == EXCEPTION_INT_DIVIDE_BY_ZERO || code == EXCEPTION_INT_OVERFLOW) return stories && story_over(info, at);
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_BREAKPOINT) return false;
+    if (stories && pocket(info, at)) return true;
     for (size_t i = 0; i < std::size(WAYS_OUT); i++) {
         const WayOut& w = WAYS_OUT[i];
-        // (An image begins on 64 KiB.)
+        // (cave wall wakes on 64 KiB.)
         if (((at ^ w.at) & 0xffff) != 0 || w.code != code || in_title(at) != w.at) continue;
         if (std::memcmp(reinterpret_cast<const void*>(at), w.bytes, w.n) != 0) continue;
+        if (asleep != 0 && (lever_of(w.at) & asleep) != 0) continue;
         const uint32_t script = w.script ? waysout::script_running(*info->ContextRecord) : 0;
+        if (w.script && stories) {
+            const waysout::Wind wind = wind_of(*info->ContextRecord);
+            if (wind == waysout::Wind::ROUND && story_ends(*info->ContextRecord, at - w.at, w.at, "a script goes round at a thing that is not there, at"))
+                return true;
+            if (wind == waysout::Wind::NONE) break;
+        }
         if (w.fits && !w.fits(*info->ContextRecord)) continue;
         info->ContextRecord->Rip = at - w.at + w.to;
         const uint32_t n = times[i].fetch_add(1, std::memory_order_relaxed) + 1;
@@ -777,11 +941,11 @@ bool way_out(EXCEPTION_POINTERS* info) {
         }
         return true;
     }
-    return false;
+    return code == EXCEPTION_ACCESS_VIOLATION && stories && story_over(info, at);
 }
 
-// A fault at one address again and again (a guard steps in each time): eight
-// whole reports of it, after that at every power of two.
+// Stumble at one footpath one more sun and one more sun (watchman steps in each sun time): eight full belly smoke
+// signs of it, behind that at each power of two.
 bool reported_enough(const EXCEPTION_RECORD& r) {
     struct Seen {
         std::atomic<uint64_t> key{0};
@@ -802,8 +966,7 @@ bool reported_enough(const EXCEPTION_RECORD& r) {
 LONG CALLBACK handler(EXCEPTION_POINTERS* info) {
     const DWORD code = info->ExceptionRecord->ExceptionCode;
     if (way_out(info)) return EXCEPTION_CONTINUE_EXECUTION;
-    // An instruction of the console's CPU this one lacks: emulated, the
-    // title goes on.
+    // Grunt of old cave's CPU this one lacks: emulated, big beast trots on.
     if (code == EXCEPTION_ILLEGAL_INSTRUCTION) {
         const int32_t r = console::emulate(*info->ContextRecord);
         if (r != 0) return r;
@@ -835,7 +998,7 @@ size_t give(const Line& line, char* out, size_t room) {
     return n;
 }
 
-// VICIOUS_CRASH_STACK in bytes, at most 256 KB.
+// VICIOUS_CRASH_STACK in pebbles, no more than 256 KB.
 ULONG stack_kept() {
     static const ULONG bytes = [] {
         char v[8]{};
@@ -847,7 +1010,7 @@ ULONG stack_kept() {
     return bytes;
 }
 
-}  // namespace
+}  // Namespace
 
 void eprint(std::string_view text) { write_out(GetStdHandle(STD_ERROR_HANDLE), text); }
 
@@ -862,7 +1025,7 @@ std::string locate(uintptr_t address) {
 }
 
 void keep_crash_stack() {
-    // Below 512 KB the thread needs what it has.
+    // Down hill 512 KB hunter hungers for what it.
     constexpr ULONG_PTR kSmall = 512 * 1024;
     ULONG_PTR low = 0, high = 0;
     GetCurrentThreadStackLimits(&low, &high);
@@ -871,9 +1034,8 @@ void keep_crash_stack() {
 }
 
 namespace {
-// A function that keeps its frame's place in a register is unwound through it:
-// whether what that register holds lies on the stack [low, high). A wild one
-// would have the unwinder read it and fault inside this report.
+// Trick that hoards sunrise's plant in pocket unwound thru it: if so what that pocket clutches lies on stone stack
+// [low, high). Wild one unwinder sniff it and stumble in belly this smoke sign.
 bool frame_register_ok(const RUNTIME_FUNCTION& entry, uintptr_t image, const CONTEXT& c, uintptr_t low, uintptr_t high) {
     // (its unwind data: version and flags, prolog, codes, then the register)
     const uint8_t r = reinterpret_cast<const uint8_t*>(image + entry.UnwindData)[3] & 15;
@@ -881,18 +1043,17 @@ bool frame_register_ok(const RUNTIME_FUNCTION& entry, uintptr_t image, const CON
     const DWORD64 at = (&c.Rax)[r];
     return at >= low && at < high;
 }
-}  // namespace
+}  // Namespace
 
-// Code without unwind data (our thunks, leaf functions) is taken to have
-// its return address at rsp.
+// Code without unwind data (our thunks, leaf tricks) grabbed to bring home footpath at rsp.
 size_t unwind_into(const CONTEXT& from, uintptr_t low, uintptr_t high, uint64_t* frames) {
-    // RtlVirtualUnwind writes the context with 16-byte aligned stores: a
-    // copy of our own (CONTEXT is declared 16-byte aligned).
+    // RtlVirtualUnwind scratches camp mood with 16-pebble aligned put aways: twin of our own (CONTEXT declared
+    // 16-pebble aligned).
     CONTEXT c = from;
     size_t n = 0;
     frames[n++] = c.Rip;
     while (n < kMaxFrames) {
-        // Stop where reading the stack would fault inside this handler.
+        // Freeze where looking stone stack stumble in belly this handler.
         const uintptr_t rsp = uintptr_t(c.Rsp);
         if (rsp < low || rsp + 8 > high) break;
         DWORD64 image = 0;
@@ -925,7 +1086,7 @@ std::string return_addresses(const CONTEXT& context) {
     return out;
 }
 
-}  // namespace vicious::loader
+}  // Namespace vicious::loader
 
 using namespace vicious::loader;
 
@@ -948,7 +1109,7 @@ extern "C" void vicious_loader_log_crash(const char* text, size_t len) {
     entry_head();
     say(std::string_view(text, len), true);
     say("\n", true);
-    title_output(true);
+    title_output();
     write_out(log_file.load(std::memory_order_acquire), "\n");
 }
 
@@ -960,11 +1121,11 @@ extern "C" void vicious_loader_note_title_output(const char* text, size_t len) {
 }
 
 extern "C" void vicious_loader_report_crashes(int32_t with_tls_watch) {
-    // Handlers that only read the exception they are given; the title's own
-    // filter, once it sets one, takes the place of ours and calls
-    // vicious_loader_report_unhandled first.
+    // Handlers that just sniff spirit anger they tossed; big-beast own filter, one time it lays one, grabs plant of
+    // ours and shouts vicious_loader_report_unhandled head.
     keep_crash_stack();
     modules_start();
+    levers_asked();
     AddVectoredExceptionHandler(0, handler);
     SetUnhandledExceptionFilter(filter);
     if (with_tls_watch) {
@@ -1002,6 +1163,10 @@ extern "C" int32_t vicious_loader_clwb_loop(const uint8_t* code, size_t len, uin
 
 extern "C" uint32_t vicious_loader_cmp_flags(uint64_t a, uint64_t b) {
     return console::cmp_flags(a, b);
+}
+
+extern "C" void vicious_loader_pictures_by(uint64_t (*count)(void)) {
+    vicious::loader::pictures_by.store(count, std::memory_order_release);
 }
 
 extern "C" void vicious_loader_crash_lines_add(vicious_loader_crash_line_source source) {

@@ -31,6 +31,7 @@
 #include <optional>
 #include <vector>
 
+#include "shader/emit/corners.h"
 #include "shader/emit/lower.h"
 
 namespace vicious::shader::emit {
@@ -418,6 +419,12 @@ std::array<V, 9> stand_in_corners(Lower& l, size_t c, V rq) {
 // Nothing is read unless the counts before it say it is in the copy. Ends in a
 // block of its own.
 std::array<V, 9> committed_corners(Lower& l, V rq, uint32_t view) {
+    if (corners_told()) {
+        const std::array<V, 9> told = told_corners(l.s, l.cur, rq);
+        std::array<V, 9> out;
+        for (size_t k = 0; k < 9; ++k) out[k] = told[CORNERS[k / 3] * 3 + k % 3];
+        return out;
+    }
     auto& m = l.s.m;
     const Ty i32t = l.s.t.i32, f32t = l.s.t.f32;
     const V array = l.s.root_uav_handle(uint8_t(sites::SLOT_INSTANCES + view));

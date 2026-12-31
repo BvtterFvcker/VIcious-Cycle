@@ -353,6 +353,9 @@ size_t vicious_loader_replay_install(const vicious_loader_replay_function* funct
 typedef void (*vicious_loader_crash_line_source)(void (*line)(void* report, const char* text, size_t len),
                                                  void* report);
 void vicious_loader_crash_lines_add(vicious_loader_crash_line_source source);
+/* Who counts the pictures shown so far (a script that stumbles over and over
+   while none comes goes round in a loop). */
+void vicious_loader_pictures_by(uint64_t (*count)(void));
 
 #ifdef __cplusplus
 }

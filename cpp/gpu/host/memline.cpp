@@ -148,7 +148,7 @@ std::string card_text() {
     vicious_gpu_figures f{};
     vicious_gpu_cardmem_figures(&f);
     size_t pools[13] = {};
-    uint64_t bytes[13] = {}, kinds[6][3] = {};
+    uint64_t bytes[13] = {}, kinds[7][3] = {};
     std::string named;
     const size_t n = vicious_gpu_hostmem_largest(&a, 0, pools, bytes);
     for (size_t i = 0; i < n; ++i) {
@@ -163,9 +163,10 @@ std::string card_text() {
     uint64_t twins[2];
     vicious_gpu_resource_twins(twins);
     return std::format(
-        "the card, MB: {} in use of {}; {}; free in the layer's heaps {}: textures' {}, {}, {}, {}; {} depth twins {}",
+        "the card, MB: {} in use of {}; {}; free in the layer's heaps {}: textures' {}, {}, {}, {}; {}; {} depth twins {}",
         mb(f.used), mb(f.budget), named, mb(a.free[0]), mb(a.streamed_free), heaps("buffers'", 0),
-        heaps("ray tracing's", 4), heaps("streamed geometry's", 5), twins[0], mb(twins[1]));
+        heaps("ray tracing's", 4), heaps("streamed geometry's", 5),
+        heaps("of it in the PC's memory", 6), twins[0], mb(twins[1]));
 }
 
 void run() {

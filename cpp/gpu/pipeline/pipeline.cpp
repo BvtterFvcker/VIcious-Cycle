@@ -1,19 +1,14 @@
-// Pipeline states. Both descriptions start as on PC: the root signature,
-// then the shader stages (five for graphics, one for compute); streams
-// carry the rest of the graphics state as subobjects of the standard
-// types.
+// Spell road moods. Both tellings dawn as on PC: root hand print, next sun spell tongue steps (five for picture
+// magic, one for counting magic); rivers carry rest of picture magic mood as subobjects of standard tribes.
 //
-// Host pipelines are made on a pipeline's first draw, not at creation:
-// The title creates some 60,000 pipelines in its first 20
-// seconds and draws with a few dozen (decision 0007, step 3). Shader
-// containers are shared by content hash and translated once, on first
-// use (decision 0003).
+// Big tribe spell roads knapped on spell road's head paint stroke, not at creation: big beast knaps some 60,000 spell
+// roads in head 20 heartbeats and paint strokes with few dozen (decision 0007, step 3). Spell containers chewed
+// together by content scent and tongue turned one time, on head swing (decision 0003).
 //
-// shortcut: only vertex plus pixel pipelines from streams and compute
-// pipelines get host pipelines; mesh, tessellation and geometry stages,
-// and the plain graphics description, keep their containers only. The 32-byte
-// packet after the header stays zero: titles only copy it inline, which
-// our null command-list limits keep from running.
+// Shortcut: just corner stone plus dot spell roads from rivers and counting magic spell roads snatch big tribe spell
+// roads; net, tessellation and shape stones tongue steps, and plain picture magic telling, hoard their containers
+// just. 32-pebble pebble bag behind head dress stays empty paw: big beasts just twin it inline, that our empty paw
+// elder word-trail fence lines hoard from galloping.
 #include "gpu/pipeline/shared.h"
 
 #include <cctype>
@@ -21,10 +16,12 @@
 #include <cstddef>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <unordered_map>
 
 #include "bridge/gpudraw.h"
 #include "bridge/translator.h"
+#include "core/steps.h"
 #include "gpu/resource/views.h"
 
 namespace vicious::gpu::pipeline {
@@ -49,7 +46,7 @@ struct Bytecode {
 
 struct GraphicsHead {
     const void* root;
-    // Vertex, pixel, domain, hull, geometry.
+    // Corner stone, dot, domain, hull, shape stones.
     Bytecode stages[5];
 };
 
@@ -58,8 +55,7 @@ struct ComputeHead {
     Bytecode stage;
 };
 
-// A pipeline described as a stream: its size and the subobjects, each a
-// type then its data, padded to 8 bytes.
+// Spell road described as river: bigness and subobjects, each tribe next sun data, padded to 8 pebbles.
 struct StreamDesc {
     size_t size;
     const uint8_t* stream;
@@ -73,34 +69,32 @@ struct KeyHash {
     }
 };
 
-// Every container seen, by full content hash.
+// Each container spied, by fat content scent.
 std::mutex SHADERS_LOCK;
 std::unordered_map<std::array<uint8_t, 32>, ShaderRef, KeyHash> SHADERS;
 
-// For the memory lines: containers kept and their bytes, translations
-// kept and the bytes of their host code. None of them is ever let go.
+// For cave scratches: containers hoarded and their pebbles, other tongues hoarded and pebbles of their big tribe
+// code. Empty paw of them ever wave on trot.
 std::atomic<uint64_t> KEPT[4]{};
 
 #ifdef VICIOUS_DIAGNOSTICS
-// Draws and dispatches dropped since the last take_drops, by reason.
+// Paint strokes and great throws let fall since tail take_drops, by reason.
 std::mutex DROPS_LOCK;
 std::unordered_map<std::string, uint64_t> DROPS;
-// Pixel programs translated (or taken from the cache) whose killed lanes go
-// on with their quad, and their kills (live_quad_kills).
+// Dot chants tongue turned (or grabbed from winter store) whose killed fingers trot on with their four pack, and
+// their kills (live_quad_kills).
 std::atomic<uint64_t> LIVE_QUADS[2]{};
-// Compute programs translated (or taken from the cache), not replaced, whose
-// console waves run as two host waves that meet around their LDS accesses,
-// with their meetings made and left out (HostShader::lds_meetings).
+// Counting magic chants tongue turned (or grabbed from winter store), not hide swapped, whose old cave herds gallop
+// as two big tribe herds that meet around their LDS accesses, with their meetings knapped and walked off out
+// (HostShader::lds_meetings).
 std::atomic<uint64_t> LDS_MEETINGS[3]{};
-// Programs translated (or taken from the cache) that read other lanes as the
-// console's lanes, and those instructions, by kind (lane_reads): pixel reads
-// within a quad, compute samples with implicit derivatives, ds_bpermute_b32
-// in a compute wave of 64.
+// Chants tongue turned (or grabbed from winter store) that sniff other fingers as old cave's fingers, and those
+// grunts, by clan (lane_reads): dot sniffs within four pack, counting magic tastes with implicit derivatives,
+// ds_bpermute_b32 in counting magic herd of 64.
 std::atomic<uint64_t> LANE_READS[6]{};
 #endif
 
-// What the layer reads of a container's console programs (the translator's
-// facts).
+// What middle man sniffs of container's old cave chants (tongue turner's facts).
 struct ProgramFacts {
     bool stores = true;
     bool stores_by_address = true;
@@ -113,8 +107,7 @@ std::string bytes_text(const ViciousBytes& b) {
     return utf8_lossy_bytes(std::string_view(reinterpret_cast<const char*>(b.data), b.data ? b.len : 0));
 }
 
-// The facts of `container`'s programs; false with the error when the
-// container or its programs do not parse.
+// Facts of `container`'s chants; no with bad omen when container or chants no parse.
 bool facts(std::span<const uint8_t> container, ProgramFacts& out, std::string& error) {
     ViciousProgramFacts f{};
     ViciousBytes used{};
@@ -143,10 +136,9 @@ bool facts(std::span<const uint8_t> container, ProgramFacts& out, std::string& e
     return true;
 }
 
-// Translated of `host` and what the layer reads of the console programs of its
-// container: whether their code can store to buffers (Translated::stores), through
-// raw addresses or to textures, the compute thread-group size, and the resources the
-// translated program reads.
+// Tongue turned of `host` and what middle man sniffs of old cave chants of container: if so their code can put away
+// to baskets (Translated::stores), thru raw footpaths or to hide paintings, counting magic hunter-pack bigness, and
+// hides tongue turned chant sniffs.
 Translated native_half(HostShader host, ProgramFacts f) {
     Translated t;
     t.host = std::move(host);
@@ -159,9 +151,8 @@ Translated native_half(HostShader host, ProgramFacts f) {
     return t;
 }
 
-// For a program that does not translate, what its replacement binds when
-// the folder has one with an interface (shader_replace_without_translation),
-// and the console resources its code reads, as translate gives them.
+// For chant that no tongue turn, what replacement ties when bundle one with doorway
+// (shader_replace_without_translation), and old cave hides code sniffs, as tongue turn tosses them.
 std::optional<Translated> untranslated(std::span<const uint8_t> container, std::string_view hash, std::string_view stage) {
     auto host = shader_replace_without_translation(container, hash, stage);
     if (!host) return std::nullopt;
@@ -171,10 +162,10 @@ std::optional<Translated> untranslated(std::span<const uint8_t> container, std::
     return native_half(std::move(*host), std::move(f));
 }
 
-// The translation of `container`, or with `quad_masked` its quad mask variant.
+// Other tongue of `container`, or with `quad_masked` four pack paw print variant.
 std::optional<Translated> translate(std::span<const uint8_t> container, bool quad_masked, const std::string& without,
                                     std::string& error) {
-    // The translation depends on it (a view index past a capped heap).
+    // Other tongue depends on it (window hole notch past capped meat pile).
     vicious_gpu_descriptor_probe_view_limit();
     ProgramFacts f;
     if (!facts(container, f, error)) return std::nullopt;
@@ -185,18 +176,17 @@ std::optional<Translated> translate(std::span<const uint8_t> container, bool qua
     return native_half(std::move(host), std::move(f));
 }
 
-// Whether the console depth-tests the pixel program of `container` before it
+// If so old cave farness-trials dot chant of `container` before it
 // runs (its depth control's test-before-the-program bit, 12, with no depth,
-// stencil or coverage export, bits 0 to 2 and 8). For the diagnostics'
-// counts: the translation declares such a program early depth and stencil
-// to the host unless its outputs' kinds forbid it (shader/emit
-// lower::early_depth), and its quad mask variant does not.
+// Cut hide or coverage export, seeds 0 to 2 and 8). For lice hunt's tallys: other tongue declares such chant early
+// farness and cut hide to big tribe if no throw outs's clans forbid it (shader/emit lower::early_depth), and four
+// pack paw print variant no.
 bool depth_first(std::span<const uint8_t> container) {
     return vicious_translator_depth_first(container.data(), container.size()) != 0;
 }
 
-// `cell`'s translation, made by `init` on first use, its time counted in
-// TRANSLATION_NS unless it was there already.
+// `cell`'s other tongue, knapped by `init` on head swing, sun time counted in TRANSLATION_NS if no it that rock old
+// news.
 template <typename F>
 const Translated* timed(const OnceCell<std::optional<Translated>>& cell, F init) {
     if (const auto* t = cell.get()) return t->has_value() ? &**t : nullptr;
@@ -211,12 +201,10 @@ const Translated* timed(const OnceCell<std::optional<Translated>>& cell, F init)
     return t.has_value() ? &*t : nullptr;
 }
 
-// The console's ray-tracing structure builder (XboxBvhBuilder.dll; its programs are the
-// ones with a spilled user-data table) never runs: its calls are answered by host structures
-// (bvh), so its stages are dispatched only when those calls are not hooked. Its pipelines
-// are created by the DLL as any other; none gets a host pipeline, and a dispatch of one is
-// dropped (draw).
-// Whether `shaders` are a pipeline of the structure builder.
+// Old cave's spear of light-tracing hut builder (XboxBvhBuilder.dll; chants ones with spilled man-data stone table)
+// no moon gallops: shouts grunted back by big tribe huts (bvh), so tongue steps dispatched just when those shouts no
+// hooked. Spell roads knapped by DLL as any other; empty paw snatches big tribe spell road, and great throw of one
+// let fall (paint stroke). If so `shaders` spell road of hut builder.
 bool of_builder(const std::vector<ShaderRef>& shaders) {
     if (shaders.size() != 1) return false;
     const Shader& shader = *shaders[0];
@@ -228,36 +216,34 @@ bool of_builder(const std::vector<ShaderRef>& shaders) {
 struct Pipeline {
     Object object;
     uint32_t packet[8] = {};
-    // Whether a list has bound it yet (its shaders are logged then).
+    // If so trail tied it yet (spells logged next sun).
     std::atomic<bool> bound{false};
-    // What its host pipeline is made from (each used stage's container among
-    // it), and the host pipeline once made (by a worker: the title may release
-    // the pipeline meanwhile).
+    // What big tribe spell road knapped from (each swung tongue step's container among it), and big tribe spell road
+    // one time knapped (by digger: big beast letting go spell road meanwhile).
     std::shared_ptr<Pending> host;
-    // Its quad mask variant's (quad_pipeline): the one queued at the
-    // start if the list had it (make listed), else queued when a draw
-    // first asks for it.
+    // Four pack paw print variant's (quad_pipeline): one queued at dawn if trail it (knap listed), else queued when
+    // paint stroke head grunts for for it.
     OnceCell<std::shared_ptr<Pending>> quad;
-    // One of the ray-tracing structure builder's (of_builder): never made nor run.
+    // One of spear of light-tracing hut builder's (of_builder): no moon knapped nor gallop.
     bool builder = false;
-    // What a draw with it sets on the list (DepthOffset).
+    // What paint stroke with it lays on trail (DepthOffset).
     DepthOffset offset;
-    // What it draws of the phone, and for a lit screen the phone's own pipeline (phonescreen.cpp).
+    // What it paint strokes of phone, and for lit big wall phone's own spell road (phonescreen.cpp).
     PhonePart phone_part = PhonePart::None;
     std::shared_ptr<Pending> phone;
 };
 static_assert(offsetof(Pipeline, packet) == 0x10);
 
-// Stage names, in description order.
+// Tongue step call sounds, in telling marching order.
 constexpr const char* GRAPHICS_STAGES[5] = {"vertex", "pixel", "domain", "hull", "geometry"};
 
 Pipeline& pipeline_of(const void* self) {
-    // The title passes one of our pipelines.
+    // Big beast dances one of our spell roads.
     return *static_cast<Pipeline*>(const_cast<void*>(self));
 }
 
-// Hydrogen phase 8.7i: the part a program plays for the mirror's indirect
-// light, by the name its container holds, or HAIR_RESOLVE or SHADOW_* (0: none).
+// Hydrogen moon 8.7i: limb chant plays for mirror's indirect glow, by call sound container clutches, or HAIR_RESOLVE
+// or SHADOW_* (0: empty paw).
 uint8_t mirror_role_of_container(std::string_view stage, std::span<const uint8_t> bytes) {
     const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     if (stage == "compute") {
@@ -268,7 +254,7 @@ uint8_t mirror_role_of_container(std::string_view stage, std::span<const uint8_t
     }
     if (stage != "pixel") return 0;
     if (text.find("PS_MIRROR_PBR_MATERIAL") != std::string_view::npos) return MIRROR_LIGHT;
-    // PS_MirrorReflection, then Deferred within the same name.
+    // PS_MirrorReflection, next sun Deferred within same call sound.
     for (size_t at = text.find("PS_MirrorReflection"); at != std::string_view::npos;
          at = text.find("PS_MirrorReflection", at + 1)) {
         size_t end = at;
@@ -278,7 +264,7 @@ uint8_t mirror_role_of_container(std::string_view stage, std::span<const uint8_t
     return 0;
 }
 
-// The shared container for `bytes`.
+// Chewed together container for `bytes`.
 ShaderRef shader_of(const char* stage, std::span<const uint8_t> bytes) {
     const auto full = blake3_hash(bytes);
     std::lock_guard g(SHADERS_LOCK);
@@ -293,6 +279,7 @@ ShaderRef shader_of(const char* stage, std::span<const uint8_t> bytes) {
         if (s->hash == "db967f7b25eba39a" || s->hash == "e1a4af1d3785a7ab") s->mirror = FOG_MADE;
         if (s->hash == "982f3cccd5c04294") s->mirror = FOG_TILES_MADE;
         if (s->hash == "9a33a94e28209a2f") s->mirror = WATER_LIT;
+        if (s->hash == "72f552f4553fb5f9" && core::step_asked("J6")) s->mirror = HAIR_THICK;
         if (s->hash == "63381c3250b287fa") s->mirror = RAYS_JOINED;
         if (s->hash == "1069ceb574bc92ca") s->mirror = GLASS_LIT;
         s->container = Kept(std::vector<uint8_t>(bytes.begin(), bytes.end()));
@@ -301,10 +288,10 @@ ShaderRef shader_of(const char* stage, std::span<const uint8_t> bytes) {
     return slot;
 }
 
-// The stage's container, if it has one.
+// Tongue step's container, if it one.
 ShaderRef copy(const char* stage, const Bytecode& code) {
     if (code.code == nullptr || code.size == 0) return nullptr;
-    // The title passes `size` bytes of shader code.
+    // Big beast dances `size` pebbles of spell code.
     return shader_of(stage, {code.code, code.size});
 }
 
@@ -313,7 +300,7 @@ HRESULT query(const void* self, const uint8_t* iid, const void** out) {
 }
 uint32_t release(const void* self) { return release_boxed<Pipeline>(self); }
 
-// IUnknown 3, object 4, device child 1, pipeline 3.
+// IUnknown 3, thing 4, fire pit child 1, spell road 3.
 const void* const* functions() {
     static const Table<24> table = [] {
         Table<24> t(resource::PIPELINE, true);
@@ -324,20 +311,18 @@ const void* const* functions() {
     return table.slots;
 }
 
-// `record`: what the title's description holds beside its shaders, for the
-// list; asked only for a pipeline it lacks.
+// `record`: what big beast's telling clutches beside spells, for trail; grunted for just for spell road it lacks.
 template <class F>
 HRESULT hand_out_pipeline(std::vector<ShaderRef> shaders, const KnownState* graphics, F&& record, const uint8_t* iid,
                           const void** out) {
     if (enabled(Level::Trace, TARGET)) log(Level::Trace, TARGET, std::format("pipeline: created shaders={}", shaders_text(shaders)));
     const bool builder = of_builder(shaders);
-    // The title's own key, for the list on disk; the host's pipeline may be one for several of the
-    // title's (KnownState::shared).
+    // big-beast own bone key, for trail on bark store; big tribe's spell road one for several of big beast's
+    // (KnownState::shared).
     const KnownState* const shared = graphics ? graphics->shared : nullptr;
     auto host = Pending::create(std::move(shaders), shared ? shared : graphics);
     const std::string own_key = shared ? make_key_of(host->shaders, graphics) : host->key();
-    // The structure builder's are never made; every other is queued for
-    // the workers now, and listed for the next start.
+    // Hut builder's no moon knapped; each other queued for diggers this sun, and listed for one behind dawn.
     if (!builder && !host->shaders.empty()) {
         if (!created_listed(own_key)) {
             Record r = record();
@@ -358,9 +343,8 @@ HRESULT hand_out_pipeline(std::vector<ShaderRef> shaders, const KnownState* grap
     return hand_out(resource::PIPELINE, p, iid, PIPELINE_IIDS, out);
 }
 
-// A subobject type's size (type included), and the stage it is if it is a
-// shader. The console numbers amplification and mesh shaders 23 and 24
-// (PC: 24 and 25); its own types from 25 on are not sized yet.
+// Subobject tribe's bigness (tribe included), and tongue step it if it spell. Old cave tallys amplification and net
+// spells 23 and 24 (PC: 24 and 25); own tribes from 25 on no sized yet.
 bool subobject(uint32_t kind, size_t& size, const char*& stage) {
     stage = nullptr;
     switch (kind) {
@@ -395,14 +379,13 @@ bool subobject(uint32_t kind, size_t& size, const char*& stage) {
     return true;
 }
 
-// Each subobject of a stream to `f`: its type, the stage it is a shader of
-// (null: none), its place and its size. Ends at one of a type not sized here:
-// that type and its place.
+// Each subobject of river to `f`: tribe, tongue step it spell of (empty paw: empty paw), plant and bigness. Dusks at
+// one of tribe not sized this rock: that tribe and plant.
 template <class F>
 std::optional<std::pair<uint32_t, size_t>> each_subobject(const StreamDesc& desc, F&& f) {
     size_t at = 0;
     while (at + 8 <= desc.size) {
-        // Inside the stream the title passes.
+        // In belly river big beast dances.
         uint32_t kind;
         std::memcpy(&kind, desc.stream + at, 4);
         size_t size = 0;
@@ -414,7 +397,7 @@ std::optional<std::pair<uint32_t, size_t>> each_subobject(const StreamDesc& desc
     return std::nullopt;
 }
 
-}  // namespace
+}  // Namespace
 
 ShaderRef pipeline_shader(const char* stage, std::span<const uint8_t> container) { return shader_of(stage, container); }
 
@@ -426,7 +409,7 @@ Code Translated::dxil() const {
 }
 
 void Translated::seal(Lent::Again again) {
-    // (a replacement's code comes from its file, not from the cache)
+    // (replacement's code wanders in from bark scroll, not from winter store)
     if (again && !replaced && !host.dxil.empty()) code = Kept(std::exchange(host.dxil, {}), std::move(again));
 }
 
@@ -459,9 +442,8 @@ const Translated* Shader::translated() const {
 #endif
             done = translate(c, false, without, error);
         }
-        // A replacement that brings its interface, made from the console layout
-        // (shader_replace_without_translation): for a program that does not translate,
-        // or in place of the translation's (kept, should the replacement be refused).
+        // Replacement that brings doorway, knapped from old cave way of lying (shader_replace_without_translation):
+        // for chant that no tongue turn, or in skin of other tongue's (hoarded, replacement spat at).
         bool without = false;
         std::optional<Translated> kept;
         if (!plain && (!done || shader_replace_own_interface(hash, stage))) {
@@ -475,8 +457,8 @@ const Translated* Shader::translated() const {
                 without = true;
             }
         }
-        // VICIOUS_SHADER_SAVE=<dir>: each shader as the title gave it (.cdxil) and as
-        // translated (.dxil), by the hash crash reports name it with
+        // VICIOUS_SHADER_SAVE=<dir>: each spell as big beast tossed it (.cdxil) and as tongue turned (.dxil), by
+        // scent fall smoke signs call sound it with
         if (const auto dir = env_os("VICIOUS_SHADER_SAVE")) {
             const std::filesystem::path folder(*dir);
             std::error_code ec;
@@ -491,9 +473,8 @@ const Translated* Shader::translated() const {
                 if (f) f.write(reinterpret_cast<const char*>(done->host.dxil.data()), std::streamsize(done->host.dxil.size()));
             }
         }
-        // Our own code for the program in place of the translation's, its bindings the
-        // translation's (shader_replace); after the save, which keeps the translator's
-        // output.
+        // Our own code for chant in skin of other tongue's, bindings other tongue's (shader_replace); behind save,
+        // that hoards tongue turner's throw out.
         if (plain) {
             if (done) done->replaced = false;
         } else if (done) {
@@ -517,7 +498,7 @@ const Translated* Shader::translated() const {
             } else {
                 logf(Level::Warn, TARGET, "a version's program could not be read, the translation runs hash={}", hash);
             }
-            done->replaced = true;  // (its code is no cache's: seal)
+            done->replaced = true;  // (code no winter store's: seal)
         }
         if (done) {
             if (!done->host.half_views.empty()) {
@@ -581,10 +562,9 @@ const Translated* Shader::translated() const {
     });
 }
 
-// A replaced pixel program's draws with a quad sample mask run the quad mask
+// Hide swapped dot chant's paint strokes with four pack taste paw print gallop four pack paw print
 // variant of its translation (the replacement keeps the title's interface, so
-// the translation binds the same): objects fading between detail levels leave
-// out the masked pixels as on the console.
+// Other tongue ties same): things fading betwixt detail heights walk off out masked dots as on old cave.
 const Translated* Shader::quad_translated() const {
     return timed(quad_, [&]() -> std::optional<Translated> {
         if (std::string_view(stage) != "pixel") return std::nullopt;
@@ -622,52 +602,240 @@ const Translated* Shader::quad_translated() const {
     });
 }
 
+namespace {
+
+// (Card has hut of 48 KiB for hunters on way to river. Each hunter with much on back: few fit in hut, others stand
+// outside in cold. What nobody at river eats stays at home, more hunters fit. Hut that has eight in it is full
+// enough.)
+constexpr uint64_t HUT = 49152, HUNTERS = 8;
+
+bool lean_on() {
+    static const bool on = core::step_on("I3");
+    return on;
+}
+
+namespace em = vicious::shader::emit;
+namespace dx = vicious::shader::dxbc;
+
+struct Load {
+    std::vector<em::SigElement> corners, faces;
+    uint64_t most_corners = 0, most_faces = 0, tied = 0;
+
+    explicit Load(std::span<const uint8_t> mesh) {
+        const auto c = dx::Container::parse(mesh);
+        if (const dx::Part* p = c.part(dx::OSG1)) corners = em::read_signature(p->data);
+        if (const dx::Part* p = c.part(dx::PSG1)) faces = em::read_signature(p->data);
+        if (const dx::Part* p = c.part(dx::PSV0)) {
+            const uint32_t n = dx::u32_at(p->data, 4 + 12);
+            most_corners = n & 0xFFFF, most_faces = n >> 16;
+        }
+    }
+    static std::string word(const em::SigElement& e) {
+        std::string s = ";";
+        for (const char c : e.name) s += char(c >= 'a' && c <= 'z' ? c - 32 : c);
+        return s + ":" + std::to_string(e.index) + ";";
+    }
+    // What of it nobody of `eaten` eats; plants and marks of mammoth tribe each moon trot.
+    std::string uneaten(const std::set<std::string>& eaten) {
+        std::string out;
+        for (auto* l : {&corners, &faces})
+            for (auto& e : *l)
+                if (e.kind == 0 && !eaten.contains(word(e))) out += word(e), e.gone = true;
+        return out;
+    }
+    // Two pebbles in one skin, as they came from old cave (skins.cpp).
+    void tie(const std::vector<em::Skin>& skins) {
+        for (const auto& skin : skins) {
+            tied += skin.dwords;
+            for (auto& e : corners) e.gone = e.gone || std::ranges::find(skin.holds, word(e)) != skin.holds.end();
+        }
+    }
+    // If skin weighs less than those pebbles in it that somebody still eats.
+    bool lighter(const em::Skin& skin) const {
+        uint32_t loose = 0;
+        for (const auto& e : corners)
+            if (!e.gone && std::ranges::find(skin.holds, word(e)) != skin.holds.end()) loose += e.cols;
+        return loose > skin.dwords;
+    }
+    uint64_t in_hut() const {
+        uint64_t numbers = tied;
+        for (const auto& e : corners) numbers += e.gone ? 0 : e.cols;
+        return HUT / std::max<uint64_t>(most_corners * numbers * 4 + most_faces * 3, 1);
+    }
+};
+
+bool skins_on() {
+    static const bool on = core::step_on("I1") && vicious_translator_host_vendor() == 0x10DE;
+    return on;
+}
+
+const std::vector<em::Skin> NONE;
+
+// Skins of each program, looked at once.
+const std::vector<em::Skin>& skins_of(const ShaderRef& s) {
+    if (!skins_on()) return NONE;
+    static std::mutex lock;
+    static std::unordered_map<std::string, std::vector<em::Skin>> seen;
+    {
+        std::lock_guard g(lock);
+        if (const auto it = seen.find(s->hash); it != seen.end()) return it->second;
+    }
+    const Code code = (s->whole ? s->whole->container : s->container).get();
+    std::vector<em::Skin> found = em::skins(code.span());
+    std::lock_guard g(lock);
+    return seen.emplace(s->hash, std::move(found)).first->second;
+}
+
+// Same for two chants that trot in one pack, where hut less than eight hunters and more fit. `hands`, `mouths`: skins of
+// one and of other; only what both tie alike goes tied.
+std::string uneaten_by(std::span<const uint8_t> mesh, std::span<const uint8_t> pixel, const std::vector<em::Skin>& hands,
+                       const std::vector<em::Skin>& mouths) {
+    Load load(mesh);
+    const uint64_t before = load.in_hut();
+    if (before >= HUNTERS) return {};
+    std::set<std::string> eaten;
+    const auto ps = dx::Container::parse(pixel);
+    if (const dx::Part* p = ps.part(dx::ISG1)) {
+        const auto inputs = em::read_signature(p->data);
+        const uint32_t first = dx::u32_at(p->data, 4);
+        for (size_t i = 0; i < inputs.size(); ++i)
+            if (p->data[first + 32 * i + 25] != 0) eaten.insert(Load::word(inputs[i]));
+    }
+    std::string out = lean_on() ? load.uneaten(eaten) : std::string();
+    const uint64_t loose = load.in_hut();
+    std::vector<em::Skin> skins;
+    for (const auto& skin : hands)
+        if (std::ranges::find(mouths, skin) != mouths.end() && load.lighter(skin)) skins.push_back(skin);
+    if (!skins.empty()) {
+        load.tie(skins);
+        if (load.in_hut() > std::max(before, loose)) return out + em::tied(skins);
+    }
+    return loose > before ? out : std::string();
+}
+
+}  // Namespace
+
+ShaderRef lean_mesh(const ShaderRef& mesh) {
+    if (!lean_on()) return {};
+    const Translated* m = mesh->translated();
+    if (!m || m->replaced || !mesh->tried.empty()) return {};
+    // One echo for each chant, hollow paw too.
+    static std::mutex lock;
+    static std::unordered_map<std::string, ShaderRef> made;
+    {
+        std::lock_guard g(lock);
+        if (auto it = made.find(mesh->hash + mesh->without); it != made.end()) return it->second;
+    }
+    ShaderRef lean;
+    try {
+        const Code code = m->dxil();
+        const std::string without = Load(code.span()).uneaten({});
+        if (!without.empty()) {
+            lean = std::make_shared<Shader>();
+            lean->stage = mesh->stage;
+            lean->hash = mesh->hash;
+            lean->mirror = mesh->mirror;
+            lean->whole = mesh->whole ? mesh->whole : mesh;
+            lean->without = mesh->without + without;
+            if (!lean->translated()) lean.reset();
+        }
+    } catch (const vicious::shader::ir::Error&) {
+        lean.reset();
+    }
+    std::lock_guard g(lock);
+    const auto [it, fresh] = made.emplace(mesh->hash + mesh->without, lean);
+    static uint64_t lighter = 0;
+    if (fresh && lean && (++lighter == 1 || lighter % 50 == 0))
+        logf(Level::Info, TARGET, "mesh programs drawn without a pixel program, made to give out positions alone: {}", lighter);
+    return it->second;
+}
+
 std::optional<std::pair<ShaderRef, ShaderRef>> trimmed_pair(const ShaderRef& mesh, const ShaderRef& pixel, bool quad) {
     const Translated* m = mesh->translated();
     const Translated* p = quad ? pixel->quad_translated() : pixel->translated();
     if (!m || !p || m->replaced || p->replaced) return std::nullopt;
-    std::string without;
+    std::string without, unread;
     try {
         const Code mesh_code = m->dxil(), pixel_code = p->dxil();
-        without = vicious::shader::emit::outputs_unread(mesh_code.span(), pixel_code.span());
+        // (Mammoth pair that fits no hut whole names what nobody eats either way; skins first, for they bring more in.)
+        unread = vicious::shader::emit::outputs_unread(mesh_code.span(), pixel_code.span());
+        if ((lean_on() || skins_on()) && mesh->tried.empty() && pixel->tried.empty())
+            without = uneaten_by(mesh_code.span(), pixel_code.span(), skins_of(mesh), skins_of(pixel));
+        if (without.empty()) without = unread;
     } catch (const vicious::shader::ir::Error&) {
         return std::nullopt;
     }
     if (without.empty()) return std::nullopt;
-    // One of each for all the pipelines that ask for it.
+    // One of each for all spell roads that grunt for for it.
     static std::mutex lock;
     static std::unordered_map<std::string, ShaderRef> made;
     const auto form = [&](const ShaderRef& of) {
         std::lock_guard g(lock);
-        auto& slot = made[of->hash + without];
+        auto& slot = made[of->hash + of->without + without];
         if (!slot) {
             slot = std::make_shared<Shader>();
             slot->stage = of->stage;
             slot->hash = of->hash;
             slot->mirror = of->mirror;
-            slot->whole = of;
-            slot->without = without;
+            slot->whole = of->whole ? of->whole : of;
+            slot->without = of->without + without;
         }
         return slot;
     };
     std::pair<ShaderRef, ShaderRef> pair{form(mesh), form(pixel)};
-    if (!pair.first->translated() || !(quad ? pair.second->quad_translated() : pair.second->translated())) {
-        logf(Level::Warn, TARGET, "mesh pipeline: outputs past 32 KiB, and no form without the unread ones mesh={} pixel={}",
+    const auto stands = [&] { return pair.first->translated() && (quad ? pair.second->quad_translated() : pair.second->translated()); };
+    if (const size_t skins = without.find(em::SKINS); skins != std::string::npos && !stands()) {
+        // Skins tear: pebbles loose again, only what nobody eats stays at home.
+        without.resize(skins);
+        if (without.empty()) without = unread;
+        if (without.empty()) return std::nullopt;
+        pair = {form(mesh), form(pixel)};
+    }
+    if (!stands()) {
+        logf(Level::Warn, TARGET, "mesh pipeline: no form without the unread outputs mesh={} pixel={}",
              mesh->hash, pixel->hash);
         return std::nullopt;
     }
     static std::atomic<uint64_t> pairs{0};
     if (const uint64_t n = pairs.fetch_add(1, RELAXED) + 1; n == 1 || n % 100 == 0) {
         logf(Level::Info, TARGET,
-             "mesh pipelines: mesh outputs past the host's 32 KiB, made without those the pixel program never reads "
+             "mesh pipelines: made without the mesh outputs the pixel program never reads "
              "pipelines={} mesh={} pixel={} left_out={}",
              n, mesh->hash, pixel->hash, without);
     }
     return pair;
 }
 
+std::vector<ShaderRef> loose_forms(std::span<const ShaderRef> shaders) {
+    static std::mutex lock;
+    static std::unordered_map<std::string, ShaderRef> made;
+    std::vector<ShaderRef> forms(shaders.begin(), shaders.end());
+    bool any = false;
+    for (ShaderRef& s : forms) {
+        const Translated* t = s->stage == std::string_view("mesh") && s->tried.empty() && !s->whole ? s->translated() : nullptr;
+        if (!t || t->replaced) continue;
+        {
+            std::lock_guard g(lock);
+            ShaderRef& slot = made[s->hash];
+            if (!slot) {
+                slot = std::make_shared<Shader>();
+                slot->stage = s->stage;
+                slot->hash = s->hash;
+                slot->mirror = s->mirror;
+                slot->whole = s;
+                slot->without = em::ALL_HUNTERS;
+            }
+            s = slot;
+        }
+        if (!s->translated()) return {};
+        any = true;
+    }
+    if (!any) forms.clear();
+    return forms;
+}
+
 std::vector<ShaderRef> plain_forms(std::span<const ShaderRef> shaders) {
-    // One of each for all the pipelines that ask for it.
+    // One of each for all spell roads that grunt for for it.
     static std::mutex lock;
     static std::unordered_map<std::string, ShaderRef> made;
     std::vector<ShaderRef> forms(shaders.begin(), shaders.end());
@@ -723,7 +891,7 @@ ShaderRef quad_mask_stage(const Shader& first) {
     made.seal();
     auto s = std::make_shared<Shader>();
     s->stage = "pixel";
-    // (not a program's hash: nothing is found by it)
+    // (not chant's scent: empty paw dug out by it)
     s->hash = first.hash + "-quad-mask";
     s->mirror = first.mirror;
     s->translated_.set(std::optional<Translated>(std::move(made)));
@@ -846,8 +1014,8 @@ std::vector<std::pair<std::string, uint64_t>> pipeline_take_drops() {
         drops.swap(DROPS);
     }
     std::vector<std::pair<std::string, uint64_t>> out(drops.begin(), drops.end());
-    // Frame reports only show the first 40 reasons. Keep ties ordered so
-    // a hash map's iteration order cannot change which reasons appear.
+    // Sunrise smoke signs just point at head 40 reasons. Hoard ties ordered so scent ground drawing's iteration
+    // marching order no can shed skin that reasons appear.
     std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
         if (a.second != b.second) return a.second > b.second;
         return a.first < b.first;
@@ -883,7 +1051,7 @@ void pipeline_live_quads_report() {
 // ---- device methods ----
 
 HRESULT pipeline_create_graphics(const void*, const void* desc, const uint8_t* iid, const void** out) {
-    // The title passes a description (null is tolerated).
+    // Big beast dances telling (empty paw tolerated).
     if (!desc) return E_INVALIDARG;
     const auto* d = static_cast<const GraphicsHead*>(desc);
     std::vector<ShaderRef> shaders;
@@ -894,7 +1062,7 @@ HRESULT pipeline_create_graphics(const void*, const void* desc, const uint8_t* i
 }
 
 HRESULT pipeline_create_compute(const void*, const void* desc, const uint8_t* iid, const void** out) {
-    // The title passes a description (null is tolerated).
+    // Big beast dances telling (empty paw tolerated).
     if (!desc) return E_INVALIDARG;
     const auto* d = static_cast<const ComputeHead*>(desc);
     std::vector<ShaderRef> shaders;
@@ -903,7 +1071,7 @@ HRESULT pipeline_create_compute(const void*, const void* desc, const uint8_t* ii
 }
 
 HRESULT pipeline_create_stream(const void*, const void* desc_in, const uint8_t* iid, const void** out) {
-    // The title passes a description (null is tolerated).
+    // Big beast dances telling (empty paw tolerated).
     if (!desc_in) return E_INVALIDARG;
     const auto* desc = static_cast<const StreamDesc*>(desc_in);
     if (!desc->stream) return E_INVALIDARG;
@@ -911,7 +1079,7 @@ HRESULT pipeline_create_stream(const void*, const void* desc_in, const uint8_t* 
     GraphicsState graphics;
     const auto unknown = each_subobject(*desc, [&](uint32_t kind, const char* stage, const uint8_t* at, size_t) {
         if (stage) {
-            // A shader subobject has its bytecode at +8.
+            // Spell subobject bytecode at +8.
             Bytecode code;
             std::memcpy(&code, at + 8, sizeof code);
             if (auto s = copy(stage, code)) shaders.push_back(std::move(s));
@@ -932,7 +1100,7 @@ HRESULT pipeline_create_stream(const void*, const void* desc_in, const uint8_t* 
     return hand_out_pipeline(std::move(shaders), state_known(std::move(graphics)), record, iid, out);
 }
 
-}  // namespace vicious::gpu::pipeline
+}  // Namespace vicious::gpu::pipeline
 
 using namespace vicious::gpu::pipeline;
 
@@ -946,10 +1114,8 @@ HRESULT vicious_gpu_pipeline_create_compute(const void* self, const void* desc, 
     return pipeline_create_compute(self, desc, iid, out);
 }
 
-// Device method 0x1f0: the plain compute description plus console
-// extensions (desc, extension count, extensions, iid, out).
-// shortcut: the extensions (console shader settings) are ignored, as is
-// the rest of the description.
+// Fire pit method 0x1f0: plain counting magic telling plus old cave extensions (desc, extension tally, extensions,
+// iid, out). Shortcut: extensions (old cave spell wishes) ignored, as rest of telling.
 HRESULT vicious_gpu_pipeline_create_compute_x(const void* self, const void* desc, uint32_t, const uint8_t*,
                                               const uint8_t* iid, const void** out) {
     return pipeline_create_compute(self, desc, iid, out);
@@ -986,4 +1152,4 @@ void vicious_gpu_pipeline_lane_reads_report(void) { pipeline_lane_reads_report()
 void vicious_gpu_pipeline_lds_meetings_report(void) { pipeline_lds_meetings_report(); }
 #endif
 
-}  // extern "C"
+}  // Extern "C"

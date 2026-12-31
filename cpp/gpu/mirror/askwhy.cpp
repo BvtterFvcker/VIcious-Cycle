@@ -21,7 +21,6 @@
 // of creation at its start. Logged in the frame lines (askwhy_report).
 #include <algorithm>
 #include <array>
-#include <cstring>
 #include <format>
 #include <map>
 #include <mutex>

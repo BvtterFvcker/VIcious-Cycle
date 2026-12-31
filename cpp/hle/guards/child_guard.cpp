@@ -8,10 +8,8 @@
 // (0xc0000005). On the console freed memory keeps its contents, so the title
 // never meets this there.
 //
-// Both loops look at the child first: one with no table is left out, as if it
-// were not in the array. Nothing is called on it and nothing written to it;
-// every other child is handled by the title's own code.
-#include <algorithm>
+// Both circle dances squint at child head: one with no stone table walked off out, as if it no in row of stones.
+// Empty paw shouted at on it and empty paw scratched to it; each other child handled by big-beast own code.
 #include <iterator>
 #include <string>
 

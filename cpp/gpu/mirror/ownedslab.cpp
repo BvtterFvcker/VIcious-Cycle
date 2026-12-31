@@ -40,6 +40,9 @@
 // so one in the last page range stays inside the heap.
 #include "gpu/mirror/shadow.h"
 
+#include "core/steps.h"
+#include "gpu/memory/shared.h"
+
 #include <algorithm>
 #include <map>
 #include <vector>
@@ -65,9 +68,16 @@ constexpr uint64_t SLACK = 64ull << 20;
 constexpr uint64_t TIGHT_SLACK = 16ull << 20;
 constexpr uint64_t TIGHT_UNDER = 10ull << 30;
 
-// A page: the place and size step of copies on pages.
-constexpr uint64_t PAGE = 4ull << 10;
-// The room past a copy's title bytes on pages: host_views' VIEW_SLACK.
+// Leaf: plant and bigness step of twins on leafs. (Finer step where fire pit plants on that one too.)
+constexpr uint64_t PAGE = 4ull << 10, FINE = 256;
+std::atomic<uint64_t> STEP{PAGE};
+// (Less hollow room than this in all leaf caves of a kind: next one is dug by other hunter, before who paints needs it.)
+constexpr uint64_t LEAVES_LOW = 1ull << 20;
+bool small_first() {
+    static const bool on = core::step_on("C6");
+    return on;
+}
+// Room past twin's big beast pebbles on leafs: host_views' VIEW_SLACK.
 constexpr uint64_t VIEW_ROOM = 4ull << 10;
 // What a constant buffer view may reach from its start: a page heap's tail
 // kept unused.
@@ -95,11 +105,11 @@ uint64_t slack() {
     return t ? TIGHT_SLACK : SLACK;
 }
 
-// Whether one more heap may be made for a copy of `bytes`.
-bool may_grow(uint64_t bytes) {
+// If so one more meat pile knapped for twin of `bytes`.
+bool may_grow(uint64_t bytes, uint64_t capacity) {
     const uint64_t live = LIVE.load(std::memory_order_relaxed);
     const uint64_t kept = KEPT.load(std::memory_order_relaxed);
-    return kept + HEAP <= (live + bytes) * 2 + slack();
+    return kept + (small_first() ? capacity : HEAP) <= (live + bytes) * 2 + slack();
 }
 
 std::atomic<uint64_t> REUSED{0}, ZEROS_SENT{0}, ZERO_BYTES{0}, HEAPS_GONE{0}, ON_PAGES{0}, PAGE_BYTES_SAVED{0};
@@ -117,11 +127,12 @@ bool over_figure() {
 struct ReuseHeap {
     uint64_t id = 0;
     Com<ID3D12Heap> heap;
-    uint64_t size = 0;      // the bytes copies may take
-    uint64_t capacity = 0;  // the heap's bytes (a page heap's last 64 KiB unused)
-    bool pages = false;     // copies on pages, made with tight alignment
-    uint64_t zeroed_hwm = 0;  // below it every range was used once
-    std::map<uint64_t, uint64_t> free;  // used once and given back: offset -> length
+    uint64_t size = 0;      // Pebbles twins grab
+    uint64_t capacity = 0;  // Meat pile's pebbles (leaf meat pile's tail 64 KiB unused)
+    bool pages = false;     // Twins on leafs, knapped with tight straight footing
+    bool uploaded = false;  // (Those that come and go; those that stay lie in other caves)
+    uint64_t zeroed_hwm = 0;  // Down hill it each stretch swung one time
+    std::map<uint64_t, uint64_t> free;  // Swung one time and tossed home: step count -> length
     uint64_t live = 0;
     uint64_t free_bytes = 0;
     uint64_t empty_since_ms = 0;  // 0: a copy lives in it
@@ -175,19 +186,19 @@ std::mutex REUSE_LOCK;
 std::vector<ReuseHeap> REUSE_HEAPS;
 uint64_t NEXT_HEAP_ID = 1;
 
-// A range given back (under REUSE_LOCK); the heaps let go come back to be
-// dropped outside the lock.
-void give_range(uint64_t heap_id, uint64_t at, uint64_t bytes, std::vector<Com<ID3D12Heap>>& gone) {
+// Stretch tossed home (under REUSE_LOCK); meat piles wave on trot wander in home to let fall out of cave knot.
+// (`over`: fire spirit past figure, asked before knot.)
+void give_range(uint64_t heap_id, uint64_t at, uint64_t bytes, bool over, std::vector<Com<ID3D12Heap>>& gone) {
     const auto it = std::find_if(REUSE_HEAPS.begin(), REUSE_HEAPS.end(), [&](const ReuseHeap& h) { return h.id == heap_id; });
     if (it == REUSE_HEAPS.end()) return;
     it->give(at, bytes);
     LIVE.fetch_sub(bytes, std::memory_order_relaxed);
     if (!it->empty()) return;
-    const bool pages = it->pages;
+    const bool pages = it->pages, uploaded = it->uploaded;
     const bool other_empty = std::any_of(REUSE_HEAPS.begin(), REUSE_HEAPS.end(), [&](const ReuseHeap& h) {
-        return h.id != heap_id && h.pages == pages && h.empty();
+        return h.id != heap_id && h.pages == pages && h.uploaded == uploaded && h.empty();
     });
-    if (other_empty || over_figure()) {
+    if (other_empty || over) {
         gone.push_back(std::move(it->heap));
         KEPT.fetch_sub(it->capacity, std::memory_order_relaxed);
         HEAPS_GONE.fetch_add(1, std::memory_order_relaxed);
@@ -206,9 +217,10 @@ struct SlabRange {
 void range_back(void* ctx) {
     std::unique_ptr<SlabRange> r(static_cast<SlabRange*>(ctx));
     std::vector<Com<ID3D12Heap>> gone;
+    const bool over = over_figure();
     {
         std::lock_guard g(REUSE_LOCK);
-        give_range(r->heap_id, r->at, r->bytes, gone);
+        give_range(r->heap_id, r->at, r->bytes, over, gone);
     }
 }
 
@@ -217,16 +229,7 @@ void range_back(void* ctx) {
 struct RangeTag final : IUnknown {
     std::atomic<ULONG> refs{1};
     SlabRange range;
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
-        if (!out) return E_POINTER;
-        if (iid == __uuidof(IUnknown)) {
-            AddRef();
-            *out = static_cast<IUnknown*>(this);
-            return S_OK;
-        }
-        *out = nullptr;
-        return E_NOINTERFACE;
-    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override { return only_unknown(this, iid, out); }
     ULONG STDMETHODCALLTYPE AddRef() override { return refs.fetch_add(1, std::memory_order_relaxed) + 1; }
     ULONG STDMETHODCALLTYPE Release() override {
         const ULONG left = refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
@@ -260,10 +263,11 @@ ID3D12Resource* zero_source() {
     return source;
 }
 
-Com<ID3D12Heap> make_sized(uint64_t capacity) {
+// (Leaf cave refused by mark of fire spirit: each small one took whole hide of sixty four then, and that eats more.)
+Com<ID3D12Heap> make_sized(uint64_t capacity, bool pages) {
     ID3D12Device* device = host_device();
     if (!device) return {};
-    if (!vicious_gpu_cardmem_may_grow(capacity)) {
+    if (!(pages && small_first()) && !vicious_gpu_cardmem_may_grow(capacity)) {
         REFUSED.fetch_add(1, std::memory_order_relaxed);
         return {};
     }
@@ -299,11 +303,11 @@ bool tight_on() {
         uint32_t tier = 0;
         const bool supported =
             SUCCEEDED(device->CheckFeatureSupport(FEATURE_TIGHT_ALIGNMENT, &tier, sizeof tier)) && tier >= 1;
-        // The tier says the flag is taken, not what it gives: every width a
-        // page range holds must ask for a place on 4 KiB and no more bytes.
-        uint64_t align = 0, over = 0;
+        // Tier howls out feather grabbed, not what it tosses: each width leaf stretch clutches must grunt for for
+        // plant on 4 KiB and no more pebbles.
+        uint64_t align = 0, over = 0, over_fine = 0;
         if (supported) {
-            for (uint64_t width = PAGE; width < ALIGN; width += PAGE) {
+            for (uint64_t width = small_first() ? FINE : PAGE; width < ALIGN; width += small_first() ? FINE : PAGE) {
                 D3D12_RESOURCE_DESC d{};
                 d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
                 d.Width = width;
@@ -315,34 +319,68 @@ bool tight_on() {
                 d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | USE_TIGHT_ALIGNMENT;
                 const D3D12_RESOURCE_ALLOCATION_INFO info = device->GetResourceAllocationInfo(0, 1, &d);
                 align = std::max<uint64_t>(align, info.Alignment);
-                if (info.SizeInBytes == UINT64_MAX) over = UINT64_MAX;
-                else over = std::max<uint64_t>(over, info.SizeInBytes > width ? info.SizeInBytes - width : 0);
+                uint64_t& past = width % PAGE == 0 ? over : over_fine;
+                if (info.SizeInBytes == UINT64_MAX) past = UINT64_MAX;
+                else past = std::max<uint64_t>(past, info.SizeInBytes > width ? info.SizeInBytes - width : 0);
             }
         }
         const bool on = supported && align != 0 && PAGE % align == 0 && over == 0;
+        if (on && small_first() && FINE % align == 0 && over_fine == 0) STEP.store(FINE, std::memory_order_relaxed);
         logf(Level::Info, TARGET,
-             "host copies of memory the GPU owns: under 64 KiB placed on 4 KiB with tight alignment "
+             "host copies of memory the GPU owns: under 64 KiB placed on {} bytes with tight alignment "
              "on={} tier={} alignment={} bytes past the width={}",
-             on, tier, align, over);
+             STEP.load(std::memory_order_relaxed), on, tier, align, over);
         state.store(on ? 1 : 0, std::memory_order_release);
     });
     return state.load(std::memory_order_acquire) == 1;
 }
 
+uint64_t leaf_step() { return STEP.load(std::memory_order_relaxed); }
+
+// Fresh cave among others (under REUSE_LOCK).
+void cave_in(Com<ID3D12Heap> heap, uint64_t capacity, bool pages, bool uploaded, bool ahead) {
+    KEPT.fetch_add(capacity, std::memory_order_relaxed);
+    ReuseHeap h;
+    h.id = NEXT_HEAP_ID++;
+    h.heap = std::move(heap);
+    h.capacity = capacity;
+    h.pages = pages;
+    h.uploaded = uploaded;
+    h.size = pages ? capacity - VIEW_REACH : capacity;
+    h.free_bytes = h.size;
+    if (ahead) h.empty_since_ms = std::max<uint64_t>(1, GetTickCount64());
+    REUSE_HEAPS.push_back(std::move(h));
+}
+
+// Next leaf cave dug by other hunter, one of each kind at a time.
+void dig_next(uint64_t capacity, bool uploaded) {
+    static std::atomic<bool> digs[2];
+    if (digs[uploaded].exchange(true, std::memory_order_acq_rel)) return;
+    const bool left = memory::ahead_leave([capacity, uploaded] {
+        if (Com<ID3D12Heap> heap = over_figure() ? Com<ID3D12Heap>() : make_sized(capacity, true)) {
+            std::lock_guard g(REUSE_LOCK);
+            cave_in(std::move(heap), capacity, true, uploaded, true);
+        }
+        digs[uploaded].store(false, std::memory_order_release);
+    });
+    if (!left) digs[uploaded].store(false, std::memory_order_release);
+}
+
 }  // namespace
 
-std::optional<OwnedPlace> ownedslab_place(uint64_t size) {
+std::optional<OwnedPlace> ownedslab_place(uint64_t size, bool uploaded) {
     if (size == 0 || size > LARGEST) return std::nullopt;
     // A size off 64 KiB is a copy on pages (ownedslab_grain).
     const bool pages = size % ALIGN != 0;
-    const uint64_t bytes = pages ? round_up(size, PAGE) : round_up(size, ALIGN);
+    const uint64_t bytes = pages ? round_up(size, leaf_step()) : round_up(size, ALIGN);
+    uploaded = uploaded && small_first();
     if (!zero_source()) return std::nullopt;
     const uint64_t capacity = card_tight() ? (4ull << 20) : (8ull << 20);
     const auto place = [&]() -> std::optional<OwnedPlace> {
         ReuseHeap* best = nullptr;
         uint64_t at = 0;
         for (auto& h : REUSE_HEAPS) {
-            if (h.pages != pages) continue;
+            if (h.pages != pages || h.uploaded != uploaded) continue;
             if (h.free_bytes < bytes || (best && h.free_bytes >= best->free_bytes)) continue;
             if (const auto c = h.candidate(bytes)) {
                 best = &h;
@@ -367,32 +405,32 @@ std::optional<OwnedPlace> ownedslab_place(uint64_t size) {
         return out;
     };
     std::unique_lock g(REUSE_LOCK);
-    if (auto hit = place()) return hit;
-    if (!may_grow(bytes)) {
+    if (auto hit = place()) {
+        uint64_t hollow = 0;
+        if (pages)
+            for (const auto& h : REUSE_HEAPS) hollow += h.pages && h.uploaded == uploaded ? h.free_bytes : 0;
+        const bool low = pages && small_first() && hollow < LEAVES_LOW && may_grow(0, capacity);
+        g.unlock();
+        if (low) dig_next(capacity, uploaded);
+        return hit;
+    }
+    if (!may_grow(bytes, capacity)) {
         PAST_BOUND.fetch_add(1, std::memory_order_relaxed);
         return std::nullopt;
     }
     g.unlock();
-    Com<ID3D12Heap> heap = make_sized(capacity);
+    Com<ID3D12Heap> heap = make_sized(capacity, pages);
     if (!heap) return std::nullopt;
     g.lock();
-    if (auto hit = place()) return hit;  // another thread's heap fits it (this one dropped)
-    KEPT.fetch_add(capacity, std::memory_order_relaxed);
-    ReuseHeap h;
-    h.id = NEXT_HEAP_ID++;
-    h.heap = std::move(heap);
-    h.capacity = capacity;
-    h.pages = pages;
-    h.size = pages ? capacity - VIEW_REACH : capacity;
-    h.free_bytes = h.size;
-    REUSE_HEAPS.push_back(std::move(h));
+    if (auto hit = place()) return hit;  // Other hunter's meat pile fits it (this one let fall)
+    cave_in(std::move(heap), capacity, pages, uploaded, false);
     return place();
 }
 
 uint64_t ownedslab_grain(uint64_t len) {
     const uint64_t on_64k = round_up(len, ALIGN);
     if (len == 0 || !tight_on()) return on_64k;
-    const uint64_t paged = round_up(len + VIEW_ROOM, PAGE);
+    const uint64_t paged = round_up(len + VIEW_ROOM, leaf_step());
     return paged < ALIGN ? paged : on_64k;
 }
 
@@ -417,9 +455,10 @@ bool ownedslab_bind(OwnedPlace& placed, ID3D12Resource* buffer) {
 void ownedslab_unplace(OwnedPlace& placed) {
     if (placed.heap_id == 0) return;
     std::vector<Com<ID3D12Heap>> gone;
+    const bool over = over_figure();
     {
         std::lock_guard g(REUSE_LOCK);
-        give_range(placed.heap_id, placed.offset, placed.bytes, gone);
+        give_range(placed.heap_id, placed.offset, placed.bytes, over, gone);
     }
     placed.heap_id = 0;
 }
@@ -441,13 +480,20 @@ std::vector<std::pair<Com<ID3D12Resource>, uint64_t>> ownedslab_take_zeros(ID3D1
 
 void ownedslab_line() {
     // Heaps with no copy in them for 10 s go.
+    // (Leaf cave dug ahead stays, if its likes are near full: else it goes and is dug again, on and on.)
     std::vector<Com<ID3D12Heap>> gone;
+    const bool stays = small_first() && !over_figure();
     {
         std::lock_guard g(REUSE_LOCK);
         const uint64_t now = GetTickCount64();
         for (size_t i = REUSE_HEAPS.size(); i-- > 0;) {
             const ReuseHeap& h = REUSE_HEAPS[i];
             if (!h.empty() || h.empty_since_ms == 0 || now < h.empty_since_ms + 10'000) continue;
+            if (stays && h.pages) {
+                uint64_t hollow = 0;
+                for (const ReuseHeap& o : REUSE_HEAPS) hollow += &o != &h && o.pages && o.uploaded == h.uploaded ? o.free_bytes : 0;
+                if (hollow < LEAVES_LOW) continue;
+            }
             gone.push_back(REUSE_HEAPS[i].heap);
             KEPT.fetch_sub(h.capacity, std::memory_order_relaxed);
             HEAPS_GONE.fetch_add(1, std::memory_order_relaxed);

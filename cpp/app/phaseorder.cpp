@@ -60,11 +60,14 @@
 #include "app/phasesplit.h"
 #include "app/place.h"
 #include "app/simsample.h"
+#include "core/clock.h"
 #include "hle/common.h"
 
 namespace vicious::app::phaseorder {
 
 namespace {
+
+using place::read;
 
 using hle::hex;
 using hle::Level;
@@ -144,13 +147,6 @@ thread_local bool MOVED_HERE = false;
 uint64_t BATCHES_ORDERED = 0, PHASES_AHEAD = 0, LATE_MOVES = 0, UNREADY_SKIPS = 0;
 #endif
 
-template <class T>
-T at(uintptr_t address) {
-    T v;
-    std::memcpy(&v, reinterpret_cast<const void*>(address), sizeof v);
-    return v;
-}
-
 size_t index_at(uintptr_t address) { return *reinterpret_cast<const volatile uint32_t*>(address); }
 
 // The count a phase waits on (another thread may change it).
@@ -158,11 +154,7 @@ int32_t wait_count(uintptr_t count) {
     return std::atomic_ref<int32_t>(*reinterpret_cast<int32_t*>(count)).load(std::memory_order_acquire);
 }
 
-uint64_t now_us() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch())
-                        .count());
-}
+using core::now_us;
 
 void average_add(size_t slot, uint32_t us) {
     const uint32_t sample = std::min<uint32_t>(us, 50'000);
@@ -221,8 +213,8 @@ struct Phase {
     size_t slot;  // its moving average's
 
     explicit Phase(uintptr_t phase)
-        : rva(at<uintptr_t>(phase + 0x08) - BASE), id(at<uint32_t>(phase + 0x1C)), part(phasesplit::part_of(phase, rva, id)) {
-        const size_t split = size_t(part) - 1;  // (None wraps past them)
+        : rva(read<uintptr_t>(phase + 0x08) - BASE), id(read<uint32_t>(phase + 0x1C)), part(phasesplit::part_of(phase, rva, id)) {
+        const size_t split = size_t(part) - 1;  // (Empty paw wraps past them)
         slot = split < phasesplit::PARTS_SPLIT ? PARTS_FROM + split : slot_of(rva, id);
     }
     // Its moving average, else its first weight, in microseconds.
@@ -235,7 +227,7 @@ struct Phase {
 
 // Whether the count `phase` waits on lets it run.
 bool wait_over(uintptr_t phase) {
-    const uintptr_t count = at<uintptr_t>(phase);
+    const uintptr_t count = read<uintptr_t>(phase);
     return count == 0 || wait_count(count) < 0;
 }
 
@@ -386,8 +378,8 @@ void chore_done(uint32_t id, uintptr_t rva, uint64_t start, uint64_t end) {
 }
 
 uint64_t run_alone(uintptr_t phase) {
-    const uint32_t id = at<uint32_t>(phase + 0x1C);
-    const uintptr_t rva = at<uintptr_t>(phase + 0x08) - BASE;
+    const uint32_t id = read<uint32_t>(phase + 0x1C);
+    const uintptr_t rva = read<uintptr_t>(phase + 0x08) - BASE;
     const uint64_t start = now_us();
     const uint64_t result = reinterpret_cast<uint64_t (*)(uintptr_t)>(BASE + 0x43C'3890)(phase);
     chore_done(id, rva, start, now_us());
@@ -446,7 +438,7 @@ void chores_over() {
 
 // Whether the phase of `task` is ready, and if so its weight.
 std::pair<bool, uint32_t> evaluate(uintptr_t task) {
-    const uintptr_t phase = at<uintptr_t>(task);
+    const uintptr_t phase = read<uintptr_t>(task);
     if (phase == 0) return {true, 0};
     if (!wait_over(phase)) return {false, 0};
     const Phase p(phase);
@@ -535,11 +527,11 @@ void order_batch() {
     std::array<Pick, MOST_AHEAD> picks;  // longest first, the batch's order among equals
     size_t n = 0;
     for (uint32_t j = 0; j < count; j++) {
-        const uintptr_t phase = ring[j] != 0 ? at<uintptr_t>(ring[j]) : 0;
+        const uintptr_t phase = ring[j] != 0 ? read<uintptr_t>(ring[j]) : 0;
         if (phase == 0) continue;
         const bool over = wait_over(phase);
         const Phase p(phase);
-        if (TIMES && !over) times_kept(p.slot, at<uintptr_t>(phase));
+        if (TIMES && !over) times_kept(p.slot, read<uintptr_t>(phase));
         const uint32_t weight = p.part == phasesplit::Part::A1                  ? UINT32_MAX
                                 : over && phasesplit::may_start(p.part) ? p.weight()
                                                                                 : 0;
@@ -655,7 +647,7 @@ uint64_t run_task(uintptr_t task, uintptr_t context, uintptr_t second, uintptr_t
     const auto moved_ran = [] {
         if (std::exchange(MOVED_HERE, false)) MOVED_RUNNING.fetch_sub(1, std::memory_order_acq_rel);
     };
-    const uintptr_t phase = task != 0 ? at<uintptr_t>(task) : 0;
+    const uintptr_t phase = task != 0 ? read<uintptr_t>(task) : 0;
     if (phase == 0) {
         const uint64_t result = run(task, context, second, fourth);
         moved_ran();

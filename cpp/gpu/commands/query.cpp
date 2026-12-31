@@ -16,6 +16,7 @@
 #include <map>
 
 #include "bridge/gpumem.h"
+#include "core/clock.h"
 #include "gpu/resource/resource.h"
 
 namespace vicious::gpu::commands {
@@ -58,11 +59,7 @@ std::atomic<uint64_t> DEEPEST{0};
 std::mutex INSIDE_LOCK;
 std::map<std::string, uint64_t> INSIDE;
 
-void fetch_max(std::atomic<uint64_t>& at, uint64_t v) {
-    uint64_t now = at.load(std::memory_order_relaxed);
-    while (now < v && !at.compare_exchange_weak(now, v, std::memory_order_relaxed)) {
-    }
-}
+using core::raise_to;
 #endif
 
 void count(size_t at, uint64_t n) {
@@ -289,7 +286,7 @@ struct Queries {
         used++;
 #ifdef VICIOUS_DIAGNOSTICS
         count(C_SEGMENTS, 1);
-        fetch_max(SLOTS_MOST, used);
+        raise_to(SLOTS_MOST, used);
 #endif
         const Chunk& c = chunks[slot / CHUNK];
         // An open list and our heap; no other host occlusion query is
@@ -418,7 +415,7 @@ void query_begin(const HostList& list, const void* heap_in, uint32_t kind, uint3
 #ifdef VICIOUS_DIAGNOSTICS
     if (!q.open.empty()) {
         count(C_NESTED, 1);
-        fetch_max(DEEPEST, q.open.size() + 1);
+        raise_to(DEEPEST, q.open.size() + 1);
     }
 #endif
     Open o;

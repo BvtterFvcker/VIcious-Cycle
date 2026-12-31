@@ -91,16 +91,25 @@ struct Shifts {
     // The buffer (held: the mapping stands while the table does).
     Com<ID3D12Resource> buffer;
     uint32_t* card = nullptr;
+    // Notches of strips yet to trot up (keptup.cpp); empty paw where spells sniff what is carved here.
+    void* marks = nullptr;
     // The shift each dword holds (0, 4, 8 or 12: `raw_window`), or
     // SHOWS_STRUCTURE.
     std::unique_ptr<std::atomic<uint8_t>[]> held;
-    Shifts(Com<ID3D12Resource> b, uint32_t* c);
+    // Same shifts packed for who lays lists: two seeds a nest (shift / 4), sixteen nests a grunt word, so whole tribe's
+    // lies in one quick pouch.
+    std::unique_ptr<std::atomic<uint32_t>[]> packed;
+    Shifts(Com<ID3D12Resource> b, uint32_t* c, void* m);
+    ~Shifts();
+    Shifts(const Shifts&) = delete;
+    Shifts& operator=(const Shifts&) = delete;
 };
 // Host slot `index` of the heap whose table is `shifts` (null: no table)
 // holds a view that begins `shift` bytes early. By the slot's one maker at
 // a time: the thread a staging slot is with, a list's own slot, the
 // title's writer of a slot of its heap.
 void host_write_shift(Shifts* shifts, uint32_t index, uint32_t shift);
+void host_lay_words(const Shifts* shifts, uint32_t* to, const uint32_t* from, size_t n);
 // In that table, a slot that shows a structure to trace: the programs that pick
 // one from the heap trace no other (shaders/replace/trace_shadow_rays.hlsli, and
 // the translator's constant of the same name).
@@ -168,6 +177,9 @@ bool host_in_texture(const D3D12_RESOURCE_DESC& d, const uint32_t* words, size_t
 // The title memory a buffer shader or unordered access view reads (address,
 // length).
 std::optional<std::pair<uint64_t, uint64_t>> host_buffer_range(const View& view);
+// Shift raw window hole of `view` has once its basket stands: big beast's own pebble tells it, twin or no twin. Lists
+// written while nest points at nothing yet stay true when it is dug (host_lay_words).
+uint32_t host_shift_meant(const View& view);
 // The title memory the host slot of buffer view `view` is made on: the
 // whole buffer the view is of, which is what `host_make` finds the host copy
 // by.
@@ -193,11 +205,8 @@ struct CopyAsk {
 };
 std::optional<CopyAsk> host_copy_ask(const View& view);
 
-// Why a placed buffer view's bytes are not read in the fed heap.
-enum class NotFed : uint32_t { Typed = 0, Outside = 1 };
 struct FedBytes {
     bool ok = false;
-    NotFed why = NotFed::Outside;
     uint64_t at = 0;
     uint32_t len = 0;
 };
@@ -363,6 +372,8 @@ public:
     // Host slot `index` now holds a view that begins `shift` bytes before
     // the console's view it was made from.
     void set_shift(uint32_t index, uint32_t shift) { host_write_shift(shifts_.get(), index, shift); }
+    // Grunt words `from` as chants read them in list at `to`: with shift beside nest (shader::emit::shifts_in_lists).
+    void lay_words(uint32_t* to, const uint32_t* from, size_t n) const { host_lay_words(shifts_.get(), to, from, n); }
     // Makes host slot `index` (title slot `handle`) null again if it shows
     // `texture`, at the end of its linger. True if it did.
     bool unmake_shown(uint32_t index, uint64_t handle, ID3D12Resource* texture);
@@ -513,6 +524,7 @@ private:
     // slot (`SLOT_STRIDES` of the translator), mapped.
     Com<ID3D12Resource> strides_buffer_;
     uint32_t* strides_data_ = nullptr;
+    void* strides_marks_ = nullptr;
     // What the table holds (a slot's word under the slot's lock): a stride
     // that stays is not written again into the card's memory.
     std::unique_ptr<uint32_t[]> strides_held_;

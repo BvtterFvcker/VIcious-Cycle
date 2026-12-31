@@ -1,5 +1,5 @@
-// Building the SSA form: decoding, blocks, the registers each instruction
-// reads and writes, and scalars parked in VGPR lanes.
+// Piling up SSA form: decoding, boulders, pockets each grunt sniffs and scratches, and lone numbers parked in VGPR
+// fingers.
 #include <algorithm>
 #include <array>
 
@@ -12,7 +12,7 @@ namespace {
 
 using gfx10::Encoding;
 
-// Scheduling hints, performance counters and tracing: no effect on results.
+// Scheduling hints, performance tallys and tracing: no effect on catches.
 constexpr std::string_view kDropped[] = {
     "s_nop",
     "s_waitcnt",
@@ -40,15 +40,14 @@ std::string_view name_of(const gfx10::Instruction& inst) {
     return n.data() ? n : std::string_view();
 }
 
-// Appends the register dwords an operand names; reading vccz, execz, scc or
-// lds_direct reads the register behind it. False: out of bounds.
+// Appends pocket four pebbles operand call sounds; looking vccz, execz, scc or lds_direct sniffs pocket at tail of
+// it. No: out of bounds.
 bool add_regs(const Operand& op, uint8_t lanes, std::vector<Reg>& out) {
     switch (op.kind) {
         case VICIOUS_GFX10_OP_SCALAR: {
             if (op.a == gfx10::kNull) return true;
             unsigned end = unsigned(op.a) + op.b;
-            // A machine operand ends within the machine's codes, a parked
-            // scalar (unspill) within those past them.
+            // Machine operand dusks within machine's codes, parked lone number (unspill) within those past them.
             unsigned limit = op.a < kParked ? 128 : 256;
             if (end > limit) return false;
             for (unsigned c = op.a; c < end; ++c) out.push_back(S(c));
@@ -73,8 +72,7 @@ bool add_regs(const Operand& op, uint8_t lanes, std::vector<Reg>& out) {
     }
 }
 
-// Scalar ALU opcodes that set SCC (carry, overflow, comparison, or "result
-// is not zero").
+// Lone number ALU opcodes that lay SCC (carry, overflow, comparison, or "result is not zero").
 bool writes_scc(Encoding encoding, std::string_view name) {
     if (encoding == Encoding::Sopc) return true;
     if (encoding == Encoding::Sopk) return starts(name, "s_cmpk_") || name == "s_addk_i32";
@@ -96,7 +94,7 @@ bool writes_scc(Encoding encoding, std::string_view name) {
 }
 
 // What an atomic with glc returns: the old value (for compare-and-swap, half
-// the data operand).
+// Data operand).
 Operand atomic_result(const Operand& data, std::string_view name) {
     Operand o = data;
     if (o.kind == VICIOUS_GFX10_OP_VECTOR && has(name, "cmpswap")) o.b = uint8_t(o.b / 2);
@@ -107,13 +105,32 @@ void push_unique(std::vector<Reg>& v, Reg r) {
     if (std::find(v.begin(), v.end(), r) == v.end()) v.push_back(r);
 }
 
-}  // namespace
+}  // Namespace
 
 std::vector<Operand> ops(const Fields& f) {
     std::vector<Operand> out;
     size_t n = std::min<size_t>(f.list_len, VICIOUS_GFX10_LIST);
     for (size_t i = 0; i < n; ++i)
         if (present(f.list[i])) out.push_back(f.list[i]);
+    return out;
+}
+
+// Plants where hunter stands till all his stones landed. Gathering beside one that old news.
+std::vector<size_t> lone_store_waits(const std::vector<gfx10::Instruction>& list) {
+    constexpr uint32_t ALL_LANDED = 0xBBFD'0000;  // s_waitcnt_vscnt null, 0
+    const auto idle = [](const gfx10::Instruction& i) {
+        return std::find(std::begin(kDropped), std::end(kDropped), name_of(i)) != std::end(kDropped);
+    };
+    std::vector<size_t> out;
+    for (size_t n = 0; n < list.size(); ++n) {
+        if (list[n].words.empty() || list[n].words[0] != ALL_LANDED) continue;
+        size_t before = n, after = n + 1;
+        while (before > 0 && idle(list[before - 1])) --before;
+        while (after < list.size() && idle(list[after])) ++after;
+        if (before > 0 && name_of(list[before - 1]) == "s_barrier") continue;
+        if (after < list.size() && name_of(list[after]) == "s_barrier") continue;
+        out.push_back(list[n].offset);
+    }
     return out;
 }
 
@@ -143,7 +160,7 @@ int effects(const gfx10::Instruction& inst, const Fields& fields, std::string_vi
                 if (!regs(s, r)) return fail(bounds);
             if (present(fields.dst)) {
                 if (!regs(fields.dst, w)) return fail(bounds);
-                // These change (or may keep) the destination's old value.
+                // These shed skin (or hoard) far camp's grey berry.
                 if (starts(name, "s_bitset") || starts(name, "s_cmov") || name == "s_addk_i32" ||
                     name == "s_mulk_i32")
                     if (!regs(fields.dst, r)) return fail(bounds);
@@ -194,7 +211,7 @@ int effects(const gfx10::Instruction& inst, const Fields& fields, std::string_vi
                 dst_indexed = true;
             else if (name == "v_movrelsd_b32" || name == "v_movrelsd_2_b32" || name == "v_swaprel_b32")
                 src_indexed = dst_indexed = true;
-            // v[reg + M0] for any M0 that stays inside the program's VGPRs.
+            // V[reg + M0] for any M0 that stays in belly chant's VGPRs.
             const Error outside = isa(at, "relative VGPR base outside the program's VGPRs");
             auto indexed = [&](const Operand& op, std::vector<Reg>& out) {
                 if (op.kind == VICIOUS_GFX10_OP_VECTOR && op.a < vgprs) {
@@ -210,7 +227,7 @@ int effects(const gfx10::Instruction& inst, const Fields& fields, std::string_vi
                 } else if (!regs(src[i], r))
                     return fail(bounds);
             }
-            // GFX10 compares into EXEC write nothing else.
+            // GFX10 sniffs side by side into EXEC scratch empty paw else.
             if (starts(name, "v_cmpx")) {
                 mask(w, kExec);
             } else if (present(fields.dst)) {
@@ -286,7 +303,7 @@ int effects(const gfx10::Instruction& inst, const Fields& fields, std::string_vi
                 if (present(*o) && !regs(*o, r)) return fail(bounds);
             if (present(fields.dst) && !regs(fields.dst, w)) return fail(bounds);
             break;
-        default: {  // EXP: the four channels by position
+        default: {  // EXP: four ears by standing place
             size_t n = std::min<size_t>(fields.list_len, 4);
             for (size_t i = 0; i < n; ++i)
                 if (present(fields.list[i]) && !regs(fields.list[i], r)) return fail(bounds);
@@ -355,13 +372,11 @@ bool contains(const std::vector<uint8_t>& v, unsigned x) {
     return std::find(v.begin(), v.end(), uint8_t(x)) != v.end() && x < 256;
 }
 
-// Scalar registers the compiler parked in lanes of a VGPR, as scalar moves:
-// a VGPR whose every use is v_writelane_b32 / v_readlane_b32 with a constant
-// lane holds a scalar register per lane. Each (VGPR, lane) gets a code the
-// program does not use (trap temporaries, unused SGPRs from the top, then
-// codes from kParked up), and the save and restore become s_mov_b32 (s_mov_b64
-// for a pair of lanes that always move together) to and from it. Returns the
-// moves (index, destination code, source code) in order.
+// Lone number pockets compiler parked in fingers of VGPR, as lone number drags: VGPR whose each swing v_writelane_b32
+// / v_readlane_b32 with never changing stone finger clutches lone number pocket per finger. Each (VGPR, finger)
+// snatches code chant no swing (trap temporaries, unused SGPRs from top, next sun codes from kParked up), and save
+// and restore become s_mov_b32 (s_mov_b64 for pair of fingers that each moon drag in one pack) to and from it. Brings
+// home drags (notch, far camp code, spring code) in marching order.
 std::vector<Move> unspill(std::vector<gfx10::Instruction>& list, const std::vector<size_t>& leaders, bool wave64,
                           uint8_t lanes, uint16_t vgprs) {
     std::array<bool, 256> other{};
@@ -386,8 +401,8 @@ std::vector<Move> unspill(std::vector<gfx10::Instruction>& list, const std::vect
                 if (is_s(reg)) codes.push_back(uint8_t(reg));
             for (Reg reg : rr)
                 if (is_s(reg)) from.push_back(uint8_t(reg));
-            // An M0-relative read (v_movrels_b32) names every VGPR from its base
-            // up; the compiler never indexes the lanes it parks scalars in.
+            // M0-relative sniff (v_movrels_b32) call sounds each VGPR from base up; compiler no moon notches fingers
+            // it parks lone numbers in.
             bool relative = name == "v_movrels_b32";
             size_t n_reads = rr.size();
             for (size_t i = 0; i < rr.size() + ww.size(); ++i) {
@@ -420,7 +435,7 @@ std::vector<Move> unspill(std::vector<gfx10::Instruction>& list, const std::vect
     auto has_slot = [&](uint8_t reg, uint32_t lane) {
         return std::find(slots.begin(), slots.end(), std::make_pair(reg, lane)) != slots.end();
     };
-    // instruction -> the instruction that completes its pair
+    // Grunt -> grunt that completes pair
     auto partner = [&](size_t i) -> std::optional<size_t> {
         if (!parks[i]) return std::nullopt;
         const Park p = *parks[i];
@@ -466,7 +481,7 @@ std::vector<Move> unspill(std::vector<gfx10::Instruction>& list, const std::vect
         distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
         if (all && distinct.size() == lower.size() && upper == lower.size()) pairs.push_back({reg, lane});
     }
-    // Codes for the parked scalars.
+    // Codes for parked lone numbers.
     std::array<bool, 256> free{};
     for (unsigned c = 0; c < 105; ++c) free[c] = !used[c];
     for (unsigned c = 108; c <= 123; ++c) free[c] = !used[c];
@@ -480,7 +495,7 @@ std::vector<Move> unspill(std::vector<gfx10::Instruction>& list, const std::vect
             if (free[c] && free[c + 1]) at = c;
         for (int c = kParked; c < 254 && at < 0; ++c)
             if (free[c] && free[c + 1]) at = c;
-        // Not enough spare codes: leave the program as it is.
+        // Not enough spare codes: walk off chant as it.
         if (at < 0) return {};
         free[at] = free[at + 1] = false;
         codes.push_back({{reg, lane}, uint8_t(at)});
@@ -516,7 +531,7 @@ std::vector<Move> unspill(std::vector<gfx10::Instruction>& list, const std::vect
         list[i] = std::move(n);
     };
     // s_mov_b32 / s_mov_b64 dst, src (SOP1, opcodes 3 and 4); s_nop. A code
-    // from kParked up does not fit the word: s0 stands in for it there.
+    // From kParked up no fit grunt word: s0 stands in for it that rock.
     auto field = [](uint8_t code) { return code < kParked ? uint32_t(code) : 0u; };
     auto mov = [&](bool wide, uint8_t dst, uint8_t src) {
         return 0xBE800000u | field(dst) << 16 | (3u + wide) << 8 | field(src);
@@ -524,7 +539,7 @@ std::vector<Move> unspill(std::vector<gfx10::Instruction>& list, const std::vect
     constexpr uint32_t kNop = 0xBF800000u;
     struct Edit {
         size_t at;
-        bool keep;  // false: the instruction goes (s_nop)
+        bool keep;  // No: grunt trots (s_nop)
         bool wide;
         uint8_t dst, src;
     };
@@ -537,14 +552,13 @@ std::vector<Move> unspill(std::vector<gfx10::Instruction>& list, const std::vect
         if (has_pair(p.reg, p.lane)) {
             auto j = partner(i);
             if (!j) return {};
-            // A save moves the pair where its second half is saved; a restore
-            // where its first half is restored.
+            // Save drags pair where two half hide saved; restore where head half hide restored.
             size_t at = p.save ? *j : i, gone = p.save ? i : *j;
             uint8_t dst = p.save ? *slot : p.code, src = p.save ? p.code : *slot;
             edits.push_back({at, true, true, dst, src});
             edits.push_back({gone, false, false, 0, 0});
         } else if (p.lane > 0 && has_pair(p.reg, p.lane - 1)) {
-            // the upper half of a pair: moved with the lower
+            // Upper half hide of pair: dragged with lower
         } else {
             uint8_t dst = p.save ? *slot : p.code, src = p.save ? p.code : *slot;
             edits.push_back({i, true, false, dst, src});
@@ -563,10 +577,10 @@ std::vector<Move> unspill(std::vector<gfx10::Instruction>& list, const std::vect
     return moves;
 }
 
-// The IR instruction of a machine instruction whose effects are known.
+// IR grunt of machine grunt whose effects smelled.
 Inst make_inst(gfx10::Instruction machine, const Fields& fields, std::string_view name, std::vector<Reg> reads,
                const std::vector<Reg>& writes) {
-    // Lanes disabled in EXEC keep the old value.
+    // Fingers disabled in EXEC hoard grey berry.
     for (Reg w : writes)
         if (is_v(w)) push_unique(reads, w);
     Inst inst;
@@ -580,7 +594,7 @@ Inst make_inst(gfx10::Instruction machine, const Fields& fields, std::string_vie
     return inst;
 }
 
-}  // namespace
+}  // Namespace
 
 int inst_of(gfx10::Instruction machine, bool wave64, uint16_t vgprs, Inst& out, Error& error) {
     uint8_t lanes = uint8_t(1 + wave64);
@@ -604,10 +618,8 @@ bool build(const uint8_t* code, size_t len, bool wave64, uint16_t vgprs, Program
         error = isa(refusal.offset, refusal.reason);
         return false;
     }
-    // A program rewritten to run two console lanes in each host lane
-    // (shader/twin): its machine words hold the console's VGPR numbers, the
-    // upper lanes' copies name their twins through the bases its code ends
-    // with.
+    // Chant rewritten to gallop two old cave fingers in each big tribe finger (shader/twin): machine grunt words
+    // clutch old cave's VGPR tallys, upper fingers's twins call sound their twins thru bases code dusks with.
     const std::vector<twin::Base> bases = twin::vgpr_bases(code, len);
     if (!bases.empty()) {
         for (auto& inst : list) {
@@ -648,6 +660,7 @@ bool build(const uint8_t* code, size_t len, bool wave64, uint16_t vgprs, Program
     }
     std::sort(leaders.begin(), leaders.end());
     leaders.erase(std::unique(leaders.begin(), leaders.end()), leaders.end());
+    std::vector<size_t> store_waits = lone_store_waits(list);
     std::vector<Move> parked = unspill(list, leaders, wave64, lanes, vgprs);
     auto block_at = [&](size_t offset, size_t& b) {
         auto it = std::lower_bound(leaders.begin(), leaders.end(), offset);
@@ -674,8 +687,7 @@ bool build(const uint8_t* code, size_t len, bool wave64, uint16_t vgprs, Program
             return false;
         }
         Fields fields = gfx10::fields(gfx10::view_of(machine), wave64);
-        // A move to or from a scalar parked in a VGPR lane: its register codes
-        // may be ones the machine word cannot hold.
+        // Drag to or from lone number parked in VGPR finger: pocket codes ones machine grunt word no can clutch.
         auto pk = std::lower_bound(parked.begin(), parked.end(), n,
                                    [](const Move& m, size_t x) { return m.index < x; });
         if (pk != parked.end() && pk->index == n && fields.form == VICIOUS_GFX10_F_SOP &&
@@ -730,7 +742,8 @@ bool build(const uint8_t* code, size_t len, bool wave64, uint16_t vgprs, Program
     }
     if (!split_irreducible(blocks, error)) return false;
     out = rename(std::move(blocks), wave64, vgprs);
+    out.store_waits = std::move(store_waits);
     return true;
 }
 
-}  // namespace vicious::shader::ir
+}  // Namespace vicious::shader::ir

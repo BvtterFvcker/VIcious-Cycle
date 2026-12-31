@@ -9,7 +9,6 @@
 
 #include "bridge/hle.h"
 #include "bridge/loader.h"
-#include "bridge/core.h"
 #include "bridge/pe.h"
 #include "core/log.h"
 #include "core/paths.h"

@@ -49,8 +49,8 @@
 // - the legacy multiplies' test for a zero operand (0x138, 0x13c): a plain multiply. Neither operand can be
 //   infinite or NaN (y and x are integers below 2^32; 1 / h and 1 / w, h and w from 1 to 65536, are finite
 //   and above 0), and a zero product is +0 either way.
-// Bounds kept: a slot from a list, min 999999; the volume dwords' offsets, 44 k + 4 i for k up to n (a dword
-// of the buffer, unbounded in the listing), the wrap test and min 2147483584; the tile list's element,
+// Bounds kept: a slot from a list, min 999999; a volume's first byte, 44 k for k up to n (a dword of the
+// buffer, unbounded in the listing), the wrap test and min 2147483584; the tile list's element,
 // 2 c + g (0x44, 0x48; c a constant the listing does not bound), min 134217727; the constant views'
 // offsets, min 2147483584 alone, as the translation has it.
 //
@@ -90,13 +90,6 @@ uint table_entry(uint b) { return table_lists.Load(((ud[1].y + b) >> 5u) << 2u);
 // there (README "Descriptors").
 ByteAddressBuffer cbv_view(uint e) { return ResourceDescriptorHeap[min((e >> 31u) != 0u ? HEAP_VIEW_SLOT : e, NULL_SLOT)]; }
 uint cbv_base(uint e) { return (e >> 31u) != 0u ? e << 4u : 0u; }
-
-// The dword at byte `off` of the title's view, through its raw view beginning `shift` bytes before it.
-uint shifted_load(ByteAddressBuffer v, uint shift, uint off)
-{
-    uint at = off + shift;
-    return v.Load(min(at < shift ? off : at, MAX_BYTE));
-}
 
 [numthreads(16, 16, 1)]
 void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
@@ -161,18 +154,13 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
         t = 0u;                                 // 0x24c
         for (uint k = 1u;; ++k)                 // 0x194, 0x198
         {
-            uint o = k * 44u;                   // 0x19c
-            uint d0 = shifted_load(vols, vs, o);                                        // 0x1a0
-            uint d1 = shifted_load(vols, vs, o + 4u);
-            uint d2 = shifted_load(vols, vs, o + 8u);
-            float d3 = asfloat(shifted_load(vols, vs, o + 12u));
-            float d4 = asfloat(shifted_load(vols, vs, o + 16u));
-            uint d5 = shifted_load(vols, vs, o + 20u);
-            float d6 = asfloat(shifted_load(vols, vs, o + 24u));
-            uint d7 = shifted_load(vols, vs, o + 28u);
-            float d8 = asfloat(shifted_load(vols, vs, o + 32u));                        // 0x1ac
-            uint d9 = shifted_load(vols, vs, o + 36u);
-            float d10 = asfloat(shifted_load(vols, vs, o + 40u));
+            uint o = k * 44u + vs;                   // 0x19c
+            o = min(o < vs ? k * 44u : o, MAX_BYTE);
+            uint4 a = vols.Load4(o);                // d0-d3 (0x1a0)
+            uint4 b = vols.Load4(o + 16u);          // d4-d7
+            uint3 e = vols.Load3(o + 32u);          // d8-d10 (0x1ac)
+            uint d0 = a.x, d1 = a.y, d2 = a.z, d5 = b.y, d7 = b.w, d9 = e.y;
+            float d3 = asfloat(a.w), d4 = asfloat(b.x), d6 = asfloat(b.z), d8 = asfloat(e.x), d10 = asfloat(e.z);
             float pa = mad(f16tof32(d0 >> 16u), px, mad(f16tof32(d1 >> 16u), py, mad(f16tof32(d2 >> 16u), pz, d3)));   // 0x1b8, 0x1d8, 0x1f0
             float pb = mad(f16tof32(d0), px, mad(f16tof32(d1), py, mad(f16tof32(d2), pz, d4)));                         // 0x1c0, 0x1e0, 0x1f8
             float pc = mad(f16tof32(d5 >> 16u), px, mad(f16tof32(d5), py, d6));          // 0x1c8, 0x1e8

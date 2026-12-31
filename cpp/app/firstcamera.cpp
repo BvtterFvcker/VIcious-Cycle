@@ -30,6 +30,8 @@ namespace vicious::app::firstcamera {
 
 namespace {
 
+using place::read;
+
 using hle::Level;
 using Clock = std::chrono::steady_clock;
 constexpr const char* TARGET = "vicious::firstperson";
@@ -72,12 +74,6 @@ uintptr_t g_base = 0, g_last = 0, g_carry = 0, g_stops = 0;
 double g_head = 0.0, g_feel = 0.0;
 bool g_seat = false;
 
-template <class T>
-T read(uintptr_t at) {
-    T v;
-    std::memcpy(&v, reinterpret_cast<const void*>(at), sizeof v);
-    return v;
-}
 template <class T>
 void write(uintptr_t at, T v) {
     std::memcpy(reinterpret_cast<void*>(at), &v, sizeof v);

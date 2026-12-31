@@ -49,7 +49,9 @@ constexpr const char* PREMISE_NAMES[PREMISES] = {
     "no budget reported for the card's memory (nothing is kept)",
 };
 
+#ifdef VICIOUS_DIAGNOSTICS
 uint64_t saturating_sub(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
+#endif
 
 }  // namespace
 
@@ -89,10 +91,10 @@ void line(double frames) {
              "mip handles per frame: handed out {:.2f} whole, {:.2f} in place; level sets grown {:.2f}, shrunk {:.2f}; "
              "released {:.2f}; reads into transient buffers {:.2f}, {:.2f} MB (new blocks {:.2f}, {:.1f} MB idle); detiled {:.2f} MB (reads with no upload "
              "memory {:.2f}, slices not detiled {:.2f}); card copies {:.1f} subresources, {:.2f} MB; views of handles "
-             "{:.1f}, through device 0x230 {:.2f}; textures exchanged {:.2f}, slots made again {:.1f}; resource objects "
+             "through device 0x230 {:.2f}; textures exchanged {:.2f}, slots made again {:.1f}; resource objects "
              "asked for at a handle {:.2f}; now {} handles, {} buffers waiting for bytes",
              c[HANDED_WHOLE], c[HANDED_IN_PLACE], c[GROWN], c[SHRUNK], c[RELEASED], c[READS], mb(READ_BYTES),
-             c[BLOCKS_MADE], double(blocks_idle()) / 1e6, mb(DETILED_BYTES), c[NO_UPLOAD], c[NOT_DETILED], c[CARD_COPIES], mb(CARD_BYTES), c[VIEWS],
+             c[BLOCKS_MADE], double(blocks_idle()) / 1e6, mb(DETILED_BYTES), c[NO_UPLOAD], c[NOT_DETILED], c[CARD_COPIES], mb(CARD_BYTES),
              c[VIEWS_DEVICE], c[EXCHANGED], c[SLOTS_REMADE], c[OBJECTS_ASKED], live, buffers);
         const double images = std::max(c[IMAGES_CARD], std::numeric_limits<double>::min());
         logf(Level::Debug, TARGET,

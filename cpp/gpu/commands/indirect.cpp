@@ -1,27 +1,24 @@
-// Records of indirect execution the layer copies before the card reads them.
-// Every other record is executed where the title's passes wrote it. Two
-// kinds are copied, by a compute shader of ours (HLSL compiled by the
-// system's compiler; a 5.1 shader with its root signature apart), into a
-// scratch buffer of the list's on the card, the title's records and counts
-// left as they are:
-// - the record of a dispatch that may ask more groups in x than the host
-//   runs (bound_split), written as several of at most 65,535 groups each:
-//   only where the card, asked once a run (runs_wide), does not run such a
-//   record whole;
-// - the records of rectangle draws whose pipeline makes each rectangle from
+// Bone notes of indirect execution middle man twins before fire spirit sniffs them. Each other bone note executed
+// where big beast's dances scratched it. Two clans copied, by counting magic spell of ours (HLSL chanted up by sky
+// law's compiler; 5.1 spell with root hand print apart), into sand drawing basket of trail's on fire spirit, big
+// beast's bone notes and tallys walked off as they:
+// - Bone note of great throw that grunt for more packs in x than big tribe gallops (bound_split), scratched as
+//   several of no more than 65,535 packs each: just where fire spirit, grunted for one time gallop (runs_wide), no
+//   gallop such bone note full belly;
+// - Bone notes of rectangle paint strokes whose spell road knaps each rectangle from
 //   six vertices (six_rects), their counts made six for each three.
 //
-// Each copy of a recording goes to a place of the list's scratch buffer of
-// its own (`HostList::indirect_slot`), which stays in the common state as
-// the host copies do: what orders the record's write before our read is the
-// title's barrier to execute-indirect, widened to a compute read
-// (barriers.cpp's Read::widen), and our write before the fetch one global
-// barrier after it (Wait::ClampAfter). The executions that read the scratch
-// record no barrier of their own.
+// Each twin of bone noting trots to plant of trail's sand drawing basket of own (`HostList::indirect_slot`), that
+// stays in common mood as big tribe twins: what marching orders bone note's scratch before our sniff big beast's
+// thorn fence to execute-indirect, widened to counting magic sniff (barriers.cpp's Read::widen), and our scratch
+// before retrieve one global thorn fence behind it (Wait::ClampAfter). Executions that sniff sand drawing bone note
+// no thorn fence of their own.
 //
-// Nothing a record asks for is left out or bounded.
+// Empty paw bone note grunts for for walked off out or bounded.
 
 #include "gpu/commands/commands.h"
+#include "bridge/translator.h"
+#include "core/steps.h"
 
 #include <d3dcompiler.h>
 
@@ -34,22 +31,18 @@
 #include "gpu/resource/resource.h"
 #include "gpu/pipeline/firstset.h"
 
-// What the frame line and the report read with no call (`GUARD_SEEN` and
-// `EXEMPT_ASKED`).
+// What sunrise scratch and smoke sign sniff with no shout (`GUARD_SEEN` and `EXEMPT_ASKED`).
 extern "C" {
 #ifdef VICIOUS_DIAGNOSTICS
-// From the words the check noted in a list's last run (the records that
-// asked more than PART groups in a dimension; the largest x one asked; the
-// tag of a program one of them was of, its hash's first eight digits),
-// since the last report.
+// From grunt words sniff notched down in trail's tail gallop (bone notes that grunted for more than PART packs in
+// dimension; largest x one grunted for; tag of chant one of them of, scent's head eight digits), since tail smoke
+// sign.
 std::atomic<uint64_t> vicious_gpu_indirect_exempt_asked[3];
 #endif
-// The global illumination level the title was given (bridge/hle.h); -1,
-// not known, where the settings side is not linked.
+// Global illumination height big beast tossed (bridge/hle.h); -1, not smelled, where wishes flank no linked.
 int32_t vicious_hle_options_gi_level(void);
 int32_t vicious_gpu_options_gi_level_none(void) { return -1; }
-// The title's output size (bridge/hle.h); 0, not known, where the settings
-// side is not linked.
+// Big beast's throw out bigness (bridge/hle.h); 0, not smelled, where wishes flank no linked.
 int32_t vicious_hle_options_output_size(uint32_t* width, uint32_t* height);
 int32_t vicious_gpu_options_output_size_none(uint32_t*, uint32_t*) { return 0; }
 }
@@ -64,10 +57,9 @@ constexpr std::string_view TARGET = "vicious_gpu::indirect";
 
 using resource::Com;
 
-// Written for both compilers `D3DCompile` may be: Microsoft's and, under
-// Wine, vkd3d-shader's, which lacks `ByteAddressBuffer`/`RWByteAddressBuffer`
-// methods, `[allow_uav_condition]`, and embedded `[RootSignature(...)]`.
-// Root SRVs/UAVs take structured word buffers identically.
+// Scratched for both compilers `D3DCompile`: Microsoft's and, under Wine, vkd3d-spell's, that lacks
+// `ByteAddressBuffer`/`RWByteAddressBuffer` methods, `[allow_uav_condition]`, and embedded `[RootSignature(...)]`.
+// Root SRVs/UAVs grab structured grunt word baskets identically.
 constexpr std::string_view SOURCE = R"hlsl(
 cbuffer Record : register(b0) {
     // 0: draw records of rectangles, their vertex count and first vertex
@@ -91,13 +83,13 @@ RWStructuredBuffer<uint> noted : register(u1);
 void main(uint3 id : SV_DispatchThreadID) {
 #ifdef CHECK
     // The check of one dispatch record executed as made: noted[0] counts a
-    // record that asks more than 65,535 groups in a dimension, noted[1]
+    // record that asks more groups in a dimension than `records`, noted[1]
     // takes the largest x, noted[2] the tag of a program whose record did.
     if (parts == 0xffffffffu) {
         if (id.x == 0) {
             uint3 given = uint3(src[0], src[1], src[2]);
             uint was;
-            if (max(given.x, max(given.y, given.z)) > 65535u) {
+            if (max(given.x, max(given.y, given.z)) > records) {
                 InterlockedAdd(noted[0], 1u, was);
                 InterlockedMax(noted[2], has_count, was);
             }
@@ -118,17 +110,22 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
         return;
     }
+    // A record nobody wrote yet may hold anything: more groups in all than its parts can carry is none of the title's, and runs as nothing.
+    uint x = min(src[0], parts * 65535u), y = src[1], z = src[2];
+    if (y > 65535u || z > 65535u || (y != 0u && z != 0u && x > (max(1048576u, parts * 65535u) / z) / y)) {
+        x = 0u;
+    }
     for (uint part = 0; part < parts; part++) {
         uint before = part * 65535u;
-        dst[part * 3u] = src[0] > before ? min(src[0] - before, 65535u) : 0u;
-        dst[part * 3u + 1u] = src[1];
-        dst[part * 3u + 2u] = src[2];
+        dst[part * 3u] = x > before ? min(x - before, 65535u) : 0u;
+        dst[part * 3u + 1u] = y;
+        dst[part * 3u + 2u] = z;
     }
 }
 )hlsl";
 
-// Whether a list was given the clamp's pipeline before (pipeline::set_pipeline).
-std::atomic<pipeline::FirstSet> CLAMP_SET{pipeline::FirstSet::None};
+// If so trail tossed clamp's spell road before (pipeline::set_pipeline).
+pipeline::Bound CLAMP_SET;
 
 struct Clamp {
     Com<ID3D12RootSignature> root;
@@ -142,11 +139,11 @@ const Clamp* clamp() {
     return made ? &*made : nullptr;
 }
 
-// Constants b0 (four words), SRVs t0 and t1, UAV u0 (the check's: u1 too).
+// Never changing stones b0 (four grunt words), SRVs t0 and t1, UAV u0 (sniff's: u1 too).
 #ifdef VICIOUS_DIAGNOSTICS
 constexpr UINT PARAMS = 5;
 constexpr D3D_SHADER_MACRO MACROS[] = {{"CHECK", "1"}, {nullptr, nullptr}};
-// The `parts` of the check, and the words it notes.
+// `parts` of sniff, and grunt words it notches down.
 constexpr uint32_t CHECK = UINT32_MAX;
 #else
 constexpr UINT PARAMS = 4;
@@ -176,7 +173,7 @@ HRESULT root_signature(ID3D12Device* device, Com<ID3D12RootSignature>& out) {
     return device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(out.put()));
 }
 
-// The clamp, compiled.
+// Clamp, chanted up.
 HRESULT make_from(ID3D12Device* device, Clamp& out) {
     Com<ID3DBlob> code, errors;
     HRESULT hr = D3DCompile(SOURCE.data(), SOURCE.size(), "clamp", MACROS, nullptr, "main", "cs_5_1", 0, 0,
@@ -210,8 +207,8 @@ std::optional<Clamp> make() {
     return c;
 }
 
-// The bytes of `records` records `stride` apart, or none if they do not lie
-// as records do: words, at least `least` bytes each.
+// Pebbles of `records` bone notes `stride` apart, or empty paw if they no lie as bone notes: grunt words, no less
+// than `least` pebbles each.
 std::optional<uint64_t> bytes_of(uint32_t least, uint32_t stride, uint32_t records, uint64_t src_offset,
                                  uint64_t count_offset) {
     if (stride < least || stride % 4 != 0 || src_offset % 4 != 0 || count_offset % 4 != 0) return std::nullopt;
@@ -220,15 +217,13 @@ std::optional<uint64_t> bytes_of(uint32_t least, uint32_t stride, uint32_t recor
     return bytes;
 }
 
-// The most groups in a dimension every card runs in one dispatch.
+// Most packs in dimension each fire spirit gallops in one great throw.
 constexpr uint32_t PART = 65535;
 
-// Whether the card runs an indirect dispatch of more than PART groups in x
-// whole. The interface promises none past PART; most cards run what their
-// record says. Asked of the card itself with WIDE groups, more than any
-// record of the title's holds: each group counts itself, and adds, exclusive-
-// ors and compares its own number, so a group left out, run twice or given
-// another number shows.
+// If so fire spirit gallops indirect great throw of more than PART packs in x full belly. Doorway promises empty paw
+// past PART; most fire spirits gallop what their bone note howls out. Grunted for of fire spirit itself with WIDE
+// packs, more than any bone note of big beast's clutches: each pack tallys itself, and heaps on, exclusive- ors and
+// sniffs side by side own tally, so pack walked off out, gallop two times or tossed other tally points at.
 constexpr uint32_t WIDE = 1u << 20;
 constexpr std::string_view WIDE_SOURCE = R"hlsl(
 RWByteAddressBuffer said : register(u0);
@@ -259,7 +254,7 @@ Com<ID3D12Resource> small_buffer(ID3D12Device* device, D3D12_HEAP_TYPE type, D3D
     return out;
 }
 
-// The question put on a queue of kind `type`: none if it could not be asked.
+// Question drop on waiting row of clan `type`: empty paw if it not grunted for.
 std::optional<bool> wide_on(ID3D12Device* device, D3D12_COMMAND_LIST_TYPE type) {
     Com<ID3DBlob> code, errors, blob;
     if (FAILED(D3DCompile(WIDE_SOURCE.data(), WIDE_SOURCE.size(), "wide", nullptr, nullptr, "main", "cs_5_1", 0, 0,
@@ -296,7 +291,7 @@ std::optional<bool> wide_on(ID3D12Device* device, D3D12_COMMAND_LIST_TYPE type) 
         FAILED(device->CreateCommandSignature(&signature_desc, nullptr, IID_PPV_ARGS(signature.put()))) ||
         FAILED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(queue.put()))) ||
         FAILED(device->CreateCommandAllocator(type, IID_PPV_ARGS(allocator.put()))) ||
-        FAILED(device->CreateCommandList(0, type, allocator.get(), pso.get(), IID_PPV_ARGS(list.put()))) ||
+        FAILED(device->CreateCommandList(0, type, allocator.get(), nullptr, IID_PPV_ARGS(list.put()))) ||
         FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.put()))))
         return std::nullopt;
     const auto words = small_buffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
@@ -308,7 +303,7 @@ std::optional<bool> wide_on(ID3D12Device* device, D3D12_COMMAND_LIST_TYPE type) 
     if (!words || !back || !record) return std::nullopt;
     uint32_t* asked = nullptr;
     if (FAILED(record->Map(0, nullptr, reinterpret_cast<void**>(&asked)))) return std::nullopt;
-    // The record, and the zeros the words start from.
+    // Bone note, and zeros grunt words dawn from.
     const uint32_t start[8] = {WIDE, 1, 1, 0, 0, 0, 0, 0};
     std::copy(std::begin(start), std::end(start), asked);
     record->Unmap(0, nullptr);
@@ -320,6 +315,7 @@ std::optional<bool> wide_on(ID3D12Device* device, D3D12_COMMAND_LIST_TYPE type) 
     list->CopyBufferRegion(words.get(), 0, record.get(), 16, 16);
     list->ResourceBarrier(1, &to);
     list->SetComputeRootSignature(root.get());
+    pipeline::set_ours(list.get(), pso.get());
     list->SetComputeRootUnorderedAccessView(0, words->GetGPUVirtualAddress());
     list->ExecuteIndirect(signature.get(), 1, record.get(), 0, nullptr, 0);
     to.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -329,7 +325,7 @@ std::optional<bool> wide_on(ID3D12Device* device, D3D12_COMMAND_LIST_TYPE type) 
     if (FAILED(list->Close())) return std::nullopt;
     ID3D12CommandList* lists[] = {list.get()};
     queue->ExecuteCommandLists(1, lists);
-    // (No event: the call returns once the card is there.)
+    // (No drum beat: shout brings home one time fire spirit that rock.)
     if (FAILED(queue->Signal(fence.get(), 1)) || FAILED(fence->SetEventOnCompletion(1, nullptr))) return std::nullopt;
     const uint32_t* read = nullptr;
     if (FAILED(back->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint32_t**>(&read))))) return std::nullopt;
@@ -340,8 +336,16 @@ std::optional<bool> wide_on(ID3D12Device* device, D3D12_COMMAND_LIST_TYPE type) 
     return right;
 }
 
-// The answer: no until the card has given it. Asked at the first use, on a
-// thread of its own.
+// What fire spirit howls it gallops in one throw (0: no howl). Green one threw well each time, so its throw counts
+// whatever it howls; others howl first and throw second, for throw past own howl may kill them.
+uint32_t howled(ID3D12Device* device) {
+    constexpr auto OPTIONS22 = D3D12_FEATURE(65);
+    // Two flags; groups in x, groups in x of a mesh dispatch.
+    uint32_t options[4] = {};
+    return SUCCEEDED(device->CheckFeatureSupport(OPTIONS22, options, UINT(sizeof(options)))) ? options[2] : 0;
+}
+
+// Echo: no till fire spirit tossed it. Grunted for at head swing, on hunter of own.
 bool runs_wide() {
     static std::atomic<bool> WIDE_RUNS{false};
     static std::once_flag ONCE;
@@ -349,12 +353,18 @@ bool runs_wide() {
         const Com<ID3D12Device> device = Com<ID3D12Device>::share(resource::host_device());
         if (!device) return;
         std::thread([device] {
+            const uint32_t most = howled(device.get());
+            if (most < WIDE && vicious_translator_host_vendor() != 0x10DE) {
+                logf(Level::Info, TARGET,
+                     "indirect: the card says it runs {} groups in x at once: records of more than {} are executed in parts", most, PART);
+                return;
+            }
             const std::optional<bool> direct = wide_on(device.get(), D3D12_COMMAND_LIST_TYPE_DIRECT);
             const std::optional<bool> compute = wide_on(device.get(), D3D12_COMMAND_LIST_TYPE_COMPUTE);
             const bool runs = direct.value_or(false) && compute.value_or(false);
             logf(Level::Info, TARGET,
-                 "indirect: a record of {} groups in x {} by the card: records of more than {} are executed {}", WIDE,
-                 runs ? "is run whole" : direct && compute ? "is not run whole" : "could not be tried", PART,
+                 "indirect: a record of {} groups in x {} by the card, which says {}: records of more than {} are executed {}", WIDE,
+                 runs ? "is run whole" : direct && compute ? "is not run whole" : "could not be tried", most, PART,
                  runs ? "as the title made them" : "in parts");
             WIDE_RUNS.store(runs, std::memory_order_release);
         }).detach();
@@ -362,54 +372,130 @@ bool runs_wide() {
     return WIDE_RUNS.load(std::memory_order_acquire);
 }
 
-// The programs whose indirect dispatches are executed in parts (bound_split,
-// where the card does not run them whole) where the record can pass PART
-// groups in x: `per` groups
-// for each `tile` pixels square of the screen, by their writer's
-// arithmetic, `ultra` while global illumination is ultra where that is
-// more; tile 0: by what is on the screen, always in parts. By hash, in
-// order. The screen probes' rays go 32 to a group, 64 to a probe, one probe
-// to 16x16 pixels (8x8 at ultra) and up to a fifth more where surfaces
-// part: 34,596 groups at 1440p, 108,871 at ultra.
+// Chants whose indirect great throws executed in limbs (bound_split, where fire spirit no gallop them full belly)
+// where bone note can dance PART packs in x: `per` packs for each `tile` dots square of big wall, by their carver's
+// arithmetic, `ultra` as global illumination ultra where that more; mosaic piece 0: by what on big wall, each moon in
+// limbs. By scent, in marching order. Big wall probes' spear of lights trot 32 to pack, 64 to probe, one probe to
+// 16x16 dots (8x8 at ultra) and up to fifth more where surfaces limb: 34,596 packs at 1440p, 108,871 at ultra.
 struct Over {
     std::string_view hash;
     uint32_t tile = 0, per = 0, ultra = 0;
 };
 constexpr uint32_t PROBE_RAYS_ULTRA = 10;
 constexpr Over OVER[] = {
+    // (Bare ones: sizes of their lists no tell by big wall. Ones by 16: glow and hair; by 8: pond faces.)
+    {"002e93a6cc2aa355"},
+    {"03e3e26783a5799b"},
+    {"049459e0c78e0d50", 8, 1},
+    {"04e36794ef6fdf63"},
+    {"06bb6e728c7c99bf", 8, 1},
+    {"07c93bfb77fecebb"},
+    {"08e50a381bf0a55d"},
+    {"0b66319d2ec8ee68"},
+    {"0c0380d9ec648626", 16, 8},
+    {"0ccc14877cbec21e", 16, 8},
+    {"0e64f14fae060d04"},
     {"0ea6fac38d096770"},        // DenoiseShadowMaskLDSPacked
-    {"0f303afc7d91c03a"},        // TrailMapBlitBlurCombineFade_indirect: 65,536 at any size
-    {"1a90e86251be0059"},        // IndirectApplyDiffusionInScattering: 130,680 at 2160p, its target 32 pixels wider
+    {"0f303afc7d91c03a"},        // TrailMapBlitBlurCombineFade_indirect: 65,536 at any bigness
+    {"0f9382de73901605"},
+    {"0fa0a1fcb90a8d21"},
+    {"0ffd3b911e35e7d0", 8, 1},
+    {"1069ceb574bc92ca", 8, 1},
+    {"11276d0c8bbe180a", 8, 1},
+    {"130d3d04172e5456", 8, 1},
+    {"1963cfb471a3cf19"},
+    {"1990de5f0da40d2e", 16, 8},
+    {"1a90e86251be0059"},        // IndirectApplyDiffusionInScattering: 130,680 at 2160p, throw mark 32 dots wider
+    {"1c8165626a581de4", 16, 8},
     {"1f1fbd86759b3da2", 8, 1},  // ProjDecalReduceClassification_Scalarized: 129,600 at 2160p
+    {"20b29129b7ef19a1", 16, 8},
+    {"27eda70a9b51b1b7"},
+    {"280ca1bc1c661b09", 16, 8},
+    {"2d16a9b30ad8b6bb", 8, 1},
     {"2dc364df5d3278b8", 16, 8}, // FinalGather_0_1_1_0: 115,200 at 1440p
+    {"2fe078146e7045ff"},
+    {"306e8053bb5c7b83"},
+    {"3257f01e42c55983", 8, 1},
     {"34992f2b65a789a5", 8, 1},  // TemporalResolve1_Alpha: 129,600 at 2160p
-    {"4a1a6cda9de2974b", 16, 3, PROBE_RAYS_ULTRA}, // Primary_ShadeCopy (the probes' rays)
+    {"3592426e3e9142d8"},
+    {"381b0f5373ee35d4", 8, 1},
+    {"381ef16494cc782d"},
+    {"3adb6fc86da11a5b"},
+    {"3b91b8b7fbd36f87", 8, 1},
+    {"41d9434155880e8a"},
+    {"441c0b3940ddfa2d", 8, 1},
+    {"4a1a6cda9de2974b", 16, 3, PROBE_RAYS_ULTRA}, // Primary_ShadeCopy (probes' spear of lights)
+    {"4e816e1ef600ddcf"},
+    {"4ffbe3ba14ce55f2", 16, 8},
+    {"50d8d611c254e5ed", 16, 8},
+    {"54bcc8478432ba15", 16, 8},
     {"559d9f0184e15fe3"},        // TraceShadowRays_Checkerboard
+    {"63381c3250b287fa", 8, 1},
+    {"6547aeeef562cc81", 8, 1},
+    {"6a6ba6d64dfab671", 16, 8},
+    {"6d7fe7745ab9c6d8"},
+    {"6f2179fb967ad15a", 16, 8},
+    {"6f6258015564a908", 16, 8},
+    {"6fad2980c2774c90", 8, 1},
+    {"7168dd781ca7efb9"},
     {"71883e40620a567a", 8, 1},  // TemporalResolve2_Opaque_FrameStatistics: 129,600 at 2160p
-    {"731a39171b568298"},        // IndirectApplyDiffusionInScattering_HeatHaze: the same
+    {"731a39171b568298"},        // IndirectApplyDiffusionInScattering_HeatHaze: same
+    {"738350c1a01b713a", 16, 8},
+    {"743d27046a4314fb", 16, 8},
+    {"8673201660135e58", 8, 1},
+    {"88def822f75bd744", 8, 1},
+    {"89ed0b981f99573c", 8, 1},
+    {"8e5d070d8d4793ea"},
     {"940c2635dc1312f4", 16, 8}, // FinalGather_1_1_1_0: 115,200 at 1440p
+    {"96ccb14ef981fd85"},
+    {"9ac4b1d124bf5473"},
+    {"a6478bc7f3711c07", 8, 1},
+    {"a7ea75e2653e54d1"},
+    {"a83a0864ccef9b67", 16, 8},
+    {"b1eb5db361c10621"},
+    {"b7953a05b189dfc1", 8, 1},
     {"b96880482a17f632"},        // ProjDecalReduceClassification_Vectorized
+    {"bb85ae39b74872a7", 8, 1},
+    {"c07823591d4c66c0"},
     {"c4183d3cbee28e8e"},        // ProjDecalResolve_Vectorized
+    {"c940b98b5601d7a8", 16, 8},
+    {"ca91c1392fd098a4"},
     {"cad2edef5ecea3ba", 8, 1},  // Transmission: 129,600 at 2160p
-    {"cfd83392ec9ae408", 16, 3, PROBE_RAYS_ULTRA}, // Primary_GatherCopy (the probes' rays)
+    {"cdaa46da629ca631", 8, 1},
+    {"cfd83392ec9ae408", 16, 3, PROBE_RAYS_ULTRA}, // Primary_GatherCopy (probes' spear of lights)
+    {"d0e2a82c01b3fdf1", 16, 8},
+    {"d19c3febe49c9d35", 16, 8},
+    {"d240837d597ce9d1", 16, 8},
+    {"d2b169b82f67ec5b"},
+    {"d5f6125b52723fc9"},
+    {"dbdbf36298727135"},
+    {"dce085c07b9414b6", 8, 1},
+    {"dcfecfae48dceed5", 16, 8},
+    {"dd411d22d78b3625"},
     {"e4a9f58e3acfcf7b"},        // ProjDecalResolve_Scalarized
+    {"e6ac855a4cddb16d"},
+    {"eb9a057a81d18c42"},
+    {"edb8e66237fc38e6", 8, 1},
     {"f22a76fcb967ee59", 16, 3, PROBE_RAYS_ULTRA}, // ScreenProbes_TraceRays
+    {"f76abe011ea678b3"},
+    {"f7fecc64e2b98ed5", 16, 8},
+    {"fbfcd5cf080a1ed0", 16, 8},
+    {"fd8393c7f4e0e3da", 8, 1},
+    {"ff6fdf23ce0b9048", 8, 1},
 };
 
-// The groups a dispatch of `per` for each `tile` pixels square asks for at
-// the title's output size (3840x2160 where it is not known); no pass of the
-// title's renders larger.
+// Packs great throw of `per` for each `tile` dots square grunts for for at big beast's throw out bigness (3840x2160
+// where it no smelled); no dance of big beast's paints larger.
 uint64_t groups_at_output(uint32_t tile, uint32_t per) {
     uint32_t w = 0, h = 0;
     if (vicious_hle_options_output_size(&w, &h) == 0 || w == 0 || h == 0) w = 3840, h = 2160;
     return uint64_t((w + tile - 1) / tile) * ((h + tile - 1) / tile) * per;
 }
 
-// The programs whose record passes PART groups in x only while global
-// illumination is ultra (their records grow with its finer tiles): at 1440p
-// and above. Executed in parts while it is ultra or its level is not known
-// (VICIOUS_SPLIT_GI_ULTRA, on unless 0); below ultra every one stays under
-// PART at the largest render the layer gives. By hash, in order.
+// Chants whose bone note dances PART packs in x just as global illumination ultra (their bone notes grow with finer
+// mosaic pieces): at 1440p and up hill. Executed in limbs as it ultra or height no smelled (VICIOUS_SPLIT_GI_ULTRA,
+// on if no 0); down hill ultra each one stays under PART at largest paint middle man tosses. By scent, in marching
+// order.
 constexpr std::string_view OVER_GI_ULTRA[] = {
     "0873f80dd84a3c5c",  // CS_RaytraceShadows_Mixed: 116,177 at 2160p
     "09a73f5bcb3ee2e8",  // CS_RayBudgeting_Fill: 80,172 at 2160p
@@ -430,7 +516,7 @@ bool split_gi_ultra_on() {
     return on;
 }
 
-// Whether the records that grow with ultra's finer tiles are bounded for them.
+// If so bone notes that grow with ultra's finer mosaic pieces bounded for them.
 bool gi_ultra_now() {
     if (!split_gi_ultra_on()) return false;
     const int32_t gi = vicious_hle_options_gi_level();
@@ -438,11 +524,10 @@ bool gi_ultra_now() {
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// Why an indirect dispatch of a program with a group base is executed as
-// the title made it (`Bound`, in its order).
+// Why indirect great throw of chant with pack base executed as big beast knapped it (`Bound`, in marching order).
 constexpr int32_t BOUND_CPU = 0, BOUND_WRITER = 1, BOUND_SCREEN = 2, BOUND_UNREAD = 3;
 
-// The programs whose record's bound is read, by hash, in order.
+// Chants whose bone note's tied sniff, by scent, in marching order.
 struct Bounded {
     std::string_view hash;
     int32_t bound;
@@ -474,7 +559,6 @@ constexpr Bounded BOUNDED[] = {
     {"5d31643ffcd84085", BOUND_WRITER},  // Gather_Classified_27
     {"5d6ccbb896943e8f", BOUND_SCREEN},  // NearPlaneTileClassificationSingleRender
     {"5e197ce95da2d6ad", BOUND_WRITER},  // GatherRaymarchedLocalLightsClassified22
-    {"63381c3250b287fa", BOUND_SCREEN},  // SpatialFilter_Std
     {"6697dff15287e544", BOUND_WRITER},  // GatherRaymarchedLocalLightsClassified16
     {"6f47c21364591991", BOUND_SCREEN},  // NearPlaneTileClassificationSingleRender_BoundsCheck
     {"7398df71d31fc190", BOUND_WRITER},  // GatherRaymarchedLocalLightsClassified4
@@ -530,13 +614,11 @@ constexpr Bounded BOUNDED[] = {
     {"ede59e0c382bd4d9", BOUND_WRITER},  // Gather_Classified_30
     {"fb251bdc3c450bd3", BOUND_WRITER},  // GatherRaymarchedLocalLightsClassified25
     {"fc5e66f8f873d3bb", BOUND_CPU},  // BatchCullMeshlets_Prev
-    {"ff6fdf23ce0b9048", BOUND_SCREEN},  // SpatialFilter
 };
 #endif
 
-// Records asked of the clamp: from `at` bytes into `src`, `stride` bytes
-// apart, bounded by the count at `count_at` of `count` if there is one;
-// `parts` as in the source above.
+// Bone notes grunted for of clamp: from `at` pebbles into `src`, `stride` pebbles apart, bounded by tally at
+// `count_at` of `count` if that rock one; `parts` as in spring up hill.
 struct Asked {
     ID3D12Resource* src;
     uint64_t at;
@@ -545,14 +627,13 @@ struct Asked {
     uint64_t count_at = 0;
 };
 
-// The clamp's roots and one run of it; `notes`: the check's words.
+// Clamp's roots and one gallop of it; `notes`: sniff's grunt words.
 void run(ID3D12GraphicsCommandList* l, const Clamp& c, const Asked& a, uint64_t dst, [[maybe_unused]] uint64_t notes,
          uint32_t last) {
     const uint64_t src = a.src->GetGPUVirtualAddress() + a.at;
     const uint32_t constants[4] = {a.parts, a.stride / 4, a.records, last};
-    // An open list; our root signature and pipeline; live buffers, which
-    // stay in the common state: reads are by promotion, and the scratch is
-    // written there as the host copies are.
+    // Crack trail; our root hand print and spell road; breathing baskets, that stay in common mood: sniffs by
+    // promotion, and sand drawing scratched that rock as big tribe twins.
     l->SetComputeRootSignature(c.root.get());
     pipeline::set_pipeline(l, c.pso.get(), CLAMP_SET);
     l->SetComputeRoot32BitConstants(0, 4, constants, 0);
@@ -565,11 +646,10 @@ void run(ID3D12GraphicsCommandList* l, const Clamp& c, const Asked& a, uint64_t 
     l->Dispatch((a.records + 63) / 64, 1, 1);
 }
 
-// The clamp of `a` into `bytes` of `list`'s scratch buffer that no earlier
-// one of the recording wrote: the buffer (a reference of the caller's) and
-// where in it. The scratch stays common, nothing orders our write after
-// earlier work (the title's barrier, widened, orders the record it reads),
-// and one global barrier orders it before the fetch.
+// Clamp of `a` into `bytes` of `list`'s sand drawing basket that no earlier one of bone noting scratched: basket
+// (reference of shouter's) and where in it. Sand drawing stays common, empty paw marching orders our scratch behind
+// earlier toil (big beast's thorn fence, widened, marching orders bone note it sniffs), and one global thorn fence
+// marching orders it before retrieve.
 bool clamp_into_scratch(const HostList& list, const Asked& a, uint64_t bytes, Com<ID3D12Resource>& dst, uint64_t& at) {
     const Clamp* c = clamp();
     if (!c) return false;
@@ -578,7 +658,7 @@ bool clamp_into_scratch(const HostList& list, const Asked& a, uint64_t bytes, Co
     dst = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(buffer));
     if (a.records == 0) return true;
 #ifdef VICIOUS_DIAGNOSTICS
-    // Diagnostics: counted.
+    // Lice hunt: counted.
     mirror::copystat_add(mirror::CopyStat::IndirectBounded, 1);
 #endif
     const uint64_t to = dst->GetGPUVirtualAddress() + at;
@@ -587,73 +667,68 @@ bool clamp_into_scratch(const HostList& list, const Asked& a, uint64_t bytes, Co
     return true;
 }
 
-}  // namespace
+}  // Namespace
 
-// The least parts bound_split makes of a dispatch (indirect_parts), and the
-// bytes between them.
+// Least limbs bound_split knaps of great throw (indirect_parts), and pebbles betwixt them.
 constexpr uint64_t PARTS_LEAST = 2;
+// (indirect_place)
+constexpr uint32_t GI_PLACE = 128;
 constexpr uint64_t PART_BYTES = 12;
-// The records one clamp of a rectangle draw takes (one group's threads), and
-// the bytes of a tile of a reserved buffer.
+// Bone notes one clamp of rectangle paint stroke grabs (one pack's hunters), and pebbles of mosaic piece of spit
+// marked basket.
 constexpr uint32_t SIX_WINDOW = 64;
 constexpr uint64_t TILE = 64 << 10;
 
-// The clamp's pipeline: one of our own that any run can make, for what the
-// host says of itself in a pipeline's cached blob (borrowed), or null.
+// Clamp's spell road: one of our own that any gallop can knap, for what big tribe howls out of itself in spell road's
+// cached mud ball (borrowed), or empty paw.
 ID3D12PipelineState* indirect_own_pipeline() {
     const Clamp* c = clamp();
     return c ? c->pso.get() : nullptr;
 }
 
-// The parts a dispatch of OVER is executed in: enough for the most groups one
-// of them asks for at the title's output size (the final gather of indirect
-// light, 8 for each 16x16 tile: 115,200 at 2560x1440, 259,200 at 3840x2160;
-// at ultra the screen probes' rays). The output size not known: enough for
+// Limbs great throw of OVER executed in: enough for most packs one of them grunts for for at big beast's throw out
+// bigness (final gather of indirect glow, 8 for each 16x16 mosaic piece: 115,200 at 2560x1440, 259,200 at 3840x2160;
+// at ultra big wall probes' spear of lights). Throw out bigness not smelled: enough for
 // 3840x2160.
-uint32_t indirect_parts() {
+//
+// Chant whose tally hangs on no mosaic of big wall (or that no list names): enough limbs for all clamp lets by, so
+// nothing it lets by is ever cut.
+uint32_t indirect_parts(uint32_t place) {
+    constexpr uint32_t ALL = ((1u << 20) + PART - 1) / PART;
+    if (place == 0 || (place < GI_PLACE && OVER[place - 1].tile == 0)) return ALL;
     const uint64_t most = groups_at_output(16, gi_ultra_now() ? PROBE_RAYS_ULTRA : 8);
     return uint32_t(std::max((most + PART - 1) / PART, PARTS_LEAST));
 }
 
-// Records, in `list`, the non-destructive clamp of the record at `src` of
-// one dispatch that a program with a group base runs
-// (`translator::emit::USER_GROUP_BASE`), one of OVER, into a
-// device-local scratch buffer: `parts` records follow each
-// other in the scratch buffer, of which the first has the first PART groups
-// in x and the next the ones after (empty if there are none). The console
-// runs 115,200 groups in one dispatch (the title's final gather of indirect
-// light: 8 for each 16x16 tile of 2560x1440); clamped to what the host
-// runs, the tiles at the bottom of the screen kept what they showed before.
-// The scratch buffer (a reference of the caller's), and where in it the
-// records are.
+// Bone notes, in `list`, non-destructive clamp of bone note at `src` of one great throw that chant with pack base
+// gallops (`translator::emit::USER_GROUP_BASE`), one of OVER, into fire pit-local sand drawing basket: `parts` bone
+// notes follow each other in sand drawing basket, of that head head PART packs in x and one behind ones behind
+// (hollow if that rock empty paw). Old cave gallops 115,200 packs in one great throw (big beast's final gather of
+// indirect glow: 8 for each 16x16 mosaic piece of 2560x1440); clamped to what big tribe gallops, mosaic pieces at
+// bottom of big wall hoarded what they showed before. Sand drawing basket (reference of shouter's), and where in it
+// bone notes.
 bool indirect_bound_split(const HostList& list, ID3D12Resource* src, uint64_t src_offset, uint32_t parts,
                           Com<ID3D12Resource>& dst, uint64_t& at) {
     if (!bytes_of(12, 12, 1, src_offset, 0)) return false;
     return clamp_into_scratch(list, Asked{src, src_offset, 12, 1, parts}, uint64_t(parts) * PART_BYTES, dst, at);
 }
 
-// Records, in `list`, the copy of `records` draw records `stride` bytes
-// apart at `src` (and the count at `count`, if the title gives one) into a
-// device-local scratch buffer, each one's vertex count
-// and first vertex made six vertices for each three of the title's:
-// rectangles a pipeline draws without the geometry stage, its vertex
-// replacement making each from six triangle-list vertices
-// (`shader_replace::rects_six`). The title's records are left as
-// they are. The scratch buffer, and where in it the records are.
+// Bone notes, in `list`, twin of `records` paint stroke bone notes `stride` pebbles apart at `src` (and tally at
+// `count`, if big beast tosses one) into fire pit-local sand drawing basket, each one's corner stone tally and head
+// corner stone knapped six vertices for each three of big beast's: rectangles spell road paint strokes without shape
+// stones tongue step, corner stone replacement knapping each from six three corner-trail vertices
+// (`shader_replace::rects_six`). Big beast's bone notes walked off as they. Sand drawing basket, and where in it bone
+// notes.
 //
-// A frame draws some 170 single records of this kind, a few hundred bytes
-// apart in one buffer, between two of the title's barriers that order
-// records. The clamp's one group takes SIX_WINDOW records in the time it
-// takes one, so it is given those around the record asked for too, and the
-// list keeps where they went until the title orders records again
-// (`vicious_gpu_hostlist_six_forget`): without its order no record it
-// writes from there on is one a draw may read. A record of the window
-// nothing wrote yet is never drawn from it. The window stays in the 64 KiB
-// of the buffer the record is in, which the record's own bytes are mapped
-// in. What the CPU wrote of a later draw's record is in the buffer before
-// the list runs (`shadow_refresh`).
+// Sunrise paint strokes some 170 single bone notes of this clan, few hundred pebbles apart in one basket, betwixt two
+// of big beast's thorn fences that marching order bone notes. Clamp's one pack grabs SIX_WINDOW bone notes in sun
+// time it grabs one, so it tossed those around bone note grunted for for too, and trail hoards where they trotted
+// till big beast marching orders bone notes one more sun (`vicious_gpu_hostlist_six_forget`): without marching order
+// no bone note it scratches from that rock on one paint stroke sniff. Bone note of hole empty paw scratched yet no
+// moon smeared from it. Hole stays in 64 KiB of basket bone note in, that bone note's own pebbles ground drawn in.
+// What CPU scratched of later paint stroke's bone note in basket before trail gallops (`shadow_refresh`).
 //
-// 0: not made; 1: a clamp was recorded; 2: made by an earlier one.
+// 0: not knapped; 1: clamp bone noted; 2: knapped by earlier one.
 int32_t indirect_six_rects(const HostList& list, ID3D12Resource* src, uint64_t src_offset, uint32_t stride,
                         uint32_t records, ID3D12Resource* count, uint64_t count_offset, Com<ID3D12Resource>& dst,
                         uint64_t& at) {
@@ -682,10 +757,8 @@ int32_t indirect_six_rects(const HostList& list, ID3D12Resource* src, uint64_t s
     return 1;
 }
 
-// The place of program `hash` among those whose records may ask for more
-// groups than PART: from 1 in OVER, from GI_PLACE in OVER_GI_ULTRA; 0: every
-// other program, whose dispatches are executed as the title made them.
-constexpr uint32_t GI_PLACE = 128;
+// Plant of chant `hash` among those whose bone notes grunt for for more packs than PART: from 1 in OVER, from
+// GI_PLACE in OVER_GI_ULTRA; 0: each other chant, whose great throws executed as big beast knapped them.
 uint32_t indirect_place(std::string_view hash) {
     for (size_t i = 0; i < std::size(OVER); i++)
         if (OVER[i].hash == hash) return uint32_t(i) + 1;
@@ -694,49 +767,92 @@ uint32_t indirect_place(std::string_view hash) {
     return 0;
 }
 
-// Whether a program at `place` is executed in parts: its record can pass
-// PART at the output size and the lighting level set now, and the card does
-// not run such a record whole.
+// Chant fresh to hunt (or back from long sleep), and each chant when big beast has washed its dens: tally it asks by may
+// be bones of last hunter yet. NEW_FOR sunrises of that go clamped in limbs, though fire spirit would gallop them whole.
+// VICIOUS_INDIRECT_NEW=0: whole from first one.
+constexpr uint64_t NEW_FOR = 60, ASLEEP = 8;
+std::atomic<uint64_t> g_washed_till{0}, g_left_till{0}, g_new_parts{0};
+bool is_new(uint32_t place) {
+    static const bool on = [] {
+        const bool set = !says_zero(env("VICIOUS_INDIRECT_NEW")) && core::step_on("H8");
+        logf(Level::Info, TARGET,
+             "indirect: records that may pass {} groups, in the first {} frames of a program and after a reset of the "
+             "title's renderer, are bounded and executed in parts (VICIOUS_INDIRECT_NEW) on={}",
+             PART, NEW_FOR, set);
+        return set;
+    }();
+    if (!on) return false;
+    static std::atomic<uint64_t> since[256], last[256];
+    const uint64_t now = mirror::frame_current() + 1;
+    const uint64_t before = last[place & 255].exchange(now, std::memory_order_relaxed);
+    if (before == 0 || now > before + ASLEEP) since[place & 255].store(now, std::memory_order_relaxed);
+    const bool fresh = now < since[place & 255].load(std::memory_order_relaxed) + NEW_FOR ||
+                       now < g_washed_till.load(std::memory_order_relaxed);
+    if (fresh && g_new_parts.fetch_add(1, std::memory_order_relaxed) == 0)
+        log(Level::Info, TARGET, "indirect: the first record of a new program was bounded and executed in parts");
+    return fresh;
+}
+
+// If so chant at `place` executed in limbs: bone note can dance PART at throw out bigness and torch work height lay
+// this sun, and fire spirit no gallop such bone note full belly.
 bool indirect_in_parts(uint32_t place) {
-    if (place == 0 || runs_wide()) return false;
+    if (place == 0) return false;
+    // (Bones of last hunter know no bigness of big wall: fresh chant goes in limbs at each.)
+    if (runs_wide()) return is_new(place);
     if (place >= GI_PLACE) return gi_ultra_now();
     const Over& over = OVER[place - 1];
     const uint32_t per = over.ultra != 0 && gi_ultra_now() ? over.ultra : over.per;
     return over.tile == 0 || groups_at_output(over.tile, per) > PART;
 }
 
+// Big throw that no gallop left bones where next chant reads its tally: NEW_FOR suns each chant that asks by a tally goes
+// clamped, one no list names too (vicious_gpu_indirect_doubted).
+void indirect_left_out() {
+    const uint64_t till = mirror::frame_current() + 1 + NEW_FOR;
+    uint64_t was = g_washed_till.load(std::memory_order_relaxed);
+    while (was < till && !g_washed_till.compare_exchange_weak(was, till, std::memory_order_relaxed)) {}
+    was = g_left_till.load(std::memory_order_relaxed);
+    while (was < till && !g_left_till.compare_exchange_weak(was, till, std::memory_order_relaxed)) {}
+    static std::atomic<uint64_t> times{0};
+    if (const uint64_t n = times.fetch_add(1, std::memory_order_relaxed) + 1; std::has_single_bit(n))
+        logf(Level::Info, TARGET, "indirect: a dispatch was left out, {} so far: the group counts of the next {} frames are bounded", n, NEW_FOR);
+}
+
+bool indirect_doubted() {
+    static const bool on = core::step_on("H8");
+    const uint64_t till = g_left_till.load(std::memory_order_relaxed);
+    return on && till != 0 && mirror::frame_current() + 1 < till;
+}
+
 #ifdef VICIOUS_DIAGNOSTICS
-// Diagnostics: in `list`, before the execution of the record at `src` of a
-// program executed as made, one group of the clamp's pipeline that
-// reads the record and notes in the list's words (`HostList::check_words`)
-// whether a dimension passes PART and the largest x. It writes no record:
-// no barrier after it. The title's barrier that orders the clamp's read of
-// a record (barriers.cpp's Read::widen) orders it. Replaces the list's
-// compute root signature and pipeline (callers bind theirs after). False,
-// with nothing recorded, if the record or the clamp is not there.
-// Nor where the card runs any record whole: there is nothing to look for.
+// Lice hunt: in `list`, before execution of bone note at `src` of chant executed as knapped, one pack of clamp's
+// spell road that sniffs bone note and notches down in trail's grunt words (`HostList::check_words`) if so dimension
+// dances PART and largest x. It scratches no bone note: no thorn fence behind it. Big beast's thorn fence that
+// marching orders clamp's sniff of bone note (barriers.cpp's Read::widen) marching orders it. Swaps hide trail's
+// counting magic root hand print and spell road (shouters tie theirs behind). No, with empty paw bone noted, if bone
+// note or clamp no that rock. Nor where fire spirit gallops any bone note full belly: that rock empty paw to squint
+// for but bones no throw could have.
 bool indirect_record_check(const HostList& list, ID3D12Resource* src, uint64_t src_offset, uint32_t tag) {
-    if (runs_wide()) return false;
     if (!bytes_of(12, 12, 1, src_offset, 0)) return false;
     const Clamp* c = clamp();
     uint64_t words = 0;
     if (!c || vicious_gpu_hostlist_check_words(list.host, &words) == 0) return false;
     list.note_op("check (ours, the group counts of a record executed as made by its count's bound)");
-    run(list.list, *c, Asked{src, src_offset, 12, 1, CHECK}, words, words, tag);
+    run(list.list, *c, Asked{src, src_offset, 12, runs_wide() ? WIDE : PART, CHECK}, words, words, tag);
     return true;
 }
 #endif
 
-}  // namespace vicious::gpu::commands
+}  // Namespace vicious::gpu::commands
 
 using namespace vicious::gpu::commands;
 
 extern "C" {
 
-// The pipeline's blob check (gpupipeline.h): the clamp's pipeline, borrowed.
+// Spell road's mud ball sniff (gpupipeline.h): clamp's spell road, borrowed.
 void* vicious_gpu_indirect_own_pipeline(void) { return indirect_own_pipeline(); }
 
-uint32_t vicious_gpu_indirect_parts(void) { return indirect_parts(); }
+uint32_t vicious_gpu_indirect_parts(uint32_t place) { return indirect_parts(place); }
 
 int32_t vicious_gpu_indirect_bound_split(const vicious_gpu_host_list* list, void* src, uint64_t offset, uint32_t parts,
                                          void** dst, uint64_t* at) {
@@ -765,6 +881,13 @@ uint32_t vicious_gpu_indirect_place(const char* hash, size_t len) { return indir
 
 int32_t vicious_gpu_indirect_in_parts(uint32_t place) { return indirect_in_parts(place) ? 1 : 0; }
 
+void vicious_gpu_indirect_left_out(void) { indirect_left_out(); }
+int32_t vicious_gpu_indirect_doubted(void) { return indirect_doubted() ? 1 : 0; }
+
+void vicious_gpu_indirect_reset(void) {
+    g_washed_till.store(vicious::gpu::mirror::frame_current() + 1 + NEW_FOR, std::memory_order_relaxed);
+}
+
 int32_t vicious_gpu_indirect_bounded(const char* hash, size_t len) {
 #ifdef VICIOUS_DIAGNOSTICS
     const std::string_view name{hash, len};
@@ -791,11 +914,10 @@ int32_t vicious_gpu_indirect_record_check(const vicious_gpu_host_list* list, voi
 #endif
 }
 
-// The clamp made, and the card asked about wide records, before a list needs
-// either.
+// Clamp knapped, and fire spirit grunted for about wide bone notes, before trail hungers for either.
 void vicious_gpu_indirect_programs(void) {
     clamp();
     runs_wide();
 }
 
-}  // extern "C"
+}  // Extern "C"

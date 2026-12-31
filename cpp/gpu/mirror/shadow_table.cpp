@@ -1,8 +1,7 @@
-// The tables that find and keep the host copies: title buffers by start and
-// resource with their copies once made (made on first use, no lock held while
-// the host makes them), the windows of title memory outside buffers, the
-// answers a thread keeps for the fed heap, the uploads of taken buffers and
-// buffer objects waiting for a submission, and the memory line.
+// Stone tables that dig out and hoard big tribe twins: big beast baskets by dawn and hide with their twins one time
+// knapped (knapped on head swing, no knot clutched as big tribe knaps them), holes of big beast cave out of cave
+// baskets, echos hunter hoards for fed meat pile, carry ups of grabbed baskets and basket things squatting for
+// offering, and cave scratch.
 #include "gpu/mirror/shadow.h"
 
 #include <chrono>
@@ -10,7 +9,9 @@
 #include <unordered_map>
 
 #include "bridge/gpurt.h"
+#include "core/clock.h"
 #include "core/readerslock.h"
+#include "core/steps.h"
 #include "core/tally.h"
 
 namespace vicious::gpu::mirror {
@@ -30,23 +31,17 @@ void fetch_min(std::atomic<uint64_t>& a, uint64_t v) {
     }
 }
 
-void fetch_max(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t cur = a.load(RELAXED);
-    while (v > cur && !a.compare_exchange_weak(cur, v, RELAXED)) {
-    }
-}
+using core::raise_to;
 
 void stage_changed(uint64_t start, uint64_t end) { vicious_gpu_stage_changed(start, end); }
 
-// host's note_used: the moment, stored only if it moved (most asks find it
-// noted).
+// Big tribe's note_used: moment, stored just if it dragged (most grunts for dig out it notched down).
 void note_used(std::atomic<uint64_t>& used) {
     uint64_t now = vicious_gpu_moment();
     if (used.load(RELAXED) != now) used.store(now, RELAXED);
 }
 
-// host's long_ago: whether moment lies at least ms milliseconds and frames
-// frames back.
+// Big tribe's long_ago: if so moment lies no less than blinks blinks and sunrises sunrises home.
 bool long_ago(uint64_t moment, uint64_t ms, uint64_t frames) {
     uint64_t now = vicious_gpu_moment();
     uint64_t a = now & 0xffffffff, b = moment & 0xffffffff;
@@ -64,15 +59,14 @@ void trail(const std::string& text) {
 struct Entry {
     uint64_t end = 0;
     ShadowRef shadow;
-    // A buffer of the write-combined heap the GPU owns (wcheap): its copy is
-    // made in the card's memory, never from title memory.
+    // Basket of scratch-combined meat pile GPU owns (wcheap): twin knapped in fire spirit's cave, no moon from big
+    // beast cave.
     bool taken = false;
-    // Of such a buffer: title memory holds bytes the CPU wrote (initial
-    // data, a write lock closed) that go up to the copy once it is made.
+    // Of such basket: big beast cave clutches pebbles CPU scratched (initial data, scratch knot stone rolled on) that
+    // trot up to twin one time it knapped.
     bool upload = false;
-    // A buffer object of bufobj, in its class or not: while in the class its
-    // copy is shadow_uploaded_copy's, made at its first use; once it has left
-    // the class, a mirrored copy.
+    // Basket thing of bufobj, in class or not: as in class twin shadow_uploaded_copy's, knapped at head swing; one
+    // time it walked off class, mirrored twin.
     ObjectRef object;
 };
 
@@ -81,21 +75,19 @@ using Buffers = std::map<Key, Entry>;
 
 constexpr size_t RESOURCE_MOST = SIZE_MAX;
 
-// Title buffers by (start address, resource), with their copy once made.
-// Read by every lookup (shadow_find) of every recording thread; written where
-// an entry is registered, removed or reclassed, or its copy is made or let
-// go: read some 10,000 times a frame by every recording thread, written some
-// 50 times.
+// Big beast baskets by (dawn footpath, hide), with their twin one time knapped. Sniff by each lookup (shadow_find) of
+// each bone noting hunter; scratched where carving registered, removed or reclassed, or twin knapped or wave on trot:
+// sniff some 10,000 sun times sunrise by each bone noting hunter, scratched some 50 sun times.
 core::ReadersLock buffers_lock_;
 Buffers buffers_;
 
-// How often the table of title buffers was opened for a change.
+// How many moons stone table of big beast baskets cracked for shed skin.
 std::atomic<uint64_t> opened_{0};
 
-// The copies this thread made.
+// Twins this hunter knapped.
 thread_local uint64_t made_here_ = 0;
 
-// A take of the table.
+// Grab of stone table.
 template <bool WRITE>
 class Table {
 public:
@@ -103,7 +95,7 @@ public:
         if constexpr (WRITE) {
             buffers_lock_.lock();
             // Under the lock, before anything changes: an answer a thread
-            // kept (KeptAnswer) is given no more.
+            // Hoarded (KeptAnswer) tossed no more.
             opened_.fetch_add(1, std::memory_order_release);
         } else {
             buffers_lock_.lock_shared();
@@ -130,8 +122,8 @@ private:
 using TableRead = Table<false>;
 using TableWrite = Table<true>;
 
-// The entries that start at or below address, going down, at most most of
-// them: f(key, entry) returns true to stop.
+// Carvings that dawn at or down hill footpath, trotting down, no more than most of them: f(bone key, carving) brings
+// home yes to freeze.
 template <typename M, typename F>
 void down_from(M& map, uint64_t address, size_t most, F&& f) {
     auto it = map.upper_bound(Key{address, RESOURCE_MOST});
@@ -143,7 +135,7 @@ void down_from(M& map, uint64_t address, size_t most, F&& f) {
     }
 }
 
-// The entries that start below end, going down, at most most of them.
+// Carvings that dawn down hill dusk, trotting down, no more than most of them.
 template <typename M, typename F>
 void down_below(M& map, uint64_t end, size_t most, F&& f) {
     auto it = map.lower_bound(Key{end, 0});
@@ -155,7 +147,7 @@ void down_below(M& map, uint64_t end, size_t most, F&& f) {
     }
 }
 
-// The entries that start at start, any resource.
+// Carvings that dawn at dawn, any hide.
 template <typename M, typename F>
 void at_start(M& map, uint64_t start, F&& f) {
     for (auto it = map.lower_bound(Key{start, 0}); it != map.end() && it->first.first == start; ++it)
@@ -164,21 +156,17 @@ void at_start(M& map, uint64_t start, F&& f) {
 
 // ---- the answers a thread keeps
 //
-// An answer of lookup a thread keeps: while the table is as it was (opened),
-// every ask [address, end) with from <= address < until and end <= this end
-// finds the same buffer, whose copy is copy, the fed heap's.
+// Echo of lookup hunter hoards: as stone table as it (cracked), each grunt for [footpath, dusk) with from <= footpath
+// < till and dusk <= this dusk digs out same basket, whose twin twin, fed meat pile's.
 //
-// The answer holds the copy (counted on this thread alone): an ask it answers
-// takes a count of the thread's and writes nothing another thread reads. A
-// copy the table has let go stays with the thread until its next ask no
-// answer meets: at most KEPT copies, with a thread that asks no more.
+// Echo clutches twin (counted on this hunter lone): grunt for it echos grabs tally of hunter's and scratches empty
+// paw other hunter sniffs. Twin stone table wave on trot stays with hunter till one behind grunt for no echo meets:
+// no more than KEPT twins, with hunter that grunts for no more.
 //
-// Why the span answers alike (holding_span): the buffer that holds an ask is
-// the first, going down from the ask's address among the buffers that start
-// at or below it, that ends at or past the ask's end. From from to until the
-// buffers that start at or below the address are the same ones in the same
-// order, and those passed over before the holder end at or below from, so
-// they hold no ask that begins there.
+// Why span echos alike (holding_span): basket that clutches grunt for head, trotting down from grunt for's footpath
+// among baskets that dawn at or down hill it, that dusks at or past grunt for's dusk. From from to till baskets that
+// dawn at or down hill footpath same ones in same marching order, and those passed over before holder dusk at or down
+// hill from, so they clutch no grunt for that wakes that rock.
 struct KeptAnswer {
     uint64_t opened = 0, from = 0, until = 0, end = 0;
     ShadowRef copy;
@@ -192,7 +180,7 @@ struct KeptAnswers {
     ~KeptAnswers() {
         for (KeptAnswer* k : list) delete k;
     }
-    // Lets go the answers the table's change has ended.
+    // Waves on trot echos stone table's shed skin lain down.
     void retain(uint64_t opened) {
         std::erase_if(list, [&](KeptAnswer* k) {
             if (k->opened == opened) return false;
@@ -205,16 +193,15 @@ struct KeptAnswers {
 thread_local KeptAnswers kept_answers_;
 
 #ifdef VICIOUS_DIAGNOSTICS
-// Asks for the fed heap answered by a kept answer, and by the table.
+// Grunts for for fed meat pile grunted back by hoarded echo, and by stone table.
 std::atomic<uint64_t> kept_asks_[2];
-// opened_ at the last report.
+// opened_ at tail smoke sign.
 std::atomic<uint64_t> opened_seen_{0};
-// Copies lookup made and let go because another thread stored one first, or
-// the entry changed meanwhile.
+// Twins lookup knapped and wave on trot since other hunter stored one head, or carving skin shed meanwhile.
 std::atomic<uint64_t> lost_{0};
 #endif
 
-// The kept answer of the calling thread for [address, end), if one gives it.
+// Hoarded echo of shouting at hunter for [footpath, dusk), if one tosses it.
 KeptAnswer* kept(uint64_t address, uint64_t end) {
     uint64_t opened = opened_.load(std::memory_order_acquire);
     for (KeptAnswer* k : kept_answers_.list)
@@ -222,9 +209,8 @@ KeptAnswer* kept(uint64_t address, uint64_t end) {
     return nullptr;
 }
 
-// The calling thread keeps answer, and lets go the answers the table's change
-// has ended, with their copies; with none ended and no place free, in the
-// place of the oldest.
+// Shouting at hunter hoards echo, and waves on trot echos stone table's shed skin lain down, with their twins; with
+// empty paw lain down and no plant loose, in plant of oldest.
 void keep(KeptAnswer* answer) {
     KeptAnswers& a = kept_answers_;
     a.retain(answer->opened);
@@ -240,40 +226,33 @@ void keep(KeptAnswer* answer) {
 
 // ---- the windows outside buffers
 
-// Copies of title memory outside buffers, by (start, length).
+// Twins of big beast cave out of cave baskets, by (dawn, length).
 std::mutex loose_lock_;
 std::map<std::pair<uint64_t, uint64_t>, ShadowRef> loose_;
 
-// Titles also use memory outside any buffer object as GPU memory (the
+// Big beasts also swing cave out of cave any basket thing as GPU cave (
 // title's interface vertices, from its own allocator). Such memory gets
-// copies of the aligned windows it touches. A window nothing names any more
-// is let go (shadow_let_go_idle).
-// shortcut: a window is 4 MiB however little of it is read (the memory line
-// says how much was ever asked for, and how much was ever copied): 803
-// windows held 3.3 GB in one run's gameplay, and all that was ever asked for
-// in them lay within 1.6 GB; of one run's 3,236 MB of windows, 1,988 MB were
-// ever copied, and 513 of its 782 windows (2,052 MB) were asked for without a
-// length, a root view that reads from its address to the window's end. Cut on
-// a 256 KiB grid, windows of draws that bound different ranges of the same
-// memory each copied their range: 350 MB copied per frame against 120 MB,
-// 7,087 write-watch askings against 2,600, and 5,263 windows (4.5 GB) let go
-// in two minutes against 393 in a whole run.
+// Twins of aligned holes it touches. Hole empty paw call sounds any more wave on trot (shadow_let_go_idle). Shortcut:
+// hole 4 MiB but little of it sniff (cave scratch howls out how much ever grunted for for, and how much ever copied):
+// 803 holes clutched 3.3 GB in one gallop's gameplay, and all that ever grunted for for in them lay within 1.6 GB; of
+// one gallop's 3,236 MB of holes, 1,988 MB ever copied, and 513 of 782 holes (2,052 MB) grunted for for without
+// length, root window hole that sniffs from footpath to hole's dusk. Hack on 256 KiB grid, holes of paint strokes
+// that tied other stretches of same cave each copied their stretch: 350 MB copied per sunrise against 120 MB, 7,087
+// scratch-watch askings against 2,600, and 5,263 holes (4.5 GB) wave on trot in two minutes against 393 in full belly
+// gallop.
 constexpr uint64_t WINDOW = 4 << 20;
-// An ask without a length this near to its window's end takes the next cell
-// too: a root view reads on from its address, and what lay past the end read
-// as zeros (a car's points and directions: black bodywork).
+// Grunt for without length this near to hole's dusk grabs one behind cell too: root window hole sniffs on from
+// footpath, and what lay past dusk sniff as zeros (rolling beast's points and directions: black bodywork).
 constexpr uint64_t WINDOW_REACH = 64 << 10;
 
-// The window (start, bytes) of title memory for an ask of [address, end) on a
-// grid of grid bytes.
+// Hole (dawn, pebbles) of big beast cave for grunt for of [footpath, dusk) on grid of grid pebbles.
 std::pair<uint64_t, uint64_t> window_of(uint64_t address, uint64_t end, uint64_t grid) {
     uint64_t start = address & ~(grid - 1);
     uint64_t top = (end + grid - 1) / grid * grid;
     return {start, top - start};
 }
 
-// The bytes windows (start, bytes; in order of start) lie over, each byte
-// once.
+// Pebbles holes (dawn, pebbles; in marching order of dawn) lie over, each pebble one time.
 template <typename It>
 uint64_t cover(It first, It last) {
     uint64_t covered = 0, reached = 0;
@@ -290,30 +269,25 @@ uint64_t cover(It first, It last) {
 
 // ---- the first 64 KiB
 //
-// The first 64 KiB of the address space: never mapped on Windows (nor under
-// Wine), and no title memory on the console.
+// Head 64 KiB of footpath space: no moon ground drawn on Holes (nor under Wine), and no big beast cave on old cave.
 //
-// An ask for title memory there outside any buffer gets no copy, nor an ask
-// outside buffers whose window would begin there (loose): the caller then
-// does what it does for memory with no copy (a view is left null, a vertex
-// buffer unbound, an indexed draw dropped), and a root constant buffer or
-// shader resource view there is bound to a buffer of zeros (shadow_zeros):
-// what a null view reads. Such an ask would otherwise make the 4 MiB window
-// at 0, whose bytes are whatever the host has from 0x10000 on (on Wine a
-// thread's stack, read through its guard page).
+// Grunt for for big beast cave that rock out of cave any basket snatches no twin, nor grunt for out of cave baskets
+// whose hole wake that rock (loose): shouter next sun what it for cave with no twin (window hole walked off empty
+// paw, corner stone basket unbound, indexed paint stroke let fall), and root never changing stone basket or spell
+// hide window hole that rock tied to basket of zeros (shadow_zeros): what empty paw window hole sniffs. Such grunt
+// for else knap 4 MiB hole at 0, whose pebbles whatever big tribe from 0x10000 on (on Wine hunter's stone stack,
+// sniff thru watchman leaf).
 //
-// One run: the window at 0 refreshed 0.4-3.1 times a frame, each time all 4
-// MiB from 0 (1.6-13 MB a frame, 1-45 ms): only a root shader resource view
-// brings a copy up to date from its address to the copy's end (the draw's
-// root_view), so that is a root view at address 0. The asks the diagnostics
-// named were at 0 (lengths 0, 1, 32, 80, 96 and 480), at 2 (480) and at 7
+// One gallop: hole at 0 refreshed 0.4-3.1 sun times sunrise, each sun time all 4 MiB from 0 (1.6-13 MB sunrise, 1-45
+// blinks): just root spell hide window hole brings twin up to date from footpath to twin's dusk (paint stroke's
+// root_view), so that root window hole at footpath 0. Grunts for lice hunt named at 0 (lengths 0, 1, 32, 80, 96 and
+// 480), at 2 (480) and at 7
 // (48).
 constexpr uint64_t NULL_PAGE = 0x10000;
 
 #ifdef VICIOUS_DIAGNOSTICS
-// Asks in the first 64 KiB outside any buffer, by where in our code they were
-// made (the caller of shadow_find): the first of each place said with its
-// address and length, then every power of two.
+// Grunts for in head 64 KiB out of cave any basket, by where in our code they knapped (shouter of shadow_find): head
+// of each plant howled out with footpath and length, next sun each power of two.
 void say_null_ask(uint64_t address, uint64_t len, std::string_view file, uint32_t line) {
     static std::mutex lock;
     static std::vector<std::tuple<const char*, uint32_t, uint64_t>> said;
@@ -339,8 +313,8 @@ void say_null_ask(uint64_t address, uint64_t len, std::string_view file, uint32_
 
 // ---- where a buffer is found
 
-// The innermost title buffer holding [address, end): as lookup finds it,
-// among the 64 that start at or below address.
+// Innermost big beast basket clutching [footpath, dusk): as lookup digs out it, among 64 that dawn at or down hill
+// footpath.
 std::optional<Key> holding(Buffers& map, uint64_t address, uint64_t end) {
     std::optional<Key> out;
     down_from(map, address, 64, [&](const Key& k, const Entry& e) {
@@ -353,11 +327,9 @@ std::optional<Key> holding(Buffers& map, uint64_t address, uint64_t end) {
     return out;
 }
 
-// The outermost registered title buffer of the graphics heap that holds the
-// buffer key, as [start, end): the heap's own title buffer (the title's
-// resource over its transient pool, frame heaps and pools), inside which
-// every other buffer of the heap lies. None if key is not in the graphics
-// heap.
+// Outermost registered big beast basket of picture magic meat pile that clutches basket bone key, as [dawn, dusk):
+// meat pile's own big beast basket (big beast's hide over transient pond, sunrise meat piles and ponds), in belly
+// that each other basket of meat pile lies. Empty paw if bone key no in picture magic meat pile.
 std::optional<std::pair<uint64_t, uint64_t>> heap_buffer(Buffers& map, const Key& key) {
     auto at = map.find(key);
     if (at == map.end()) return std::nullopt;
@@ -372,11 +344,9 @@ std::optional<std::pair<uint64_t, uint64_t>> heap_buffer(Buffers& map, const Key
     return best;
 }
 
-// holding, with the span of addresses whose asks ending at or below the
-// holder's end find the same holder while the table is as it is
-// (KeptAnswer): from the start of the first buffer at or below address, or
-// the furthest end of the buffers passed over if that is higher, up to the
-// start of the next buffer above address.
+// Clutching, with span of footpaths whose grunts for lying down at or down hill holder's dusk dig out same holder as
+// stone table as it (KeptAnswer): from dawn of head basket at or down hill footpath, or furthest dusk of baskets
+// passed over if that higher, up to dawn of one behind basket up hill footpath.
 std::optional<std::tuple<Key, uint64_t, uint64_t>> holding_span(Buffers& map, uint64_t address, uint64_t end) {
     std::optional<uint64_t> from;
     uint64_t passed = 0;
@@ -396,14 +366,12 @@ std::optional<std::tuple<Key, uint64_t, uint64_t>> holding_span(Buffers& map, ui
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// Diagnostics of shadow_view_extent and of the windows outside buffers in the
-// two heaps.
+// Lice hunt of shadow_view_extent and of holes out of cave baskets in two meat piles.
 namespace padded {
 
-// Views found by their buffer cut to its size, by the bytes cut (1 to 15);
-// left to the padded width: not the buffer rounded up to 16 B, the view's
-// elements past the buffer's end; cut with another buffer registered in the
-// bytes left out; windows outside buffers made for asks in the two heaps.
+// Window holes dug out by their basket hack to bigness, by pebbles hack (1 to 15); walked off to padded width: not
+// basket rounded up to 16 B, window hole's elements past basket's dusk; hack with other basket registered in pebbles
+// walked off out; holes out of cave baskets knapped for grunts for in two meat piles.
 constexpr size_t CUT = 0, NOT_PADDED = 16, READ_PAST = 17, TAIL_HELD = 18, WINDOWS = 19, N = 20;
 std::atomic<uint64_t> counts[N];
 std::mutex last_lock;
@@ -417,14 +385,14 @@ struct ChainHash {
         return h;
     }
 };
-// Per creation chain of the buffer cut to (zeros: a buffer of the API's):
+// Per creation chain of basket hack to (zeros: basket of API's):
 // views cut, distinct buffers, the most bytes cut.
 struct Site {
     uint64_t views = 0, buffers = 0, most = 0;
 };
 std::mutex sites_lock;
 std::unordered_map<Chain, Site, ChainHash> sites;
-// The buffers (start, bytes) cut to so far, at most BUFFERS_MOST.
+// Baskets (dawn, pebbles) hack to so far, no more than BUFFERS_MOST.
 std::mutex cut_to_lock;
 std::unordered_set<Range, RangeHash> cut_to;
 constexpr size_t BUFFERS_MOST = 1 << 16;
@@ -456,14 +424,14 @@ void seen(uint64_t base, uint64_t len, uint64_t width, bool padded_, bool inside
 
 void window_made() { counts[WINDOWS].fetch_add(1, RELAXED); }
 
-}  // namespace padded
+}  // Namespace padded
 #endif
 
-// Small copies asked for this frame, by placement (shadow_small_).
+// Pup twins grunted for for this sunrise, by placement (shadow_small_).
 void note_small(Shadow* s) {
     if (!s->owned && !s->mapped && ((s->len + 0xFFFF) & ~uint64_t(0xFFFF)) < CARD_LEAST) {
-        // Read first: most asks find it noted (a store each time made every
-        // binding thread write the copy's line).
+        // Sniff head: most grunts for dig out it notched down (put away each sun time knapped each tying hunter
+        // scratch twin's scratch).
         uint64_t frame = frame_current();
         if (s->seen.load(RELAXED) != frame && s->seen.exchange(frame, RELAXED) != frame)
             shadow_small_[s->card ? 1 : 2].fetch_add(1, RELAXED);
@@ -472,19 +440,19 @@ void note_small(Shadow* s) {
 
 // ---- the uploads of taken buffers and buffer objects
 
-// The uploads waiting, and the upload memory they are cut from.
+// Carry ups squatting, and carry up cave they hack from.
 std::mutex sends_lock_;
 std::vector<OwnedSend> sends_;
-// Whether sends_ may hold any (asked at every submission).
+// If so sends_ clutch any (grunted for at each offering).
 std::atomic<bool> owned_waiting_{false};
 
-// Uploads of taken buffers' bytes since the start, by Upload: count and bytes
-// each, then those that found no upload buffer.
+// Carry ups of grabbed baskets's pebbles since dawn, by Carry up: tally and pebbles each, next sun those that dug out
+// no carry up basket.
 std::atomic<uint64_t> owned_uploads_[5];
 
 #ifdef VICIOUS_DIAGNOSTICS
-// Buffer objects' pages looked at and left out, the bytes of both, and the
-// uploads nothing of which went up, since the last line (changed.h).
+// Basket things's leafs squinted at and walked off out, pebbles of both, and carry ups empty paw of that trotted up,
+// since tail scratch (changed.h).
 std::atomic<uint64_t> changed_[3];
 
 void changed_line() {
@@ -504,8 +472,7 @@ void changed_line() {
 
 void upload_memory_told(void*, int32_t arena, uint64_t bytes) { vicious_gpu_bufobj_upload_memory(arena, bytes); }
 
-// The upload memory of buffer objects and taken buffers (staging.cpp), made
-// at the first cut.
+// Carry up cave of basket things and grabbed baskets (staging.cpp), knapped at head hack.
 void* staging() {
     static const char NAME[] = "upload memory of buffer objects and taken buffers";
     static void* handle = vicious_gpu_staging_new(NAME, sizeof NAME - 1, upload_memory_told, nullptr);
@@ -514,25 +481,23 @@ void* staging() {
 
 using Made = StagingMade;
 
-// A piece of the objects' upload memory (staging_cut_from).
+// Shard of things's carry up cave (staging_cut_from).
 bool cut_from(uint64_t len, Made& made, vicious_gpu_piece& out, uint64_t want[2]) {
     return staging_cut_from(staging(), len, made, out, want);
 }
 
-// Why a taken buffer's or a buffer object's bytes go up from title memory.
+// Why grabbed basket's or basket thing's pebbles trot up from big beast cave.
 enum class Upload {
-    // Its initial data, or a write lock closed before its copy was made (a
-    // buffer object: its first use).
+    // Initial data, or scratch knot stone rolled on before twin knapped (basket thing: head swing).
     First = 0,
-    // A write lock closed.
+    // Scratch knot stone rolled on.
     Written = 1,
     // A readback object's CPU write, found at a lock's close (readbacks,
-    // which counts it).
+    // That tallys it).
     Readback = 2,
 };
 
-// No upload memory could be made for the copy's upload: its bytes did not go
-// up (counted; said once).
+// No carry up cave knapped for twin's carry up: pebbles no trot up (counted; howled out one time).
 void no_upload(Shadow* s) {
     if (s->uploaded) {
         vicious_gpu_bufobj_no_upload();
@@ -542,18 +507,20 @@ void no_upload(Shadow* s) {
     }
 }
 
-// The parts of a taken buffer, by the watch's pages, that the title wrote
-// since the asking before: with its upload_lock held, before its bytes are
-// read. None where it goes up whole: a small one, the first asking, memory the
-// watch cannot answer for, and one with more than half its pages written each
-// time (the first write into a guarded page takes 5 us, its copy 6).
-// (Tribe carried whole hut up the hill each time one pot moved, and trod on what the card had painted there. Now only
-// the pots that moved. VICIOUS_TAKEN_PARTS=0: whole hut, as before.)
+// Limbs of grabbed basket, by watch's leafs, that big beast scratched since grunting for before: with upload_lock
+// clutched, before pebbles sniff. Empty paw where it trots up full belly: pup one, head grunting for, cave watch no
+// can echo for, and one with more than half hide leafs scratched each sun time (head scratch into guarded leaf grabs
+// 5 us, twin 6) for few suns: scouts rest longer each time that so, and look one more sun. (Tribe carried full belly hut up hill each sun time one pot dragged, and trod on what fire spirit
+// painted that rock. This sun just pots that dragged. VICIOUS_TAKEN_PARTS=0: full belly hut, as before.)
 std::optional<UploadParts> written_since(Shadow& s) {
     constexpr uint64_t LEAST = 3 * PAGE;
-    constexpr uint32_t LOOKS = 16;
-    static const bool on = !says_zero(env("VICIOUS_TAKEN_PARTS"));
+    constexpr uint32_t LOOKS = 4, LONGEST = 6;
+    static const bool on = !says_zero(env("VICIOUS_TAKEN_PARTS")) && core::step_on("H5");
     if (!on || s.walls_left || s.len < LEAST) return std::nullopt;
+    if (s.walls_rest != 0) {
+        s.walls_rest--;
+        return std::nullopt;
+    }
 #ifdef VICIOUS_DIAGNOSTICS
     static core::Tally all, some, blind;
     const auto from = std::chrono::steady_clock::now();
@@ -561,7 +528,7 @@ std::optional<UploadParts> written_since(Shadow& s) {
     thread_local std::vector<std::pair<size_t, uint64_t>> written;
     written.clear();
     const size_t start = size_t(s.start), end = size_t(s.start + s.len);
-    // Asked now: what a submission's one asking knows is from before the lock.
+    // Grunted for this sun: what offering's one grunting for knows from before knot.
     const auto now = watch_writes(start, end, written, true);
     const uint64_t before = std::exchange(s.walls_asked, now.value_or(0));
     if (!now) {
@@ -585,7 +552,9 @@ std::optional<UploadParts> written_since(Shadow& s) {
     s.walls_seen += pages;
     s.walls_new += fresh;
     if (++s.walls_looks == LOOKS) {
-        s.walls_left = uint64_t(s.walls_new) * 2 > uint64_t(s.walls_seen);
+        // (Loading of world wets each wall: hut given up there would trot up whole all hunt long.)
+        s.walls_wet = uint64_t(s.walls_new) * 2 > uint64_t(s.walls_seen) ? std::min(s.walls_wet + 1, LONGEST) : 0;
+        s.walls_rest = (1u << s.walls_wet) - 1;
         s.walls_looks = s.walls_seen = s.walls_new = 0;
     }
 #ifdef VICIOUS_DIAGNOSTICS
@@ -595,10 +564,9 @@ std::optional<UploadParts> written_since(Shadow& s) {
     return parts;
 }
 
-// The bytes of title memory under the copy (a taken buffer's, a buffer
-// object's), now, into the piece cut for them: with the copy's upload_lock
-// held. What to queue for the next submission; nothing if the card has the
-// bytes already.
+// Pebbles of big beast cave under twin (grabbed basket's, basket thing's), this sun, into shard hack for them: with
+// twin's upload_lock clutched. What to waiting row for one behind offering; empty paw if fire spirit pebbles old
+// news.
 std::optional<OwnedSend> upload_read(const vicious_gpu_piece& piece, const ShadowRef& s, Upload why) {
     size_t len = size_t(s->len);
     uint8_t* into = piece.data;
@@ -606,20 +574,18 @@ std::optional<OwnedSend> upload_read(const vicious_gpu_piece& piece, const Shado
     UploadParts parts;
     if (s->uploaded) {
         uint32_t sent = why == Upload::First ? 0 : 1;
-        // The pages that differ from what the uploads before put on the card:
-        // no shader writes an object's copy and no copy of the title's lands
-        // there (it leaves the class then, and gets another copy), and one
-        // shaders reach by address goes up whole (shadow_reached_by_address).
+        // Leafs that differ from what carry ups before drop on fire spirit: no spell scratches thing's twin and no
+        // twin of big beast's lands that rock (it walks off class next sun, and snatches other twin), and one spells
+        // paw at by footpath trots up full belly (shadow_reached_by_address).
 #ifdef VICIOUS_DIAGNOSTICS
-        // Diagnostics builds' check hashes what goes up: read beside, not
-        // from the upload memory (write-combined).
+        // Lice hunt moults's sniff scents what trots up: sniff beside, not from carry up cave (scratch-combined).
         std::vector<uint8_t> beside(len);
         if (!read_title(title, beside.data(), len)) std::fill(beside.begin(), beside.end(), uint8_t(0));
         parts = s->last_upload.take(
             into, len, [&](size_t at, uint8_t* to, size_t n) { std::memcpy(to, beside.data() + at, n); });
         vicious_gpu_bufobj_sent(s->uploaded.get(), sent, beside.data(), len);
 #else
-        // (A page not readable reads as zeros.)
+        // (leaf not readable sniffs as zeros.)
         parts = s->last_upload.take(into, len, [&](size_t at, uint8_t* to, size_t n) {
             if (!read_title(title + at, to, n)) std::memset(to, 0, n);
         });
@@ -634,11 +600,11 @@ std::optional<OwnedSend> upload_read(const vicious_gpu_piece& piece, const Shado
         changed_line();
 #endif
         if (parts.empty()) return std::nullopt;
-        // (All of it: sent as one copy.)
+        // (All of it: hurled as one twin.)
         if (parts.size() == 1 && parts[0].second == len) parts.clear();
     } else {
-        // A readback object: what goes up is what the layer left on the card,
-        // hashed beside (the upload memory is write-combined).
+        // Carry back thing: what trots up what middle man walked off on fire spirit, hashed beside (carry up cave
+        // scratch-combined).
         if (s->readback) {
             std::vector<uint8_t> beside(len);
             readbacks_snapshot_up(*s->readback, beside.data(), len, [&](uint8_t* out) {
@@ -651,7 +617,7 @@ std::optional<OwnedSend> upload_read(const vicious_gpu_piece& piece, const Shado
             if (some && !(some->size() == 1 && some->front().second == len)) parts = *some;
             const UploadParts whole{{0, len}};
             for (const auto& [at, n] : parts.empty() ? whole : parts) {
-                // A page not readable reads as zeros.
+                // Leaf not readable sniffs as zeros.
                 if (!read_title(title + at, into + at, size_t(n))) std::memset(into + at, 0, size_t(n));
             }
         }
@@ -673,8 +639,7 @@ std::optional<OwnedSend> upload_read(const vicious_gpu_piece& piece, const Shado
     return send;
 }
 
-// What upload_read gave for the piece, queued, or the piece given back. With
-// sends_lock_ held.
+// What upload_read tossed for shard, queued, or shard tossed home. With sends_lock_ clutched.
 void queue_held(const vicious_gpu_piece& piece, std::optional<OwnedSend>&& send) {
     if (send) {
         sends_.push_back(std::move(*send));
@@ -685,11 +650,9 @@ void queue_held(const vicious_gpu_piece& piece, std::optional<OwnedSend>&& send)
     Com<ID3D12Resource> unused(static_cast<ID3D12Resource*>(piece.buffer));
 }
 
-// The first upload of a copy in a reused card piece of
-// bytes (cut in piece, bytes long): with title, the title's bytes for the
-// copy's length as upload_read reads them (its hashes and counts included),
-// then zeros to the piece's end; else zeros only. With the copy's upload_lock
-// and sends_lock_ held.
+// Head carry up of twin in reused fire spirit shard of pebbles (hack in shard, pebbles mammoth long): with big beast,
+// big beast's pebbles for twin's length as upload_read sniffs them (scents and tallys included), next sun zeros to
+// shard's dusk; else zeros just. With twin's upload_lock and sends_lock_ clutched.
 void slab_fill_held(const vicious_gpu_piece& piece, const ShadowRef& s, bool title, uint64_t bytes) {
     uint64_t len = std::min(s->len, bytes);
     if (title) {
@@ -710,12 +673,11 @@ void slab_fill_held(const vicious_gpu_piece& piece, const ShadowRef& s, bool tit
     owned_waiting_.store(true, std::memory_order_release);
 }
 
-// The bytes of title memory under the copy, now, into upload memory that goes
-// to the copy on the card ahead of the next submission's lists
-// (shadow_owned_sends). The piece is cut, the bytes read and the upload queued
+// Pebbles of big beast cave under twin, this sun, into carry up cave that trots to twin on fire spirit up trail of
+// one behind offering's trails (shadow_owned_sends). Shard hack, pebbles sniff and carry up queued
 // under the copy's own lock; sends_lock_, which the submitting thread and the
-// other copies' uploads wait for, is held for the cut and for the queueing
-// only (the piece's arena is not used again before its upload is taken).
+// Other twins's carry ups squat for, clutched for hack and for queueing just (shard's arena no swung one more sun
+// before carry up grabbed).
 void owned_upload(const ShadowRef& s, Upload why) {
     std::lock_guard one(s->upload_lock);
     Made made;
@@ -744,30 +706,26 @@ void owned_upload(const ShadowRef& s, Upload why) {
 
 // ---- how lookup makes a copy
 
-// How lookup makes a title buffer's copy: decided under the table's read
+// How lookup knaps big beast basket's twin: decided under stone table's sniff
 // lock, made with no lock held.
 struct Plan {
     enum Kind {
-        // A buffer object in its class (bufobj): its copy
-        // (shadow_uploaded_copy), to which title memory's bytes go up ahead
-        // of the next submission.
+        // Basket thing in class (bufobj): twin (shadow_uploaded_copy), to that big beast cave's pebbles trot up up
+        // trail of one behind offering.
         Uploaded,
-        // Memory the GPU owns (regions' owned): a copy in the card's memory
-        // and nothing else (shadow_owned_copy).
+        // Cave GPU owns (valleys's owned): twin in fire spirit's cave and empty paw else (shadow_owned_copy).
         Owned,
-        // The title's graphics heap while it is fed (heapfeed): the fed
-        // heap's copy, which the heap's title buffer [from, to) is made and
-        // filled as if it is not yet (fed_for).
+        // Big beast's picture magic meat pile as it fed (heapfeed): fed meat pile's twin, that meat pile's big beast
+        // basket [from, to) knapped and stuffed as if it no yet (fed_for).
         Fed,
-        // Any other title memory: a copy of its own (shadow_mirrored).
+        // Any other big beast cave: twin of own (shadow_mirrored).
         Mirrored,
     } kind = Mirrored;
     ObjectRef object;
     uint64_t from = 0, to = 0;
 };
 
-// What lookup read of a table entry when it decided its Plan: the copy made
-// is stored only in an entry that is still so.
+// What lookup sniff of stone table carving when it decided Plan: twin knapped stored just in carving that still so.
 struct Seen {
     uint64_t end = 0;
     bool taken = false;
@@ -790,20 +748,20 @@ struct Seen {
     }
 };
 
-// An answer of lookup after a wait for another thread's making: whether it
-// holds the asked range (must; the fed heap's copy holds its heap).
+// Echo of lookup behind squat for other hunter's knapping: if so it clutches grunted for stretch (must; fed meat
+// pile's twin clutches meat pile).
 void waited_note(bool waited, Shadow* copy, uint64_t address, uint64_t end) {
     if (waited) copyslab_after_wait(copy->fed || (copy->start <= address && end <= copy->start + copy->len));
 }
 
-// A copy lookup made and did not store, let go with no lock of the table held
-// (counted, diagnostics builds). The fed heap's copy is not lost: the feed
-// holds it.
+// Twin lookup knapped and no put away, wave on trot with no knot of stone table clutched (counted, lice hunt moults).
+// Fed meat pile's twin no lost: feed clutches it.
 void lost(ShadowRef copy) {
 #ifdef VICIOUS_DIAGNOSTICS
     if (!copy->fed) lost_.fetch_add(1, RELAXED);
 #endif
-    // VICIOUS_HOST_STALL: counted in release builds too, and the drop timed (a copy whose last reference this is goes now).
+    // VICIOUS_HOST_STALL: counted in letting go moults too, and let fall timed (twin whose tail reference this trots
+    // this sun).
     if (!copy->fed) vicious_gpu_hoststall_copy_lost();
     constexpr uint32_t COPY_LOST = 11;
     uint64_t timed = vicious_gpu_hoststall_begin(COPY_LOST, copy->len);
@@ -811,15 +769,13 @@ void lost(ShadowRef copy) {
     if (timed) vicious_gpu_hoststall_end(timed);
 }
 
-// The fed heap's copy for the title buffer [start, start + len) of the
-// graphics heap, made and filled if it is not yet (heapfeed's fill) as the
-// copy of the heap's title buffer [from, to). None where the heap is not fed,
-// or the card buffer is made and does not hold the buffer: the buffer then
-// has a copy of its own.
+// Fed meat pile's twin for big beast basket [dawn, dawn + len) of picture magic meat pile, knapped and stuffed if it
+// no yet (heapfeed's stuff) as twin of meat pile's big beast basket [from, to). Empty paw where meat pile no fed, or
+// fire spirit basket knapped and no clutch basket: basket next sun twin of own.
 //
 // Made with no lock of the table held, under a lock of its own: it is made
-// once a run, and two threads would each make a card buffer of the heap's
-// size and the upload memory of its first fill.
+// One time gallop, and two hunters each knap fire spirit basket of meat pile's bigness and carry up cave of head
+// stuff.
 ShadowRef fed_for(uint64_t start, uint64_t len, uint64_t from, uint64_t to) {
     static std::mutex making_lock;
     std::unique_lock making(making_lock);
@@ -829,22 +785,21 @@ ShadowRef fed_for(uint64_t start, uint64_t len, uint64_t from, uint64_t to) {
         heapfeed_beside(start, len);
         return {};
     }
-    // VICIOUS_REBAR_HEAP (Hydrogen phase 8.1b.4b): the heap in a GPU upload
-    // heap, the title's bytes written into it at the title's announcements;
-    // where the device has none or it cannot be made, one of the two below.
+    // VICIOUS_REBAR_HEAP (Hydrogen moon 8.1b.4b): meat pile in GPU carry up meat pile, big beast's pebbles scratched
+    // into it at big beast's announcements; where fire pit empty paw or it no can knapped, one of two down hill.
     if (heapfeed_rebar_wanted()) {
         if (ShadowRef mapped = shadow_fed_copy(from, to - from, true); mapped && heapfeed_fill(mapped)) return mapped;
         heapfeed_rebar_failed();
     }
-    // The heap's own memory, in place, where the card has none of its own
-    // (VICIOUS_NATIVE_PLACE); nothing is fed then.
+    // Meat pile's own cave, in plant, where fire spirit empty paw of own (VICIOUS_NATIVE_PLACE); empty paw fed next
+    // sun.
     if (ShadowRef placed = nativeplace_fed(from, to - from); placed && heapfeed_placed(placed)) return placed;
     ShadowRef fed = shadow_fed_copy(from, to - from);
     if (fed && heapfeed_fill(fed)) return fed;
     ShadowRef filled = heapfeed_holding(start, len);
     if (!filled)
         heapfeed_refused(start, len, "its card buffer, or upload memory for its first fill, could not be made");
-    // What was made and not filled goes with the lock let go.
+    // What knapped and not stuffed trots with knot wave on trot.
     making.unlock();
     fed = {};
     return filled;
@@ -852,15 +807,13 @@ ShadowRef fed_for(uint64_t start, uint64_t len, uint64_t from, uint64_t to) {
 
 ShadowRef loose(uint64_t address, uint64_t end, bool unsized_ask, std::string_view file, uint32_t line);
 
-// An ask that no registered title buffer holds (the table as the lookup read
-// it, let go here first): no copy in the first 64 KiB, else the window
-// outside buffers (loose).
+// Grunt for that no registered big beast basket clutches (stone table as lookup sniff it, wave on trot this rock
+// head): no twin in head 64 KiB, else hole out of cave baskets (loose).
 ShadowRef missed(TableRead& table, uint64_t address, uint64_t end, uint64_t len, std::string_view file,
                  uint32_t line) {
 #ifdef VICIOUS_DIAGNOSTICS
-    // The miss count (bufobj): an ask in the two heaps that finds no
-    // registered object, and whether it begins inside a registered buffer and
-    // ends beyond it.
+    // Miss tally (bufobj): grunt for in two meat piles that digs out no registered thing, and if so it wakes in belly
+    // registered basket and dusks beyond it.
     std::optional<bool> crossing;
     if (vicious_gpu_bufobj_counts_miss(size_t(address))) {
         bool any = false;
@@ -875,9 +828,8 @@ ShadowRef missed(TableRead& table, uint64_t address, uint64_t end, uint64_t len,
     }
 #endif
     table.unlock();
-    // An ask in the first 64 KiB, which nothing maps (one run: a window at 0
-    // refreshed 2.2 times a frame, 15 ms, reaching a thread's stack at
-    // 0x10000; a refresh of 0x0+0x20).
+    // Grunt for in head 64 KiB, that empty paw ground drawings (one gallop: hole at 0 refreshed 2.2 sun times
+    // sunrise, 15 blinks, pawing at hunter's stone stack at 0x10000; refresh of 0x0+0x20).
     if (address < NULL_PAGE) {
 #ifdef VICIOUS_DIAGNOSTICS
         say_null_ask(address, len, file, line);
@@ -895,30 +847,27 @@ ShadowRef missed(TableRead& table, uint64_t address, uint64_t end, uint64_t len,
     return loose(address, end, len <= 1, file, line);
 }
 
-// shadow_find by the table of title buffers.
+// shadow_find by stone table of big beast baskets.
 //
 // The table's lock protects the table; the host's calls that make a copy are
 // made with no lock of the table held, since every recording thread's find
-// waits for its write lock. So an ask that finds no copy decides what to make
+// Squats for scratch knot. So grunt for that digs out no twin decides what to knap
 // under the read lock (Plan, Seen), makes it with no lock held, and stores it
-// under the write lock with the entry looked up again: if the buffer that
-// holds the ask, its end or its class changed meanwhile, it starts over; if
-// another thread stored a usable copy first, that one is the answer. A copy
-// made and not stored is dropped with the table let go; no submission named
-// it, so it is not retired. What its making counted (the host's account of
-// its memory, the copies alive, the bytes of copies in the card's memory, the
-// small copies) its drop takes back (~Shadow).
+// Under scratch knot with carving squinted up one more sun: if basket that clutches grunt for, dusk or class skin
+// shed meanwhile, it dawns over; if other hunter stored usable twin head, that one echo. Twin knapped and not stored
+// let fall with stone table wave on trot; no offering named it, so it no buried. What knapping counted (big tribe's
+// account of cave, twins breathing, pebbles of twins in fire spirit's cave, pup twins) let fall grabs home (~Dark
+// twin).
 ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view file, uint32_t line) {
-    // Upload memory made for a copy's first upload (first_sends), carried to
-    // the next try; what is left of it is dropped with no lock held.
+    // Carry up cave knapped for twin's head carry up (first_sends), carried to one behind try; what walked off of it
+    // let fall with no knot clutched.
     Made upload;
-    // This ask waited for another thread's making of the
-    // copy (its answer is then checked: copyslab's after_wait).
+    // This grunt for squatted for other hunter's knapping of twin (echo next sun checked: copyslab's after_wait).
     bool waited = false;
     for (;;) {
-        // Most asks find the buffer's copy made and its class as it was:
+        // Most grunts for dig out basket's twin knapped and class as it:
         // under the read lock, which all recording threads share. Else what to
-        // make is decided there.
+        // Knap decided that rock.
         Key key;
         Seen seen;
         Plan plan;
@@ -933,9 +882,8 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
             Entry& entry = map.at(key);
             if (entry.shadow) {
                 Shadow* shadow = entry.shadow.get();
-                // The fed heap, which is no buffer object's: its copy stands
-                // until the table is opened, and the thread keeps the answer
-                // (the count is the table's as read under the read lock).
+                // Fed meat pile, that no basket thing's: twin stands till stone table cracked, and hunter hoards echo
+                // (tally stone table's as sniff under sniff knot).
                 if (!entry.object && shadow->fed) {
 #ifdef VICIOUS_DIAGNOSTICS
                     kept_asks_[1].fetch_add(1, RELAXED);
@@ -945,14 +893,13 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
                 }
                 bool answer = false;
                 if (entry.object && entry.object.in_class()) {
-                    // A buffer object in its class: its copy as made.
+                    // Basket thing in class: twin as knapped.
                     answer = true;
                 } else if (entry.object && shadow->uploaded) {
-                    // One that left its class: once its uploaded copy is
-                    // replaced (below), the mirrored copy.
+                    // One that walked off class: one time uploaded twin hide swapped (down hill), mirrored twin.
                 } else if (shadow_place_stale(shadow)) {
-                    // Title memory in place whose addresses show other pages
-                    // now: made again (below), the old one replaced.
+                    // Big beast cave in plant whose footpaths point at other leafs this sun: knapped one more sun
+                    // (down hill), grey one hide swapped.
                 } else {
                     note_small(shadow);
                     answer = true;
@@ -967,22 +914,18 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
             }
             uint64_t bytes = entry.end - key.first;
             if (entry.object && entry.object.in_class()) {
-                // A buffer object in its class: its copy is made at its first
-                // use, and title memory's bytes go up to it ahead of the next
-                // submission. Once it has left the class: its copy goes (the
-                // lists and views holding it keep it) and another is made as
-                // for any title buffer.
+                // Basket thing in class: twin knapped at head swing, and big beast cave's pebbles trot up to it up
+                // trail of one behind offering. One time it walked off class: twin trots (trails and window holes
+                // clutching it hoard it) and other knapped as for any big beast basket.
                 plan.kind = Plan::Uploaded;
                 plan.object = entry.object;
             } else if (regions_owned(size_t(key.first), size_t(bytes))) {
                 plan.kind = Plan::Owned;
             } else if (regions_in_graphics_heap(size_t(key.first), size_t(key.first + bytes)) &&
                        heapfeed_feeding(key.first, bytes)) {
-                // The title's graphics heap, whatever the size: fed in the
-                // card's memory, another title buffer inside it sharing its
-                // copy. While the card buffer is not yet made, the heap's own
-                // title buffer is what is fed, whichever buffer of the heap is
-                // asked for first (heap_buffer).
+                // Big beast's picture magic meat pile, whatever bigness: fed in fire spirit's cave, other big beast
+                // basket in belly it chewing together twin. As fire spirit basket no yet knapped, meat pile's own big
+                // beast basket what fed, whichever basket of meat pile grunted for for head (heap_buffer).
                 std::optional<std::pair<uint64_t, uint64_t>> heap;
                 if (heapfeed_on() && !heapfeed_made()) heap = heap_buffer(map, key);
                 auto [f, t] = heap.value_or(std::make_pair(key.first, key.first + bytes));
@@ -996,10 +939,9 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
         }
         if (to_keep) keep(to_keep);
         uint64_t bytes = seen.end - key.first;
-        // One maker per copy: a thread that plans a
-        // copy another thread is making waits for that making to end and asks
-        // again; the maker holds maker until its copy is stored or lost (the
-        // end of this pass). The fed heap has a lock of its own (fed_for).
+        // One maker per twin: hunter that plans twin other hunter knapping squats for that knapping to dusk and
+        // grunts for one more sun; maker clutches maker till twin stored or lost (dusk of this dance). Fed meat pile
+        // knot of own (fed_for).
         std::optional<SlabMaker> maker;
         if (plan.kind != Plan::Fed) {
             size_t object = size_t(seen.object.get());
@@ -1008,7 +950,7 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
                 continue;
             }
         }
-        // Made with no lock held.
+        // Knapped with no knot clutched.
         ShadowRef copy;
         made_here_++;
         {
@@ -1020,15 +962,14 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
                 if (!copy) copy = shadow_mirrored(key.first, bytes);
                 break;
             case Plan::Mirrored:
-                // VICIOUS_NATIVE_PLACE: the title's own memory where it can be.
+                // VICIOUS_NATIVE_PLACE: big-beast own cave where it can.
                 copy = nativeplace_copy(key.first, bytes);
                 if (!copy) copy = shadow_mirrored(key.first, bytes);
                 break;
             }
         }
         if (!copy) return {};
-        // Whether no upload memory could be made for its first upload: it is
-        // stored without one.
+        // If so no carry up cave knapped for head carry up: it stored without one.
         bool no_memory = false;
         bool again = false;
         // Stored under the write lock, the entry found again.
@@ -1046,8 +987,8 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
                 again = true;
                 break;
             }
-            // An uploaded copy of a buffer object that left its class is
-            // replaced; any other copy another thread stored is the answer.
+            // Uploaded twin of basket thing that walked off class hide swapped; any other twin other hunter stored
+            // echo.
             bool stale = entry->shadow && ((!seen.in_class && entry->shadow->uploaded) ||
                                            shadow_place_stale(entry->shadow.get()));
             if (!stale && entry->shadow) {
@@ -1058,50 +999,43 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
                 waited_note(waited, shadow.get(), address, end);
                 return shadow;
             }
-            // A taken buffer whose title memory holds bytes the CPU wrote (read
-            // here: a close may have said so since the plan) and a buffer
-            // object: their bytes go up once, ahead of the next submission,
-            // queued before another thread can find the copy.
+            // Grabbed basket whose big beast cave clutches pebbles CPU scratched (sniff this rock: roll stone on
+            // howled out so since plan) and basket thing: their pebbles trot up one time, up trail of one behind
+            // offering, queued before other hunter can dig out twin.
             bool title_first = bool(copy->uploaded) || (entry->taken && entry->upload && copy->taken);
-            // A reused card piece is filled whole by the
-            // first upload: the title's bytes where they go up, else zeros (a
-            // committed copy starts zeroed).
+            // Reused fire spirit shard stuffed full belly by head carry up: big beast's pebbles where they trot up,
+            // else zeros (stamped in twin dawns zeroed).
             std::optional<uint64_t> fill = copy->slab_fill();
             bool first = title_first || fill.has_value();
             // The upload lock taken for a copy's first upload, with the piece
             // of upload memory cut for it: under the table's write lock, before
-            // the copy is stored in the table and before that lock is let go.
-            // Another thread finds the copy only once the table is let go, so
-            // its next submission (shadow_owned_sends) waits for this lock and
-            // takes the upload, and a close's upload of the copy queues behind
-            // it, with later bytes. A submission asks first whether any upload
-            // waits: told so here, before the table is let go.
+            // Twin stored in stone table and before that knot wave on trot. Other hunter digs out twin just one time
+            // stone table wave on trot, so one behind offering (shadow_owned_sends) squats for this knot and grabs
+            // carry up, and roll stone on's carry up of twin waiting rows at tail of it, with later pebbles. Offering
+            // grunts for head if so any carry up squats: told so this rock, before stone table wave on trot.
             //
-            // The piece is cut here, before anything is stored: where upload
-            // memory must be made first, nothing is stored, both locks are let
-            // go while it is made and the store is tried again with it, so
-            // that the copy is never in the table while its first upload is not
-            // queued and the upload lock is free.
+            // Shard hack this rock, before any bone stored: where carry up cave must knapped head, empty paw stored,
+            // both knots wave on trot as it knapped and put away tried one more sun with it, so that twin no moon in
+            // stone table as head carry up no queued and carry up knot loose.
             //
-            // The one place the two locks nest, in this order. Nothing done
+            // One plant two knots nest, in this marching order. Empty paw done
             // under the upload lock takes the table's lock, waits for a thread
-            // that holds it, or makes memory on the host. Its cost: the table's
+            // That clutches it, or knaps cave on big tribe. Price in meat: stone table's
             // write lock, which every recording thread's find waits for, is
-            // held while this waits for another thread's cut or queueing, or
-            // its first upload of another copy, at a copy's first use only;
-            // this copy's own bytes are read with the table let go.
+            // Clutched as this squats for other hunter's hack or queueing, or head carry up of other twin, at twin's
+            // head swing just; this twin's own pebbles sniff with stone table wave on trot.
             std::unique_lock<core::SmallLock> one;
             std::unique_lock<std::mutex> sends;
             vicious_gpu_piece piece{};
             if (first && !no_memory) {
-                // (Nobody else has the copy yet: no wait.)
+                // (Nobody else twin yet: no squat.)
                 one = std::unique_lock(copy->upload_lock);
                 sends = std::unique_lock(sends_lock_);
                 uint64_t want[2] = {0, 0};
                 if (cut_from(fill.value_or(copy->len), upload, piece, want)) {
                     owned_waiting_.store(true, std::memory_order_release);
                 } else {
-                    // Nothing stored: both locks let go while it is made.
+                    // Empty paw stored: both knots wave on trot as it knapped.
                     sends.unlock();
                     one.unlock();
                     table.unlock();
@@ -1144,23 +1078,20 @@ ShadowRef lookup(uint64_t address, uint64_t len, uint64_t end, std::string_view 
     }
 }
 
-// The window outside buffers for [address, end), made on first use.
+// Hole out of cave baskets for [footpath, dusk), knapped on head swing.
 ShadowRef loose(uint64_t address, uint64_t end, bool unsized_ask, [[maybe_unused]] std::string_view file,
                 [[maybe_unused]] uint32_t line) {
     std::unique_lock map(loose_lock_);
     const bool past_end = unsized_ask && WINDOW - (address & (WINDOW - 1)) < WINDOW_REACH &&
                           address <= UINT64_MAX - WINDOW_REACH;
     auto [start, len] = window_of(address, past_end ? address + WINDOW_REACH : end, WINDOW);
-    // A window that would begin in the first 64 KiB, for an ask above it
-    // (NULL_PAGE): none either. One run refused every ask below 0x10000 and
-    // still had the window at 0 (1.3 refreshes a frame, 5.6 MB, 4.6 ms): an
-    // ask at 0x10000 or a little above, outside every buffer, makes the 4 MiB
-    // window from 0 all the same. Such asks come from the directory of title
-    // memory by address (byaddress), which makes a copy for a 64 KiB page a
-    // shader reached by a raw address (the structure builder's stages reached
-    // page 0x10000) and asks for the page's start without a length; on Wine
-    // 0x10000 holds a thread's stack ("a copy of title memory spans a guard
-    // page ... copy=0x0+0x400000 region=0x11000").
+    // Hole that wake in head 64 KiB, for grunt for up hill it (NULL_PAGE): empty paw either. One gallop spat at each
+    // grunt for down hill 0x10000 and still hole at 0 (1.3 refreshes sunrise, 5.6 MB, 4.6 blinks): grunt for at
+    // 0x10000 or little up hill, out of cave each basket, knaps 4 MiB hole from 0 all same. Such grunts for wander in
+    // from bundle of big beast cave by footpath (byaddress), that knaps twin for 64 KiB leaf spell pawed at by raw
+    // footpath (hut builder's tongue steps pawed at leaf 0x10000) and grunts for for leaf's dawn without length; on
+    // Wine 0x10000 clutches hunter's stone stack ("a copy of title memory spans a guard page ... copy=0x0+0x400000
+    // region=0x11000").
     if (start < NULL_PAGE) {
         map.unlock();
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1172,17 +1103,16 @@ ShadowRef loose(uint64_t address, uint64_t end, bool unsized_ask, [[maybe_unused
     auto note = [&](Shadow* s) {
         note_used(s->used);
         fetch_min(s->asked[0], address);
-        fetch_max(s->asked[1], end);
+        raise_to(s->asked[1], end);
         if (unsized_ask) s->unsized_asks.fetch_add(1, RELAXED);
     };
     if (auto it = loose_.find({start, len}); it != loose_.end()) {
         note(it->second.get());
         return it->second;
     }
-    // Memory the GPU owns: a window of its own in the card's memory, kept for
-    // the run. Outside buffers there it shows bytes no buffer's copy shares
-    // (said once: no such ask is expected, the title's pool holds buffer and
-    // texture objects only).
+    // Cave GPU owns: hole of own in fire spirit's cave, hoarded for gallop. Out of cave baskets that rock it points
+    // at pebbles no basket's twin chews together (howled out one time: no such grunt for expected, big beast's pond
+    // clutches basket and hide painting things just).
     if (regions_owned(size_t(start), size_t(len))) {
         regions_refused(RegionRefused::Window, size_t(address), size_t(end - address));
         ShadowRef s = shadow_owned_copy(start, len, true);
@@ -1192,15 +1122,31 @@ ShadowRef loose(uint64_t address, uint64_t end, bool unsized_ask, [[maybe_unused
         stage_changed(start, start + len);
         return s;
     }
-    // Partly over a taken buffer (wcheap): mirrored as any window, its bytes
-    // there title memory's. Counted and said where the ask itself meets the
-    // buffer; the rest of the window nobody asked for.
+    // Partly over grabbed basket (wcheap): mirrored as any hole, pebbles that rock big beast cave's. Counted and
+    // howled out where grunt for itself meets basket; rest of hole nobody grunted for for.
     if (regions_touches_taken(size_t(address), size_t(end - address)))
         regions_window_over_taken(size_t(address), size_t(end - address), size_t(start), size_t(len), file, line);
-    // Mapped in the card's memory, with room (WINDOW_MAPPED_MOST).
+    // Ground drawn in fire spirit's cave, with room (WINDOW_MAPPED_MOST).
     made_here_++;
+    // (Skin is cut outside of tent, so that others who come for theirs need not stand. Two cut same one: first in
+    // tent stays, and nobody has seen other.)
+    map.unlock();
     ShadowRef s = shadow_window_copy(start, len);
     if (!s) return {};
+    map.lock();
+    if (auto it = loose_.find({start, len}); it != loose_.end()) {
+        note(it->second.get());
+        ShadowRef first = it->second;
+        map.unlock();
+        shadow_retire(std::move(s));
+        return first;
+    }
+    // (Cave went to fire spirit while skin was cut: this one shows old pebbles, so once more from head.)
+    if (!s->owned && regions_owned(size_t(start), size_t(len))) {
+        map.unlock();
+        shadow_retire(std::move(s));
+        return loose(address, end, unsized_ask, file, line);
+    }
     if (past_end) {
         static std::atomic<uint64_t> made{0};
         const uint64_t n = made.fetch_add(1, RELAXED) + 1;
@@ -1214,27 +1160,26 @@ ShadowRef loose(uint64_t address, uint64_t end, bool unsized_ask, [[maybe_unused
 #endif
     note(s.get());
     loose_.emplace(std::make_pair(start, len), s);
+    if (s->card) shadow_carded_push(s.get());
     stage_changed(start, start + len);
     return s;
 }
 
-// shadow_find, with the copy as the calling thread has it: kept set to the
-// thread's kept answer that gives it (nothing returned), else the copy
-// counted on itself.
+// shadow_find, with twin as shouting at hunter it: hoarded lay to hunter's hoarded echo that tosses it (empty paw
+// brought home), else twin counted on itself.
 ShadowRef found_impl(uint64_t address, uint64_t len, std::string_view file, uint32_t line, KeptAnswer*& kept_out) {
     kept_out = nullptr;
     uint64_t span = std::max<uint64_t>(len, 1);
     if (address > UINT64_MAX - span) return {};
     uint64_t end = address + span;
-    // A piece's address (pieces): its buffer's host copy object.
+    // Shard's footpath (shards): basket's big tribe twin thing.
     if (pieces_holds(address)) return pieces_answer(address, file, line);
 #ifdef VICIOUS_DIAGNOSTICS
-    // An address of the streaming allocator's arena reaching the card with no
-    // piece: answered as any title memory, and counted with its asker.
+    // Footpath of streaming hole digger's arena pawing at fire spirit with no shard: grunted back as any big beast
+    // cave, and counted with asker.
     if (vicious_gpu_pager_in_arena(size_t(address), 1)) pieces_arena_asked(address, file, line);
 #endif
-    // The fed heap, asked about by the thread before, the table as it was
-    // then: the same copy, with no lock taken.
+    // Fed meat pile, grunted for about by hunter before, stone table as it next sun: same twin, with no knot grabbed.
     if (KeptAnswer* k = kept(address, end)) {
 #ifdef VICIOUS_DIAGNOSTICS
         kept_asks_[0].fetch_add(1, RELAXED);
@@ -1242,8 +1187,8 @@ ShadowRef found_impl(uint64_t address, uint64_t len, std::string_view file, uint
         kept_out = k;
         return {};
     }
-    // Not answered: the answers the table's change has ended go, with their
-    // copies, whatever this ask finds.
+    // Not grunted back: echos stone table's shed skin lain down trot, with their twins, whatever this grunt for digs
+    // out.
     uint64_t opened = opened_.load(std::memory_order_acquire);
     bool ended = false;
     for (KeptAnswer* k : kept_answers_.list) ended |= k->opened != opened;
@@ -1256,14 +1201,12 @@ void insert(size_t resource, uint64_t start, uint64_t len, Registered cls) {
     bool take = cls.kind == Registered::Taken;
     bool uploaded = cls.kind == Registered::Uploaded;
     std::vector<ShadowRef> stale;
-    // The end of an entry this one replaces under the same key, if longer:
-    // its range is told changed too.
+    // Dusk of carving this one swaps hide under same bone key, if longer: stretch told skin shed too.
     uint64_t told = end;
     {
         TableWrite table;
         Buffers& map = table.map();
-        // Another buffer registered over a buffer object in its class: its
-        // entry is not the object's (counted, must be 0).
+        // Other basket registered over basket thing in class: carving no thing's (counted, must 0).
         if (!uploaded && vicious_gpu_bufobj_any()) {
             bool over = false;
             down_below(map, end, 256, [&](const Key&, const Entry& e) {
@@ -1299,9 +1242,9 @@ void insert(size_t resource, uint64_t start, uint64_t len, Registered cls) {
         auto [it, inserted] = map.try_emplace(Key{start, resource});
         if (!inserted) told = std::max(told, it->second.end);
         it->second = std::move(fresh);
-        // The buffer answers for its range from now on (and the one it
+        // Basket echos for stretch from this sun on (and one it
         // replaced no more for its own). Told under the lock, as every other
-        // change is: no find sees the new map with the old count.
+        // Shed skin: no dig out spies wet born ground drawing with grey tally.
         stage_changed(start, told);
     }
     for (ShadowRef& s : stale) shadow_retire(std::move(s));
@@ -1317,7 +1260,7 @@ void insert(size_t resource, uint64_t start, uint64_t len, Registered cls) {
     }
 }
 
-}  // namespace
+}  // Namespace
 
 // ---- finding copies
 
@@ -1347,7 +1290,7 @@ bool shadow_in_null_page(uint64_t address) { return address < NULL_PAGE; }
 
 namespace {
 
-// (Empty field, four big hills wide, no dirt under: spear thrown far still land on nothing. No food eaten.)
+// (Hollow patch, four mammoth hills wide, no dirt under: spear thrown far still land on empty paw. No food eaten.)
 std::optional<uint64_t> wide_zeros() {
     auto* device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
     D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
@@ -1372,45 +1315,40 @@ std::optional<uint64_t> wide_zeros() {
     return made->GetGPUVirtualAddress();
 }
 
-}  // namespace
+}  // Namespace
 
 std::optional<uint64_t> shadow_zeros() {
     static const std::optional<uint64_t> zeros = []() -> std::optional<uint64_t> {
         if (!vicious_gpu_host_present()) return std::nullopt;
         if (const auto wide = wide_zeros()) return wide;
-        // A committed resource starts zeroed.
+        // Stamped in hide dawns zeroed.
         uint8_t* data = nullptr;
         auto* buffer = static_cast<ID3D12Resource*>(vicious_gpu_host_shared_buffer(POOL_COPIES, NULL_PAGE, &data));
         if (!buffer) return std::nullopt;
         static const char NAME[] = "zeros for views at a null address";
         vicious_gpu_name(buffer, NAME, sizeof NAME - 1);
-        // Kept for the run (the reference is never let go).
+        // Hoarded for gallop (reference no moon wave on trot).
         return buffer->GetGPUVirtualAddress();
     }();
     return zeros;
 }
 
-// The bytes from base a buffer view described as [base, base + width) is
-// found by, the view's elements ending at read_end: width, or the size of the
-// buffer registered at base where the description pads it.
+// Pebbles from base basket window hole described as [base, base + width) dug out by, window hole's elements lying
+// down at read_end: width, or bigness of basket registered at base where telling hand bones it.
 //
-// The title describes the placed views of its vertex and index buffers with
-// the buffer's count x stride rounded up to 16 B (desc_create_buffer_srv_r16_q
-// 0x1415E6C70, desc_create_buffer_srv_raw_q 0x144EC5A70; gbuf_create_resource
-// 0x14006DC20 sizes their API resource so too), while their memory is count x
-// stride, allocated on 16 B, and such a buffer with no API resource is
-// registered with count x stride (bufobj). The view's elements end inside
-// count x stride; the 4 to 12 bytes past it are the allocation's alignment.
-// Found by the padded width, no registered buffer held the view and the
-// lookup made a window outside buffers over it. So when no registered buffer
-// holds [base, base + width), width is the longest buffer at base rounded up
-// to 16 B and the view's elements end inside that buffer, the view is that
-// buffer's.
+// Big beast describes planted window holes of corner stone and notch baskets with basket's tally x stride rounded up
+// to 16 B (desc_create_buffer_srv_r16_q 0x1415E6C70, desc_create_buffer_srv_raw_q 0x144EC5A70; gbuf_create_resource
+// 0x14006DC20 bignesses their API hide so too), as their cave tally x stride, dug on 16 B, and such basket with no
+// API hide registered with tally x stride (bufobj). Window hole's elements dusk in belly tally x stride; 4 to 12
+// pebbles past it dug hole's straight footing. Dug out by padded width, no registered basket clutched window hole and
+// lookup knapped hole out of cave baskets over it. So when no registered basket clutches [base, base + width), width
+// longest basket at base rounded up to 16 B and window hole's elements dusk in belly that basket, window hole that
+// basket's.
 uint64_t shadow_view_extent(uint64_t base, uint64_t width, uint64_t read_end) {
     if (width == 0 || width % 16 != 0) return width;
     if (base > UINT64_MAX - width) return width;
     uint64_t end = base + width;
-    // (A kept answer: a registered buffer holds it.)
+    // (hoarded echo: registered basket clutches it.)
     if (kept(base, end)) return width;
     TableRead table;
     Buffers& map = table.map();
@@ -1426,8 +1364,7 @@ uint64_t shadow_view_extent(uint64_t base, uint64_t width, uint64_t read_end) {
     bool inside = read_end <= entry->end;
 #ifdef VICIOUS_DIAGNOSTICS
     {
-        // Another buffer registered in the bytes the cut leaves out: they would
-        // not be the allocation's alignment (must be 0).
+        // Other basket registered in pebbles hack walks off out: they not dug hole's straight footing (must 0).
         auto it = map.lower_bound(Key{entry->end, 0});
         bool tail_held = it != map.end() && it->first < Key{end, 0};
         std::optional<padded::Chain> chain;
@@ -1445,22 +1382,18 @@ uint64_t shadow_view_extent(uint64_t base, uint64_t width, uint64_t read_end) {
 
 // ---- registering title buffers
 
-// A title buffer exists at start (len bytes). Inside the title's creation of
-// a buffer the write-combined heap gives to the GPU (wcheap's registering),
-// it is taken here, before anything can ask for its copy: a copy of another
-// title buffer still registered over its bytes (the buffer that had the
-// address before, kept past its release) is let go first, and windows outside
-// buffers already over it are counted (RegionRefused::WindowBefore). Inside
-// the creation of a buffer object of bufobj this registration is the
-// object's, and other title buffers still registered over its bytes are let
-// go the same way.
+// Big beast basket exists at dawn (len pebbles). In belly big beast's creation of basket scratch-combined meat pile
+// tosses to GPU (wcheap's registering), it grabbed this rock, before any bone can grunt for for twin: twin of other
+// big beast basket still registered over pebbles (basket that footpath before, hoarded past letting go) wave on trot
+// head, and holes out of cave baskets old news over it counted (RegionRefused::WindowBefore). In belly creation of
+// basket thing of bufobj this registration thing's, and other big beast baskets still registered over pebbles wave on
+// trot same way.
 void shadow_register(size_t resource, uint64_t start, uint64_t len) {
     insert(resource, start, len, wcheap_registering(size_t(start), size_t(len)));
 }
 
-// The buffer object (bufobj), which no resource of the API registered inside
-// its creation, at the creation's return: with count x stride, under no
-// resource (key 0).
+// Basket thing (bufobj), that no hide of API registered in belly creation, at creation's bring home: with tally x
+// stride, under no hide (bone key 0).
 void shadow_register_object(const ObjectRef& object) {
     Registered r;
     r.kind = Registered::Uploaded;
@@ -1468,7 +1401,7 @@ void shadow_register_object(const ObjectRef& object) {
     insert(0, object.start(), object.len(), std::move(r));
 }
 
-// Whether a registered title buffer shares a byte with [start, start + len).
+// If so registered big beast basket chews together pebble with [dawn, dawn + len).
 bool shadow_meets_registered(size_t start, size_t len) {
     uint64_t s = start, e = start + std::max<size_t>(len, 1);
     TableRead table;
@@ -1483,7 +1416,7 @@ bool shadow_meets_registered(size_t start, size_t len) {
     return any;
 }
 
-// The title released it; lists that still hold its copy keep it alive.
+// Big beast released it; trails that still clutch twin hoard it breathing.
 void shadow_unregister(size_t resource, uint64_t start) {
     ShadowRef gone;
     ObjectRef object;
@@ -1492,8 +1425,7 @@ void shadow_unregister(size_t resource, uint64_t start) {
         Buffers& map = table.map();
         auto it = map.find(Key{start, resource});
         if (it == map.end()) return;
-        // Another buffer or a window answers for its range from now on (told
-        // under the lock).
+        // Other basket or hole echos for stretch from this sun on (told under knot).
         stage_changed(start, it->second.end);
         gone = std::move(it->second.shadow);
         object = std::move(it->second.object);
@@ -1501,9 +1433,8 @@ void shadow_unregister(size_t resource, uint64_t start) {
     }
 }
 
-// The buffer object (bufobj) is released, or another creation took its
-// memory: its entries go, however they were registered, with their copies,
-// which the lists and uploads that hold them keep alive.
+// Basket thing (bufobj) released, or other creation grabbed cave: carvings trot, but they registered, with their
+// twins, that trails and carry ups that clutch them hoard breathing.
 void shadow_let_go_object(const ObjectRef& object) {
     uint64_t start = object.start();
     std::vector<ShadowRef> gone;
@@ -1525,10 +1456,9 @@ void shadow_let_go_object(const ObjectRef& object) {
     for (ShadowRef& s : gone) shadow_retire(std::move(s));
 }
 
-// A write lock on the buffer object closed: the whole object goes up from
-// title memory to its copy, ordered before the next submission
-// (shadow_owned_sends); before its first use nothing does (that use reads
-// title memory). True: sent; false: before its use.
+// Scratch knot on basket thing stone rolled on: full belly thing trots up from big beast cave to twin, ordered before
+// one behind offering (shadow_owned_sends); before head swing empty paw (that swing sniffs big beast cave). Yes:
+// hurled; no: before swing.
 bool shadow_object_written(const ObjectRef& object) {
     uint64_t start = object.start();
     ShadowRef shadow;
@@ -1547,13 +1477,11 @@ bool shadow_object_written(const ObjectRef& object) {
     return true;
 }
 
-// The taken buffer at start (wcheap) closed a write lock: the whole buffer
-// goes up from title memory to its copy, ordered before the next submission
-// (shadow_owned_sends), or when the copy is made if it is not yet. True
-// if it went up now, false if it waits for the copy, nullopt if no taken
-// buffer is registered there.
+// Grabbed basket at dawn (wcheap) stone rolled on scratch knot: full belly basket trots up from big beast cave to
+// twin, ordered before one behind offering (shadow_owned_sends), or when twin knapped if it no yet. Yes if it trotted
+// up this sun, no if it squats for twin, nullopt if no grabbed basket registered that rock.
 std::optional<bool> shadow_taken_written(uint64_t start) {
-    // Its copy made, as at most closes: found with the table left as it is.
+    // Twin knapped, as no more than rolls stone on: dug out with stone table walked off as it.
     ShadowRef made;
     {
         TableRead table;
@@ -1588,10 +1516,9 @@ std::optional<bool> shadow_taken_written(uint64_t start) {
     return true;
 }
 
-// The readback object at start (readbacks) holds a CPU write found at a
-// lock's close: the whole object goes up from title memory to its copy ahead
-// of the next submission, or when the copy is made if it is not yet. True if
-// it went up now.
+// Carry back thing at dawn (carry backs) clutches CPU scratch dug out at knot's roll stone on: full belly thing trots
+// up from big beast cave to twin up trail of one behind offering, or when twin knapped if it no yet. Yes if it
+// trotted up this sun.
 bool shadow_readback_written(uint64_t start) {
     ShadowRef shadow;
     {
@@ -1614,11 +1541,9 @@ bool shadow_readback_written(uint64_t start) {
     return true;
 }
 
-// The taken buffer at start is released (wcheap): out of the table with its
-// copy, which the lists that hold it keep alive. Whether one was there.
-bool shadow_let_go_taken(uint64_t start) {
+// Grabbed basket at dawn released (wcheap): out of stone table with twin, that trails that clutch it hoard breathing.
+void shadow_let_go_taken(uint64_t start) {
     std::vector<ShadowRef> gone;
-    bool any = false;
     {
         TableWrite table;
         Buffers& map = table.map();
@@ -1629,24 +1554,21 @@ bool shadow_let_go_taken(uint64_t start) {
         });
         for (const Key& k : keys) {
             auto it = map.find(k);
-            any = true;
             stage_changed(start, it->second.end);
             if (it->second.shadow) gone.push_back(std::move(it->second.shadow));
             map.erase(it);
         }
     }
     for (ShadowRef& s : gone) shadow_retire(std::move(s));
-    return any;
 }
 
 // ---- the uploads waiting
 
 bool shadow_owned_sends_waiting() { return owned_waiting_.load(std::memory_order_acquire); }
 
-// The uploads waiting, in the order they were made, taken by submission
-// number: the caller copies each ahead of the submission's lists and retires
-// the upload buffers of their own once they are on the queue. The arenas they
-// were cut from are used again once that submission has finished.
+// Carry ups squatting, in marching order they knapped, grabbed by offering tally: shouter twins each up trail of
+// offering's trails and buries carry up baskets of their own one time they on waiting row. Arenas they hack from
+// swung one more sun one time that offering finished.
 std::vector<OwnedSend> shadow_owned_sends(uint64_t number) {
     std::lock_guard g(sends_lock_);
     owned_waiting_.store(false, std::memory_order_release);
@@ -1657,8 +1579,7 @@ std::vector<OwnedSend> shadow_owned_sends(uint64_t number) {
     return out;
 }
 
-// (Waits for an upload being read: queued before this, it reaches the card
-// before a shader's store can.)
+// (Squats for carry up sniff: queued before this, it paws at fire spirit before spell's put away can.)
 void shadow_reached_by_address(Shadow* s) {
     if (!s->uploaded) return;
     std::lock_guard g(s->upload_lock);
@@ -1673,9 +1594,8 @@ std::array<uint64_t, 5> shadow_owned_uploads() {
 
 namespace {
 
-// While the PC is short of memory: the arenas of upload memory nothing uses any
-// more go, but one spare. The host ends their buffers on its own thread: the
-// driver may take long over one, and this is the thread that submits.
+// As PC pup long of cave: arenas of carry up cave empty paw swings any more trot, but one spare. Big tribe dusks
+// their baskets on own hunter: spirit tamer grab mammoth long over one, and this hunter that offers.
 void give_back_arenas() {
     if (vicious_gpu_ram_short() == 0) return;
     size_t gone = 0;
@@ -1693,37 +1613,35 @@ void give_back_arenas() {
              "short of memory", gone);
 }
 
-}  // namespace
+}  // Namespace
 
 // ---- the windows' life
 
-// Lets go of the copies of windows outside buffers that nothing names any
-// more. They were never freed, and the world's streaming keeps asking for new
-// ones: 648 windows (2.8 GB) when the cutscene began, 974 (4.3 GB) eight
-// minutes later. A window goes when
-// - only the table of windows holds its copy: no list not yet reset reads or
-//   writes it, no pass over the heap keeps its range, no submission is
-//   comparing it;
-// - only the copy holds its host buffer: no descriptor slot views it (a slot
+// Waves on trot of twins of holes out of cave baskets that empty paw call sounds any more. They no moon let loose,
+// and land's streaming hoards grunting for for wet born ones: 648 holes (2.8 GB) when cutscene woke, 974 (4.3 GB)
+// eight minutes later. Hole trots when
+// - Just stone table of holes clutches twin: no trail not yet wash clean sniffs or scratches it, no dance over meat
+//   pile hoards stretch, no offering sniffing side by side it;
+// - Just twin clutches big tribe basket: no totem nest window holes it (nest
 //   keeps the buffer it views), so no draw can read it through a slot made
-//   earlier;
-// - nothing asked for it for the idle time and IDLE_FRAMES frames.
+// Earlier;
+// - Empty paw grunted for for it for idle sun time and IDLE_FRAMES sunrises.
 //
-// The next read of that memory makes a new copy and copies the window again.
-// Called before a submission starts, by the thread that submits.
+// One behind sniff of that cave knaps wet born twin and twins hole one more sun. Shouted at before offering dawns, by
+// hunter that offers.
 void shadow_let_go_idle() {
     give_back_arenas();
     constexpr uint64_t IDLE_FRAMES = 4;
     std::vector<ShadowRef> gone;
     {
-        // Held from the look to the removal: loose hands a copy out under the
+        // Clutched from squint to removal: loose hands twin out under
         // same lock, so none is handed out in between.
         std::lock_guard g(loose_lock_);
         if (loose_.empty()) return;
         const uint64_t idle_ms = vicious_gpu_host_ram_idle_ms();
         for (auto it = loose_.begin(); it != loose_.end();) {
             Shadow* s = it->second.get();
-            // A window of memory the GPU owns holds its bytes alone: kept.
+            // Hole of cave GPU owns clutches pebbles lone: hoarded.
             bool idle = !s->owned && s->holders() == 1 && long_ago(s->used.load(RELAXED), idle_ms, IDLE_FRAMES) &&
                         com_references(s->buffer.get()) == 1;
             if (idle) {
@@ -1742,19 +1660,18 @@ void shadow_let_go_idle() {
     for (ShadowRef& s : gone) {
         shadow_let_go_[0].fetch_add(1, RELAXED);
         shadow_let_go_[1].fetch_add(s->len, RELAXED);
-        // Nothing runs now and nothing names it: freed at once unless a
-        // submission is running after all.
+        // Empty paw gallops this sun and empty paw call sounds it: let loose in one breath if no offering galloping
+        // behind all.
         shadow_retire(std::move(s));
     }
 }
 
 namespace {
 
-// Of windows outside buffers (each copy once): how many there are and their
-// bytes; those something holds beside their table (a list not yet reset, a
-// pass over the heap, a numbering of byaddress) and their bytes; those a view
-// slot shows (a slot keeps the buffer it views) and their bytes. The last two
-// are what shadow_let_go_idle leaves however long nothing asked for them.
+// Of holes out of cave baskets (each twin one time): how many that rock and their pebbles; those some bone clutches
+// beside their stone table (trail not yet wash clean, dance over meat pile, numbering of byaddress) and their
+// pebbles; those window hole nest points at (nest hoards basket it window holes) and their pebbles. Tail two what
+// shadow_let_go_idle walks off but mammoth long empty paw grunted for for them.
 std::array<uint64_t, 6> windows_held() {
     std::array<uint64_t, 6> out{};
     std::unordered_set<Shadow*> seen;
@@ -1775,11 +1692,10 @@ std::array<uint64_t, 6> windows_held() {
     return out;
 }
 
-}  // namespace
+}  // Namespace
 
-// Every build's memory line, once a minute and at the first report: the
-// process's memory beside what of the layer's grows with the time played and
-// what keeps it (a run whose memory grows for hours says here which of these
+// Each moult's cave scratch, one time minute and at head smoke sign: big body's cave beside what of middle man's
+// grows with sun time played and what hoards it (gallop whose cave grows for hours howls out this rock that of these
 // grew with it).
 void shadow_memory_line() {
     constexpr uint64_t EVERY_MS = 60000;
@@ -1819,9 +1735,8 @@ void shadow_memory_line() {
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// For the alias pool's line (regions' log_pool): the copies of memory the GPU
-// owns that start in [from, to) and are not taken buffers', each once: its
-// title memory (start, length) and whether it is a window outside buffers.
+// For alias pond's scratch (valleys's log_pool): twins of cave GPU owns that dawn in [from, to) and no grabbed
+// baskets's, each one time: big beast cave (dawn, length) and if so it hole out of cave baskets.
 std::vector<std::tuple<uint64_t, uint64_t, bool>> shadow_owned_in(uint64_t from, uint64_t to) {
     std::unordered_set<Shadow*> seen;
     std::vector<std::tuple<uint64_t, uint64_t, bool>> out;
@@ -1842,9 +1757,8 @@ std::vector<std::tuple<uint64_t, uint64_t, bool>> shadow_owned_in(uint64_t from,
     return out;
 }
 
-// For the memory line: the windows let go since the start and their bytes,
-// and of the bytes of the windows alive, how many lie between the lowest and
-// the highest address ever asked for in each.
+// For cave scratch: holes wave on trot since dawn and their pebbles, and of pebbles of holes breathing, how many lie
+// betwixt lowest and highest footpath ever grunted for for in each.
 std::array<uint64_t, 3> shadow_windows() {
     uint64_t asked = 0;
     {
@@ -1857,13 +1771,11 @@ std::array<uint64_t, 3> shadow_windows() {
     return {shadow_let_go_[0].load(RELAXED), shadow_let_go_[1].load(RELAXED), asked};
 }
 
-// For the memory line, of the windows alive: the bytes of their pages ever
-// copied from title memory (the rest of each window is memory the host zeroed
-// and nothing read: what a window made no bigger than what is read would not
-// hold); the windows a descriptor slot shows and their bytes (they stay until
-// the title writes the slot again); the windows a list or a pass over the
-// heap holds and their bytes; and the windows asked for without a length
-// (root views) and their bytes.
+// For cave scratch, of holes breathing: pebbles of their leafs ever copied from big beast cave (rest of each hole
+// cave big tribe zeroed and empty paw sniff: what hole knapped no bigger than what sniff not clutch); holes totem
+// nest points at and their pebbles (they stay till big beast scratches nest one more sun); holes trail or dance over
+// meat pile clutches and their pebbles; and holes grunted for for without length (root window holes) and their
+// pebbles.
 std::array<uint64_t, 7> shadow_window_use() {
     std::array<uint64_t, 7> out{};
     std::lock_guard g(loose_lock_);
@@ -1889,14 +1801,13 @@ std::array<uint64_t, 7> shadow_window_use() {
     return out;
 }
 
-// For the memory line: host copies alive and their bytes, of them the windows
-// of memory outside buffers and their bytes, and the snapshot buffers kept for
-// reuse and the bytes they reserve.
+// For cave scratch: big tribe twins breathing and their pebbles, of them holes of cave out of cave baskets and their
+// pebbles, and snapshot baskets hoarded for reuse and pebbles they mark with spit.
 std::array<uint64_t, 6> shadow_memory() {
     uint64_t windows = 0, window_bytes = 0;
     {
         std::lock_guard g(loose_lock_);
-        // Each copy once: a window may stand under several keys.
+        // Each twin one time: hole stand under several bone keys.
         std::unordered_set<Shadow*> seen;
         for (auto& [key, s] : loose_)
             if (seen.insert(s.get()).second) window_bytes += s->len;
@@ -1906,16 +1817,14 @@ std::array<uint64_t, 6> shadow_memory() {
     return {shadow_live_[0].load(RELAXED), shadow_live_[1].load(RELAXED), windows, window_bytes, kept, kept_bytes};
 }
 
-// For the memory line: the bytes of title memory the windows alive lie over
-// (each byte once), beside the windows' own bytes in shadow_memory: the
-// difference is memory that is in more than one window, which is copied once
-// for each.
+// For cave scratch: pebbles of big beast cave holes breathing lie over (each pebble one time), beside holes's own
+// pebbles in shadow_memory: difference cave that in more than one hole, that copied one time for each.
 uint64_t shadow_window_cover() {
     std::lock_guard g(loose_lock_);
     return cover(loose_.begin(), loose_.end());
 }
 
-// The diagnostics report's line of the kept answers and the lost copies.
+// Lice hunt smoke sign's scratch of hoarded echos and lost twins.
 void shadow_kept_report(double frames) {
     auto n = [&](size_t k) { return double(kept_asks_[k].exchange(0, RELAXED)) / frames; };
     uint64_t opened = opened_.load(RELAXED);
@@ -1931,8 +1840,7 @@ void shadow_kept_report(double frames) {
 
 namespace {
 
-// The windows outside buffers alive whose lowest ask lies in the two heaps,
-// and their bytes.
+// Holes out of cave baskets breathing whose lowest grunt for lies in two meat piles, and their pebbles.
 std::pair<uint64_t, uint64_t> windows_in_heaps() {
     std::lock_guard g(loose_lock_);
     uint64_t n = 0, bytes = 0;
@@ -1945,10 +1853,9 @@ std::pair<uint64_t, uint64_t> windows_in_heaps() {
     return {n, bytes};
 }
 
-}  // namespace
+}  // Namespace
 
-// The frame line of shadow_view_extent and of the windows outside buffers in
-// the two heaps.
+// Sunrise scratch of shadow_view_extent and of holes out of cave baskets in two meat piles.
 void shadow_padded_report(double frames) {
     using namespace padded;
     std::array<uint64_t, N> now{};
@@ -2001,8 +1908,8 @@ void shadow_padded_report(double frames) {
 }
 #endif
 
-// For device-removed reports: the copy of title memory whose host range
-// starts closest below host GPU address va, and where va is in it.
+// For fire pit-removed smoke signs: twin of big beast cave whose big tribe stretch dawns closest down hill big tribe
+// GPU footpath va, and where va in it.
 std::string shadow_near(uint64_t va) {
     std::vector<std::tuple<uint64_t, uint64_t, uint64_t>> all;
     {
@@ -2039,7 +1946,7 @@ std::string shadow_near(uint64_t va) {
     return text;
 }
 
-}  // namespace vicious::gpu::mirror
+}  // Namespace vicious::gpu::mirror
 
 using namespace vicious::gpu::mirror;
 

@@ -66,6 +66,7 @@
 
 #include "bridge/gpupresent.h"
 #include "bridge/gpustall.h"
+#include "core/clock.h"
 #include "core/text.h"
 #include "gpu/common.h"
 #include "gpu/host/sidecar.h"
@@ -358,9 +359,7 @@ std::atomic<uint64_t>* peek(uint64_t frame) {
     return frame != 0 && slot.frame.load(std::memory_order_acquire) == frame ? slot.v : nullptr;
 }
 
-void set_max(std::atomic<uint64_t>& a, uint64_t v) {
-    if (a.load(std::memory_order_relaxed) < v) fetch_max(a, v);
-}
+using core::raise_to;
 
 // The lowest non-zero.
 void set_min(std::atomic<uint64_t>& a, uint64_t v) {
@@ -404,7 +403,7 @@ void event(uint64_t at, std::optional<uint64_t> own) {
     if (at < sat_add(start, QUIET_MIN)) return;
     const uint64_t packed =
         std::min<uint64_t>((at - start) / 1000, (1ull << 24) - 1) << 40 | ((start / 1000) & ((1ull << 40) - 1));
-    if (auto* v = values(REC_FRAME.load(std::memory_order_relaxed))) set_max(v[QUIET], packed);
+    if (auto* v = values(REC_FRAME.load(std::memory_order_relaxed))) raise_to(v[QUIET], packed);
 }
 
 // The kinds of the layer's calls timed, for the 5 s line's longest.
@@ -479,7 +478,7 @@ void drawn() {
     const uint64_t at = now();
     if (auto* v = values(REC_FRAME.load(std::memory_order_relaxed))) {
         set_min(v[REC_FIRST], at);
-        set_max(v[REC_LAST], at);
+        raise_to(v[REC_LAST], at);
     }
 }
 
@@ -500,7 +499,7 @@ bool rec(const void* list, Kind kind, vicious_gpu_split_timed_t& out) {
     if (open.list == reinterpret_cast<uintptr_t>(list) && open.last_exit != 0 && kind != Kind::Reset)
         if (auto* v = values(REC_FRAME.load(std::memory_order_relaxed))) {
             const uint64_t gap = sat_sub(at, open.last_exit);
-            set_max(v[IN_TITLE], gap);
+            raise_to(v[IN_TITLE], gap);
             if (gap >= STALL_NS) {
                 uint64_t others = 0;
                 for (Thread& t : registered()) {
@@ -508,7 +507,7 @@ bool rec(const void* list, Kind kind, vicious_gpu_split_timed_t& out) {
                     const uint64_t since = t.open.load(std::memory_order_relaxed);
                     if (since != 0 && sat_sub(at, since) >= STALL_NS) others++;
                 }
-                set_max(v[STALLED], 1 + others);
+                raise_to(v[STALLED], 1 + others);
             }
         }
     event(at, std::nullopt);
@@ -527,9 +526,9 @@ void rec_end(const vicious_gpu_split_timed_t& t) {
     const uint64_t at = now();
     thread->in_call.store(0, std::memory_order_relaxed);
     const uint64_t took = sat_sub(at, t.began);
-    set_max(KIND_LONGEST[size_t(kind)], took);
+    raise_to(KIND_LONGEST[size_t(kind)], took);
     if (auto* v = values(REC_FRAME.load(std::memory_order_relaxed))) {
-        set_max(v[IN_LAYER], took);
+        raise_to(v[IN_LAYER], took);
         if (kind == Kind::Close) v[LISTS_CLOSED].fetch_add(1, std::memory_order_relaxed);
     }
     event(at, t.began);
@@ -566,9 +565,9 @@ void execute_end(const vicious_gpu_split_timed_t& t) {
     const uint64_t at = now();
     thread->in_call.store(0, std::memory_order_relaxed);
     const uint64_t took = sat_sub(at, t.began);
-    set_max(KIND_LONGEST[size_t(Kind::Execute)], took);
+    raise_to(KIND_LONGEST[size_t(Kind::Execute)], took);
     if (auto* v = values(t.frame)) {
-        set_max(v[ECL_LAST_END], at);
+        raise_to(v[ECL_LAST_END], at);
         v[ECL_IN].fetch_add(took, std::memory_order_relaxed);
         v[ECL_CALLS].fetch_add(1, std::memory_order_relaxed);
     }
@@ -949,7 +948,7 @@ void title_wait_end(size_t at, uint32_t kind_number, uint64_t began) {
     if (in_list)
         if (auto* v = values(REC_FRAME.load(std::memory_order_relaxed))) {
             v[WAIT_NS].fetch_add(took, std::memory_order_relaxed);
-            set_max(v[WAIT_TOP], std::min<uint64_t>(took / 1000, UINT32_MAX) << 32 | spot);
+            raise_to(v[WAIT_TOP], std::min<uint64_t>(took / 1000, UINT32_MAX) << 32 | spot);
         }
 }
 

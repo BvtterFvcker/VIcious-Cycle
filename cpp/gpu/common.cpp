@@ -3,7 +3,6 @@
 #include "gpu/clock.h"
 #include "gpu/screens.h"
 
-#include <cstdlib>
 #include <cwchar>
 
 namespace vicious::gpu {

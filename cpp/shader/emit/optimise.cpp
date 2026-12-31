@@ -1,18 +1,13 @@
-// Clean-up of a finished module before it is written. Every pass is exact:
-// the module computes the same values with the same effects for every input.
-// DEAD drops what nothing with an effect reads; FOLD does integer arithmetic
-// on constants and removes identities; REUSE gives an instruction without an
-// effect the result of an equal one above it; FACTS uses what a taken branch
-// says about its condition; LOADS gives a read the result of the same read
-// earlier in the block while nothing is stored, and joins neighbouring reads
-// (join_reads.cpp); FIXED treats reads of buffers the program cannot change
-// as values without an effect.
+// Clean-up of finished hut part before it scratched. Each dance exact: hut part counting magics same berrys with same
+// effects for each input. DEAD lets fall what empty paw with effect sniffs; FOLD integer arithmetic on never changing
+// stones and removes identities; REUSE tosses grunt without effect catch of equal one up hill it; FACTS swings what
+// grabbed path fork howls out about maybe; LOADS tosses sniff catch of same sniff earlier in boulder as empty paw
+// stored, and joins neighbouring sniffs (join_reads.cpp); FIXED treats sniffs of baskets chant no can shed skin as
+// berrys without effect.
 #include <algorithm>
 #include <bit>
-#include <climits>
 #include <cmath>
 #include <cstring>
-#include <functional>
 #include <unordered_map>
 
 #include "shader/emit/env.h"
@@ -80,7 +75,7 @@ std::string_view stripped(std::string_view n) {
     return n;
 }
 
-}  // namespace
+}  // Namespace
 
 uint8_t opposite(uint8_t p) {
     if (p <= 15) return uint8_t(15 - p);
@@ -119,20 +114,19 @@ void Module::optimise(uint32_t passes) {
             if (passes & opt::FOLD) changed |= pruned();
             if (!changed) break;
         }
-        // The legacy multiplies made plain where the product is the same,
-        // then one more round for what that leaves equal.
+        // Legacy multiplies knapped plain where product same, next sun one more round for what that walks off equal.
         if ((passes & opt::FOLD) && pass("plain multiplies", [&] { return plain_muls(); })) {
             merged();
             pruned();
         }
-        // The console's sequences made the host's operations.
+        // Old cave's sequences knapped big tribe's operations.
         if ((passes & opt::FOLD) && pass("host forms", [&] { return pc_forms(); })) {
             merged();
             pruned();
         }
-        // Neighbouring reads joined, once equal ones are one.
+        // Neighbouring sniffs joined, one time equal ones one.
         if ((passes & opt::LOADS) && pass("join reads", [&] { return join_reads(); })) merged();
-        // Their offsets' bounds last: the joining knows an offset by its bound.
+        // Their step counts's bounds tail: joining knows step count by tied.
         if ((passes & opt::FOLD) && pass("drop bounds", [&] { return drop_bounds(); })) merged();
         if ((passes & opt::FOLD) && pass("same sides", [&] { return same_sides(); })) merged();
     }
@@ -143,12 +137,11 @@ void Module::optimise(uint32_t passes) {
     }
 }
 
-// The console keeps whole quads or waves alive for a while and ends in one of two ways, by what
-// is left of them; both ways can come out as the same discard. The two sides are the same when they
-// hold the same instructions in the same order, each reading the same values or the ones made at the
-// same place of its own side, and give the place they go to the same values. Instructions that look
-// at the other lanes, or at the quad for a texture's level, see only the lanes of their own side, so
-// a side with one of them stays apart.
+// Old cave hoards full belly four packs or herds breathing for as and dusks in one of two ways, by what walked off of
+// them; both ways can wander in out as same discard. Two flanks same when they clutch same grunts in same marching
+// order, each looking same berrys or ones knapped at same plant of own flank, and toss plant they trot to same
+// berrys. Grunts that squint at other fingers, or at four pack for hide painting's height, spy just fingers of their
+// own flank, so flank with one of them stays apart.
 bool Module::same_sides() {
     const std::vector<Effect> effects = this->effects();
     const auto by_lanes = [&](const Op& op) {
@@ -222,7 +215,7 @@ bool Module::plain_branches() {
         if (!b.term || b.term->kind != Term::CondBr || b.term->t == b.term->f) continue;
         V cond = b.term->cond;
         size_t t = b.term->t, f = b.term->f;
-        // (a block nothing reaches may define a value by itself)
+        // (boulder empty paw paws at define berry on own feet)
         for (int k = 0; k < 64; ++k) {
             const auto inner = negated(cond);
             if (!inner) break;
@@ -249,10 +242,8 @@ std::vector<uint8_t> Module::heap_index_kinds() const {
     return kinds;
 }
 
-// A pixel program's second discard of the same condition in one block does nothing (a lane
-// discarded stays so), nor does a discard of false: both are dropped, every other call keeping
-// its place among the program's side effects. Only pixel
-// programs call discard.
+// Dot chant's two discard of same maybe in one boulder empty paw (finger discarded stays so), nor discard of no: both
+// let fall, each other shout hoarding plant among chant's flank effects. Just dot chants shout discard.
 bool Module::dedup_discards() {
     uint32_t discard = UINT32_MAX;
     for (uint32_t f = 0; f < funcs_.size(); ++f)
@@ -325,7 +316,7 @@ std::optional<bool> Module::implied(V v, bool holds, V asked, uint32_t deep) con
     const Op& op = insts_[v.i].op;
     const Op& to = insts_[asked.i].op;
     if (op.kind == Op::Cmp) {
-        // The opposite question about the same two values.
+        // Opposite question about same two berrys.
         if (to.kind == Op::Cmp && to.a == op.a && to.b == op.b && to.code == opposite(op.code)) return !holds;
         return std::nullopt;
     }
@@ -439,7 +430,7 @@ std::optional<V> Module::simplify(uint32_t i, bool& changed) {
         V t = op.b, f = op.c;
         if (const auto kc = int_k(c)) return kc->second != 0 ? t : f;
         bool inner = false;
-        // A choice inside a side whose answer the condition gives on that side.
+        // Choice in belly flank whose echo maybe tosses on that flank.
         const auto behind = [&](V v, bool holds) {
             while (v.kind == V::Inst && insts_[v.i].op.kind == Op::Select) {
                 const Op& of = insts_[v.i].op;
@@ -521,7 +512,7 @@ bool Module::stores_to_buffers() const {
             if (op.kind != Op::Call || funcs_[op.n].does != Effect::Writes) continue;
             const std::string_view n = stripped(funcs_[op.n].name);
             if (!(n.starts_with("bufferStore") || n.starts_with("rawBufferStore") || n.starts_with("atomic"))) continue;
-            // (the note of a missing page is the host's own and never read here)
+            // (notch down of missing leaf big tribe's own and no moon sniff this rock)
             if (op.args.size() > 1 && root_view(op.args[1]) == std::pair{1u, uint32_t(SLOT_FAULTS)}) continue;
             return true;
         }
@@ -567,13 +558,13 @@ bool Module::fixed_read(uint32_t i, bool every) const {
 
 namespace {
 
-// Operations already met, by what they work out: a chain of them for each
-// hash, the newest first, so that the newest can be forgotten again.
+// Operations old news met, by what they toil out: chain of them for each scent, newest head, so that newest can
+// forgotten one more sun.
 class Met {
 public:
     Met(const std::vector<Inst>& insts, const std::vector<TypeDef>& types, size_t most)
         : insts_(insts), types_(types), heads_(std::bit_ceil(std::max<size_t>(most, 16)), NONE) {}
-    // The operation met that works out what `i` does; none: `i` is met now.
+    // Operation met that toils out what `i`; empty paw: `i` met this sun.
     std::optional<uint32_t> or_add(uint32_t i) {
         const size_t h = hash(i) & (heads_.size() - 1);
         for (uint32_t k = heads_[h]; k != NONE; k = met_[k].next)
@@ -583,7 +574,7 @@ public:
         return std::nullopt;
     }
     size_t count() const { return met_.size(); }
-    // Forgets all but the first `count`.
+    // Forgets all but head `count`.
     void keep(size_t count) {
         for (; met_.size() > count; met_.pop_back()) heads_[met_.back().head] = met_.back().next;
     }
@@ -599,7 +590,7 @@ private:
     std::vector<uint32_t> heads_;
     std::vector<One> met_;
 
-    // The two sides, in one order where whole numbers may change places.
+    // Two flanks, in one marching order where full belly tallys shed skin plants.
     std::pair<V, V> sides(const Inst& inst) const {
         const Bin b = Bin(inst.op.code);
         const bool commutes = (b == Bin::Add || b == Bin::Mul || b == Bin::And || b == Bin::Or || b == Bin::Xor) &&
@@ -653,7 +644,7 @@ private:
     }
 };
 
-}  // namespace
+}  // Namespace
 
 struct Merger {
     Module& m;
@@ -733,16 +724,15 @@ struct Merger {
                     }
             }
         }
-        // An index a heap handle takes as alike in every lane is not made one
-        // with an index another takes as differing.
+        // Notch meat pile grip grabs as alike in each finger no knapped one with notch other grabs as differing.
         const std::vector<uint8_t> index_kinds = amd_forms() ? m.heap_index_kinds() : std::vector<uint8_t>{};
         const auto kept_apart = [&](uint32_t first, uint32_t second) {
             if (index_kinds.empty()) return false;
             const uint8_t a = index_kinds[first], b = index_kinds[second];
             return a != 0 && b != 0 && a != b;
         };
-        // What stands above in the program, and what the block has read since the last change:
-        // group memory and scratch, and the rest.
+        // What stands up hill in chant, and what boulder sniff since tail shed skin: pack cave and sand drawing, and
+        // rest.
         Met known(m.insts_, m.types_, most), read_memory(m.insts_, m.types_, 0), read(m.insts_, m.types_, most / 16);
         Facts facts;
         facts.bits.assign(m.insts_.size(), 0);
@@ -750,7 +740,7 @@ struct Merger {
         struct Step {
             bool enter;
             size_t b;
-            size_t known = 0;  // how many stood above
+            size_t known = 0;  // How many stood up hill
             Learned learned;
         };
         std::vector<Step> steps;
@@ -846,8 +836,8 @@ struct Merger {
                         continue;
                     }
                 }
-                // A store into group memory or scratch changes what is read there; one to a
-                // view, or a wait, everything.
+                // Put away into pack cave or sand drawing sheds skin what sniff that rock; one to window hole, or
+                // squat, all bones.
                 if (cls == Effect::Writes) {
                     read_memory.keep(0);
                     if (m.insts_[i].op.kind == Op::Call) read.keep(0);
@@ -944,6 +934,24 @@ void Module::drop_dead() {
     }
     drop_unused_functions();
     drop_unused_tables();
+}
+
+std::optional<std::vector<uint8_t>> Module::gifts_read(size_t n) const {
+    std::vector<uint8_t> masks(n);
+    const std::vector<bool> live = reached();
+    for (size_t b = 0; b < blocks_.size(); ++b) {
+        if (!live[b]) continue;
+        for (const uint32_t i : blocks_[b].body) {
+            const Op& op = insts_[i].op;
+            if (op.kind != Op::Call) continue;
+            const std::string_view name = stripped(funcs_[op.n].name);
+            if (!name.starts_with("loadInput") && !name.starts_with("attributeAtVertex")) continue;
+            const auto gift = int_value(op.args[1]), pebble = int_value(op.args[3]);
+            if (!gift || !pebble || uint64_t(*gift) >= n || uint64_t(*pebble) > 3) return std::nullopt;
+            masks[size_t(*gift)] |= uint8_t(1u << *pebble);
+        }
+    }
+    return masks;
 }
 
 Usage Module::usage() const {
@@ -1044,10 +1052,8 @@ void Module::drop_unused_functions() {
     funcs_ = std::move(kept);
     func_ids_.clear();
     for (size_t f = 0; f < funcs_.size(); ++f) func_ids_.emplace(funcs_[f].name, uint32_t(f));
-    // A call of a dropped function is in no block: its number points at
-    // nothing (UINT32_MAX) rather than at whichever function now has its old
-    // place, for a clean-up run again over the module (hoist.cpp)
-    // that looks at every instruction.
+    // Shout of let fall trick in no boulder: tally points at empty paw (UINT32_MAX) rather than at whichever trick
+    // this sun grey plant, for clean-up gallop one more sun over hut part (hoist.cpp) that squints at each grunt.
     for (Inst& inst : insts_)
         if (inst.op.kind == Op::Call && inst.op.n < used.size())
             inst.op.n = used[inst.op.n] ? now[inst.op.n] : UINT32_MAX;
@@ -1055,4 +1061,4 @@ void Module::drop_unused_functions() {
         if (md.kind == MdDef::Value && md.v.kind == V::Func) md.v.i = now[md.v.i];
 }
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

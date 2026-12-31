@@ -6,7 +6,6 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -15,7 +14,6 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -446,8 +444,6 @@ Mips* mips_made();
 struct AfterLock {
     std::vector<MipTextureRef> textures;
     std::vector<Record> records;
-    AfterLock() = default;
-    AfterLock(AfterLock&&) = default;
     ~AfterLock() {
         if (!textures.empty() || !records.empty()) drop();
     }
@@ -554,6 +550,10 @@ struct QueuedOp {
     // and whether the worker has its texture to make.
     uint64_t waits_since = 0;
     bool asked = false;
+    // Shed skin to coarser heights: its meat wanted back, share no holds it.
+    bool back = false;
+    // Suns it squatted.
+    uint32_t suns = 0;
 };
 
 // The ops queue's lock (taken under the table's, never the reverse) and the
@@ -576,11 +576,11 @@ uint64_t insert(Mips& m, Record record);
 void free_handle(Mips& m, uint64_t handle);
 // The store's textures `r` uses are let go.
 void let_go(Store& store, const Record& r);
-// `hosted` (of `shape`, from title level `first`) is `handle`'s texture
-// from now on, after `ops`.
+// `hosted` (of `shape`, from big beast height `first`) `handle`'s hide painting from this sun on, behind `ops`; `finer`:
+// grip pointed at coarser heights or none till now.
 void exchange(uint64_t handle, const Record& r, uint32_t first, const TexShape* shape, const MipTextureRef& hosted,
-              std::vector<QueuedOp> ops);
-// Completes `r`'s changes that are complete, oldest first.
+              std::vector<QueuedOp> ops, bool finer);
+// Completes `r`'s sheds skin that complete, oldest head.
 void advance(Store& store, uint64_t handle, Record& r);
 
 // ---- the move out of the emptiest texture heap (move.cpp) ----
@@ -676,14 +676,14 @@ void premise(size_t kind, F&& what) {
 
 // Per-frame counts (diagnostics builds).
 constexpr size_t HANDED_WHOLE = 0, HANDED_IN_PLACE = 1, GROWN = 2, SHRUNK = 3, RELEASED = 4, READS = 5,
-                 READ_BYTES = 6, DETILED_BYTES = 7, CARD_COPIES = 8, CARD_BYTES = 9, VIEWS = 10, VIEWS_DEVICE = 11,
-                 EXCHANGED = 12, SLOTS_REMADE = 13, OBJECTS_ASKED = 14, NO_UPLOAD = 15, NOT_DETILED = 16,
-                 LOADED_HANDED = 17, LOADED_RELEASED = 18, LOADED_BYTES = 19, UNNAMED = 20, OBJECTS_MADE = 21,
-                 IMAGES_UPLOAD = 22, IMAGES_CARD = 23, WAIT_US = 24, DISCARDED_BYTES = 25, RESET_BYTES = 26,
-                 SHARED_BYTES = 27, OUTSIDE_ARENA = 28, OUTSIDE_BYTES = 29, NOTES_UNUSED = 30, FROM_SHOWN = 31,
-                 FROM_KEPT = 32, NOT_FOUND = 33, READS_SAVED = 34, READ_BYTES_SAVED = 35, KEPT_ENTERED = 36,
-                 DROPPED = 37, DROPPED_BYTES = 38, SUPERSEDED = 39, NOT_INDEXED = 40, CHECK_COMPARED = 41,
-                 CHECK_DIFFERENT = 42, CHECK_UNCOMPARED = 43, BLOCKS_MADE = 44, COUNTS = 45;
+                 READ_BYTES = 6, DETILED_BYTES = 7, CARD_COPIES = 8, CARD_BYTES = 9, VIEWS_DEVICE = 10, EXCHANGED = 11,
+                 SLOTS_REMADE = 12, OBJECTS_ASKED = 13, NO_UPLOAD = 14, NOT_DETILED = 15, LOADED_HANDED = 16,
+                 LOADED_RELEASED = 17, LOADED_BYTES = 18, UNNAMED = 19, OBJECTS_MADE = 20, IMAGES_UPLOAD = 21,
+                 IMAGES_CARD = 22, WAIT_US = 23, DISCARDED_BYTES = 24, RESET_BYTES = 25, SHARED_BYTES = 26,
+                 OUTSIDE_ARENA = 27, OUTSIDE_BYTES = 28, NOTES_UNUSED = 29, FROM_SHOWN = 30, FROM_KEPT = 31,
+                 NOT_FOUND = 32, READS_SAVED = 33, READ_BYTES_SAVED = 34, KEPT_ENTERED = 35, DROPPED = 36,
+                 DROPPED_BYTES = 37, SUPERSEDED = 38, NOT_INDEXED = 39, CHECK_COMPARED = 40, CHECK_DIFFERENT = 41,
+                 CHECK_UNCOMPARED = 42, BLOCKS_MADE = 43, COUNTS = 44;
 extern std::array<std::atomic<uint64_t>, COUNTS> g_frame;
 inline void add(size_t i, uint64_t n) {
 #ifdef VICIOUS_DIAGNOSTICS

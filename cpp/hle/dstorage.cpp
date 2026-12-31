@@ -1,26 +1,19 @@
-// The console's DirectStorage (`XCRDAPI.dll`): a factory that opens files
-// and creates request queues and status arrays the title polls. Its
-// interfaces have grown since 2020 (new interface ids, new slots); the
-// slots here are the ones the title calls, read from its call sites
-// (IDStorageFactoryX2, IDStorageQueueX, IDStorageStatusArrayX,
-// IDStorageFileX). Slots nobody has needed yet log their offset.
+// Old cave's DirectStorage (`XCRDAPI.dll`): factory that cracks bark scrolls and knaps begging waiting rows and
+// status row of stones big beast polls. Doorways grown since 2020 (wet born doorway ids, wet born nests); nests this
+// rock ones big beast shouts, sniff from shout camp places (IDStorageFactoryX2, IDStorageQueueX,
+// IDStorageStatusArrayX, IDStorageFileX). Nests nobody hungered for yet smoke scroll their step count.
 //
-// Submitted requests of every queue run on one pool of workers, as the
-// console's hardware runs them: in parallel, started in queue order, queues
-// served by weighted round robin over their priorities (about 10x per
-// level, counted in bytes), with at most the staging buffer's worth of
-// compressed source in flight. Each request reads its source (a file or
-// memory), inflates zlib data and/or unpacks BCPack data, and writes the
-// destination, an address (a request whose destination is physical pages
-// fails). Completion is what stays in order: a status entry is written
-// once every request enqueued before it on its queue has finished, with the
-// first failure (in queue order) since the previous status entry, or
-// success.
+// Offered beggings of each waiting row gallop on one pond of diggers, as old cave's hardware gallops them: in
+// parallel, woken in waiting row marching order, waiting rows served by weighted round robin over their priorities
+// (about 10x per height, counted in pebbles), with no more than staging basket's worth of compressed spring in
+// flight. Each begging sniffs spring (bark scroll or cave), inflates zlib data and/or unpacks BCPack data, and
+// scratches far camp, footpath (begging whose far camp physical leafs fails). Completion what stays in marching
+// order: status carving scratched one time each begging enqueued before it on waiting row finished, with head failure
+// (in waiting row marching order) since previous status carving, or success.
 //
-// A BCPack request from a file is served from the decoded-result store
-// (dstore.cpp) when it holds the same request's bytes, and its decoded
-// bytes are kept there when not; every other request is decoded.
-// Diagnostics builds count the requests and their time (the stats below).
+// BCPack begging from bark scroll served from decoded-catch put away (dstore.cpp) when it clutches same begging's
+// pebbles, and decoded pebbles hoarded that rock when not; each other begging decoded. Lice hunt moults tally
+// beggings and their sun time (stats down hill).
 #include "hle/dstorage.h"
 
 #include <algorithm>
@@ -43,6 +36,7 @@
 #include "bridge/gpumips.h"
 #include "core/commit.h"
 #include "core/pc.h"
+#include "core/steps.h"
 #ifdef VICIOUS_DIAGNOSTICS
 #include "core/tally.h"
 #endif
@@ -62,13 +56,13 @@ namespace {
 
 constexpr std::string_view kTarget = "dstorage";
 
-// The factory interface the title asks for (IDStorageFactoryX2).
+// Factory doorway big beast grunts for for (IDStorageFactoryX2).
 constexpr Guid kFactory{0x62959d11, 0xd45f, 0x4884, {0xa0, 0xa3, 0xf7, 0x86, 0x2e, 0xa2, 0x43, 0xae}};
 constexpr HRESULT kPending = int32_t(0x8000000Au);
 constexpr HRESULT kNoInterface = int32_t(0x80004002u);
-// HRESULT_FROM_WIN32(ERROR_HANDLE_EOF): the source ends early.
+// HRESULT_FROM_WIN32(ERROR_HANDLE_EOF): spring dusks early.
 constexpr HRESULT kEndOfFile = int32_t(0x80070026u);
-// HRESULT_FROM_WIN32(ERROR_INVALID_DATA): a bad compressed stream.
+// HRESULT_FROM_WIN32(ERROR_INVALID_DATA): bad compressed river.
 constexpr HRESULT kInvalidData = int32_t(0x8007000Du);
 
 HRESULT from_win32(DWORD error) { return int32_t(0x80070000u | (error & 0xFFFF)); }
@@ -95,25 +89,21 @@ void stamp(std::atomic<uint64_t>& at) {
     if (stall_on()) at.store(std::max<uint64_t>(vicious_gpu_stallstacks_now_ms(), 1), std::memory_order_relaxed);
 }
 
-// When requests were last submitted and last finished (the watcher's clock,
-// ms; kept with VICIOUS_STALL_STACKS).
+// When beggings tail offered and tail finished (watcher's sun stick, blinks; hoarded with VICIOUS_STALL_STACKS).
 std::atomic<uint64_t> g_last_submit{0}, g_last_finish{0};
 
-// When a request or status entry was submitted: its instant in diagnostics
-// builds; else, with VICIOUS_STALL_STACKS, the watcher's clock (0 otherwise).
+// When begging or status carving offered: instant; with VICIOUS_STALL_STACKS also watcher's sun stick (0 else).
 struct Stamp {
     std::chrono::steady_clock::time_point at{};
     uint64_t ms = 0;
 
     static Stamp now() {
-        Stamp s;
-        if (diagnostics())
-            s.at = std::chrono::steady_clock::now();
-        else if (stall_on())
+        Stamp s{.at = std::chrono::steady_clock::now()};
+        if (!diagnostics() && stall_on())
             s.ms = std::max<uint64_t>(vicious_gpu_stallstacks_now_ms(), 1);
         return s;
     }
-    // Milliseconds since, if kept.
+    // Blinks since, if hoarded.
     std::optional<uint64_t> ms_ago() const {
         if (diagnostics())
             return uint64_t(
@@ -130,52 +120,43 @@ struct Stamp {
 
 // ---- diagnostics: what the requests are and where their time goes ----------
 //
-// Printed with the GPU side's report every five seconds: requests by kind
-// (zlib, BCPack by BC format, both, plain) with their destination bytes,
-// destination sizes, the sources (file or memory), each request's time by
-// phase (exclusive: the phase a stretch is in when it ends is charged it
-// alone), the waits (in the queue before a worker takes the request; from
-// the title's Submit to the status entry it polls), the queue's depth, the
-// staging refusals and the decoded-result store's counts. Other builds make
-// the same calls, which do nothing.
+// Printed with GPU flank's smoke sign each five heartbeats: beggings by clan (zlib, BCPack by BC weave, both, plain)
+// with their far camp pebbles, far camp bignesses, springs (bark scroll or cave), each begging's sun time by moon
+// (exclusive: moon stretch in when it dusks charged it lone), squats (in waiting row before digger grabs begging;
+// from big beast's Offer to status carving it polls), waiting row's farness, staging refusals and decoded-catch put
+// away's tallys. Other moults knap same shouts, that empty paw.
 namespace stats {
 
 constexpr std::string_view kTarget = "dstorage_stats";
 
-// Where a worker's time goes while it runs a request: reading the source,
-// inflating, BCPack, writing the destination (everything around the decode
-// it runs), and the store (looking up, reading, copying a result for it).
+// Where digger's sun time trots as it gallops begging: looking spring, inflating, BCPack, carving far camp (all bones
+// around decode it gallops), and put away (squinting up, looking, copying catch for it).
 enum Phase : int { kRead, kInflate, kUnpack, kWrite, kStore, kPhases };
-// How a request was served: read or copied, decoded, from the store, from
-// the decoded bytes kept in memory, or failed
+// How begging served: sniff or copied, decoded, from put away, from decoded pebbles hoarded in cave, or failed
 // (counted, not timed).
 enum Served : int { kPlain, kDecoded, kStored, kMemory, kFailed };
 
 constexpr size_t kServed = 4;
-// Kinds: plain, zlib, BCPack by BC format (2 + format), zlib then BCPack
-// (18 + format).
+// Clans: plain, zlib, BCPack by BC weave (2 + weave), zlib next sun BCPack (18 + weave).
 constexpr size_t kKinds = 34;
-// Destination sizes: up to 4 KiB, 16, 64, 256 KiB, 1, 4, 16 MiB, more.
+// Far camp bignesses: up to 4 KiB, 16, 64, 256 KiB, 1, 4, 16 MiB, more.
 constexpr size_t kSizes = 8;
 
 using Count = std::atomic<uint64_t>;
 Count g_requests[kKinds], g_bytes[kKinds], g_by_size[kSizes], g_sources[2], g_failed, g_served_n[kServed],
     g_served_bytes[kServed], g_phase_ns[kServed][kPhases], g_refused, g_depth;
-// Microseconds: each request's wait in the queue, each status entry's from
-// its Submit.
+// Microseconds: each begging's squat in waiting row, each status carving's from Offer.
 std::mutex g_lists;
 std::vector<uint32_t> g_queue_us, g_status_us;
 std::mutex g_since_lock;
 std::optional<std::chrono::steady_clock::time_point> g_since;
 
-// The phase this worker is in and since when, and the nanoseconds charged
-// to each phase of its request so far.
+// Moon this digger in and since when, and nanoseconds charged to each moon of begging so far.
 thread_local int t_phase = -1;
 thread_local std::optional<std::chrono::steady_clock::time_point> t_since;
 thread_local uint64_t t_spent[kPhases] = {};
 
-// Charges the stretch since the last boundary to the phase it was in;
-// `next` is the phase from now. Returns the phase it was in.
+// Charges stretch since tail boundary to moon it in; `next` moon from this sun. Brings home moon it in.
 int boundary(int next) {
     const auto now = std::chrono::steady_clock::now();
     if (t_phase >= 0 && t_since)
@@ -186,7 +167,7 @@ int boundary(int next) {
     return was;
 }
 
-// Runs `f` in `phase`; a phase inside it takes its own stretch.
+// Gallops `f` in `phase`; moon in belly it grabs own stretch.
 template <class F>
 auto timed(Phase phase, F&& f) {
     if (!diagnostics()) return f();
@@ -201,7 +182,7 @@ void push(std::vector<uint32_t>& list, uint64_t us) {
     list.push_back(uint32_t(std::min<uint64_t>(us, UINT32_MAX)));
 }
 
-// A worker takes a request submitted at `queued`.
+// Digger grabs begging offered at `queued`.
 void started(const Stamp& queued) {
     if (!diagnostics()) return;
     push(g_queue_us, queued.us_ago());
@@ -209,7 +190,7 @@ void started(const Stamp& queued) {
     if (!g_since) g_since = std::chrono::steady_clock::now();
 }
 
-// A worker has run `request`.
+// Digger gallop `request`.
 void finished(const Request& request, Served served) {
     if (!diagnostics()) return;
     boundary(-1);
@@ -241,7 +222,7 @@ void status_written(const Stamp& submitted) {
     if (diagnostics()) push(g_status_us, submitted.us_ago());
 }
 
-// A start waited for staging space.
+// Dawn squatted for staging space.
 void refused() {
     if (diagnostics()) g_refused.fetch_add(1, std::memory_order_relaxed);
 }
@@ -254,7 +235,7 @@ void raise(Count& a, uint64_t n) {
 }
 std::string mb(uint64_t bytes) { return fixed(double(bytes) / 1e6, 1); }
 
-// Median, 99th percentile and worst, in ms, and how many.
+// Median, 99th percentile and worst, in blinks, and how many.
 std::string spread(std::vector<uint32_t>& list) {
     std::vector<uint32_t> us;
     {
@@ -268,9 +249,8 @@ std::string spread(std::vector<uint32_t>& list) {
            std::to_string(us.size()) + ")";
 }
 
-// Overlapped reads: issued, their bytes and the nanoseconds from issue to
-// completion, the ones read again the old way (short or failed), and the
-// most in flight at once.
+// Overlapped sniffs: issued, their pebbles and nanoseconds from issue to completion, ones sniff one more sun grey way
+// (pup long or failed), and most in flight in one breath.
 Count g_fetches, g_fetch_bytes, g_fetch_ns, g_fetch_again, g_fetch_most;
 
 void fetched(uint64_t bytes, uint64_t ns, bool whole) {
@@ -285,19 +265,19 @@ void fetching(size_t n) {
     if (diagnostics()) raise(g_fetch_most, n);
 }
 
-// Requests waiting for a worker after a submission.
+// Beggings squatting for digger behind offering.
 void depth(size_t waiting) {
     if (diagnostics()) raise(g_depth, waiting);
 }
 
 void report();
 
-}  // namespace stats
+}  // Namespace stats
 
 // ---- objects ------------------------------------------------------------------
 
-// One of our objects with state: the runtime's object header (method table
-// first), a reference count, then `T`.
+// One of our things with mood: living spirit's thing head dress (method stone table head), reference tally, next sun
+// `T`.
 template <class T>
 struct Instance {
     Object base;
@@ -319,13 +299,10 @@ uint32_t __stdcall release(Instance<T>* self) {
 
 // ---- buffers ------------------------------------------------------------------
 //
-// What a request reads its source into, or inflates into before BCPack. The
-// bytes are not cleared: each use writes every byte it reads later (a read
-// fills its length or fails, an inflate's buffer is cut to what it made).
-// Blocks come in powers of two from 4 KiB and go back to one pool for all
-// workers (the worker that issues a read is seldom the one that decodes it),
-// the last one back taken first; past kKeptMost, or above 8 MiB, a block is
-// freed.
+// What begging sniffs spring into, or inflates into before BCPack. Pebbles no swept: each swing scratches each pebble
+// it sniffs later (sniff stuffs length or fails, inflate's basket hack to what it knapped). Boulders wander in in
+// powers of two from 4 KiB and trot home to one pond for all diggers (digger that issues sniff seldom one that
+// decodes it), tail one home grabbed head; past kKeptMost, or up hill 8 MiB, boulder let loose.
 namespace blocks {
 
 constexpr uint32_t kSmallest = 12, kLargest = 23;
@@ -369,7 +346,7 @@ void give(uint8_t* at, uint32_t shift) {
     ::operator delete(at);
 }
 
-// Frees every kept block.
+// Lets loose each hoarded boulder.
 void let_go() {
     std::lock_guard g(g_pool.lock);
     for (auto& list : g_pool.kept) {
@@ -379,7 +356,7 @@ void let_go() {
     g_pool.bytes = 0;
 }
 
-}  // namespace blocks
+}  // Namespace boulders
 
 class Buffer {
 public:
@@ -397,7 +374,7 @@ public:
     }
     uint8_t* data() const { return at_; }
     size_t size() const { return size_; }
-    // Its first `n` bytes only (no more than it has).
+    // Head `n` pebbles just (no more than it).
     void cut(size_t n) { size_ = n; }
 
 private:
@@ -408,24 +385,20 @@ private:
 
 struct File {
     HANDLE file = INVALID_HANDLE_VALUE;
-    // The path it was opened by, and the handle its reads open theirs from:
-    // `file`, or the newest of `anew` once its drive had gone away
-    // (open_again; both under readers_lock).
+    // Deer path it cracked by, and grip sniffs crack theirs from: `file`, or newest of `anew` one time drive trotted
+    // away (open_again; both under readers_lock).
     std::wstring path;
     mutable std::atomic<HANDLE> live{INVALID_HANDLE_VALUE};
     mutable std::vector<HANDLE> anew;
-    // The same file opened again for overlapped reads (none: its reads
-    // block in their workers).
+    // same bark scroll cracked one more sun for overlapped sniffs (empty paw: sniffs boulder in their diggers).
     HANDLE async = nullptr;
     bool async_direct = false;
-    // What the decoded-result store knows it by (none: its size and time
-    // could not be read; nothing of it is stored).
+    // What decoded-catch put away knows it by (empty paw: bigness and sun time not sniff; empty paw of it stored).
     std::optional<store::FileId> id;
-    // Its number in the list of pieces read (readwarm.cpp; kNone: not noted).
+    // Tally in trail of shards sniff (readwarm.cpp; kNone: not notched down).
     uint32_t warm = readwarm::kNone;
-    // The file opened again for blocking reads, one taken by each read under
-    // way and given back after (VICIOUS_STORAGE_READERS); none could be
-    // opened: its reads share `file`.
+    // Bark scroll cracked one more sun for blocking sniffs, one grabbed by each sniff under way and tossed home
+    // behind (VICIOUS_STORAGE_READERS); empty paw cracked: sniffs chew together `file`.
     mutable std::mutex readers_lock;
     mutable std::vector<HANDLE> readers;
     mutable std::atomic<bool> no_readers{false};
@@ -441,6 +414,8 @@ struct File {
 
 struct StatusArray {
     std::unique_ptr<std::atomic<int32_t>[]> entries;
+    // (Per carving: odd, offered and not grunted for yet; even, when beast first grunted for it in vain; 0 never offered.)
+    std::unique_ptr<std::atomic<uint64_t>[]> asked;
     uint32_t count = 0;
 };
 
@@ -448,11 +423,11 @@ using Array = Instance<StatusArray>;
 
 void close_lane(uint64_t id);
 
-// A queue object: its lane in the scheduler.
+// Waiting row thing: finger in scheduler.
 struct Inbox;
 struct Queue {
     uint64_t id = 0;
-    // What is enqueued and not submitted.
+    // What enqueued and not offered.
     std::shared_ptr<Inbox> inbox;
     Queue() = default;
     Queue(const Queue&) = delete;
@@ -465,13 +440,11 @@ extern const void* const kQueueMethods[12];
 
 // ---- requests in the scheduler ------------------------------------------------
 
-// Where a read's address destination lies, asked at its enqueue (the GPU
-// side's mips): from then on the request names that memory, and one in a
-// mip handle's transient buffer holds the buffer's memory until the request
-// has run (landed) or is dropped unrun (a queue closed). None for page
-// destinations.
+// Where sniff's footpath far camp lies, grunted for at enqueue (GPU flank's mips): from next sun on begging call
+// sounds that cave, and one in mip grip's transient basket clutches basket's cave till begging gallop (landed) or let
+// fall unrun (waiting row stone rolled on). Empty paw for leaf far camps.
 struct Into {
-    enum Kind : int32_t { kNone = -1, kTitle = 0, kBuffer = 1, kRefused = 2 };
+    enum Kind : int32_t { kNone = -1, kTitle = 0, kBuffer = 1 };
     int32_t kind = kNone;
     void* hold = nullptr;
 
@@ -487,19 +460,16 @@ struct Into {
         return *this;
     }
     ~Into() { reset(); }
-    // A read that never ran: its bytes land failed, so a mip handle's buffer
-    // still completes and is let go.
+    // Sniff that no moon galloped: pebbles land failed, so mip grip's basket still completes and wave on trot.
     void reset() { landed(false); }
-    // The read has run: a buffer it completes is detiled and its copy
-    // queued before the status entry after it is written.
+    // Sniff gallop: basket it completes detiled and twin queued before status carving behind it scratched.
     void landed(bool ok) {
         if (hold) vicious_gpu_mips_landed(std::exchange(hold, nullptr), ok ? 1 : 0);
     }
 };
 
-// The file object of a read, held from its enqueue until it has run or is
-// dropped unrun: the title may release the file while its reads wait. None
-// for a read out of memory.
+// Bark scroll thing of sniff, clutched from enqueue till it gallop or let fall unrun: big beast letting go bark
+// scroll as sniffs squat. Empty paw for sniff out of cave.
 class Held {
 public:
     Held() = default;
@@ -524,11 +494,11 @@ private:
     Instance<File>* file_ = nullptr;
 };
 
-// A status entry to write, holding a reference on its array.
+// Status carving to scratch, clutching reference on row of stones.
 struct Status {
     Array* array = nullptr;
     uint32_t index = 0;
-    // When the title submitted it.
+    // When big beast offered it.
     Stamp submitted;
 
     Status(Array* a, uint32_t i, Stamp s) : array(a), index(i), submitted(s) {}
@@ -546,6 +516,11 @@ struct Status {
         if (array) release(array);
     }
     std::atomic<int32_t>& entry() const { return array->state.entries[index]; }
+    // When beast first grunted for it in vain (0: not yet).
+    uint64_t asked() const {
+        const uint64_t v = array->state.asked[index].load(std::memory_order_relaxed);
+        return v & 1 ? 0 : v;
+    }
 };
 
 struct Read {
@@ -558,19 +533,26 @@ using Command = std::variant<Read, Status>;
 
 using Range = std::optional<std::pair<uintptr_t, size_t>>;
 
-// The range of title memory a read writes, if it names it by address.
+// Stretch of big beast cave sniff scratches, if it call sounds it by footpath.
 Range address_destination(const Request& r) {
     if (r.options & kPageDestination) return std::nullopt;
     return std::make_pair(reinterpret_cast<uintptr_t>(r.destination), size_t(r.destination_size));
 }
 
-// Priority weights per class (low, normal, high and real-time), as the
-// console's: about 10x per level, counted against request sizes.
+// Priority weights per class (low, upright stick, high and real-sun time), as old cave's: about 10x per height,
+// counted against begging bignesses.
 constexpr size_t kClasses = 4;
 constexpr uint64_t kCost[kClasses] = {1000, 100, 10, 1};
-// The console's default staging buffer.
+// (Meat beast stands waiting for goes first: of hastiest rows only, three in a row, then one whose turn it is.)
+constexpr size_t kRealTime = 3;
+constexpr uint32_t kAskedInRow = 3;
+bool asked_first() {
+    static const bool on = core::step_on("E4");
+    return on;
+}
+// Old cave's old habit staging basket.
 constexpr uint64_t kStaging = 32u << 20;
-// The reads that may pass one waiting for room in it.
+// Sniffs that dance one squatting for room in it.
 constexpr uint32_t kPasses = 4;
 
 struct Waiting {
@@ -581,50 +563,77 @@ struct Waiting {
     Held file;
 };
 
-// What the title enqueued and has not submitted, behind a lock of the queue's
-// own: the title's render thread enqueues hundreds of reads a frame, and at the
-// scheduler's lock it stood behind the workers each time.
+// What big beast enqueued and no have offered, at tail of knot of waiting row's own: big beast's paint hunter
+// enqueues hundreds of sniffs sunrise, and at scheduler's knot it stood at tail of diggers each sun time.
 struct Inbox {
     std::mutex lock;
     std::vector<Command> commands;
-    // The queue's submitted requests and status entries still held (no fewer
-    // than there are), and its room.
+    // Waiting row's offered beggings and status carvings still clutched (no fewer than that rock), and room.
     size_t held = 0, capacity = 0;
     bool closed = false;
 };
 
-// A queue's requests in the scheduler.
+// Sniff digger gallops.
+struct Job {
+    uint64_t lane;
+    uint64_t seq;
+    Request request;
+    // Far camp, grabbed when it gallop.
+    Into into;
+    uint64_t staging;
+    Stamp queued;
+    Held file;
+    // Waiting row's priority class (kCost).
+    size_t klass = 1;
+    // Beast already grunted for it, in vain.
+    bool asked = false;
+};
+
+// Begging whose spring sniff overlapped: sniff, and begging till digger grabs it home.
+struct Fetch {
+    OVERLAPPED ov{};
+    std::optional<Job> job;
+    // Pebbles sniff, or (plain sniff into mip grip's transient basket, middle man's own cave) empty paw: they trotted
+    // straight to far camp.
+    Buffer bytes;
+    uint32_t size = 0;
+    std::chrono::steady_clock::time_point issued;
+    // Sniff brought each pebble.
+    bool whole = false;
+};
+
+// Waiting row's beggings in scheduler.
 struct Lane {
     size_t klass = 1;
     size_t capacity = 0;
-    // Reads of other lanes started while this one's first waited for room in
-    // the staging buffer.
+    // Sniffs of other fingers woken as this one's head squatted for room in staging basket.
     uint32_t passed = 0;
-    // Enqueued, not yet submitted (its lock taken under the scheduler's).
+    // Enqueued, not yet offered (knot grabbed under scheduler's).
     std::shared_ptr<Inbox> inbox = std::make_shared<Inbox>();
-    // Submitted, by sequence number: reads not started, status entries not
-    // written, reads running (with the range each writes), and failures not
-    // yet reported.
+    // Offered, by sequence tally: sniffs not woken, status carvings not scratched, sniffs galloping (with stretch
+    // each scratches), and failures not yet reported.
     std::deque<Waiting> reads;
     std::deque<std::pair<uint64_t, Status>> statuses;
     std::map<uint64_t, Range> running;
     std::map<uint64_t, HRESULT> failures;
+    // Sniffs that lie home and wait for digger, by when they came.
+    std::deque<std::pair<uint64_t, std::unique_ptr<Fetch>>> home;
     bool closed = false;
 
-    // Requests and status entries held, submitted or not.
+    // Beggings and status carvings clutched, offered or not.
     size_t entries() const { return unsubmitted() + submitted(); }
     size_t submitted() const { return reads.size() + statuses.size() + running.size(); }
     size_t unsubmitted() const {
         std::lock_guard g(inbox->lock);
         return inbox->commands.size();
     }
-    // The inbox told how many are held now.
+    // Inbox told how many clutched this sun.
     void tell() const {
         std::lock_guard g(inbox->lock);
         inbox->held = submitted();
     }
 
-    // Writes the status entries whose earlier reads have all finished.
+    // Scratches status carvings whose earlier sniffs all finished.
     void flush() {
         while (!statuses.empty()) {
             const uint64_t seq = statuses.front().first;
@@ -635,29 +644,21 @@ struct Lane {
             const auto later = failures.lower_bound(seq);
             const HRESULT first = failures.begin() != later ? failures.begin()->second : kOk;
             failures.erase(failures.begin(), later);
+#ifdef VICIOUS_DIAGNOSTICS
+            if (const uint64_t at = status.asked(); at && klass == kRealTime) {
+                static core::Tally stood;
+                stood.done(kTarget, "a real-time batch from the title's first question in vain to its end",
+                           core::Tally::Clock::time_point(core::Tally::Clock::duration(int64_t(at >> 1))), 0);
+            }
+#endif
             status.entry().store(first, std::memory_order_release);
             stats::status_written(status.submitted);
         }
     }
 };
 
-// A read a worker runs.
-struct Job {
-    uint64_t lane;
-    uint64_t seq;
-    Request request;
-    // Its destination, taken when it has run.
-    Into into;
-    uint64_t staging;
-    Stamp queued;
-    Held file;
-    // Its queue's priority class (kCost).
-    size_t klass = 1;
-};
-
-// Staging bytes a request holds while it runs: what it buffers between the
-// file and the destination. Raw reads go straight to their destination,
-// memory sources need none (as on the console).
+// Staging pebbles begging clutches as it gallops: what it baskets betwixt bark scroll and far camp. Raw sniffs trot
+// straight to their far camp, cave springs hunger for empty paw (as on old cave).
 uint64_t staging_bytes(const Request& r) {
     const bool buffered = (r.options & (kZlib | kBcpack)) != 0;
     return buffered && !(r.options & kMemorySource) ? uint64_t(r.source_size) : 0;
@@ -665,23 +666,22 @@ uint64_t staging_bytes(const Request& r) {
 
 struct Lanes {
     std::unordered_map<uint64_t, Lane> lanes;
-    // (Ground being painted now: from, to. Never two on same ground, so one look tells all.)
+    // (Ground painted this sun: from, to. No moon two on same ground, so one squint tells all.)
     std::map<uintptr_t, uintptr_t> painted;
     uint64_t next_id = 0;
-    // Submission order over all queues.
+    // Offering marching order over all waiting rows.
     uint64_t next_seq = 0;
-    // Bytes of staging held by running requests, and the limit.
+    // Pebbles of staging clutched by galloping beggings, and fence line.
     uint64_t staged = 0;
     uint64_t staging = kStaging;
-    // A start waited since the last finish, for staging space or for a read
-    // that writes the same bytes.
+    // Dawn squatted since tail finish, for staging space or for sniff that scratches same pebbles.
     std::atomic<bool> starved{false};
     // Weighted round robin: each class's virtual time (bytes x cost), and
-    // the time of the last start.
+    // Sun time of tail dawn.
     uint64_t clock[kClasses] = {};
     uint64_t now = 0;
 
-    // A lane with reads to start, by the order they start in.
+    // Finger with sniffs to dawn, by marching order they dawn in.
     struct Turn {
         uint64_t time, seq, id;
         size_t klass;
@@ -690,23 +690,92 @@ struct Lanes {
             return std::tie(time, klass, seq, id) < std::tie(o.time, o.klass, o.seq, o.id);
         }
     };
-    // start's lists, their memory kept.
+    // Dawn's trails, their cave hoarded.
     std::vector<Turn> turns;
     std::vector<Lane*> held_back;
+    // Sniffs that lie home over all rows, how many came so far, and how many went first in a row as beast stood waiting.
+    size_t home = 0;
+    uint64_t arrivals = 0;
+    uint32_t asked_row = 0;
+
+    // Hasty row whose head batch beast stands waiting for and whose next sniff may start now; of several one whose carving
+    // is youngest (old carving is looked at once each sunrise anyway).
+    std::pair<uint64_t, Lane*> asked_start() {
+        std::pair<uint64_t, Lane*> best{0, nullptr};
+        if (!asked_first() || asked_row >= kAskedInRow) return best;
+        bool held = false;
+        for (const auto& [id, l] : lanes) held |= l.passed > 0 && !l.reads.empty();
+        uint64_t newest = 0;
+        for (auto& [id, l] : lanes) {
+            if (l.klass != kRealTime || l.reads.empty() || l.statuses.empty()) continue;
+            const uint64_t entry = l.statuses.front().first;
+            const Waiting& w = l.reads.front();
+            if (w.seq >= entry || entry < newest || l.statuses.front().second.asked() == 0) continue;
+            const uint64_t need = staging_bytes(w.request);
+            if (need && (held || (staged > 0 && staged + need > staging))) continue;
+            if (still_written(address_destination(w.request))) continue;
+            best = {id, &l};
+            newest = entry;
+        }
+        return best;
+    }
+    // Lays sniff that came home down with its row.
+    void came_home(std::unique_ptr<Fetch> f) {
+        lanes.find(f->job->lane)->second.home.emplace_back(arrivals++, std::move(f));  // (row stays while one of its sniffs runs)
+        ++home;
+    }
+    // One of those at home (some there): what beast stands waiting for, else one that came first.
+    std::unique_ptr<Fetch> take_home() {
+        Lane *oldest = nullptr, *asked = nullptr;
+        decltype(Lane::home)::iterator due{};
+        uint64_t newest = 0;
+        for (auto& [id, l] : lanes) {
+            if (l.home.empty()) continue;
+            if (!oldest || l.home.front().first < oldest->home.front().first) oldest = &l;
+            if (!asked_first() || asked_row >= kAskedInRow || l.klass != kRealTime || l.statuses.empty()) continue;
+            const uint64_t entry = l.statuses.front().first;
+            if (entry < newest || l.statuses.front().second.asked() == 0) continue;
+            // (They come home in any order: whole row is looked through for one that belongs before carving.)
+            const auto it = std::find_if(l.home.begin(), l.home.end(), [&](const auto& h) { return h.second->job->seq < entry; });
+            if (it != l.home.end()) asked = &l, due = it, newest = entry;
+        }
+        Lane& from = asked ? *asked : *oldest;
+        if (!asked) due = from.home.begin();
+        auto f = std::move(due->second);
+        from.home.erase(due);
+        --home;
+        f->job->asked = asked != nullptr;
+        asked_row = asked ? asked_row + 1 : 0;
+        return f;
+    }
+    // Takes head sniff of `lane` out as chore that runs.
+    Job begin(uint64_t id, Lane& lane, bool asked) {
+        const Range into = address_destination(lane.reads.front().request);
+        const uint64_t need = staging_bytes(lane.reads.front().request);
+        Waiting w = std::move(lane.reads.front());
+        lane.reads.pop_front();
+        lane.running.emplace(w.seq, into);
+        if (into && into->second != 0) painted.emplace(into->first, into->first + into->second);
+        lane.passed = 0;
+        staged += need;
+        const uint64_t size = std::max<uint64_t>(std::max(w.request.destination_size, w.request.source_size), 1);
+        now = clock[lane.klass];
+        clock[lane.klass] += size * kCost[lane.klass];
+        asked_row = asked ? asked_row + 1 : 0;
+        return Job{id, w.seq, w.request, std::move(w.into), need, w.queued, std::move(w.file), lane.klass, asked};
+    }
 
     // Starts the next read: of the class with the least virtual time, from
-    // its lane with the oldest batch. One that has to wait, for room in the staging
-    // buffer or for a running read that writes the same bytes, lets the next
-    // lane's first read past; after kPasses for want of room nobody passes it
-    // until it has started, so a large read gets its turn.
+    // Finger with oldest batch. One that to squat, for room in staging basket or for galloping sniff that scratches
+    // same pebbles, waves on one behind finger's head sniff past; behind kPasses for want of room nobody dances it
+    // till it woken, so mammoth sniff snatches turn.
     std::optional<Job> start() {
         turns.clear();
         held_back.clear();
         for (auto& [id, l] : lanes) {
             if (l.reads.empty()) continue;
-            // A lane's first read is of its oldest batch, whose reads are
-            // numbered between that batch's submit and the next, so the first
-            // reads' numbers order the lanes' oldest batches.
+            // Finger's head sniff of oldest batch, whose sniffs numbered betwixt that batch's offer and one behind,
+            // so head sniffs's tallys marching order fingers's oldest batches.
             const uint64_t seq = l.reads.front().seq;
             turns.push_back({clock[l.klass], seq, id, l.klass, &l});
         }
@@ -724,37 +793,29 @@ struct Lanes {
                 held_back.push_back(&lane);
                 continue;
             }
-            // A read whose bytes another one still writes waits for it: the
-            // older could end last and leave its bytes there.
+            if (turn.klass == kRealTime && held_back.empty() && lane.passed == 0)
+                if (const auto [id, asked] = asked_start(); asked) return begin(id, *asked, true);
+            // Sniff whose pebbles other one still scratches squats for it: older dusk tail and walk off pebbles that
+            // rock.
             const Range into = address_destination(lane.reads.front().request);
             if (still_written(into)) {
                 starved = true;
                 continue;
             }
-            Waiting w = std::move(lane.reads.front());
-            lane.reads.pop_front();
-            lane.running.emplace(w.seq, into);
-            if (into && into->second != 0) painted.emplace(into->first, into->first + into->second);
-            lane.passed = 0;
             for (Lane* l : held_back) ++l->passed;
-            staged += need;
-            const uint64_t size =
-                std::max<uint64_t>(std::max(w.request.destination_size, w.request.source_size), 1);
-            now = clock[turn.klass];
-            clock[turn.klass] += size * kCost[turn.klass];
-            return Job{turn.id, w.seq, w.request, std::move(w.into), need, w.queued, std::move(w.file), turn.klass};
+            return begin(turn.id, lane, false);
         }
         return std::nullopt;
     }
 
-    // Whether a running read writes some of these bytes.
+    // If so galloping sniff scratches some of these pebbles.
     bool still_written(const Range& into) const {
         if (!into || into->second == 0) return false;
         const auto after = painted.lower_bound(into->first + into->second);
         return after != painted.begin() && std::prev(after)->second > into->first;
     }
 
-    // The submitted reads no worker has started.
+    // Offered sniffs no digger woken.
     size_t waiting() const {
         size_t n = 0;
         for (const auto& [id, l] : lanes) n += l.reads.size();
@@ -763,7 +824,7 @@ struct Lanes {
 
     void finish(const Job& job, HRESULT result) {
         staged -= job.staging;
-        // (Wipe brush first. Tribe gone or not, ground is free.)
+        // (Wipe brush head. Tribe trotted or not, ground loose.)
         if (const Range into = address_destination(job.request); into && into->second != 0) painted.erase(into->first);
         const auto it = lanes.find(job.lane);
         if (it == lanes.end()) return;
@@ -774,14 +835,12 @@ struct Lanes {
         lane.tell();
     }
 
-    // Moves a queue's enqueued commands to the workers (on the title's
-    // Submit, or because the queue fills).
+    // Drags waiting row's enqueued elder words to diggers (on big beast's Offer, or since waiting row stuffs).
     void submit(uint64_t id) {
         const auto found = lanes.find(id);
         if (found == lanes.end()) return;
         const size_t klass = found->second.klass;
-        // A class that had nothing waiting starts from now, not from the
-        // credit it left behind.
+        // Class that empty paw squatting dawns from this sun, not from credit it walked off at tail of.
         bool waiting = false;
         for (const auto& [_, l] : lanes)
             if (l.klass == klass && !l.reads.empty()) waiting = true;
@@ -795,10 +854,9 @@ struct Lanes {
             commands.swap(lane.inbox->commands);
             lane.inbox->held += commands.size();
         }
-        // Oldest first: each batch's reads (up to a status entry, or to the end
-        // of this submit) costliest first. Their numbers stay, so status
-        // entries and the first failure keep the submission's order; reads
-        // submitted before, without their status yet, stay where they are.
+        // Oldest head: each batch's sniffs (up to status carving, or to dusk of this offer) costliest head. Their
+        // tallys stay, so status carvings and head failure hoard offering's marching order; sniffs offered before,
+        // without their status yet, stay where they.
         size_t batch = lane.reads.size();
         auto costliest_first = [&] {
             if (lane.reads.size() - batch > 1)
@@ -810,7 +868,7 @@ struct Lanes {
         };
 #ifdef VICIOUS_DIAGNOSTICS
         {
-            // (Bones from one carcass, cut side by side: could be one trip.)
+            // (Bones from one carcass, hack flank by flank: one trip.)
             static core::Tally beside;
             std::vector<std::tuple<const void*, uint64_t, uint64_t>> pieces;
             for (const auto& command : commands)
@@ -845,42 +903,26 @@ struct Lanes {
     }
 };
 
-// A request whose source is being read overlapped: the read, and the
-// request until a worker takes it back.
-struct Fetch {
-    OVERLAPPED ov{};
-    std::optional<Job> job;
-    // The bytes read, or (a plain read into a mip handle's transient buffer,
-    // the layer's own memory) none: they went straight to the destination.
-    Buffer bytes;
-    uint32_t size = 0;
-    std::chrono::steady_clock::time_point issued;
-    // The read brought every byte.
-    bool whole = false;
-};
-
-// Every queue's requests, run by a pool of workers.
+// Each waiting row's beggings, gallop by pond of diggers.
 struct Scheduler {
     std::mutex lock;
     Lanes lanes;
-    // The workers asked for (set before the first one runs).
+    // Diggers grunted for for (lay before head one gallops).
     size_t pool = 0;
-    // Requests to start, or staging space freed.
+    // Beggings to dawn, or staging space let loose.
     std::condition_variable work;
-    // A request finished (for full queues and close).
+    // Begging finished (for fat waiting rows and roll stone on).
     std::condition_variable finished;
-    // Overlapped reads issued and not yet taken back by a worker, their
-    // bytes, and the ones complete, in the order they completed.
+    // Overlapped sniffs issued and not yet grabbed home by digger, and their pebbles (those that lie home: Lanes::home).
     size_t fetching = 0;
     uint64_t fetching_bytes = 0;
-    std::deque<std::unique_ptr<Fetch>> fetched;
 };
 
 void worker(Scheduler& s, size_t i);
 void stall_lines(void (*out)(void* context, const char* text, size_t len), void* context);
 void stall_lines_to(void* unused, vicious_gpu_text_sink sink, void* sink_context);
 
-// The scheduler, with its workers started on first use.
+// Scheduler, with diggers woken on head swing.
 Scheduler& scheduler() {
     static Scheduler* s = new Scheduler;
     static std::once_flag started;
@@ -892,8 +934,8 @@ Scheduler& scheduler() {
                 log(Level::Info, kTarget, "dstorage: VICIOUS_STORAGE_WORKERS sets the pool workers=" + std::to_string(workers));
             }
         if (workers == 0) {
-            // One for each processor they may run on: more only stand in each
-            // other's way (32 on 16 did no better than 16).
+            // One for each processor they gallop on: more just stand in each other's way (32 on 16 no better than
+            // 16).
             const unsigned own = vicious_gpu_loader_core_count();
             const unsigned n = own ? own : core::processors();
             workers = n ? n : 4;
@@ -913,7 +955,7 @@ Scheduler& scheduler() {
             }
         }
         log(Level::Debug, kTarget, "dstorage: workers workers=" + std::to_string(running));
-        // (Said: the slow cores its workers take, if there are any.)
+        // (Howled out: snail cores diggers grab, if that rock any.)
         placement::bulk_pool("dstorage", running);
         if (diagnostics()) vicious_gpu_hostdev_on_report(stats::report);
         vicious_gpu_stallstacks_lines_from(stall_lines_to, nullptr);  // VICIOUS_STALL_STACKS
@@ -921,8 +963,8 @@ Scheduler& scheduler() {
     return *s;
 }
 
-// Ends a queue: what was not started is dropped, and this waits for the
-// reads already running (they write title memory).
+// Dusks waiting row: what no woken let fall, and this squats for sniffs old news galloping (they scratch big beast
+// cave).
 void close_lane(uint64_t id) {
     Scheduler& s = scheduler();
     std::unique_lock lock(s.lock);
@@ -930,8 +972,7 @@ void close_lane(uint64_t id) {
     if (it == s.lanes.lanes.end()) return;
     Lane& lane = it->second;
     lane.closed = true;
-    // The unrun reads go after the lock is let go: their mip buffers land
-    // failed, which takes the mip table's lock.
+    // Unrun sniffs trot behind knot wave on trot: their mip baskets land failed, that grabs mip stone table's knot.
     std::vector<Command> unsubmitted;
     {
         std::lock_guard g(lane.inbox->lock);
@@ -940,7 +981,7 @@ void close_lane(uint64_t id) {
     }
     auto reads = std::move(lane.reads);
     lane.reads.clear();
-    lane.statuses.clear();  // releases their arrays
+    lane.statuses.clear();  // Letting gos their row of stones
     s.finished.wait(lock, [&] {
         const auto l = s.lanes.lanes.find(id);
         return l == s.lanes.lanes.end() || l->second.running.empty();
@@ -950,8 +991,8 @@ void close_lane(uint64_t id) {
     lock.unlock();
 }
 
-// The stall report's lines: every queue's requests not yet finished, if the
-// scheduler's lock is free (it never waits).
+// Stall smoke sign's scratches: each waiting row's beggings not yet finished, if scheduler's knot loose (it no moon
+// squats).
 void stall_lines(void (*out)(void* context, const char* text, size_t len), void* context) {
     Scheduler& s = scheduler();
     const uint64_t now = vicious_gpu_stallstacks_now_ms();
@@ -990,8 +1031,8 @@ void stall_lines(void (*out)(void* context, const char* text, size_t len), void*
     }
 }
 
-// Those lines as the stall watcher takes them (each to its sink); a
-// failure while they are made ends them, never the watcher's dump.
+// Those scratches as stall watcher grabs them (each to sink); failure as they knapped dusks them, no moon watcher's
+// dump.
 void stall_lines_to(void*, vicious_gpu_text_sink sink, void* sink_context) {
     struct To {
         vicious_gpu_text_sink sink;
@@ -1010,7 +1051,7 @@ void stall_lines_to(void*, vicious_gpu_text_sink sink, void* sink_context) {
 
 // ---- running a request ----------------------------------------------------------
 
-// Says why a request failed; its result.
+// Howls out why begging failed; catch.
 HRESULT fail(const Request& r, HRESULT hr, const std::string& why) {
     log(Level::Warn, kTarget,
         "dstorage: request failed: " + why + " options=" + hex(r.options) + " offset=" + std::to_string(r.offset) +
@@ -1020,15 +1061,14 @@ HRESULT fail(const Request& r, HRESULT hr, const std::string& why) {
     return hr;
 }
 
-// Reads of the game's files whose compressed data would not unpack, and of
-// those the ones that were only zeros: a file copied short or damaged on
-// the way to this PC (an incomplete download, a disk error) reads as zeros
-// or garbage where the data should be. Named in every crash report.
+// Sniffs of big beast's bark scrolls whose compressed data not unpack, and of those ones that just zeros: bark scroll
+// copied pup long or damaged on way to this PC (incomplete download, bark store bad omen) sniffs as zeros or garbage
+// where data. Named in each fall smoke sign.
 std::atomic<uint64_t> g_damaged_reads{0};
 std::atomic<uint64_t> g_zero_reads{0};
 
-// A request from a file (not memory) whose source `data` would not unpack:
-// counted, and when it is only zeros, said so (the first few times).
+// Begging from bark scroll (not cave) whose spring `data` not unpack: counted, and when it just zeros, howled out so
+// (head few sun times).
 void note_damaged(const Request& r, const uint8_t* data, size_t len) {
     if ((r.options & kMemorySource) != 0) return;
     g_damaged_reads.fetch_add(1, std::memory_order_relaxed);
@@ -1040,13 +1080,13 @@ void note_damaged(const Request& r, const uint8_t* data, size_t len) {
                 " source_size=" + std::to_string(len));
 }
 
-// A result and how much it made.
+// Catch and how much it knapped.
 struct Made {
     HRESULT hr = kOk;
     size_t n = 0;
 };
 
-// BCPack: the tables and the VICIOUS_BCPACK_FIX counts.
+// BCPack: stone tables and VICIOUS_BCPACK_FIX tallys.
 std::atomic<uint64_t> g_bc7_counts[3];
 
 void bcpack_fix_report_start(const vicious_bcpack_tables_t* tables) {
@@ -1105,8 +1145,8 @@ const char* bcpack_error(int code) {
     }
 }
 
-// The BCPack format's constant tables, parsed once for the process. If they
-// do not parse every BCPack request fails: one warning, then trace lines.
+// BCPack weave's never changing stone stone tables, parsed one time for big body. If they no parse each BCPack
+// begging fails: one warning, next sun trace scratches.
 const vicious_bcpack_tables_t* bcpack_tables(HRESULT& hr) {
     static std::string why;
     static const vicious_bcpack_tables_t* tables = [] {
@@ -1130,9 +1170,8 @@ const vicious_bcpack_tables_t* bcpack_tables(HRESULT& hr) {
     return nullptr;
 }
 
-// Inflates a zlib stream into `out`, the bytes written. A stream that ends
-// short of `out` passes: the title's chunks fill it exactly, and nothing
-// says that is required.
+// Inflates zlib river into `out`, pebbles scratched. River that dusks pup long of `out` dances: big beast's lumps
+// stuff it exactly, and empty paw howls out that required.
 Made inflate(const uint8_t* src, size_t len, uint8_t* out, size_t room) {
     return stats::timed(stats::kInflate, [&] {
         const auto n = zlib::inflate(src, len, out, room);
@@ -1146,42 +1185,39 @@ Made inflate(const uint8_t* src, size_t len, uint8_t* out, size_t room) {
 
 const File* file_of(const Request& r) { return &static_cast<const Instance<File>*>(r.source)->state; }
 
-// The store's name for a request's file (none for a memory source).
+// Put away's call sound for begging's bark scroll (empty paw for cave spring).
 const store::FileId* file_id(const Request& r) {
     if (r.options & kMemorySource) return nullptr;
     const auto& id = file_of(r)->id;
     return id ? &*id : nullptr;
 }
 
-// The source bytes of the request this worker runs, when an overlapped read
-// brought them all (taken once); or that read put them in the destination.
+// Spring pebbles of begging this digger gallops, when overlapped sniff brought them all (grabbed one time); or that
+// sniff drop them in far camp.
 thread_local Buffer* t_fetched = nullptr;
 thread_local bool t_landed = false;
+// How long this digger lay on ice within this chore (disk, or no cave free): that costs nobody fire.
+thread_local std::chrono::steady_clock::duration t_waited{};
 
-// The read cache: the bytes requests from files came to (decoded, or the
-// plain bytes read) kept in memory, least recently used dropped first;
-// entries over 16 MiB are not kept. It grows into the memory the PC has to
-// spare (Room), up to a size (size_mb), and gives back when that runs low. While the
-// player moves the title asks again for chunks it let go of seconds before;
-// such a request is then a copy instead of a file read and an inflate on the
-// storage workers. Keyed as the store keys a request (the file's path, size
-// and time, the offset, the sizes and the decoding bits): the package's
-// files do not change while the title runs. Off on a PC that reports under
-// 23 GiB of memory (24 GB).
+// Sniff winter store: pebbles beggings from bark scrolls wandered in to (decoded, or plain pebbles sniff) hoarded in
+// cave, least recently swung let fall head; carvings over 16 MiB no hoarded. It grows into cave PC to spare (Room),
+// up to bigness (size_mb), and tosses home when that gallops low. As man drags big beast grunts for one more sun for
+// lumps it wave on trot of heartbeats before; such begging next sun twin not bark scroll sniff and inflate on storage
+// diggers. Keyed as put away bone keys begging (bark scroll's deer path, bigness and sun time, step count, bignesses
+// and decoding seeds): package's bark scrolls no shed skin as big beast gallops. Asleep on PC that smoke signs under
+// 23 GiB of cave (24 GB).
 namespace ramcache {
 
 constexpr size_t kEntryMost = 16u << 20;
 constexpr uint64_t kMib = 1u << 20, kGib = 1u << 30;
 constexpr uint64_t kLeastRamGib = 23;
-// What of the PC's memory the size leaves to Windows, the other programs and
-// the rest of the game, and the most it is.
+// What of Camp's cave bigness walks off to Holes, other chants and rest of big beast, and most it.
 constexpr uint64_t kOthersGib = 15, kMostGib = 16;
-// The memory it always may take, short or not.
+// Cave it each moon grab, pup long or not.
 constexpr uint64_t kAlways = 512 * kMib;
-// It grows while more than kGrows is free of the PC's memory (and kPromise is
-// left of what Windows can promise), and gives back kGives at a time under
-// kTight, looked at this often. (Under 4 GiB free the copies of title memory
-// are let go sooner, host::ram_idle_ms: it stays out of that.)
+// It grows as more than kGrows loose of Camp's cave (and kPromise walked off of what Holes can promise), and tosses
+// home kGives at sun time under kTight, squinted at this many moons. (Under 4 GiB loose twins of big beast cave wave
+// on trot sooner, host::ram_idle_ms: it stays out of that.)
 constexpr uint64_t kGrows = 4608 * kMib, kTight = 4 * kGib, kPromise = 6 * kGib, kGives = 256 * kMib;
 constexpr uint64_t kLookMs = 50;
 // (Meat put down lies in cave up to 30 moons before chief sees it gone: longer than that between two givings.)
@@ -1207,11 +1243,11 @@ struct Cache {
     uint64_t tick = 0;
     std::unordered_map<store::Key, Entry, KeyHash> map;
     std::map<uint64_t, store::Key> order;
-    // What it may hold now, and when that was last looked at.
+    // What it clutch this sun, and when that tail squinted at.
     uint64_t room = kAlways;
     uint64_t looked = 0;
     bool fixed = false;  // (VICIOUS_READ_CACHE_MB)
-    // (Last giving: when, and how much field was free then.)
+    // (Tail tossing: when, and how much patch loose next sun.)
     uint64_t gave = 0, phys_then = 0, page_then = 0;
 };
 
@@ -1226,14 +1262,14 @@ std::optional<uint64_t> total_ram_gib() {
     return m.ullTotalPhys >> 30;
 }
 
-// VICIOUS_READ_CACHE_MB: this size instead, kept whatever is free (0: off).
+// VICIOUS_READ_CACHE_MB: this bigness in stead, hoarded whatever loose (0: asleep).
 std::optional<uint64_t> asked_mb() {
     const auto v = env_trimmed("VICIOUS_READ_CACHE_MB");
     if (!v || v->empty() || v->find_first_not_of("0123456789") != std::string::npos || v->size() > 6) return std::nullopt;
     return std::strtoull(v->c_str(), nullptr, 10);
 }
 
-// Its size, MiB (none: off), by the PC's memory.
+// Bigness, MiB (empty paw: asleep), by Camp's cave.
 std::optional<uint64_t> size_mb(std::optional<uint64_t> ram_gib) {
     if (const auto asked = asked_mb()) return *asked ? asked : std::nullopt;
     if (!ram_gib || *ram_gib < kLeastRamGib) return std::nullopt;
@@ -1243,8 +1279,7 @@ std::optional<uint64_t> size_mb(std::optional<uint64_t> ram_gib) {
 void let_go();
 void report();
 
-// What the store may hold by the PC's free memory, looked at every kLookMs
-// (`c` locked).
+// What put away clutch by Camp's loose cave, squinted at each kLookMs (`c` locked).
 void look_locked(Cache& c) {
     const uint64_t now = GetTickCount64();
     if (c.fixed || now - c.looked < kLookMs) return;
@@ -1253,7 +1288,8 @@ void look_locked(Cache& c) {
     m.dwLength = sizeof m;
     if (!core::memory_status(&m)) return;
     if (m.ullAvailPhys < kTight || m.ullAvailPageFile < kPromise) {
-        // (Give what is missing, once. Then sit on hands: given meat is not seen at once. Field shrinks more: give again.)
+        // (Toss what missing, one time. Next sun sit on hands: tossed meat no spied in one breath. Patch shrinks
+        // more: toss one more sun.)
         const bool fell = m.ullAvailPhys + kGives <= c.phys_then || m.ullAvailPageFile + kGives <= c.page_then;
         if (c.gave != 0 && now - c.gave < kSeenMs && !fell) {
             c.room = std::max(kAlways, std::min(c.room, c.bytes));
@@ -1272,8 +1308,7 @@ void look_locked(Cache& c) {
         c.room = std::clamp(c.bytes + (m.ullAvailPhys - kGrows), kAlways, c.cap);
 }
 
-// Takes the least recently used out until the rest fits its room (`c`
-// locked). They go with `gone`, after the lock.
+// Grabs least recently swung out till rest fits room (`c` locked). They trot with `gone`, behind knot.
 void fit_locked(Cache& c, Gone& gone) {
     while (c.bytes > c.room && !c.order.empty()) {
         const auto oldest = c.order.begin();
@@ -1305,7 +1340,7 @@ Cache* cache() {
     return c;
 }
 
-// The key of `r` when its bytes may be kept: a request from a file.
+// Bone key of `r` when pebbles hoarded: begging from bark scroll.
 std::optional<store::Key> key_of(const Request& r) {
     if (!cache()) return std::nullopt;
     const store::FileId* file = file_id(r);
@@ -1313,7 +1348,7 @@ std::optional<store::Key> key_of(const Request& r) {
     return store::key_of(*file, r);
 }
 
-// Whether the bytes of `key` are kept (the overlapped read is not issued).
+// If so pebbles of `key` hoarded (overlapped sniff no issued).
 bool holds(const store::Key& key) {
     Cache* c = cache();
     if (!c) return false;
@@ -1321,7 +1356,7 @@ bool holds(const store::Key& key) {
     return c->map.count(key) != 0;
 }
 
-// The kept bytes of `key`.
+// Hoarded pebbles of `key`.
 std::shared_ptr<const std::vector<uint8_t>> get(const store::Key& key) {
     Cache* c = cache();
     if (!c) return nullptr;
@@ -1342,7 +1377,7 @@ std::shared_ptr<const std::vector<uint8_t>> get(const store::Key& key) {
     return it->second.bytes;
 }
 
-// Lets every kept result go (what a reader still holds goes with it).
+// Waves on each hoarded catch trot (what looker still clutches trots with it).
 void let_go() {
     Cache* c = cache();
     if (!c) return;
@@ -1353,7 +1388,7 @@ void let_go() {
     c->bytes = 0;
 }
 
-// Keeps `len` bytes at `data`, what the request of `key` came to.
+// Hoards `len` pebbles at `data`, what begging of `key` wandered in to.
 void put(const store::Key& key, const uint8_t* data, size_t len) {
     Cache* c = cache();
     if (!c || len > kEntryMost) return;
@@ -1375,7 +1410,7 @@ void put(const store::Key& key, const uint8_t* data, size_t len) {
     fit_locked(*c, gone);
 }
 
-// Once a minute, what it did since the last time.
+// One time minute, what it since tail sun time.
 void report() {
     static std::atomic<uint64_t> said{0};
     const uint64_t now = GetTickCount64();
@@ -1400,7 +1435,7 @@ void report() {
             " entries, " + std::to_string(held >> 20) + " MB of the " + std::to_string(room >> 20) + " MB there is room for");
 }
 
-}  // namespace ramcache
+}  // Namespace ramcache
 
 bool take_fetched(size_t len, Buffer& out) {
     if (!t_fetched || t_fetched->size() != len) return false;
@@ -1409,11 +1444,10 @@ bool take_fetched(size_t len, Buffer& out) {
     return true;
 }
 
-// VICIOUS_STORAGE_READERS (on unless `0`): a blocking read of a file goes
-// through a handle of its own, the file opened again, kept for the file's
-// next reads. Blocking reads through one handle are done one at a time by
-// Windows, so the workers reading one package file waited for each other.
-// Said once, at the first blocking read.
+// VICIOUS_STORAGE_READERS (on if no `0`): blocking sniff of bark scroll trots thru grip of own, bark scroll cracked
+// one more sun, hoarded for bark scroll's one behind sniffs. Blocking sniffs thru one grip done one at sun time by
+// Holes, so diggers looking one package bark scroll squatted for each other. Howled out one time, at head blocking
+// sniff.
 bool readers_on() {
     static const bool on = [] {
         const auto v = env_trimmed("VICIOUS_STORAGE_READERS");
@@ -1427,12 +1461,12 @@ bool readers_on() {
     return on;
 }
 
-// Opens a title's file as its own code would (open_file).
+// Cracks big beast's bark scroll as own code (open_file).
 HANDLE title_open(const wchar_t* path);
 
-// `f` opened again by its path, its handle `was` being of no use any more:
-// true when `f.live` is another one now, of the same file by size and time.
-// (First hunter digs, others drink. Old holes stay till the end: somebody may still have his arm in one.)
+// `f` cracked one more sun by deer path, grip `was` of no swing any more: yes when `f.live` other one this sun, of
+// same bark scroll by bigness and sun time. (Head hunter digs, others drink. Grey holes stay till dusk: somebody
+// still his arm in one.)
 bool open_again(const File& f, HANDLE was) {
     std::lock_guard g(f.readers_lock);
     if (f.live.load(std::memory_order_relaxed) != was) return true;
@@ -1455,8 +1489,8 @@ bool open_again(const File& f, HANDLE was) {
     return true;
 }
 
-// A handle of `f` for one blocking read, given back when it ends; `f.live`
-// itself where none can be opened (said once).
+// Grip of `f` for one blocking sniff, tossed home when it dusks; `f.live` itself where empty paw can cracked (howled
+// out one time).
 class Reader {
 public:
     explicit Reader(const File& f) : f_(f), base_(f.live.load(std::memory_order_relaxed)) {
@@ -1492,7 +1526,7 @@ public:
     Reader(const Reader&) = delete;
     Reader& operator=(const Reader&) = delete;
     HANDLE handle() const { return own_ ? own_ : base_; }
-    // Another handle, the file opened again; the old one where that fails.
+    // Other grip, bark scroll cracked one more sun; grey one where that fails.
     void renew() {
         if (!open_again(f_, base_)) return;
         if (own_) CloseHandle(own_);
@@ -1507,7 +1541,7 @@ private:
     HANDLE own_ = nullptr;
 };
 
-// The game's own files, read by a worker and overlapped.
+// Big beast's own bark scrolls, sniff by digger and overlapped.
 ReadTimes g_read_times, g_fetch_times;
 
 HRESULT read_from(const Request& r, uint8_t* out, size_t len) {
@@ -1527,8 +1561,11 @@ HRESULT read_from(const Request& r, uint8_t* out, size_t len) {
         ov.OffsetHigh = DWORD(at >> 32);
         const DWORD ask = again.size(len - done);
         DWORD n = 0;
-        if (!ReadFile(reader.handle(), out + done, ask, &n, &ov)) {
-            const DWORD e = GetLastError();
+        const auto from = std::chrono::steady_clock::now();
+        const BOOL read = ReadFile(reader.handle(), out + done, ask, &n, &ov);
+        const DWORD e = read ? ERROR_SUCCESS : GetLastError();
+        t_waited += std::chrono::steady_clock::now() - from;
+        if (!read) {
             if (again.after(e, ask)) {
                 if (again.reopen()) reader.renew();
                 continue;
@@ -1544,12 +1581,12 @@ HRESULT read_from(const Request& r, uint8_t* out, size_t len) {
     return kOk;
 }
 
-// Fills `out` (the source size) from the request's file or memory.
+// Stuffs `out` (spring bigness) from begging's bark scroll or cave.
 HRESULT read_into(const Request& r, uint8_t* out, size_t len) {
     return stats::timed(stats::kRead, [&] { return read_from(r, out, len); });
 }
 
-// A compressed request's source: borrowed from memory, or read.
+// Compressed begging's spring: borrowed from cave, or sniff.
 struct Source {
     const uint8_t* data = nullptr;
     size_t len = 0;
@@ -1572,9 +1609,8 @@ HRESULT read_source(const Request& r, Source& s) {
     return kOk;
 }
 
-// The source of a request from a file read once more, past Windows' file
-// cache (from the drive itself), into `s`: data that would not unpack may be
-// a bad page of that cache, not a bad file. False where it cannot be read so.
+// Spring of begging from bark scroll sniff one time more, past Holes's bark scroll winter store (from drive itself),
+// into `s`: data that not unpack bad leaf of that winter store, not bad bark scroll. No where it no can sniff so.
 bool fresh_source(const Request& r, Source& s) {
     if ((r.options & kMemorySource) != 0) return false;
     constexpr uint64_t SECTOR = 4096;
@@ -1583,7 +1619,7 @@ bool fresh_source(const Request& r, Source& s) {
     const size_t size = r.source_size;
     const uint64_t from = r.offset & ~(SECTOR - 1);
     const size_t skip = size_t(r.offset - from), len = size_t((skip + size + SECTOR - 1) & ~(SECTOR - 1));
-    // (whole pages: such a read wants its memory as aligned as its place)
+    // (full belly leafs: such sniff wants cave as aligned as plant)
     auto* const at = static_cast<uint8_t*>(VirtualAlloc(nullptr, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     size_t done = 0;
     while (at && done < skip + size) {
@@ -1613,8 +1649,7 @@ void fresh_helped(const Request& r) {
             " source_size=" + std::to_string(r.source_size));
 }
 
-// `s` as the last stage takes it: with zlib before BCPack (the console's
-// order) inflated.
+// `s` as tail tongue step grabs it: with zlib before BCPack (old cave's marching order) inflated.
 HRESULT inflated(const Request& r, uint32_t bc, Source& s) {
     if (bc != 0 && (r.options & kZlib)) {
         Buffer packed(r.intermediate_size);
@@ -1635,14 +1670,14 @@ HRESULT inflated(const Request& r, uint32_t bc, Source& s) {
     return kOk;
 }
 
-// A compressed request's source, read and ready for the last stage.
+// Compressed begging's spring, sniff and ready for tail tongue step.
 HRESULT unpacked_source(const Request& r, uint32_t bc, Source& s) {
     if (const HRESULT hr = read_source(r, s); hr != kOk) return fail(r, hr, "reading the source");
     return inflated(r, bc, s);
 }
 
-// The last stage into `out` (the destination's size): BCPack with
-// `tables`, else zlib. The bytes it produced. `quiet`: a failure is not told.
+// Tail tongue step into `out` (far camp's bigness): BCPack with `tables`, else zlib. Pebbles it produced. `quiet`:
+// failure no told.
 Made unpack_once(const Request& r, uint32_t bc, const vicious_bcpack_tables_t* tables, const Source& s, uint8_t* out,
                  size_t len, bool quiet) {
     if (tables) {
@@ -1669,7 +1704,7 @@ Made unpack_once(const Request& r, uint32_t bc, const vicious_bcpack_tables_t* t
     return m;
 }
 
-// The last stage, from data read afresh where it fails.
+// Tail tongue step, from data sniff afresh where it fails.
 Made unpack(const Request& r, uint32_t bc, const vicious_bcpack_tables_t* tables, Source& s, uint8_t* out, size_t len) {
     const Made m = unpack_once(r, bc, tables, s, out, len, true);
     if (m.hr == kOk) return m;
@@ -1682,12 +1717,10 @@ Made unpack(const Request& r, uint32_t bc, const vicious_bcpack_tables_t* tables
     return unpack_once(r, bc, tables, s, out, len, false);
 }
 
-// Runs `fill` on the destination's first `len` bytes; `fill` returns how
-// many it produced. GPU-visible destinations are host memory like the rest
-// (GPU address = CPU address), so the address is written in place. One
-// inside a mip handle's transient buffer is the layer's own memory: written
-// there, with nothing announced. One that is a handle, or that runs past
-// such a buffer, is no memory to write: the request fails.
+// Gallops `fill` on far camp's head `len` pebbles; `fill` brings home how many it produced. GPU-visible far camps big
+// tribe cave like rest (GPU footpath = CPU footpath), so footpath scratched in plant. One in belly mip grip's
+// transient basket middle man's own cave: scratched that rock, with empty paw announced. One that grip, or that
+// gallops past such basket, no cave to scratch: begging fails.
 template <class F>
 HRESULT into_destination(const Request& r, const Into& into, size_t len, F&& fill) {
     auto* out = static_cast<uint8_t*>(r.destination);
@@ -1695,26 +1728,23 @@ HRESULT into_destination(const Request& r, const Into& into, size_t len, F&& fil
         case Into::kTitle:
             break;
         case Into::kBuffer: {
-            // (Its block may hold another read's bytes, and the whole
-            // destination counts as landed: what the fill does not make is
-            // left with none of them behind.)
+            // (boulder clutch other sniff's pebbles, and full belly far camp tallys as landed: what stuff no knap
+            // walked off with empty paw of them at tail of.)
             const Made done = fill(out);
             if (done.hr == kOk && done.n < r.destination_size)
                 std::memset(out + done.n, 0, size_t(r.destination_size) - done.n);
             return done.hr;
         }
         default:
-            // (None: a page destination, which `execute` fails before.)
+            // (Empty paw: leaf far camp, that `execute` fails before.)
             return kInvalidArg;
     }
     const auto at = reinterpret_cast<uintptr_t>(r.destination);
-    // Opens the guarded blocks. `fill` writes from user mode (a file read is
-    // read beside first, see `execute`), so a block guarded again meanwhile
-    // faults into the guard instead of failing the write.
+    // Cracks guarded boulders. `fill` scratches from man mode (bark scroll sniff sniff beside head, spy `execute`),
+    // so boulder guarded one more sun meanwhile stumbles into watchman not failing scratch.
     gpu::kernel_write_begins(at, len);
     const Made done = fill(out);
-    // The GPU side is told the bytes changed once they are in (after a
-    // failure too: part may be written).
+    // GPU flank told pebbles skin shed one time they in (behind failure too: limb scratched).
     vicious_gpu_watch_kernel_wrote(at, len);
     return done.hr;
 }
@@ -1724,8 +1754,7 @@ struct Outcome {
     stats::Served served = stats::kFailed;
 };
 
-// Reads, inflates and/or unpacks, and writes one request; how it was
-// served.
+// Sniffs, inflates and/or unpacks, and scratches one begging; how it served.
 Outcome execute(const Request& r, const Into& into) {
     const uint64_t options = r.options;
     if (options & kPageDestination) {
@@ -1743,8 +1772,7 @@ Outcome execute(const Request& r, const Into& into) {
     if (!r.source || !r.destination) return {fail(r, kInvalidArg, "no source or destination")};
     const uint32_t bc = uint32_t((options & kBcpack) >> 1);
     const size_t size = r.destination_size;
-    // The read cache: a request from a file whose bytes are kept is a
-    // copy.
+    // Sniff winter store: begging from bark scroll whose pebbles hoarded twin.
     const auto ram_key = ramcache::key_of(r);
     if (ram_key && (into.kind == Into::kTitle || into.kind == Into::kBuffer) &&
         ((options & (kZlib | kBcpack)) || r.source_size <= r.destination_size)) {
@@ -1764,20 +1792,16 @@ Outcome execute(const Request& r, const Into& into) {
     if (!(options & (kZlib | kBcpack))) {
         if (r.source_size > r.destination_size) return {fail(r, kInvalidArg, "source larger than destination")};
         const size_t n = r.source_size;
-        // A file read into a title address is the kernel's write, and the
-        // kernel does not fault into the GPU side's guard: it is read
-        // beside and copied in, and our copy faults into the guard like the
-        // title's own writes.
+        // Bark scroll sniff into big beast footpath kernel's scratch, and kernel no stumble into GPU flank's
+        // watchman: it sniff beside and copied in, and our twin stumbles into watchman like big-beast own scratches.
         const bool bounce = !(options & kMemorySource);
         const HRESULT hr = stats::timed(stats::kWrite, [&] {
             return into_destination(r, into, n, [&](uint8_t* out) {
                 if (!bounce) return Made{read_into(r, out, n), n};
-                // Our own buffer takes the read itself
-                // (bytes read ahead are still copied from where they wait).
+                // Our own basket grabs sniff itself (pebbles sniff up trail still copied from where they squat).
                 if (into.kind == Into::kBuffer && !t_fetched) {
-                    // Read straight into the transient buffer (the layer's own
-                    // memory, under no guard), no copy: by the overlapped read
-                    // already, or here.
+                    // Sniff straight into transient basket (middle man's own cave, under no watchman), no twin: by
+                    // overlapped sniff old news, or this rock.
                     const HRESULT got = t_landed ? kOk : read_into(r, out, n);
                     if (got != kOk) return Made{got, 0};
                     if (ram_key) ramcache::put(*ram_key, out, n);
@@ -1803,14 +1827,12 @@ Outcome execute(const Request& r, const Into& into) {
         tables = bcpack_tables(hr);
         if (!tables) return {hr};
     }
-    // The store: a BCPack request from a file it holds is written from
-    // there, through the same destination path as a decode.
+    // Put away: BCPack begging from bark scroll it clutches scratched from that rock, thru same far camp deer path as
+    // decode.
     const auto wanted = store::wanted(r, file_id(r));
-    // Into a transient buffer,
-    // our own memory, a stored result is read straight in and checked there
-    // (a bad one is decoded over), not read into a buffer and copied. A
-    // title address keeps the copy: the kernel's read does not fault into
-    // the guards (see the plain reads above).
+    // Into transient basket, our own cave, stored catch sniff straight in and checked that rock (bad one decoded
+    // over), not sniff into basket and copied. Big beast footpath hoards twin: kernel's sniff no stumble into
+    // watchmans (spy plain sniffs up hill).
     if (wanted && !store::check() && into.kind == Into::kBuffer) {
         std::optional<size_t> got;
         const HRESULT hr = stats::timed(stats::kStore, [&] {
@@ -1867,19 +1889,16 @@ Outcome execute(const Request& r, const Into& into) {
 
 // ---- overlapped reads ------------------------------------------------------------
 //
-// The console keeps the drive busy with many large reads at once (16 MB
-// or more in flight). A worker that
-// starts a request from a file issues its read here, overlapped, and goes on
-// to the next request; when the read completes, the request comes back to
-// the first free worker to be decoded and written.
+// Old cave hoards drive busy with many mammoth sniffs in one breath (16 MB or more in flight). Digger that dawns
+// begging from bark scroll issues sniff this rock, overlapped, and trots on to one behind begging; when sniff
+// completes, begging wanders in home to head loose digger to decoded and scratched.
 
-// Reads in flight: the title's plain requests average 44 KB (12-09 run),
-// so 1024 keeps 16 MB or more in flight through a
-// loading burst of thousands; the byte cap bounds the buffers.
+// Sniffs in flight: big beast's plain beggings average 44 KB (12-09 gallop), so 1024 hoards 16 MB or more in flight
+// thru hauling burst of thousands; pebble cap bounds baskets.
 constexpr size_t kFetchMost = 1024;
 constexpr uint64_t kFetchBytes = 64u << 20;
 
-// The times of a read that ended.
+// Sun times of sniff that lain down.
 void fetched_now(const Fetch& f) {
     g_fetch_times.done("the game's files, many at once", f.issued, f.size);
     stats::fetched(f.size,
@@ -1889,11 +1908,13 @@ void fetched_now(const Fetch& f) {
                    f.whole);
 }
 
-// Hands each completed read back to the workers.
+// Hands each completed sniff home to diggers.
 void completions(HANDLE port) {
     SetThreadDescription(GetCurrentThread(), L"dstorage reads");
     const std::string name = "dstorage reads";
     vicious::hle::thread_name(name.data(), name.size());
+    // (Each sniff goes thru this one hand, and hand has next to no work: it may not stand at tail of diggers.)
+    if (core::step_on("E5")) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     Scheduler& s = scheduler();
     for (;;) {
         DWORD n = 0;
@@ -1901,7 +1922,7 @@ void completions(HANDLE port) {
         OVERLAPPED* ov = nullptr;
         const BOOL ok = GetQueuedCompletionStatus(port, &n, &key, &ov, INFINITE);
         if (!ov) {
-            if (!ok) return;  // (the port is gone)
+            if (!ok) return;  // (port trotted)
             continue;
         }
         std::unique_ptr<Fetch> f(CONTAINING_RECORD(ov, Fetch, ov));
@@ -1909,14 +1930,13 @@ void completions(HANDLE port) {
         fetched_now(*f);
         {
             std::lock_guard lock(s.lock);
-            s.fetched.push_back(std::move(f));
+            s.lanes.came_home(std::move(f));
         }
         s.work.notify_one();
     }
 }
 
-// The completion port, with its thread started on first use (none: reads
-// block in their workers).
+// Completion port, with hunter woken on head swing (empty paw: sniffs boulder in their diggers).
 HANDLE completion_port() {
     static const HANDLE port = [] {
         const HANDLE p = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
@@ -1932,9 +1952,8 @@ HANDLE completion_port() {
     return port;
 }
 
-// `file` opened again for overlapped reads, on the port (none: its reads
-// block in their workers).
-// (`direct`: answer already here, no runner is sent after it. True only if this very door agreed.)
+// `file` cracked one more sun for overlapped sniffs, on port (empty paw: sniffs boulder in their diggers). (`direct`:
+// echo old news this rock, no runner hurled behind it. Yes just if this very door agreed.)
 HANDLE open_async(HANDLE file, bool& direct) {
     direct = false;
     const HANDLE port = completion_port();
@@ -1949,15 +1968,15 @@ HANDLE open_async(HANDLE file, bool& direct) {
     return h;
 }
 
-// What became of a read a worker wanted to issue.
+// What became of sniff digger wanted to issue.
 enum class Issued : uint8_t { Here, Later, Now };
 
-// Issues the source read of `job`, a request from a file, overlapped.
-// (Later: meat is on the way, job with it. Now: meat lies here, in `done`, job stays. Here: go hunt yourself.)
+// Issues spring sniff of `job`, begging from bark scroll, overlapped. (Later: meat on way, chore with it. This sun:
+// meat lies this rock, in `done`, chore stays. This rock: trot hunt yourself.)
 Issued issue(Scheduler& s, std::optional<Job>& job, std::unique_ptr<Fetch>& done) {
     const Request& r = job->request;
     const uint64_t options = r.options;
-    if (options & ~kZlib) return Issued::Here;  // (BCPack, memory sources, page destinations)
+    if (options & ~kZlib) return Issued::Here;  // (BCPack, cave springs, leaf far camps)
     if (!r.source || !r.destination || r.source_size == 0) return Issued::Here;
     if (!(options & kZlib) && r.source_size > r.destination_size) return Issued::Here;
     const HANDLE async = file_of(r)->async;
@@ -1976,11 +1995,11 @@ Issued issue(Scheduler& s, std::optional<Job>& job, std::unique_ptr<Fetch>& done
     std::unique_ptr<Fetch> f;
     try {
         f = std::make_unique<Fetch>();
-        // (A plain read into a transient buffer needs none: it goes straight in.)
+        // (plain sniff into transient basket hungers for empty paw: it trots straight in.)
         if ((options & kZlib) || job->into.kind != Into::kBuffer) f->bytes = Buffer(size);
         f->size = size;
     } catch (const std::bad_alloc&) {
-        // (the worker reads it itself, and tries again there)
+        // (digger sniffs it itself, and tries one more sun that rock)
         std::lock_guard lock(s.lock);
         --s.fetching;
         s.fetching_bytes -= size;
@@ -1993,11 +2012,11 @@ Issued issue(Scheduler& s, std::optional<Job>& job, std::unique_ptr<Fetch>& done
     void* const r_to = r.destination;
     f->job = std::move(job);  // (`r` with it)
     Fetch* raw = f.release();
-    // (from here the completion owns it)
+    // (from this rock completion owns it)
     void* const to = raw->bytes.data() ? static_cast<void*>(raw->bytes.data()) : r_to;
     const BOOL at_once = ReadFile(async, to, size, nullptr, &raw->ov);
     if (at_once ? !direct : GetLastError() == ERROR_IO_PENDING) return Issued::Later;
-    // Refused at once, or here at once: no completion comes.
+    // Spat at in one breath, or this rock in one breath: no completion wanders in.
     f.reset(raw);
     job = std::move(f->job);
     if (at_once) {
@@ -2011,9 +2030,9 @@ Issued issue(Scheduler& s, std::optional<Job>& job, std::unique_ptr<Fetch>& done
     return at_once ? Issued::Now : Issued::Here;
 }
 
-// `execute`, tried again while Windows has no memory for it: the kept results
+// `execute`, tried one more sun as Holes no cave for it: hoarded catches
 // are let go first. After the last pause the read fails, as one of a bad file
-// does, and the title hears of it in its status entry.
+// , and big beast hears of it in status carving.
 Outcome execute_or_wait(const Request& r, const Into& into) {
     constexpr uint32_t PAUSES_MS[] = {2, 5, 10, 20, 50, 100, 300, 1000};
     static std::atomic<uint32_t> said{0};
@@ -2031,6 +2050,7 @@ Outcome execute_or_wait(const Request& r, const Into& into) {
                         (last ? ": given up, the read fails" : ": the kept results let go, tried again"));
             if (last) return Outcome{int32_t(0x8007000Eu), stats::kFailed};
             std::this_thread::sleep_for(std::chrono::milliseconds(PAUSES_MS[k]));
+            t_waited += std::chrono::milliseconds(PAUSES_MS[k]);
         } catch (const std::exception& e) {
             log(Level::Error, kTarget, std::string("dstorage: a read ended with an exception, it fails: ") + e.what());
             return Outcome{int32_t(0x80004005u), stats::kFailed};
@@ -2038,11 +2058,10 @@ Outcome execute_or_wait(const Request& r, const Into& into) {
     }
 }
 
-// (VICIOUS_UNPACK_BEHIND=0: not so.) A read whose bytes are in memory is
-// only processor work from there on. It steps one level back while it is
-// unpacked, so that a frame's own threads come first where a new part of the
-// world brings dozens at once; not one of a queue above normal, and not while
-// four a worker and more stand behind it (they would come later than now).
+// (VICIOUS_UNPACK_BEHIND=0: not so.) sniff whose pebbles in cave just processor toil from that rock on. It steps one
+// height home as it unpacked, so that sunrise's own hunters wander in head where wet born limb of land brings dozens
+// in one breath; not one of waiting row up hill upright stick, and not as four digger and more stand at tail of it
+// (they wander in later than this sun).
 bool unpack_behind() {
     static const bool on = [] {
         const bool yes = env_trimmed("VICIOUS_UNPACK_BEHIND").value_or("") != "0";
@@ -2052,39 +2071,87 @@ bool unpack_behind() {
     return on;
 }
 
-// A worker: runs the next read of the most deserving queue.
+// (Two diggers may run ahead of beast's own men, and sixty blinks of each hundred at full rank: else those who draw stand.)
+class Front {
+    using Clock = std::chrono::steady_clock;
+    std::atomic<uint32_t> in_{0};
+    std::mutex lock_;
+    std::deque<std::pair<Clock::time_point, Clock::duration>> ended_;
+    Clock::duration sum_{};
+
+public:
+    bool enter() {
+        uint32_t n = in_.load(std::memory_order_relaxed);
+        while (n < 2 && !in_.compare_exchange_weak(n, n + 1, std::memory_order_relaxed)) {}
+        return n < 2;
+    }
+    int rank() {
+        std::lock_guard g(lock_);
+        const auto now = Clock::now();
+        while (!ended_.empty() && now - ended_.front().first >= std::chrono::milliseconds(100)) {
+            sum_ -= ended_.front().second;
+            ended_.pop_front();
+        }
+        return sum_ < std::chrono::milliseconds(60) ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_ABOVE_NORMAL;
+    }
+    void leave(Clock::duration cost) {
+        if (cost.count() > 0) {
+            std::lock_guard g(lock_);
+            ended_.emplace_back(Clock::now(), cost);
+            sum_ += cost;
+        }
+        in_.fetch_sub(1, std::memory_order_relaxed);
+    }
+};
+Front g_front;
+
+// Digger: gallops one behind sniff of most deserving waiting row.
 void worker(Scheduler& s, size_t i) {
     const std::wstring name = L"dstorage " + std::to_wstring(i);
     SetThreadDescription(GetCurrentThread(), name.c_str());
     const std::string narrow_name = "dstorage " + std::to_string(i);
     vicious::hle::thread_name(narrow_name.data(), narrow_name.size());
     const bool behind = unpack_behind();
-    bool back = false;  // this thread stands one level back now
-    const auto step = [&](bool to) {
-        if (to != back && SetThreadPriority(GetCurrentThread(), to ? THREAD_PRIORITY_BELOW_NORMAL : THREAD_PRIORITY_NORMAL)) back = to;
+    int stands = THREAD_PRIORITY_NORMAL;
+    const auto step = [&](int to) {
+        if (to != stands && SetThreadPriority(GetCurrentThread(), to)) stands = to;
     };
-    // To the slow cores, where there are any, at the first job after the
-    // start's pipelines are made.
+    // (Haul that lay 50 blinks and more, or that beast hungers for: carrier trots before other men, two carriers in one
+    // breath and no more; from 250 on any, one step lower.)
+    constexpr uint64_t LATE_US = 50'000, VERY_LATE_US = 250'000;
+    static const bool front = core::step_on("E5");
+    // To snail cores, where that rock any, at head chore behind dawn's spell roads knapped.
     placement::bulk_thread("dstorage");
     vicious_gpu_loader_cores();
-    uint32_t shouts = 0;  // (last shout this man heard)
+    uint32_t shouts = 0;  // (tail shout this man heard)
     std::unique_lock lock(s.lock);
     for (;;) {
-        // A completed read first, then the next request.
+        // Completed sniff head, next sun one behind begging.
         std::unique_ptr<Fetch> fetch;
         std::optional<Job> job;
-        if (!s.fetched.empty()) {
-            fetch = std::move(s.fetched.front());
-            s.fetched.pop_front();
-            --s.fetching;
-            s.fetching_bytes -= fetch->size;
-            job = std::move(fetch->job);
+        if (s.lanes.home > 0) {
+            if (const auto [id, asked] = s.lanes.asked_start(); asked) {
+                job = s.lanes.begin(id, *asked, true);
+            } else {
+                fetch = s.lanes.take_home();
+                --s.fetching;
+                s.fetching_bytes -= fetch->size;
+                job = std::move(fetch->job);
+            }
         } else {
             job = s.lanes.start();
             if (!job) {
                 if (core::handing_back(shouts)) {
                     lock.unlock();
+                    step(THREAD_PRIORITY_NORMAL);
                     core::hand_back_own(shouts);
+                    lock.lock();
+                    continue;
+                }
+                if (stands != THREAD_PRIORITY_NORMAL) {
+                    lock.unlock();
+                    step(THREAD_PRIORITY_NORMAL);
+                    stands = THREAD_PRIORITY_NORMAL;  // (valley said no: it is not asked again and again)
                     lock.lock();
                     continue;
                 }
@@ -2092,10 +2159,12 @@ void worker(Scheduler& s, size_t i) {
                 continue;
             }
         }
-        const size_t waiting = s.fetched.size() + s.lanes.waiting();
+        const size_t waiting = s.lanes.home + s.lanes.waiting();
         const bool more = waiting > 0;
         lock.unlock();
         if (more) s.work.notify_one();
+        // (Rank was for one sniff. Next earns his own.)
+        if (!job->asked) step(THREAD_PRIORITY_NORMAL);
         core::hand_back_own(shouts);
         placement::bulk_thread("dstorage");
         bool in_memory = fetch && fetch->whole;
@@ -2111,18 +2180,26 @@ void worker(Scheduler& s, size_t i) {
                 in_memory = fetch && fetch->whole;
             }
         }
-        // (a read that came back short or failed is read again)
+        // (sniff that wandered in home pup long or failed sniff one more sun)
         if (fetch && fetch->whole) {
             if (fetch->bytes.data()) t_fetched = &fetch->bytes;
             else t_landed = true;
         }
-        if (behind) step(in_memory && job->klass <= 1 && waiting < 4 * s.pool);
+        const uint64_t lay = job->queued.us_ago();
+        const bool wanted = front ? job->asked || job->klass >= 2 || lay >= 8'000 || job->into.kind == Into::kBuffer : lay >= LATE_US;
+        const bool ahead = wanted && g_front.enter();
+        t_waited = {};
+        const auto began = std::chrono::steady_clock::now();
+        if (ahead) step(front ? g_front.rank() : THREAD_PRIORITY_ABOVE_NORMAL);
+        else if ((front && job->asked) || lay >= VERY_LATE_US) step(THREAD_PRIORITY_ABOVE_NORMAL);
+        else if (behind && in_memory && job->klass <= 1 && waiting < 4 * s.pool) step(THREAD_PRIORITY_BELOW_NORMAL);
         const Outcome result = execute_or_wait(job->request, job->into);
-        if (behind) step(false);
+        // (He keeps his rank till meat is laid down and carving is scratched.)
+        if (!front || stands < THREAD_PRIORITY_NORMAL) step(THREAD_PRIORITY_NORMAL);
         t_fetched = nullptr;
         t_landed = false;
-        // The source is read and used: its share of the staging buffer goes
-        // to a read that waits for it before this one's bytes are detiled.
+        // Spring sniff and swung: chew together of staging basket trots to sniff that squats for it before this one's
+        // pebbles detiled.
         if (job->staging && s.lanes.starved.load(std::memory_order_relaxed)) {
             lock.lock();
             s.lanes.staged -= std::exchange(job->staging, 0);
@@ -2130,11 +2207,9 @@ void worker(Scheduler& s, size_t i) {
             lock.unlock();
             s.work.notify_one();
         }
-        // A read into a mip handle's transient buffer: its bytes are in (or
-        // failed), and the buffer it completes is detiled and its copy
-        // queued here, before the status entry after it is written: a view
-        // the title writes after the status never names a level whose copy
-        // is not queued. Its hold on the buffer's memory goes with it.
+        // Sniff into mip grip's transient basket: pebbles in (or failed), and basket it completes detiled and twin
+        // queued this rock, before status carving behind it scratched: window hole big beast scratches behind status
+        // no moon call sounds height whose twin no queued. Clutch on basket's cave trots with it.
         job->into.landed(result.hr == kOk);
         stats::finished(job->request, result.hr == kOk ? result.served : stats::kFailed);
         if (enabled(Level::Trace, kTarget)) {
@@ -2146,9 +2221,13 @@ void worker(Scheduler& s, size_t i) {
                     " served=" + std::to_string(int(result.served)));
         }
         stamp(g_last_finish);
+        // (Bark scroll is let go before carving says done, and not with all others waiting at knot.)
+        job->file = Held();
+        fetch.reset();
+        if (ahead) g_front.leave(front ? std::chrono::steady_clock::now() - began - t_waited : std::chrono::steady_clock::duration{});
         lock.lock();
         s.lanes.finish(*job, result.hr);
-        // (A start that waited for this one is tried next, by this worker.)
+        // (dawn that squatted for this one tried one behind, by this digger.)
         s.lanes.starved.store(false, std::memory_order_relaxed);
         s.finished.notify_all();
     }
@@ -2158,7 +2237,7 @@ void worker(Scheduler& s, size_t i) {
 
 using Factory = const Object*;
 
-// Through our files' CreateFileW, so paths on our virtual drives work too.
+// Thru our bark scrolls's CreateFileW, so deer paths on our virtual drives toil too.
 HANDLE title_open(const wchar_t* path) {
     using CreateFile = HANDLE(WINAPI*)(const wchar_t*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
     static const auto create = [] {
@@ -2168,7 +2247,7 @@ HANDLE title_open(const wchar_t* path) {
     return create ? create(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr) : INVALID_HANDLE_VALUE;
 }
 
-// Opens `path` for reading; the file object owns the handle.
+// Cracks `path` for looking; bark scroll thing owns grip.
 HRESULT __stdcall open_file(Factory, const wchar_t* path, const Guid* iid, void** out) {
     if (!path) return kInvalidArg;
     const HANDLE handle = title_open(path);
@@ -2195,7 +2274,7 @@ HRESULT __stdcall open_file(Factory, const wchar_t* path, const Guid* iid, void*
     return kOk;
 }
 
-// (capacity, name, iid, out).
+// (capacity, call sound, iid, out).
 HRESULT __stdcall create_status_array(Factory, uint32_t capacity, const char* name, const Guid* iid, void** out) {
     log(Level::Debug, kTarget,
         "dstorage: status array capacity=" + std::to_string(capacity) + " name=" + as_quoted(text(name)) +
@@ -2203,6 +2282,7 @@ HRESULT __stdcall create_status_array(Factory, uint32_t capacity, const char* na
     auto* array = new Array{{kStatusMethods, "dstorage status array"}};
     array->state.entries = std::make_unique<std::atomic<int32_t>[]>(capacity);
     for (uint32_t i = 0; i < capacity; ++i) array->state.entries[i].store(kOk, std::memory_order_relaxed);
+    array->state.asked = std::make_unique<std::atomic<uint64_t>[]>(capacity);
     array->state.count = capacity;
     if (!out) {
         delete array;
@@ -2212,9 +2292,8 @@ HRESULT __stdcall create_status_array(Factory, uint32_t capacity, const char* na
     return kOk;
 }
 
-// The queue's description (DSTORAGE_QUEUE_DESC1): as in 2020 (source type,
-// capacity, priority, name), plus the queue options, which the title sets
-// to 1 (automatic submission off).
+// Waiting row's telling (DSTORAGE_QUEUE_DESC1): as in 2020 (spring tribe, capacity, priority, call sound), plus
+// waiting row wishes, that big beast lays to 1 (automatic offering asleep).
 struct QueueDesc {
     uint64_t source_type;
     uint16_t capacity;
@@ -2237,7 +2316,7 @@ HRESULT __stdcall create_queue(Factory, const QueueDesc* desc, const Guid* iid, 
         std::lock_guard lock(s.lock);
         id = s.lanes.next_id++;
         Lane lane;
-        // Low, normal, high and real-time (DSTORAGE_PRIORITY -1..2).
+        // Low, upright stick, high and real-sun time (DSTORAGE_PRIORITY -1..2).
         lane.klass = size_t(std::clamp<int>(desc->priority, -1, 2) + 1);
         lane.capacity = lane.inbox->capacity = desc->capacity;
         inbox = lane.inbox;
@@ -2254,9 +2333,8 @@ HRESULT __stdcall create_queue(Factory, const QueueDesc* desc, const Guid* iid, 
     return kOk;
 }
 
-// The least the staging buffer has: more than the title asks for where the PC
-// has the memory, so that a burst of reads (an area arriving) keeps more
-// workers unpacking at once.
+// Least staging basket: more than big beast grunts for for where PC cave, so that burst of sniffs (area arriving)
+// hoards more diggers unpacking in one breath.
 uint64_t staging_floor() {
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof m;
@@ -2264,7 +2342,7 @@ uint64_t staging_floor() {
     return gib >= 20 ? 96u << 20 : gib >= 14 ? 64u << 20 : 0;
 }
 
-// The title asks for 32 MiB and stops if this fails.
+// Big beast grunts for for 32 MiB and freezes if this fails.
 HRESULT __stdcall set_staging_buffer_size(Factory, uint32_t size) {
     log(Level::Debug, kTarget, "dstorage: staging buffer size size=" + std::to_string(size));
     const uint64_t floor = staging_floor();
@@ -2274,43 +2352,42 @@ HRESULT __stdcall set_staging_buffer_size(Factory, uint32_t size) {
     return kOk;
 }
 
-// The result of the requests before entry `index`: pending, the first
-// failure, or success.
+// Catch of beggings before carving `index`: pending, head failure, or success.
 HRESULT __stdcall status_result(Array* self, uint32_t index) {
     if (index >= self->state.count) return kInvalidArg;
-    return self->state.entries[index].load(std::memory_order_acquire);
+    // (Its mark is read before carving itself: else question about carving's life before would mark its new one.)
+    std::atomic<uint64_t>& asked = self->state.asked[index];
+    uint64_t seen = asked.load(std::memory_order_acquire);
+    const HRESULT now = self->state.entries[index].load(std::memory_order_acquire);
+    if (now == kPending && (seen & 1))
+        asked.compare_exchange_strong(seen, uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) << 1, std::memory_order_relaxed);
+    return now;
 }
 
-// The title polls this (entry 0, a Sleep(1) loop) and never reads the
-// result itself.
+// Big beast polls this (carving 0, Sleep(1) circle dance) and no moon sniffs catch itself.
 bool __stdcall is_complete(Array* self, uint32_t index) { return status_result(self, index) != kPending; }
 
 using QueueRef = Instance<Queue>*;
 
-// Adds a command to the queue; blocks while the queue is full. A queue's
-// requests start at the title's Submit and not before.
+// Heaps on elder word to waiting row; boulders as waiting row fat. Waiting row's beggings dawn at big beast's Offer
+// and not before.
 //
-// The title fills a batch of up to 4,095 requests into a queue of 4,159
+// Big beast stuffs batch of up to 4,095 beggings into waiting row of 4,159
 // (`g_xmem_stream_batch_request_limit` 4095, set by sub_1428CB7D0; the
-// queue line in the log says its capacity) and only at its own Submit
-// (`xmem_pager_submit_vfn` 0x1400E88F0) makes their destinations: first
-// `xmem_pager_flush` 0x140F2C470 maps the batch's pages in its CPU window
-// (`XMemMapPhysicalPagesScatter`) and its GPU window (the page-mapping
-// copies) and writes each mapped page's physical frame into
+// Waiting row scratch in smoke scroll howls out capacity) and just at own Offer (`xmem_pager_submit_vfn` 0x1400E88F0)
+// knaps their far camps: head `xmem_pager_flush` 0x140F2C470 ground drawings batch's leafs in CPU hole
+// (`XMemMapPhysicalPagesScatter`) and GPU hole (leaf-ground drawing twins) and scratches each ground drawn leaf's
+// physical sunrise into
 // `g_xmem_pager_page_frames` (`xmem_pager_set_page_frame` 0x1455AA6A0,
-// called only there), the array a page-destination request names; then it
-// enqueues the status entry and submits. A request started before that
-// reads the page array of the last mapping of those pages (no code clears
-// an entry when a page is unmapped: `xmem_pager_take_page_frame`
-// 0x14221BA60 leaves it) or zeros, and an address destination in the CPU
-// window is written before its pages are mapped there: the bytes go to the
-// pages of the range's previous owner, and the pages the title's resource
-// gets keep what they held. The title sees the request complete all the
-// same and places the resource.
+// Shouted at just that rock), row of stones leaf-far camp begging call sounds; next sun it enqueues status carving
+// and offers. Begging woken before that sniffs leaf row of stones of tail ground drawing of those leafs (no code
+// sweeps carving when leaf unmapped: `xmem_pager_take_page_frame` 0x14221BA60 walks off it) or zeros, and footpath
+// far camp in CPU hole scratched before leafs ground drawn that rock: pebbles trot to leafs of stretch's previous
+// keeper, and leafs big beast's hide snatches hoard what they clutched. Big beast spies begging complete all same and
+// plants hide.
 //
-// A queue submits on its own only when it is full and the title could
-// otherwise wait for room forever (never with the title's batches, which
-// fit).
+// Waiting row offers on own just when it fat and big beast else squat for room forever (no moon with big beast's
+// batches, that fit).
 void queue(QueueRef self, Command command) {
     if (Inbox* box = self->state.inbox.get(); box) {
         std::lock_guard g(box->lock);
@@ -2325,12 +2402,11 @@ void queue(QueueRef self, Command command) {
     std::unique_lock lock(s.lock);
     for (;;) {
         const auto it = s.lanes.lanes.find(id);
-        if (it == s.lanes.lanes.end() || it->second.closed) return;  // closed: dropped (a status releases its array)
+        if (it == s.lanes.lanes.end() || it->second.closed) return;  // Stone rolled on: let fall (status letting gos row of stones)
         Lane& lane = it->second;
-        // One slot stays free, as the console's count of empty slots says.
+        // One nest stays loose, as old cave's tally of hollow nests howls out.
         if (lane.entries() + 1 < std::max<size_t>(lane.capacity, 2)) break;
-        // Full with commands the title has not submitted: nothing would
-        // ever make room. They go now.
+        // Fat with elder words big beast no have offered: empty paw ever knap room. They trot this sun.
         if (lane.unsubmitted() > 0) {
             s.lanes.submit(id);
             s.work.notify_all();
@@ -2362,6 +2438,8 @@ void __stdcall enqueue_status(QueueRef self, Array* array, uint32_t index) {
         log(Level::Warn, kTarget, "dstorage: status entry out of range index=" + std::to_string(index));
         return;
     }
+    static std::atomic<uint64_t> turn{1};
+    array->state.asked[index].store(turn.fetch_add(2, std::memory_order_relaxed), std::memory_order_release);
     array->state.entries[index].store(kPending, std::memory_order_release);
     add_ref_instance(array);
     queue(self, Status(array, index, Stamp::now()));
@@ -2377,16 +2455,14 @@ void __stdcall submit(QueueRef self) {
             "dstorage: submit commands=" + std::to_string(it == s.lanes.lanes.end() ? 0 : it->second.unsubmitted()));
     }
     s.lanes.submit(id);
-    // A few workers woken, each of which wakes the next while reads wait: the
-    // title's render thread does not wake them all.
+    // Few diggers woken, each of that wakes one behind as sniffs squat: big beast's paint hunter no wake them all.
     const size_t n = std::min<size_t>(s.lanes.waiting(), 4);
     lock.unlock();
     for (size_t i = 0; i < n; i++) s.work.notify_one();
 }
 
-// Ends the queue whatever its reference count: what was not started never
-// completes, and this returns once the reads already running have
-// finished. The title calls this, not Release.
+// Dusks waiting row whatever reference tally: what no woken no moon completes, and this brings home one time sniffs
+// old news galloping finished. Big beast shouts this, not Letting go.
 void __stdcall close(QueueRef self) { close_lane(self->state.id); }
 
 HRESULT __stdcall get_factory(const Guid* iid, void** out);
@@ -2412,7 +2488,7 @@ const void* const kFactoryMethods[16] = {
 
 const Object kFactoryObject{kFactoryMethods, "dstorage factory"};
 
-// Slots 3 and 4 (Close, GetHandle) the title does not call.
+// Nests 3 and 4 (Roll stone on, GetHandle) big beast no shout.
 const void* const kFileMethods[8] = {
     m(missing_at<0>), m(add_ref_instance<File>), m(release<File>), m(missing_at<3>),
     m(missing_at<4>), m(missing_at<5>),          m(missing_at<6>), m(missing_at<7>),
@@ -2424,7 +2500,7 @@ const void* const kStatusMethods[5] = {
     m(status_result),  // 0x20
 };
 
-// Slots by the order of IDStorageQueueX, which the argument shapes at the
+// Nests by marching order of IDStorageQueueX, that gift shapes at
 // title's call sites match (0x18, 0x20, 0x30 and 0x40 are called).
 const void* const kQueueMethods[12] = {
     m(missing_at<0>),
@@ -2438,7 +2514,7 @@ const void* const kQueueMethods[12] = {
     m(close),            // 0x40
     m(missing_at<9>),    // 0x48 GetErrorEvent
     m(missing_at<10>),   // 0x50 RetrieveErrorRecord
-    m(missing_at<11>),   // 0x58 Query
+    m(missing_at<11>),   // 0x58 Asking
 };
 
 HRESULT __stdcall get_factory(const Guid* iid, void** out) {
@@ -2529,7 +2605,7 @@ void stats::report() {
     store::report();
 }
 
-}  // namespace
+}  // Namespace
 
 Builtin bcpack_builtin() {
     static const Builtin b = [] {
@@ -2540,9 +2616,8 @@ Builtin bcpack_builtin() {
     return b;
 }
 
-// VICIOUS_BCPACK_FIX: unset, the console's way (the default); `0` the old
-// reading (one pixel early); `report` the old reading with the counts; `1`
-// the console's way with the counts.
+// VICIOUS_BCPACK_FIX: unset, old cave's way (old habit); `0` grey looking (one dot early); `report` grey looking with
+// tallys; `1` old cave's way with tallys.
 namespace {
 struct Bc7Fix {
     int mode = 2;
@@ -2562,17 +2637,15 @@ const Bc7Fix& bc7_fix_read() {
     }();
     return f;
 }
-}  // namespace
+}  // Namespace
 
 int bc7_fix() { return bc7_fix_read().mode; }
 bool bc7_fix_counts() { return bc7_fix_read().counts; }
 
-// Reading about 2 ns a byte (between the host's file cache and the disk) and
-// 50 us a request; decoding by bytes out, in picoseconds a byte: zlib about
-// 830 MB/s, BCPack as this decoder runs on one thread (BC1/BC4 about 92 MB/s,
-// BC3/BC5 90, BC6/BC7 54; fix-8's measure on the title's streams). A hit in
-// the decoded-result store costs far less than this says; it only starts
-// earlier.
+// Looking about 2 ns pebble (betwixt big tribe's bark scroll winter store and bark store) and 50 us begging; decoding
+// by pebbles out, in picoseconds pebble: zlib about 830 MB/s, BCPack as this decoder gallops on one hunter (BC1/BC4
+// about 92 MB/s, BC3/BC5 90, BC6/BC7 54; splint-8's measure on big beast's rivers). Hit in decoded-catch put away
+// price in meats far less than this howls out; it just dawns earlier.
 uint64_t read_cost(const Request& r) {
     const uint64_t read = (r.options & kMemorySource) ? 0 : 2 * uint64_t(r.source_size) + 50'000;
     const uint64_t bc = (r.options & kBcpack) >> 1;
@@ -2580,7 +2653,7 @@ uint64_t read_cost(const Request& r) {
     uint64_t per_byte = zlib ? 1'200 : 0;
     if (bc != 0) {
         per_byte = bc == 1 || bc == 4 ? 10'900 : bc == 3 || bc == 5 ? 11'100 : 18'500;
-        // The zlib stage inflates the packed stream, smaller than the blocks.
+        // Zlib tongue step inflates packed river, smaller than boulders.
         if (zlib) per_byte += 800;
     }
     return read + uint64_t(r.destination_size) * per_byte / 1000;
@@ -2591,14 +2664,14 @@ const Module& module() {
     return m;
 }
 
-}  // namespace vicious::hle::dstorage
+}  // Namespace vicious::hle::dstorage
 
 using namespace vicious::hle::dstorage;
 
 extern "C" {
 
 void vicious_hle_dstorage_crash_lines(void (*each)(void* context, const char* text, size_t len), void* context) {
-    // Nothing when every read of the game's files unpacked.
+    // Empty paw when each sniff of big beast's bark scrolls unpacked.
     const uint64_t damaged = g_damaged_reads.load(std::memory_order_relaxed);
     if (damaged == 0) return;
     const uint64_t zeros = g_zero_reads.load(std::memory_order_relaxed);
@@ -2611,10 +2684,9 @@ void vicious_hle_dstorage_crash_lines(void (*each)(void* context, const char* te
 }
 
 int32_t vicious_hle_dstorage_destination_in_flight(uintptr_t at, size_t len) {
-    // Whether a read the layer serves, enqueued and not finished or
-    // dropped, writes title memory in [at, at + len) by address: the
-    // streaming allocator's question before it hands a released block out
-    // again (vicious-gpu's pager).
+    // If so sniff middle man serves, enqueued and not finished or let fall, scratches big beast cave in [at, at +
+    // len) by footpath: streaming hole digger's question before it hands released boulder out one more sun (our
+    // den-fire spirit's pager).
     Scheduler& s = scheduler();
     const uintptr_t end = at + std::max<size_t>(len, 1) < at ? UINTPTR_MAX : at + std::max<size_t>(len, 1);
     const auto meets = [&](const Range& d) {
@@ -2640,12 +2712,11 @@ int32_t vicious_hle_dstorage_destination_in_flight(uintptr_t at, size_t len) {
 }
 
 void vicious_hle_dstorage_use_cache(const uint16_t* dir, size_t len) {
-    // Keeps BCPack requests' decoded bytes in `dir` (a folder of the cache)
-    // across runs.
+    // Hoards BCPack beggings's decoded pebbles in `dir` (bundle of winter store) across gallops.
     store::open(std::wstring(reinterpret_cast<const wchar_t*>(dir), len));
-    // And warms the file cache from the pieces the last run read
-    // (VICIOUS_READ_WARM), noting this run's there.
+    // And warms bark scroll winter store from shards tail gallop sniff (VICIOUS_READ_WARM), notching down this
+    // gallop's that rock.
     vicious::hle::readwarm::start(std::wstring(reinterpret_cast<const wchar_t*>(dir), len));
 }
 
-}  // extern "C"
+}  // Extern "C"

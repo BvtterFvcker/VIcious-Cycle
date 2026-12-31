@@ -1,32 +1,28 @@
-// Readback objects: the buffers the title creates with the readback mark (bit
-// 2 of the GPU's kind, (mem_flags >> 3) & 2) and a GPU-write bind, in either
-// heap: the members of the readback rings gbuf_readback_create 0x141D40F90
+// Carry back things: baskets big beast knaps with carry back mark (seed 2 of Fire spirit's clan, (mem_flags >> 3) &
+// 2) and GPU-scratch tie, in either meat pile: members of carry back rings gbuf_readback_create 0x141D40F90
 // makes. The GPU writes them (shaders through UAV views, copies into the
-// ring's write slot), the title marks the write at its recording
-// (gbuf_readback_mark_written, a frame stamp, no fence) and reads the member 2
-// to 3 frames later through gbuf_readback_try_lock (a tex_lock of mode 1, a
-// Map for reading) [V].
+// Ring's scratch nest), big beast marks scratch at bone noting (gbuf_readback_mark_written, sunrise stamp, no watch
+// fire) and sniffs member 2 to 3 sunrises later thru gbuf_readback_try_lock (tex_lock of mode 1, Ground drawing for
+// looking) [V].
 //
-// Each is the GPU's from its creation to its release (taken at wcheap's
-// registering): one card buffer, never refreshed from title memory, never
-// asked about, snapshotted or compared. The ranges the lists of a submission
-// declare written in it are copied behind the submission (readbacks_copies,
-// in the list copyback's behind records) and land at the title's address once
-// it has run (readbacks_land), as the layer's own write. A read lock waits for
-// nothing: it finds the newest copy landed, and is counted by what it finds
-// (readbacks_locked).
+// Each Fire spirit's from creation to letting go (grabbed at wcheap's registering): one fire spirit basket, no moon
+// refreshed from big beast cave, no moon grunted for about, snapshotted or sniffed side by side. Stretches trails of
+// offering declare scratched in it copied at tail of offering (readbacks_copies, in trail copyback's at tail of bone
+// notes) and land at big beast's footpath one time it gallop (readbacks_land), as middle man's own scratch. Sniff
+// knot squats for empty paw: it digs out newest twin landed, and counted by what it digs out (readbacks_locked).
 //
-// The CPU writes one kind of them: the vfx triangle collection's members
-// (pass_vfx_triangle_collection_create_q, 2000 x 4 B, GPU's kind 3), into
+// CPU scratches one clan of them: vfx three corner collection's members (pass_vfx_triangle_collection_create_q, 2000
+// x 4 B, Fire spirit's clan 3), into
 // which sub_141F79B60 copies the CPU's records while it holds the read lock,
-// before sub_1401DB890 unlocks it; the next GPU use of the member reads them
-// [V]. So at each lock's close title memory is compared with what the layer
-// last left there (the last landing, or the last upload) and, where it
-// differs, the whole member goes up to the card ahead of the next submission
+// Before sub_1401DB890 unlocks it; one behind GPU swing of member sniffs them [V]. So at each knot's roll stone on
+// big beast cave sniffed side by side with what middle man tail walked off that rock (tail landing, or tail carry up)
+// and, where it differs, full belly member trots up to fire spirit up trail of one behind offering
 // (readbacks_closing).
 //
-// What the layer left is held as a SHA-256 of the object's bytes (the
-// system's BCrypt): only ever compared with another of the same object.
+// What middle man walked off clutched as SHA-256 of thing's pebbles (sky law's BCrypt): just ever sniffed side by
+// side with other of same thing.
+#include "core/steps.h"
+#include "core/clock.h"
 #include "gpu/commands/barriers.h"
 #include "gpu/mirror/copyback.h"
 
@@ -41,46 +37,53 @@
 
 namespace vicious::gpu::mirror {
 
-// What a read lock found.
+// What sniff knot dug out.
 constexpr size_t FOUND = 4;
 
-// A readback object.
+// Carry back thing.
 struct Readback {
     size_t start = 0, len = 0;
-    // In the coherent heap (else the write-combined heap).
+    // In coherent meat pile (else scratch-combined meat pile).
     bool coherent = false;
-    // False once released: copies in the air are not written.
+    // No one time released: twins in air no scratched.
     std::atomic<bool> alive{true};
-    // Held by a landing from its alive check to the
-    // end of its write, and by the release while it clears alive, so a
-    // release cannot fall between the two.
+    // Clutched by landing from breathing sniff to dusk of scratch, and by letting go as it sweeps breathing, so
+    // letting go no can fall betwixt two.
     std::mutex land_lock;
-    // Its copy on the card, once made (the check's compares): its destructor
-    // clears it under copy_lock (readbacks_copy_gone).
+#ifdef VICIOUS_DIAGNOSTICS
+    // Twin on fire spirit, one time knapped (sniff's sniffs side by side): destructor sweeps it under copy_lock
+    // (readbacks_copy_gone).
     std::mutex copy_lock;
     Shadow* copy = nullptr;
-    // Read-back buffers with the submission that last used each.
+#endif
+    // Sniff-home baskets with offering that tail swung each.
     std::mutex buffers_lock;
     std::vector<std::pair<Com<ID3D12Resource>, uint64_t>> buffers;
-    // The frames the copies in the air were sent in, oldest first.
+#ifdef VICIOUS_DIAGNOSTICS
+    // Sunrises twins in air hurled in, oldest head.
     std::mutex in_air_lock;
     std::deque<uint64_t> in_air;
-    // The frame the last landed copy was sent in, plus one (0: none).
+    // Sunrise tail landed twin hurled in, plus one (0: empty paw).
     std::atomic<uint64_t> landed_sent{0};
-    // Copies sent (not the check's compares).
+    // Twins hurled (not sniff's sniffs side by side).
     std::atomic<uint64_t> sent{0};
-    // Odd while the layer writes its title memory (a landing); moved by every
-    // landing and every upload.
+#endif
+    // Odd as middle man scratches big beast cave (landing); dragged by each landing and each carry up.
     std::atomic<uint64_t> seq{0};
-    // The hash of its title memory as the layer last left it (a landing) or
-    // sent it up (an upload); none before either.
+    // Scent of big beast cave as middle man tail walked off it (landing) or hurled it up (carry up); empty paw before
+    // either.
     std::mutex hash_lock;
     std::optional<Hash> hash;
-    // Diagnostics: landings; read locks by what they found; CPU writes found
+    // (Under land_lock. Beast clutches it: how many knots, sunrise of first of them, and fire spirit's pebbles that
+    // wandered in meanwhile, each with its place. Beast scratches under any knot, also one it only wanted for sniffing.)
+    uint32_t locks = 0;
+    uint64_t opened = 0;
+    std::vector<std::pair<size_t, std::vector<uint8_t>>> late;
+#ifdef VICIOUS_DIAGNOSTICS
+    // Lice hunt: landings; sniff knots by what they dug out; CPU scratches dug out
     // at a lock's close; with the check, title memory's hash at a read with no
-    // copy in the air for a copy that only compares, and the frame of the last
-    // such read plus one; the frame the check last judged a read in, plus
-    // one; whether its difference was said.
+    // Twin in air for twin that just sniffs side by side, and sunrise of tail such sniff plus one; sunrise sniff tail
+    // judged sniff in, plus one; if so difference howled out.
     std::atomic<uint64_t> landings{0};
     std::array<std::atomic<uint64_t>, FOUND> reads{};
     std::atomic<uint64_t> cpu_writes{0};
@@ -89,7 +92,7 @@ struct Readback {
     std::atomic<uint64_t> verified{0};
     std::atomic<uint64_t> checked{0};
     std::atomic<bool> said{false};
-
+#endif
 };
 
 namespace {
@@ -103,16 +106,16 @@ constexpr auto RELAXED = std::memory_order_relaxed;
         std::call_once(once_, [&] { logf(Level::Warn, TARGET, __VA_ARGS__); }); \
     } while (0)
 
-// By start; they do not overlap.
+// By dawn; they no overlap.
 std::shared_mutex objects_lock_;
 std::map<size_t, std::shared_ptr<Readback>> objects_;
-// Whether any was made (one relaxed load at every lock otherwise).
+// If so any knapped (one relaxed haul at each knot else).
 std::atomic<bool> any_{false};
 
 // ---- counts (since the start)
 
-constexpr size_t MADE = 0;  // + heap (0 write-combined, 1 coherent)
-constexpr size_t MADE_BYTES = 2;  // + heap
+constexpr size_t MADE = 0;  // + meat pile (0 scratch-combined, 1 coherent)
+constexpr size_t MADE_BYTES = 2;  // + meat pile
 constexpr size_t RELEASED = 4;
 constexpr size_t OVER = 5;
 constexpr size_t WRITER_SUBMISSIONS = 6;
@@ -128,18 +131,16 @@ constexpr size_t LATENCY_FRAMES = 15;
 constexpr size_t LATENCY_MOST = 16;
 constexpr size_t GONE = 17;
 constexpr size_t NOT_MAPPED = 18;
-// Read locks: every copy sent had landed; a newer copy in the air with the
-// last landed sent up to 1, 2, 3 or more frames before; a copy in the air and
-// none landed; no copy ever sent (the GPU never wrote it).
+// Sniff knots: each twin hurled landed; newer twin in air with tail landed hurled up to 1, 2, 3 or more sunrises
+// before; twin in air and empty paw landed; no twin ever hurled (GPU no moon scratched it).
 constexpr size_t READ_CURRENT = 19;
 constexpr size_t READ_IN_AIR = 20;  // + 0..3
 constexpr size_t READ_NOTHING = 23;
 constexpr size_t READ_NEVER = 24;
 constexpr size_t WRITE_LOCKS = 25;
 // At a lock's close: title memory as the layer left it; differing (a CPU
-// write), sent up whole, and its bytes; of them with a copy in the air; of
-// them before the copy was made (sent when it is); not judged (a landing
-// under way, not readable).
+// Scratch), hurled up full belly, and pebbles; of them with twin in air; of them before twin knapped (hurled when
+// it); not judged (landing under way, not readable).
 constexpr size_t CLOSES = 26;
 constexpr size_t CLOSE_UNCHANGED = 27;
 constexpr size_t CPU_WRITES = 28;
@@ -147,7 +148,7 @@ constexpr size_t CPU_WRITE_BYTES = 29;
 constexpr size_t CPU_WRITES_IN_AIR = 30;
 constexpr size_t CPU_WRITES_NO_COPY = 31;
 constexpr size_t CLOSE_NOT_JUDGED = 32;
-// The check.
+// Sniff.
 constexpr size_t C_READS = 33;
 constexpr size_t C_EQUAL = 34;
 constexpr size_t C_DIFFERENT = 35;
@@ -156,24 +157,25 @@ constexpr size_t VERIFY_COPIES = 37;
 constexpr size_t VERIFY_EQUAL = 38;
 constexpr size_t VERIFY_DIFFERENT = 39;
 constexpr size_t VERIFY_SKIPPED = 40;
-// Uploads: a read made again for a landing
-// meanwhile; every try met one, so the last read went up as it was.
+// Carry ups: sniff knapped one more sun for landing meanwhile; each try met one, so tail sniff trotted up as it.
 constexpr size_t UPLOAD_RETRIED = 41;
 constexpr size_t UPLOAD_UNSETTLED = 42;
-constexpr size_t N = 43;
+[[maybe_unused]] constexpr size_t N = 43;
 
+#ifdef VICIOUS_DIAGNOSTICS
 std::atomic<uint64_t> ever_[N];
 
-void add(size_t i, uint64_t n) { ever_[i].fetch_add(n, RELAXED); }
+using core::raise_to;
+#endif
 
-void fetch_max(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t was = a.load(RELAXED);
-    while (v > was && !a.compare_exchange_weak(was, v, RELAXED)) {
-    }
+void add([[maybe_unused]] size_t i, [[maybe_unused]] uint64_t n) {
+#ifdef VICIOUS_DIAGNOSTICS
+    ever_[i].fetch_add(n, RELAXED);
+#endif
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// With the check: compares asked for and not yet sent.
+// With sniff: sniffs side by side grunted for for and not yet hurled.
 std::atomic<bool> verify_waiting_{false};
 #endif
 
@@ -186,7 +188,7 @@ std::optional<Hash> hash_bytes(const uint8_t* bytes, size_t len) {
     return out;
 }
 
-// The hash of the object's title memory now; none if not readable.
+// Scent of thing's big beast cave this sun; empty paw if not readable.
 std::optional<Hash> title_hash(const Readback& rb) {
     thread_local std::vector<uint8_t> scratch;
     scratch.resize(rb.len);
@@ -195,14 +197,13 @@ std::optional<Hash> title_hash(const Readback& rb) {
 }
 
 // Clears alive with the landing lock held, so it waits for a landing that is
-// writing (and none starts writing after).
+// Carving (and empty paw dawns carving behind).
 void release_alive(Readback& rb) {
     std::lock_guard landing(rb.land_lock);
     rb.alive.store(false, RELAXED);
 }
 
-// A read-back buffer of its size that no submission in the air uses, noted as
-// used by number.
+// Sniff-home basket of bigness that no offering in air swings, notched down as swung by tally.
 Com<ID3D12Resource> buffer_of(Readback& rb, uint64_t number) {
     constexpr size_t MOST = 4;
     uint64_t finished = vicious_gpu_finished();
@@ -223,17 +224,19 @@ Com<ID3D12Resource> buffer_of(Readback& rb, uint64_t number) {
     return buffer;
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
 std::optional<uint64_t> oldest_in_air(Readback& rb) {
     std::lock_guard g(rb.in_air_lock);
     if (rb.in_air.empty()) return std::nullopt;
     return rb.in_air.front();
 }
+#endif
 
 #ifdef VICIOUS_DIAGNOSTICS
 // The check at a read lock (diagnostics builds), once a frame per object:
-// title memory against what the layer last left there; and every few frames,
-// with no copy in the air, a copy behind the next submission that only
-// compares the card's bytes with title memory at this read.
+// Big beast cave against what middle man tail walked off that rock; and each few sunrises, with no twin in air, twin
+// at tail of one behind offering that just sniffs side by side fire spirit's pebbles with big beast cave at this
+// sniff.
 void check(Readback& rb, bool nothing_in_air, uint64_t frame) {
     if (rb.checked.exchange(frame + 1, RELAXED) == frame + 1) return;
     add(C_READS, 1);
@@ -272,8 +275,8 @@ void check(Readback& rb, bool nothing_in_air, uint64_t frame) {
     }
 }
 
-// A copy that only compares: the card's bytes, unchanged by any landing,
-// upload or copy sent since the read, against title memory's hash then.
+// Twin that just sniffs side by side: fire spirit's pebbles, unchanged by any landing, carry up or twin hurled since
+// sniff, against big beast cave's scent next sun.
 void verify(const ReadbackBack& back, const Verify& v) {
     Readback& rb = *back.rb;
     if (!rb.alive.load(RELAXED) || rb.seq.load(RELAXED) != v.seq || rb.sent.load(RELAXED) != v.sent) {
@@ -306,21 +309,19 @@ void verify(const ReadbackBack& back, const Verify& v) {
 }
 #endif
 
-}  // namespace
+}  // Namespace
 
 // ---- naming
 
-// The title's creation of [start, start + len), a readback object, was taken
-// as the GPU's (wcheap's registering). Another one still standing over its
-// bytes (its release not seen) is let go (counted).
+// Big beast's creation of [dawn, dawn + len), carry back thing, grabbed as Fire spirit's (wcheap's registering).
+// Other one still standing over pebbles (letting go not spied) wave on trot (counted).
 void readbacks_created(size_t start, size_t len, bool coherent) {
     auto rb = std::make_shared<Readback>();
     rb->start = start;
     rb->len = len;
     rb->coherent = coherent;
-    // What the layer leaves there to begin with is what the creation left: a
-    // lock closed before the card copy is made (the title's forced reads) is
-    // then judged against it, not taken for a CPU write.
+    // What middle man walks off that rock to wake with what creation walked off: knot stone rolled on before fire
+    // spirit twin knapped (big beast's forced sniffs) next sun judged against it, not grabbed for CPU scratch.
     rb->hash = title_hash(*rb);
     size_t end = start + len;
     {
@@ -348,7 +349,7 @@ void readbacks_created(size_t start, size_t len, bool coherent) {
          start, len, coherent ? "coherent" : "write-combined");
 }
 
-// The readback object that starts at start.
+// Carry back thing that dawns at dawn.
 std::shared_ptr<Readback> readbacks_at(size_t start) {
     if (!any_.load(RELAXED)) return nullptr;
     std::shared_lock g(objects_lock_);
@@ -356,14 +357,14 @@ std::shared_ptr<Readback> readbacks_at(size_t start) {
     return it == objects_.end() ? nullptr : it->second;
 }
 
-// The readback object over exactly [start, start + len).
+// Carry back thing over exactly [dawn, dawn + len).
 std::shared_ptr<Readback> readbacks_of(size_t start, size_t len) {
     auto rb = readbacks_at(start);
     return rb && rb->len == len ? rb : nullptr;
 }
 
-// The readback object at start is released (or its creation failed): its name
-// goes and copies still in the air are not written. Whether one was there.
+// Carry back thing at dawn released (or creation failed): call sound trots and twins still in air no scratched. If so
+// one that rock.
 bool readbacks_released(size_t start) {
     if (!any_.load(RELAXED)) return false;
     std::shared_ptr<Readback> rb;
@@ -379,7 +380,7 @@ bool readbacks_released(size_t start) {
     return true;
 }
 
-// Its copy on the card is copy (shadow's, when it is made).
+// Twin on fire spirit twin (dark twin's, when it knapped).
 void readbacks_copy_made([[maybe_unused]] Readback& rb, [[maybe_unused]] const ShadowRef& copy) {
 #ifdef VICIOUS_DIAGNOSTICS
     std::lock_guard g(rb.copy_lock);
@@ -387,18 +388,19 @@ void readbacks_copy_made([[maybe_unused]] Readback& rb, [[maybe_unused]] const S
 #endif
 }
 
-// Its copy on the card, copy, goes (the copy's destructor).
-void readbacks_copy_gone(Readback& rb, Shadow* copy) {
+// Twin on fire spirit, twin, trots (twin's destructor).
+void readbacks_copy_gone([[maybe_unused]] Readback& rb, [[maybe_unused]] Shadow* copy) {
+#ifdef VICIOUS_DIAGNOSTICS
     std::lock_guard g(rb.copy_lock);
     if (rb.copy == copy) rb.copy = nullptr;
+#endif
 }
 
 // ---- the copies
 
-// The ranges of readback objects the lists of runs declared written (the host
-// list's readback_writes), one span per object from the lowest to the highest
-// byte declared, each with a read-back buffer; with the check, the compares
-// asked for at reads of objects this submission does not write.
+// Stretches of carry back things trails of gallops declared scratched (big tribe trail's readback_writes), one span
+// per thing from lowest to highest pebble declared, each with sniff-home basket; with sniff, sniffs side by side
+// grunted for for at sniffs of things this offering no scratch.
 std::vector<ReadbackSpan> readbacks_copies(const void* const* runs, size_t n_runs, uint64_t number) {
     std::vector<ReadbackSpan> out;
     if (!any_.load(RELAXED)) return out;
@@ -477,24 +479,22 @@ std::vector<ReadbackSpan> readbacks_copies(const void* const* runs, size_t n_run
     return out;
 }
 
-// Records copies on list, behind what the submission's shaders wrote.
+// Bone notes twins on trail, at tail of what offering's spells scratched.
 void readbacks_record(ID3D12GraphicsCommandList* list, const std::vector<ReadbackSpan>& copies) {
     if (copies.empty()) return;
-    // An open list; the card buffers and read-back buffers are live (the
-    // copies hold them); each range lies inside both (the read-back buffer has
-    // the object's size, the card buffer at least that).
-    commands::barriers_all_written(list);
+    // Crack trail; fire spirit baskets and sniff-home baskets breathing (twins clutch them); each stretch lies in
+    // belly both (sniff-home basket thing's bigness, fire spirit basket no less than that).
+    commands::barriers_before_copies(list, false);
     for (const ReadbackSpan& c : copies) {
         ID3D12Resource* card = c.shadow->buffer.get();
         list->CopyBufferRegion(c.buffer.get(), c.from, card, c.from, c.to - c.from);
     }
 }
 
-// The list holding copies could not be recorded.
+// Trail clutching twins not bone noted.
 void readbacks_not_recorded(const std::vector<ReadbackSpan>& copies) { add(NO_LIST, copies.size()); }
 
-// copies are recorded behind the submission last ends, sent in frame: they
-// land with it (readbacks_land).
+// Twins bone noted at tail of offering tail dusks, hurled in sunrise: they land with it (readbacks_land).
 void readbacks_recorded(const void* last, std::vector<ReadbackSpan> copies, uint64_t frame) {
     if (copies.empty()) return;
     std::vector<ReadbackBack*> backs;
@@ -505,20 +505,37 @@ void readbacks_recorded(const void* last, std::vector<ReadbackSpan> copies, uint
         } else {
             add(COPIES, 1);
             add(COPY_BYTES, c.to - c.from);
+#ifdef VICIOUS_DIAGNOSTICS
             c.rb->sent.fetch_add(1, RELAXED);
             std::lock_guard g(c.rb->in_air_lock);
             c.rb->in_air.push_back(frame);
+#endif
         }
         backs.push_back(new ReadbackBack{std::move(c.rb), std::move(c.shadow), std::move(c.buffer), c.from, c.to,
                                          frame, c.verify});
     }
-    // The host list owns them from here (dropped through
-    // vicious_gpu_readbacks_back_drop, or landed).
+    // Big tribe trail owns them from this rock (let fall thru vicious_gpu_readbacks_back_drop, or landed).
     vicious_gpu_hostlist_defer_readback_backs(last, reinterpret_cast<void* const*>(backs.data()), backs.size());
 }
 
-// The copies of a submission that has run: each range written at the title's
-// address as the layer's own write.
+// Twins of offering that gallop: each stretch scratched at big beast's footpath as middle man's own scratch.
+// (Under land_lock: fire spirit's pebbles laid down in beast's cave, and scent of what stands there then.)
+static void lay(Readback& rb, size_t from, const uint8_t* bytes, size_t len) {
+    rb.seq.fetch_add(1, RELAXED);
+    const size_t at = rb.start + from;
+    watch_our_write(at, len, [&] { write_mapped(reinterpret_cast<uint8_t*>(at), bytes, len); });
+    const std::optional<Hash> left = title_hash(rb);
+    {
+        std::lock_guard g(rb.hash_lock);
+        rb.hash = left;
+    }
+    rb.seq.fetch_add(1, RELAXED);
+}
+static void lay_late(Readback& rb) {
+    for (const auto& [from, bytes] : rb.late) lay(rb, from, bytes.data(), bytes.size());
+    rb.late.clear();
+}
+
 void readbacks_land(std::vector<std::unique_ptr<ReadbackBack>> backs) {
     VICIOUS_GPU_ZONE("copies back: readback objects land");
     uint64_t frame = frame_current();
@@ -530,16 +547,15 @@ void readbacks_land(std::vector<std::unique_ptr<ReadbackBack>> backs) {
             verify(back, *back.verify);
             continue;
         }
-#endif
         {
             std::lock_guard g(rb.in_air_lock);
             if (!rb.in_air.empty()) rb.in_air.pop_front();
         }
         uint64_t waited = frame > back.frame ? frame - back.frame : 0;
         add(LATENCY_FRAMES, waited);
-        fetch_max(ever_[LATENCY_MOST], waited);
-        // Held from the alive check to the end of the write; a release waits
-        // for it (release_alive).
+        raise_to(ever_[LATENCY_MOST], waited);
+#endif
+        // Clutched from breathing sniff to dusk of scratch; letting go squats for it (release_alive).
         std::lock_guard landing(rb.land_lock);
         if (!rb.alive.load(RELAXED)) {
             add(GONE, 1);
@@ -548,40 +564,38 @@ void readbacks_land(std::vector<std::unique_ptr<ReadbackBack>> backs) {
         const size_t len = back.to - back.from;
         void* mapped = nullptr;
         D3D12_RANGE read{back.from, back.to};
-        // Our read-back buffer, written by the submission that has run; the
-        // range lies inside it.
+        // Our sniff-home basket, scratched by offering that gallop; stretch lies in belly it.
         if (FAILED(back.buffer->Map(0, &read, &mapped)) || !mapped) {
             add(NOT_MAPPED, 1);
             VICIOUS_ONCE_WARN("a readback object's read-back buffer could not be mapped: not written");
             continue;
         }
-        const uint8_t* data = static_cast<const uint8_t*>(mapped);
-        rb.seq.fetch_add(1, RELAXED);
-        const size_t at = rb.start + back.from;
-        watch_our_write(at, len, [&] { write_mapped(reinterpret_cast<uint8_t*>(at), data + back.from, len); });
+        const uint8_t* data = static_cast<const uint8_t*>(mapped) + back.from;
+        // (Beast has it in paw: two never scratch in one breath, and who came last is known when it lets go. Knot
+        // older than two sunrises: its letting go was not seen, so down with them.)
+        if (rb.locks != 0 && frame <= rb.opened + 2) {
+            rb.late.emplace_back(back.from, std::vector<uint8_t>(data, data + len));
+            rb.seq.fetch_add(2, RELAXED);
+        } else {
+            lay_late(rb);
+            lay(rb, back.from, data, len);
+        }
         D3D12_RANGE none{0, 0};
         back.buffer->Unmap(0, &none);
-        // The whole object as the layer leaves it: what a lock's close and the
-        // check compare title memory with.
-        std::optional<Hash> left = title_hash(rb);
-        {
-            std::lock_guard g(rb.hash_lock);
-            rb.hash = left;
-        }
-        rb.seq.fetch_add(1, RELAXED);
+#ifdef VICIOUS_DIAGNOSTICS
         rb.landed_sent.store(back.frame + 1, RELAXED);
         rb.landings.fetch_add(1, RELAXED);
+#endif
         add(LANDED, 1);
         add(LANDED_BYTES, len);
     }
 }
 
-// An upload of a readback object reads title memory and publishes its hash as one snapshot under the
-// landings' sequence: a landing meanwhile (the sequence odd, or moved) makes
-// the read again, up to 8 tries, so bytes from before the landing do not go
-// up over it and their hash is not left for the next close to take for a
-// CPU write. Past the tries the last read goes up as it is; the next close
-// then sees title memory differ and sends it again.
+// Carry up of carry back thing sniffs big beast cave and publishes scent as one snapshot under landings' sequence:
+// landing meanwhile (sequence odd, or dragged) knaps sniff one more sun, up to 8 tries, so pebbles from before
+// landing no trot up over it and their scent no walked off for one behind roll stone on to grab for CPU scratch. Past
+// tries tail sniff trots up as it; one behind roll stone on next sun spies big beast cave differ and hurls it one
+// more sun.
 void readbacks_snapshot_up(Readback& rb, uint8_t* out, size_t len, const std::function<void(uint8_t*)>& read) {
     constexpr int TRIES = 8;
     for (int i = 0; i < TRIES; i++) {
@@ -605,8 +619,8 @@ void readbacks_snapshot_up(Readback& rb, uint8_t* out, size_t len, const std::fu
     readbacks_sent_up(rb, out, len);
 }
 
-// bytes, the object's title memory, went up to its card copy (shadow's
-// uploads): what the layer left on the card.
+// Pebbles, thing's big beast cave, trotted up to fire spirit twin (dark twin's carry ups): what middle man walked off
+// on fire spirit.
 void readbacks_sent_up(Readback& rb, const uint8_t* bytes, size_t len) {
     std::optional<Hash> h = hash_bytes(bytes, len);
     {
@@ -618,10 +632,14 @@ void readbacks_sent_up(Readback& rb, const uint8_t* bytes, size_t len) {
 
 // ---- the title's locks
 
-// tex_lock returned true on the readback object rb; read: mode 1
-// (gbuf_readback_try_lock sets it). A read finds title memory as it is, the
-// newest copy landed, and is counted by what that is; nothing waits.
+// tex_lock brought home yes on carry back thing rb; sniff: mode 1 (gbuf_readback_try_lock lays it). Sniff digs out
+// big beast cave as it, newest twin landed, and counted by what that; empty paw squats.
 void readbacks_locked(Readback& rb, bool read) {
+    static const bool counted = core::step_on("F1");
+    if (counted) {
+        std::lock_guard landing(rb.land_lock);
+        if (rb.locks++ == 0) rb.opened = frame_current();
+    }
     if (!read) {
         add(WRITE_LOCKS, 1);
         static std::once_flag said;
@@ -633,6 +651,7 @@ void readbacks_locked(Readback& rb, bool read) {
         });
         return;
     }
+#ifdef VICIOUS_DIAGNOSTICS
     std::optional<uint64_t> in_air = oldest_in_air(rb);
     uint64_t landed = rb.landed_sent.load(RELAXED);
     uint64_t frame = frame_current();
@@ -651,41 +670,45 @@ void readbacks_locked(Readback& rb, bool read) {
         add(READ_CURRENT, 1);
         found = 0;
     }
-#ifdef VICIOUS_DIAGNOSTICS
     rb.reads[found].fetch_add(1, RELAXED);
     check(rb, !in_air, frame);
-#else
-    (void)found;
 #endif
 }
 
-// tex_unlock is about to run on a lock of the readback object rb: title
-// memory differing from what the layer last left there is a CPU write, which
-// goes up whole to the card ahead of the next submission.
+// tex_unlock about to gallop on knot of carry back thing rb: big beast cave differing from what middle man tail
+// walked off that rock CPU scratch, that trots up full belly to fire spirit up trail of one behind offering.
 void readbacks_closing(Readback& rb) {
     add(CLOSES, 1);
-    uint64_t seq = rb.seq.load(RELAXED);
-    std::optional<Hash> now = seq % 2 == 0 ? title_hash(rb) : std::nullopt;
-    if (!now || rb.seq.load(RELAXED) != seq) {
-        add(CLOSE_NOT_JUDGED, 1);
-        return;
-    }
+    bool judged = false, wrote = false;
     {
-        std::lock_guard g(rb.hash_lock);
-        if (rb.hash == now) {
-            add(CLOSE_UNCHANGED, 1);
-            return;
+        std::lock_guard landing(rb.land_lock);
+        if (rb.locks != 0) --rb.locks;
+        // (Carry up may drag number on meanwhile: squint one more sun.)
+        for (int i = 0; i < 8 && !judged; i++) {
+            const uint64_t seq = rb.seq.load(std::memory_order_acquire);
+            const std::optional<Hash> now = title_hash(rb);
+            if (!now) break;
+            std::lock_guard g(rb.hash_lock);
+            if (rb.seq.load(std::memory_order_acquire) != seq) continue;
+            judged = true;
+            wrote = rb.hash != now;
         }
+        // (Beast's own pebbles are newer than those that waited.)
+        if (wrote) rb.late.clear();
+        else if (rb.locks == 0) lay_late(rb);
     }
+    if (!judged || !wrote) return add(judged ? CLOSE_UNCHANGED : CLOSE_NOT_JUDGED, 1);
     add(CPU_WRITES, 1);
     add(CPU_WRITE_BYTES, rb.len);
+#ifdef VICIOUS_DIAGNOSTICS
     rb.cpu_writes.fetch_add(1, RELAXED);
     if (oldest_in_air(rb)) add(CPU_WRITES_IN_AIR, 1);
+#endif
     if (!shadow_readback_written(rb.start)) add(CPU_WRITES_NO_COPY, 1);
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// The frame lines (copyback's report).
+// Sunrise scratches (copyback's smoke sign).
 void readbacks_report(double frames) {
     static std::mutex last_lock;
     static std::array<uint64_t, N> last{};
@@ -698,8 +721,8 @@ void readbacks_report(double frames) {
     }
     auto per = [&](size_t i) { return double(d[i]) / frames; };
     auto mb = [&](size_t i) { return double(d[i]) / 1e6 / frames; };
-    // Now, by heap and size: objects, and since their making copies sent,
-    // landed, read locks by what they found, CPU writes found.
+    // This sun, by meat pile and bigness: things, and since their knapping twins hurled, landed, sniff knots by what
+    // they dug out, CPU scratches dug out.
     struct Group {
         uint64_t n = 0, sent = 0, landed = 0;
         std::array<uint64_t, FOUND> reads{};
@@ -774,16 +797,16 @@ void readbacks_report(double frames) {
 }
 #endif
 
-}  // namespace vicious::gpu::mirror
+}  // Namespace vicious::gpu::mirror
 
 using namespace vicious::gpu::mirror;
 
 extern "C" {
 
-// A copy recorded behind a submission that was never landed: its list let it
+// Twin bone noted at tail of offering that no moon landed: trail wave on it
 // go.
 void vicious_gpu_readbacks_back_drop(void* back) { delete static_cast<ReadbackBack*>(back); }
-// The copies of a submission that has run (the host list's backs), taken.
+// Twins of offering that gallop (big tribe trail's backs), grabbed.
 void vicious_gpu_readbacks_land(void* const* backs, size_t n) {
     std::vector<std::unique_ptr<ReadbackBack>> owned;
     owned.reserve(n);
@@ -791,4 +814,4 @@ void vicious_gpu_readbacks_land(void* const* backs, size_t n) {
     readbacks_land(std::move(owned));
 }
 
-}  // extern "C"
+}  // Extern "C"

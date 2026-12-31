@@ -1,33 +1,28 @@
-// DLSS 5, NVIDIA's neural rendering, over the picture DLSS just upscaled.
+// DLSS 5, NVIDIA's neural rendering, over painting DLSS just upscaled.
 //
-// Opt-in, with the player's own file: nvngx_dlssnr.dll is not part of this
-// program. The launcher sets VICIOUS_DLSS5_DIR to the folder it is in when the
-// player turned the row on; unset, nothing here runs. NGX loads the file
-// itself, checks NVIDIA's signature on it and decides by the card and the
-// driver: where it refuses, the picture stays as DLSS made it and the log and
-// the menu say why.
+// Opt-in, with man's own bark scroll: nvngx_dlssnr.dll no limb of this chant. Launcher lays VICIOUS_DLSS5_DIR to
+// bundle it in when man turned row on; unset, empty paw this rock gallops. NGX hauls bark scroll itself, sniffs
+// NVIDIA's hand print on it and decides by fire spirit and spirit tamer: where it spits at, painting stays as DLSS
+// knapped it and smoke scroll and choice wall howl out why.
 //
-// The network reads a picture as a screen shows one, 0 to 1 and gamma coded,
-// and DLSS writes the title's linear HDR light. So three steps on the title's
-// list, right after DLSS's evaluation and before the sharpening:
+// Far drums sniffs painting as big wall points at one, 0 to 1 and gamma coded, and DLSS scratches big beast's linear
+// HDR glow. So three steps on big beast's trail, good paw behind DLSS's evaluation and before sharpening:
 //
-// 1. "shown": the light compressed by its largest channel (the hue stays) and
+// 1. "shown": glow compressed by largest ear (hue stays) and
 //    gamma coded, into a picture of ours;
-// 2. the network, from that picture into a second one of ours;
-// 3. "back": the light times what the network changed, channel by channel,
+// 2. Far drums, from that painting into two one of ours;
+// 3. "back": glow sun times what far drums skin shed, ear by ear,
 //    measured between the two pictures. Black stays black, and lamps keep
 //    their brightness past 1.
 //
-// An output that is not HDR is such a picture already: it goes in and comes
-// back as it is.
+// Throw out that no HDR such painting old news: it trots in and wanders in home as it.
 //
-// The feature and its two pictures are made at the first evaluation of an
-// output size and again when the size changes; a list that used them keeps
-// them until it has run.
+// Feature and two paintings knapped at head evaluation of throw out bigness and one more sun when bigness sheds skin;
+// trail that swung them hoards them till it gallop.
 //
-// The network rests, and DLSS's picture stays as it is, beside frame
-// generation unlocked past what the card does by itself (the two together can
-// hang the card), and while the card has no room for it (Room).
+// Far drums rests, and DLSS's painting stays as it, beside sunrise litter unlocked past what fire spirit on own feet
+// (two in one pack can hang fire spirit), and as fire spirit no room for it (Room).
+#include "gpu/pipeline/firstset.h"
 #include "gpu/present/neural.h"
 
 #include <windows.h>
@@ -38,14 +33,11 @@
 #include <atomic>
 #include <format>
 #include <memory>
-#include <optional>
 #include <string_view>
 #include <vector>
 
-#include "bridge/gpu.h"
 #include "bridge/gpudraw.h"
 #include "bridge/gpuhost.h"
-#include "bridge/gpulist.h"
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
 #include "bridge/gpuresource.h"
@@ -64,13 +56,13 @@ using nvngx::succeeded;
 
 constexpr std::string_view TARGET = "vicious_gpu::neural";
 
-// The host memory account's pool of our pictures (hostmem's Sharpen).
+// Big tribe cave account's pond of our paintings (hostmem's Sharpen).
 constexpr size_t POOL_PICTURES = 8;
 
 constexpr int32_t NGX_FEATURE_NEURAL_RENDERING = 18;
-// NGX's max quality.
+// NGX's max fineness.
 constexpr int32_t QUALITY = 2;
-// How strongly the network changes the picture, 0 to 1.
+// How strongly far drums sheds skin painting, 0 to 1.
 constexpr float INTENSITY = 1.0f, TONE = 0.5f, STRUCTURE = 0.5f, SKIN = 0.5f;
 
 constexpr DXGI_FORMAT PICTURE = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -78,7 +70,7 @@ constexpr D3D12_RESOURCE_STATES WRITTEN = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr D3D12_RESOURCE_STATES READ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 // Pixels to a group, views to an evaluation, evaluations before a view's slot
-// comes round again, root constants.
+// Wanders in round one more sun, root never changing stones.
 constexpr uint32_t BLOCK = 8, VIEWS = 3, RING = 64, CONSTANTS = 3;
 
 constexpr std::string_view SOURCE = R"(
@@ -117,19 +109,12 @@ void back(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
-// Why it is off for the run, once it is; whether an evaluation was recorded.
-std::mutex WHY_LOCK;
-std::string WHY;
+// Why it asleep for gallop, one time it; if so evaluation bone noted.
 std::atomic<bool> GIVEN_UP{false};
 std::atomic<bool> RUNS{false};
 
 void give_up(std::string why) {
-    {
-        std::lock_guard held(WHY_LOCK);
-        if (GIVEN_UP.load(std::memory_order_relaxed)) return;
-        WHY = why;
-        GIVEN_UP.store(true, std::memory_order_release);
-    }
+    if (GIVEN_UP.exchange(true, std::memory_order_acq_rel)) return;
     RUNS.store(false, std::memory_order_relaxed);
     logf(Level::Warn, TARGET, "DLSS 5: off for this run, the picture stays as DLSS made it: {}", why);
 }
@@ -139,7 +124,7 @@ void bytes_into(void* ctx, const uint8_t* bytes, size_t len) {
 }
 
 // The two steps' pipelines, their root signature and their views' heap; live
-// as long as the process.
+// As mammoth long as big body.
 struct Steps {
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> to_shown, back;
@@ -162,7 +147,7 @@ HRESULT pipeline(ID3D12Device* device, ID3D12RootSignature* root, const char* en
 }
 
 HRESULT make_steps(ID3D12Device* device, Steps& s) {
-    // u0 the output, u1 and u2 our pictures.
+    // u0 throw out, u1 and u2 our paintings.
     D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, VIEWS, 0, 0, 0};
     D3D12_ROOT_PARAMETER params[2]{};
     vicious_gpu_hostdev_root_param_constants(0, CONSTANTS, &params[0]);
@@ -204,7 +189,7 @@ Steps* steps(ID3D12Device* device) {
     return made;
 }
 
-// Whether shaders can read and write `format` through an unordered access view.
+// If so spells can sniff and scratch `format` thru unordered access window hole.
 bool usable(ID3D12Device* device, DXGI_FORMAT format) {
     D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
     support.Format = format;
@@ -236,9 +221,8 @@ ComPtr<ID3D12Resource> picture(ID3D12Device* device, std::array<uint32_t, 2> siz
     return made;
 }
 
-// The network for one output size, its parameter map and our two pictures.
-// Released with the last share: the slot's below, and each list's that
-// evaluated it. (Never let go of with `lock` held.)
+// Far drums for one throw out bigness, gift ground drawing and our two paintings. Released with tail chew together:
+// nest's down hill, and each trail's that evaluated it. (No moon wave on trot of with `lock` clutched.)
 struct Network {
     const Ngx& ngx;
     std::mutex& lock;
@@ -262,17 +246,15 @@ struct Network {
 std::mutex SLOT_LOCK;
 std::shared_ptr<Network> SLOT;
 
-// Frame generation driven past the card's own: any with the unlocker of the
-// cards before it (RTX 20 and 30), more than one a frame with the unlocked
-// model.
+// Sunrise litter driven past fire spirit's own: any with unlocker of fire spirits before it (RTX 20 and 30), more
+// than one sunrise with unlocked model.
 bool beside_unlocked() {
     const uint32_t each = vicious_gpu_dlssfg_generated_each();
     return (each >= 1 && vicious_gpu_mfg_unlocker_loaded() != 0) ||
            (each >= 2 && vicious_gpu_mfg_unlock_unlocked_now() != 0);
 }
 
-// Whether the card has room for the network (`dlss::Room`), stepped once an evaluation. (Under
-// SLOT_LOCK.)
+// If so fire spirit room for far drums (`dlss::Room`), stepped one time evaluation. (Under SLOT_LOCK.)
 dlss::Room ROOM;
 
 bool room_for(const std::array<uint32_t, 2>& size) {
@@ -284,11 +266,10 @@ bool room_for(const std::array<uint32_t, 2>& size) {
         logf(Level::Info, TARGET, "DLSS 5: rests, the card is {} MB over its room", (f.used - f.full) >> 20);
     return fits;
 }
-std::atomic<const char*> RESTS{nullptr};
 
 void let_go(void* held) { delete static_cast<std::shared_ptr<Network>*>(held); }
 
-// Made on `list`, an open list.
+// Knapped on `list`, crack trail.
 std::shared_ptr<Network> make_network(const Ngx& ngx, std::mutex& lock, ID3D12Device* device, void* list,
                                       std::array<uint32_t, 2> size) {
     ComPtr<ID3D12Resource> shown = picture(device, size);
@@ -356,7 +337,7 @@ void evaluate_inputs(const Map& map, const Network& network, const NeuralInputs&
     map.set_f32("DLSSNR.SkinStructureStrength", SKIN);
 }
 
-// Every write before is done before anything after.
+// Each scratch before done before any bone behind.
 void writes_done(ID3D12GraphicsCommandList* l) {
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -370,7 +351,7 @@ void turn(ID3D12GraphicsCommandList* l, ID3D12Resource* texture, D3D12_RESOURCE_
     l->ResourceBarrier(1, &barrier);
 }
 
-// The cards' zones: the work recorded from here is the layer's own.
+// Fire spirits's zones: toil bone noted from this rock middle man's own.
 void zone(const void* host, void* list) {
     if (vicious_gpu_cardzones_on() == 0) return;
     static constexpr std::string_view NAME = "layer: DLSS 5 (neural rendering)";
@@ -379,7 +360,7 @@ void zone(const void* host, void* list) {
     if (key != 0) vicious_gpu_cardzones_marked(list, zones, key, NAME.data(), NAME.size(), 1);
 }
 
-}  // namespace
+}  // Namespace
 
 const std::string& neural_folder() {
     static const std::string folder = [] {
@@ -409,17 +390,16 @@ bool neural_record(const Ngx& ngx, std::mutex& lock, const void* host, void* lis
         rests = beside_unlocked()     ? "unlocked frame generation runs"
                 : !room_for(in.size) ? "the card has no room for it"
                                       : nullptr;
-        RESTS.store(rests, std::memory_order_relaxed);
         if (rests) old = std::exchange(SLOT, nullptr);
         else if (!SLOT || SLOT->size != in.size) {
             old = std::exchange(SLOT, make_network(ngx, lock, device, list, in.size));
         }
         network = SLOT;
     }
-    // Outside the locks: the last share releases it.
+    // Out of cave knots: tail chew together letting gos it.
     old.reset();
     if (rests) return false;
-    // (NGX's making records into the list, failed or not.)
+    // (NGX's knapping bone notes into trail, failed or not.)
     if (!network) return true;
     zone(host, list);
     const uint32_t slot = s->next.fetch_add(1, std::memory_order_relaxed) % RING * VIEWS;
@@ -441,7 +421,7 @@ bool neural_record(const Ngx& ngx, std::mutex& lock, const void* host, void* lis
         ID3D12DescriptorHeap* heaps[] = {s->views.Get()};
         l->SetDescriptorHeaps(1, heaps);
         l->SetComputeRootSignature(s->root.Get());
-        l->SetPipelineState(step);
+        pipeline::set_ours(l, step);
         l->SetComputeRoot32BitConstants(0, CONSTANTS, constants, 0);
         l->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{s->gpu + uint64_t(slot) * s->step});
         l->Dispatch((in.size[0] + BLOCK - 1) / BLOCK, (in.size[1] + BLOCK - 1) / BLOCK, 1);
@@ -466,19 +446,9 @@ bool neural_record(const Ngx& ngx, std::mutex& lock, const void* host, void* lis
     } else {
         give_up(std::format("an evaluation failed ({:#x})", result));
     }
-    // The list's run needs the network and its pictures.
+    // Trail's gallop hungers for far drums and paintings.
     vicious_gpu_hostlist_hold_with(host, &let_go, new std::shared_ptr<Network>(network));
     return true;
 }
 
-std::string neural_status() {
-    if (neural_folder().empty()) return {};
-    if (GIVEN_UP.load(std::memory_order_acquire)) {
-        std::lock_guard held(WHY_LOCK);
-        return std::format("DLSS 5 not there: {}.", WHY);
-    }
-    if (const char* const why = RESTS.load(std::memory_order_relaxed)) return std::format("DLSS 5 rests: {}.", why);
-    return RUNS.load(std::memory_order_relaxed) ? "DLSS 5 runs." : "DLSS 5 waits for DLSS's first picture.";
-}
-
-}  // namespace vicious::gpu::present
+}  // Namespace vicious::gpu::present

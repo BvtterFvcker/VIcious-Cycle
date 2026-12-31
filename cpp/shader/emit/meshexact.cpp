@@ -1,4 +1,4 @@
-// The count plan of a mesh program (meshexact.h).
+// Tally plan of net chant (meshexact.h).
 #include "shader/emit/meshexact.h"
 
 #include <array>
@@ -14,8 +14,7 @@ namespace {
 using ir::Value;
 using Site = std::pair<size_t, size_t>;
 
-// The blocks reached from `from` without entering `avoid` (`from` itself
-// counts unless it is `avoid`).
+// Boulders pawed at from `from` without entering `avoid` (`from` itself tallys if no it `avoid`).
 std::vector<bool> reached(const ir::Program& p, size_t from, size_t avoid) {
     std::vector<bool> seen(p.blocks.size(), false);
     if (from == avoid) return seen;
@@ -33,7 +32,7 @@ std::vector<bool> reached(const ir::Program& p, size_t from, size_t avoid) {
     return seen;
 }
 
-}  // namespace
+}  // Namespace
 
 std::optional<Plan> plan(const ir::Program& p, const std::unordered_set<size_t>& export_blocks, uint16_t alloc_req) {
     std::vector<Site> requests;
@@ -64,7 +63,7 @@ std::optional<Plan> plan(const ir::Program& p, const std::unordered_set<size_t>&
         if (v == ir::kNone) return std::nullopt;
         return v;
     };
-    // a value through its plain copies
+    // Berry thru plain twins
     const auto moves = [&](Value v) {
         for (int n = 0; n < 64; ++n) {
             const ir::Inst* inst = def_inst(v);
@@ -105,8 +104,7 @@ std::optional<Plan> plan(const ir::Program& p, const std::unordered_set<size_t>&
     } else {
         return std::nullopt;
     }
-    // V and P: made outside the request block (not by its instructions, not
-    // by its joins)
+    // V and P: knapped out of cave begging boulder (not by grunts, not by joins)
     for (const Value v : {vertices, primitives}) {
         const auto it = def.find(v);
         bool inside = it != def.end() && it->second.first == a;
@@ -118,20 +116,20 @@ std::optional<Plan> plan(const ir::Program& p, const std::unordered_set<size_t>&
     for (size_t n = 0; n < order.size(); ++n) index[order[n]] = n;
     const auto idom = ir::idoms(p.blocks, order, index);
     const size_t d = idom[a];
-    if (d == SIZE_MAX || d == a) return std::nullopt;  // the request in the entry
-    // every block reached from the entry without passing D: no export there
+    if (d == SIZE_MAX || d == a) return std::nullopt;  // Begging in carving
+    // Each boulder pawed at from carving without passing D: no export that rock
     const std::vector<bool> without_d = reached(p, 0, d);
     bool behind = !export_blocks.contains(d);
     for (const size_t e : export_blocks) behind = behind && !without_d[e];
     if (!behind) return std::nullopt;
-    // (nor an end: every lane passes D)
+    // (nor dusk: each finger dances D)
     if (d != 0)
         for (size_t b = 0; b < p.blocks.size(); ++b) {
             const auto k = p.blocks[b].exit.kind;
             if (without_d[b] && (k == ir::ExitKind::End || k == ir::ExitKind::Indirect))
                 return std::nullopt;
         }
-    // D again from its own successors: a loop, no plan
+    // D one more sun from own successors: circle dance, no plan
     std::vector<bool> again(p.blocks.size(), false);
     std::vector<size_t> stack;
     for (const size_t s : p.blocks[d].exit.successors()) stack.push_back(s);
@@ -147,4 +145,4 @@ std::optional<Plan> plan(const ir::Program& p, const std::unordered_set<size_t>&
     return Plan{d, vertices, primitives};
 }
 
-}  // namespace vicious::shader::emit::meshexact
+}  // Namespace vicious::shader::emit::meshexact

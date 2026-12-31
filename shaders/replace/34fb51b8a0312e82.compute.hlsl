@@ -1,125 +1,48 @@
-// 34fb51b8a0312e82, compute: Temporal GI reprojection & accumulation (diffuse, specular, translucent, half-res RGB565).
-// Runs every frame in 23/24 windows (0.207 ms avg / 0.318 ms max).
+// 34fb51b8a0312e82, compute: the gathered light merged with the last frame's. Each pixel is found in the last frame by
+// its motion; its four neighbours there count by their depth, their kind of surface and their normal; the diffuse
+// light, the reflected light, the light from behind and the half-size picture each keep a share of what was there.
 //
-// Interface (matches translation 1:1):
-// - b0, space0: UserData (8 dwords): ud[1].x = tab0, ud[1].y = tab1
-// - t252, space1: descriptor table slot lists
-// - t253, space1: per-slot raw buffer view byte shifts
-// - s0, s1, space0: immediate static samplers
-// - ResourceDescriptorHeap: CBVs, raw SRVs, Texture2D<float4>, RWTexture2D<float4> via tab0 / tab1
-//
-// Optimizations vs translated DXIL (2,110 IR insts, 83 raw loads, 155 selects, 98 branches):
-// - Native [WaveSize(32)] [numthreads(8, 8, 1)]: two waves of the console's 8x4 footprint a group, since a card
-//   holds only so many groups at once. A pixel is SV_DispatchThreadID as before and no lane reads another's; the
-//   groups of the dispatch past the screen end at the bounds test, the first thing done.
-// - Coalesces tab1 descriptor table fetches into Load3/Load4 batches (28 scalar loads -> 9).
-// - Vectorizes all 4 bilateral reprojection taps into branchless float4 SIMD + single uniform normal check.
-// - Skips 5 history/AO texture gathers + HDR blend when disoccluded (wSum <= 0).
-// - Replaces branchy gather/shift/surface-class logic with branchless select+dot4.
-// - Eliminates redundant CBV/raw/texture re-loads (cbMain+32 4x->1x, cbMain+256 5x->1x,
-//   prevExp 3x->1x, cbTonemap+672 3x->1x, expLut/cbTonemap+144 2x->1x).
-// - Unifies early-clear path and lazily skips view-ray alignment math unless specular/translucent blends.
+// Bindings, those of the translation: the user data's 8 dwords (dwords 4 and 5 the tables), the table lists (t252),
+// the views' shifts (t253), samplers s0 (points) and s1 (clamped, for the gathers of light).
 
-#include "finite.hlsli"
+#define SHIFT_BY_JUMP
+#include "gi_common.hlsli"
 
-cbuffer UserData : register(b0, space0)
-{
-    uint4 ud[2];
-};
+static const float3 LUMA = float3(0.212500006f, 0.715399981f, 0.0720999986f);
 
-ByteAddressBuffer t_tables : register(t252, space1);
-ByteAddressBuffer t_shifts : register(t253, space1);
-
-SamplerState s0 : register(s0, space0);
-SamplerState s1 : register(s1, space0);
-
-static const uint HEAP_VIEW_SLOT = 606783u;
-static const uint NULL_VIEW_SLOT = 999999u;
-static const uint SHIFT_MAX_SLOT = 2097151u;
-static const uint RAW_MAX_OFFSET = 2147483584u;
-
-static const float3 LUMA_WEIGHTS = float3(0.212500006f, 0.715399981f, 0.0720999986f);
-static const float STILL_HISTORY = 0.85f;  // share of the history a still surface keeps at least
-
-uint table_word_at(uint table_dw_base, uint entry_byte_off)
-{
-    return t_tables.Load(table_dw_base + (entry_byte_off >> 3u));
-}
-
-ByteAddressBuffer open_cbv_word(uint w, out uint base_off)
-{
-    bool hi = (w >> 31u) != 0u;
-    base_off = select(hi, w << 4u, 0u);
-    uint slot = min(select(hi, HEAP_VIEW_SLOT, w), NULL_VIEW_SLOT);
-    ByteAddressBuffer buf = ResourceDescriptorHeap[slot];
-    return buf;
-}
-
-ByteAddressBuffer open_raw_word(uint w, out uint base_off)
-{
-    bool hi = (w >> 31u) != 0u;
-    uint sh = t_shifts.Load(min(w, SHIFT_MAX_SLOT) << 2u);
-    base_off = select(hi, w << 4u, sh);
-    uint slot = min(select(hi, HEAP_VIEW_SLOT, w), NULL_VIEW_SLOT);
-    ByteAddressBuffer buf = ResourceDescriptorHeap[slot];
-    return buf;
-}
-
-uint raw_off(uint base_off, uint off)
-{
-    uint sum = base_off + off;
-    return min(select(sum < base_off, off, sum), RAW_MAX_OFFSET);
-}
-
-float3 decode_oct(float2 e)
-{
-    float nz = 1.0f - abs(e.x) - abs(e.y);
-    float t  = saturate(-nz);
-    float2 xy = e + select(e >= 0.0f, -t, t);
-    return normalize(float3(xy, nz));
-}
-
-float2 encode_oct_unorm(float3 n)
-{
-    float invL1 = 1.0f / (abs(n.x) + abs(n.y) + abs(n.z));
-    float2 oct = n.xy * invL1;
-    float negZ = saturate(-n.z * invL1);
-    oct += select(oct >= 0.0f, negZ, -negZ);
-    return oct * 0.5f + 0.5f;
-}
-
-uint pack_rgb9e5(float3 rgb)
-{
-    float3 c = min(max(rgb, 0.0f), 65408.0f);
-    float maxC = max(1.52587891e-05f, max(c.x, max(c.y, c.z)));
-    uint e = (asuint(maxC) + 125845504u) & 2139095040u;
-    float bias = asfloat(e);
-    uint r = asuint(bias + c.x) & 511u;
-    uint g = asuint(bias + c.y);
-    uint b = asuint(bias + c.z);
-    return ((e << 4u) + 268435456u) | (b << 18u) | (g << 9u) | r;
-}
+// A surface that stands still keeps at least this much of its history (below).
+static const float STILL_HISTORY = 0.85f;
 
 // The least step below 1: a bright colour's 1 - s * luma rounds to 0, and dividing by that is no colour.
 static const float LEAST_LEFT = 5.96046448e-08f;
 
-float3 tonemap_fwd(float3 c, float s)
+float3 squeeze(float3 c, float s) { return c / max(mad(s, dot(c, LUMA), 1.0f), LEAST_LEFT); }
+float3 unsqueeze(float3 c, float s) { return c / max(mad(-dot(c, LUMA), s, 1.0f), LEAST_LEFT); }
+
+float weighted(float4 w, float4 c) { return dot(select(w > 0.0f, c, 0.0f), w); }
+
+// The last frame's light at a pixel's four neighbours there, by their weights.
+float3 history(Texture2D<float4> last, float2 at, float4 w)
 {
-    return c / max(mad(s, dot(c, LUMA_WEIGHTS), 1.0f), LEAST_LEFT);
+    return float3(weighted(w, last.GatherRed(s1, at)), weighted(w, last.GatherGreen(s1, at)),
+        weighted(w, last.GatherBlue(s1, at)));
 }
 
-float3 tonemap_inv(float3 c, float s)
-{
-    return c / max(mad(-dot(c, LUMA_WEIGHTS), s, 1.0f), LEAST_LEFT);
-}
+float ray_part(float3 row, float2 ndc) { return mad(row.x, ndc.x, mad(row.y, ndc.y, row.z)); }
 
-float3 weighted_gather_rgb(float4 w, float4 gR, float4 gG, float4 gB)
+// Light stored whole or as three 9-bit parts under one exponent.
+void store_light(bool packed, uint word_packed, uint word_whole, uint2 pix, float3 c)
 {
-    bool4 pos = (w > 0.0f);
-    return float3(
-        dot(select(pos, gR, 0.0f), w),
-        dot(select(pos, gG, 0.0f), w),
-        dot(select(pos, gB, 0.0f), w));
+    if (packed)
+    {
+        RWTexture2D<float4> to = target(word_packed);
+        to[pix] = asfloat(pack_shared_exponent(c)).xxxx;
+    }
+    else
+    {
+        RWTexture2D<float4> to = target(word_whole);
+        to[pix] = float4(c, 0.0f);
+    }
 }
 
 [WaveSize(32)]
@@ -127,482 +50,331 @@ float3 weighted_gather_rgb(float4 w, float4 gR, float4 gG, float4 gB)
 void main(uint3 dtid : SV_DispatchThreadID)
 {
     const uint2 pix = dtid.xy;
-    const float2 pixF = float2(pix);
-    const uint t0Base = (ud[1].x >> 5u) << 2u;
-    const uint t1Base = (ud[1].y >> 5u) << 2u;
+    const uint t0 = table_at(ud[1].x);
+    const uint t1 = table_at(ud[1].y);
 
-    // 1. Load main CBV and screen-bounds early-out.
-    uint cbMainBase;
-    ByteAddressBuffer cbMain = open_cbv_word(table_word_at(t1Base, 896u), cbMainBase);
-    float4 screenParams = asfloat(cbMain.Load4(min(cbMainBase + 16u, RAW_MAX_OFFSET)));
-    float2 maxCoord = screenParams.xy - 1.0f;
-    if ((pixF.x > maxCoord.x) | (pixF.y > maxCoord.y))
+    uint pass_at;
+    const ByteAddressBuffer pass = open_constants(word_at(t1, 896u), pass_at);
+    const float4 screen = asfloat(pass.Load4(constant_at(pass_at, 16u)));
+    const float2 last_pixel = screen.xy - 1.0f;
+    if (((float)pix.x > last_pixel.x) | ((float)pix.y > last_pixel.y)) return;
+
+    // Nothing to merge in the sky, nor in a tile the mask leaves out.
+    uint title_at;
+    const ByteAddressBuffer title = open_constants(word_at(t0, 3936u), title_at);
+    const uint2 views_1792 = table_lists.Load3(t0 + 224u).xz;   // +1792 tile mask, +1856 material
+    const uint4 pass_32 = pass.Load4(constant_at(pass_at, 32u));   // x: there is a last frame, w: diffuse light packed
+    const float depth = picture(word_at(t0, 2752u)).Load(int3(pix, 0)).x;
+    uint left_out = 0u;
+    [branch]
+    if (all(title.Load2(constant_at(title_at, 2520u)) != 0u))
+        left_out = asuint(picture(views_1792.x).Load(int3(pix >> 4u, 0)).x);
+
+    const uint4 views_512 = table_lists.Load4(t1 + 64u);   // +512 depth, +544 state, +576 normal, +608 reflected packed
+    const uint4 views_640 = table_lists.Load4(t1 + 80u);   // from behind: +640 packed, +672; diffuse: +704, +736 packed
+    RWTexture2D<float4> to_depth = target(views_512.x);
+    RWTexture2D<float4> to_normal = target(views_512.z);
+    uint camera_at;
+    const ByteAddressBuffer camera = open_raw(word_at(t1, 0u), camera_at);
+    if ((depth == 0.0f) | (left_out != 0u))
     {
+        RWTexture2D<float4> no_light = target(pass_32.w != 0u ? views_640.w : views_640.z);
+        RWTexture2D<float4> none_behind = target(pass_32.w != 0u ? views_640.x : views_640.y);
+        no_light[pix] = 0.0f;
+        none_behind[pix] = 0.0f;
+        to_depth[pix] = asfloat(camera.Load(raw_at(camera_at, 56u))).xxxx;
+        to_normal[pix] = 0.0f;
         return;
     }
 
-    uint4 cbMain32 = cbMain.Load4(min(cbMainBase + 32u, RAW_MAX_OFFSET));
-    const uint enableReproj = cbMain32.x;
-    const uint packFlag     = cbMain32.w;
+    const uint3 views_32 = table_lists.Load3(t1 + 4u);     // +32 last depth, +64 normal, +96 light from behind
+    const uint4 views_128 = table_lists.Load4(t1 + 16u);   // last: +128 state, +160 reflected; +192 state, +224 shade
+    const uint4 views_256 = table_lists.Load4(t1 + 32u);   // +256 which lights, last: +288 diffuse, +320 half-size;
+                                                           // +352 reflected
+    const uint4 views_384 = table_lists.Load4(t1 + 48u);   // +384 half-size, last: +416 from behind, +448 normal;
+                                                           // +480 diffuse
+    const uint4 views_768 = table_lists.Load4(t1 + 96u);   // +768, +800 reflected, +832 half-size, +864 the last view
 
-    uint camBase;
-    ByteAddressBuffer camBuf = open_raw_word(table_word_at(t1Base, 0u), camBase);
+    // The surface: its normal, its state from the gathering, its kind, which lights it has. What the next frame
+    // needs of the surface itself is stored here.
+    const float2 uv = saturate((float2(pix) + 0.5f) * screen.zw);
+    const float3 shape = picture(views_32.y).Load(int3(pix, 0)).xyz;
+    const uint state = asuint(picture(views_128.z).Load(int3(pix, 0)).x);
+    const uint material = asuint(picture(views_1792.y).Load(int3(pix, 0)).y);
+    const uint lights = asuint(picture(views_256.x).Load(int3(pix, 0)).y);
+    const float2 motion = picture(word_at(t0, 2080u)).SampleLevel(s0, uv, 0.0f).xy;
+    const bool reflects = (lights & 4u) != 0u;
+    const bool behind = (lights & 8u) != 0u;
 
-    // 2. Depth == 0 or optional 16x16 tile skip mask -> unified early clear.
-    Texture2D<float4> depthTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2752u), NULL_VIEW_SLOT)];
-    float depth = depthTex.Load(int3(pix, 0)).x;
-    bool doClear = (depth == 0.0f);
-    if (!doClear)
+    const float4 cam_8 = asfloat(camera.Load4(raw_at(camera_at, 8u)));
+    const float4 cam_24 = asfloat(camera.Load4(raw_at(camera_at, 24u)));
+    const float3 cam_40 = asfloat(camera.Load3(raw_at(camera_at, 40u)));
+    const float far = cam_8.x / ((cam_8.y + 1.0f) - depth);
+    to_depth[pix] = (reflects ? -far : far).xxxx;
+
+    const float3 N = stored_normal(shape);
+    const float inv_sum = 1.0f / (abs(N.x) + abs(N.y) + abs(N.z));
+    const float2 flat = N.xy * inv_sum;
+    const float under = saturate(-N.z * inv_sum);
+    to_normal[pix] = float4((flat + select(flat >= 0.0f, under, -under)) * 0.5f + 0.5f, 0.0f, 0.0f);
+
+    const uint lean_bits = (state >> 4u) & 7u;
+    const float lean = (float)lean_bits * 0.142857149f;
+    const float fresh = (float)(state & 15u) * 0.0666666701f;
+    const uint kind = material & 7u;
+    const uint surface = (material & 3u) == 1u ? 1u
+        : (kind == 2u ? 2u : ((kind == 3u) | ((material & 64u) != 0u) ? 3u : 0u));
+    const bool soft = (surface - 1u) < 2u;
+
+    const float2 ndc = float2(mad(uv.x, 2.0f, -1.0f), mad(uv.y, -2.0f, 1.0f));
+    const float3 place = float3(ray_part(float3(cam_8.zw, cam_24.x), ndc), ray_part(cam_24.yzw, ndc),
+        ray_part(cam_40, ndc)) * far;
+
+    // Its place in the last frame.
+    const float2 last_uv = mad(asfloat(camera.Load2(raw_at(camera_at, 76u))), motion, uv);
+    const float2 last_pix = mad(screen.xy, last_uv, -0.5f);
+    const float2 last_ndc = float2(mad(last_uv.x, 2.0f, -1.0f), mad(last_uv.y, -2.0f, 1.0f));
+    const float2 four = (floor(last_pix) + 1.0f) * screen.zw;
+
+    // The four neighbours there, in a gather's order: below left, below right, above right, above left.
+    float4 weights = 0.0f;
+    bool found = false;
+    float share = 0.0f;
+    float keep = 1.0f;
+    int frames = 1;
+    float deepest = 0.0f;
+    float last_exposure = 0.0f;
+    [branch]
+    if ((pass_32.x != 0u) & all(abs(last_ndc) < 1.0f))
     {
-        uint cbTileBase;
-        ByteAddressBuffer cbTile = open_cbv_word(table_word_at(t0Base, 3936u), cbTileBase);
-        uint2 tileEnable = cbTile.Load2(min(cbTileBase + 2520u, RAW_MAX_OFFSET)); // +2512 .zw
-        if ((tileEnable.x != 0u) & (tileEnable.y != 0u))
+        const float4 depths = abs(picture(views_32.x).GatherRed(s0, four));
+        const uint4 states = asuint(picture(views_128.x).GatherRed(s0, four));
+        const Texture2D<float4> normals = picture(views_384.z);
+        const float4 ex = mad(normals.GatherRed(s0, four), 2.0f, -1.0f);
+        const float4 ey = mad(normals.GatherGreen(s0, four), 2.0f, -1.0f);
+        deepest = max(max(depths.w, depths.z), max(depths.x, depths.y));
+
+        const int2 first = int2(last_pix);
+        const bool2 low = (first >= 0) & (first < int2(last_pixel));
+        const bool2 high = (first + 1 >= 0) & (first + 1 < int2(last_pixel));
+        const bool4 inside = and(bool4(low.x & high.y, high.x & high.y, high.x & low.y, low.x & low.y), depths != 0.0f);
+
+        // How far the motion is from the camera's own: 0 for what stands still in the world.
+        uint last_view_at;
+        const ByteAddressBuffer last_view = open_constants(views_768.w, last_view_at);
+        const float3 clip = place.x * asfloat(last_view.Load4(constant_at(last_view_at, 416u))).xyw
+            + place.y * asfloat(last_view.Load4(constant_at(last_view_at, 432u))).xyw
+            + place.z * asfloat(last_view.Load4(constant_at(last_view_at, 448u))).xyw
+            + asfloat(last_view.Load4(constant_at(last_view_at, 464u))).xyw;
+        const float2 by_camera = clip.xy / clip.z;
+        const float du = mad(-0.5f, by_camera.x, last_uv.x - 0.5f);
+        const float dv = last_uv.y - mad(by_camera.y, -0.5f, 0.5f);
+        const float own = sqrt(du * du + dv * dv);
+        const float moves = saturate(999.999939f * own);
+
+        const float2 pass_264 = asfloat(pass.Load2(constant_at(pass_at, 264u)));   // by depth: moving, bias
+        const float still_scale = asfloat(pass.Load(constant_at(pass_at, 124u)));
+        const uint3 pass_132 = pass.Load3(constant_at(pass_at, 132u));   // frames kept: hard, soft; by normal
+        const float by_normal = asfloat(pass_132.z);
+
+        const float4 apart = depths - far;
+        const float4 relative = min(abs(apart), abs(apart + pass_264.y)) * (1.0f / max(9.99999975e-06f, far));
+        float4 lost = select((states >> 6u) == surface,
+            saturate(relative * (moves > 0.5f ? pass_264.x : still_scale)), 1.0f);
+        float turned = 0.0f;
+        if (by_normal > 0.0f)
         {
-            Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1792u), NULL_VIEW_SLOT)];
-            doClear = (asuint(tileMaskTex.Load(int3(pix >> 4u, 0)).x) != 0u);
-        }
-    }
-
-    if (doClear)
-    {
-        uint4 uavPack = t_tables.Load4(t1Base + 80u); // tab1 + 640, 672, 704, 736
-        if (packFlag != 0u)
-        {
-            RWTexture2D<float4> outDiffP = ResourceDescriptorHeap[min(uavPack.w, NULL_VIEW_SLOT)];
-            RWTexture2D<float4> outSpecP = ResourceDescriptorHeap[min(uavPack.x, NULL_VIEW_SLOT)];
-            outDiffP[pix] = 0.0f;
-            outSpecP[pix] = 0.0f;
-        }
-        else
-        {
-            RWTexture2D<float4> outDiffU = ResourceDescriptorHeap[min(uavPack.z, NULL_VIEW_SLOT)];
-            RWTexture2D<float4> outSpecU = ResourceDescriptorHeap[min(uavPack.y, NULL_VIEW_SLOT)];
-            outDiffU[pix] = 0.0f;
-            outSpecU[pix] = 0.0f;
-        }
-
-        float clearDepth = asfloat(camBuf.Load(raw_off(camBase, 56u)));
-        uint3 uavGbuf = t_tables.Load3(t1Base + 64u); // tab1 + 512, 544, 576
-        RWTexture2D<float4> outLinearDepth = ResourceDescriptorHeap[min(uavGbuf.x, NULL_VIEW_SLOT)];
-        RWTexture2D<float4> outNormalOct   = ResourceDescriptorHeap[min(uavGbuf.z, NULL_VIEW_SLOT)];
-        outLinearDepth[pix] = clearDepth.xxxx;
-        outNormalOct[pix]   = 0.0f;
-        return;
-    }
-
-    // 3. Batch-load tab1 descriptor slots (6 Load4 + 1 Load3 replaces 27 scalar table loads).
-    uint3 tab1_032 = t_tables.Load3(t1Base + 4u);  // +32 prevDepth, +64 gbufNorm, +96 curTrans
-    uint4 tab1_128 = t_tables.Load4(t1Base + 16u); // +128 prevMeta, +160 prevSpec, +192 gbufRough, +224 halfDepthAo
-    uint4 tab1_256 = t_tables.Load4(t1Base + 32u); // +256 giFlags,  +288 prevDiff, +320 prevHalf,  +352 curSpec
-    uint4 tab1_384 = t_tables.Load4(t1Base + 48u); // +384 curHalf,  +416 prevTrans,+448 prevNorm,  +480 curDiff
-    uint4 tab1_512 = t_tables.Load4(t1Base + 64u); // +512 outZ,     +544 outMeta,  +576 outNorm,   +608 outSpec2P
-    uint4 tab1_640 = t_tables.Load4(t1Base + 80u); // +640 outSpecP, +672 outSpecU, +704 outDiffU,  +736 outDiffP
-    uint4 tab1_768 = t_tables.Load4(t1Base + 96u); // +768 outSpecA, +800 outSpec2U,+832 outHalf,   +864 cbPrevVP
-
-    const float2 uv = saturate((pixF + 0.5f) * screenParams.zw);
-
-    // 4. Load current G-buffer, exposure, camera basis, and motion vector.
-    Texture2D<float4> gbufNormTex  = ResourceDescriptorHeap[min(tab1_032.y, NULL_VIEW_SLOT)];
-    Texture2D<float4> gbufRoughTex = ResourceDescriptorHeap[min(tab1_128.z, NULL_VIEW_SLOT)];
-    Texture2D<float4> curDiffTex   = ResourceDescriptorHeap[min(tab1_384.w, NULL_VIEW_SLOT)];
-    Texture2D<float4> gbufMatTex   = ResourceDescriptorHeap[min(table_word_at(t0Base, 1856u), NULL_VIEW_SLOT)];
-    Texture2D<float4> mvTex        = ResourceDescriptorHeap[min(table_word_at(t0Base, 2080u), NULL_VIEW_SLOT)];
-
-    uint expBase;
-    ByteAddressBuffer expBuf = open_raw_word(table_word_at(t0Base, 736u), expBase);
-    float2 expCur = asfloat(expBuf.Load2(raw_off(expBase, 0u)));
-
-    float3 normRGB   = gbufNormTex.Load(int3(pix, 0)).xyz;
-    uint   roughWord = asuint(gbufRoughTex.Load(int3(pix, 0)).x);
-    uint   matFlags  = asuint(gbufMatTex.Load(int3(pix, 0)).y);
-    float3 curDiff   = known(curDiffTex.Load(int3(pix, 0)).xyz * expCur.x);
-    float2 mv        = mvTex.SampleLevel(s0, uv, 0.0f).xy;
-
-    float4 cam8    = asfloat(camBuf.Load4(raw_off(camBase, 8u)));
-    float4 cam24   = asfloat(camBuf.Load4(raw_off(camBase, 24u)));
-    float3 cam40   = asfloat(camBuf.Load3(raw_off(camBase, 40u)));
-    float2 mvScale = asfloat(camBuf.Load2(raw_off(camBase, 76u)));
-
-    // Decode 24-bit packed 12+12 octahedral normal.
-    uint3 n8 = uint3(255.0f * normRGB);
-    uint n24 = n8.x | (n8.y << 8u) | (n8.z << 16u);
-    float2 octRaw = mad(0.000488400517f, float2(n24 & 4095u, (n24 >> 12u) & 4095u), -1.0f);
-    float3 N = decode_oct(octRaw);
-
-    // Decode roughness and material surface class (branchless).
-    uint roughBits3 = (roughWord >> 4u) & 7u;
-    uint roughBits4 = roughWord & 15u;
-    bool roughBit7  = ((roughWord >> 7u) & 1u) != 0u;
-    float rough3 = (float)roughBits3 * 0.142857149f;
-    float rough4 = (float)roughBits4 * 0.0666666701f;
-
-    uint matId3 = matFlags & 7u;
-    uint matId2 = matFlags & 3u;
-    bool isMat1 = (matId2 == 1u);
-    bool isMat2 = (matId3 == 2u);
-    bool isMat1Or2 = isMat1 | isMat2;
-    uint surfaceClass = select(isMat1, 1u,
-        select(isMat2, 2u,
-        select((matId3 == 3u) | ((matFlags & 64u) != 0u), 3u, 0u)));
-
-    // Reconstruct linear depth and view/world-relative position.
-    float2 ndc = float2(mad(uv.x, 2.0f, -1.0f), mad(uv.y, -2.0f, 1.0f));
-    float linearZ = cam8.x / ((cam8.y + 1.0f) - depth);
-    float3 rayDir = float3(
-        mad(cam8.z,  ndc.x, mad(cam8.w,  ndc.y, cam24.x)),
-        mad(cam24.y, ndc.x, mad(cam24.z, ndc.y, cam24.w)),
-        mad(cam40.x, ndc.x, mad(cam40.y, ndc.y, cam40.z)));
-    float3 pos = rayDir * linearZ;
-
-    // Reprojected UV and gather coordinates.
-    float2 prevUV = mad(mvScale, mv, uv);
-    float2 prevPixF = mad(screenParams.xy, prevUV, -0.5f);
-    float2 gatherUV = (floor(prevPixF) + 1.0f) * screenParams.zw;
-
-    // 5. Temporal reprojection and diffuse GI accumulation.
-    float4 reprojW = 0.0f;
-    float3 diffOut = curDiff;
-    float  blendFactor = 0.0f;
-    float  specHistFactor = 1.0f;
-    int    effHistCount = 1;
-    float  negMaxPrevDepth = asfloat(0x80000000u);
-    float  prevExp = 0.0f;
-
-    bool reprojInBounds = (enableReproj != 0u) &
-        (abs(mad(prevUV.x, 2.0f, -1.0f)) < 1.0f) &
-        (abs(mad(prevUV.y, -2.0f, 1.0f)) < 1.0f);
-
-    if (reprojInBounds)
-    {
-        Texture2D<float4> prevDepthTex = ResourceDescriptorHeap[min(tab1_032.x, NULL_VIEW_SLOT)];
-        Texture2D<float4> prevNormTex  = ResourceDescriptorHeap[min(tab1_384.z, NULL_VIEW_SLOT)];
-        Texture2D<float4> prevMetaTex  = ResourceDescriptorHeap[min(tab1_128.x, NULL_VIEW_SLOT)];
-
-        float4 gPrevDepth = abs(prevDepthTex.GatherRed(s0, gatherUV));
-        float4 gPrevNormX = prevNormTex.GatherRed(s0, gatherUV);
-        float4 gPrevNormY = prevNormTex.GatherGreen(s0, gatherUV);
-        uint4  gPrevMeta  = asuint(prevMetaTex.GatherRed(s0, gatherUV));
-
-        // Reproject current position through previous view-projection to gauge parallax speed.
-        uint cbPrevVPBase;
-        ByteAddressBuffer cbPrevVP = open_cbv_word(tab1_768.w, cbPrevVPBase);
-        float4 r0 = asfloat(cbPrevVP.Load4(min(cbPrevVPBase + 416u, RAW_MAX_OFFSET)));
-        float4 r1 = asfloat(cbPrevVP.Load4(min(cbPrevVPBase + 432u, RAW_MAX_OFFSET)));
-        float4 r2 = asfloat(cbPrevVP.Load4(min(cbPrevVPBase + 448u, RAW_MAX_OFFSET)));
-        float4 r3 = asfloat(cbPrevVP.Load4(min(cbPrevVPBase + 464u, RAW_MAX_OFFSET)));
-
-        float3 clipXYW = pos.x * r0.xyw + pos.y * r1.xyw + pos.z * r2.xyw + r3.xyw;
-        float2 clipNdc = clipXYW.xy / clipXYW.z;
-        float du = mad(-0.5f, clipNdc.x, prevUV.x - 0.5f);
-        float dv = prevUV.y - mad(clipNdc.y, -0.5f, 0.5f);
-        float uvDiff = sqrt(du * du + dv * dv);
-        float motionFactor = saturate(999.999939f * uvDiff);
-        float normalMotionTerm = saturate(250.0f * uvDiff);
-
-        float maxPrevDepth = max(max(gPrevDepth.w, gPrevDepth.z), max(gPrevDepth.x, gPrevDepth.y));
-        negMaxPrevDepth = -maxPrevDepth;
-
-        float2 cbMain256 = asfloat(cbMain.Load2(min(cbMainBase + 264u, RAW_MAX_OFFSET))); // +256 .zw
-        float  depthRejSlow = asfloat(cbMain.Load(min(cbMainBase + 124u, RAW_MAX_OFFSET))); // +112 .w
-        float  depthRejScale = select(motionFactor > 0.5f, cbMain256.x, depthRejSlow);
-        float  depthBias = cbMain256.y;
-
-        uint3 cbMain128 = cbMain.Load3(min(cbMainBase + 132u, RAW_MAX_OFFSET)); // +128 .yzw
-        int   maxHistA = asint(cbMain128.x);
-        int   maxHistB = asint(cbMain128.y);
-        float normalRejParam = asfloat(cbMain128.z);
-
-        // Vectorized 4-tap bilateral reprojection weights (Gather order: .w=(0,0), .z=(1,0), .x=(0,1), .y=(1,1)).
-        int2 basePos = int2(prevPixF);
-        int2 maxCoordI = int2(maxCoord);
-        bool x0Ok = (basePos.x >= 0) & (basePos.x < maxCoordI.x);
-        bool x1Ok = ((basePos.x + 1) >= 0) & ((basePos.x + 1) < maxCoordI.x);
-        bool y0Ok = (basePos.y >= 0) & (basePos.y < maxCoordI.y);
-        bool y1Ok = ((basePos.y + 1) >= 0) & ((basePos.y + 1) < maxCoordI.y);
-        bool4 tapValid = and(bool4(x0Ok & y1Ok, x1Ok & y1Ok, x1Ok & y0Ok, x0Ok & y0Ok), (gPrevDepth != 0.0f));
-
-        float invSafeZ = 1.0f / max(9.99999975e-06f, linearZ);
-        float4 dz = gPrevDepth - linearZ;
-        float4 relDz = min(abs(dz), abs(dz + depthBias)) * invSafeZ;
-        uint4  tapClass = gPrevMeta >> 6u;
-        float4 tapRough2 = (float4)((gPrevMeta >> 4u) & 3u) * 0.333333343f;
-        float4 tapHist = (float4)(gPrevMeta & 15u);
-
-        float4 disocc = select(tapClass == surfaceClass, saturate(relDz * depthRejScale), 1.0f);
-        float accNormalConf = 0.0f;
-
-        if (normalRejParam > 0.0f)
-        {
-            float4 ex = mad(gPrevNormX, 2.0f, -1.0f);
-            float4 ey = mad(gPrevNormY, 2.0f, -1.0f);
-            float4 nz = 1.0f - abs(ex) - abs(ey);
-            float4 t  = saturate(-nz);
-            float4 ox = ex + select(ex >= 0.0f, -t, t);
-            float4 oy = ey + select(ey >= 0.0f, -t, t);
-            float4 invL = rsqrt(ox * ox + oy * oy + nz * nz);
-            float4 ndot = (ox * N.x + oy * N.y + nz * N.z) * invL;
-            disocc = select(ndot < 0.75f, 1.0f, disocc);
-
-            float normalMotionScale = normalRejParam * normalMotionTerm;
-            float4 nConf = select(tapValid, saturate(100.0f * ((0.00999999978f - normalMotionScale) + ndot)), 0.0f);
-            float maxNConf = max(max(nConf.x, nConf.y), max(nConf.z, nConf.w));
-            accNormalConf = select((surfaceClass - 1u) < 2u, maxNConf, select(any(tapValid), 1.0f, 0.0f));
-        }
-
-        float2 f = frac(prevPixF);
-        float2 omf = 1.0f - f;
-        float4 bilinW = float4(omf.x * f.y, f.x * f.y, f.x * omf.y, omf.x * omf.y);
-        reprojW = select(tapValid, bilinW * (1.0f - disocc), 0.0f);
-
-        float wSum = reprojW.x + reprojW.y + reprojW.z + reprojW.w;
-        if (wSum > 0.0f)
-        {
-            float invWSum = 1.0f / wSum;
-            reprojW *= invWSum;
-
-            float histSum = dot(reprojW, tapHist);
-            int histCount = (int)mad(histSum, 1.0f, 0.5f) + 1;
-
-            float4 depthPenalty = mad(-0.5f * saturate(64.0f * relDz), motionFactor, 1.0f);
-            float reprojConf = dot(reprojW, depthPenalty) * accNormalConf;
-
-            // Load previous exposure, previous diffuse history, and half-res bilateral AO.
-            uint prevExpBase;
-            ByteAddressBuffer prevExpBuf = open_raw_word(table_word_at(t0Base, 1216u), prevExpBase);
-            prevExp = asfloat(prevExpBuf.Load(raw_off(prevExpBase, 0u)));
-
-            Texture2D<float4> prevDiffTex = ResourceDescriptorHeap[min(tab1_256.y, NULL_VIEW_SLOT)];
-            float4 gDiffR = prevDiffTex.GatherRed(s1, gatherUV);
-            float4 gDiffG = prevDiffTex.GatherGreen(s1, gatherUV);
-            float4 gDiffB = prevDiffTex.GatherBlue(s1, gatherUV);
-            float3 prevDiff = weighted_gather_rgb(reprojW, gDiffR, gDiffG, gDiffB) * prevExp;
-            if (!finite(prevDiff)) prevDiff = curDiff;
-
-            float3 cbMain512 = asfloat(cbMain.Load3(min(cbMainBase + 512u, RAW_MAX_OFFSET)));
-            float  useRoughDisocc = asfloat(cbMain.Load(min(cbMainBase + 220u, RAW_MAX_OFFSET))); // +208 .w
-            float  specHistScale  = asfloat(cbMain.Load(min(cbMainBase + 488u, RAW_MAX_OFFSET))); // +480 .z
-
-            float conf = reprojConf;
-            if (((matFlags & 23u) != 3u) & (useRoughDisocc > 0.0f) & !roughBit7 & (matId3 != 5u))
+            const float4 nz = 1.0f - abs(ex) - abs(ey);
+            const float4 t = saturate(-nz);
+            const float4 nx = ex + select(ex >= 0.0f, -t, t);
+            const float4 ny = ey + select(ey >= 0.0f, -t, t);
+            const float4 facing = (nx * N.x + ny * N.y + nz * N.z) * rsqrt(nx * nx + ny * ny + nz * nz);
+            lost = select(facing < 0.75f, 1.0f, lost);
+            if (soft)
             {
-                Texture2D<float4> halfDepthAoTex = ResourceDescriptorHeap[min(tab1_128.w, NULL_VIEW_SLOT)];
-                float4 gHalfZ = halfDepthAoTex.GatherGreen(s1, uv);
-                float2 halfF = frac(mad(cbMain512.xy, uv, -0.5f));
-                float2 halfOmf = 1.0f - halfF;
-                float invSafeZ2 = 1.0f / max(0.00100000005f, linearZ);
-
-                float4 halfPass = select(abs(gHalfZ - linearZ) * invSafeZ2 < 0.0500000007f, 1.0f, 0.0f);
-                float4 hw = halfPass * float4(
-                    halfF.y * halfOmf.x,
-                    halfF.x * halfF.y,
-                    halfF.x * halfOmf.y,
-                    halfOmf.x * halfOmf.y);
-
-                float halfAo = 1.0f;
-                if (any(hw > 0.0f))
-                {
-                    float4 gHalfAo = halfDepthAoTex.GatherRed(s1, uv);
-                    halfAo = dot(gHalfAo, hw) / (hw.x + hw.y + hw.z + hw.w);
-                }
-
-                float ao1 = saturate(halfAo);
-                float ao2 = ao1 * ao1;
-                float ao4 = ao2 * ao2;
-                float prevRough2 = dot(reprojW, tapRough2);
-                float2 cbMain176 = asfloat(cbMain.Load2(min(cbMainBase + 184u, RAW_MAX_OFFSET))); // +176 .zw
-                float invDenom = 1.0f / (cbMain176.x - cbMain176.y);
-                invDenom = select(isinf(invDenom), abs(invDenom), invDenom);
-                float roughRamp = saturate((abs(rough3 - prevRough2) - cbMain176.y) * invDenom);
-                float roughMod = mad(cbMain512.z, rough3 - 1.0f, 1.0f);
-                conf = (reprojConf * ao4) * roughRamp * roughMod;
+                const float4 same = select(inside, saturate(100.0f
+                    * ((0.00999999978f - by_normal * saturate(250.0f * own)) + facing)), 0.0f);
+                turned = max(max(same.x, same.y), max(same.z, same.w));
             }
-
-            float2 cbMain400 = asfloat(cbMain.Load2(min(cbMainBase + 400u, RAW_MAX_OFFSET)));
-            float roughMod4 = select(isMat1Or2 & (cbMain400.x > 0.0f), mad(cbMain400.y, 1.0f - rough4, rough4), rough4);
-
-            // The probe's change report (rough4: 1 no change, 0 all changed) also drops on surfaces
-            // that stand still under steady light, and the raw probe noise then shows as flicker.
-            // Such a surface keeps at least STILL_HISTORY of its history; a moving one is left as it is.
-            roughMod4 = max(roughMod4, STILL_HISTORY * (1.0f - motionFactor));
-
-            specHistFactor = specHistScale * roughMod4;
-            effHistCount = min((int)max(1.0f, 16.0f * conf * specHistFactor), histCount);
-            int clampedHist = min(select(isMat1Or2, maxHistB, maxHistA), effHistCount);
-            blendFactor = 1.0f - (1.0f / (float)clampedHist);
-
-            // Perceptually compressed HDR temporal blend for diffuse GI.
-            float3 prevComp = select(prevDiff > 1.0f, sqrt(prevDiff), prevDiff);
-            float3 curComp  = select(curDiff  > 1.0f, sqrt(curDiff),  curDiff);
-            float3 blended  = lerp(curComp, prevComp, blendFactor);
-            diffOut = select(blended > 1.0f, blended * blended, blended);
-        }
-    }
-
-    // 6. Store diffuse GI, signed linear depth, octahedral normal, and packed history metadata.
-    float3 diffFinal = light(diffOut * expCur.y);
-    Texture2D<float4> giFlagsTex = ResourceDescriptorHeap[min(tab1_256.x, NULL_VIEW_SLOT)];
-    uint giFlags = asuint(giFlagsTex.Load(int3(pix, 0)).y);
-    bool hasSpec  = ((giFlags >> 2u) & 1u) != 0u;
-    bool hasTrans = (giFlags & 8u) != 0u;
-
-    if (packFlag != 0u)
-    {
-        RWTexture2D<float4> outDiffP = ResourceDescriptorHeap[min(tab1_640.w, NULL_VIEW_SLOT)];
-        outDiffP[pix] = asfloat(pack_rgb9e5(diffFinal)).xxxx;
-    }
-    else
-    {
-        RWTexture2D<float4> outDiffU = ResourceDescriptorHeap[min(tab1_640.z, NULL_VIEW_SLOT)];
-        outDiffU[pix] = float4(diffFinal, 0.0f);
-    }
-
-    RWTexture2D<float4> outLinearDepth = ResourceDescriptorHeap[min(tab1_512.x, NULL_VIEW_SLOT)];
-    RWTexture2D<float4> outMeta        = ResourceDescriptorHeap[min(tab1_512.y, NULL_VIEW_SLOT)];
-    RWTexture2D<float4> outNormalOct   = ResourceDescriptorHeap[min(tab1_512.z, NULL_VIEW_SLOT)];
-
-    outLinearDepth[pix] = select(hasSpec, -linearZ, linearZ).xxxx;
-    outNormalOct[pix]   = float4(encode_oct_unorm(N), 0.0f, 0.0f);
-
-    uint rough2Packed = (uint)(0.428571463f * (float)roughBits3);
-    uint metaWord = (surfaceClass << 6u) | (rough2Packed << 4u) | (uint)min(15, effHistCount);
-    outMeta[pix] = asfloat(metaWord).xxxx;
-
-    // Lazily compute shared tonemap parameters and view-ray alignment only when needed.
-    uint cbTonemapBase;
-    ByteAddressBuffer cbTonemap = open_cbv_word(table_word_at(t0Base, 3840u), cbTonemapBase);
-    uint packSpecFlag = cbTonemap.Load(min(cbTonemapBase + 672u, RAW_MAX_OFFSET));
-
-    float tonemapScale = 0.0f;
-    float viewAlign = 0.0f;
-    if (hasSpec | (hasTrans & (blendFactor > 0.0f)))
-    {
-        Texture2D<float4> expLutTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2560u), NULL_VIEW_SLOT)];
-        tonemapScale = asfloat(cbTonemap.Load(min(cbTonemapBase + 144u, RAW_MAX_OFFSET))) * expLutTex.Load(int3(0, 0, 0)).x;
-
-        if (blendFactor > 0.0f)
-        {
-            float3 pr0 = asfloat(cbMain.Load3(min(cbMainBase + 336u, RAW_MAX_OFFSET)));
-            float3 pr1 = asfloat(cbMain.Load3(min(cbMainBase + 352u, RAW_MAX_OFFSET)));
-            float3 pr2 = asfloat(cbMain.Load3(min(cbMainBase + 368u, RAW_MAX_OFFSET)));
-            float2 prevNdc = float2(mad(prevUV.x, 2.0f, -1.0f), mad(prevUV.y, -2.0f, 1.0f));
-            float3 prevRay = float3(
-                mad(pr0.x, prevNdc.x, mad(pr0.y, prevNdc.y, pr0.z)),
-                mad(pr1.x, prevNdc.x, mad(pr1.y, prevNdc.y, pr1.z)),
-                mad(pr2.x, prevNdc.x, mad(pr2.y, prevNdc.y, pr2.z)));
-            float3 prevDir = normalize(prevRay * negMaxPrevDepth);
-            float3 curDir  = normalize(pos);
-            viewAlign = saturate((-dot(curDir, prevDir) - 0.995000005f) * 200.000198f);
-        }
-    }
-
-    // 7. Specular GI temporal accumulation.
-    if (hasSpec)
-    {
-        Texture2D<float4> curSpecTex = ResourceDescriptorHeap[min(tab1_256.w, NULL_VIEW_SLOT)];
-        float3 curSpec = known(curSpecTex.Load(int3(pix, 0)).xyz * expCur.x);
-        float3 tmSpec  = tonemap_fwd(curSpec, tonemapScale);
-
-        if (blendFactor > 0.0f)
-        {
-            Texture2D<float4> prevSpecTex = ResourceDescriptorHeap[min(tab1_128.y, NULL_VIEW_SLOT)];
-            float4 gSpecR = prevSpecTex.GatherRed(s1, gatherUV);
-            float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
-            float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
-            float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
-            if (!finite(prevSpec)) prevSpec = curSpec;
-            float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
-            tmSpec = lerp(tmSpec, tmPrevSpec, (blendFactor * specHistFactor) * viewAlign);
-        }
-
-        float3 specFinal = light(tonemap_inv(tmSpec, tonemapScale) * expCur.y);
-
-        if (packSpecFlag != 0u)
-        {
-            RWTexture2D<float4> outSpec2P = ResourceDescriptorHeap[min(tab1_512.w, NULL_VIEW_SLOT)];
-            outSpec2P[pix] = asfloat(pack_rgb9e5(specFinal)).xxxx;
-        }
-        else
-        {
-            RWTexture2D<float4> outSpec2U = ResourceDescriptorHeap[min(tab1_768.y, NULL_VIEW_SLOT)];
-            outSpec2U[pix] = float4(specFinal, 0.0f);
-        }
-
-        RWTexture2D<float4> outSpecAlways = ResourceDescriptorHeap[min(tab1_768.x, NULL_VIEW_SLOT)];
-        outSpecAlways[pix] = float4(specFinal, 0.0f);
-    }
-
-    // 8. Secondary specular / translucent GI temporal accumulation.
-    float3 transFinal = 0.0f;
-    if (hasTrans)
-    {
-        Texture2D<float4> curTransTex = ResourceDescriptorHeap[min(tab1_032.z, NULL_VIEW_SLOT)];
-        float3 transVal = known(curTransTex.Load(int3(pix, 0)).xyz * expCur.x);
-
-        if (blendFactor > 0.0f)
-        {
-            Texture2D<float4> prevTransTex = ResourceDescriptorHeap[min(tab1_384.y, NULL_VIEW_SLOT)];
-            float4 gTR = prevTransTex.GatherRed(s1, gatherUV);
-            float4 gTG = prevTransTex.GatherGreen(s1, gatherUV);
-            float4 gTB = prevTransTex.GatherBlue(s1, gatherUV);
-            float4 tw = select((gTR + gTG + gTB) > 0.0f, reprojW, 0.0f);
-            float twSum = tw.x + tw.y + tw.z + tw.w;
-            if (twSum > 0.0f)
+            else
             {
-                float3 prevTransRaw = weighted_gather_rgb(tw, gTR, gTG, gTB) / twSum;
-                if (any(prevTransRaw > 0.0f) && finite(prevTransRaw))
-                {
-                    float3 tmTrans     = tonemap_fwd(transVal, tonemapScale);
-                    float3 tmPrevTrans = tonemap_fwd(prevTransRaw * prevExp, tonemapScale);
-                    tmTrans = lerp(tmTrans, tmPrevTrans, (blendFactor * specHistFactor) * viewAlign);
-                    transVal = tonemap_inv(tmTrans, tonemapScale);
-                }
+                turned = any(inside) ? 1.0f : 0.0f;
             }
         }
 
-        transFinal = light(transVal * expCur.y);
+        const float2 f = frac(last_pix);
+        const float2 g = 1.0f - f;
+        weights = select(inside, float4(g.x * f.y, f.x * f.y, f.x * g.y, g.x * g.y) * (1.0f - lost), 0.0f);
+        const float sum = weights.x + weights.y + weights.z + weights.w;
+        found = sum > 0.0f;
+        [branch]
+        if (found)
+        {
+            weights *= 1.0f / sum;
+            const int seen = (int)mad(dot(weights, (float4)(states & 15u)), 1.0f, 0.5f) + 1;
+            float trust = dot(weights, mad(-0.5f * saturate(64.0f * relative), moves, 1.0f)) * turned;
+
+            // Where the surface's lean has changed, the shade around it (read from the half-size picture) and the
+            // lean itself lower the trust.
+            const float3 pass_512 = asfloat(pass.Load3(constant_at(pass_at, 512u)));   // half size, by lean
+            if (((material & 23u) != 3u) & (asfloat(pass.Load(constant_at(pass_at, 220u))) > 0.0f)
+                & ((state & 128u) == 0u) & (kind != 5u))
+            {
+                const float2 ends = asfloat(pass.Load2(constant_at(pass_at, 184u)));
+                float inv_range = 1.0f / (ends.x - ends.y);
+                inv_range = isinf(inv_range) ? abs(inv_range) : inv_range;
+                const float last_lean = dot(weights, (float4)((states >> 4u) & 3u) * 0.333333343f);
+                const float ramp = saturate((abs(lean - last_lean) - ends.y) * inv_range);
+                float shade = 0.0f;
+                // A pixel seen for the first time keeps one frame whatever its trust.
+                [branch]
+                if ((seen > 1) & (trust > 0.0f) & (ramp > 0.0f))
+                {
+                    const Texture2D<float4> shades = picture(views_128.w);
+                    const float4 half_far = shades.GatherGreen(s1, uv);
+                    const float4 half_shade = shades.GatherRed(s1, uv);
+                    const float2 hf = frac(mad(pass_512.xy, uv, -0.5f));
+                    const float2 hg = 1.0f - hf;
+                    const float4 near = select(abs(half_far - far) * (1.0f / max(0.00100000005f, far)) < 0.0500000007f,
+                        1.0f, 0.0f) * float4(hf.y * hg.x, hf.x * hf.y, hf.x * hg.y, hg.x * hg.y);
+                    shade = any(near > 0.0f)
+                        ? saturate(dot(half_shade, near) / (near.x + near.y + near.z + near.w)) : 1.0f;
+                    shade *= shade;
+                    shade *= shade;
+                }
+                trust = (trust * shade) * ramp * mad(pass_512.z, lean - 1.0f, 1.0f);
+            }
+
+            const float2 pass_400 = asfloat(pass.Load2(constant_at(pass_at, 400u)));
+            float steady = soft & (pass_400.x > 0.0f) ? mad(pass_400.y, 1.0f - fresh, fresh) : fresh;
+
+            // The probe's change report (fresh: 1 no change, 0 all changed) also drops on surfaces that stand still
+            // under steady light, and the raw probe noise then shows as flicker. Such a surface keeps at least
+            // STILL_HISTORY of its history; a moving one is left as it is.
+            steady = max(steady, STILL_HISTORY * (1.0f - moves));
+
+            keep = asfloat(pass.Load(constant_at(pass_at, 488u))) * steady;
+            frames = min((int)max(1.0f, 16.0f * trust * keep), seen);
+            share = 1.0f - (1.0f / (float)min(asint(soft ? pass_132.y : pass_132.x), frames));
+            if (share != 0.0f)
+            {
+                uint last_exposure_at;
+                const ByteAddressBuffer last_exposures = open_raw(word_at(t0, 1216u), last_exposure_at);
+                last_exposure = asfloat(last_exposures.Load(raw_at(last_exposure_at, 0u)));
+            }
+        }
+    }
+    RWTexture2D<float4> to_state = target(views_512.y);
+    to_state[pix] = asfloat((surface << 6u) | ((uint)(0.428571463f * (float)lean_bits) << 4u)
+        | (uint)min(15, frames)).xxxx;
+
+    // The diffuse light, both sides squeezed above 1 by their root. A last value that is no number counts as this
+    // frame's.
+    uint exposure_at;
+    const ByteAddressBuffer exposures = open_raw(word_at(t0, 736u), exposure_at);
+    const float2 exposure = asfloat(exposures.Load2(raw_at(exposure_at, 0u)));
+    {
+        const float3 now = known(picture(views_384.w).Load(int3(pix, 0)).xyz * exposure.x);
+        float3 merged = now;
+        if (found)
+        {
+            const float3 small_now = select(now > 1.0f, sqrt(now), now);
+            float3 small = small_now;
+            [branch]
+            if (share != 0.0f)
+            {
+                float3 last = history(picture(views_256.y), four, weights) * last_exposure;
+                if (!finite(last)) last = now;
+                small = lerp(small_now, select(last > 1.0f, sqrt(last), last), share);
+            }
+            merged = select(small > 1.0f, small * small, small);
+        }
+        store_light(pass_32.w != 0u, views_640.w, views_640.z, pix, light(merged * exposure.y));
     }
 
-    if (packSpecFlag != 0u)
-    {
-        RWTexture2D<float4> outSpecP = ResourceDescriptorHeap[min(tab1_640.x, NULL_VIEW_SLOT)];
-        outSpecP[pix] = select(hasTrans, asfloat(pack_rgb9e5(transFinal)).xxxx, 0.0f);
-    }
-    else
-    {
-        RWTexture2D<float4> outSpecU = ResourceDescriptorHeap[min(tab1_640.y, NULL_VIEW_SLOT)];
-        outSpecU[pix] = float4(transFinal, 0.0f);
-    }
-
-    // 9. Half-resolution 6-5-5 temporal accumulation (even pixels only).
+    // The half-size picture, at every second pixel of every second row.
+    [branch]
     if (((pix.x | pix.y) & 1u) == 0u)
     {
-        uint2 halfPix = pix >> 1u;
-        Texture2D<float4> curHalfTex = ResourceDescriptorHeap[min(tab1_384.x, NULL_VIEW_SLOT)];
-        uint cur16 = asuint(curHalfTex.Load(int3(halfPix, 0)).x);
-        float3 c = float3(
-            saturate((float)(cur16 & 63u) * 0.0158730168f),
-            saturate((float)((cur16 >> 6u) & 31u) * 0.0322580636f),
-            saturate((float)((cur16 >> 11u) & 31u) * 0.0322580636f));
+        float3 c = unpack_655(asuint(picture(views_384.x).Load(int3(pix >> 1u, 0)).x));
+        [branch]
+        if ((share != 0.0f) & all(saturate(last_uv) == last_uv))
+            c = lerp(c, unpack_655(asuint(picture(views_256.z).Load(int3(uint2(round(last_pix * 0.5f)), 0)).x)), share);
+        c = saturate(c);
+        RWTexture2D<float4> to_half = target(views_768.z);
+        to_half[pix >> 1u] = asfloat((uint)(63.0f * c.x) | ((uint)(31.0f * c.y) << 6u)
+            | ((uint)(31.0f * c.z) << 11u)).xxxx;
+    }
 
-        if ((saturate(prevUV.x) == prevUV.x) & (saturate(prevUV.y) == prevUV.y))
+    // The other two lights, both sides squeezed by their brightness; they keep less where the view of the surface has
+    // turned.
+    uint tone_at;
+    const ByteAddressBuffer tone = open_constants(word_at(t0, 3840u), tone_at);
+    const bool packed = tone.Load(constant_at(tone_at, 672u)) != 0u;
+    const bool merges = share > 0.0f;
+    float scale = 0.0f;
+    [branch]
+    if (reflects | (behind & merges))
+    {
+        scale = asfloat(tone.Load(constant_at(tone_at, 144u))) * picture(word_at(t0, 2560u)).Load(int3(0, 0, 0)).x;
+        const float3 last_ray = float3(
+            ray_part(asfloat(pass.Load3(constant_at(pass_at, 336u))), last_ndc),
+            ray_part(asfloat(pass.Load3(constant_at(pass_at, 352u))), last_ndc),
+            ray_part(asfloat(pass.Load3(constant_at(pass_at, 368u))), last_ndc));
+        const float alike = -dot(normalize(place), normalize(last_ray * -deepest));
+        share = merges ? (share * keep) * saturate((alike - 0.995000005f) * 200.000198f) : 0.0f;
+    }
+
+    [branch]
+    if (reflects)
+    {
+        const float3 now = known(picture(views_256.w).Load(int3(pix, 0)).xyz * exposure.x);
+        float3 small = squeeze(now, scale);
+        [branch]
+        if (share != 0.0f)
         {
-            uint2 prevHalfPix = uint2(round(prevPixF * 0.5f));
-            Texture2D<float4> prevHalfTex = ResourceDescriptorHeap[min(tab1_256.z, NULL_VIEW_SLOT)];
-            uint prev16 = asuint(prevHalfTex.Load(int3(prevHalfPix, 0)).x);
-            float3 p = float3(
-                saturate((float)(prev16 & 63u) * 0.0158730168f),
-                saturate((float)((prev16 >> 6u) & 31u) * 0.0322580636f),
-                saturate((float)((prev16 >> 11u) & 31u) * 0.0322580636f));
-            c = lerp(c, p, blendFactor);
+            float3 last = history(picture(views_128.y), four, weights) * last_exposure;
+            if (!finite(last)) last = now;
+            small = lerp(small, squeeze(last, scale), share);
         }
+        const float3 c = light(unsqueeze(small, scale) * exposure.y);
+        store_light(packed, views_512.w, views_768.y, pix, c);
+        RWTexture2D<float4> to_reflected = target(views_768.x);
+        to_reflected[pix] = float4(c, 0.0f);
+    }
 
-        uint p0 = (uint)(63.0f * saturate(c.x));
-        uint p1 = (uint)(31.0f * saturate(c.y));
-        uint p2 = (uint)(31.0f * saturate(c.z));
-        uint packed16 = p0 | (p1 << 6u) | (p2 << 11u);
-
-        RWTexture2D<float4> outHalfTex = ResourceDescriptorHeap[min(tab1_768.z, NULL_VIEW_SLOT)];
-        outHalfTex[halfPix] = asfloat(packed16).xxxx;
+    float3 through = 0.0f;
+    [branch]
+    if (behind)
+    {
+        float3 now = known(picture(views_32.z).Load(int3(pix, 0)).xyz * exposure.x);
+        [branch]
+        if (merges)
+        {
+            // Of the four neighbours only those that had light from behind count.
+            const Texture2D<float4> lasts = picture(views_384.y);
+            const float4 r = lasts.GatherRed(s1, four);
+            const float4 g = lasts.GatherGreen(s1, four);
+            const float4 b = lasts.GatherBlue(s1, four);
+            const float4 w = select((r + g + b) > 0.0f, weights, 0.0f);
+            const float sum = w.x + w.y + w.z + w.w;
+            if (sum > 0.0f)
+            {
+                const float3 last = float3(weighted(w, r), weighted(w, g), weighted(w, b)) / sum;
+                if (any(last > 0.0f) & finite(last))
+                    now = unsqueeze(lerp(squeeze(now, scale), squeeze(last * last_exposure, scale), share), scale);
+            }
+        }
+        through = light(now * exposure.y);
+    }
+    if (packed)
+    {
+        RWTexture2D<float4> to_behind = target(views_640.x);
+        to_behind[pix] = behind ? asfloat(pack_shared_exponent(through)).xxxx : 0.0f;
+    }
+    else
+    {
+        RWTexture2D<float4> to_behind = target(views_640.y);
+        to_behind[pix] = float4(through, 0.0f);
     }
 }

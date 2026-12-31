@@ -51,14 +51,15 @@ constexpr uint32_t ONE = 0x3F80'0000;
 constexpr int64_t UMAX = 39, UMIN = 40, UMUL = 42, UBFE = 52, GROUP_ID = 94, THREAD_ID = 93, THREAD_IN_GROUP = 95,
                   FLAT_IN_GROUP = 96, LANE_INDEX = 111, FIRST_LANE = 118;
 
-// Divides, masks gone, masks made one, bounds gone, addresses shortened; all programs together.
-std::atomic<uint64_t> g_forms[6];
+// Divides, paw prints trotted, paw prints knapped one, bounds trotted, footpaths shortened, warnings that fingers
+// differ taken back; all chants in one pack.
+std::atomic<uint64_t> g_forms[7];
 
 }  // namespace
 
-std::array<uint64_t, 6> pc_form_counts() {
+std::array<uint64_t, 7> pc_form_counts() {
     return {g_forms[0].load(), g_forms[1].load(), g_forms[2].load(), g_forms[3].load(),
-            g_forms[4].load(), g_forms[5].load()};
+            g_forms[4].load(), g_forms[5].load(), g_forms[6].load()};
 }
 
 bool Module::worked_out(V v, uint32_t deep) const {
@@ -109,13 +110,7 @@ struct PcForms {
     bool is_i32(V v) const { return m.int_bits(m.type_of(v)) == 32u; }
     bool is_f32(V v) const { return m.types_[m.type_of(v).id].kind == TypeDef::Float; }
 
-    std::optional<uint32_t> number(V v) const {
-        const auto k = m.int_k(v);
-        if (!k || k->first != 32) return std::nullopt;
-        return uint32_t(k->second);
-    }
-
-    // `v` behind casts of its bits there and back.
+    // `v` at tail of casts of seeds that rock and home.
     V plain(V v) const {
         for (int n = 0; n < 8; ++n) {
             const Op* a = op_of(v);
@@ -139,7 +134,7 @@ struct PcForms {
     const Op* call(V v, std::string_view name, int64_t code) const {
         const Op* op = op_of(plain(v));
         if (!op || op->kind != Op::Call || m.funcs_[op->n].name != name || op->args.empty()) return nullptr;
-        const auto k = number(op->args[0]);
+        const auto k = m.word_k(op->args[0]);
         return k && int64_t(*k) == code ? op : nullptr;
     }
 
@@ -163,7 +158,7 @@ struct PcForms {
 
     std::optional<uint32_t> work_out(const Op& op, int deep) {
         if (op.kind == Op::Bin) {
-            const auto kb = number(op.b);
+            const auto kb = m.word_k(op.b);
             switch (Bin(op.code)) {
             case Bin::And: return lower(most(op.a, deep), most(op.b, deep));
             case Bin::Or: case Bin::Xor: {
@@ -216,7 +211,7 @@ struct PcForms {
             return std::max(*a, *b);
         }
         if (op.kind == Op::Call && !op.args.empty()) {
-            const auto code = number(op.args[0]);
+            const auto code = m.word_k(op.args[0]);
             if (!code) return std::nullopt;
             const std::string_view name = m.funcs_[op.n].name;
             if (name == "dx.op.binary.i32" && op.args.size() == 3) {
@@ -226,14 +221,14 @@ struct PcForms {
                 return std::nullopt;
             }
             if (name == "dx.op.tertiary.i32" && *code == UBFE && op.args.size() == 4) {
-                const auto width = number(op.args[1]);
+                const auto width = m.word_k(op.args[1]);
                 if (!width || (*width & 31) == 0) return std::nullopt;
                 return (1u << (*width & 31)) - 1;
             }
             // The program's own group and wave, or Direct3D's limits: 65,535 groups, 1,024 threads a
             // group and 128 lanes.
             const auto& g = m.group_threads;
-            const auto way = op.args.size() == 2 ? number(op.args[1]) : std::nullopt;
+            const auto way = op.args.size() == 2 ? m.word_k(op.args[1]) : std::nullopt;
             const uint32_t along = way && *way < 3 && g[*way] ? g[*way] : 1024;
             if (name == "dx.op.threadId.i32" && *code == THREAD_ID) return 65'535u * along + (along - 1);
             if (name == "dx.op.groupId.i32" && *code == GROUP_ID) return 65'535u;
@@ -246,7 +241,7 @@ struct PcForms {
     }
 
     bool not_zero(V v, int deep = 6) const {
-        if (const auto k = number(v)) return *k != 0;
+        if (const auto k = m.word_k(v)) return *k != 0;
         const Op* op = op_of(v);
         if (!op || deep == 0) return false;
         if (op->kind == Op::Bin && Bin(op->code) == Bin::Or) return not_zero(op->a, deep - 1) || not_zero(op->b, deep - 1);
@@ -356,23 +351,37 @@ struct PcForms {
     // another form.) Not in the forms for AMD's compiler, whose heap indices
     // are such questions on purpose.
     bool one_answer() {
-        if (amd_forms()) return false;
+        static const bool on = switch_on("VICIOUS_STEP_I13");
+        if (!on || amd_forms()) return false;
         const auto asks = [&](uint32_t i) {
             const Op& op = m.insts_[i].op;
             return op.kind == Op::Call && op.args.size() > 1 && m.funcs_[op.n].name.starts_with("dx.op.wave");
+        };
+        // (Window hole picked with warning that fingers may differ, when they never do.)
+        const auto warns = [&](uint32_t i) {
+            const Op& op = m.insts_[i].op;
+            return op.kind == Op::Call && op.args.size() == 4 && m.int_value(op.args[3]).value_or(0) != 0 &&
+                   m.funcs_[op.n].name == "dx.op.createHandleFromHeap";
         };
         bool any = false;
         std::vector<uint32_t> home(m.insts_.size(), UINT32_MAX);
         for (uint32_t b = 0; b < m.blocks_.size(); ++b)
             for (const uint32_t i : m.blocks_[b].body) {
                 home[i] = b;
-                any |= asks(i);
+                any |= asks(i) || warns(i);
             }
         if (!any) return false;
         stores = m.stores_to_buffers();
+        const V alike = m.bool_(false);
         bool changed = false;
         for (size_t b = 0; b < m.blocks_.size(); ++b)
             for (const uint32_t i : m.blocks_[b].body) {
+                if (warns(i) && same_in_wave(m.insts_[i].op.args[1], home, uint32_t(b))) {
+                    m.insts_[i].op.args[3] = alike;
+                    changed = true;
+                    g_forms[6].fetch_add(1, std::memory_order_relaxed);
+                    continue;
+                }
                 if (!asks(i)) continue;
                 const Op& op = m.insts_[i].op;
                 const std::string_view name = m.funcs_[op.n].name;
@@ -413,7 +422,7 @@ struct PcForms {
             const auto neg = beside(*product, z0);
             if (!neg) continue;
             const auto minus = bin(*neg, Bin::Sub);
-            if (!minus || number(minus->first) != 0u || minus->second != *y) continue;
+            if (!minus || m.word_k(minus->first) != 0u || minus->second != *y) continue;
             return y;
         }
         return std::nullopt;
@@ -462,8 +471,8 @@ struct PcForms {
 
     bool one_more(V v, V than) const {
         const auto sum = bin(v, Bin::Add);
-        return sum && ((sum->first == than && number(sum->second) == 1u) ||
-                       (sum->second == than && number(sum->first) == 1u));
+        return sum && ((sum->first == than && m.word_k(sum->second) == 1u) ||
+                       (sum->second == than && m.word_k(sum->first) == 1u));
     }
 
     // The divide whose remainder after the first correction is `r1`.
@@ -536,7 +545,7 @@ struct PcForms {
             for (const uint32_t i : m.blocks_[b].body)
                 if (m.insts_[i].op.kind == Op::Select)
                     if (const auto d = divide(V::inst(i)))
-                        if (number(d->first.y) != 0u) found.push_back({b, i, d->first, d->second});
+                        if (m.word_k(d->first.y) != 0u) found.push_back({b, i, d->first, d->second});
         homes = nullptr;
         if (found.empty()) return false;
         const Ty i32t = m.int_(32), i1 = m.int_(1);
@@ -609,9 +618,9 @@ struct PcForms {
                 const Op op = m.insts_[i].op;
                 if (op.kind == Op::Bin && (Bin(op.code) == Bin::LShr || Bin(op.code) == Bin::AShr)) {
                     const Op* up = op_of(op.a);
-                    const auto by = number(op.b);
+                    const auto by = m.word_k(op.b);
                     if (!up || !by || *by == 0 || *by >= 32 || up->kind != Op::Bin || Bin(up->code) != Bin::Shl ||
-                        number(up->b) != by)
+                        m.word_k(up->b) != by)
                         continue;
                     const V x = up->a;
                     const bool is_signed = Bin(op.code) == Bin::AShr;
@@ -628,8 +637,8 @@ struct PcForms {
                     }
                     changed = true;
                 } else if (op.kind == Op::Bin && Bin(op.code) == Bin::And) {
-                    // (A mask of the low bits only: whole dwords of an offset stay.)
-                    const auto ka = number(op.a), kb = number(op.b);
+                    // (paw print of low seeds just: full belly four pebbles of step count stay.)
+                    const auto ka = m.word_k(op.a), kb = m.word_k(op.b);
                     if (ka.has_value() == kb.has_value()) continue;
                     const uint32_t k = ka ? *ka : *kb;
                     const V x = ka ? op.b : op.a;
@@ -640,7 +649,7 @@ struct PcForms {
                     g_forms[1].fetch_add(1, std::memory_order_relaxed);
                     changed = true;
                 } else if (const Op* field = call(v, "dx.op.tertiary.i32", UBFE); field && field->args.size() == 4) {
-                    const auto width = number(field->args[1]), from = number(field->args[2]);
+                    const auto width = m.word_k(field->args[1]), from = m.word_k(field->args[2]);
                     const V x = field->args[3];
                     if (!width || !from || *width == 0 || *width >= 32 || *from != 0) continue;
                     const uint32_t k = (1u << *width) - 1;
@@ -665,8 +674,10 @@ struct PcForms {
         if (op && op->kind == Op::Cast && Cast(op->code) == Cast::Bitcast) op = op_of(op->a);
         if (op && op->kind == Op::Select) {
             const auto place = bin(op->b, Bin::Shl);
-            return place && number(place->second) == 4u && view_shift(op->c);
+            return place && m.word_k(place->second) == 4u && view_shift(op->c);
         }
+        // (cut out of grunt word of list: Lower::listed_shift)
+        if (const auto cut = bin(v, Bin::And); cut && m.word_k(cut->second) == LISTED_SHIFT) return true;
         if (!op || op->kind != Op::Extract || op->n != 0) return false;
         const Op* read = op_of(op->a);
         if (!read || read->kind != Op::Call || m.funcs_[read->n].name != "dx.op.rawBufferLoad.f32") return false;
@@ -702,7 +713,7 @@ struct PcForms {
             for (const uint32_t i : m.blocks_[b].body) {
                 const Op* low = call(V::inst(i), "dx.op.binary.i32", UMIN);
                 if (!low || low->args.size() != 3) continue;
-                const auto most = number(low->args[2]);
+                const auto most = m.word_k(low->args[2]);
                 const Op* pick = op_of(low->args[1]);
                 if (!most || *most < CONSTANTS_REACH || !pick || pick->kind != Op::Select) continue;
                 const Op *wraps = op_of(pick->a), *sum = op_of(pick->c);
@@ -762,7 +773,7 @@ struct PcForms {
             for (const uint32_t i : b.body) {
                 const Op* low = call(V::inst(i), "dx.op.binary.i32", UMIN);
                 if (!low || low->args.size() != 3) continue;
-                const auto ka = number(low->args[1]), kb = number(low->args[2]);
+                const auto ka = m.word_k(low->args[1]), kb = m.word_k(low->args[2]);
                 if (ka.has_value() == kb.has_value()) continue;
                 const V x = ka ? low->args[2] : low->args[1];
                 const auto top = most(x);
@@ -776,7 +787,7 @@ struct PcForms {
 
     // The bits an integer of up to 32 bits may have set.
     uint32_t may(V v, int deep = 6) const {
-        if (const auto k = number(v)) return *k;
+        if (const auto k = m.word_k(v)) return *k;
         const Op* op = op_of(v);
         if (!op || deep == 0) return ~0u;
         if (op->kind == Op::Select) return may(op->b, deep - 1) | may(op->c, deep - 1);
@@ -785,7 +796,7 @@ struct PcForms {
             return from && *from < 32 ? (1u << *from) - 1 : ~0u;
         }
         if (op->kind != Op::Bin) return ~0u;
-        const auto k = number(op->b);
+        const auto k = m.word_k(op->b);
         switch (Bin(op->code)) {
         case Bin::And: return may(op->a, deep - 1) & may(op->b, deep - 1);
         case Bin::Or: case Bin::Xor: return may(op->a, deep - 1) | may(op->b, deep - 1);
@@ -812,7 +823,7 @@ struct PcForms {
                     else if ((may(x->b) & want) == 0) v = x->a;
                     else break;
                 } else if (Bin(x->code) == Bin::And) {
-                    const auto k = number(x->b);
+                    const auto k = m.word_k(x->b);
                     if (!k || (*k & want) != want) break;
                     v = x->a;
                 } else {
@@ -830,7 +841,7 @@ struct PcForms {
                     if (a == op.a) continue;
                     m.insts_[i].op.a = a;
                 } else if (op.kind == Op::Bin && ty == i32t) {
-                    const auto k = number(op.b);
+                    const auto k = m.word_k(op.b);
                     if (!k) continue;
                     const Bin code = Bin(op.code);
                     if (code == Bin::And) {
@@ -842,7 +853,7 @@ struct PcForms {
                         const bool right = code == Bin::LShr;
                         const V a = past(op.a, right ? ~0u << *k : ~0u >> *k);
                         const Op* x = op_of(a);
-                        if (right && x && x->kind == Op::Bin && Bin(x->code) == Bin::Shl && number(x->b) == k &&
+                        if (right && x && x->kind == Op::Bin && Bin(x->code) == Bin::Shl && m.word_k(x->b) == k &&
                             (may(x->a) & ~(~0u >> *k)) == 0)
                             m.insts_[i].op = same(x->a, zero);
                         else if (a != op.a) m.insts_[i].op.a = a;

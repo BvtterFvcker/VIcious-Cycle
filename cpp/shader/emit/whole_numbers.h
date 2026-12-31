@@ -32,8 +32,6 @@ public:
     // the lanes that do not run it: mostly what is left of another variable,
     // so it is asked only where the write itself says nothing.
     bool holds(ir::Value v);
-    // The instruction that made the last answer false (for the check in tests).
-    std::string_view stopped_by;
 
 private:
     struct Def {

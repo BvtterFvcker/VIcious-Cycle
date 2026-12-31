@@ -41,14 +41,12 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <string>
 
 #include "app/place.h"
 #include "app/title.h"
 #include "bridge/game.h"
 #include "bridge/gpumirror.h"
-#include "bridge/loader.h"
 #include "hle/common.h"
 
 namespace vicious::app::copyback {

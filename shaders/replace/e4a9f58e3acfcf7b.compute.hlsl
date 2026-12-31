@@ -115,7 +115,9 @@
 // Strides (4, 16, 12, 48, 8, 1472, 420, 32, 416, 60 bytes) are the console's, as the translation takes them from
 // the program's resource list.
 //
-// Views and loads. Each table's slot is read once from its list, after the tile's word (the lists do not
+// Views and loads. The grid of the decals' places (dwords 0x80 and 0x90 of the view's record) and the shifts of
+// the loop's three buffers are read once, before the loop: no pass changes them. Of a decal the words its box
+// needs are read first, the others by the lanes inside it. Each table's slot is read once from its list, after the tile's word (the lists do not
 // change within a dispatch: gpu/draw, table_lists); the console loads the descriptors again at
 // each use. A dword the console reads twice through one view at one offset is read once: the header's
 // first dword of a packed index buffer (0x4d0, 0x578); the decal's dwords 0xb4, 0xbc, 0xc4, 0xc8 and 0xcc
@@ -185,6 +187,8 @@ uint shifted(uint slot, uint off) { uint s = view_shift(slot); uint b = off + s;
 uint at(uint slot, uint off) { return min(shifted(slot, off), MAX_BYTE); }
 uint capped(uint slot, uint off) { return min(off + view_shift(slot), MAX_BYTE); }
 uint near(uint slot, uint off) { return off + view_shift(slot); }
+// at() for a view whose shift is at hand.
+uint moved(uint shift, uint off) { return min(max(off, off + shift), MAX_BYTE); }
 
 ByteAddressBuffer srv(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 ByteAddressBuffer srv_nu(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[NonUniformResourceIndex(i)]; return r; }
@@ -207,10 +211,7 @@ uint2 table_cbv(uint e, uint row)
 static uint table0, table1;
 
 // Raw reads through a view at a slot.
-uint ld(uint slot, uint off) { return srv(slot).Load(at(slot, off)); }
-uint2 ld2(uint slot, uint off) { return srv(slot).Load2(at(slot, off)); }
 uint3 ld3(uint slot, uint off) { return srv(slot).Load3(at(slot, off)); }
-uint4 ld4(uint slot, uint off) { return srv(slot).Load4(at(slot, off)); }
 uint ld_rw(uint slot, uint off) { return uav(slot).Load(at(slot, off)); }
 uint4 ld4_rw(uint slot, uint off) { return uav(slot).Load4(at(slot, off)); }
 uint ldn(uint slot, uint off) { return srv(slot).Load(near(slot, off)); }
@@ -372,6 +373,9 @@ uint word_of(uint4 m, uint w) { return w == 3u ? m.w : w == 2u ? m.z : w == 1u ?
 struct Common
 {
     uint view;         // s63
+    uint view_shift, decal_shift, mat_shift;   // the shifts (t253) of the buffers the loop reads
+    float3 origin;     // s0, s1, s2 at 0x1ce8: where the grid of the decals' places begins in this view
+    float3 cell;       // v55, v39, v61: the grid's step
     uint part_off;     // s71: 0x5c times the decal part
     uint mask_off;     // s10: 0xc0 + 4 times the mask set
     float onepart;     // s72: 1 unless the decal part is 1
@@ -459,19 +463,32 @@ float4 decal_sample(uint w, float2 uv, float2 off, float2 scale, bool uniform_lo
 // 0x1ce8-0x2c90: decal `d` at the pixel; blends into `acc` when the decal's box holds the position.
 void apply_decal(Common g, Pixel p, uint d, inout Blend acc)
 {
-    uint vr = g.view * 1472u, dr = d * 420u, P = g.part_off;
+    uint dr = d * 420u, P = g.part_off;
+    ByteAddressBuffer decals = srv(s_decals);
+    ByteAddressBuffer mats = srv(s_mats);
 
-    // 0x1ce8-0x1e54: the decal's words and its box (scalar loads: the same for every lane).
-    precise float3 origin = asfloat(ld3(s_views, vr + 128u));   // s0, s1, s2
-    precise float3 extent = asfloat(ld3(s_views, vr + 144u));   // s16, s17, s18
-    float d0 = asfloat(ld(s_decals, dr));                       // s2 at 0x1d3c
-    uint3 wd0 = ld3(s_decals, dr + 0xd0u + P);                   // s32, s33, s34 (s35 is not read)
-    uint3 wa0 = ld3(s_decals, dr + 0xa0u + P);                   // s28, s29, s30
-    uint4 wb0 = ld4(s_decals, dr + 0xb0u + P);                   // s8, s9, s10, s11
-    uint4 wc0 = ld4(s_decals, dr + 0xc0u + P);                   // s12, s13, s14, s15
-    precise float scale = asfloat(ld(s_decals, dr + 12u));       // s35 at 0x1da0
-    uint box = asuint(tex(s_boxes).Load(int3(int(d0), int(g.view), 0)).x);   // 0x1d80
+    // 0x1ce8-0x1e54: the decal's box (scalar loads: the same for every lane).
+    uint4 w0 = decals.Load4(moved(g.decal_shift, dr));                   // .x: s2 at 0x1d3c, .w: s35 at 0x1da0
+    uint4 wc0 = decals.Load4(moved(g.decal_shift, dr + 0xc0u + P));      // s12, s13, s14, s15
+    precise float scale = asfloat(w0.w);
+    uint box = asuint(tex(s_boxes).Load(int3(int(asfloat(w0.x)), int(g.view), 0)).x);   // 0x1d80
+    precise float inv = 1.0f / mad(f16lo(wc0.x), scale, 0.0f);          // v_fma_mix_f32, v_rcp_f32: v68
+    precise float by = float((box >> 11u) & 0x3ffu) + 0.5f;
+    precise float bx = float(box >> 21u) + 0.5f;
+    precise float bz = float(box & 0x7ffu) + 0.5f;
+    precise float cy = mad(g.cell.y, by, g.origin.y);                   // v56
+    precise float cx = mad(g.cell.x, bx, g.origin.x);                   // v55
+    precise float cz = mad(g.cell.z, bz, g.origin.z);                   // v54
+    Box bxs; bxs.c = float3(cx, cy, cz); bxs.inv = inv;
 
+    // 0x1ef8: the box test, per lane.
+    precise float d2 = box_d2(bxs, p.pos);
+    if (!(1.0f > d2)) return;
+
+    // The rest of the decal's words the pass's head loads.
+    uint3 wd0 = decals.Load3(moved(g.decal_shift, dr + 0xd0u + P));      // s32, s33, s34 (s35 is not read)
+    uint3 wa0 = decals.Load3(moved(g.decal_shift, dr + 0xa0u + P));      // s28, s29, s30
+    uint4 wb0 = decals.Load4(moved(g.decal_shift, dr + 0xb0u + P));      // s8, s9, s10, s11
     precise float f70l = f16lo(wd0.y);                                  // s87 (v54 at 0x1d70)
     precise float f70h = f16hi(wd0.y);                                  // s90
     precise float f69h = f16hi(wd0.x);                                  // s88 (v65 at 0x1e2c)
@@ -481,35 +498,20 @@ void apply_decal(Common g, Pixel p, uint d, inout Blend acc)
     precise float f75l = f16lo(wc0.y);                                  // s92
     precise float f77h = f16hi(wc0.w);                                  // s89
     precise float f77l = f16lo(wc0.w);                                  // v38
-    precise float inv = 1.0f / mad(f16lo(wc0.x), scale, 0.0f);          // v_fma_mix_f32, v_rcp_f32: v68
-    precise float cell_x = mul_legacy(asfloat(0x3a001002u), extent.x);  // 1 / 2047: v55
-    precise float cell_z = mul_legacy(asfloat(0x3a001002u), extent.z);  // v61
-    precise float cell_y = mul_legacy(asfloat(0x3a802008u), extent.y);  // 1 / 1023: v39
-    precise float by = float((box >> 11u) & 0x3ffu) + 0.5f;
-    precise float bx = float(box >> 21u) + 0.5f;
-    precise float bz = float(box & 0x7ffu) + 0.5f;
-    precise float cy = mad(cell_y, by, origin.y);                       // v56
-    precise float cx = mad(cell_x, bx, origin.x);                       // v55
-    precise float cz = mad(cell_z, bz, origin.z);                       // v54
     precise float d8b0 = K255 * ubyte(wd0.z, 0u);            // v39
     precise float d8b1 = K255 * ubyte(wd0.z, 1u);            // v40
     precise float d8b2 = K255 * ubyte(wd0.z, 2u);            // v41
     precise float d8b3 = K255 * ubyte(wd0.z, 3u);            // s91
-    Box bxs; bxs.c = float3(cx, cy, cz); bxs.inv = inv;
-
-    // 0x1ef8: the box test, per lane.
-    precise float d2 = box_d2(bxs, p.pos);
-    if (!(1.0f > d2)) return;
 
     // 0x1f00-0x2110: the projection, u, v and their changes to the quad's neighbours.
-    uint mat = ld(s_decals, dr + 0x90u + P);                      // s36
-    precise float3 A = asfloat(ld3(s_decals, dr + 32u));         // s16, s17, s18
-    precise float4 R = asfloat(ld4(s_decals, dr + 0xdcu + P));    // s0 .. s3
-    precise float3 B = asfloat(ld3(s_decals, dr + 48u));          // s44, s45, s46
-    uint mr = mat * 32u;
-    uint3 m0_ = ld3(s_mats, mr);                                  // s40, s41, s42 (s43 is not read)
-    uint4 m16_ = ld4(s_mats, mr + 16u);                           // s36 .. s39
-    uint w93 = ld(s_decals, dr + 0x98u + P);                      // s19
+    uint3 w90 = decals.Load3(moved(g.decal_shift, dr + 0x90u + P));                // s36, the word at 0x21bc, s19
+    precise float3 A = asfloat(decals.Load3(moved(g.decal_shift, dr + 32u)));      // s16, s17, s18
+    precise float4 R = asfloat(decals.Load4(moved(g.decal_shift, dr + 0xdcu + P)));  // s0 .. s3
+    precise float3 B = asfloat(decals.Load3(moved(g.decal_shift, dr + 48u)));      // s44, s45, s46
+    uint mr = w90.x * 32u;
+    uint3 m0_ = mats.Load3(moved(g.mat_shift, mr));                                // s40, s41, s42 (s43 is not read)
+    uint4 m16_ = mats.Load4(moved(g.mat_shift, mr + 16u));                         // s36 .. s39
+    uint w93 = w90.z;
     precise float oy_ = mad(R.x, B.y, mad(-R.y, A.y, cy));
     precise float ox_ = mad(R.x, B.x, mad(-R.y, A.x, cx));
     precise float oz_ = mad(R.x, B.z, mad(-R.y, A.z, cz));
@@ -541,7 +543,7 @@ void apply_decal(Common g, Pixel p, uint d, inout Blend acc)
     precise float4 t1 = decal_sample(m0_.x, uv, off1, sc1, g.all_in, q);   // v45 .. v48
 
     // 0x21bc-0x2500: two masks, from the material's second texture at three places of an atlas.
-    bool atlas = (ld(s_decals, dr + 0x94u + P) & 1u) == 0u;     // s[56:57]
+    bool atlas = (w90.y & 1u) == 0u;     // s[56:57]
     uint n28 = m28 & 31u, mask28 = (1u << n28) - 1u;                    // s39, s95 (s_bfm_b32)
     precise float2 sc2 = float2(K255 * ubyte(m28, 2u), K255 * ubyte(m28, 3u));  // v68, v67
     precise float ma = t1.w;   // v53
@@ -576,12 +578,13 @@ void apply_decal(Common g, Pixel p, uint d, inout Blend acc)
     precise float fe = 1.0f;   // v55
     if (!(f75l <= e93))        // v_cmp_le_f32, s_cbranch_vccnz: skipped when f75l <= e93
         fe = saturate(mul_legacy(f75 - mc, 1.0f / mad(asfloat(0x3d4cccd0u), f75, 0.0f)));
-    precise float3 E = asfloat(ld3(s_decals, dr + 16u));         // s0, s1, s2
-    uint flags28 = ld(s_decals, dr + 28u);                        // s3
+    uint4 w16 = decals.Load4(moved(g.decal_shift, dr + 16u));           // s0 .. s3
+    precise float3 E = asfloat(w16.xyz);
+    uint flags28 = w16.w;
     precise float fe2 = mad(-fe, f77h, 1.0f);                           // v55
     precise float ww = f77l;                                            // v38
     if ((flags28 & 8u) != 0u)
-        ww = mad(asfloat(ld(s_views, vr + g.mask_off)), f77l, 0.0f);   // dword 0xcc + P, read again
+        ww = mad(asfloat(srv(s_views).Load(moved(g.view_shift, g.view * 1472u + g.mask_off))), f77l, 0.0f);   // dword 0xcc + P, read again
 
     // 0x2710-0x2814: two two-channel textures.
     precise float2 t5 = decal_sample(m0_.z, uv, off1, sc1, g.all_in, q).xy;   // v56, v57
@@ -642,7 +645,7 @@ void apply_decal(Common g, Pixel p, uint d, inout Blend acc)
     precise float v84 = sqrt(r102);
     if (isinf(v87)) v87 = 0.0f;   // v_cmp_class_f32 0x204
     v84 = mul_legacy(v84, am);
-    uint w140 = ld(s_decals, dr + 140u);                          // s16
+    uint w140 = decals.Load(moved(g.decal_shift, dr + 140u));     // s16
     v85 = mul_legacy(v85, v87);
     precise float v83 = mul_legacy(v87, u83);
     v84 = max(asfloat(0x38d1b717u), v84);
@@ -705,7 +708,7 @@ void apply_decal(Common g, Pixel p, uint d, inout Blend acc)
         w50 = saturate(mul_legacy(f70h - mc, 1.0f / mad(asfloat(0x3d4cccd0u), f70h, 0.0f)));
 
     // 0x2bc0-0x2c74: the colour's weight against the pixel's own colour.
-    uint2 w300 = ld2(s_decals, dr + 300u);
+    uint2 w300 = decals.Load2(moved(g.decal_shift, dr + 300u));
     precise float z36 = mad(-w50, f77h, 1.0f);
     z36 = mad(-z36, am, 1.0f);
     precise float z38 = mul_legacy(g.onepart, z36);
@@ -968,8 +971,17 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
         g.mask_off = (k0.y << 2u) + 0xc0u;
         g.onepart = k0.z != 1u ? 1.0f : 0.0f;
         uint vr = g.view * 1472u;
-        uint4 vmask = ld4(s_views, vr + (k0.y << 4u) + 448u);   // s20 .. s23
-        g.first_decal = ld(s_views, vr + 160u);                  // s64
+        ByteAddressBuffer views = srv(s_views);
+        g.view_shift = view_shift(s_views); g.decal_shift = view_shift(s_decals); g.mat_shift = view_shift(s_mats);
+        uint4 vmask = views.Load4(moved(g.view_shift, vr + (k0.y << 4u) + 448u));   // s20 .. s23
+        g.first_decal = views.Load(moved(g.view_shift, vr + 160u));                  // s64
+        // 0x1ce8-0x1e30: the grid of the decals' places, the same for every decal of the view.
+        precise float3 extent = asfloat(views.Load3(moved(g.view_shift, vr + 144u)));   // s16, s17, s18
+        precise float3 cell = float3(mul_legacy(asfloat(0x3a001002u), extent.x),     // 1 / 2047
+                                     mul_legacy(asfloat(0x3a802008u), extent.y),     // 1 / 1023
+                                     mul_legacy(asfloat(0x3a001002u), extent.z));
+        g.origin = asfloat(views.Load3(moved(g.view_shift, vr + 128u)));
+        g.cell = cell;
         g.all_in = all_in;
 
         // 0x1f1c-0x1fc0 and 0x2820-0x28c4: the quad's lanes 0, 1, 2.

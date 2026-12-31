@@ -82,6 +82,22 @@ std::array<uint32_t, 3> groups_of(const HostPipeline& p, std::array<uint32_t, 3>
     return out;
 }
 
+// Baskets for far-map twins that wait: spell that comes may need none (depthhands.cpp). Behind it none waits past.
+struct Settle {
+    const void* list;
+    // Spell stands in trail: what it lays anew needs no basket. Else baskets wait on as they were.
+    bool ran = false;
+    Settle(const State& state, const HostList& of, const HostPipeline& p, const std::array<uint32_t, 3>& groups)
+        : list(vicious_gpu_hostlist_twins_held(of.host) ? of.host : nullptr) {
+        if (list && !p.stages.empty() && p.stages.front().shader) state.depth_hands(of, p.stages.front().shader->hash, groups);
+    }
+    ~Settle() {
+        if (list) vicious_gpu_hostlist_twin_held(list, nullptr, ran ? 1 : 0);
+    }
+    Settle(const Settle&) = delete;
+    Settle& operator=(const Settle&) = delete;
+};
+
 // What a dispatch asks of a compute pipeline's program, kept with the pipeline (HostPipeline::facts).
 struct Facts {
     static constexpr uint32_t KNOWN = 1u << 31, BASE = 1u << 30;
@@ -296,6 +312,7 @@ void State::dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, b
         const size_t at = pipeline;
         VICIOUS_DRAW_ONCE(logf(Level::Warn, TARGET, "dispatch: dropped, no host pipeline pipeline={:#x}", at));
         count_dropped();
+        vicious_gpu_indirect_left_out();
 #ifdef VICIOUS_DIAGNOSTICS
         pipeline::pipeline_note_drop(obj(pipeline));
         list_dropped_roots({x, y, z});
@@ -308,17 +325,19 @@ void State::dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, b
     }
     // (The pass over the sun's shadow mask takes the list's compute state: the
     // program that reads the mask is bound again behind it, softshadow.cpp.)
+    const std::array<uint32_t, 3> asked{x, y, z};
+    const std::array<uint32_t, 3> groups = threads ? groups_of(*p, asked) : asked;
+    Settle settle(*this, list, *p, groups);
     if (!bind(list, *p, true) ||
         (mirror_role == pipeline::SHADOW_READ && soften_shadows(list) && !bind(list, *p, true))) {
         count_dropped();
+        vicious_gpu_indirect_left_out();
         return;
     }
 #ifdef VICIOUS_DIAGNOSTICS
     diag::flicker_draw(list.id(), p, p->name);
 #endif
     mirror::placeline_drawn();
-    const std::array<uint32_t, 3> asked{x, y, z};
-    const std::array<uint32_t, 3> groups = threads ? groups_of(*p, asked) : asked;
     x = groups[0];
     y = groups[1];
     z = groups[2];
@@ -350,6 +369,7 @@ void State::dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, b
     }
     // Hydrogen phase 8.7i: the room's light for the mirror (mirrorlight.cpp).
     if (mirror_role == pipeline::MIRROR_RADIANCE) radiance_after_dispatch(list, *p);
+    settle.ran = true;
     if (mirror_role == pipeline::RAYS_JOINED) ray_guides(list);
     if (mirror_role == pipeline::WATER_LIT || mirror_role == pipeline::GLASS_LIT) ray_guides_before(list, mirror_role == pipeline::WATER_LIT);
     if (mirror_role == pipeline::FOG_MADE || mirror_role == pipeline::FOG_TILES_MADE)
@@ -692,6 +712,8 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
     // (done: nothing of it exists)
     if (kind != DISPATCH && masked_out()) return true;
     auto why = [&](const std::string& what) {
+        // (Throw that no gallop: tallies it should scratch for next ones stay old bones.)
+        if (kind == DISPATCH) vicious_gpu_indirect_left_out();
 #ifdef VICIOUS_DIAGNOSTICS
         pipeline::pipeline_note_why_of(nullptr, std::format("indirect kind {}: {}", kind, what));
         const HostPipeline* const of = pipeline::pipeline_host_pipeline(obj(pipeline));
@@ -706,6 +728,7 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
         pipeline::pipeline_note_drop(obj(pipeline));
         diag::indirect_left_out(kind, std::format("pipeline {:#x}", pipeline), pipeline::pipeline_missing(obj(pipeline)));
 #endif
+        if (kind == DISPATCH) vicious_gpu_indirect_left_out();
         return false;
     }
     // Indirect rectangles are completed by the pipeline's geometry stage: the
@@ -765,10 +788,12 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
     // the title made it.
     std::optional<std::pair<uint32_t, uint32_t>> based;
     std::optional<int32_t> exempt;
+    uint32_t place = 0;
     if (kind == DISPATCH && max == 1 && counter_at == 0) {
         const Facts f = facts(*p);
         based = f.group_base();
-        if (based && vicious_gpu_indirect_in_parts(f.place()) == 0) {
+        place = f.place();
+        if (based && vicious_gpu_indirect_in_parts(place) == 0 && vicious_gpu_indirect_doubted() == 0) {
 #ifdef VICIOUS_DIAGNOSTICS
             const std::string& hash = p->stages.front().shader->hash;
             exempt = vicious_gpu_indirect_bounded(hash.data(), hash.size());
@@ -799,7 +824,7 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
     bool ok = true;
     uint32_t pieces = 0;
     if (parts) {
-        pieces = vicious_gpu_indirect_parts();
+        pieces = vicious_gpu_indirect_parts(place);
         void* dst = nullptr;
         ok = vicious_gpu_indirect_bound_split(&h, args->buffer.get(), offset, pieces, &dst, &at) != 0;
         clamped = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(dst));
@@ -860,7 +885,12 @@ bool State::execute_indirect(const HostList& list, uint32_t kind, uint32_t strid
         case DRAW:
         case INDEXED: ran = prepare(list, kind == INDEXED); break;
         case MESH: ran = prepare_for(list, false, true); break;
-        case DISPATCH: ran = bind(list, *p, true); break;
+        case DISPATCH: {
+            // (Packs known to card alone: spell that lays all anew still gets its basket.)
+            const Settle settle(*this, list, *p, {0, 0, 0});
+            ran = bind(list, *p, true);
+            break;
+        }
         default: break;
     }
     if (!ran) {

@@ -3,14 +3,13 @@
 #include "gpu/rt/rt.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string_view>
 
 #include "bridge/gpudraw.h"
-#include "bridge/gpurender.h"
 #include "bridge/gputitlelist.h"
+#include "core/steps.h"
 #include "gpu/host/sidecar.h"
 #include "gpu/rt/buildflags.h"
 #include "gpu/rt/buildq.h"
@@ -370,7 +369,7 @@ void size_job(const Ready& ready, Job& job) {
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs =
         host_inputs(job.top, job.flags & ~0x20u, job.count, geometries, instances);
     // (inputs whose descriptions live through the call; D3D12 reads no address)
-    prebuild_info(ready.device.get(), inputs, &job.info);
+    job.told = prebuild_info(ready.device.get(), inputs, &job.info);
 }
 
 // The structure a rehydrate at `dest` would
@@ -512,15 +511,26 @@ void built(size_t list, uint32_t count, const uint8_t* descs) {
         // keeps its place (its block and span) for the build; else placed.
         std::optional<std::pair<Com<ID3D12Resource>, std::shared_ptr<Span>>> at;
         uint64_t range = 0;
+        // (Hut too fat for big beast's boulder stands in stretch of middle man's own: touch-up stays there, footpath and
+        // ground drawing of all huts with it.)
+        static const bool stay = core::step_on("H11");
+        bool own = false;
         {
             auto m = map();
-            if (auto e = m->find(*dest);
-                e != m->end() && !e->second.lease && e->second.size == need && e->second.resource)
-                at = std::pair{e->second.resource, e->second.span};
+            if (auto e = m->find(*dest); e != m->end()) {
+                if (!e->second.lease && e->second.size == need && e->second.resource)
+                    at = std::pair{e->second.resource, e->second.span};
+                else
+                    own = stay && standing && e->second.lease;
+            }
+        }
+        if (own) {
+            const uint64_t given = given_range(*dest);
+            own = given != 0 && given < need;
         }
         // (the range of a kept place read here: no lock of the layer is held)
         if (at) range = given_range(*dest);
-        if (!at) at = placed(*dest, need, what, &range);
+        if (!at && !own) at = placed(*dest, need, what, &range);
         job->scratch = title_scratch(scratches[i], rising);
         // (no place at its destination: built in a range of the layer's own,
         // as a rehydrate is, never left out)
@@ -623,6 +633,9 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
     constexpr uint32_t COMPACT = uint32_t(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
     constexpr uint32_t CLONE = uint32_t(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE);
     add(C_CALL_COPIES);
+    // (Hut carried onto itself: it stands there already.)
+    static const bool stands = core::step_on("B1");
+    if (dest == source && stands) return;
     // `VICIOUS_RT_BUILD_QUEUE`: the copy reads a structure the compute queue
     // may build.
     if (buildq::building(source) || buildq::building(dest)) buildq::reader(list);
@@ -641,12 +654,14 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
     // it), and the bytes the copy needs: the map is not held over the title's
     // arena entries (`placed`).
     std::optional<std::pair<std::optional<uint64_t>, uint64_t>> sized;
+    std::pair<uint64_t, uint64_t> stood{};  // (where spring stands, how far)
     // A top level's instance array, for its copy's (length, triangles).
     std::optional<std::pair<uint64_t, uint64_t>> array;
     {
         auto m = map();
         if (auto e = m->find(source); e != m->end()) {
             const Structure& from = e->second;
+            stood = std::pair{from.gpu, from.size};
             std::optional<uint64_t> compact;
             if (mode == COMPACT) {
                 if (!from.compactable) {
@@ -674,6 +689,8 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
     // At the destination, in its block, when it fits the range the title gave
     // it.
     auto at = placed(dest, size, compact ? "a compaction copy" : "a copy");
+    // (Carried onto part of itself, spirit may not: hut gets middle man's stretch, that nobody else stands on.)
+    if (at && stands && stood.first < dest + size && dest < stood.first + stood.second) at.reset();
     // (no place there: a range of the layer's own, as a build's)
     std::shared_ptr<Lease> lease;
     if (!at) lease = insist("a structure's copy", size, [&] { return Lease::take(size); });
@@ -700,6 +717,7 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
         // keeps the source's flags and compacted size.
         const bool updatable = from.updatable;
         const uint64_t shape = from.shape;
+        const bool told = from.told;
         bool compactable = false;
         std::optional<PostSlot> compacted;
         std::optional<PostSlot> updated;
@@ -741,10 +759,11 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
         }
         const auto how = compact ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT
                                  : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE;
-        // The source built, the destination's last reads done, the pool's
-        // ranges free (an open list; both structures live while the list
-        // holds them).
-        const bool pool_copy = from_range && range;
+        // Spring piled up, far camp's tail sniffs done, pond's stretches loose (crack trail; both huts breathing as
+        // trail clutches them).
+        // (Both in same place: nothing to carry.)
+        const bool same_place = stands && from_range && range && from_range->at < range->at + range->len && range->at < from_range->at + from_range->len;
+        const bool pool_copy = from_range && range && !same_place;
         uav_barriers(l4.get(), {from_resource.get(), resource.get(), pool_copy ? ready->copies.pool.get() : nullptr});
         l4->CopyRaytracingAccelerationStructure(gpu, from_gpu, how);
         if (pool_copy) {
@@ -776,6 +795,7 @@ void copied(size_t list, uint64_t dest, uint64_t source, uint32_t mode) {
         s.span = span;
         s.top = top;
         s.updatable = updatable;
+        s.told = told;
         s.shape = shape;
         s.holds = std::move(holds);
         s.range = std::move(range);

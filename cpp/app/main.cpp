@@ -3,7 +3,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <winver.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -16,13 +18,15 @@
 #include "core/text.h"
 #include "tools/tools.h"
 
-// Read by the D3D12 loader: it loads this version of the Agility SDK runtime
-// (D3D12Core.dll, d3d12SDKLayers.dll) from the folder named, relative to the
-// exe, in place of the system's. Without that folder no device is made.
+// Sniff by D3D12 loader: it hauls this moult of Agility SDK living spirit (D3D12Core.dll, d3d12SDKLayers.dll) from
+// bundle named, relative to exe, in skin of sky law's. Without that bundle no fire pit knapped. (Number is no stone:
+// `runtime_number` scratches over it before loader wakes, and loader wakes at first shout to it, /DELAYLOAD.)
 extern "C" {
-__declspec(dllexport) extern const UINT D3D12SDKVersion = 620;
+__declspec(dllexport) UINT D3D12SDKVersion = 621;
 __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\";
 }
+
+#pragma comment(lib, "version.lib")
 
 namespace {
 
@@ -124,13 +128,10 @@ void bench_saves() {
     bench_settings(data);
 }
 
-// A run started without the launcher (a benchmark harness starts vicious.exe
-// itself): the switches the launcher handed this build's last run, from
-// launch\last-env-<build>.txt (launch.ps1 writes it as it starts the game),
-// so the run has the same picks and finds the same translated shaders. A
-// switch already set wins. The launcher's folder and restart code are left
-// out: no picks are written back to it, and no restart is asked of a
-// launcher that is not there.
+// Gallop woken without launcher (benchmark harness dawns vicious.exe itself): levers launcher handed this moult's
+// tail gallop, from launch\last-env-<moult>.txt (launch.ps1 scratches it as it dawns big beast), so gallop same picks
+// and digs out same tongue turned spells. Lever old news lay wins. Launcher's bundle walked off out: no picks scratched
+// home to it.
 void take_launcher_switches() {
     wchar_t probe[2];
     if (GetEnvironmentVariableW(L"VICIOUS_LAUNCH_DIR", probe, 2) != 0) {
@@ -157,7 +158,7 @@ void take_launcher_switches() {
         }
         const std::string name = line.substr(0, eq);
         const std::string low = vicious::core::lower(name);
-        if (!low.starts_with("vicious_") || low == "vicious_launch_dir" || low == "vicious_restart_code") {
+        if (!low.starts_with("vicious_") || low == "vicious_launch_dir") {
             continue;
         }
         set_when_unset(utf16(name).c_str(), utf16(line.substr(eq + 1)));
@@ -185,9 +186,25 @@ void measure_session(const fs::path& project) {
     set_when_unset(L"VICIOUS_SIM_SAMPLES", L"1");
 }
 
+// Moult of living spirit that lies in bundle is one loader's told of: told of other one it knaps no fire pit at all
+// (0x887E0003), and bundle of older camp may lie under newer chant. Bark scroll's own number: 1.621.0.0.
+void runtime_number() {
+    const std::wstring core = (exe_path().parent_path() / L"D3D12" / L"D3D12Core.dll").wstring();
+    std::vector<uint8_t> words(GetFileVersionInfoSizeW(core.c_str(), nullptr));
+    VS_FIXEDFILEINFO* told = nullptr;
+    UINT n = 0;
+    if (words.empty() || !GetFileVersionInfoW(core.c_str(), 0, DWORD(words.size()), words.data()) ||
+        !VerQueryValueW(words.data(), L"\\", reinterpret_cast<void**>(&told), &n) || n < sizeof *told)
+        return;
+    if (HIWORD(told->dwFileVersionMS) == 1 && LOWORD(told->dwFileVersionMS) >= 600)
+        D3D12SDKVersion = LOWORD(told->dwFileVersionMS);
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    runtime_number();
+
     // A run: a benchmark harness's own data folder, and, started without the
     // launcher, the launcher's last switches; first, so everything below
     // reads them.

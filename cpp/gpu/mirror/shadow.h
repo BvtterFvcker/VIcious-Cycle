@@ -505,7 +505,8 @@ public:
     // (Hut the card paints in too. When scouts last looked at its walls, how many looks, walls seen, walls with new
     // paint. No look yet: 0. Scouts sent home: never again. All under upload_lock.)
     uint64_t walls_asked = 0;
-    uint32_t walls_looks = 0, walls_seen = 0, walls_new = 0;
+    // Scouts rest this many suns, longer each time they came home with nearly all walls wet.
+    uint32_t walls_looks = 0, walls_seen = 0, walls_new = 0, walls_rest = 0, walls_wet = 0;
     bool walls_left = false;
     // Of a taken buffer's copy: a readback object (readbacks.cpp), whose
     // ranges the lists declare written are copied back into title memory
@@ -591,7 +592,8 @@ public:
     // the card's memory is made on 64 KiB, so a view the host wants on 256
     // bytes has room past the title's last byte.
     uint64_t room(uint64_t address) const {
-        uint64_t width = owned ? (len + 0xFFFF) & ~uint64_t(0xFFFF) : len;
+        // (On small leaf: just leaf's. Past it neighbour lies.)
+        uint64_t width = !owned ? len : page_width ? page_width : (len + 0xFFFF) & ~uint64_t(0xFFFF);
         return start + width > address ? start + width - address : 0;
     }
     // Whether the memory behind the copy turned out not to be write-watched:
@@ -742,7 +744,7 @@ std::optional<size_t> shadow_last_difference(const uint8_t* a, const uint8_t* b,
 std::array<uint64_t, 10> shadow_card_stats();
 std::array<uint64_t, 7> shadow_wide_stats();
 std::array<uint64_t, 2> shadow_gaps_stats();
-std::array<uint64_t, 13> shadow_snap_stats();
+std::array<uint64_t, 12> shadow_snap_stats();
 std::array<uint64_t, 3> shadow_merged_stats();
 std::array<uint64_t, 2> shadow_taken_copies();
 std::array<uint64_t, 2> shadow_uploaded_copies();
@@ -758,7 +760,7 @@ inline uint64_t shadow_card_hash_bytes(uint64_t size) { return (size / PIECE + 2
 extern std::atomic<uint64_t> shadow_live_[2];
 extern std::atomic<uint64_t> shadow_small_[3];
 extern std::atomic<uint64_t> shadow_mapped_[4];
-extern std::atomic<uint64_t> shadow_mapped_read_[5];
+extern std::atomic<uint64_t> shadow_mapped_read_[4];
 extern std::atomic<uint64_t> shadow_race_[8];
 extern std::atomic<uint64_t> shadow_card_bytes_[2];
 extern std::atomic<uint64_t> shadow_card_stats_[7];
@@ -796,7 +798,7 @@ bool shadow_object_written(const ObjectRef& object);
 // there.
 std::optional<bool> shadow_taken_written(uint64_t start);
 bool shadow_readback_written(uint64_t start);
-bool shadow_let_go_taken(uint64_t start);
+void shadow_let_go_taken(uint64_t start);
 void shadow_let_go_idle();
 void shadow_memory_line();
 bool shadow_in_null_page(uint64_t address);
@@ -876,6 +878,7 @@ bool heapfeed_holds(uint64_t at, uint64_t len);
 ShadowRef heapfeed_holding(uint64_t start, uint64_t len);
 Shadow* heapfeed_copy_holding(uint64_t at, uint64_t len);
 void heapfeed_written(size_t address, size_t len, uint8_t event);
+void heapfeed_lasting(size_t at, size_t len);
 void heapfeed_written_many(std::span<const std::pair<size_t, size_t>> ranges, uint8_t event);
 void heapfeed_settle();
 void heapfeed_layer_wrote(size_t at, size_t len);
@@ -1012,7 +1015,7 @@ struct OwnedPlace {
 // pages (len and 4 KiB more, on 4 KiB) where the device places small buffers
 // so and that is under 64 KiB, else len on 64 KiB.
 uint64_t ownedslab_grain(uint64_t len);
-std::optional<OwnedPlace> ownedslab_place(uint64_t size);
+std::optional<OwnedPlace> ownedslab_place(uint64_t size, bool uploaded = false);
 bool ownedslab_bind(OwnedPlace& placed, ID3D12Resource* buffer);
 void ownedslab_unplace(OwnedPlace& placed);
 // Reused ranges' zero fills for the next submission (copies from `source`).

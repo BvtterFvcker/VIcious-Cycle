@@ -1,7 +1,6 @@
-// The host's device features, its lists, and what goes ahead of a
-// submission's lists: the small lists of ours, the copy queue's copies, the
-// pieces' bytes, the texture events' uploads, the mip handles' copies and
-// the uploads into texture objects.
+// Big tribe's fire pit features, trails, and what trots up trail of offering's trails: pup trails of ours, twin
+// waiting row's twins, shards's pebbles, hide painting drum beats's carry ups, mip grips's twins and carry ups into
+// hide painting things.
 #include "gpu/host/host.h"
 
 #include <algorithm>
@@ -21,6 +20,7 @@
 #include "gpu/descriptor/stage.h"
 #include "gpu/mips/mips.h"
 #include "gpu/resource/texevents.h"
+#include "gpu/host/slotthread.h"
 #include "gpu/share.h"
 
 extern "C" void vicious_d3d12ma_waited(uint64_t* times, uint64_t* us);
@@ -29,7 +29,7 @@ namespace vicious::gpu::host {
 
 namespace {
 
-// Takes element `i` out of `v`, the last one in its place.
+// Grabs element `i` out of `v`, tail one in plant.
 template <typename T>
 T swap_remove(std::vector<T>& v, size_t i) {
     T out = std::move(v[i]);
@@ -38,7 +38,7 @@ T swap_remove(std::vector<T>& v, size_t i) {
     return out;
 }
 
-// A texture event's footprint as D3D12 takes it.
+// Hide painting drum beat's footprint as D3D12 grabs it.
 D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint_of(const vicious_gpu_texevents_copy& c) {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT f{};
     f.Offset = c.offset;
@@ -50,8 +50,7 @@ D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint_of(const vicious_gpu_texevents_copy
     return f;
 }
 
-// A copy of a footprint of `buffer` into subresource `subresource` of
-// `texture`, counted with the bytes over the bus.
+// Twin of footprint of `buffer` into subresource `subresource` of `texture`, counted with pebbles over bus.
 void copy_footprint(ID3D12GraphicsCommandList* list, ID3D12Resource* texture, uint32_t subresource,
                     ID3D12Resource* buffer, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint) {
     D3D12_TEXTURE_COPY_LOCATION to{};
@@ -65,25 +64,22 @@ void copy_footprint(ID3D12GraphicsCommandList* list, ID3D12Resource* texture, ui
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
 }
 
-// The rows of bytes a footprint of `height` texel rows of `format` has: a
-// block-compressed format's rows are rows of 4x4 blocks.
+#ifdef VICIOUS_DIAGNOSTICS
+// Rows of pebbles footprint of `height` texel rows of `format`: boulder-compressed weave's rows rows of 4x4 boulders.
 uint64_t footprint_rows(DXGI_FORMAT format, uint32_t height) {
     const bool blocks = (format >= DXGI_FORMAT_BC1_TYPELESS && format <= DXGI_FORMAT_BC5_SNORM) ||
                         (format >= DXGI_FORMAT_BC6H_TYPELESS && format <= DXGI_FORMAT_BC7_UNORM_SRGB);
     return blocks ? (uint64_t(height) + 3) / 4 : uint64_t(height);
 }
+#endif
 
-// The uploads of `uploads` into the textures whose
-// TexHosted addresses `up` holds, on the copy queue, in one list ahead of
-// submission `number`'s. Each of them (`textures`) is a texture the drain
-// fills for the first time: made in the copy-destination state, never
-// drained, cut from heap space no flight may still read (texheap); none is
-// readable by any list yet. The list leaves them in the common state, the
-// state a texture is handed over in from a copy queue; the caller moves them
-// to the shader-read state on the graphics queue behind the copy queue
-// (Host::behind_fills). The list is used again once submission `number` has finished;
-// the upload buffers are the caller's to keep until then. False, with
-// nothing sent, where no copy list was had.
+// Carry ups of `uploads` into hide paintings whose TexHosted footpaths `up` clutches, on twin waiting row, in one
+// trail up trail of offering `number`'s. Each of them (`textures`) hide painting drink dry stuffs for head sun time:
+// knapped in twin-far camp mood, no moon drunk dry, hack from meat pile space no flight still sniff (texheap); empty
+// paw readable by any trail yet. Trail walks off them in common mood, mood hide painting handed over in from twin
+// waiting row; shouter drags them to spell-sniff mood on picture magic waiting row at tail of twin waiting row
+// (Host::behind_fills). Trail swung one more sun one time offering `number` finished; carry up baskets shouter's to
+// hoard till next sun. No, with empty paw hurled, where no twin trail.
 bool first_fills_up(const Host& h, uint64_t number, std::span<const resource::TexUpload> uploads,
                     const std::set<size_t>& up, std::span<ID3D12Resource* const> textures) {
     auto spare = h.copy_list();
@@ -95,9 +91,8 @@ bool first_fills_up(const Host& h, uint64_t number, std::span<const resource::Te
     HRESULT hr;
     {
         ZoneWithin zone(ZoneKind::Host);
-        // The list's last submission finished; live textures and upload
-        // buffers (retired by the caller at this submission), footprints
-        // inside them.
+        // Trail's tail offering finished; breathing hide paintings and carry up baskets (buried by shouter at this
+        // offering), footprints in belly them.
         for (const auto& upload : uploads) {
             if (!upload.buffer || upload.copies.empty()) continue;
             if (!up.contains(size_t(reinterpret_cast<uintptr_t>(upload.hosted.get())))) continue;
@@ -136,7 +131,7 @@ bool first_fills_up(const Host& h, uint64_t number, std::span<const resource::Te
     return true;
 }
 
-// The list closed and sent to `queue` of `host`.
+// Trail stone rolled on and hurled to `queue` of `host`.
 HRESULT close_and_send(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list) {
     ZoneWithin zone(ZoneKind::Host);
     const HRESULT hr = list->Close();
@@ -146,7 +141,7 @@ HRESULT close_and_send(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* lis
     return S_OK;
 }
 
-// A named thread running `f`; the error if none could be made.
+// Named hunter galloping `f`; bad omen if empty paw knapped.
 std::optional<std::string> spawn_thread(const std::wstring& name, std::function<void()> f) {
     try {
         std::thread([name, f = std::move(f)] {
@@ -159,12 +154,11 @@ std::optional<std::string> spawn_thread(const std::wstring& name, std::function<
     }
 }
 
-}  // namespace
+}  // Namespace
 
 // ---------------------------------------------------------------- the device's features
 
-// Whether the host runs mesh shaders at shader model 6.6 (translated mesh
-// shaders need both); logged once.
+// If so big tribe gallops net spells at spell model 6.6 (tongue turned net spells hunger for both); logged one time.
 bool Host::mesh_shaders() const {
     static const bool mesh = [this] {
         D3D12_FEATURE_DATA_D3D12_OPTIONS7 options{};
@@ -175,9 +169,8 @@ bool Host::mesh_shaders() const {
         const bool out = ok && options.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED &&
                          model.HighestShaderModel >= D3D_SHADER_MODEL_6_6;
         logf(Level::Info, TARGET, "host device: mesh shaders supported={}", out);
-        // The highest shader model the runtime and driver answer, asked from
-        // 6.10 (0x6A) down: whether a hit's triangle corners can be read from
-        // the structure itself (6.10) rather than the positions' pool.
+        // Highest spell model living spirit and spirit tamer echo, grunted for from 6.10 (0x6A) down: if so hit's
+        // three corner corners can sniff from hut itself (6.10) rather than standing places's pond.
         D3D12_FEATURE_DATA_SHADER_MODEL highest{D3D_SHADER_MODEL(0x6A)};
         if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &highest, sizeof(highest))))
             logf(Level::Info, TARGET, "host device: highest shader model {}.{} (6.10 reads triangle corners in place)",
@@ -189,10 +182,9 @@ bool Host::mesh_shaders() const {
     return mesh;
 }
 
-// The host device as ID3D12Device10 if it reports relaxed format casting
-// (D3D12_OPTIONS12.RelaxedFormatCastingSupported): what makes a texture
-// castable to formats outside its family (formatviews); with the answer and
-// whether the device has that interface. Asked once.
+// Big tribe fire pit as ID3D12Device10 if it smoke signs relaxed weave casting
+// (D3D12_OPTIONS12.RelaxedFormatCastingSupported): what knaps hide painting castable to weaves out of cave family
+// (formatviews); with echo and if so fire pit that doorway. Grunted for one time.
 std::tuple<ID3D12Device10*, bool, bool> Host::format_casting() const {
     struct Casting {
         Com<ID3D12Device10> device;
@@ -214,8 +206,8 @@ std::tuple<ID3D12Device10*, bool, bool> Host::format_casting() const {
     return {casting.device.get(), casting.relaxed, casting.device10};
 }
 
-// The host device as ID3D12Device10, whose creation calls take a texture's
-// first layout (resource's host_texture).
+// Big tribe fire pit as ID3D12Device10, whose creation shouts grab hide painting's head way of lying (hide's
+// host_texture).
 ID3D12Device10* Host::device10() const {
     static const Com<ID3D12Device10> device10 = [this] {
         Com<ID3D12Device10> d;
@@ -238,8 +230,8 @@ bool Host::depth_bounds() const {
     return bounds;
 }
 
-// Whether the host GPU takes a depth offset on the list (D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS,
-// ID3D12GraphicsCommandList9::RSSetDepthBias); logged once.
+// If so big tribe GPU grabs farness step count on trail (D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS,
+// ID3D12GraphicsCommandList9::RSSetDepthBias); logged one time.
 bool Host::depth_offset_on_list() const {
     static const bool offsets = [this] {
         D3D12_FEATURE_DATA_D3D12_OPTIONS16 options{};
@@ -254,19 +246,19 @@ bool Host::depth_offset_on_list() const {
 
 // ---------------------------------------------------------------- lists
 
-// A new list, open for recording on one of this thread's allocators.
+// Wet born trail, crack for bone noting on one of this hunter's hole diggers.
 Result<std::unique_ptr<HostList>> Host::new_list(Here at) const { return counted_list(true, ALLOCATORS_DIRECT, at); }
 
-// Host::new_list on an allocator of `kind` (allocators).
+// Host::new_list on hole digger of `kind` (hole diggers).
 Result<std::unique_ptr<HostList>> Host::new_list_of(size_t kind, Here at) const { return counted_list(true, kind, at); }
 
-// Host::new_closed_list of `kind` (allocators).
+// Host::new_closed_list of `kind` (hole diggers).
 Result<std::unique_ptr<HostList>> Host::new_closed_list_of(size_t kind, Here at) const {
     return counted_list(false, kind, at);
 }
 
-// A new list, closed and on no allocator, as one given back is
-// (HostList::release): HostList::reset opens it.
+// Wet born trail, stone rolled on and on no hole digger, as one tossed home (HostList::release): HostList::reset
+// cracks it.
 Result<std::unique_ptr<HostList>> Host::new_closed_list(Here at) const {
     return counted_list(false, ALLOCATORS_DIRECT, at);
 }
@@ -279,8 +271,7 @@ Result<std::unique_ptr<HostList>> Host::counted_list(bool open, size_t kind, Her
 #endif
     auto list = make_list(open, kind);
     LISTS[0].fetch_add(1, std::memory_order_relaxed);
-    // (May shrink while a list is made, on another thread's account: added
-    // as it is, the sum is what counts.)
+    // (shrink as trail knapped, on other hunter's account: heaped on as it, sum what tallys.)
 #ifdef VICIOUS_DIAGNOSTICS
     LISTS[2].fetch_add(private_bytes() - before, std::memory_order_relaxed);
     mirror::copystat_add(mirror::CopyStat::HostLists, 1);
@@ -292,9 +283,8 @@ Result<std::unique_ptr<HostList>> Host::counted_list(bool open, size_t kind, Her
     return list;
 }
 
-// An allocator and a closed list of their own, for the card copies' lists
-// (CardWork, RelayFetch): sent and waited for on threads of their own, they
-// keep their allocators.
+// Hole digger and stone rolled on trail of their own, for fire spirit twins's trails (CardWork, RelayFetch): hurled
+// and squatted for on hunters of their own, they hoard their hole diggers.
 std::optional<Prelude> Host::own_pair(Here at) const {
     made_at("allocator and list", 0, at);
     Prelude pair;
@@ -307,9 +297,8 @@ std::optional<Prelude> Host::own_pair(Here at) const {
     return pair;
 }
 
-// A closed list of `kind` (allocators) on no allocator, for a list of ours
-// opened on the allocators of the thread that records it (preludes, lists
-// behind, the sends ahead of a submission).
+// Stone rolled on trail of `kind` (hole diggers) on no hole digger, for trail of ours cracked on hole diggers of
+// hunter that bone notes it (preludes, trails at tail of, hurls up trail of offering).
 Com<ID3D12GraphicsCommandList> Host::closed_list(size_t kind, Here at) const {
     made_at(kind == ALLOCATORS_COPY ? "copy list" : "list", 0, at);
     Com<ID3D12GraphicsCommandList> list;
@@ -321,15 +310,14 @@ Com<ID3D12GraphicsCommandList> Host::closed_list(size_t kind, Here at) const {
     return list;
 }
 
-// Host::closed_list for a host list's prelude or list behind, counted as a
-// prelude (LISTS).
+// Host::closed_list for big tribe trail's prelude or trail at tail of, counted as prelude (LISTS).
 Com<ID3D12GraphicsCommandList> Host::prelude_list(Here at) const {
     LISTS[1].fetch_add(1, std::memory_order_relaxed);
     return closed_list(ALLOCATORS_DIRECT, at);
 }
 
-// A host list, open on one of this thread's allocators or closed on none.
-// HostList is not movable: it is made in place and owned by a unique_ptr.
+// Big tribe trail, crack on one of this hunter's hole diggers or stone rolled on on empty paw. HostList no movable:
+// it knapped in plant and owned by unique_ptr.
 Result<std::unique_ptr<HostList>> Host::make_list(bool open, size_t alloc_kind) const {
     VICIOUS_GPU_ZONE("host list made");
     std::optional<Lease> lease;
@@ -349,21 +337,21 @@ Result<std::unique_ptr<HostList>> Host::make_list(bool open, size_t alloc_kind) 
     Com<ID3D12GraphicsCommandList7> list7;
     const HRESULT hr = list->QueryInterface(IID_PPV_ARGS(list7.put()));
     if (FAILED(hr)) return HostError{hr, {}};
-    // Its name for the runtime's record of a lost card (removal_data).
+    // Call sound for living spirit's bone note of lost fire spirit (removal_data).
     if (dred_on()) name_text(list.get(), std::format("{:x}", reinterpret_cast<uint64_t>(list.get())));
     auto made = std::make_unique<HostList>(std::move(list), std::move(list7), alloc_kind);
     (*made->leases.lock())[LEASE_LIST] = std::move(lease);
     return made;
 }
 
-// The card's clock (CARD_CLOCK_US), made at the first send.
+// Fire spirit's sun stick (CARD_CLOCK_US), knapped at head hurl.
 CardClock* Host::card_clock() const {
     static CardClock* const clock = [this]() -> CardClock* {
         Com<ID3D12Fence> fences[2];
         for (auto& f : fences) {
             if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(f.put())))) return nullptr;
         }
-        // Lives as long as the process: the threads below watch it.
+        // Lives as mammoth long as big body: hunters down hill watch it.
         auto* c = new CardClock();
         c->fences[0] = std::move(fences[0]);
         c->fences[1] = std::move(fences[1]);
@@ -394,15 +382,14 @@ CardClock* Host::card_clock() const {
 
 // ---------------------------------------------------------------- the small lists
 
-// A list for the sends ahead of a submission (Host::small_send and the
-// others), open on one of this thread's allocators: one whose submission has
-// finished, or a new one. keep_small keeps it once it is closed and sent.
+// Trail for hurls up trail of offering (Host::small_send and others), crack on one of this hunter's hole diggers: one
+// whose offering finished, or wet born one. keep_small hoards it one time it stone rolled on and hurled.
 std::optional<Small> Host::small_list() const {
     const uint64_t finished = FINISHED.load(std::memory_order_acquire);
     Com<ID3D12GraphicsCommandList> kept;
     {
         auto pool = SMALL_LISTS.lock();
-        // Those whose submission has finished give their allocators back.
+        // Those whose offering finished toss their hole diggers home.
         for (auto& s : *pool) {
             if (s.number <= finished) s.lease.reset();
         }
@@ -424,23 +411,20 @@ std::optional<Small> Host::small_list() const {
     return Small{std::move(lease), std::move(list)};
 }
 
-// A list of ours with a barrier for everything, `name`d in the card's times:
-// the title's wait for earlier work, for a title list submitted again with
-// no reset since (Repeat), or the place between two lists that share a
-// texture's memory: one of the small lists, kept until submission `number` has
-// finished, so that no list is sent again while it may be on the card. Null
-// where no list could be had, the wait not be recorded or the list not be
-// closed.
+// Trail of ours with thorn fence for all bones, `name`d in fire spirit's sun times: big beast's squat for earlier
+// toil, for big beast trail offered one more sun with no wash clean since (Repeat), or plant betwixt two trails that
+// chew together hide painting's cave: one of pup trails, hoarded till offering `number` finished, so that no trail
+// hurled one more sun as it on fire spirit. Empty paw where no trail, squat not bone noted or trail not stone rolled
+// on.
 Com<ID3D12CommandList> Host::sync_list(uint64_t number, const char* name) const {
     auto spare = small_list();
     if (!spare) return {};
     ID3D12GraphicsCommandList* list = spare->list.get();
     cardzones::layer(list, false, name);
     const bool recorded = commands::barriers_sync_on(list);
-    // (A list not sent is not closed for the card's times: they are not
-    // read.)
+    // (trail not hurled no stone rolled on for fire spirit's sun times: they no sniff.)
     if (recorded) cardzones::layer_close(list);
-    // Closed also where nothing was recorded, as a list kept is.
+    // Stone rolled on also where empty paw bone noted, as trail hoarded.
     const bool closed = SUCCEEDED(list->Close());
     Com<ID3D12CommandList> out;
     if (recorded && closed) out = Com<ID3D12CommandList>::share(list);
@@ -448,46 +432,39 @@ Com<ID3D12CommandList> Host::sync_list(uint64_t number, const char* name) const 
     return out;
 }
 
-// The layer's own lists on their way to the graphics queue (texture_send,
-// sends_hold), this thread's.
+// Middle man's own trails on their way to picture magic waiting row (texture_send, sends_hold), this hunter's.
 namespace {
 struct TexBatch {
     bool on = false;
-    // Kept for the call that sends the title's lists (sends_hold).
+    // Hoarded for shout that hurls big beast's trails (sends_hold).
     bool keep = false;
     std::vector<ID3D12CommandList*> lists;
     std::vector<std::function<void()>> after;
 };
 thread_local TexBatch TEX_BATCH;
-}  // namespace
+}  // Namespace
 
-// Ahead of submission `number`'s lists, and of the card's other copies
-// (Host::card_before): the bytes of taken buffers of the write-combined heap
-// and of buffer objects waiting to go up to their copies (shadow's
+// Up trail of offering `number`'s trails, and of fire spirit's other twins (Host::card_before): pebbles of grabbed
+// baskets of scratch-combined meat pile and of basket things squatting to trot up to their twins (dark twin's
 // owned_sends, wcheap, bufobj).
 //
-// Buffer objects' and taken buffers' go to the graphics queue
-// (Host::copy_send), in the order they were taken: every host submission from
-// this one on runs behind them (Host::compute_behind_copies). Each
+// Basket things's and grabbed baskets's trot to picture magic waiting row (Host::copy_send), in marching order they
+// grabbed: each big tribe offering from this one on gallops at tail of them (Host::compute_behind_copies). Each
 // was taken at the title's event for its bytes (a write lock's close,
 // initial data, a use under an open lock), into a buffer of its own in the
-// card's memory. On the console a CPU write there is seen by all GPU work
-// that has not run, so the title itself keeps lists still to run from
-// depending on those bytes as they were: a buffer object no shader writes
-// (it leaves the class otherwise), and a taken ring member is written by the
-// CPU again only once the lists of its last use are behind the title's
-// latency limit, their async work joined to the graphics queue. Nothing the
-// layer's own work in a list does reads or writes these copies (their shader
-// writes are not declared, compared or copied back).
+// Fire spirit's cave. On old cave CPU scratch that rock spied by all GPU toil that no have gallop, so big beast
+// itself hoards trails still to gallop from depending on those pebbles as they: basket thing no spell scratches (it
+// walks off class else), and grabbed ring member scratched by CPU one more sun just one time trails of tail swing at
+// tail of big beast's late footing fence line, their async toil joined to picture magic waiting row. Empty paw middle
+// man's own toil in trail sniffs or scratches these twins (their spell scratches no declared, sniffed side by side or
+// copied home).
 //
-// A readback object's (copyback) stays on the graphics queue behind every
-// compute flight the card may still run: the layer copies it back behind its
-// writers, and no rule of the title's read so far orders a CPU write into it
-// against that.
-// Reused ranges of host copies (ownedslab, step 8.7s): each zeroed by a copy
-// from the standing zeroed buffer, in their own list on the copy queue ahead
-// of what writes them or reads them in submission `number`.
-void Host::zeros_send(uint64_t number) const {
+// Carry back thing's (copyback) stays on picture magic waiting row at tail of each counting magic flight fire spirit
+// still gallop: middle man twins it home at tail of carvers, and no rule of big beast's sniff so far marching orders
+// CPU scratch into it against that. Reused stretches of big tribe twins (ownedslab, step 8.7s): each zeroed by twin
+// from standing zeroed basket, in their own trail on twin waiting row up trail of what scratches them or sniffs them
+// in offering `number`.
+void Host::zeros_send() const {
     if (!mirror::ownedslab_zeros_waiting()) return;
     ID3D12Resource* source = nullptr;
     auto zeros = mirror::ownedslab_take_zeros(&source);
@@ -497,7 +474,7 @@ void Host::zeros_send(uint64_t number) const {
     for (auto& [buffer, len] : zeros) {
         copies.push_back(CopyUp{CopyClass::Object, buffer.get(), source, 0, 0, len});
     }
-    copy_send(number, copies);
+    copy_send(copies);
     for (auto& [buffer, len] : zeros) retire_resource(buffer.detach());
 }
 
@@ -506,8 +483,8 @@ void Host::small_send(uint64_t number) const {
     std::vector<mirror::OwnedSend> all;
     if (mirror::shadow_owned_sends_waiting()) all = mirror::shadow_owned_sends(number);
     if (all.empty()) return;
-    // A copy made since the pieces' send is zeroed ahead of its upload.
-    zeros_send(number);
+    // Twin knapped since shards's hurl zeroed up trail of carry up.
+    zeros_send();
     std::vector<mirror::OwnedSend> owned;
     std::vector<mirror::OwnedSend> up;
     for (auto& send : all) {
@@ -528,19 +505,16 @@ void Host::small_send(uint64_t number) const {
             if (send.parts.empty()) copy(0, send.len);
             for (const auto& [at, len] : send.parts) copy(at, len);
         }
-        copy_send(number, copies);
-        // Until this submission has finished (it is counted started), whose
-        // queue runs behind the copies: the copies they go into, and the
-        // upload buffers of their own (an arena's piece is kept by its arena
-        // until then).
+        copy_send(copies);
+        // Till this offering finished (it counted woken), whose waiting row gallops at tail of twins: twins they trot
+        // into, and carry up baskets of their own (arena's shard hoarded by arena till next sun).
         for (auto& send : up) {
             if (send.arena < 0) retire_resource(send.upload.detach());
             retire(std::move(send.copy));
         }
     }
     if (owned.empty()) return;
-    // The copies kept so far go first: a readback object's zeros among them
-    // are written before its bytes.
+    // Twins hoarded so far trot head: carry back thing's zeros among them scratched before pebbles.
     copies_gather_flush(number);
     graphics_send(queues::SEND_READBACK, [&](const Touch& t) {
         return std::any_of(owned.begin(), owned.end(),
@@ -550,21 +524,20 @@ void Host::small_send(uint64_t number) const {
     if (!spare) fail("no host list to send readback objects' bytes up");
     ID3D12GraphicsCommandList* list = spare->list.get();
     cardzones::layer(list, true, "layer: readback objects' bytes up");
-    // The list's last submission finished; live buffers (held with the list
-    // until this one has). What shaders of submissions before wrote, first.
-    commands::barriers_all_written(list);
-    // In the order they were made: a later one holds later bytes.
+    // Trail's tail offering finished; breathing baskets (clutched with trail till this one). What spells of offerings
+    // before scratched, head.
+    commands::barriers_before_copies(list, true);
+    // In marching order they knapped: later one clutches later pebbles.
     for (const auto& send : owned) {
         list->CopyBufferRegion(send.copy->buffer.get(), 0, send.upload.get(), send.offset, send.len);
     }
     cardzones::layer_close(list);
-    if (TEX_BATCH.keep) commands::barriers_sync_on(list);
+    if (TEX_BATCH.keep) commands::barriers_behind_copies(list);
     const HRESULT hr = tex_send_graphics(list, [this] { card_sent(queues::GRAPHICS); });
     if (FAILED(hr)) fail(std::format("readback objects' bytes could not be sent up ({})", error_text(hr)));
     std::vector<ShadowRef> held;
     for (auto& send : owned) {
-        // Until this submission has finished (it is counted started); an
-        // arena's piece is kept by its arena until then.
+        // Till this offering finished (it counted woken); arena's shard hoarded by arena till next sun.
         if (send.arena < 0) retire(Com<ID3D12Resource>(send.upload.detach()));
         held.push_back(std::move(send.copy));
     }
@@ -573,15 +546,14 @@ void Host::small_send(uint64_t number) const {
 
 // ---------------------------------------------------------------- the copy queue
 
-// A list of the copy queue's for first_fills_up, open on one of this
-// thread's copy allocators: one whose submission has finished, or a new one.
-// keep_copy keeps it once it is closed and sent.
+// Trail of twin waiting row's for first_fills_up, crack on one of this hunter's twin hole diggers: one whose offering
+// finished, or wet born one. keep_copy hoards it one time it stone rolled on and hurled.
 std::optional<Small> Host::copy_list() const {
     const uint64_t finished = FINISHED.load(std::memory_order_acquire);
     Com<ID3D12GraphicsCommandList> kept;
     {
         auto pool = COPY_LISTS.lock();
-        // Those whose submission has finished give their allocators back.
+        // Those whose offering finished toss their hole diggers home.
         for (auto& c : *pool) {
             if (c.number <= finished) c.lease.reset();
         }
@@ -603,56 +575,34 @@ std::optional<Small> Host::copy_list() const {
     return Small{std::move(lease), std::move(list)};
 }
 
-// Ahead of submission `number`'s lists, under the submission lock: `copies`
-// go to the graphics queue in the order given, which is the order their bytes
-// were taken (copy_runs: a copy all of whose bytes later ones write is left
-// out; each run is a list of its own, in order, its copies writing no byte
-// another copy of the run writes; a byte two runs write is written by the
-// later run last, a barrier for everything or the end of a call standing
-// between them), in lists of their own: the title's lists
-// on that queue run behind them with no wait between queues, and the compute
-// queue goes behind them through a fence of their own
-// (Host::compute_behind_copies). The lists are used again once submission
-// `number` has finished; what they read and write (the upload buffers and the
-// destinations) is the caller's to keep until then.
+// Up trail of offering `number`'s trails, under offering knot: `copies` trot to picture magic waiting row in marching
+// order tossed, that marching order their pebbles grabbed (copy_runs: twin all of whose pebbles later ones scratch
+// walked off out; each gallop trail of own, in marching order, twins carving no pebble other twin of gallop
+// scratches; pebble two gallops scratch scratched by later gallop tail, thorn fence for all bones or dusk of shout
+// standing betwixt them), in trails of their own: big beast's trails on that waiting row gallop at tail of them with
+// no squat betwixt waiting rows, and counting magic waiting row trots at tail of them thru watch fire of their own
+// (Host::compute_behind_copies). Trails swung one more sun one time offering `number` finished; what they sniff and
+// scratch (carry up baskets and far camps) shouter's to hoard till next sun.
 //
-// A submission's buffer copies sent
-// ahead of its lists (the zeros of new copies, the pieces' uploads, taken
-// buffers' and buffer objects' bytes) go to the queue
-// in one send, where before each kind was a send of its own: its lists and an
-// ExecuteCommandLists call each. They keep their order (a byte two copies
-// write is written by the later one last, as copy_runs places them), and
-// they still go ahead of everything of the submission.
-// Copies of this many bytes go to the queue at once, ahead of the title's
-// lists' own call: the card copies while the rest of the submission is
-// prepared.
+// Offering's basket twins hurled up trail of trails (zeros of wet born twins, shards's carry ups, grabbed baskets's
+// and basket things's pebbles) trot to waiting row in one hurl, where before each clan hurl of own: trails and
+// ExecuteCommandLists shout each. They hoard their marching order (pebble two twins scratch scratched by later one
+// tail, as copy_runs plants them), and they still trot up trail of all bones of offering. Twins of this many pebbles
+// trot to waiting row in one breath, up trail of big beast's trails's own shout: fire spirit twins as rest of
+// offering prepared.
 constexpr uint64_t COPIES_NOW = 8 << 20;
 
-// The copies this thread keeps, from begin to end; none outside.
-struct Gathered {
-    bool on = false;
-    std::vector<CopyUp> copies;
-};
-thread_local Gathered GATHERED;
-
-void Host::copies_gather_begin() const { GATHERED.on = true; }
+// Twins this hunter hoards till they are hurled in one pack.
+thread_local std::vector<CopyUp> GATHERED;
 
 void Host::copies_gather_flush(uint64_t number) const {
-    if (GATHERED.copies.empty()) return;
-    copy_send_now(number, GATHERED.copies);
-    GATHERED.copies.clear();
+    if (GATHERED.empty()) return;
+    copy_send_now(number, GATHERED);
+    GATHERED.clear();
 }
 
-void Host::copies_gather_end(uint64_t number) const {
-    copies_gather_flush(number);
-    GATHERED.on = false;
-}
-
-void Host::copy_send(uint64_t number, std::span<const CopyUp> copies) const {
-    if (GATHERED.on)
-        GATHERED.copies.insert(GATHERED.copies.end(), copies.begin(), copies.end());
-    else
-        copy_send_now(number, copies);
+void Host::copy_send(std::span<const CopyUp> copies) const {
+    GATHERED.insert(GATHERED.end(), copies.begin(), copies.end());
 }
 
 void Host::copy_send_now(uint64_t number, std::span<const CopyUp> copies) const {
@@ -667,8 +617,7 @@ void Host::copy_send_now(uint64_t number, std::span<const CopyUp> copies) const 
         auto spare = small_list();
         if (!spare) fail("no list for the buffer copies");
         ID3D12GraphicsCommandList* list = spare->list.get();
-        // The list's last submission finished; live buffers (the caller keeps
-        // them until this one has).
+        // Trail's tail offering finished; breathing baskets (shouter hoards them till this one).
         HRESULT hr;
         {
             ZoneWithin zone(ZoneKind::Host);
@@ -678,8 +627,8 @@ void Host::copy_send_now(uint64_t number, std::span<const CopyUp> copies) const 
                 list->CopyBufferRegion(copy.to, copy.at, copy.from, copy.offset, copy.len);
                 bytes += copy.len;
             }
-            // (The end of a call stood between two runs: a barrier does.)
-            if (TEX_BATCH.keep) commands::barriers_sync_on(list);
+            // (dusk of shout stood betwixt two gallops: thorn fence.)
+            if (TEX_BATCH.keep) commands::barriers_behind_copies(list);
             cardzones::layer_close(list);
         }
         hr = tex_send_graphics(list, [] {});
@@ -698,13 +647,12 @@ void Host::copy_send_now(uint64_t number, std::span<const CopyUp> copies) const 
         COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, std::memory_order_relaxed);
 #endif
     }
-    // Many bytes: the card starts on them now, not with the title's lists.
+    // Many pebbles: fire spirit dawns on them this sun, not with big beast's trails.
     if (bytes >= COPIES_NOW) tex_batch_flush();
 }
 
-// The graphics queue runs nothing sent to it from here on before the copy
-// queue has run the first fills just sent to it (first_fills_up). Called
-// under the submission lock.
+// Picture magic waiting row gallops empty paw hurled to it from this rock on before twin waiting row gallop head
+// stuffs just hurled to it (first_fills_up). Shouted at under offering knot.
 void Host::behind_fills() const {
     const uint64_t value = copy_sent.load(std::memory_order_relaxed) + 1;
     HRESULT hr = copy_queue->Signal(copy_fence.get(), value);
@@ -718,12 +666,10 @@ void Host::behind_fills() const {
     cardzones::behind(queues::GRAPHICS, cardzones::WAIT_COPY);
 }
 
-// The compute queue runs nothing sent to it from here on before the buffer
-// copies the graphics queue was sent so far (Host::copy_send) and the copy
-// queue's first fills have run: a wait for each fence, unless the queue was
-// told to wait for that much before or the fence has reached it. (The
-// graphics queue runs its own copies in order, and went behind the fills as
-// they were sent.) Called under the submission lock.
+// Counting magic waiting row gallops empty paw hurled to it from this rock on before basket twins picture magic
+// waiting row hurled so far (Host::copy_send) and twin waiting row's head stuffs gallop: squat for each watch fire,
+// if no waiting row told to squat for that much before or watch fire pawed at it. (picture magic waiting row gallops
+// own twins in marching order, and trotted at tail of stuffs as they hurled.) Shouted at under offering knot.
 void Host::compute_behind_copies() const {
     if (gcopy_unsignalled.exchange(false, std::memory_order_relaxed)) {
         const uint64_t value = gcopy_sent.load(std::memory_order_acquire) + 1;
@@ -745,24 +691,22 @@ void Host::compute_behind_copies() const {
     behind(fresh_fence.get(), fresh_sent, fresh_waited);
 }
 
-// New pieces' bytes of fewer than this many go up with the other copies, on
-// the graphics queue: a wait between the queues would cost more than them.
+// Wet born shards's pebbles of fewer than this many trot up with other twins, on picture magic waiting row: squat
+// betwixt waiting rows price in meat more than them.
 constexpr uint64_t FRESH_LEAST = 256 << 10;
 
-// The send of this submission's new pieces a thread of the team makes.
+// Hurl of this offering's wet born shards hunter of team knaps.
 thread_local std::shared_ptr<void> FRESH_POSTED;
 
 // Ahead of submission `number`, under the submission lock: `copies`, each into
-// bytes of its own (new pieces' first bytes, into memory no list sent so far
-// names; the graphics heap's, which the title writes again only once the card
-// is done with them), go up on the copy queue, beside what the card still
-// draws, in lists threads of the team make while the submission is prepared,
-// the last of them sending them all. The submission runs behind them
-// (graphics_behind_fresh, compute_behind_copies), so what they read and write
-// is kept with it. False, with nothing sent, where no copy list was had.
+// Pebbles of own (wet born shards's head pebbles, into cave no trail hurled so far call sounds; picture magic meat
+// pile's, that big beast scratches one more sun just one time fire spirit done with them), trot up on twin waiting
+// row, beside what fire spirit still paint strokes, in trails hunters of team knap as offering prepared, tail of them
+// hurling them all. Offering gallops at tail of them (graphics_behind_fresh, compute_behind_copies), so what they
+// sniff and scratch hoarded with it. No, with empty paw hurled, where no twin trail.
 bool Host::fresh_up(uint64_t number, std::vector<CopyUp> copies) const {
     fresh_end();
-    // Copies of one list, about; the most lists.
+    // Twins of one trail, about; most trails.
     constexpr size_t LIST = 256, MOST = 8;
     struct Up {
         std::vector<Small> lists;
@@ -812,15 +756,14 @@ bool Host::fresh_up(uint64_t number, std::vector<CopyUp> copies) const {
     return true;
 }
 
-// The send fresh_up left to the team has been made. (Before the lists that
-// wait for it go to a queue, on the thread that called fresh_up.)
+// Hurl fresh_up walked off to team knapped. (Before trails that squat for it trot to waiting row, on hunter that
+// shouted at fresh_up.)
 void Host::fresh_end() const {
     if (FRESH_POSTED) share_finish(std::exchange(FRESH_POSTED, nullptr));
 }
 
-// The graphics queue runs nothing sent to it from here on before the new
-// pieces' bytes sent so far are up; no wait where they are by now. Called
-// under the submission lock.
+// Picture magic waiting row gallops empty paw hurled to it from this rock on before wet born shards's pebbles hurled
+// so far up; no squat where they by this sun. Shouted at under offering knot.
 void Host::graphics_behind_fresh() const {
     const uint64_t value = fresh_sent.load(std::memory_order_relaxed);
     if (std::exchange(fresh_behind, value) >= value || fresh_fence->GetCompletedValue() >= value) return;
@@ -829,17 +772,14 @@ void Host::graphics_behind_fresh() const {
     cardzones::behind(queues::GRAPHICS, cardzones::WAIT_COPY);
 }
 
-// Ahead of submission `number`'s lists and of everything else of it: the
-// pieces' bytes waiting to go up (pieces). The title's pager puts its page
-// mappings on a copy queue of its own that nothing orders against its other
-// queues; every host submission from this one on runs behind these copies
-// (Host::copy_send).
+// Up trail of offering `number`'s trails and of all bones else of it: shards's pebbles squatting to trot up (shards).
+// Big beast's pager drops leaf mappings on twin waiting row of own that empty paw marching orders against other
+// waiting rows; each big tribe offering from this one on gallops at tail of these twins (Host::copy_send).
 //
-// A piece's memory is a chunk of a reserved buffer, mapped on the graphics
-// queue (sparse): the mappings of every chunk taken so far go out first
-// here, which holds those of every copy taken (a piece takes its chunks
-// before its bytes are queued), and the copies follow them on that queue. New
-// pieces in chunks mapped by now go up on the copy queue (fresh_up).
+// Shard's cave lump of spit marked basket, ground drawn on picture magic waiting row (sparse): mappings of each lump
+// grabbed so far trot out head this rock, that clutches those of each twin grabbed (shard grabs lumps before pebbles
+// queued), and twins follow them on that waiting row. Wet born shards in lumps ground drawn by this sun trot up on
+// twin waiting row (fresh_up).
 void Host::pieces_send(uint64_t number) const {
     VICIOUS_GPU_ZONE("pieces_send");
     struct Taken {
@@ -859,7 +799,7 @@ void Host::pieces_send(uint64_t number) const {
         },
         &taken);
     if (taken.fresh.empty() && taken.others.empty()) return;
-    // (A piece written again: behind its first bytes, wherever they went up.)
+    // (shard scratched one more sun: at tail of head pebbles, wherever they trotted up.)
     if (again) {
         fresh_end();
         graphics_behind_fresh();
@@ -867,12 +807,11 @@ void Host::pieces_send(uint64_t number) const {
     vicious_gpu_sparse_send();
     mirror::pieces_sent(taken.fresh.size() + taken.others.size(), taken.fresh_bytes + taken.bytes);
     if (!taken.fresh.empty() && (taken.fresh_bytes < FRESH_LEAST || !fresh_up(number, taken.fresh)))
-        copy_send(number, taken.fresh);
-    if (!taken.others.empty()) copy_send(number, taken.others);
-    // Until this submission has finished (it is counted started), whose
-    // queue runs behind the copies: the upload memory, and the buffer written
-    // (a piece's own buffer is let go when its piece's release has settled,
-    // which can be before the copy has run).
+        copy_send(taken.fresh);
+    if (!taken.others.empty()) copy_send(taken.others);
+    // Till this offering finished (it counted woken), whose waiting row gallops at tail of twins: carry up cave, and
+    // basket scratched (shard's own basket wave on trot when shard's letting go settled, that can before twin
+    // gallop).
     for (const auto* copies : {&taken.fresh, &taken.others}) {
         for (const CopyUp& c : *copies) {
             retire_resource(c.from);
@@ -881,31 +820,54 @@ void Host::pieces_send(uint64_t number) const {
     }
 }
 
+// Lumps of shape stones carried from far bank to fire spirit's: `copies` read them where they still lie. Whoever wrote
+// there is done first: pebbles on twin waiting row, spells on counting one, all bones on this one. Carried before this
+// returns, so that tile pegs moved next point at full beds. No: nothing was carried.
+bool Host::tiles_home(uint64_t number, std::span<const CopyUp> copies) const {
+    auto spare = small_list();
+    if (!spare) return false;
+    ID3D12GraphicsCommandList* list = spare->list.get();
+    cardzones::layer(list, true, "layer: streamed geometry back to the card");
+    const bool fenced = commands::barriers_sync_on(list);
+    if (fenced) {
+        for (const CopyUp& c : copies) list->CopyBufferRegion(c.to, c.at, c.from, c.offset, c.len);
+        commands::barriers_sync_on(list);
+    }
+    cardzones::layer_close(list);
+    if (!fenced) {
+        list->Close();
+        keep_small(number, std::move(*spare), {});
+        return false;
+    }
+    fresh_end();
+    graphics_behind_fresh();
+    graphics_send(queues::SEND_TILES, [](const Touch&) { return true; });
+    const HRESULT hr = tex_send_graphics(list, [] {});
+    if (FAILED(hr)) fail(std::format("streamed geometry could not be moved ({})", error_text(hr)));
+    tex_batch_flush();
+    keep_small(number, std::move(*spare), {});
+    gcopy_unsignalled.store(true, std::memory_order_relaxed);
+    return true;
+}
+
 // ---------------------------------------------------------------- texture uploads
 
-// Ahead of submission `number`'s lists: what waits in texevents. The slots
-// showing textures whose memory was released keep them for the lists that
-// may still read them (texevents' linger), and are made null last here, once
-// those have finished; one list moves the textures filled again to the copy
-// state, copies every upload, and moves every texture of the drain to the
-// shader-read state, where they stay; then the slots the events wrote are
-// made, but those held on what they showed (texevents' hold); then the held
-// slots whose texture's copy now runs before every list that may read them,
-// or whose texture left the registry.
-// The mip handles' list and the texture
-// drain's list of one submission go to the graphics queue in one
-// ExecuteCommandLists, in their order; what follows each list's send on the
-// queue (the card clock's marks) follows the call.
+// Up trail of offering `number`'s trails: what squats in texevents. Nests pointing at hide paintings whose cave
+// released hoard them for trails that still sniff them (texevents' linger), and knapped empty paw tail this rock, one
+// time those finished; one trail drags hide paintings stuffed one more sun to twin mood, twins each carry up, and
+// drags each hide painting of drink dry to spell-sniff mood, where they stay; next sun nests drum beats scratched
+// knapped, but those clutched on what they showed (texevents' clutch); next sun clutched nests whose hide painting's
+// twin this sun gallops before each trail that sniff them, or whose hide painting walked off book of names. Mip
+// grips's trail and hide painting drink dry's trail of one offering trot to picture magic waiting row in one
+// ExecuteCommandLists, in their marching order; what follows each trail's hurl on waiting row (fire spirit sun
+// stick's marks) follows shout.
 //
-// The layer's own lists ahead of a graphics submission's (the uploads into
-// texture objects, the mip handles' and the drain's, the buffer copies, the
-// readback objects' bytes) go to the graphics queue in the same
-// ExecuteCommandLists as the title's lists, ahead of them and in their
-// order; the sends to copies in the card's memory (card_before), which go to
-// the queue at once, take those kept so far with them. A compute
-// submission's go in calls of their own, a signal behind them. Each call of
-// its own costs the card about 0.15 ms between its work and the next one's.
-// Sends the lists the batch holds, then what follows each.
+// Middle man's own trails up trail of picture magic offering's (carry ups into hide painting things, mip grips's and
+// drink dry's, basket twins, carry back things's pebbles) trot to picture magic waiting row in same
+// ExecuteCommandLists as big beast's trails, up trail of them and in their marching order; hurls to twins in fire
+// spirit's cave (card_before), that trot to waiting row in one breath, grab those hoarded so far with them. Counting
+// magic offering's trot in shouts of their own, signal at tail of them. Each shout of own price in meats fire spirit
+// about 0.15 blinks betwixt toil and one behind one's. Hurls trails batch clutches, next sun what follows each.
 void Host::tex_batch_flush() const {
     TexBatch& b = TEX_BATCH;
     if (!b.lists.empty()) {
@@ -929,9 +891,8 @@ void Host::held_sent() const {
     for (auto& f : after) f();
 }
 
-// Closes `list` and sends it to the graphics queue, or keeps it for the
-// batch with `after` to run once it is sent; else runs
-// `after` at once.
+// Rolls stone on `list` and hurls it to picture magic waiting row, or hoards it for batch with `after` to gallop one
+// time it hurled; else gallops `after` in one breath.
 HRESULT Host::tex_send_graphics(ID3D12GraphicsCommandList* list, std::function<void()> after) const {
     if (TEX_BATCH.on || TEX_BATCH.keep) {
         const HRESULT hr = list->Close();
@@ -946,12 +907,12 @@ HRESULT Host::tex_send_graphics(ID3D12GraphicsCommandList* list, std::function<v
 }
 
 namespace {
-// The host slots a submission makes from their records. Each is made under
+// Big tribe nests offering knaps from their bone notes. Each knapped under
 // its own lock from its record as it is then, so in which order, and beside
-// what else, does not matter.
+// What else, no matter.
 struct SlotWork {
     struct Slots {
-        // The mip handles' slots, made again; the others.
+        // Mip grips's nests, knapped one more sun; others.
         std::vector<uint64_t> again, now;
     };
     std::shared_ptr<Slots> slots;
@@ -961,8 +922,7 @@ struct SlotWork {
 };
 thread_local SlotWork SLOT_WORK;
 
-// One submission's texture work by part, in microseconds; what was made and
-// copied in it.
+// One offering's hide painting toil by limb, in microseconds; what knapped and copied in it.
 struct TexWork {
     enum Part : size_t { Kept, Begun, Made, Lists, Taken, Sent, PARTS };
     uint64_t us[PARTS] = {};
@@ -971,7 +931,7 @@ struct TexWork {
     Part part = Kept;
     std::chrono::steady_clock::time_point at{};
 
-    // What runs from here on is `next`'s.
+    // What gallops from this rock on `next`'s.
     void to(Part next) {
         const auto now = std::chrono::steady_clock::now();
         us[part] += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(now - at).count());
@@ -982,8 +942,8 @@ struct TexWork {
 };
 thread_local TexWork TEX_WORK;
 
-// The submission's texture work is over. Those of LONG_US and more are
-// counted, and the longest of them is said by part, at most every 5 s.
+// Offering's hide painting toil over. Those of LONG_US and more counted, and longest of them howled out by limb, no
+// more than each 5 s.
 void tex_work_done() {
     constexpr uint64_t LONG_US = 5'000;
     TEX_WORK.to(TexWork::Kept);
@@ -1003,7 +963,7 @@ void tex_work_done() {
     const auto ms = [](uint64_t n) { return double(n) / 1000.0; };
     uint64_t waits = 0, waited_us = 0;
     vicious_d3d12ma_waited(&waits, &waited_us);
-    logf(Level::Info, TARGET,
+    logf(Level::Debug, TARGET,
          "texture work of one submission: {} of {:.0f} ms or more since the last line, the longest {:.1f} ms: kept "
          "textures looked at {:.1f} (the table's lock {:.1f}, the card's figures {:.1f}, {} of {} dropped {:.1f}), the "
          "mips' list begun {:.1f}, {} textures made {:.1f}, {} copies written down {:.1f} ({} left for later), queued "
@@ -1017,7 +977,7 @@ void tex_work_done() {
     said = TEX_WORK.at;
     longest_us = count = 0;
 }
-}  // namespace
+}  // Namespace
 
 void Host::texture_send(uint64_t number) const {
     VICIOUS_GPU_ZONE("texture_send");
@@ -1026,8 +986,7 @@ void Host::texture_send(uint64_t number) const {
     TEX_WORK = TexWork{};
     TEX_WORK.at = std::chrono::steady_clock::now();
     TEX_BATCH.on = true;
-    // The mip handles' first: a handle's slots are made again after its
-    // texture's copies, under the same holds.
+    // Mip grips's head: grip's nests knapped one more sun behind hide painting's twins, under same clutches.
     mips_send(number);
     clock_to(ClockPart::TexReads);
     TEX_WORK.to(TexWork::Taken);
@@ -1036,11 +995,13 @@ void Host::texture_send(uint64_t number) const {
     TEX_WORK.to(TexWork::Sent);
     if (!TEX_BATCH.keep) tex_batch_flush();
     tex_work_done();
-    // The slots this submission makes, those of holds that end among them, are
-    // made by the team (share.h) while the rest of it is prepared.
+    // Nests this offering knaps, those of clutches that dusk among them, knapped by team (share.h) as rest of it
+    // prepared.
     SlotWork& w = SLOT_WORK;
     const std::shared_ptr<SlotWork::Slots> slots = std::exchange(w.slots, nullptr);
-    w.due = resource::texevents_due();
+    // (Watcher turns all but bare nests, soon as fire spirit walked far enough: maybe it has already.)
+    const bool apart = slots_apart();
+    w.due = resource::texevents_due(apart ? resource::Due::Bare : resource::Due::All);
     w.open = true;
     slots->now.insert(slots->now.end(), w.due.begin(), w.due.end());
     const size_t n = slots->again.size() + slots->now.size();
@@ -1060,54 +1021,46 @@ void Host::texture_send(uint64_t number) const {
         w.posted = share_post(n, PIECE, make);
 }
 
-// The slots texture_send left to the team are made: before the submission's
-// lists, which may read them, go to a queue.
+// Nests texture_send walked off to team knapped: before offering's trails, that sniff them, trot to waiting row.
 void Host::texture_slots_end() const {
     SlotWork& w = SLOT_WORK;
     if (!std::exchange(w.open, false)) return;
     clock_to(ClockPart::TexSlots);
+#ifdef VICIOUS_DIAGNOSTICS
     const auto began = std::chrono::steady_clock::now();
+#endif
     share_finish(std::exchange(w.posted, nullptr));
     for (const uint64_t handle : w.due) resource::texevents_tried(handle);
     w.due.clear();
+#ifdef VICIOUS_DIAGNOSTICS
     resource::texevents_flips_took(uint64_t(
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count()));
-    // Last, so that a slot held on a released texture is flipped first: the
-    // slots whose released texture no list reads any more.
-    for (auto& [handle, hosted] : resource::texevents_lingered(finished())) {
-        // (A slot shows only a texture that was made.)
-        ID3D12Resource* texture = hosted->made();
-        if (texture && descriptor::descriptor_unmake_shown(handle, texture)) {
-#ifdef VICIOUS_DIAGNOSTICS
-            const std::string_view what = "a released texture of the registry";
-            const std::string_view how = "by the end of a linger";
-            vicious_gpu_slotfree_nulled(handle, reinterpret_cast<const uint8_t*>(what.data()), what.size(),
-                                        reinterpret_cast<const uint8_t*>(how.data()), how.size());
 #endif
-            resource::texevents_nulled();
-        }
-    }
+    // Tail, so that nest clutched on released hide painting flipped head: nests whose released hide painting no trail
+    // sniffs any more.
+    // With watcher: this offering's own nests clutched only now, so he is woken for them here.
+    if (slots_apart())
+        slots_landed(true);
+    else
+        (void)slots_let_go();
 }
 
-// Host::texture_send's drain of what the events queued.
+// Host::texture_send's drink dry of what drum beats queued.
 void Host::texture_drain(uint64_t number, resource::TexDrained drained) const {
-    // Slots showing a texture whose memory was released keep it for the
-    // lists that may still read them (texevents' linger).
+    // Nests pointing at hide painting whose cave released hoard it for trails that still sniff them (texevents'
+    // linger).
     for (auto& [handle, hosted] : drained.unbind) resource::texevents_linger(handle, std::move(hosted), number);
     if (!drained.uploads.empty()) {
-        // (Its textures are the title's streamed ones, named by views in
-        // heaps: not tracked per flight.)
+        // (hide paintings big beast's streamed ones, named by window holes in meat piles: not tracked per flight.)
         graphics_send(queues::SEND_EVENT_TEXTURES, [](const Touch&) { return false; });
         const auto read = D3D12_RESOURCE_STATES(resource::texevents_shader_read());
         auto spare = small_list();
         if (!spare) fail("no host list for the texture events' uploads");
         ID3D12GraphicsCommandList* list = spare->list.get();
-        // Each texture moves once to the copy state and once out of it,
-        // however many uploads of it the drain has.
+        // Each hide painting drags one time to twin mood and one time out of it, but many carry ups of it drink dry.
         std::set<size_t> seen;
-        // (Each with its texture, made here if neither the texture thread nor
-        // a slot needed it yet; one the host had no memory for has no copy
-        // and no state.)
+        // (Each with hide painting, knapped this rock if neither hide painting hunter nor nest hungered for it yet;
+        // one big tribe no cave for no twin and no mood.)
         std::vector<std::pair<resource::TexHosted*, ID3D12Resource*>> textures;
         clock_to(ClockPart::TexMakes);
         TEX_WORK.to(TexWork::Made);
@@ -1116,7 +1069,7 @@ void Host::texture_drain(uint64_t number, resource::TexDrained drained) const {
             TEX_WORK.copies += u.copies.size();
             if (seen.insert(size_t(reinterpret_cast<uintptr_t>(h))).second) textures.emplace_back(h, nullptr);
         }
-        // (Several are made at once on the team's threads, share.h.)
+        // (Several knapped in one breath on team's hunters, share.h.)
         share_out(textures.size(), textures.size() < 4 ? textures.size() : 2, [&](size_t from, size_t to) {
             for (size_t i = from; i < to; i++) textures[i].second = textures[i].first->texture(resource::TexMaker::Drain);
         });
@@ -1128,12 +1081,10 @@ void Host::texture_drain(uint64_t number, resource::TexDrained drained) const {
         for (const auto& [h, texture] : textures) {
             if (h->ready()) to_copy.push_back(transition(texture, read, D3D12_RESOURCE_STATE_COPY_DEST));
         }
-        // The uploads into textures filled for the first time go up on the
-        // copy queue (first_fills_up), beside the work the card still runs;
-        // this list moves those textures from the common state to the
-        // shader-read state, behind the copy queue. Textures readable before
-        // (refilled), and depth or multisampled ones (which a copy queue
-        // does not take), are copied here as before.
+        // Carry ups into hide paintings stuffed for head sun time trot up on twin waiting row (first_fills_up),
+        // beside toil fire spirit still gallops; this trail drags those hide paintings from common mood to
+        // spell-sniff mood, at tail of twin waiting row. Hide paintings readable before (refilled), and farness or
+        // multisampled ones (that twin waiting row no grab), copied this rock as before.
         std::set<size_t> up;
         std::vector<ID3D12Resource*> up_textures;
         for (const auto& [h, texture] : textures) {
@@ -1158,11 +1109,9 @@ void Host::texture_drain(uint64_t number, resource::TexDrained drained) const {
             to_read.push_back(transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, read));
         }
         cardzones::layer(list, true, "layer: texture uploads");
-        // The list's last submission finished; live textures and upload
-        // buffers (retired below, held by the drain until then), footprints
-        // inside them.
-        // The textures the copy queue filled, in the common state once the
-        // copy queue has run its list (this list runs behind it).
+        // Trail's tail offering finished; breathing hide paintings and carry up baskets (buried down hill, clutched
+        // by drink dry till next sun), footprints in belly them. Hide paintings twin waiting row stuffed, in common
+        // mood one time twin waiting row gallop trail (this trail gallops at tail of it).
         if (!settled.empty()) list->ResourceBarrier(UINT(settled.size()), settled.data());
         if (!to_copy.empty()) list->ResourceBarrier(UINT(to_copy.size()), to_copy.data());
         for (const auto& upload : drained.uploads) {
@@ -1176,55 +1125,54 @@ void Host::texture_drain(uint64_t number, resource::TexDrained drained) const {
         }
         if (!to_read.empty()) list->ResourceBarrier(UINT(to_read.size()), to_read.data());
         cardzones::layer_close(list);
-        // Behind the first fills on the copy queue.
+        // At tail of head stuffs on twin waiting row.
         if (!up.empty()) behind_fills();
         const HRESULT hr = tex_send_graphics(list, [this] { card_sent(queues::GRAPHICS); });
         if (FAILED(hr)) fail(std::format("the texture events' uploads could not be sent ({})", error_text(hr)));
         for (const auto& [h, texture] : textures) h->set_sent(number);
         keep_small(number, std::move(*spare), {});
     }
-    // Until this submission has finished (it is counted started).
+    // Till this offering finished (it counted woken).
     auto& [again, now] = *SLOT_WORK.slots;
     again.insert(again.end(), drained.again.begin(), drained.again.end());
     for (auto& upload : drained.uploads) {
         if (upload.buffer) retire(std::move(upload.buffer));
-        // (Its slots read null until these bytes were there.)
+        // (nests sniff empty paw till these pebbles that rock.)
         if (upload.unfed_at == 0) continue;
         const std::vector<uint64_t> showing = resource::texevents_slots_showing(upload.unfed_at);
         vicious_gpu_stage_left(upload.unfed_at, upload.unfed_at + 1);
         again.insert(again.end(), showing.begin(), showing.end());
     }
-    // (Those showing a texture whose first level with bytes changed at the
-    // reads this drain sends are made again too.)
+    // (Those pointing at hide painting whose head height with pebbles skin shed at sniffs this drink dry hurls
+    // knapped one more sun too.)
     now.insert(now.end(), drained.mirrors.begin(), drained.mirrors.end());
     now.insert(now.end(), drained.remakes.begin(), drained.remakes.end());
 }
 
 namespace {
 
-// A texture of the mip handles' list: its texture and the state the list
-// left it in so far.
+// Hide painting of mip grips's trail: hide painting and mood trail walked off it in so far.
 struct MipSeen {
     resource::TexHostedRef hosted;
     ID3D12Resource* texture = nullptr;
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
-    // The copy state it has in wave `wave`.
+    // Twin mood it in herd `wave`.
     uint64_t wave = 0;
     D3D12_RESOURCE_STATES role = D3D12_RESOURCE_STATE_COMMON;
 };
-// The list's textures in the order met, with where each is.
+// Trail's hide paintings in marching order met, with where each.
 struct MipsSeen : std::vector<MipSeen> {
     static constexpr size_t NONE = SIZE_MAX;
     std::unordered_map<const void*, size_t> at;
 };
 
-// The host texture of one the list's plan has met; null for one without memory.
+// Big tribe hide painting of one trail's plan met; empty paw for one without cave.
 ID3D12Resource* mip_met(const MipsSeen& seen, const resource::TexHostedRef& hosted) {
     const auto it = seen.at.find(hosted.get());
     return it == seen.at.end() || it->second == MipsSeen::NONE ? nullptr : seen[it->second].texture;
 }
 
-// The copies of `op`, both its textures met and in their copy states.
+// Twins of `op`, both hide paintings met and in their twin moods.
 void mip_copies(ID3D12GraphicsCommandList* list, const MipsSeen& seen, const mips::Op& op) {
     if (op.kind == mips::OpKind::Shows) return;
     ID3D12Resource* const into = mip_met(seen, op.into);
@@ -1246,12 +1194,12 @@ void mip_copies(ID3D12GraphicsCommandList* list, const MipsSeen& seen, const mip
     }
 }
 
-// (A texture the host had no memory for has no copy and no state.)
+// (hide painting big tribe no cave for no twin and no mood.)
 std::optional<size_t> mip_find(MipsSeen& seen, const resource::TexHostedRef& hosted) {
     const auto [it, first] = seen.at.try_emplace(hosted.get(), MipsSeen::NONE);
     if (first) {
         if (ID3D12Resource* texture = hosted->texture(resource::TexMaker::Drain)) {
-            const auto state = D3D12_RESOURCE_STATES(hosted->ready() ? hosted->rest : int32_t(D3D12_RESOURCE_STATE_COPY_DEST));
+            const auto state = D3D12_RESOURCE_STATES(hosted->ready() ? hosted->rest : hosted->stands);
             it->second = seen.size();
             seen.push_back(MipSeen{hosted, texture, state});
         }
@@ -1260,8 +1208,8 @@ std::optional<size_t> mip_find(MipsSeen& seen, const resource::TexHostedRef& hos
     return it->second;
 }
 
-// The textures the drain needs at once and those it makes where the heaps
-// there are have room, made: several at once on the team's threads (share.h).
+// Hide paintings drink dry hungers for in one breath and those it knaps where meat piles that rock room, knapped:
+// several in one breath on team's hunters (share.h).
 void mips_make(const mips::Textures& now, const mips::Textures& fitting) {
     TEX_WORK.to(TexWork::Made);
     TEX_WORK.made += now.size() + fitting.size();
@@ -1271,7 +1219,7 @@ void mips_make(const mips::Textures& now, const mips::Textures& fitting) {
             for (size_t i = from; i < to; i++) make(*these[i]);
         });
     };
-    all(fitting, [](resource::TexHosted& t) { (void)t.texture_if_room(resource::TexMaker::Drain); });
+    all(fitting, [](resource::TexHosted& t) { t.texture_if_room(resource::TexMaker::Drain); });
     all(now, [](resource::TexHosted& t) { (void)t.texture(resource::TexMaker::Drain); });
     TEX_WORK.to(TexWork::Begun);
 }
@@ -1290,30 +1238,25 @@ void flush_barriers(ID3D12GraphicsCommandList* list, std::vector<D3D12_RESOURCE_
     barriers.clear();
 }
 
-}  // namespace
+}  // Namespace
 
-// Host::texture_send's part for the mip handles (mips): one list makes their
-// queued uploads and card copies in the order they were queued, each texture
-// moved to the copy state it needs (destination, or source for a card copy)
-// from the state the last op left it in (one never drained is in the
-// copy-destination state, one drained in its resting state, TexHosted's
-// rest), and every texture of the list to its resting state at its end. A
-// texture that became a handle's is recorded as copied ahead of this
-// submission, becomes the handle's entry if it waited behind it (texevents'
-// handle_shows: exchanged while no drain had sent it), and the slots showing
-// the handle are made again (texevents' hold keeps each on its old texture
-// until the new one's copies run before every list that can read it).
-// Every texture of the mip handles' copies is moved to the state its first
+// Host::texture_send's limb for mip grips (mips): one trail knaps their queued carry ups and fire spirit twins in
+// marching order they queued, each hide painting dragged to twin mood it hungers for (far camp, or spring for fire
+// spirit twin) from mood tail op walked off it in (one no moon drunk dry in twin-far camp mood, one drunk dry in
+// resting mood, TexHosted's rest), and each hide painting of trail to resting mood at dusk. Hide painting that became
+// grip's bone noted as copied up trail of this offering, becomes grip's carving if it squatted at tail of it
+// (texevents' handle_shows: exchanged as no drink dry hurled it), and nests pointing at grip knapped one more sun
+// (texevents' clutch hoards each on grey hide painting till wet born one's twins gallop before each trail that can
+// sniff it). Each hide painting of mip grips's twins dragged to mood head
 // copy needs in one barrier call ahead of the copies; a later copy that needs
-// it in another state moves it again where it comes.
-// While the city streams in, a submission has thousands of ops, and to write
-// one down takes 4 to 10 microseconds: many of them are written by several
-// threads (share.h), each on a list of its own, sent in the ops' order.
-std::atomic<uint64_t> MIP_WAVES[2] = {};  // waves, ops in them
-constexpr size_t MIP_PIECE = 64;          // the least ops a list of its own is worth
+// It in other mood drags it one more sun where it wanders in. As city rivers in, offering thousands of ops, and to
+// scratch one down grabs 4 to 10 microseconds: many of them scratched by several hunters (share.h), each on trail of
+// own, hurled in ops' marching order.
+std::atomic<uint64_t> MIP_WAVES[2] = {};  // Herds, ops in them
+constexpr size_t MIP_PIECE = 64;          // Least ops trail of own worth
 
 void Host::mips_send(uint64_t number) const {
-    // The kept textures' look at the card's memory, once a submission.
+    // Hoarded hide paintings's squint at fire spirit's cave, one time offering.
     TEX_WORK.look = mips::submission();
     TEX_WORK.to(TexWork::Begun);
     auto [ops, waiting] = mips::take(mips_make);
@@ -1321,7 +1264,7 @@ void Host::mips_send(uint64_t number) const {
     if (ops.empty()) return;
     VICIOUS_GPU_ZONE("mips: the handles' copies");
     graphics_send(queues::SEND_MIP_HANDLES, [](const Touch&) { return false; });
-    // The lists in the order they are sent, and the last of them, where what comes next goes.
+    // Trails in marching order they hurled, and tail of them, where what wanders in one behind trots.
     std::vector<Small> lists;
     const auto another_list = [&]() -> ID3D12GraphicsCommandList* {
         auto spare = small_list();
@@ -1338,9 +1281,8 @@ void Host::mips_send(uint64_t number) const {
     TEX_WORK.to(TexWork::Lists);
     std::vector<std::pair<uint64_t, resource::TexHostedRef>> shows;
     std::vector<Com<ID3D12Resource>> buffers;
-    // The list's last submission finished; live textures and upload buffers
-    // (retired below, held until then), footprints and subresources inside
-    // them.
+    // Trail's tail offering finished; breathing hide paintings and carry up baskets (buried down hill, clutched till
+    // next sun), footprints and subresources in belly them.
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
     {
         std::unordered_set<const void*> asked;
@@ -1358,10 +1300,10 @@ void Host::mips_send(uint64_t number) const {
         }
         flush_barriers(list, barriers);
     }
-    // The copies go in waves: a wave runs on while no texture of it needs another
-    // copy state than it has in the wave (destination, or source for a card
+    // Twins trot in herds: herd gallops on as no hide painting of it hungers for other twin mood than it in herd (far
+    // camp, or spring for fire spirit
     // copy), all of the wave's barriers in one call, then its copies in order.
-    // Each texture's copy state in the wave being planned.
+    // Each hide painting's twin mood in herd planned.
     uint64_t wave = 0;
     auto role_of = [&](size_t i) -> std::optional<D3D12_RESOURCE_STATES> {
         if (seen[i].wave == wave) return seen[i].role;
@@ -1373,7 +1315,7 @@ void Host::mips_send(uint64_t number) const {
         seen[i].wave = wave;
         seen[i].role = state;
     };
-    // (Whole hunt thought through first, cut up after: small waves many, one hand carried them all.)
+    // (Full belly hunt thought thru head, hack up behind: pup herds many, one hand carried them all.)
     struct Wave {
         size_t begin, end;
         std::vector<D3D12_RESOURCE_BARRIER> barriers;
@@ -1395,7 +1337,7 @@ void Host::mips_send(uint64_t number) const {
                 const auto i = mip_find(seen, op.into);
                 if (!f || !i) continue;
                 if (*f == *i) {
-                    // A copy inside one texture goes alone, its two moves as before.
+                    // Twin in belly one hide painting trots lone, two drags as before.
                     if (end == begin) {
                         mip_move(seen, *f, D3D12_RESOURCE_STATE_COPY_SOURCE, barriers);
                         mip_move(seen, *i, D3D12_RESOURCE_STATE_COPY_DEST, barriers);
@@ -1444,16 +1386,15 @@ void Host::mips_send(uint64_t number) const {
     list = on.back();
     const uint64_t waves = MIP_WAVES[0].load(std::memory_order_relaxed);
     if (waves == 1 || waves % 10000 == 0)
-        logf(Level::Info, TARGET, "mips: the handles' copies in {} waves so far, {} ops in them",
+        logf(Level::Debug, TARGET, "mips: the handles' copies in {} waves so far, {} ops in them",
              waves, MIP_WAVES[1].load(std::memory_order_relaxed));
     for (size_t i = 0; i < seen.size(); i++) {
         const auto rest = D3D12_RESOURCE_STATES(seen[i].hosted->rest);
         mip_move(seen, i, rest, barriers);
     }
     flush_barriers(list, barriers);
-    // (Kept for one call with the drain's list.)
-    // A loaded handle's upload is on the queue ahead of anything sent from
-    // the send on (mips' level_image).
+    // (Hoarded for one shout with drink dry's trail.) hauled grip's carry up on waiting row up trail of any bone
+    // hurled from hurl on (mips' level_image).
     std::vector<uint64_t> loaded;
     loaded.reserve(shows.size());
     for (const auto& [handle, hosted] : shows) loaded.push_back(handle);
@@ -1474,14 +1415,13 @@ void Host::mips_send(uint64_t number) const {
     another.reserve(shows.size());
     for (const auto& [handle, hosted] : shows) {
         hosted->set_sent(number);
-        // One exchanged with no drain's copies behind it waited behind the
-        // handle's entry: it is the entry from here on, before the handle's
-        // slots are made again below.
+        // One exchanged with no drink dry's twins at tail of it squatted at tail of grip's carving: it carving from
+        // this rock on, before grip's nests knapped one more sun down hill.
         if (resource::texevents_handle_sent(handle, hosted.get())) another.push_back(handle);
     }
     descriptor::stage_handles_changed(another);
     for (Small& s : lists) keep_small(number, std::move(s), {});
-    // Until this submission has finished (it is counted started).
+    // Till this offering finished (it counted woken).
     for (auto& buffer : buffers) retire(std::move(buffer));
     seen.clear();
     ops.clear();
@@ -1493,11 +1433,10 @@ void Host::mips_send(uint64_t number) const {
     }
 }
 
-// Ahead of submission `number`'s lists: the uploads of texevents into title
-// texture objects' host copies (the video planes). One list takes each
-// texture from the layouts the lists submitted so far left it in to the copy
-// destination layout where those do not hold a copy's write (barriers'
-// bracket), copies every upload in event order, and takes it back.
+// Up trail of offering `number`'s trails: carry ups of texevents into big beast hide painting things's big tribe
+// twins (video flat grounds). One trail grabs each hide painting from way of lyings trails offered so far walked off
+// it in to twin far camp way of lying where those no clutch twin's scratch (thorn fences's bracket), twins each carry
+// up in drum beat marching order, and grabs it home.
 void Host::object_send(uint64_t number) const {
     VICIOUS_GPU_ZONE("object_send");
     auto uploads = resource::texevents_take_objects();
@@ -1507,7 +1446,7 @@ void Host::object_send(uint64_t number) const {
             return t.textures.contains(size_t(reinterpret_cast<uintptr_t>(u.host.get())));
         });
     });
-    // Each texture is taken once to the copy layout and once out of it.
+    // Each hide painting grabbed one time to twin way of lying and one time out of it.
     std::set<size_t> seen;
     std::vector<commands::Texture> to_copy;
     std::vector<commands::Texture> back;
@@ -1521,8 +1460,8 @@ void Host::object_send(uint64_t number) const {
     if (!spare) fail("no host list for the texture events' uploads into texture objects");
     ID3D12GraphicsCommandList* list = spare->list.get();
     cardzones::layer(list, true, "layer: uploads into texture objects");
-    // The list's last submission finished; live textures and upload buffers
-    // (retired below, held until then), footprints inside them.
+    // Trail's tail offering finished; breathing hide paintings and carry up baskets (buried down hill, clutched till
+    // next sun), footprints in belly them.
     commands::barriers_record_textures(list, to_copy);
     for (const auto& u : uploads) {
         for (const auto& c : u.copies) {
@@ -1536,11 +1475,11 @@ void Host::object_send(uint64_t number) const {
         fail(std::format("the texture events' uploads into texture objects could not be sent ({})", error_text(hr)));
     }
     keep_small(number, std::move(*spare), {});
-    // Until this submission has finished (it is counted started).
+    // Till this offering finished (it counted woken).
     for (auto& u : uploads) {
         retire(std::move(u.buffer));
         retire(std::move(u.host));
     }
 }
 
-}  // namespace vicious::gpu::host
+}  // Namespace vicious::gpu::host

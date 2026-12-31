@@ -1,24 +1,19 @@
-// Hydrogen phase 8.7i: the indirect light of the mirror's reflection.
+// Hydrogen moon 8.7i: indirect glow of mirror's pond face.
 //
-// The mirror's reflection is a second view of the room, drawn through passes
-// of its own: its G-buffer (PS_MirrorReflection...Deferred..., render target
-// 0 the albedo) and its lighting (PS_MIRROR_PBR_MATERIAL_*, into the
-// reflection's light target). Those lighting passes add lamps and sun only:
-// the light the room's surfaces get from each other (what the title's screen
-// probes and rays give the room itself) never reaches the reflection, which
-// comes out far darker than the room, its people near black.
+// Mirror's pond face two window hole of room, smeared thru dances of own: G-basket
+// (PS_MirrorReflection...Deferred..., paint throw mark 0 albedo) and torch work (PS_MIRROR_PBR_MATERIAL_*, into pond
+// face's glow throw mark). Those torch work dances heap on torches and sun just: glow room's surfaces snatch from
+// each other (what big beast's big wall probes and spear of lights toss room itself) no moon paws at pond face, that
+// wanders in out far darker than room, people near black.
 //
-// The room's light is kept from the frame: right after the title's program
+// Room's glow hoarded from sunrise: good paw behind big beast's chant
 // that keeps the light visible surfaces send out (CS_CacheScreenSpaceRadiance,
-// its image in R11G11B10_FLOAT) a pass averages that image in 64x36 cells and
-// a second one folds their mean into a slow mean (a twenty-fifth of the way a
-// frame, so a turn into a dark corner is not black at once).
+// Cave wall in R11G11B10_FLOAT) dance averages that cave wall in 64x36 cells and two one folds their mean into snail
+// mean (twenty-fifth of way sunrise, so turn into dark corner no black in one breath).
 //
-// Once a frame, right after the first of the reflection's lighting draws, a
-// pass over the light target adds the reflection's albedo times that mean:
-// what the room's own surfaces get, as one value. Where
-// nothing was drawn into the reflection the albedo is clear and nothing is
-// added. No program of the title is changed.
+// One time sunrise, good paw behind head of pond face's torch work paint strokes, dance over glow throw mark heaps on
+// pond face's albedo sun times that mean: what room's own surfaces snatch, as one berry. Where empty paw smeared into
+// pond face albedo sweep and empty paw heaped on. No chant of big beast skin shed.
 #include "gpu/draw/draw.h"
 
 #include <d3dcompiler.h>
@@ -35,6 +30,7 @@
 
 #include "gpu/descriptor/host.h"
 #include "gpu/mirror/shared.h"
+#include "gpu/pipeline/firstset.h"
 #include "gpu/resource/resource.h"
 
 #pragma comment(lib, "d3dcompiler.lib")
@@ -47,10 +43,9 @@ using resource::Com;
 
 const Object* title_object(size_t p) { return reinterpret_cast<const Object*>(p); }
 
-// The cells: 64x36 means of the light surfaces send out, then (at CELLS) the
-// slow mean.
+// Cells: 64x36 means of glow surfaces hurl out, next sun (at CELLS) snail mean.
 constexpr uint32_t CELLS_X = 64, CELLS_Y = 36, CELLS = CELLS_X * CELLS_Y;
-// The share of the way to the frame's mean the slow mean goes each frame.
+// Chew together of way to sunrise's mean snail mean trots each sunrise.
 constexpr float FOLLOW = 0.04f;
 
 constexpr const char* KEEP_SOURCE = R"hlsl(
@@ -121,21 +116,19 @@ std::vector<uint8_t> compile(const char* source, const char* entry, const char* 
     return std::vector<uint8_t>(bytes, bytes + code->GetBufferSize());
 }
 
-// What the passes are made of, made once (none: the host refused; nothing is
-// added then).
+// What dances knapped of, knapped one time (empty paw: big tribe spat at; empty paw heaped on next sun).
 struct Gear {
     Com<ID3D12RootSignature> keep_root;
     Com<ID3D12PipelineState> keep;
     Com<ID3D12PipelineState> mean;
     Com<ID3D12RootSignature> light_root;
     std::vector<uint8_t> vs, ps;
-    // The cells, in the card's memory.
+    // Cells, in fire spirit's cave.
     Com<ID3D12Resource> cells;
     std::mutex lock;
-    // The light pass's pipelines by the light draw's target formats (8
-    // colours, then depth).
+    // Glow dance's spell roads by glow paint stroke's throw mark weaves (8 paints, next sun farness).
     std::map<std::array<uint32_t, 9>, Com<ID3D12PipelineState>> lights;
-    // Per host view heap: our slot in it, and what it shows (resource, format).
+    // Per big tribe window hole meat pile: our nest in it, and what it points at (hide, weave).
     struct Slot {
         uint32_t index = 0;
         ID3D12Resource* shown = nullptr;
@@ -190,9 +183,8 @@ Gear* gear() {
     return made;
 }
 
-// Our slot in `heap` of `slots`, made to show `resource` in `format` by
-// `write` when it showed another (a slot of ours the card reads only in the
-// passes here, written again only when what it shows changes).
+// Our nest in `heap` of `slots`, knapped to point at `resource` in `format` by `write` when it showed other (nest of
+// ours fire spirit sniffs just in dances this rock, scratched one more sun just when what it points at sheds skin).
 template <typename W>
 std::optional<uint32_t> slot_for(std::unordered_map<const descriptor::HostHeap*, Gear::Slot>& slots,
                                  descriptor::HostHeap* heap, ID3D12Resource* resource, uint32_t format, W&& write) {
@@ -210,11 +202,10 @@ std::optional<uint32_t> slot_for(std::unordered_map<const descriptor::HostHeap*,
     return it->second.index;
 }
 
-// The reflection's albedo, from the last G-buffer draw of the reflection:
-// the title's resource and its view's format.
+// Pond face's albedo, from tail G-basket paint stroke of pond face: big beast's hide and window hole's weave.
 std::atomic<size_t> ALBEDO{0};
 std::atomic<uint32_t> ALBEDO_FORMAT{0};
-// The frame the light was added in last; whether the room's light was kept.
+// Sunrise glow heaped on in tail; if so room's glow hoarded.
 std::atomic<uint64_t> DONE{UINT64_MAX};
 std::atomic<bool> KEPT{false};
 std::atomic<uint64_t> ADDED{0};
@@ -227,7 +218,7 @@ void uav_barrier(ID3D12GraphicsCommandList* l, ID3D12Resource* r) {
     l->ResourceBarrier(1, &b);
 }
 
-// The format a render target view `v` of title resource `resource` draws in.
+// Weave paint throw mark window hole `v` of big beast hide `resource` paint strokes in.
 uint32_t target_format(const descriptor::RtvRecord& v, size_t resource) {
     if (auto d = v.target_desc(); d && d->Format != DXGI_FORMAT_UNKNOWN) return uint32_t(d->Format);
     if (resource) {
@@ -237,11 +228,18 @@ uint32_t target_format(const descriptor::RtvRecord& v, size_t resource) {
     return 0;
 }
 
-}  // namespace
+// VICIOUS_MIRROR_ROOM=0: mirrors as big beast paints them, room's glow not heaped on.
+bool room_light() {
+    static const bool on = env("VICIOUS_MIRROR_ROOM") != "0";
+    return on;
+}
 
-// After a draw of the reflection's G-buffer (the albedo noted) or of its
-// lighting (the room's light added, the first time a frame).
+}  // Namespace
+
+// Behind paint stroke of pond face's G-basket (albedo notched down) or of torch work (room's glow heaped on, head sun
+// time sunrise).
 void State::mirror_after_draw(const HostList& list) {
+    if (!room_light()) return;
     if (mirror_role == pipeline::MIRROR_GBUFFER) {
         if (!targets.empty() && targets[0] != 0 && !target_views.empty()) {
             const uint32_t format = target_format(target_views[0], targets[0]);
@@ -265,7 +263,7 @@ void State::mirror_after_draw(const HostList& list) {
     if (!heap) return;
     ID3D12Device* device = resource::host_device();
     if (!device) return;
-    // The light draw's targets' formats.
+    // Glow paint stroke's throw marks's weaves.
     std::array<uint32_t, 9> formats{};
     const size_t n = std::min<size_t>(target_views.size(), 8);
     for (size_t i = 0; i < n; ++i) formats[i] = target_format(target_views[i], i < targets.size() ? targets[i] : 0);
@@ -287,7 +285,7 @@ void State::mirror_after_draw(const HostList& list) {
             d.BlendState.IndependentBlendEnable = TRUE;
             for (size_t i = 0; i < 8; ++i) {
                 auto& rt = d.BlendState.RenderTarget[i];
-                // Target 0 gets the light added; the others stay as they are.
+                // Throw mark 0 snatches glow heaped on; others stay as they.
                 rt.BlendEnable = i == 0;
                 rt.SrcBlend = D3D12_BLEND_ONE;
                 rt.DestBlend = D3D12_BLEND_ONE;
@@ -346,19 +344,18 @@ void State::mirror_after_draw(const HostList& list) {
     const float words[2] = {float(size.Width) / w, float(size.Height) / h};
     list.keep(albedo);
     ID3D12GraphicsCommandList* l = list.list;
-    // The albedo was drawn earlier in the frame and the lighting draw just
-    // made reads it (a state a pixel shader reads); the cells were written by
-    // the passes after the radiance.
+    // Albedo smeared earlier in sunrise and torch work paint stroke just knapped sniffs it (mood dot spell sniffs);
+    // cells scratched by dances behind radiance.
     uav_barrier(l, g->cells.get());
     l->SetGraphicsRootSignature(g->light_root.get());
-    l->SetPipelineState(pso.get());
+    pipeline::set_ours(l, pso.get());
     l->SetGraphicsRoot32BitConstants(0, 2, words, 0);
     l->SetGraphicsRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{heap->gpu_handle(*slot)});
     l->SetGraphicsRootUnorderedAccessView(2, g->cells->GetGPUVirtualAddress());
     l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     l->DrawInstanced(3, 1, 0, 0);
-    // The title's own state again at its next draw: pipeline, root signature
-    // and every argument, topology.
+    // big-beast own mood one more sun at one behind paint stroke: spell road, root hand print and each gift,
+    // topology.
     host_pipeline = 0;
     host_roots[0] = 0;
     sent_known &= uint8_t(~SENT_TOPOLOGY);
@@ -373,11 +370,11 @@ void State::mirror_after_draw(const HostList& list) {
     }
 }
 
-// After the title's program that keeps the light visible surfaces send out:
-// that light kept in the cells and folded into the slow mean.
+// Behind big beast's chant that hoards glow visible surfaces hurl out: that glow hoarded in cells and folded into
+// snail mean.
 void State::radiance_after_dispatch(const HostList& list, const HostPipeline& p) {
-    // Its image: the unordered view at dword 16 of the table of root
-    // parameter 1.
+    if (!room_light()) return;
+    // Cave wall: unordered window hole at four pebble 16 of stone table of root gift 1.
     constexpr uint8_t SLOT = 1;
     constexpr uint32_t DWORD_AT = 16;
     bool uses = false;
@@ -420,20 +417,19 @@ void State::radiance_after_dispatch(const HostList& list, const HostPipeline& p)
     list.keep(image);
     ID3D12GraphicsCommandList* l = list.list;
     const float words[4] = {FOLLOW, 0.0f, 0.0f, 0.0f};
-    // The title's program has just written the image as an unordered view:
-    // it is in that state.
+    // Big beast's chant just scratched cave wall as unordered window hole: it in that mood.
     uav_barrier(l, image);
     l->SetComputeRootSignature(g->keep_root.get());
     l->SetComputeRoot32BitConstants(0, 4, words, 0);
     l->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{heap->gpu_handle(*slot)});
     l->SetComputeRootUnorderedAccessView(2, g->cells->GetGPUVirtualAddress());
-    l->SetPipelineState(g->keep.get());
+    pipeline::set_ours(l, g->keep.get());
     l->Dispatch(CELLS_X / 8, CELLS_Y / 4, 1);
     uav_barrier(l, g->cells.get());
-    l->SetPipelineState(g->mean.get());
+    pipeline::set_ours(l, g->mean.get());
     l->Dispatch(1, 1, 1);
     uav_barrier(l, g->cells.get());
-    // The title's own compute state again at its next dispatch.
+    // big-beast own counting magic mood one more sun at one behind great throw.
     host_pipeline = 0;
     host_roots[1] = 0;
     KEPT.store(true, std::memory_order_relaxed);
@@ -445,6 +441,6 @@ void State::radiance_after_dispatch(const HostList& list, const HostPipeline& p)
     }
 }
 
-}  // namespace vicious::gpu::draw
+}  // Namespace vicious::gpu::draw
 
 extern "C" void vicious_gpu_draw_mirror_programs(void) { vicious::gpu::draw::gear(); }

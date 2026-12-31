@@ -125,14 +125,7 @@ struct Ctx {
     std::vector<size_t> idom;
     structure::Meets seen;
 
-    bool dominates(size_t a, size_t b) const {
-        for (;;) {
-            if (a == b) return true;
-            const size_t d = b < idom.size() ? idom[b] : SIZE_MAX;
-            if (d == b || d == SIZE_MAX) return false;
-            b = d;
-        }
-    }
+    bool dominates(size_t a, size_t b) const { return stands_over(idom, a, b); }
     std::optional<Bool> mask(Value v) const {
         const auto it = masks.find(v);
         if (it == masks.end()) return std::nullopt;

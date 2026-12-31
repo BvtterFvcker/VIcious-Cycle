@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <format>
 
 static_assert(sizeof(vicious_gpu_mips_range) == 104 && sizeof(vicious_gpu_mips_loaded) == 80 &&
               sizeof(vicious_gpu_mips_image) == 40);
@@ -29,9 +28,9 @@ Range range_of(const vicious_gpu_mips_range& c) {
     return r;
 }
 
-// An image handed to the caller's sink for the call.
-int32_t give(const std::optional<CpuImage>& image, vicious_gpu_mips_image_sink sink, void* ctx) {
-    if (!image) return 0;
+// Cave wall handed to shouter's sink for shout.
+void give(const std::optional<CpuImage>& image, vicious_gpu_mips_image_sink sink, void* ctx) {
+    if (!image) return;
     vicious_gpu_mips_image out{};
     out.bytes = image->bytes ? image->bytes->data() : nullptr;
     out.len = image->bytes ? image->bytes->size() : 0;
@@ -41,7 +40,6 @@ int32_t give(const std::optional<CpuImage>& image, vicious_gpu_mips_image_sink s
     out.row_bytes = image->row_bytes;
     out.rows = image->rows;
     sink(ctx, &out);
-    return 1;
 }
 
 std::vector<std::pair<size_t, size_t>> chunks_of(const size_t* chunks, size_t n) {
@@ -86,8 +84,8 @@ void vicious_gpu_mips_view(const uint32_t* resource, const uint32_t* desc, uint6
     view_of(r, d, slot);
 }
 
-int32_t vicious_gpu_mips_cpu_image(uint64_t handle, vicious_gpu_mips_image_sink sink, void* ctx) {
-    return give(cpu_image(handle), sink, ctx);
+void vicious_gpu_mips_cpu_image(uint64_t handle, vicious_gpu_mips_image_sink sink, void* ctx) {
+    give(cpu_image(handle), sink, ctx);
 }
 
 uint64_t vicious_gpu_mips_hand_out_loaded(const vicious_gpu_mips_loaded* loaded) {
@@ -103,15 +101,13 @@ int32_t vicious_gpu_mips_is_loaded(uint64_t handle) { return is_loaded(handle) ?
 
 void vicious_gpu_mips_field_names(uint64_t handle, int32_t names) { field_names(handle, names != 0); }
 
-int32_t vicious_gpu_mips_level_image(uint64_t handle, uint32_t level, vicious_gpu_mips_image_sink sink, void* ctx) {
-    return give(level_image(handle, level), sink, ctx);
+void vicious_gpu_mips_level_image(uint64_t handle, uint32_t level, vicious_gpu_mips_image_sink sink, void* ctx) {
+    give(level_image(handle, level), sink, ctx);
 }
 
-int32_t vicious_gpu_mips_memory_start(uint64_t handle, size_t len, vicious_gpu_mips_bytes_sink sink, void* ctx) {
+void vicious_gpu_mips_memory_start(uint64_t handle, size_t len, vicious_gpu_mips_bytes_sink sink, void* ctx) {
     const std::optional<std::vector<uint8_t>> bytes = memory_start(handle, len);
-    if (!bytes) return 0;
-    sink(ctx, bytes->data(), bytes->size());
-    return 1;
+    if (bytes) sink(ctx, bytes->data(), bytes->size());
 }
 
 // ---- the other modules' calls ----

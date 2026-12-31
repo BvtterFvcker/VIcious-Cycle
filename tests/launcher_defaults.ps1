@@ -25,6 +25,16 @@ try {
         $now = if ($part -eq 'launcher') { [string]$picks[$k] } else { Get-GameOption $k 'default' }
         if ($now -ne $v) { $wrong++; "wrong default: $k is '$now', the list says '$v'" }
     }
+    # Each switch named as non-parity is one the program or its launcher knows, and a first start has none of them on.
+    $known = (Get-ChildItem -LiteralPath (Join-Path $root 'cpp') -Recurse -File -Include *.cpp, *.h | Select-String -Pattern 'VICIOUS_[A-Z0-9_]+' -AllMatches | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique)
+    foreach ($k in $nonParity.Keys) { $held++; if ($k -notin $known) { $wrong++; "no such switch: $k" } }
+    $first = @{ VICIOUS_SHADERS = $(if ($picks.native_shaders -eq 'on') { 'native' } else { 'game' }); VICIOUS_UPSCALER = $picks.upscaler
+        VICIOUS_RAY_TRACING = $picks.ray_tracing; VICIOUS_NO_DOF = $(if ($picks.depth_of_field -eq 'off') { '1' } else { '' }) }
+    foreach ($x in Get-NonParity $first) { $wrong++; "on at a first start: $x" }
+    foreach ($n in $presetList) {
+        $held++
+        foreach ($x in Get-NonParity @{ VICIOUS_RAY_TRACING = $presets[$n].ray_tracing }) { $wrong++; "on in the preset $n`: $x" }
+    }
     "launcher defaults: $held held, $wrong wrong"
     if ($held -eq 0 -or $wrong -gt 0) { exit 1 }
 } finally {

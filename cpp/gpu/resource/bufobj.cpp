@@ -55,7 +55,6 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
-#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <shared_mutex>
@@ -452,7 +451,7 @@ void bufobj_lock_opened(const BufObject& object) {
 
 uint64_t bufobj_opened() { return g_opened.load(std::memory_order_acquire); }
 
-bool bufobj_lock_closing(const BufObject& object) {
+void bufobj_lock_closing(const BufObject& object) {
     uint32_t n = object.open.load(RELAXED);
     bool seen = false;
     while (n > 0) {
@@ -463,7 +462,6 @@ bool bufobj_lock_closing(const BufObject& object) {
     }
     object.events.fetch_add(1, RELAXED);
     if (!seen) add(CLOSES_UNSEEN, 1);
-    return seen;
 }
 
 void bufobj_closed(const BufObject& object, BufClosed how) {
@@ -1131,8 +1129,8 @@ void vicious_gpu_bufobj_leave_shader_writes(const void* object) {
 
 void vicious_gpu_bufobj_lock_opened(const void* object) { bufobj_lock_opened(*object_of(object)); }
 
-int32_t vicious_gpu_bufobj_lock_closing(const void* object) {
-    return bufobj_lock_closing(*object_of(object)) ? 1 : 0;
+void vicious_gpu_bufobj_lock_closing(const void* object) {
+    bufobj_lock_closing(*object_of(object));
 }
 
 void vicious_gpu_bufobj_closed(const void* object, uint8_t how) {

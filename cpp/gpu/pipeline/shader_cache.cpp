@@ -22,9 +22,9 @@
 #include <cstring>
 #include <fstream>
 
-#include "bridge/core.h"
 #include "core/paths.h"
 #include "bridge/pipeline.h"
+#include "shader/edge.h"
 #include "shader/emit/by_hash.h"
 #include "shader/emit/emit.h"
 #include "shader/emit/env.h"
@@ -72,18 +72,6 @@ std::atomic<uint64_t> misses_{0};
 constexpr uint8_t MAGIC[4] = {'V', 'S', 'H', '1'};
 constexpr HwStage STAGES[8] = {HwStage::Ls, HwStage::Hs, HwStage::Es, HwStage::Gs,
                                HwStage::Vs, HwStage::Ps, HwStage::Ms, HwStage::Cs};
-
-uint32_t root_code(RootType r, uint32_t other) {
-    switch (r) {
-        case RootType::Constants: return 0;
-        case RootType::Descriptor: return 1;
-        case RootType::Table: return 2;
-        case RootType::ImmediateSampler: return 3;
-        case RootType::ResourceHeap: return 4;
-        case RootType::SamplerHeap: return 5;
-        default: return 6 + other;
-    }
-}
 
 void root_type(uint32_t code, RootType& r, uint32_t& other) {
     other = 0;
@@ -228,9 +216,25 @@ std::array<uint8_t, 32> build_of(const std::array<uint8_t, 32>& sources) {
         static constexpr char HALVES[] = "VICIOUS_F16_CARD=1";
         hash.update(HALVES, sizeof HALVES);
     }
-    // So are the switches a translation reads: without them here a run
-    // with a translator switch set is served the translations an
-    // earlier run of the same executable cached with the switch unset.
+    // And lists that hold shifts beside nests, just as on.
+    if (emit::shifts_in_lists()) {
+        static constexpr char SHIFTS[] = "VICIOUS_SHIFTS_IN_LISTS=1";
+        hash.update(SHIFTS, sizeof SHIFTS);
+    }
+    // Steps that shape each other tongue, just where one is asleep.
+    for (const char* const step : {"VICIOUS_STEP_I2", "VICIOUS_STEP_I3", "VICIOUS_STEP_I6", "VICIOUS_STEP_I7", "VICIOUS_STEP_I8", "VICIOUS_STEP_I8B", "VICIOUS_STEP_I9", "VICIOUS_STEP_I13"})
+        if (!emit::switch_on(step)) {
+            hash.update(std::string_view(step));
+            hash.byte(0);
+        }
+    // Steps that sleep till asked, just where one is awake.
+    for (const char* const step : {"VICIOUS_STEP_J7", "VICIOUS_STEP_J8"})
+        if (emit::switch_set(step)) {
+            hash.update(std::string_view(step));
+            hash.byte(1);
+        }
+    // So levers other tongue sniffs: without them this rock gallop with tongue turner lever lay served other tongues
+    // earlier gallop of same executable cached with lever unset.
     for (const std::string_view name : sh::SWITCHES) {
         hash.update(name);
         hash.update("=");
@@ -660,7 +664,7 @@ std::vector<uint8_t> shader_cache_encode(const HostShader& s, bool with_code) {
     for (const auto& u : s.user_data) {
         word(u.index);
         word(u.slot);
-        word(root_code(u.root, u.other));
+        word(sh::root_code(u.root, u.other));
         word(u.dword);
     }
     word(uint32_t(s.samplers.size()));

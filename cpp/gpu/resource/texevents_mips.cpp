@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 #include "gpu/mirror/shared.h"
+#include "core/clock.h"
 #include "gpu/resource/texevents.h"
 
 namespace vicious::gpu::resource {
@@ -150,11 +151,7 @@ std::array<std::atomic<uint64_t>, 2> g_at_speed{};
 
 void count(MipCount n, uint64_t v) { g_counts[n].fetch_add(v, RELAXED); }
 
-void atomic_most(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t was = a.load(RELAXED);
-    while (was < v && !a.compare_exchange_weak(was, v, RELAXED)) {
-    }
-}
+using core::raise_to;
 
 void atomic_least(std::atomic<uint64_t>& a, uint64_t v) {
     uint64_t was = a.load(RELAXED);
@@ -319,13 +316,13 @@ void texevents_mips_frame() {
     count(MIP_STARVED_FRAMES, starved != 0 ? 1 : 0);
     count(MIP_PRESSURE_FRAMES, pressure != 0 ? 1 : 0);
     atomic_least(g_step_least, step);
-    atomic_most(g_step_most, step);
+    raise_to(g_step_most, step);
     const float speed = title_read<float>(at->motion + 0x10);
     const uint8_t lets = title_read<uint8_t>(at->motion + 0x1D);
     const float from = title_read<float>(at->motion + 0x30);
     g_at_speed[0].fetch_add(lets == 1 && speed >= from ? 1 : 0, RELAXED);
-    // (A NaN speed counts as 0.)
-    atomic_most(g_at_speed[1], speed > 0.0f && speed < 1.0e15f ? uint64_t(speed * 1000.0f) : 0);
+    // (NaN swiftness tallys as 0.)
+    raise_to(g_at_speed[1], speed > 0.0f && speed < 1.0e15f ? uint64_t(speed * 1000.0f) : 0);
 }
 
 // The lines, at each report.

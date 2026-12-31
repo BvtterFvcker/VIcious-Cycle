@@ -37,7 +37,4 @@ const std::string& neural_folder();
 // is then in a state of its own.
 bool neural_record(const nvngx::Ngx& ngx, std::mutex& lock, const void* host, void* list, const NeuralInputs& in);
 
-// For the settings menu: how it stands, empty where it is not asked for.
-std::string neural_status();
-
-}  // namespace vicious::gpu::present
+}  // Namespace vicious::gpu::present

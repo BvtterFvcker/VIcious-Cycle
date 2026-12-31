@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -90,5 +91,13 @@ const Function* other_code(uintptr_t base, std::span<const Function> functions);
 // before it stay replaced.
 std::string replace_all(uintptr_t base, std::span<const Function> functions, std::string_view target,
                         std::string_view piece);
+
+// Word of big beast's cave at `at`, on any notch.
+template <class T>
+T read(uintptr_t at) {
+    T v;
+    std::memcpy(&v, reinterpret_cast<const void*>(at), sizeof v);
+    return v;
+}
 
 }  // namespace vicious::app::place

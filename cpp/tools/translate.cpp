@@ -694,9 +694,10 @@ int translate_tool(std::vector<fs::path> paths, bool validate, bool pipelines, b
                 (unsigned long long)plain[0], (unsigned long long)plain[1], (unsigned long long)plain[2]);
     const auto forms = sh::emit::pc_form_counts();
     std::printf("pc forms     %llu divides made one operation, %llu masks dropped and %llu made one, %llu bounds dropped, "
-                "%llu addresses shortened, %llu halves passed on\n",
+                "%llu addresses shortened, %llu halves passed on, %llu marks of parted lanes taken back\n",
                 (unsigned long long)forms[0], (unsigned long long)forms[1], (unsigned long long)forms[2],
-                (unsigned long long)forms[3], (unsigned long long)forms[4], (unsigned long long)forms[5]);
+                (unsigned long long)forms[3], (unsigned long long)forms[4], (unsigned long long)forms[5],
+                (unsigned long long)forms[6]);
     std::vector<std::string> lines = t.lines;
     std::sort(lines.begin(), lines.end());
     for (const auto& l : lines) std::printf("%s\n", l.c_str());

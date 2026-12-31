@@ -13,7 +13,9 @@
 #include <vector>
 
 #include "bridge/loader.h"
+#include "core/text.h"
 #include "hle/common.h"
+#include "hle/input/input.h"
 #include "hle/lifecycle.h"
 #include "hle/registry.h"
 #include "hle/runtime.h"
@@ -233,17 +235,7 @@ BOOL WINAPI disable_thread_library_calls(HMODULE module) {
     return r;
 }
 
-std::string_view trim(std::string_view s) {
-    auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; };
-    while (!s.empty() && space(s.front())) s.remove_prefix(1);
-    while (!s.empty() && space(s.back())) s.remove_suffix(1);
-    return s;
-}
-std::string_view trim_end(std::string_view s) {
-    auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; };
-    while (!s.empty() && space(s.back())) s.remove_suffix(1);
-    return s;
-}
+using core::trim, core::trim_end;
 
 // Title debug output goes to our log (no debugger needs to be attached).
 void debug_output(const std::string& text) {
@@ -358,11 +350,13 @@ BOOL WINAPI terminate_process(HANDLE process, UINT code) {
     if (process == GetCurrentProcess() || GetProcessId(process) == GetCurrentProcessId()) {
         log(Level::Info, "kernel", "title: terminates the process code=" + std::to_string(code) + " from=" + callers());
         core::log_flush();
-        // After a crash only the saves handed in are waited for, a moment.
-        if (g_crashed.load(std::memory_order_acquire))
-            saves_written(3000);
-        else
+        // Behind fall just saves handed in squatted for, moment.
+        if (!g_crashed.load(std::memory_order_acquire))
             title_exits(true);
+        else if (saves_wait_there())
+            saves_before_failure("the title ends itself after a crash");
+        else
+            saves_written(3000);
     }
     return TerminateProcess(process, code);
 }
@@ -370,9 +364,14 @@ BOOL WINAPI terminate_process(HANDLE process, UINT code) {
 LONG WINAPI report_unhandled(EXCEPTION_POINTERS* info) {
     g_crashed.store(true, std::memory_order_release);
     vicious_loader_report_unhandled(info);
+    // (Belly itself torn: nobody leans on it one breath more.)
+    constexpr DWORD kHeapDamaged = 0xC0000374u;
+    if (info->ExceptionRecord->ExceptionCode != kHeapDamaged) saves_before_failure("a crash");
     const uintptr_t filter = g_title_filter.load(std::memory_order_acquire);
     if (filter == 0) return EXCEPTION_CONTINUE_SEARCH;
-    return reinterpret_cast<LPTOP_LEVEL_EXCEPTION_FILTER>(filter)(info);
+    const LONG says = reinterpret_cast<LPTOP_LEVEL_EXCEPTION_FILTER>(filter)(info);
+    if (says == EXCEPTION_CONTINUE_EXECUTION) saves_failure_over();
+    return says;
 }
 
 uintptr_t WINAPI set_unhandled_exception_filter(uintptr_t filter) {
@@ -423,6 +422,8 @@ void __cdecl on_abort(int) {
     const std::string text = "host abort (the process exits with code 3) on thread ThreadId(" +
                              std::to_string(GetCurrentThreadId()) + ") (" + thread + "): " + stack;
     vicious_loader_log_crash(text.data(), text.size());
+    input::leave_windows_as_found();
+    saves_before_failure("an abort");
 }
 
 }  // namespace

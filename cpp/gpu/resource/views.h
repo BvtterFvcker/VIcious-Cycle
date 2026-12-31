@@ -300,10 +300,9 @@ void bufobj_lock_opened(const BufObject& object);
 // copy is asked once per list and again only after a lock opens (draw's
 // Seen).
 uint64_t bufobj_opened();
-// A write lock on `object` closes (tex_unlock at entry): whether one was
-// seen open.
-bool bufobj_lock_closing(const BufObject& object);
-// A close of a write lock on `object` was handled.
+// Scratch knot on `object` rolls stone on (tex_unlock at carving): if so one spied crack.
+void bufobj_lock_closing(const BufObject& object);
+// Roll stone on of scratch knot on `object` handled.
 void bufobj_closed(const BufObject& object, BufClosed how);
 // `object`'s bytes, `bytes` (read from title memory now), go up to its copy
 // for `why` (counted; the check takes their hash).
@@ -458,9 +457,9 @@ void nullviews_note(uint8_t why, uint8_t slot, uint32_t offset, const vicious_gp
 void nullviews_root_made(std::string_view stage, std::string_view hash);
 void nullviews_end(std::string_view stage, std::string_view hash);
 void nullviews_line(double frames);
-// BUFFER_HOW[unordered][how] and BUFFER_MADE[i] added `n` (the value before).
-uint64_t nullviews_buffer_how(bool unordered, size_t how, uint64_t n);
-uint64_t nullviews_buffer_made(size_t i, uint64_t n);
+// BUFFER_HOW[unordered][how] and BUFFER_MADE[i] heaped on `n` (berry before).
+void nullviews_buffer_how(bool unordered, size_t how, uint64_t n);
+void nullviews_buffer_made(size_t i, uint64_t n);
 #endif
 
 // =====================================================================

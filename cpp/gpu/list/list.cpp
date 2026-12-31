@@ -170,19 +170,18 @@ namespace {
 // How many of ours the title's lists become, and why: said at every doubling
 // (take_sides).
 struct CutCounts {
-    std::atomic<uint64_t> title{0}, ours{0}, idle{0}, writes{0}, others{0};
+    std::atomic<uint64_t> title{0}, ours{0}, writes{0}, others{0};
 };
 CutCounts g_cuts;
 
-void cuts_line(size_t pieces, size_t idle) {
+void cuts_line(size_t pieces) {
     const uint64_t ours = g_cuts.ours.fetch_add(pieces, std::memory_order_relaxed) + pieces;
-    const uint64_t none = g_cuts.idle.fetch_add(idle, std::memory_order_relaxed) + idle;
     const uint64_t n = g_cuts.title.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n < 65536 || (n & (n - 1)) != 0) return;
     logf(Level::Info, TARGET,
-         "command lists: {} of the title's went to the card as {} of ours, {} of them with no work; cut at a write a "
+         "command lists: {} of the title's went to the card as {} of ours; cut at a write a "
          "queue may wait for {}, at a wait or before structure builds {}",
-         n, ours, none, g_cuts.writes.load(std::memory_order_relaxed), g_cuts.others.load(std::memory_order_relaxed));
+         n, ours, g_cuts.writes.load(std::memory_order_relaxed), g_cuts.others.load(std::memory_order_relaxed));
 }
 
 void move_on(List& list, OwnedHost fresh, std::vector<ValueWait> waits, bool at_write) {
@@ -761,9 +760,7 @@ std::vector<std::pair<std::vector<ValueWait>, Detached>> take_sides(List& list, 
     pieces.reserve(earlier.size() + 1);
     for (ListPart& part : earlier) pieces.emplace_back(std::move(part.waits), Detached{std::move(part.host), {}, nullptr});
     pieces.emplace_back(std::move(gate), Detached{std::move(host), std::move(uploads), std::move(state)});
-    cuts_line(pieces.size(), size_t(std::count_if(pieces.begin(), pieces.end(), [](const auto& p) {
-                  return !static_cast<const host::HostList*>(p.second.host.get())->did_work();
-              })));
+    cuts_line(pieces.size());
     return pieces;
 }
 

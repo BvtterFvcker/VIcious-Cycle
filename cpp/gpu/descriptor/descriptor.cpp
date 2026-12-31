@@ -12,7 +12,6 @@
 
 #include "bridge/gpudescriptor.h"
 #include "bridge/gpumips.h"
-#include "bridge/gpumirror.h"
 #include "bridge/gpumem.h"
 #include "core/looks.h"
 #include "gpu/descriptor/descriptor.h"
@@ -955,9 +954,8 @@ bool released_slots_on() {
     return on;
 }
 
-// Makes null the host slots of every shader heap that show one of `gone`:
-// how many.
-uint32_t let_go_released(const std::vector<Com<ID3D12Resource>>& gone) {
+// Knaps empty paw big tribe nests of each spell meat pile that point at one of `gone`.
+void let_go_released(const std::vector<Com<ID3D12Resource>>& gone) {
     static std::atomic<uint64_t> said{0};
     std::unordered_set<ID3D12Resource*> ptrs;
     ptrs.reserve(gone.size());
@@ -980,7 +978,6 @@ uint32_t let_go_released(const std::vector<Com<ID3D12Resource>>& gone) {
              "descriptors: host slots that showed textures the title released made null slots={} "
              "not_counted_made={} textures={}",
              n[0], n[1], gone.size());
-    return n[0];
 }
 
 }  // namespace
@@ -1393,9 +1390,13 @@ std::optional<uint64_t> descriptor_placed_address(uint32_t i, uint32_t generatio
 // is no constant buffer view (those name host memory of the draw's own):
 // what a staged view is found by (`stage`).
 std::optional<Record> descriptor_staged_record(uint64_t handle) {
-    // (The handle is a view's descriptor slot the title passes back, 32
-    // bytes.)
-    auto w = read_record<8>(handle);
+    // (grip window hole's totem nest big beast dances home, 32 pebbles.)
+    return descriptor_record_of(std::bit_cast<std::array<uint64_t, 4>>(read_record<8>(handle)));
+}
+
+// Same of stone sniffed old news.
+std::optional<Record> descriptor_record_of(const std::array<uint64_t, 4>& stone) {
+    const auto w = std::bit_cast<std::array<uint32_t, 8>>(stone);
     if (w[0] != VIEW_TAG || w[2] >> KIND_SHIFT == RECORD_CONSTANT) return std::nullopt;
     return Record{w[1], w[2], {w[3], w[4], w[5], w[6], w[7]}};
 }

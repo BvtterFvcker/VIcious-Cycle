@@ -4,7 +4,6 @@
 // which comes from the service, cannot be fetched.
 #include <windows.h>
 
-#include <string>
 #include <vector>
 
 #include "hle/common.h"

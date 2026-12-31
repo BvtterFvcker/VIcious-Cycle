@@ -40,15 +40,17 @@
 
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#include <process.h>
 #include <softpub.h>
 #include <wintrust.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -60,8 +62,11 @@
 
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
+#include "core/paths.h"
+#include "core/steps.h"
 #include "core/text.h"
 #include "gpu/common.h"
+#include "gpu/resource/resource.h"
 
 // (the interposer's signature: WinVerifyTrust)
 #pragma comment(lib, "wintrust.lib")
@@ -345,7 +350,21 @@ std::atomic<int> STATE{0};
 Api API{};
 std::string WHY;
 
-const Api* api() { return STATE.load(std::memory_order_acquire) == 1 ? &API : nullptr; }
+// (Lay-up eats five breaths, and first who needs it is hide on wall long after. So it walks beside dawn on legs of its
+// own; whoever asks for it before it is home squats for it.)
+std::atomic<bool> AWAY{false};
+thread_local bool t_carries_it = false;
+void till_home() {
+    if (t_carries_it || !AWAY.load(std::memory_order_acquire)) return;
+    const uint64_t from = GetTickCount64();
+    while (AWAY.load(std::memory_order_acquire)) AWAY.wait(true, std::memory_order_acquire);
+    if (const uint64_t ms = GetTickCount64() - from; ms > 1) vicious::gpu::logf(Level::Info, TARGET, "Streamline: the end of its start waited for, {} ms", ms);
+}
+
+const Api* api() {
+    till_home();
+    return STATE.load(std::memory_order_acquire) == 1 ? &API : nullptr;
+}
 
 std::string shown(const std::filesystem::path& path) { return core::utf8(path.native()); }
 
@@ -598,6 +617,92 @@ void said(std::string_view call, int32_t result) {
 // generated.
 std::atomic<uint32_t> GIVEN{0};
 
+// (Bark on which each start is cut before it goes and healed when it is home: `<scent> <how often it never came home>`.
+// Scent: fire spirit, its tamer, and bark scrolls of lay-up. Strange scent, or two that never came home: dawn waits for
+// it as it always did.)
+struct Notches {
+    std::filesystem::path at;
+    std::string scent;
+
+    explicit Notches(ID3D12Device* device) {
+        const auto cave = core::cache_folder();
+        const auto dir = folder();
+        if (!cave || !dir) return;
+        std::string all = shown(*dir);
+        resource::Com<IDXGIFactory4> factory;
+        resource::Com<IDXGIAdapter1> adapter;
+        DXGI_ADAPTER_DESC1 d{};
+        LARGE_INTEGER v{};
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))) || FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(adapter.put()))) ||
+            FAILED(adapter->GetDesc1(&d)) || FAILED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &v)))
+            return;
+        all += std::format("|{:x}:{:x}|{:x}", d.VendorId, d.DeviceId, uint64_t(v.QuadPart));
+        std::vector<std::string> scrolls;
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(*dir, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code none;
+            const auto size = it->file_size(none);
+            const auto time = it->last_write_time(none);
+            scrolls.push_back(std::format("|{} {} {}", core::utf8(it->path().filename().native()), uint64_t(size), int64_t(time.time_since_epoch().count())));
+        }
+        std::sort(scrolls.begin(), scrolls.end());
+        for (const std::string& s : scrolls) all += s;
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (const char c : all) h = (h ^ uint8_t(c)) * 0x100000001b3ull;
+        scent = std::format("{:016x}", h);
+        at = *cave / L"streamline-start.txt";
+    }
+    std::vector<std::string> lines() const {
+        std::vector<std::string> out;
+        std::ifstream in(at);
+        for (std::string l; std::getline(in, l);)
+            if (l.size() > 17 && l[16] == ' ') out.push_back(l);
+        return out;
+    }
+    std::optional<uint32_t> lost() const {
+        if (scent.empty()) return std::nullopt;
+        for (const std::string& l : lines())
+            if (l.starts_with(scent)) return uint32_t(std::strtoul(l.c_str() + 17, nullptr, 10));
+        return std::nullopt;
+    }
+    bool cut(std::optional<uint32_t> n) const {
+        if (scent.empty()) return false;
+        if (n == lost()) return true;
+        std::vector<std::string> all = lines();
+        std::erase_if(all, [&](const std::string& l) { return l.starts_with(scent); });
+        if (n) all.push_back(scent + " " + std::to_string(*n));
+        if (all.size() > 8) all.erase(all.begin(), all.end() - 8);
+        std::filesystem::path wet = at;
+        wet += L".new";
+        {
+            std::ofstream out(wet, std::ios::trunc);
+            for (const std::string& l : all) out << l << '\n';
+            if (!out.flush()) return false;
+        }
+        return MoveFileExW(wet.c_str(), at.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    }
+};
+
+struct Start {
+    ID3D12Device* device;
+    Notches notches;
+    uint32_t lost;
+};
+unsigned __stdcall carried(void* what) {
+    const std::unique_ptr<Start> start(static_cast<Start*>(what));
+    t_carries_it = true;
+    const uint64_t from = GetTickCount64();
+    vicious_gpu_streamline_init(start->device);
+    start->device->Release();
+    start->notches.cut(start->lost);  // (a tidy no is home too)
+    vicious::gpu::logf(Level::Info, TARGET, "Streamline: started beside the title's own start, {} ms (VICIOUS_STEP_E2=0: the title waits for it)",
+                       GetTickCount64() - from);
+    t_carries_it = false;
+    AWAY.store(false, std::memory_order_release);
+    AWAY.notify_all();
+    return 0;
+}
+
 void say(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx, std::string_view text) {
     if (sink) sink(ctx, reinterpret_cast<const uint8_t*>(text.data()), text.size());
 }
@@ -630,6 +735,35 @@ extern "C" void vicious_gpu_streamline_init(void* device) {
                            WHY);
 }
 
+extern "C" void vicious_gpu_streamline_start(void* device) {
+    if (!device || STATE.load(std::memory_order_acquire) != 0) return;
+    auto* const d = static_cast<ID3D12Device*>(device);
+    if (!vicious::core::step_on("E2")) return vicious_gpu_streamline_init(device);
+    auto start = std::make_unique<Start>(d, Notches(d), 0u);
+    const std::optional<uint32_t> lost = start->notches.lost();
+    // (With unlocker its paws are in lay-up's own belly: dawn waits.)
+    if (lost && *lost < 2 && vicious::gpu::env("VICIOUS_MFG_UNLOCKER") != "on" && start->notches.cut(*lost + 1)) {
+        start->lost = *lost;
+        // (Else somebody turning options over wakes unlocker in middle of it.)
+        vicious_gpu_mfg_unlocker_ensure_started();
+        d->AddRef();
+        AWAY.store(true, std::memory_order_release);
+        if (const uintptr_t t = _beginthreadex(nullptr, 8u << 20, &carried, start.get(), STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)) {
+            (void)start.release();
+            SetThreadDescription(reinterpret_cast<HANDLE>(t), L"vicious-streamline-start");
+            CloseHandle(reinterpret_cast<HANDLE>(t));
+            return;
+        }
+        AWAY.store(false, std::memory_order_release);
+        d->Release();
+    }
+    vicious_gpu_streamline_init(device);
+    start->notches.cut(lost.value_or(0));
+    if (lost && *lost >= 2)
+        vicious::gpu::logf(Level::Info, TARGET, "Streamline: {} starts of the program were cut short while it was starting; the title waits for it, "
+                           "until the driver or its files change (cache\\streamline-start.txt)", *lost);
+}
+
 extern "C" void* vicious_gpu_streamline_upgrade_factory(void* factory) {
     const Api* a = api();
     if (!a || !factory) return nullptr;
@@ -651,8 +785,10 @@ extern "C" void* vicious_gpu_streamline_upgrade_factory(void* factory) {
 }
 
 extern "C" int32_t vicious_gpu_streamline_active(void) { return api() ? 1 : 0; }
+extern "C" int32_t vicious_gpu_streamline_home(void) { return AWAY.load(std::memory_order_acquire) ? 0 : 1; }
 
 extern "C" int32_t vicious_gpu_streamline_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx) {
+    till_home();
     if (STATE.load(std::memory_order_acquire) != 2) return 0;
     say(sink, ctx, WHY);
     return 1;

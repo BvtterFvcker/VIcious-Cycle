@@ -57,16 +57,7 @@ struct Tag final : IUnknown {
     size_t pool, place;
     uint64_t bytes;
     Tag(size_t pool, size_t place, uint64_t bytes) : pool(pool), place(place), bytes(bytes) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
-        if (!out) return E_POINTER;
-        if (iid == __uuidof(IUnknown)) {
-            AddRef();
-            *out = this;
-            return S_OK;
-        }
-        *out = nullptr;
-        return E_NOINTERFACE;
-    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override { return only_unknown(this, iid, out); }
     ULONG STDMETHODCALLTYPE AddRef() override { return refs.fetch_add(1, std::memory_order_relaxed) + 1; }
     ULONG STDMETHODCALLTYPE Release() override {
         uint32_t left = refs.fetch_sub(1, std::memory_order_acq_rel) - 1;

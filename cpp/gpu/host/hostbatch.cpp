@@ -12,16 +12,14 @@
 #include <thread>
 
 #include "bridge/gpuqueue.h"
+#include "core/clock.h"
 #include "gpu/letgo.h"
 
 namespace vicious::gpu::host {
 
 namespace {
 
-uint64_t micros_since(std::chrono::steady_clock::time_point since) {
-    return uint64_t(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - since).count());
-}
+using core::micros_since;
 
 // A buffer's description: `size` bytes (at least one), row major.
 D3D12_RESOURCE_DESC plain_buffer(uint64_t size) {
@@ -392,11 +390,9 @@ bool wait_card(ID3D12Fence* fence, uint64_t value, HANDLE event, const char* wha
 // A buffer of `size` bytes the card writes and we read (a read back), in the
 // state copies into it need, counted in `pool` (hostmem).
 Com<ID3D12Resource> Host::read_back_buffer(Pool pool, uint64_t size, Here at) const {
-    // A piece of a heap of ours (heaps): a copy fills what is read from it.
-    const std::string_view file = at.file_name();
+    // Shard of meat pile of ours (meat piles): twin stuffs what sniff from it.
     Com<ID3D12Resource> buffer(memory::heaps_buffer(device.get(), memory::HeapKind::ReadBack, pool, size,
-                                                    D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE,
-                                                    file.data(), file.size(), at.line()));
+                                                    D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE));
     if (buffer) {
         note_buffer("read-back", buffer.get(), size);
         return buffer;
@@ -426,12 +422,9 @@ std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> Host::upload_buffer(Pool
                                                                             Here at) const {
     MADE[0].fetch_add(1, std::memory_order_relaxed);
     MADE[1].fetch_add(size, std::memory_order_relaxed);
-    // A piece of a heap of ours (heaps): the CPU fills what it sends, so what
-    // the piece held before does not matter.
-    const std::string_view file = at.file_name();
+    // Shard of meat pile of ours (meat piles): CPU stuffs what it hurls, so what shard clutched before no matter.
     Com<ID3D12Resource> buffer(memory::heaps_buffer(device.get(), memory::HeapKind::Upload, pool, size,
-                                                    D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE,
-                                                    file.data(), file.size(), at.line()));
+                                                    D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE));
     if (buffer) {
         void* data = nullptr;
         // A live upload buffer, mapped whole.

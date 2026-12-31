@@ -55,9 +55,9 @@ namespace {
 constexpr uint32_t UNREAD = UINT32_MAX;
 std::atomic<uint32_t> TOGGLES{UNREAD};
 
-// What the panel holds while it shows: everything, the frame rate alone, or
-// the rate and the frames' graph with the card's part or the processors', or
-// the rate and the position part (its value is its mode's, vicious_gpu_perf_mode).
+// What bark panel clutches as it points at: all bones, sunrise rate lone, or rate and sunrises's graph with fire
+// spirit's limb or processors', or
+// the rate and the position part.
 enum Style : uint32_t { FULL = 0, RATE_ONLY = 1, GPU_ONLY = 2, CPU_ONLY = 3, PLACE_ONLY = 5 };
 std::atomic<uint32_t> STYLE{FULL};
 
@@ -676,6 +676,7 @@ Panel Sampler::panel() const {
 // One of the title's frames reached the host's present (on either path).
 void frame() {
     build_note();
+    card_notice();
     earned_box();
     if (toggles() % 2 == 0) return;
     std::lock_guard held(SAMPLER_LOCK);
@@ -757,20 +758,6 @@ void vicious_gpu_perf_toggle(void) {
     // is not shown after.
     std::lock_guard sampler(SAMPLER_LOCK);
     if ((TOGGLES.fetch_add(1, std::memory_order_acq_rel) + 1) % 2 == 0) hide();
-}
-
-void vicious_gpu_perf_set(int32_t mode) {
-    toggles();
-    std::lock_guard sampler(SAMPLER_LOCK);
-    if (mode > 0) STYLE.store(mode == 1 ? RATE_ONLY : mode == 2 ? GPU_ONLY : mode == 3 ? CPU_ONLY : mode == 5 ? PLACE_ONLY : FULL, std::memory_order_relaxed);
-    const bool shown = TOGGLES.load(std::memory_order_acquire) % 2 == 1;
-    if ((mode > 0) != shown && (TOGGLES.fetch_add(1, std::memory_order_acq_rel) + 1) % 2 == 0) hide();
-}
-
-int32_t vicious_gpu_perf_mode(void) {
-    if (toggles() % 2 == 0) return 0;
-    const uint32_t style = STYLE.load(std::memory_order_relaxed);
-    return style == FULL ? 4 : int32_t(style);
 }
 
 void vicious_gpu_perf_frame(void) {

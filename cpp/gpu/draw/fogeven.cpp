@@ -1,14 +1,11 @@
-// Fog and smoke without the pattern of four (VICIOUS_EVEN_FOG=1, the player's
-// choice).
+// Fog and smoke without pattern of four (VICIOUS_EVEN_FOG=1, man's choice).
 //
-// The title traces one point in four of its fog and smoke in a frame and takes
-// the others from the frames before. Where the light in them moves, new and old
-// differ in a pattern that comes again every four points. Five points in a row
-// with the shares 1, 2, 2, 2, 1 have it no more: one pass takes them along the
-// rows, a second along the columns, right behind the program that puts the
-// frame's fog together. A point far before or behind counts for nothing, so the
-// edges of what stands in the fog stay. Only the picture the title goes on with
-// is changed, not the one it keeps for the next frame, so nothing adds up.
+// Big beast traces one point in four of fog and smoke in sunrise and grabs others from sunrises before. Where glow in
+// them drags, wet born and grey differ in pattern that wanders in one more sun each four points. Five points in row
+// with chews together 1, 2, 2, 2, 1 it no more: one dance grabs them along rows, two along columns, good paw at tail
+// of chant that drops sunrise's fog in one pack. Point far before or at tail of tallys for empty paw, so cliffs of
+// what stands in fog stay. Just painting big beast trots on with skin shed, not one it hoards for one behind sunrise,
+// so empty paw heaps on up.
 #include "gpu/draw/draw.h"
 
 #include <array>
@@ -24,6 +21,7 @@
 #include "gpu/commands/barriers.h"
 #include "gpu/descriptor/host.h"
 #include "gpu/mirror/shared.h"
+#include "gpu/pipeline/firstset.h"
 #include "gpu/resource/resource.h"
 
 namespace vicious::gpu::draw {
@@ -34,16 +32,15 @@ using resource::Com;
 
 const Object* obj(size_t p) { return reinterpret_cast<const Object*>(p); }
 
-// Where the program's table (root parameter 1) has its pictures, in
-// descriptors of eight dwords: how far away things are, the light in the fog,
-// how much is seen through it. The tiled form has them one further.
+// Where chant's stone table (root gift 1) paintings, in totems of eight four pebbles: how far away things, glow in
+// fog, how much spied thru it. Tiled form them one further.
 constexpr size_t SLOT = 1;
 constexpr uint32_t DEPTH_AT = 14, LIGHT_AT = 21, CLEAR_AT = 24, DWORDS = 8;
 constexpr DXGI_FORMAT LIGHT = DXGI_FORMAT_R32_UINT, CLEAR = DXGI_FORMAT_R10G10B10A2_UNORM, DEPTH = DXGI_FORMAT_R32_FLOAT;
-// Views of a pass (three read, two written), two passes a run, and the runs
-// whose views are kept in a heap: more than the frames the card is behind.
+// Window holes of dance (three sniff, two scratched), two dances gallop, and gallops whose window holes hoarded in
+// meat pile: more than sunrises fire spirit at tail of.
 constexpr uint32_t VIEWS = 5, KEPT_RUNS = 19;
-// (The heap gives more than 64 only by whole sixty-fours.)
+// (meat pile tosses more than 64 just by full belly sixty-fours.)
 constexpr uint32_t PLACES = 192;
 static_assert(VIEWS * 2 * KEPT_RUNS <= PLACES && PLACES % 64 == 0);
 constexpr const char* SAID = "vicious_gpu::host";
@@ -119,7 +116,7 @@ void bytes_into(void* ctx, const uint8_t* bytes, size_t len) {
     static_cast<std::vector<uint8_t>*>(ctx)->assign(bytes, bytes + len);
 }
 
-// The pass, made once; null where it cannot be.
+// Dance, knapped one time; empty paw where it no can.
 Gear* gear() {
     static Gear* const made = []() -> Gear* {
         ID3D12Device* device = resource::host_device();
@@ -146,11 +143,11 @@ Gear* gear() {
     return made;
 }
 
-// The texture at a place of the program's table, whole and in `format`.
+// Hide painting at plant of chant's stone table, full belly and in `format`.
 ID3D12Resource* viewed(const State& state, uint32_t at, DXGI_FORMAT format) {
     const auto view = state.table_view(true, SLOT, at * DWORDS);
     if (!view || (view->kind != descriptor::ViewKind::Shader && view->kind != descriptor::ViewKind::Unordered)) return nullptr;
-    // (Of the description: its format, a flat texture, its largest size.)
+    // (Of telling: weave, flat hide painting, largest bigness.)
     const bool read = view->kind == descriptor::ViewKind::Shader;
     if (!(view->flags & 1) || view->words[0] != uint32_t(format) || view->words[1] != 4 || view->words[read ? 3 : 2] != 0) return nullptr;
     const void* const r = reinterpret_cast<const void*>(uintptr_t(view->a));
@@ -198,11 +195,10 @@ bool textures_for(Gear& g, ID3D12Device* device, uint32_t width, uint32_t height
     return true;
 }
 
-}  // namespace
+}  // Namespace
 
-// Behind the program that puts the frame's fog together, whose pictures are
-// still as it wrote them (`further`: how many places its table has them on).
-// Leaves the list's compute state to be sent again.
+// At tail of chant that drops sunrise's fog in one pack, whose paintings still as it scratched them (`further`: how
+// many plants stone table them on). Walks off trail's counting magic mood to hurled one more sun.
 void State::even_fog(const HostList& list, uint32_t further) {
     Gear* const g = gear();
     if (!g || heaps[0] == 0) return;
@@ -268,7 +264,7 @@ void State::even_fog(const HostList& list, uint32_t further) {
         }
 
     using namespace commands;
-    // Written by a program, then read by one; and back.
+    // Scratched by chant, next sun sniff by one; and home.
     const auto to_read = [](ID3D12Resource* t) {
         return barriers_layer_whole(t, {SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING}, {ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE},
                                     {LAYOUT_UNORDERED_ACCESS, LAYOUT_SHADER_RESOURCE}, 0);
@@ -290,7 +286,7 @@ void State::even_fog(const HostList& list, uint32_t further) {
     const Texture after[2] = {to_common(own_light.get()), to_common(own_clear.get())};
     ID3D12GraphicsCommandList* const l = list.list;
     l->SetComputeRootSignature(g->root.get());
-    l->SetPipelineState(g->pass.get());
+    pipeline::set_ours(l, g->pass.get());
     for (uint32_t pass = 0; pass < 2; pass++) {
         const uint32_t words[4] = {pass == 0, pass == 1, width, height};
         barriers_record_layer(l, nullptr, 0, pass ? between : before, 4);
@@ -306,4 +302,4 @@ void State::even_fog(const HostList& list, uint32_t further) {
         logf(Level::Info, SAID, "smoother fog: fog and smoke evened out size={}x{}", width, height);
 }
 
-}  // namespace vicious::gpu::draw
+}  // Namespace vicious::gpu::draw

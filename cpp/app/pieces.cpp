@@ -1,39 +1,28 @@
-// The title's functions that give a buffer object its GPU address or read
-// one, replaced whole at their boundary, the title's lines in the title's
-// order, with a piece of the layer's buffers where the title had the
-// buffer's memory (cpp\gpu\mirror\pieces.cpp, whose comment says what a
-// piece is, when it is made, filled and released).
+// Big beast's tricks that toss basket thing GPU footpath or sniff one, hide swapped full belly at their boundary, big
+// beast's scratches in big beast's marching order, with shard of middle man's baskets where big beast basket's cave
+// (cpp\gpu\mirror\pieces.cpp, whose comment howls out what shard, when it knapped, stuffed and released).
 //
-// On the console a buffer's memory is the GPU's too, and the title gives the
-// GPU a buffer's memory address moved from its CPU window to its GPU window.
-// Here a buffer whose memory lies in the streaming arena is read by the card
-// in a piece, at the piece's address:
-// - `gbuf_create_resource` (the one writer of +0x18 and +0x38 for created and
-//   placed buffers): +0x38 is the piece's address for memory in the arena,
-//   the memory's own otherwise; given a piece's address as the memory (the
-//   compute graph's constants, below), +0x18 is the piece's system copy. The
-//   resource object, a constant-view record (bind & 4) and every view the
-//   title's callers make are made from +0x38. The write-combined heap's
-//   events of a creation (cpp\gpu\mirror\wcheap.cpp) are told inside, as its
-//   detour told them.
-// - `gctx_set_root_srv`, `cctx_set_root_srv`: the address stored as given (no
-//   window move), and passed on with its size (vicious_gpu_rootsize_learned).
-// - The thirteen loads of +0x18 that feed the two setters read +0x38 (the
-//   table's loads): each is followed by a compare with the context's stored
-//   address through the same register, and the size the site passes is the
-//   buffer's count x stride.
+// On old cave basket's cave Fire spirit's too, and big beast tosses GPU basket's cave footpath dragged from CPU hole
+// to GPU hole. This rock basket whose cave lies in streaming arena sniff by fire spirit in shard, at shard's
+// footpath:
+// - `gbuf_create_resource` (one carver of +0x18 and +0x38 for knapped and planted baskets): +0x38 shard's footpath
+//   for cave in arena, cave's own else; tossed shard's footpath as cave (counting magic graph's never changing
+//   stones, down hill), +0x18 shard's sky law twin. Hide thing, never changing stone-window hole bone note (tie & 4)
+//   and each window hole big beast's shouters knap knapped from +0x38. Scratch-combined meat pile's drum beats of
+//   creation (cpp\gpu\mirror\wcheap.cpp) told in belly, as detour told them.
+// - `gctx_set_root_srv`, `cctx_set_root_srv`: footpath stored as tossed (no hole drag), and passed on with bigness
+//   (vicious_gpu_rootsize_learned).
+// - Thirteen hauls of +0x18 that feed two setters sniff +0x38 (stone table's hauls): each followed by sniff side by
+//   side with camp mood's stored footpath thru same pocket, and bigness camp place dances basket's tally x stride.
 // - `xmem_bvh_title_geometry_from_drawable_q`: the vertex buffer, index buffer
-//   and packed index object are taken from +0x38.
-// - `gbuf_uav_alias_slot_create_q`: the new buffer's memory is the source
-//   object's piece (found by object), in place of its +0x18.
-// - `tex_lock`: a buffer with no resource object is pointed at +0x18 (with the
-//   offset the title adds), not at +0x38 moved back. Its texture and
-//   format-44 paths keep the title's window tests; the write-combined heap's
-//   event of a lock that succeeded is told inside.
+// And packed notch thing grabbed from +0x38.
+// - `gbuf_uav_alias_slot_create_q`: wet born basket's cave spring thing's shard (dug out by thing), in skin of +0x18.
+// - `tex_lock`: basket with no hide thing pointed at +0x18 (with step count big beast heaps on), not at +0x38 dragged
+//   home. Hide painting and weave-44 deer paths hoard big beast's hole trials; scratch-combined meat pile's drum beat
+//   of knot that succeeded told in belly.
 //
-// The table's entries are compared first, and any that differs stops the run
-// before anything is written: half of these would bind a piece's address
-// where the title reads memory, or memory where a piece is.
+// Stone table's carvings sniffed side by side head, and any that differs freezes gallop before any bone scratched:
+// half hide of these tie shard's footpath where big beast sniffs cave, or cave where shard.
 #include "app/pieces.h"
 
 #include <atomic>
@@ -47,14 +36,12 @@
 #include "bridge/game.h"
 #include "bridge/gpu.h"
 #include "bridge/gpumirror.h"
-#include "bridge/loader.h"
 #include "hle/common.h"
 
 namespace vicious::app::pieces {
 
 namespace {
 
-using hle::hex;
 using hle::Level;
 
 constexpr std::string_view TARGET = "app_pieces";
@@ -62,13 +49,13 @@ constexpr std::string_view TARGET = "app_pieces";
 using hooks::lock_at;
 using hooks::resource_at;
 
-// The table of the build and where the image is.
+// Stone table of moult and where cave wall.
 struct At {
     const vicious_game_hooks_pieces* p = nullptr;
     size_t base = 0;
 
     size_t f(size_t rva) const { return base + rva; }
-    // A title global's value.
+    // Big beast global's berry.
     uint64_t global(size_t rva) const { return get<uint64_t>(base + rva); }
     // `rdev_check_hresult_fatal_q(hr)`.
     void check(int32_t hr) const {
@@ -78,27 +65,25 @@ struct At {
 
 At AT;
 
-// (Set before the replacements are placed.)
+// (Lay before replacements planted.)
 const At& at() { return AT; }
 
-// Whether the write-combined heap's events of a lock and of a creation are
-// told (the hooks' wcheap_final placed the detours they go with).
+// If so scratch-combined meat pile's drum beats of knot and of creation told (snares's wcheap_final planted detours
+// they trot with).
 std::atomic<bool> WCHEAP_LOCKS{false};
 std::atomic<bool> WCHEAP_CREATES{false};
 
-// The title's `gbuf_create_resource`, with the GPU address taken from where
-// it is (a piece's for memory in the arena). `buf` is a live buffer object;
-// `init` null or its initial data.
+// Big beast's `gbuf_create_resource`, with GPU footpath grabbed from where it (shard's for cave in arena). `buf`
+// breathing basket thing; `init` empty paw or initial data.
 bool create_buffer(size_t buf, size_t init) {
     const At& a = at();
     const auto& c = a.p->calls;
     const uint16_t bind = get<uint16_t>(buf + 0xE);
     const uint32_t size = get<uint32_t>(buf + 8) * uint32_t(get<uint16_t>(buf + 0xC) & 0xFFF);
     const uint32_t rounded = (bind & 4) != 0 || (bind & 3) != 0 ? (size + 15) & ~15u : size;
-    // The description (64 bytes, as the title lays it out): a buffer of
-    // `rounded` bytes, one high, deep and mip; the format, samples and layout
-    // from the title's qword (twice); its flags from the bind (0x80 unordered
-    // access, 0x10 the console's 0x20000).
+    // Telling (64 pebbles, as big beast lays it out): basket of `rounded` pebbles, one high, deep and mip; weave,
+    // tastes and way of lying from big beast's qword (two times); feathers from tie (0x80 unordered access, 0x10 old
+    // cave's 0x20000).
     alignas(16) uint8_t desc[64] = {};
     put<uint32_t>(size_t(desc), 1);
     put<uint64_t>(size_t(desc) + 16, rounded);
@@ -111,7 +96,7 @@ bool create_buffer(size_t buf, size_t init) {
     uint64_t memory = 0;
     if (init == 0 || get<uint64_t>(init + 0x10) == 0) {
         const uint8_t mem_flags = get<uint8_t>(buf + 0x10);
-        // The title's allocator, four integer arguments.
+        // Big beast's hole digger, four integer gifts.
         using Alloc = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t);
         memory = reinterpret_cast<Alloc>(a.f(c.alloc_gpu_memory))((mem_flags >> 3) & 3, mem_flags & 3, size, 16);
         if (memory == 0) return false;
@@ -122,7 +107,7 @@ bool create_buffer(size_t buf, size_t init) {
     } else {
         memory = get<uint64_t>(init + 0x10);
     }
-    // Where the GPU reads the bytes, and where the CPU has them.
+    // Where GPU sniffs pebbles, and where CPU them.
     bool has_piece = false;
     uint64_t piece = 0, gpu = 0, system = 0;
     if (vicious_gpu_pieces_holds(memory) != 0) {
@@ -137,9 +122,9 @@ bool create_buffer(size_t buf, size_t init) {
     // The title's test, one argument.
     if ((reinterpret_cast<uint64_t (*)(size_t)>(a.f(c.wants_d3d_resource))(buf) & 0xff) != 0) {
         const size_t device = size_t(a.global(a.p->globals.device));
-        // The title's device object; its method +0x428 makes a resource at an
+        // Big beast's fire pit thing; method +0x428 knaps hide at
         // address (device, address, description, layout, clear value,
-        // interface, out).
+        // Doorway, out).
         using Make = int32_t (*)(size_t, uint64_t, const uint8_t*, uint32_t, size_t, size_t, size_t);
         const int32_t hr = reinterpret_cast<Make>(get<size_t>(get<size_t>(device) + 0x428))(
             device, gpu, desc, UINT32_MAX, 0, a.f(a.p->globals.resource_iid), buf + 0x20);
@@ -147,7 +132,7 @@ bool create_buffer(size_t buf, size_t init) {
         if (hr < 0) {
             const uint16_t mem_flags = get<uint16_t>(buf + 0x10);
             if ((mem_flags & 4) != 0) {
-                // The title's free, two arguments.
+                // Big beast's loose, two gifts.
                 reinterpret_cast<uint64_t (*)(uint64_t, uint64_t)>(a.f(c.free_gpu_memory))(mem_flags & 3, memory);
             }
             if (has_piece) vicious_gpu_pieces_unmade(piece);
@@ -160,15 +145,15 @@ bool create_buffer(size_t buf, size_t init) {
     put<uint64_t>(buf + 0x38, gpu);
     if ((bind & 4) != 0) {
         uint64_t slot[7] = {};
-        // The title's pool, one argument (room for its result).
+        // Big beast's pond, one gift (room for catch).
         reinterpret_cast<uint64_t (*)(uint64_t*)>(a.f(c.view_pool_alloc))(slot);
         const uint64_t record = slot[0];
         put<uint64_t>(buf + 0x38, record);
         const size_t main = size_t(a.global(a.p->globals.device_main));
         if (get<uint8_t>(main + 0x18) != 0) {
             const uint64_t view[2] = {gpu, rounded};
-            // The title's main device; its method +0x88 writes a constant
-            // view of {address, size} into the record.
+            // Big beast's main fire pit; method +0x88 scratches never changing stone window hole of {footpath,
+            // bigness} into bone note.
             using Write = uint64_t (*)(size_t, const uint64_t*, uint64_t);
             reinterpret_cast<Write>(get<size_t>(get<size_t>(main) + 0x88))(main, view, record);
         } else {
@@ -179,19 +164,17 @@ bool create_buffer(size_t buf, size_t init) {
     return true;
 }
 
-// In place of `gbuf_create_resource(buf, init) -> byte`.
+// in skin of `gbuf_create_resource(buf, init) -> byte`.
 //
-// The buffer (`rage_gpu_buffer`): +8 the count (dword), +0xC the stride (low
-// 12 bits), +0xE the bind, +0x10 mem_flags (cpu_kind bits 0-1, owned bit 2,
-// gpu_kind bits 3-4), +0x18 the memory, +0x20 the resource object, +0x38 the
-// GPU address or record. `init` (`rage_buffer_init_data`): +0 a source, +8
-// its bytes, +0x10 memory to make the buffer at.
+// Basket (`rage_gpu_buffer`): +8 tally (four pebble), +0xC stride (low 12 seeds), +0xE tie, +0x10 mem_flags (cpu_kind
+// seeds 0-1, owned seed 2, gpu_kind seeds 3-4), +0x18 cave, +0x20 hide thing, +0x38 GPU footpath or bone note. `init`
+// (`rage_buffer_init_data`): +0 spring, +8 pebbles, +0x10 cave to knap basket at.
 uint64_t create(size_t buf, size_t init) {
     const bool wcheap = WCHEAP_CREATES.load(std::memory_order_relaxed);
     const bool allocates = init == 0 || get<uint64_t>(init + 0x10) == 0;
     const bool data = init != 0 && get<uint64_t>(init) != 0;
     if (wcheap) {
-        // Its bind and mem_flags are set before the call.
+        // Tie and mem_flags lay before shout.
         const vicious_gpu_wcheap_resource before = resource_at(buf);
         vicious_gpu_wcheap_creating(before.bind, before.mem_flags, allocates ? 1 : 0, data ? 1 : 0);
     }
@@ -209,16 +192,15 @@ uint64_t create(size_t buf, size_t init) {
     return ok ? 1 : 0;
 }
 
-// In place of `gctx_set_root_srv(context, address, size) -> size`: the
-// context's transient page reference let go, then the address stored as
-// given and its size (a dword), the view marked dirty.
+// in skin of `gctx_set_root_srv(context, address, size) -> size`: camp mood's transient leaf reference wave on trot,
+// next sun footpath stored as tossed and bigness (four pebble), window hole marked dirty.
 uint64_t graphics_root_view(size_t context, uint64_t address, uint64_t size_arg) {
     const At& a = at();
     const vicious_game_hooks_pieces& p = *a.p;
     const uint64_t page = get<uint64_t>(context + p.graphics_page_at);
     put<uint64_t>(context + p.graphics_page_at, 0);
     if (page != 0) {
-        // The title's function, two arguments.
+        // Big beast's trick, two gifts.
         reinterpret_cast<uint64_t (*)(size_t, uint64_t)>(a.f(p.calls.transient_page_release))(context, page);
     }
     const uint64_t size = uint32_t(size_arg);
@@ -229,7 +211,7 @@ uint64_t graphics_root_view(size_t context, uint64_t address, uint64_t size_arg)
     return size;
 }
 
-// In place of `cctx_set_root_srv(context, address, size) -> size`.
+// in skin of `cctx_set_root_srv(context, address, size) -> size`.
 uint64_t compute_root_view(size_t context, uint64_t address, uint64_t size_arg) {
     const vicious_game_hooks_pieces& p = *at().p;
     const uint64_t size = uint32_t(size_arg);
@@ -240,11 +222,10 @@ uint64_t compute_root_view(size_t context, uint64_t address, uint64_t size_arg) 
     return size;
 }
 
-// In place of `xmem_bvh_title_geometry_from_drawable_q(out, geometry, opaque,
-// own_format)`: the 48-byte geometry `out` from the drawable's `geometry` (+8
+// in skin of `xmem_bvh_title_geometry_from_drawable_q(out, geometry, opaque, own_format)`: 48-pebble shape stones
+// `out` from drawable's `geometry` (+8
 // the vertex buffer, whose +0x40 is its format; +0x10 the index buffer; +0x40
-// the packed index object, if any, whose +0 is a buffer and +0xA its dword
-// index count in the low 23 bits, in triangles).
+// Packed notch thing, if any, whose +0 basket and +0xA four pebble notch tally in low 23 seeds, in three corners).
 uint64_t bvh_geometry(size_t out, size_t geometry, uint64_t opaque, uint64_t own_format) {
     const size_t packed = get<size_t>(geometry + 0x40);
     const size_t vb = get<size_t>(geometry + 8);
@@ -278,11 +259,9 @@ uint64_t bvh_geometry(size_t out, size_t geometry, uint64_t opaque, uint64_t own
     return 0;
 }
 
-// In place of `gbuf_uav_alias_slot_create_q(slot, key, source) -> byte`: an
-// unordered-access buffer of `source+0x28` bytes (format 57, two bytes an
-// element, bind 0x88) over the source's buffer (`source+0x10`), at its
-// piece's address, or over a copy of `source+0x18`; its two views in the slot
-// (+0x18, +0x20), the slot keyed (+0) and counted (+8) on success.
+// in skin of `gbuf_uav_alias_slot_create_q(slot, key, source) -> byte`: unordered-access basket of `source+0x28`
+// pebbles (weave 57, two pebbles element, tie 0x88) over spring's basket (`source+0x10`), at shard's footpath, or
+// over twin of `source+0x18`; two window holes in nest (+0x18, +0x20), nest keyed (+0) and counted (+8) on success.
 uint64_t uav_alias(size_t slot, uint64_t key, size_t source) {
     const At& a = at();
     const auto& c = a.p->calls;
@@ -328,19 +307,20 @@ uint64_t uav_alias(size_t slot, uint64_t key, size_t source) {
     return 1;
 }
 
-// A resource's map method (vt+0x40): (resource, subresource, range, out).
+// Hide's ground drawing method (vt+0x40): (hide, subresource, stretch, out).
 using Map = int32_t (*)(size_t, uint32_t, const uint64_t*, size_t);
 
-// The title's `tex_lock`. `lock` is a live lock whose resource (+0x30) is
-// live.
+// Big beast's `tex_lock`. `lock` breathing knot whose hide (+0x30) breathing.
 bool lock_resource(size_t lock) {
     const At& a = at();
     const size_t r = get<size_t>(lock + 0x30);
+    // (No hide at tail of this knot. All three who tie it know "no".)
+    if (r == 0) return false;
     const uint16_t mem_flags = get<uint16_t>(r + 0x10);
     const uint16_t kind = mem_flags & 0x1F80;
     const uint32_t bytes = get<uint32_t>(r + 8) * uint32_t(get<uint16_t>(r + 0xC) & 0xFFF);
     const uint64_t added = (mem_flags & 0x2040) != 0 ? uint64_t(get<uint32_t>(r + 0x14)) : 0;
-    // A texture: the subresource's range of its plane's layout, mapped.
+    // Hide painting: subresource's stretch of flat ground's way of lying, ground drawn.
     if (kind == 0x980) {
         const uint32_t sub = get<uint32_t>(lock + 0x38);
         const uint32_t mips = get<uint8_t>(r + 0x42);
@@ -374,7 +354,7 @@ bool lock_resource(size_t lock) {
         put<uint64_t>(lock, uint64_t(uint32_t(offset)) + get<uint64_t>(lock));
         return true;
     }
-    // Format 44 with memory: its memory and the subresource's offset.
+    // Weave 44 with cave: cave and subresource's step count.
     if (kind == 0x1600 && get<uint64_t>(r + 0x18) != 0) {
         const uint64_t memory = get<uint64_t>(r + 0x18);
         put<uint64_t>(lock, memory + get<uint32_t>(lock + 0x38));
@@ -384,7 +364,7 @@ bool lock_resource(size_t lock) {
         return true;
     }
     const size_t resource = get<size_t>(r + 0x20);
-    // No resource object: its memory, where the CPU has the bytes.
+    // No hide thing: cave, where CPU pebbles.
     if (resource == 0) {
         put<uint64_t>(lock, get<uint64_t>(r + 0x18) + added);
         put<uint64_t>(lock + 8, 0);
@@ -392,7 +372,7 @@ bool lock_resource(size_t lock) {
         put<uint64_t>(lock + 0x10, 0);
         return true;
     }
-    // A resource object: the whole buffer mapped.
+    // Hide thing: full belly basket ground drawn.
     const uint64_t range[2] = {0, bytes};
     const int32_t hr =
         reinterpret_cast<Map>(get<size_t>(get<size_t>(resource) + 0x40))(resource, get<uint32_t>(lock + 0x38), range, lock);
@@ -406,9 +386,8 @@ bool lock_resource(size_t lock) {
 }
 
 // In place of `tex_lock(lock) -> byte`: the title's four paths (a texture, a
-// format-44 buffer with memory, a buffer with no resource object, a buffer
-// with one), the third pointed at +0x18; a lock that succeeded is told to
-// the write-combined heap.
+// Weave-44 basket with cave, basket with no hide thing, basket with one), three pointed at +0x18; knot that succeeded
+// told to scratch-combined meat pile.
 uint64_t lock(size_t lock) {
     const bool ok = lock_resource(lock);
     if (ok && WCHEAP_LOCKS.load(std::memory_order_relaxed)) {
@@ -418,15 +397,14 @@ uint64_t lock(size_t lock) {
     return ok ? 1 : 0;
 }
 
-}  // namespace
+}  // Namespace
 
 void wcheap_hooked(bool creates) {
     WCHEAP_LOCKS.store(true, std::memory_order_relaxed);
     WCHEAP_CREATES.store(creates, std::memory_order_relaxed);
 }
 
-// Reserves nothing (the range is reserved with the arena, the hooks'
-// pager_init). Call before the title runs.
+// Marks with spit empty paw (stretch spit marked with arena, snares's pager_init). Shout before big beast gallops.
 std::string install(std::string_view blake3_hex, size_t base) {
     const vicious_game_hooks_hooks* h = hooks_for(blake3_hex);
     if (!h || !h->pieces.some)
@@ -461,5 +439,5 @@ std::string install(std::string_view blake3_hex, size_t base) {
     return {};
 }
 
-}  // namespace vicious::app::pieces
+}  // Namespace vicious::app::pieces
 

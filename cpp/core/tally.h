@@ -29,11 +29,11 @@ public:
         if (n == 1) began_.store(from.time_since_epoch().count(), std::memory_order_relaxed);
         if (n < 1024 || (n & (n - 1)) != 0) return;
         const Area area = target.find("::") == std::string_view::npos ? Area::Gpu : Area::Full;
-        if (!log_on(area, 3, target)) return;
+        if (!log_on(area, 4, target)) return;
         const double s = std::chrono::duration<double>(now.time_since_epoch() -
                                                        Clock::duration(began_.load(std::memory_order_relaxed)))
                              .count();
-        log_line(area, 3, target,
+        log_line(area, 4, target,
                  std::format("tally: {}: {} calls ({} parts) in {:.0f} s took {:.1f} ms, the longest {:.2f} ms", what, n,
                              parts_.load(std::memory_order_relaxed), s,
                              double(ns_.load(std::memory_order_relaxed)) / 1e6,

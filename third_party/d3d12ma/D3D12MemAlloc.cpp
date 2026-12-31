@@ -38,6 +38,7 @@ extern "C" ID3D12Heap* vicious_d3d12ma_heap_ready(const D3D12_HEAP_DESC* desc);
 extern "C" bool vicious_d3d12ma_heap_keep(ID3D12Heap* heap, UINT64 bytes, D3D12_HEAP_FLAGS flags, D3D12_HEAP_TYPE type);
 extern "C" bool vicious_d3d12ma_emptied(ID3D12Heap* heap);
 extern "C" bool vicious_d3d12ma_moving(void);
+extern "C" bool vicious_d3d12ma_too_light(UINT64 taken);
 
 // On older mingw versions, using the Agility SDK will cause linker errors unless dxguids.h is included.
 // But on newer mingw versions, the includes aren't necessary thus no need to grab DirectX-Headers.
@@ -8963,6 +8964,8 @@ HRESULT BlockVector::AllocatePage(
             if (emptying)
                 any = true;
             if (emptying != (last != 0))
+                continue;
+            if (vicious_d3d12ma_too_light(pCurrBlock->m_pMetadata->GetSize() - pCurrBlock->m_pMetadata->GetSumFreeSize()))
                 continue;
             HRESULT hr = AllocateFromBlock(
                 pCurrBlock,

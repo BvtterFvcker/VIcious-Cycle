@@ -3,7 +3,6 @@
 // (`vicious_gpu_heap_*`, `vicious_gpu_stage_*`, ...; declared where their
 // callers include them).
 
-#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <utility>

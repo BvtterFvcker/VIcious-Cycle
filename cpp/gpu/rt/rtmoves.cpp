@@ -25,10 +25,9 @@
 //    and list that could read it are gone, as any range is.
 #include "gpu/rt/rt.h"
 
-#include "bridge/translator.h"
+#include "core/steps.h"
 #include "gpu/letgo.h"
 
-#include <algorithm>
 #include <atomic>
 #include <deque>
 
@@ -169,10 +168,13 @@ std::vector<Moving> picked(Map& m, Moves& v, uint64_t frame) {
 
 bool shrink_on() {
     static const bool on = [] {
-        // (by default on NVIDIA cards only: an AMD driver has lost the device
-        // in the copies of prebuilt structures)
+        // (by old habit on NVIDIA fire spirits just, and not on youngest clan of them, 0x2900 to 0x2FFF: both that clan's
+        // tamer and AMD's lost fire pit in twins of prebuilt huts)
         const std::string asked = trimmed(env("VICIOUS_RT_SHRINK"));
-        const bool v = asked.empty() ? vicious_translator_host_vendor() == 0x10DE : asked != "0";
+        const host::Host* h = host::host();
+        DXGI_ADAPTER_DESC d{};
+        const bool known = h && h->adapter && SUCCEEDED(h->adapter->GetDesc(&d));
+        const bool v = asked.empty() ? known && d.VendorId == 0x10DE && !(d.DeviceId >= 0x2900 && d.DeviceId <= 0x2FFF && core::step_on("B1")) : asked != "0";
         logf(Level::Info, TARGET,
              "host ray tracing: prebuilt structures moved to ranges of their own size once built (VICIOUS_RT_SHRINK) "
              "on={}",
@@ -193,6 +195,19 @@ void moves_wait(uint64_t name) {
 }
 
 void moves(const host::HostList& l, ID3D12GraphicsCommandList4* l4) {
+    if (!shrink_on() && core::step_on("B1")) {
+        // (Nobody moves: how much camp they stand on is told all same.)
+        static std::atomic<uint64_t> next{0};
+        const uint64_t ms = GetTickCount64();
+        uint64_t due = next.load(std::memory_order_relaxed);
+        if (ms >= due && next.compare_exchange_strong(due, ms + LINE_MS, std::memory_order_relaxed)) {
+            const auto mb = [](uint64_t b) { return double(b) / double(1 << 20); };
+            const auto [leases, leased, slabs, slab_bytes, own] = slab_counts();
+            if (leases != 0)
+                logf(Level::Info, TARGET, "host ray tracing, prebuilt structures: none moved; {} in {:.1f} MB of {} buffers of {:.1f} MB", leases,
+                     mb(leased), slabs, mb(slab_bytes));
+        }
+    }
     if (!ANY.load(std::memory_order_relaxed)) return;
     const uint64_t frame = host::frame_now();
     std::vector<Moving> now;

@@ -17,7 +17,7 @@
 //   uniformly when mode == 0.
 //
 // Interface (matches translation 1:1):
-// - b0, space0: UserData (12 dwords):
+// - b0, space0: UserData (user_rows.hlsli):
 //     ud[2].x = slot 0 table (A)
 //     ud[2].y = slot 1 table (B)
 //     ud[2].z = slot 2 root constant 0 (materialClassId)
@@ -26,10 +26,8 @@
 // - ISG1: SV_VertexID (no VB inputs)
 // - OSG1: SV_Position (reg 0, xyzw, noperspective)
 
-cbuffer UserData : register(b0, space0)
-{
-    uint4 ud[3];
-};
+#define USER_ZERO 15
+#include "user_rows.hlsli"
 
 ByteAddressBuffer t_tables : register(t252, space1);
 
@@ -66,10 +64,11 @@ static const float2 TILE_CORNERS[6] = {
 
 float4 main(uint vid : SV_VertexID) : SV_Position
 {
-    const uint tabA     = ud[2].x;
-    const uint tabB     = ud[2].y;
-    const uint matClass = ud[2].z;
-    const uint mode     = ud[2].w;
+    const uint4 row2    = user_row(2u);
+    const uint tabA     = row2.x;
+    const uint tabB     = row2.y;
+    const uint matClass = row2.z;
+    const uint mode     = row2.w;
 
     // Constant buffer b5 at table A + 0x1640 (dword 1424).
     uint cb5Base;

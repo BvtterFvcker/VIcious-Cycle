@@ -4,9 +4,6 @@
 #include <dxgi1_6.h>
 
 #include <algorithm>
-#include <cstdlib>
-#include <cstring>
-#include <optional>
 
 #include "shader/dxbc/dxbc.h"
 #include "shader/emit/env.h"

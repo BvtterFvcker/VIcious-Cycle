@@ -1,13 +1,11 @@
-// The light water mirrors, calmer (VICIOUS_CALM_WATER=1, the player's choice).
+// Glow wet mirrors, calmer (VICIOUS_CALM_WATER=1, man's choice).
 //
-// The title sends one mirror ray for each four points of its water, and the
-// program that brings their light to the whole picture only blends the frames
-// before over it: single rays stay visible as grain that swims with the waves.
-// One pass right behind that program gathers for each point of water the rays
-// around it that fit the slope of its own wave, and its own light of the frame
-// before, held to what the rays around it say now. Everything it takes stands
-// in that program's table; points that are no water keep the title's light. A
-// table that is not as looked for leaves the title's picture and is said once.
+// Big beast hurls one mirror spear of light for each four points of wet, and chant that brings their glow to full
+// belly painting just blends sunrises before over it: single spear of lights stay visible as grain that swims with
+// herds. One dance good paw at tail of that chant gathers for each point of wet spear of lights around it that fit
+// slope of own herd, and own glow of sunrise before, clutched to what spear of lights around it howl out this sun.
+// All bones it grabs stands in that chant's stone table; points that no wet hoard big beast's glow. Stone table that
+// no as squinted for walks off big beast's painting and howled out one time.
 #include "gpu/draw/draw.h"
 
 #include <array>
@@ -22,13 +20,13 @@
 #include <utility>
 #include <vector>
 
-#include "bridge/gpuhost.h"
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
 #include "bridge/gpuresource.h"
 #include "gpu/commands/barriers.h"
 #include "gpu/descriptor/host.h"
 #include "gpu/mirror/shared.h"
+#include "gpu/pipeline/firstset.h"
 #include "gpu/resource/resource.h"
 
 namespace vicious::gpu::draw {
@@ -49,7 +47,7 @@ constexpr uint32_t SCALES_AT = 22, EXPOSURE_AT = 86, FRAME_AT = 129, HELD_DOWN_A
 constexpr uint32_t READS = 8, VIEWS = 10, KEPT_RUNS = 19, PLACES = 192;
 static_assert(VIEWS * KEPT_RUNS <= PLACES && PLACES % 64 == 0);
 constexpr uint32_t WORDS = 33;
-// Pictures made anew at most this often (a size that changes).
+// Paintings knapped anew no more than this many moons (bigness that sheds skin).
 constexpr uint32_t MAKES = 64;
 constexpr DXGI_FORMAT KEPT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
@@ -284,28 +282,28 @@ Axis cross(const Axis& a, const Axis& b) {
     return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
 }
 
-// The title's constants of a camera: 480 bytes, matrices of 32-bit numbers.
+// Big beast's never changing stones of eye: 480 pebbles, matrices of 32-seed tallys.
 constexpr size_t CAMERA_BYTES = 480;
 using CameraWords = std::array<float, CAMERA_BYTES / 4>;
-// The axes across, up and ahead, and half the picture at a distance of one.
+// Axes across, up and up trail, and half hide painting at distance of one.
 struct Sight {
     std::array<Axis, 3> axes{};
     std::array<float, 2> half{};
 };
 struct Moved {
-    Sight sight;  // the picture before
-    Axis by{};    // how far the camera moved since
+    Sight sight;  // Painting before
+    Axis by{};    // How far eye dragged since
 };
 struct Camera {
     Sight sight;
     Axis at{};
-    // Depth is the second of these through the distance, and the first.
+    // Farness two of these thru distance, and head.
     std::array<float, 2> depth{};
     std::optional<Moved> before;
 };
 
-// The picture before, out of the title's matrix from a place seen now to it
-// (how far that picture was shifted for its samples is left out).
+// Painting before, out of big beast's arrow grid from plant spied this sun to it (how far that painting shifted for
+// tastes walked off out).
 std::optional<Moved> picture_before(const float* m) {
     for (int i = 0; i < 16; ++i)
         if (!std::isfinite(m[i])) return std::nullopt;
@@ -339,7 +337,7 @@ std::optional<Moved> picture_before(const float* m) {
     return out;
 }
 
-// None where the numbers are no camera's.
+// Empty paw where tallys no eye's.
 std::optional<Camera> camera_of(const CameraWords& w) {
     const float *const to_picture = &w[16], *const place = &w[48];
     Camera c;
@@ -363,8 +361,8 @@ std::optional<Camera> camera_of(const CameraWords& w) {
     return c;
 }
 
-// How the picture of `last` was seen from `now`: by the title's own matrix if
-// it is of that picture. None where too much has changed for its light.
+// How painting of `last` spied from `now`: by big-beast own arrow grid if it of that painting. Empty paw where too
+// much skin shed for glow.
 std::optional<Moved> since(const Camera& now, const Camera& last) {
     const auto close = [](const Sight& a, const Sight& b, float angle, float size) {
         return dot(a.axes[2], b.axes[2]) > angle && dot(a.axes[1], b.axes[1]) > angle && std::abs(a.half[0] / b.half[0] - 1.0f) <= size &&
@@ -381,7 +379,7 @@ std::optional<Moved> since(const Camera& now, const Camera& last) {
     return m;
 }
 
-// The program's first 28 numbers; `afresh`: there is no picture before.
+// Chant's head 28 tallys; `afresh`: that rock no painting before.
 std::array<float, 28> placed(const Camera& now, const Camera* last, bool& afresh) {
     const std::optional<Moved> before = last ? since(now, *last) : std::nullopt;
     afresh = !before;
@@ -403,7 +401,7 @@ std::array<float, 28> placed(const Camera& now, const Camera* last, bool& afresh
 
 // ---- the pass ----
 
-// The table's word on a texture: its host's and the format it is read in.
+// Stone table's grunt word on hide painting: big tribe's and weave it sniff in.
 struct Shown {
     ID3D12Resource* texture = nullptr;
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
@@ -413,7 +411,7 @@ Shown shown_at(const State& state, size_t slot, uint32_t at) {
     const auto view = state.table_view(true, slot, at * DWORDS);
     if (!view || (view->kind != descriptor::ViewKind::Shader && view->kind != descriptor::ViewKind::Unordered)) return {};
     const bool read = view->kind == descriptor::ViewKind::Shader;
-    // (Of the description: its format, a flat texture, its largest size.)
+    // (Of telling: weave, flat hide painting, largest bigness.)
     const bool told = view->flags & 1;
     if (told && (view->words[1] != 4 || view->words[read ? 3 : 2] != 0)) return {};
     const void* const r = reinterpret_cast<const void*>(uintptr_t(view->a));
@@ -425,7 +423,7 @@ Shown shown_at(const State& state, size_t slot, uint32_t at) {
     return {*host, told ? DXGI_FORMAT(view->words[0]) : d.Format, uint32_t(d.Width), d.Height};
 }
 
-// `len` bytes of the title's constants at `address`, as the processor left them.
+// `len` pebbles of big beast's never changing stones at `address`, as processor walked off them.
 bool constants_at(uint64_t address, void* to, size_t len) {
     const auto from = mirror::pieces_readable_unwritten(address, mirror::PieceReader::Constants);
     return from && mirror::read_title(reinterpret_cast<const uint8_t*>(uintptr_t(*from)), static_cast<uint8_t*>(to), len);
@@ -449,7 +447,7 @@ void bytes_into(void* ctx, const uint8_t* bytes, size_t len) {
     static_cast<std::vector<uint8_t>*>(ctx)->assign(bytes, bytes + len);
 }
 
-// Null: not asked for, or the host refused the pass (said).
+// Empty paw: not grunted for for, or big tribe spat at dance (howled out).
 Gear* gear() {
     static Gear* const made = []() -> Gear* {
         ID3D12Device* device = resource::host_device();
@@ -478,10 +476,11 @@ Gear* gear() {
 
 bool pictures_for(Gear& g, ID3D12Device* device, uint32_t width, uint32_t height) {
     if (g.kept[0] && g.width == width && g.height == height) return true;
-    // (Lists on their way hold the old ones themselves.)
+    // (Trails on their way clutch grey ones themselves.)
     g.kept = {};
     g.last.reset();
-    // (Many hides fast: stop. Long rest between: count from one again. Told no by cave: no stays no.)
+    // (Many hides deer quick: freeze. Mammoth long rest betwixt: tally from one one more sun. Told no by cave: no
+    // stays no.)
     const uint64_t now = GetTickCount64();
     if (now - g.made_at > 5000) g.makes = 0;
     if (g.refused || g.makes >= MAKES) return false;
@@ -518,13 +517,12 @@ bool pictures_for(Gear& g, ID3D12Device* device, uint32_t width, uint32_t height
     return true;
 }
 
-}  // namespace
+}  // Namespace
 
-// Behind the program that brings the water's rays to the whole picture, whose
-// table still stands. Leaves the list's compute state to be sent again.
+// At tail of chant that brings wet's spear of lights to full belly painting, whose stone table still stands. Walks
+// off trail's counting magic mood to hurled one more sun.
 void State::calm_water(const HostList& list) {
-    // (Ray Reconstruction wants the rays as they are.)
-    // (Asked is not done: look if other hunter really brought meat.)
+    // (Ray Reconstruction wants the rays as they are.) (Asked is not done: look if other hunter really brought meat.)
     if (vicious_gpu_dlss_rays_age_ms() < 1000) return;
     Gear* const g = gear();
     if (!g || heaps[0] == 0) return;
@@ -567,7 +565,7 @@ void State::calm_water(const HostList& list) {
         VICIOUS_DRAW_ONCE(stays("the camera's numbers are another kind"));
         return;
     }
-    // By what light is scaled: written by the card.
+    // By what glow scaled: scratched by fire spirit.
     mirror::ShadowRef scales;
     uint64_t scales_at = 0;
     if (view_of_scales)
@@ -637,8 +635,8 @@ void State::calm_water(const HostList& list) {
     list.keep(scales->buffer.get());
 
     using namespace commands;
-    // The title's program has written the picture; ours writes it again. The
-    // kept ones rest in the common layout, which holds their reads.
+    // Big beast's chant scratched painting; ours scratches it one more sun. Hoarded ones rest in common way of lying,
+    // that clutches their sniffs.
     const Texture to_write[3] = {
         barriers_layer_whole(lit.texture, {SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING}, {ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS},
                              {LAYOUT_UNORDERED_ACCESS, LAYOUT_UNORDERED_ACCESS}, 0),
@@ -654,7 +652,7 @@ void State::calm_water(const HostList& list) {
     ID3D12GraphicsCommandList* const l = list.list;
     barriers_record_layer(l, nullptr, 0, to_write, 3);
     l->SetComputeRootSignature(g->root.get());
-    l->SetPipelineState(g->pass.get());
+    pipeline::set_ours(l, g->pass.get());
     l->SetComputeRoot32BitConstants(0, WORDS, words.data(), 0);
     l->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{heap->gpu_handle(first)});
     l->SetComputeRootShaderResourceView(2, scales->gpu(scales_at));
@@ -667,4 +665,4 @@ void State::calm_water(const HostList& list) {
         logf(Level::Info, SAID, "calmer water: what water mirrors gathered size={}x{}", width, height);
 }
 
-}  // namespace vicious::gpu::draw
+}  // Namespace vicious::gpu::draw

@@ -18,6 +18,7 @@
 #include <mutex>
 
 #include "bridge/gpupresent.h"
+#include "core/steps.h"
 #include "hle/input/input.h"
 
 namespace vicious::hle::input::menu_mouse {
@@ -41,11 +42,24 @@ std::atomic<bool> map_cursor{false};
 std::atomic<int32_t> zoom_wheel{0};
 std::mutex drag_lock;
 std::optional<DragStep> drag;
+// (Where knock fell and when, under same knot.)
+std::optional<std::pair<std::array<float, 2>, Clock::time_point>> click;
+constexpr auto kClickFresh = std::chrono::milliseconds(500);
+void clicked(std::array<float, 2> at) {
+    std::lock_guard g(drag_lock);
+    click.emplace(at, Clock::now());
+}
+// (On ground drawing nub's letting go is told by hole's smoke signs alone: sniff between two polls lost short knock.)
+bool by_message() {
+    static const bool on = core::step_on("D4");
+    return on;
+}
 
 void clear_map_inputs() {
     zoom_wheel.store(0, std::memory_order_relaxed);
     std::lock_guard g(drag_lock);
     drag.reset();
+    click.reset();
 }
 
 struct Point {
@@ -156,14 +170,20 @@ std::optional<DragStep> take_drag() {
     return std::exchange(drag, std::nullopt);
 }
 
-// A window message while the mouse is the menus' (`mode` not None): the
-// cursor's position, clicks, drags and the wheel. Returns whether it was
-// taken (the bindings do not see it).
-bool window_message(UiMode mode, void* hwnd_ptr, uint32_t message, uintptr_t wparam, intptr_t lparam) {
+std::optional<std::array<float, 2>> take_click() {
+    std::lock_guard g(drag_lock);
+    const auto had = std::exchange(click, std::nullopt);
+    if (!had || Clock::now() - had->second >= kClickFresh) return std::nullopt;
+    return had->first;
+}
+
+// Hole message as little beast choice walls's (`mode` not Empty paw): pointing bone's standing place, clicks, drags
+// and wheel.
+void window_message(UiMode mode, void* hwnd_ptr, uint32_t message, uintptr_t wparam, intptr_t lparam) {
     std::lock_guard g(ui_lock);
     Ui& ui = ui_state;
     ui.sync(mode);
-    if (mode == UiMode::None) return false;
+    if (mode == UiMode::None) return;
     const HWND hwnd = static_cast<HWND>(hwnd_ptr);
     const Point at{int32_t(int16_t(uint16_t(lparam & 0xffff))), int32_t(int16_t(uint16_t((lparam >> 16) & 0xffff)))};
     const auto size = client(hwnd);
@@ -180,6 +200,11 @@ bool window_message(UiMode mode, void* hwnd_ptr, uint32_t message, uintptr_t wpa
             if (size) place(norm);
             if (map) {
                 set_map_cursor_active(true);
+                if (by_message()) {
+                    // (Letting go that fell beside hole.)
+                    if (!(wparam & MK_LBUTTON)) ui.lmb = Held{};
+                    if (!(wparam & MK_MBUTTON)) ui.mmb = Held{};
+                }
                 auto step = ui.lmb.moved(at, norm);
                 if (!step) step = ui.mmb.moved(at, norm);
                 if (step) {
@@ -208,7 +233,7 @@ bool window_message(UiMode mode, void* hwnd_ptr, uint32_t message, uintptr_t wpa
             break;
         case WM_LBUTTONUP: {
             const Held was = std::exchange(ui.lmb, Held{});
-            if (map && was.down && !was.dragged) ui.pulse(A);
+            if (map && was.down && !was.dragged) clicked(was.origin_norm), ui.pulse(A);
             break;
         }
         case WM_MBUTTONDOWN:
@@ -221,7 +246,7 @@ bool window_message(UiMode mode, void* hwnd_ptr, uint32_t message, uintptr_t wpa
         case WM_MBUTTONUP:
             if (map) {
                 const Held was = std::exchange(ui.mmb, Held{});
-                if (was.down && !was.dragged) ui.pulse(X);
+                if (was.down && !was.dragged) clicked(was.origin_norm), ui.pulse(X);
             }
             break;
         case WM_RBUTTONDOWN:
@@ -251,9 +276,8 @@ bool window_message(UiMode mode, void* hwnd_ptr, uint32_t message, uintptr_t wpa
             }
             break;
         }
-        default: return false;
+        default: break;
     }
-    return true;
 }
 
 // The pad the mouse makes on the menus now; `buttons_held` the mouse
@@ -265,9 +289,10 @@ PadState pad(UiMode mode, uint32_t buttons_held) {
     ui.sync(mode);
     if (mode == UiMode::None) return PadState{};
     const auto held = [&](uint32_t vk) { return (buttons_held & (1u << vk)) != 0; };
-    if (!held(1)) ui.lmb = Held{};
+    const bool told = by_message() && mode == UiMode::Map;
+    if (!held(1) && !told) ui.lmb = Held{};
     if (!held(2)) ui.rmb = false;
-    if (!held(4)) ui.mmb = Held{};
+    if (!held(4) && !told) ui.mmb = Held{};
     if (!held(5)) ui.xb1 = false;
     if (!held(6)) ui.xb2 = false;
     const Clock::time_point now = Clock::now();

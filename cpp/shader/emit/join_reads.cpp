@@ -94,14 +94,8 @@ struct ReadJoiner {
         return aligned < 2 || (low >> std::min(aligned, 31u)) != ((end - 1) >> std::min(aligned, 31u));
     }
 
-    std::optional<uint32_t> constant(V v) const {
-        const auto k = m.int_k(v);
-        if (!k || k->first != 32) return std::nullopt;
-        return uint32_t(k->second);
-    }
-
     Sum sum(V v, int deep) {
-        if (const auto k = constant(v)) return {{}, *k};
+        if (const auto k = m.word_k(v)) return {{}, *k};
         if (v.kind != V::Inst || deep == 0) return {{v.packed()}, 0};
         if (const auto e = known.find(v.packed()); e != known.end()) return e->second;
         Sum out = apart(v, deep);
@@ -129,7 +123,7 @@ struct ReadJoiner {
             return {{form(4, op.args[2].packed(), a, low_zeros(a.terms))}, a.c};
         }
         if (op.kind == Op::Bin && m.int_bits(m.insts_[v.i].ty) == 32u) {
-            const auto kb = constant(op.b);
+            const auto kb = m.word_k(op.b);
             switch (Bin(op.code)) {
             case Bin::Add: {
                 Sum a = sum(op.a, deep - 1);
@@ -156,7 +150,7 @@ struct ReadJoiner {
                 if (!kb || op.a.kind != V::Inst) return whole;
                 const Op& up = m.insts_[op.a.i].op;
                 if (up.kind != Op::Bin || Bin(up.code) != Bin::Shl) return whole;
-                const auto by = constant(up.b);
+                const auto by = m.word_k(up.b);
                 if (!by || *by >= 32 || *kb >= (1u << *by)) return whole;
                 Sum a = sum(op.a, deep - 1);
                 a.c += *kb;
@@ -505,6 +499,62 @@ bool Module::fence_reads() {
         put(b, i, 0, fresh);
     }
     return true;
+}
+
+// Circle dance over heap of `x` things asks at its end "is x less one over i?". Heap with nothing in it: nothing less one
+// is most there is, and dance goes on till mountains fall. Same asked other way round, "is i and one under x?": same catch
+// for each heap with one thing or more, and home at once from empty one. Just for i that starts at none and goes up by one.
+bool Module::empty_heaps() {
+    const auto is = [&](V v, uint64_t what) { return int_k(v) == std::pair<uint32_t, uint64_t>{32, what}; };
+    const auto sum = [&](V v, uint64_t what) -> std::optional<V> {
+        if (v.kind != V::Inst) return std::nullopt;
+        const Op& op = insts_[v.i].op;
+        if (op.kind != Op::Bin || emit::Bin(op.code) != emit::Bin::Add) return std::nullopt;
+        if (is(op.b, what)) return op.a;
+        return is(op.a, what) ? std::optional(op.b) : std::nullopt;
+    };
+    // (Counter of a dance: none at door, one more each time round.)
+    const auto counter = [&](V v) {
+        if (v.kind != V::Inst || insts_[v.i].op.kind != Op::Phi) return false;
+        bool door = false, round = false;
+        for (const auto& [from, block] : insts_[v.i].op.incoming) {
+            const auto more = sum(from, 1);
+            if (is(from, 0)) door = true;
+            else if (more && *more == v) round = true;
+            else return false;
+        }
+        return door && round;
+    };
+    bool any = false;
+    for (Block& b : blocks_)
+        for (size_t at = 0; at < b.body.size(); at++) {
+            const uint32_t id = b.body[at];
+            if (insts_[id].op.kind != Op::Cmp) continue;
+            uint8_t code = insts_[id].op.code;
+            V heap = insts_[id].op.a, i = insts_[id].op.b;
+            if (counter(heap)) {
+                std::swap(heap, i);
+                code = code == pred::IULT ? pred::IUGT : code == pred::IUGE ? pred::IULE : 0;
+            }
+            if ((code != pred::IUGT && code != pred::IULE) || !counter(i)) continue;
+            const auto all = sum(heap, 0xffff'ffff);
+            if (!all || int_k(*all)) continue;
+            Op more;
+            more.kind = Op::Bin;
+            more.code = uint8_t(emit::Bin::Add);
+            more.a = i;
+            more.b = k(insts_[i.i].ty, 32, 1);
+            const uint32_t next = uint32_t(insts_.size());
+            insts_.push_back({insts_[i.i].ty, std::move(more)});
+            b.body.insert(b.body.begin() + at, next);
+            Op& ask = insts_[id].op;
+            ask.code = code == pred::IUGT ? pred::IULT : pred::IULE;
+            ask.a = code == pred::IUGT ? V::inst(next) : *all;
+            ask.b = code == pred::IUGT ? *all : V::inst(next);
+            at++;
+            any = true;
+        }
+    return any;
 }
 
 }  // namespace vicious::shader::emit

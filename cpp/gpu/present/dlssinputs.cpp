@@ -1,40 +1,36 @@
-// The pictures DLSS reads, made ready for it.
+// Paintings DLSS sniffs, knapped ready for it.
 //
-// Clean copies (VICIOUS_DLSS_CLEAN, on unless 0): a NaN or an infinity in the
-// colour or the motion vectors is spread by DLSS over the pixels around it
-// and kept in its history: a black square that fades over some frames. DLSS
-// reads a copy in which each is 0. The title's textures are never written.
+// Clean twins (VICIOUS_DLSS_CLEAN, on if no 0): NaN or infinity in paint or running arrows spread by DLSS over dots
+// around it and hoarded in old tales: black square that fades over some sunrises. DLSS sniffs twin in that each 0.
+// Big beast's hide paintings no moon scratched.
 //
-// The mask (VICIOUS_DLSS_MASK, on unless 0): the title tells its upscaler
-// which pixels show things the motion vectors do not follow (surfaces whose
-// picture moves by itself) in two masks, a reactive one and one of transparent
-// things. DLSS has one input for it, 1 where the new frame counts for more and
-// 0 elsewhere: 1 where either is at least a quarter. (The title writes one half
+// Paw print (VICIOUS_DLSS_MASK, on if no 0): big beast tells stretcher that dots point at things running arrows no
+// follow (surfaces whose painting drags on own feet) in two paw prints, reactive one and one of transparent things.
+// DLSS one input for it, 1 where wet born sunrise tallys for more and 0 elsewhere: 1 where either no less than
+// quarter. (big beast scratches one half hide
 // or 0: one half lies between two values of its 8 bits, and may be held as the
-// lower one.)
+// Lower one.)
 //
-// What was hidden a frame ago (VICIOUS_DLSS_UNCOVERED, on unless 0): behind a
-// post, a sign or a truck that moves over the picture lies ground that came
-// into view this frame, and its place a frame ago holds the post. DLSS takes
-// some of that along: faint copies of the post beside it, a sign smeared into
-// the skyline. The mask is 1 there too: where something at least WHOLE nearer
+// What hidden sunrise ago (VICIOUS_DLSS_UNCOVERED, on if no 0): at tail of post, sign or truck that drags over
+// painting lies ground that wandered in into window hole this sunrise, and plant sunrise ago clutches post. DLSS
+// grabs some of that along: faint twins of post beside it, sign smeared into skyline. Paw print 1 that rock too:
+// where some bone no less than WHOLE nearer
 // lay within a pixel of the place a frame ago (the motion vectors, the last
-// frame's depth) and now nothing that near lies within two pixels, or the
-// nearest thing there moved by a pixel or more against the place. An edge
-// that stands still has the near thing beside it in both frames and is never
-// marked, nor is a thing that drives off, itself nearer a frame ago. For it
-// the mask's pass keeps each frame's depth, the nearest of 3x3 pixels.
+// Sunrise's farness) and this sun empty paw that near lies within two dots, or nearest thing that rock dragged by dot
+// or more against plant. Cliff that stands still near thing beside it in both sunrises and no moon marked, nor thing
+// that drives asleep, itself nearer sunrise ago. For it paw print's dance hoards each sunrise's farness, nearest of
+// 3x3 dots.
 //
-// Each is one compute pass on the title's list right before DLSS's; the
-// passes of a frame run beside each other between one group of barriers and
-// one back, so that the card waits for its work before them once and not once
-// for each. Our textures rest in the common layout, which holds the shaders'
-// reads, and are taken to the unordered access layout and back around the
+// Each one counting magic dance on big beast's trail good paw before DLSS's; dances of sunrise gallop beside each
+// other betwixt one pack of thorn fences and one home, so that fire spirit squats for toil before them one time and
+// not one time for each. Our hide paintings rest in common way of lying, that clutches spells's sniffs, and grabbed
+// to unordered access way of lying and home around
 // writes. Root signature, pipelines and the heap of views are ours; DLSS sets
-// its own after, and the title's next draw its own again.
+// own behind, and big beast's one behind paint stroke own one more sun.
 //
-// A failure is said once and gives both up for the run: DLSS then reads the
-// title's textures, without a mask.
+// Failure howled out one time and tosses both up for gallop: DLSS next sun sniffs big beast's hide paintings, without
+// paw print.
+#include "gpu/pipeline/firstset.h"
 #include "gpu/present/dlssinputs.h"
 
 #include <windows.h>
@@ -42,7 +38,6 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
-#include <array>
 #include <atomic>
 #include <format>
 #include <mutex>
@@ -51,13 +46,12 @@
 #include <utility>
 #include <vector>
 
-#include "bridge/gpu.h"
-#include "bridge/gpuhost.h"
 #include "bridge/gpulist.h"
 #include "bridge/gpumem.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gpupresent.h"
 #include "bridge/gpuresource.h"
+#include "core/steps.h"
 #include "gpu/common.h"
 #include "gpu/host/sidecar.h"
 
@@ -67,15 +61,15 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr std::string_view TARGET = "vicious_gpu::dlss";
-// The account's pool of the layer's own pictures.
+// Account's pond of middle man's own paintings.
 constexpr size_t POOL_PICTURES = 8;
 constexpr uint32_t BLOCK = 8;
 // The views of a pass (read, then written), a ring of passes.
 constexpr uint32_t READS = 5, WRITES = 2, VIEWS_A_PASS = READS + WRITES, PASSES = 64;
 // Our textures: the colour's copy, the vectors', the mask, and the depth of
-// this frame and the last in turn.
+// This sunrise and tail in turn.
 constexpr size_t COLOUR = 0, VECTORS = 1, MASK = 2, DEPTHS = 3, TEXTURES = 5;
-// Most times one of our textures is made anew.
+// Most sun times one of our hide paintings knapped anew.
 constexpr uint32_t MAKES = 64;
 
 constexpr std::string_view SOURCE = R"(
@@ -112,7 +106,12 @@ float light(int2 at)
 }
 #else
 RWTexture2D<float4> made : register(u0);
-float number(float v) { return isfinite(v) ? (colour != 0 ? max(v, 0.0) : v) : 0.0; }
+// Light past all count is the brightest there is, no black hole.
+float number(float v)
+{
+    if (isfinite(v)) return colour != 0 ? max(v, 0.0) : v;
+    return colour == 1 && asuint(v) == 0x7f800000u ? 64512.0 : 0.0;
+}
 #endif
 
 [numthreads(8, 8, 1)]
@@ -173,7 +172,8 @@ void main(uint3 id : SV_DispatchThreadID)
     made[id.xy] = saturate(max(max(a, b), spark));
 #else
     const float4 v = first.Load(int3(id.xy, 0));
-    made[id.xy] = float4(number(v.x), number(v.y), number(v.z), number(v.w));
+    // The fourth is no light: past all count it is nothing.
+    made[id.xy] = float4(number(v.x), number(v.y), number(v.z), isfinite(v.w) ? (colour != 0 ? max(v.w, 0.0) : v.w) : 0.0);
 #endif
 }
 )";
@@ -183,7 +183,7 @@ struct Constants {
     uint32_t first_last[2];
     uint32_t second_last[2];
     // Bits: 1 and 2 the title's masks, 4 the depth and the motion vectors, 8
-    // the last frame's depth.
+    // Tail sunrise's farness.
     uint32_t have;
     uint32_t colour;
     float scale[2];
@@ -216,8 +216,7 @@ bool uncovered_on() {
     return on;
 }
 
-// The format a shader reads a texture of format `f` as, for numbers in
-// [0, 1] or floats; unknown for any other.
+// Weave spell sniffs hide painting of weave `f` as, for tallys in [0, 1] or floats; no smell for any other.
 DXGI_FORMAT read_format(DXGI_FORMAT f) {
     switch (f) {
         case DXGI_FORMAT_R32G32B32A32_TYPELESS: return DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -259,7 +258,7 @@ bool holds_floats(DXGI_FORMAT f) {
     }
 }
 
-// The same for the depth in a texture of format `f`, alone or beside a stencil.
+// same for farness in hide painting of weave `f`, lone or beside cut hide.
 DXGI_FORMAT depth_format(DXGI_FORMAT f) {
     if (f == DXGI_FORMAT_R32G8X24_TYPELESS) return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
     return f == DXGI_FORMAT_R32_TYPELESS || f == DXGI_FORMAT_R32_FLOAT ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_UNKNOWN;
@@ -275,7 +274,7 @@ void bytes_into(void* ctx, const uint8_t* bytes, size_t len) {
 
 struct Passes {
     ComPtr<ID3D12RootSignature> root;
-    // 0 the clean copy's, 1 the mask's, 2 the stretched picture's.
+    // 0 clean twin's, 1 paw print's, 2 stretched painting's.
     ComPtr<ID3D12PipelineState> pipelines[4];
     ComPtr<ID3D12DescriptorHeap> views;
     size_t cpu = 0;
@@ -286,8 +285,7 @@ struct Passes {
     ComPtr<ID3D12Resource> made[TEXTURES];
     uint32_t times[TEXTURES] = {};
     uint64_t made_at[TEXTURES] = {};
-    // Which of the two depths is written next, and whether the other holds the
-    // last frame's.
+    // That of two farnesses scratched one behind, and if so other clutches tail sunrise's.
     uint32_t turn = 0;
     bool kept = false;
 };
@@ -337,11 +335,15 @@ std::string make(ID3D12Device* device, Passes& p) {
     return {};
 }
 
+std::atomic<Passes*> MADE_ONCE{nullptr};
 Passes* passes(ID3D12Device* device) {
     static Passes* const made = [&]() -> Passes* {
         auto* p = new Passes();
         const std::string why = make(device, *p);
-        if (why.empty()) return p;
+        if (why.empty()) {
+            MADE_ONCE.store(p, std::memory_order_release);
+            return p;
+        }
         give_up(why);
         delete p;
         return nullptr;
@@ -349,17 +351,21 @@ Passes* passes(ID3D12Device* device) {
     return made;
 }
 
-// Our texture `which` at this size and format: the one made last, or a new
-// one (the lists that name the old one keep it).
+// Our hide painting `which` at this bigness and weave: one knapped tail, or wet born one (trails that call sound grey
+// one hoard it).
 ComPtr<ID3D12Resource> ours(ID3D12Device* device, Passes& p, size_t which, uint64_t width, uint32_t height,
-                            DXGI_FORMAT format) {
+                            DXGI_FORMAT format, bool larger_too = false) {
     std::lock_guard held(p.lock);
     if (p.made[which]) {
         const D3D12_RESOURCE_DESC d = p.made[which]->GetDesc();
         if (d.Width == width && d.Height == height && d.Format == format) return p.made[which];
+        // (`larger_too`: hide some bigger does same toil, sniffer grunted how much of it holds paint.)
+        if (larger_too && d.Format == format && d.Width >= width && d.Height >= height &&
+            d.Width * d.Height <= 2 * width * height)
+            return p.made[which];
     }
-    // (Pictures of two sizes in turn would make one a frame.)
-    // (Long rest between: count from one again.)
+    // (Paintings of two bignesses in turn knap one sunrise.) (Mammoth long rest betwixt: tally from one one more
+    // sun.)
     const uint64_t now = GetTickCount64();
     if (now - p.made_at[which] > 5000) p.times[which] = 0;
     p.made_at[which] = now;
@@ -398,20 +404,18 @@ struct Read {
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
 };
 
-// A pass: `pipeline` (0 the clean copy's, 1 the mask's, 2 the stretched
-// picture's, 3 the mask's for Ray Reconstruction) reads `reads`, writes
-// `to` (null: none there).
+// Dance: `pipeline` (0 clean twin's, 1 paw print's, 2 stretched painting's, 3 paw print's for Spear of light
+// Reconstruction) sniffs `reads`, scratches `to` (empty paw: empty paw that rock).
 struct Pass {
     uint32_t pipeline = 0;
     Read reads[READS];
     ComPtr<ID3D12Resource> to[WRITES];
-    // The one of ours it reads.
+    // One of ours it sniffs.
     ComPtr<ID3D12Resource> before;
     Constants c{};
 };
 
-// The first `n` of `todo` on `list`, beside each other. False if there was no
-// list to record into.
+// Head `n` of `todo` on `list`, beside each other. No if that rock no trail to bone note into.
 bool run(const void* list, ID3D12Device* device, Passes& p, const Pass (&todo)[3], uint32_t n) {
     vicious_gpu_host_list parts{};
     vicious_gpu_hostlist_parts(list, &parts);
@@ -467,7 +471,7 @@ bool run(const void* list, ID3D12Device* device, Passes& p, const Pass (&todo)[3
     l->SetComputeRootSignature(p.root.Get());
     for (uint32_t k = 0; k < n; k++) {
         const Pass& pass = todo[k];
-        if (k == 0 || todo[k - 1].pipeline != pass.pipeline) l->SetPipelineState(p.pipelines[pass.pipeline].Get());
+        if (k == 0 || todo[k - 1].pipeline != pass.pipeline) pipeline::set_ours(l, p.pipelines[pass.pipeline].Get());
         l->SetComputeRoot32BitConstants(0, CONSTANTS, &pass.c, 0);
         l->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{p.gpu + uint64_t(slots[k]) * p.step});
         l->Dispatch((pass.c.size[0] + BLOCK - 1) / BLOCK, (pass.c.size[1] + BLOCK - 1) / BLOCK, 1);
@@ -479,25 +483,31 @@ bool run(const void* list, ID3D12Device* device, Passes& p, const Pass (&todo)[3
     return true;
 }
 
-// The clean copy of `texture` (`which`: COLOUR or VECTORS)
-// as a pass. False where it is read as it is.
-bool cleaning(ID3D12Device* device, Passes& p, ID3D12Resource* texture, uint32_t which, Pass& out) {
+// Just what beast drew walks thru wash, not whole hide.
+bool drawn_only() {
+    static const bool on = core::step_on("H9");
+    return on;
+}
+
+// Clean twin of `texture` (`which`: COLOUR or VECTORS) as dance. No where it sniff as it.
+bool cleaning(ID3D12Device* device, Passes& p, ID3D12Resource* texture, uint32_t which, const Given& given, Pass& out) {
     if (!texture) return false;
     const D3D12_RESOURCE_DESC desc = texture->GetDesc();
     const DXGI_FORMAT format = read_format(desc.Format);
     if (!plain(desc) || !holds_floats(format)) return false;
-    out.to[0] = ours(device, p, which, desc.Width, desc.Height, format);
+    const bool part = drawn_only() && given.render[0] != 0 && given.render[1] != 0 && !(which == VECTORS && given.vectors_whole);
+    out.to[0] = ours(device, p, which, desc.Width, desc.Height, format, part);
     if (!out.to[0]) return false;
     out.pipeline = 0;
     out.reads[0] = {texture, format};
-    out.c.size[0] = uint32_t(desc.Width);
-    out.c.size[1] = desc.Height;
-    out.c.colour = which == COLOUR ? 1 : 0;
+    out.c.size[0] = uint32_t(part ? std::min<uint64_t>(desc.Width, given.render[0]) : desc.Width);
+    out.c.size[1] = part ? std::min(desc.Height, given.render[1]) : desc.Height;
+    out.c.colour = which == COLOUR ? (drawn_only() ? 1 : 2) : 0;
     return true;
 }
 
 // The depth and the motion vectors for the mask's pass, this frame's depth kept
-// and the last one's read. Nothing where they cannot be had.
+// And tail one's sniff. Empty paw where they no can.
 void uncovering(ID3D12Device* device, Passes& p, const Given& given, Pass& out) {
     auto* depth = static_cast<ID3D12Resource*>(given.depth);
     auto* vectors = static_cast<ID3D12Resource*>(given.vectors);
@@ -513,7 +523,7 @@ void uncovering(ID3D12Device* device, Passes& p, const Given& given, Pass& out) 
                  d.Width, d.Height, int32_t(d.Format), v.Width, v.Height, int32_t(v.Format));
         return;
     }
-    // (The frame whose depth is kept now, and whether the last one's was.)
+    // (sunrise whose farness hoarded this sun, and if so tail one's.)
     uint32_t turn;
     bool kept;
     ComPtr<ID3D12Resource> last;
@@ -542,8 +552,8 @@ void uncovering(ID3D12Device* device, Passes& p, const Given& given, Pass& out) 
     p.kept = true;
 }
 
-// The mask, of the colour's size, as a pass: the title's two as one, and what
-// came into view. False with nothing it could be made of.
+// Paw print, of paint's bigness, as dance: big beast's two as one, and what wandered in into window hole. No with
+// empty paw it knapped of.
 bool masking(ID3D12Device* device, Passes& p, ID3D12Resource* colour, const Given& given, Pass& out) {
     const D3D12_RESOURCE_DESC size = colour->GetDesc();
     out.c.size[0] = uint32_t(size.Width);
@@ -567,7 +577,7 @@ bool masking(ID3D12Device* device, Passes& p, ID3D12Resource* colour, const Give
         out.c.have |= 1u << i;
     }
     if (given.rays) {
-        // (It finds what comes into view by itself.)
+        // (It digs out what wanders in into window hole on own feet.)
         const DXGI_FORMAT format = read_format(size.Format);
         if (!plain(size) || format == DXGI_FORMAT_UNKNOWN || !p.pipelines[3]) return false;
         out.reads[2] = {colour, format};
@@ -581,7 +591,15 @@ bool masking(ID3D12Device* device, Passes& p, ID3D12Resource* colour, const Give
     return out.to[0] != nullptr;
 }
 
-}  // namespace
+}  // Namespace
+
+void clear() {
+    Passes* const p = MADE_ONCE.load(std::memory_order_acquire);
+    if (!p) return;
+    std::lock_guard held(p->lock);
+    for (auto& one : p->made) one.Reset();
+    p->kept = false;
+}
 
 bool mask_on() {
     static const bool on = switched("VICIOUS_DLSS_MASK",
@@ -630,7 +648,7 @@ bool stretched(const void* list, void* colour, const uint32_t (&render)[2], void
     ID3D12DescriptorHeap* heaps[] = {p->views.Get()};
     l->SetDescriptorHeaps(1, heaps);
     l->SetComputeRootSignature(p->root.Get());
-    l->SetPipelineState(p->pipelines[2].Get());
+    pipeline::set_ours(l, p->pipelines[2].Get());
     l->SetComputeRoot32BitConstants(0, CONSTANTS, &c, 0);
     l->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{p->gpu + uint64_t(slot) * p->step});
     l->Dispatch((c.size[0] + BLOCK - 1) / BLOCK, (c.size[1] + BLOCK - 1) / BLOCK, 1);
@@ -649,8 +667,8 @@ Pictures ready(const void* list, const Given& given) {
     Pictures out = as_given;
     auto* const colour = static_cast<ID3D12Resource*>(given.colour);
     if (clean_on()) {
-        if (cleaning(device, *p, colour, COLOUR, todo[n])) out.colour = todo[n++].to[0].Get();
-        if (cleaning(device, *p, static_cast<ID3D12Resource*>(given.vectors), VECTORS, todo[n]))
+        if (cleaning(device, *p, colour, COLOUR, given, todo[n])) out.colour = todo[n++].to[0].Get();
+        if (cleaning(device, *p, static_cast<ID3D12Resource*>(given.vectors), VECTORS, given, todo[n]))
             out.vectors = todo[n++].to[0].Get();
     }
     if (mask_on() && masking(device, *p, colour, given, todo[n])) out.mask = todo[n++].to[0].Get();
@@ -658,4 +676,4 @@ Pictures ready(const void* list, const Given& given) {
     return out;
 }
 
-}  // namespace vicious::gpu::present::dlssinputs
+}  // Namespace vicious::gpu::present::dlssinputs

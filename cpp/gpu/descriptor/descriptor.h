@@ -561,6 +561,7 @@ std::optional<View> descriptor_view_at(uint32_t i, uint32_t generation);
 std::optional<View> descriptor_view(uint64_t handle);
 std::optional<uint64_t> descriptor_placed_address(uint32_t i, uint32_t generation);
 std::optional<Record> descriptor_staged_record(uint64_t handle);
+std::optional<Record> descriptor_record_of(const std::array<uint64_t, 4>& stone);
 void descriptor_write_mip_view(uint64_t handle, const View& view);
 std::optional<RtvRecord> descriptor_rtv_record(uint64_t handle);
 std::optional<RtvRecord> descriptor_dsv_record(uint64_t handle);

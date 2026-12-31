@@ -37,8 +37,8 @@ struct Insn {
         const ZydisDecodedOperand* o = visible(n);
         return o && o->type == ZYDIS_OPERAND_TYPE_REGISTER ? o->reg.value : ZYDIS_REGISTER_NONE;
     }
-    bool is_memory(size_t n) const {
-        const ZydisDecodedOperand* o = visible(n);
+    bool is_memory() const {
+        const ZydisDecodedOperand* o = visible(0);
         return o && o->type == ZYDIS_OPERAND_TYPE_MEMORY;
     }
     // The memory operand among the explicit ones.

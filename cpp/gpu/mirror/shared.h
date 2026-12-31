@@ -461,6 +461,8 @@ bool watch_kept();
 void watch_ask_once(std::span<const Range> ranges);
 void watch_ask_once_end();
 void watch_wrote(size_t at, size_t len);
+void watch_pond(size_t at, size_t len);
+void watch_pond_gone(size_t at);
 std::optional<uint64_t> watch_asked(size_t start, size_t end, std::vector<std::pair<size_t, uint64_t>>& out);
 // `anew`: asked now, though a submission's one asking stands (that one is from before).
 std::optional<uint64_t> watch_writes(size_t start, size_t end, std::vector<std::pair<size_t, uint64_t>>& out,

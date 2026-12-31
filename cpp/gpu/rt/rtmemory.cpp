@@ -10,7 +10,6 @@
 #include "bridge/gpudescriptor.h"
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
-#include "bridge/gpuviews.h"
 #include "gpu/descriptor/whole.h"
 #include "gpu/host/sidecar.h"
 #include "gpu/letgo.h"
@@ -546,7 +545,8 @@ bool heap_structures(const host::HostList& list, std::string_view hash) {
         return false;
     }
     h_add(H_DISPATCHES);
-    // A slot the title wrote with another view since is let go of here.
+
+    // Nest big beast scratched with other window hole since wave on trot of this rock.
     std::vector<std::pair<uint64_t, uint64_t>> entries;
     {
         auto s = HEAP_SLOTS.lock();

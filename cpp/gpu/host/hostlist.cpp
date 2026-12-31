@@ -1,9 +1,7 @@
-// A host command list (`HostList`): what it keeps for its
-// recording (its textures and their uses, its scratch and upload memory,
-// the objects it holds), the steps it runs when it is submitted (copies,
-// fills, refreshes, work of ours), its prelude and the list behind it, and
-// its reset. A host list is submitted again only after its last submission
-// has finished.
+// Big tribe elder word trail (`HostList`): what it hoards for bone noting (hide paintings and their swings, sand
+// drawing and carry up cave, things it clutches), steps it gallops when it offered (twins, stuffs, refreshes, toil of
+// ours), prelude and trail at tail of it, and wash clean. Big tribe trail offered one more sun just behind tail
+// offering finished.
 #include "gpu/host/host.h"
 
 #include <algorithm>
@@ -13,10 +11,12 @@
 #include "bridge/gpurender.h"
 #include "bridge/gpuresource.h"
 #include "core/looks.h"
+#include "core/steps.h"
 #include "gpu/descriptor/host.h"
 #include "gpu/letgo.h"
 #include "gpu/memory/shared.h"
 #include "gpu/mirror/shared.h"
+#include "gpu/rt/buildq.h"
 #ifdef VICIOUS_DIAGNOSTICS
 #include "core/tally.h"
 #endif
@@ -25,14 +25,7 @@ namespace vicious::gpu::host {
 
 namespace {
 
-// A barrier of every unordered access before what follows.
-D3D12_RESOURCE_BARRIER uav_all() {
-    D3D12_RESOURCE_BARRIER b{};
-    b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    return b;
-}
-
-// A phase of the memory-map calls, entered while it lives.
+// Moon of cave-ground drawing shouts, entered as it lives.
 class VmPhase {
 public:
     explicit VmPhase(mirror::Phase p) : was_(mirror::vm_enter(p)) {}
@@ -44,7 +37,7 @@ private:
     uint8_t was_;
 };
 
-// A safe copy's step, begun while it lives (safecopy's Step).
+// Safe twin's step, woken as it lives (safecopy's Step).
 class SafeStep {
 public:
     SafeStep() { mirror::safecopy_step_begin(); }
@@ -56,16 +49,15 @@ public:
 #endif
 };
 
-// safecopy's how::CARD.
+// Safecopy's how::CARD.
 constexpr uint8_t HOW_CARD = 2;
 
-// The lists' marks: two numbers a list in memory of the PC, written by the
-// card as it takes the list up and once everything in it is through. They
-// stand there still when the card is stuck or lost, so the report names the
-// list it never finished. VICIOUS_LIST_MARKS=0 writes none.
+// Trails's marks: two tallys trail in cave of PC, scratched by fire spirit as it grabs trail up and one time all
+// bones in it thru. They stand that rock still when fire spirit stuck or lost, so smoke sign call sounds trail it no
+// moon finished. VICIOUS_LIST_MARKS=0 scratches empty paw.
 constexpr uint32_t MARK_PLACES = 8192;
-// A place's words: the turn begun, the turn done, the compute step begun last (0: none yet in the turn
-// begun), the ray tracing piece begun last, and the last one that is through with all before it.
+// Plant's grunt words: turn woken, turn done, counting magic step woken tail (0: empty paw yet in turn woken), spear
+// of light tracing shard woken tail, and tail one that thru with all before it.
 constexpr size_t MARK_WORDS = 8, MARK_BEGUN = 0, MARK_DONE = 1, MARK_STEP = 2, MARK_ITEM = 3, MARK_ITEM_DONE = 4;
 
 struct Marks {
@@ -112,15 +104,14 @@ const Marks& marks() {
     return made;
 }
 
-// The places no list has, each with the last number written there: the next
-// list to have it counts on from it.
+// Plants no trail, each with tail tally scratched that rock: one behind trail to it tallys on from it.
 struct MarkPlaces {
     std::mutex lock;
     std::vector<std::pair<uint32_t, uint32_t>> free;
     uint32_t next = 0;
 };
 MarkPlaces& mark_places() {
-    static auto* p = new MarkPlaces;  // (lists end after statics do)
+    static auto* p = new MarkPlaces;  // (trails dusk behind statics)
     return *p;
 }
 
@@ -143,8 +134,8 @@ void mark_place_back(uint32_t place, uint32_t turn) {
     p.free.emplace_back(place, turn);
 }
 
-// `turn` into the first (`out` false) or second number of `place`. No work of
-// the list's own: one with nothing else in it still counts as empty.
+// `turn` into head (`out` no) or two tally of `place`. No toil of trail's own: one with empty paw else in it still
+// tallys as hollow.
 void card_mark(ID3D12GraphicsCommandList7* list, size_t slot, size_t kind, uint32_t place, uint32_t turn, bool out) {
     if (!list || place == UINT32_MAX) return;
     const Marks& m = marks();
@@ -157,7 +148,7 @@ void card_mark(ID3D12GraphicsCommandList7* list, size_t slot, size_t kind, uint3
         list->WriteBufferImmediate(1, &done, &mode);
         return;
     }
-    // (the step first: a turn read as begun has a step of its own)
+    // (step head: turn sniff as woken step of own)
     const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER begun[4] = {{at + MARK_STEP * 4, 0},
                                                            {at + MARK_ITEM * 4, 0},
                                                            {at + MARK_ITEM_DONE * 4, 0},
@@ -181,15 +172,8 @@ void zones_layer_close(ID3D12GraphicsCommandList* list) {
     if (vicious_gpu_cardzones_on() != 0) vicious_gpu_cardzones_layer_close(list);
 }
 
-// cardzones::own: the work recorded from here is the layer's own, `name`.
-void zones_own(const HostList& l, std::string_view name) {
-    if (vicious_gpu_cardzones_on() == 0) return;
-    const uint64_t key = vicious_gpu_cardzones_mark_key(l.zones.get(), uint64_t(reinterpret_cast<uintptr_t>(name.data())));
-    if (key != 0) vicious_gpu_cardzones_marked(l.list.get(), l.zones.get(), key, name.data(), name.size(), 1);
-}
-
 #ifdef VICIOUS_DIAGNOSTICS
-// The first `n` characters of `text` (UTF-8).
+// Head `n` scratch marks of `text` (UTF-8).
 std::string utf8_prefix(const std::string& text, size_t n) {
     size_t at = 0;
     for (size_t chars = 0; at < text.size() && chars < n; chars++) {
@@ -204,7 +188,7 @@ Com<ID3D12CommandList> as_command_list(ID3D12GraphicsCommandList* list) {
     return Com<ID3D12CommandList>::share(list);
 }
 
-}  // namespace
+}  // Namespace
 
 // ---- making and the end ----
 
@@ -215,7 +199,8 @@ HostList::HostList(Com<ID3D12GraphicsCommandList> l, Com<ID3D12GraphicsCommandLi
     view_.list = list.get();
     view_.list7 = list7.get();
     view_.queries = queries_.get();
-    work_slot_ = listwork_watch(list.get(), list7.get());
+    // (Notches are cut for huts built at the second fire alone.)
+    if (rt::buildq::mode() == rt::buildq::COMPUTE) work_slot_ = listwork_watch(list.get(), list7.get());
     std::tie(mark_place_, mark_turn_) = mark_place(kind);
 #ifdef VICIOUS_DIAGNOSTICS
     view_.marks = barrier_marks_.get();
@@ -224,27 +209,26 @@ HostList::HostList(Com<ID3D12GraphicsCommandList> l, Com<ID3D12GraphicsCommandLi
 
 namespace {
 
-// The slabs a list takes, each once the one before is full: hundreds of lists
-// are alive at a time, and most of them name little.
+// Slabs trail grabs, each one time one before fat: hundreds of trails breathing at sun time, and most of them call
+// sound little.
 constexpr uint64_t CARD_CONSTANT_STEPS[] = {64 << 10, 256 << 10, 1 << 20};
 constexpr uint64_t CARD_CONSTANT_LIMIT = 1 << 20;
 
-// The pool's counts since its last 5-second line (card_constant_pool_line),
-// and the bytes in lists' slabs now.
+// Pond's tallys since tail 5-two scratch (card_constant_pool_line), and pebbles in trails's slabs this sun.
 std::atomic<uint64_t> CONSTANT_MADE{0};
 std::atomic<uint64_t> CONSTANT_MADE_US{0};
 std::atomic<uint64_t> CONSTANT_TAKEN{0};
 std::atomic<uint64_t> CONSTANT_LET_GO{0};
 std::atomic<uint64_t> CONSTANT_HELD{0};
 
-// Buffers no list holds, kept for the next list that asks for one of their
-// size (the one given last first).
+// Baskets no trail clutches, hoarded for one behind trail that grunts for for one of their bigness (one tossed tail
+// head).
 struct ListStock {
     std::mutex lock;
     Spare<Com<ID3D12Resource>> spare;
-    uint64_t trimmed_ms = 0;  // the last look for cold ones (bind_tight)
+    uint64_t trimmed_ms = 0;  // Tail squint for cold ones (bind_tight)
 };
-// The lists' constant slabs, and their indirect arguments.
+// Trails's never changing stone slabs, and their indirect gifts.
 ListStock& constant_stock() {
     static auto* const s = new ListStock;
     return *s;
@@ -254,12 +238,10 @@ ListStock& argument_stock() {
     return *s;
 }
 
-// Buffers a list held, every submission that read them run, to the stock. Past
-// its most (bind_spare_most) they are let go, and so are, on a card Windows
-// gives under 10 GiB, those no list took for BIND_COLD_MS (looked for once a
-// second; hostpass.cpp), on the host's own thread: the driver may take long,
-// and this is a thread that records. How many; `trimmed`: where BIND_TRIMMED
-// counts the cold ones.
+// Baskets trail clutched, each offering that sniff them gallop, to stock. Past most (bind_spare_most) they wave on
+// trot, and so, on fire spirit Holes tosses under 10 GiB, those no trail grabbed for BIND_COLD_MS (squinted for one
+// time two; hostpass.cpp), on big tribe's own hunter: spirit tamer grab mammoth long, and this hunter that bone
+// notes. How many; `trimmed`: where BIND_TRIMMED tallys cold ones.
 uint64_t stock_give(ListStock& s, std::vector<std::pair<Com<ID3D12Resource>, uint64_t>> given, size_t trimmed) {
     const uint64_t most = bind_spare_most(UINT64_MAX);
     const uint64_t now = memory::ms_since_start();
@@ -281,8 +263,7 @@ uint64_t stock_give(ListStock& s, std::vector<std::pair<Com<ID3D12Resource>, uin
     return excess.size();
 }
 
-// The smallest spare piece of indirect arguments of `least` bytes or more, and
-// its size.
+// Smallest spare shard of indirect gifts of `least` pebbles or more, and bigness.
 std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> take_arguments(uint64_t least) {
     ListStock& s = argument_stock();
     std::lock_guard g(s.lock);
@@ -301,10 +282,10 @@ void recycle(CardConstants& c) {
     CONSTANT_LET_GO.fetch_add(stock_give(constant_stock(), std::exchange(c.slabs, {}), 2), std::memory_order_relaxed);
 }
 
-}  // namespace
+}  // Namespace
 
-// (A list dropped lets its slabs go as its own buffer went before: only a
-// reset says every submission of it has run.)
+// (trail let fall waves on slabs trot as own basket trotted before: just wash clean howls out each offering of it
+// gallop.)
 HostList::~HostList() {
     listwork_forget(work_slot_);
     mark_place_back(mark_place_, mark_turn_);
@@ -312,9 +293,8 @@ HostList::~HostList() {
     for (const auto& slab : c->slabs) CONSTANT_HELD.fetch_sub(slab.second, std::memory_order_relaxed);
 }
 
-// Every 5 s, the slabs made while lists recorded
-// (each a new card buffer, made on the recording thread), taken from the
-// spare pool and let go past its most.
+// Each 5 s, slabs knapped as trails bone noted (each wet born fire spirit basket, knapped on bone noting hunter),
+// grabbed from spare pond and wave on trot past most.
 void card_constant_pool_line() {
     const uint64_t made = CONSTANT_MADE.exchange(0, std::memory_order_relaxed);
     const uint64_t made_us = CONSTANT_MADE_US.exchange(0, std::memory_order_relaxed);
@@ -326,7 +306,7 @@ void card_constant_pool_line() {
         std::lock_guard g(s.lock);
         spare = s.spare.bytes;
     }
-    logf(Level::Info, TARGET,
+    logf(Level::Debug, TARGET,
          "lists' constants on the card since the last line: {} slabs made while lists "
          "recorded ({:.1f} ms in all), {} taken from the spare pool, {} let go past its most; {:.1f} MiB in lists' "
          "slabs now, {:.1f} MiB spare",
@@ -334,7 +314,7 @@ void card_constant_pool_line() {
          double(CONSTANT_HELD.load(std::memory_order_relaxed)) / 1048576.0, double(spare) / 1048576.0);
     if (bind_tight()) {
         const auto mb = [](const std::atomic<uint64_t>& b) { return double(b.load(std::memory_order_relaxed)) / 1048576.0; };
-        logf(Level::Info, TARGET,
+        logf(Level::Debug, TARGET,
              "bind scratch let go on this card since the start (VICIOUS_BIND_TRIM): list scratch {} ({:.1f} MiB), "
              "list constants {} ({:.1f} MiB), indirect arguments {} ({:.1f} MiB)",
              BIND_TRIMMED[0].load(std::memory_order_relaxed), mb(BIND_TRIMMED[1]),
@@ -390,10 +370,8 @@ std::vector<std::pair<double, std::string>> HostList::slowest(uint64_t frequency
     times.reserve(count);
     for (size_t i = 0; i < count; i++) {
         const uint64_t ticks = stamps[i + 1] > stamps[i] ? stamps[i + 1] - stamps[i] : 0;
-        // The head, and the placements the note ends with (`{mem ...}`,
-        // which the sums by placement read): a dispatch's note runs to
-        // thousands of characters, and cut at 300 those sums saw only the
-        // shortest notes.
+        // Head, and placements notch down dusks with (`{mem ...}`, that sums by placement sniff): great throw's notch
+        // down gallops to thousands of scratch marks, and hack at 300 those sums spied just shortest notches down.
         const std::string& full = (*guard)[i].first;
         std::string text = utf8_prefix(full, 300);
         if (text.size() < full.size()) {
@@ -413,10 +391,13 @@ void HostList::close() const {
 #ifdef VICIOUS_DIAGNOSTICS
     check_words_out();
 #endif
-    // The fills held for the close (fillclose.cpp), on the thread that
-    // closes the list.
+    // Stuffs clutched for roll stone on (fillclose.cpp), on hunter that rolls stone on trail.
     deferred()->at_close.run(true);
-    // After everything else the list records.
+    if (twins_wait()) {
+        twin_held(nullptr, 0);
+        twins_carry(nullptr);
+    }
+    // Behind all bones else trail bone notes.
     own_back();
     if (auto c = clock_.lock(); c->used > 0) {
         const QuietWork quiet(work_slot_);
@@ -437,8 +418,7 @@ void HostList::close() const {
                          HostError{hr, {}}.text()));
     }
     closed_side(LEASE_LIST);
-    // (A heap buffer views pass still on its thread sums the list up when it
-    // is through.)
+    // (meat pile basket window holes dance still on hunter sums trail up when it thru.)
     closed_.store(true, std::memory_order_seq_cst);
     if (!draw::heap_pass_runs(this)) sum_if_closed();
 }
@@ -510,8 +490,7 @@ void HostList::clear() const {
     draw::heap_pass_join(this);
     closed_.store(false, std::memory_order_seq_cst);
     alive_.used();
-    // (The alias pool's checks key a list's barriers by this number, which
-    // the list keeps when a submission moves it.)
+    // (alias pond's sniffs bone key trail's thorn fences by this tally, that trail hoards when offering drags it.)
     const uint64_t old_id = id_.exchange(fresh_id(), std::memory_order_relaxed);
     {
         auto d = deferred();
@@ -529,6 +508,8 @@ void HostList::clear() const {
     entries.lock()->clear();
     vicious_gpu_poolheap_list_cleared(old_id);
     away.lock()->clear();
+    held_in.lock()->clear();
+    held_any.store(false, std::memory_order_relaxed);
     twins.lock()->clear();
     turns.lock()->clear();
     pass_state.store(false, std::memory_order_relaxed);
@@ -541,24 +522,21 @@ void HostList::clear() const {
         k->spans.clear();
     }
     card_reads.lock()->clear();
-    // A recording dropped unsent (the title reset the list without
-    // submitting it) leaves no ranges for the next submission to apply as
-    // its own: the copies it declared, the ranges it closed on the card and
-    // its fills from upload chunks since let go. A sent one left none.
+    // Bone noting let fall unsent (big beast wash clean trail without offering it) walks off no stretches for one
+    // behind offering to apply as own: twins it declared, stretches it stone rolled on on fire spirit and stuffs from
+    // carry up lumps since wave on trot. Hurled one walked off empty paw.
     card_fills.lock()->clear();
     card_declared.lock()->clear();
     card_closed.lock()->clear();
     repeat_.store(0, std::memory_order_relaxed);
     {
-        // Every submission of the list has run: its indirect arguments go to
-        // the next list that asks for some.
+        // Each offering of trail gallop: indirect gifts trot to one behind trail that grunts for for some.
         auto args = indirect_args.lock();
         if (!args->empty()) stock_give(argument_stock(), std::exchange(*args, {}), 4);
     }
     {
         auto c = card_constants_.lock();
-        // Every submission of the list has run: its slabs are back in the
-        // common state, for any list on either queue.
+        // Each offering of trail gallop: slabs home in common mood, for any trail on either waiting row.
         recycle(*c);
     }
     notes.lock()->clear();
@@ -566,8 +544,8 @@ void HostList::clear() const {
         auto s = scratch_.lock();
         s->current = 0;
         s->used = 0;
-        // Every submission of the list has run: nothing reads its scratch
-        // memory any more, and the next list to ask takes it.
+        // Each offering of trail gallop: empty paw sniffs sand drawing cave any more, and one behind trail to grunt
+        // for grabs it.
         give_chunks(std::exchange(s->chunks, {}));
     }
 }
@@ -579,14 +557,14 @@ bool HostList::uses(const void* resource, const resource::HostRef& copy, uint32_
     if (copy->rest) own_use(copy, wanted);
     if (mirror::copyback_writes(legal)) {
         deferred()->wrote.try_emplace(reinterpret_cast<size_t>(resource), copy);
-        // Diagnostics: a GPU writer of a texture whose lock writes go into
-        // its host copy (texevents' lock_written).
+        // Lice hunt: GPU carver of hide painting whose knot scratches trot into big tribe twin (texevents'
+        // lock_written).
 #ifdef VICIOUS_DIAGNOSTICS
         copy->note_list_write();
 #endif
     }
-    // (By what the title asks: unordered access to a depth texture, which
-    // its host copy's flags do not allow, writes its twin.)
+    // (By what big beast grunts for: unordered access to farness hide painting, that big tribe twin's feathers no
+    // allow, scratches twin.)
     const bool write = (wanted & WRITE_STATES) != 0;
     const uint32_t cls = use_class(wanted);
     uint32_t before = 0;
@@ -599,13 +577,12 @@ bool HostList::uses(const void* resource, const resource::HostRef& copy, uint32_
         fresh = (n.seen & wanted) != wanted || (wanted == 0 && before != cls);
         n.seen |= wanted;
     }
-    // Diagnostics: what the title's barriers say of the texture where the
-    // use stands. (Unordered access asked of a depth texture is its twin's:
-    // the title has the texture in that layout all the same.)
+    // Lice hunt: what big beast's thorn fences howl out of hide painting where swing stands. (Unordered access
+    // grunted for of farness hide painting twin's: big beast hide painting in that way of lying all same.)
 #ifdef VICIOUS_DIAGNOSTICS
     if (fresh && !copy->rest) {
         constexpr uint32_t UNORDERED_ACCESS = 0x8, DEPTH_WRITE = 0x10, DEPTH_READ = 0x20;
-        // (A depth target whose pipeline writes none is read.)
+        // (farness throw mark whose spell road scratches empty paw sniff.)
         const uint32_t needed = wanted == UNORDERED_ACCESS                              ? wanted
                                 : wanted == DEPTH_WRITE && commands::barriers_keeps_depth ? DEPTH_READ
                                                                                            : legal;
@@ -617,8 +594,7 @@ bool HostList::uses(const void* resource, const resource::HostRef& copy, uint32_
 #endif
     if (before == cls) return false;
     uses_changed.fetch_add(1, std::memory_order_relaxed);
-    // (A texture the list names first has no draw of the list that made it
-    // readable.)
+    // (hide painting trail call sounds head no paint stroke of trail that knapped it readable.)
     if (write && before != 0) texture_writes_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -671,8 +647,8 @@ uint64_t HostList::letting_go(uint64_t call) const {
 }
 
 void HostList::layouts_submitted() const {
-    // VICIOUS_ALIAS_SHARE=verify|textures: the list's barriers on the alias
-    // pool's members, in this order (poolheap).
+    // VICIOUS_ALIAS_SHARE=verify|hide paintings: trail's thorn fences on alias pond's members, in this marching order
+    // (poolheap).
     if (vicious_gpu_poolheap_checking() != 0) {
         const uint8_t kind = uint8_t(list->GetType());
         vicious_gpu_poolheap_submitted(id(), kind);
@@ -723,7 +699,7 @@ void HostList::holds_twin(const resource::TwinRef& twin) const {
 }
 
 bool HostList::twin_copy(const resource::HostRef& depth, const resource::TwinRef& twin,
-                         const std::array<uint32_t, 6>& sub, bool colour) const {
+                         const std::array<uint32_t, 6>& sub, bool colour, bool made) const {
     constexpr uint32_t UNORDERED_ACCESS = 0x8;
     constexpr uint32_t COPY_DEST = 0x400;
     constexpr uint32_t COPY_SOURCE = 0x800;
@@ -743,6 +719,7 @@ bool HostList::twin_copy(const resource::HostRef& depth, const resource::TwinRef
     }
     holds_twin(twin);
     if (!colour) named.lock()->name(depth, true);
+    if (!made) return true;
     zones_own(*this, "layer: depth textures and their twins");
     own_use(twin->colour, colour ? COPY_DEST : COPY_SOURCE);
     record_twin_copy(list.get(), *depth, *twin, sub, colour);
@@ -750,8 +727,85 @@ bool HostList::twin_copy(const resource::HostRef& depth, const resource::TwinRef
     return true;
 }
 
+// If so baskets wait for who comes next (draw/depthhands.cpp). VICIOUS_DEPTH_HOLD=0: they walk at once.
+static bool baskets_wait() {
+    static const bool on = !says_zero(env("VICIOUS_DEPTH_HOLD")) && core::step_on("H6");
+    return on;
+}
+
+// Baskets that waited and walked (carving called far-map; spell, paint stroke or trail's tail came), and those that
+// never wait (one slice or one level of many).
+static std::atomic<uint64_t> baskets_called, baskets_walked, baskets_at_once;
+
+void HostList::twins_carry(const resource::Twin* only) const {
+    std::vector<HeldIn> now;
+    {
+        auto h = held_in.lock();
+        const auto at = std::stable_partition(h->begin(), h->end(), [&](const HeldIn& e) {
+            return only ? e.twin.get() != only : e.stays;
+        });
+        now.assign(std::make_move_iterator(at), std::make_move_iterator(h->end()));
+        h->erase(at, h->end());
+        held_any.store(!h->empty(), std::memory_order_relaxed);
+    }
+    (only ? baskets_called : baskets_walked).fetch_add(now.size(), std::memory_order_relaxed);
+    for (const HeldIn& e : now) {
+        twin_copy(e.depth, e.twin, e.sub, true);
+#ifdef VICIOUS_DIAGNOSTICS
+        commands::barrier_stats::add(commands::barrier_stats::TWINS_IN, 1);
+#endif
+    }
+}
+
+bool HostList::twin_let_fall(const resource::Twin* twin, bool home, bool* deep) const {
+    {
+        auto h = held_in.lock();
+        const auto at = std::find_if(h->begin(), h->end(), [&](const HeldIn& e) { return e.twin.get() == twin; });
+        if (at == h->end()) return false;
+        if (deep) *deep = at->deep;
+        h->erase(at);
+        held_any.store(!h->empty(), std::memory_order_relaxed);
+    }
+    static std::atomic<uint64_t> fallen[2];
+    const uint64_t n = fallen[home].fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n == 1 || (n >= 512 && std::has_single_bit(n)))
+        logf(Level::Debug, TARGET,
+             "depth copies: {} left out so far, {}; {} made for whatever came next, {} as the picture was named, {} at once "
+             "(VICIOUS_DEPTH_HOLD=0: each is made)",
+             n,
+             home ? "there and back, as nobody wrote between" : "as the shader that came next writes every texel",
+             baskets_walked.load(std::memory_order_relaxed), baskets_called.load(std::memory_order_relaxed),
+             baskets_at_once.load(std::memory_order_relaxed));
+    return true;
+}
+
+void HostList::twin_held(const resource::Twin* twin, int32_t does) const {
+    if (twin && does == 0) return twins_carry(twin);
+    std::vector<const resource::Twin*> fallen;
+    for (HeldIn& e : *held_in.lock()) {
+        if (twin) {
+            if (e.twin.get() != twin) continue;
+            e.stays = true;
+            e.falls = does == 1;
+            e.deep = e.deep || does == 2;
+        } else {
+            if (does == 1 && e.falls) fallen.push_back(e.twin.get());
+            e.stays = does == 2;
+            e.falls = false;
+        }
+    }
+    for (const resource::Twin* const t : fallen) twin_let_fall(t, false);
+}
+
 void HostList::twin_in(const resource::HostRef& depth, const resource::TwinRef& twin,
                        const std::array<uint32_t, 6>& sub) const {
+    if (baskets_wait() && sub == commands::WHOLE && depth->shape[0] == 1 && depth->shape[1] == 1) {
+        holds_twin(twin);
+        held_in.lock()->push_back({depth, twin, sub, false, false, false});
+        held_any.store(true, std::memory_order_relaxed);
+        return;
+    }
+    baskets_at_once.fetch_add(1, std::memory_order_relaxed);
     if (twin_copy(depth, twin, sub, true)) {
 #ifdef VICIOUS_DIAGNOSTICS
         commands::barrier_stats::add(commands::barrier_stats::TWINS_IN, 1);
@@ -763,11 +817,15 @@ void HostList::twin_out(const resource::HostRef& depth, const resource::TwinRef&
                         const std::array<uint32_t, 6>& sub) const {
     constexpr uint32_t UNORDERED_ACCESS = 0x8;
     constexpr uint32_t PIXEL_SHADER_RESOURCE = 0x80;
-    if (!twin_copy(depth, twin, sub, false)) return;
+    // (Basket in still waits: nobody scratched what it holds, so none walks home either. Farness ground walks home just
+    // if some spell scratched it: twin never drank it, so what lies there else is old paint.)
+    bool deep = false;
+    const bool same = twins_wait() && twin_let_fall(twin.get(), true, &deep);
+    if (!twin_copy(depth, twin, sub, false, !same)) return;
 #ifdef VICIOUS_DIAGNOSTICS
     commands::barrier_stats::add(commands::barrier_stats::TWINS_OUT, 1);
 #endif
-    if (!twin->plane) return;
+    if (!twin->plane || (same && !deep)) return;
     const resource::HostRef& plane = twin->plane;
     commands::query_outside(view_, [&] {
         const auto [write, back] = commands::barriers_depth_written(depth->texture.get());
@@ -781,6 +839,8 @@ void HostList::twin_out(const resource::HostRef& depth, const resource::TwinRef&
 }
 
 bool HostList::pass_state_left() const {
+    // (Each spell and paint stroke asks this before it binds.)
+    if (twins_wait()) twins_carry(nullptr);
     return pass_state.load(std::memory_order_relaxed) && pass_state.exchange(false, std::memory_order_relaxed);
 }
 
@@ -795,17 +855,15 @@ Com<ID3D12CommandList> HostList::prelude(PreludeNotes& noted) const {
     });
     if (!made) fail("no host list for a prelude");
     ID3D12GraphicsCommandList* p = made.get();
-    // The prelude's last submission has finished (the list's has: a host
-    // list is submitted again only after that); the buffers are live.
+    // Prelude's tail offering finished (trail's: big tribe trail offered one more sun just behind that); baskets
+    // breathing.
     HRESULT hr = open_side(LEASE_PRELUDE, p);
     if (SUCCEEDED(hr)) {
         zones_layer(p, "layer: preludes");
-        // Behind what the flights' shaders wrote to the copies, into the
-        // scratch (a GPU upload heap's buffer, in the common state, taken to
-        // the copy state by the copy), which the list's draws then read.
+        // At tail of what flights' spells scratched to twins, into sand drawing (GPU carry up meat pile's basket, in
+        // common mood, grabbed to twin mood by twin), that trail's paint strokes next sun sniff.
         FILL_LATE[5].fetch_add(1, std::memory_order_relaxed);
-        const auto uav = uav_all();
-        p->ResourceBarrier(1, &uav);
+        commands::barriers_before_copies(p, false);
         std::vector<ID3D12Resource*> chunks;
         for (const auto& [chunk, at, shadow, from, len] : fills) {
             p->CopyBufferRegion(chunk.get(), at, shadow->buffer.get(), from, len);
@@ -821,7 +879,7 @@ Com<ID3D12CommandList> HostList::prelude(PreludeNotes& noted) const {
     }
     if (FAILED(hr)) fail(std::format("a host prelude did not record ({})", HostError{hr, {}}.text()));
     closed_side(LEASE_PRELUDE);
-    // The copies are held by the list's steps until it is reset.
+    // Twins clutched by trail's steps till it wash clean.
     fills.clear();
     return as_command_list(p);
 }
@@ -979,7 +1037,7 @@ std::vector<std::string> HostList::card_items_said() const {
     const volatile uint32_t* const words = m.words + size_t(mark_place_) * MARK_WORDS;
     const size_t begun = letgo::trial() ? all : std::min<size_t>(words[MARK_ITEM], all),
                  done = letgo::trial() ? 0 : std::min<size_t>(words[MARK_ITEM_DONE], all);
-    // The ones up to the next mark may have begun with the marked one.
+    // Ones up to one behind mark woken with marked one.
     size_t last = begun;
     while (begun > 0 && last < all && !k->items[last].marked) ++last;
     out.push_back(std::format("ray tracing pieces: {} of {} through, begun up to {}{}", done, all, last,
@@ -1025,7 +1083,7 @@ std::string HostList::card_is() const {
     if (words[MARK_DONE] == mark_turn_) return "done";
     if (words[MARK_BEGUN] != mark_turn_) return "not begun";
     std::string out = "begun and not done";
-    // The step the card began last, and the one before it (the two may have run side by side).
+    // Step fire spirit woke tail, and one before it (two gallop flank by flank).
     const uint32_t step = words[MARK_STEP];
     const std::string names = *card_steps_.lock();
     std::string_view last, before;
@@ -1046,9 +1104,8 @@ std::string HostList::card_is() const {
 
 void HostList::defer_copy(uint8_t* dst, const uint8_t* src, size_t len, StepFrom from) const {
     auto d = deferred();
-    // (These run before the list. Right as long as no list copies twice to one
-    // place, or from what a shader of its own wrote: whether one does is
-    // counted, over the last few steps.)
+    // (These gallop before trail. Good paw as mammoth long as no trail twins two times to one plant, or from what
+    // spell of own scratched: if so one counted, over tail few steps.)
     for (size_t k = d->copies.size(), least = k > 24 ? k - 24 : 0; k > least; k--) {
         const Step& step = d->copies[k - 1];
         const size_t to = reinterpret_cast<size_t>(dst), at = reinterpret_cast<size_t>(src);
@@ -1080,7 +1137,7 @@ std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> HostList::card_constants
     if (len == 0 || len > CARD_CONSTANT_LIMIT || shadow.left(address) < len) return std::nullopt;
     const uint64_t room = (len + 255) / 256 * 256;
     auto c = card_constants_.lock();
-    // The list's limit, as before; past it the caller reads the copy itself.
+    // Trail's fence line, as before; past it shouter sniffs twin itself.
     if (room > CARD_CONSTANT_LIMIT - c->used) return std::nullopt;
     if (c->slabs.empty() || c->end + room > c->slabs.back().second) {
         size_t step = std::min(c->slabs.size(), std::size(CARD_CONSTANT_STEPS) - 1);
@@ -1113,9 +1170,8 @@ std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> HostList::card_constants
     const uint64_t at = c->end;
     c->end += room;
     c->used += room;
-    // Behind what shaders of this list wrote to the copy before; read after
-    // as a constant buffer (a root view) and through a raw view (a table's
-    // constants).
+    // At tail of what spells of this trail scratched to twin before; sniff behind as never changing stone basket
+    // (root window hole) and thru raw window hole (stone table's never changing stones).
     commands::barriers_wait(view_, commands::Wait::ConstantsBefore);
     list->CopyBufferRegion(buffer.get(), at, shadow.buffer.get(), *offset, len);
     commands::barriers_wait(view_, commands::Wait::ConstantsAfter);
@@ -1128,11 +1184,10 @@ void HostList::copy_on_card(const ShadowRef& source, const ShadowRef& dest, size
     const auto from = source->offset_in(src);
     const auto to = dest->offset_in(dst);
     if (!from || !to) return;
-    // The source's title bytes around what the flights' shaders write.
+    // Spring's big beast pebbles around what flights' spells scratch.
     batch.add(source, src, len, Ask{Who::Fill, uint64_t(len)});
-    // The destination as title memory has it, then declared written: what
-    // changes there is found after the flight and put back, as for a
-    // shader's write (StepGpuWrite).
+    // Far camp as big beast cave it, next sun declared scratched: what sheds skin that rock dug out behind flight and
+    // drop home, as for spell's scratch (StepGpuWrite).
     batch.add(dest, dst, len, Ask{Who::Fill, uint64_t(len)});
     batch.flush_one(dest);
     {
@@ -1153,7 +1208,7 @@ std::optional<std::pair<Com<ID3D12Resource>, uint64_t>> HostList::fill_chunk(siz
 }
 
 void HostList::defer_fill(uint8_t* dst, const uint8_t* src, size_t len, StepFrom from) const {
-    // A piece's address is not memory: its system copy is read (pieces).
+    // Shard's footpath no cave: sky law twin sniff (shards).
     const size_t source = size_t(mirror::pieces_readable(reinterpret_cast<uint64_t>(src), mirror::PieceReader::Fill));
     auto d = deferred();
     if (d->at_close.hold(reinterpret_cast<size_t>(dst), source, len, from)) return;
@@ -1176,7 +1231,7 @@ void HostList::defer_refresh(const ShadowRef& shadow, size_t address, size_t len
 
 void HostList::defer_refresh_many(std::span<const vicious_gpu_list_refresh> items) const {
     auto d = deferred();
-    // Room for a long batch at once (the heap's buffer views pass: thousands).
+    // Room for mammoth long batch in one breath (meat pile's basket window holes dance: thousands).
     if (items.size() >= 256) {
         d->refreshed.reserve(d->refreshed.size() + items.size());
         d->copies.reserve(std::max(d->copies.capacity(), d->copies.size() + items.size() + items.size() / 4));
@@ -1190,7 +1245,7 @@ void HostList::defer_refresh_many(std::span<const vicious_gpu_list_refresh> item
 
 void HostList::defer_exact(const ShadowRef& shadow, size_t address, size_t len, Ask ask) const {
     auto d = deferred();
-    // Apart from a plain refresh of the same range.
+    // Apart from plain refresh of same stretch.
     if (d->refreshed.insert({reinterpret_cast<size_t>(shadow.get()), address, len | (size_t(1) << 63)}).second)
         d->copies.emplace_back(StepExact{shadow, address, len, ask});
 }
@@ -1215,7 +1270,7 @@ Com<ID3D12CommandList> HostList::record_behind(const std::function<void(ID3D12Gr
     });
     if (!made) return {};
     ID3D12GraphicsCommandList* b = made.get();
-    // As for the prelude; the caller records commands on live objects.
+    // As for prelude; shouter bone notes elder words on breathing things.
     HRESULT hr = open_side(LEASE_BEHIND, b);
     if (SUCCEEDED(hr)) {
         zones_layer(b, "layer: copies back behind the lists");
@@ -1349,9 +1404,8 @@ std::optional<std::tuple<ID3D12Resource*, uint64_t, uint64_t, uint8_t*>> HostLis
 
 std::optional<std::tuple<std::optional<std::pair<ID3D12Resource*, uint64_t>>, uint64_t, uint8_t*>> HostList::scratch_at(
     uint64_t len, bool place) const {
-    // The buffers are lent (no count): the list holds them until its reset
-    // or release, which a recording call that borrows the list does not see
-    // happen (scratch_view).
+    // Baskets lent (no tally): trail clutches them till wash clean or letting go, that bone noting shout that borrows
+    // trail no spy happen (scratch_view).
     const Host* h = host();
     if (!h) return std::nullopt;
     auto s = scratch_.lock();
@@ -1367,8 +1421,7 @@ std::optional<std::tuple<std::optional<std::pair<ID3D12Resource*, uint64_t>>, ui
         deferred()->hold_upload(std::move(buffer), len);
         return std::make_tuple(at, gpu, data);
     }
-    // The chunk in use while `len` fits in what is left of it, else the next
-    // one (a list's first chunk may be a small one).
+    // Lump in swing as `len` fits in what walked off of it, else one behind one (trail's head lump pup one).
     while (s->current < s->chunks.size() && s->used + len > s->chunks[s->current].second) {
         s->current += 1;
         s->used = 0;
@@ -1396,10 +1449,9 @@ uint64_t HostList::scratch_kept() const {
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// The words the check of records executed as made notes what it finds in
-// (indirect.cpp): zeroed on the card at the first check of a recording,
-// copied to the PC's memory at the list's end, and read there before the
-// list runs again.
+// Grunt words sniff of bone notes executed as knapped notches down what it digs out in (indirect.cpp): zeroed on fire
+// spirit at head sniff of bone noting, copied to Camp's cave at trail's dusk, and sniff that rock before trail
+// gallops one more sun.
 constexpr uint32_t CHECK_WORDS = 3;
 
 std::optional<uint64_t> HostList::check_words() const {
@@ -1430,8 +1482,7 @@ std::optional<uint64_t> HostList::check_words() const {
     if (FAILED(list->QueryInterface(IID_PPV_ARGS(list2.put())))) return address;
     D3D12_WRITEBUFFERIMMEDIATE_PARAMETER zeros[CHECK_WORDS];
     for (uint32_t k = 0; k < CHECK_WORDS; k++) zeros[k] = {address + 4 * k, 0};
-    // The buffer is the list's own and in the common state at the start of
-    // every recording.
+    // Basket trail's own and in common mood at dawn of each bone noting.
     const auto in = transition(card.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
     list->ResourceBarrier(1, &in);
     list2->WriteBufferImmediate(CHECK_WORDS, zeros, nullptr);
@@ -1442,8 +1493,7 @@ std::optional<uint64_t> HostList::check_words() const {
 
 void HostList::check_words_out() const {
     if (!notes_.exchange(false, std::memory_order_relaxed)) return;
-    // Both buffers are the list's own, made by check_words. The mapped one
-    // is promoted from common to the copy destination.
+    // Both baskets trail's own, knapped by check_words. Ground drawn one promoted from common to twin far camp.
     ID3D12Resource* card = noted_card_.get()->get();
     const auto a = transition(card, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list->ResourceBarrier(1, &a);
@@ -1455,7 +1505,7 @@ void HostList::check_words_out() const {
 
 Com<ID3D12Resource> HostList::indirect_scratch(uint64_t size) const {
     const uint64_t needed = std::max<uint64_t>(size, 64 << 10);
-    // (Those it outgrew stay with the list too, until its reset.)
+    // (Those it outgrew stay with trail too, till wash clean.)
     auto held = indirect_args.lock();
     if (!held->empty() && held->back().second >= needed) return held->back().first;
     const uint64_t prev = held->empty() ? 0 : held->back().second;
@@ -1465,8 +1515,8 @@ Com<ID3D12Resource> HostList::indirect_scratch(uint64_t size) const {
         held->push_back(std::move(*spare));
         return held->back().first;
     }
-    // A piece of a heap of ours (heaps): a clamp writes a place of it before
-    // the execution it is for fetches there.
+    // Shard of meat pile of ours (meat piles): clamp scratches plant of it before execution it for retrieves that
+    // rock.
     const Host* h = host();
     if (!h) return {};
     Com<ID3D12Resource> buffer = h->uav_piece(Pool::Bind, alloc);
@@ -1572,7 +1622,7 @@ void HostList::defer_host_read(const uint8_t* src, size_t len, std::function<voi
 void HostList::run_deferred(Batch& batch) const {
     draw::heap_pass_join(this);
 #ifdef VICIOUS_TRACY
-    // (Named apart from the steps' own zones inside.)
+    // (Named apart from steps' own zones in belly.)
     static const vicious_tracy_location_t steps_at{"steps of a list", __func__, __FILE__, __LINE__, 0};
     Zone steps_zone(&steps_at);
 #endif
@@ -1582,30 +1632,27 @@ void HostList::run_deferred(Batch& batch) const {
 #endif
     {
         auto d = deferred();
-        // Fills held for a close that did not come; with the check, those
-        // done at the close against their sources now.
+        // Stuffs clutched for roll stone on that no wander in; with sniff, those done at roll stone on against their
+        // springs this sun.
         d->at_close.run(false);
 #ifdef VICIOUS_DIAGNOSTICS
         d->at_close.check();
-        // Diagnostics: the constants read in the heap view, as a fill done
-        // now would copy them.
+        // Lice hunt: never changing stones sniff in meat pile window hole, as stuff done this sun twin them.
         d->heap_constants.take();
-        // Diagnostics, with the fed heap's check: what the list reads in the
-        // fed heap against what went up, before this submission's copies are
-        // sent.
+        // Lice hunt, with fed meat pile's sniff: what trail sniffs in fed meat pile against what trotted up, before
+        // this offering's twins hurled.
         d->fed_reads.check();
 #endif
     }
-    // Diagnostics: the pass recorder's executions on the list get their
-    // submission (passrec).
+    // Lice hunt: dance recorder's executions on trail snatch their offering (passrec).
 #ifdef VICIOUS_DIAGNOSTICS
     if (vicious_gpu_passrec_on() != 0) vicious_gpu_passrec_submitted(id());
 #endif
     card_declared.lock()->clear();
     card_closed.lock()->clear();
     auto d = deferred();
-    // With no step planned for the card the refreshes go in as the list's
-    // sums have them, those of a copy taken as one (askwhy names each).
+    // With no step planned for fire spirit refreshes trot in as trail's sums them, those of twin grabbed as one
+    // (askwhy call sounds each).
     const StepSums& sums = d->sums();
     bool summed = PLANNED.empty();
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1614,10 +1661,9 @@ void HostList::run_deferred(Batch& batch) const {
     for (size_t i = 0, n = summed ? sums.ops.size() : d->copies.size(); i < n; i++) {
         const Step& step = summed ? *sums.ops[i].step : d->copies[i];
         const size_t key = reinterpret_cast<size_t>(&step);
-        // Timed only where it is counted (the CPU's copies, fills and steps
-        // of ours): most steps are refreshes and shader-write declarations,
-        // 14,000 a frame, and a clock read each was part of a run's 2.3% of
-        // the submitting thread in the clock.
+        // Timed just where it counted (Head stone's twins, stuffs and steps of ours): most steps refreshes and
+        // spell-scratch declarations, 14,000 sunrise, and sun stick sniff each limb of gallop's 2.3% of offering
+        // hunter in sun stick.
         const bool timed = std::holds_alternative<StepCopy>(step) || std::holds_alternative<StepFill>(step) ||
                            std::holds_alternative<StepHost>(step) || std::holds_alternative<StepHostRead>(step);
         const auto started_at = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -1634,7 +1680,7 @@ void HostList::run_deferred(Batch& batch) const {
             mirror::copystat_add(CopyStat::Copies, 1);
             mirror::copystat_add(CopyStat::CopyBytes, c->len);
 #endif
-            // On the card, behind the flights (copy_late).
+            // On fire spirit, at tail of flights (copy_late).
             const auto planned_at = PLANNED.find(key);
             if (planned_at != PLANNED.end()) {
                 if (const auto* p = std::get_if<PlannedCopy>(&planned_at->second)) {
@@ -1644,8 +1690,7 @@ void HostList::run_deferred(Batch& batch) const {
                     copy_on_card(source, dest, c->dst, c->src, c->len, batch);
                     CARD_ORDER[0].fetch_add(1, std::memory_order_relaxed);
                     CARD_ORDER[1].fetch_add(c->len, std::memory_order_relaxed);
-                    // Other copies over the destination's bytes that the
-                    // submission refreshes after the copy: the same.
+                    // Other twins over far camp's pebbles that offering refreshes behind twin: same.
                     for (const auto& [other, a, b] : extra) {
                         copy_on_card(source, other, a, c->src + (a - c->dst), b - a, batch);
                         CARD_ORDER[8].fetch_add(1, std::memory_order_relaxed);
@@ -1659,7 +1704,7 @@ void HostList::run_deferred(Batch& batch) const {
             const auto* from = reinterpret_cast<const uint8_t*>(c->src);
             std::vector<uint8_t> aside;
             if (c->from == StepFrom::CopyMemory) {
-                // (Hole in skin: leave whole skin. Skin lies on itself: carry over the fire first.)
+                // (Hole in skin: walk off full belly skin. Skin lies on itself: carry over fire head.)
                 if (!resource::texture_committed(from, c->len)) continue;
                 if (c->src < c->dst + c->len && c->dst < c->src + c->len) {
                     aside.assign(from, from + c->len);
@@ -1675,7 +1720,7 @@ void HostList::run_deferred(Batch& batch) const {
                 mirror::safecopy_count_step(size_t(c->from), read.how(), c->len);
 #endif
             }
-            // With the submission's one asking: the journal learns it.
+            // With offering's one grunting for: journal learns it.
             vicious_gpu_watch_wrote(c->dst, c->len);
             copied = c->len;
         } else if (const auto* f = std::get_if<StepFill>(&step)) {
@@ -1684,13 +1729,12 @@ void HostList::run_deferred(Batch& batch) const {
             mirror::copystat_add(CopyStat::Copies, 1);
             mirror::copystat_add(CopyStat::CopyBytes, f->len);
 #endif
-            // On the card, in the list's prelude (fill_late).
+            // On fire spirit, in trail's prelude (fill_late).
             const auto planned_at = PLANNED.find(key);
             if (planned_at != PLANNED.end()) {
                 if (const auto* p = std::get_if<PlannedFill>(&planned_at->second)) {
-                    // The title's bytes there first (the refresh leaves what
-                    // the shaders are writing alone); they go up ahead of
-                    // the lists.
+                    // Big beast's pebbles that rock head (refresh walks off what spells carving lone); they trot up
+                    // up trail of trails.
                     batch.add(p->shadow, f->src, f->len, Ask{Who::Fill, uint64_t(f->len)});
                     card_fills.lock()->emplace_back(p->chunk, p->at, p->shadow, p->from, uint64_t(f->len));
                     FILL_LATE[0].fetch_add(1, std::memory_order_relaxed);
@@ -1702,8 +1746,7 @@ void HostList::run_deferred(Batch& batch) const {
                 }
             }
             VmPhase phase(mirror::Phase::Steps);
-            // Its source in place where views the runtime mapped show it
-            // (safecopy's read).
+            // Spring in plant where window holes living spirit ground drawn point at it (safecopy's sniff).
             {
                 SafeStep read;
                 copy_mapped(reinterpret_cast<uint8_t*>(f->dst), reinterpret_cast<const uint8_t*>(f->src), f->len,
@@ -1719,10 +1762,9 @@ void HostList::run_deferred(Batch& batch) const {
             mirror::copystat_add(CopyStat::Refreshes, 1);
             mirror::copystat_add(CopyStat::RefreshBytes, r->len);
 #endif
-            // What other copies' shaders write there, from them on the card
-            // behind the flights (refresh_late): those bytes closed to this
-            // copy's refreshes first (the refresh leaves them as they are),
-            // until this flight lands.
+            // What other twins's spells scratch that rock, from them on fire spirit at tail of flights
+            // (refresh_late): those pebbles stone rolled on to this twin's refreshes head (refresh walks off them as
+            // they), till this flight lands.
             const auto planned_at = PLANNED.find(key);
             if (planned_at != PLANNED.end()) {
                 if (const auto* p = std::get_if<PlannedRefresh>(&planned_at->second)) {
@@ -1757,10 +1799,9 @@ void HostList::run_deferred(Batch& batch) const {
             continue;
         } else if (const auto* w = std::get_if<StepGpuWrite>(&step)) {
             VICIOUS_GPU_ZONE_FINE("step: shader writes declared");
-            // The shaders start from the title's data: this copy's pending
-            // refresh first. The other copies' wait for the next flush of
-            // all (flushing all of them at every range a dispatch writes made
-            // thousands of write-watch askings a frame).
+            // Spells dawn from big beast's data: this twin's pending refresh head. Other twins's squat for one behind
+            // spit out of all (spitting out all of them at each stretch great throw scratches knapped thousands of
+            // scratch-watch askings sunrise).
             if (batch.has(w->shadow)) {
                 VmPhase phase(mirror::Phase::RefreshOne);
                 batch.flush_one(w->shadow);
@@ -1779,7 +1820,7 @@ void HostList::run_deferred(Batch& batch) const {
 #endif
             continue;
         } else {
-            // Work of ours: StepHost and StepHostRead touch only memory of ours.
+            // Toil of ours: StepHost and StepHostRead touch just cave of ours.
 #ifdef VICIOUS_TRACY
             static const vicious_tracy_location_t host_at{"step: host work", __func__, __FILE__, __LINE__, 0};
             Zone zone(tracy_fine() ? &host_at : nullptr);
@@ -1803,33 +1844,13 @@ void HostList::run_deferred(Batch& batch) const {
 
 // ---- legacy states ----
 
+// Fire spirits's zones: toil bone noted from this rock middle man's own, `name`.
+void zones_own(const HostList& l, std::string_view name) {
+    if (vicious_gpu_cardzones_on() == 0) return;
+    const uint64_t key = vicious_gpu_cardzones_mark_key(l.zones.get(), uint64_t(reinterpret_cast<uintptr_t>(name.data())));
+    if (key != 0) vicious_gpu_cardzones_marked(l.list.get(), l.zones.get(), key, name.data(), name.size(), 1);
+}
+
 uint32_t use_class(uint32_t state) { return (state & WRITE_STATES) != 0 ? state : TEXTURE_READ; }
 
-uint32_t legal_for(uint32_t flags, uint32_t state) {
-    // (flag, set or clear forbids, state bits): render target, unordered
-    // access, depth, denied shader resource.
-    struct Forbidden {
-        uint32_t flag;
-        bool deny;
-        uint32_t bits;
-    };
-    constexpr Forbidden FORBIDDEN[4] = {
-        {0x1, false, 0x4}, {0x4, false, 0x8}, {0x2, false, 0x10 | 0x20}, {0x8, true, 0x40 | 0x80}};
-    for (const auto& f : FORBIDDEN)
-        if (((flags & f.flag) != 0) == f.deny) state &= ~f.bits;
-    return state;
-}
-
-D3D12_RESOURCE_BARRIER transition(ID3D12Resource* resource, D3D12_RESOURCE_STATES before,
-                                  D3D12_RESOURCE_STATES after) {
-    D3D12_RESOURCE_BARRIER b{};
-    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    b.Transition.pResource = resource;
-    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    b.Transition.StateBefore = before;
-    b.Transition.StateAfter = after;
-    return b;
-}
-
-}  // namespace vicious::gpu::host
+}  // Namespace vicious::gpu::host

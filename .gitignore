@@ -28,9 +28,11 @@
 /launch/launcher.ini
 /launch/profiles.ini
 /launch/experimental.ini
+/launch/choices.ini
 /launch/devkit.txt
 /launch/last-env-*.txt
 /launch/card-hang.txt
+/launch/driver-fault.txt
 /launch/Microsoft/
 # The old double-click build of staged items (builds are made with the CMake presets).
 /Build.cmd

@@ -114,23 +114,23 @@ public:
         if (!now) {
             Slot* s = find(slot);
             if (!s || !s->on) return false;
-            drop_entry(slot, *s);
-            drop_copy(slot, *s);
-            drop_watch(slot, *s);
+            drop_entry(*s);
+            drop_copy(*s);
+            drop_watch(*s);
             s->on = false;
             return true;
         }
         Slot& s = at(slot);
         const uint32_t entry = now->entry.value_or(NONE);
         const mirror::Shadow* shadow = now->copy ? now->copy->shadow.get() : nullptr;
-        if (s.on && s.entry != entry) drop_entry(slot, s);
+        if (s.on && s.entry != entry) drop_entry(s);
         if (!s.on || s.entry != entry) add_entry(slot, s, entry);
         const bool same_copy = s.on && (s.copy == NONE ? nullptr : copies_[s.copy].shadow.get()) == shadow;
         const bool same_range = same_copy && (!shadow || (s.from == now->copy->from && s.to == now->copy->to));
         const bool same_watch = s.on && watches_[s.watch].range == now->watch;
         if (same_range && same_watch) return false;
         if (!same_copy) {
-            if (s.on) drop_copy(slot, s);
+            if (s.on) drop_copy(s);
             add_copy(slot, s, now->copy ? &*now->copy : nullptr);
         } else if (!same_range) {
             Copy& c = copies_[s.copy];
@@ -141,7 +141,7 @@ public:
             c.to = std::max(c.to, s.to);
         }
         if (!same_watch) {
-            if (s.on) drop_watch(slot, s);
+            if (s.on) drop_watch(s);
             add_watch(slot, s, now->watch);
         }
         s.on = true;
@@ -304,7 +304,7 @@ private:
         if (entry >= by_entry_.size()) by_entry_.resize(size_t(entry) + entry / 2 + 1, NONE);
         link(slot, s, by_entry_[entry], &Slot::entry_before, &Slot::entry_next);
     }
-    void drop_entry(uint32_t, Slot& s) {
+    void drop_entry(Slot& s) {
         if (s.entry == NONE) return;
         unlink(s, by_entry_[s.entry], &Slot::entry_before, &Slot::entry_next);
         s.entry = NONE;
@@ -341,7 +341,7 @@ private:
         link(slot, s, c.first, &Slot::copy_before, &Slot::copy_next);
         views_++;
     }
-    void drop_copy(uint32_t, Slot& s) {
+    void drop_copy(Slot& s) {
         if (s.copy == NONE) return;
         Copy& c = copies_[s.copy];
         unlink(s, c.first, &Slot::copy_before, &Slot::copy_next);
@@ -373,7 +373,7 @@ private:
         s.watch = it->second;
         link(slot, s, watches_[s.watch].first, &Slot::watch_before, &Slot::watch_next);
     }
-    void drop_watch(uint32_t, Slot& s) {
+    void drop_watch(Slot& s) {
         Watch& w = watches_[s.watch];
         unlink(s, w.first, &Slot::watch_before, &Slot::watch_next);
         if (w.first == NONE) {

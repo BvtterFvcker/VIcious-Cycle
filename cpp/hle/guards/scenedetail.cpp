@@ -9,7 +9,6 @@
 // written over: the title's 0.0 of a world being taken down stays.
 #include <windows.h>
 
-#include <string>
 
 #include "bridge/hle.h"
 #include "hle/common.h"

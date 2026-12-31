@@ -7,11 +7,11 @@
 #include <timeapi.h>
 
 #include <atomic>
-#include <cstring>
 #include <mutex>
 
 #pragma comment(lib, "winmm.lib")
 
+#include "core/text.h"
 #include "hle/common.h"
 
 namespace vicious::hle {
@@ -64,14 +64,7 @@ std::string replace_all(std::string s, std::string_view from, std::string_view t
     return s;
 }
 
-std::string_view trim(std::string_view s) {
-    // Unicode white space at both ends, as a trim makes it; the manifest's
-    // is ASCII.
-    auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; };
-    while (!s.empty() && space(s.front())) s.remove_prefix(1);
-    while (!s.empty() && space(s.back())) s.remove_suffix(1);
-    return s;
-}
+using core::trim;
 
 }  // namespace
 
@@ -305,7 +298,12 @@ void vicious_hle_use_console_timers(void) {
     keep.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
     keep.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION | PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
     keep.StateMask = 0;
-    const bool kept = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &keep, sizeof keep) != 0;
+    bool kept = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &keep, sizeof keep) != 0;
+    if (!kept) {
+        // (Older Holes no know head begging and throws both away; it lets no timer fall anyway.)
+        keep.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+        kept = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &keep, sizeof keep) != 0;
+    }
     log(kept ? Level::Info : Level::Warn, "runtime",
         std::string("the process runs at full speed with another window in front on=") + (kept ? "true" : "false"));
     timeBeginPeriod(1);

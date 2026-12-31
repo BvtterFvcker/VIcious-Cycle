@@ -48,7 +48,7 @@ void vicious_gpu_shot_save(void* buffer, const void* footprint, uint64_t flown);
  * `width` x `height` of DXGI format `format`), both borrowed: 1 if it
  * recorded, each buffer copied from handed to `each` (a new reference),
  * which the caller keeps until the list has run. */
-int32_t vicious_gpu_overlay_record(void* list, void* back, int32_t format, uint32_t width, uint32_t height,
+void vicious_gpu_overlay_record(void* list, void* back, int32_t format, uint32_t width, uint32_t height,
                                    void (*each)(void* ctx, void* buffer), void* ctx);
 
 /* ---- menu.cpp ---- */
@@ -122,18 +122,13 @@ int32_t vicious_gpu_menu_hit(float x, float y, int32_t* index);
  * resource the list reads handed to `each` (a new reference), which the
  * caller keeps until the list has run. 0 while its picture for this size is
  * still being drawn. */
-int32_t vicious_gpu_menu_record(const void* host, void* device, void* list, void* back, int32_t format, uint32_t width,
+void vicious_gpu_menu_record(const void* host, void* device, void* list, void* back, int32_t format, uint32_t width,
                                 uint32_t height, void (*each)(void* ctx, void* resource), void* ctx);
 
 /* ---- perf.cpp ---- */
 
 /* F1: shows or hides the performance panel. */
 void vicious_gpu_perf_toggle(void);
-/* The settings menu's pick: the panel hidden (0), the frame rate alone (1),
- * with the card's part (2) or the processors' (3), or all of it (4); and the
- * pick as it stands. */
-void vicious_gpu_perf_set(int32_t mode);
-int32_t vicious_gpu_perf_mode(void);
 /* One of the title's frames reached the host's present (on either path). */
 void vicious_gpu_perf_frame(void);
 /* The title's frames that reached the present so far. */
@@ -215,10 +210,6 @@ void vicious_gpu_sharpen_back(void);
  * if it was: the caller sets the title's state again at its next draw or
  * dispatch. */
 int32_t vicious_gpu_sharpen_record(const void* list, void* output, int32_t hdr);
-/* For the settings menu: which sharpener runs, or why none, `upscaler` being
- * the one that answers (0 the title's own, 1 DLSS); the text to `sink`. */
-void vicious_gpu_sharpen_status(uint32_t upscaler, void (*sink)(void* ctx, const uint8_t* text, size_t len),
-                                void* ctx);
 #ifdef VICIOUS_DIAGNOSTICS
 /* The report's line, once DLSS has evaluated. */
 void vicious_gpu_sharpen_report(double frames);
@@ -229,6 +220,11 @@ void vicious_gpu_sharpen_report(double frames);
 /* Sets NVIDIA Streamline up for `device` (an ID3D12Device, borrowed): right
  * after the host device is made, before any swap chain. */
 void vicious_gpu_streamline_init(void* device);
+/* The same at the program's start: on a thread of its own beside the title's start where that has gone well before with
+ * this driver and these files; everything below waits for its end. Else as above. */
+void vicious_gpu_streamline_start(void* device);
+/* 0 while that start runs beside the title's; waits for nothing. */
+int32_t vicious_gpu_streamline_home(void);
 /* `factory` (an IDXGIFactory2, borrowed) as Streamline's proxy, through
  * which the swap chain is made (a new reference); null without Streamline or
  * if it refused. */
@@ -342,8 +338,6 @@ int32_t vicious_gpu_streamline_reflex_report(vicious_gpu_streamline_report_t* ou
 /* The settings menu's option: multi frame generation unlocked on RTX 40 (1) or not; off
  * puts the model's own bytes back. */
 void vicious_gpu_mfg_unlock_set(int32_t on);
-/* A line for the menu, to `sink` (empty with nothing to say). */
-void vicious_gpu_mfg_unlock_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx);
 /* `count` frames to generate, or 1 while the unlock is on and the model is
  * not patched yet (it is patched here once loaded). */
 uint32_t vicious_gpu_mfg_unlock_allowed(uint32_t count);
@@ -366,8 +360,6 @@ void vicious_gpu_mfg_unlocker_start(int32_t on);
 void vicious_gpu_mfg_unlocker_ensure_started(void);
 /* Whether it is loaded in this run. */
 int32_t vicious_gpu_mfg_unlocker_loaded(void);
-/* A line for the menu, to `sink`. */
-void vicious_gpu_mfg_unlocker_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx);
 
 /* ---- reflex.cpp ---- */
 
@@ -375,9 +367,6 @@ void vicious_gpu_mfg_unlocker_status(void (*sink)(void* ctx, const uint8_t* text
  * 2 on with boost. Given to the driver by the title's thread that next
  * comes to a tick, an origin event or a present. */
 void vicious_gpu_reflex_set(uint8_t mode);
-/* For the settings menu: how the mode stands now, to `sink` (empty with
- * nothing to say). */
-void vicious_gpu_reflex_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx);
 /* The title's update thread is about to run a game tick: the driver's sleep,
  * then the simulation of a new frame begins; and the tick has returned. */
 void vicious_gpu_reflex_tick_begin(void);
@@ -537,9 +526,8 @@ uint64_t vicious_gpu_dlss_rays_age_ms(void);
  * render size as a part of the output size. */
 void vicious_gpu_dlss_ask_upscaler(uint32_t which);
 void vicious_gpu_dlss_ask_scale(double scale);
-/* Why DLSS cannot answer in this run, for the status (the first kept):
- * `missing` DLSS is not there, `not_used` the title is left as it is. */
-void vicious_gpu_dlss_missing(const uint8_t* why, size_t len);
+/* Why DLSS cannot answer in this run (the first kept): the title is left as
+ * it is. */
 void vicious_gpu_dlss_not_used(const uint8_t* why, size_t len);
 /* DLSS was asked for but cannot answer in this run (not_used was said): the
  * title would be left to its own pick of upscaler (1). */
@@ -548,20 +536,14 @@ int32_t vicious_gpu_dlss_unused(void);
  * begins of the render thread's frames are hooked. */
 void vicious_gpu_dlss_reset_hooked(size_t request);
 void vicious_gpu_dlss_render_thread_hooked(void);
-/* The settings menu's text of the upscaler, to `sink` (empty with nothing to
- * say). */
-void vicious_gpu_dlss_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx);
 /* The title's hooks: its render thread begins a frame; its frame reset is
  * about to set its sizes; its mode pick went through the detour (`picked`
  * the title's, `answered` what it is told). */
 void vicious_gpu_dlss_render_frame_begins(void);
 void vicious_gpu_dlss_resetting(void);
 void vicious_gpu_dlss_mode_picked(uint32_t picked, uint32_t answered);
-/* The upscaler that answers as the title was last told (0 the title's own,
- * 1 DLSS); DLSS does (1); DLSS answers the title's pick (1; the first
- * question fixes what the title is told). */
-uint32_t vicious_gpu_dlss_upscaler(void);
-int32_t vicious_gpu_dlss_on(void);
+/* DLSS answers the title's pick (1; the first question fixes what the title
+ * is told). */
 int32_t vicious_gpu_dlss_answers(void);
 /* The render size for an output of `width` x `height`: out[0], out[1]. */
 void vicious_gpu_dlss_render_size(int32_t width, int32_t height, int32_t out[2]);
@@ -623,18 +605,12 @@ void vicious_gpu_perf_set_player_source(uint32_t (*source)(float place[4], int32
 void vicious_gpu_perf_place_line(void (*line)(void* ctx, const char* text, size_t len), void* ctx);
 struct vicious_gpu_host_list;
 /* Asks for `count` frames generated to each of the title's (0: off), from any
- * thread at any time; taken at the title's next present. What will be
- * generated: `count` within what DLSS offers, 0 where it offers none. */
-uint32_t vicious_gpu_dlssfg_ask(uint32_t count);
-/* For the settings menu: how frame generation stands against what was asked
- * for (empty while none is asked for), to `sink`. */
-void vicious_gpu_dlssfg_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx);
+ * thread at any time; taken at the title's next present. */
+void vicious_gpu_dlssfg_ask(uint32_t count);
 /* The frames generated to each of the title's now (0: off). */
 uint32_t vicious_gpu_dlssfg_generated_each(void);
-/* V-sync asked for (1) or not (0), from any thread at any time; VICIOUS_VSYNC=on
- * asks for it at the start. And whether it is asked for. */
-void vicious_gpu_vsync_set(int32_t on);
-int32_t vicious_gpu_vsync_wanted(void);
+/* The frames asked for to each of the title's, whatever the card offers (0: off). */
+uint32_t vicious_gpu_dlssfg_asked(void);
 /* The swap chain's next Present interval: 1 (wait for the screen's refresh,
  * no tearing) where V-sync is asked for and frame generation is off or says
  * it can sync; else 0 (at once, tearing allowed). */
@@ -723,7 +699,7 @@ void vicious_gpu_throttle(int32_t which, float level);
  * stands in it: 1 if it was, each resource the list reads handed to `each` (a
  * new reference), kept until the list has run. */
 int32_t vicious_gpu_throttle_shown(void);
-int32_t vicious_gpu_throttle_record(const void* host, void* device, void* list, void* back, int32_t format,
+void vicious_gpu_throttle_record(const void* host, void* device, void* list, void* back, int32_t format,
                                     const uint32_t* picture, void (*each)(void* ctx, void* resource), void* ctx);
 
 /* All of the render target `back` made black. */

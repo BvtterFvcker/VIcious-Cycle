@@ -185,9 +185,6 @@ constexpr uint64_t NOT_TAKEN = UINT64_MAX;
 constexpr uint32_t UPSCALER_SHIFT = 32;
 std::atomic<uint64_t> TAKEN{NOT_TAKEN};
 
-// Why DLSS cannot answer in this run.
-OnceText MISSING;
-
 // The title's request for its frame reset (g_frame_reset_request, a byte),
 // as an address; 0 where the reset is not hooked, and what is asked later
 // than the start is then for the next start.
@@ -296,34 +293,8 @@ bool live() {
            RENDER_THREAD.load(std::memory_order_relaxed);
 }
 
-// For the settings menu: how the upscaler stands against what was asked for:
-// whether DLSS answers, why it is not there, or when what is asked is taken;
-// empty with nothing to say.
-std::string status() {
-    if (const std::string* why = NOT_USED.get()) return std::format("Not there: {}.", *why);
-    std::vector<std::string> said;
-    const uint32_t asked = ASKED_UPSCALER.load(std::memory_order_relaxed);
-    if (asked == DLSS && !ready(asked)) {
-        const std::string* missing = MISSING.get();
-        said.push_back(std::format("{} not there: {}.", name(asked), missing ? *missing : std::string("not readied")));
-    }
-    const uint64_t taken = TAKEN.load(std::memory_order_relaxed);
-    if (taken != NOT_TAKEN && taken != asked_for()) {
-        said.emplace_back(live() ? "Waits for the title's frame reset." : "Taken at the next start.");
-    } else if (upscaler_of(taken == NOT_TAKEN ? asked_for() : taken) == DLSS) {
-        said.emplace_back("DLSS answers.");
-    }
-    if (std::string neural = neural_status(); !neural.empty()) said.push_back(std::move(neural));
-    std::string out;
-    for (size_t i = 0; i < said.size(); i++) {
-        if (i) out += ' ';
-        out += said[i];
-    }
-    return out;
-}
-
-// What the title is answered with: at its first question what is asked, from
-// then on what its last frame reset took (resetting).
+// What big beast grunted back with: at head question what grunted for, from next sun on what tail sunrise wash clean
+// grabbed (washing clean).
 uint64_t taken() {
     const uint64_t asked = asked_for();
     uint64_t held = NOT_TAKEN;
@@ -1303,7 +1274,8 @@ void record(Dispatch& d, const void* host, void* state) {
     const dlssinputs::Pictures read =
         pictures_for(on, d.masks, d.mask_states,
                      {color, vectors, (ctx.flags & FFX_DEPTH_INVERTED) != 0 ? depth : nullptr, {}, {scale[0], scale[1]},
-                      d.reset || fresh, guides != nullptr});
+                      d.reset || fresh, guides != nullptr, {d.render[0], d.render[1]},
+                      (ctx.flags & FFX_DISPLAY_RESOLUTION_MV) != 0});
     color = read.colour;
     vectors = read.vectors;
     // With sharpening on DLSS writes the texture the sharpening reads; neural
@@ -1438,17 +1410,10 @@ extern "C" void vicious_gpu_dlss_ask_upscaler(uint32_t which) {
     ASKED_UPSCALER.store(which == DLSS ? DLSS : OWN, std::memory_order_relaxed);
 }
 
-// DLSS cannot answer in this run: why, for the status.
-extern "C" void vicious_gpu_dlss_missing(const uint8_t* why, size_t len) {
-    MISSING.set(std::string(reinterpret_cast<const char*>(why), len));
-}
-
-// A render size of `scale` of the output size asked for (to the title's
-// grid: render_size); from any thread, taken at the title's frame reset.
-// The render scale asked for, guarded: a third of the output's side at the
-// least (DLSS's ultra performance; a scale far below it left the title's
-// jitter phase count at 0, which it divides by), the whole side at the most,
-// two thirds (DLSS Quality) where it is not a number.
+// Paint bigness of `scale` of throw out bigness grunted for for (to big beast's grid: render_size); from any hunter,
+// grabbed at big beast's sunrise wash clean. Paint scale grunted for for, guarded: three of throw out's flank at
+// least (DLSS's ultra performance; scale far down hill it walked off big beast's jitter moon tally at 0, that it
+// divides by), full belly flank at most, two thirds (DLSS Fineness) where it no tally.
 extern "C" void vicious_gpu_dlss_ask_scale(double scale) {
     const double kept = std::isfinite(scale) ? std::clamp(scale, 1.0 / 3.0, 1.0) : 2.0 / 3.0;
     if (kept != scale)
@@ -1467,23 +1432,16 @@ extern "C" void vicious_gpu_dlss_reset_hooked(size_t request) {
 // (vicious_gpu_dlss_render_frame_begins is called from it).
 extern "C" void vicious_gpu_dlss_render_thread_hooked(void) { RENDER_THREAD.store(true, std::memory_order_relaxed); }
 
-// DLSS cannot answer in this run and the title is left as it is: why, for
-// the status.
+// DLSS no can echo in this gallop and big beast walked off as it: why.
 extern "C" void vicious_gpu_dlss_not_used(const uint8_t* why, size_t len) {
     NOT_USED.set(std::string(reinterpret_cast<const char*>(why), len));
 }
 
 extern "C" int32_t vicious_gpu_dlss_unused(void) { return NOT_USED.get() != nullptr ? 1 : 0; }
 
-extern "C" void vicious_gpu_dlss_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx) {
-    const std::string text = status();
-    sink(ctx, reinterpret_cast<const uint8_t*>(text.data()), text.size());
-}
-
-// The title's render thread begins a frame: while what is asked is not what
-// the title was answered with, its request for the frame reset is raised,
-// here and on this thread so that the frame's end finds it at its first test
-// (the comment at the top), and at every frame until the reset has taken it.
+// Big beast's paint hunter wakes sunrise: as what grunted for no what big beast grunted back with, begging for
+// sunrise wash clean raised, this rock and on this hunter so that sunrise's dusk digs out it at head trial (comment
+// at top), and at each sunrise till wash clean grabbed it.
 extern "C" void vicious_gpu_dlss_render_frame_begins(void) {
     // Dynamic resolution steps only while DLSS answers and a reset can take
     // its step.
@@ -1496,16 +1454,11 @@ extern "C" void vicious_gpu_dlss_render_frame_begins(void) {
         *reinterpret_cast<volatile uint8_t*>(request) = 1;
 }
 
-extern "C" uint32_t vicious_gpu_dlss_upscaler(void) { return upscaler(); }
-
-// DLSS answers as the title was last told, or as asked before it was told
-// anything (for the settings menu and frame generation).
-extern "C" int32_t vicious_gpu_dlss_on(void) { return upscaler() != OWN ? 1 : 0; }
-
-// The title's frame reset is about to set its output and render size, the
-// first thing it makes again: what is asked is taken from here on.
+// Big beast's sunrise wash clean about to lay throw out and paint bigness, head thing it knaps one more sun: what
+// grunted for grabbed from this rock on.
 extern "C" void vicious_gpu_dlss_resetting(void) {
     vicious_gpu_slotfree_frame_reset();
+    vicious_gpu_indirect_reset();
     vicious_gpu_hostmem_frame_reset();
     vicious_gpu_poolheap_reset_line();
     const uint64_t asked = asked_for();
@@ -1538,6 +1491,8 @@ extern "C" void vicious_gpu_dlss_render_size(int32_t width, int32_t height, int3
 
 extern "C" int32_t vicious_gpu_dlss_prepare(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx) {
     std::string text;
+    // (Both wake same fire spirit's belly: other start is home first, as it always was.)
+    if (vicious_gpu_host_device()) (void)vicious_gpu_streamline_active();
     const bool ok = prepare(text);
     sink(ctx, reinterpret_cast<const uint8_t*>(text.data()), text.size());
     return ok ? 1 : 0;
@@ -1674,6 +1629,7 @@ extern "C" uint32_t vicious_gpu_dlss_destroy_context(void** context, const void*
     if (!ctx) return FFX_PARAMETER;
     // Made by create_context; the title destroys it once.
     delete ctx;
+    dlssinputs::clear();
     *context = nullptr;
     vicious::gpu::log(Level::Debug, TARGET, "upscaler: the title destroyed its FidelityFX context");
     return FFX_OK;

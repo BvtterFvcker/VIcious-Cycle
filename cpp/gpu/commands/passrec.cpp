@@ -57,6 +57,7 @@
 #include "bridge/gpumirror.h"
 #include "bridge/gpuqueue.h"
 #include "bridge/gpurender.h"
+#include "core/text.h"
 #include "gpu/commands/barriers.h"
 #include "gpu/commands/commands.h"
 #include "gpu/common.h"
@@ -174,13 +175,7 @@ struct Config {
     uint64_t session_cap;
 };
 
-bool space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
-
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && space(s.front())) s.remove_prefix(1);
-    while (!s.empty() && space(s.back())) s.remove_suffix(1);
-    return s;
-}
+using core::trim;
 
 std::vector<std::string_view> split(std::string_view s, char by) {
     std::vector<std::string_view> out;

@@ -21,6 +21,7 @@
 #include <set>
 
 #include "shader/dxbc/dxbc.h"
+#include "shader/edge.h"
 #include "shader/emit/lower.h"
 #include "shader/ir/ir.h"
 #include "shader/replace/replace.h"
@@ -31,34 +32,6 @@ namespace {
 
 namespace sh = vicious::shader;
 using sh::native::HwStage;
-
-// Runs `f`, a translator step; false with `error` set when it threw.
-template <class F>
-bool guarded(F&& f, std::string& error) {
-    try {
-        f();
-        return true;
-    } catch (const sh::ir::Error& e) {
-        error = sh::emit::error_text(e);
-    } catch (const sh::ir::Panic& p) {
-        error = std::string("translator panic: ") + std::string(p.text);
-    } catch (const std::exception& e) {
-        error = std::string("translator panic: ") + e.what();
-    }
-    return false;
-}
-
-// The console programs of a container; nullopt when it has none to read.
-std::optional<std::vector<sh::native::NativeProgram>> programs_of(std::span<const uint8_t> container) {
-    try {
-        const auto c = sh::dxbc::Container::parse(container);
-        const sh::dxbc::Part* part = c.part(sh::dxbc::DXIL);
-        if (!part) return std::nullopt;
-        return sh::native::native_programs(part->data);
-    } catch (...) {
-        return std::nullopt;
-    }
-}
 
 bool translated_stage(HwStage s) {
     return s == HwStage::Vs || s == HwStage::Ps || s == HwStage::Ms || s == HwStage::Cs;
@@ -253,7 +226,7 @@ std::optional<std::filesystem::path> shader_replace_apply(std::string_view hash,
     HostShader shader = host;
     std::optional<std::filesystem::path> file;
     std::string error;
-    if (!guarded([&] { file = sh::replace::apply(hash, stage, shader); }, error) || !file) return std::nullopt;
+    if (!sh::guarded([&] { file = sh::replace::apply(hash, stage, shader); }, error) || !file) return std::nullopt;
     if (!usable(*file)) return std::nullopt;
     host = std::move(shader);
     return file;
@@ -261,25 +234,25 @@ std::optional<std::filesystem::path> shader_replace_apply(std::string_view hash,
 
 void shader_replace_untranslated(std::string_view hash, std::string_view stage) {
     std::string error;
-    guarded([&] { sh::replace::untranslated(hash, stage); }, error);
+    sh::guarded([&] { sh::replace::untranslated(hash, stage); }, error);
 }
 
 bool shader_replace_own_interface(std::string_view hash, std::string_view stage) {
     bool own = false;
     std::string error;
-    return !switched_off(hash) && !refused(hash) && guarded([&] { own = sh::replace::own_interface(hash, stage); }, error) && own;
+    return !switched_off(hash) && !refused(hash) && sh::guarded([&] { own = sh::replace::own_interface(hash, stage); }, error) && own;
 }
 
 std::optional<HostShader> shader_replace_without_translation(std::span<const uint8_t> container, std::string_view hash,
                                                             std::string_view stage) {
-    const auto programs = programs_of(container);
+    const auto programs = sh::programs_of(container);
     if (!programs) return std::nullopt;
     const auto p =
         std::find_if(programs->begin(), programs->end(), [](const auto& p) { return translated_stage(p.stage); });
     if (p == programs->end()) return std::nullopt;
     std::optional<HostShader> host;
     std::string error;
-    if (!guarded([&] { host = sh::replace::without_translation(hash, stage, *p); }, error)) return std::nullopt;
+    if (!sh::guarded([&] { host = sh::replace::without_translation(hash, stage, *p); }, error)) return std::nullopt;
     return host;
 }
 
@@ -287,7 +260,7 @@ std::vector<std::pair<std::string, uint8_t>> shader_replace_structure_sources() 
     static_assert(SHADER_REPLACE_FROM_SLOT == sh::replace::FROM_SLOT);
     std::vector<std::pair<std::string, uint8_t>> out;
     std::string error;
-    guarded([&] { out = sh::replace::structure_sources(); }, error);
+    sh::guarded([&] { out = sh::replace::structure_sources(); }, error);
     return out;
 }
 

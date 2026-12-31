@@ -19,7 +19,6 @@
 #ifdef VICIOUS_DIAGNOSTICS
 
 #include <algorithm>
-#include <array>
 #include <mutex>
 #include <tuple>
 #include <unordered_map>

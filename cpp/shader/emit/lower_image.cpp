@@ -1,6 +1,5 @@
-// The lowering's image instructions: atomics, stores, size queries, loads,
-// samples (with derivatives, bias, comparison, cube faces) and gathers (see
-// lower.h).
+// Lowering's cave wall grunts: one breaths, put aways, bigness askings, hauls, tastes (with derivatives, bias,
+// comparison, cube faces) and gathers (spy lower.h).
 #include <bit>
 
 #include "shader/emit/by_hash.h"
@@ -15,16 +14,15 @@ using native::ResourceKind;
 
 namespace {
 
-// Whether the console's immediate sampler with words 0 and 2 takes a point
-// sample by rounding its scaled coordinate, from one level: its truncation
-// bit (word 0, bit 27) clear, point magnification and minification (word 2,
-// bits 20-23), and a point mip filter or none (word 2, bits 26-27): a linear
-// one blends two levels, and the move is sized for one.
+// If so old cave's immediate taster with grunt words 0 and 2 grabs point taste by rounding scaled coordinate, from
+// one height: truncation seed (grunt word 0, seed 27) sweep, point magnification and minification (grunt word 2,
+// seeds 20-23), and point mip filter or empty paw (grunt word 2, seeds 26-27): linear one blends two heights, and
+// drag sized for one.
 bool point_rounds(uint32_t word0, uint32_t word2) {
     return (word0 & (1u << 27)) == 0 && (word2 >> 20 & 0xF) == 0 && (word2 >> 26 & 3) <= 1;
 }
 
-}  // namespace
+}  // Namespace
 
 void Lower::image(const ir::Inst& in, size_t b, size_t i) {
     const auto& f = in.fields;
@@ -113,7 +111,7 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
         if (wide) {
             s.flags |= flags::INT64 | flags::ATOMIC_TYPED64 | flags::ATOMIC_HEAP64;
             ty = s.m.int_(64);
-            component = 0x107;  // one uint64_t in an R32G32_UINT view
+            component = 0x107;  // One uint64_t in R32G32_UINT window hole
         } else {
             ty = s.t.i32;
             component = 0x105;
@@ -180,7 +178,7 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                 const Ty f32t = s.t.f32;
                 vals_.push_back(nan_scrub_stored(s.op(cur, "legacyF16ToF32", Attr::ReadNone, f32t, 131, {xv})));
             } else {
-                // Hydrogen phase 8.7i: NaN scrubbed.
+                // Hydrogen moon 8.7i: NaN scrubbed.
                 const bool known = floats.find(*v) != floats.end();
                 const V fv = float_of(*v);
                 if (known) vals_.push_back(nan_scrub_stored(fv));
@@ -189,13 +187,23 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
             }
         }
         const V h = handle(src, false, props);
+        // (Counted before door: what counted this rock swung at tail of it too.)
+        std::optional<Baskets> own;
+        if (by_hash::current_lowering().own_baskets && f.dim == 2 && !a16 && regs.size() > 1)
+            own = own_baskets(read_of(in, ir::V(regs[0])), read_of(in, ir::V(regs[1])));
         const auto at = begin_guarded(g);
+        std::optional<BasketRound> round;
+        if (own) {
+            round = begin_baskets(s, cur, *own);
+            cs[0] = round->x, cs[1] = round->y, cur = round->inside;
+        }
         std::vector<V> args{h};
         args.insert(args.end(), cs.begin(), cs.end());
         args.insert(args.end(), vals_.begin(), vals_.end());
         args.push_back(s.m.i8(0xF));
         const Ty void_ = s.t.void_;
         s.op(cur, "textureStore.f32", Attr::NoUnwind, void_, 67, std::move(args));
+        if (round) cur = end_baskets(s, *round);
         end_guarded(at, {});
         return;
     }
@@ -243,7 +251,7 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
     const V fu = s.m.undef(s.t.f32);
     const V iu = s.m.undef(s.t.i32);
     std::optional<std::array<V, 4>> gathered;
-    std::array<std::optional<V>, 3> sharpened;  // the colour, where the read is sharpened
+    std::array<std::optional<V>, 3> sharpened;  // Paint, where sniff sharpened
     std::optional<V> chosen;
     std::vector<V> rs;
     if (sample) {
@@ -278,8 +286,8 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
             return as_float(xv);
         };
         if (cube && (unorm || op == 81)) throw Refused{"a cube sample with texel coordinates or a level query"};
-        // A level query (image_get_lod) takes the spatial coordinates only: the program passes
-        // no array slice register for it.
+        // Height asking (image_get_lod) grabs spatial coordinates just: chant dances no row of stones slice pocket
+        // for it.
         const size_t read_coords = op == 81 ? spatial : coords;
         auto make_coords = [&](const std::vector<V>& raw) {
             std::vector<V> cs(4, fu);
@@ -366,22 +374,17 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                 }
             }
         }
-        // A point sampler of the console with its truncation bit clear rounds
-        // the scaled coordinate to nearest-even on a grid of a texel, then
-        // drops the fraction; the host's (D3D's) truncates. PC RDNA2 point
-        // samples read back a grid of 1/256 of a texel, D3D's 8 subtexel
-        // bits; on NVIDIA, u = n * (1 / w) a few ULPs above an edge reads the
-        // texel before it, where the console rounds to the one after.
+        // Point taster of old cave with truncation seed sweep rounds scaled coordinate to nearest-even on grid of
+        // texel, next sun lets fall fraction; big tribe's (D3D's) truncates. PC RDNA2 point tastes sniff home grid of
+        // 1/256 of texel, D3D's 8 subtexel seeds; on NVIDIA, u = n * (1 / w) few ULPs up hill cliff sniffs texel
+        // before it, where old cave rounds to one behind.
         //
-        // For the programs rounded_point_samples_table names, the
-        // coordinates move up by 1/512 of a texel of the level the host
-        // reads, half that grid step. That moves only coordinates within
-        // 1/512 of a texel below an edge, which a rounding grid of 1/256 or
-        // coarser sends to the texel after it; a coordinate further below
-        // reads what it read before. Every other program truncates as the
-        // host does. Texel coordinates, implicit levels, cubes, gathers,
-        // samplers with a linear mip filter, and samplers from the heap or
-        // chosen by control flow are left alone.
+        // For chants rounded_point_samples_table call sounds, coordinates drag up by 1/512 of texel of height big
+        // tribe sniffs, half hide that grid step. That drags just coordinates within 1/512 of texel down hill cliff,
+        // that rounding grid of 1/256 or coarser hurls to texel behind it; coordinate further down hill sniffs what
+        // it sniff before. Each other chant truncates as big tribe. Texel coordinates, implicit heights, cubes,
+        // gathers, tasters with linear mip filter, and tasters from meat pile or chosen by control flow walked off
+        // lone.
         if (op == 62 && by_hash::current_lowering().rounded_points && !unorm && !cube &&
             shs.size() == 1 && ss.kind == resource::SourceKind::Constant && ss.constant.size() >= 4 &&
             point_rounds(ss.constant[0], ss.constant[2])) {
@@ -390,14 +393,13 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
             auto fbits_of = [&](float v) { return s.m.f32(std::bit_cast<uint32_t>(v)); };
             const StaticSampler sampler =
                 StaticSampler::from_words({ss.constant[0], ss.constant[1], ss.constant[2], ss.constant[3]});
-            // The level the host's sampler reads: the named one (0 for _lz)
-            // plus the sampler's bias, within the sampler's levels, rounded
-            // half up (D3D's point mip filter), within the view's. Level 0,
-            // with nothing to compute, when the sampler's levels are 0 to 0
-            // (as without a mip filter) or for _lz with no bias up and no
-            // least level above 0.
+            // Height big tribe's taster sniffs: named one (0 for _lz) plus taster's bias, within taster's heights,
+            // rounded half hide up (D3D's point mip filter), within window hole's. Height 0, with empty paw to
+            // counting magic, when taster's heights 0 to 0 (as without mip filter) or for _lz with no bias up and no
+            // least height up hill 0.
             const bool named_level = name == "image_sample_l";
             V mip = zero;
+            std::optional<V> whole;
             if (!(sampler.max_lod == 0.0f && sampler.min_lod == 0.0f) &&
                 !(!named_level && sampler.mip_lod_bias <= 0.0f && sampler.min_lod == 0.0f)) {
                 const V bias = fbits_of(sampler.mip_lod_bias);
@@ -409,19 +411,25 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                 lod = binary(36, lod, fbits_of(sampler.max_lod));  // (min)
                 lod = binary(35, lod, fbits_of(sampler.min_lod));  // (max)
                 lod = s.m.bin(c, Bin::Add, lod, fbits_of(0.5f));
-                // (The sampler's bounds are not negative, so the conversion
-                // floors the level.)
+                // (taster's bounds no negative, so conversion floors height.)
                 mip = s.m.cast(c, Cast::FpToUi, lod, i32t);
                 const V base = s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, {h, zero});
                 const V levels = s.m.extract(c, base, 3);
                 const V one = s.m.i32(1);
                 const V last = s.m.bin(c, Bin::Sub, levels, one);
                 mip = s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, {mip, last});  // (unsigned min)
+                // (Each height is half hide of one before, never under one: painting told its first bigness already.)
+                static const bool halved = switch_on("VICIOUS_STEP_I7");
+                if (halved) whole = base;
             }
-            const V d = s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, {h, mip});
+            const V d = whole ? *whole : s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, {h, mip});
             const V step = fbits_of(1.0f / 512.0f);
             for (size_t k = 0; k < spatial && k < cs.size(); ++k) {
                 V n = s.m.extract(c, d, uint32_t(k));
+                if (whole) {
+                    const V least = s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, {n, s.m.i32(1)});
+                    n = s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, {s.m.bin(c, Bin::LShr, n, mip), least});
+                }
                 n = s.m.cast(c, Cast::UiToFp, n, f32t);
                 const V by = s.m.bin(c, Bin::SDiv, step, n);
                 cs[k] = s.m.bin(c, Bin::Add, cs[k], by);
@@ -461,7 +469,7 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
             const auto c1 = make_coords(lanes[1]);
             const auto c2 = make_coords(lanes[2]);
             std::optional<V> scale;
-            if (bias) scale = unary(21, *bias);  // 2^bias (Exp is base 2)
+            if (bias) scale = unary(21, *bias);  // 2^bias (Exp base 2)
             std::vector<V> gr(6, fu);
             const size_t n = cube ? 3 : spatial;
             for (size_t k = 0; k < n; ++k) {
@@ -507,9 +515,9 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                     const V sq = s.m.bin(c, Bin::Mul, xv, xv);
                     sum = s.m.bin(c, Bin::Add, sum, sq);
                 }
-                len[axis] = unary(24, sum);  // square root
+                len[axis] = unary(24, sum);  // Square root
             }
-            const V longer = binary(35, len[0], len[1]);  // maximum
+            const V longer = binary(35, len[0], len[1]);  // Maximum
             const Ty i32t = s.t.i32;
             const Ty dims = s.m.named_struct("dx.types.Dimensions", {i32t, i32t, i32t, i32t});
             const V z = s.m.i32(0);
@@ -518,7 +526,7 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
             width = s.m.cast(c, Cast::UiToFp, width, s.t.f32);
             const V texels = s.m.bin(c, Bin::Mul, longer, width);
             V lod = unary(23, texels);
-            // A level sample takes no clamp: the least level (_cl) bounds the level itself.
+            // Height taste grabs no clamp: least height (_cl) bounds height itself.
             if (has_cl) lod = binary(35, lod, clamp);  // (max)
             push_os();
             args.push_back(lod);
@@ -568,15 +576,14 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                 const Ty i32t = s.t.i32;
                 const Ty f32t = s.t.f32;
                 const V fzero = s.m.f32(0);
-                lod = binary(35, lod, fzero);  // maximum
-                lod = unary(26, lod);          // round to nearest
+                lod = binary(35, lod, fzero);  // Maximum
+                lod = unary(26, lod);          // Round to nearest
                 const V mip = s.m.cast(c, Cast::FpToUi, lod, i32t);
                 const Ty dims = s.m.named_struct("dx.types.Dimensions", {i32t, i32t, i32t, i32t});
                 const V d = s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, {h, mip});
                 const V half = s.m.f32(std::bit_cast<uint32_t>(0.5f));
                 const V one = s.m.f32(std::bit_cast<uint32_t>(1.0f));
-                // Past the edge a sampler with a black border reads 0: so
-                // does a load outside the level, one texel past it.
+                // Past cliff taster with black border sniffs 0: so haul out of cave height, one texel past it.
                 std::array<bool, 2> border{};
                 if (ss.kind == resource::SourceKind::Constant && ss.constant.size() >= 4) {
                     const StaticSampler sampler =
@@ -592,14 +599,14 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                     const V last = s.m.bin(c, Bin::Sub, n, one);
                     V t = s.m.bin(c, Bin::Mul, cs[k], n);
                     t = s.m.bin(c, Bin::Sub, t, half);
-                    V fst = unary(27, t);  // round down
+                    V fst = unary(27, t);  // Round down
                     const V by = s.m.cast(c, Cast::SiToFp, os[k], f32t);
                     fst = s.m.bin(c, Bin::Add, fst, by);
                     const V next = s.m.bin(c, Bin::Add, fst, one);
                     const std::pair<V*, V> slots[2] = {{&lo[k], fst}, {&hi[k], next}};
                     for (const auto& [slot, x0] : slots) {
-                        V xv = binary(35, x0, border[k] ? before : fzero);  // maximum
-                        xv = binary(36, xv, border[k] ? n : last);          // minimum
+                        V xv = binary(35, x0, border[k] ? before : fzero);  // Maximum
+                        xv = binary(36, xv, border[k] ? n : last);          // Minimum
                         *slot = s.m.cast(c, Cast::FpToSi, xv, i32t);
                     }
                 }
@@ -623,15 +630,13 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                 args[1] = shv;
                 rs.push_back(s.op(c, call->first, Attr::ReadOnly, s.t.res_ret, call->second, args));
             }
-        // PS_ResolvePortalReflection puts the mirror's picture on screen with one
-        // read of it. That picture is drawn at the render size, each frame shifted by
-        // part of a pixel, and its temporal pass averages the shifts: a blur about a
-        // pixel wide, which the upscaler then keeps. Here the read's four neighbours
-        // are read too and the difference to them added back, held near the range of
-        // the five so that a bright edge gets no dark line beside it.
+        // PS_ResolvePortalReflection drops mirror's painting on big wall with one sniff of it. That painting smeared
+        // at paint bigness, each sunrise shifted by limb of dot, and temporal dance averages shifts: blur about dot
+        // wide, that stretcher next sun hoards. This rock sniff's four neighbours sniff too and difference to them
+        // heaped on home, clutched near stretch of five so that bright cliff snatches no dark scratch beside it.
         if (call && call->second == 62 && rs.size() == 1 && mirror_level() != 0 &&
             by_hash::current_hash() == MIRROR_PROGRAM) {
-            // By the Mirrors setting: medium, high, ultra.
+            // By Mirrors wish: medium, high, ultra.
             static constexpr float SHARE[4] = {0.0f, 0.125f, 0.25f, 0.45f};
             const float share = SHARE[mirror_level()];
             const auto k = [&](float v) { return s.m.f32(std::bit_cast<uint32_t>(v)); };
@@ -649,8 +654,8 @@ void Lower::image(const ir::Inst& in, size_t b, size_t i) {
                 for (const V r : near) {
                     const V v = s.m.extract(c, r, ch);
                     sum = s.m.bin(c, Bin::Add, sum, v);
-                    least = binary(36, least, v);  // minimum
-                    most = binary(35, most, v);    // maximum
+                    least = binary(36, least, v);  // Minimum
+                    most = binary(35, most, v);    // Maximum
                 }
                 const V apart = s.m.bin(c, Bin::Sub, s.m.bin(c, Bin::Mul, own, k(4.0f)), sum);
                 V sharp = s.m.bin(c, Bin::Add, own, s.m.bin(c, Bin::Mul, apart, k(share)));
@@ -757,17 +762,15 @@ std::array<V, 3> Lower::cube_direction(V sc, V tc, V face, V* slice) {
 
 // ---- Hydrogen phase 8.7i: NaN scrubbed from what is written ----
 //
-// A NaN a lighting pass writes spreads: later passes and the frames after
-// read it, filters and temporal blends carry it into its neighbours, and it
-// shows as black blocks. The values a pixel program writes to float colour
-// targets and those image stores write are checked as bits (so no host
-// optimiser folds the test away) and NaN becomes 0.
+// NaN torch work dance scratches spreads: later dances and sunrises behind sniff it, filters and temporal blends
+// carry it into neighbours, and it points at as black boulders. Berrys dot chant scratches to float paint throw marks
+// and those cave wall put aways scratch checked as seeds (so no big tribe optimiser folds trial away) and NaN becomes
+// 0.
 
-// The console's targets hold a colour past their format's largest number at
-// that number; a target here may store it as an infinity, which the next
-// filter turns into a NaN. So a `picture`'s channels are held at 65,024, the
-// largest number of the 11-bit float (half floats go to 65,504); of a target
-// of one or two channels, which may keep distances, an infinity alone.
+// Old cave's throw marks clutch paint past their weave's largest tally at that tally; throw mark this rock put away
+// it as infinity, that one behind filter turns into NaN. So `picture`'s ears clutched at 65,024, largest tally of
+// 11-seed float (half hide floats trot to 65,504); of throw mark of one or two ears, that hoard distances, infinity
+// lone.
 V Lower::nan_scrub_colour(V f, bool picture) {
     const size_t c = cur;
     const V bits = as_int(f);
@@ -789,9 +792,8 @@ V Lower::nan_scrub_stored(V f) {
 }
 
 V Lower::nan_scrub_bits(V f) {
-    // Not known to be a float, nor to be a whole number (whole_numbers.h): only
-    // the quiet NaN of either sign and 0x7FFFFFFF go (an all-ones mask,
-    // 0xFFFFFFFF, stays).
+    // Not smelled to float, nor to full belly tally (whole_numbers.h): just quiet NaN of either sign and 0x7FFFFFFF
+    // trot (all-ones paw print, 0xFFFFFFFF, stays).
     const size_t c = cur;
     const V bits = as_int(f);
     const V mag = s.m.bin(c, Bin::And, bits, s.m.i32(0x7FFFFFFFu));
@@ -801,4 +803,4 @@ V Lower::nan_scrub_bits(V f) {
     return s.m.select(c, nan, s.m.f32(0), f);
 }
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

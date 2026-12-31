@@ -547,16 +547,15 @@ std::optional<size_t> bound_to() {
     return b;
 }
 
-bool bind_mask(HANDLE thread, Side side, size_t mask) {
+void bind_mask(HANDLE thread, Side side, size_t mask) {
     if (SetThreadAffinityMask(thread, mask) == 0) {
         if (g_bound_threads[3].fetch_add(1, std::memory_order_relaxed) == 0)
             warn("thread placement: the host refused to bind a thread; it runs on all of the process's processors "
                  "error=" +
                  os_error_text(GetLastError()));
-        return false;
+        return;
     }
     g_bound_threads[size_t(side)].fetch_add(1, std::memory_order_relaxed);
-    return true;
 }
 
 void console_float_mode() {

@@ -64,21 +64,9 @@ std::map<uint64_t, Written> host_written_at;
 std::atomic<uint64_t> unfed[2];
 #endif
 
-D3D12_RESOURCE_BARRIER transition(ID3D12Resource* resource, D3D12_RESOURCE_STATES before,
-                                  D3D12_RESOURCE_STATES after) {
-    D3D12_RESOURCE_BARRIER b{};
-    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    b.Transition.pResource = resource;
-    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    b.Transition.StateBefore = before;
-    b.Transition.StateAfter = after;
-    return b;
-}
-
-// `HostList::uses` for title texture `resource`, whose host copy is `host`.
-bool list_uses(const void* list, const Object* resource, HostTexture* host, uint32_t wanted) {
-    return vicious_gpu_hostlist_uses(list, resource, host, wanted) != 0;
+// `HostList::uses` for big beast hide painting `resource`, whose big tribe twin `host`.
+void list_uses(const void* list, const Object* resource, HostTexture* host, uint32_t wanted) {
+    vicious_gpu_hostlist_uses(list, resource, host, wanted);
 }
 
 // The text of a heap kind (`host::heap_kind`).
@@ -315,10 +303,12 @@ bool texture_alias(const void* list, ID3D12GraphicsCommandList* command_list, co
     barriers_record_layer(command_list, nullptr, 0, ahead, 1);
     D3D12_RESOURCE_BARRIER to_write = transition(through->buffer.get(), common, write);
     command_list->ResourceBarrier(1, &to_write);
+    barriers_reads_copied(command_list, false);
     for (size_t index = 0; index < through->parts.size(); index++) {
         D3D12_TEXTURE_COPY_LOCATION dst = rows(through->parts[index].first), src = part(from, index);
         command_list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     }
+    barriers_reads_copied(command_list, true);
     D3D12_RESOURCE_BARRIER to_read = transition(through->buffer.get(), write, read);
     command_list->ResourceBarrier(1, &to_read);
     for (size_t index = 0; index < through->parts.size(); index++) {

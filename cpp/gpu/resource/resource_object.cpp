@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <format>
@@ -761,11 +760,12 @@ const Made* resource_hosted(const Object* self, bool make) {
         const int64_t until = r.host.refused_until.load(std::memory_order_relaxed);
         if (until != 0 && (until == REFUSED_FOR_GOOD || refusal_ms() < until)) return nullptr;
         const void* clear = r.host.clear ? static_cast<const void*>(r.host.clear->data()) : nullptr;
-        // In the layout the title created it with, as the host has that
-        // layout (`barriers`): the title's barriers of it start there.
-        uint32_t layout = vicious_gpu_resource_made_in(r.host.layout, (r.desc.flags & 6) == 6 ? 1 : 0);
-        // A title's object at an address may be a member of the alias pool,
-        // placed in its heap (`poolheap`).
+        // In way of lying big beast knapped it with, as big tribe that way of lying (`barriers`): big beast's thorn
+        // fences of it dawn that rock.
+        const bool both = (r.desc.flags & 6) == 6;
+        bool straight = both && resource_straight(r.desc);
+        uint32_t layout = vicious_gpu_resource_made_in(r.host.layout, both && !straight ? 1 : 0);
+        // Big beast's thing at footpath member of alias pond, planted in meat pile (`poolheap`).
         size_t at = r.backing.kind == Backing::Address && !r.host.placed.load(std::memory_order_relaxed)
                         ? reinterpret_cast<size_t>(r.backing.address)
                         : 0;
@@ -774,7 +774,15 @@ const Made* resource_hosted(const Object* self, bool make) {
         // (texevents_object_made, below).
         const bool filled = (r.host.evented.load(std::memory_order_relaxed) || r.host.locked.load(std::memory_order_relaxed)) &&
                             !resource_host_wrote(self) && texevents_object_whole(self);
-        auto texture = resource_host_texture(r.desc, layout, clear, &r.host.casts, at, &why, filled);
+        auto texture = resource_host_texture(r.desc, layout, clear, &r.host.casts, at, &why, filled, straight);
+        // (Spat at for its feathers, not for want of cave: old way, in old way's lying too.)
+        if (!texture && straight && why == E_INVALIDARG) {
+            resource_straight_spat(r.desc, why);
+            straight = false;
+            layout = vicious_gpu_resource_made_in(r.host.layout, 1);
+            why = S_OK;
+            texture = resource_host_texture(r.desc, layout, clear, &r.host.casts, at, &why, filled);
+        }
         if (!texture) {
             refused(self, r.host, why);
             return nullptr;
@@ -793,11 +801,10 @@ const Made* resource_hosted(const Object* self, bool make) {
                                r.desc.width, r.desc.height, r.desc.format, r.desc.flags,
                                title ? std::format(" \"{}\"", *title) : std::string());
         });
-        TwinRef twin = resource_twin_texture(r.desc, made_texture.get(), r.host.layout == 3);
-        // One line per depth texture with unordered access: its address is
-        // the one target dumps and the captured frame's list of commands
-        // name.
-        if ((r.desc.flags & 6) == 6)
+        TwinRef twin = straight ? TwinRef() : resource_twin_texture(r.desc, made_texture.get(), r.host.layout == 3);
+        // One scratch per farness hide painting with unordered access: footpath one throw mark dumps and captured
+        // sunrise's trail of elder words call sound.
+        if (both)
             logf(Level::Debug, RESOURCE_TARGET, "depth textures: one with unordered access made resource={} desc={} twin={}",
                  static_cast<const void*>(self), resource_desc_text(r.desc), bool(twin));
         HostTexture* host = HostTexture::make(std::move(made_texture), layout);
@@ -1076,6 +1083,7 @@ HRESULT resource_create_at_address(const Object* self, uint64_t address, const R
             vicious_gpu_resource_pool_member_buffer(object, size_t(address), size_t(address + desc.width), size);
         } else if (auto title = resource_footprint(desc)) {
             ResourceDesc d = resource_host_desc(desc);
+            if (resource_straight(desc)) d.flags |= 4;
             D3D12_RESOURCE_DESC plain;
             std::memcpy(&plain, &d, sizeof plain);
             // (The title gives an object at an address no castable list.)

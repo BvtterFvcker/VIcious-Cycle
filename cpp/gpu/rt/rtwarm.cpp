@@ -13,7 +13,6 @@
 #include "gpu/rt/rt.h"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -23,6 +22,7 @@
 #include <vector>
 
 #include "bridge/translator.h"
+#include "gpu/rt/toldcorners.h"
 
 namespace vicious::gpu::rt {
 
@@ -113,7 +113,8 @@ struct Work {
     // One build behind a barrier; the structure's address, 0 when the card has no room for it.
     uint64_t build(const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in, uint64_t onto = 0) {
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
-        device->GetRaytracingAccelerationStructurePrebuildInfo(&in, &info);
+        const bool told = told_prebuild(device, in, &info);
+        if (!told) device->GetRaytracingAccelerationStructurePrebuildInfo(&in, &info);
         const std::shared_ptr<Transient> scratch =
             transient(std::max<uint64_t>(onto ? info.UpdateScratchDataSizeInBytes : info.ScratchDataSizeInBytes, 256), "ray tracing scratch");
         const uint64_t to = onto ? onto : room(info.ResultDataMaxSizeInBytes);
@@ -123,7 +124,7 @@ struct Work {
         d.SourceAccelerationStructureData = onto;
         d.ScratchAccelerationStructureData = scratch->resource->GetGPUVirtualAddress();
         d.Inputs = in;
-        l4->BuildRaytracingAccelerationStructure(&d, 0, nullptr);
+        if (!told || !told_build(l4, d, nullptr)) l4->BuildRaytracingAccelerationStructure(&d, 0, nullptr);
         list.hold(host::Retired::of(std::shared_ptr<Transient>(scratch)));
         wait();
         ++builds;
@@ -182,7 +183,7 @@ struct Work {
         in.NumDescs = UINT(of.size());
         in.pGeometryDescs = of.data();
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
-        device->GetRaytracingAccelerationStructurePrebuildInfo(&in, &info);
+        if (!told_prebuild(device, in, &info)) device->GetRaytracingAccelerationStructurePrebuildInfo(&in, &info);
         const uint64_t to = room(info.ResultDataMaxSizeInBytes);
         if (!to) return;
         l4->CopyRaytracingAccelerationStructure(to, from, how);

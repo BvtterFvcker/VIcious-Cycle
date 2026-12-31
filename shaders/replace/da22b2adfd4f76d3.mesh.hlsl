@@ -1,3 +1,4 @@
+// build: -HV 2018
 // da22b2adfd4f76d3, mesh: a mesh program of the scene's main draw into six targets and depth (paired with pixel d4f7cbbbf181e452); among the costliest programs of a frame by the card's own timing.
 //
 // Made from the layer's translation turned into HLSL (dxil-spirv, then SPIRV-Cross; README "From a
@@ -16,6 +17,8 @@
 // - The program tells the card its own vertex and triangle counts, known before any vertex is worked on, in
 //   place of the declared 128 and 128 with the rest of the triangles empty: the card neither sets up nor
 //   stores the outputs a small meshlet does not have.
+// - Words that stand side by side in a view come in one read of two to four, where the first
+//   of them was read.
 // - `precise` stays: the positions come out exactly as the title's other programs that draw the same
 //   vertices make them.
 //
@@ -25,15 +28,17 @@
 ByteAddressBuffer table_lists : register(t252, space1);
 ByteAddressBuffer view_shifts : register(t253, space1);
 ByteAddressBuffer root_t3 : register(t3, space1);
-cbuffer UserData : register(b0, space0)
-{
-    float4 user_m0[4] : packoffset(c0);
-};
+#define USER_ZERO 17
+#include "user_rows.hlsli"
 
 // The views the code takes from the view heap by index, typed as the translation's handles.
 Buffer<float4> heap_Buffer_float4(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }
 ByteAddressBuffer heap_ByteAddressBuffer(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 
+// A byte's place in a view that begins at `base`: a sum past the end of 32 bits leaves the offset alone.
+uint in_view(uint offset, uint base) { return min(max(offset, offset + base), 2147483584u) & ~3u; }
+// The word of a table's list for the entry `words` past the table's first.
+uint in_list(uint table, uint bytes) { return min(((table >> 5u) << 2u) + bytes, 2147483584u) & ~3u; }
 static uint3 gl_WorkGroupID;
 static uint gl_LocalInvocationIndex;
 struct SPIRV_Cross_Input
@@ -89,58 +94,26 @@ uint4 spvBitfieldUExtract(uint4 Base, uint Offset, uint Count)
     return (Base >> Offset) & Mask;
 }
 
-int spvBitfieldSExtract(int Base, int Offset, int Count)
-{
-    int Mask = Count == 32 ? -1 : ((1 << Count) - 1);
-    int Masked = (Base >> Offset) & Mask;
-    int ExtendShift = (32 - Count) & 31;
-    return (Masked << ExtendShift) >> ExtendShift;
-}
-
-int2 spvBitfieldSExtract(int2 Base, int Offset, int Count)
-{
-    int Mask = Count == 32 ? -1 : ((1 << Count) - 1);
-    int2 Masked = (Base >> Offset) & Mask;
-    int ExtendShift = (32 - Count) & 31;
-    return (Masked << ExtendShift) >> ExtendShift;
-}
-
-int3 spvBitfieldSExtract(int3 Base, int Offset, int Count)
-{
-    int Mask = Count == 32 ? -1 : ((1 << Count) - 1);
-    int3 Masked = (Base >> Offset) & Mask;
-    int ExtendShift = (32 - Count) & 31;
-    return (Masked << ExtendShift) >> ExtendShift;
-}
-
-int4 spvBitfieldSExtract(int4 Base, int Offset, int Count)
-{
-    int Mask = Count == 32 ? -1 : ((1 << Count) - 1);
-    int4 Masked = (Base >> Offset) & Mask;
-    int ExtendShift = (32 - Count) & 31;
-    return (Masked << ExtendShift) >> ExtendShift;
-}
-
 void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPerVertexEXT gl_MeshVerticesEXT[128])
 {
     uint _81 = gl_WorkGroupID.x * 128u;
-    uint4 _108 = asuint(user_m0[2u]);
+    uint4 _108 = user_row(2u);
     uint _109 = _108.y;
     uint _110 = gl_LocalInvocationIndex & 63u;
     uint _122 = 24u & 31u;
     uint _129 = (_110 < 32u) ? 0u : (_110 - 32u);
     uint _137 = _81 >> 7u;
-    uint4 _141 = asuint(user_m0[3u]);
+    uint4 _141 = user_row(3u);
     uint _142 = _141.y;
     uint _146 = (spvBitfieldUExtract((gl_LocalInvocationIndex >> 6u) << 24u, _122, min((4u & 31u), (32u - _122))) << 6u) + (countbits((_129 >= 32u) ? 4294967295u : ((1u << (_129 & 31u)) - 1u)) + countbits((_110 >= 32u) ? 4294967295u : ((1u << (_110 & 31u)) - 1u)));
     uint _226;
     uint _227;
     if ((_142 & 268435456u) == 0u)
     {
-        uint _197 = asuint(asfloat(table_lists.Load<uint>((min((((_109 + 96u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
+        uint _197 = asuint(asfloat(table_lists.Load<uint>(((_109 + 96u) >> 5u) << 2u)));
         bool _199 = (_197 >> 31u) != 0u;
         uint _203 = min((_199 ? 606783u : _197), 999999u);
-        _226 = ((asuint(asfloat(heap_ByteAddressBuffer(_203).Load<uint>((min((_199 ? (_197 << 4u) : asuint(asfloat(view_shifts.Load<uint>((min((min(_197, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)))), 2147483584u) >> 2u) * 4 + 0))) & 131071u) > _137) ? _137 : 0u;
+        _226 = ((asuint(asfloat(heap_ByteAddressBuffer(_203).Load<uint>((min((_199 ? (_197 << 4u) : asuint(asfloat(view_shifts.Load<uint>(min(_197, 2097151u) << 2u)))), 2147483584u) >> 2u) * 4 + 0))) & 131071u) > _137) ? _137 : 0u;
         _227 = 0u;
     }
     else
@@ -149,17 +122,16 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
         _226 = WaveReadLaneFirst(_182) & 65535u;
         _227 = _182;
     }
-    uint _237 = asuint(asfloat(table_lists.Load<uint>((min((((_109 + 96u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
+    const uint4 w1 = table_lists.Load4(in_list(_109, 12u));
+    uint _237 = asuint(asfloat(w1.x));
     bool _239 = (_237 >> 31u) != 0u;
     uint _242 = min((_239 ? 606783u : _237), 999999u);
-    uint _252 = _239 ? (_237 << 4u) : asuint(asfloat(view_shifts.Load<uint>((min((min(_237, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
+    uint _252 = _239 ? (_237 << 4u) : asuint(asfloat(view_shifts.Load<uint>(min(_237, 2097151u) << 2u)));
     uint _259 = 4u + _252;
     uint _268 = (_226 << 4u) | 12u;
-    uint _270 = _268 + _252;
-    uint _278 = asuint(asfloat(heap_ByteAddressBuffer(_242).Load<uint>((min(((_270 < _252) ? _268 : _270), 2147483584u) >> 2u) * 4 + 0)));
-    uint _279 = _268 + 4u;
-    uint _280 = _279 + _252;
-    uint _288 = asuint(asfloat(heap_ByteAddressBuffer(_242).Load<uint>((min(((_280 < _252) ? _279 : _280), 2147483584u) >> 2u) * 4 + 0)));
+    const uint2 w3 = heap_ByteAddressBuffer(_242).Load2(in_view(_268, _252));
+    uint _278 = asuint(asfloat(w3.x));
+    uint _288 = asuint(asfloat(w3.y));
     uint _295 = 7u & 31u;
     uint _301 = (_278 & 127u) + 1u;
     uint _2009 = spvBitfieldUExtract(_278, _295, min((7u & 31u), (32u - _295))) + 1u;
@@ -170,7 +142,7 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
     {
         gl_PrimitiveTriangleIndicesEXT[gl_LocalInvocationIndex] = uint3(0u, 0u, 0u);
     }
-    uint _304 = ((asuint(asfloat(heap_ByteAddressBuffer(_242).Load<uint>((min(_252, 2147483584u) >> 2u) * 4 + 0))) << 4u) & 2097136u) | 12u;
+    uint _304 = ((asuint(asfloat(heap_ByteAddressBuffer(_242).Load<uint>(_252 + 0u))) << 4u) & 2097136u) | 12u;
     bool _305 = _301 > _146;
     uint _1955;
     uint _1956;
@@ -228,25 +200,28 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
     uint _2008;
     if (_305)
     {
-        uint _315 = asuint(asfloat(root_t3.Load<uint>((min(0u, 2147483584u) >> 2u) * 4 + 0)));
-        uint _321 = asuint(asfloat(root_t3.Load<uint>((min(4u, 2147483584u) >> 2u) * 4 + 0)));
-        uint _328 = asuint(asfloat(root_t3.Load<uint>((min(8u, 2147483584u) >> 2u) * 4 + 0)));
-        uint _334 = asuint(asfloat(root_t3.Load<uint>((min(12u, 2147483584u) >> 2u) * 4 + 0)));
-        uint _359 = asuint(asfloat(root_t3.Load<uint>((min(108u, 2147483584u) >> 2u) * 4 + 0)));
-        float _383 = asfloat(root_t3.Load<uint>((min(124u, 2147483584u) >> 2u) * 4 + 0));
-        uint _388 = (_146 << 1u) + ((((((_278 << 2u) & 65536u) | (_288 & 65535u)) << 1u) + _304) + (asuint(asfloat(heap_ByteAddressBuffer(_242).Load<uint>((min(((_259 < _252) ? 4u : _259), 2147483584u) >> 2u) * 4 + 0))) << 2u));
+        const uint4 w4 = root_t3.Load4(0u);
+        uint _315 = asuint(asfloat(w4.x));
+        uint _321 = asuint(asfloat(w4.y));
+        uint _328 = asuint(asfloat(w4.z));
+        uint _334 = asuint(asfloat(w4.w));
+        const uint4 w5 = root_t3.Load4(96u);
+        uint _359 = asuint(asfloat(w5.w));
+        const uint4 w6 = root_t3.Load4(112u);
+        float _383 = asfloat(w6.w);
+        uint _388 = (_146 << 1u) + ((((((_278 << 2u) & 65536u) | (_288 & 65535u)) << 1u) + _304) + (asuint(asfloat(heap_ByteAddressBuffer(_242).Load<uint>(_252 + 4u))) << 2u));
         uint _389 = 2147483644u & _388;
         uint _392 = _389 + _252;
-        uint _400 = asuint(asfloat(heap_ByteAddressBuffer(_242).Load<uint>((min(((_392 < _252) ? _389 : _392), 2147483584u) >> 2u) * 4 + 0)));
+        uint _400 = asuint(asfloat(heap_ByteAddressBuffer(_242).Load<uint>((min(max(_389, _392), 2147483584u) >> 2u) * 4 + 0)));
         uint _416 = (((1u == (1u & (_388 >> 1u))) ? (_400 >> 16u) : (65535u & _400)) << 8u) >> 8u;
         uint _420 = min(((((((_315 >> 3u) & 60u) << 8u) >> 8u) * _416) + ((_315 >> 7u) & 33554428u)), 2147483584u) >> 2u;
         float2 _428 = asfloat(root_t3.Load2(_420 * 4 + 0));
         uint _430 = asuint(_428.x);
         uint _432 = asuint(_428.y);
         uint _433 = _432 << 8u;
-        uint _449 = asuint(mad(float(_432 >> 16u), asfloat(root_t3.Load<uint>((min(120u, 2147483584u) >> 2u) * 4 + 0)), asfloat(root_t3.Load<uint>((min(104u, 2147483584u) >> 2u) * 4 + 0))));
-        uint _452 = asuint(mad(float(_430 >> 8u), asfloat(root_t3.Load<uint>((min(112u, 2147483584u) >> 2u) * 4 + 0)), asfloat(root_t3.Load<uint>((min(96u, 2147483584u) >> 2u) * 4 + 0))));
-        uint _454 = asuint(mad(float(((_430 & 255u) | (((_433 >> 8u) & 255u) << 8u)) | (((_433 >> 16u) & 255u) << 16u)), asfloat(root_t3.Load<uint>((min(116u, 2147483584u) >> 2u) * 4 + 0)), asfloat(root_t3.Load<uint>((min(100u, 2147483584u) >> 2u) * 4 + 0))));
+        uint _449 = asuint(mad(float(_432 >> 16u), asfloat(w6.z), asfloat(w5.z)));
+        uint _452 = asuint(mad(float(_430 >> 8u), asfloat(w6.x), asfloat(w5.x)));
+        uint _454 = asuint(mad(float(((_430 & 255u) | (((_433 >> 8u) & 255u) << 8u)) | (((_433 >> 16u) & 255u) << 16u)), asfloat(w6.y), asfloat(w5.y)));
         uint _459;
         uint _460;
         uint _461;
@@ -425,10 +400,11 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
             _806 = asuint(_774);
             _807 = asuint(_779);
         }
-        uint _814 = asuint(asfloat(root_t3.Load<uint>((min(44u, 2147483584u) >> 2u) * 4 + 0)));
-        uint _821 = asuint(asfloat(root_t3.Load<uint>((min(48u, 2147483584u) >> 2u) * 4 + 0)));
-        uint _828 = asuint(asfloat(root_t3.Load<uint>((min(52u, 2147483584u) >> 2u) * 4 + 0)));
-        uint _835 = asuint(asfloat(root_t3.Load<uint>((min(56u, 2147483584u) >> 2u) * 4 + 0)));
+        const uint4 w7 = root_t3.Load4(44u);
+        uint _814 = asuint(asfloat(w7.x));
+        uint _821 = asuint(asfloat(w7.y));
+        uint _828 = asuint(asfloat(w7.z));
+        uint _835 = asuint(asfloat(w7.w));
         uint _853 = asuint(asfloat(root_t3.Load<uint>((min(((((((_821 >> 3u) & 60u) << 8u) >> 8u) * _416) + ((_821 >> 7u) & 33554428u)), 2147483584u) >> 2u) * 4 + 0)));
         precise float _856 = float(_853 & 255u) / 255.0f;
         precise float _861 = float((_853 >> 8u) & 255u) / 255.0f;
@@ -450,7 +426,6 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
             precise float _942 = float(int(uint(int(((_929 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
             float _943 = max(_942, -1.0f);
             precise float _944 = _383 * _936;
-            bool _945 = _383 == 0.0f;
             precise float _950 = _383 * _943;
             _955 = asuint(_944);
             _956 = asuint(_950);
@@ -474,7 +449,6 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
             precise float _1003 = float(int(uint(int(((_991 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
             float _1004 = max(_1003, -1.0f);
             precise float _1005 = _383 * _997;
-            bool _1006 = _383 == 0.0f;
             precise float _1011 = _383 * _1004;
             _1016 = asuint(_1005);
             _1017 = asuint(_1011);
@@ -497,7 +471,6 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
             precise float _1058 = float(int(uint(int(((_1046 >> 16u) & 65535u) << 16u) >> int(16u)))) / 32767.0f;
             float _1059 = max(_1058, -1.0f);
             precise float _1060 = _383 * _1052;
-            bool _1061 = _383 == 0.0f;
             precise float _1066 = _383 * _1059;
             _1071 = asuint(_1060);
             _1072 = asuint(_1066);
@@ -518,24 +491,23 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
         precise float _1107 = 1.0f - _889;
         float _1108 = round(_1104);
         precise float _1109 = 0.0625f * _1108;
-        uint _1122 = asuint(asfloat(table_lists.Load<uint>((min((((_109 + 160u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
+        uint _1122 = asuint(asfloat(w1.z));
         bool _1124 = (_1122 >> 31u) != 0u;
         uint _1127 = min((_1124 ? 606783u : _1122), 999999u);
-        uint _1137 = _1124 ? (_1122 << 4u) : asuint(asfloat(view_shifts.Load<uint>((min((min(_1122, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
-        uint _1138 = 68u + _1137;
-        float _1146 = asfloat(heap_ByteAddressBuffer(_1127).Load<uint>((min(((_1138 < _1137) ? 68u : _1138), 2147483584u) >> 2u) * 4 + 0));
-        uint _1147 = 72u + _1137;
-        float _1155 = asfloat(heap_ByteAddressBuffer(_1127).Load<uint>((min(((_1147 < _1137) ? 72u : _1147), 2147483584u) >> 2u) * 4 + 0));
-        uint _1165 = asuint(asfloat(table_lists.Load<uint>((min((((_109 + 192u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
+        uint _1137 = _1124 ? (_1122 << 4u) : asuint(asfloat(view_shifts.Load<uint>(min(_1122, 2097151u) << 2u)));
+        const uint2 w8 = heap_ByteAddressBuffer(_1127).Load2(in_view(68u, _1137));
+        float _1146 = asfloat(w8.x);
+        float _1155 = asfloat(w8.y);
+        uint _1165 = asuint(asfloat(w1.w));
         bool _1167 = (_1165 >> 31u) != 0u;
         uint _1170 = min((_1167 ? 606783u : _1165), 999999u);
-        uint _1180 = _1167 ? (_1165 << 4u) : asuint(asfloat(view_shifts.Load<uint>((min((min(_1165, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
-        float _1185 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(_1180, 2147483584u) >> 2u) * 4 + 0));
-        uint _1186 = 4u + _1180;
-        float _1193 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1186 < _1180) ? 4u : _1186), 2147483584u) >> 2u) * 4 + 0));
-        uint _1194 = 8u + _1180;
-        float _1201 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1194 < _1180) ? 8u : _1194), 2147483584u) >> 2u) * 4 + 0));
-        uint _1211 = asuint(asfloat(table_lists.Load<uint>((min((((_109 + 256u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
+        uint _1180 = _1167 ? (_1165 << 4u) : asuint(asfloat(view_shifts.Load<uint>(min(_1165, 2097151u) << 2u)));
+        float _1185 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>(_1180 + 0u));
+        const uint4 w9 = heap_ByteAddressBuffer(_1170).Load4(in_view(4u, _1180));
+        float _1193 = asfloat(w9.x);
+        float _1201 = asfloat(w9.y);
+        const uint2 w2 = table_lists.Load2(in_list(_109, 32u));
+        uint _1211 = asuint(asfloat(w2.x));
         bool _1213 = (_1211 >> 31u) != 0u;
         uint _1216 = _1213 ? (_1211 << 4u) : 0u;
         uint _1217 = min((_1213 ? 606783u : _1211), 999999u);
@@ -563,71 +535,54 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
         float4 _1361 = asfloat(heap_ByteAddressBuffer(_1217).Load4(_1348 * 4 + 0));
         uint _1369 = min((_1216 + 464u), 2147483584u) >> 2u;
         float4 _1382 = asfloat(heap_ByteAddressBuffer(_1217).Load4(_1369 * 4 + 0));
-        uint _1396 = asuint(asfloat(table_lists.Load<uint>((min((((_109 + 288u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
+        uint _1396 = asuint(asfloat(w2.y));
         bool _1398 = (_1396 >> 31u) != 0u;
         uint _1402 = min((_1398 ? 606783u : _1396), 999999u);
         uint _1405 = min((_1398 ? (_1396 << 4u) : 0u), 2147483584u) >> 2u;
         float4 _1418 = asfloat(heap_ByteAddressBuffer(_1402).Load4(_1405 * 4 + 0));
         float _1420 = _1418.y;
-        uint _1423 = 16u + _1180;
-        float _1430 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1423 < _1180) ? 16u : _1423), 2147483584u) >> 2u) * 4 + 0));
-        uint _1431 = 20u + _1180;
-        float _1438 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1431 < _1180) ? 20u : _1431), 2147483584u) >> 2u) * 4 + 0));
-        uint _1439 = 24u + _1180;
-        float _1446 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1439 < _1180) ? 24u : _1439), 2147483584u) >> 2u) * 4 + 0));
-        uint _1447 = 32u + _1180;
-        float _1454 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1447 < _1180) ? 32u : _1447), 2147483584u) >> 2u) * 4 + 0));
-        uint _1455 = 36u + _1180;
-        float _1463 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1455 < _1180) ? 36u : _1455), 2147483584u) >> 2u) * 4 + 0));
-        uint _1464 = 40u + _1180;
-        float _1472 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1464 < _1180) ? 40u : _1464), 2147483584u) >> 2u) * 4 + 0));
-        uint _1473 = 48u + _1180;
-        uint _1481 = 52u + _1180;
-        uint _1489 = 56u + _1180;
-        uint _1497 = 64u + _1180;
-        uint _1506 = 68u + _1180;
-        uint _1514 = 72u + _1180;
-        uint _1522 = 80u + _1180;
-        uint _1531 = 84u + _1180;
-        uint _1540 = 88u + _1180;
-        uint _1549 = 96u + _1180;
-        uint _1557 = 100u + _1180;
-        uint _1565 = 104u + _1180;
-        uint _1573 = 112u + _1180;
-        uint _1581 = 116u + _1180;
-        uint _1589 = 120u + _1180;
+        float _1430 = asfloat(w9.w);
+        const uint4 w10 = heap_ByteAddressBuffer(_1170).Load4(in_view(20u, _1180));
+        float _1438 = asfloat(w10.x);
+        float _1446 = asfloat(w10.y);
+        float _1454 = asfloat(w10.w);
+        const uint4 w11 = heap_ByteAddressBuffer(_1170).Load4(in_view(36u, _1180));
+        float _1463 = asfloat(w11.x);
+        float _1472 = asfloat(w11.y);
         float _1597 = floor(_1109);
         float _1598 = mad(-16.0f, _1597, _1108);
         precise float _1600 = 0.066666670143604278564453125f * _1597;
         float _1605 = asfloat(_461);
         precise float _1606 = _1185 * _1605;
         bool _1607 = _1185 == 0.0f;
-        bool _1608 = _1605 == 0.0f;
         precise float _1611 = _1193 * _1605;
         bool _1612 = _1193 == 0.0f;
         precise float _1615 = _1201 * _1605;
         bool _1616 = _1201 == 0.0f;
         float _1619 = asfloat(_733);
         precise float _1620 = _1201 * _1619;
-        bool _1621 = _1619 == 0.0f;
         precise float _1624 = _1185 * _1619;
         float _1627 = asfloat(_460);
         precise float _1631 = _1193 * _1619;
         float _1634 = asfloat(_734);
         float _1636 = asfloat(_459);
-        precise float _1642 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1473 < _1180) ? 48u : _1473), 2147483584u) >> 2u) * 4 + 0)) + mad(_1454, _1636, mad(_1430, _1627, _1606));
-        precise float _1646 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1481 < _1180) ? 52u : _1481), 2147483584u) >> 2u) * 4 + 0)) + mad(_1463, _1636, mad(_1438, _1627, _1611));
+        precise float _1642 = asfloat(w11.w) + mad(_1454, _1636, mad(_1430, _1627, _1606));
+        const uint4 w12 = heap_ByteAddressBuffer(_1170).Load4(in_view(52u, _1180));
+        precise float _1646 = asfloat(w12.x) + mad(_1463, _1636, mad(_1438, _1627, _1611));
         precise float _1649 = _1642 * _1642;
-        float _1650 = mad(asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1549 < _1180) ? 96u : _1549), 2147483584u) >> 2u) * 4 + 0)), _1636, mad(asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1522 < _1180) ? 80u : _1522), 2147483584u) >> 2u) * 4 + 0)), _1627, mad(asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1497 < _1180) ? 64u : _1497), 2147483584u) >> 2u) * 4 + 0)), _1605, asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1573 < _1180) ? 112u : _1573), 2147483584u) >> 2u) * 4 + 0)))));
-        precise float _1652 = asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1489 < _1180) ? 56u : _1489), 2147483584u) >> 2u) * 4 + 0)) + mad(_1472, _1636, mad(_1446, _1627, _1615));
+        const uint3 w13 = heap_ByteAddressBuffer(_1170).Load3(in_view(96u, _1180));
+        const uint3 w14 = heap_ByteAddressBuffer(_1170).Load3(in_view(80u, _1180));
+        const uint3 w15 = heap_ByteAddressBuffer(_1170).Load3(in_view(112u, _1180));
+        float _1650 = mad(asfloat(w13.x), _1636, mad(asfloat(w14.x), _1627, mad(asfloat(w12.w), _1605, asfloat(w15.x))));
+        precise float _1652 = asfloat(w12.y) + mad(_1472, _1636, mad(_1446, _1627, _1615));
         float _1657 = asfloat(_738);
         precise float _1658 = _1193 * _1657;
         bool _1659 = _1657 == 0.0f;
-        float _1662 = mad(asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1557 < _1180) ? 100u : _1557), 2147483584u) >> 2u) * 4 + 0)), _1636, mad(asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1531 < _1180) ? 84u : _1531), 2147483584u) >> 2u) * 4 + 0)), _1627, mad(asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1506 < _1180) ? 68u : _1506), 2147483584u) >> 2u) * 4 + 0)), _1605, asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1581 < _1180) ? 116u : _1581), 2147483584u) >> 2u) * 4 + 0)))));
+        const uint2 w16 = heap_ByteAddressBuffer(_1170).Load2(in_view(68u, _1180));
+        float _1662 = mad(asfloat(w13.y), _1636, mad(asfloat(w14.y), _1627, mad(asfloat(w16.x), _1605, asfloat(w15.y))));
         precise float _1663 = _1321 * _1650;
-        bool _1665 = _1650 == 0.0f;
         float _1668 = mad(_1652, _1652, mad(_1646, _1646, _1649));
-        float _1669 = mad(asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1565 < _1180) ? 104u : _1565), 2147483584u) >> 2u) * 4 + 0)), _1636, mad(asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1540 < _1180) ? 88u : _1540), 2147483584u) >> 2u) * 4 + 0)), _1627, mad(asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1514 < _1180) ? 72u : _1514), 2147483584u) >> 2u) * 4 + 0)), _1605, asfloat(heap_ByteAddressBuffer(_1170).Load<uint>((min(((_1589 < _1180) ? 120u : _1589), 2147483584u) >> 2u) * 4 + 0)))));
+        float _1669 = mad(asfloat(w13.z), _1636, mad(asfloat(w14.z), _1627, mad(asfloat(w16.y), _1605, asfloat(w15.z))));
         precise float _1670 = _1320 * _1650;
         precise float _1674 = _1185 * _1657;
         precise float _1677 = _1236 * _1642;
@@ -708,7 +663,6 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
         float _1879 = mad(_1094, 2.0f, -1.0f);
         float _1880 = mad(_1102, 2.0f, -1.0f);
         precise float _1881 = _1185 * _1877;
-        bool _1882 = _1877 == 0.0f;
         precise float _1885 = _1201 * _1877;
         precise float _1888 = _1193 * _1877;
         float _1891 = mad(_1098, 2.0f, -1.0f);
@@ -718,7 +672,6 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
         precise float _1901 = _1895 * _1755;
         precise float _1905 = _1897 * _1723;
         precise float _1909 = _1899 * _1704;
-        bool _1910 = _1899 == 0.0f;
         precise float _1913 = _1899 * _1646;
         precise float _1916 = (-0.0f) - (_1901);
         float _1917 = mad(_1897, _1704, _1916);
@@ -727,7 +680,6 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
         precise float _1921 = (-0.0f) - (_1909);
         float _1922 = mad(_1895, _1723, _1921);
         precise float _1924 = _1917 * _1880;
-        bool _1926 = _1880 == 0.0f;
         float _1928 = _1924;
         precise float _1930 = _1920 * _1880;
         float _1933 = _1930;
@@ -853,7 +805,7 @@ void mesh_main(inout uint3 gl_PrimitiveTriangleIndicesEXT[128], inout gl_MeshPer
     {
         uint _2014 = (((((_278 << 1u) & 65536u) | (_288 >> 16u)) + _146) << 2u) + _304;
         uint _2015 = _2014 + _252;
-        uint _2023 = asuint(asfloat(heap_ByteAddressBuffer(_242).Load<uint>((min(((_2015 < _252) ? _2014 : _2015), 2147483584u) >> 2u) * 4 + 0)));
+        uint _2023 = asuint(asfloat(heap_ByteAddressBuffer(_242).Load<uint>((min(max(_2014, _2015), 2147483584u) >> 2u) * 4 + 0)));
         _2033 = ((127u & _2023) | (130048u & (_2023 << 3u))) | (133169152u & (_2023 << 6u));
     }
     else

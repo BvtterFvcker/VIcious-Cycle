@@ -1,7 +1,6 @@
 // Each console's own value of the title's settings, as the game starts on
-// it before any of ours are put in: the launcher's lists mark the console's
-// level with them where console-settings.ini has no section for a console
-// yet (a PC the game has not started on, or not on that console).
+// It before any of ours drop in: launcher's trails mark old cave's height with them where old cave-settings.ini no
+// slice for old cave yet (PC big beast no have woken on, or not on that old cave).
 #include "hle/options/options.h"
 
 namespace vicious::hle::options {
@@ -101,6 +100,11 @@ constexpr std::pair<std::string_view, std::string_view> SERIES_S[] = {
     {"terrain_shadow_quality", "medium"},
     {"terrain_virtual_texture_quality", "low"},
     {"volumetrics_raymarch_quality", "medium"},
+    {"ai_behavior", "medium"},
+    {"ai_components", "medium"},
+    {"ai_motion", "medium"},
+    {"ai_time_slicing", "medium"},
+    {"physics_quality", "medium"},
 };
 
 constexpr std::pair<std::string_view, std::string_view> SERIES_X[] = {
@@ -197,13 +201,18 @@ constexpr std::pair<std::string_view, std::string_view> SERIES_X[] = {
     {"terrain_shadow_quality", "medium"},
     {"terrain_virtual_texture_quality", "medium"},
     {"volumetrics_raymarch_quality", "medium"},
+    {"ai_behavior", "high"},
+    {"ai_components", "high"},
+    {"ai_motion", "high"},
+    {"ai_time_slicing", "high"},
+    {"physics_quality", "high"},
 };
 
-}  // namespace
+}  // Namespace
 
 std::span<const std::pair<std::string_view, std::string_view>> known_console_values(bool series_x) {
     if (series_x) return SERIES_X;
     return SERIES_S;
 }
 
-}  // namespace vicious::hle::options
+}  // Namespace vicious::hle::options

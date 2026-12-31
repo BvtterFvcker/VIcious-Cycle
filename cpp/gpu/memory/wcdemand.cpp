@@ -121,7 +121,7 @@ void vicious_gpu_wcdemand_allocated(size_t allocator, size_t at, size_t len) {
         return;
     }
     uint64_t now = g_counts[0].fetch_add(to - from, std::memory_order_relaxed) + (to - from);
-    fetch_max(g_counts[1], now);
+    raise_to(g_counts[1], now);
 }
 
 void vicious_gpu_wcdemand_freeing(size_t allocator, size_t at) {

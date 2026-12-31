@@ -120,12 +120,12 @@ if ($lastOk -and $pick -eq 0) {
     $size = $sizes[(Read-Choice 'Which resolution? (the size the picture is shown at)' $sizes 3)]
     $upscaler = $upscalers[(Read-Choice 'Which upscaler?' @($upscalers | ForEach-Object { $upscalerNames[$_] }) 1)]
     $upscalerMode = 'quality'
-    if ($upscaler -ne 'off') {
+    if ($upscaler -eq 'dlss') {
         $items = @($modeList | ForEach-Object { "$($modeNames[$_]): renders $(Get-RenderSize $size $modes[$_]), upscaled to $size" })
         $upscalerMode = $modeList[(Read-Choice "Which $($upscalerNames[$upscaler]) mode?" $items ($modeList.IndexOf('quality') + 1))]
     }
     $model = $lastModel
-    if ($upscaler -ne 'off') { $model = $modelList[(Read-Choice 'Which DLSS model?' @('K (the lighter one)', 'L', 'M', 'E (the older kind, the lightest)') 1)] }
+    if ($upscaler -eq 'dlss') { $model = $modelList[(Read-Choice 'Which DLSS model?' @('K (the lighter one)', 'L', 'M', 'E (the older kind, the lightest)') 1)] }
     $dof = @('on', 'off')[(Read-Choice 'Depth of field (DoF)? (off: about 2 fps faster, the distance stays sharp)' @("On (the game's own)", 'Off (+2 fps)') 1 -OffLast)]
     $shaders = @('off', 'on')[(Read-Choice 'Native replacement shaders?' @("Off (the game's own shaders)", "On (this project's own)") 1)]
     $ao = @('game', 'rt')[(Read-Choice 'Ambient occlusion? (ray-traced: rays through the ray-tracing scene, slower)' @("The game's own (screen-space)", 'Ray-traced') 1)]
@@ -152,6 +152,9 @@ if ($lastOk -and $pick -eq 0) {
 Write-Host ''
 Write-Host -ForegroundColor Magenta "Starting: $build, $console, $size, $(Get-UpscalerText $upscaler $upscalerMode), depth of field $dof, native replacement shaders $shaders, ambient occlusion $(if ($ao -eq 'rt') { 'ray-traced' } else { "the game's own" }), $(Get-VramText $vram), $(Get-ReadText $read), ray tracing $rt, $(Get-CapText $cap), $(Get-ReflexText $reflex)"
 
+# (sandbox: release moult on twin of story, see picks.ps1. Dawn asked for in big beast's own menu goes on with same twin.)
+$picked = $build
+$build = Get-BuildName $picked
 $exeDir = Join-Path $root "build\$build"
 $exe = Join-Path $exeDir 'vicious.exe'
 
@@ -194,21 +197,22 @@ $opt['upscaler_mode'] = $upscalerMode
 
 # --- switches: only these, none taken over from the shell ---------------------------------------
 Get-ChildItem env:VICIOUS_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
-# The launcher's Experimental tab: only the switches set away from their default (extra-env.txt below wins).
-# Read only in the development kit (devkit.txt): nobody else has a page to change them on.
+# Levers of launcher pulled away from birth (extra-env.txt below shouts last): choices.ini in every den,
+# experimental.ini only in den of fire keeper (devkit.txt), as other dens have no hole to push them back.
 $devKit = Test-Path -LiteralPath (Join-Path $here 'devkit.txt')
-$experimental = Join-Path $here $(if ($devKit) { 'experimental.ini' } else { 'no-experimental.ini' })
+$switchFiles = @(Join-Path $here 'choices.ini') + @(if ($devKit) { Join-Path $here 'experimental.ini' })
 # Nor is what held each run's frames back kept for anyone else.
 if (-not $devKit) { $env:VICIOUS_LIMIT_LINE = '0' }
-if (Test-Path $experimental) { foreach ($ln in Get-Content $experimental) { if ($ln -match '^\s*(VICIOUS_\w+)\s*=\s*(.*?)\s*$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] } } }
+foreach ($f in $switchFiles) { if (Test-Path -LiteralPath $f) { foreach ($ln in Get-Content -LiteralPath $f) { if ($ln -match '^\s*(VICIOUS_\w+)\s*=\s*(.*?)\s*$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] } } } }
 # Ultra's own fixes (the launcher's Advanced tab): on with the Ultra preset, off with the others; under
-# Advanced the player's changes, kept in launcher.ini beside the preset's.
+# Advanced the player's changes, kept in launcher.ini beside the preset's. The lighting passes in parts are on with
+# every preset: they do nothing below Ultra's global illumination, which any preset can be given.
 $ultraFixes = 'VICIOUS_REFL_DIRECT', 'VICIOUS_SPLIT_GI_ULTRA', 'VICIOUS_ALIAS_POOL_FULL'
 $kept = @{}
 $launcherIni = Join-Path $here 'launcher.ini'
 if (Test-Path -LiteralPath $launcherIni) { foreach ($ln in Get-Content -LiteralPath $launcherIni) { if ($ln -match '^\s*(\w+)\s*=\s*(.*?)\s*$') { $kept[$Matches[1]] = $Matches[2] } } }
 $ultraOn = $opt['graphics'] -eq 'ultra' -or $kept['quality'] -eq 'ultra'
-foreach ($k in $ultraFixes) { Set-Item -Path "env:$k" -Value $(if ($ultraOn) { '1' } else { '0' }) }
+foreach ($k in $ultraFixes) { Set-Item -Path "env:$k" -Value $(if ($ultraOn -or $k -eq 'VICIOUS_SPLIT_GI_ULTRA') { '1' } else { '0' }) }
 if ($kept['advanced'] -eq 'on') {
     foreach ($pair in ("$($kept['advanced_values'])" -split ',')) {
         if ($pair -match '^(VICIOUS_\w+)=([01])$' -and $Matches[1] -in $ultraFixes) { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
@@ -219,8 +223,9 @@ if (Test-Path $extra) { foreach ($ln in Get-Content $extra) { if ($ln -match '^\
 # The player's mods (the launcher's Mods page, picks.ps1): only those switched on, and only while the file is the same.
 $modsOn = @(Get-StartMods $root $here)
 if ($modsOn.Count) { $env:VICIOUS_MODS = $modsOn -join ';' }
-# The game's own frame-rate target follows the frame rate limit: 30 under a limit of 30 or less, else 60.
-$frameRate = if ($cap -in '15', '20', '24', '30') { '30' } else { '60' }
+# Big beast's own sunrise-rate throw mark follows sunrise rate fence line: 30 under fence line of 30 or less, 1000 (its
+# most) with fence line asleep, else 60.
+$frameRate = if ($cap -in '15', '20', '24', '30') { '30' } elseif ($cap -eq 'off') { '1000' } else { '60' }
 $env:VICIOUS_FRAME_RATE = $frameRate
 # The performance panel at the start: the launcher's pick, unless extra-env.txt sets it.
 # The crash report: the card's device-removed data, read into the log if the card crashes.
@@ -240,7 +245,7 @@ if ($opt['recording_threads'] -ne 'default') { $env:VICIOUS_SUBRENDER_WORKERS = 
 $bindFile = Join-Path $here 'bindings.ini'
 Update-BindFile $bindFile
 if ($opt['keyboard'] -eq 'on') { $env:VICIOUS_MNK_BINDINGS = $bindFile }
-if ($opt['ray_tracing'] -in 'reduced', 'off') { $env:VICIOUS_RAY_TRACING = $opt['ray_tracing'] }
+if ($opt['ray_tracing'] -eq 'off') { $env:VICIOUS_RAY_TRACING = $opt['ray_tracing'] }
 if ($opt['graphics'] -eq 'ultra') { $env:VICIOUS_GRAPHICS = 'ultra' }
 # The Mirrors setting of the game's settings.ini: how far the mirror's picture is sharpened. Given here as the
 # mirror's shader is made before the game reads that file (by Prewarm too).
@@ -249,6 +254,11 @@ if ($opt['graphics'] -eq 'ultra') { $env:VICIOUS_GRAPHICS = 'ultra' }
 $savesDir = if ($env:VICIOUS_DATA_DIR) { $env:VICIOUS_DATA_DIR }
     elseif (Test-Path -LiteralPath (Join-Path $root '.vicious-root')) { Join-Path $root 'saves' }
     else { Join-Path $env:LOCALAPPDATA 'VIcious\data' }
+if ($picked -eq 'sandbox' -and -not $PrepareOnly -and -not $Harness -and $savesDir -ne $sandboxDir) {
+    $savesDir = New-Sandbox $savesDir
+    $env:VICIOUS_DATA_DIR = $savesDir
+    Write-Host 'Sandbox: this run plays on a copy of your story. Nothing you do in it is kept, and your story stays as it is'
+}
 $mirrorFile = Get-ChildItem -Path (Join-Path $savesDir '*\settings.ini') -ErrorAction SilentlyContinue |
     Where-Object { $_.Directory.Name -notlike '_*' } | Sort-Object LastWriteTime | Select-Object -Last 1
 $mirrorLevel = if ($mirrorFile -and (Get-Content -LiteralPath $mirrorFile.FullName -Raw) -match '(?m)^\s*mirror_quality\s*=\s*(low|medium|high|ultra)\b') { $Matches[1] } else { 'high' }
@@ -259,15 +269,18 @@ foreach ($pair in @(@('mfg_unlocker', 'VICIOUS_MFG_UNLOCKER'), @('dlss_mfg_unloc
     if ($mirrorFile -and (Get-Content -LiteralPath $mirrorFile.FullName -Raw) -match "(?m)^\s*$($pair[0])\s*=\s*on\b") { Set-Item "env:$($pair[1])" 'on' }
     else { Remove-Item "env:$($pair[1])" -ErrorAction SilentlyContinue }
 }
-$env:VICIOUS_UPSCALER = $opt['upscaler']
-if ($opt['upscaler'] -ne 'off') {
+$env:VICIOUS_UPSCALER = $(if ($opt['upscaler'] -eq 'dlss') { 'dlss' } else { 'off' })
+if ($opt['upscaler'] -eq 'full') {
+    # (Whole big wall painted: nothing left to stretch.)
+    $env:VICIOUS_FULL_SIZE = '1'
+    Write-Host "Upscaler: none, renders and shown at $size"
+} elseif ($opt['upscaler'] -eq 'dlss') {
     $env:VICIOUS_UPSCALER_SCALE = $modes[$opt['upscaler_mode']].ToString([Globalization.CultureInfo]::InvariantCulture)
     Write-Host "Upscaler: $(Get-UpscalerText $opt['upscaler'] $opt['upscaler_mode']), renders $(Get-RenderSize $size $modes[$opt['upscaler_mode']]), shown at $size"
 } else {
-    Write-Host "Upscaler: the game's own, renders $(Get-RenderSize $size $modes['quality']), shown at $size"
+    Write-Host "Upscaler: native, renders $(Get-RenderSize $size $modes['quality']), shown at $size"
 }
 $env:VICIOUS_RESOLUTION = $size
-if ($env:VICIOUS_SANDBOX -eq '1') { Write-Host 'Sandbox: on, with saves of its own. Your story saves are left alone; they are back with it off' }
 # The video memory limit: the layer's card budget, in place of Windows' (unset: Windows' budget).
 if ($vram -ne 'windows') { $env:VICIOUS_VIDEO_MEMORY_MB = $vram }
 # The file read-ahead (cpp\hle\readwarm.cpp): the MB read into the file cache at the start; 0 none.
@@ -291,8 +304,8 @@ $env:VICIOUS_LAUNCH_DIR = $here
 $env:VICIOUS_DLSS_PATH = Join-Path $exeDir 'dlss'
 # DLSS 5 (cpp\gpu\present\neural.cpp): opt-in, with the player's own file at build\<build>\dlss5\nvngx_dlssnr.dll.
 $dlss5 = Join-Path $exeDir 'dlss5'
-if ($lastDlss5 -eq 'on' -and $upscaler -ne 'off' -and (Test-Path -LiteralPath (Join-Path $dlss5 'nvngx_dlssnr.dll'))) { $env:VICIOUS_DLSS5_DIR = $dlss5 }
-# The monitor the game's window closed on, where the next run opens it.
+if ($lastDlss5 -eq 'on' -and $upscaler -eq 'dlss' -and (Test-Path -LiteralPath (Join-Path $dlss5 'nvngx_dlssnr.dll'))) { $env:VICIOUS_DLSS5_DIR = $dlss5 }
+# Big wall big beast's hole stone rolled on on, where one behind gallop cracks it.
 $env:VICIOUS_WINDOW_FILE = Join-Path $here 'window.ini'
 # NVIDIA frame generation unlocker, used only if put at build\<build>\mfg\MFGUnlocker.dll. Its own
 # Backspace menu is moved to F24 (135), which keyboards lack; frame generation is set in the launcher.
@@ -360,8 +373,9 @@ if ($build -eq 'diag' -and -not $env:VICIOUS_CAPTURE) {
 }
 New-Item -ItemType Directory -Force $logs, (Join-Path $root 'saves') | Out-Null
 $log = Join-Path $logs 'last-run.log'
-# The saves as they stand, copied aside before the game opens them (picks.ps1). A copy that fails never holds a start back.
-if (-not $PrepareOnly -and -not $Harness) {
+# Saves as they stand, copied aside before big beast cracks them (picks.ps1). Twin that fails no moon clutches dawn
+# home.
+if (-not $PrepareOnly -and -not $Harness -and $savesDir -ne $sandboxDir) {
     try { if ($kept = Save-SaveCopy $savesDir) { Write-Host "Saves copied to $(Hide-Home $kept)" } }
     catch { Write-Host "The saves could not be copied aside: $(Hide-Home $_.Exception.Message)" }
 }
@@ -390,7 +404,7 @@ Set-Location $exeDir
 # A safe start, only when asked for: Prepare and game alike, so that the list of pipelines Prepare writes is the
 # game's. A benchmark run keeps the picks it measures.
 $safe = $SafeStart -and -not $Harness -and -not $PrepareOnly
-if ($safe) { Write-Host -ForegroundColor Yellow "safe settings for this start, as asked ($(Set-SafeSwitches $vram $experimental))" }
+if ($safe) { Write-Host -ForegroundColor Yellow "safe settings for this start, as asked ($(Set-SafeSwitches $vram $switchFiles))" }
 
 # --- Prepare: everything compiled here, never in the game -----------------------------------------
 # A package's cache (cache-seed\ beside launch\) joins the cache once, before the first Prepare that has
@@ -453,9 +467,6 @@ Write-Host ''
 Write-Host "game: $(Hide-Home $title), as an Xbox $console, $size"
 Write-Host "game frame-rate target: $frameRate (from the frame rate limit), stream budget $($opt['stream_budget'])"
 Write-Host "log:  $(Hide-Home $log)"
-# The exit code the game ends with when its menu asks for a restart: this script starts again then.
-$restartCode = 75
-$env:VICIOUS_RESTART_CODE = "$restartCode"
 $started = Get-Date
 $preset = ''
 if (Test-Path -LiteralPath $launcherIni) {
@@ -463,10 +474,38 @@ if (Test-Path -LiteralPath $launcherIni) {
     # (the launcher's Advanced: the preset with the player's changes on top)
     if (Get-Content -LiteralPath $launcherIni | Where-Object { $_ -match '^\s*advanced\s*=\s*on\b' }) { $preset = "$preset advanced" }
 }
+# What this run does less than the console, or in another way: only what the player set.
+$envNow = @{}
+Get-ChildItem Env: | Where-Object { $_.Name -like 'VICIOUS_*' } | ForEach-Object { $envNow[$_.Name] = $_.Value }
+$apart = @(Get-NonParity $envNow)
+if ($mirrorFile) {
+    $ownNow = @{}
+    Get-Content -LiteralPath $mirrorFile.FullName | Where-Object { $_ -match '^\s*([a-z0-9_]+)\s*=\s*(\S+)' } | ForEach-Object { $ownNow[$Matches[1]] = $Matches[2] }
+    $apart += @(Get-NonParity $ownNow $nonParitySettings)
+}
+if ($preset -match '^(lowest|low|medium)\b') { $apart += "preset=$($Matches[1])" }
+$apartLine = "non-parity: $(if ($apart.Count) { $apart -join ', ' } else { 'none' })"
+Write-Host $apartLine
 # This run's switches, for a run of this build started without this script (a benchmark harness starts
 # vicious.exe itself; main.cpp takes them then). Per PC, never packaged.
 $envLines = [string[]]@(Get-ChildItem Env: | Where-Object { $_.Name -like 'VICIOUS_*' } | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" })
 try { [IO.File]::WriteAllLines((Join-Path $here "last-env-$build.txt"), $envLines, (New-Object Text.UTF8Encoding $false)) } catch { }
+# Gallop before fell in tamer's own hut: each gallop leaves tamer's night workers at their toil, on what nobody else
+# needs, till tamer itself is one of other moult.
+$once = $false
+function Get-DriverMoult { try { "$((Get-CimInstance Win32_VideoController -ErrorAction Stop | Sort-Object DeviceID | ForEach-Object { $_.DriverVersion }) -join ' ')" } catch { '' } }
+if (-not $Harness -and (Test-Path -LiteralPath $driverFaultFile)) {
+    $told = @(Get-Content -LiteralPath $driverFaultFile)
+    $moult = Get-DriverMoult
+    if ($told.Count -lt 3 -or ($moult -and $told[2] -ne $moult)) {
+        # (Other tamer since, or bark scroll of old skin: tried as any other gallop.)
+        Remove-Item -LiteralPath $driverFaultFile -ErrorAction SilentlyContinue
+    } elseif (-not $env:VICIOUS_D3D12_BACKGROUND -and $env:VICIOUS_STEP_B2 -ne '0') {
+        $env:VICIOUS_D3D12_BACKGROUND = 'idle'
+        $once = $true
+        Write-Host "a run with this graphics driver ended with $($told[1]) on $($told[0]): the driver keeps its background work, on processor time nothing else needs, until another driver is installed"
+    }
+}
 # Memory that stays lost once the game is gone (VICIOUS_MEMORY_LEFT=1; off by default): read here and after its end
 # (picks.ps1), a line in its log and in the list of past runs.
 $memory = $null
@@ -489,19 +528,24 @@ $p = Start-Process -FilePath $exe -ArgumentList $args_ -NoNewWindow -PassThru `
 $null = $p.Handle
 Give-MemoryBack
 $p.WaitForExit()
+if ($once) { Remove-Item Env:VICIOUS_D3D12_BACKGROUND -ErrorAction SilentlyContinue }
 Get-Content "$log.err" | Add-Content $log
 Remove-Item -LiteralPath "$log.err"
 Hide-UserFolder @($log)
+Add-Content -LiteralPath $log -Value "launcher: $apartLine"
+# What every run does for the PC, whatever is picked.
+$worldStep = if ($env:VICIOUS_TIME_STEP -match '^\s*(0|title)\s*$') { "the game's own" } else { 'the time each frame took (VICIOUS_TIME_STEP=title: the game''s own)' }
+Add-Content -LiteralPath $log -Value "launcher: for the PC: the world's step is $worldStep; with the card's memory full, far streamed textures lose detail until there is room again"
 $left = ''
 if ($memory) {
     try { $left = Get-MemoryLeft $memory; Add-Content -LiteralPath $log -Value "launcher: $left" }
     catch { Write-Host "the PC's memory could not be read: $($_.Exception.Message)" }
 }
 $script:runLogName = ''
-Save-RunLog $log $started "$console $preset $build$(if ($safe) { ' safe' })"
+Save-RunLog $log $started "$console $preset $picked$(if ($safe) { ' safe' })"
 Write-Host "exit $($p.ExitCode)"
-# The launcher's list of past runs (Logs).
-try { Add-Run $logs $log $started "$console $preset$(if ($build -ne 'release') { " $build" })" $p.ExitCode $script:runLogName $left }
+# Launcher's trail of past gallops (Smoke scrolls).
+try { Add-Run $logs $log $started "$console $preset$(if ($picked -ne 'release') { " $picked" })" $p.ExitCode $script:runLogName $left }
 catch { Write-Host "this run is not in the list of past runs: $($_.Exception.Message)" }
 # The keys of a run that ended well after some play, for the launcher's way back to them.
 try {
@@ -511,11 +555,10 @@ try {
 $loss = if ($p.ExitCode -ne 0) { Get-CardLoss $log } else { '' }
 if ($loss) { Set-Content -LiteralPath $hangFile -Encoding utf8 -Value @("$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", $loss) }
 else { Remove-Item -LiteralPath $hangFile -ErrorAction SilentlyContinue }
-if ($p.ExitCode -eq $restartCode) {
-    # A restart from the game's menu: everything again from the picks as they are now (this run's log
-    # becomes previous-run.log).
-    Write-Host 'restart: asked in the game''s menu; starting again'
-    & $PSCommandPath @PSBoundParameters
-    exit $LASTEXITCODE
+$fault = Get-DriverFault $log $p.ExitCode
+if ($fault) { Set-Content -LiteralPath $driverFaultFile -Encoding utf8 -Value @("$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", $fault, (Get-DriverMoult)) }
+if ($savesDir -eq $sandboxDir) {
+    try { Remove-Sandbox; Write-Host 'Sandbox: its copy of the story is deleted' }
+    catch { Write-Host "Sandbox: its copy could not be deleted now, the next sandbox does it: $(Hide-Home $_.Exception.Message)" }
 }
 exit $p.ExitCode

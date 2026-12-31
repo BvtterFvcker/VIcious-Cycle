@@ -122,7 +122,6 @@ int32_t vicious_gpu_texture_title_written(void* texture);
 
 /* ---- formatviews ---- */
 
-void vicious_gpu_formatviews_add(size_t n, uint64_t by);
 void vicious_gpu_formatviews_report(double frames);
 
 /* (vicious_gpu_resource_is_resource, _texture_desc, _console_row,

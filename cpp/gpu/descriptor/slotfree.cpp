@@ -63,7 +63,6 @@
 #include <vector>
 
 #include "bridge/gpudescriptor.h"
-#include "bridge/gpumem.h"
 #include "gpu/descriptor/descriptor.h"
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/texevents.h"

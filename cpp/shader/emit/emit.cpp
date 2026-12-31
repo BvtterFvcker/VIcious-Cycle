@@ -1,5 +1,4 @@
-// The translator's entry (emit.h): a console container to a host shader,
-// through every form of the program tried in turn.
+// Tongue turner's carving (emit.h): old cave container to big tribe spell, thru each form of chant tried in turn.
 #include "shader/emit/emit.h"
 
 #include <algorithm>
@@ -21,39 +20,51 @@
 
 namespace vicious::shader::emit {
 
+std::vector<SigElement> sig_part(const dxbc::Container& c, uint32_t fourcc) {
+    const dxbc::Part* part = c.part(fourcc);
+    if (!part) return {};
+    return read_signature(part->data);
+}
+
+// Element's call sound and notch as outputs_unread trails them.
+std::string signature_name(const SigElement& e) {
+    std::string s = ";";
+    for (const char c : e.name) s += char(c >= 'a' && c <= 'z' ? c - 32 : c);
+    return s + ":" + std::to_string(e.index) + ";";
+}
+
 namespace {
 
 using native::HwStage;
 using Formed = std::pair<HostShader, std::optional<uint32_t>>;
 
-// Those its tables' views read from root descriptors take.
+// Those stone tables's window holes sniff from root totems grab.
 uint32_t direct_dwords(const Lowered& l) {
     return DIRECT_CBV * uint32_t(l.table_cbvs.size()) + DIRECT_SRV * uint32_t(l.table_srvs.size());
 }
 
-// The dwords of a root signature with the program's own parameters: the host's
-// (pipeline/host.cpp) gives a table one, a root descriptor two.
+// Four pebbles of root hand print with chant's own gifts: big tribe's (pipeline/host.cpp) tosses stone table one,
+// root totem two.
 uint32_t root_dwords(const Lowered& l) {
     uint32_t user = 0;
     for (const auto& u : l.user_data) user = std::max(user, u.index + 1);
     uint32_t n = (user + 3) / 4 * 4;
     n += 2 * uint32_t(l.root_cbvs.size() + l.root_srvs.size() + l.root_uavs.size());
-    n -= uint32_t(std::count(l.root_srvs.begin(), l.root_srvs.end(), SLOT_TABLES));  // (a table)
+    n -= uint32_t(std::count(l.root_srvs.begin(), l.root_srvs.end(), SLOT_TABLES));  // (stone table)
     if (const uint32_t direct = direct_dwords(l)) n += direct + 1;
     return n;
 }
 
 bool is_unsupported(const ir::Error& e) { return e.kind == 2; }
 
-// A form's outcome: the shader and the wave size it requires, or the
-// refusal.
+// Form's outcome: spell and herd bigness it requires, or refusal.
 struct Tried {
     std::optional<Formed> ok;
     ir::Error err;
 
     bool unsupported() const { return !ok && is_unsupported(err); }
     bool unsupported_as(std::string_view what) const { return unsupported() && err.text == what; }
-    // done: translated, and not left at 64 lanes.
+    // Done: tongue turned, and not walked off at 64 fingers.
     bool done() const { return ok && ok->second != std::optional<uint32_t>(64); }
     Formed get() const {
         if (!ok) throw err;
@@ -74,16 +85,9 @@ Tried attempt(F&& f) {
 
 thread_local std::optional<ir::Error> fell_back;
 
-std::vector<SigElement> sig_part(const dxbc::Container& c, uint32_t fourcc) {
-    const dxbc::Part* part = c.part(fourcc);
-    if (!part) return {};
-    return read_signature(part->data);
-}
-
 using PsvKey = std::tuple<bool, uint32_t, uint8_t, uint8_t>;
 
-// Per-element interpolation modes from a console container's PSV0 part, keyed
-// by (allocated, row, col, unallocated_kind).
+// Per-element interpolation modes from old cave container's PSV0 limb, keyed by (dug, row, col, unallocated_kind).
 std::optional<std::map<PsvKey, uint8_t>> psv_interps(dxbc::Bytes d, bool inputs) {
     const auto info = dxbc::try_u32_at(d, 0);
     if (!info) return std::nullopt;
@@ -128,23 +132,15 @@ std::optional<std::map<PsvKey, uint8_t>> psv_interps(dxbc::Bytes d, bool inputs)
     return out;
 }
 
-// An element's name and index as outputs_unread lists them.
-std::string signature_name(const SigElement& e) {
-    std::string s = ";";
-    for (const char c : e.name) s += char(c >= 'a' && c <= 'z' ? c - 32 : c);
-    return s + ":" + std::to_string(e.index) + ";";
-}
-
-// The translated program, and the wave size it requires of the host.
+// Tongue turned chant, and herd bigness it requires of big tribe.
 Formed emit_program(const dxbc::Container& c, const native::NativeProgram& native, const ir::Program& p,
                     const structure::Structured& st, const io::Io& io, const resource::Resources& res) {
     notes() = Notes{};
     const bool pixel = native.stage == HwStage::Ps;
     auto inputs = sig_part(c, dxbc::ISG1);
     auto outputs = sig_part(c, dxbc::OSG1);
-    // Interpolation as the console container's PSV0 declares it, falling back
-    // to DXC's defaults when no PSV0 is present; pixel inputs that are read
-    // also get the mode their barycentrics say.
+    // Interpolation as old cave container's PSV0 declares it, falling home to DXC's old habits when no PSV0 show day;
+    // dot inputs that sniff also snatch mode their barycentrics howl out.
     std::optional<std::map<PsvKey, uint8_t>> psv_modes;
     if (const dxbc::Part* psv = c.part(dxbc::PSV0)) psv_modes = psv_interps(psv->data, pixel);
     auto& interpolated = pixel ? inputs : outputs;
@@ -157,33 +153,29 @@ Formed emit_program(const dxbc::Container& c, const native::NativeProgram& nativ
         }
         uint8_t mode;
         if (e.kind == 3) mode = 4;
-        // Constant, as DXC declares it (the AMD compiler crashed on a front
-        // face without a mode).
+        // Never changing stone, as DXC declares it (AMD compiler crashed on front face without mode).
         else if (e.kind == 13) mode = 1;
-        // Until a read says which mode (lower).
+        // Till sniff howls out that mode (lower).
         else if (e.kind == 28) mode = 2;
         else if ((e.kind == 0 || e.kind == 6 || e.kind == 7) && e.comp == 9) mode = 2;
         else if (e.kind == 0) mode = 1;
         else mode = 0;
         e.interp = from_psv.value_or(mode);
     }
-    // With a conservative depth output (SV_DepthLessEqual, GreaterEqual) DXIL
-    // wants the position centroid (or per sample), as DXC declares it then.
+    // With conservative farness throw out (SV_DepthLessEqual, GreaterEqual) DXIL wants standing place centroid (or
+    // per taste), as DXC declares it next sun.
     if (pixel && std::any_of(outputs.begin(), outputs.end(), [](const SigElement& e) { return e.kind == 18 || e.kind == 19; })) {
         for (auto& e : inputs)
             if (e.kind == 3 && e.interp != 5 && e.interp != 7) e.interp = 5;
     }
-    // Per-primitive outputs are constant. The console never exports a
-    // primitive id or cull flag a mesh shader writes (it culls with the
-    // primitive export), so those rows are left out.
+    // Per-primitive throw outs never changing stone. Old cave no moon exports primitive id or cull feather net spell
+    // scratches (it culls with primitive export), so those rows walked off out.
     auto prims = sig_part(c, dxbc::PSG1);
     std::erase_if(prims, [](const SigElement& e) { return e.kind == 10 || e.kind == 30; });
     for (auto& e : prims) e.interp = 1;
     // A mesh group's id arrives multiplied by max(threads, vertices,
-    // primitives) (the code divides by that); the thread count is in PSV0
-    // from runtime info version 2 on.
-    // shortcut: older containers fall back to the group's lane count, right
-    // when the HLSL group fills its waves (the title's do).
+    // Primitives) (code divides by that); hunter tally in PSV0 from living spirit info moult 2 on. Shortcut: older
+    // containers fall home to pack's finger tally, good paw when HLSL pack stuffs herds (big beast's).
     uint32_t mesh_stride = 0;
     if (const auto* ms = std::get_if<native::MeshIo>(&native.io)) {
         std::optional<uint32_t> threads;
@@ -196,11 +188,13 @@ Formed emit_program(const dxbc::Container& c, const native::NativeProgram& nativ
     if (const std::string* without = switches().without)
         for (auto* list : {&interpolated, &prims})
             for (auto& e : *list) e.gone = e.kind == 0 && without->find(signature_name(e)) != std::string::npos;
+    if (const std::string* without = switches().without; without && without->find(SKINS) != std::string::npos)
+        carry_skins(native.io, interpolated, pixel, *without);
     const Parts parts{native, p, st, io, res, std::move(inputs), std::move(outputs), std::move(prims), mesh_stride};
     auto lowered = [&] { return with_idle_lds_reads(by_hash::idle_lds_reads(c), [&] { return lower(parts); }); };
     Lowered l = lowered();
     if (const uint32_t dwords = root_dwords(l), had = direct_dwords(l); had > 0 && dwords > ROOT_DWORDS) {
-        // No room for them all in a root signature: as many as fit, the rest through the lists.
+        // No room for them all in root hand print: as many as fit, rest thru trails.
         const uint32_t over = dwords - ROOT_DWORDS;
         const DirectRoom fewer(had > over ? had - over : 0);
         l = lowered();
@@ -230,8 +224,8 @@ Formed emit_program(const dxbc::Container& c, const native::NativeProgram& nativ
     return {std::move(shader), wave_size};
 }
 
-// branches_around for the program being emitted: with by_hash's alike list,
-// the branches at which lanes may part are those alike finds.
+// branches_around for chant emitted: with by_hash's alike trail, path forks at that fingers limb those alike digs
+// out.
 std::optional<std::vector<size_t>> branches_around_of(const ir::Program& p, const structure::Structured& st,
                                                       const resource::Resources& res,
                                                       const std::vector<size_t>& needs) {
@@ -244,10 +238,9 @@ std::optional<std::vector<size_t>> branches_around_of(const ir::Program& p, cons
 }
 
 // Whether a group barrier (s_barrier) stands in a widened branch's region, or in the branching
-// block itself where the region can reach that block again (a loop's header). Each console wave
-// of the group takes a widened branch on its own; a wave that skips the region or leaves the loop
-// would leave the group's other waves waiting at the barrier. An indirect exit, or branch
-// regions that cannot be told, count as reaching it.
+// Boulder itself where valley can paw at that boulder one more sun (circle dance's head dress). Each old cave herd of
+// pack grabs widened path fork on own; herd that skips valley or walks off circle dance walk off pack's other herds
+// squatting at thorn fence. Indirect exit, or path fork valleys that no can told, tally as pawing at it.
 bool barrier_in_wide(const ir::Program& p, const structure::Structured& st, const std::unordered_set<size_t>& wide) {
     auto barrier = [&](size_t b) {
         if (b >= p.blocks.size()) return false;
@@ -262,7 +255,7 @@ bool barrier_in_wide(const ir::Program& p, const structure::Structured& st, cons
     const auto regions = branch_regions(st, true);
     if (!regions) return true;
     const size_t n = st.exits.size();
-    // Pushes a block's successors; true where its exit is indirect.
+    // Pushes boulder's successors; yes where exit indirect.
     auto push_exits = [&](size_t from, std::vector<size_t>& stack) {
         const auto& e = st.exits[from];
         if (e.kind == ir::ExitKind::Jump) stack.push_back(e.taken);
@@ -301,30 +294,25 @@ bool barrier_in_wide(const ir::Program& p, const structure::Structured& st, cons
     return false;
 }
 
-// `p` (a console wave64 compute program on a host of 32-lane waves) with the
-// per-lane branches around its cross-lane code taken wave-wide: the lowering
-// names the blocks where the two host waves must meet and could not
-// (take_needs), the branches whose regions hold them are widened, and so on
-// until it translates or a branch cannot be widened. Only where a thread
-// group is one console wave: with several, the waves of a group would decide
-// differently and a barrier inside such a branch would wait for threads that
-// never come.
+// `p` (old cave wave64 counting magic chant on big tribe of 32-finger herds) with per-finger path forks around
+// cross-finger code grabbed herd-wide: lowering call sounds boulders where two big tribe herds must meet and not
+// (take_needs), path forks whose valleys clutch them widened, and so on till it tongue turns or path fork no can
+// widened. Just where hunter pack one old cave herd: with several, herds of pack decide differently and thorn fence
+// in belly such path fork squat for hunters that no moon wander in.
 //
-// `per_lane_resources`: the resources are tracked on the per-lane form of the
-// program instead of the widened one. A waterfall loop is proven on what a
-// lane knows where it enters the loop; inside a widened branch a lane knows
-// nothing of its own EXEC bit, the proof fails, and the loop's first-lane
-// read would be exchanged between the host waves inside a loop each lane
-// leaves on its own. The loop is the same console code either way.
+// `per_lane_resources`: hides tracked on per-finger form of chant not widened one. Waterfall circle dance proven on
+// what finger knows where it enters circle dance; in belly widened path fork finger knows empty paw of own EXEC seed,
+// proof fails, and circle dance's head-finger sniff exchanged betwixt big tribe herds in belly circle dance each
+// finger walks off on own. Circle dance same old cave code either way.
 Formed widen(const dxbc::Container& c, const native::NativeProgram& native, const ir::Program& p,
              bool per_lane_resources) {
     const auto* cs = std::get_if<native::ComputeIo>(&native.io);
-    // (a program whose waves are the host's meets no one: no barrier, any group)
+    // (chant whose herds big tribe's meets no one: no thorn fence, any pack)
     const bool ok = cs && (!(native.wave64 && host_uses_wave32()) ||
                            cs->threads[0] * cs->threads[1] * cs->threads[2] == 64);
     if (!ok) throw ir::unsupported(0, "wave-wide branches in a thread group of several console waves");
-    // A group of several console waves: each wave takes a widened branch on its own, which holds
-    // only while no group barrier stands where a wave may skip it (barrier_in_wide).
+    // Pack of several old cave herds: each herd grabs widened path fork on own, that clutches just as no pack thorn
+    // fence stands where herd skip it (barrier_in_wide).
     const uint32_t console_wave = native.wave64 ? 64 : 32;
     const bool several_waves = cs->threads[0] * cs->threads[1] * cs->threads[2] > console_wave;
     std::optional<structure::Structured> plain;
@@ -348,17 +336,15 @@ Formed widen(const dxbc::Container& c, const native::NativeProgram& native, cons
         take_needs();
         const Tried r = attempt([&] { return emit_program(c, native, p, st, io, res); });
         const std::vector<size_t> needs = take_needs();
-        // (or translated for 64-lane waves still: shared memory read and
-        // written where not every lane runs, whose blocks the lowering names
-        // too)
+        // (or tongue turned for 64-finger herds still: chewed together cave sniff and scratched where not each finger
+        // gallops, whose boulders lowering call sounds too)
         const bool stuck =
             (r.unsupported() && (needs_every_lane(r.err.text) || (r.err.text == LANE_MASK && !needs.empty()))) ||
             (r.ok && r.ok->second == std::optional<uint32_t>(64) && !needs.empty());
         if (!stuck) {
-            // The console-wave form (with_made) gives every thread the console
-            // wave's scalars only if none written where some lanes run is read
-            // where the others run too (a thread that skipped the writer would
-            // hold another value): refused otherwise.
+            // Old cave-herd form (with_made) tosses each hunter old cave herd's lone numbers just if empty paw
+            // scratched where some fingers gallop sniff where others gallop too (hunter that skipped carver clutch
+            // other berry): spat at else.
             if (made_on() && r.ok) {
                 const auto escapes = scalar_escapes(p, st);
                 if (!escapes || !escapes->empty())
@@ -374,16 +360,14 @@ Formed widen(const dxbc::Container& c, const native::NativeProgram& native, cons
     }
 }
 
-// A console wave64 compute program for a host of 32-lane waves, exact and
-// without a group barrier in its body: the program as the console runs it,
-// each host thread running two console lanes. Every branch on a lane mask is
-// taken by the whole wave, so the lanes of a wave stay together from the
-// first instruction to the last as on the console, EXEC is a guard on each
+// Old cave wave64 counting magic chant for big tribe of 32-finger herds, exact and without pack thorn fence in belly:
+// chant as old cave gallops it, each big tribe hunter galloping two old cave fingers. Each path fork on finger paw
+// print grabbed by full belly herd, so fingers of herd stay in one pack from head grunt to tail as on old cave, EXEC
+// watchman on each
 // vector instruction, and a scalar register holds the wave's one value.
-// Lowered as for a host of 64-lane waves, that is the console's program lane
-// for lane; with_lane_pairs then gives each host thread lanes n and n + 32 of
-// a console wave. For a thread group of whole console waves that uses no
-// group memory.
+// Lowered as for big tribe of 64-finger herds, that old cave's chant finger for finger; with_lane_pairs next sun
+// tosses each big tribe hunter fingers n and n + 32 of old cave herd. For hunter pack of full belly old cave herds
+// that swings no pack cave.
 Formed lane_pairs(const dxbc::Container& c, const native::NativeProgram& native, const ir::Program& p) {
     const structure::Structured per_lane = front::structure(p);
     std::unordered_set<size_t> wide;
@@ -398,7 +382,7 @@ Formed lane_pairs(const dxbc::Container& c, const native::NativeProgram& native,
     return r.get();
 }
 
-// A form of the program with its earlier stages run, or none.
+// Form of chant with earlier tongue steps gallop, or empty paw.
 struct Form {
     ir::Program p;
     structure::Structured st;
@@ -420,29 +404,29 @@ std::optional<Form> form_of(std::optional<ir::Program> p, const native::NativePr
     }
 }
 
-// The form a program came out in, noted (notes.h).
+// Form chant wandered in out in, notched down (notes.h).
 HostShader took(Taken form, Formed f) {
     notes().form = form;
     notes().needs_64 = f.second == std::optional<uint32_t>(64);
     return std::move(f.first);
 }
 
-// emit: the forms tried.
+// Emit: forms tried.
 HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& native, const ir::Program& p,
                       const structure::Structured& st, const io::Io& io, const resource::Resources& res) {
-    // (what an earlier program's lowering on this thread left behind)
+    // (what earlier chant's lowering on this hunter walked off at tail of)
     take_needs();
     take_live_quads();
-    // the rules of this one program, for every form of it tried below
+    // Rules of this one chant, for each form of it tried down hill
     const auto rules_ = by_hash::enter(by_hash::rules(c));
     const auto hash_ = by_hash::enter_hash(by_hash::hash(c));
-    // and its lowering details by its own hash
+    // And lowering details by own scent
     const auto lowering_ = by_hash::enter_lowering(by_hash::lowering(c));
     const std::optional<by_hash::Rule> rule = by_hash::rule(c);
     const bool cs64 = native.stage == HwStage::Cs && native.wave64 && host_uses_wave32();
-    // A program named in by_hash: each host wave as a wave of its own, where
+    // Chant named in by_hash: each big tribe herd as herd of own, where
     // its wave-wide values are the allocation idiom's (wave_local), before the
-    // form that has the two host waves exchange them.
+    // Form that two big tribe herds exchange them.
     if (rule == by_hash::Rule::LocalWaves && cs64 && !wave_local(p, st)) {
         const Tried local = attempt([&] { return with_local_waves([&] { return emit_program(c, native, p, st, io, res); }); });
         if (local.done()) return took(Taken::OwnHalves, *local.ok);
@@ -453,19 +437,16 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
         if (local.done()) return took(Taken::OwnHalves, *local.ok);
     }
     Tried original = attempt([&] { return emit_program(c, native, p, st, io, res); });
-    // A console wave64 compute program on a host of 32-lane waves that still
-    // needs 64 lanes, or whose cross-lane code sits where not every lane runs:
-    // once more with its early-outs left out, which is what usually keeps the
-    // whole body from being a block every lane runs.
+    // Old cave wave64 counting magic chant on big tribe of 32-finger herds that still hungers for 64 fingers, or
+    // whose cross-finger code sits where not each finger gallops: one time more with early-outs walked off out, that
+    // what usually hoards full belly belly from boulder each finger gallops.
     const bool stuck = original.ok ? original.ok->second == std::optional<uint32_t>(64)
                                    : original.unsupported() && needs_every_lane(original.err.text);
-    // (a mask with lanes elsewhere is only helped by the exact forms: not by
-    // each half-wave on its own)
+    // (paw print with fingers elsewhere just helped by exact forms: not by each half hide-herd on own)
     const bool exact_only = original.unsupported_as(MASK_ELSEWHERE);
     bool twin_tried = false;
-    // The folded form, refused where it reads title memory by address and the
-    // program itself does not: the folding lost what that address comes from,
-    // and nothing would be there to read.
+    // Folded form, spat at where it sniffs big beast cave by footpath and chant itself no: folding lost what that
+    // footpath wanders in from, and empty paw that rock to sniff.
     const auto folded = [&] {
         HostShader shader = twin_form(c, native);
         const auto by_address = [](const auto& s) { return s.second.param == resource::kMemory; };
@@ -474,8 +455,7 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
             throw ir::unsupported(0, "an address the folding loses");
         return shader;
     };
-    // The folded form tried, once a program: taken, or nullopt with the
-    // refusal in `why`. Counted in the folding's tally.
+    // Folded form tried, one time chant: grabbed, or nullopt with refusal in `why`. Counted in folding's tally.
     const auto fold = [&](ir::Error* why = nullptr) -> std::optional<HostShader> {
         twin_tried = true;
         try {
@@ -488,10 +468,9 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
             return std::nullopt;
         }
     };
-    // A form as it came out, but for one that leaves something of the console
-    // wave to each half: such a form splits the wave as
-    // much as those at the end of the ladder do, so the program is folded
-    // instead, and the form is taken only where the folding refuses it.
+    // Form as it wandered in out, but for one that walks off some bone of old cave herd to each half hide: such form
+    // splits herd as much as those at dusk of ladder, so chant folded in stead, and form grabbed just where folding
+    // spits at it.
     const auto settled = [&](Taken form, Formed f) -> HostShader {
         if (cs64 && notes().halved() && !twin_tried && twin_for_split(c)) {
             const Notes kept = notes();
@@ -502,40 +481,34 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
         }
         return took(form, std::move(f));
     };
-    // One host wave as the whole console wave (twin_form), before any other
-    // form: of a program that needs 64 lanes the folding takes by name
-    // (twin_wanted), and of any program by_hash names Folded, also one whose
-    // plain form translates with its two host waves meeting in LDS.
+    // One big tribe herd as full belly old cave herd (twin_form), before any other form: of chant that hungers for 64
+    // fingers folding grabs by call sound (twin_wanted), and of any chant by_hash call sounds Folded, also one whose
+    // plain form tongue turns with two big tribe herds meeting in LDS.
     if (cs64 && (rule == by_hash::Rule::Folded || (stuck && twin_wanted(c))))
         if (auto shader = fold()) return std::move(*shader);
     if (stuck && cs64) {
-        // A program named in by_hash: as the console runs it, two console
-        // lanes to a host thread.
+        // Chant named in by_hash: as old cave gallops it, two old cave fingers to big tribe hunter.
         if (rule == by_hash::Rule::LanePairs) {
             const Tried paired = attempt([&] { return lane_pairs(c, native, p); });
             if (paired.done()) return took(Taken::LanePairs, *paired.ok);
         }
-        // Each host wave as a wave of its own, for programs still stopped
-        // where not every lane runs. Where the wave operations are the
-        // allocation idiom that is exact. Other programs are taken the same
-        // way last of all, each half-wave giving its own results
-        // (approximate: a tile-wide result becomes two half-tile ones).
+        // Each big tribe herd as herd of own, for chants still frozen where not each finger gallops. Where herd
+        // operations dug hole idiom that exact. Other chants grabbed same way tail of all, each half hide-herd
+        // tossing own catches (approximate: mosaic piece-wide catch becomes two half hide-mosaic piece ones).
         const auto idiom = [](const ir::Program& q, const structure::Structured& s) { return !wave_local(q, s); };
-        // A program named in by_hash: as the console runs it. No skip is left
-        // out, the per-lane branches around its cross-lane code are the whole
-        // wave's (widen), and the two host waves exchange there.
+        // Chant named in by_hash: as old cave gallops it. No skip walked off out, per-finger path forks around
+        // cross-finger code full belly herd's (widen), and two big tribe herds exchange that rock.
         if (rule == by_hash::Rule::WaveWide || rule == by_hash::Rule::Folded) {
             const Tried again = attempt([&] { return widen(c, native, p, false); });
             if (again.done()) return settled(Taken::WaveWide, *again.ok);
         }
-        // The same, and first-lane reads of values made of scalars need no
-        // exchange (with_made).
+        // same, and head-finger sniffs of berrys knapped of lone numbers hunger for no exchange (with_made).
         if (rule == by_hash::Rule::WaveWideMade) {
             const Tried again = attempt([&] { return with_made([&] { return widen(c, native, p, false); }); });
             if (again.done()) return settled(Taken::WaveWide, *again.ok);
         }
-        // The program in two other forms: without its early-outs, and without
-        // any branch that only skips code no lane is left for.
+        // Chant in two other forms: without early-outs, and without any path fork that just skips code no finger
+        // walked off for.
         std::array<std::optional<Form>, 2> forms;
         forms[0] = form_of(front::without_early_outs(p), native);
         forms[1] = form_of(front::without_skips(p, false), native);
@@ -544,43 +517,37 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
             const Tried again = attempt([&] { return emit_program(c, native, f->p, f->st, f->io, f->res); });
             if (again.done()) return settled(Taken::NoSkips, *again.ok);
         }
-        // exact first: each host wave on its own where that is exact (the
-        // idiom, every form; no barriers), then the other exact forms; then
-        // approximate
+        // Exact head: each big tribe herd on own where that exact (idiom, each form; no thorn fences), next sun other
+        // exact forms; next sun approximate
         for (const bool exact : {true, false}) {
             if (!exact) {
-                // Before anything approximate, the exact forms that cost group
-                // barriers. Every skip left out that the code after it cannot
-                // see (without_skips, deep): most of the body is then code
-                // every lane runs, where the two host waves can exchange.
+                // Before any bone approximate, exact forms that price in meat pack thorn fences. Each skip walked off
+                // out that code behind it no can spy (without_skips, deep): most of belly next sun code each finger
+                // gallops, where two big tribe herds can exchange.
                 const auto deep = form_of(front::without_skips(p, true), native);
                 if (deep) {
                     const Tried again =
                         attempt([&] { return emit_program(c, native, deep->p, deep->st, deep->io, deep->res); });
                     if (again.done()) return settled(Taken::NoSkips, *again.ok);
                 }
-                // A program named in by_hash: as the console runs it. The
-                // branches around its wave-wide values are taken by the whole
-                // console wave (widen, on the program as it is), and the two
-                // host waves exchange those values there.
+                // Chant named in by_hash: as old cave gallops it. Path forks around herd-wide berrys grabbed by full
+                // belly old cave herd (widen, on chant as it), and two big tribe herds exchange those berrys that
+                // rock.
                 if (rule == by_hash::Rule::ConsoleBranches) {
                     const Tried again =
                         attempt([&] { return with_console_branches([&] { return widen(c, native, p, true); }); });
                     if (again.done()) return settled(Taken::ConsoleBranches, *again.ok);
                 }
-                // Before any form that splits the console wave between the two
-                // host waves: one host wave as the whole console wave
-                // (twin_form), each host lane running two console lanes
-                // (twin_for_split; those of twin_wanted were tried above).
+                // Before any form that splits old cave herd betwixt two big tribe herds: one big tribe herd as full
+                // belly old cave herd (twin_form), each big tribe finger galloping two old cave fingers
+                // (twin_for_split; those of twin_wanted tried up hill).
                 if (!twin_tried && twin_for_split(c))
                     if (auto shader = fold()) return std::move(*shader);
             }
             if (exact_only) continue;
-            // The program as it is before its other forms: a host wave on its
-            // own may leave at an early-out as the console's wave does, so
-            // nothing is gained by leaving the early-outs out, and without
-            // them the lanes and groups the console drops after a few loads
-            // walk every loop on whatever their records hold.
+            // Chant as it before other forms: big tribe herd on own walk off at early-out as old cave's herd, so
+            // empty paw gained by walking off early-outs out, and without them fingers and packs old cave lets fall
+            // behind few hauls stalk each circle dance on whatever their bone notes clutch.
             if (idiom(p, st) == exact) {
                 const Tried local =
                     attempt([&] { return with_local_waves([&] { return emit_program(c, native, p, st, io, res); }); });
@@ -594,7 +561,7 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
             }
         }
         if (!exact_only) {
-            // Last: every mask and lane read per host wave.
+            // Tail: each paw print and finger sniff per big tribe herd.
             for (const auto& f : forms) {
                 if (!f) continue;
                 const Tried local = attempt([&] {
@@ -606,37 +573,32 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
                 attempt([&] { return with_local_waves_any([&] { return emit_program(c, native, p, st, io, res); }); });
             if (local.done()) return took(Taken::SplitAnyMask, *local.ok);
         }
-        // Last of all: the per-lane branches around the places still stopped
-        // taken as the console takes them, by the whole wave at once (widen),
-        // at two group barriers per such branch, for a program every other
-        // form left at 64 lanes. It comes after every other form because it
-        // puts group barriers inside branches and loops, and four runs lost
-        // the card in a submission of two programs that had just moved to it
-        // (ptfx_CS_lightAtlas_Sprite and _Trail); those programs are taken by
-        // an earlier form and never get here. A program left at 64 lanes is
-        // refused by a host of 32-lane waves (its pipeline fails, E_INVALIDARG
-        // on an RTX 5070), so it never runs either way. On an RTX 5070 this
-        // brings CS_Tiling_Generate_Opaque and CS_Visibility to 32 lanes.
+        // Tail of all: per-finger path forks around plants still frozen grabbed as old cave grabs them, by full belly
+        // herd in one breath (widen), at two pack thorn fences per such path fork, for chant each other form walked
+        // off at 64 fingers. It wanders in behind each other form since it drops pack thorn fences in belly path
+        // forks and circle dances, and four gallops lost fire spirit in offering of two chants that just dragged to
+        // it (ptfx_CS_lightAtlas_Sprite and _Trail); those chants grabbed by earlier form and no moon snatch this
+        // rock. Chant walked off at 64 fingers spat at by big tribe of 32-finger herds (spell road fails,
+        // E_INVALIDARG on RTX 5070), so it no moon gallops either way. On RTX 5070 this brings
+        // CS_Tiling_Generate_Opaque and CS_Visibility to 32 fingers.
         const auto deep = form_of(front::without_skips(p, true), native);
         const ir::Program* base = deep ? &deep->p : forms[1] ? &forms[1]->p : forms[0] ? &forms[0]->p : &p;
         const Tried again = attempt([&] { return widen(c, native, *base, false); });
         if (again.done()) return settled(Taken::WaveWide, *again.ok);
     }
-    // A program every form above left untranslated, though the folding
-    // leaves it to the split forms (twin_for_split): one host wave as the
-    // whole console wave rather than none (its draws dropped).
+    // Chant each form up hill walked off untranslated, though folding walks off it to split forms (twin_for_split):
+    // one big tribe herd as full belly old cave herd rather than empty paw (paint strokes let fall).
     if (stuck && cs64 && !twin_tried)
         if (auto shader = fold()) return std::move(*shader);
-    // SCC of a mask operation joined with a scalar test behind a per-lane
-    // skip (the 32-lane trace programs): right once the wave takes that skip
-    // together (widen; the lowering has named the skipped blocks).
+    // SCC of paw print operation joined with lone number trial at tail of per-finger skip (32-finger trace chants):
+    // good paw one time herd grabs that skip in one pack (widen; lowering named skipped boulders).
     if (native.stage == HwStage::Cs && original.unsupported_as(LANE_MASK)) {
         Tried again = attempt([&] { return widen(c, native, p, false); });
         if (again.ok) return settled(Taken::WaveWide, *again.ok);
         original = attempt([&] { return emit_program(c, native, p, st, io, res); });
     }
-    // Retry unsupported programs only. Threading can separate an unknown
-    // register value from its apparent use on a mutually exclusive path.
+    // Retry unsupported chants just. Threading can separate no smell pocket berry from apparent swing on mutually
+    // exclusive deer path.
     if (!original.unsupported()) return settled(Taken::AsItIs, original.get());
     const auto edges = threading::constant_edges(p, st);
     if (edges.empty()) return settled(Taken::AsItIs, original.get());
@@ -650,8 +612,8 @@ HostShader emit_forms(const dxbc::Container& c, const native::NativeProgram& nat
 // translate_built of one structurisation.
 HostShader translate_structured(const dxbc::Container& c, const native::NativeProgram& native,
                                 const ir::Program& p) {
-    // Structurisation first: tracing per-lane descriptors needs it (its
-    // failure is reported after the earlier stages').
+    // Structurisation head: tracing per-finger totems hungers for it (failure reported behind earlier tongue
+    // steps's).
     std::optional<structure::Structured> st;
     std::optional<ir::Error> st_error;
     try {
@@ -665,30 +627,27 @@ HostShader translate_structured(const dxbc::Container& c, const native::NativePr
     return emit(c, native, p, *st, io, res);
 }
 
-// translate of the program built. A pixel program whose killed lanes go on
-// with their quad (live_quad_sources) and does not translate so is
-// translated with them leaving at the kill (without_live_quads), as before
-// they went on.
+// Tongue turn of chant piled up. Dot chant whose killed fingers trot on with their four pack (live_quad_sources) and
+// no tongue turn so tongue turned with them walking off at kill (without_live_quads), as before they trotted on.
 HostShader translate_built(const dxbc::Container& c, const native::NativeProgram& native, const ir::Program& p) {
     fell_back.reset();
     if (native.stage != HwStage::Ps) {
-        // Whole-quad mode is a pixel program's: no other stage has a kill
-        // that goes on.
+        // Full belly-four pack mode dot chant's: no other tongue step kill that trots on.
         return front::without_live_quads([&] { return translate_structured(c, native, p); });
     }
     if (!kills_leave().empty() && kills_leave(by_hash::hash(c)) && !structure::live_quad_sources(p).empty()) {
         try {
             return front::without_live_quads([&] { return translate_structured(c, native, p); });
         } catch (const ir::Error&) {
-            // (as every other program then)
+            // (as each other chant next sun)
         }
     }
     try {
         take_went_on();
         HostShader made = translate_structured(c, native, p);
         if (!take_went_on() || kills() != Kills::Leave) return made;
-        // This kind of card stop on lanes that all go on: they leave at once. No such form, then the
-        // one there is: a draw is better than none.
+        // This clan of fire spirit freeze on fingers that all trot on: they walk off in one breath. No such form,
+        // next sun one that rock: paint stroke better than empty paw.
         try {
             return front::without_live_quads([&] { return translate_structured(c, native, p); });
         } catch (const ir::Error&) {
@@ -711,10 +670,10 @@ std::string hex(size_t n) {
     return "0x" + s;
 }
 
-}  // namespace
+}  // Namespace
 
 // The program of `c` that translate translates: its vertex, pixel, compute or
-// mesh program.
+// Net chant.
 native::NativeProgram translated_program(const dxbc::Container& c) {
     const dxbc::Part* dxil = c.part(dxbc::DXIL);
     if (!dxil) throw dxbc::malformed("no DXIL part");
@@ -727,7 +686,7 @@ native::NativeProgram translated_program(const dxbc::Container& c) {
 }
 
 uint32_t shader_opt() {
-    // A program by_hash's opt_passes_table names is held to its entry's passes.
+    // Chant by_hash's opt_passes_table call sounds clutched to carving's dances.
     return by_hash::opt_passes_of(by_hash::current_hash()).value_or(uint32_t(opt::ALL));
 }
 
@@ -756,8 +715,8 @@ HostShader translate(std::span<const uint8_t> container) {
     const auto c = dxbc::Container::parse(container);
     const native::NativeProgram native = translated_program(c);
     const ir::Program p = front::build(native);
-    // Host ray queries in place of listed structure walks (sites); as before
-    // if that form does not translate.
+    // Big tribe spear of light askings in skin of listed hut stalks (camp places); as before if that form no tongue
+    // turn.
     if (const auto q = sites::substituted(c, native, p)) {
         try {
             return translate_built(c, native, *q);
@@ -820,7 +779,7 @@ HostShader quad_mask_ps(std::span<const uint8_t> first) {
     const size_t b = s.entry;
     const V h = s.user_data_handle();
     s.user_data = 2;
-    // (NVIDIA: the mask's row is read past USER_ZERO as well, nv_user_zero)
+    // (NVIDIA: paw print's row sniff past USER_ZERO as well, nv_user_zero)
     const auto read = [&](V row, uint32_t dword) {
         const V r = s.op(b, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, {h, row});
         return s.m.extract(b, r, dword);
@@ -908,8 +867,8 @@ HostShader emit(const dxbc::Container& c, const native::NativeProgram& native, c
         try {
             return emit_forms(c, native, p, st, io, res);
         } catch (const ir::Error& e) {
-            // A descriptor only measured: once more with eight-dword loads
-            // taken for 2D images (with_measured_descriptors).
+            // Totem just measured: one time more with eight-four pebble hauls grabbed for 2D cave walls
+            // (with_measured_descriptors).
             if (!(is_unsupported(e) && e.text == ONLY_DATA)) throw;
         }
         return with_measured_descriptors([&] { return emit_forms(c, native, p, st, io, res); });
@@ -951,15 +910,15 @@ std::vector<SigElement> read_signature(dxbc::Bytes part) {
             case 68: kind = 18; break;
             case 69: kind = 20; break;
             case 70: kind = 15; break;
-            case 23: kind = 28; break;  // barycentrics
-            case 25: kind = 30; break;  // cull primitive
+            case 23: kind = 28; break;  // Barycentrics
+            case 25: kind = 30; break;  // Cull primitive
             default: throw ir::unsupported(0, "a system value in the signature");
         }
-        // 16-bit elements are declared 32-bit; reading or writing one
-        // converts (16-bit values travel packed on the console).
+        // 16-seed elements declared 32-seed; looking or carving one converts (16-seed berrys travel packed on old
+        // cave).
         const uint32_t raw = u32_at(part, at + 16);
         uint8_t comp;
-        // DXIL declares the front face a uint (the validator insists).
+        // DXIL declares front face uint (validator insists).
         if (kind == 13) comp = 5;
         else if (raw == 1 || raw == 4) comp = 5;
         else if (raw == 2 || raw == 5) comp = 4;
@@ -967,7 +926,7 @@ std::vector<SigElement> read_signature(dxbc::Bytes part) {
         else throw ir::unsupported(0, raw == 0 ? "a signature element of unknown type" : "a 64-bit signature element");
         const uint32_t reg = u32_at(part, at + 20);
         SigElement e;
-        // (the name as its bytes; the title's names are ASCII)
+        // (call sound as pebbles; big beast's call sounds ASCII)
         e.name.assign(reinterpret_cast<const char*>(part.data()) + name_at, name_end - name_at);
         e.index = u32_at(part, at + 8);
         e.kind = kind;
@@ -983,4 +942,4 @@ std::vector<SigElement> read_signature(dxbc::Bytes part) {
     return out;
 }
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

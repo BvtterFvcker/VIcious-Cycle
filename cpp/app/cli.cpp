@@ -1,5 +1,6 @@
 // The program's commands (cli.h).
 #include "app/cli.h"
+#include "app/bigpages.h"
 
 #include <windows.h>
 
@@ -444,6 +445,7 @@ constexpr const char* HELP =
     "  config       Show the folders in use\n"
     "  settings     List the title's settings and its settings file (the launcher's rows)\n"
     "  nvprofile    Set the NVIDIA driver profile for vicious.exe\n"
+    "  largepages   Say whether the game's memory can lie in 2 MB pages; on|off <SID>: give or take the right for it\n"
     "  pccheck      Name what of this PC's setup holds the game back (the launcher's row)\n\n"
     "Options:\n"
     "  -h, --help     Print help\n"
@@ -598,6 +600,11 @@ int command(const std::vector<std::string>& args) {
         show_config();
     } else if (cmd == "nvprofile") {
         return vicious_gpu_nvprofile_command();
+    } else if (cmd == "largepages") {
+        const Args a = parse_args(args, 2, {}, {});
+        const auto& p = a.positional;
+        if (!p.empty() && (p.size() != 2 || (p[0] != "on" && p[0] != "off"))) throw Usage("largepages: nothing, or on|off <SID>");
+        return p.empty() ? app::big_pages({}, {}) : app::big_pages(p[0], p[1]);
     } else if (cmd == "pccheck") {
         const Args a = parse_args(args, 2, {}, {"launcher"});
         const auto it = a.values.find("launcher");

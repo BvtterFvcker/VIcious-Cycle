@@ -79,6 +79,7 @@ constexpr size_t SPLIT_WAITS = 6;  // + the queue that waited
 constexpr size_t WRONG_TYPE = 8, ILLEGAL_LAYOUT = 9, DRAW_ON_COMPUTE = 10, EARLY_USE = 11, WIDENED = 12,
                  ORDER_WAITS = 13;
 
+
 // Whether the compute-queue line is said.
 bool line_on() {
     static const bool on = compute_queue() || async_report();

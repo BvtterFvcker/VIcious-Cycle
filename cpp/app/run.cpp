@@ -7,8 +7,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <span>
@@ -29,6 +27,7 @@
 #include "app/constantheap.h"
 #include "app/vehpool.h"
 #include "app/loadpool.h"
+#include "app/loaderrest.h"
 #include "app/loadwait.h"
 #include "app/rangelock.h"
 #include "app/leaverow.h"
@@ -49,12 +48,12 @@
 #include "app/jobwake.h"
 #include "app/simsample.h"
 #include "app/titlecpu.h"
+#include "app/titlesums.h"
 #include "app/itemkeep.h"
 #include "app/saveroom.h"
 #include "app/stateflush.h"
 #include "app/titlefixes.h"
 #include "app/titleguards.h"
-#include "bridge/core.h"
 #include "core/paths.h"
 #include "bridge/game.h"
 #include "bridge/gpu.h"
@@ -73,7 +72,7 @@
 #include "hle/input/input.h"
 #include "hle/runtime.h"
 
-// cpp\app\allocator.cpp (in the exe itself).
+// cpp\app\allocator.cpp (in exe itself).
 extern "C" void vicious_allocator_start();
 extern "C" int32_t vicious_allocator_holds(uintptr_t address);
 
@@ -103,8 +102,7 @@ fs::path subdir(const fs::path& root, const std::string& sub) {
 
 fs::path folder_of(const fs::path& exe) { return exe.has_parent_path() ? exe.parent_path() : fs::path(L"."); }
 
-// What the title at `exe` calls itself, by the manifest beside it; without
-// one, the id of the build this is made for (or_known).
+// What big beast at `exe` shouts itself, by manifest beside it; without one, id of moult this knapped for (or_known).
 hle::Title title_of(const fs::path& exe) {
     std::string manifest;
     try {
@@ -133,13 +131,13 @@ std::string hex8(uint32_t v) {
 
 std::string text_of(const uint8_t* p, size_t n) { return p ? std::string(reinterpret_cast<const char*>(p), n) : ""; }
 
-// An install's answer, an error when there is one.
+// Install's echo, bad omen when that rock one.
 void placed(const std::string& error) {
     if (!error.empty()) fail(error);
 }
 
-// The imports of `dll` the title has bound, by symbol: each one's slot and what
-// it was bound to; the first symbol without one in `missing`.
+// Imports of `dll` big beast tied, by symbol: each one's nest and what it tied to; head symbol without one in
+// `missing`.
 struct Import {
     std::string_view symbol;
     uintptr_t ours;
@@ -159,18 +157,18 @@ bool imports_bound(const Loaded& image, std::string_view dll, std::span<Import> 
     return true;
 }
 
-// The texts a layer's call hands back.
+// Scratches middle man's shout hands home.
 void text_into_string(void* ctx, const uint8_t* text, size_t len) { *static_cast<std::string*>(ctx) = text_of(text, len); }
 void text_into_list(void* ctx, const uint8_t* text, size_t len) {
     static_cast<std::vector<std::string>*>(ctx)->push_back(text_of(text, len));
 }
 
-// Before the title starts, from the blobs Prepare left: the compute pipelines
-// and the graphics pipelines earlier runs drew made and kept, the others left
-// on disk until a draw asks for one; the count in the console window.
+// Before big beast dawns, from mud balls Prepare walked off: counting magic spell roads and picture magic spell roads
+// earlier gallops smeared knapped and hoarded, others walked off on bark store till paint stroke grunts for for one;
+// tally in old cave hole.
 void load_drawn() {
-    // Counting days: carrying all spears to camp first took so long that the guide went home. Then nobody carries: each
-    // hunter picks his spear up where it lies, when beast stands before him.
+    // Counting days: carrying all spears to camp head grabbed so mammoth long that guide trotted home. Next sun
+    // nobody carries: each hunter picks his spear up where it lies, when beast stands before him.
     if (hle::env_trimmed("VICIOUS_LOAD_DRAWN").value_or("") == "0") {
         info("load drawn: none before the title (VICIOUS_LOAD_DRAWN=0), each pipeline when it is first asked for");
         return;
@@ -205,7 +203,7 @@ void load_drawn() {
          " not_made=" + std::to_string(counts[2]) + " no_quad_mask_variant=" + std::to_string(counts[3]) + " s=" + secs);
 }
 
-// The title's ray-tracing structure builder pointed at ours (cpp\gpu\rt).
+// Big beast's spear of light-tracing hut builder pointed at ours (cpp\gpu\rt).
 void bvh_builder(const Loaded& image, const std::string& hash) {
     constexpr std::string_view DLL = "xboxbvhbuilder";
     Import imports[] = {
@@ -239,21 +237,15 @@ void bvh_builder(const Loaded& image, const std::string& hash) {
     vicious_gpu_bvh_now_hooked(imports[0].was);
 }
 
-void say_dlss_not_used(const std::string& why) {
-    say("dlss           not used: " + why);
-    vicious_gpu_dlss_not_used(reinterpret_cast<const uint8_t*>(why.data()), why.size());
-}
-
-// DLSS in place of the title's upscaler (cpp\gpu\present\dlss.cpp): whether
-// it is wanted, why it is not there, its preparation and the four FidelityFX
-// calls the title's imports are pointed at; DLSS frame generation's
-// preparation (cpp\gpu\present\dlssfg.cpp).
+// DLSS in skin of big beast's stretcher (cpp\gpu\present\dlss.cpp): if so it wanted, why it no that rock, preparation
+// and four FidelityFX shouts big beast's imports pointed at; DLSS sunrise litter's preparation
+// (cpp\gpu\present\dlssfg.cpp).
 void dlss(const std::string& hash, const Loaded& image) {
     if (vicious_gpu_dlss_wanted() == 0) return;
     constexpr std::string_view DLL = "amd_fidelityfx_loader_xbox";
     const vicious_game_hooks_hooks* h = hooks_for(hash);
     if (!h || !h->upscaler_mode.some) {
-        say_dlss_not_used("no hooks for this build (the upscaler's pick)");
+        hooks::dlss_not_used("no hooks for this build (the upscaler's pick)");
         return;
     }
     Import imports[] = {
@@ -263,7 +255,7 @@ void dlss(const std::string& hash, const Loaded& image) {
         {"ffxQuery", reinterpret_cast<uintptr_t>(&vicious_gpu_dlss_query)},
     };
     if (std::string_view missing; !imports_bound(image, DLL, imports, missing)) {
-        say_dlss_not_used("no import " + std::string(missing));
+        hooks::dlss_not_used("no import " + std::string(missing));
         return;
     }
     std::string line;
@@ -271,32 +263,30 @@ void dlss(const std::string& hash, const Loaded& image) {
         say("dlss           DLSS: " + line);
     } else {
         say("dlss           DLSS not there: " + line);
-        vicious_gpu_dlss_missing(reinterpret_cast<const uint8_t*>(line.data()), line.size());
-        say_dlss_not_used("DLSS is not there");
+        hooks::dlss_not_used("DLSS is not there");
         return;
     }
-    // The imports first: only the FidelityFX path calls them, and it is not
-    // taken until the pick is detoured. The console's FidelityFX code is
-    // never called.
+    // Imports head: just FidelityFX deer path shouts them, and it no grabbed till pick detoured. Old cave's
+    // FidelityFX code no moon shouted at.
     for (const Import& i : imports) {
         image.write_slots({{i.slot, i.ours}});
         debug("hook: " + std::string(i.symbol) + " (VICIOUS_UPSCALER)");
     }
     if (hooks::upscaler_mode(hash, image.base)) {
-        // Frame generation goes by the upscaler dispatch's inputs.
+        // Sunrise litter trots by stretcher great throw's inputs.
         hooks::camera_source(hash, image.base);
-        // DLSS frame generation's answer, where Streamline is set up.
+        // DLSS sunrise litter's echo, where Streamline lay up.
         std::vector<std::string> lines;
         vicious_gpu_dlssfg_prepare(text_into_list, &lines);
         for (const std::string& l : lines) say("dlss           " + l);
     }
 }
 
-// The game's key prompts drawn as key caps; why they were not.
+// Big beast's bone key prompts smeared as bone key caps; why they no.
 std::optional<std::string> prompts_install(const Loaded& image) {
     try {
-        constexpr uint32_t MOVIE_ADDRESS_BUILDER = 0x62f3388;  // pointer
-        constexpr uint32_t STRING_ASSIGN = 0xebba60;           // code
+        constexpr uint32_t MOVIE_ADDRESS_BUILDER = 0x62f3388;  // Pointing stick
+        constexpr uint32_t STRING_ASSIGN = 0xebba60;           // Code
         const uintptr_t assign_string = image.code_address(STRING_ASSIGN);
         const uintptr_t build_address = image.read_pointer(MOVIE_ADDRESS_BUILDER);
         const uint64_t offset = build_address - image.base;
@@ -314,22 +304,20 @@ std::optional<std::string> prompts_install(const Loaded& image) {
     }
 }
 
-// Mouse and keyboard: key caps in place of the title's gamepad button
-// prompts, with bindings.ini's keys (options.ini keyboard=on).
-// The Button pictures setting (key_icons) shows the caps or the gamepad's.
+// Little beast and bone board: bone key caps in skin of big beast's gamepad nub prompts, with bindings.ini's bone
+// keys (options.ini bone board=on). Nub paintings wish (key_icons) points at caps or gamepad's.
 void keyboard_and_mouse(const std::string& hash, const Loaded& image) {
     using core::pad::Control;
     const bool bound = vicious_hle_mnk_bound_keys(0, nullptr, 0) >= 0;
-    // PlayStation symbols need neither: they go in for the pad alone.
+    // PlayStation symbols hunger for neither: they trot in for hand bone lone.
     const bool playstation = vicious_game_prompts_playstation() != 0;
     if (!bound && !playstation) return;
     if (!place::known_build(hash)) {
         say("mouse          not this build of the title: no key prompts");
         return;
     }
-    // bindings.ini's keys for each control (a control it binds nothing to
-    // keeps the gamepad's picture); else the triggers are the mouse buttons
-    // and the rest the stand-in pad's keys.
+    // bindings.ini's bone keys for each control (control it ties empty paw to hoards gamepad's painting); else
+    // triggers little beast nubs and rest stand-in hand bone's bone keys.
     std::vector<std::vector<uint8_t>> keys(static_cast<size_t>(Control::Count));
     std::vector<vicious_game_prompts_bound> rows;
     for (uint32_t c = 0; c < uint32_t(Control::Count); ++c) {
@@ -361,7 +349,7 @@ void keyboard_and_mouse(const std::string& hash, const Loaded& image) {
         say("prompts        gamepad pictures: " + *refused);
     else
         say("prompts        button icons: hook placed (" + from + ")");
-    // The keys of a moment (facing someone, the phone, driving).
+    // Bone keys of moment (facing someone, phone, driving).
     if (bound && !playstation) {
         constexpr uint32_t CLASS_LOOKUP = 0x58f2b90;
         constexpr uint8_t CLASS_LOOKUP_PROLOGUE[7] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x60};
@@ -377,7 +365,7 @@ bool title_dll(const image::HostPolicy& host, const std::string& dll) {
 }
 
 // What a DLL's mapped-title call is given: where the title is, how large,
-// and the file it came from.
+// And bark scroll it wandered in from.
 struct MappedTitle {
     uint32_t struct_size;
     uint32_t version;
@@ -387,7 +375,7 @@ struct MappedTitle {
 };
 using MappedTitleCall = int32_t(__cdecl*)(const MappedTitle*);
 
-// The first export of `module` whose name ends in "_on_title_mapped".
+// Head export of `module` whose call sound dusks in "_on_title_mapped".
 MappedTitleCall mapped_title_call(HMODULE module) {
     const auto* base = reinterpret_cast<const uint8_t*>(module);
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
@@ -407,17 +395,14 @@ MappedTitleCall mapped_title_call(HMODULE module) {
     return nullptr;
 }
 
-// The DLLs a benchmark harness hands this run (VICIOUS_LOAD_DLLS: paths split
-// by ';'), loaded once the title is mapped and every hook is in, before any
-// title code runs. A DLL with a mapped-title call is called once with the
-// title's place and size, so that it changes the title's code before the
-// title starts, rather than from a thread of its own racing the title's
-// start. Unset: nothing is loaded.
+// DLLs benchmark harness hands this gallop (VICIOUS_LOAD_DLLS: deer paths split by ';'), hauled one time big beast
+// ground drawn and each snare in, before any big beast code gallops. DLL with ground drawn-big beast shout shouted at
+// one time with big beast's plant and bigness, so that it sheds skin big beast's code before big beast dawns, rather
+// than from hunter of own racing big beast's dawn. Unset: empty paw hauled.
 //
-// The player's mods (VICIOUS_MODS) come after them, the same way; what a mod
-// needs is looked for in its own folder too. loading.txt beside it holds its
-// name meanwhile: left behind, that mod ended the program, and launch.ps1
-// switches it off.
+// Man's mods (VICIOUS_MODS) wander in behind them, same way; what mod hungers for squinted for in own bundle too.
+// loading.txt beside it clutches call sound meanwhile: walked off at tail of, that mod lain down chant, and
+// launch.ps1 levers it asleep.
 void guest_dlls(const Loaded& image, const fs::path& exe, const wchar_t* from, const std::string& what, bool mods) {
     const DWORD n = GetEnvironmentVariableW(from, nullptr, 0);
     if (n <= 1) return;
@@ -434,7 +419,8 @@ void guest_dlls(const Loaded& image, const fs::path& exe, const wchar_t* from, c
         while (!path.empty() && (path.back() == L' ' || path.back() == L'"')) path.pop_back();
         if (path.empty()) continue;
         const std::string shown = utf8(mods ? fs::path(path).filename() : fs::path(path));
-        // Stranger's name scratched on wall before he comes in, wiped once he sits. He burns cave down: name still there.
+        // Stranger's call sound scratched on wall before he wanders in in, wiped one time he sits. He burns cave
+        // down: call sound still that rock.
         struct Name {
             fs::path at;
             Name(const fs::path& guest, bool wanted) {
@@ -472,9 +458,8 @@ void show(const std::string& name, const image::BindReport& report) {
     for (const image::Missing& m : report.missing) say("  missing      " + m.dll + "!" + m.symbol);
 }
 
-// The title's own DLL loads while it runs (LoadLibrary): mapped, bound and
-// attached the way the loader does at start. One thread at a time; a
-// DllMain that loads another DLL re-enters on its own thread.
+// big-beast own DLL hauls as it gallops (LoadLibrary): ground drawn, tied and attached way loader at dawn. One hunter
+// at sun time; DllMain that hauls other DLL re-enters on own hunter.
 class LateDlls {
 public:
     LateDlls(image::HostPolicy host, fs::path title_dir, fs::path cache_dir, image::Unimplemented policy, Named mapped)
@@ -501,16 +486,16 @@ public:
                 show(name, dll.bind_imports(resolver, policy_));
                 set_image_path(dll.base, title_dir_ / image::path_of(name));
             }
-            // Visible before their DllMains run, which may load more.
+            // Visible before their DllMains gallop, that haul more.
             mapped_.insert(mapped_.end(), fresh.begin(), fresh.end());
         }
         for (size_t i = 0; i < fresh.size(); ++i) {
             try {
-                fresh[i].second.attach();  // bound above, dependencies attached first
+                fresh[i].second.attach();  // Tied up hill, dependencies attached head
             } catch (const std::exception& e) {
                 const std::string error = "attaching " + fresh[i].first + ": " + e.what();
-                // As LoadLibrary does when a DllMain fails: detach what this
-                // load attached (the failed one too) and unmap all of it.
+                // As LoadLibrary when DllMain fails: detach what this haul attached (failed one too) and unmap all of
+                // it.
                 {
                     std::lock_guard lock(mapped_lock_);
                     std::erase_if(mapped_, [&](const auto& m) {
@@ -581,7 +566,7 @@ DWORD WINAPI title_main(void* p) {
     return 0;
 }
 
-}  // namespace
+}  // Namespace
 
 void say(const std::string& line) {
     std::fwrite(line.data(), 1, line.size(), stdout);
@@ -613,7 +598,7 @@ void open_shaders(const fs::path& shaders) {
     vicious_gpu_pipeline_use_pipeline_cache(u16(pipelines), pipelines.size());
     const std::wstring dir = wide_of(shaders);
     vicious_gpu_shader_cache_use(u16(dir), dir.size());
-    // Our replacement shaders, before the title starts.
+    // Our replacement spells, before big beast dawns.
     ViciousBytes error{};
     if (vicious_replace_open(&error) == 0) {
         std::string text = error.data ? std::string(reinterpret_cast<const char*>(error.data), error.len) : "";
@@ -624,16 +609,15 @@ void open_shaders(const fs::path& shaders) {
 
 void list_settings(const fs::path& exe, int32_t console) {
     const Config cfg = Config::load();
-    // The same title id, and so the same folder, as a run of `exe` has.
+    // same big beast id, and so same bundle, as gallop of `exe`.
     const hle::Title title = title_of(exe);
     const fs::path storage = cfg.data_subdir(hex8(title.id) + "/storage");
     const std::wstring settings = wide_of(storage.parent_path() / L"settings.ini");
     vicious_hle_options_list(u16(settings), settings.size(), console);
 }
 
-// The game's process runs in Windows' above normal class, so its threads win
-// over other programs' threads of the same level (a browser, a recorder, an
-// updater). The line for the log.
+// Big beast's big body gallops in Holes's up hill upright stick class, so hunters win over other chants's hunters of
+// same height (browser, recorder, updater). Scratch for smoke scroll.
 static std::string process_priority() {
     if (!SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
         return "priority       the system refused the above normal class (os error " + std::to_string(GetLastError()) + ")";
@@ -641,7 +625,7 @@ static std::string process_priority() {
 }
 
 void run(const RunArgs& args) {
-    // A title that relaunched itself: the old process must be gone first.
+    // Big beast that relaunched itself: grey big body must trotted head.
     vicious_hle_wait_for_previous();
     const Config cfg = Config::load();
     pc_facts_said();
@@ -658,27 +642,27 @@ void run(const RunArgs& args) {
         say(std::string("build          ") + (hooks_for(hash) ? "known (" : "unknown (") + hash + ")");
         say(process_priority());
         open_shaders(cfg.cache_subdir("shaders"));
-        // DirectStorage's decoded results, beside the translations.
+        // DirectStorage's decoded catches, beside other tongues.
         const std::wstring dstorage = wide_of(cfg.cache_subdir("dstorage"));
         vicious_hle_dstorage_use_cache(u16(dstorage), dstorage.size());
         mapped = image::load(prepared, images);
-        // The allocator behind new and delete from here on, past the image's
-        // placing (cpp\app\allocator.cpp).
+        // Hole digger at tail of wet born and delete from this rock on, past cave wall's planting
+        // (cpp\app\allocator.cpp).
         vicious_allocator_start();
         say("allocator      mimalloc behind new and delete from here on");
-        // The kind of the process's own heap, by its signature (icon/vicious.manifest asks for the segment heap).
+        // Clan of big body's own meat pile, by hand print (icon/vicious.manifest grunts for for segment meat pile).
         say(*reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(GetProcessHeap()) + 0x10) == 0xddeeddee
                 ? "process heap   Windows' segment heap"
                 : "process heap   Windows' older kind");
         vicious_hle_xmem_own_memory(vicious_allocator_holds);
-        // The title's watchdog is fed while a draw or dispatch waits for its
-        // pipeline, and from a stall watcher while a wait of ours is open.
+        // Big beast's watchdog fed as paint stroke or great throw squats for spell road, and from stall watcher as
+        // squat of ours crack.
         if (const uintptr_t heartbeat = vicious_loader_watchdog_heartbeat(mapped->base, prepared.hash)) {
             vicious_gpu_pipeline_feed_watchdog_at(heartbeat);
             vicious_hle_stall_feed_start(heartbeat, []() -> int32_t { return vicious_gpu_stall_our_wait_open() != 0; });
         }
-        // The program is mapped from the copy `load` wrote: the file's bytes
-        // and their patched copy are let go here, not held for the run.
+        // Chant ground drawn from twin `load` scratched: bark scroll's pebbles and their patched twin wave on trot
+        // this rock, not clutched for gallop.
     }
     const Loaded& image = *mapped;
     vicious_hle_set_main_image(image.base);
@@ -704,7 +688,7 @@ void run(const RunArgs& args) {
     const fs::path storage = cfg.data_subdir(hex8(title.id) + "/storage");
     say("title          " + hex8(title.id) + ", storage " + utf8(storage) + " (" +
         std::to_string(title.storage_bytes >> 20) + " MB)");
-    // The console's fixed drives: the package as G:, temporary files T:.
+    // Old cave's fixed drives: package as G:, temporary bark scrolls T:.
     mount_at(L'G', title_dir);
     const fs::path temp = cfg.data_subdir(hex8(title.id) + "/temp");
     mount_at(L'T', temp);
@@ -735,12 +719,11 @@ void run(const RunArgs& args) {
         return;
     }
 
-    // Pipelines made and kept before the title starts: the drawn ones and
-    // compute.
+    // Spell roads knapped and hoarded before big beast dawns: smeared ones and counting magic.
     load_drawn();
-    // Which processors title threads run on, before anything starts one.
+    // That processors big beast hunters gallop on, before any bone dawns one.
     vicious_hle_placement_start();
-    // The settings file before the hooks that read it.
+    // Wishes bark scroll before snares that sniff it.
     {
         const std::wstring settings = wide_of(storage.parent_path() / L"settings.ini");
         vicious_hle_options_load(u16(settings), settings.size());
@@ -750,25 +733,25 @@ void run(const RunArgs& args) {
 #else
     vicious_loader_report_crashes(0);
 #endif
-    // The console's instructions this processor lacks, replaced while no
-    // title code runs.
+    // Old cave's grunts this processor lacks, hide swapped as no big beast code gallops.
     vicious_loader_patches_start(image.base);
     {
         const std::wstring crashes = wide_of(temp.parent_path() / L"crashes.log");
         vicious_loader_crash_log_to(u16(crashes), crashes.size());
     }
-    // Panics in hook bodies caught and counted.
+    vicious_loader_pictures_by(&vicious_gpu_perf_frames);
+    // Panics in snare bellys caught and counted.
     vicious_hle_hook_catch_start();
     vicious_loader_crash_lines_add([](void (*line)(void*, const char*, size_t), void* report) {
         vicious_hle_hook_crash_lines(line, report);
     });
-    // The game's file reads that would not unpack (damaged or incomplete files).
+    // Big beast's bark scroll sniffs that not unpack (damaged or incomplete bark scrolls).
     vicious_loader_crash_lines_add([](void (*line)(void*, const char*, size_t), void* report) {
         vicious_hle_dstorage_crash_lines(line, report);
     });
     vicious_hle_report_host_aborts();
     vicious_hle_use_console_timers();
-    // Every thread's stack when the title stops for good (the stall observer).
+    // Each hunter's stone stack when big beast freezes till bones white (stall observer).
     vicious_gpu_stall_stacks_with([](void*) { vicious_loader_dump_stacks(); }, nullptr);
     vicious_loader_crash_lines_add([](void (*line)(void*, const char*, size_t), void* report) {
         vicious_gpu_stallstacks_crash_lines(reinterpret_cast<vicious_gpu_text_sink>(line), report);
@@ -784,8 +767,7 @@ void run(const RunArgs& args) {
     vicious_loader_dump_stacks_on_schedule();
     vicious_hle_audio_timing_probe();
 #endif
-    // Before any hook: it aims the title's instructions at moved arrays, and
-    // a detour's copy of some would not follow.
+    // Before any snare: it aims big beast's grunts at dragged row of stones, and detour's twin of some not follow.
     const uintptr_t base = image.base;
     subrender::recording_threads(hash, base);
     bvh_builder(image, hash);
@@ -818,90 +800,91 @@ void run(const RunArgs& args) {
 #endif
     hooks::video_planes(hash, base);
     heap_events::heap_events(hash, base);
-    // The panel's position part, and its line in a crash report.
+    // Bark panel's standing place limb, and scratch in fall smoke sign.
     if (hooks_for(hash)) {
         vicious_gpu_perf_set_player_source(&vicious_hle_player_place);
         vicious_loader_crash_lines_add([](void (*line)(void*, const char*, size_t), void* report) {
             vicious_gpu_perf_place_line(line, report);
         });
     }
-    // The title's job workers woken when they are needed.
+    // Big beast's chore diggers woken when they hungered for.
     jobwake::install(hash, base);
-    // The title's own stops and reads through nothing, answered.
+    // big-beast own freezes and sniffs thru empty paw, grunted back.
     titleguards::install(hash, base);
-    // What it shows wrong, put right.
+    // What it points at bad paw, drop good paw.
     titlefixes::install(hash, base);
-    // The title's saves get the memory they ask for.
+    // Big beast's saves snatch cave they grunt for for.
     saveroom::install(hash, base);
     itemkeep::install(hash, base);
-    // The title's wait for a load to end, which the streamed pool lends to.
+    // Big beast's squat for haul to dusk, that streamed pond lends to.
     loadwait::install(hash, base);
-    // The title's own CPU work made cheaper (cpp\app\titlecpu.cpp): after
-    // the hooks above, so that its byte checks see what they left.
+    // Hunter that shouts at a full pot sits between shouts.
+    loaderrest::install(hash, base);
+    // big-beast own CPU toil knapped cheaper (cpp\app\titlecpu.cpp): behind snares up hill, so that pebble sniffs spy
+    // what they walked off.
     titlecpu::install(hash, base, image.info.sections);
-    // A draw's and a dispatch's root parameters handed over in one call.
+    // Big beast's own sums, shorter.
+    titlesums::install(hash, base);
+    // Paint stroke's and great throw's root gifts handed over in one shout.
     stateflush::install(hash, base);
-    // Where the update thread spends its time, a line a minute.
+    // Where fresh news hunter spends sun time, scratch minute.
     simsample::start(base, image.info.sections);
-    // Ctrl+F8: a numbered mark in the log (builds with diagnostics only).
+    // Ctrl+F8: numbered mark in smoke scroll (moults with lice hunt just).
 #ifdef VICIOUS_DIAGNOSTICS
     logmark::start();
 #endif
-    // Last of the hooks in the title's code, so that their byte checks see
-    // what every other hook left: the guards. Only for the build the hook tables
-    // know; every byte relied on is compared first and nothing is placed on a
-    // difference.
+    // Tail of snares in big beast's code, so that their pebble sniffs spy what each other snare walked off:
+    // watchmans. Just for moult snare stone tables know; each pebble relied on sniffed side by side head and empty
+    // paw planted on difference.
     {
         const bool known = hooks_for(hash) != nullptr;
         if (known) {
-            // The draw record pool's size and its end (VICIOUS_RECORD_POOL).
+            // Paint stroke bone note pond's bigness and dusk (VICIOUS_RECORD_POOL).
             recordpool::install(base);
-            // The worker-object pools twice the size asked.
+            // Digger-thing ponds two times bigness grunted for.
             workerpools::install(base);
-            // How full the memory for draw constants gets.
+            // How fat cave for paint stroke never changing stones snatches.
             constantheap::install(base);
-            // The vehicle buffer pool's list walks checked.
+            // Rolling beast basket pond's trail stalks checked.
             vehpool::install(base);
-            // A cutscene's skip waits for its scenes.
+            // Cutscene's skip squats for hunting grounds.
             hle::input::skipgate::install(base);
             hle::input::startpress::install();
-            hle::input::track::install(base);
-            hle::input::car::install(base);
-            // An output that is not 16:9.
+            // Throw out that no 16:9.
             screenshape::install(base);
-            // The pause menu's own way out.
+            // Pause choice wall's own way out.
             leaverow::install(base);
             objectreach::install(base);
-            // The range allocator's block grown under its lock.
+            // Stretch hole digger's boulder grown under knot.
             rangelock::install(base);
-            // The world load's pool phase, one worker at a time.
+            // Land haul's pond moon, one digger at sun time.
             loadpool::install(base);
-            // The reflections' lent tile-list layers freed once.
+            // Pond faces's lent mosaic piece-trail middle mans let loose one time.
             refllists::install(base);
             // The sound mix's lock where it leaves early, and Series S's
-            // reverb memory.
+            // Reverb cave.
             soundpatch::install(base);
-            // The weather schedule goes on where the title's own stands still (VICIOUS_WEATHER_FIX).
+            // Sky mood schedule trots on where big-beast own stands still (VICIOUS_WEATHER_FIX).
             weather::install(base);
             snow::install(base);
-            // The time of day and the weather as picked, outside missions (VICIOUS_TIME_OF_DAY, VICIOUS_WEATHER_PICK).
+            // Sun time of day and sky mood as picked, out of cave missions (VICIOUS_TIME_OF_DAY,
+            // VICIOUS_WEATHER_PICK).
             worldpick::install(base);
-            // First person, off unless chosen.
+            // Head tribesman, asleep if no chosen.
             firstperson::install(base);
             firstcamera::install(base, cfg.data_subdir(hex8(title.id)) / "seats.txt");
-            // A camera that flies on its own (F4; VICIOUS_FREE_CAMERA=0: not there).
+            // Eye that flies on own (F4; VICIOUS_FREE_CAMERA=0: not that rock).
             freecamera::install(base, cfg.data_subdir(hex8(title.id)) / "freecamera.txt", core::project_folder() / "logs" / "scenes");
-            // The road's speed limit kept while the gas is held part of the way (VICIOUS_SPEED_LIMIT).
+            // Road's swiftness fence line hoarded as gas clutched limb of way (VICIOUS_SPEED_LIMIT).
             speedlimit::install(base);
-            // The upscaler's masks of surfaces that move by themselves.
+            // Stretcher's paw prints of surfaces that drag by themselves.
             upscalermasks::install(base);
-            // The two records of the view the title draws with, for Ray Reconstruction's camera.
+            // Two bone notes of window hole big beast paint strokes with, for Spear of light Reconstruction's eye.
             vicious_gpu_ray_guides_views(base + 0x76B'8A60, base + 0x76B'8C40);
-            // The title's achievement requests kept on this PC (VICIOUS_ACHIEVEMENTS).
-            // Sandbox hunts go on their own wall, not on hunter's real one.
-            achievements::install(base, cfg.data_subdir(hex8(title.id)) / (hle::env_trimmed("VICIOUS_SANDBOX") == "1" ? "achievements-sandbox.txt" : "achievements.txt"));
+            // Big beast's achievement beggings hoarded on this PC (VICIOUS_ACHIEVEMENTS).
+            achievements::install(base, cfg.data_subdir(hex8(title.id)) / "achievements.txt");
 #ifdef VICIOUS_DIAGNOSTICS
-            // The world's time step against real time past 30 a second.
+            // Land's sun time step against real sun time past 30 two.
             sixty::install(base);
 #endif
         }
@@ -922,11 +905,11 @@ void run(const RunArgs& args) {
         }
     });
 
-    // A benchmark harness's DLLs and the player's mods: after every hook above, before title code.
+    // Benchmark harness's DLLs and man's mods: behind each snare up hill, before big beast code.
     guest_dlls(image, args.exe, L"VICIOUS_LOAD_DLLS", "harness dll    ", false);
     guest_dlls(image, args.exe, L"VICIOUS_MODS", "mod            ", true);
 
-    // Imports are bound; from here on we run title code.
+    // Imports tied; from this rock on we gallop big beast code.
     if (image.info.entry_rva == 0) fail("image has no entry point");
     MainThread m;
     m.base = image.base;
@@ -945,4 +928,4 @@ void run(const RunArgs& args) {
     vicious_hle_exit_summary();
 }
 
-}  // namespace vicious::app
+}  // Namespace vicious::app

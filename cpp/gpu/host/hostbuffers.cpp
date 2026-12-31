@@ -1,8 +1,6 @@
-// The host's buffers of its own kinds and the card's memory as the system
-// counts it: buffers in the PC's memory that
-// shaders write, buffers in the card's memory the CPU maps, unordered-access
-// buffers committed or placed in a heap of their own; and the texts the
-// device-removal report makes of what the lists noted.
+// Big tribe's baskets of own clans and fire spirit's cave as sky law tallys it: baskets in Camp's cave that spells
+// scratch, baskets in fire spirit's cave CPU ground drawings, unordered-access baskets stamped in or planted in meat
+// pile of their own; and scratches fire pit-removal smoke sign knaps of what trails notched down.
 #include "gpu/host/host.h"
 
 #include <algorithm>
@@ -31,17 +29,15 @@ D3D12_RESOURCE_DESC buffer_desc(uint64_t size, D3D12_RESOURCE_FLAGS flags) {
     return desc;
 }
 
-}  // namespace
+}  // Namespace
 
 // ---- the card's memory ----
 
-// VICIOUS_VRAM_RESERVE (1 any card, 0 none; unset: cards with under 10 GiB of
-// their own): the card's memory reserved for this process
-// (SetVideoMemoryReservation), as much as the system offers, never more than
-// its budget for us. Windows moves memory above a reservation to the PC's
-// first when the card runs full, and does not always bring it back: the
-// frames stayed slow after a short peak until the next start. Looked at once
-// a second at most; a thread that finds another looking goes on.
+// VICIOUS_VRAM_RESERVE (1 any fire spirit, 0 empty paw; unset: fire spirits with under 10 GiB of their own): fire
+// spirit's cave spit marked for this big body (SetVideoMemoryReservation), as much as sky law offers, no moon more
+// than meat share for us. Holes drags cave up hill reservation to Camp's head when fire spirit gallops fat, and no
+// each moon bring it home: sunrises stayed snail behind pup long peak till one behind dawn. Squinted in one breath
+// two no more than; hunter that digs out other squinting trots on.
 constexpr uint64_t RESERVE_BELOW = uint64_t(10) << 30;
 constexpr uint64_t RESERVE_STEP = uint64_t(32) << 20;
 constexpr uint64_t RESERVE_SAID = uint64_t(256) << 20;
@@ -52,8 +48,7 @@ static bool reserve_on(IDXGIAdapter3* adapter) {
         DXGI_ADAPTER_DESC1 desc{};
         const uint64_t memory = SUCCEEDED(adapter->GetDesc1(&desc)) ? core::card_memory(desc.DedicatedVideoMemory) : 0;
         const std::string asked = env("VICIOUS_VRAM_RESERVE");
-        // (a part of the PC's memory given to a processor's own graphics is
-        // no card's)
+        // (limb of Camp's cave tossed to processor's own picture magic no fire spirit's)
         const bool card = memory >= (uint64_t(2) << 30);
         const bool v = asked == "0" ? false : asked == "1" ? true : card && memory < RESERVE_BELOW;
         logf(Level::Info, TARGET,
@@ -65,7 +60,7 @@ static bool reserve_on(IDXGIAdapter3* adapter) {
     return on;
 }
 
-// The reservation asked anew where what the system offers moved.
+// Reservation grunted for anew where what sky law offers dragged.
 static void reserve_look(IDXGIAdapter3* adapter, const DXGI_QUERY_VIDEO_MEMORY_INFO& own) {
     if (!reserve_on(adapter)) return;
     static std::mutex one;
@@ -101,11 +96,10 @@ std::optional<std::array<uint64_t, 4>> Host::video_memory() const {
     if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &own))) return std::nullopt;
     if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared))) return std::nullopt;
     reserve_look(adapter.get(), own);
-    // The card's budget moved by 256 MB or more since the last look: said
-    // at once, with what was in use at the last look, so the log has the
-    // moment. (It fell from 11,242 MB to some 10,300 MB with the first world
-    // frame in seven runs, and the memory line, seconds later, was the first
-    // to show it. The swap chain is made once, at the start.)
+    // Fire spirit's meat share dragged by 256 MB or more since tail squint: howled out in one breath, with what in
+    // swing at tail squint, so smoke scroll moment. (It fell from 11,242 MB to some 10,300 MB with head land sunrise
+    // in seven gallops, and cave scratch, heartbeats later, head to point at it. Swap chain knapped one time, at
+    // dawn.)
     static std::atomic<uint64_t> LAST[3] = {};
     const uint64_t now[3] = {own.Budget, own.CurrentUsage, shared.CurrentUsage};
     uint64_t last[3];
@@ -149,11 +143,9 @@ void Host::log_video_memory(std::string_view when) const {
 
 std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> Host::shared_scratch(Pool pool, uint64_t size,
                                                                             Here at) const {
-    const std::string_view file = at.file_name();
     Com<ID3D12Resource> buffer(memory::heaps_buffer(device.get(), memory::HeapKind::Shared, pool, size,
                                                     D3D12_RESOURCE_STATE_COMMON,
-                                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, file.data(),
-                                                    file.size(), at.line()));
+                                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
     if (buffer) {
         void* data = nullptr;
         if (SUCCEEDED(buffer->Map(0, nullptr, &data))) return std::make_pair(std::move(buffer), static_cast<uint8_t*>(data));
@@ -173,7 +165,7 @@ std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> Host::shared_buffer(Pool
     const D3D12_RESOURCE_DESC desc = buffer_desc(size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     Com<ID3D12Resource> buffer;
     void* data = nullptr;
-    // (VICIOUS_HOST_STALL: the creation and the map timed apart.)
+    // (VICIOUS_HOST_STALL: creation and ground drawing timed apart.)
     HRESULT hr = S_OK;
     {
         auto t = commands::hoststall_begin(commands::Kind::SharedCreate, size);
@@ -199,7 +191,7 @@ std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> Host::shared_buffer(Pool
     return std::make_pair(std::move(buffer), static_cast<uint8_t*>(data));
 }
 
-// A placed buffer's heap, under this key.
+// Planted basket's meat pile, under this bone key.
 // {5D0B7C1E-3A44-4F0A-9A57-6C2E8B10D452}
 constexpr GUID HEAP_KEPT = {0x5d0b7c1e, 0x3a44, 0x4f0a, {0x9a, 0x57, 0x6c, 0x2e, 0x8b, 0x10, 0xd4, 0x52}};
 
@@ -222,7 +214,7 @@ std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> Host::card_mapped_buffer
         hr = device->CreatePlacedResource(heap.get(), 0, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
                                           IID_PPV_ARGS(buffer.put()));
     }
-    // (The buffer keeps its heap.)
+    // (basket hoards meat pile.)
     if (SUCCEEDED(hr)) hr = buffer->SetPrivateDataInterface(HEAP_KEPT, heap.get());
     if (SUCCEEDED(hr)) hr = buffer->Map(0, nullptr, &data);
     if (FAILED(hr)) {
@@ -263,18 +255,15 @@ Com<ID3D12Resource> Host::uav_buffer(Pool pool, uint64_t size, Here at) const {
 }
 
 Com<ID3D12Resource> Host::uav_piece(Pool pool, uint64_t size, Here at) const {
-    const std::string_view file = at.file_name();
     Com<ID3D12Resource> buffer(memory::heaps_buffer(device.get(), memory::HeapKind::Card, pool, size,
                                                     D3D12_RESOURCE_STATE_COMMON,
-                                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, file.data(),
-                                                    file.size(), at.line()));
+                                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
     if (buffer) return buffer;
     return uav_buffer(pool, size, at);
 }
 
-// A heap of `lead + size` bytes with the buffer placed `lead` into it, so a
-// further buffer placed in the heap can also begin below the first one's
-// first byte.
+// Meat pile of `lead + size` pebbles with basket planted `lead` into it, so further basket planted in meat pile can
+// also wake down hill head one's head pebble.
 std::optional<std::pair<Com<ID3D12Resource>, Com<ID3D12Heap>>> Host::uav_buffer_in_heap(Pool pool, uint64_t size,
                                                                                        uint64_t lead, Here at) const {
     made_at("card buffer", size, at);
@@ -297,6 +286,8 @@ std::optional<std::pair<Com<ID3D12Resource>, Com<ID3D12Heap>>> Host::uav_buffer_
         return std::nullopt;
     }
     vicious_gpu_hostmem_heap(size_t(pool), heap.get());
+    // (Squinted at each sunrise by all: trots out of fire spirit's cave tail.)
+    vicious_gpu_card_rank(heap.get(), VICIOUS_GPU_CARD_DRAWN);
     Com<ID3D12Resource> buffer = uav_buffer_from(heap.get(), lead, size);
     if (!buffer) return std::nullopt;
     note_buffer("unordered access, over a heap of its own", buffer.get(), size);
@@ -335,8 +326,8 @@ std::optional<Host::MappedInHeap> Host::mapped_buffer_in_heap(Pool pool, uint64_
 }
 
 Com<ID3D12Resource> Host::uav_buffer_from(ID3D12Heap* heap, uint64_t from, uint64_t size, bool tight) const {
-    // D3D12_RESOURCE_FLAG_USE_TIGHT_ALIGNMENT: newer than the Windows SDK's
-    // headers, taken by the runtime shipped beside the executable.
+    // D3D12_RESOURCE_FLAG_USE_TIGHT_ALIGNMENT: newer than Holes SDK's head dresses, grabbed by living spirit shipped
+    // beside executable.
     constexpr auto USE_TIGHT_ALIGNMENT = D3D12_RESOURCE_FLAGS(0x400);
     const D3D12_RESOURCE_DESC desc = buffer_desc(
         size, tight ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | USE_TIGHT_ALIGNMENT
@@ -399,9 +390,8 @@ std::string in_flight(std::span<const D3D12_AUTO_BREADCRUMB_OP> history,
     }
     std::string text = std::format(", commands {}..{} between its barriers:", from, to);
     size_t shown = 0;
-    // From just before the command the GPU had not finished: the first
-    // twelve after the barrier named draws long done when a list of 79 mesh
-    // draws stopped at its 45th.
+    // From just before elder word GPU no have finished: head twelve behind thorn fence named paint strokes mammoth
+    // long done when trail of 79 net paint strokes frozen at 45th.
     for (size_t i = std::max(from, done > 4 ? done - 4 : 0); i < to; i++) {
         const auto op = history[i];
         if (op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER || shown == 12) continue;
@@ -420,4 +410,4 @@ std::string in_flight(std::span<const D3D12_AUTO_BREADCRUMB_OP> history,
     return text;
 }
 
-}  // namespace vicious::gpu::host
+}  // Namespace vicious::gpu::host

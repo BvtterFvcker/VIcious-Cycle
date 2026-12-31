@@ -8,6 +8,7 @@
 #include <tuple>
 
 #include "gpu/mirror/shared.h"
+#include "core/clock.h"
 #include "gpu/resource/texevents.h"
 
 namespace vicious::gpu::resource {
@@ -64,11 +65,7 @@ std::optional<bool> settled(const TexRegistry& r, std::pair<uint64_t, uint64_t> 
     return true;
 }
 
-void atomic_most(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t was = a.load(RELAXED);
-    while (was < v && !a.compare_exchange_weak(was, v, RELAXED)) {
-    }
-}
+using core::raise_to;
 
 double ms(uint64_t us, double frames) { return double(us) / 1e3 / frames; }
 
@@ -143,7 +140,7 @@ void texevents_settle(uint64_t frame) {
         auto& count = g_followed[doubt.kind];
         if (outcome) {
             count[*outcome ? FOLLOW_SUPERSEDED : FOLLOW_LEFT].fetch_add(1, RELAXED);
-            atomic_most(count[FOLLOW_LONGEST], took);
+            raise_to(count[FOLLOW_LONGEST], took);
             count[FOLLOW_TOOK].fetch_add(took, RELAXED);
             done.emplace_back(doubt.kind, doubt.entry, doubt.other);
         } else if (took >= DOUBT_WAIT) {

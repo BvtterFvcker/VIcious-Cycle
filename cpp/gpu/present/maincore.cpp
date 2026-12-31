@@ -283,6 +283,22 @@ void loader_cores() {
     if (!sets.empty()) SetThreadSelectedCpuSets(GetCurrentThread(), sets.data(), ULONG(sets.size()));
 }
 
+// Hunter whose short toil paint hunter stops for: big tables he sniffs lie warm in sunrise's winter store pack, so he
+// hunts there too. Where big tribe has one pack for all, or few in best one, he goes anywhere.
+void frame_cores() {
+    static const std::vector<ULONG> sets = [] {
+        std::vector<ULONG> s;
+        const std::vector<Core> cores = cores_of(cpu_sets());
+        const Group best = best_group(cores);
+        if (!best.cache || best.cores < 4 || best.cores == cores.size()) return s;
+        for (const Core& c : cores)
+            if (c.cache == *best.cache && c.efficiency == best.fastest)
+                for (const auto& [_, id] : c.threads) s.push_back(id);
+        return s;
+    }();
+    if (!sets.empty()) SetThreadSelectedCpuSets(GetCurrentThread(), sets.data(), ULONG(sets.size()));
+}
+
 void core_role_tick(size_t role) {
     if (ROLES_OFF.load(std::memory_order_relaxed)) return;
     std::lock_guard guard(ROLES_LOCK);
@@ -352,6 +368,8 @@ void update_thread_tick() { cpu_line(); }
 }  // namespace vicious::gpu::present
 
 extern "C" void vicious_gpu_loader_cores(void) { vicious::gpu::present::loader_cores(); }
+
+extern "C" void vicious_gpu_frame_cores(void) { vicious::gpu::present::frame_cores(); }
 
 extern "C" uint32_t vicious_gpu_loader_core_count(void) {
     return uint32_t(vicious::gpu::present::loader_sets_now().size());

@@ -1,3 +1,4 @@
+// build: -HV 2018
 // c07823591d4c66c0, compute (64 x 1 x 1). Offsets are the console program's.
 //
 // What it does, as its reads and writes show it. A group is one console wave of 64 lanes. It takes (s7 << 1) + (v0
@@ -220,7 +221,7 @@ void comp_main()
     uint _445 = tl_0_768;
     bool _447 = (_445 >> 31u) != 0u;
     uint _450 = min((_447 ? 606783u : _445), 999999u);
-    uint _460 = _447 ? (_445 << 4u) : view_shifts.Load(min(_445, 2097151u) << 2u);
+    uint _460 = select(_447, _445 << 4u, view_shifts.Load(min(_445, 2097151u) << 2u));
     uint _461 = 1532u + _460;
     uint _471 = 1536u + _460;
     uint _483 = _422 ? asuint(float(asuint(heap_Texture2D_float4(min(tl_1_224, 999999u)).Load(int3(uint2(_179, _183), 0u)).x))) : _421;
@@ -363,7 +364,7 @@ void comp_main()
     uint _882 = tl_1_0;
     bool _884 = (_882 >> 31u) != 0u;
     uint _887 = min((_884 ? 606783u : _882), 999999u);
-    uint _897 = _884 ? (_882 << 4u) : view_shifts.Load(min(_882, 2097151u) << 2u);
+    uint _897 = select(_884, _882 << 4u, view_shifts.Load(min(_882, 2097151u) << 2u));
     uint _898 = 8u + _897;
     uint _906 = 12u + _897;
     uint _914 = uint(_545);
@@ -1412,7 +1413,6 @@ void comp_main()
         float _4670 = float(((_4665 >> 2u) & 63u) & 255u);
         precise float _4674 = 0.01587301678955554962158203125f * _4670;
         float _4676_lin = (_4670 == 0.0f) ? 0.0f : _4674;
-        float _4676 = sqrt(_4676_lin);
         precise float _4677 = _4676_lin;
         _4681 = _4668;
         _4682 = asuint(float(_4668 & 255u));

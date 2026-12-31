@@ -1,31 +1,8 @@
-// Hydrogen phase 8.4b: which host lists did work on the card.
-//
-// A title list the title closes with nothing in it still went to the queue
-// as a host list (100 to 200 a frame in a run, each one more list for the
-// host to turn into a command buffer and submit). A list with no work is
-// not sent: the submission asks
-// HostList::holds_no_work, which takes this module's answer and the
-// list's own (no deferred step, no texture named).
-//
-// "Work" is seen where it is recorded, at the host list's method table
-// (one table for every host list): each method that does something on the
-// card -- draws, dispatches, indirect executions, copies, resolves, clears,
-// discards, barriers, queries and their resolves, immediate writes, the
-// ray-tracing builds, copies and post-build writes, render passes, meta
-// commands, bundles, atomic copies -- marks the list it was called on,
-// whoever called it (the layer, the title's calls through it, DLSS,
-// anything else). State calls (pipelines, root arguments, targets,
-// viewports, markers) do not: a list's state does not outlive it. The
-// host's runtime may keep the list's newer interfaces (List1-7) on another
-// object with its own table: both tables mark, each list has a slot for
-// both pointers, and work recorded through either counts. A list whose
-// tables are others, an interface that is neither pointer, or a table that
-// cannot be written: never dropped.
-//
-// The lists are kept in a fixed table by their address (no lock on the
-// method path): a list the table has no room for is never dropped.
-// QuietWork (host.h) leaves out the layer's own card-time stamps, whose
-// marks the submission forgets for a list it does not send.
+// Notch on each trail: did its hunter carry anything home. A trail with empty basket is not hacked in two for huts of
+// light (list.cpp): there is nothing before the hack. Every shout that carries cuts the notch, whoever shouted; shouts
+// that only talk (paint, targets, spots to look at) cut none. Newer faces of a trail may live on a second stone table:
+// both cut, and either counts. Trail whose tables are strange, or no notch left for it: counts as loaded, always.
+// (No lock where notches are cut. QuietWork, host.h: tribe's own sun marks cut none.)
 #define CINTERFACE
 #define COBJMACROS
 #include <windows.h>
@@ -52,18 +29,10 @@ using Table = ID3D12GraphicsCommandList7Vtbl;
 using List = ID3D12GraphicsCommandList7;
 
 const GUID LIST7 = {0xdd171223, 0x8b61, 0x4769, {0x90, 0xe3, 0x16, 0x0c, 0xcd, 0xe4, 0xe2, 0xe7}};
-
-// The tables watched: the list's own (0) and its newest interface's (1),
-// when that is another object; each with the host's own methods.
 Table ORIGINAL[2]{};
 std::atomic<uintptr_t> TABLES[2]{};
 std::atomic<bool> INSTALLED{false};
-// Lists are never dropped (no table could be watched).
 std::atomic<bool> OFF{false};
-
-// The lists: an address and whether work was recorded since the list was
-// last cleared. Empty slots hold 0, slots of lists gone hold GONE (a later
-// list takes them; a search goes past them).
 constexpr size_t SLOTS = 8192;
 constexpr uintptr_t GONE = 1;
 struct Slot {
@@ -74,23 +43,17 @@ Slot TABLE_OF[SLOTS];
 
 size_t home(uintptr_t key) { return size_t((uint64_t(key >> 4) * 0x9E3779B97F4A7C15ull) >> 51) & (SLOTS - 1); }
 
-inline void seen(const void* self, [[maybe_unused]] uint32_t what = 1) {
+inline void seen(const void* self) {
     const uintptr_t key = reinterpret_cast<uintptr_t>(self);
     for (size_t i = home(key), n = 0; n < SLOTS; i = (i + 1) & (SLOTS - 1), ++n) {
         const uintptr_t k = TABLE_OF[i].key.load(std::memory_order_acquire);
         if (k == key) {
-#ifdef VICIOUS_DIAGNOSTICS
-            TABLE_OF[i].work.fetch_or(what, std::memory_order_relaxed);
-#else
             TABLE_OF[i].work.store(1, std::memory_order_relaxed);
-#endif
             return;
         }
         if (k == 0) return;
     }
 }
-
-// ---- the methods that do work: mark, then the host's own ----
 
 template <int T>
 void STDMETHODCALLTYPE clear_depth(List* self, D3D12_CPU_DESCRIPTOR_HANDLE view, D3D12_CLEAR_FLAGS flags, FLOAT depth,
@@ -196,7 +159,7 @@ void STDMETHODCALLTYPE discard(List* self, ID3D12Resource* resource, const D3D12
 }
 template <int T>
 void STDMETHODCALLTYPE resource_barrier(List* self, UINT count, const D3D12_RESOURCE_BARRIER* barriers) {
-    seen(self, 2);
+    seen(self);
     ORIGINAL[T].ResourceBarrier(self, count, barriers);
 }
 template <int T>
@@ -222,8 +185,6 @@ void STDMETHODCALLTYPE resolve_query(List* self, ID3D12QueryHeap* heap, D3D12_QU
 }
 template <int T>
 void STDMETHODCALLTYPE predication(List* self, ID3D12Resource* buffer, UINT64 at, D3D12_PREDICATION_OP op) {
-    // The draws after it read the buffer: counted as work so a list that
-    // sets it is never dropped.
     seen(self);
     ORIGINAL[T].SetPredication(self, buffer, at, op);
 }
@@ -285,12 +246,6 @@ void STDMETHODCALLTYPE copy_structure(List* self, D3D12_GPU_VIRTUAL_ADDRESS to, 
     seen(self);
     ORIGINAL[T].CopyRaytracingAccelerationStructure(self, to, from, mode);
 }
-
-// The interfaces of the list the layer or anyone else may call it through:
-// the list's own pointer and newest's (the List7 the host list holds). True
-// if every interface from List1 to List7 is one of the two (a list whose
-// interfaces lie elsewhere is never dropped: work recorded there would not be
-// seen).
 bool faces_known(void* list, void* newest) {
     static const GUID FACES[] = {
         {0x553103fb, 0x1fe7, 0x4557, {0xbb, 0x38, 0x94, 0x6d, 0x7d, 0x0e, 0x7c, 0xa7}},
@@ -310,11 +265,6 @@ bool faces_known(void* list, void* newest) {
     }
     return true;
 }
-
-// Table `t` made to mark: every method that does work, or (`base_only`) those
-// of the first list interface alone (a table of the list's own pointer when
-// its newer interfaces are another object: the entries past the first
-// interface may not be there).
 template <int T>
 bool patch(uintptr_t table, bool base_only) {
     const size_t bytes = base_only ? offsetof(Table, AtomicCopyBufferUINT) : sizeof(Table);
@@ -366,12 +316,6 @@ void off(const char* why) {
     logf(Level::Info, TARGET, "command lists: {}; lists with no work are sent", why);
     OFF.store(true, std::memory_order_relaxed);
 }
-
-// The host list's method tables made to mark, the first time: its own
-// pointer's, and newest's when that is another object (the host's runtime
-// keeps the newer interfaces on another table, and the work recorded through
-// them is marked there). False if this list cannot be watched (the first
-// list's failure leaves every list sent).
 bool install(void* list, void* newest) {
     static std::mutex once;
     if (!newest) newest = list;
@@ -380,7 +324,6 @@ bool install(void* list, void* newest) {
     std::lock_guard hold(once);
     if (INSTALLED.load(std::memory_order_relaxed)) {
         const uintptr_t had[2] = {TABLES[0].load(std::memory_order_relaxed), TABLES[1].load(std::memory_order_relaxed)};
-        // Both pointers on one table: it was patched whole once.
         const uintptr_t want = other == own ? 0 : other;
         if (had[0] == own && had[1] == want) return true;
         static std::once_flag said;
@@ -403,8 +346,6 @@ bool install(void* list, void* newest) {
         return false;
     }
     if (apart && !patch<1>(other, false)) {
-        // The first table marks already; with the second unwatched lists are
-        // sent as before (the marks of the first only make lists sent).
         off("the host list's newest interface's method table cannot be written");
         return false;
     }
@@ -420,18 +361,11 @@ bool install(void* list, void* newest) {
 }  // namespace
 
 namespace vicious::gpu::host {
-
-// The list's slot, or SIZE_MAX: never dropped (switch off, no table, no
-// room).
 namespace {
-
-// A slot for the address `key`, or SIZE_MAX: none free.
 size_t take_slot(uintptr_t key) {
     for (size_t i = home(key), n = 0; n < SLOTS; i = (i + 1) & (SLOTS - 1), ++n) {
         uintptr_t k = TABLE_OF[i].key.load(std::memory_order_relaxed);
         if (k != 0 && k != GONE) continue;
-        // Nothing is recorded into a list before it is watched (its
-        // HostList is made right after it).
         if (TABLE_OF[i].key.compare_exchange_strong(k, key, std::memory_order_acq_rel)) {
             TABLE_OF[i].work.store(0, std::memory_order_relaxed);
             return i;
@@ -439,10 +373,6 @@ size_t take_slot(uintptr_t key) {
     }
     return SIZE_MAX;
 }
-
-// Per slot: the slot of the same list's newest interface when that is
-// another object (its slot + 1; 0: none). Work recorded through either marks
-// the list.
 std::atomic<uint32_t> ALIAS_OF[SLOTS];
 
 void free_slot(size_t slot) {
@@ -451,10 +381,6 @@ void free_slot(size_t slot) {
 }
 
 }  // namespace
-
-// The list's slot, or SIZE_MAX: never dropped (switch off, no table, no
-// room). newest is the list's newest interface (List7), which may be another
-// object: work recorded through it counts for the list too.
 size_t listwork_watch(void* list, void* newest) {
     if (!list || OFF.load(std::memory_order_relaxed)) return SIZE_MAX;
     if (!install(list, newest)) return SIZE_MAX;
@@ -498,17 +424,6 @@ bool listwork_did(size_t slot) {
     const uint32_t a = ALIAS_OF[slot].load(std::memory_order_relaxed);
     return a != 0 && TABLE_OF[a - 1].work.load(std::memory_order_relaxed) != 0;
 }
-
-#ifdef VICIOUS_DIAGNOSTICS
-bool listwork_only_barriers(size_t slot) {
-    if (slot >= SLOTS) return false;
-    const uint32_t a = ALIAS_OF[slot].load(std::memory_order_relaxed);
-    return (TABLE_OF[slot].work.load(std::memory_order_relaxed) |
-            (a != 0 ? TABLE_OF[a - 1].work.load(std::memory_order_relaxed) : 0u)) == 2;
-}
-#endif
-
-// (As host.h has it, which this file cannot read.)
 struct ListWorkWas {
     uint32_t own = 0, other = 0;
 };

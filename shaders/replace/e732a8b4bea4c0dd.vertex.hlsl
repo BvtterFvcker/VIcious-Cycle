@@ -11,15 +11,13 @@
 //   Geometry Shader VPC/serializer bottleneck.
 //
 // Interface (subset of translation):
-// - b0, space0: UserData (12 dwords): ud[2].y = slot 1 table (B)
+// - b0, space0: UserData (user_rows.hlsli): ud[2].y = slot 1 table (B)
 // - t252, space1: descriptor table slot lists
 // - ISG1: SV_VertexID, SV_InstanceID (no VB inputs)
 // - OSG1: SV_Position (reg 0, xyzw, noperspective), TEXCOORD0 (reg 1, xy, linear)
 
-cbuffer UserData : register(b0, space0)
-{
-    uint4 ud[3];
-};
+#define USER_ZERO 10
+#include "user_rows.hlsli"
 
 ByteAddressBuffer t_tables : register(t252, space1);
 
@@ -62,7 +60,7 @@ static const float2 TILE_CORNERS[6] = {
 
 VSOutput main(uint vid : SV_VertexID, uint instId : SV_InstanceID)
 {
-    const uint tabB = ud[2].y;
+    const uint tabB = user_row(2u).y;
 
     // Tile coordinate list: Buffer<float4> at table B + 0x20 (dword 8, slot_view (1,1)).
     Buffer<float4> tileList = ResourceDescriptorHeap[min(table_word(tabB, 32u), NULL_VIEW_SLOT)];

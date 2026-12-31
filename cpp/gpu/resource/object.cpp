@@ -208,23 +208,6 @@ HRESULT object_answer(size_t kind, const uint8_t* iid, const void* found, const 
     return E_NOINTERFACE;
 }
 
-bool object_is(const uint8_t* iid, const Iid* known, size_t n) {
-    if (!iid) return false;
-    for (size_t i = 0; i < n; i++)
-        if (std::memcmp(iid, known[i].b, 16) == 0) return true;
-    return false;
-}
-
-HRESULT object_hand_out(size_t kind, const void* object, const uint8_t* iid, const Iid* known, size_t n,
-                        const void** out, bool& taken) {
-    taken = false;
-    if (!object_is(iid, known, n)) return object_answer(kind, iid, nullptr, out);
-    // Asked only whether creation would succeed.
-    if (!out) return S_FALSE;
-    taken = true;
-    return object_answer(kind, iid, object, out);
-}
-
 void object_forget(const void* self) {
     if (!object_private_any.load(std::memory_order_acquire)) return;
     std::lock_guard g(object_private_lock);

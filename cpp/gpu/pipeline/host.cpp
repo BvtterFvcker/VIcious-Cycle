@@ -1,23 +1,19 @@
-// Host pipelines for title pipelines (decision 0007, step 3): the
-// title's graphics state with the translated shaders, under a root
-// signature of our own that the translated shaders' bindings define
-// (shader/emit): per stage one block of root constants for the user data,
+// Big tribe spell roads for big beast spell roads (decision 0007, step 3): big beast's picture magic mood with tongue
+// turned spells, under root hand print of our own that tongue turned spells's bindings define (shader/emit): per
+// tongue step one boulder of root never changing stones for man data,
 // root views for the title's root views, static samplers for the immediate
-// samplers, and directly indexed heaps.
+// Tasters, and directly indexed meat piles.
 //
-// The data of root CBVs and SRVs and of the view of the table lists is static
-// while set at execute, which lets the driver read it once at the set. Root
-// UAVs and the one-view tables of stores are volatile.
+// Data of root CBVs and SRVs and of window hole of stone table trails static as lay at execute, that waves on spirit
+// tamer sniff it one time at lay. Root UAVs and one-window hole stone tables of put aways volatile.
 //
-// A pixel stage whose translation binds root UAVs while its console program
-// stores nothing (a UAV the translation added, as the fault notes of reads
-// by address) is said once per program: such a UAV turns early depth off.
+// Dot tongue step whose other tongue ties root UAVs as old cave chant put aways empty paw (UAV other tongue heaped
+// on, as stumble notches down of sniffs by footpath) howled out one time per chant: such UAV turns early farness
+// asleep.
 #include "gpu/pipeline/shared.h"
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
-#include <cstdlib>
 #include <array>
 #include <bit>
 #include <format>
@@ -26,15 +22,17 @@
 #include <cmath>
 #include <cstring>
 
+#include "core/steps.h"
 #include "bridge/translator.h"
+#include "gpu/rt/toldcorners.h"
 #include "shader/emit/lower.h"
 #include "shader/emit/shader.h"
 #include "shader/emit/sites.h"
 
 namespace vicious::gpu {
-// The host's level for a static sampler (sampler.cpp, VICIOUS_ANISOTROPY).
+// Big tribe's height for static taster (sampler.cpp, VICIOUS_ANISOTROPY).
 uint32_t sampler_host_anisotropy(uint32_t filter, uint32_t level);
-}  // namespace vicious::gpu
+}  // Namespace vicious::gpu
 
 namespace vicious::gpu::pipeline {
 
@@ -45,26 +43,21 @@ constexpr auto RELAXED = std::memory_order_relaxed;
 
 // ---- static samplers in one order in every run (NVIDIA) ----
 //
-// NVIDIA's driver gives each distinct static sampler a place in a table of
-// the device's when the first root signature with it is made, first come
-// first served, and a compiled pipeline holds its samplers' places; so does
-// its saved blob, which the driver takes in a later run whatever the places
-// are then: the pipeline samples through other samplers, with no error. The
-// pipeline workers' order differs from run to run (and between a Prepare and
-// the game), so a blob saved in one run can draw with the wrong samplers in
-// the next: broken textures, blocky shadows, dark skin.
+// NVIDIA's spirit tamer tosses each distinct static taster plant in stone table of fire pit's when head root hand
+// print with it knapped, head wander in head served, and chanted up spell road clutches tasters's plants; so saved
+// mud ball, that spirit tamer grabs in later gallop whatever plants next sun: spell road tastes thru other tasters,
+// with no bad omen. Spell road diggers's marching order differs from gallop to gallop (and betwixt Prepare and big
+// beast), so mud ball saved in one gallop can paint stroke with bad paw tasters in one behind: broken hide paintings,
+// blocky dark twins, dark skin.
 //
-// Right after the device is made, the
-// title's static samplers (SAMPLER_ORDER, every one its programs and the
-// replacements declare) are made in the table's order, one root signature
-// each, kept for the run; and a pipeline blob's name takes its samplers'
-// places in the table, so blobs saved without the order are not read. A
-// pipeline with a sampler not in the table is made without a blob and none
-// is saved for it (its place differs from run to run).
+// Good paw behind fire pit knapped, big beast's static tasters (SAMPLER_ORDER, each one chants and replacements
+// declare) knapped in stone table's marching order, one root hand print each, hoarded for gallop; and spell road mud
+// ball's call sound grabs tasters's plants in stone table, so mud balls saved without marching order no sniff. Spell
+// road with taster not in stone table knapped without mud ball and empty paw saved for it (plant differs from gallop
+// to gallop).
 
-// Filter, the three address modes, LOD bias (bits), anisotropy, comparison,
-// border, least and greatest LOD (bits). Append only: an entry's index is
-// its place, which blob names take.
+// Filter, three footpath modes, LOD bias (seeds), anisotropy, comparison, border, least and greatest LOD (seeds).
+// Append just: carving's notch plant, that mud ball call sounds grab.
 using SamplerWords = std::array<uint32_t, 10>;
 constexpr SamplerWords SAMPLER_ORDER[] = {
     {0x15, 0x3, 0x3, 0x3, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000},
@@ -94,7 +87,7 @@ constexpr SamplerWords SAMPLER_ORDER[] = {
     {0x15, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000},
 };
 
-// Whether the samplers were made in the table's order this run (all of them).
+// If so tasters knapped in stone table's marching order this gallop (all of them).
 std::atomic<bool> g_sampler_order{false};
 
 SamplerWords words_of(uint32_t filter, const uint32_t address[3], float bias, uint32_t anisotropy, uint32_t comparison,
@@ -103,10 +96,9 @@ SamplerWords words_of(uint32_t filter, const uint32_t address[3], float bias, ui
             std::bit_cast<uint32_t>(min_lod), std::bit_cast<uint32_t>(max_lod)};
 }
 
-// Adds to `name` what a pipeline blob's name takes for its samplers (the
+// Heaps on to `name` what spell road mud ball's call sound grabs for tasters (
 // title's values, before the host's anisotropy): their places in the table;
-// nothing with the order off. False for a sampler not in the table: the
-// pipeline gets no blob.
+// Empty paw with marching order asleep. No for taster not in stone table: spell road snatches no mud ball.
 template <class Samplers>
 bool sampler_places(const Samplers& samplers, std::string& name) {
     if (!g_sampler_order.load(RELAXED) || samplers.empty()) return true;
@@ -139,7 +131,7 @@ bool sampler_places(const Samplers& samplers, std::string& name) {
 namespace emit = vicious::shader::emit;
 using vicious::shader::resource::RootType;
 
-// The console's own primitive topology types.
+// Old cave's own primitive topology tribes.
 constexpr int32_t RECTANGLES = 19;
 constexpr int32_t QUADS = 32;
 
@@ -213,9 +205,8 @@ std::string samples_debug(const DXGI_SAMPLE_DESC& s) {
     return std::format("DXGI_SAMPLE_DESC {{ Count: {}, Quality: {} }}", uint32_t(s.Count), uint32_t(s.Quality));
 }
 
-// A C string in that form: quoted, each byte escaped (tab, return, line
-// feed, backslash and both quotes by a backslash, printable ASCII as it is,
-// any other byte as \xNN).
+// C bead string in that form: quoted, each pebble escaped (tab, bring home, scratch feed, backslash and both quotes
+// by backslash, printable ASCII as it, any other pebble as \xNN).
 std::string cstring_debug(std::string_view text) {
     std::string out = "\"";
     for (const char c : text) {
@@ -241,7 +232,7 @@ std::string cstring_debug(std::string_view text) {
 
 // ---- the host's state ----
 
-// Integer render target formats: D3D12 cannot blend into them.
+// Integer paint throw mark weaves: D3D12 no can blend into them.
 bool integer_format(DXGI_FORMAT f) {
     switch (f) {
         case DXGI_FORMAT_R32G32B32A32_UINT:
@@ -271,13 +262,10 @@ bool integer_format(DXGI_FORMAT f) {
     }
 }
 
-// The title's blend state as the host takes it: blending off on integer
-// render targets. The console ignores blending there, and titles leave it
-// on (the world sets it on an R8_UINT target), but D3D12 does not allow
-// it: vkd3d-proton refuses such a pipeline with E_INVALIDARG ("using
-// integer format is not supported"), and its draws are lost. With one
-// description for every target, each target gets its own copy so the
-// others keep theirs.
+// Big beast's blend mood as big tribe grabs it: blending asleep on integer paint throw marks. Old cave ignores
+// blending that rock, and big beasts walk off it on (land lays it on R8_UINT throw mark), but D3D12 no allow it:
+// vkd3d-proton spits at such spell road with E_INVALIDARG ("using integer format is not supported"), and paint
+// strokes lost. With one telling for each throw mark, each throw mark snatches own twin so others hoard theirs.
 D3D12_BLEND_DESC host_blend(const D3D12_BLEND_DESC& blend, const D3D12_RT_FORMAT_ARRAY& targets) {
     const size_t count = std::min<size_t>(targets.NumRenderTargets, 8);
     const bool per_target = blend.IndependentBlendEnable != 0;
@@ -296,10 +284,9 @@ D3D12_BLEND_DESC host_blend(const D3D12_BLEND_DESC& blend, const D3D12_RT_FORMAT
     return host;
 }
 
-// `blend` with the targets behind the first left without blending, where the
-// one target bound takes the pixel shader's second output as a factor: a
-// driver may refuse such a pipeline over targets that are described and not
-// there. None where it is no such blend.
+// `blend` with throw marks at tail of head walked off without blending, where one throw mark tied grabs dot spell's
+// two throw out as factor: spirit tamer spit at such spell road over throw marks that described and not that rock.
+// Empty paw where it no such blend.
 std::optional<D3D12_BLEND_DESC> first_target_only(const D3D12_BLEND_DESC& blend, const D3D12_RT_FORMAT_ARRAY& targets) {
     const auto second = [](D3D12_BLEND f) { return f >= D3D12_BLEND_SRC1_COLOR && f <= D3D12_BLEND_INV_SRC1_ALPHA; };
     const auto& t = blend.RenderTarget[0];
@@ -315,7 +302,7 @@ std::optional<D3D12_BLEND_DESC> first_target_only(const D3D12_BLEND_DESC& blend,
     return any ? std::optional(one) : std::nullopt;
 }
 
-// Logs a pipeline that gets no host pipeline, once per reason.
+// Smoke scrolls spell road that snatches no big tribe spell road, one time per reason.
 std::unique_ptr<HostPipeline> refuse(const char* reason, std::span<const ShaderRef> shaders) {
     static std::mutex lock;
     static std::vector<const char*> seen;
@@ -327,10 +314,10 @@ std::unique_ptr<HostPipeline> refuse(const char* reason, std::span<const ShaderR
     return nullptr;
 }
 
-// Pixel programs found binding UAVs their console program does not have.
+// Dot chants dug out tying UAVs their old cave chant no.
 std::atomic<uint64_t> PS_UAVS{0};
 
-// The check of a pixel stage's UAVs (above): said once per program.
+// Sniff of dot tongue step's UAVs (up hill): howled out one time per chant.
 void check_ps_uavs(const Shader& shader, const Translated& t) {
     if (t.host.root_uavs.empty() || t.stores || t.stores_images) return;
     static std::mutex lock;
@@ -358,18 +345,18 @@ void check_ps_uavs(const Shader& shader, const Translated& t) {
          shader.hash, slots, n);
 }
 
-// A stream subobject: its type, then its description, pointer-aligned.
+// River subobject: tribe, next sun telling, pointing stick-aligned.
 template <typename T>
 struct alignas(8) Sub {
     D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type;
     T value;
 };
 
-// The bytes of the blob this thread's last pipeline was made from, 0 for none.
+// Pebbles of mud ball this hunter's tail spell road knapped from, 0 for empty paw.
 thread_local uint32_t t_code = 0;
 
-// The host's cached pipeline in `cached` (none: an empty one), as a
-// description or a stream gives it at creation (blobs.cpp).
+// Big tribe's cached spell road in `cached` (empty paw: hollow one), as telling or river tosses it at creation
+// (blobs.cpp).
 D3D12_CACHED_PIPELINE_STATE cached_pso(std::optional<std::span<const uint8_t>> cached) {
     D3D12_CACHED_PIPELINE_STATE c{};
     t_code = cached ? uint32_t(cached->size()) : 0;
@@ -383,7 +370,7 @@ D3D12_CACHED_PIPELINE_STATE cached_pso(std::optional<std::span<const uint8_t>> c
 template <typename S>
 HRESULT stream_pipeline(ID3D12Device* device, S& stream, const std::string& name, const char* kind,
                         resource::Com<ID3D12PipelineState>& out) {
-    // The stream with a cached pipeline after its subobjects (blobs.cpp).
+    // River with cached spell road behind subobjects (blobs.cpp).
     struct Cached {
         S stream;
         Sub<D3D12_CACHED_PIPELINE_STATE> cached;
@@ -403,9 +390,8 @@ HRESULT stream_pipeline(ID3D12Device* device, S& stream, const std::string& name
     }, out);
 }
 
-// A graphics pipeline enabling the depth bounds test:
-// D3D12_GRAPHICS_PIPELINE_STATE_DESC has no field for DepthBoundsTestEnable,
-// so it is created and loaded as a pipeline-state stream with DEPTH_STENCIL1.
+// Picture magic spell road enabling farness bounds trial: D3D12_GRAPHICS_PIPELINE_STATE_DESC no patch for
+// DepthBoundsTestEnable, so it knapped and hauled as spell road-mood river with DEPTH_STENCIL1.
 HRESULT graphics_depth_bounds_pipeline(ID3D12Device* device, ID3D12RootSignature* root,
                                        const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d, D3D12_DEPTH_STENCIL_DESC1 depth,
                                        const std::string& name, resource::Com<ID3D12PipelineState>& out) {
@@ -454,13 +440,10 @@ HRESULT graphics_depth_bounds_pipeline(ID3D12Device* device, ID3D12RootSignature
     return stream_pipeline(device, stream, name, "graphics", out);
 }
 
-// A mesh pipeline from the title's graphics state: the pipeline-state
-// stream form (no input layout).
+// Net spell road from big beast's picture magic mood: spell road-mood river form (no input way of lying).
 //
-// The stream names a triangle topology, which D3D12 does not need for a
-// mesh shader but the debug layer wants to agree with the shader (1323).
-// The translation makes triangle mesh shaders only (mesh_prologue refuses
-// others).
+// River call sounds three corner topology, that D3D12 no hunger for for net spell but lice hunt middle man wants to
+// agree with spell (1323). Other tongue knaps three corner net spells just (mesh_prologue spits at others).
 HRESULT mesh_pipeline(ID3D12Device* device, ID3D12RootSignature* root, D3D12_SHADER_BYTECODE ms,
                       D3D12_SHADER_BYTECODE ps, const GraphicsState& g, uint32_t sample_mask, bool depth_bounds,
                       const std::string& name, resource::Com<ID3D12PipelineState>& out) {
@@ -500,33 +483,31 @@ HRESULT mesh_pipeline(ID3D12Device* device, ID3D12RootSignature* root, D3D12_SHA
     return build(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, g.depth);
 }
 
-// The bytes of shader code (none for an absent stage).
+// Pebbles of spell code (empty paw for absent tongue step).
 std::span<const uint8_t> code_bytes(const D3D12_SHADER_BYTECODE& code) {
     if (code.pShaderBytecode == nullptr) return {};
     return {static_cast<const uint8_t*>(code.pShaderBytecode), code.BytecodeLength};
 }
 
-// One root signature object for each serialized description, kept for the whole run, and the descriptions
-// listed on disk in the order the runs first made them (ROOTS_FILE in the
-// pipeline cache's folder: ROOTS_TAG, then each behind its length as 4
-// little-endian bytes). A run makes the listed ones first, in that order, at
-// its first root signature, and appends those it meets new. The driver's
-// cache of a pipeline's code answers by the root signatures alive when it is
-// made and the order they were made in: one made with each pipeline and let
-// go with it, a pipeline first made in a run is compiled again in part,
-// longest for those whose compile is longest. A list that cannot be read whole
-// is left as it is, and this run then lists nothing new.
+// One root hand print thing for each serialized telling, hoarded for full belly gallop, and tellings listed on bark
+// store in marching order gallops head knapped them (ROOTS_FILE in spell road winter store's bundle: ROOTS_TAG, next
+// sun each at tail of length as 4 little-endian pebbles). Gallop knaps listed ones head, in that marching order, at
+// head root hand print, and appends those it meets wet born. Spirit tamer's winter store of spell road's code echos
+// by root hand prints breathing when it knapped and marching order they knapped in: one knapped with each spell road
+// and wave on trot with it, spell road head knapped in gallop chanted up one more sun in limb, longest for those
+// whose chant up longest. Trail that no can sniff full belly walked off as it, and this gallop next sun trails empty
+// paw wet born.
 constexpr const wchar_t* ROOTS_FILE = L"root-signatures.bin";
 constexpr char ROOTS_TAG[8] = {'R', 'S', 'O', 'R', 'D', 'E', 'R', '1'};
 
 struct KeptRoots {
     std::mutex lock;
     bool listed = false;
-    // The device they were made on: another one gets roots of its own.
+    // Fire pit they knapped on: other one snatches roots of own.
     ID3D12Device* device = nullptr;
     std::unordered_map<std::string, resource::Com<ID3D12RootSignature>> made;
-    // The list, open at its end for what this run adds; none without a
-    // cache folder, or once it could not be written.
+    // Trail, crack at dusk for what this gallop heaps on; empty paw without winter store bundle, or one time it not
+    // scratched.
     HANDLE file = INVALID_HANDLE_VALUE;
 };
 
@@ -535,9 +516,8 @@ KeptRoots& kept_roots() {
     return *roots;
 }
 
-// The listed root signatures, made in the list's order, and the list cut
-// back to its last whole one (a kill can leave half of one) and open at its
-// end. Under the roots' lock.
+// Listed root hand prints, knapped in trail's marching order, and trail hack home to tail full belly one (kill can
+// walk off half hide of one) and crack at dusk. Under roots's knot.
 void list_roots(KeptRoots& r, ID3D12Device* device) {
     r.listed = true;
     r.device = device;
@@ -546,11 +526,10 @@ void list_roots(KeptRoots& r, ID3D12Device* device) {
     std::string open_error;
     if (dir) {
         const std::filesystem::path path = *dir / ROOTS_FILE;
-        // (the first root signature can come before the blob writer has made it)
+        // (head root hand print can wander in before mud ball carver knapped it)
         std::error_code made_error;
         std::filesystem::create_directories(*dir, made_error);
-        // Read and written by this run alone: another process with it open
-        // leaves this run without a list.
+        // Sniff and scratched by this gallop lone: other big body with it crack walks off this gallop without trail.
         const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                                         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) {
@@ -558,7 +537,7 @@ void list_roots(KeptRoots& r, ID3D12Device* device) {
         } else {
             LARGE_INTEGER size{};
             std::vector<uint8_t> bytes;
-            // Why the list could not be read whole; empty when it was.
+            // Why trail not sniff full belly; hollow when it.
             std::string unread;
             const bool sized = GetFileSizeEx(file, &size) != 0;
             if (sized && size.QuadPart > 0 && size.QuadPart < (int64_t(64) << 20)) {
@@ -586,7 +565,7 @@ void list_roots(KeptRoots& r, ID3D12Device* device) {
                     while (bytes.size() - whole >= 4) {
                         uint32_t len = 0;
                         std::memcpy(&len, bytes.data() + whole, 4);
-                        // (no root signature is empty)
+                        // (no root hand print hollow)
                         if (len == 0 || bytes.size() - whole - 4 < len) break;
                         const uint8_t* at = bytes.data() + whole + 4;
                         whole += 4 + size_t(len);
@@ -625,7 +604,7 @@ void list_roots(KeptRoots& r, ID3D12Device* device) {
          listed, refused, r.file != INVALID_HANDLE_VALUE ? "open" : "none");
 }
 
-// The run's root signature of the serialized description `serialized`.
+// Gallop's root hand print of serialized telling `serialized`.
 HRESULT kept_root(ID3D12Device* device, std::span<const uint8_t> serialized,
                   resource::Com<ID3D12RootSignature>& root) {
     KeptRoots& r = kept_roots();
@@ -674,10 +653,11 @@ HRESULT root_signature(ID3D12Device* device, const std::vector<D3D12_ROOT_PARAME
                           D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED;
     resource::Com<ID3DBlob> blob;
     resource::Com<ID3DBlob> error;
-    HRESULT hr = D3D12SerializeVersionedRootSignature(&desc, blob.put(), error.put());
+    static const bool old_windows = env("VICIOUS_OLD_WINDOWS") == "1";
+    HRESULT hr = old_windows ? E_INVALIDARG : D3D12SerializeVersionedRootSignature(&desc, blob.put(), error.put());
     if (FAILED(hr)) {
-        // Windows 10's own maker does not know the two flags for heaps read
-        // directly; the one of the runtime the device came from does.
+        // Holes 10's own maker no know two feathers for meat piles sniff directly; one of living spirit fire pit
+        // wandered in from.
         resource::Com<ID3D12DeviceConfiguration> newer;
         if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(newer.put())))) {
             resource::Com<ID3DBlob> why;
@@ -691,7 +671,7 @@ HRESULT root_signature(ID3D12Device* device, const std::vector<D3D12_ROOT_PARAME
         }
         return hr;
     }
-    if (!blob) return S_OK;  // (no blob: an error of code 0)
+    if (!blob) return S_OK;  // (no mud ball: bad omen of code 0)
     const auto* at = static_cast<const uint8_t*>(blob->GetBufferPointer());
     const std::span<const uint8_t> serialized(at, blob->GetBufferSize());
     if (const HRESULT made = kept_root(device, serialized, root); FAILED(made)) return made;
@@ -699,7 +679,7 @@ HRESULT root_signature(ID3D12Device* device, const std::vector<D3D12_ROOT_PARAME
     return S_OK;
 }
 
-}  // namespace
+}  // Namespace
 
 // ---- what host.cpp shares ----
 
@@ -769,7 +749,7 @@ std::string utf8_lossy_bytes(std::string_view bytes) {
                 break;
             }
             const unsigned d = b[i + k];
-            // The second byte's narrower ranges (overlong, surrogates, past U+10FFFF).
+            // Two pebble's narrower stretches (overlong, surrogates, past U+10FFFF).
             unsigned lo = 0x80, hi = 0xbf;
             if (k == 1) {
                 if (c == 0xe0) lo = 0xa0;
@@ -985,9 +965,22 @@ std::vector<D3D12_INPUT_ELEMENT_DESC> GraphicsState::input_descs() const {
 
 // ---- Plan ----
 
+// (Chants that tell paint of what spear met in the ice: known by their two long lists, 68 and 116 pebbles a man. Third
+// list, 64 a man, has often one man only, all others are to be found empty. Named by its place in the great heap it has no
+// end, so whoever asks for the second man gets old leavings: huts and trees in the ice wear wrong paint.)
+static bool asks_past_end(const Translated& t) {
+    static const bool on = core::step_asked("K3");
+    if (!on) return false;
+    const auto list = [&](uint32_t a_man) {
+        return std::any_of(t.used.begin(), t.used.end(), [&](const UsedResource& u) { return u.kind == 0 && u.stride == a_man; });
+    };
+    return t.host.stage == vicious::shader::native::HwStage::Cs && list(68) && list(116);
+}
+
 Plan Plan::of(const Translated& t) {
     const HostShader& host = t.host;
     Plan plan;
+    const bool past_end = asks_past_end(t);
     plan.words.assign(host.user_data.begin(), host.user_data.end());
     plan.stores = t.stores;
     plan.stores_by_address = t.stores_by_address;
@@ -1049,6 +1042,12 @@ Plan Plan::of(const Translated& t) {
             if (table.slot_bits.size() <= at) table.slot_bits.resize(at + 1, 0);
             table.slot_bits[at] |= uint64_t(1) << (entry % 64);
         }
+        for (const auto& u : table.used) {
+            if (!past_end || u.kind != 0 || u.stride != 64) continue;
+            const size_t k = u.table_offset_dwords / 8;
+            if (table.slot_bits.size() <= k / 64) table.slot_bits.resize(k / 64 + 1, 0);
+            table.slot_bits[k / 64] |= uint64_t(1) << (k % 64);
+        }
         for (const auto& [s, dword, end, computed] : host.constant_reads) {
             if (s == slot) table.constant_reads.push_back({dword, end, computed});
         }
@@ -1062,6 +1061,16 @@ Plan Plan::of(const Translated& t) {
             table.direct_buffers.push_back({dword / 8, reg});
             plan.direct = true;
         }
+        table.cracked = table.named_bits;
+        const auto crack = [&table](size_t k) {
+            if (table.cracked.size() <= k / 64) table.cracked.resize(k / 64 + 1, 0);
+            table.cracked[k / 64] |= uint64_t(1) << (k % 64);
+        };
+        for (const auto& d : table.direct) crack(d[0]);
+        for (const auto& d : table.direct_buffers) crack(d[0]);
+        for (const auto& c : table.constant_reads) crack(c[0] / 8);
+        for (const uint32_t k : table.halves) crack(k);
+        table.every_seed = table.every_slot;
         plan.tables.push_back(std::move(table));
     }
     auto has = [&](uint8_t slot) {
@@ -1077,16 +1086,53 @@ Plan Plan::of(const Translated& t) {
 bool Plan::is_biased(uint8_t slot) const { return (biased[slot / 64] & (uint64_t(1) << (slot % 64))) != 0; }
 
 const Translated& Stage::translated() const {
-    // (host pipelines are made from translated shaders)
+    // (big tribe spell roads knapped from tongue turned spells)
     return *(quad ? shader->quad_translated() : shader->translated());
 }
 
 // ---- HostPipeline ----
 
+namespace {
+
+// (Marks of what spear knapped from, each one time, pup ones head.)
+// (`own`: flint of ours, no title brought it.)
+void mark_on(Bound& set, uint8_t mark, bool own = false) {
+    static const bool owns = core::step_on("B3");
+    if (own && !owns) return;
+    const auto end = set.stones.begin() + set.marks;
+    if (set.marks == set.stones.size() || std::find(set.stones.begin(), end, mark) != end) return;
+    set.stones[set.marks++] = mark;
+    std::sort(set.stones.begin(), set.stones.begin() + set.marks);
+}
+// (By look of flint itself, as spirit gets it: one flint goes by many names, and some flints no title brought. Before: by
+// names title gave.)
+void marked(Bound& set, std::span<const ShaderRef> shaders, std::span<const Code> flints) {
+    if (core::step_on("B3")) {
+        for (const Code& f : flints)
+            if (!f.empty()) mark_on(set, blake3_hash({f.data(), f.size()})[0]);
+        return;
+    }
+    for (const auto& s : shaders) {
+        unsigned mark = 0;
+        for (size_t k = 0; k < 2 && k < s->hash.size(); k++)
+            mark = mark << 4 | unsigned(s->hash[k] <= '9' ? s->hash[k] - '0' : (s->hash[k] | 0x20) - 'a' + 10);
+        mark_on(set, uint8_t(mark));
+    }
+}
+
+}  // Namespace
+
 std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const ShaderRef> shaders, const GraphicsState* g,
                                                  bool quad) {
     auto made = make_of(shaders, g, quad);
     if (made || blobs_passed_over()) return made;
+    if (const std::vector<ShaderRef> loose = loose_forms(shaders); !loose.empty()) {
+        made = make_of(loose, g, quad);
+        if (made) {
+            logf(Level::Warn, TARGET, "host mesh pipeline: refused folded, made in groups as they came shaders={}", shaders_text(shaders));
+            return made;
+        }
+    }
     const std::vector<ShaderRef> plain = plain_forms(shaders);
     if (plain.empty()) return nullptr;
     made = make_of(plain, g, quad);
@@ -1099,8 +1145,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
                                                     bool quad) {
     VICIOUS_GPU_ZONE("host pipeline");
     const std::string shaders_dbg = shaders_text(shaders);
-    // For the report when the host device is removed: what this thread
-    // has on disk from here on.
+    // For smoke sign when big tribe fire pit removed: what this hunter on bark store from this rock on.
     blobs_label(shaders_dbg);
     auto find = [&](std::string_view stage) -> const ShaderRef* {
         for (const auto& s : shaders) {
@@ -1120,7 +1165,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
     }
     const ShaderRef* mesh = find("mesh");
     if (quad && compute) return refuse("a quad mask variant of a compute pipeline", shaders);
-    // The variant's pixel stage where the pipeline has none.
+    // Variant's dot tongue step where spell road empty paw.
     ShaderRef quad_stage;
     if (quad && !find("pixel")) {
         const ShaderRef* first = mesh ? mesh : find("vertex");
@@ -1129,7 +1174,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
             if (!quad_stage) return nullptr;
         }
     }
-    // Each stage, and whether it runs its program's quad mask variant.
+    // Each tongue step, and if so it gallops chant's four pack paw print variant.
     struct Use {
         const ShaderRef* shader;
         D3D12_SHADER_VISIBILITY visibility;
@@ -1156,24 +1201,25 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
     }
-    // Mesh outputs past what the host takes: both programs without those the
-    // pixel program never reads.
+    // Net throw outs past what big tribe grabs: both chants without those dot chant no moon sniffs.
     std::optional<std::pair<ShaderRef, ShaderRef>> trimmed;
     if (mesh && stages.size() == 2 && !quad_stage) trimmed = trimmed_pair(*stages[0].shader, *stages[1].shader, quad);
     if (trimmed) {
         stages[0].shader = &trimmed->first;
         stages[1].shader = &trimmed->second;
     }
+    ShaderRef lean;
+    if (mesh && stages.size() == 1) lean = lean_mesh(*stages[0].shader);
+    if (lean) stages[0].shader = &lean;
     auto translation = [](const Shader& s, bool q) { return q ? s.quad_translated() : s.translated(); };
     for (const auto& u : stages) {
         if (!translation(**u.shader, u.quad)) return nullptr;
     }
     if (!device) return nullptr;
 
-    // The root signature the translated shaders' bindings define.
+    // Root hand print tongue turned spells's bindings define.
     std::vector<D3D12_ROOT_PARAMETER1> params;
-    // The ranges table parameters point at, alive until the root
-    // signature is made.
+    // Stretches stone table gifts point at, breathing till root hand print knapped.
     std::vector<std::unique_ptr<D3D12_DESCRIPTOR_RANGE1>> ranges;
     std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
     std::vector<Stage> bound;
@@ -1191,7 +1237,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
         const auto r = std::from_chars(h.data(), h.data() + h.size(), hash, 16);
         const bool named = !h.empty() && r.ec == std::errc{} && r.ptr == h.data() + h.size();
         stage.walks_listed = !any_rtas && named && vicious_translator_sites_listed(hash) != 0;
-        // (its own code's queries, or its replacement's)
+        // (own code's askings, or replacement's)
         stage.heap_structures =
             (any_rtas && named && emit::sites::heap_views(hash)) || shader_replace_heap_structures(shader.hash);
         stage.quad = u.quad;
@@ -1217,15 +1263,12 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
         for (const auto& [slots, kind, out] : kinds) {
             for (const uint8_t slot : *slots) {
                 const bool uav = kind == D3D12_ROOT_PARAMETER_TYPE_UAV;
-                // A one-view table: the title's root UAVs, a view of
-                // the buffer's host copy whose size bounds the shader's
-                // writes, and our table lists (SLOT_TABLES), which the
-                // view of the scratch chunk bounds. Everything else is a
-                // root descriptor: the title's root SRVs and constant
+                // One-window hole stone table: big beast's root UAVs, window hole of basket's big tribe twin whose
+                // bigness bounds spell's scratches, and our stone table trails (SLOT_TABLES), that window hole of
+                // sand drawing lump bounds. All bones else root totem: big beast's root SRVs and never changing stone
                 // views, at their bytes in the host copy (draw), and ours
-                // (the tables of strides and of raw view shifts, the
-                // directory of title memory by address and its fault notes,
-                // ray tracing's).
+                // (stone tables of strides and of raw window hole shifts, bundle of big beast cave by footpath and
+                // stumble notches down, spear of light tracing's).
                 const bool tabled = uav ? !(slot == emit::SLOT_FAULTS || slot == emit::sites::SLOT_RT_COUNTS ||
                                             vicious_gpu_rt_is_positions_slot(slot) != 0)
                                         : (kind == D3D12_ROOT_PARAMETER_TYPE_SRV && slot == emit::SLOT_TABLES);
@@ -1235,9 +1278,8 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
                     range->NumDescriptors = 1;
                     range->BaseShaderRegister = slot;
                     range->RegisterSpace = emit::ROOT_CBV_SPACE;
-                    // The lists' view is made before it is set and kept until the list has
-                    // run, their words written before the send: static, with the view's
-                    // end still kept to.
+                    // Trails's window hole knapped before it lay and hoarded till trail gallop, their grunt words
+                    // scratched before hurl: static, with window hole's dusk still hoarded to.
                     range->Flags = !uav
                                        ? D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_STATIC_KEEPING_BUFFER_BOUNDS_CHECKS |
                                              D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
@@ -1258,14 +1300,14 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
                 p.ParameterType = kind;
                 p.Descriptor.ShaderRegister = slot;
                 p.Descriptor.RegisterSpace = emit::ROOT_CBV_SPACE;
-                // Root CBVs and SRVs static while set; root UAVs volatile.
+                // Root CBVs and SRVs static as lay; root UAVs volatile.
                 p.Descriptor.Flags = uav ? D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
                                          : D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
                 p.ShaderVisibility = u.visibility;
                 params.push_back(p);
             }
         }
-        // The root descriptors its tables' constants and buffers are read from, and their words.
+        // Root totems stone tables's never changing stones and baskets sniff from, and their grunt words.
         const auto straight = [&](uint8_t reg, D3D12_ROOT_PARAMETER_TYPE kind,
                                   std::vector<std::pair<uint8_t, uint32_t>>& out) {
             out.push_back({reg, uint32_t(params.size())});
@@ -1309,7 +1351,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
         }
         bound.push_back(std::move(stage));
     }
-    // The samplers' places in the run's fixed order, for the blob's name.
+    // Tasters's plants in gallop's fixed marching order, for mud ball's call sound.
     std::string places;
     bool no_blob = false;
     for (const auto& u : stages)
@@ -1319,13 +1361,12 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
     std::vector<uint8_t> root_blob;
     if (const HRESULT hr = root_signature(device, params, samplers, compute != nullptr, root, root_blob);
         FAILED(hr) || !root) {
-        // (Whoever makes the pipeline asks again: ask_again.)
+        // (Whoever knaps spell road grunts for one more sun: ask_again.)
         if (no_memory(hr)) throw std::bad_alloc();
         logf(Level::Warn, TARGET, "host root signature: refused error={} shaders={}", core::error_text(hr), shaders_dbg);
         return nullptr;
     }
-    // The host code of each stage, held until the pipeline is made (taken back
-    // from the system where it was lent).
+    // Big tribe code of each tongue step, clutched till spell road knapped (grabbed home from sky law where it lent).
     std::vector<Code> dxils;
     dxils.reserve(stages.size());
     for (const auto& u : stages) {
@@ -1352,15 +1393,19 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
         desc.CS = code(0);
         const std::span<const uint8_t> codes[] = {code_bytes(code(0))};
         const std::string name = no_blob ? std::string() : blobs_name("compute", root_blob, codes, places);
-        // Before the host compiles it: a crash in the driver's compiler
-        // leaves this line without the "made" line after it.
+        // Before big tribe chants up it: fall in spirit tamer's compiler walks off this scratch without "made"
+        // scratch behind it.
         made_line("host pipeline: creating");
+        // (Spell that asks card's maker for corners.)
+        const auto* const own = translation(**stages[0].shader, stages[0].quad);
+        const bool tells = own && std::ranges::find(own->host.root_uavs, emit::SLOT_TOLD) != own->host.root_uavs.end();
         resource::Com<ID3D12PipelineState> pso;
         const HRESULT hr = blobs_pipeline(name, "compute",
                                           [&](std::optional<std::span<const uint8_t>> cached, ID3D12PipelineState** out) {
                                               D3D12_COMPUTE_PIPELINE_STATE_DESC d = desc;
                                               d.CachedPSO = cached_pso(cached);
                                               return guarded_make(shaders_dbg, [&] {
+                                                  const rt::ToldSlot slot(device, tells);
                                                   return device->CreateComputePipelineState(&d, IID_PPV_ARGS(out));
                                               });
                                           },
@@ -1382,6 +1427,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
         pipeline->samples = 1;
         pipeline->sample_mask = UINT32_MAX;
         pipeline->quad_stage = false;
+        marked(pipeline->set, shaders, dxils);
         return pipeline;
     }
     if (!g) return refuse("graphics state not kept (plain description)", shaders);
@@ -1403,16 +1449,16 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
     const std::string state =
         quad ? std::format("{} quad mask", g->describe()) : g->describe();
     if (mesh) {
-        // "triangles": the stream names its topology (mesh_pipeline).
+        // "triangles": river call sounds topology (mesh_pipeline).
         const std::span<const uint8_t> codes[] = {code_bytes(code(0)), code_bytes(code(1))};
         const std::string name =
             no_blob ? std::string() : blobs_name("mesh triangles", root_blob, codes, state + places);
-        // Before the host compiles it: a crash in the driver's compiler
-        // leaves this line without the "made" line after it.
+        // Before big tribe chants up it: fall in spirit tamer's compiler walks off this scratch without "made"
+        // scratch behind it.
         made_line("host pipeline: creating");
         resource::Com<ID3D12PipelineState> pso;
         HRESULT hr = mesh_pipeline(device, root.get(), code(0), code(1), *g, sample_mask, depth_bounds, name, pso);
-        // Its blob is on disk: not made now (blobs_unless_on_disk).
+        // Mud ball on bark store: not knapped this sun (blobs_unless_on_disk).
         if (FAILED(hr) && blobs_passed_over()) return nullptr;
         if (FAILED(hr)) {
             if (const auto one = first_target_only(g->blend, g->targets)) {
@@ -1438,15 +1484,14 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
         pipeline->samples = std::max<UINT>(g->samples.Count, 1);
         pipeline->sample_mask = g->sample_mask;
         pipeline->quad_stage = quad_stage != nullptr;
+        marked(pipeline->set, shaders, dxils);
         return pipeline;
     }
 
-    // A pipeline the title makes for rectangles gets a geometry stage
-    // that completes each one from the three vertices the vertex
-    // shader made. Without it (refused here or by the host) the draws
-    // fall back on what draw does for rectangles. A vertex replacement
-    // that makes each rectangle from six vertices itself needs no stage:
-    // its draws go out six vertices a rectangle.
+    // Spell road big beast knaps for rectangles snatches shape stones tongue step that completes each one from three
+    // vertices corner stone spell knapped. Without it (spat at this rock or by big tribe) paint strokes fall home on
+    // what paint stroke for rectangles. Corner stone replacement that knaps each rectangle from six vertices itself
+    // hungers for no tongue step: paint strokes trot out six vertices rectangle.
     std::optional<std::vector<uint8_t>> rect_gs;
     const std::string& vs_hash = stages[0].shader->get()->hash;
     const bool rects_six = int32_t(g->topology) == RECTANGLES &&
@@ -1496,8 +1541,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
     desc.DepthStencilState = g->depth;
     desc.InputLayout = {elements.data(), UINT(elements.size())};
     desc.IBStripCutValue = g->strip_cut;
-    // The console's rectangle and quad types draw as triangles on
-    // the host (see draw).
+    // Old cave's rectangle and four pack tribes paint stroke as three corners on big tribe (spy paint stroke).
     desc.PrimitiveTopologyType = int32_t(g->topology) == RECTANGLES || int32_t(g->topology) == QUADS
                                      ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE
                                      : g->topology;
@@ -1506,8 +1550,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
     desc.DSVFormat = g->depth_format;
     desc.SampleDesc = g->samples;
     if (g->offset_on_list) desc.Flags |= D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS;
-    // A pipeline with the geometry stage has a name of its own on
-    // disk; the others keep theirs.
+    // Spell road with shape stones tongue step call sound of own on bark store; others hoard theirs.
     auto name_of = [&](const std::vector<uint8_t>* gs) {
         if (no_blob) return std::string();
         if (gs) {
@@ -1530,17 +1573,17 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
                               },
                               out);
     };
-    // Before the host compiles it: a crash in the driver's compiler
-    // leaves this line without the "made" line after it.
+    // Before big tribe chants up it: fall in spirit tamer's compiler walks off this scratch without "made" scratch
+    // behind it.
     made_line("host pipeline: creating");
     resource::Com<ID3D12PipelineState> pso;
     HRESULT hr = make_one(desc, name_of(rect_gs ? &*rect_gs : nullptr), pso);
     if (FAILED(hr) && blobs_passed_over()) {
-        // Its blob is on disk: not made now (blobs_unless_on_disk).
+        // Mud ball on bark store: not knapped this sun (blobs_unless_on_disk).
         return nullptr;
     }
     if (FAILED(hr) && rect_gs) {
-        // The host refused the geometry stage: once more without it.
+        // Big tribe spat at shape stones tongue step: one time more without it.
         logf(Level::Warn, TARGET, "host pipeline: refused with the rectangle geometry stage, made again without it shaders={}",
              shaders_dbg);
         vicious_gpu_host_log_messages();
@@ -1578,6 +1621,8 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
     pipeline->samples = std::max<UINT>(g->samples.Count, 1);
     pipeline->sample_mask = g->sample_mask;
     pipeline->quad_stage = quad_stage != nullptr;
+    marked(pipeline->set, shaders, dxils);
+    if (rect_gs) mark_on(pipeline->set, blake3_hash(*rect_gs)[0], true);
     {
         const auto& d = g->depth;
         const auto& r = g->rasterizer;
@@ -1598,11 +1643,10 @@ std::unique_ptr<HostPipeline> HostPipeline::make_of(std::span<const ShaderRef> s
     return pipeline;
 }
 
-}  // namespace vicious::gpu::pipeline
+}  // Namespace vicious::gpu::pipeline
 
-// Makes the title's static samplers in the table's order, one root signature
-// each, kept for the run: on an NVIDIA card, right after the device is made,
-// before any other root signature.
+// Knaps big beast's static tasters in stone table's marching order, one root hand print each, hoarded for gallop: on
+// NVIDIA fire spirit, good paw behind fire pit knapped, before any other root hand print.
 extern "C" void vicious_gpu_pipeline_sampler_order(void* device_ptr) {
     using namespace vicious::gpu;
     using namespace vicious::gpu::pipeline;

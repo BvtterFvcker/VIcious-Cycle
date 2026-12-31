@@ -121,6 +121,8 @@ struct Mapped {
     Com<ID3D12Resource> buffer;
     uint32_t* data = nullptr;
     uint64_t gpu = 0;
+    // Notches of strips yet to trot up (keptup.cpp).
+    void* marks = nullptr;
 };
 
 // Per frame: numbers given back, pages left without a copy for want of a
@@ -176,7 +178,7 @@ public:
     std::unordered_set<uint64_t> refused;
 
     static std::unique_ptr<Memory> make();
-    std::optional<const char*> map(uint64_t address);
+    void map(uint64_t address);
     std::pair<uint32_t, uint32_t> entry(uint64_t page) const {
         size_t at = size_t(page) * 2;
         return {entries[at], entries[at + 1]};
@@ -184,12 +186,11 @@ public:
     void fill(uint64_t page, uint32_t n, uint32_t offset);
     void empty(uint64_t page);
     std::optional<size_t> number();
-    void give_back(size_t n) { take_back(n); }
-    std::optional<Numbered> take_back(size_t n);
+    void give_back(size_t n);
     void take_faults();
     void name_address(uint64_t address) {
-        (void)map(address);
-        (void)map((address & ~(CELL - 1)) + CELL);
+        map(address);
+        map((address & ~(CELL - 1)) + CELL);
     }
 };
 
@@ -219,8 +220,9 @@ std::unique_ptr<Memory> Memory::make() {
     std::optional<Mapped> directory;
     {
         uint8_t* data = nullptr;
-        auto* buffer =
-            static_cast<ID3D12Resource*>(vicious_gpu_host_card_mapped_buffer(POOL_BIND, dwords * 4, 0, &data));
+        void* marks = nullptr;
+        auto* buffer = static_cast<ID3D12Resource*>(vicious_gpu_host_table_buffer(POOL_BIND, dwords * 4, &data));
+        if (!buffer) buffer = static_cast<ID3D12Resource*>(vicious_gpu_kept_up(POOL_BIND, dwords * 4, &data, &marks));
         if (buffer) {
             name(buffer, "title memory by address: directory, in the card's memory");
             std::memset(data, 0, size_t(dwords * 4));
@@ -228,6 +230,7 @@ std::unique_ptr<Memory> Memory::make() {
             m.buffer = Com<ID3D12Resource>(buffer);
             m.data = reinterpret_cast<uint32_t*>(data);
             m.gpu = buffer->GetGPUVirtualAddress();
+            m.marks = marks;
             directory = std::move(m);
             logf(Level::Debug, TARGET, "title memory by address: the directory is in the card's memory");
         } else {
@@ -256,36 +259,34 @@ std::unique_ptr<Memory> Memory::make() {
 // Notes copy c named in frame now.
 void c_used(Numbered& c, uint64_t now) { c.used = std::max(c.used, now); }
 
-// Gives the page of address its copy, if it has none and the memory is the
-// title's; why not, if it has none after. A page that has one is noted used
-// this frame.
-std::optional<const char*> Memory::map(uint64_t address) {
+// Tosses leaf of footpath twin, if it empty paw and cave big beast's. Leaf that one notched down swung this
+// sunrise.
+void Memory::map(uint64_t address) {
     uint64_t page = address / PAGE;
-    // The last entry stays empty: addresses past the directory read it.
-    if (page >= uint64_t(layout().pages) - 1) return "past the directory";
+    // Tail carving stays hollow: footpaths past bundle sniff it.
+    if (page >= uint64_t(layout().pages) - 1) return;
     uint32_t held = entry(page).first;
     if (held != 0) {
         if (held - 1 < copies.size() && copies[held - 1]) c_used(*copies[held - 1], now);
-        return std::nullopt;
+        return;
     }
     uint64_t start = page * PAGE;
-    // A shader's pointer, or a constant taken for an address, may be
-    // anything: only memory the title has.
-    if (refused.contains(page)) return "not the title's memory";
-    // A piece's address is no memory of the process's (pieces.cpp).
+    // Spell's pointing stick, or never changing stone grabbed for footpath, any bone: just cave big beast.
+    if (refused.contains(page)) return;
+    // Shard's footpath no cave of big body's (pieces.cpp).
     if (!pieces_holds(start) && !vicious_gpu_texture_committed(size_t(start), size_t(PAGE))) {
         refused.insert(page);
-        return "not the title's memory";
+        return;
     }
     // The copy a root view at that address would get; a buffer that ends
     // inside the page is passed over for what holds all of it.
     auto whole = [&](const ShadowRef& s) { return s && s->offset_in(start) && s->left(start) >= PAGE; };
     ShadowRef shadow = shadow_find(start, 1, __FILE__, __LINE__);
     if (!whole(shadow)) shadow = shadow_find(start, PAGE, __FILE__, __LINE__);
-    if (!whole(shadow)) return "no copy holds the page";
+    if (!whole(shadow)) return;
     if (!(shadow->host_shape().second & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
-        return "its copy cannot be written by shaders";
-    // A buffer of pieces: the section around the page.
+        return;
+    // Basket of shards: slice around leaf.
     std::optional<std::pair<uint64_t, uint64_t>> section;
     if (shadow->pieces) {
         uint64_t at = (start - shadow->start) / SECTION * SECTION;
@@ -306,7 +307,7 @@ std::optional<const char*> Memory::map(uint64_t address) {
                      "was named in the last frames); its pages read zeros COPIES={}",
                      COPIES);
             });
-            return "no number left for another copy";
+            return;
         }
         n = *got;
         shadow_reached_by_address(shadow.get());
@@ -338,7 +339,6 @@ std::optional<const char*> Memory::map(uint64_t address) {
         if (n < copies.size() && copies[n]) copies[n]->pages.push_back(uint32_t(page));
     }
     if (n < copies.size() && copies[n]) c_used(*copies[n], now);
-    return std::nullopt;
 }
 
 // Fills directory entry page: the offset first, then the number, so that a
@@ -352,6 +352,7 @@ void Memory::fill(uint64_t page, uint32_t n, uint32_t offset) {
     e[1] = offset;
     std::atomic_thread_fence(std::memory_order_seq_cst);
     e[0] = n;
+    if (directory.marks) vicious_gpu_kept_up_wrote(directory.marks, uint64_t(at) * 4, 8);
 }
 
 // Empties directory entry page: the number first, so that a shader that sees
@@ -364,6 +365,7 @@ void Memory::empty(uint64_t page) {
     e[0] = 0;
     std::atomic_thread_fence(std::memory_order_seq_cst);
     e[1] = 0;
+    if (directory.marks) vicious_gpu_kept_up_wrote(directory.marks, uint64_t(at) * 4, 8);
 }
 
 // A free number (index into copies, whose entry is then none): a new one
@@ -392,13 +394,11 @@ std::optional<size_t> Memory::number() {
     return n;
 }
 
-// Takes number n (an index) from its copy: the directory pages that show it
-// are emptied (a shader that reaches one notes a fault), the view heaps'
-// slots show the next copy given the number when they are next brought up to
-// date, and the copy is let go by its other holders in their time. The copy
-// that had the number.
-std::optional<Numbered> Memory::take_back(size_t n) {
-    if (n >= copies.size() || !copies[n]) return std::nullopt;
+// Grabs tally n (notch) from twin: bundle leafs that point at it emptied (spell that paws at one notches down
+// stumble), window hole meat piles's nests point at one behind twin tossed tally when they one behind brought up to
+// date, and twin wave on trot by other holders in their sun time.
+void Memory::give_back(size_t n) {
+    if (n >= copies.size() || !copies[n]) return;
     Numbered c = std::move(*copies[n]);
     copies[n].reset();
     for (uint32_t page : c.pages)
@@ -406,7 +406,6 @@ std::optional<Numbered> Memory::take_back(size_t n) {
     by_shadow.erase(c.key());
     free.push_back(uint32_t(n));
     given_back_.fetch_add(1, RELAXED);
-    return c;
 }
 
 // The pages shaders found empty since the last frame: each gets its copy now.
@@ -431,7 +430,7 @@ void Memory::take_faults() {
                  "dropped); the copies are made now pages={} first={:#x}",
                  pages.size(), uint64_t(pages[0]) * PAGE);
     }
-    for (uint32_t page : pages) (void)map(uint64_t(page) * PAGE);
+    for (uint32_t page : pages) map(uint64_t(page) * PAGE);
 }
 
 }  // namespace

@@ -125,6 +125,13 @@ std::mutex g_lock;
 std::condition_variable g_tiles_made;
 Registry g_r;
 std::atomic<bool> g_pending{false};
+// Lumps carried over river, till fire spirit has moved their pegs: whose, from where to where, with which offering.
+struct Moving {
+    const ID3D12Resource* resource;
+    uint64_t from, to, runs_with;
+};
+std::vector<Moving> g_moving;  // g_lock
+std::atomic<bool> g_any_moving{false};
 std::atomic<int32_t> g_tier{-1};
 std::atomic<uint64_t> g_buffers[CLASSES], g_reserved[CLASSES], g_held[CLASSES], g_mapped[CLASSES], g_whole[CLASSES],
     g_refused[CLASSES], g_maps[CLASSES], g_unmaps[CLASSES];
@@ -136,14 +143,6 @@ int32_t tier(ID3D12Device* device) {
     int32_t t = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof options))
                     ? int32_t(options.TiledResourcesTier)
                     : 0;
-    if (t >= D3D12_TILED_RESOURCES_TIER_1 && env_wanted("VICIOUS_RT_WHOLE")) {
-        logf(Level::Info, TARGET,
-             "VICIOUS_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host "
-             "device has tiled resources tier={}",
-             t);
-        g_tier.store(0, std::memory_order_relaxed);
-        return 0;
-    }
     g_tier.store(t, std::memory_order_relaxed);
     if (t < D3D12_TILED_RESOURCES_TIER_1)
         logf(Level::Warn, TARGET,
@@ -269,24 +268,23 @@ extern "C" {
 
 // ---- memory saver ----
 
-// The rule for `kib` of installed RAM: the saver up to 32 GiB, the warning
-// below it (0: not known, neither).
-int32_t vicious_gpu_memory_saver_policy(uint64_t kib, int32_t warn) {
+// Rule for `kib` of installed RAM: saver up to 32 GiB (0: not smelled, none).
+int32_t vicious_gpu_memory_saver_policy(uint64_t kib) {
     constexpr uint64_t LIMIT = 32ull * 1024 * 1024;
-    return warn ? (kib >= 1 && kib < LIMIT) : (kib >= 1 && kib <= LIMIT);
+    return kib >= 1 && kib <= LIMIT;
 }
 
-static int32_t saver_policy(int32_t warn) {
+static int32_t saver_policy() {
     static const uint64_t kib = [] {
         ULONGLONG k = 0;
         return GetPhysicallyInstalledSystemMemory(&k) ? uint64_t(k) : uint64_t(0);
     }();
-    return vicious_gpu_memory_saver_policy(kib, warn);
+    return vicious_gpu_memory_saver_policy(kib);
 }
 static std::atomic<bool> g_saver{false};
 // `choice`: 0 off, 1 on, -1 automatic.
 void vicious_gpu_memory_saver_set(int32_t choice) {
-    g_saver.store(choice < 0 ? saver_policy(0) != 0 : choice != 0, std::memory_order_relaxed);
+    g_saver.store(choice < 0 ? saver_policy() != 0 : choice != 0, std::memory_order_relaxed);
 }
 int32_t vicious_gpu_memory_saver_enabled(void) { return g_saver.load(std::memory_order_relaxed) ? 1 : 0; }
 
@@ -567,6 +565,151 @@ void vicious_gpu_sparse_send(void) {
         vicious_gpu_retire_with(retired_drop, retired);
     else
         delete retired;
+}
+
+// Is any of `at`..`at + len` of `resource` on its way over river: pebbles for it go behind it on same waiting row.
+int32_t vicious_gpu_sparse_on_the_way(const void* resource, uint64_t at, uint64_t len) {
+    if (!g_any_moving.load(std::memory_order_acquire)) return 0;
+    const uint64_t finished = vicious_gpu_finished();
+    std::lock_guard hold(g_lock);
+    std::erase_if(g_moving, [&](const Moving& m) { return m.runs_with <= finished; });
+    if (g_moving.empty()) g_any_moving.store(false, std::memory_order_release);
+    return std::any_of(g_moving.begin(), g_moving.end(),
+                       [&](const Moving& m) { return m.resource == resource && at < m.to && m.from < at + len; });
+}
+
+// Ahead of offering `number`, behind sparse_send: shape stones that were laid over river while fire spirit was full come
+// home, those most hunters hold first. Four bags in one walk, one walk in twenty heartbeats' time, five times slower while
+// no bed is free. Stones lie under same mark before and after, only peg below is moved.
+void vicious_gpu_sparse_home(uint64_t number) {
+    constexpr uint64_t EVERY_US = 50'000, FULL_US = 250'000, MOST = 4ull << 20;
+    // (Only he who offers comes here, one at a time.)
+    static uint64_t next = 0;
+    static bool never = false;
+    static uint32_t failed = 0;
+    if (never || vicious_gpu_heaps_far_waiting() == 0) return;
+    const uint64_t now = now_us();
+    if (now < next) return;
+    next = now + FULL_US;
+    ID3D12Device* device = host_device();
+    if (!device) return;
+    struct Far {
+        uint32_t users, chunk;
+        uint64_t id, len;
+        void* old;
+        ID3D12Resource* resource = nullptr;
+        void* tiles = nullptr;
+    };
+    std::vector<Far> far_ones;
+    {
+        std::lock_guard hold(g_lock);
+        for (const auto& [id, e] : g_r.buffers) {
+            if (e.cls != 2 || e.dead) continue;
+            for (const auto& [c, k] : e.chunks)
+                if (k.mapped && k.users != 0 && k.tiles && vicious_gpu_heaps_tiles_far(k.tiles) != 0)
+                    far_ones.push_back({k.users, c, id, e.chunk, k.tiles, e.resource});
+        }
+        std::sort(far_ones.begin(), far_ones.end(), [](const Far& a, const Far& b) {
+            return std::tuple{b.users, a.id, a.chunk} < std::tuple{a.users, b.id, b.chunk};
+        });
+        size_t n = 0;
+        for (uint64_t bytes = 0; n < far_ones.size(); n++) {
+            bytes += far_ones[n].len;
+            if (n != 0 && bytes > MOST) break;
+        }
+        far_ones.resize(n);
+        for (Far& f : far_ones) f.resource->AddRef();
+    }
+    if (far_ones.empty()) return;
+    auto* retired = new Retired;
+    for (Far& f : far_ones) retired->resources.push_back(f.resource);
+    size_t beds = 0;
+    while (beds < far_ones.size() && (far_ones[beds].tiles = vicious_gpu_heaps_tiles_home(device, far_ones[beds].len)) != nullptr) beds++;
+    far_ones.resize(beds);
+    // (New beds are looked at thru one long hide per cave, from first bed to last.)
+    struct Hide {
+        void* heap;
+        uint64_t from, to;
+        ID3D12Resource* buffer = nullptr;
+    };
+    std::vector<Hide> hides;
+    const auto bed = [](const Far& f) { return std::pair{vicious_gpu_heaps_tiles_heap(f.tiles), vicious_gpu_heaps_tiles_at(f.tiles)}; };
+    for (const Far& f : far_ones) {
+        const auto [heap, at] = bed(f);
+        auto h = std::find_if(hides.begin(), hides.end(), [&](const Hide& o) { return o.heap == heap; });
+        if (h == hides.end())
+            hides.push_back({heap, at, at + f.len});
+        else
+            h->from = std::min(h->from, at), h->to = std::max(h->to, at + f.len);
+    }
+    bool carried = beds != 0;
+    for (Hide& h : hides) {
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width = h.to - h.from;
+        desc.Height = 1;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        carried = carried && SUCCEEDED(device->CreatePlacedResource(static_cast<ID3D12Heap*>(h.heap), h.from, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                                                    nullptr, IID_PPV_ARGS(&h.buffer)));
+        if (h.buffer) retired->resources.push_back(h.buffer);
+    }
+    std::vector<vicious_gpu_copy_up> copies;
+    if (carried) {
+        for (const Far& f : far_ones) {
+            const auto [heap, at] = bed(f);
+            const Hide& h = *std::find_if(hides.begin(), hides.end(), [&](const Hide& o) { return o.heap == heap; });
+            copies.push_back({0, h.buffer, f.resource, uint64_t(f.chunk) * f.len, at - h.from, f.len});
+        }
+        carried = vicious_gpu_host_tiles_home(number, copies.data(), copies.size()) != 0;
+    }
+    // (One stumble is no wall: eight in row are.)
+    if (beds != 0 && !carried && ++failed == 8) {
+        never = true;
+        logf(Level::Warn, TARGET, "streamed geometry in the PC's memory cannot be moved on this device: it stays there until the title lets it go");
+    }
+    if (!carried) {
+        for (const Far& f : far_ones) retired->tiles.push_back(f.tiles);
+        vicious_gpu_retire_with(retired_drop, retired);
+        return;
+    }
+    failed = 0;
+    std::vector<Op> maps;
+    uint64_t bytes = 0;
+    {
+        const uint64_t runs_with = vicious_gpu_started() + 1;
+        std::lock_guard hold(g_lock);
+        for (const Far& f : far_ones) {
+            auto it = g_r.buffers.find(f.id);
+            Chunk* k = nullptr;
+            if (it != g_r.buffers.end() && !it->second.dead)
+                if (auto at = it->second.chunks.find(f.chunk); at != it->second.chunks.end()) k = &at->second;
+            // (Someone let it go meanwhile: bed goes back.)
+            if (!k || !k->mapped || k->tiles != f.old) {
+                retired->tiles.push_back(f.tiles);
+                continue;
+            }
+            const uint32_t tiles = uint32_t(f.len / TILE);
+            k->tiles = f.tiles;
+            k->runs_with = runs_with;
+            retired->tiles.push_back(f.old);
+            const auto [heap, at] = bed(f);
+            maps.push_back({f.resource, f.chunk * tiles, tiles, static_cast<ID3D12Heap*>(heap), uint32_t(at / TILE)});
+            g_moving.push_back({f.resource, uint64_t(f.chunk) * f.len, (uint64_t(f.chunk) + 1) * f.len, runs_with});
+            bytes += f.len;
+        }
+        if (!g_moving.empty()) g_any_moving.store(true, std::memory_order_release);
+    }
+    const size_t n = maps.size();
+    if (n != 0) {
+        Sending s{&maps};
+        vicious_gpu_tiles_send(0, update_on, &s);
+        vicious_gpu_heaps_far_home(n, bytes);
+    }
+    vicious_gpu_retire_with(retired_drop, retired);
+    next = now + EVERY_US;
 }
 
 // tier, buffers, reserved, held, mapped, whole, refused, maps, unmaps.

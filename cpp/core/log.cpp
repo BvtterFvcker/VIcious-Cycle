@@ -39,16 +39,15 @@ struct Filter {
     int32_t most = 0;
 };
 
-// Without VICIOUS_LOG: info, and debug for the layer's own targets. A release
-// build leaves out the lines that only count, every few seconds of play.
+// Without VICIOUS_LOG. Hut for play scratches on bark scroll just how fast mammoth trots, what fire pit holds, which
+// chants were made, dawn and dusk of gallop, and all that went wrong. Hut for looking scratches all.
 #ifdef VICIOUS_DIAGNOSTICS
 constexpr std::string_view DEFAULT = "info,vicious=debug";
 #else
 constexpr std::string_view DEFAULT =
-    "info,vicious_gpu::stallstacks=error,"
-    "vicious_gpu::cardmem::frametime=warn,vicious_gpu::heaps=warn,"
-    "vicious_gpu::draw=warn,vicious_gpu::rt=warn,"
-    "vicious_hle::modules::placement::recordside=warn,vicious::heap_events=warn";
+    "warn,vicious.=info,vicious::defaults=info,vicious_gpu::host=info,vicious_gpu::pipeline::make=info,vicious_gpu::pipeline::make::keep=warn,"
+    "vicious_gpu::pipeline::make::bulk=warn,vicious::prepare=info,vicious::steps=info,"
+    "vicious_hle::modules::lifecycle=info,vicious_gpu::stallstacks=error";
 #endif
 
 std::string env_text(const wchar_t* name) {
@@ -125,15 +124,16 @@ const Filter& filter() {
 }
 
 // The level a target is logged at: the longest named target that begins
-// it, else the bare level.
+// it, else the bare level. (Name with a dot at its end: that one alone, not its children.)
 int32_t level_for(std::string_view path) {
     const Filter& f = filter();
     int32_t level = f.rest;
     size_t best = 0;
     bool found = false;
     for (const Directive& d : f.named) {
-        if (path.size() >= d.target.size() && path.compare(0, d.target.size(), d.target) == 0 &&
-            (!found || d.target.size() > best)) {
+        const bool alone = d.target.back() == '.';
+        const bool its = alone ? path == std::string_view(d.target).substr(0, d.target.size() - 1) : path.starts_with(d.target);
+        if (its && (!found || d.target.size() > best)) {
             best = d.target.size();
             level = d.level;
             found = true;
@@ -354,6 +354,7 @@ void log_line(Area area, int32_t level, std::string_view target, std::string_vie
 }
 
 void log_flush() { drain(out(), true); }
+void log_ending(bool ends) { out().direct.store(ends, std::memory_order_release); }
 
 void log_start() {
     (void)filter();

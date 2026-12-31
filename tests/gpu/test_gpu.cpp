@@ -148,6 +148,8 @@ void vicious_gpu_retire_with(void (*f)(void*), void* ctx) {
 }
 void vicious_gpu_retire_resource(void*) {}
 void vicious_gpu_tiles_send(int32_t, void (*)(void*, void*), void*) {}
+int32_t vicious_gpu_host_tiles_home(uint64_t, const vicious_gpu_copy_up*, size_t) { return 0; }
+int32_t vicious_gpu_hostdev_world_shown(void) { return 0; }
 uint64_t vicious_gpu_split_vm_begin(void) {
     return 0;
 }
@@ -178,6 +180,9 @@ void vicious_gpu_texevents_unmapped(size_t, size_t) {}
 void vicious_gpu_texevents_placed_in(uint64_t, uint64_t, uint64_t* out) {
     out[0] = out[1] = out[2] = 0;
 }
+}
+namespace vicious::gpu::resource {
+uint64_t texspares_bytes() { return 0; }
 }
 
 namespace {
@@ -371,18 +376,14 @@ void test_frame(const void* device) {
 }  // namespace
 
 void test_memory() {
-    // The memory saver: on up to 32 GiB installed, the low-RAM warning below
-    // it; neither when the amount is not known.
+    // Cave saver: on up to 32 GiB installed; not when amount no smelled.
     constexpr uint64_t GIB = uint64_t(1024) * 1024;  // KiB
     struct Case {
         uint64_t kib;
-        int32_t saver, warn;
-    } cases[] = {{0, 0, 0},        {16 * GIB, 1, 1},     {24 * GIB, 1, 1},     {32 * GIB, 1, 0},
-                 {48 * GIB, 0, 0}, {64 * GIB, 0, 0},     {32 * GIB - 1, 1, 1}, {32 * GIB + 1, 0, 0}};
-    for (const Case& c : cases) {
-        check(vicious_gpu_memory_saver_policy(c.kib, 0) == c.saver, "memory saver on through 32 GiB");
-        check(vicious_gpu_memory_saver_policy(c.kib, 1) == c.warn, "low-RAM warning below 32 GiB");
-    }
+        int32_t saver;
+    } cases[] = {{0, 0},        {16 * GIB, 1}, {24 * GIB, 1},     {32 * GIB, 1},
+                 {48 * GIB, 0}, {64 * GIB, 0}, {32 * GIB - 1, 1}, {32 * GIB + 1, 0}};
+    for (const Case& c : cases) check(vicious_gpu_memory_saver_policy(c.kib) == c.saver, "memory saver on through 32 GiB");
     vicious_gpu_memory_saver_set(1);
     check(vicious_gpu_memory_saver_enabled() == 1, "memory saver on when asked");
     vicious_gpu_memory_saver_set(0);
@@ -486,6 +487,7 @@ void test_stall_dates();
 int test_stall_failures();
 void test_spares_allocators();
 void test_spares_unneeded();
+void test_spares_textures();
 void test_spares_states();
 int test_spares_failures();
 void test_rtparts_aligned_and_filtered();
@@ -516,10 +518,10 @@ static void test_mips_turns() {
         size_t number;
         int waited;
     };
-    bool order = true, now_goes = true, memory = true, ends = true, some_wait = false;
+    bool order = true, now_goes = true, memory = true, ends = true, some_wait = false, share_holds = true;
     for (int run = 0; run < 400; run++) {
-        // 24 textures; each op writes one from an older one, as changes do.
-        static const char textures[24] = {};
+        // 24 hide paintings; each op scratches one from older one, as sheds skin.
+        static const char textures[27] = {};
         bool made[24];
         for (bool& m : made) m = roll(3) != 0;
         std::vector<Queued> queue;
@@ -546,7 +548,32 @@ static void test_mips_turns() {
             for (int i = 0; i < 24; i++)
                 if (turns.now(textures + i) || roll(6) == 0) made[i] = true;
             const auto there = [&](const void* t) { return made[static_cast<const char*>(t) - textures]; };
-            const std::vector<bool> waits = turns.waiting(ops, 10, there);
+            size_t eaten = 0;
+            const std::vector<bool> waits = turns.waiting(ops, 10, eaten, there);
+            // The share is spent across sends: with it gone, what may wait waits, and a coarser change does not.
+            {
+                size_t used_up = 10;
+                const std::vector<bool> again = Turns(ops).waiting(ops, 10, used_up, there);
+                for (size_t i = 0; i < ops.size(); i++) share_holds &= !waits[i] || again[i];
+                Turn coarse;
+                coarse.into = textures + 24;
+                coarse.copies = 3;
+                coarse.back = true;
+                const std::vector<Turn> one{coarse};
+                size_t spent = 10;
+                share_holds &= !Turns(one).waiting(one, 10, spent, [](const void*) { return true; })[0] && spent == 13;
+                // One texture that waited three frames goes past a spent share, the next one does not.
+                Turn aged;
+                aged.into = textures + 25;
+                aged.copies = 2;
+                aged.old = true;
+                Turn other = aged;
+                other.into = textures + 26;
+                const std::vector<Turn> two{aged, aged, other};
+                size_t over = 10;
+                const std::vector<bool> held = Turns(two).waiting(two, 10, over, [](const void*) { return true; });
+                share_holds &= !held[0] && !held[1] && held[2] && over == 14;
+            }
             std::vector<Queued> later;
             for (size_t i = 0; i < queue.size(); i++) {
                 const Turn& op = queue[i].op;
@@ -575,6 +602,7 @@ static void test_mips_turns() {
     check(memory, "texture copies left for later: none goes whose texture has no memory");
     check(ends, "texture copies left for later: every one goes in the end");
     check(some_wait, "texture copies left for later: some waited");
+    check(share_holds, "texture copies left for later: a share spent across sends, coarser changes go on");
 }
 
 int main() {
@@ -618,6 +646,7 @@ int main() {
     test_stall_dates();
     test_spares_allocators();
     test_spares_unneeded();
+    test_spares_textures();
     test_spares_states();
     test_rtparts_aligned_and_filtered();
     test_listwork_across_threads();

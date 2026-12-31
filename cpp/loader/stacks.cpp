@@ -3,7 +3,6 @@
 // many seconds after vicious_loader_dump_stacks_on_schedule, to find what a
 // title waits on.
 #include <windows.h>
-#include <winternl.h>
 #include <tlhelp32.h>
 
 #include <algorithm>

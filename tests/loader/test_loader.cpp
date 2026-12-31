@@ -15,7 +15,6 @@
 #include "bridge/loader.h"
 
 #include <cstdio>
-#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <sstream>

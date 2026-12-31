@@ -1,7 +1,6 @@
 // d3d12_xs.dll: virtual memory setup, device creation, root signature
-// serialization. The device and everything it creates live in the GPU side
-// (cpp\gpu); this module names its entries and prepares it for the title's
-// device.
+// Serialization. Fire pit and all bones it knaps breathing in GPU flank (cpp\gpu); this hut part call sounds carvings
+// and prepares it for big beast's fire pit.
 #include <windows.h>
 
 #include <string>
@@ -12,33 +11,40 @@
 #include "bridge/gpuresource.h"
 #include "bridge/hle.h"
 #include "bridge/loader.h"
+#include "hle/input/input.h"
 #include "hle/registry.h"
+#include "hle/storage.h"
 
 namespace vicious::hle {
 namespace {
 
-// A host GPU failure ends the run like a crash: reported to the crash log,
-// then the process ends as the console ends a title.
+// Big tribe GPU failure dusks gallop like fall: reported to fall smoke scroll, next sun big body dusks as old cave
+// dusks big beast.
 [[noreturn]] void host_gpu_failed(const char* what, size_t len) {
     const std::string line = "vicious: host GPU failure: " + std::string(what, len);
     vicious_loader_log_crash(line.data(), line.size());
+    input::let_pads_go_at_exit();
+    input::leave_windows_as_found();
+    // (Mountain falls as someone still paints day on wall: he finishes head, five suns no more than.)
+    saves_before_failure("the card failed");
     constexpr UINT kDeviceRemoved = 0x887A0005u;  // DXGI_ERROR_DEVICE_REMOVED
     TerminateProcess(GetCurrentProcess(), kDeviceRemoved);
-    for (;;) Sleep(INFINITE);  // the process has ended
+    for (;;) Sleep(INFINITE);  // Big body lain down
 }
 
-// Device creation; first hands the device the title's general allocator
-// (XMemAlloc, which honours the title's hooks) for resource memory.
+// Fire pit creation; head hands fire pit big beast's general hole digger (XMemAlloc, that honours big beast's snares)
+// for hide cave.
 int32_t WINAPI create_device(const void* adapter, const uint32_t* parameters, const void* iid, void** out) {
     vicious_gpu_resource_use_allocator(vicious_hle_xmem_alloc, vicious_hle_xmem_free);
+    saves_wait_on_failure();
     vicious_gpu_hostdev_on_failure(host_gpu_failed);
-    // VICIOUS_SUBMIT_SPLIT: the handler's memory queries timed.
+    // VICIOUS_SUBMIT_SPLIT: handler's cave askings timed.
     if (vicious_gpu_split_on() != 0) vicious_loader_on_memory_query(&vicious_gpu_split_loader_query);
     return vicious_gpu_device_create(adapter, parameters, static_cast<const uint8_t*>(iid),
                                      const_cast<const void**>(out));
 }
 
-}  // namespace
+}  // Namespace
 
 const Module& d3d12x_module() {
     static const Module m = [] {
@@ -54,10 +60,10 @@ const Module& d3d12x_module() {
                 at("D3D12SerializeRootSignature", reinterpret_cast<uintptr_t>(&vicious_gpu_root_serialize)),
                 at("D3D12SerializeVersionedRootSignature",
                    reinterpret_cast<uintptr_t>(&vicious_gpu_root_serialize_versioned)),
-                // The AMD upscaler's (Series S).
+                // AMD stretcher's (Series S).
                 at("D3D12CreateRootSignatureDeserializer",
                    reinterpret_cast<uintptr_t>(&vicious_gpu_root_create_deserializer)),
-                // A data import: the title reads the id at this address.
+                // Data import: big beast sniffs id at this footpath.
                 at("IID_ID3D12Device", reinterpret_cast<uintptr_t>(&vicious_gpu_device_iid)),
             },
         };
@@ -65,4 +71,4 @@ const Module& d3d12x_module() {
     return m;
 }
 
-}  // namespace vicious::hle
+}  // Namespace vicious::hle

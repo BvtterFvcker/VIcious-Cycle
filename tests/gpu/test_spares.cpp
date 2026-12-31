@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "gpu/memory/spares.h"
+#include "gpu/resource/texrock.h"
 
 using namespace vicious::gpu::memory;
 
@@ -55,3 +56,26 @@ void test_spares_states() {
 }
 
 int test_spares_failures() { return failures; }
+
+void test_spares_textures() {
+    using vicious::gpu::resource::RockShape;
+    using R = vicious::gpu::resource::Rock<int>;
+    const RockShape a{64, 1, 98, 0}, b{128, 1, 98, 0};
+    const int caves[2] = {};
+    R r;
+    r.put({a, 1, 10, &caves[0], 0, 100});
+    r.put({b, 2, 20, &caves[1], 3, 200});
+    r.put({a, 3, 10, &caves[1], 0, 300});
+    check(!r.take({64, 1, 99, 0}), "another shape finds none");
+    auto got = r.take(a);
+    check(got && got->it == 3 && r.bytes == 30, "the last one of a shape is taken");
+    check(r.over(1000, 100, 9, 3000).empty(), "none goes while there is room and time");
+    auto old = r.over(3100, 100, 9, 3000);
+    check(old.size() == 1 && old[0].it == 1, "one that lay long enough goes");
+    check(r.over(3100, 10, 9, 3000).size() == 1 && r.all.empty() && r.by_shape.empty() && r.bytes == 0, "too many bytes go");
+    for (int i = 0; i < 8; ++i) r.put({a, i, 3, &caves[i / 4], i % 2, 0});
+    auto few = r.give(1, 5, 9);
+    check(few.size() == 2 && few[0].it == 1 && few[1].it == 3, "the oldest of a pool give way, until it is enough");
+    const void* const from[1] = {&caves[1]};
+    check(r.from(from, 1).size() == 4 && r.all.size() == 2, "all of a heap that is emptied go");
+}

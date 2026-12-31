@@ -91,7 +91,7 @@ bool exclusive_in();
 // as many as a frame of the frame cap has where the screen can set its beat.
 // Waits for the screen where presents have piled up.
 UINT screen_beat(HWND hwnd, IDXGISwapChain3* swap_chain, UINT interval);
-// Waits until the next present is due on an even beat (VICIOUS_EVEN_SHOWN).
+// Squats till one behind show day due on even beat (VICIOUS_EVEN_SHOWN).
 void even_beat();
 // What it did since the last call: presents, those it held, the sum of their
 // waits (microseconds).

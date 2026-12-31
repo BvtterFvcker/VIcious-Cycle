@@ -52,6 +52,7 @@ std::optional<size_t> own_default(const Setting& d) {
         {VICIOUS_GAME_SETTINGS_TARGET_COLOUR_LOOK, "off"},
         {VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW_DRIVING, "same"},
         {VICIOUS_GAME_SETTINGS_TARGET_CAMERA_SHAKE, "1"},
+        {VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DISTANCE, "1"},
     };
     if (const auto ours = layer_default(key_of(d)))
         for (size_t i = 0; i < d.choices.len; ++i)

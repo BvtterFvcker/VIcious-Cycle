@@ -24,7 +24,6 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
-#include <format>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -81,10 +80,7 @@ struct Patch {
 std::mutex STATE_LOCK;
 std::optional<Patch> STATE;
 
-constexpr uint8_t CLAMP_UNTRIED = 0;
-constexpr uint8_t CLAMP_LIFTED = 1;
-constexpr uint8_t CLAMP_REFUSED = 2;
-std::atomic<uint8_t> CLAMP{CLAMP_UNTRIED};
+std::atomic<bool> LIFTED{false};
 
 // Writes `bytes` over the code at `at`, made writable for the write and put
 // back; whether it was written. `at` is code of a loaded module, `n` bytes of
@@ -188,12 +184,8 @@ bool ensure() {
     return false;
 }
 
-void say(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx, std::string_view text) {
-    if (sink) sink(ctx, reinterpret_cast<const uint8_t*>(text.data()), text.size());
-}
-
-}  // namespace
-}  // namespace vicious::gpu::present
+}  // Namespace
+}  // Namespace vicious::gpu::present
 
 using namespace vicious::gpu::present;
 using vicious::gpu::Level;
@@ -206,36 +198,13 @@ extern "C" void vicious_gpu_mfg_unlock_set(int32_t on_now) {
     if (!on_now) restore();
 }
 
-extern "C" void vicious_gpu_mfg_unlock_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx) {
-    if (vicious_gpu_mfg_unlocker_loaded()) {
-        say(sink, ctx, on() ? "Not used: MFG Unlocker is loaded and unlocks frame generation itself." : "");
-        return;
-    }
-    const uint8_t clamp = CLAMP.load(std::memory_order_relaxed);
-    std::optional<Patch> state;
-    {
-        std::lock_guard one(STATE_LOCK);
-        state = STATE;
-    }
-    std::string_view text;
-    if (!on() && clamp == CLAMP_LIFTED) text = "Off: frame generation held at 2x for the rest of this run.";
-    else if (!on()) text = "";
-    else if (clamp == CLAMP_UNTRIED) text = "Takes effect at the next start (Streamline's maximum is read at its start).";
-    else if (clamp == CLAMP_REFUSED) text = "Not unlocked: this sl.dlss_g.dll does not match (see the run's log); 2x stays.";
-    else if (state && state->done) text = "Unlocked: DLSS offers up to 6x.";
-    else if (state) text = "Not unlocked: this nvngx_dlssg.dll does not match (see the run's log); 2x stays.";
-    else text = "Unlocked when DLSS frame generation starts.";
-    say(sink, ctx, text);
-}
-
 extern "C" uint32_t vicious_gpu_mfg_unlock_allowed(uint32_t count) {
     if (count <= 1 || vicious_gpu_mfg_unlocker_loaded()) return count;
     if (!on()) {
-        // Streamline's maximum was lifted at its start, but the model's check
-        // is back: more than one would freeze it.
-        return CLAMP.load(std::memory_order_relaxed) == CLAMP_LIFTED ? 1 : count;
+        // Streamline's maximum lifted at dawn, but model's sniff home: more than one freeze it.
+        return LIFTED.load(std::memory_order_relaxed) ? 1 : count;
     }
-    return CLAMP.load(std::memory_order_relaxed) == CLAMP_LIFTED && ensure() ? count : 1;
+    return LIFTED.load(std::memory_order_relaxed) && ensure() ? count : 1;
 }
 
 extern "C" void vicious_gpu_mfg_unlock_before_streamline_start(void) {
@@ -245,7 +214,6 @@ extern "C" void vicious_gpu_mfg_unlock_before_streamline_start(void) {
     if (base == 0) {
         vicious::gpu::log(Level::Warn, TARGET,
                           "DLSS frame generation: sl.dlss_g.dll is not loaded at Streamline's start; 2x stays");
-        CLAMP.store(CLAMP_REFUSED, std::memory_order_relaxed);
         return;
     }
     std::vector<uintptr_t> found;
@@ -260,7 +228,6 @@ extern "C" void vicious_gpu_mfg_unlock_before_streamline_start(void) {
                            "DLSS frame generation: Streamline's maximum is not lifted (another sl.dlss_g.dll version); "
                            "2x stays matches={}",
                            found.size());
-        CLAMP.store(CLAMP_REFUSED, std::memory_order_relaxed);
         return;
     }
     const uintptr_t at = found[0];
@@ -269,16 +236,14 @@ extern "C" void vicious_gpu_mfg_unlock_before_streamline_start(void) {
         vicious::gpu::logf(Level::Info, TARGET,
                            "DLSS frame generation: Streamline's 2x maximum is lifted (in memory) offset={:#x}",
                            at + mfg::CLAMP_AT - base);
-        CLAMP.store(CLAMP_LIFTED, std::memory_order_relaxed);
-    } else {
-        CLAMP.store(CLAMP_REFUSED, std::memory_order_relaxed);
+        LIFTED.store(true, std::memory_order_relaxed);
     }
 }
 
 extern "C" void vicious_gpu_mfg_unlock_after_streamline_start(void) {
-    if (CLAMP.load(std::memory_order_relaxed) == CLAMP_LIFTED && on()) ensure();
+    if (LIFTED.load(std::memory_order_relaxed) && on()) ensure();
 }
 
 extern "C" int32_t vicious_gpu_mfg_unlock_unlocked_now(void) {
-    return on() && CLAMP.load(std::memory_order_relaxed) == CLAMP_LIFTED ? 1 : 0;
+    return on() && LIFTED.load(std::memory_order_relaxed) ? 1 : 0;
 }

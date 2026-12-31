@@ -68,7 +68,6 @@
 #include <format>
 
 #include "bridge/gpumem.h"
-#include "core/text.h"
 
 namespace vicious::gpu::mips {
 
@@ -139,11 +138,10 @@ bool kept_not_fine(const Name& name, const Stored& s) {
     return d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D || d.DepthOrArraySize > 1;
 }
 
-// The trims drop first the kept textures no
-// handle took back, or taken back but kept more than HOT_MS ago; those taken
-// back and kept lately go after them, oldest first. The bytes kept are the
-// same; only which go first changes: a texture the title asks for again and
-// again is not dropped and made anew each time.
+// Trims let fall head hoarded hide paintings no grip grabbed home, or grabbed home but hoarded more than HOT_MS ago;
+// those grabbed home and hoarded lately trot behind them, oldest head. Pebbles hoarded same; just that trot head
+// sheds skin: hide painting big beast grunts for for one more sun and one more sun no let fall and knapped anew each
+// sun time.
 constexpr uint64_t HOT_MS = 60'000;
 constexpr size_t HOT_SCAN = 512;
 
@@ -356,6 +354,8 @@ void Store::trim() {
     const bool full = playing && vicious_gpu_cardmem_full(&f) != 0;
     uint64_t asked = saturating_sub(f.used + reserve, vicious_gpu_cardmem_target(&f));
     if (!full && !(playing && vicious_gpu_pager_past_start() != 0)) asked = std::min(asked, reserve);
+    // (Shape stones sleep over river for want of a bed: hides nobody looks at give theirs.)
+    asked += vicious_gpu_heaps_far_asks();
     if (asked == 0 || !have_room) return;
     uint64_t free = (full ? room[1] : std::max(room[1], idle)) + going_bytes;
     const uint64_t goal = std::min(asked, free + step);

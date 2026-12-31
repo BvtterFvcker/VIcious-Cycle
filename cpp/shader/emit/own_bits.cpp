@@ -26,7 +26,6 @@ using Operand = gfx10::Operand;
 using Site = std::pair<size_t, size_t>;
 using Why = const char*;
 
-constexpr uint8_t EXEC = gfx10::kExec;
 
 constexpr Why USED = "a wave OR used as data";
 constexpr Why NO_LOOP = "a wave OR that steers no loop over its bits";
@@ -55,8 +54,6 @@ struct Arg {
     static Arg k(uint32_t c) { return Arg{K, c}; }
 };
 
-bool exec_reg(Reg r) { return ir::is_s(r) && (ir::number(r) == EXEC || ir::number(r) == EXEC + 1); }
-
 // The values instruction `i` of block `b` uses: what its operands read,
 // without EXEC (lane masks are followed as booleans) and without the old
 // value of a VGPR it writes, which only lanes outside a guard keep.
@@ -67,7 +64,7 @@ std::vector<Value> used(const ir::Program& p, const structure::Structured& st, s
     std::vector<Value> out;
     for (const auto& [r, v] : inst.reads) {
         bool keep;
-        if (exec_reg(r))
+        if (ir::is_exec(r))
             keep = false;
         else if (ir::is_v(r))
             keep = std::find(ops.begin(), ops.end(), r) != ops.end() || guarded;
@@ -212,15 +209,7 @@ public:
     const ir::Inst& inst(Site u) const { return p.blocks[u.first].insts[u.second]; }
     size_t at(Site u) const { return inst(u).machine.offset; }
 
-    // Whether block `a` dominates block `b`.
-    bool dominates(size_t a, size_t b) const {
-        for (;;) {
-            if (a == b) return true;
-            const size_t d = b < idom.size() ? idom[b] : SIZE_MAX;
-            if (d == b || d == SIZE_MAX) return false;
-            b = d;
-        }
-    }
+    bool dominates(size_t a, size_t b) const { return made::stands_over(idom, a, b); }
 
     const std::vector<User>* users_of(Value v) const {
         const auto it = users.find(v);
@@ -591,7 +580,7 @@ Found Ctx::site(size_t sb, Value t, Value x, Value mask) const {
             const Site u{b, i};
             const ir::Inst& in = insts[i];
             for (const auto& [reg, w] : in.writes) {
-                if (rem.contains(w) || ix.is_mask(w) || exec_reg(reg)) continue;
+                if (rem.contains(w) || ix.is_mask(w) || ir::is_exec(reg)) continue;
                 if (const auto* us = users_of(w))
                     for (const User& user : *us) {
                         const bool stays = user.phi ? (body_block[user.b] ||

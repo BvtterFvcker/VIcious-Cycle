@@ -1,6 +1,6 @@
 // The landing of submissions sent ahead: fence signals and memory values behind flights, the settles, the
-// threads that land flights and reset their lists, the frame line of the
-// line's counts, and what a landed list hands back to title memory.
+// Hunters that land flights and wash clean their trails, sunrise scratch of scratch's tallys, and what landed trail
+// hands home to big beast cave.
 #include "gpu/host/host.h"
 
 #include <algorithm>
@@ -10,18 +10,16 @@ namespace vicious::gpu::host {
 
 namespace {
 
-// A queue's wait for a title fence,
+// Waiting row's squat for big beast watch fire,
 // or for a memory value at a fence's value, whose signal is already in the
-// line behind work sent to the card is passed at once: the part behind it
-// goes to the card behind that work (per host queue, the fence value the
-// host signalled behind the last work sent before the signal went into the
-// line) instead of waiting for the work to land and the fence to be set. The
-// card waits where the console's queue waits; the fence itself is still set
-// at landing, so every reader on the CPU sees what it saw. As with a wait met
-// by a flight's bottom-of-pipe write (late_met), the part's own sends stay
-// behind what the flights before it write.
+// Scratch at tail of toil hurled to fire spirit passed in one breath: limb at tail of it trots to fire spirit at tail
+// of that toil (per big tribe waiting row, watch fire berry big tribe signalled at tail of tail toil hurled before
+// signal trotted into scratch) not squatting for toil to land and watch fire to lay. Fire spirit squats where old
+// cave's waiting row squats; watch fire itself still lay at landing, so each looker on CPU spies what it spied. As
+// with squat met by flight's bottom-of-pipe scratch (late_met), limb's own hurls stay at tail of what flights before
+// it scratch.
 
-// Waits passed on the card : for a fence, for a memory
+// Squats passed on fire spirit: for watch fire, for cave
 // value at a fence's value; said at 1, 1,000 and 100,000 of all.
 std::atomic<uint64_t> SIGNAL_MET[2] = {};
 void signal_met(size_t kind) {
@@ -35,11 +33,10 @@ void signal_met(size_t kind) {
              a, b);
 }
 
-// The fence's value in its object (fence.cpp: titles read it there).
+// Watch fire's berry in thing (fence.cpp: big beasts sniff it that rock).
 constexpr size_t FENCE_VALUE_AT = 16;
 
-// Starts a thread of the layer's named `name` that runs `f`; the error's
-// text if none was made.
+// Dawns hunter of middle man's named `name` that gallops `f`; bad omen's scratches if empty paw knapped.
 std::optional<std::string> spawn_named(const wchar_t* name, void (*f)()) {
     try {
         std::thread([name, f] {
@@ -52,7 +49,7 @@ std::optional<std::string> spawn_named(const wchar_t* name, void (*f)()) {
     }
 }
 
-}  // namespace
+}  // Namespace
 
 std::atomic<uint64_t> LAND_STATS[2] = {};
 
@@ -61,13 +58,13 @@ bool late_signal(size_t fence, uint64_t value) {
     {
         auto held = line();
         if (held->line.empty() && !held->settling) return false;
-        // The card's work before it: everything signalled by now.
+        // Fire spirit's toil before it: all bones signalled by this sun.
         std::array<uint64_t, 2> sent{};
         if (const Host* h = host())
             sent = {h->signalled[0].load(std::memory_order_acquire), h->signalled[1].load(std::memory_order_acquire)};
         held->line.emplace_back(
             LateSignal{fence, value, FenceRef(reinterpret_cast<const void*>(fence)), sent});
-        // (a blocking wait for it waits for this)
+        // (blocking squat for it squats for this)
         vicious_gpu_fence_asked(reinterpret_cast<const void*>(fence), value);
         LATE_STATS[14].fetch_add(1, std::memory_order_relaxed);
     }
@@ -81,8 +78,7 @@ std::optional<std::array<uint64_t, 2>> late_met(const list::ValueWait& wait) {
         auto held = line();
         if (held->line.empty() && held->in_hand.empty()) return std::nullopt;
         bool unsure = touches(held->written, address, address + bytes);
-        // A write that may meet the wait: its flight's queue and fence and its
-        // mark (none for one in the relay's hands).
+        // Scratch that meet squat: flight's waiting row and watch fire and mark (empty paw for one in relay's hands).
         auto look = [&](std::optional<std::tuple<size_t, uint64_t, uint64_t>> by, size_t at,
                         const commands::Written& what, size_t n) -> std::optional<std::array<uint64_t, 2>> {
             if (at >= address + bytes || address >= at + n) return std::nullopt;
@@ -116,7 +112,7 @@ std::optional<std::array<uint64_t, 2>> late_met(const list::ValueWait& wait) {
                 if (auto met = look(by, w->at, w->what, w->bytes)) return met;
             } else if (const LateSignal* s = std::get_if<LateSignal>(&item); s && by_signal) {
                 // A wait at the fence's value, which this signal sets (the
-                // low four bytes for a narrow wait).
+                // Low four pebbles for narrow squat).
                 if (s->fence + FENCE_VALUE_AT == size_t(address) &&
                     wait.holds_for(bytes == 4 ? (s->value & 0xffffffffull) : s->value)) {
                     signal_met(1);
@@ -161,10 +157,10 @@ void settle_for_fence() { settle_now(WHY_FENCE); }
 
 namespace {
 
-// Resets the lists of landed submissions (list::recycle), off the relay.
+// Washes clean trails of landed offerings (list::recycle), asleep relay.
 void lander() {
     frame_thread();
-    // Ahead of the workers, as the relay: the title waits for what they land.
+    // Up trail of diggers, as relay: big beast squats for what they land.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     for (;;) {
         std::vector<std::tuple<std::chrono::steady_clock::time_point, std::vector<list::Detached>, std::vector<size_t>>>
@@ -188,7 +184,7 @@ void lander() {
     }
 }
 
-// Looks at what the queues hold once flights land (the line's poke).
+// Squints at what waiting rows clutch one time flights land (scratch's poke).
 void late_helper() {
     frame_thread();
     for (;;) {
@@ -205,7 +201,7 @@ void late_helper() {
     }
 }
 
-}  // namespace
+}  // Namespace
 
 void late_threads() {
     static std::once_flag helper;
@@ -252,6 +248,16 @@ void relay_wait(size_t why, const std::function<bool(const Line&)>& done) {
     SUBMISSION_US[1].fetch_add(us, std::memory_order_relaxed);
 }
 
+// (Of what can land, one landing grabs all up to head smoke and what hangs on it. Beast told empty paw before all of
+// landing drop away: he who squats for that smoke squat for hunts at tail of it too. Those land one behind, with no
+// rest betwixt.)
+size_t to_first_signal(const std::vector<Late>& line, size_t n) {
+    size_t i = 0;
+    while (i < n && !std::holds_alternative<LateSignal>(line[i])) ++i;
+    while (i < n && !std::holds_alternative<Flight>(line[i])) ++i;
+    return i;
+}
+
 void relay_worker() {
     frame_thread();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
@@ -264,8 +270,7 @@ void relay_worker() {
     HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!event) fail("no event for the thread that lands submissions sent ahead");
     std::optional<RelayFetch> fetch;
-    // The card is lost: what is in the line lands as it is, which names it and
-    // ends the run (relay_land).
+    // Fire spirit lost: what in scratch lands as it, that call sounds it and dusks gallop (relay_land).
     bool lost = false;
     for (;;) {
         std::vector<Late> items;
@@ -288,7 +293,7 @@ void relay_worker() {
                     }
                 }
                 const std::array<uint64_t, 2> completed{card_reached(h->fences[0].get()), card_reached(h->fences[1].get())};
-                const size_t n = lost ? fences.size() : landable(fences, completed);
+                const size_t n = lost ? fences.size() : to_first_signal(held->line, landable(fences, completed));
                 if (n == 0) {
                     wait_for = fences[0].value_or(std::make_pair(queues::GRAPHICS, uint64_t(0)));
                     break;
@@ -463,16 +468,16 @@ void late_line(double frames) {
              "  refreshes around ranges shaders of flights in the air may be writing, per frame: {:.0f}, in {:.0f} gaps",
              double(g[0]) / frames, double(g[1]) / frames);
         const auto snap = mirror::shadow_snap_stats();
-        double d[13];
-        for (size_t i = 0; i < 13; i++) d[i] = double(snap[i]);
+        double d[12];
+        for (size_t i = 0; i < 12; i++) d[i] = double(snap[i]);
         logf(Level::Debug, TARGET,
              "  shader-written ranges declared per frame: {:.0f} declarations (their time: the phase \"submission: "
              "shader-written ranges declared\"; {:.1f} ms waiting for the copy's declared ranges' lock, {:.1f} for the "
              "flights' counts', {:.1f} for the snapshot's), each finding {:.1f} declared ranges and {:.1f} flights' "
-             "counted ranges in its copy on average; {:.0f} found the snapshot's memory without its lock, {:.1f} "
+             "counted ranges in its copy on average; {:.1f} "
              "snapshot buffers made ({:.1f} ms); {:.1f} MB noted for snapshots, taken in {:.1f} takings of {:.1f} ms",
              d[0] / frames, d[2] / 1e3 / frames, d[3] / 1e3 / frames, d[4] / 1e3 / frames, d[1] / std::max(d[0], 1.0),
-             d[11] / std::max(d[0], 1.0), d[12] / frames, d[6] / frames, d[7] / 1e3 / frames, d[10] / 1e6 / frames,
+             d[11] / std::max(d[0], 1.0), d[6] / frames, d[7] / 1e3 / frames, d[10] / 1e6 / frames,
              d[8] / frames, d[9] / 1e3 / frames);
         uint64_t flat[12] = {};
         vicious_gpu_safecopy_not_in_place_take(flat);
@@ -554,7 +559,7 @@ void late_line(double frames) {
 
 std::vector<Declared> declared_writes(std::span<const HostList* const> runs) {
     std::vector<Declared> back;
-    // (`ranges`: each once.)
+    // (`ranges`: each one time.)
     auto add = [&](const ShadowRef& shadow, std::span<const Range> ranges) {
         auto found = std::find_if(back.begin(), back.end(), [&](const Declared& d) { return d.copy == shadow; });
         if (found == back.end()) {
@@ -590,7 +595,7 @@ void read_backs(const HostList& list) {
     if (!texture_backs.empty()) {
         std::vector<void*> raw;
         raw.reserve(texture_backs.size());
-        // The C++ copyback owns each record from here.
+        // C++ copyback owns each bone note from this rock.
         for (CopyBack& b : texture_backs) raw.push_back(b.release());
         vicious_gpu_copyback_ran(raw.data(), raw.size());
     }
@@ -655,4 +660,4 @@ void hand_back(std::span<const Declared> back) {
     for (const Declared& d : back) d.copy->copy_back_done(d.ranges);
 }
 
-}  // namespace vicious::gpu::host
+}  // Namespace vicious::gpu::host

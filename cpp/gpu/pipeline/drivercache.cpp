@@ -23,6 +23,7 @@
 // views' 4 million pages are in it would hold its lock, which every page fault
 // of the process takes, for a second in all.
 #include "gpu/pipeline/shared.h"
+#include "core/clock.h"
 #include "core/pc.h"
 
 #include <d3d12.h>
@@ -53,9 +54,7 @@ constexpr size_t TAKEN_LOADING = size_t(64) << 20, TAKEN_PLAYING = size_t(8) << 
 constexpr size_t ASKED = 16;
 constexpr size_t PAGE = 4096;
 
-uint64_t ms_since(Clock::time_point t) {
-    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count());
-}
+using core::millis_since;
 
 void sleep_ms(uint64_t ms) { precise_sleep(ms * 1'000'000ull); }
 
@@ -244,8 +243,8 @@ void trim_views() {
                  "driver shader cache: {} views of {} MB mapped, {} of them taken out of the working set now, about {} MB "
                  "released in {} calls, the longest {:.1f} ms; pieces skipped {} (must be 0); {} ms",
                  mapped.size(), bytes_of(mapped) >> 20, fresh.size(), taken.released >> 20, taken.calls,
-                 double(taken.longest_us) / 1000, taken.skipped, ms_since(began));
-        // From here on only where nobody else wants the processor.
+                 double(taken.longest_us) / 1000, taken.skipped, millis_since(began));
+        // From this rock on just where nobody else wants processor.
         if (first) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
     }
 }
@@ -268,7 +267,7 @@ void run() {
     const std::string what = warm();
     done.store(true, std::memory_order_release);
     if (back.joinable()) back.join();
-    logf(Level::Info, TARGET, "driver shader cache: a pipeline the driver does not know {} in {} ms", what, ms_since(began));
+    logf(Level::Info, TARGET, "driver shader cache: a pipeline the driver does not know {} in {} ms", what, millis_since(began));
     trim_views();
 }
 

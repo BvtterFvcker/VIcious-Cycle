@@ -1,10 +1,10 @@
-// Rules for single programs, keyed by hash (see by_hash.h); the tables are
-// in by_hash_tables.cpp.
+// Rules for single chants, keyed by scent (spy by_hash.h); stone tables in by_hash_tables.cpp.
 #include "shader/emit/by_hash.h"
 
 #include <algorithm>
 
 #include "shader/dxbc/dxbc.h"
+#include "shader/emit/corners.h"
 #include "shader/emit/env.h"
 #include "shader/emit/lower.h"
 #include "shader/emit/sites.h"
@@ -18,18 +18,66 @@ namespace {
 
 constexpr uint32_t S_NOP = 0xBF80'0000;
 
-// The rules of the code tables for a program's GFX10 code as stored, on this
-// host, in the tables' order: a program may have several, each a stretch of
-// its own.
+// Box sorter (bad01f53f53248e5), its code as stored.
+constexpr size_t SORTER_LEN = 9216;
+constexpr uint64_t SORTER_FNV = 0xcfc3'b924'4efb'234c;
+
+// VICIOUS_STEP_I5=0: box sorter meets where any other would.
+bool waits_own() {
+    static const bool on = switch_on("VICIOUS_STEP_I5") && host_uses_wave32();
+    return on;
+}
+
+// Meetings scratched in for one of two: just when he meets where he says.
+bool own_waits_of(const Code& r) {
+    if (r.len == SORTER_LEN && r.fnv == SORTER_FNV) return waits_own();
+    return true;
+}
+
+// VICIOUS_STEP_I7=0: grain of three leaves is reckoned where big beast does it. Same where thrown dots do not walk on for
+// their neighbours: slopes would shed skin.
+bool leaf_first(size_t len, uint64_t fnv) {
+    constexpr uint64_t LEAVES[] = {0x9938'8eea'2d4b'5f5f, 0x7d9c'5006'8ad4'8719, 0x0f51'62cf'23bb'ebc0};
+    if ((len != 3648 && len != 5824) || std::find(std::begin(LEAVES), std::end(LEAVES), fnv) == std::end(LEAVES)) return true;
+    static const bool on = switch_on("VICIOUS_STEP_I7");
+    return on && kills() == Kills::Ask;
+}
+
+// (Sleepers: VICIOUS_STEP_J2, _J3, _J4 wake at 1. Down: chant is sung as it was carved.)
+bool awake(size_t len, uint64_t fnv) {
+    struct Sleeper {
+        size_t len;
+        uint64_t fnv;
+        const char* lever;
+    };
+    static constexpr Sleeper SLEEPERS[] = {
+        {2688, 0x35ae'c75c'453d'118b, "VICIOUS_STEP_J2"},  {768, 0xe912'9e71'94fa'7de5, "VICIOUS_STEP_J2"},
+        {11072, 0xc76d'ec7e'ee91'9276, "VICIOUS_STEP_J3"}, {9536, 0xb4e6'f7a4'f66f'a67a, "VICIOUS_STEP_J4"},
+        {9536, 0xc068'29c0'7137'5be2, "VICIOUS_STEP_J4"},
+    };
+    for (const Sleeper& s : SLEEPERS)
+        if (s.len == len && s.fnv == fnv) return switch_set(s.lever);
+    return true;
+}
+
+// VICIOUS_STEP_I6=0: nobody looks late, and halves of far camp sorters do not wait for each other.
+bool reads_late_on() {
+    static const bool on = switch_on("VICIOUS_STEP_I6");
+    return on;
+}
+
+// Rules of code stone tables for chant's GFX10 code as stored, on this big tribe, in stone tables's marching order:
+// chant several, each stretch of own.
 std::vector<const Code*> code_rules(std::span<const uint8_t> code) {
     const size_t len = code.size();
     const uint64_t fnv = code_key(code);
     std::vector<const Code*> out;
     auto take = [&](const std::vector<Code>& table) {
         for (const Code& r : table)
-            if ((r.every_host || host_uses_wave32()) && r.len == len && r.fnv == fnv) out.push_back(&r);
+            if ((r.every_host || host_uses_wave32()) && r.len == len && r.fnv == fnv && own_waits_of(r) && leaf_first(len, fnv))
+                out.push_back(&r);
     };
-    take(code_table());
+    if (awake(len, fnv)) take(code_table());
     take(atlas_layout_table());
     take(water_resolve_table());
     take(gi_tile_table());
@@ -43,7 +91,7 @@ std::vector<const Code*> code_rules(std::span<const uint8_t> code) {
     return out;
 }
 
-// The first 8 bytes of a BLAKE3 digest as a number (big-endian).
+// Head 8 pebbles of BLAKE3 digest as tally (mammoth-endian).
 uint64_t first8(std::span<const uint8_t> bytes) {
     pipeline::Hasher h;
     h.update(bytes.data(), bytes.size());
@@ -53,7 +101,7 @@ uint64_t first8(std::span<const uint8_t> bytes) {
     return v;
 }
 
-// The key of the program in `c`: see by_hash.h. nullopt without a DXIL part.
+// Bone key of chant in `c`: spy by_hash.h. Nullopt without DXIL limb.
 std::optional<uint64_t> key(const dxbc::Container& c) {
     const dxbc::Part* part = c.part(dxbc::DXIL);
     if (!part) return std::nullopt;
@@ -66,13 +114,16 @@ bool idle_lds_reads_of(uint64_t h) { return listed(idle_lds_reads_table(), h); }
 
 Lowering lowering_of(uint64_t h) {
     Lowering l;
+    if (reads_late_on() && host_uses_wave32())
+        for (const auto& [k, at] : halves_meet_table())
+            if (k == h) l.halves_meet = at;
     l.alike = listed(alike_table(), h);
     l.halves = listed(half_wave_lds_table(), h);
     l.batch = listed(batched_lane_reads_table(), h);
     l.counted = listed(counted_views_table(), h);
     l.chosen_samplers = listed(chosen_samplers_table(), h);
     for (const auto& [k, dwords] : own_barriers_table()) {
-        if (k == h) {
+        if (k == h && (h != 0xbad0'1f53'f532'48e5ull || waits_own())) {
             l.own_barriers = dwords;
             break;
         }
@@ -86,10 +137,11 @@ Lowering lowering_of(uint64_t h) {
     l.bounded_scalar_reads = listed(bounded_scalar_reads_table(), h);
     l.listed_buffers = listed(listed_buffers_table(), h);
     l.user_zero = !nv_user_zero() && listed(user_zero_table(), h);
-    // The resolves' larger tile takes 1,025 dwords (gi_tile_table and glass_tile_table).
+    // Resolves' larger mosaic piece grabs 1,025 four pebbles (gi_tile_table and glass_tile_table).
     if (h == 0x7188'3e40'620a'567aull || h == 0x3499'2f2b'65a7'89a5ull) l.lds_dwords = 1025;
-    // 48 weights for each of the tile classifier's 64 lanes (tile_lights_table).
+    // 48 weights for each of mosaic piece classifier's 64 fingers (tile_lights_table).
     if (h == 0x2620'6188'6907'2a85ull) l.lds_dwords = 48 * 64;
+    l.own_baskets = h == 0x926c'46ba'b3b8'6bd6ull && switch_set("VICIOUS_STEP_J5");
     for (const auto& [k, place] : unsigned_views_table()) {
         if (k == h) {
             l.unsigned_view = place;
@@ -108,10 +160,11 @@ Lowering lowering_of(uint64_t h) {
 std::optional<Rule> rule_of(uint64_t h) {
     for (const auto& [k, r] : whole_table()) {
         if (k != h) continue;
-        // VICIOUS_CASCADES_UNPAIRED: the six tiled cascade shadow programs
-        // take the forms every other program takes instead. With two console
-        // lanes to a host thread the wave-wide values they filter by came out
-        // tile by tile as dark blocks on foliage, fences and clothes.
+        // VICIOUS_CASCADES_UNPAIRED: six tiled cascade dark twin chants grab forms each other chant grabs in stead.
+        // With two old cave fingers to big tribe hunter herd-wide berrys they filter by wandered in out mosaic piece
+        // by mosaic piece as dark boulders on foliage, watch fires and hides.
+        // (Box sorter with gatherings of its own: each half hide by itself.)
+        if (h == 0xbad0'1f53'f532'48e5ull && waits_own()) return Rule::LocalWaves;
         if (r != Rule::CascadePairs) return r;
         if (cascades_unpaired_on()) return std::nullopt;
         return Rule::LanePairs;
@@ -119,7 +172,7 @@ std::optional<Rule> rule_of(uint64_t h) {
     return std::nullopt;
 }
 
-}  // namespace
+}  // Namespace
 
 bool no_dof() {
     static const bool on = [] {
@@ -132,7 +185,7 @@ bool no_dof() {
 std::vector<std::pair<size_t, uint32_t>> dof_words(const native::NativeProgram& native) {
     constexpr uint32_t MAX = 0x41b8'0000;  // 23.0
     constexpr uint32_t MIN = 0xc1b8'0000;  // -23.0
-    constexpr uint32_t LITERAL = 0xff, ZERO = 0x80;  // operand codes: a literal, the inline 0
+    constexpr uint32_t LITERAL = 0xff, ZERO = 0x80;  // Operand codes: literal, inline 0
     std::vector<std::pair<size_t, uint32_t>> out;
     if (native.stage != native::HwStage::Ps && native.stage != native::HwStage::Cs) return out;
     std::vector<gfx10::Instruction> insns;
@@ -222,7 +275,11 @@ bool stripped_gone(const dxbc::Container& c) { return stripped_gone_of(hash(c));
 
 bool stripped_gone_of(uint64_t h) { return listed(stripped_gone_table(), h); }
 
-bool reads_late_of(uint64_t h) { return listed(reads_late_table(), h); }
+bool reads_late_of(uint64_t h) { return reads_late_on() && listed(reads_late_table(), h); }
+
+bool work_gates_of(uint64_t h) { return listed(work_gates_table(), h); }
+
+bool both_halves_of(uint64_t h) { return both_halves_on() && listed(both_halves_table(), h); }
 
 std::optional<uint32_t> opt_passes_of(uint64_t h) {
     for (const auto& [k, passes] : opt_passes_table())
@@ -263,14 +320,12 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
     const uint64_t h = hash(c);
     Feed f;
     bool any = false;
-    // The Mirrors setting, in the key of the mirror's program alone: a change
-    // of it makes that one again.
+    // Mirrors wish, in bone key of mirror's chant lone: shed skin of it knaps that one one more sun.
     if (h == MIRROR_PROGRAM) {
         any = true;
         f.u64(uint64_t(mirror_level()));
     }
-    // the code table, by the code of the program translate builds from
-    // (NativeProgram::patched_code), on this host
+    // Code stone table, by code of chant tongue turn moults from (NativeProgram::patched_code), on this big tribe
     std::optional<native::NativeProgram> program;
     try {
         program = translated_program(c);
@@ -288,7 +343,7 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
             any = true;
         }
     }
-    // the words of the depth of field left out (effect_words)
+    // Grunt words of farness of patch walked off out (effect_words)
     if (program && !program->effect_words.empty()) {
         f.u64(5);
         f.list(program->effect_words, [](Feed& g, const std::pair<size_t, uint32_t>& w) {
@@ -297,7 +352,7 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
         });
         any = true;
     }
-    // rules_table, by the code's key
+    // rules_table, by code's bone key
     const Rules r = rules(c);
     if (!(r == Rules{})) {
         f.u64(2);
@@ -314,7 +369,7 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
         f.u64(uint64_t(*rule));
         any = true;
     }
-    // the lowering lists
+    // Lowering trails
     const Lowering l = lowering_of(h);
     if (!(l == Lowering{})) {
         f.u64(4);
@@ -327,9 +382,9 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
         }
         f.bool_(l.ordered_views);
         f.bool_(l.exchanged_adds);
-        // Only where set, so every other program keeps its cached translation.
+        // Just where lay, so each other chant hoards cached other tongue.
         if (l.rounded_points) f.u64(9);
-        // Likewise only where set.
+        // Likewise just where lay.
         if (l.bounded_scalar_reads) f.u64(10);
         // Likewise.
         if (l.listed_buffers) f.u64(23);
@@ -348,6 +403,7 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
         if (l.lds_dwords) {
             f.u64(14);
             f.u32(*l.lds_dwords);
+            f.u32(*l.lds_dwords); // (how far paws reach in it: lower_ds.cpp)
         }
         // Likewise.
         if (l.user_zero) f.u64(15);
@@ -357,6 +413,12 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
         if (l.own_zeros) f.u64(21);
         // Likewise.
         if (l.lanes_apart) f.u64(24);
+        // (Same.)
+        if (l.own_baskets) f.u64(31);
+        if (l.halves_meet) {
+            f.u64(35);
+            f.u32(*l.halves_meet);
+        }
         any = true;
     }
     if (idle_lds_reads_of(h)) {
@@ -369,6 +431,14 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
     }
     if (reads_late_of(h)) {
         f.u64(25);
+        any = true;
+    }
+    if (work_gates_of(h) && work_gates_on()) {
+        f.u64(33);
+        any = true;
+    }
+    if (both_halves_of(h)) {
+        f.u64(32);
         any = true;
     }
     for (const auto& [named, times] : made_again_table())
@@ -385,11 +455,13 @@ std::array<uint8_t, 32> rules_for(std::span<const uint8_t> container) {
     }
     // (tag 7)
     const bool fed = sites::feed(h, f);
-    // The code that puts queries in place of the walks, for them alone.
+    // Code that drops askings in skin of stalks, for them lone.
     if (fed)
         for (const uint8_t b : walks_key()) f.u32(b);
+    // Corners asked of card's maker (corners.h), of spells that read any.
+    if (fed && corners_told() && sites::reads_corners(h)) f.u64(34);
     any = any || fed;
     return any ? f.finish() : NO_RULES;
 }
 
-}  // namespace vicious::shader::emit::by_hash
+}  // Namespace vicious::shader::emit::by_hash

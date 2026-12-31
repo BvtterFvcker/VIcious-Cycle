@@ -45,7 +45,6 @@
 #include "gpu/commands/poolheap.h"
 
 #include <algorithm>
-#include <format>
 #include <unordered_map>
 
 #include "bridge/gpumem.h"

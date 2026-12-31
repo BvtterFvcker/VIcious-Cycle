@@ -50,7 +50,6 @@
 #include <cstring>
 #include <format>
 #include <immintrin.h>
-#include <optional>
 #include <string>
 #include <thread>
 

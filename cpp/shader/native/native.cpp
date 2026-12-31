@@ -71,7 +71,6 @@
 #include "hle/zlib.h"
 #include "shader/dxbc/dxbc.h"
 #include "shader/emit/by_hash.h"
-#include "shader/emit/env.h"
 #include "shader/emit/lower.h"
 #include "shader/gfx10/isa.h"
 

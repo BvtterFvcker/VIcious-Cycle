@@ -93,14 +93,14 @@ void vicious_gpu_mips_release(uint64_t handle);
 /* The title's view write for a texture whose memory field is a handle
  * (`resource` 14 words, `desc` 16, either may be null), at `slot` (0 none). */
 void vicious_gpu_mips_view(const uint32_t* resource, const uint32_t* desc, uint64_t slot);
-/* 1: the image was handed to `sink`; 0: none. */
-int32_t vicious_gpu_mips_cpu_image(uint64_t handle, vicious_gpu_mips_image_sink sink, void* ctx);
+/* The image goes to `sink`, if there is one. */
+void vicious_gpu_mips_cpu_image(uint64_t handle, vicious_gpu_mips_image_sink sink, void* ctx);
 uint64_t vicious_gpu_mips_hand_out_loaded(const vicious_gpu_mips_loaded* loaded);
 int32_t vicious_gpu_mips_is_loaded(uint64_t handle);
 void vicious_gpu_mips_field_names(uint64_t handle, int32_t names);
-int32_t vicious_gpu_mips_level_image(uint64_t handle, uint32_t level, vicious_gpu_mips_image_sink sink, void* ctx);
-/* 1: the bytes were handed to `sink`; 0: none. */
-int32_t vicious_gpu_mips_memory_start(uint64_t handle, size_t len, vicious_gpu_mips_bytes_sink sink, void* ctx);
+void vicious_gpu_mips_level_image(uint64_t handle, uint32_t level, vicious_gpu_mips_image_sink sink, void* ctx);
+/* The bytes go to `sink`, if there are any. */
+void vicious_gpu_mips_memory_start(uint64_t handle, size_t len, vicious_gpu_mips_bytes_sink sink, void* ctx);
 
 /* ---- the other modules' calls ---- */
 

@@ -13,7 +13,6 @@
 #include <variant>
 #include <vector>
 
-#include "shader/emit/env.h"
 #include "shader/gfx10/isa.h"
 #include "shader/ir/ir.h"
 #include "shader/spill/spill.h"
@@ -1557,8 +1556,6 @@ Twinned rewrite(const native::NativeProgram& native) {
     p.code.reserve(4 * words.size());
     for (const uint32_t word : words)
         for (size_t b = 0; b < 4; ++b) p.code.push_back(uint8_t(word >> (8 * b)));
-    out.console_vgprs = n;
-    out.host_threads = host;
     return out;
 }
 

@@ -340,8 +340,6 @@ HWND WINAPI create_window_ex_a(DWORD ex_style, const char* cls, const char* name
     return hwnd;
 }
 
-// The exit code the process ends with (a restart's, else 0).
-std::atomic<uint32_t> g_exit_code{0};
 
 // What a run leaves the next one: the monitor its window was on, the host
 // pipelines compiled and the list of those the title made. Done once,
@@ -354,18 +352,7 @@ void keep_for_next_run() {
     });
 }
 
-// VICIOUS_RESTART_CODE as a whole number from 1 to 255, none when unset or
-// anything else.
-std::optional<uint32_t> restart_code() {
-    const std::optional<std::string> v = env_trimmed("VICIOUS_RESTART_CODE");
-    if (!v || v->empty() || v->size() > 3 || !std::all_of(v->begin(), v->end(), [](char c) { return c >= '0' && c <= '9'; }))
-        return std::nullopt;
-    const uint32_t n = uint32_t(std::stoul(*v));
-    if (n == 0 || n > 255) return std::nullopt;
-    return n;
-}
-
-// The most the process's end waits for saves the title handed in.
+// Most big body's dusk squats for saves big beast handed in.
 constexpr uint32_t kSavesMs = 10'000;
 
 void end() {
@@ -377,8 +364,8 @@ void end() {
     vicious_hle_exit_summary();
     keep_for_next_run();
     core::log_flush();
-    // Ends this process, as the console ends a suspended title.
-    TerminateProcess(GetCurrentProcess(), g_exit_code.load(std::memory_order_relaxed));
+    // Dusks this big body, as old cave dusks suspended big beast.
+    TerminateProcess(GetCurrentProcess(), 0);
 }
 
 // One argument as the Windows C runtime reads it back: quoted when it has
@@ -529,7 +516,7 @@ void end_title(const char* why, std::function<void()> then) {
     }).detach();
     std::thread([] {
         std::this_thread::sleep_for(kConstrainedDeadline + kSuspendDeadline + kEndDeadline);
-        TerminateProcess(GetCurrentProcess(), g_exit_code.load(std::memory_order_relaxed));
+        TerminateProcess(GetCurrentProcess(), 0);
     }).detach();
 }
 
@@ -547,16 +534,6 @@ void close_if_frozen() {
     GetClassNameW(front, kind, int(std::size(kind)));
     if (in_front != GetCurrentProcessId() && std::wcscmp(kind, L"Ghost") != 0) return;
     end_title("closed while it did not answer", [] {});
-}
-
-bool restart_offered() { return restart_code().has_value(); }
-
-void restart_game() {
-    const std::optional<uint32_t> code = restart_code();
-    if (!code) return;
-    log(Level::Info, "lifecycle", "restart: asked in the menu; the launch script starts the game again (exit code " +
-                                      std::to_string(*code) + ")");
-    end_title("a restart asked in the menu", [c = *code] { g_exit_code.store(c, std::memory_order_relaxed); });
 }
 
 // Starts vicious again with `args` (after the title has suspended); the new

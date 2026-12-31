@@ -1,31 +1,24 @@
-// The edge of a moving shadow, without its dots.
+// Cliff of dragging dark twin, without dots.
 //
-// The title's sun shadow mask (R8, the square root of the light, one texel a
-// pixel of the render size) has soft edges made by chance: the 18 programs
-// that write it (CS_ShadowRenderTiled...) turn a pixel's few depth compares by
-// a noise picture's angle, so a pixel of a soft edge is nearly black or nearly
-// white, and leave it to the upscaler to average the frames. It does where the
-// shadow stands. Where a car takes its shadow along, each frame's edge is new:
-// the dots stay in the picture, at the shadow's front and under the bumper.
+// Big beast's sun dark twin paw print (R8, square root of glow, one texel dot of paint bigness) soft cliffs knapped
+// by chance: 18 chants that scratch it (CS_ShadowRenderTiled...) turn dot's few farness sniffs side by side by noise
+// painting's angle, so dot of soft cliff nearly black or nearly white, and walk off it to stretcher to average
+// sunrises. It where dark twin stands. Where rolling beast grabs dark twin along, each sunrise's cliff wet born: dots
+// stay in painting, at dark twin's front and under bumper.
 //
-// Right ahead of the first program that reads the mask
-// (CS_ShadowRevealTilesInitial) one pass looks at each pixel whose 5x5
-// neighbours are not all lit or all dark: their mean light against the mean
-// at the same place of the ground a frame ago (the motion vectors). Where it
-// changed the shadow moved, and the pixel gets the mean of the neighbours on
-// its own surface (the depths on one plane), weighted to the middle. Where it
-// did not, and where fewer than 15 of the 25 are on its surface (leaves, wires),
-// the pixel stays as the title made it: a standing shadow is as sharp as ever.
+// Good paw up trail of head chant that sniffs paw print (CS_ShadowRevealTilesInitial) one dance squints at each dot
+// whose 5x5 neighbours no all lit or all dark: their mean glow against mean at same plant of ground sunrise ago
+// (running arrows). Where it skin shed dark twin dragged, and dot snatches mean of neighbours on own surface
+// (farnesses on one flat ground), weighted to middle. Where it no, and where fewer than 15 of 25 on surface (walks
+// off, wires), dot stays as big beast knapped it: standing dark twin as sharp as ever.
 //
-// The pass writes textures of ours; the mask is copied over from there and is
-// back in the layout the title's readers know it in. No program of the title
-// is changed. It runs with the native shader set only: the title's own set draws the
-// title's own picture. VICIOUS_SOFT_SHADOWS=1 runs it with either, 0 with neither.
+// Dance scratches hide paintings of ours; paw print copied over from that rock and home in way of lying big beast's
+// lookers know it in. No chant of big beast skin shed. It gallops with native spell lay just: big-beast own lay paint
+// strokes big-beast own painting. VICIOUS_SOFT_SHADOWS=1 gallops it with either, 0 with neither.
 #include "gpu/draw/draw.h"
 
 #include <array>
 #include <atomic>
-#include <format>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -37,6 +30,7 @@
 #include "gpu/commands/barriers.h"
 #include "gpu/descriptor/host.h"
 #include "gpu/mirror/shared.h"
+#include "gpu/pipeline/firstset.h"
 #include "gpu/resource/resource.h"
 
 namespace vicious::gpu::draw {
@@ -51,14 +45,14 @@ const Object* obj(size_t p) { return reinterpret_cast<const Object*>(p); }
 // motion vectors (root parameter 1), the first reader's mask and depth (0).
 constexpr size_t MOTION_SLOT = 1, MASK_SLOT = 0;
 constexpr uint32_t MOTION_AT = 64, MASK_AT = 760, DEPTH_AT = 992;
-// Views of a pass (four read, two written), and the passes whose views are
-// kept in a heap: more than the frames the card is behind.
+// Window holes of dance (four sniff, two scratched), and dances whose window holes hoarded in meat pile: more than
+// sunrises fire spirit at tail of.
 constexpr uint32_t VIEWS = 6, KEPT_PASSES = 4;
-// Where the pass says what it does: the draws' own name is quiet but for warnings.
+// Where dance howls out what it: paint strokes's own call sound quiet but for warnings.
 constexpr const char* SAID = "vicious_gpu::host";
-// The account's pool of the layer's own pictures.
+// Account's pond of middle man's own paintings.
 constexpr size_t POOL_PICTURES = 8;
-// Most times our textures are made anew.
+// Most sun times our hide paintings knapped anew.
 constexpr uint32_t MAKES = 64;
 
 constexpr std::string_view SOURCE = R"hlsl(
@@ -132,7 +126,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 inside
 )hlsl";
 
 // The title's motion vectors, from the last time its classifier of the
-// shadow's tiles ran.
+// Dark twin's mosaic pieces galloped.
 std::mutex MOTION_LOCK;
 Com<ID3D12Resource> MOTION;
 
@@ -140,13 +134,12 @@ struct Gear {
     Com<ID3D12RootSignature> root;
     Com<ID3D12PipelineState> pass;
     std::mutex lock;
-    // The new mask, and the means of this frame and the last in turn.
+    // Wet born paw print, and means of this sunrise and tail in turn.
     Com<ID3D12Resource> made, means[2];
     uint32_t width = 0, height = 0, makes = 0;
-    // Passes run, passes run since the textures were made, and the frame of
-    // the last.
+    // Dances gallop, dances gallop since hide paintings knapped, and sunrise of tail.
     uint64_t runs = 0, since_made = 0, frame = UINT64_MAX;
-    // Our slots in each host view heap: VIEWS for each of KEPT_PASSES.
+    // Our nests in each big tribe window hole meat pile: VIEWS for each of KEPT_PASSES.
     std::unordered_map<const descriptor::HostHeap*, uint32_t> slots;
 };
 
@@ -168,7 +161,7 @@ Gear* gear() {
         if (!wanted() || !device) return nullptr;
         std::vector<uint8_t> code;
         int32_t failed = 0;
-        // (A refusal is said there.)
+        // (refusal howled out that rock.)
         if (vicious_gpu_planes_compile(SOURCE.data(), SOURCE.size(), "main", "cs_5_1", bytes_into, &code, &failed) == 0)
             return nullptr;
         auto g = std::make_unique<Gear>();
@@ -189,8 +182,8 @@ Gear* gear() {
     return made;
 }
 
-// The host texture of the shader view at dword `at` of the table of root
-// parameter `slot`; null for any other view.
+// Big tribe hide painting of spell window hole at four pebble `at` of stone table of root gift `slot`; empty paw for
+// any other window hole.
 ID3D12Resource* viewed(const State& state, size_t slot, uint32_t at) {
     const auto view = state.table_view(true, slot, at);
     if (!view || view->kind != descriptor::ViewKind::Shader) return nullptr;
@@ -200,7 +193,7 @@ ID3D12Resource* viewed(const State& state, size_t slot, uint32_t at) {
     return host ? *host : nullptr;
 }
 
-// Whether `texture` is one whole picture of format `typed`, or of `typeless`.
+// If so `texture` one full belly painting of weave `typed`, or of `typeless`.
 bool picture(ID3D12Resource* texture, DXGI_FORMAT typed, DXGI_FORMAT typeless) {
     if (!texture) return false;
     const D3D12_RESOURCE_DESC d = texture->GetDesc();
@@ -208,8 +201,8 @@ bool picture(ID3D12Resource* texture, DXGI_FORMAT typed, DXGI_FORMAT typeless) {
            d.SampleDesc.Count == 1 && (d.Format == typed || d.Format == typeless);
 }
 
-// Our textures at the mask's size (under the gear's lock). False if the host
-// refused one, or the size changed too often.
+// Our hide paintings at paw print's bigness (under gear's knot). No if big tribe spat at one, or bigness skin shed
+// too many moons.
 bool textures_for(Gear& g, ID3D12Device* device, uint32_t width, uint32_t height) {
     if (g.made && g.width == width && g.height == height) return true;
     g.made = {};
@@ -248,10 +241,9 @@ bool textures_for(Gear& g, ID3D12Device* device, uint32_t width, uint32_t height
     return true;
 }
 
-}  // namespace
+}  // Namespace
 
-// At the title's classifier of the shadow's tiles, which reads the frame's
-// motion vectors: they are noted.
+// At big beast's classifier of dark twin's mosaic pieces, that sniffs sunrise's running arrows: they notched down.
 void State::note_motion() {
     if (!wanted()) return;
     ID3D12Resource* const texture = viewed(*this, MOTION_SLOT, MOTION_AT);
@@ -263,9 +255,8 @@ void State::note_motion() {
     if (MOTION.get() != texture) MOTION = Com<ID3D12Resource>::share(texture);
 }
 
-// Ahead of the first program that reads the shadow mask, already bound: the
-// pass, once a frame. True if it was recorded: the list has its state then,
-// not the title's.
+// Up trail of head chant that sniffs dark twin paw print, old news tied: dance, one time sunrise. Yes if it bone
+// noted: trail mood next sun, not big beast's.
 bool State::soften_shadows(const HostList& list) {
     Gear* const g = gear();
     if (!g || heaps[0] == 0) return false;
@@ -338,8 +329,7 @@ bool State::soften_shadows(const HostList& list) {
     }
 
     using namespace commands;
-    // (The mask is in the layout the title's readers have it in; ours rest in
-    // the common one.)
+    // (paw print in way of lying big beast's lookers it in; ours rest in common one.)
     const Texture to_write[2] = {
         barriers_layer_whole(made.get(), {SYNC_COPY, SYNC_COMPUTE_SHADING}, {ACCESS_COMMON, ACCESS_UNORDERED_ACCESS},
                              {LAYOUT_COMMON, LAYOUT_UNORDERED_ACCESS}, 0),
@@ -361,7 +351,7 @@ bool State::soften_shadows(const HostList& list) {
     ID3D12GraphicsCommandList* const l = list.list;
     barriers_record_layer(l, nullptr, 0, to_write, 2);
     l->SetComputeRootSignature(g->root.get());
-    l->SetPipelineState(g->pass.get());
+    pipeline::set_ours(l, g->pass.get());
     l->SetComputeRoot32BitConstants(0, 4, words, 0);
     l->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{heap->gpu_handle(first)});
     l->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
@@ -372,7 +362,7 @@ bool State::soften_shadows(const HostList& list) {
     to.Type = from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     l->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     barriers_record_layer(l, nullptr, 0, back, 2);
-    // The title's own compute state again at its next bind.
+    // big-beast own counting magic mood one more sun at one behind tie.
     host_pipeline = 0;
     host_roots[1] = 0;
     static std::atomic<bool> said{false};
@@ -381,6 +371,6 @@ bool State::soften_shadows(const HostList& list) {
     return true;
 }
 
-}  // namespace vicious::gpu::draw
+}  // Namespace vicious::gpu::draw
 
 extern "C" void vicious_gpu_draw_shadow_programs(void) { vicious::gpu::draw::gear(); }

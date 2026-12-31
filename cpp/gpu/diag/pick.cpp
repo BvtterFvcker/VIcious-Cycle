@@ -25,7 +25,6 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
-#include <format>
 #include <mutex>
 #include <string>
 #include <utility>

@@ -95,6 +95,12 @@ void vicious_gpu_hostlist_stated(const void* list, const vicious_gpu_stated* sai
 void vicious_gpu_hostlist_twin_turn(const void* list, const void* twin, const uint32_t* sub, int32_t into);
 void vicious_gpu_hostlist_twin(const void* list, const void* depth, const void* twin, const uint32_t* sub,
                                int32_t into);
+/* Baskets into twins that wait for who comes next (draw/depthhands.cpp): any
+   there; and of `twin`: 0 carried now, 1 falls once next spell ran, 2 waits
+   past next spell (no twin: 0 next spell came to naught, 1 it ran, 2 all
+   wait past it). */
+int32_t vicious_gpu_hostlist_twins_held(const void* list);
+void vicious_gpu_hostlist_twin_held(const void* list, const void* twin, int32_t does);
 int32_t vicious_gpu_hostdev_flights_write_only(const void* shadow, size_t from, size_t to);
 /* Whether the card has run submission `flown` of the host's direct queue. */
 int32_t vicious_gpu_hostdev_has_run(uint64_t flown);
@@ -108,7 +114,6 @@ void vicious_gpu_hostdev_retire_shadow(const void* shadow);
  * D3D12_ROOT_PARAMETERs: a new reference, or null with the HRESULT in
  * `error`. */
 void vicious_gpu_hostdev_root_param_constants(uint32_t shader_register, uint32_t values, void* out);
-void vicious_gpu_hostdev_transition(void* resource, int32_t before, int32_t after, void* out);
 
 /* ==== the picture and its window (hostshow.cpp, hostwindow.cpp) ==== */
 
@@ -136,6 +141,13 @@ int32_t vicious_gpu_hostdev_exclusive(void);
 /* The DPI of the picture window's monitor and the window's client height in
  * its pixels; 0 when not known. */
 int32_t vicious_gpu_hostdev_shown_dpi(uint32_t* dpi, uint32_t* height);
+/* 1 while the frame shown last had the world in it; 0 for a menu, a loading or a black screen, and before the first frame. */
+int32_t vicious_gpu_hostdev_world_shown(void);
+/* `vicious prepare`, after the last pipeline: waits for the driver's own background compiles (VICIOUS_PREPARE_FINISH: at most
+   so many seconds, 0 none), or until `stop` returns non-zero. */
+void vicious_gpu_host_background_finish(int32_t (*stop)(void* ctx), void* ctx);
+/* 1: a draw stands still for a pipeline, so the driver's own shader threads run first; 0: it goes on. Calls nest. */
+void vicious_gpu_host_driver_first(int32_t on);
 
 /* What the picture asks of the rest of the layer. Device,
  * lists, resources, swap chain and factory are COM pointers borrowed for the

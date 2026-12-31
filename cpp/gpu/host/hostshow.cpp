@@ -1,8 +1,6 @@
-// The window's picture: the swap chain made at the title's first present
-// and kept at the window's size, each present's copy or draw of the title's
-// planes into a buffer of it, and the frame meter that counts what was
-// presented, says the frame lines every second and every five, and keeps
-// the window's caption. The window itself: hostwindow.cpp.
+// Hole's painting: swap chain knapped at big beast's head show day and hoarded at hole's bigness, each show day's
+// twin or paint stroke of big beast's flat grounds into basket of it, and sunrise meter that tallys what presented,
+// howls out sunrise scratches each two and each five, and hoards hole's caption. Hole itself: hostwindow.cpp.
 #include "gpu/host/hostshow.h"
 #include "gpu/host/sendgather.h"
 
@@ -41,6 +39,7 @@
 #include "bridge/gpuresource.h"
 #include "core/bothways.h"
 #include "core/calltimes.h"
+#include "core/steps.h"
 #include "core/text.h"
 #include "gpu/host/frametiming.h"
 #include "gpu/mips/mips.h"
@@ -63,33 +62,35 @@ std::string trim(std::string_view text) {
     return std::string(text.substr(from, text.find_last_not_of(BLANKS) - from + 1));
 }
 
+// (that rock land on hide pointed at tail? Grunted for from other caves too.)
+std::atomic<bool> LAND{false};
+
 namespace {
 
 constexpr auto RELAXED = std::memory_order_relaxed;
 
 using Clock = std::chrono::steady_clock;
 
-// A span of time in seconds (whole seconds plus the nanoseconds).
+// Span of sun time in heartbeats (full belly heartbeats plus nanoseconds).
 double secs_f64(Clock::duration d) {
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(d).count();
     return double(ns / 1'000'000'000) + double(ns % 1'000'000'000) / 1e9;
 }
 
-// The same, in single precision (`as_secs_f32`).
+// same, in single precision (`as_secs_f32`).
 float secs_f32(Clock::duration d) {
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(d).count();
     return float(ns / 1'000'000'000) + float(ns % 1'000'000'000) / 1e9f;
 }
 
-// An instant as the frame CSV counts time: nanoseconds since the first one
-// given.
+// Instant as sunrise CSV tallys sun time: nanoseconds since head one tossed.
 uint64_t ns(Clock::time_point at) {
     static const Clock::time_point base = at;
     if (at <= base) return 0;
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(at - base).count());
 }
 
-// The format the swap chain presents a picture of `format` in.
+// Weave swap chain show days painting of `format` in.
 std::optional<DXGI_FORMAT> swap_format(DXGI_FORMAT format) {
     const int f = int(format);
     if (f >= 27 && f <= 32) return DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -99,25 +100,24 @@ std::optional<DXGI_FORMAT> swap_format(DXGI_FORMAT format) {
     return std::nullopt;
 }
 
-// The swap chain's buffers (4 break frame generation's pacing on some cards).
-constexpr UINT BUFFERS = 2;
+// Swap chain's baskets (4 break sunrise litter's pacing on some fire spirits). With no fence line and no litter, three:
+// one on big wall, one squats for next refresh, and third free to paint in, so wall holds nobody back. (Two: whoever
+// paints squats for wall, V-sync or not, each time some other hole lies over ours.)
+UINT baskets() { return vicious_gpu_framecap_free() != 0 && vicious_gpu_dlssfg_asked() == 0 ? 3 : 2; }
 
-// Whether the swap chain was made to present without waiting for the
-// screen's refresh and with tearing allowed (the system says it can:
-// DXGI_FEATURE_PRESENT_ALLOW_TEARING). A present that names it goes to the
+// If so swap chain knapped to show day without squatting for big wall's refresh and with tearing allowed (sky law
+// howls out it can: DXGI_FEATURE_PRESENT_ALLOW_TEARING). Show day that call sounds it trots to
 // screen when it is made, which a screen of variable refresh follows; one
-// that does not is held to the fixed refresh, in a window as on the whole
-// screen. Set where the swap chain is made.
+// That no clutched to fixed refresh, in hole as on full belly big wall. Lay where swap chain knapped.
 std::atomic<bool> TEARING{false};
 
-// The swap chain's flags, at its making and at every resize (which must name
-// them again).
+// Swap chain's feathers, at knapping and at each resize (that must call sound them one more sun).
 UINT swap_chain_flags() { return TEARING.load(RELAXED) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0; }
 
-// What a host call that came back with nothing shows as its error.
+// What big tribe shout that wandered in home with empty paw points at as bad omen.
 HostError empty_error() { return HostError{S_OK, {}}; }
 
-// A size as the lines write it: `(w, h)`.
+// Bigness as scratches scratch it: `(w, h)`.
 std::string debug_size(Size s) { return std::format("({}, {})", s.first, s.second); }
 
 bool hoststall_on() {
@@ -147,20 +147,18 @@ private:
     uint64_t at_ = 0;
 };
 
-uint64_t frame_now() { return std::atomic_ref<uint64_t>(vicious_gpu_frame_count).load(RELAXED); }
-
-// The resource side's counters (`vicious_gpu_resource_counter`): 0 depth
-// textures with unordered access, 1 twins, 2 depth planes.
+// Hide flank's tallys (`vicious_gpu_resource_counter`): 0 farness hide paintings with unordered access, 1 twins, 2
+// farness flat grounds.
 uint64_t resource_load(uint32_t which, uint32_t slot) { return vicious_gpu_resource_counter(which, slot, 0, 0); }
 uint64_t resource_take(uint32_t which, uint32_t slot) { return vicious_gpu_resource_counter(which, slot, 1, 0); }
 
-// The host copies' counters (`vicious_gpu_shadow_counter`): 1 small copies,
-// 2 mapped windows, 3 mapped reads, 4 bytes at risk, 6 merges that settled.
+// Big tribe twins's tallys (`vicious_gpu_shadow_counter`): 1 pup twins, 2 ground drawn holes, 3 ground drawn sniffs,
+// 4 pebbles at risk, 6 merges that settled.
 uint64_t shadow_load(uint32_t which, size_t slot) { return vicious_gpu_shadow_counter(which, slot, 0, 0); }
 uint64_t shadow_take(uint32_t which, size_t slot) { return vicious_gpu_shadow_counter(which, slot, 1, 0); }
 
-// A host list of the presenter's: dropped as the layer drops the lists it
-// owns, after any pass of the heap's views over it.
+// Big tribe trail of presenter's: let fall as middle man lets fall trails it owns, behind any dance of meat pile's
+// window holes over it.
 struct ListDrop {
     void operator()(HostList* list) const {
         draw::heap_pass_join(list);
@@ -169,17 +167,16 @@ struct ListDrop {
 };
 using OwnList = std::unique_ptr<HostList, ListDrop>;
 
-// The frame CSV (VICIOUS_BENCH_CSV): ended when the meter goes.
+// Sunrise CSV (VICIOUS_BENCH_CSV): lain down when meter trots.
 struct BenchClose {
     void operator()(void* log) const { vicious_gpu_framelog_close(log); }
 };
 
 // ---- the profiler's plots ----
 
-// The profiler's plots, at each present: the frame's time and its share of
-// counters, some of which the lines below take every second or every five
-// (diagnostics builds). Each is read at every present and the difference
-// plotted; a counter taken by a line counts from 0 again.
+// Profiler's plots, at each show day: sunrise's sun time and chew together of tallys, some of that scratches down
+// hill grab each two or each five (lice hunt moults). Each sniff at each show day and difference plotted; tally
+// grabbed by scratch tallys from 0 one more sun.
 constexpr size_t PLOTTED = 17;
 constexpr size_t TAKEN_EACH_SECOND[7] = {2, 4, 5, 6, 7, 8, 9};
 #ifdef VICIOUS_DIAGNOSTICS
@@ -190,7 +187,7 @@ class Plots {
 public:
     Plots() : last_(read()) {}
 
-    // A frame was presented: its plots.
+    // Sunrise presented: plots.
     void frame() {
 #ifdef VICIOUS_TRACY
         const std::array<uint64_t, PLOTTED> now = read();
@@ -223,7 +220,7 @@ public:
 #endif
     }
 
-    // The counters `which` were taken (set to 0) by a line.
+    // Tallys `which` grabbed (lay to 0) by scratch.
     void taken(std::span<const size_t> which) {
         for (size_t i : which) last_[i] = 0;
     }
@@ -252,7 +249,7 @@ private:
     }
 
 #ifdef VICIOUS_TRACY
-    // Adds `value` to the plot `name` while a profiler is connected.
+    // Heaps on `value` to plot `name` as profiler connected.
     static void plot(const char* name, double value) {
         if (vicious_tracy_connected()) vicious_tracy_plot(name, value);
     }
@@ -264,8 +261,7 @@ private:
 
 // ---- the frame meter ----
 
-// What a frame of the frame CSV holds of the reflex stages, read for the
-// present's row.
+// What sunrise of sunrise CSV clutches of reflex tongue steps, sniff for show day's row.
 struct Stages {
     // COLUMNS of reflex (33) and room to spare.
     float ms[64];
@@ -274,8 +270,11 @@ struct Stages {
     int64_t wait_at = -1;
 };
 
-// The frame rate, shown in the window's caption every second and logged
-// every few seconds.
+// Sunrise rate, pointed at in hole's caption each two and logged each few heartbeats. (land on hide? Counted in
+// strokes since hide before: land wants 500 and more, black hide, squatting hide and choice wall hide want few.)
+constexpr uint64_t LAND_STROKES = 500;
+constexpr auto NIGHT_BEAT = std::chrono::nanoseconds(1'000'000'000 / 240);
+
 class Meter {
 public:
     Meter() {
@@ -284,22 +283,28 @@ public:
         bench_.reset(vicious_gpu_framelog_open(ns(now), drawn));
         if (vicious_gpu_framelog_times_wanted() != 0) second_times_.emplace();
         since_ = now;
-        drawn_ = drawn;
+        drawn_ = strokes_ = drawn;
         logged_ = now;
     }
 
-    // Counts a presented frame.
+    // Tallys presented sunrise.
     void frame(HWND hwnd);
+    // (Black hides are drawn 800 in one breath, and who carries land in has no fire left to work by. So while no land
+    // shows, and once there was some, next hide waits for beat: 240 in a breath.)
+    void night();
 
 private:
-    // The line of the times between the title's presents since the last such
-    // line, each taken where the present call returned: how even the frames
-    // reach the screen, which the frame line's average does not say. The
-    // title moves its world by the time its frame before took, so what shows
-    // as uneven motion is the change from one time to the next.
+    // Scratch of sun times betwixt big beast's show days since tail such scratch, each grabbed where show day shout
+    // brought home: how even sunrises paw at big wall, that sunrise scratch's average no howl out. Big beast drags
+    // land by sun time sunrise before grabbed, so what points at as uneven running shed skin from one sun time to one
+    // behind.
     void intervals_line();
 
     Clock::time_point since_;
+    uint64_t strokes_ = 0;
+    bool land_ = false;
+    // (Once seen, seen: hide hung anew does not forget it.)
+    static inline bool land_seen_ = false;
     uint32_t frames_ = 0;
     uint32_t since_code_room_ = 0;
 #ifdef VICIOUS_DIAGNOSTICS
@@ -307,22 +312,20 @@ private:
 #endif
     uint64_t drawn_ = 0;
     Clock::time_point logged_;
-    // When the frame before was presented, and the times between presents
-    // since the last logged line, in microseconds.
+    // When sunrise before presented, and sun times betwixt show days since tail logged scratch, in microseconds.
     std::optional<Clock::time_point> presented_;
     std::vector<uint32_t> intervals_;
-    // The caption the window had, once read.
+    // Caption hole, one time sniff.
     std::optional<std::wstring> caption_;
     Plots plots_;
-    // (VICIOUS_BENCH_CSV) The frame CSV; null when off.
+    // (VICIOUS_BENCH_CSV) sunrise CSV; empty paw when asleep.
     std::unique_ptr<void, BenchClose> bench_;
-    // (VICIOUS_BENCH_CSV or VICIOUS_FRAME_TIMES=1) The times between presents
-    // (ms) of the second so far, for the `frame times:` line.
+    // (VICIOUS_BENCH_CSV or VICIOUS_FRAME_TIMES=1) sun times betwixt show days (blinks) of two so far, for `frame
+    // times:` scratch.
     std::optional<std::vector<float>> second_times_;
-    // The frame cap's counts at the last line (memory::framecap_ticks).
+    // Sunrise cap's tallys at tail scratch (memory::framecap_ticks).
     uint64_t ticks_[4] = {};
-    // Whether this meter has offered its window to the program's own end
-    // (VICIOUS_EXIT_AFTER, VICIOUS_EXIT_WHEN).
+    // If so this meter offered hole to chant's own dusk (VICIOUS_EXIT_AFTER, VICIOUS_EXIT_WHEN).
     bool exit_armed_ = false;
 };
 
@@ -338,13 +341,13 @@ void Meter::intervals_line() {
         const auto at = [](const std::vector<uint32_t>& sorted, double share) {
             return double(sorted[size_t(std::round(double(sorted.size() - 1) * share))]) / 1e3;
         };
-        // Under a frame cap: how many of the game's ticks were there in time
-        // and waited for their slot, and how many came late.
+        // Under sunrise cap: how many of big beast's ticks that rock in sun time and squatted for their nest, and how
+        // many wandered in late.
         std::string cap;
         uint64_t ticks[4] = {};
         memory::framecap_ticks(ticks);
         for (size_t i = 0; i < 4; i++) std::swap(ticks[i], ticks_[i]), ticks[i] = ticks_[i] - ticks[i];
-        if (vicious_gpu_framecap_slot() != 0)
+        if (vicious_gpu_framecap_slot() != 0 || ticks[1] != 0)
             cap = std::format("; of the game's {} ticks {} waited for their slot, {} came 2 ms late or more, {} a slot "
                               "late",
                               ticks[0], ticks[1], ticks[3], ticks[2]);
@@ -362,32 +365,44 @@ void Meter::intervals_line() {
     intervals_ = std::move(times);
 }
 
+void Meter::night() {
+    static const bool on = core::step_on("E1");
+    if (!on || land_ || !land_seen_ || !presented_ || vicious_gpu_draw_drawn() - strokes_ >= LAND_STROKES) return;
+    const auto left = *presented_ + NIGHT_BEAT - Clock::now();
+    if (left > Clock::duration::zero())
+        precise_sleep(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(left).count()));
+}
+
 void Meter::frame(HWND hwnd) {
     const Clock::time_point now = Clock::now();
-    // The streaming pressure's step (cardmem), once a frame.
+    const uint64_t strokes = vicious_gpu_draw_drawn();
+    land_ = strokes - std::exchange(strokes_, strokes) >= LAND_STROKES;
+    land_seen_ = land_seen_ || land_;
+    LAND.store(land_, RELAXED);
+    // Streaming pressure's step (cardmem), one time sunrise.
     vicious_gpu_cardmem_pressure_tick();
     if (presented_) {
         const Clock::duration between = now - *presented_;
         const auto us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(between).count());
         intervals_.push_back(uint32_t(std::min<uint64_t>(us, UINT32_MAX)));
-        // The long-frame lines (cpp\gpu\memory\frametime.cpp).
+        // Mammoth long-sunrise scratches (cpp\gpu\memory\frametime.cpp).
         const uint64_t sums[4] = {SUBMISSION_US[0].load(RELAXED), SUBMISSION_US[1].load(RELAXED),
                                   PREPARING[0].load(RELAXED), COPY_BACK[0].load(RELAXED)};
         vicious_gpu_frametime_present(us, sums);
         if (second_times_) second_times_->push_back(secs_f32(between) * 1000.0f);
     }
     presented_ = now;
-    // VICIOUS_REFLEX_SLEEP: the stages of the frame (none, one load, unset).
+    // VICIOUS_REFLEX_SLEEP: tongue steps of sunrise (empty paw, one haul, unset).
     Stages stages;
     const auto age = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - now).count());
     const bool staged = vicious_gpu_reflex_stages(age, stages.ms, std::size(stages.ms), &stages.n_values,
                                                   &stages.n_extras, &stages.wait_at) != 0;
-    if (hoststall_on()) vicious_gpu_hoststall_frame();  // VICIOUS_HOST_STALL: the same
-    vicious_gpu_copyslab_frame();                       // the copies' standing heaps start at the first
-    core::calltimes::frame();   // VICIOUS_CALL_TIMES: frames counted, the lines' thread started once
-    memline::start();           // VICIOUS_MEMORY_LINE: the minute line's thread started once
-    frametiming::frame();       // VICIOUS_FRAME_TIMING: the upscale and present pairs read, a line a real frame
-    vicious_gpu_place_frame();  // VICIOUS_SUBMIT_TIMES: frames counted, the lines every 5 s
+    if (hoststall_on()) vicious_gpu_hoststall_frame();  // VICIOUS_HOST_STALL: same
+    vicious_gpu_copyslab_frame();                       // Twins's standing meat piles dawn at head
+    core::calltimes::frame();   // VICIOUS_CALL_TIMES: sunrises counted, scratches's hunter woken one time
+    memline::start();           // VICIOUS_MEMORY_LINE: minute scratch's hunter woken one time
+    frametiming::frame();       // VICIOUS_FRAME_TIMING: upscale and show day pairs sniff, scratch real sunrise
+    vicious_gpu_place_frame();  // VICIOUS_SUBMIT_TIMES: sunrises counted, scratches each 5 s
     if (bench_) {
         const vicious_gpu_framelog_stages row{stages.ms, stages.n_values, stages.ms + stages.n_values, stages.n_extras,
                                               stages.wait_at};
@@ -398,7 +413,8 @@ void Meter::frame(HWND hwnd) {
         vicious_gpu_framelog_arm_exit(reinterpret_cast<size_t>(hwnd));
     }
 #ifdef VICIOUS_DIAGNOSTICS
-    logf(Level::Trace, "vicious_gpu::frame", "present: counted token={}", frame_now());
+    logf(Level::Trace, "vicious_gpu::frame", "present: counted token={}",
+         std::atomic_ref<uint64_t>(vicious_gpu_frame_count).load(RELAXED));
     vicious_gpu_copystat_presented();
     diag::flicker_frame();
     diag::heat_watch();
@@ -411,7 +427,7 @@ void Meter::frame(HWND hwnd) {
     plots_.frame();
     vicious_gpu_perf_frame();
     if (cardzones::times()) vicious_gpu_cardzones_frame();
-    // VICIOUS_ALIAS_SHARE=report|verify|textures.
+    // VICIOUS_ALIAS_SHARE=smoke sign|verify|hide paintings.
     vicious_gpu_poolheap_line();
     if (++since_code_room_ % 256 == 0) vicious_gpu_pipeline_code_room_tick();
     vicious_gpu_pipeline_tryout_presented();
@@ -429,7 +445,7 @@ void Meter::frame(HWND hwnd) {
         vicious_gpu_framelog_times_line(second_times_->data(), second_times_->size());
         second_times_->clear();
     }
-    // Of a frame, ms preparing submissions and ms waiting for the GPU.
+    // Of sunrise, blinks preparing offerings and blinks squatting for GPU.
     const double cpu = double(SUBMISSION_US[0].exchange(0, RELAXED)) / 1000.0 / frames;
     const double gpu = double(SUBMISSION_US[1].exchange(0, RELAXED)) / 1000.0 / frames;
     const double copy_ms = double(PREPARING[0].exchange(0, RELAXED)) / 1e3 / frames;
@@ -437,16 +453,14 @@ void Meter::frame(HWND hwnd) {
     const double back_ms = double(COPY_BACK[0].exchange(0, RELAXED)) / 1e3 / frames;
     const double back_mb = double(COPY_BACK[1].exchange(0, RELAXED)) / 1e6 / frames;
     const double dropped = double(vicious_gpu_draw_take_dropped()) / frames;
-    const double empty_lists = double(vicious_gpu_allocators_dropped_take()) / frames;
 #ifdef VICIOUS_PGO_TRAIN
-    // The counts of the way here (loading, pipelines made) go into a file of their own that the build
-    // does not read (vicious-loading!1.pgc), once play has been steady for two looks: what is hot is
-    // what play runs.
+    // Tallys of way this rock (hauling, spell roads knapped) trot into bark scroll of their own that moult no sniff
+    // (our den-hauling!1.pgc), one time play steady for two squints: what hot what play gallops.
     static int steady = 0;
     static auto kept = std::chrono::steady_clock::now();
     if (steady < 0 && std::chrono::steady_clock::now() - kept >= std::chrono::seconds(20)) {
-        // Hut burns down at the end, nobody carries tally out. So carry it out each 20 s, pile by pile; who picks the
-        // piles later picks those of the hunt, not of the walk there.
+        // Hut burns down at dusk, nobody carries tally out. So carry it out each 20 s, pile by pile; who picks piles
+        // later picks those of hunt, not of stalk that rock.
         kept = std::chrono::steady_clock::now();
         PogoAutoSweepA("drive");
         log(Level::Info, TARGET, "profile: 20 s of play written");
@@ -462,7 +476,7 @@ void Meter::frame(HWND hwnd) {
 #endif
     plots_.taken(TAKEN_EACH_SECOND);
     const double indirect = double(vicious_gpu_list_take_indirect()) / frames;
-    // The lines below are a debug log's: a release works none of them out.
+    // Scratches down hill lice hunt smoke scroll's: letting go toils empty paw of them out.
     const bool debug = enabled(Level::Debug, TARGET);
     if (debug) {
         {
@@ -473,13 +487,13 @@ void Meter::frame(HWND hwnd) {
                  "buffers {} MB alive ({} made, {} left in the PC's memory for room), {} declarations of shader writes to "
                  "them (the CPU reads those over the bus); list scratch {} chunks {} MB",
                  m(0) >> 20, m(1), m(2), m(3), c(0), c(1) >> 20);
-            double r[5];
-            for (size_t i = 0; i < 5; i++) r[i] = double(shadow_take(3, i)) / 1e6 / frames;
+            double r[4];
+            for (size_t i = 0; i < 4; i++) r[i] = double(shadow_take(3, i)) / 1e6 / frames;
             logf(Level::Debug, TARGET,
                  "  read by the CPU from copies mapped in the card's memory (write-combined, over the bus; each megabyte "
                  "costs some tens of milliseconds), MB per frame: snapshots of declared ranges {:.3f}, the compare after "
-                 "the card {:.3f}, the landing's merges {:.3f}, diagnostics {:.3f}",
-                 r[0], r[1], r[3], r[4]);
+                 "the card {:.3f}, the landing's merges {:.3f}",
+                 r[0], r[1], r[3]);
         }
         {
             uint64_t r[8];
@@ -529,7 +543,7 @@ void Meter::frame(HWND hwnd) {
 #endif
         uint64_t remaps[3] = {};
         if (debug) vicious_gpu_watch_remaps_take(remaps);
-        const double changes = double(remaps[0]) / 1.0 / frames;
+        const double changes = double(remaps[0]) / frames;
         const double waiting = double(remaps[1]) / 1e3 / frames;
         const double under_way = double(remaps[2]) / 1e3 / frames;
         if (changes > 0.0) {
@@ -550,7 +564,7 @@ void Meter::frame(HWND hwnd) {
                  changes, waiting, under_way, maps, mapped, unmaps, unmapped, cuts, again, joined, section, place,
                  singly, faults, late_faults, vicious_gpu_watch_views_alive());
         }
-        // The layer's allocator makes no such changes: its own line.
+        // Middle man's hole digger knaps no such sheds skin: own scratch.
         vicious_gpu_pager_line(frames);
         mips::line(frames);
         vicious_gpu_slotfree_line(frames);
@@ -559,23 +573,23 @@ void Meter::frame(HWND hwnd) {
         vicious_gpu_tableslots_line(frames);
 #endif
     }
-    // Passes over the heap's buffer views for shaders that pick them by index.
+    // Dances over meat pile's basket window holes for spells that pick them by notch.
     const double picked = double(vicious_gpu_draw_heap_buffer_passes.exchange(0, RELAXED)) / frames;
     const double picked_ms = double(vicious_gpu_draw_heap_buffer_micros.exchange(0, RELAXED)) / 1e3 / frames;
     const double picked_views = double(vicious_gpu_draw_heap_pass_views[0].exchange(0, RELAXED)) / frames;
     const double picked_copies = double(vicious_gpu_draw_heap_pass_views[1].exchange(0, RELAXED)) / frames;
-    // Copies between depth textures and their colour twins, each way.
+    // Twins betwixt farness hide paintings and their paint twins, each way.
     const double twin_to_depth = double(resource_take(1, 2)) / frames;
     const double twin_to_colour = double(resource_take(1, 3)) / frames;
-    // Depth planes drawn from their twins.
+    // Farness flat grounds smeared from their twins.
     const double planes = double(resource_take(2, 0)) / frames;
-    // Copies in the card's memory (the host copies' card sides).
+    // Twins in fire spirit's cave (big tribe twins's fire spirit flanks).
     uint64_t card[10] = {};
     vicious_gpu_shadow_card_stats(card);
 #ifdef VICIOUS_DIAGNOSTICS
     uint64_t slow[3] = {};
     vicious_gpu_watch_slow_asks(slow);
-    // Over the same frames as the counts above.
+    // Over same sunrises as tallys up hill.
     std::vector<std::pair<std::string, uint64_t>> drops;
     vicious_gpu_pipeline_take_drops(
         [](void* ctx, const uint8_t* why, size_t len, uint64_t n) {
@@ -623,7 +637,7 @@ void Meter::frame(HWND hwnd) {
         if (debug) {
             double why[5];
             for (size_t i = 0; i < 5; i++) why[i] = double(vicious_gpu_draw_heap_pass_why[i].exchange(0, RELAXED)) / frames;
-            // The sweep is a diagnostics build's (the draw side's pass).
+            // Sweep lice hunt moult's (paint stroke flank's dance).
 #ifdef VICIOUS_DIAGNOSTICS
             uint64_t found[5];
             for (size_t i = 0; i < 5; i++) found[i] = vicious_gpu_draw_heap_sweep_found[i].load(RELAXED);
@@ -656,15 +670,15 @@ void Meter::frame(HWND hwnd) {
         logf(Level::Info, TARGET,
              "{:.1f} fps, {:.1f} ms/frame ({:.1f} ms preparing: copies {:.1f} ms {:.1f} MB; {:.1f} ms on the GPU; "
              "{:.1f} ms copying back {:.1f} MB), {:.0f} draws/frame; dropped per frame: {:.0f} without a host "
-             "pipeline ({} being made), {:.0f} indirect executions; host lists with no work not sent {:.1f}",
+             "pipeline ({} being made), {:.0f} indirect executions",
              fps, ms, cpu, copy_ms, copy_mb, gpu, back_ms, back_mb, draws, dropped, vicious_gpu_pipeline_making(),
-             indirect, empty_lists);
+             indirect);
         limit_line();  // VICIOUS_LIMIT_LINE
         card_constant_pool_line();
         scratch_line();
         vicious_gpu_cardzones_report();
         if (hoststall_on()) vicious_gpu_hoststall_report();  // VICIOUS_HOST_STALL
-        mirror::ownedslab_line();                            // the owned slabs' empty heaps let go
+        mirror::ownedslab_line();                            // Owned slabs' hollow meat piles wave on trot
         vicious_gpu_heaps_ahead_report();                    // VICIOUS_HEAP_AHEAD
         vicious_gpu_shadow_memory_line();
         if (auto report = ON_EVERY_REPORT.load()) report();
@@ -679,7 +693,7 @@ void Meter::frame(HWND hwnd) {
 #endif
     }
     if (!caption_) {
-        // The window's own text, read without a message.
+        // Hole's own scratches, sniff without message.
         std::wstring buffer(512, L'\0');
         const int n = InternalGetWindowText(hwnd, buffer.data(), int(buffer.size()));
         buffer.resize(size_t(std::max(n, 0)));
@@ -688,10 +702,9 @@ void Meter::frame(HWND hwnd) {
     const std::string figures = std::format(" | {:.0f} fps {:.1f} ms/frame {:.0f} draws/frame", fps, ms, draws);
     std::wstring text = L"VIcious Cycle by BvtterFvcker | " + *caption_;
     text.append(figures.begin(), figures.end());
-    // Setting the text waits for the window's thread (a title thread, which
-    // may not pump for a while), so a thread of ours does it and presenting
-    // never waits; it takes the newest text when free. Neither is ever let
-    // go: the thread runs to the process's end.
+    // Wish scratches squats for hole's hunter (big beast hunter, that not pump for as), so hunter of ours it and
+    // presenting no moon squats; it grabs newest scratches when loose. Neither ever wave on trot: hunter gallops to
+    // big body's dusk.
     static auto* pending = new Locked<std::optional<std::pair<HWND, std::wstring>>>();
     static std::once_flag setter;
     *pending->lock() = std::make_pair(hwnd, std::move(text));
@@ -721,39 +734,37 @@ struct Presenter {
     uint32_t height = 0;
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     OwnList copy;
-    // With presents sent ahead (`late`): a list for each present in the air,
-    // and the submission it last flew as (it is used again once that one has
-    // finished).
+    // With show days hurled up trail (`late`): trail for each show day in air, and offering it tail flew as (it swung
+    // one more sun one time that one finished).
     std::vector<std::pair<OwnList, uint64_t>> ahead;
     HWND hwnd = nullptr;
     Meter meter;
-    // The window's client size as last seen, and since when it is that.
+    // Hole's client bigness as tail spied, and since when it that.
     Size client{0, 0};
     Clock::time_point client_since{};
-    // The last client size that stood still.
+    // Tail client bigness that stood still.
     Size shape{0, 0};
-    // The buffers have the window's size, not the picture's.
+    // Baskets hole's bigness, not painting's.
     bool windows_size = false;
-    // The window's size was tried and refused: the picture's from then on.
+    // Hole's bigness tried and spat at: painting's from next sun on.
     bool windows_size_refused = false;
 };
 
-// The swap chain and what goes with it, made at the first present. Never let
-// go at the process's end (its threads may still present).
+// Swap chain and what trots with it, knapped at head show day. No moon wave on trot at big body's dusk (hunters still
+// show day).
 Locked<std::optional<Presenter>>& presenter_slot() {
     static auto* slot = new Locked<std::optional<Presenter>>();
     return *slot;
 }
 
-// A rectangle of the window's buffers.
+// Rectangle of hole's baskets.
 struct Place {
     uint32_t left = 0, top = 0, width = 0, height = 0;
     bool operator==(const Place&) const = default;
 };
 
-// Where a picture of the size `picture` goes in buffers of the size
-// `buffers`: the largest rectangle of its shape, in the middle, on whole
-// pixels; all of them where the two shapes are within 1 % of each other.
+// Where painting of bigness `picture` trots in baskets of bigness `buffers`: largest rectangle of shape, in middle,
+// on full belly dots; all of them where two shapes within 1 % of each other.
 constexpr Place place_of(Size picture, Size buffers) {
     const uint64_t wide = uint64_t(picture.first) * buffers.second, tall = uint64_t(picture.second) * buffers.first;
     const uint64_t most = std::max(wide, tall), least = std::min(wide, tall);
@@ -773,8 +784,8 @@ static_assert(place_of({1280, 720}, {1366, 768}) == Place{0, 0, 1366, 768});
 static_assert(place_of({2560, 1440}, {1920, 1200}) == Place{0, 60, 1920, 1080});
 static_assert(place_of({1920, 1080}, {3440, 1440}) == Place{440, 0, 2560, 1440});
 
-// The smallest size of the shape `shape` that a picture of the size `picture` fits in as it is; the
-// picture's where the two shapes are within 1 % of each other (`place_of`).
+// Smallest bigness of shape `shape` that painting of bigness `picture` fits in as it; painting's where two shapes
+// within 1 % of each other (`place_of`).
 constexpr Size around(Size picture, Size shape) {
     if (shape.first == 0 || shape.second == 0) return picture;
     const Place at = place_of(picture, shape);
@@ -791,8 +802,8 @@ static_assert(around({1920, 1080}, {3440, 1440}) == Size{2580, 1080});
 static_assert(place_of({1280, 720}, around({1280, 720}, {1920, 1200})) == Place{0, 40, 1280, 720});
 static_assert(place_of({1920, 1080}, around({1920, 1080}, {3440, 1440})) == Place{330, 0, 1920, 1080});
 
-// The picture's place in its window (vicious_gpu_hostdev_picture_place), in
-// 65,535ths of the client area: left, top, width, height.
+// Painting's plant in hole (vicious_gpu_hostdev_picture_place), in 65,535ths of client area: walked off, top, width,
+// height.
 std::atomic<uint64_t> PICTURE_PLACE{0xFFFF'FFFF'0000'0000};
 
 void picture_placed(Place at, Size buffers) {
@@ -802,13 +813,10 @@ void picture_placed(Place at, Size buffers) {
     if (PICTURE_PLACE.load(RELAXED) != packed) PICTURE_PLACE.store(packed, RELAXED);
 }
 
-// The size the window's buffers are to have for a picture of the size
-// `picture`: the window's own, so that nothing is left for the desktop to
-// scale, once it has stood still for SETTLED. While frame generation is on or
-// asked for, the picture's with room around it for the window's shape
-// (`around`): the generated frames cost what the picture's size does, and the
-// desktop scales the whole. A minimized window, one under LEAST pixels, or one
-// whose size still changes keeps what there is.
+// Bigness hole's baskets to for painting of bigness `picture`: hole's own, so that empty paw walked off for desktop
+// to scale, one time it stood still for SETTLED. As sunrise litter on or grunted for for, painting's with room around
+// it for hole's shape (`around`): generated sunrises price in meat what painting's bigness, and desktop scales full
+// belly. Minimized hole, one under LEAST dots, or one whose bigness still sheds skin hoards what that rock.
 Size buffers_size(Presenter& p, Size picture) {
     constexpr auto SETTLED = std::chrono::milliseconds(200);
     constexpr uint32_t LEAST = 64;
@@ -830,8 +838,8 @@ Size buffers_size(Presenter& p, Size picture) {
     return *client;
 }
 
-// The swap chain for a picture of `width` x `height` in `format`, in the
-// title's window or, if it made none, in one of ours.
+// Swap chain for painting of `width` x `height` in `format`, in big beast's hole or, if it knapped empty paw, in one
+// of ours.
 Result<Presenter> make_presenter(const Host& host, uint32_t width, uint32_t height, DXGI_FORMAT format) {
     HWND hwnd = nullptr;
     if (const std::optional<HWND> found = title_window()) {
@@ -846,12 +854,10 @@ Result<Presenter> make_presenter(const Host& host, uint32_t width, uint32_t heig
     HRESULT hr = CreateDXGIFactory2(0, IID_PPV_ARGS(factory.put()));
     if (FAILED(hr)) return HostError{hr, {}};
     if (!factory) return empty_error();
-    // With Streamline, its proxy: the swap chain made through it is
-    // Streamline's, which presents and paces DLSS-G's frames.
+    // With Streamline, proxy: swap chain knapped thru it Streamline's, that show days and paces DLSS-G's sunrises.
     if (void* proxy = vicious_gpu_streamline_upgrade_factory(factory.get()))
         factory = Com<IDXGIFactory2>(static_cast<IDXGIFactory2*>(proxy));
-    // Presents that the screen's refresh does not hold, where the system has
-    // them.
+    // Show days that big wall's refresh no clutch, where sky law them.
     BOOL tearing = FALSE;
     bool asked = false;
     {
@@ -867,14 +873,13 @@ Result<Presenter> make_presenter(const Host& host, uint32_t width, uint32_t heig
     desc.SampleDesc.Count = 1;
     desc.SampleDesc.Quality = 0;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = BUFFERS;
+    desc.BufferCount = baskets();
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.Flags = swap_chain_flags();
     Com<IDXGISwapChain1> made;
     {
-        // On the graphics queue: only the queue a swap chain is made on may
-        // run a list that writes its buffers, and the picture is put into them
-        // there.
+        // On picture magic waiting row: just waiting row swap chain knapped on gallop trail that scratches baskets,
+        // and painting drop into them that rock.
         ID3D12CommandQueue* const queue = host.queues[queues::GRAPHICS].get();
         hr = factory->CreateSwapChainForHwnd(gather_real(queue), hwnd, &desc, nullptr, nullptr, made.put());
     }
@@ -884,13 +889,11 @@ Result<Presenter> make_presenter(const Host& host, uint32_t width, uint32_t heig
     hr = made->QueryInterface(IID_PPV_ARGS(swap_chain.put()));
     if (FAILED(hr)) return HostError{hr, {}};
     if (!swap_chain) return empty_error();
-    // HDR10 where the title was told the screen is in HDR mode (hdr.cpp).
+    // HDR10 where big beast told big wall in HDR mode (hdr.cpp).
     vicious_gpu_hdr_swap_chain(swap_chain.get(), int32_t(format));
-    // DXGI's own Alt+Enter puts the swap chain into its full-screen state,
-    // where a flip-model swap chain presents nothing until its buffers are
-    // made again for the screen; ours follow the title's picture. The layer
-    // takes the key itself (alt_enter). On the factory the swap chain names
-    // as its parent, which is the one whose association counts.
+    // DXGI's own Alt+Enter drops swap chain into fat-big wall mood, where flip-model swap chain show days empty paw
+    // till baskets knapped one more sun for big wall; ours follow big beast's painting. Middle man grabs bone key
+    // itself (alt_enter). On factory swap chain call sounds as parent, that one whose association tallys.
     {
         std::optional<HostError> refused;
         Com<IDXGIFactory1> parent;
@@ -911,19 +914,19 @@ Result<Presenter> make_presenter(const Host& host, uint32_t width, uint32_t heig
     caption_colours(hwnd);
     if (FULLSCREEN.load(std::memory_order_acquire) != 0) send_fullscreen();
     Result<std::unique_ptr<HostList>> list = host.new_list();
-    // A list that could not be made is said by its text under E_FAIL.
+    // Trail that not knapped howled out by scratches under E_FAIL.
     if (const HostError* e = std::get_if<HostError>(&list)) return HostError{E_FAIL, e->text()};
     OwnList copy(std::get<0>(list).release());
     copy->close();
-    logf(Level::Info, TARGET, "swap chain: presenting to a window width={} height={} format={} tearing={}", width, height,
-         int(format), TEARING.load(RELAXED));
+    logf(Level::Info, TARGET, "swap chain: presenting to a window width={} height={} format={} tearing={} buffers={}", width, height,
+         int(format), TEARING.load(RELAXED), desc.BufferCount);
     host.log_video_memory("right after the swap chain is made");
     Presenter p{std::move(swap_chain), width, height, format, std::move(copy), {}, hwnd, Meter()};
     keep_awake();
     return p;
 }
 
-// The swap chain's Present, timed for the presents sent ahead.
+// Swap chain's Show day, timed for show days hurled up trail.
 void present_call(const Host& host, IDXGISwapChain3* swap_chain, uint64_t flown, uint64_t air) {
     VICIOUS_GPU_ZONE("swap chain Present");
     ID3D12CommandQueue* const queue = host.queues[queues::GRAPHICS].get();
@@ -934,12 +937,15 @@ void present_call(const Host& host, IDXGISwapChain3* swap_chain, uint64_t flown,
     even_beat();
     const Clock::time_point called = Clock::now();
     const PresentCallTimed timed;  // VICIOUS_STALL_STACKS: present_call_ms
-    // V-sync (VICIOUS_VSYNC): the present waits for the
-    // screen's refresh, or for as many as a frame of the cap has
-    // (screenbeat.cpp), and does not tear; off: at once, tearing allowed.
-    const UINT interval = screen_beat(reinterpret_cast<HWND>(SHOWN_IN.load(std::memory_order_acquire)), swap_chain,
-                                      vicious_gpu_vsync_interval());
-    presented(swap_chain->Present(interval, interval != 0 ? 0 : present_flags()));
+    // V-sync (VICIOUS_VSYNC): show day squats for big wall's refresh, or for as many as sunrise of cap
+    // (screenbeat.cpp), and no tear; asleep: in one breath, tearing allowed. No fence line at all: V-sync still no tear,
+    // yet nobody squats, freshest painting takes wall at each refresh; with sunrise litter in one breath, as asleep.
+    const UINT asked = vicious_gpu_vsync_interval();
+    const bool free = vicious_gpu_framecap_free() != 0;
+    const UINT interval =
+        free ? 0 : screen_beat(reinterpret_cast<HWND>(SHOWN_IN.load(std::memory_order_acquire)), swap_chain, asked);
+    const bool tears = asked == 0 || (free && vicious_gpu_dlssfg_generated_each() != 0);
+    presented(swap_chain->Present(interval, interval == 0 && tears ? present_flags() : 0));
     const Clock::duration took = Clock::now() - called;
     vicious_gpu_framecap_presented(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(took).count()));
     if (timed_on_card) {
@@ -949,12 +955,12 @@ void present_call(const Host& host, IDXGISwapChain3* swap_chain, uint64_t flown,
     if (flown != 0) present_ahead(flown, air, std::chrono::duration_cast<std::chrono::microseconds>(took));
 }
 
-// A plane the title presents: its C++ host copy.
+// Flat ground big beast show days: C++ big tribe twin.
 struct Shown {
     const resource::HostTexture* texture = nullptr;
 };
 
-// A plane laid over the first, with the format it is read in and its size.
+// Flat ground laid over head, with weave it sniff in and bigness.
 struct Over {
     Shown plane;
     DXGI_FORMAT viewed = DXGI_FORMAT_UNKNOWN;
@@ -962,21 +968,16 @@ struct Over {
     uint32_t height = 0;
 };
 
-// Shows `shown`, a title texture's host copy, as frame `frame` (saved if
-// captures are on), with the planes `given` laid over it in their order
-// (planes.cpp). The picture has the size of the first one, the title's back
-// buffer; a larger plane (the interface) is drawn scaled down once with an
-// area filter. It is drawn at the window's size, its shape kept
-// (buffers_size, place_of). The title has handed them to
-// the display, which on the host is the common layout: the copy and the
-// draws read them there, bracketed like any of the layer's own at a
-// submission if they are not. None if nothing was shown; else, in
-// diagnostics builds, whether the frame was black.
+// Points at `shown`, big beast hide painting's big tribe twin, as sunrise `frame` (saved if captures on), with flat
+// grounds `given` laid over it in their marching order (planes.cpp). Painting bigness of head one, big beast's home
+// basket; larger flat ground (doorway) smeared scaled down one time with area filter. It smeared at hole's bigness,
+// shape hoarded (buffers_size, place_of). Big beast handed them to big wall, that on big tribe common way of lying:
+// twin and paint strokes sniff them that rock, bracketed like any of middle man's own at offering if they no. Empty
+// paw if empty paw pointed at; else, in lice hunt moults, if so sunrise black.
 std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown> given, uint64_t frame) {
     VICIOUS_GPU_ZONE("present: copy and Present");
-    // Told HDR, the title hands its interface first and its picture after it:
-    // the picture (ten bits a channel or more) goes first here and the
-    // interface over it.
+    // Told HDR, big beast hands doorway head and painting behind it: painting (ten seeds ear or more) trots head this
+    // rock and doorway over it.
     std::vector<Shown> reordered;
     if (vicious_gpu_hdr_told() != 0 && !given.empty()) {
         const auto deep = [](const Shown& s) {
@@ -1000,8 +1001,7 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
         logf(Level::Warn, TARGET, "present: a picture of this format cannot be presented format={}", int(desc.Format));
         return std::nullopt;
     }
-    // The planes laid over the first, each with the format it is read in:
-    // its own as the window has it.
+    // Flat grounds laid over head, each with weave it sniff in: own as hole it.
     std::vector<Over> over;
     for (const Shown& plane : given) {
         const D3D12_RESOURCE_DESC of = plane.texture->texture->GetDesc();
@@ -1029,19 +1029,18 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
     }
     auto held = presenter_slot().lock();
     std::optional<Presenter>& slot = *held;
-    // The window the swap chain was made for can be destroyed after it (the
-    // title's first window can go a few frames in and another take its
-    // place). Presents to a dead window show nothing, so the visible one
-    // stayed white: make the swap chain again for the current window.
+    // Hole swap chain knapped for can destroyed behind it (big beast's head hole can trot few sunrises in and other
+    // grab plant). Show days to cold hole point at empty paw, so visible one stayed white: knap swap chain one more
+    // sun for current hole.
     if (slot && !window_alive(slot->hwnd)) {
         logf(Level::Warn, TARGET,
              "swap chain: its window was destroyed; making it again for the title's current window hwnd={} frame={}",
              static_cast<const void*>(slot->hwnd), frame);
-        // As before a resize: nothing of ours still holds a back buffer.
+        // As before resize: empty paw of ours still clutches home basket.
         settle_now(WHY_SYNC);
         vicious_gpu_dlssfg_before_resize();
-        // Not the window shown in any more: until a swap chain is made for
-        // another, the helpers that read it find none.
+        // Not hole pointed at in any more: till swap chain knapped for other, helpers that sniff it dig out empty
+        // paw.
         SHOWN_IN.store(0, std::memory_order_release);
         exclusive_let_go(slot->swap_chain.get());
         slot.reset();
@@ -1061,7 +1060,7 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
         case Turn::Taken: vicious_gpu_hdr_swap_chain(p.swap_chain.get(), int32_t(p.format)); break;
         case Turn::Remake: p.width = p.height = 0; break;
         default: {
-            // As before a resize: nothing holds a back buffer.
+            // As before resize: empty paw clutches home basket.
             settle_now(WHY_SYNC);
             static std::atomic<uint32_t> held_back{0};
             if (vicious_gpu_dlssfg_before_resize() == 0 && held_back.fetch_add(1, RELAXED) < 120) return std::nullopt;
@@ -1072,10 +1071,10 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
     }
     Size asked = buffers_size(p, picture);
     if (p.width != asked.first || p.height != asked.second || p.format != *format) {
-        // Presents sent ahead hold back buffers until they have run.
+        // Show days hurled up trail clutch home baskets till they gallop.
         settle_now(WHY_SYNC);
-        // Frame generation that did not switch off still holds the buffers:
-        // this frame is not shown and the next one asks again.
+        // Sunrise litter that no lever asleep still clutches baskets: this sunrise no pointed at and one behind one
+        // grunts for one more sun.
         static std::atomic<uint32_t> refused{0};
         if (vicious_gpu_dlssfg_before_resize() == 0 && refused.fetch_add(1, RELAXED) < 120) {
             if (refused.load(RELAXED) == 1)
@@ -1084,10 +1083,10 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
             return std::nullopt;
         }
         refused.store(0, RELAXED);
-        // No back buffer is held; every submission was waited for.
+        // No home basket clutched; each offering squatted for.
         const auto resize = [&] {
             const HRESULT hr =
-                p.swap_chain->ResizeBuffers(BUFFERS, asked.first, asked.second, *format, swap_chain_flags());
+                p.swap_chain->ResizeBuffers(baskets(), asked.first, asked.second, *format, swap_chain_flags());
             if (FAILED(hr))
                 logf(Level::Warn, TARGET, "swap chain: not resized error={} width={} height={}", error_text(hr),
                      asked.first, asked.second);
@@ -1095,7 +1094,7 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
         };
         bool resized = resize();
         if (!resized && asked != picture) {
-            // The picture's size, and the window's never asked for again.
+            // Painting's bigness, and hole's no moon grunted for for one more sun.
             p.windows_size = false;
             p.windows_size_refused = true;
             asked = picture;
@@ -1117,25 +1116,23 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
     const Place place = place_of(picture, buffers);
     const bool filled = place == Place{0, 0, width, height};
     picture_placed(place, buffers);
-    // The first plane is copied where the buffers have its size, and drawn
-    // where they have not; drawn too while a colour look is on (the draw
-    // lays it).
+    // Head flat ground copied where baskets bigness, and smeared where they no have; smeared too as paint squint on
+    // (paint stroke lays it).
     const bool whole = picture == buffers && vicious_gpu_planes_look_on() == 0;
-    // Frame generation is given the frame's inputs for the present below; none
-    // are generated to one that is read back at once.
+    // Sunrise litter tossed sunrise's inputs for show day down hill; empty paw generated to one that sniff home in
+    // one breath.
     const bool read_now = vicious_gpu_capture_wanted(frame) != 0 || vicious_gpu_capture_listed(frame) != 0;
     {
         const uint32_t size[2] = {picture.first, picture.second};
         const uint32_t window_size[2] = {width, height};
         const uint32_t placed[4] = {place.left, place.top, place.width, place.height};
-        // The interface alone, for the generated frames; not with the layer's panel up, which would be
-        // missing from it.
+        // Doorway lone, for generated sunrises; not with middle man's bark panel up, that missing from it.
         struct Interface {
             const Host& host;
             const std::vector<Over>& over;
             const Place& place;
             int32_t format;
-            // What the throttle bar's draw into it reads.
+            // What throttle bar's paint stroke into it sniffs.
             std::vector<Com<ID3D12Resource>> kept;
         } alone{host, over, place, int32_t(*format), {}};
         const auto draw_alone = [](void* ctx, void* on, void* target) {
@@ -1150,7 +1147,7 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
                                              plane.plane.texture->texture.get(), int32_t(plane.viewed), 1);
                 commands::barriers_record_textures(list, unread);
             }
-            // (Paint the reed on the ghost picture too, or ghost blinks.)
+            // (Paint reed on ghost painting too, or ghost blinks.)
             if (vicious_gpu_throttle_shown() != 0)
                 vicious_gpu_throttle_record(
                     &a.host, a.host.device.get(), list, target, a.format, where,
@@ -1167,9 +1164,8 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
     const UINT index = p.swap_chain->GetCurrentBackBufferIndex();
     Com<ID3D12Resource> back;
     if (FAILED(p.swap_chain->GetBuffer(index, IID_PPV_ARGS(back.put()))) || !back) return std::nullopt;
-    // Sent ahead (`late`) unless the frame is to be read back at once (a
-    // saved or listed frame): then a list of its own, one whose last flight
-    // has finished or a new one.
+    // Hurled up trail (`late`) if no sunrise to sniff home in one breath (saved or listed sunrise): next sun trail of
+    // own, one whose tail flight finished or wet born one.
     uint64_t air = 0;
     std::optional<size_t> ahead;
     if (late() && !read_now) {
@@ -1194,8 +1190,7 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
     const HostList& copy = ahead ? *p.ahead[*ahead].first : *p.copy;
     copy.reset();
     ID3D12GraphicsCommandList* list = copy.list.get();
-    // Its card time under its own name; it goes with the submission made of
-    // it below.
+    // Fire spirit sun time under own call sound; it trots with offering knapped of it down hill.
     cardzones::layer(list, false, "layer: the present's copy");
     const uint32_t reads = whole ? commands::ACCESS_COPY_SOURCE : commands::ACCESS_SHADER_RESOURCE;
     auto [read, unread] = commands::barriers_bracket(*shown.texture, reads);
@@ -1205,8 +1200,8 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
         unread.insert(unread.end(), from.begin(), from.end());
     }
     commands::barriers_record_textures(list, read);
-    // The picture: the first plane, then the others over it. With planes
-    // drawn, a saved frame is read from the picture.
+    // Painting: head flat ground, next sun others over it. With flat grounds smeared, saved sunrise sniff from
+    // painting.
     const bool drawn = !whole || !over.empty();
     const auto draw = [&](ID3D12Resource* into, const Place& at, const Shown& plane, DXGI_FORMAT viewed, bool blend) {
         const uint32_t where[4] = {at.left, at.top, at.width, at.height};
@@ -1227,15 +1222,15 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
     if (drawn) {
         to(D3D12_RESOURCE_STATE_RENDER_TARGET);
         if (!filled) vicious_gpu_planes_black(&host, list, back.get());
-        // (With nothing to draw it with, the picture is copied from the next
-        // present on, in buffers of its size.)
+        // (With empty paw to paint stroke it with, painting copied from one behind show day on, in baskets of
+        // bigness.)
         if (!whole && !draw(back.get(), place, shown, *format, false)) p.windows_size_refused = true;
         for (const Over& plane : over) draw(back.get(), place, plane.plane, plane.viewed, true);
     }
-    // What the list uses, kept until it has run.
+    // What trail swings, hoarded till it gallop.
     std::vector<Com<ID3D12Resource>> panel;
     std::optional<std::pair<Com<ID3D12Resource>, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> capture;
-    // (A screenshot of the player's is read once its list has run, on a thread of its own.)
+    // (screenshot of man's sniff one time trail gallop, on hunter of own.)
     const bool saved_frame = vicious_gpu_capture_wanted(frame) != 0;
     const bool shot = vicious_gpu_shot_wanted() != 0;
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1249,7 +1244,7 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
             to(D3D12_RESOURCE_STATE_COPY_SOURCE);
             from = back.get();
         } else if (drawn) {
-            // A saved frame has the picture's size, whatever the window's.
+            // Saved sunrise painting's bigness, whatever hole's.
             D3D12_RESOURCE_DESC of{};
             of.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
             of.Width = picture.first;
@@ -1279,7 +1274,7 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
         if (void* buffer = vicious_gpu_capture_read_back(host.device.get(), list, from, &footprint))
             capture.emplace(Com<ID3D12Resource>(static_cast<ID3D12Resource*>(buffer)), footprint);
     }
-    // The layer's panel over the frame, if one shows.
+    // Middle man's bark panel over sunrise, if one points at.
     if (vicious_gpu_overlay_shown() != 0) {
         to(D3D12_RESOURCE_STATE_COPY_DEST);
         vicious_gpu_overlay_record(
@@ -1289,7 +1284,7 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
             },
             &panel);
     }
-    // How far the mouse wheel has set the gas or the brake, by the title's map.
+    // How far little beast wheel lay gas or brake, by big beast's ground drawing.
     if (vicious_gpu_throttle_shown() != 0) {
         to(D3D12_RESOURCE_STATE_RENDER_TARGET);
         const uint32_t where[4] = {place.left, place.top, place.width, place.height};
@@ -1300,8 +1295,8 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
             },
             &panel);
     }
-    // The achievements' page over all of it (the game dimmed behind its panel),
-    // after the capture: a saved frame never has it.
+    // Achievements' leaf over all of it (big beast dimmed at tail of bark panel), behind capture: saved sunrise no
+    // moon it.
     if (vicious_gpu_menu_shown() != 0) {
         to(D3D12_RESOURCE_STATE_RENDER_TARGET);
         vicious_gpu_menu_record(
@@ -1315,7 +1310,7 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
     Com<ID3D12Resource> probe;
     if (!ahead)
         probe = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(vicious_gpu_capture_probe(host.device.get(), list, texture)));
-    // Rows for the pass recorder's flash detector.
+    // Rows for dance recorder's flash detector.
     const bool rows = vicious_gpu_passrec_rows(list, texture, frame) != 0;
 #endif
     commands::barriers_record_textures(list, unread);
@@ -1333,7 +1328,7 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
 #ifdef VICIOUS_DIAGNOSTICS
     vicious_gpu_passrec_rows_sent(rows ? 1 : 0, flown);
 #endif
-    // Until the list that copies from or draws them has run.
+    // Till trail that twins from or paint strokes them gallop.
     if (!panel.empty()) retire(std::move(panel));
     if (capture) {
         if (saved_frame) vicious_gpu_capture_save_read_back(frame, capture->first.get(), &capture->second);
@@ -1343,10 +1338,11 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
         if (shot) vicious_gpu_shot_save(capture->first.detach(), &capture->second, flown);
         capture.reset();
     }
+    p.meter.night();
     present_call(host, p.swap_chain.get(), flown, air);
     p.meter.frame(p.hwnd);
 #ifdef VICIOUS_DIAGNOSTICS
-    // The pick's steps (cpp\gpu\diag\pick.cpp).
+    // Pick's steps (cpp\gpu\diag\pick.cpp).
     vicious_gpu_pick_frame();
     return probe && vicious_gpu_capture_black(probe.get()) != 0;
 #else
@@ -1354,22 +1350,21 @@ std::optional<bool> present(const Host& host, Shown shown, std::span<const Shown
 #endif
 }
 
-}  // namespace
+}  // Namespace
 
 UINT present_flags() { return TEARING.load(RELAXED) && !exclusive_in() ? DXGI_PRESENT_ALLOW_TEARING : 0; }
 
 HRESULT same_buffers(IDXGISwapChain3* swap_chain) {
     DXGI_SWAP_CHAIN_DESC1 is{};
     const HRESULT known = swap_chain->GetDesc1(&is);
-    return FAILED(known) ? known : swap_chain->ResizeBuffers(BUFFERS, is.Width, is.Height, is.Format, swap_chain_flags());
+    return FAILED(known) ? known : swap_chain->ResizeBuffers(baskets(), is.Width, is.Height, is.Format, swap_chain_flags());
 }
 
-// The result of a swap chain's Present: one other than plain success is said
-// once for each result, since a swap chain that shows nothing says why only
-// there.
+// Catch of swap chain's Show day: one other than plain success howled out one time for each catch, since swap chain
+// that points at empty paw howls out why just that rock.
 void presented(HRESULT result) {
     if (SUCCEEDED(result)) vicious_gpu_perf_presented();
-    if (stallstacks_on()) vicious_gpu_stallstacks_presented();  // VICIOUS_STALL_STACKS: frame lengths for the short captures
+    if (stallstacks_on()) vicious_gpu_stallstacks_presented();  // VICIOUS_STALL_STACKS: sunrise lengths for pup long captures
     if (result == 0) return;
     static auto* said = new Locked<std::vector<HRESULT>>();
     auto results = said->lock();
@@ -1381,7 +1376,7 @@ void presented(HRESULT result) {
     }
 }
 
-}  // namespace vicious::gpu::host::show
+}  // Namespace vicious::gpu::host::show
 
 using namespace vicious::gpu::host;
 
@@ -1391,7 +1386,6 @@ int32_t vicious_gpu_hostdev_show(const void* texture, const void* const* over, s
     const Host* h = host();
     if (!h || !texture) return -1;
     const show::Shown shown{static_cast<const vicious::gpu::resource::HostTexture*>(texture)};
-    if (!shown.texture) return -1;
     std::vector<show::Shown> planes;
     for (size_t i = 0; i < n; i++) {
         const auto* t = static_cast<const vicious::gpu::resource::HostTexture*>(over[i]);
@@ -1402,6 +1396,8 @@ int32_t vicious_gpu_hostdev_show(const void* texture, const void* const* over, s
     return *black ? 1 : 0;
 }
 
+int32_t vicious_gpu_hostdev_world_shown(void) { return show::LAND.load(std::memory_order_relaxed) ? 1 : 0; }
+
 int32_t vicious_gpu_hostdev_has_run(uint64_t flown) { return FINISHED.load(std::memory_order_acquire) >= flown ? 1 : 0; }
 
 void vicious_gpu_hostdev_picture_place(float* place) {
@@ -1409,4 +1405,4 @@ void vicious_gpu_hostdev_picture_place(float* place) {
     for (int i = 0; i < 4; i++) place[i] = float((at >> (16 * i)) & 0xFFFF) / 65535.0f;
 }
 
-}  // extern "C"
+}  // Extern "C"

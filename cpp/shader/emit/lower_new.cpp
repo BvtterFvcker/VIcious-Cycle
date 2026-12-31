@@ -1,6 +1,5 @@
 // The lowering's entry, retry loop and setup (see lower.h).
 #include <algorithm>
-#include <numeric>
 
 #include "shader/emit/env.h"
 #include "shader/emit/lower.h"
@@ -193,7 +192,9 @@ Lower::Lower(const Parts& x_, const std::unordered_map<Value, Why>& bad_, const 
         if (const auto more = by_hash::current_lowering().lds_dwords) s.lds_dwords = std::max(s.lds_dwords, *more);
         const auto own = by_hash::current_lowering().own_barriers;
         if (own) s.lds_dwords = std::min(s.lds_dwords, *own);
-        const bool own_barriers = own.has_value() && switches().local_waves;
+        // (Just where chant brought gatherings of its own along: one of other moult meets as any does.)
+        const bool own_barriers =
+            own.has_value() && switches().local_waves && any_inst([](const ir::Inst& i) { return i.name == "s_barrier"; });
         console_lanes = any_inst([&](const ir::Inst& i) {
                             const std::string_view n = i.name;
                             return implicit_derivatives(n) || ir::starts(n, "ds_swizzle") || ir::has(n, "permute") ||

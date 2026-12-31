@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 
+#include "core/clock.h"
 #include "gpu/common.h"
 
 #ifdef VICIOUS_TRACY
@@ -169,11 +170,7 @@ bool times() {
 #endif
 }
 
-uint64_t now_us() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch())
-                        .count());
-}
+using vicious::core::now_us;
 
 // The time since this thread's last mark goes to the place it was in; it is
 // in `place` from now (none: off).

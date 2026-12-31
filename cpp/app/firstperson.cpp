@@ -1,26 +1,27 @@
-// First person.
+// Head tribesman.
 //
-// The title has a whole first person view: a camera at the eyes, its own rules
-// on foot, seated, with a weapon and with the phone, and an action that goes
-// into it and out again. Nothing on a pad or a keyboard presses that action.
-// F5 does, and a key of the player's own (FirstPerson). In first person the
-// camera button leads back out. Until the first press all is the title's own.
+// Big beast full belly head tribesman window hole: eye at eyes, own rules on foot, seated, with weapon and with
+// phone, and action that trots into it and out one more sun. Empty paw on hand bone or bone board presses that
+// action. F5, and bone key of man's own (FirstPerson). In head tribesman eye nub leads home out. Till head press all
+// big-beast own.
 //
-// The view's component is updated once a frame. That update asks whether the
-// action was pressed; the answer here is the title's, or yes when the key or
-// the button says so and nothing holds the view: the switch itself, what it
+// Window hole's component updated one time sunrise. That fresh news grunts for if so action pressed; echo this rock
+// big beast's, or yes when bone key or nub howls out so and empty paw clutches window hole: lever itself, what it
 // remembers for each kind of vehicle, the ways out for a cutscene, a death or a
-// change of character are all the title's. The camera menu's entry stays usable
-// in first person, and names it as a camera.
+// Shed skin of scratch mark all big beast's. Eye choice wall's carving stays usable in head tribesman, and call
+// sounds it as eye.
 //
-// Around it, each with a switch of its own:
-//   VICIOUS_FIRST_PERSON_FADE    1: the black blink at the switch stays
-//   VICIOUS_FIRST_PERSON_IDLE    0: the camera that comes after a while without
+// Around it, each with lever of own: VICIOUS_FIRST_PERSON_FADE 1: black blink at lever stays
+// VICIOUS_FIRST_PERSON_IDLE 0: eye that wanders in behind as without
 //                                input comes in first person too
-//   VICIOUS_FIRST_PERSON_CRASH   0: so does the one that shows a crash
-//   VICIOUS_FIRST_PERSON_STRAFE  1: the body keeps facing where the view does
-// and the field of view (hle\guards\fov.cpp, VICIOUS_FIRST_PERSON_VIEW).
+// VICIOUS_FIRST_PERSON_CRASH 0: so one that points at fall VICIOUS_FIRST_PERSON_STRAFE 1: belly hoards facing where
+// window hole
+//   VICIOUS_FIRST_PERSON_SEATED  1: getting into a vehicle goes in, getting out goes out
+// VICIOUS_FIRST_PERSON_PHONE 0: phone no trot into it and patch of window hole (hle\guards\fov.cpp,
+// VICIOUS_FIRST_PERSON_VIEW).
 #include "app/firstperson.h"
+
+#include <windows.h>
 
 #include <atomic>
 #include <cstring>
@@ -35,43 +36,37 @@ namespace vicious::app::firstperson {
 
 namespace {
 
+using place::read;
+
 using hle::Level;
 constexpr const char* TARGET = "vicious::firstperson";
 
-// The view component: its table of functions and its update; what the update
-// asks (the presses of this frame hold an action?), whether the title holds the
-// camera's step, and the camera menu's list.
+// Window hole component: stone table of tricks and fresh news; what fresh news grunts for (presses of this sunrise
+// clutch action?), if so big beast clutches eye's step, and eye choice wall's trail.
 constexpr uintptr_t TABLE = 0x65B7D70, UPDATE = 0x42240E0, ASKED_AT = 0x42242DE, PRESSED = 0x14C9A0, HELD = 0x6DE550,
-                    LIST = 0xAE2580, LIST_AT = 0x422446F, LIST_TEST = 0xAE25B4;
-// The cameras' manager; "play an effect" and its calls: into first person, out
-// of it, and a camera's own as it comes up.
+                    SWITCH = 0xAA00F0, SWITCH_AT = 0x4224457, LIST = 0xAE2580, LIST_AT = 0x422446F, LIST_TEST = 0xAE25B4;
+// Eyes's manager; "play an effect" and shouts: into head tribesman, out of it, and eye's own as it wanders in up.
 constexpr uintptr_t MANAGER = 0x99FECE8, EFFECT = 0xB2CB00, INTO_AT = 0x420F421, OUT_AT = 0x420F4AB, COMES_UP_AT = 0x4238A7D;
-// Where a camera that comes by itself is asked for, and the walk's look at which way the body faces.
+// Where eye that wanders in on own feet grunted for for, and stalk's squint at that way belly faces.
 constexpr uintptr_t WANTS_AT = 0x50697FF, FACING = 0x89B840, FACES_VIEW = 0xAB83D32;
 
-// Fields of the component.
-constexpr size_t COUNT = 0x84, CAMERAS = 0x88, MODE = 0x98, FORCED = 0xD0, PHONE_ASKS = 0xD6, PHONE = 0xD7, HOLDS = 0xE0, LATCH = 0xE9, PHONE_TOO = 0xED, SHOWN = 0xF0;
+// Patches of component.
+constexpr size_t COUNT = 0x84, CAMERAS = 0x88, MODE = 0x98, ONCE = 0xA4, FORCED = 0xD0, PHONE_ASKS = 0xD6, PHONE = 0xD7, HOLDS = 0xE0, LATCH = 0xE9, PHONE_TOO = 0xED, SHOWN = 0xF0;
 constexpr int32_t NORMAL = 0, FIRST = 2;
-// The actions: into first person or out, and the camera button's two names.
+// Actions: into head tribesman or out, and eye nub's two call sounds.
 constexpr uint32_t TOGGLE = 0x5596A781, VIEW = 0xBD4A4D8D, VIEW_TOO = 0xB36375C2;
 constexpr uint32_t FIRST_CAMERA = 0xEE38E8E0, CRASH = 0x8EDAEADB;
 
 uintptr_t g_base = 0;
 uintptr_t g_update = 0, g_facing = 0;
-// The component updated now (one thread), and whether the view is in first person.
+// Component updated this sun (one hunter), and if so window hole in head tribesman.
 uintptr_t g_view = 0;
 std::atomic<bool> g_first{false};
-// (Asked for once: before that nothing here changes a thing.)
+// (Grunted for for one time: before that empty paw this rock sheds skin thing.)
 std::atomic<bool> g_used{false};
-bool g_fade = false, g_idle_kept = false;
+bool g_fade = false, g_idle_kept = false, g_seated = false;
 uint32_t g_switches = 0, g_refused = 0;
 
-template <class T>
-T read(uintptr_t at) {
-    T v;
-    std::memcpy(&v, reinterpret_cast<const void*>(at), sizeof v);
-    return v;
-}
 template <class T>
 void write(uintptr_t at, T v) {
     std::memcpy(reinterpret_cast<void*>(at), &v, sizeof v);
@@ -82,8 +77,8 @@ F* title(uintptr_t rva) {
     return reinterpret_cast<F*>(g_base + rva);
 }
 
-// Whether something of the title's holds the camera button's step now, asked in
-// the order the title asks (the last through a pointer it only follows then).
+// If so some bone of big beast's clutches eye nub's step this sun, grunted for in marching order big beast grunts for
+// (tail thru pointing stick it just follows next sun).
 bool held(uintptr_t v) {
     if ((title<uint32_t(uintptr_t)>(HELD)(v) & 0xFF) != 0 || flag(v + FORCED) || flag(v + HOLDS)) return true;
     const auto set = read<uintptr_t>(v + 0x10), behind = read<uintptr_t>(v + 0x18);
@@ -91,7 +86,23 @@ bool held(uintptr_t v) {
 }
 bool phone(uintptr_t v) { return flag(v + PHONE_ASKS) || flag(v + PHONE) || flag(v + PHONE_TOO); }
 
-// In place of the update's question for the toggle.
+// (Sat down on some bone that rolls, floats or flies: in. Up on own feet: out. Beast grunted for for three breaths,
+// for it many moons clutches eye as door still crack; behind that wish forgotten, and F5 as ever.)
+bool seat_wants(uintptr_t v, int32_t mode) {
+    static bool sat = false;
+    static uint64_t until = 0;
+    const bool sits = hle::input::look::seat_at(g_base) != hle::input::look::Seat::None;
+    const uint64_t now = GetTickCount64();
+    if (sits != sat) sat = sits, until = now + 3000;
+    if (until == 0) return false;
+    if ((mode == FIRST) == sits || now > until) until = 0;
+    if (until == 0 || phone(v) || held(v)) return false;
+    until = 0;
+    g_used.store(true, std::memory_order_relaxed);
+    return true;
+}
+
+// in skin of fresh news's question for toggle.
 uint32_t asked(uint32_t count, const uint32_t* events, uint32_t action) {
     const auto pressed = title<uint32_t(uint32_t, const uint32_t*, uint32_t)>(PRESSED);
     const uint32_t own = pressed(count, events, action);
@@ -106,12 +117,23 @@ uint32_t asked(uint32_t count, const uint32_t* events, uint32_t action) {
         else if (g_refused++ < 8) hle::log(Level::Info, TARGET, "first person: not now, the game holds the camera");
         return no ? own : 1;
     }
+    if (g_seated && seat_wants(v, mode)) return 1;
     if (mode != FIRST || !g_used.load(std::memory_order_relaxed)) return own;
     if ((pressed(count, events, VIEW) & 0xFF) == 0 && (pressed(count, events, VIEW_TOO) & 0xFF) == 0) return own;
     return phone(v) || held(v) ? own : 1;
 }
 
-// The camera menu's list in first person: that view after the title's own cameras.
+// Pup talking stone in hand: beast wishes itself at tail of eyes to squint at it. Wish for one beat, laid down just
+// before beast squints at wishes, trots before all others: stay where you. (Who at tail of eyes old news stays that
+// rock.)
+void look_from(uintptr_t v) {
+    static bool inside = false;
+    if (!phone(v)) inside = read<int32_t>(v + MODE) == FIRST;
+    else if (!inside) write<int32_t>(v + ONCE, NORMAL);
+    title<void(uintptr_t)>(SWITCH)(v);
+}
+
+// Eye choice wall's trail in head tribesman: that window hole behind big-beast own eyes.
 void list(uintptr_t v) {
     title<void(uintptr_t)>(LIST)(v);
     const uint32_t count = read<uint32_t>(v + COUNT);
@@ -133,12 +155,12 @@ void update(uintptr_t v) {
         vicious_hle_first_person(first ? 1 : 0);
         if (g_switches++ < 8) hle::log(Level::Info, TARGET, first ? "first person: in" : "first person: out");
     }
-    // The milliseconds since the last input, from which the title counts to its own idle camera.
+    // Blinks since tail input, from that big beast tallys to own idle eye.
     if (first && !g_idle_kept && g_used.load(std::memory_order_relaxed))
         if (const auto manager = read<uintptr_t>(g_base + MANAGER); manager != 0) write<uint32_t>(manager + 0xA7C, 0);
 }
 
-// In place of the three calls that play the switch's black blink.
+// in skin of three shouts that play lever's black blink.
 void effect(uint32_t name, uint32_t layer, uint32_t how, float weight, uint32_t last) {
     const auto manager = read<uintptr_t>(g_base + MANAGER);
     const auto settings = manager ? read<uintptr_t>(manager + 0x270) : 0;
@@ -151,7 +173,7 @@ void effect(uint32_t name, uint32_t layer, uint32_t how, float weight, uint32_t 
     title<void(uint32_t, uint32_t, uint32_t, float, uint32_t)>(EFFECT)(name, layer, how, weight, last);
 }
 
-// A camera that comes by itself, by its flags (bit 0 it wants to show, bit 3 it does without a button).
+// Eye that wanders in on own feet, by feathers (seed 0 it wants to point at, seed 3 it without nub).
 uint32_t wants(uintptr_t camera) {
     const uint8_t flags = read<uint8_t>(camera + 0x34);
     if ((flags & 9) == 0 || !g_first.load(std::memory_order_relaxed) || !g_used.load(std::memory_order_relaxed)) return flags;
@@ -171,13 +193,13 @@ void part(const char* what, const std::string& error) {
         hle::log(Level::Warn, TARGET, std::string("first person: not ") + what + ": " + error);
 }
 
-}  // namespace
+}  // Namespace
 
 bool on() { return g_first.load(std::memory_order_relaxed); }
 
 void install(uintptr_t base) {
     g_base = base;
-    // The update's question and what it calls, as they are known.
+    // Fresh news's question and what it shouts, as they smelled.
     constexpr uint8_t WINDOW[] = {0x41, 0xB8, 0x81, 0xA7, 0x96, 0x55, 0x8B, 0xB8, 0x94, 0x0E, 0x00, 0x00, 0x48, 0x8B, 0x98, 0x98,
                                   0x0E, 0x00, 0x00, 0x89, 0xF9, 0x48, 0x89, 0xDA, 0xE8, 0xBD, 0x86, 0xF2, 0xFB};
     constexpr uint8_t PRESSED_IS[] = {0x85, 0xC9, 0x74, 0x27, 0x89, 0xC8, 0x45, 0x31},
@@ -198,11 +220,17 @@ void install(uintptr_t base) {
     if (e.empty()) e = place::stub(base + LIST_TEST, TEST, STUB);
     part("an entry of the camera menu", e);
 
+    g_seated = hle::env_trimmed("VICIOUS_FIRST_PERSON_SEATED") == "1";
+    if (hle::env_trimmed("VICIOUS_FIRST_PERSON_PHONE") == "0") {
+        constexpr uint8_t SWITCH_IS[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x8B, 0x89, 0xA4, 0x00, 0x00, 0x00},
+                          SWITCHED[5] = {0xE8, 0x94, 0xBC, 0x87, 0xFC};
+        part("without the phone's own way in", place::same(base + SWITCH, SWITCH_IS) ? place::call(base + SWITCH_AT, SWITCHED, &look_from) : "other code there");
+    }
     g_fade = hle::env_trimmed("VICIOUS_FIRST_PERSON_FADE") == "1";
     if (!g_fade) {
-        constexpr uint8_t INTO[5] = {0xE8, 0xDA, 0xD6, 0x91, 0xFC}, OUT[5] = {0xE8, 0x50, 0xD6, 0x91, 0xFC}, UP[5] = {0xE8, 0x7E, 0x40, 0x8F, 0xFC};
-        e = place::call(base + INTO_AT, INTO, &effect);
-        if (e.empty()) e = place::call(base + OUT_AT, OUT, &effect);
+        constexpr uint8_t GOES_IN[5] = {0xE8, 0xDA, 0xD6, 0x91, 0xFC}, GOES_OUT[5] = {0xE8, 0x50, 0xD6, 0x91, 0xFC}, UP[5] = {0xE8, 0x7E, 0x40, 0x8F, 0xFC};
+        e = place::call(base + INTO_AT, GOES_IN, &effect);
+        if (e.empty()) e = place::call(base + OUT_AT, GOES_OUT, &effect);
         if (e.empty()) e = place::call(base + COMES_UP_AT, UP, &effect);
         part("without the black blink at the switch", e);
     }
@@ -225,4 +253,4 @@ void install(uintptr_t base) {
     }
 }
 
-}  // namespace vicious::app::firstperson
+}  // Namespace vicious::app::firstperson

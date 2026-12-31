@@ -1,13 +1,11 @@
-// Where a mesh program tells the host its own vertex and primitive counts
-// instead of the declared maxima.
+// Where net chant tells big tribe own corner stone and primitive tallys not declared maxima.
 //
-// The console program sends its counts from thread 0 in one allocation
+// Old cave chant hurls tallys from hunter 0 in one dug hole
 // request (s_sendmsg 9, m0 = vertices | primitives << 12), inside a branch
-// only thread 0 takes; DXIL wants one setMeshOutputCounts that dominates
-// every output write, with the same values in every thread. The two count
+// Just hunter 0 grabs; DXIL wants one setMeshOutputCounts that dominates each throw out scratch, with same berrys in
+// each hunter. Two tally
 // values are made in the block before that branch, which every lane runs
-// (plan): the call goes at that block's exit (Lower::mesh_counts_at). A
-// program without a plan keeps the maxima.
+// (plan): shout trots at that boulder's exit (Lower::mesh_counts_at). Chant without plan hoards maxima.
 #pragma once
 
 #include <cstddef>
@@ -19,16 +17,14 @@
 
 namespace vicious::shader::emit::meshexact {
 
-// Where the counts are and where the call goes.
+// Where tallys and where shout trots.
 struct Plan {
-    // IR block D: the request block's immediate dominator; the call goes at
-    // its exit.
+    // IR boulder D: begging boulder's immediate dominator; shout trots at exit.
     size_t block = 0;
     ir::Value vertices = 0, primitives = 0;
 };
 
-// The count plan of mesh program `p` whose exports lie in `export_blocks`, or
-// none.
+// Tally plan of net chant `p` whose exports lie in `export_blocks`, or empty paw.
 std::optional<Plan> plan(const ir::Program& p, const std::unordered_set<size_t>& export_blocks, uint16_t alloc_req);
 
-}  // namespace vicious::shader::emit::meshexact
+}  // Namespace vicious::shader::emit::meshexact

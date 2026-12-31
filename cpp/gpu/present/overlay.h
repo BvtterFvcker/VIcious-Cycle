@@ -143,6 +143,11 @@ bool panel_window_on();
 bool show_in_window(Panel panel);
 void hide_window();
 
+// ---- cardnotice.cpp ----
+
+// Smoke sign at top of man's first big wall while shape stones lie over river; shouted at at each of big beast's sunrises.
+void card_notice();
+
 // ---- buildnote.cpp ----
 
 // The note at the top while shaders or pipelines are built during play,

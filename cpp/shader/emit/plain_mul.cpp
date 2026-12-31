@@ -1,41 +1,34 @@
 // The console's legacy multiply (v_mul_legacy_f32, v_mac_legacy_f32,
 // v_mad_legacy_f32: 0 times anything is +0, even an infinity or NaN) is
-// written select(a == 0 || b == 0, +0, a * b) (lower_ops.cpp legacy_mul).
-// Here each such select gives way to the plain a * b, or keeps one of its
-// two tests, where the plain product is the same number:
+// Scratched select(== 0 || b == 0, +0, * b) (lower_ops.cpp legacy_mul). This rock each such select tosses way to
+// plain * b, or hoards one of two trials, where plain product same tally:
 //
-// - a == 0's test goes when b cannot be an infinity or NaN (0 times a finite
-//   number is a zero), and b == 0's when a cannot;
-// - and when the zero that product gives cannot be -0 where the console gives
-//   +0, or no later use tells -0 from +0.
+// - == 0's trial trots when b no can infinity or NaN (0 sun times finite tally empty paw), and b == 0's when no can;
+// - And when empty paw that product tosses no can -0 where old cave tosses +0, or no later swing tells -0 from +0.
 //
-// What the program reads (constants, buffers, textures, group memory) and its
-// inputs are taken as finite numbers, as are the sums, products and
-// multiply-adds of finite numbers. What can make an infinity or a NaN out of
-// them is not, unless its operand is bounded away from where it does: a
-// division and a reciprocal square root by zero, a logarithm of zero, a square
-// root of a negative number, an exponential of a large one. A multiply by one
-// of those keeps its test: 0 times it is what the console's rule is there for.
-// The multiply-adds stay unfused.
+// What chant sniffs (never changing stones, baskets, hide paintings, pack cave) and inputs grabbed as finite tallys,
+// as sums, products and multiply-heaps on of finite tallys. What can knap infinity or NaN out of them no, if no
+// operand bounded away from where it: division and reciprocal square root by empty paw, logarithm of empty paw,
+// square root of negative tally, exponential of mammoth one. Multiply by one of those hoards trial: 0 sun times it
+// what old cave's rule that rock for. Multiply-heaps on stay unfused.
 //
-// On the same facts three more forms are written shorter:
+// On same facts three more forms scratched shorter:
 //
 // - a fraction held below one (v_fract_f32), select(f >= 1, k, f), is the
-//   lesser of the two;
-// - a NaN's own path through the conversion to a half goes where the number is
-//   finite;
-// - a colour on its way out (nan_scrub_colour) is let through where it cannot
-//   pass 32,768 for any input at all, NaN included, and where it cannot be
-//   below zero is held by a maximum and a minimum, which make 0 of a NaN too.
+// Lesser of two;
+// - NaN's own deer path thru conversion to half hide trots where tally finite;
+// - Paint on way out (nan_scrub_colour) wave on thru where it no can dance 32,768 for any input at all, NaN included,
+//   and where it no can down hill empty paw clutched by maximum and minimum, that knap 0 of NaN too.
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <optional>
 
+#include "shader/emit/env.h"
+#include "shader/emit/lower.h"
 #include "shader/emit/module.h"
 
 namespace vicious::shader::emit {
@@ -46,24 +39,21 @@ constexpr uint64_t F32_EXP = 0x7F800000;
 constexpr uint64_t F16_EXP = 0x7C00;
 constexpr uint32_t DEPTH = 12;
 constexpr float MIN_POSITIVE = std::numeric_limits<float>::min();
-// A divisor no closer to zero than this leaves a finite number finite.
-constexpr float NOT_NEAR_ZERO = 1e-12f;
-// 65,024, what nan_scrub_colour holds a picture's colours at.
+// 65,024, what nan_scrub_colour clutches painting's paints at.
 constexpr uint32_t LARGEST_COLOUR = 0x477E0000;
 
-// DXIL operation codes read here.
+// DXIL operation codes sniff this rock.
 namespace dx {
-constexpr int64_t LOAD_INPUT = 4, STORE_OUTPUT = 5, FABS = 6, SATURATE = 7, IS_NAN = 8, IS_FINITE = 10, COS = 12, SIN = 13, EXP = 21, FRC = 22, LOG = 23,
+constexpr int64_t FABS = 6, SATURATE = 7, IS_NAN = 8, IS_FINITE = 10, COS = 12, SIN = 13, EXP = 21, FRC = 22, LOG = 23,
                   SQRT = 24, RSQRT = 25, ROUND_NE = 26, ROUND_Z = 29, FMAX = 35, FMIN = 36, FMAD = 46,
-                  DOT2 = 54, DOT4 = 56, SAMPLE = 60, SAMPLE_CMP_ZERO = 65, TEXTURE_LOAD = 66, TEXTURE_STORE = 67,
-                  BUFFER_STORE = 69, GATHER = 73, GATHER_CMP = 74, DERIV_FIRST = 83, DERIV_LAST = 86,
-                  EVAL_FIRST = 87, EVAL_LAST = 89, WAVE_OP = 119, ATTRIBUTE_AT_VERTEX = 137, RAW_BUFFER_STORE = 140,
-                  STORE_VERTEX = 171, STORE_PRIMITIVE = 172, SAMPLE_CMP_LEVEL = 224,
+                  DOT2 = 54, DOT4 = 56, SAMPLE = 60, SAMPLE_CMP_ZERO = 65,
+                  GATHER = 73, GATHER_CMP = 74, DERIV_FIRST = 83, DERIV_LAST = 86,
+                  WAVE_OP = 119, SAMPLE_CMP_LEVEL = 224,
                   WAVE_READ_AT = 117, WAVE_READ_FIRST = 118, QUAD_READ_AT = 122, QUAD_OP = 123, F32_TO_F16 = 130,
                   F16_TO_F32 = 131;
-}  // namespace dx
+}  // Namespace dx
 
-// The least power-of-two exponent e with |k| <= 2^e, for a finite k.
+// Least power-of-two exponent e with |k| <= 2^e, for finite k.
 float pow2_ceil(float k) {
     const uint32_t bits = std::bit_cast<uint32_t>(k) & 0x7FFFFFFFu;
     if (bits == 0) return -126.0f;
@@ -72,20 +62,68 @@ float pow2_ceil(float k) {
     return float(exp + ((bits & 0x7FFFFF) != 0 ? 1 : 0));
 }
 
-// The greatest power-of-two exponent e with |k| >= 2^e, for a normal k.
+// Greatest power-of-two exponent e with |k| >= 2^e, for upright stick k.
 float pow2_floor(float k) { return float(int((std::bit_cast<uint32_t>(k) & 0x7FFFFFFFu) >> 23) - 127); }
 
-// Subnormals flushed to zero, as the host's float operations do.
+// Subnormals spat out to empty paw, as big tribe's float operations.
 float ftz(float x) { return std::fabs(x) < MIN_POSITIVE ? 0.0f : x; }
 
 struct Finite {
-    bool bad32 = false;  // may be an infinity or NaN as an f32
-    bool bad16 = false;  // its low 16 bits may be an infinity or NaN as an f16
+    bool bad32 = false;  // Infinity or NaN as f32
+    bool bad16 = false;  // Low 16 seeds infinity or NaN as f16
 };
 
-// "No bound" and "not worked out" in the bounds' memory.
+// "No bound" and "not worked out" in bounds' cave.
 constexpr float NONE = std::numeric_limits<float>::infinity();
 constexpr float UNASKED = std::numeric_limits<float>::quiet_NaN();
+
+// Berry that lies between two stones: low <= it <= high, and it is never rotten. Either stone may lie past sky.
+constexpr float SKY = std::numeric_limits<float>::infinity();
+constexpr float MOST = std::numeric_limits<float>::max();
+struct Reach {
+    float lo, hi;
+    bool nothing() const { return lo <= 0.0f && hi >= 0.0f; }
+    bool far() const { return lo == -SKY || hi == SKY; }
+    bool held() const { return lo >= -MOST && hi <= MOST; }
+};
+// (What big tribe's own roots, powers and shares may miss by.)
+constexpr float HAIR = 0x1p-20f;
+
+// Crumbs under smallest stone may be swept off or not: low stone and high stone lie outside both.
+float low_stone(float x) { return std::fabs(x) >= MIN_POSITIVE || x == 0.0f ? x : x > 0.0f ? 0.0f : -MIN_POSITIVE; }
+float high_stone(float x) { return -low_stone(-x); }
+Reach wide(float lo, float hi) {
+    return {low_stone(std::isfinite(lo) ? lo - std::fabs(lo) * HAIR : lo), high_stone(std::isfinite(hi) ? hi + std::fabs(hi) * HAIR : hi)};
+}
+std::optional<Reach> both(const std::optional<Reach>& a, const std::optional<Reach>& b) {
+    if (!a || !b) return std::nullopt;
+    return Reach{std::min(a->lo, b->lo), std::max(a->hi, b->hi)};
+}
+Reach square(Reach a) {
+    const float l = a.lo * a.lo, h = a.hi * a.hi;
+    return {a.nothing() ? 0.0f : low_stone(std::min(l, h)), high_stone(std::max(l, h))};
+}
+// Two beaten together. Nothing times sky is rotten, but where hunter looked first and `a_met` (`b_met`) is there.
+std::optional<Reach> times(Reach a, Reach b, bool a_met = false, bool b_met = false) {
+    if ((!a_met && a.nothing() && b.far()) || (!b_met && b.nothing() && a.far())) return std::nullopt;
+    const auto one = [](float x, float y) { return x == 0.0f || y == 0.0f ? 0.0f : x * y; };
+    const float k[] = {one(a.lo, b.lo), one(a.lo, b.hi), one(a.hi, b.lo), one(a.hi, b.hi)};
+    return Reach{low_stone(*std::min_element(k, k + 4)), high_stone(*std::max_element(k, k + 4))};
+}
+// Two on one heap; `loose`: big tribe may do beat before it in same swing, so crumb more or less.
+std::optional<Reach> heap(Reach a, Reach b, bool loose) {
+    if ((a.hi == SKY && b.lo == -SKY) || (a.lo == -SKY && b.hi == SKY)) return std::nullopt;
+    const auto crumb = [&](float x, float y) {
+        return loose && x != 0.0f && y != 0.0f && std::isfinite(x) && std::isfinite(y) ? std::max(std::fabs(x), std::fabs(y)) * HAIR : 0.0f;
+    };
+    return Reach{low_stone(a.lo + b.lo - crumb(a.lo, b.lo)), high_stone(a.hi + b.hi + crumb(a.hi, b.hi))};
+}
+Reach turned(Reach a) { return {-a.hi, -a.lo}; }
+Reach upright_of(Reach a) {
+    if (a.lo >= 0.0f) return a;
+    if (a.hi <= 0.0f) return turned(a);
+    return {0.0f, std::max(-a.lo, a.hi)};
+}
 
 // Bounds worked out, by value and depth: a row for each value asked for.
 class Bounds {
@@ -112,9 +150,9 @@ private:
     std::vector<float> known_;
 };
 
-}  // namespace
+}  // Namespace
 
-// The pass's work on one module (module.h's friend).
+// Dance's toil on one hut part (module.h's friend).
 struct PlainMuls {
     const std::vector<TypeDef>& types;
     const std::vector<std::pair<Ty, Const>>& consts;
@@ -122,23 +160,24 @@ struct PlainMuls {
     const std::vector<Inst>& insts;
     const Module& m;
     std::vector<Finite> st;
-    // [0] joins with the finite facts, [1] joins without them, [2] no joins
-    // and no facts; the floor with the facts.
-    Bounds bounds[3], floors;
-    // The operations in the order the program runs them, then those of blocks
-    // it never reaches, and how many it reaches.
+    // [0] joins with finite facts, [1] joins without them, [2] no joins and no facts; floor with facts.
+    Bounds bounds[3];
+    // Both stones of span, side by side (low past high: nobody can tell).
+    Bounds lows, highs;
+    // (Nobody vouches for stone not seen knapped: may be sky, may be no stone.)
+    // Operations in marching order chant gallops them, next sun those of boulders it no moon paws at, and how many it
+    // paws at.
     std::vector<uint32_t> order;
     size_t reached = 0;
     // The values the reached ones or a branch read, and those a branch reads.
     std::vector<bool> used, asked_by_branch;
-    // An operation reads a value of a later one: a loop. Without one, a walk
-    // in order settles what follows from operands, and a walk back what
-    // follows from uses.
+    // Operation sniffs berry of later one: circle dance. Without one, stalk in marching order settles what follows
+    // from operands, and stalk home what follows from swings.
     bool turns = false;
 
     explicit PlainMuls(const Module& of)
         : types(of.types_), consts(of.consts_), funcs(of.funcs_), insts(of.insts_), m(of),
-          bounds{Bounds(insts.size()), Bounds(insts.size()), Bounds(insts.size())}, floors(insts.size()),
+          bounds{Bounds(insts.size()), Bounds(insts.size()), Bounds(insts.size())}, lows(insts.size()), highs(insts.size()),
           used(insts.size(), false), asked_by_branch(insts.size(), false) {
         const auto& blocks = of.blocks_;
         std::vector<bool> seen(blocks.size(), false);
@@ -204,8 +243,8 @@ struct PlainMuls {
         if (t.kind == TypeDef::Int) return t.n;
         return std::nullopt;
     }
-    // The operation code of a dx.op call. A call of a function an earlier
-    // clean-up dropped (in no block, its number past the list) has none.
+    // Operation code of dx.op shout. Shout of trick earlier clean-up let fall (in no boulder, tally past trail) empty
+    // paw.
     std::optional<int64_t> code_of(const Op& op) const {
         if (op.kind != Op::Call || op.args.empty() || op.n >= funcs.size() ||
             !funcs[op.n].name.starts_with("dx.op."))
@@ -244,9 +283,8 @@ struct PlainMuls {
         return false;
     }
 
-    // A power-of-two exponent e < 126 with |v| <= 2^e for every input (with
-    // `facts`, for every input where the finite facts hold); nullopt if none
-    // is shown within `depth` steps. `joins`: through phis and bit casts.
+    // Power-of-two exponent e < 126 with |v| <= 2^e for each input (with `facts`, for each input where finite facts
+    // clutch); nullopt if empty paw pointed at within `depth` steps. `joins`: thru phis and seed casts.
     std::optional<float> bound(V v, uint32_t depth, bool joins, bool facts) {
         if (const auto k = float_k(v)) {
             if (!std::isfinite(*k)) return std::nullopt;
@@ -397,7 +435,7 @@ struct PlainMuls {
                 const auto a = of(op.args[1]);
                 const auto b = of(op.args[2]);
                 if (a && b) return std::max(*a, *b);
-                // A clamp: min(max(x, k1), k2) or max(min(x, k1), k2), both bounds constants.
+                // Clamp: min(max(x, k1), k2) or max(min(x, k1), k2), both bounds never changing stones.
                 const int64_t other = *code == dx::FMAX ? dx::FMIN : dx::FMAX;
                 V inner = op.args[1], k = op.args[2];
                 if (!float_k(op.args[2])) std::swap(inner, k);
@@ -434,87 +472,198 @@ struct PlainMuls {
         }
     }
 
-    // A lower bound of v under the finite facts (subnormals flushed), or nullopt.
-    std::optional<float> floor(V v, uint32_t depth) {
+    // Where v lies, as far as anyone can tell from finite facts; empty paw where it may be rotten.
+    std::optional<Reach> span(V v, uint32_t depth) {
         if (const auto k = float_k(v)) {
-            if (!std::isfinite(*k)) return std::nullopt;
-            return ftz(*k);
+            if (std::isnan(*k)) return std::nullopt;
+            return Reach{ftz(*k), ftz(*k)};
         }
-        if (v.kind != V::Inst || depth == 0) return std::nullopt;
-        const size_t at = floors.at(v.i, depth);
-        if (const float k = floors[at]; !std::isnan(k)) return k == NONE ? std::nullopt : std::optional<float>(k);
-        const auto got = floor_of(v, depth - 1);
-        floors[at] = got ? *got : NONE;
-        return got;
+        if (v.kind != V::Inst) return std::nullopt;
+        std::optional<Reach> got;
+        if (depth > 0) {
+            const size_t at = lows.at(v.i, depth);
+            highs.at(v.i, depth);
+            if (const float lo = lows[at]; !std::isnan(lo)) {
+                if (lo <= highs[at]) got = Reach{lo, highs[at]};
+            } else {
+                got = span_of(v, depth - 1);
+                lows[at] = got ? got->lo : SKY;
+                highs[at] = got ? got->hi : -SKY;
+            }
+        }
+        if (!finite32(v)) return got;
+        if (got) got = Reach{std::max(got->lo, -MOST), std::min(got->hi, MOST)};
+        return got && got->lo <= got->hi ? got : Reach{-MOST, MOST};
     }
 
-    std::optional<float> floor_of(V v, uint32_t depth) {
+    // Two beaten together, behind looks for nothing at either (a_met, b_met).
+    std::optional<Reach> blow(V a, V b, bool a_met, bool b_met, uint32_t depth) {
+        const auto x = span(a, depth);
+        if (!x) return std::nullopt;
+        if (strip(a) == strip(b)) return square(*x);
+        const auto y = span(b, depth);
+        return y ? times(*x, *y, a_met, b_met) : std::nullopt;
+    }
+    // Value hunter found to be nothing where `test` holds.
+    std::optional<V> looked_at(V test) const {
+        if (test.kind != V::Inst) return std::nullopt;
+        const Op& op = insts[test.i].op;
+        if (op.kind != Op::Cmp || op.code != pred::OEQ) return std::nullopt;
+        const auto none = [&](V v) { const auto b = float_bits(v); return b && (*b & 0x7FFFFFFFu) == 0; };
+        if (none(op.b)) return op.a;
+        if (none(op.a)) return op.b;
+        return std::nullopt;
+    }
+
+    std::optional<Reach> span_of(V v, uint32_t depth) {
         const Inst& inst = insts[v.i];
         const Op& op = inst.op;
+        const bool fl = is_float(inst.ty);
+        const auto of = [&](V x) { return span(x, depth); };
+        const auto beaten = [&](V x) {
+            x = strip(x);
+            return x.kind == V::Inst && insts[x.i].op.kind == Op::Bin && insts[x.i].op.code == uint8_t(Bin::Mul);
+        };
         switch (op.kind) {
-        case Op::Cast:
-            if (op.code == uint8_t(Cast::Bitcast)) return floor(op.a, depth);
-            return std::nullopt;
-        case Op::Bin:
-            if (!is_float(inst.ty)) return std::nullopt;
-            if (op.code == uint8_t(Bin::Mul) && strip(op.a) == strip(op.b)) {
-                if (finite32(op.a)) return 0.0f;
-                return std::nullopt;
-            }
-            if (op.code == uint8_t(Bin::Add)) {
-                const auto a = floor(op.a, depth);
-                if (!a) return std::nullopt;
-                const auto b = floor(op.b, depth);
-                if (!b) return std::nullopt;
-                const float sum = ftz(ftz(*a) + ftz(*b));
-                if (!std::isfinite(sum)) return std::nullopt;
-                return sum;
-            }
-            return std::nullopt;
-        case Op::Call: {
-            const auto code = code_of(op);
-            if (!code) return std::nullopt;
-            const size_t n = op.args.size() - 1;
-            if (*code == dx::FMAX && n == 2) {
-                V k = op.args[1], x = op.args[2];
-                if (!float_k(k)) std::swap(k, x);
-                const auto kv = float_k(k);
-                if (!kv || !std::isfinite(*kv) || !finite32(x)) return std::nullopt;
-                return ftz(*kv);
-            }
-            if ((*code == dx::FABS || *code == dx::SATURATE) && n == 1) {
-                if (finite32(op.args[1])) return 0.0f;
-                return std::nullopt;
-            }
-            if (*code == dx::FMAD && n == 3 && strip(op.args[1]) == strip(op.args[2])) {
-                const auto c = floor(op.args[3], depth);
-                if (!c) return std::nullopt;
-                const float fc = ftz(*c);
-                if (finite32(op.args[1]) && fc >= 0.0f) return fc;
-                return std::nullopt;
-            }
+        case Op::Cast: {
+            if (op.code == uint8_t(Cast::Bitcast)) return of(op.a);
+            const auto bits = int_bits(op.a);
+            if (!bits || !fl) return std::nullopt;
+            const float most = std::ldexp(1.0f, int(*bits));
+            if (op.code == uint8_t(Cast::UiToFp)) return Reach{0.0f, most};
+            if (op.code == uint8_t(Cast::SiToFp)) return Reach{-most, most};
             return std::nullopt;
         }
+        case Op::Select: {
+            std::optional<V> first = looked_at(op.a), second;
+            if (!first && op.a.kind == V::Inst && insts[op.a.i].op.kind == Op::Bin && insts[op.a.i].op.code == uint8_t(Bin::Or)) {
+                first = looked_at(insts[op.a.i].op.a);
+                second = looked_at(insts[op.a.i].op.b);
+                if (!first || !second) first = second = std::nullopt;
+            }
+            if (first && op.c.kind == V::Inst) {
+                const Op& in = insts[op.c.i].op;
+                const auto met = [&](V x) { return x == *first || (second && x == *second); };
+                if (in.kind == Op::Bin && is_float(insts[op.c.i].ty) && in.code == uint8_t(Bin::Mul))
+                    return both(of(op.b), blow(in.a, in.b, met(in.a), met(in.b), depth));
+            }
+            return both(of(op.b), of(op.c));
+        }
+        case Op::Phi: {
+            std::optional<Reach> all;
+            bool any = false;
+            for (const auto& [x, _] : op.incoming) {
+                if (x == v) continue;
+                all = any ? both(all, of(x)) : of(x);
+                any = true;
+                if (!all) return std::nullopt;
+            }
+            return all;
+        }
+        case Op::Bin: {
+            if (!fl) {
+                const auto k = int_k(op.b);
+                if (!k || k->first != 32) return std::nullopt;
+                const auto s = of(op.a);
+                if (!s) return std::nullopt;
+                if (op.code == uint8_t(Bin::And) && k->second == 0x7FFFFFFFu) return upright_of(*s);
+                if (op.code == uint8_t(Bin::Xor) && k->second == 0x80000000u) return turned(*s);
+                return std::nullopt;
+            }
+            if (op.code == uint8_t(Bin::Mul)) return blow(op.a, op.b, false, false, depth);
+            const auto a = of(op.a), b = of(op.b);
+            if (!a || !b) return std::nullopt;
+            const bool loose = beaten(op.a) || beaten(op.b);
+            if (op.code == uint8_t(Bin::Add)) return heap(*a, *b, loose);
+            if (op.code == uint8_t(Bin::Sub)) return heap(*a, turned(*b), loose);
+            if (op.code != uint8_t(Bin::SDiv) && op.code != uint8_t(Bin::UDiv)) return std::nullopt;
+            if (b->nothing()) return a->nothing() || a->far() ? std::nullopt : std::optional(Reach{-SKY, SKY});
+            if (a->far() && b->far()) return std::nullopt;
+            const float k[] = {a->lo / b->lo, a->lo / b->hi, a->hi / b->lo, a->hi / b->hi};
+            return wide(*std::min_element(k, k + 4), *std::max_element(k, k + 4));
+        }
+        case Op::Call: break;
+        default: return std::nullopt;
+        }
+        const auto code = code_of(op);
+        if (!code || op.args.size() < 2) return std::nullopt;
+        const V x = op.args[1];
+        const size_t n = op.args.size() - 1;
+        switch (*code) {
+        case dx::SATURATE: return Reach{0.0f, 1.0f};
+        case dx::FABS:
+            if (const auto s = of(x)) return upright_of(*s);
+            return std::nullopt;
+        case dx::FRC:
+        case dx::SIN:
+        case dx::COS: {
+            const auto s = of(x);
+            if (!s || !s->held()) return std::nullopt;
+            return *code == dx::FRC ? Reach{0.0f, 1.0f} : Reach{-1.001f, 1.001f};
+        }
+        case dx::EXP: {
+            const auto s = of(x);
+            if (!s) return std::nullopt;
+            return wide(std::exp2(s->lo), std::exp2(s->hi));
+        }
+        case dx::LOG: {
+            const auto s = of(x);
+            if (!s || s->lo < 0.0f) return std::nullopt;
+            return Reach{s->lo > 0.0f ? std::log2(s->lo) - 0.001f : -SKY, s->hi > 0.0f ? std::log2(s->hi) + 0.001f : -SKY};
+        }
+        case dx::SQRT: {
+            const auto s = of(x);
+            if (!s || s->lo < 0.0f) return std::nullopt;
+            return wide(std::sqrt(s->lo), std::sqrt(s->hi));
+        }
+        case dx::RSQRT: {
+            const auto s = of(x);
+            if (!s || s->lo < 0.0f) return std::nullopt;
+            if (s->lo == 0.0f) return Reach{-SKY, SKY};
+            return wide(1.0f / std::sqrt(s->hi), 1.0f / std::sqrt(s->lo));
+        }
+        case dx::FMAX:
+        case dx::FMIN: {
+            if (n != 2) return std::nullopt;
+            const auto a = of(x), b = of(op.args[2]);
+            if (!a && !b) return std::nullopt;
+            const bool most = *code == dx::FMAX;
+            if (a && b) return most ? Reach{std::max(a->lo, b->lo), std::max(a->hi, b->hi)} : Reach{std::min(a->lo, b->lo), std::min(a->hi, b->hi)};
+            // (Rotten one gives way to other.)
+            const Reach& s = a ? *a : *b;
+            return most ? Reach{s.lo, SKY} : Reach{-SKY, s.hi};
+        }
+        case dx::FMAD: {
+            if (n != 3) return std::nullopt;
+            const auto p = blow(x, op.args[2], false, false, depth);
+            const auto c = of(op.args[3]);
+            return p && c ? heap(*p, *c, true) : std::nullopt;
+        }
+        case dx::F16_TO_F32:
+            return finite16(x) ? std::optional(Reach{-65504.0f, 65504.0f}) : std::nullopt;
+        case dx::WAVE_READ_AT:
+        case dx::WAVE_READ_FIRST:
+        case dx::QUAD_READ_AT:
+        case dx::QUAD_OP: return of(x);
         default:
+            if (*code >= dx::ROUND_NE && *code <= dx::ROUND_Z)
+                if (const auto s = of(x)) return Reach{std::floor(s->lo), std::ceil(s->hi)};
             return std::nullopt;
         }
     }
 
-    // Whether v is a word the program read, its bits as they came.
-    bool was_read(V v) const {
-        v = strip(v);
-        if (v.kind != V::Inst) return false;
-        const Op& op = insts[v.i].op;
-        return op.kind == Op::Extract || op.kind == Op::Load;
+    // Lower tied of v under finite facts (subnormals spat out), or nullopt.
+    std::optional<float> floor(V v, uint32_t depth) {
+        const auto s = span(v, depth);
+        return s && s->lo > -MOST ? std::optional(s->lo) : std::nullopt;
     }
-
     bool bounded_facts(V v) { return bound(v, DEPTH, true, true).has_value(); }
 
     Finite eval(size_t i) {
         const Inst& inst = insts[i];
         const Op& op = inst.op;
         const bool fl = is_float(inst.ty);
-        const Finite BAD{true, true}, READ{false, false};
+        const Finite BAD{true, true};
         const V self = V::inst(uint32_t(i));
         auto bad32 = [&](V x) { return !finite32(x); };
         auto bad16 = [&](V x) { return !finite16(x); };
@@ -551,15 +700,14 @@ struct PlainMuls {
                         const auto f = floor(op.b, DEPTH);
                         ge_one = f && *f >= 1.0f;
                     }
-                    // (a divisor away from zero, or so far from it as the bounds say is enough)
+                    // (divisor away from empty paw, or so far from it as bounds howl out enough)
                     float away = k && std::isfinite(*k) ? std::fabs(*k) : 0.0f;
                     if (away < MIN_POSITIVE)
                         if (const auto f = floor(op.b, DEPTH)) away = *f;
-                    const bool no_overflow =
-                        ge_one || away >= NOT_NEAR_ZERO || (away >= MIN_POSITIVE && bounded_facts(self));
+                    const bool no_overflow = ge_one ||
+                                             (away >= MIN_POSITIVE && bounded_facts(self));
                     return {bad32(op.a) || !no_overflow, true};
                 }
-                if (b == Bin::Add || b == Bin::Sub || b == Bin::Mul) return {bad32(op.a) || bad32(op.b), true};
                 return BAD;
             }
             const auto ka = int_k(op.a), kb = int_k(op.b);
@@ -585,12 +733,10 @@ struct PlainMuls {
                 else if (ka && (ka->second & F16_EXP) == 0) n16 = bad16(op.b);
                 return {n32, n16};
             }
-            // The upper half of a word that was read.
-            if (b == Bin::LShr && kb && kb->second == 16 && was_read(op.a)) return {true, false};
             return BAD;
         }
         case Op::Extract:
-        case Op::Load: return READ;
+        case Op::Load: return BAD;
         case Op::Select:
             return {bad32(op.b) || bad32(op.c), bad16(op.b) || bad16(op.c)};
         case Op::Phi: {
@@ -626,21 +772,18 @@ struct PlainMuls {
             case dx::FRC:
             case dx::COS:
             case dx::SIN:
-            case dx::WAVE_OP:
                 if (n >= 1) return {bad32(x), true};
                 return BAD;
+            case dx::WAVE_OP: {
+                // (Least and most of tribe is one of tribe. Heap of all may touch sky.)
+                const auto how = n >= 2 ? int_k(op.args[2]) : std::nullopt;
+                return n >= 1 ? Finite{!(how && how->second >= 2) || bad32(x), true} : BAD;
+            }
             case dx::EXP: {
                 if (n != 1) return BAD;
                 const auto e = bound(x, DEPTH, true, true);
                 return {!(e && *e <= 6.0f), true};
             }
-            case dx::FMAD: {
-                bool bad = n != 3;
-                for (size_t k = 1; k <= n; ++k) bad |= bad32(op.args[k]);
-                return {bad, true};
-            }
-            case dx::LOAD_INPUT:
-            case dx::ATTRIBUTE_AT_VERTEX: return READ;
             case dx::SQRT: {
                 if (n != 1) return BAD;
                 const auto f = floor(x, DEPTH);
@@ -662,13 +805,6 @@ struct PlainMuls {
                 return BAD;
             default:
                 if (*code >= dx::ROUND_NE && *code <= dx::ROUND_Z && n == 1) return {bad32(x), true};
-                if (*code >= dx::DERIV_FIRST && *code <= dx::DERIV_LAST && n == 1) return {bad32(x), true};
-                if (*code >= dx::EVAL_FIRST && *code <= dx::EVAL_LAST) return READ;
-                if (*code >= dx::DOT2 && *code <= dx::DOT4) {
-                    bool bad = false;
-                    for (size_t k = 1; k <= n; ++k) bad |= bad32(op.args[k]);
-                    return {bad, true};
-                }
                 return BAD;
             }
         }
@@ -677,25 +813,27 @@ struct PlainMuls {
         }
     }
 
-    // Every value starts finite and turns possibly infinite while its
-    // operations say so, until nothing changes.
+    // Each berry dawns finite and turns possibly infinite as operations howl out so, till empty paw sheds skin.
     void finite_facts() {
         st.assign(insts.size(), Finite{true, true});
         for (const uint32_t i : order) st[i] = Finite{};
         for (bool changed = true; changed;) {
             changed = false;
             for (const uint32_t i : order) {
-                const Finite next = eval(i);
+                Finite next = eval(i);
+                if (next.bad32)
+                    if (const auto s = span_of(V::inst(i), DEPTH - 1); s && s->held()) next.bad32 = false;
                 if ((!st[i].bad32 && next.bad32) || (!st[i].bad16 && next.bad16)) {
                     st[i].bad32 |= next.bad32;
                     st[i].bad16 |= next.bad16;
                     changed = turns;
                 }
             }
-            // (a bound may rest on a fact that has changed since)
+            // (tied rest on fact that skin shed since)
             if (changed) {
                 for (Bounds& known : bounds) known.clear();
-                floors.clear();
+                lows.clear();
+                highs.clear();
             }
         }
     }
@@ -734,6 +872,75 @@ struct PlainMuls {
         return f && *f >= MIN_POSITIVE;
     }
 
+    // Never below empty paw whatever trots in, sky without end and no-number too (those two are no empty paw either).
+    bool upright(V v, uint32_t deep) {
+        if (const auto k = float_k(v)) return !(*k < 0.0f);
+        if (v.kind != V::Inst || deep == 0) return false;
+        const Op& op = insts[v.i].op;
+        switch (op.kind) {
+        case Op::Cast:
+            return op.code == uint8_t(Cast::UiToFp) || (op.code == uint8_t(Cast::Bitcast) && upright(op.a, deep));
+        case Op::Bin:
+            if (!is_float(insts[v.i].ty)) return false;
+            if (op.code == uint8_t(Bin::Mul))
+                return strip(op.a) == strip(op.b) || (upright(op.a, deep - 1) && upright(op.b, deep - 1));
+            return op.code == uint8_t(Bin::Add) && upright(op.a, deep - 1) && upright(op.b, deep - 1);
+        case Op::Select: return upright(op.b, deep - 1) && upright(op.c, deep - 1);
+        case Op::Phi:
+            return std::ranges::all_of(op.incoming, [&](const auto& in) { return upright(in.first, deep - 1); });
+        case Op::Call: {
+            const auto code = code_of(op);
+            if (!code) return false;
+            if (*code == dx::FABS || *code == dx::SATURATE || *code == dx::EXP || *code == dx::SQRT) return true;
+            if (*code == dx::FMAX) return floor_told(op.args[1], 0.0f) || floor_told(op.args[2], 0.0f);
+            return false;
+        }
+        default: return false;
+        }
+    }
+    bool floor_told(V v, float least) const {
+        const auto k = float_k(v);
+        return k && *k >= least && !std::signbit(*k);
+    }
+
+    // Never empty paw, whatever trots in: squint for it finds nothing, ever. (Sum's least stone fat enough that no
+    // crumb is swept off it.)
+    bool never_zero(V v, uint32_t deep) {
+        constexpr float FAT = 1e-12f;
+        if (const auto k = float_k(v)) return std::abs(*k) >= MIN_POSITIVE;
+        if (v.kind != V::Inst || deep == 0) return false;
+        const Op& op = insts[v.i].op;
+        switch (op.kind) {
+        case Op::Cast: return op.code == uint8_t(Cast::Bitcast) && never_zero(op.a, deep);
+        case Op::Bin:
+            return is_float(insts[v.i].ty) && op.code == uint8_t(Bin::Add) &&
+                   ((floor_told(op.a, FAT) && upright(op.b, deep - 1)) || (floor_told(op.b, FAT) && upright(op.a, deep - 1)));
+        case Op::Select: return never_zero(op.b, deep - 1) && never_zero(op.c, deep - 1);
+        case Op::Phi:
+            return std::ranges::all_of(op.incoming, [&](const auto& in) { return never_zero(in.first, deep - 1); });
+        case Op::Call: {
+            const auto code = code_of(op);
+            if (!code) return false;
+            switch (*code) {
+            case dx::FMAX: return floor_told(op.args[1], MIN_POSITIVE) || floor_told(op.args[2], MIN_POSITIVE);
+            case dx::FMIN: {
+                const auto a = float_k(op.args[1]), b = float_k(op.args[2]);
+                return (a && *a <= -MIN_POSITIVE) || (b && *b <= -MIN_POSITIVE);
+            }
+            case dx::FMAD:
+                return floor_told(op.args[3], FAT) && (strip(op.args[1]) == strip(op.args[2]) ||
+                                                       (upright(op.args[1], deep - 1) && upright(op.args[2], deep - 1)));
+            case dx::WAVE_READ_AT:
+            case dx::WAVE_READ_FIRST:
+            case dx::QUAD_READ_AT:
+            case dx::QUAD_OP: return never_zero(op.args[1], deep - 1);
+            default: return false;
+            }
+        }
+        default: return false;
+        }
+    }
+
     void sign_facts() {
         no_nz.assign(insts.size(), false);
         nonneg.assign(insts.size(), false);
@@ -752,7 +959,7 @@ struct PlainMuls {
                     nz = get_nz(op.a);
                     nn = get_nn(op.a);
                 } else if (op.kind == Op::Bin && fl && op.code == uint8_t(Bin::Add)) {
-                    // Opposite-sign tiny numbers can cancel to a negative subnormal, flushed to -0.
+                    // Opposite-sign tiny tallys can cancel to negative subnormal, spat out to -0.
                     nn = nz = get_nn(op.a) && get_nn(op.b);
                 } else if (op.kind == Op::Bin && fl && op.code == uint8_t(Bin::Mul)) {
                     if (strip(op.a) == strip(op.b) && finite32(op.a))
@@ -771,7 +978,7 @@ struct PlainMuls {
                     } else if (code && *code == dx::EXP && k == 1) {
                         nz = nn = finite32(op.args[1]);
                     } else if (code && *code == dx::FMAX && k == 2) {
-                        // fmax(-0, +0) may be either zero.
+                        // Fmax(-0, +0) either empty paw.
                         const V a = op.args[1], b = op.args[2];
                         const bool pos = positive_normal(a) || positive_normal(b);
                         nz = pos || (get_nz(a) && get_nz(b));
@@ -780,13 +987,13 @@ struct PlainMuls {
                         nz = get_nz(op.args[1]) && get_nz(op.args[2]);
                         nn = get_nn(op.args[1]) && get_nn(op.args[2]);
                     } else if (code && *code == dx::FMAD && k == 3) {
-                        // As the product and the sum above.
+                        // As product and sum up hill.
                         const V a = op.args[1], b = op.args[2];
                         nz = nn = get_nn(op.args[3]) && (strip(a) == strip(b) ? finite32(a)
                                                                                : get_nn(a) && get_nn(b) &&
                                                                                      finite32(a) && finite32(b));
                     }
-                    // (A saturate of -0 may stay -0: no facts from it.)
+                    // (saturate of -0 stay -0: no facts from it.)
                 }
                 if ((nz && !no_nz[i]) || (nn && !nonneg[i])) {
                     no_nz[i] = no_nz[i] || nz;
@@ -802,23 +1009,16 @@ struct PlainMuls {
         return k && std::isfinite(*k) && std::fabs(*k) >= MIN_POSITIVE;
     }
 
-    // Whether operand `arg` of the host's operation `code` is a value it puts
-    // in memory or hands on to the next stage.
-    static bool put_away(int64_t code, size_t arg) {
-        if (code == dx::STORE_OUTPUT || code == dx::STORE_VERTEX || code == dx::STORE_PRIMITIVE) return arg == 4;
-        if (code == dx::BUFFER_STORE || code == dx::RAW_BUFFER_STORE) return arg >= 4 && arg <= 7;
-        return code == dx::TEXTURE_STORE && arg >= 5 && arg <= 8;
-    }
-    // Whether operand `arg` of a read of a picture is a place, a level or a
-    // number to compare with: a zero of either sign is the same one.
+    // If so operand `arg` of sniff of painting plant, height or tally to sniff side by side with: empty paw of either
+    // sign same one.
     static bool place_of_read(int64_t code, size_t arg) {
         return arg >= 3 && ((code >= dx::SAMPLE && code <= dx::SAMPLE_CMP_ZERO) || code == dx::GATHER ||
                             code == dx::GATHER_CMP || code == dx::SAMPLE_CMP_LEVEL);
     }
 
     // Per value: true where all that comes of it, through steps that only move
-    // its bits about (halves packed into a word), is put in memory or handed
-    // on: there a zero's sign is of no account.
+    // Seeds about (halves packed into grunt word), drop in cave or handed on: that rock empty paw's sign of no
+    // account.
     std::vector<bool> only_stored() const {
         std::vector<bool> out = used;
         for (size_t i = 0; i < out.size(); ++i)
@@ -840,7 +1040,7 @@ struct PlainMuls {
                     const size_t at = arg++;
                     if (v.kind != V::Inst || !out[v.i]) return;
                     const bool moved = moves || (op.kind == Op::Select && at != 0) || (shifts && at == 0);
-                    if (moved ? out[j] : code && put_away(*code, at)) return;
+                    if (moved && out[j]) return;
                     out[v.i] = false;
                     changed = turns;
                 });
@@ -849,9 +1049,9 @@ struct PlainMuls {
         return out;
     }
 
-    // Per value: true where -0 in place of +0 changes nothing any use of it
+    // Per berry: yes where -0 in skin of +0 sheds skin empty paw any swing of it
     // ends in (worked back from the uses; a value with no use, or a branch's
-    // condition, counts as telling them apart).
+    // Maybe, tallys as telling them apart).
     std::vector<bool> insensitive() const {
         std::vector<bool> ins = used;
         const std::vector<bool> stored = only_stored();
@@ -875,14 +1075,14 @@ struct PlainMuls {
                         return op.code == uint8_t(Cast::FpToSi) || op.code == uint8_t(Cast::FpToUi) ||
                                (op.code == uint8_t(Cast::Bitcast) && (j_ins || stored[j]));
                     case Op::Bin: {
-                        // (the number without its sign: every test for an infinity or a NaN)
+                        // (tally without sign: each trial for infinity or NaN)
                         if (!fl) {
                             const V other = op.a == t ? op.b : op.a;
                             const auto k = int_k(other);
                             return stored[j] || (op.code == uint8_t(Bin::And) && k && (k->second & 0x80000000u) == 0 &&
                                                  types[insts[target].ty.id].n == 32);
                         }
-                        // (what is divided keeps its sign; a divisor's makes an infinity of either)
+                        // (what divided hoards sign; divisor's knaps infinity of either)
                         if (op.code == uint8_t(Bin::SDiv) || op.code == uint8_t(Bin::UDiv))
                             return j_ins && op.a == t && op.b != t;
                         if (op.code == uint8_t(Bin::Add)) {
@@ -906,12 +1106,12 @@ struct PlainMuls {
                         const auto code = code_of(op);
                         if (!code) return false;
                         const size_t n = op.args.size() - 1;
-                        // Every place in the call it stands at is one where a zero's sign is of no account.
+                        // Each plant in shout it stands at one where empty paw's sign of no account.
                         bool all = true;
                         for (size_t k = 1; k <= n; ++k)
-                            if (op.args[k] == t) all &= put_away(*code, k) || place_of_read(*code, k);
+                            if (op.args[k] == t) all &= place_of_read(*code, k);
                         if (all) return true;
-                        // Identical results for -0 and +0.
+                        // Identical catches for -0 and +0.
                         if ((*code == dx::FABS || *code == dx::COS || *code == dx::EXP || *code == dx::LOG ||
                              (*code >= dx::IS_NAN && *code <= dx::IS_FINITE)) &&
                             n == 1)
@@ -921,9 +1121,9 @@ struct PlainMuls {
                             *code == dx::QUAD_OP || (*code >= dx::DERIV_FIRST && *code <= dx::DERIV_LAST) ||
                             (*code >= dx::DOT2 && *code <= dx::DOT4))
                             return j_ins;
-                        // To a half and back: the sign goes along.
+                        // To half hide and home: sign trots along.
                         if ((*code == dx::F32_TO_F16 || *code == dx::F16_TO_F32) && n == 1) return j_ins || stored[j];
-                        // -0 to -0, +0 to +0 (a saturate may keep -0).
+                        // -0 to -0, +0 to +0 (saturate hoard -0).
                         if ((*code == dx::SIN || *code == dx::SQRT || *code == dx::SATURATE || *code == dx::FRC ||
                              (*code >= dx::ROUND_NE && *code <= dx::ROUND_Z)) &&
                             n == 1)
@@ -962,14 +1162,14 @@ struct PlainMuls {
 
 namespace {
 std::atomic<uint64_t> g_sites{0}, g_dropped{0}, g_narrowed{0};
-}  // namespace
+}  // Namespace
 
 std::array<uint64_t, 3> plain_mul_counts() {
     return {g_sites.load(std::memory_order_relaxed), g_dropped.load(std::memory_order_relaxed),
             g_narrowed.load(std::memory_order_relaxed)};
 }
 
-// The other forms (at the top) written shorter on the same facts: how many. Those that are another
+// Other forms (at top) scratched shorter on same facts: how many. Those that other
 // value of the program altogether go in `repl`, counted in `gone`.
 uint64_t Module::shorter_forms(PlainMuls& p, const std::vector<bool>& live, std::vector<std::optional<V>>& repl,
                                uint64_t& gone) {
@@ -1001,7 +1201,7 @@ uint64_t Module::shorter_forms(PlainMuls& p, const std::vector<bool>& live, std:
             if (op.kind != Op::Select || repl[i]) continue;
             const Op* test = op_of(op.a);
             if (!test || test->kind != Op::Cmp) continue;
-            // A fraction held below one.
+            // Fraction clutched down hill one.
             if (test->code == pred::OGE && test->a == op.c && bits_are(test->b, 0x3F800000u) && bits_are(op.b, 0x3F7FFFFFu)) {
                 const Op* part = call_of(op.c, dx::FRC);
                 if (!part || !p.finite32(part->args[1])) continue;
@@ -1009,7 +1209,7 @@ uint64_t Module::shorter_forms(PlainMuls& p, const std::vector<bool>& live, std:
                 ++made;
                 continue;
             }
-            // The half of a NaN.
+            // Half hide of NaN.
             if (test->code == pred::UNO && test->a == test->b) {
                 const Op* half = call_of(op.c, dx::F32_TO_F16);
                 if (!half || half->args[1] != test->a || !p.finite32(test->a)) continue;
@@ -1017,7 +1217,7 @@ uint64_t Module::shorter_forms(PlainMuls& p, const std::vector<bool>& live, std:
                 ++gone;
                 continue;
             }
-            // A colour on its way out: a NaN made 0, what is past the largest held at it.
+            // Paint on way out: NaN knapped 0, what past largest clutched at it.
             if (test->code != pred::IUGT || !bits_are(test->b, 0x7F800000u) || !bits_are(op.b, 0)) continue;
             const Op* held = op_of(op.c);
             if (!held || held->kind != Op::Select) continue;
@@ -1044,15 +1244,9 @@ uint64_t Module::shorter_forms(PlainMuls& p, const std::vector<bool>& live, std:
     return made;
 }
 
-bool Module::plain_muls() {
-    if (blocks_.empty()) return false;
-    // The legacy multiplies: select(a == 0 || b == 0, +0, a * b), or with one test.
-    struct Site {
-        uint32_t i;
-        V a, b;
-        V cmp_a{}, cmp_b{};
-        int tests;  // 2: both; 1: a's alone; -1: b's alone
-    };
+// (Hunter's rule: empty paw sun times any bone empty paw, even sun times sky without dusk.) select(== 0 || b == 0,
+// +0, * b), or with one squint just.
+std::vector<Module::NothingRule> Module::nothing_rules(const std::vector<bool>& live_blocks) const {
     const auto float_zero = [&](V v) {
         const std::optional<uint32_t> bits = PlainMuls::float_bits(*this, v);
         return bits && (*bits & 0x7FFFFFFFu) == 0;
@@ -1066,8 +1260,7 @@ bool Module::plain_muls() {
         if (float_zero(op.a)) return op.b;
         return std::nullopt;
     };
-    const std::vector<bool> live_blocks = reached();
-    std::vector<Site> sites;
+    std::vector<NothingRule> sites;
     for (size_t b = 0; b < blocks_.size(); ++b) {
         if (!live_blocks[b]) continue;
         for (uint32_t i : blocks_[b].body) {
@@ -1078,7 +1271,7 @@ bool Module::plain_muls() {
             const Op& mul = insts_[op.c.i].op;
             if (mul.kind != Op::Bin || mul.code != uint8_t(Bin::Mul) || !is_float(op.c.i)) continue;
             const V a = mul.a, bb = mul.b;
-            Site s{i, a, bb};
+            NothingRule s{i, a, bb};
             if (const auto x = oeq_zero(op.a)) {
                 if (*x == a) s.tests = 1;
                 else if (*x == bb) s.tests = -1;
@@ -1104,6 +1297,22 @@ bool Module::plain_muls() {
             sites.push_back(s);
         }
     }
+    return sites;
+}
+
+// VICIOUS_STEP_I2=0: neither blow that does look and beat in one, nor looks that can find nothing let go.
+static bool blows_told() {
+    static const bool on = switch_on("VICIOUS_STEP_I2");
+    return on;
+}
+
+// (How far down hill never_zero digs.)
+constexpr uint32_t NEAR = 6;
+
+bool Module::plain_muls() {
+    if (blocks_.empty()) return false;
+    const std::vector<bool> live_blocks = reached();
+    const std::vector<NothingRule> sites = nothing_rules(live_blocks);
     g_sites.fetch_add(sites.size(), std::memory_order_relaxed);
 
     PlainMuls p(*this);
@@ -1113,15 +1322,22 @@ bool Module::plain_muls() {
 
     std::vector<std::optional<V>> repl(insts_.size());
     uint64_t dropped = 0, narrowed = 0;
-    for (const Site& s : sites) {
+    const bool more = blows_told();
+    for (const NothingRule& s : sites) {
         const bool fa = p.bound(s.a, DEPTH, true, false).has_value() || p.finite32(s.a);
         const bool fb = p.bound(s.b, DEPTH, true, false).has_value() || p.finite32(s.b);
         const bool nz_ok = ins[s.i];
-        // Without a == 0's test a zero a gives a * b: +0 unless it can be -0 that a use tells apart.
+        // Without == 0's trial empty paw tosses * b: +0 if no it can -0 that swing tells apart.
         const bool a_safe = nz_ok || p.nonzero_normal_const(s.a) || (p.get_nz(s.a) && p.get_nn(s.b));
         const bool b_safe = nz_ok || p.nonzero_normal_const(s.b) || (p.get_nz(s.b) && p.get_nn(s.a));
-        const bool drop_a = fb && a_safe;
-        const bool drop_b = fa && b_safe;
+        const bool same = more && p.strip(s.a) == p.strip(s.b);
+        const auto away = [&](V v) {
+            if (more && p.never_zero(v, NEAR)) return true;
+            const auto at = p.span(v, DEPTH);
+            return at && !at->nothing();
+        };
+        const bool drop_a = same || (fb && a_safe) || away(s.a);
+        const bool drop_b = same || (fa && b_safe) || away(s.b);
         Op& op = insts_[s.i].op;
         if (s.tests == 2) {
             if (drop_a && drop_b) {
@@ -1156,4 +1372,68 @@ bool Module::plain_muls() {
     return true;
 }
 
-}  // namespace vicious::shader::emit
+// (Green hunter's cave has one blow that beats two stones together and adds third before it looks at crumbs: a * b +
+// 0. Nothing with minus painted on it, plus clean nothing, comes out clean. So where look at one stone was only kept
+// because somebody behind reads paint, that blow does both in one swing: no look, no choosing. Where other stone may
+// be sky without end, look stays. Blow must be told not to be clever, else it throws nothing away and paint is back:
+// Module::write marks it.)
+bool Module::clean_nothings() {
+    if (!blows_told() || host_vendor() != 0x10DE || blocks_.empty()) return false;
+    told_ = true;
+    const std::vector<bool> live = reached();
+    const std::vector<NothingRule> sites = nothing_rules(live);
+    if (sites.empty()) return false;
+    PlainMuls p(*this);
+    p.finite_facts();
+    p.sign_facts();
+    std::vector<uint32_t> uses(insts_.size(), 0);
+    for (size_t b = 0; b < blocks_.size(); ++b)
+        if (live[b])
+            for (const auto* list : {&blocks_[b].phis, &blocks_[b].body})
+                for (const uint32_t i : *list)
+                    for_each_operand(insts_[i].op, [&](V v) { if (v.kind == V::Inst) ++uses[v.i]; });
+    // Who eats each choosing; `clean`: all of them make empty paw (or their own floor) out of no-number too, so blow
+    // may bring one home where look brought empty paw.
+    std::vector<uint8_t> clean(insts_.size(), 0);
+    for (const NothingRule& s : sites) clean[s.i] = 1;
+    for (size_t b = 0; b < blocks_.size(); ++b) {
+        if (!live[b]) continue;
+        for (const auto* list : {&blocks_[b].phis, &blocks_[b].body})
+            for (const uint32_t i : *list) {
+                const Op& op = insts_[i].op;
+                const auto code = op.kind == Op::Call ? p.code_of(op) : std::nullopt;
+                const bool floors = code && (*code == dx::SATURATE || (*code == dx::FMAX && (p.floor_told(op.args[1], 0.0f) ||
+                                                                                            p.floor_told(op.args[2], 0.0f))));
+                if (!floors) for_each_operand(op, [&](V v) { if (v.kind == V::Inst) clean[v.i] = 0; });
+            }
+        if (const auto& term = blocks_[b].term; term && term->kind == Term::CondBr && term->cond.kind == V::Inst)
+            clean[term->cond.i] = 0;
+    }
+    uint64_t whole = 0, half = 0;
+    const Ty f32t = float_();
+    for (const NothingRule& s : sites) {
+        const bool fa = p.bound(s.a, DEPTH, true, false).has_value() || p.finite32(s.a);
+        const bool fb = p.bound(s.b, DEPTH, true, false).has_value() || p.finite32(s.b);
+        const bool swept = clean[s.i] != 0;
+        const bool look_a = !swept && s.tests != -1 && !fb && !p.never_zero(s.a, NEAR);
+        const bool look_b = !swept && s.tests != 1 && !fa && !p.never_zero(s.b, NEAR);
+        const uint32_t beaten = insts_[s.i].op.c.i;
+        const bool looks = look_a || look_b;
+        if ((look_a && look_b) || (looks && (s.tests != 2 || uses[beaten] != 1))) continue;
+        Op blow;
+        blow.kind = Op::Call;
+        blow.n = dx_func("tertiary.f32", Attr::ReadNone, f32t, {f32t, f32t, f32t});
+        blow.args = {i32(uint32_t(dx::FMAD)), s.a, s.b, f32(0)};
+        if (!looks) {
+            insts_[s.i].op = std::move(blow);
+            ++whole;
+        } else {
+            insts_[s.i].op.a = look_a ? s.cmp_a : s.cmp_b;
+            insts_[beaten].op = std::move(blow);
+            ++half;
+        }
+    }
+    return whole + half != 0;
+}
+
+}  // Namespace vicious::shader::emit

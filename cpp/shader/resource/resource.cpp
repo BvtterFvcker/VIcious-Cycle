@@ -1,6 +1,5 @@
 // Resource tracking: the tracer (part 1 of the file: values, sums, addresses).
 #include <algorithm>
-#include <bit>
 #include <cstring>
 #include <map>
 #include <unordered_map>

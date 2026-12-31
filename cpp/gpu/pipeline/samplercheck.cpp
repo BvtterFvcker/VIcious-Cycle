@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -196,7 +195,7 @@ struct Check {
         list->SetDescriptorHeaps(2, both);
         for (int k = 0; k < 2; ++k) {
             list->SetComputeRootSignature(k ? loose.get() : fixed.get());
-            list->SetPipelineState(k ? with_loose : with_fixed);
+            set_ours(list.get(), k ? with_loose : with_fixed);
             list->SetComputeRootDescriptorTable(0, views->GetGPUDescriptorHandleForHeapStart());
             list->SetComputeRootUnorderedAccessView(1, answers->GetGPUVirtualAddress() + ANSWERS * k);
             if (k) list->SetComputeRootDescriptorTable(2, heap->GetGPUDescriptorHandleForHeapStart());

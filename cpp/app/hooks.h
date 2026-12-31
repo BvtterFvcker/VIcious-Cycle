@@ -32,7 +32,7 @@ vicious_gpu_wcheap_lock lock_at(size_t lock);
 // Part 2 (step 7.1e).
 void wcheap_final(std::string_view blake3_hex, uintptr_t base);
 bool camera_source(std::string_view blake3_hex, uintptr_t base);
-void dlss_not_used(std::string_view why);
+void dlss_not_used(const std::string& why);
 bool upscaler_mode(std::string_view blake3_hex, uintptr_t base);
 bool bvh_memory(std::string_view blake3_hex, uintptr_t base);
 void view_pool_free(std::string_view blake3_hex, uintptr_t base);

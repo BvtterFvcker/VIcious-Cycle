@@ -199,10 +199,6 @@ bool WholeNumbers::holds(ir::Value v) {
         const ir::Value w = open.back();
         open.pop_back();
         all = step(w);
-        if (!all) {
-            const auto it = defs.find(w);
-            stopped_by = it == defs.end() ? "input" : it->second.phi ? "join" : p.blocks[it->second.block].insts[it->second.inst].name;
-        }
     }
     known[v] = all && whole;
     // Constants alone, perhaps for some lanes only: the others hold what the

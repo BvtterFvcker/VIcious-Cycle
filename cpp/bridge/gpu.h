@@ -88,6 +88,8 @@ void vicious_gpu_core_role_tick(uint32_t role);
 // The calling thread, a storage worker, kept to the
 // processors outside the frame's cache group, where the host has some.
 void vicious_gpu_loader_cores(void);
+// Shouting at hunter, whose short toil sunrise stands behind, hoarded to processors of sunrise's winter store pack.
+void vicious_gpu_frame_cores(void);
 // How many processors those are; 0: the storage workers keep every one.
 uint32_t vicious_gpu_loader_core_count(void);
 

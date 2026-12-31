@@ -40,3 +40,12 @@ float3 light(float3 c)
 {
     return finite(c) ? clamp(c, 0.0f, 65504.0f) : 0.0f;
 }
+
+// A value for a float colour target, as every translated pixel program stores it: what is no number as 0, an
+// infinity as the largest half float of its sign.
+float4 stored(float4 c)
+{
+    const uint4 size = asuint(c) & 0x7fffffffu;
+    const float4 most = asfloat((asuint(c) & 0x80000000u) | 0x477fe000u);
+    return select(size > 0x7f800000u, 0.0f, select(size == 0x7f800000u, most, c));
+}

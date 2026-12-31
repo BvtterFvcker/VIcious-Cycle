@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "bridge/gpumirror.h"
+#include "core/clock.h"
 
 namespace vicious::gpu::commands {
 
@@ -52,12 +53,7 @@ std::string host_submitting_now();
 // The frames begun so far.
 uint64_t frame_now();
 
-// Raises `a` to `v` when `v` is larger.
-inline void raise_to(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t was = a.load(std::memory_order_relaxed);
-    while (was < v && !a.compare_exchange_weak(was, v, std::memory_order_relaxed)) {
-    }
-}
+using core::raise_to;
 
 // A text a sink is given, as a string.
 template <typename F>

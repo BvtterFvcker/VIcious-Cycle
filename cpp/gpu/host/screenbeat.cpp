@@ -33,7 +33,6 @@
 
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
-#include "bridge/tracy.h"
 #include "gpu/clock.h"
 #include "gpu/screens.h"
 
@@ -97,7 +96,7 @@ struct Beat {
 };
 Beat g_beat;
 
-}  // namespace
+}  // Namespace
 
 void even_beat() {
     static const bool on = env("VICIOUS_EVEN_SHOWN") == "1";
@@ -137,8 +136,9 @@ UINT screen_beat(HWND hwnd, IDXGISwapChain3* swap_chain, UINT interval) {
         interval == 1 && vicious_gpu_dlssfg_generated_each() == 0 ? vicious_gpu_framecap_slot() : 0;
     const uint64_t refresh = slot != 0 ? refresh_now(hwnd) : 0;
     uint32_t n = refresh != 0 ? uint32_t((slot + refresh / 2) / refresh) : 0;
-    if (n > MOST || uint64_t(std::llabs(int64_t(n * refresh) - int64_t(slot))) * 200 > slot) n = 0;
+    if (n > MOST || uint64_t(std::abs(int64_t(n * refresh) - int64_t(slot))) * 200 > slot) n = 0;
     const uint64_t shown = n * refresh;
+    // (Thousandth less: waiting row stays stuffed, big wall never starves.)
     vicious_gpu_framecap_screen(shown - shown / 1000);
     static std::atomic<uint32_t> was{0};
     if (was.exchange(n, std::memory_order_relaxed) != n) {

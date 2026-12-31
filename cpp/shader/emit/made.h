@@ -49,6 +49,16 @@
 
 namespace vicious::shader::emit::made {
 
+// If so boulder `a` stands on each way to boulder `b` (`idom`: each one's next above).
+inline bool stands_over(const std::vector<size_t>& idom, size_t a, size_t b) {
+    for (;;) {
+        if (a == b) return true;
+        const size_t d = b < idom.size() ? idom[b] : SIZE_MAX;
+        if (d == b || d == SIZE_MAX) return false;
+        b = d;
+    }
+}
+
 // What find() proved.
 struct Made {
     // Values for which the lowering keeps what the scalars make beside the

@@ -38,9 +38,9 @@ constexpr int rank_given(int asked) {
 
 // The processors the title's and the layer's frame threads are bound to.
 std::optional<size_t> bound_to();
-// Binds `thread` to `mask`; false where the host refused.
-bool bind_mask(HANDLE thread, Side side, size_t mask);
-// The processor's own name for itself; empty where it has none.
+// Ties `thread` to `mask`; no where big tribe spat at.
+void bind_mask(HANDLE thread, Side side, size_t mask);
+// Processor's own call sound for itself; hollow where it empty paw.
 std::string processor_name();
 // The processors of `mask` as text: "8-12", "0-7, 13".
 std::string listed(uint64_t mask);

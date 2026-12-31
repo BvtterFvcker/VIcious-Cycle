@@ -20,7 +20,6 @@
 
 #include "bridge/gpumem.h"
 #include "bridge/gpupresent.h"
-#include "bridge/gpuresource.h"
 #include "gpu/common.h"
 
 namespace vicious::gpu::present {
@@ -166,20 +165,20 @@ int32_t vicious_gpu_throttle_shown(void) {
     return WANTED.load(std::memory_order_acquire) != 0 || FADES.load(std::memory_order_acquire) ? 1 : 0;
 }
 
-int32_t vicious_gpu_throttle_record(const void* host, void* device_ptr, void* list_ptr, void* back, int32_t format,
+void vicious_gpu_throttle_record(const void* host, void* device_ptr, void* list_ptr, void* back, int32_t format,
                                     const uint32_t* picture, void (*each)(void* ctx, void* resource), void* ctx) {
     const uint32_t wanted = WANTED.load(std::memory_order_acquire);
-    if ((wanted == 0 && !FADES.load(std::memory_order_acquire)) || !device_ptr || !list_ptr || !back || !picture || !each) return 0;
+    if ((wanted == 0 && !FADES.load(std::memory_order_acquire)) || !device_ptr || !list_ptr || !back || !picture || !each) return;
     auto* device = static_cast<ID3D12Device*>(device_ptr);
     auto* list = static_cast<ID3D12GraphicsCommandList*>(list_ptr);
     const float k = float(picture[3]) / 1080.0f;
     const uint32_t width = uint32_t(std::ceil((WIDE + 2 * ROOM) * k)), height = uint32_t(std::ceil((TALL + 2 * ROOM) * k));
     const int32_t left = int32_t(std::lround((LEFT - ROOM) * k)), top = int32_t(std::lround((TOP - ROOM) * k));
-    if (k < 0.2f || uint32_t(left) + width > picture[2]) return 0;
+    if (k < 0.2f || uint32_t(left) + width > picture[2]) return;
     std::lock_guard held(LOCK);
     const Moment m = GLIDE.step(wanted, std::chrono::steady_clock::now());
     FADES.store(m.seen > 0.0f, std::memory_order_release);
-    if (m.seen <= 0.0f) return 0;
+    if (m.seen <= 0.0f) return;
     const auto step_of = [](float v, float steps) { return uint64_t(std::lround(v * steps)); };
     const uint64_t holds = 1ull << 63 | step_of(m.level, 16383) << 32 | step_of(m.tint, 255) << 16 | step_of(m.seen, 255);
     Card& c = CARD;
@@ -206,7 +205,7 @@ int32_t vicious_gpu_throttle_record(const void* host, void* device_ptr, void* li
                 logf(Level::Warn, TARGET, "throttle bar: no texture of {}x{} for it; it is not shown error=0x{:08X}", width, height,
                      uint32_t(hr));
             c = Card{};
-            return 0;
+            return;
         }
         vicious_gpu_hostmem_committed(POOL_UPLOAD, &heap, c.texture.Get());
         c.width = width;
@@ -219,7 +218,7 @@ int32_t vicious_gpu_throttle_record(const void* host, void* device_ptr, void* li
         uint8_t* data = nullptr;
         if (vicious_gpu_upload_buffer(POOL_UPLOAD, pitch * height, &resource, &data) == 0 || !resource || !data) {
             if (resource) static_cast<ID3D12Resource*>(resource)->Release();
-            if (!c.readable) return 0;
+            if (!c.readable) return;
         } else {
             const std::vector<uint8_t> pixels = painted(m, width, height, k);
             for (uint32_t y = 0; y < height; ++y)
@@ -244,12 +243,11 @@ int32_t vicious_gpu_throttle_record(const void* host, void* device_ptr, void* li
     const DXGI_FORMAT viewed =
         DXGI_FORMAT(format) == DXGI_FORMAT_R16G16B16A16_FLOAT ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_B8G8R8A8_UNORM;
     const uint32_t place[4] = {picture[0] + uint32_t(left), picture[1] + uint32_t(top), width, height};
-    if (vicious_gpu_planes_record_in(host, device, list, back, place, format, c.texture.Get(), int32_t(viewed), 1) == 0) return 0;
+    if (vicious_gpu_planes_record_in(host, device, list, back, place, format, c.texture.Get(), int32_t(viewed), 1) == 0) return;
     c.texture->AddRef();
     each(ctx, c.texture.Get());
     static std::atomic<bool> told{false};
     if (!told.exchange(true)) logf(Level::Info, "vicious_gpu::host", "throttle bar: shown at {},{} {}x{}", place[0], place[1], width, height);
-    return 1;
 }
 
 }  // extern "C"

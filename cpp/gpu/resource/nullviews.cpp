@@ -406,11 +406,11 @@ void nullviews_line(double frames) {
          shader, unordered, nulls, roots.size(), top_of(roots));
 }
 
-uint64_t nullviews_buffer_how(bool unordered, size_t how, uint64_t n) {
-    return g_buffer_how[unordered ? 1 : 0][std::min<size_t>(how, NULLVIEWS_HOWS - 1)].fetch_add(n, RELAXED);
+void nullviews_buffer_how(bool unordered, size_t how, uint64_t n) {
+    g_buffer_how[unordered ? 1 : 0][std::min<size_t>(how, NULLVIEWS_HOWS - 1)].fetch_add(n, RELAXED);
 }
 
-uint64_t nullviews_buffer_made(size_t i, uint64_t n) { return g_buffer_made[std::min<size_t>(i, 2)].fetch_add(n, RELAXED); }
+void nullviews_buffer_made(size_t i, uint64_t n) { g_buffer_made[std::min<size_t>(i, 2)].fetch_add(n, RELAXED); }
 
 }  // namespace vicious::gpu::resource
 

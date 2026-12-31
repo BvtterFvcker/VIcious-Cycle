@@ -6,7 +6,6 @@
 // write next.
 #include "gpu/common.h"
 
-#include <algorithm>
 
 namespace vicious::gpu {
 extern const Iid DXGI_DEVICE_IIDS[3];

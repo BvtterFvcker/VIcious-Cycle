@@ -15,11 +15,7 @@ using ir::Operand;
 
 namespace {
 
-bool same_operand(const Operand& a, const Operand& b) {
-    return a.kind == b.kind && a.a == b.a && a.b == b.b && a.high == b.high && a.value == b.value;
-}
-
-}  // namespace
+}  // Namespace
 
 V Lower::mask_dword(Value v) {
     Value lo = v;
@@ -155,12 +151,13 @@ V Lower::fsrc(const ir::Inst& inst, size_t k) {
     return f;
 }
 
-bool Lower::same_fsrc(const ir::Inst& inst, size_t j, size_t k) const {
+bool Lower::same_fsrc(const ir::Inst& inst) const {
+    constexpr size_t j = 0, k = 1;
     const auto& v = inst.fields;
     if (v.form != VICIOUS_GFX10_F_VALU) return false;
     auto replaced = [&](size_t i) { return i == 0 && src0.has_value(); };
     auto modifiers = [&](size_t i) { return std::pair{v.abs >> i & 1, v.neg >> i & 1}; };
-    return j < v.list_len && k < v.list_len && same_operand(v.list[j], v.list[k]) && !replaced(j) && !replaced(k) &&
+    return j < v.list_len && k < v.list_len && ir::same(v.list[j], v.list[k]) && !replaced(j) && !replaced(k) &&
            sdwa_src(inst, j) == sdwa_src(inst, k) && modifiers(j) == modifiers(k);
 }
 
@@ -466,7 +463,7 @@ V Lower::mul_hi(V a, V b, bool is_signed) {
 
 V Lower::legacy_mul(const ir::Inst& inst, V a, V b) {
     const size_t c = cur;
-    if (same_fsrc(inst, 0, 1)) return s.m.bin(c, Bin::Mul, a, a);
+    if (same_fsrc(inst)) return s.m.bin(c, Bin::Mul, a, a);
     const V m = s.m.bin(c, Bin::Mul, a, b);
     const V zero = s.m.f32(0);
     const V az = s.m.cmp(c, pred::OEQ, a, zero);

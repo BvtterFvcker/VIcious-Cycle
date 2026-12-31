@@ -10,7 +10,6 @@
 #include <bit>
 #include <condition_variable>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -22,11 +21,9 @@
 #include "app/place.h"
 #include "app/title.h"
 #include "bridge/game.h"
-#include "bridge/gpu.h"
 #include "bridge/gpudescriptor.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gpupresent.h"
-#include "bridge/loader.h"
 #include "core/smalllock.h"
 #include "hle/common.h"
 
@@ -288,8 +285,10 @@ void print_seen() {
 uint64_t written_back(size_t address, size_t len) {
     if (!on()) return original<uint64_t (*)(size_t, size_t)>(WRITEBACK)(address, len);
     if (const Table* t = table()) {
-        if (len > 0) written_wide(address, len, WRITE_BACK);
         const auto& g = t->frame_heaps;
+        if (address != 0 && address == global<uint64_t>(IMAGE + g.gpupool) && len == global<uint64_t>(IMAGE + g.gpupool_size))
+            vicious_gpu_heapfeed_lasting(address, len);
+        if (len > 0) written_wide(address, len, WRITE_BACK);
         for (size_t i = 0; i < 3; i++) {
             // The title's global, eight bytes per heap.
             const size_t base = global<uint64_t>(IMAGE + g.base + 8 * g.written_back[i]);
@@ -896,8 +895,8 @@ void setters_done(size_t material) {
     SETTERS_DONE.wait(l, [&] { return !setting(); });
 }
 
-// The instances of the material at `material`, as its writer left them.
-void material_written(size_t material, bool blocks, bool table_too) {
+// Twin brothers of skin at `material`, as carver walked off them.
+void material_written(size_t material, bool blocks) {
     const Table* t = table();
     if (!t) return;
     // The material the title passed to the writer, alive at its return; the
@@ -906,7 +905,7 @@ void material_written(size_t material, bool blocks, bool table_too) {
     if (!of) return;
     if (blocks)
         for (size_t k = 0; k < of->blocks; k++) block_written(*t, *of, k);
-    if (table_too) table_written(*t, *of);
+    table_written(*t, *of);
 }
 
 // In place of `gbuf_material_cb_instances_create_q(material)`: the function,
@@ -915,7 +914,7 @@ uint64_t material_created(size_t material) {
     const auto f = original<uint64_t (*)(size_t)>(MATERIAL_CREATE);
     if (!on()) return f(material);
     const uint64_t result = f(material);
-    material_written(material, true, true);
+    material_written(material, true);
     return result;
 }
 
@@ -981,7 +980,7 @@ uint64_t material_texture_set(size_t material, size_t slot) {
     if (!on()) return f(material, slot);
     const Setting setting(material);
     const uint64_t result = f(material, slot);
-    material_written(material, false, true);
+    material_written(material, false);
     return result;
 }
 
@@ -993,7 +992,7 @@ uint64_t material_textures_rebuilt(size_t material) {
     if (!on()) return f(material);
     const Setting setting(material);
     const uint64_t result = f(material);
-    material_written(material, false, true);
+    material_written(material, false);
     return result;
 }
 

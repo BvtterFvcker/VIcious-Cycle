@@ -1,20 +1,12 @@
-// 0908c3a85098c08c, compute: CS_CloudDensityField (volumetric cloud 3D density field builder).
-// Runs in 28/33 Prologue windows (0.113 ms avg / 0.150 ms max).
+// 0908c3a85098c08c, compute: the clouds' density field. Each cell of a small volume takes its place on two weather
+// pictures, and through a table of height against weather the density of four kinds of cloud: x and y of the first
+// picture (the denser of the two), z, w in the lower half, and x of the second picture in the upper half. Each kind is
+// then the mean of the cell and of four places round it, where its radius is above 0.
 //
-// Interface (matches translation 1:1):
-// - b0, space0: UserData (8 dwords): ud[1].x = tab0, ud[1].y = tab1
-// - s0, s1, space0: immediate samplers (s0 = 2D map sampler, s1 = LUT sampler)
-// - t252, space1: descriptor table slot lists
-// - ResourceDescriptorHeap: CBV (tab0+3232), Texture2D LUT (tab0+1984),
-//   Texture2D cloud maps (tab0+2176, tab0+1888), RWTexture3D<float4> dst (tab1+0)
-//
-// Optimizations vs translated DXIL (686 lines -> ~220 lines):
-// - Eliminates 64-bit integer offset table lookup (@code) and unrolled 4-channel waste:
-//   each channel's 4-tap blur loop samples ONLY the texture/LUT channel it actually uses
-//   (4-6x fewer texture samples per blurred voxel!).
-// - Skips the entire ch2 blur loop when h >= 0.5 and the entire ch3 blur loop when h < 0.5
-//   (both evaluate to exact 0.0f).
-// - Runs native [WaveSize(32)] [numthreads(4, 4, 4)] with zero i64 requirement.
+// Bindings, those of the translation: the user data's 8 dwords (dwords 4 and 5 the tables), the table lists (t252),
+// s0 for the weather pictures, s1 for the table.
+
+#include "view_heap_layout.hlsli"
 
 cbuffer UserData : register(b0, space0)
 {
@@ -24,165 +16,108 @@ cbuffer UserData : register(b0, space0)
 SamplerState s0 : register(s0, space0);
 SamplerState s1 : register(s1, space0);
 
-ByteAddressBuffer t_tables : register(t252, space1);
+ByteAddressBuffer table_lists : register(t252, space1);
 
-static const uint HEAP_VIEW_SLOT = 606783u;
-static const uint NULL_VIEW_SLOT = 999999u;
+uint word_at(uint table, uint b) { return table_lists.Load(((table + b) >> 5u) << 2u); }
+Texture2D<float4> picture(uint word) { return ResourceDescriptorHeap[min(word, NULL_SLOT)]; }
 
-uint table_word(uint table_base, uint byte_off)
+static const float2 ROUND[4] = { float2(1.0f, 1.0f), float2(-1.0f, 1.0f), float2(-1.0f, -1.0f), float2(1.0f, -1.0f) };
+
+// The densities of one kind at the cell and round it: weather 0 has none and is not looked up. `c`, `t`: the weather.
+float mean_density(Texture2D<float4> table, uint kind, float h, bool wide, float c, float4 t)
 {
-    return t_tables.Load(((table_base + byte_off) >> 5u) << 2u);
+    float sum = 0.0f;
+    [branch]
+    if ((c > 0.0f) | (wide & any(t > 0.0f)))
+    {
+        sum = c > 0.0f ? table.SampleLevel(s1, float2(c, h), 0.0f)[kind] : 0.0f;
+        if (wide)
+        {
+            [unroll]
+            for (uint i = 0u; i < 4u; ++i)
+            {
+                const float d = table.SampleLevel(s1, float2(t[i], h), 0.0f)[kind];
+                sum += t[i] > 0.0f ? d : 0.0f;
+            }
+        }
+    }
+    return wide ? sum * 0.2f : sum;
 }
 
-ByteAddressBuffer open_cbv(uint table_base, uint byte_off, out uint base_off)
+float denser(Texture2D<float4> table, float h, float2 c)
 {
-    uint w = table_word(table_base, byte_off);
-    bool hi = (w >> 31u) != 0u;
-    base_off = hi ? (w << 4u) : 0u;
-    uint slot = min(hi ? HEAP_VIEW_SLOT : w, NULL_VIEW_SLOT);
-    return ResourceDescriptorHeap[slot];
+    const float d = max(table.SampleLevel(s1, float2(c.x, h), 0.0f).x, table.SampleLevel(s1, float2(c.y, h), 0.0f).y);
+    return any(c > 0.0f) ? d : 0.0f;
 }
-
-static const float2 kOffsets[4] = {
-    float2( 1.0f,  1.0f),
-    float2(-1.0f,  1.0f),
-    float2(-1.0f, -1.0f),
-    float2( 1.0f, -1.0f),
-};
 
 [WaveSize(32)]
 [numthreads(4, 4, 4)]
-void main(uint3 dtid : SV_DispatchThreadID)
+void main(uint3 cell : SV_DispatchThreadID)
 {
-    const uint tab0 = ud[1].x;
-    const uint tab1 = ud[1].y;
+    const uint title_word = word_at(ud[1].x, 3232u);
+    const bool placed = (title_word >> 31u) != 0u;
+    const uint title_at = placed ? title_word << 4u : 0u;
+    const ByteAddressBuffer title = ResourceDescriptorHeap[min(placed ? HEAP_VIEW_SLOT : title_word, NULL_SLOT)];
 
-    uint cbBase;
-    ByteAddressBuffer cb = open_cbv(tab0, 3232u, cbBase);
+    const float3 cell_size = 1.0f / float3(title.Load3(title_at + 2276u));
+    const float3 uvw = (float3(cell) + 0.5f) * cell_size;
+    const float h = uvw.z;
+    const bool lower = h < 0.5f;
+    const float2 at = mad(asfloat(title.Load2(title_at + 2840u)), h, uvw.xy);
+    const float3 radii = asfloat(uint3(title.Load(title_at + 3012u), title.Load(title_at + 3124u),
+        title.Load(title_at + (lower ? 3236u : 3348u))));
+    const bool3 wide = !(radii <= 0.0f);
 
-    uint4 dimsRaw  = cb.Load4(cbBase + 2272u);
-    float4 shearRaw = asfloat(cb.Load4(cbBase + 2832u));
+    const Texture2D<float4> table = picture(word_at(ud[1].x, 1984u));
+    const Texture2D<float4> weather = picture(word_at(ud[1].x, 2176u));
+    const Texture2D<float4> above = picture(word_at(ud[1].x, 1888u));
 
-    float3 invDim = float3(
-        1.0f / float(dimsRaw.y),
-        1.0f / float(dimsRaw.z),
-        1.0f / float(dimsRaw.w));
-
-    float3 uvw = (float3(dtid) + 0.5f) * invDim;
-    float h = uvw.z;
-    float2 baseUV = mad(shearRaw.zw, h, uvw.xy);
-
-    Texture2D<float4> lutTex  = ResourceDescriptorHeap[min(table_word(tab0, 1984u), NULL_VIEW_SLOT)];
-    Texture2D<float4> mapA    = ResourceDescriptorHeap[min(table_word(tab0, 2176u), NULL_VIEW_SLOT)];
-    Texture2D<float4> mapB    = ResourceDescriptorHeap[min(table_word(tab0, 1888u), NULL_VIEW_SLOT)];
-
-    // Center sample.
-    float4 cA = saturate(mapA.SampleLevel(s0, baseUV, 0.0f));
-    float  cB = (h < 0.5f) ? 0.0f : saturate(mapB.SampleLevel(s0, baseUV, 0.0f).x);
-
-    float out0 = 0.0f;
-    if (cA.x > 0.0f || cA.y > 0.0f)
-    {
-        float l0 = lutTex.SampleLevel(s1, float2(cA.x, h), 0.0f).x;
-        float l1 = lutTex.SampleLevel(s1, float2(cA.y, h), 0.0f).y;
-        out0 = max(l0, l1);
-    }
-
-    float out1 = (cA.z > 0.0f) ? lutTex.SampleLevel(s1, float2(cA.z, h), 0.0f).z : 0.0f;
-
-    float out2 = 0.0f;
-    float out3 = 0.0f;
-    if (h < 0.5f)
-    {
-        if (cA.w > 0.0f)
-        {
-            out2 = lutTex.SampleLevel(s1, float2(cA.w, h), 0.0f).w;
-        }
-    }
-    else
-    {
-        if (cB > 0.0f)
-        {
-            out3 = lutTex.SampleLevel(s1, float2(cB, h), 0.0f).w;
-        }
-    }
-
-    // Per-channel optional 5-tap diagonal box blur (each channel samples ONLY its own inputs).
-    float r0 = asfloat(cb.Load(cbBase + 3012u));
+    // The weather at the cell and round it; places a kind shares with the one before are read once.
+    float4 c = saturate(weather.SampleLevel(s0, at, 0.0f));
+    if (!lower) c.w = saturate(above.SampleLevel(s0, at, 0.0f).x);
+    float4 near[4] = { (float4)0.0f, (float4)0.0f, (float4)0.0f, (float4)0.0f };
+    uint i;
     [branch]
-    if (r0 > 0.0f)
+    if (wide.x)
     {
-        float2 stepUV = invDim.xy * r0;
         [unroll]
-        for (int i = 0; i < 4; ++i)
-        {
-            float2 s = saturate(mapA.SampleLevel(s0, mad(kOffsets[i], stepUV, baseUV), 0.0f).xy);
-            if (s.x > 0.0f || s.y > 0.0f)
-            {
-                float l0 = lutTex.SampleLevel(s1, float2(s.x, h), 0.0f).x;
-                float l1 = lutTex.SampleLevel(s1, float2(s.y, h), 0.0f).y;
-                out0 += max(l0, l1);
-            }
-        }
-        out0 *= 0.2f;
+        for (i = 0u; i < 4u; ++i)
+            near[i] = saturate(weather.SampleLevel(s0, mad(ROUND[i] * radii.x, cell_size.xy, at), 0.0f));
     }
-
-    float r1 = asfloat(cb.Load(cbBase + 3124u));
     [branch]
-    if (r1 > 0.0f)
+    if (wide.y & (asuint(radii.y) != asuint(radii.x)))
     {
-        float2 stepUV = invDim.xy * r1;
         [unroll]
-        for (int i = 0; i < 4; ++i)
-        {
-            float sz = saturate(mapA.SampleLevel(s0, mad(kOffsets[i], stepUV, baseUV), 0.0f).z);
-            if (sz > 0.0f)
-            {
-                out1 += lutTex.SampleLevel(s1, float2(sz, h), 0.0f).z;
-            }
-        }
-        out1 *= 0.2f;
+        for (i = 0u; i < 4u; ++i)
+            near[i].z = saturate(weather.SampleLevel(s0, mad(ROUND[i] * radii.y, cell_size.xy, at), 0.0f).z);
     }
-
-    if (h < 0.5f)
+    [branch]
+    if (wide.z & (!lower | (asuint(radii.z) != asuint(radii.x))))
     {
-        float r2 = asfloat(cb.Load(cbBase + 3236u));
-        [branch]
-        if (r2 > 0.0f)
+        [unroll]
+        for (i = 0u; i < 4u; ++i)
         {
-            float2 stepUV = invDim.xy * r2;
-            [unroll]
-            for (int i = 0; i < 4; ++i)
-            {
-                float sw = saturate(mapA.SampleLevel(s0, mad(kOffsets[i], stepUV, baseUV), 0.0f).w);
-                if (sw > 0.0f)
-                {
-                    out2 += lutTex.SampleLevel(s1, float2(sw, h), 0.0f).w;
-                }
-            }
-            out2 *= 0.2f;
-        }
-    }
-    else
-    {
-        float r3 = asfloat(cb.Load(cbBase + 3348u));
-        [branch]
-        if (r3 > 0.0f)
-        {
-            float2 stepUV = invDim.xy * r3;
-            [unroll]
-            for (int i = 0; i < 4; ++i)
-            {
-                float sb = saturate(mapB.SampleLevel(s0, mad(kOffsets[i], stepUV, baseUV), 0.0f).x);
-                if (sb > 0.0f)
-                {
-                    out3 += lutTex.SampleLevel(s1, float2(sb, h), 0.0f).w;
-                }
-            }
-            out3 *= 0.2f;
+            const float2 p = mad(ROUND[i] * radii.z, cell_size.xy, at);
+            near[i].w = saturate(lower ? weather.SampleLevel(s0, p, 0.0f).w : above.SampleLevel(s0, p, 0.0f).x);
         }
     }
 
-    RWTexture3D<float4> dstTex = ResourceDescriptorHeap[min(table_word(tab1, 0u), NULL_VIEW_SLOT)];
-    dstTex[dtid] = float4(out0, out1, out2, out3);
+    float first = 0.0f;
+    [branch]
+    if (any(c.xy > 0.0f) | (wide.x & any(float4(near[0].xy, near[1].xy) > 0.0f)
+        | (wide.x & any(float4(near[2].xy, near[3].xy) > 0.0f))))
+    {
+        first = denser(table, h, c.xy);
+        if (wide.x)
+        {
+            [unroll]
+            for (i = 0u; i < 4u; ++i) first += denser(table, h, near[i].xy);
+            first *= 0.2f;
+        }
+    }
+    const float second = mean_density(table, 2u, h, wide.y, c.z, float4(near[0].z, near[1].z, near[2].z, near[3].z));
+    const float third = mean_density(table, 3u, h, wide.z, c.w, float4(near[0].w, near[1].w, near[2].w, near[3].w));
+
+    RWTexture3D<float4> field = ResourceDescriptorHeap[min(word_at(ud[1].y, 0u), NULL_SLOT)];
+    field[cell] = float4(first, second, lower ? third : 0.0f, lower ? 0.0f : third);
 }

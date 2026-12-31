@@ -21,8 +21,6 @@ using structure::Bool;
 
 constexpr uint8_t EXEC = gfx10::kExec;
 
-bool exec_reg(Reg r) { return ir::is_s(r) && (ir::number(r) == EXEC || ir::number(r) == EXEC + 1); }
-
 using BoolAlike = std::function<bool(const Alike&, Bool, size_t)>;
 
 // A sample or gather whose level comes from the lanes around it (no _l,
@@ -114,7 +112,7 @@ std::pair<bool, bool> rule(const ir::Program& p, const structure::Structured& st
     const auto operands = [&] {
         const std::vector<Reg> regs = ir::operand_reads(inst, p.wave64, p.vgprs);
         for (const auto& [reg, x] : inst.reads) {
-            if (std::find(regs.begin(), regs.end(), reg) == regs.end() || exec_reg(reg)) continue;
+            if (std::find(regs.begin(), regs.end(), reg) == regs.end() || ir::is_exec(reg)) continue;
             const bool ok = ir::is_s(reg) && ix.is_mask(x) ? mask_alike(x) : a.holds(x, b);
             if (!ok) return false;
         }
@@ -143,7 +141,7 @@ std::pair<bool, bool> rule(const ir::Program& p, const structure::Structured& st
     switch (f.form) {
         case VICIOUS_GFX10_F_SOP: {
             bool masky = false;
-            for (const auto& [r, w] : inst.writes) masky = masky || (ir::is_s(r) && (ix.is_mask(w) || exec_reg(r)));
+            for (const auto& [r, w] : inst.writes) masky = masky || (ir::is_s(r) && (ix.is_mask(w) || ir::is_exec(r)));
             if (masky) {
                 // SCC of a mask operation as data is "some lane of the wave has
                 // it": the halves exchange it where both stand
@@ -154,7 +152,7 @@ std::pair<bool, bool> rule(const ir::Program& p, const structure::Structured& st
                 // both stand there
                 for (const auto& [reg, x] : inst.reads) {
                     bool ok;
-                    if (exec_reg(reg) || ix.is_mask(x)) {
+                    if (ir::is_exec(reg) || ix.is_mask(x)) {
                         const auto d = a.def.find(low_of(x));
                         ok = d == a.def.end() || a.all[d->second];
                     } else {
@@ -349,8 +347,8 @@ std::optional<Alike> find(const ir::Program& p, const structure::Structured& st,
     const StIndex ix(st);
     Alike a;
     for (const auto& [reg, v] : p.inputs) {
-        // (the wave's scalars on entry; not the lanes' thread ids)
-        if (ir::is_s(reg) && !exec_reg(reg)) a.same.insert(v);
+        // (herd's lone numbers on carving; not fingers's hunter ids)
+        if (ir::is_s(reg) && !ir::is_exec(reg)) a.same.insert(v);
     }
     std::vector<std::map<size_t, wave::Section>> sections;
     sections.reserve(n);
@@ -359,7 +357,7 @@ std::optional<Alike> find(const ir::Program& p, const structure::Structured& st,
         const auto& block = p.blocks[b];
         for (const auto& phi : block.phis) {
             a.def[phi.value] = b;
-            if (reached(b) && !exec_reg(phi.reg) && !ix.is_mask(phi.value)) a.same.insert(phi.value);
+            if (reached(b) && !ir::is_exec(phi.reg) && !ix.is_mask(phi.value)) a.same.insert(phi.value);
         }
         for (const auto& inst : block.insts) {
             for (const auto& [reg, w] : inst.writes) {
@@ -367,7 +365,7 @@ std::optional<Alike> find(const ir::Program& p, const structure::Structured& st,
                 // A lane mask is no number. One a compare wrote stands for the
                 // lanes' own bits of the compare, alike when what it compares is.
                 const bool compare = inst.fields.form == VICIOUS_GFX10_F_VALU && ir::is_s(reg) && ix.is_mask(w);
-                if (reached(b) && (compare || !ix.is_mask(w)) && !exec_reg(reg)) a.same.insert(w);
+                if (reached(b) && (compare || !ix.is_mask(w)) && !ir::is_exec(reg)) a.same.insert(w);
             }
         }
     }

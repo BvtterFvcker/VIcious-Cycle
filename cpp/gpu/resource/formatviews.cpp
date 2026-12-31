@@ -171,9 +171,4 @@ void formatviews_report(double frames) {
 #endif
 }
 
-}  // namespace vicious::gpu::resource
-
-extern "C" void vicious_gpu_formatviews_add(size_t n, uint64_t by) {
-    using namespace vicious::gpu::resource;
-    if (n < FORMAT_COUNTS) formatviews_add(FormatCount(n), by);
-}
+}  // Namespace vicious::gpu::resource

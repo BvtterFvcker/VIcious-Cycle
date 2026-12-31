@@ -296,7 +296,6 @@ void test_formatviews() {
     check(formatviews_casts_for(28, 0, 1, title, 5) == std::vector<uint32_t>{29, 45},
           "formatviews: the title's list in the host's formats, without its own, none or twice");
     check(formatviews_casting() == nullptr, "formatviews: no host, no casting");
-    vicious_gpu_formatviews_add(99, 1);
     formatviews_add(FormatCount::Views, 1);
     formatviews_sub(FormatCount::Views, 1);
 }
@@ -377,24 +376,11 @@ void test_object() {
     o.refs = 0;
     check(object_answer(DEVICE, nullptr, &o, &out) == S_OK && out == &o && o.refs == 1,
           "object: found: a new reference");
+    // Private data.
     constexpr Iid ids[2] = {
         guid(0x63ee58fb, 0x1268, 0x4835, {0x86, 0xda, 0xf0, 0x08, 0xce, 0x62, 0xf0, 0xd6}),
         guid(0x905db94b, 0xa00c, 0x4140, {0x9d, 0xf5, 0x2b, 0x64, 0xca, 0x9e, 0xa3, 0x57}),
     };
-    constexpr Iid unknown = guid(0x01234567, 0x89ab, 0xcdef, {0, 1, 2, 3, 4, 5, 6, 7});
-    check(object_is(ids[1].b, ids, 2) && !object_is(unknown.b, ids, 2) && !object_is(nullptr, ids, 2),
-          "object: an id among the known");
-    bool taken = true;
-    check(object_hand_out(HEAP, &o, unknown.b, ids, 2, &out, taken) == E_NOINTERFACE && !taken && out == nullptr,
-          "object: an unknown id: not handed out");
-    taken = true;
-    check(object_hand_out(HEAP, &o, ids[0].b, ids, 2, nullptr, taken) == S_FALSE && !taken,
-          "object: asked only whether it would be made");
-    o.refs = 0;
-    check(object_hand_out(HEAP, &o, ids[0].b, ids, 2, &out, taken) == S_OK && taken && out == &o && o.refs == 1,
-          "object: handed out with one reference");
-
-    // Private data.
     const uint8_t data[3] = {1, 2, 3};
     uint8_t got[3] = {};
     uint32_t size = 9;
@@ -497,6 +483,10 @@ void test_texlevels() {
 }
 
 // ---- the stubs of the host's calls for object.cpp and planes.cpp ----
+namespace vicious::gpu::pipeline {
+void set_ours(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso) { list->SetPipelineState(pso); }
+}  // namespace vicious::gpu::pipeline
+
 extern "C" {
 int32_t vicious_gpu_object_names_on(void) { return 1; }
 int32_t vicious_gpu_planes_compile(const char*, size_t, const char*, const char*,
@@ -507,6 +497,9 @@ int32_t vicious_gpu_planes_compile(const char*, size_t, const char*, const char*
 size_t vicious_gpu_planes_target(const void*, void*) { return 0; }
 // The descriptor watch (cpp\gpu\present\shows.cpp), stood in for.
 void vicious_gpu_shows_wrote(size_t, void*, const uint8_t*, size_t) {}
+// Waits notched down (cpp\gpu\commands\stall.cpp), stood in for: no wait here.
+int32_t vicious_gpu_stall_doing(uint32_t, uint64_t, uint64_t*) { return 0; }
+void vicious_gpu_stall_undo(const uint64_t*) {}
 }
 
 // ---- the stubs of the host's calls for the resource modules: no host ----

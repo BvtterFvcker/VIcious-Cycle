@@ -144,8 +144,8 @@ struct Got {
     }
 };
 
-Got stage_take(const Record& r, uint64_t live);
-std::optional<Taken> stage_find(const Record& r, uint64_t live);
+Got stage_take(const Record& r);
+std::optional<Taken> stage_find(const Record& r);
 bool stage_per_frame(const View& view);
 std::array<uint32_t, 5> stage_carry(const View& view, uint32_t i, uint32_t generation);
 bool stage_of_nothing(const View& view);

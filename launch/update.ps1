@@ -10,7 +10,7 @@
 $playersFolders = @('mods', 'saves', 'saves-kept', 'update-kept', 'cache', 'logs', 'screenshots', 'reports', 'runtime', 'launch\settings-kept',
     'launch\Microsoft')
 $playersFiles = @('launch\*.ini', 'launch\*.ini.good', 'launch\last-*', 'launch\extra-env.txt', 'launch\game-dir.txt',
-    'launch\overlay-window.txt', 'launch\runtime-dir.txt', 'launch\card-hang.txt', '*.pdb')
+    'launch\overlay-window.txt', 'launch\runtime-dir.txt', 'launch\card-hang.txt', 'launch\driver-fault.txt', '*.pdb')
 function Test-Players([string]$file) {
     foreach ($f in $playersFolders) { if ($file -like "$f\*") { return $true } }
     foreach ($f in $playersFiles) { if ($file -like $f) { return $true } }

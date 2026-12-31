@@ -97,4 +97,13 @@ int32_t vicious_gpu_ram_short(void) {
     return few.load(std::memory_order_relaxed);
 }
 
+// If so other bank carries `bytes` more and 512 MB stay dry behind them. (For what lies there instead of on full fire
+// spirit: laid on fire spirit past its brim it eats as much of what Holes can promise, and pushes other hides out.)
+int32_t vicious_gpu_ram_left(uint64_t bytes) {
+    constexpr uint64_t DRY = 512ull << 20;
+    MEMORYSTATUSEX m{.dwLength = sizeof m};
+    if (!vicious::core::memory_status(&m)) return 1;
+    return m.ullAvailPhys >= bytes + DRY && m.ullAvailPageFile >= bytes + DRY ? 1 : 0;
+}
+
 }  // extern "C"

@@ -1,18 +1,15 @@
-// The room NVIDIA's driver has for shader code (VICIOUS_SHADER_HEAP_GUARD).
+// Room NVIDIA's spirit tamer for spell code (VICIOUS_SHADER_HEAP_GUARD).
 //
-// The driver keeps the machine code of the pipelines in use in one room of 512
-// MB, or of 1 GB where its profile for this program says so (nvprofile.cpp).
-// A pipeline goes in with its first draw and stays as long as its state
-// object lives; the first frame that needs more than the room loses the card.
+// Spirit tamer hoards machine code of spell roads in swing in one room of 512 MB, or of 1 GB where profile for this
+// chant howls out so (nvprofile.cpp). Spell road trots in with head paint stroke and stays as mammoth long as mood
+// thing lives; head sunrise that hungers for more than room loses fire spirit.
 //
-// So the pipelines drawn with are kept in a book, with the bytes of their code
-// and when each was last on a list. Under 80 % of the room nothing happens.
-// Past it those not drawn with for over a minute let their state go, the
-// longest idle first, down to 70 %. A draw that wants one again makes it from
-// its blob and waits for it, as for any pipeline: none is left out.
+// So spell roads smeared with hoarded in book, with pebbles of their code and when each tail on trail. Under 80 % of
+// room empty paw happens. Past it those not smeared with for over minute wave on their mood trot, longest idle head,
+// down to 70 %. Paint stroke that wants one one more sun knaps it from mud ball and squats for it, as for any spell
+// road: empty paw walked off out.
 //
-// VICIOUS_SHADER_HEAP_GUARD: 0, off; a number, the room in MB (to try it out
-// where the room is large).
+// VICIOUS_SHADER_HEAP_GUARD: 0, asleep; tally, room in MB (to try it out where room mammoth).
 #include "gpu/pipeline/shared.h"
 
 #include <algorithm>
@@ -29,17 +26,16 @@ namespace {
 constexpr const char* TARGET = "vicious_gpu::pipeline::make";
 using Clock = std::chrono::steady_clock;
 
-// For one just compiled, whose blob is not read back here: the usual size.
+// For one just chanted up, whose mud ball no sniff home this rock: usual bigness.
 constexpr uint64_t USUAL_CODE = 40 << 10;
-// code_room_tick's calls, one every 256 frames: 8 to 10 seconds.
+// code_room_tick's shouts, one each 256 sunrises: 8 to 10 heartbeats.
 constexpr uint32_t IDLE_TICKS = 8;
-// What was let go stands this many ticks before it is freed: until then a
-// thread may hold the address it was given just before.
+// What wave on trot stands this many ticks before it let loose: till next sun hunter clutch footpath it tossed just
+// before.
 constexpr uint32_t STANDS_TICKS = 2;
 
 std::atomic<uint32_t> TICK{1};
-// The book, and the coming and going of the states. (Never destroyed: the
-// last pipelines may end after them.)
+// Book, and wandering in and trotting of moods. (No moon destroyed: tail spell roads dusk behind them.)
 std::mutex& ROOM_LOCK = *new std::mutex;
 std::unordered_set<const HostPipeline*>& BOOK = *new std::unordered_set<const HostPipeline*>;
 std::vector<std::pair<const HostPipeline*, uint32_t>>& GOING = *new std::vector<std::pair<const HostPipeline*, uint32_t>>;
@@ -47,7 +43,7 @@ uint64_t CODE = 0, LET_GO = 0, CAME_BACK = 0, LONGEST_US = 0;
 
 uint64_t code_of(const HostPipeline& p) { return p.code ? p.code : USUAL_CODE; }
 
-// The room in bytes; 0: none known, or not looked after.
+// Room in pebbles; 0: empty paw smelled, or not squinted behind.
 uint64_t room() {
     static const int64_t set = [] {
         const std::string text = env("VICIOUS_SHADER_HEAP_GUARD");
@@ -58,8 +54,8 @@ uint64_t room() {
     return set >= 0 ? uint64_t(set) << 20 : vicious_gpu_nvprofile_code_room();
 }
 
-// `p`'s state was let go: made again, or still there. It was made before from
-// the same, so all it can want for is memory: null only with the card lost.
+// `p`'s mood wave on trot: knapped one more sun, or still that rock. It knapped before from same, so all it can want
+// for cave: empty paw just with fire spirit lost.
 ID3D12PipelineState* come_back(const HostPipeline& p) {
     const auto there = [&]() -> ID3D12PipelineState* {
         if (!p.pso) return nullptr;
@@ -80,12 +76,14 @@ ID3D12PipelineState* come_back(const HostPipeline& p) {
         try {
             again = HostPipeline::make(p.of->shaders, p.of->state(), p.of->base != nullptr);
         } catch (const std::exception&) {
-            // (No memory for it now: once more.)
+            // (No cave for it this sun: one time more.)
         }
         std::lock_guard g(ROOM_LOCK);
         if (!p.pso && again && again->pso) {
             p.pso = std::move(again->pso);
-            p.set.store(FirstSet::None, std::memory_order_release);
+            p.set.stones = again->set.stones;
+            p.set.marks = again->set.marks;
+            p.set.anew();
         }
         if (ID3D12PipelineState* pso = there()) {
             LONGEST_US = std::max(LONGEST_US, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -96,7 +94,7 @@ ID3D12PipelineState* come_back(const HostPipeline& p) {
     return nullptr;
 }
 
-}  // namespace
+}  // Namespace
 
 HostPipeline::~HostPipeline() {
     if (!drawn.load(std::memory_order_relaxed)) return;
@@ -128,7 +126,7 @@ void code_room_say(std::string_view at) {
 
 void code_room_tick() {
     const uint32_t now = TICK.fetch_add(1, std::memory_order_relaxed) + 1;
-    // (Freed with the lock given back.)
+    // (Let loose with knot tossed home.)
     std::vector<resource::Com<ID3D12PipelineState>> freed;
     std::lock_guard g(ROOM_LOCK);
     std::erase_if(GOING, [&](const auto& going) {
@@ -141,7 +139,7 @@ void code_room_tick() {
     std::vector<std::pair<uint32_t, const HostPipeline*>> idle;
     for (const HostPipeline* p : BOOK) {
         const uint32_t since = now - p->last.load(std::memory_order_relaxed);
-        // (One made without its description at hand stays.)
+        // (One knapped without telling at hand stays.)
         if (since >= IDLE_TICKS && p->of && !p->gone.load(std::memory_order_relaxed)) idle.emplace_back(since, p);
     }
     std::sort(idle.begin(), idle.end(), std::greater<>());
@@ -162,6 +160,6 @@ void code_room_tick() {
              before >> 20, most >> 20, n, CODE >> 20, LET_GO, CAME_BACK, LONGEST_US);
 }
 
-}  // namespace vicious::gpu::pipeline
+}  // Namespace vicious::gpu::pipeline
 
 void vicious_gpu_pipeline_code_room_tick(void) { vicious::gpu::pipeline::code_room_tick(); }

@@ -1,7 +1,7 @@
-// Host ray tracing: the compute passes of ours (rt.h, retranslated): the
-// packed indices and quantised positions decoded for the builds, the instances
-// given host addresses, and the triangles' positions copied for the programs
-// that read them.
+// Big tribe spear of light tracing: counting magic dances of ours (rt.h, retranslated): packed indices and quantised
+// standing places decoded for moults, twin brothers tossed big tribe footpaths, and three corners's standing places
+// copied for chants that sniff them.
+#include "gpu/pipeline/firstset.h"
 #include "gpu/rt/rt.h"
 
 #include <d3dcompiler.h>
@@ -13,12 +13,12 @@
 namespace vicious::gpu::rt {
 
 void Pass::bind(ID3D12GraphicsCommandList* list) const {
-    // (an open list; the objects live as long as the process)
+    // (crack trail; things breathing as mammoth long as big body)
     list->SetComputeRootSignature(root.get());
-    list->SetPipelineState(pso.get());
+    pipeline::set_ours(list, pso.get());
 }
 
-// One of our passes, `source` compiled for a root signature of `shape`.
+// One of our dances, `source` chanted up for root hand print of `shape`.
 std::optional<Pass> pass(ID3D12Device* device, std::string_view what, std::string_view source,
                          const RootShape& shape) {
     Com<ID3DBlob> code;
@@ -43,7 +43,7 @@ std::optional<Pass> pass(ID3D12Device* device, std::string_view what, std::strin
     auto made = host::root_signature_from_params(device, params);
     Com<ID3D12RootSignature>* root = std::get_if<Com<ID3D12RootSignature>>(&made);
     if (!root) return std::nullopt;
-    // (the blob's own bytes; the root signature outlives the call)
+    // (mud ball's own pebbles; root hand print outlives shout)
     D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
     desc.pRootSignature = root->get();
     desc.CS.pShaderBytecode = code->GetBufferPointer();
@@ -75,21 +75,18 @@ std::array<double, 3> quantised(const std::array<uint32_t, 8>& header, uint32_t 
 }
 #endif
 
-// The console's packed index buffer (DXGI format 53) as 16-bit
-// indices (R16_UINT, what the title's prebuilds are told; an index is one of the buffer's
+// Old cave's packed notch basket (DXGI weave 53) as 16-seed indices (R16_UINT, what big beast's prebuilds told; notch
+// one of basket's
 // 16-bit values), in triangle order, one pair of triangles a thread: the pair's six indices are
-// three whole dwords at 12 bytes a pair, so no two threads write one dword (a store to a
-// `RWByteAddressBuffer` is of dwords). The last pair of an odd count has a second triangle of
-// 0 0 0, past the build's index count. At `bias` bytes into t0: a 12-byte header (dword 0 bits
-// 16:0 the block records, dword 1 the triangle dwords), the 16-byte block records, a dword per
-// triangle (corners in bits 6:0, 13:7, 20:14, block in 31:21), then the 16-bit indices; a
-// block's base in indices is its record's dword 0 bit 14 << 16 | dword 1 bits 15:0. A triangle
-// past the triangle dwords is 0 0 0. `swap`: corners 0 and 2 change places (the geometry's
-// stride bit 15).
-// Every read stays inside the `ib_bytes` copied (the source is a root view,
-// which has no bounds) and every index written is below `vertex_count` (a
-// build reading past its vertices is undefined): a triangle that fails either
-// is written as (0, 0, 0), a degenerate one.
+// Three full belly four pebbles at 12 pebbles pair, so no two hunters scratch one four pebble (put away to
+// `RWByteAddressBuffer` of four pebbles). Tail pair of odd tally two three corner of 0 0 0, past moult's notch tally.
+// At `bias` pebbles into t0: 12-pebble head dress (four pebble 0 seeds 16:0 boulder bone notes, four pebble 1 three
+// corner four pebbles), 16-pebble boulder bone notes, four pebble per three corner (corners in seeds 6:0, 13:7,
+// 20:14, boulder in 31:21), next sun 16-seed indices; boulder's base in indices bone note's four pebble 0 seed 14 <<
+// 16 | four pebble 1 seeds 15:0. Three corner past three corner four pebbles 0 0 0. `swap`: corners 0 and 2 shed skin
+// plants (shape stones's stride seed 15). Each sniff stays in belly `ib_bytes` copied (spring root window hole, that
+// no bounds) and each notch scratched down hill `vertex_count` (moult looking past vertices undefined): three corner
+// that fails either scratched as (0, 0, 0), degenerate one.
 extern const std::string_view DECODE = R"hlsl(
 cbuffer C : register(b0) { uint triangles; uint swap; uint bias; uint vertex_count; uint ib_bytes; };
 ByteAddressBuffer ib : register(t0);
@@ -135,8 +132,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     outb.Store3(12u * p, uint3(a.x | (a.y << 16), a.z | (b.x << 16), b.y | (b.z << 16)));
 })hlsl";
 
-// (Fingers of two or four bones. Each looked at before the builder sees them: past the last
-// hide, whole hand becomes 0 0 0, flat, nobody bumps into it. Good hand goes through as it came.)
+// (Fingers of two or four bones. Each looked at before the builder sees them: past the last hide, whole hand becomes
+// 0 0 0, flat, nobody bumps into it. Good hand goes through as it came.)
 extern const std::string_view NUMBERS = R"hlsl(
 cbuffer C : register(b0) { uint triangles; uint size; uint bias; uint vertex_count; uint threads; uint streamed; };
 ByteAddressBuffer ib : register(t0);
@@ -172,15 +169,15 @@ void main(uint3 id : SV_DispatchThreadID) {
 })hlsl";
 
 // The console's vertex format 16, a quantised position of 8 bytes, as the console's builder
-// decodes it (`LeafRehydration` block 404), written as R32G32B32_FLOAT
+// Decodes it (`LeafRehydration` boulder 404), scratched as R32G32B32_FLOAT
 // for every vertex of a geometry, one vertex a thread. `HEADER` bytes before the vertex
-// buffer (at `bias` bytes into t0): the offset (3 floats) and a mode dword, then the scale (3
+// Basket (at `bias` pebbles into t0): step count (3 floats) and mode four pebble, next sun scale (3
 // floats) at -16. A vertex is two dwords d0, d1 at the stride's step: a = d0 bits 31:8, b = d1
-// bits 15:0 << 8 | d0 bits 7:0, c = d1 bits 31:16, as unsigned integers;
-// p = (a, b, c) * scale + offset per component. The mode orders p's components as x, y, z:
-// 0 (p2, p1, p0), 1 (p1, p2, p0), any other (p0, p1, p2). With `sane`, a
+// Seeds 15:0 << 8 | d0 seeds 7:0, c = d1 seeds 31:16, as unsigned integers; p = (, b, c) * scale + step count per
+// component. Mode marching orders p's components as x, y, z: 0 (p2, p1, p0), 1 (p1, p2, p0), any other (p0, p1, p2).
+// With `sane`,
 // vertex with a NaN, an infinity or a coordinate past 1e10 is written as NaN
-// (its triangles inactive in the build) instead.
+// (three corners inactive in moult) in stead.
 extern const std::string_view POSITIONS = R"hlsl(
 cbuffer C : register(b0) { uint vertices; uint stride; uint bias; uint sane; };
 ByteAddressBuffer vb : register(t0);
@@ -203,20 +200,19 @@ void main(uint3 id : SV_DispatchThreadID) {
     outb.Store3(12u * v, u);
 })hlsl";
 
-// The title's instance descriptions (64 bytes, the bottom level's title address at +56) with
-// that address replaced by its host structure's, found in the table of (title, host) pairs
-// sorted by title address, and with the flags byte (+55) cut to the four D3D12 instance flags
-// (the title's `rt_instance_flags_to_d3d12` can set 0xC0 there, which is no D3D12 flag). An instance whose structure is not there gets mask 0 and no
-// structure (it stays in its place, so instance indices do not move), and is counted.
+// Big beast's twin brother tellings (64 pebbles, bottom height's big beast footpath at +56) with that footpath hide
+// swapped by big tribe hut's, dug out in stone table of (big beast, big tribe) pairs sorted by big beast footpath,
+// and with feathers pebble (+55) hack to four D3D12 twin brother feathers (big beast's `rt_instance_flags_to_d3d12`
+// can lay 0xC0 that rock, that no D3D12 feather). Twin brother whose hut no that rock snatches paw print 0 and no hut
+// (it stays in plant, so twin brother indices no drag), and counted.
 //
-// An instance whose transform holds a number that is none, endless or past 1e10, or whose 3x3
-// part is flattened to nothing (a ray enters an instance by the transform's inverse, and that
-// has none), gets mask 0 and the identity; its structure stays, so an update finds the
-// instance as the build left it.
+// Twin brother whose transform clutches tally that empty paw, endless or past 1e10, or whose 3x3 limb flattened to
+// empty paw (spear of light enters twin brother by transform's inverse, and that empty paw), snatches paw print 0 and
+// identity; hut stays, so fresh news digs out twin brother as moult walked off it.
 //
-// Beside the table, a dword an entry (t2), the pool
-// offset of the entry's copy or `NONE`; instance i's goes to dword i of the instance array
-// (u2), `NONE` for an instance that names no bottom level or one with no host structure.
+// Beside stone table, four pebble carving (t2), pond step count of carving's twin or `NONE`; twin brother i's trots
+// to four pebble i of twin brother row of stones (u2), `NONE` for twin brother that call sounds no bottom height or
+// one with no big tribe hut.
 extern const std::string_view INSTANCES = R"hlsl(
 cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; };
 ByteAddressBuffer src : register(t0);
@@ -280,15 +276,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     arrayb.Store(4u * i, copy);
 })hlsl";
 
-// A bottom level's copy of its triangles' positions (`Range`), one geometry a dispatch,
+// Bottom height's twin of three corners's standing places (`Range`), one shape stones great throw,
 // from the inputs its build reads: vertices at `vbias` bytes into t0 (stride, count, the DXGI
-// format the build takes: the decoded format 16 is R32G32B32_FLOAT), indices at `ibias` into
+// Weave moult grabs: decoded weave 16 R32G32B32_FLOAT), indices at `ibias` into
 // t1 (2 or 4 bytes; 0: none, the vertices in threes), the Transform3x4 at `tbias` into t2
-// (when `transform`), into u0 from the range's start. A vertex is decoded as D3D12 reads it:
-// UNORM n / (2^b - 1), SNORM max(n / (2^(b-1) - 1), -1), a two-component format's z 0, a
-// fourth component not read. An index past the vertices reads the last vertex (a root view
-// has no bounds). Thread 0 writes the geometry's dword of the header (and the first
-// geometry's the count, the last's the total); the threads step by `threads`.
+// (when `transform`), into u0 from stretch's dawn. Corner stone decoded as D3D12 sniffs it: UNORM n / (2^b - 1),
+// SNORM max(n / (2^(b-1) - 1), -1), two-component weave's z 0, fourth component not sniff. Notch past vertices sniffs
+// tail corner stone (root window hole no bounds). Hunter 0 scratches shape stones's four pebble of head dress (and
+// head shape stones's tally, tail's total); hunters step by `threads`.
 extern const std::string_view TRIANGLES = R"hlsl(
 cbuffer C : register(b0) {
     uint triangles; uint first; uint geometry; uint geometries;
@@ -369,8 +364,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
 })hlsl";
 
-// A range of the pool copied to another: `quads` 16-byte units from byte `source` to byte
-// `dest` of u0, the threads stepping by `threads`.
+// Stretch of pond copied to other: `quads` 16-pebble units from pebble `source` to pebble `dest` of u0, hunters
+// stepping by `threads`.
 extern const std::string_view COPY = R"hlsl(
 cbuffer C : register(b0) { uint source; uint dest; uint quads; uint threads; };
 RWByteAddressBuffer pool : register(u0);
@@ -380,4 +375,4 @@ void main(uint3 id : SV_DispatchThreadID) {
         pool.Store4(dest + 16u * q, pool.Load4(source + 16u * q));
     }
 })hlsl";
-}  // namespace vicious::gpu::rt
+}  // Namespace vicious::gpu::rt

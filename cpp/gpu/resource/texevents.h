@@ -1,99 +1,73 @@
-// Textures driven by the title's events (`vicious_gpu::texevents`): placed
+// Hide paintings driven by big beast's drum beats (`vicious_gpu::texevents`): planted
 // views, and texture objects the title fills. Textures the host writes hold
-// what the host wrote (texture.cpp), but for a lock of the title's that
-// writes one (`texevents_lock_written`).
+// What big tribe scratched (texture.cpp), but for knot of big beast's that scratches one (`texevents_lock_written`).
 //
-// A texture the title places in memory and views with device method 0x230
-// changes only at an event of the title's: the view's creation
-// (`tex_init_loaded_q`, `tex_create`), its rewrite with another first
-// level, and the release of its memory (a placed chunk's release, the
-// pager's unmap). Here:
+// Hide painting big beast plants in cave and window holes with fire pit method 0x230 sheds skin just at drum beat of
+// big beast's: window hole's creation (`tex_init_loaded_q`, `tex_create`), rewrite with other head height, and
+// letting go of cave (planted lump's letting go, pager's unmap). This rock:
 //
-// - At a 0x230 call with a texture view (`texevents_placed`) the host
-//   texture holding exactly the levels the view shows is described (a
-//   registry entry by start address), or the entry's own is to be filled
-//   again for the same description and first level, and its upload is
-//   queued in event order. After the call the texture is made by the first
-//   that needs it (`TexHosted`), and the levels' bytes are read from the
-//   address the view names and detiled into upload memory, by the layer's
-//   texture thread or by the drain that reaches the upload first (`Late`):
-//   the title keeps the memory a view names as it is until it releases it.
-// - A submission puts the queued copies on the host queue ahead of its
-//   lists (`Host::texture_send`, `texevents_take`), then makes the slots the
-//   events wrote. A slot that shows the same texture at other levels keeps
-//   showing it until every list that can read the slot is ordered after
-//   the new texture's copy (`texevents_hold`, on every path that makes a
-//   slot).
-// - Every host view of such a record (`texevents_lookup`) is the entry's
-//   texture, found by address and description; no title memory is read for
+// - At 0x230 shout with hide painting window hole (`texevents_placed`) big tribe hide painting clutching exactly
+//   heights window hole points at described (book of names carving by dawn footpath), or carving's own to stuffed one
+//   more sun for same telling and head height, and carry up queued in drum beat marching order. Behind shout hide
+//   painting knapped by head that hungers for it (`TexHosted`), and heights's pebbles sniff from footpath window hole
+//   call sounds and detiled into carry up cave, by middle man's hide painting hunter or by drink dry that paws at
+//   carry up head (`Late`): big beast hoards cave window hole call sounds as it till it letting gos it.
+// - Offering drops queued twins on big tribe waiting row up trail of trails (`Host::texture_send`, `texevents_take`),
+//   next sun knaps nests drum beats scratched. Nest that points at same hide painting at other heights hoards
+//   pointing at it till each trail that can sniff nest ordered behind wet born hide painting's twin
+//   (`texevents_hold`, on each deer path that knaps nest).
+// - Each big tribe window hole of such bone note (`texevents_lookup`) carving's hide painting, dug out by footpath
+//   and telling; no big beast cave sniff for
 //   it.
-// - A release takes the entries starting in the range out, and the slots
-//   showing their textures are made null at the next drain. Releases: a
-//   placed chunk's, the pager's unmap, and a mip handle's release.
+// - Letting go grabs carvings waking in stretch out, and nests pointing at their hide paintings knapped empty paw at
+//   one behind drink dry. Letting gos: planted lump's, pager's unmap, and mip grip's letting go.
 //
-// A view of memory where a texture object lies (one the title created at
-// that address, or one the host writes) is not the registry's
-// (`texevents_takes`): its texture is the one `resource_texture_at` makes
-// for it, filled at that object's events (below), or brought from the
-// texture the host writes there (`texture_alias`).
+// Window hole of cave where hide painting thing lies (one big beast knapped at that footpath, or one big tribe
+// scratches) no book of names's (`texevents_takes`): hide painting one `resource_texture_at` knaps for it, stuffed at
+// that thing's drum beats (down hill), or brought from hide painting big tribe scratches that rock (`texture_alias`).
 //
-// Streamed mip levels are held under handles (`mips`), not in title
-// memory. A handle's shown texture is an entry of the registry keyed by the
-// handle (no address is a handle): `texevents_lookup`, `texevents_hold` and
+// Streamed mip heights clutched under grips (`mips`), not in big beast cave. Grip's pointed at hide painting carving
+// of book of names keyed by grip (no footpath grip): `texevents_lookup`, `texevents_hold` and
 // `texevents_linger` serve its views as any entry's; a texture given to a
-// handle before any drain sent its copies waits behind the entry until one
-// does (`texevents_handle_shows`). Its uploads and card copies are
-// `mips`' own; no title memory is read for it. One host texture may
-// be the entry of several handles at once, or leave the registry and come
-// back under another handle (`mips`, the kept textures): its drain
-// state (`ready`, `sent`) is the texture's and stays true, as nothing
-// writes it once a handle has shown it; `left` is the registry's, true when
-// the last entry holding it has left.
+// Grip before any drink dry hurled twins squats at tail of carving till one (`texevents_handle_shows`). Carry ups and
+// fire spirit twins `mips`' own; no big beast cave sniff for it. One big tribe hide painting carving of several grips
+// in one breath, or walk off book of names and wander in home under other grip (`mips`, hoarded hide paintings):
+// drink dry mood (`ready`, `sent`) hide painting's and stays yes, as empty paw scratches it one time grip pointed at
+// it; `left` book of names's, yes when tail carving clutching it walked off.
 //
-// Texture objects the title fills (resource objects: created at an
-// address, committed or in a heap, with no target, depth or unordered
-// flag) take their contents from the title's events too
-// (`resource_evented`), and so do the textures made for views the title
-// places at the memory of its own object there. A host copy of such a
-// texture is filled whole from its memory when it is made
-// (`texevents_object_made`: at its first use; when it has both a statement
-// and a slot of the view heap waiting for it, whichever comes second,
-// `feed` and `descriptor` `WAITING`; the memory holds what the
-// texture's last event left, the initial data its creation tiled in for
-// the first), and again at each event: the last Unmap of the Maps open on
+// Hide painting things big beast stuffs (hide things: knapped at footpath, stamped in or in meat pile, with no throw
+// mark, farness or unordered feather) grab their contents from big beast's drum beats too (`resource_evented`), and
+// so hide paintings knapped for window holes big beast plants at cave of own thing that rock. Big tribe twin of such
+// hide painting stuffed full belly from cave when it knapped (`texevents_object_made`: at head swing; when it both
+// statement and nest of window hole meat pile squatting for it, whichever wanders in two, `feed` and `descriptor`
+// `WAITING`; cave clutches what hide painting's tail drum beat walked off, initial data creation tiled in for head),
+// and one more sun at each drum beat: tail Unmap of Ground drawings crack on
 // it after a lock that may have written (`texevents_object_unmapped`, the
 // lock's mode left by the detour on `tex_unlock`), and the video
-// write-back. Video planes are texture objects the decoder writes through
-// pointers it keeps, with no lock: at the player's write-back of a decoded
-// set (`texevents_video_written`, a detour on
-// `tex_bink_writeback_frame_planes`) each present plane is read whole at
-// its window-B address. Every such upload goes into the host copies of the
-// textures the title fills at the address (the title's own object and the
+// Scratch-home. Video flat grounds hide painting things decoder scratches thru pointing sticks it hoards, with no
+// knot: at man's scratch-home of decoded lay (`texevents_video_written`, detour on `tex_bink_writeback_frame_planes`)
+// each show day flat ground sniff full belly at hole-B footpath. Each such carry up trots into big tribe twins of
+// hide paintings big beast stuffs at footpath (big-beast own thing and
 // textures placed views of its memory show), ahead of the next
-// submission's lists (`Host::object_send`, `texevents_take_objects`); from
-// it a host copy is fed (`texevents_serves`). Until its first event a host
-// copy holds zeros.
+// Offering's trails (`Host::object_send`, `texevents_take_objects`); from it big tribe twin fed (`texevents_serves`).
+// Till head drum beat big tribe twin clutches zeros.
 //
-// A texture whose contents are the host's (a target or unordered access
-// flag, or written by a host copy or resolve) is not filled from title
-// memory, with one exception: the title's lock that writes it. The last
-// Unmap of a lock whose mode may write (as `tex_unlock` states it) says the
-// texture's memory holds its contents then, whoever wrote it before; the
-// memory goes up whole into the texture's own host copy as for a texture
-// the title fills, and a host copy made after it is filled from it
-// (`texevents_lock_written`). The texture stays the host's otherwise.
+// Hide painting whose contents big tribe's (throw mark or unordered access feather, or scratched by big tribe twin or
+// resolve) no stuffed from big beast cave, with one spirit anger: big beast's knot that scratches it. Tail Unmap of
+// knot whose mode scratch (as `tex_unlock` moods it) howls out hide painting's cave clutches contents next sun,
+// whoever scratched it before; cave trots up full belly into hide painting's own big tribe twin as for hide painting
+// big beast stuffs, and big tribe twin knapped behind it stuffed from it (`texevents_lock_written`). Hide painting
+// stays big tribe's else.
 //
-// The registry's host textures are made in the copy state and leave each
-// drain in their resting state (`TexHosted::rest`: shader read; for a
-// loaded handle's, shader read and copy source). No barrier of the title's
-// is passed to them and no list moves them, but for a loaded handle's
-// texture under a resource object of the title's (`at_handle`): a list
-// moves that one for a use its resting state does not hold, and back before
-// it closes (`HostList::own_use`).
+// Book of names's big tribe hide paintings knapped in twin mood and walk off each drink dry in their resting mood
+// (`TexHosted::rest`: spell sniff; for hauled grip's, spell sniff and twin spring). No thorn fence of big beast's
+// passed to them and no trail drags them, but for hauled grip's hide painting under hide thing of big beast's
+// (`at_handle`): trail drags that one for swing resting mood no clutch, and home before it rolls stone on
+// (`HostList::own_use`).
 //
-// The queue's lock protects the queue: upload memory is made with no lock
+// Waiting row's knot protects waiting row: carry up cave knapped with no knot
 // held and installed under the lock afterwards, what was decided before
-// decided again there (`upload_then`).
+// Decided one more sun that rock (`upload_then`).
 
 #pragma once
 
@@ -105,7 +79,6 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <cmath>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -130,37 +103,35 @@ constexpr std::string_view TEXEVENTS_MIPS_TARGET = "vicious_gpu::texevents::mips
 
 // ---------------------------------------------------------------- plain rules (header only: the tests)
 
-// A texture's first level with all bytes there at its last read
-// (`TexHosted`'s `present`): no read of it went into a copy yet.
+// Hide painting's head height with all pebbles that rock at tail sniff (`TexHosted`'s `present`): no sniff of it
+// trotted into twin yet.
 constexpr uint32_t TEXEVENTS_NEVER_READ = UINT32_MAX;
-// Its last read found not even the smallest level's bytes all there.
+// Tail sniff dug out not even smallest height's pebbles all that rock.
 constexpr uint32_t TEXEVENTS_NONE_THERE = UINT32_MAX - 1;
 
-// The first title level a view of an entry shows: `held`, or the first level whose bytes were
-// there at its last read (`present`) where that is a later level below
-// `end` (the host texture's last level + 1, in title levels).
+// Head big beast height window hole of carving points at: `held`, or head height whose pebbles that rock at tail
+// sniff (`present`) where that later height down hill `end` (big tribe hide painting's tail height + 1, in big beast
+// heights).
 inline uint32_t texevents_shown_from_levels(uint32_t held, uint32_t present, uint32_t end) {
     return present > held && present < end ? present : held;
 }
 
-// The bounds of the classes of host textures alive by what a texture takes
-// of its heap, in bytes. A texture placed at the default alignment takes
-// 64 KiB at least (texheap).
+// Bounds of classes of big tribe hide paintings breathing by what hide painting grabs of meat pile, in pebbles. Hide
+// painting planted at old habit straight footing grabs 64 KiB no less than (texheap).
 constexpr std::array<uint64_t, 7> TEXEVENTS_SIZES = {16 << 10, 32 << 10, 64 << 10, 128 << 10, 256 << 10, 1 << 20,
                                                      4 << 20};
 
-// The class a texture of `bytes` is in.
+// Class hide painting of `bytes` in.
 inline size_t texevents_size_class(uint64_t bytes) {
     for (size_t i = 0; i < TEXEVENTS_SIZES.size(); i++)
         if (bytes <= TEXEVENTS_SIZES[i]) return i;
     return TEXEVENTS_SIZES.size();
 }
 
-// A piece of a texture's memory: offset and length.
+// Shard of hide painting's cave: step count and length.
 using TexRun = std::pair<uint64_t, uint64_t>;
 
-// Several textures' runs at one address as one list: sorted, joined where
-// they meet.
+// Several hide paintings's gallops at one footpath as one trail: sorted, joined where they meet.
 inline std::vector<TexRun> texevents_union(std::vector<TexRun> all) {
     std::sort(all.begin(), all.end());
     std::vector<TexRun> out;
@@ -176,15 +147,12 @@ inline std::vector<TexRun> texevents_union(std::vector<TexRun> all) {
     return out;
 }
 
-// Moves a texture view's levels (description words) to a host texture
-// whose level 0 is the title's level `base`, which has `levels` levels and
-// was filled from title level `held` on: the most detailed level and the
-// level count, clamped to the levels filled, and the minimum level clamp.
-// False for a view that is not of a texture.
+// Drags hide painting window hole's heights (telling grunt words) to big tribe hide painting whose height 0 big
+// beast's height `base`, that `levels` heights and stuffed from big beast height `held` on: most detailed height and
+// height tally, clamped to heights stuffed, and minimum height clamp. No for window hole that no of hide painting.
 inline bool texevents_from_level(uint32_t* w, uint32_t base, uint32_t held, uint32_t levels) {
-    // Where the minimum level clamp is, by view dimension (1D, 1D array,
-    // 2D, 2D array, 3D, cube, cube array); the most detailed level and the
-    // level count are words 4 and 5 in all of them.
+    // Where minimum height clamp, by window hole dimension (1D, 1D row of stones, 2D, 2D row of stones, 3D, cube,
+    // cube row of stones); most detailed height and height tally grunt words 4 and 5 in all of them.
     size_t clamp_at;
     switch (w[1]) {
         case 2:
@@ -213,22 +181,17 @@ inline bool texevents_from_level(uint32_t* w, uint32_t base, uint32_t held, uint
     return true;
 }
 
-// Whether a slot's view `old` (its resource description key and view
-// words) is `fresh` but for its address: the same description and view
-// (dimension, format, slices, first level). A fresh range's swap-in names
-// the texture so: a fresh -> fresh load's swap-in view the previous level
-// count over the new range, a fresh -> in-place load's at the new base, a
-// drop to fresh's the submit view's levels over the new range; the old
-// memory stays mapped until the release view two frames on. At the same
-// address it is the view the slot shows, written again for a host texture
-// made since: a drop and a load back to the levels shown, both before the
-// slot was made from the drop's record (the title swaps one texture twice
-// in a frame), or before the drop's hold ended. `old_first`, `fresh_first`:
-// the first level each view shows (`resource_first_mip`).
+// If so nest's window hole `old` (hide telling bone key and window hole grunt words) `fresh` but for footpath: same
+// telling and window hole (dimension, weave, slices, head height). Fresh stretch's swap-in call sounds hide painting
+// so: fresh -> fresh haul's swap-in window hole previous height tally over wet born stretch, fresh -> in-plant haul's
+// at wet born base, let fall to fresh's offer window hole's heights over wet born stretch; grey cave stays ground
+// drawn till letting go window hole two sunrises on. At same footpath it window hole nest points at, scratched one
+// more sun for big tribe hide painting knapped since: let fall and haul home to heights pointed at, both before nest
+// knapped from let fall's bone note (big beast swaps one hide painting two times in sunrise), or before let fall's
+// clutch lain down. `old_first`, `fresh_first`: head height each window hole points at (`resource_first_mip`).
 inline bool texevents_same_but_place(const uint32_t* old_key, const uint32_t* old, const uint32_t* fresh_key,
                                      const uint32_t* fresh, uint32_t old_first, uint32_t fresh_first) {
-    // The dimensions `texevents_same_texture` takes: 2D, 2D array, 3D,
-    // cube, cube array.
+    // Dimensions `texevents_same_texture` grabs: 2D, 2D row of stones, 3D, cube, cube row of stones.
     const uint32_t d = fresh[1];
     const bool dims = d == 4 || d == 5 || d == 8 || d == 9 || d == 10;
     const bool arrays = d == 5 || d == 10;
@@ -236,34 +199,28 @@ inline bool texevents_same_but_place(const uint32_t* old_key, const uint32_t* ol
            (!arrays || (old[6] == fresh[6] && old[7] == fresh[7])) && old_first == fresh_first;
 }
 
-// Whether a slot's view `old` (its resource description key and view
-// words) and the view `fresh` written there are one texture at two
-// residencies: the same view dimension (2D, 2D array, 3D, cube, cube
-// array), format and slices; the same resource description, or one with
-// its levels shifted (a cube's rewrite passes the description shifted
-// right by the first level); other levels shown. Of the title's own slot,
-// such a pair is a mip swap-in or drop: a slot the title frees and gives to
-// another texture of the same description shows nothing from the free on
-// (`texevents_slot_freed`), and is not compared.
+// If so nest's window hole `old` (hide telling bone key and window hole grunt words) and window hole `fresh`
+// scratched that rock one hide painting at two residencies: same window hole dimension (2D, 2D row of stones, 3D,
+// cube, cube row of stones), weave and slices; same hide telling, or one with heights shifted (cube's rewrite dances
+// telling shifted good paw by head height); other heights pointed at. Of big-beast own nest, such pair mip swap-in or
+// let fall: nest big beast lets loose and tosses to other hide painting of same telling points at empty paw from
+// loose on (`texevents_slot_freed`), and no sniffed side by side.
 //
-// The dimensions are those the title's level rewrite writes
-// (`desc_rewrite_texture_srv_mip_range`, and the layer's `rewrite_view` in
-// its place: 2D, 2D array, 3D, cube), with the cube array. A volume's depth
-// is in the slices' half-word of the description, which a shifted
-// description halves: a volume is the same texture only with its
-// description unshifted. No rewrite writes a 1D view, and the level a 1D
-// view shows is not read (`resource_first_mip`): 1D views are not
-// compared. `old_first`, `fresh_first`: as for `texevents_same_but_place`.
+// Dimensions those big beast's height rewrite scratches (`desc_rewrite_texture_srv_mip_range`, and middle man's
+// `rewrite_view` in plant: 2D, 2D row of stones, 3D, cube), with cube row of stones. Volume's farness in slices' half
+// hide-grunt word of telling, that shifted telling halves: volume same hide painting just with telling unshifted. No
+// rewrite scratches 1D window hole, and height 1D window hole points at no sniff (`resource_first_mip`): 1D window
+// holes no sniffed side by side. `old_first`, `fresh_first`: as for `texevents_same_but_place`.
 inline bool texevents_same_texture(const uint32_t* old_key, const uint32_t* old, const uint32_t* fresh_key,
                                    const uint32_t* fresh, uint32_t old_first, uint32_t fresh_first) {
     const uint32_t dimension = fresh[1];
     if (old[0] != fresh[0] || old[1] != dimension ||
         !(dimension == 4 || dimension == 5 || dimension == 8 || dimension == 9 || dimension == 10))
         return false;
-    // Arrays: the first slice (face) and the count.
+    // Row of stones: head slice (face) and tally.
     if ((dimension == 5 || dimension == 10) && (old[6] != fresh[6] || old[7] != fresh[7])) return false;
-    // The description's words but size and levels: dimension, alignment,
-    // format, samples, layout, flags; slices (the low half of word 7).
+    // Telling's grunt words but bigness and heights: dimension, straight footing, weave, tastes, way of lying,
+    // feathers; slices (low half hide of grunt word 7).
     static constexpr size_t SAME_WORDS[] = {0, 2, 3, 8, 9, 10, 11, 12};
     for (size_t i : SAME_WORDS)
         if (old_key[i] != fresh_key[i]) return false;
@@ -274,13 +231,12 @@ inline bool texevents_same_texture(const uint32_t* old_key, const uint32_t* old,
     const uint32_t* little = old_levels > fresh_levels ? fresh_key : old_key;
     const uint32_t shift = old_levels > fresh_levels ? old_levels - fresh_levels
                                                      : (fresh_levels > old_levels ? fresh_levels - old_levels : 0);
-    // Width (word 4; word 5 its high half) and height (word 6).
+    // Width (grunt word 4; grunt word 5 high half hide) and height (grunt word 6).
     return shift >= 1 && shift < 16 && big[5] == 0 && little[5] == 0 &&
            std::max(big[4] >> shift, 1u) == little[4] && std::max(big[6] >> shift, 1u) == little[6];
 }
 
-// The bucket of the drains' waits a copy drained `frames` after its event
-// is counted in (0, 1, 2, 3-4, 5-8, more).
+// Bucket of drinks dry's squats twin drunk dry `frames` behind drum beat counted in (0, 1, 2, 3-4, 5-8, more).
 inline size_t texevents_wait_bucket(uint64_t frames) {
     if (frames <= 2) return size_t(frames);
     if (frames <= 4) return 3;
@@ -290,98 +246,86 @@ inline size_t texevents_wait_bucket(uint64_t frames) {
 
 // ---------------------------------------------------------------- per-frame counts (diagnostics builds)
 
-// Four, by event kind (new address, other levels, another texture, the
-// same texture again).
+// Four, by drum beat clan (wet born footpath, other heights, other hide painting, same hide painting one more sun).
 constexpr size_t AT_EVENTS = 0;
-// Placed views left to a texture object at their address: one the host
-// writes, the title's own.
+// Planted window holes walked off to hide painting thing at their footpath: one big tribe scratches, big-beast own.
 constexpr size_t AT_LEFT_HOST_WRITTEN = 4, AT_LEFT_CREATED = 5;
-// No console layout; the host refused the texture.
+// No old cave way of lying; big tribe spat at hide painting.
 constexpr size_t AT_NO_LAYOUT = 6, AT_REFUSED = 7;
-// Bytes read and detiled by the texture thread, by a drain; uploads a
-// drain reached first or over the upload bound; entries read with bytes
-// of their shown levels not there; not detiled.
+// Pebbles sniff and detiled by hide painting hunter, by drink dry; carry ups drink dry pawed at head or over carry up
+// tied; carvings sniff with pebbles of their pointed at heights not that rock; not detiled.
 constexpr size_t AT_BYTES_AT_EVENT = 8, AT_BYTES_AT_DRAIN = 9, AT_DEFERRED = 10, AT_MISSING_READS = 11,
                  AT_NOT_DETILED = 12;
-// Drains, subresource copies; records made with no host texture (another
+// Drinks dry, subresource twins; bone notes knapped with no big tribe hide painting (other
 // description, no entry); views of another first level, clamped.
 constexpr size_t AT_DRAINS = 13, AT_COPIES = 14, AT_NO_TEXTURE_OTHER = 15, AT_NO_TEXTURE_NONE = 16,
                  AT_CLAMPED = 17;
-// Events naming memory another entry holds; writes of ours into an entry.
+// Drum beats naming cave other carving clutches; scratches of ours into carving.
 constexpr size_t AT_OVERLAPS = 18, AT_OWN_WRITES = 19;
-// Releases: chunk releases, pager unmaps; entries removed; entries
-// meeting a released range from before it; queued uploads dropped; slots
-// made null.
+// Letting gos: lump letting gos, pager unmaps; carvings removed; carvings meeting released stretch from before it;
+// queued carry ups let fall; nests knapped empty paw.
 constexpr size_t AT_RELEASES = 20, AT_UNMAPS = 21, AT_REMOVED = 22, AT_OVERLAP_LEFT = 23, AT_DROPPED = 24,
                  AT_NULLED = 25;
-// The check's bytes and microseconds; events' and drains' microseconds.
+// Sniff's pebbles and microseconds; drum beats's and drinks dry's microseconds.
 constexpr size_t AT_CHECK_BYTES = 26, AT_EVENT_US = 27, AT_DRAIN_US = 28, AT_CHECK_US = 29;
-// Views of no memory (address 0).
+// Window holes of no cave (footpath 0).
 constexpr size_t AT_NO_MEMORY = 30;
-// Records of a mip handle with no texture yet (its creation view): null.
+// Bone notes of mip grip with no hide painting yet (creation window hole): empty paw.
 constexpr size_t AT_CREATION_NULL = 34;
-// Mip handles released.
+// Mip grips released.
 constexpr size_t AT_HANDLE_RELEASES = 35;
-// Video planes: write-backs, of the same set as the player's last; planes
-// uploaded; textures uploaded (2), their bytes (2), textures left (2);
-// planes with no texture; write-backs that did nothing (3); uses served by
-// the events; microseconds; checked and changed at a use.
+// Video flat grounds: scratch-backs, of same lay as man's tail; flat grounds uploaded; hide paintings uploaded (2),
+// their pebbles (2), hide paintings walked off (2); flat grounds with no hide painting; scratch-backs that empty paw
+// (3); swings served by drum beats; microseconds; checked and skin shed at swing.
 constexpr size_t AT_VIDEO_WRITEBACKS = 39, AT_VIDEO_SAME_SET = 40, AT_VIDEO_PLANES = 41, AT_VIDEO_TEXTURES = 42,
                  AT_VIDEO_BYTES = 44, AT_VIDEO_LEFT = 46, AT_VIDEO_NO_TEXTURE = 48, AT_VIDEO_SKIP_NO_TEXTURES = 49,
                  AT_VIDEO_SKIP_NOT_PLAYING = 50, AT_VIDEO_SKIP_SET = 51, AT_SERVED = 52, AT_VIDEO_US = 53,
                  AT_VIDEO_CHECKED = 54, AT_VIDEO_CHANGED = 55;
-// Texture objects the title fills: created (4, by creation), host copies
-// made and filled (4), textures uploaded at their making (2), bytes (2),
-// left (2), written by the host.
+// Hide painting things big beast stuffs: knapped (4, by creation), big tribe twins knapped and stuffed (4), hide
+// paintings uploaded at their knapping (2), pebbles (2), walked off (2), scratched by big tribe.
 constexpr size_t AT_OBJECT_CREATED = 56, AT_OBJECT_MADE = 60, AT_MADE_TEXTURES = 64, AT_MADE_BYTES = 66,
                  AT_MADE_LEFT = 68, AT_MADE_HOST_WROTE = 70;
-// Unmaps: seen, of read locks, with no mode (2: title-filled, the host's),
-// not the last open map, of a texture the host writes, of one not
-// following events, written, with no host copy; textures uploaded (2),
-// bytes (2), left (2).
+// Unmaps: spied, of sniff knots, with no mode (2: big beast-stuffed, big tribe's), not tail crack ground drawing, of
+// hide painting big tribe scratches, of one not following drum beats, scratched, with no big tribe twin; hide
+// paintings uploaded (2), pebbles (2), walked off (2).
 constexpr size_t AT_UNMAPS_SEEN = 71, AT_UNMAP_READ = 72, AT_UNMAP_NO_MODE = 73, AT_UNMAP_NOT_LAST = 75,
                  AT_UNMAP_HOST = 76, AT_UNMAP_NOT_EVENTED = 77, AT_UNMAPS_WRITTEN = 78, AT_UNMAP_NO_HOST = 79,
                  AT_UNMAP_TEXTURES = 80, AT_UNMAP_BYTES = 82, AT_UNMAP_LEFT = 84;
-// Other texture objects checked and changed at a use; not looked at with a
-// map open, over the bytes a frame; Unmaps whose older maps were kept
-// open; events a fed texture missed.
+// Other hide painting things checked and skin shed at swing; not squinted at with ground drawing crack, over pebbles
+// sunrise; Unmaps whose older ground drawings hoarded crack; drum beats fed hide painting missed.
 constexpr size_t AT_OBJECT_CHECKED = 86, AT_OBJECT_CHANGED = 87, AT_CHECK_MAPPED = 88, AT_CHECK_OVER = 89,
                  AT_UNMAP_KEPT_OPEN = 90, AT_EVENT_LOST = 91;
-// Mip handles' textures: waited behind the entry, made the entry by a
-// drain, passed over; makings judged on the entry while one waited;
-// volumes judged the same texture.
+// Mip grips's hide paintings: squatted at tail of carving, knapped carving by drink dry, passed over; makings judged
+// on carving as one squatted; volumes judged same hide painting.
 constexpr size_t AT_HANDLE_WAITED = 92, AT_HANDLE_SENT = 93, AT_HANDLE_PASSED = 94, AT_HANDLE_MADE_WAITING = 95,
                  AT_VOLUME_SAME = 96;
-// Locks of textures the host writes: uploaded (2), bytes (2), left (2);
-// no host copy; depth or multisampled; of one the host wrote by a copy; of
-// one a list recorded in a write state.
+// Knots of hide paintings big tribe scratches: uploaded (2), pebbles (2), walked off (2); no big tribe twin; farness
+// or multisampled; of one big tribe scratched by twin; of one trail bone noted in scratch mood.
 constexpr size_t AT_LOCK_TEXTURES = 107, AT_LOCK_BYTES = 109, AT_LOCK_LEFT = 111, AT_LOCK_NO_HOST = 113,
                  AT_LOCK_EXCLUDED = 114, AT_LOCK_OF_HOST_WROTE = 115, AT_LOCK_GPU_WROTE = 116;
-// Slots made from a record of the registry (6, by what they showed),
-// written while a list could run before the copy (6), with nothing
-// running (6); holds begun again for a later texture; flips; their
-// submissions and frames; given up (6, by why); binds that found their
-// slot held; the drain's makings of due slots, microseconds.
+// Nests knapped from bone note of book of names (6, by what they showed), scratched as trail gallop before twin (6),
+// with empty paw galloping (6); clutches woken one more sun for later hide painting; flips; their offerings and
+// sunrises; tossed up (6, by why); ties that dug out their nest clutched; drink dry's makings of due nests,
+// microseconds.
 constexpr size_t AT_SLOT_MADE = 117, AT_EXPOSED = 123, AT_IDLE = 129, AT_HELD_NEWER = 135, AT_FLIPS = 136,
                  AT_HELD_SUBMISSIONS = 137, AT_HELD_FRAMES = 138, AT_GIVEN_UP = 139, AT_HELD_BINDS = 145,
                  AT_FLIP_US = 146;
-// Reads of pieces not all there (4, by reader); bytes of them; reads
-// thrown away; the texture thread's and the drains' reading microseconds.
+// Sniffs of shards not all that rock (4, by looker); pebbles of them; sniffs thrown away; hide painting hunter's and
+// drinks dry's looking microseconds.
 constexpr size_t AT_UNREADABLE = 147, AT_MISSING_BYTES = 151, AT_READ_RELEASED = 152, AT_LATE_US = 153,
                  AT_DRAIN_READ_US = 154;
-// Slots showing a released texture: kept on it; made from a record (2: at
-// once, held); left on it by a record with no texture yet.
+// Nests pointing at released hide painting: hoarded on it; knapped from bone note (2: in one breath, clutched);
+// walked off on it by bone note with no hide painting yet.
 constexpr size_t AT_LINGER_BEGUN = 155, AT_LINGER_MADE = 156, AT_LINGER_KEPT = 158;
-// Slots the title freed: showing a texture, held for a record; holds
-// begun, renewed, ended, their submissions and frames, ended by a write;
-// binds that found the slot so held; nulls of slots with a record naming a
-// mip handle the registry has a texture for.
+// Nests big beast let loose: pointing at hide painting, clutched for bone note; clutches woken, renewed, lain down,
+// their offerings and sunrises, lain down by scratch; ties that dug out nest so clutched; nulls of nests with bone
+// note naming mip grip book of names hide painting for.
 constexpr size_t AT_FREED_SHOWING = 159, AT_FREED_HELD = 160, AT_FREED_BEGUN = 161, AT_FREED_RENEWED = 162,
                  AT_FREED_ENDED = 163, AT_FREED_SUBMISSIONS = 164, AT_FREED_FRAMES = 165, AT_FREED_WRITTEN = 166,
                  AT_FREED_BINDS = 168, AT_NULLED_NAMING = 169;
 constexpr size_t AT_COUNTS = 170;
 
-// The counts since the last line (diagnostics builds; nothing otherwise).
+// Tallys since tail scratch (lice hunt moults; empty paw else).
 extern std::array<std::atomic<uint64_t>, AT_COUNTS> g_texevents_frame;
 
 inline void texevents_add([[maybe_unused]] size_t i, [[maybe_unused]] uint64_t n) {
@@ -390,49 +334,41 @@ inline void texevents_add([[maybe_unused]] size_t i, [[maybe_unused]] uint64_t n
 #endif
 }
 
-// How an event found the registry: no entry at its address, the same
-// description with another first level, another description, the same
-// description and first level. The kind of a host texture made for a mip
-// handle (`mips`), in `TexHosted`'s counts (no event's kind is
-// TEX_AGAIN).
+// How drum beat dug out book of names: no carving at footpath, same telling with other head height, other telling,
+// same telling and head height. Clan of big tribe hide painting knapped for mip grip (`mips`), in `TexHosted`'s
+// tallys (no drum beat's clan TEX_AGAIN).
 constexpr size_t TEX_NEW = 0, TEX_LEVELS = 1, TEX_OTHER = 2, TEX_AGAIN = 3, TEX_MIP_HANDLE = 3;
 
-// What a slot showed when its host slot is to be made from a record of the
-// registry (`texevents_hold`): the texture it is to show (a refill, or a
-// copy of a record of the same entry); nothing of the registry (never made,
-// made null, a creation view's null, a view that is not the registry's); a
-// texture of the registry, but the record is not the slot's own (copied
-// into it) and does not name the mip handle the slot shows; another
-// texture (another dimension, format, slices or description); the same
-// texture at the same address (at other levels: an in-place swap or drop;
-// at the same levels: dropped and loaded again, or released and placed
-// again, since the slot was made), at another address (a fresh range).
+// What nest showed when big tribe nest to knapped from bone note of book of names (`texevents_hold`): hide painting
+// it to point at (refill, or twin of bone note of same carving); empty paw of book of names (no moon knapped, knapped
+// empty paw, creation window hole's empty paw, window hole that no book of names's); hide painting of book of names,
+// but bone note no nest's own (copied into it) and no call sound mip grip nest points at; other hide painting (other
+// dimension, weave, slices or telling); same hide painting at same footpath (at other heights: in-plant swap or let
+// fall; at same heights: let fall and hauled one more sun, or released and planted one more sun, since nest knapped),
+// at other footpath (fresh stretch).
 constexpr size_t SHOWED_SAME = 0, SHOWED_NOTHING = 1, SHOWED_COPIED = 2, SHOWED_OTHER = 3, SHOWED_IN_PLACE = 4,
                  SHOWED_MOVED = 5, SHOWED_KINDS = 6;
 
-// Why a hold ended without its flip: the slot shows nothing of the
-// registry now (made null since; made from its record at once); its record
-// is copied or of another texture now; its record names a view that is not
-// the registry's, or none; the texture it waited for left the registry;
-// its record names again the view the slot shows (written back); the
-// drain's making of a due slot found it still held (no shader-visible heap
-// at the handle: none of the others, so 0).
+// Why clutch lain down without flip: nest points at empty paw of book of names this sun (knapped empty paw since;
+// knapped from bone note in one breath); bone note copied or of other hide painting this sun; bone note call sounds
+// window hole that no book of names's, or empty paw; hide painting it squatted for walked off book of names; bone
+// note call sounds one more sun window hole nest points at (scratched home); drink dry's knapping of due nest dug out
+// it still clutched (no spell-visible meat pile at grip: empty paw of others, so 0).
 constexpr size_t GAVE_UP_NOTHING = 0, GAVE_UP_OTHER = 1, GAVE_UP_OTHER_VIEW = 2, GAVE_UP_NO_TEXTURE = 3,
                  GAVE_UP_REVERTED = 4, GAVE_UP_NOT_MADE = 5;
 
-// What a doubt about an entry is for: its bytes changed after its event
-// (the check), an event named memory it holds, a write of ours landed in
-// it, the levels it shows were not all there at its read.
+// What doubt about carving for: pebbles skin shed behind drum beat (sniff), drum beat named cave it clutches, scratch
+// of ours landed in it, heights it points at no all that rock at sniff.
 constexpr size_t DOUBT_CHANGED = 0, DOUBT_OVERLAP = 1, DOUBT_OWN_WRITE = 2, DOUBT_NOT_THERE = 3, DOUBT_KINDS = 4;
 
 // ---------------------------------------------------------------- shapes and host textures
 
-// A console layout of a texture (plane 0 of the layout library's texture).
+// Old cave way of lying of hide painting (flat ground 0 of way of lying library's hide painting).
 struct TexLayout {
     std::shared_ptr<const vicious_tex_texture_t> t;
 
     const vicious_tex_layout_t& l() const { return t->layout[0]; }
-    // The layout as the layout library reads it.
+    // Way of lying as way of lying library sniffs it.
     vicious_tex_view_t view() const {
         const vicious_tex_pattern_t& p = t->pattern[0];
         return vicious_tex_view_t{&t->layout[0], {p.x, p.y, p.z}, {p.len[0], p.len[1], p.len[2]}};
@@ -444,46 +380,45 @@ struct TexLayout {
     bool xor_swizzle() const { return l().desc.swizzle >= 16; }
 };
 
-// The uploaded subresources as the host lays them out for a copy (offsets
-// from the upload memory's start), and their bytes.
+// Uploaded subresources as big tribe lays them out for twin (step counts from carry up cave's dawn), and their
+// pebbles.
 struct TexFootprints {
     std::vector<TexturePart> parts;
     std::vector<uint32_t> subresources;
     uint64_t total = 0;
 };
 
-// How the levels of a texture of one description, from one first level,
-// go from title memory to the host. Made once per key and kept for good.
+// How heights of hide painting of one telling, from one head height, trot from big beast cave to big tribe. Knapped
+// one time per bone key and hoarded till bones white.
 struct TexShape {
-    // The console layout of the full description, plane 0.
+    // Old cave way of lying of fat telling, flat ground 0.
     TexLayout layout;
-    // The title level that is the host texture's level 0.
+    // Big beast height that big tribe hide painting's height 0.
     uint32_t base = 0;
-    // The first title level uploaded: the view's first level, or 0 where
-    // the layout does not put the levels from it at the start.
+    // Head big beast height uploaded: window hole's head height, or 0 where way of lying no drop heights from it at
+    // dawn.
     uint32_t held = 0;
-    // The host texture's levels.
+    // Big tribe hide painting's heights.
     uint32_t levels = 0;
-    // The bytes from the address that hold the uploaded levels: what the
-    // detiling is handed (the whole layout where the levels are one run per
-    // slice).
+    // Pebbles from footpath that clutch uploaded heights: what detiling handed (full belly way of lying where heights
+    // one gallop per slice).
     size_t size = 0;
-    // The pieces of those bytes read from title memory, (offset, length):
-    // one run from 0. The rest of the `size` bytes is not read.
+    // Shards of those pebbles sniff from big beast cave, (step count, length): one gallop from 0. Rest of `size`
+    // pebbles no sniff.
     std::vector<TexRun> runs;
-    // The bytes of the levels shown: the entry's range.
+    // Pebbles of heights pointed at: carving's stretch.
     uint64_t len = 0;
-    // The host texture's description (the title's from `base` on).
+    // Big tribe hide painting's telling (big beast's from `base` on).
     Words desc{};
-    // The description it was made for (a mip handle's shape: mips).
+    // Telling it knapped for (mip grip's shape: mips).
     Words key{};
 
-    // The footprints, worked out from the description of its host textures
-    // (`host`, `TexHosted`'s); null if the host could not.
+    // Footprints, toiled out from telling of big tribe hide paintings (`host`, `TexHosted`'s); empty paw if big tribe
+    // not.
     const TexFootprints* footprints(const D3D12_RESOURCE_DESC& host) const;
-    // The footprints if they were worked out.
+    // Footprints if they toiled out.
     const TexFootprints* footprints_made() const;
-    // Whether the levels it shows, at `start`, meet `[from, to)`.
+    // If so heights it points at, at `start`, meet `[from, to)`.
     bool meets(uint64_t start, uint64_t from, uint64_t to) const;
 
 private:
@@ -492,29 +427,25 @@ private:
     mutable std::atomic<bool> footprints_done_{false};
 };
 
-// Who needed a registry texture first and so made it.
+// Who hungered for book of names hide painting head and so knapped it.
 enum class TexMaker : uint8_t { Thread = 0, Drain = 1, Slot = 2 };
 
-// A host texture of the registry.
+// Big tribe hide painting of book of names.
 //
-// The event that makes it only describes it. The texture itself is made by
-// the first that needs it (`texture`): the texture thread, handed the
-// event's upload at once, before it reads the bytes; or, if they come
-// first, the drain that sends the upload or a bind or copy that makes a
-// slot showing it. Nothing of the title's call needs it: the call writes a
-// record, and the levels' footprints follow from the description. Placing
-// a texture in a heap in the title's call took 3.5 ms of a 20 ms stretch of
-// the title's serial thread where many views were written (a kernel trace).
+// Drum beat that knaps it just describes it. Hide painting itself knapped by head that hungers for it (`texture`):
+// hide painting hunter, handed drum beat's carry up in one breath, before it sniffs pebbles; or, if they wander in
+// head, drink dry that hurls carry up or tie or twin that knaps nest pointing at it. Empty paw of big beast's shout
+// hungers for it: shout scratches bone note, and heights's footprints follow from telling. Planting hide painting in
+// meat pile in big beast's shout grabbed 3.5 blinks of 20 blinks stretch of big beast's serial hunter where many
+// window holes scratched (kernel trace).
 //
-// Counted: the registry's entries, its queued uploads and the mip handles'
-// textures (cpp\gpu\mips) each hold a reference.
+// Counted: book of names's carvings, queued carry ups and mip grips's hide paintings (cpp\gpu\mips) each clutch
+// reference.
 class TexHosted {
 public:
-    // For the levels of `shape`: described, not made yet. Null: the
-    // description is no texture's. `loaded`: a loaded handle's texture
-    // (`mips`), resting in the shader-read and copy-source states
-    // together, which a view and a copy out of it both read with no move
-    // (`mips::level_image`).
+    // For heights of `shape`: described, not knapped yet. Empty paw: telling no hide painting's. `loaded`: hauled
+    // grip's hide painting (`mips`), resting in spell-sniff and twin-spring moods in one pack, that window hole and
+    // twin out of it both sniff with no drag (`mips::level_image`).
     static TexHosted* make(const TexShape& shape, size_t kind, bool loaded = false);
 
     void retain() { refs_.fetch_add(1, std::memory_order_relaxed); }
@@ -522,96 +453,87 @@ public:
         if (refs_.fetch_sub(1, std::memory_order_acq_rel) == 1) delete this;
     }
 
-    // On the worker that makes them ahead: its texture made now, unless
-    // another made it first.
+    // On digger that knaps them up trail: hide painting knapped this sun, if no other knapped it head.
     void make_ahead() { (void)texture(TexMaker::Thread); }
-    // A drain moved it to the shader-read state, ahead of a submission that
-    // is not yet the one readers may rely on (`set_sent` is told that one):
-    // a mip handle's texture between its first upload and the completion of
-    // its level set.
+    // Drink dry dragged it to spell-sniff mood, up trail of offering that no yet one lookers rely on (`set_sent` told
+    // that one): mip grip's hide painting betwixt head carry up and completion of height lay.
     void drained() { ready_.store(true, std::memory_order_relaxed); }
-    // A read of `shape`'s levels at `address` for a copy into it found
-    // `missing` bytes of them not there: the first level from which all
-    // were there is noted (`texevents_complete_from`). Returns the level
-    // noted before.
+    // Sniff of `shape`'s heights at `address` for twin into it dug out `missing` pebbles of them not that rock: head
+    // height from that all that rock notched down (`texevents_complete_from`). Brings home height notched down
+    // before.
     uint32_t read_for_copy(uint64_t address, const TexShape& shape, uint64_t missing);
-    // The texture, made now if none needed it before (`by`: who asks; one
-    // that asks while another makes it waits for that one's). Null: the
-    // host had no memory for it, and has none at any later ask.
+    // Hide painting, knapped this sun if empty paw hungered for it before (`by`: who grunts for; one that grunts for
+    // as other knaps it squats for that one's). Empty paw: big tribe no cave for it, and empty paw at any later grunt
+    // for.
     ID3D12Resource* texture(TexMaker by);
-    // The texture, made now only where the heaps there are have room for it
-    // and no other thread is at it. Null: not yet (`not_made_yet`), or the
-    // host had no memory for it.
-    ID3D12Resource* texture_if_room(TexMaker by);
-    // The texture if it was made.
+    // Hide painting, knapped this sun just where meat piles that rock room for it and no other hunter at it. Empty
+    // paw: not yet (`not_made_yet`), or big tribe no cave for it.
+    void texture_if_room(TexMaker by);
+    // Hide painting if it knapped.
     ID3D12Resource* made() const;
-    // Its bytes on the card, if it was made.
+    // Pebbles on fire spirit, if it knapped.
     std::optional<uint64_t> bytes() const;
-    // The host had no memory for it (it never will).
+    // Big tribe no cave for it (it no moon will).
     bool unmade() const { return made_state_.load(std::memory_order_acquire) == 2; }
-    // Whether no ask has made (or refused) its texture yet: a make may be
-    // under way on another thread.
+    // If so no grunt for knapped (or spat at) hide painting yet: knap under way on other hunter.
     bool not_made_yet() const { return made_state_.load(std::memory_order_acquire) == 0; }
-    // An entry of the registry holds it from now on.
+    // Carving of book of names clutches it from this sun on.
     void enter();
-    // An entry that held it left the registry: it has left with the last.
+    // Carving that clutched it walked off book of names: it walked off with tail.
     void leave();
-    // Whether it has had a drain (it is in the shader-read state).
+    // If so it drink dry (it in spell-sniff mood).
     bool ready() const { return ready_.load(std::memory_order_relaxed); }
-    // Its drain is recorded: its copy went ahead of submission `number`'s
-    // lists (the first such number is kept).
+    // Drink dry bone noted: twin trotted up trail of offering `number`'s trails (head such tally hoarded).
     void set_sent(uint64_t number);
-    // Whether every list that runs after a write of a slot now is ordered
-    // after its first copy: the copy is on the queue, and every submission
-    // sent before it has finished (the host's one queue runs them in order).
+    // If so each trail that gallops behind scratch of nest this sun ordered behind head twin: twin on waiting row,
+    // and each offering hurled before it finished (big tribe's one waiting row gallops them in marching order).
     bool copied_before_any_reader() const;
-    // The host's description of it.
+    // Big tribe's telling of it.
     D3D12_RESOURCE_DESC desc{};
-    // The title's description it is made from (`TexShape`'s).
+    // Big beast's telling it knapped from (`TexShape`'s).
     Words title{};
-    // The kind of event that made it (not TEX_AGAIN), or TEX_MIP_HANDLE.
+    // Clan of drum beat that knapped it (not TEX_AGAIN), or TEX_MIP_HANDLE.
     size_t kind = 0;
-    // The state each drain leaves it in, where every slot showing it reads
-    // it: the shader-read state; with a copy source too for a loaded
-    // handle's texture (`TexHosted::make`, `loaded`).
+    // Mood each drink dry walks off it in, where each nest pointing at it sniffs it: spell-sniff mood; with twin
+    // spring too for hauled grip's hide painting (`TexHosted::make`, `loaded`).
     int32_t rest = 0;
-    // The submission whose lists its first drain's copy went ahead of (0:
-    // not drained yet): a list of a submission before it may run before the
-    // copy (`texevents_hold`).
+    // No moon drags it (big beast's own planted one): lies in caves of those, not beside ones broom can carry.
+    bool still = false;
+    // Offering whose trails head drink dry's twin trotted up trail of (0: not drunk dry yet): trail of offering
+    // before it gallop before twin (`texevents_hold`).
     std::atomic<uint64_t> sent{0};
-    // Copies into it queued and not drained yet.
+    // Mood it stands in before head drink dry: twin mood, or what last wearer left it in (texspares.h).
+    int32_t stands = D3D12_RESOURCE_STATE_COPY_DEST;
+    // Twins into it queued and not drunk dry yet.
     std::atomic<uint32_t> queued{0};
-    // Never filled, and its bytes found no upload memory or could not be laid
-    // out (`texevents_take`): its views read null until a drain sends them.
+    // No moon stuffed, and pebbles dug out no carry up cave or not laid out (`texevents_take`): window holes sniff
+    // empty paw till drink dry hurls them.
     std::atomic<bool> unfed{false};
-    // Its entry left the registry (released, or replaced by a later event
-    // at its address): a slot held for it is decided again (`texevents_due`).
-    // A mip handle's texture may be the entry of several handles at once,
-    // and leave and enter again (`mips`, the kept textures): it has
-    // left when the last entry that held it has (`enter`, `leave`, under
-    // the registry's lock).
+    // Carving walked off book of names (released, or hide swapped by later drum beat at footpath): nest clutched for
+    // it decided one more sun (`texevents_due`). Mip grip's hide painting carving of several grips in one breath, and
+    // walk off and enter one more sun (`mips`, hoarded hide paintings): it walked off when tail carving that clutched
+    // it (`enter`, `leave`, under book of names's knot).
     std::atomic<bool> left{false};
-    // The registry's entries that hold it.
+    // Book of names's carvings that clutch it.
     std::atomic<uint32_t> entries{0};
-    // The first title level from which every level's bytes were there at
-    // its last read that went into a copy (TEXEVENTS_NEVER_READ,
-    // TEXEVENTS_NONE_THERE): its views start there
-    // (`texevents_shown_from_levels`); for texlevels too.
+    // Head big beast height from that each height's pebbles that rock at tail sniff that trotted into twin
+    // (TEXEVENTS_NEVER_READ, TEXEVENTS_NONE_THERE): window holes dawn that rock (`texevents_shown_from_levels`); for
+    // texlevels too.
     std::atomic<uint32_t> present{TEXEVENTS_NEVER_READ};
 
 private:
-    // Makes it, under `making_`; `room_only`: as `texture_if_room`.
+    // Knaps it, under `making_`; `room_only`: as `texture_if_room`.
     void make_now(TexMaker by, bool room_only);
+    void count_made(TexMaker by, uint64_t bytes);
     TexHosted() = default;
     ~TexHosted();
     TexHosted(const TexHosted&) = delete;
     TexHosted& operator=(const TexHosted&) = delete;
 
     std::atomic<uint32_t> refs_{1};
-    // It has had a drain: it is in the shader-read state.
+    // It drink dry: it in spell-sniff mood.
     std::atomic<bool> ready_{false};
-    // The texture and its bytes on the card, once made; state 2: the host
-    // had no memory for it.
+    // Hide painting and pebbles on fire spirit, one time knapped; mood 2: big tribe no cave for it.
     SRWLOCK making_ = SRWLOCK_INIT;
     std::atomic<uint8_t> made_state_{0};
     Com<ID3D12Resource> made_texture_;
@@ -619,71 +541,63 @@ private:
 };
 using TexHostedRef = Ref<TexHosted>;
 
-// Why `texevents_lookup` found no host texture for a record: no entry at
-// the view's address; an entry of another description (or a view that is
-// not of a texture's levels); the view names address 0, a mip slot's
-// texture before it has memory (`texevents_placed`); the view is of a mip
-// handle with no texture yet, its creation view, written before its reads
-// (`mips`).
+// Why `texevents_lookup` dug out no big tribe hide painting for bone note: no carving at window hole's footpath;
+// carving of other telling (or window hole that no of hide painting's heights); window hole call sounds footpath 0,
+// mip nest's hide painting before it cave (`texevents_placed`); window hole of mip grip with no hide painting yet,
+// creation window hole, scratched before sniffs (`mips`).
 constexpr int32_t TEX_MISS_NO_ENTRY = 0, TEX_MISS_OTHER = 1, TEX_MISS_NO_MEMORY = 2, TEX_MISS_CREATION = 3;
 
-// What the registry has for a record (`texevents_lookup`): the texture and
-// the view words, or why none; counted when a slot or a view is made from
-// it (`texevents_found_take`), not when it is only judged (`texevents_hold`).
+// What book of names for bone note (`texevents_lookup`): hide painting and window hole grunt words, or why empty paw;
+// counted when nest or window hole knapped from it (`texevents_found_take`), not when it just judged
+// (`texevents_hold`).
 struct TexFound {
     TexHostedRef hosted;
     std::array<uint32_t, 10> words{};
-    // -1: found; else the miss (0 no entry, 1 another description or a view
-    // that is not of a texture's levels, 2 no memory: address 0, 3 a mip
-    // handle with no texture yet).
+    // -1: dug out; else miss (0 no carving, 1 other telling or window hole that no of hide painting's heights, 2 no
+    // cave: footpath 0, 3 mip grip with no hide painting yet).
     int32_t miss = -1;
-    // The count a miss adds to (-1 none).
+    // Tally miss heaps on to (-1 empty paw).
     int32_t count = -1;
-    // The view's first level is not the entry's.
+    // Window hole's head height no carving's.
     bool clamped = false;
 };
-// Counts what a found record's take counts.
+// Tallys what dug out bone note's grab tallys.
 void texevents_found_take(int32_t count, bool clamped);
 
-// A making `texevents_hold` let through (the C struct: what the slot
-// showed, whether a list could run before the copy, and diagnostics).
+// Knapping `texevents_hold` wave on thru (C struct: what nest showed, if so trail gallop before twin, and lice hunt).
 using TexMaking = vicious_gpu_texevents_making;
 
-// What `texevents_hold` decided for a making of a registry record: keep
-// what the slot shows, or make it now from the record, of what the
-// registry had for it when that was decided; with a texture of the
-// registry to show, counted once it is made (`texevents_slot_made`).
+// What `texevents_hold` decided for knapping of book of names bone note: hoard what nest points at, or knap it this
+// sun from bone note, of what book of names for it when that decided; with hide painting of book of names to point
+// at, counted one time it knapped (`texevents_slot_made`).
 struct TexHold {
     bool keep = false;
     std::optional<TexMaking> making;
     TexFound found;
 };
 
-// An upload into a title texture object's host copy, which the lists'
-// state tracking moves (`texevents_take_objects`): the upload memory, and
-// per subresource the footprint of its bytes in it.
+// Carry up into big beast hide painting thing's big tribe twin, that trails's mood tracking drags
+// (`texevents_take_objects`): carry up cave, and per subresource footprint of pebbles in it.
 struct TexObjectUpload {
     HostRef host;
     Com<ID3D12Resource> buffer;
     std::vector<vicious_gpu_texevents_copy> copies;
 };
 
-// An upload a drain records: the texture; the upload memory (none: no
-// copy) and the copies from it.
+// Carry up drink dry bone notes: hide painting; carry up cave (empty paw: no twin) and twins from it.
 struct TexUpload {
     TexHostedRef hosted;
     Com<ID3D12Resource> buffer;
     std::vector<vicious_gpu_texevents_copy> copies;
-    // The start of its entry if its views read null until now (`unfed`): the
-    // slots that show it are made again behind this upload. 0: they do not.
+    // Dawn of carving if window holes sniff empty paw till this sun (`unfed`): nests that point at it knapped one
+    // more sun at tail of this carry up. 0: they no.
     uint64_t unfed_at = 0;
 };
 
-// What a submission puts ahead of its lists (`texevents_take`): slots
-// showing a texture whose memory the title released, made null, if they
-// still show it, once the lists sent by then have finished
-// (`texevents_linger`); the uploads; the slots the events wrote; slots made
-// again (`filled_read`), and those made again whatever they show (`unfed`).
+// What offering drops up trail of trails (`texevents_take`): nests pointing at hide painting whose cave big beast
+// released, knapped empty paw, if they still point at it, one time trails hurled by next sun finished
+// (`texevents_linger`); carry ups; nests drum beats scratched; nests knapped one more sun (`filled_read`), and those
+// knapped one more sun whatever they point at (`unfed`).
 struct TexDrained {
     std::vector<std::pair<uint64_t, TexHostedRef>> unbind;
     std::vector<TexUpload> uploads;
@@ -694,104 +608,92 @@ struct TexDrained {
 
 // ---------------------------------------------------------------- the registry (texevents.cpp)
 
-// A texture the title placed, by its start address.
+// Hide painting big beast planted, by dawn footpath.
 struct TexEntry {
     Words key{};
-    // The first level its last event showed.
+    // Head height tail drum beat showed.
     uint32_t first = 0;
-    // Its last event's number and kind (TEX_NEW and the others).
+    // Tail drum beat's tally and clan (TEX_NEW and others).
     uint64_t serial = 0;
     size_t kind = 0;
     const TexShape* shape = nullptr;
     TexHostedRef hosted;
 #ifdef VICIOUS_DIAGNOSTICS
-    // For the check: the hash of the bytes read for its last upload, the
-    // frame of its last event and the title's return chain of it.
+    // For sniff: scent of pebbles sniff for tail carry up, sunrise of tail drum beat and big beast's bring home chain
+    // of it.
     std::optional<std::array<uint8_t, 32>> hash;
     uint64_t frame = 0;
     std::array<uint64_t, VICIOUS_GPU_WRITERS_DEPTH> chain{};
 #endif
 };
 
-// The view a title slot's host slot was made from, when it shows a texture
-// of the registry: the view's address, its resource description key and
-// its view description words.
+// Window hole big beast nest's big tribe nest knapped from, when it points at hide painting of book of names: window
+// hole's footpath, hide telling bone key and window hole telling grunt words.
 struct TexShown {
     uint64_t address = 0;
     Words key{};
     std::array<uint32_t, 10> view{};
-    // The texture shown, as `by_address` holds it (while the slot is among
-    // its handles; a released one's is held by `lingering`).
+    // Hide painting pointed at, as `by_address` clutches it (as nest among grips; released one's clutched by
+    // `lingering`).
     const TexHosted* on = nullptr;
 };
 
-// (The tables by title slot are hash tables, with room for the slots a run
+// (stone tables by big beast nest scent stone tables, with room for nests gallop
 // comes to: every making of a slot looks in each of them under the one lock,
-// thousands in one submission, from several threads.)
+// Thousands in one offering, from several hunters.)
 struct TexRegistry {
     TexRegistry() {
         by_handle.reserve(size_t(1) << 16);
         written.reserve(size_t(1) << 16);
     }
     std::map<uint64_t, TexEntry> entries;
-    // Title slots whose host slot shows a texture of the registry: by
-    // handle the view it was made from, and by address the handles and
-    // textures.
+    // Big beast nests whose big tribe nest points at hide painting of book of names: by grip window hole it knapped
+    // from, and by footpath grips and hide paintings.
     std::unordered_map<uint64_t, TexShown> by_handle;
-    // Title slots whose record a texture event wrote (device 0x230 through
-    // `texevents_placed`: the title's own view slot of the texture), with
-    // that record's key (`descriptor::record_key`). A record copied into a
-    // slot is not the slot's own (`texevents_hold`).
+    // Big beast nests whose bone note hide painting drum beat scratched (fire pit 0x230 thru `texevents_placed`:
+    // big-beast own window hole nest of hide painting), with that bone note's bone key (`descriptor::record_key`).
+    // Bone note copied into nest no nest's own (`texevents_hold`).
     std::unordered_map<uint64_t, uint64_t> written;
     std::map<uint64_t, std::vector<std::pair<uint64_t, TexHostedRef>>> by_address;
-    // Title slots whose host slot still shows a texture whose memory the
-    // title released (`release`): the view it was made from and the
-    // texture, until the slot is made again or made null
-    // (`texevents_linger`). The console's slot names the released memory
-    // until the title writes it.
+    // Big beast nests whose big tribe nest still points at hide painting whose cave big beast released (`release`):
+    // window hole it knapped from and hide painting, till nest knapped one more sun or knapped empty paw
+    // (`texevents_linger`). Old cave's nest call sounds released cave till big beast scratches it.
     std::unordered_map<uint64_t, std::pair<TexShown, TexHostedRef>> lingering;
-    // By mip handle, in the order exchanged: the entries that wait behind
-    // the handle's entry until a drain has sent their texture's copies
-    // (`texevents_handle_shows`, `texevents_handle_sent`).
+    // By mip grip, in marching order exchanged: carvings that squat at tail of grip's carving till drink dry hurled
+    // their hide painting's twins (`texevents_handle_shows`, `texevents_handle_sent`).
     std::map<uint64_t, std::vector<TexEntry>> waiting;
-    // Title slots made null from a mip handle's
-    // creation view (their record names a handle with no texture yet,
-    // TEX_MISS_CREATION), by the handle, and the handle by slot
-    // (`note_creation`): made again by the drain that sends the handle's
-    // first texture (`texevents_slots_showing`).
+    // Big beast nests knapped empty paw from mip grip's creation window hole (their bone note call sounds grip with
+    // no hide painting yet, TEX_MISS_CREATION), by grip, and grip by nest (`note_creation`): knapped one more sun by
+    // drink dry that hurls grip's head hide painting (`texevents_slots_showing`).
     std::map<uint64_t, std::vector<uint64_t>> creation;
     std::unordered_map<uint64_t, uint64_t> creation_of;
-    // Where the check goes on.
+    // Where sniff trots on.
     uint64_t cursor = 0;
 
-    // The title slot at `handle` is made from `view` of the texture `found`
-    // has, or (none) shows no texture of the registry.
-    // What it showed is let go of into `gone`, for the caller to drop after
-    // the lock.
+    // Big beast nest at `handle` knapped from `view` of hide painting `found`, or (empty paw) points at no hide
+    // painting of book of names. What it showed wave on trot of into `gone`, for shouter to let fall behind knot.
     void show(uint64_t handle, const vicious_gpu_view_words& view, const TexFound& found, TexHostedRef& gone);
     void forget_slot(uint64_t handle);
-    // The slot at `handle` is made null because its record is the creation
-    // view of a mip handle with no texture yet: noted under the handle.
+    // Nest at `handle` knapped empty paw since bone note creation window hole of mip grip with no hide painting yet:
+    // notched down under grip.
     void note_creation(uint64_t handle, const vicious_gpu_view_words& view, const TexFound& found);
-    // The slot at `handle` is no longer one `note_creation` noted.
+    // Nest at `handle` no longer one `note_creation` notched down.
     void forget_creation(uint64_t handle);
-    // The slots noted for the handles in `[start, end)` are noted no more
-    // (the handles' memory is released).
+    // Nests notched down for grips in `[start, end)` notched down no more (grips's cave released).
     void forget_creation_range(uint64_t start, uint64_t end);
-    // The slots noted for the handle at `address`, noted no more.
+    // Nests notched down for grip at `address`, notched down no more.
     std::vector<uint64_t> take_creation(uint64_t address);
-    // No entry at `address` after an event that makes none; the event is
-    // the address's last view write. The staged views' entries of the
-    // views written there before it end (`descriptor::stage::left`).
+    // No carving at `address` behind drum beat that knaps empty paw; drum beat footpath's tail window hole scratch.
+    // Staged window holes's carvings of window holes scratched that rock before it dusk (`descriptor::stage::left`).
     void unplace(uint64_t address);
-    // The entry at `address` leaves the registry, and those waiting behind
-    // it (a mip handle's, `texevents_handle_shows`).
+    // Carving at `address` walks off book of names, and those squatting at tail of it (mip grip's,
+    // `texevents_handle_shows`).
     void remove_entry(uint64_t address);
-    // The starts of the entries whose range meets `[start, end)`.
+    // Dawns of carvings whose stretch meets `[start, end)`.
     std::vector<uint64_t> meeting(uint64_t start, uint64_t end) const;
 };
 
-// The registry's lock.
+// Book of names's knot.
 class TexRegistryLock {
 public:
     TexRegistryLock();
@@ -805,63 +707,53 @@ private:
     TexRegistry* r_;
 };
 
-// Who reads title memory through `texevents_read_runs` (counted apart
-// where pages are not there): an entry's read by the texture thread, by a
-// drain (one it reached first, over the upload bound, or again after a
-// write of ours), a texture object's host copy at its event or making, the
-// check's hash.
+// Who sniffs big beast cave thru `texevents_read_runs` (counted apart where leafs no that rock): carving's sniff by
+// hide painting hunter, by drink dry (one it pawed at head, over carry up tied, or one more sun behind scratch of
+// ours), hide painting thing's big tribe twin at drum beat or knapping, sniff's scent.
 enum class TexReader : size_t { Thread = 0, Drain = 1, Object = 2, Check = 3 };
 
-// `size` bytes from `address` of which only the pieces `runs` (offset,
-// length) are read from title memory (pages not there read as zeros;
-// counted by `reader`), in this thread's buffer: valid until the thread's
-// next read. The bytes between the runs are whatever the buffer held, and
-// nothing may look at them. `missing`: the bytes of the runs that
-// were not there (by 64 KiB block, `texture_mapped_bytes`).
+// `size` pebbles from `address` of that just shards `runs` (step count, length) sniff from big beast cave (leafs not
+// that rock sniff as zeros; counted by `reader`), in this hunter's basket: valid till hunter's one behind sniff.
+// Pebbles betwixt gallops whatever basket clutched, and empty paw squint at them. `missing`: pebbles of gallops that
+// no that rock (by 64 KiB boulder, `texture_mapped_bytes`).
 const uint8_t* texevents_read_runs(uint64_t address, size_t size, std::span<const TexRun> runs, TexReader reader,
                                    uint64_t* missing);
-// The hash of the runs of `bytes`: of all of them as one when they are a
-// single run from 0.
+// Scent of gallops of `bytes`: of all of them as one when they single gallop from 0.
 std::array<uint8_t, 32> texevents_hash_runs(const uint8_t* bytes, std::span<const TexRun> runs);
-// The footprints of the subresources from `first` on of a texture with the
-// host description `d`, for title levels from `base` on.
+// Footprints of subresources from `first` on of hide painting with big tribe telling `d`, for big beast heights from
+// `base` on.
 std::optional<TexFootprints> texevents_footprints(const D3D12_RESOURCE_DESC& d, uint32_t first, uint32_t base);
-// The pieces of a texture's memory laid out as `layout` that hold its
-// levels from `first` on; none where the layout's slices are not the
-// title's and `first` is not 0.
+// Shards of hide painting's cave laid out as `layout` that clutch heights from `first` on; empty paw where way of
+// lying's slices no big beast's and `first` no 0.
 std::optional<std::vector<TexRun>> texevents_runs(const TexLayout& layout, uint32_t first);
-// The first title level of `shape` from which every level's bytes at
-// `address` are there now (by 64 KiB block, `texture_mapped_bytes`), the
-// levels from `l` on being the pieces `texevents_runs` gives for `l` (the
-// smaller levels first in each slice). Where the layout's slices are not
-// the title's (3D, thick), all or nothing. TEXEVENTS_NONE_THERE: not even
-// the smallest level.
+// Head big beast height of `shape` from that each height's pebbles at `address` that rock this sun (by 64 KiB
+// boulder, `texture_mapped_bytes`), heights from `l` on shards `texevents_runs` tosses for `l` (smaller heights head
+// in each slice). Where way of lying's slices no big beast's (3D, thick), all or empty paw. TEXEVENTS_NONE_THERE: not
+// even smallest height.
 uint32_t texevents_complete_from(uint64_t address, const TexShape& shape);
-// A cut of upload memory: the buffer, the offset in it, where the CPU
-// writes the bytes.
+// Hack of carry up cave: basket, step count in it, where CPU scratches pebbles.
 struct TexCut {
     Com<ID3D12Resource> buffer;
     uint64_t offset = 0;
     uint8_t* data = nullptr;
 };
-// `len` bytes of the upload memory the registry's copies are cut from.
-std::optional<TexCut> texevents_upload_memory(uint64_t len);
-// An upload into a texture object's host copy, queued for the next drain.
+// `len` pebbles of carry up cave book of names's twins hack from. `beside` (nobody squints at those stones one more
+// sun): from flat rock beside fire where it room, less far to carry.
+std::optional<TexCut> texevents_upload_memory(uint64_t len, bool beside);
+// Carry up into hide painting thing's big tribe twin, queued for one behind drink dry.
 void texevents_queue_object(TexObjectUpload upload);
-// The uploads waiting and their bytes (the report).
+// Carry ups squatting and their pebbles (smoke sign).
 std::pair<size_t, uint64_t> texevents_queue_waiting();
-// Diagnostics builds check: the bytes of every entry are hashed at its
-// upload and again, round robin, at the first drain of each frame.
+// Lice hunt moults sniff: pebbles of each carving hashed at carry up and one more sun, round robin, at head drink dry
+// of each sunrise.
 
-// Holds now, slots lingering, freed slots held (the report).
+// Clutches this sun, nests lingering, let loose nests clutched (smoke sign).
 uint64_t texevents_holding();
 uint64_t texevents_lingering();
 size_t texevents_freed_now();
-// The registry's host textures, since the start: alive and their bytes,
-// the same by size class (`texevents_size_class`); made and retired by
-// event kind (and those of mip handles); made by who needed them first
-// (`TexMaker`), not made (no memory), made with another description than
-// their footprints'.
+// Book of names's big tribe hide paintings, since dawn: breathing and their pebbles, same by bigness class
+// (`texevents_size_class`); knapped and buried by drum beat clan (and those of mip grips); knapped by who hungered
+// for them head (`TexMaker`), not knapped (no cave), knapped with other telling than their footprints'.
 struct TexHostedCounts {
     uint64_t alive = 0, alive_bytes = 0;
     std::array<std::pair<uint64_t, uint64_t>, TEXEVENTS_SIZES.size() + 1> by_size{};
@@ -873,41 +765,44 @@ TexHostedCounts texevents_hosted_counts();
 
 // ---------------------------------------------------------------- the module's calls
 
-// Whether `view` is the registry's: a shader view of a texture placed in
-// memory where no texture object lies, or of a mip handle (`mips`).
+// If so `view` book of names's: spell window hole of hide painting planted in cave where no hide painting thing lies,
+// or of mip grip (`mips`).
 bool texevents_takes(const vicious_gpu_view_words& view);
-// Device method 0x230 wrote `view` (a texture view the registry takes): the
-// levels it shows go up, into the host texture made for them or into the
-// entry's own. Called before the record is written, so a copy of the record
-// finds the entry.
+// Fire pit method 0x230 scratched `view` (hide painting window hole book of names grabs): heights it points at trot
+// up, into big tribe hide painting knapped for them or into carving's own. Shouted at before bone note scratched, so
+// twin of bone note digs out carving.
 void texevents_placed(const vicious_gpu_view_words& view);
-// The record of an event, of key `key` (as `descriptor::host`
-// `HostHeap::mirror` reads it), is about to be written at `handle`: the
-// title's own slot of the texture (`texevents_hold`).
+// Bone note of drum beat, of bone key `key` (as `descriptor::host` `HostHeap::mirror` sniffs it), about to scratched
+// at `handle`: big-beast own nest of hide painting (`texevents_hold`).
 void texevents_slot_writing(uint64_t handle, uint64_t key);
-// The record of an event was written at `handle`: its slot is made at the
-// next drain, after the event's copy.
+// Bone note of drum beat scratched at `handle`: nest knapped at one behind drink dry, behind drum beat's twin.
 void texevents_slot_written(uint64_t handle);
 // A placed texture view the registry leaves at its 0x230 call, because a
-// texture object lies at its address (counted).
+// Hide painting thing lies at footpath (counted).
 void texevents_left(const vicious_gpu_view_words& view);
-// The textures the title placed in `[base, base + len)`: how many, the
-// bytes their levels take there, and the bytes of the 4 KiB pages that lie
-// wholly inside them, textures that touch taken as one run.
+// Hide paintings big beast planted in `[base, base + len)`: how many, pebbles their heights grab that rock, and
+// pebbles of 4 KiB leafs that lie wholly in belly them, hide paintings that touch grabbed as one gallop.
 std::array<uint64_t, 3> texevents_placed_in(uint64_t base, uint64_t len);
-// The shape of a mip handle's texture of description `key` that holds the
-// levels from `first` on (`mips`).
+// Shape of mip grip's hide painting of telling `key` that clutches heights from `first` on (`mips`).
 const TexShape* texevents_handle_shape(const uint32_t* key, uint32_t first);
-// The host texture and view description for a record of the registry's.
+// Big tribe hide painting and window hole telling for bone note of book of names's.
 TexFound texevents_lookup(const vicious_gpu_view_words& view);
 void texevents_unshown(uint64_t handle);
 void texevents_not_shown(uint64_t handle);
 void texevents_not_held(uint64_t handle);
-// Whether the host slot of the title slot at `handle`, about to be made
-// from the record `key` naming `view`, keeps showing what it shows.
+// If so big tribe nest of big beast nest at `handle`, about to knapped from bone note `key` naming `view`, hoards
+// pointing at what it points at.
 TexHold texevents_hold(uint64_t handle, uint64_t key, const vicious_gpu_view_words& view, bool for_draw);
 void texevents_slot_made(const TexMaking& m);
-std::vector<uint64_t> texevents_due();
+// `which`: all; ones whose nest shows worn hide meanwhile (Shown); ones whose nest shows nothing (Bare).
+enum class Due { All, Shown, Bare };
+std::vector<uint64_t> texevents_due(Due which);
+// If so some nest is clutched, or shows worn hide of released cave.
+bool texevents_slots_wait();
+// If so offering that first of clutched nests stands behind is among `finished`.
+bool texevents_slots_due(uint64_t finished);
+// Watcher of nests is awake: from now on each nest that only shed skin to other heights is hoarded for him.
+void texevents_watched();
 void texevents_linger(uint64_t handle, TexHostedRef hosted, uint64_t number);
 std::vector<std::pair<uint64_t, TexHostedRef>> texevents_lingered(uint64_t finished);
 bool texevents_linger_over(uint64_t handle);
@@ -920,7 +815,7 @@ void texevents_slot_freed(uint64_t handle);
 void texevents_slot_returning(uint64_t handle);
 bool texevents_freed_held(uint64_t handle, const vicious_gpu_view_words* view, bool for_draw);
 void texevents_handle_released(uint64_t handle);
-// Whether the handle shows an older texture until the drain sent `hosted`.
+// If so grip points at older hide painting till drink dry hurled `hosted`.
 bool texevents_handle_shows(uint64_t handle, const uint32_t* key, uint32_t first, const TexShape* shape,
                             TexHostedRef hosted);
 bool texevents_handle_sent(uint64_t handle, TexHosted* hosted);
@@ -928,7 +823,7 @@ std::vector<uint64_t> texevents_slots_showing(uint64_t address);
 void texevents_ours(size_t at, size_t len);
 std::optional<TexDrained> texevents_take();
 void texevents_nulled();
-// The host state of the registry's textures after a drain.
+// Big tribe mood of book of names's hide paintings behind drink dry.
 int32_t texevents_shader_read();
 
 // ---------------------------------------------------------------- texture objects (texevents_objects.cpp)
@@ -939,10 +834,10 @@ void texevents_object_released(const Object* resource);
 void texevents_object_mapped(const Object* resource);
 void texevents_object_unmapped(const Object* resource);
 void texevents_object_made(const Object* resource, HostTexture* host);
-// A host copy or resolve wrote texture `resource` for the first time.
+// Big tribe twin or resolve scratched hide painting `resource` for head sun time.
 void texevents_object_copied(const Object* resource);
 bool texevents_object_told(const Object* resource);
-// Whether that event showed every level: such a copy is filled whole.
+// If so that drum beat showed each height: such twin stuffed full belly.
 bool texevents_object_whole(const Object* resource);
 void texevents_video_written(size_t player, uint32_t set,
                              std::span<const vicious_gpu_texevents_plane> planes);
@@ -953,35 +848,34 @@ std::vector<TexObjectUpload> texevents_take_objects();
 // ---------------------------------------------------------------- diagnostics
 
 std::string texevents_seen(const Object* resource);
-// Fed textures found changed after their event since the start: video
-// planes, other texture objects.
+// Fed hide paintings dug out skin shed behind their drum beat since dawn: video flat grounds, other hide painting
+// things.
 std::array<uint64_t, 2> texevents_changed_all();
 bool texevents_serves(const Object* resource);
 void texevents_drawn_object(const Object* resource);
 void texevents_picked(const vicious_gpu_view_words& view);
 std::optional<bool> texevents_peek_ready(const vicious_gpu_view_words& view);
 void texevents_nulled_naming(const vicious_gpu_view_words* view);
-// A copy drained `frames` after its event; `later`: a refill.
+// Twin drunk dry `frames` behind drum beat; `later`: refill.
 void texevents_waited(uint64_t frames, bool later);
-// Follows a doubt about `entry` (address, event number) and `other`, found
-// in frame `found`. Called with the registry's lock held.
+// Follows doubt about `entry` (footpath, drum beat tally) and `other`, dug out in sunrise `found`. Shouted at with
+// book of names's knot clutched.
 void texevents_follow(size_t kind, std::pair<uint64_t, uint64_t> entry,
                       std::optional<std::pair<uint64_t, uint64_t>> other, uint64_t found, std::string seen);
-// An entry as a log line says it.
+// Carving as smoke scroll scratch howls out it.
 std::string texevents_described(const TexRegistry& r, uint64_t address, uint64_t frame);
-// The frame's first drain: doubts settled, the check's part, the mip counts.
+// Sunrise's head drink dry: doubts settled, sniff's limb, mip tallys.
 void texevents_settle(uint64_t frame);
 void texevents_check(uint64_t frame);
 void texevents_report(double frames);
 void texevents_waits_report(double frames);
-// The registry's counts for the report: entries, slots, handles' textures
-// waiting.
+// Book of names's tallys for smoke sign: carvings, nests, grips's hide paintings squatting.
 std::array<size_t, 3> texevents_registry_counts();
-// Holds' most submissions and frames since the last line (taken).
+// Clutches's most offerings and sunrises since tail scratch (grabbed).
 std::array<uint64_t, 2> texevents_held_most_take();
 std::array<uint64_t, 2> texevents_freed_most_take();
 
-// mip slots (texevents_mips.cpp)
+// Mip nests (texevents_mips.cpp)
 void texevents_mips_hooked(const vicious_gpu_texevents_mip_globals& at);
 void texevents_mips_asked(size_t texinfo, uint8_t target, uint8_t queued, uint32_t outcome);
 uint8_t texevents_mips_queued(size_t texinfo);
@@ -996,4 +890,4 @@ void texevents_mips_frame();
 void texevents_mips_report(double frames);
 #endif
 
-}  // namespace vicious::gpu::resource
+}  // Namespace vicious::gpu::resource

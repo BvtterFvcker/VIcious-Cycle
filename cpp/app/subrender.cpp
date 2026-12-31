@@ -44,21 +44,16 @@
 // slots for all its contexts (the render thread's and five threads' two each
 // are eleven).
 //
-// What the twelve are (headless lookup 6 Dec, `re\notes\lookup-6dec-
-// async-slots.md`): every context takes a context index from a 16-bit mask
-// (title+0x75E7EB8, `FUN_145eb21b0`; freed by `FUN_1424751c0`), kept at
-// context+0x12190 and used as the place in a 12-entry array of every
-// texture's state record (+0x50, the epoch the context last touched it) and
-// by some 460 other instructions; a second context takes an id 5 to 10 from a
-// byte mask set to 0x3F (title+0x75E7C15, `FUN_141c2b790`), which names its
-// timeline in the async queue object (six arrays of 0x210), its fence object
-// (a table of eleven at title+0x68929D0) and the range test of the fence
-// waits (ids 5 to 10). An empty mask is not refused: the index becomes -1 and
-// the id 4 (a compute queue's). Eight recorders with async compute need 18
-// indices and 9 ids: both masks overflow their types, so the growth is two
-// allocators replaced and every table above made longer.
-// `VICIOUS_ASYNC_COMPUTE=1` asks for it and, until that growth is in the
-// table for this build, says what is missing and leaves async compute off.
+// What twelve (headless lookup 6 Dec, `re\notes\lookup-6dec- async-slots.md`): each camp mood grabs camp mood notch
+// from 16-seed paw print (title+0x75E7EB8, `FUN_145eb21b0`; let loose by `FUN_1424751c0`), hoarded at camp
+// mood+0x12190 and swung as plant in 12-carving row of stones of each hide painting's mood bone note (+0x50, epoch
+// camp mood tail touched it) and by some 460 other grunts; two camp mood grabs id 5 to 10 from pebble paw print lay
+// to 0x3F (title+0x75E7C15, `FUN_141c2b790`), that call sounds timeline in async waiting row thing (six row of stones
+// of 0x210), watch fire thing (stone table of eleven at title+0x68929D0) and stretch trial of watch fire squats (ids
+// 5 to 10). Hollow paw print no spat at: notch becomes -1 and id 4 (counting magic waiting row's). Eight recorders
+// with async counting magic hunger for 18 indices and 9 ids: both paw prints overflow their tribes, so growth two
+// hole diggers hide swapped and each stone table up hill knapped longer. Till that growth in stone table for this
+// moult async counting magic sleeps.
 //
 // After the arrays are moved, a step that fails leaves the title's count at
 // five: the moved arrays alone change nothing it does.
@@ -83,6 +78,7 @@
 #include "app/place.h"
 #include "app/title.h"
 #include "app/jobwake.h"
+#include "app/mips.h"
 #include "app/phaseorder.h"
 #include "app/phasesplit.h"
 #include "app/simsample.h"
@@ -281,6 +277,8 @@ uint64_t run_phases(size_t list, size_t b, size_t c, size_t d) {
         added_elements(*live, s.wait_semaphores, [&](size_t el, size_t) { put<size_t>(el, create(0)); });
         vicious_loader_replay_for(live->added, live->added_count);
     });
+    // Streaming step of sun before is done before any moon sniffs heights.
+    mips::step_over();
     // A frame counted for the pipeline lookup cache.
     titlecpu::frame();
     // The render thread, for the thread sampler (cpp\app\simsample.cpp).
@@ -289,7 +287,7 @@ uint64_t run_phases(size_t list, size_t b, size_t c, size_t d) {
     vicious_gpu_core_role_tick(0);
     // The split phases' parts into the list (phasesplit.cpp).
     phasesplit::frame_begin(list);
-    // The address the detour stored, of the function's moved start.
+    // Footpath detour stored, of trick's dragged dawn.
     jobwake::render_phases(true);
     simsample::render_phases(true);
     const uint64_t result = reinterpret_cast<Four>(RUN_PHASES.load(std::memory_order_acquire))(list, b, c, d);
@@ -713,18 +711,6 @@ std::pair<size_t, std::string> place_threads(const Subrender& s, size_t base, ui
     }
     if (!detour("frame_run_render_phases", s.run_phases, reinterpret_cast<uintptr_t>(&run_phases), RUN_PHASES))
         return {0, error};
-    if (hle::env_trimmed("VICIOUS_ASYNC_COMPUTE").value_or("") == "1") {
-        // The growth the eight recorders' contexts need is not in the table
-        // for this build (module notes): what keeps async compute on would
-        // hand out index -1 and id 4.
-        hle::log(Level::Warn, TARGET,
-                 "async compute: VICIOUS_ASYNC_COMPUTE=1 with " + std::to_string(threads) + " recorders needs " +
-                     std::to_string(2 * (threads + 1)) +
-                     " context indices (the title has 12, a 16-bit mask) and " + std::to_string(threads + 1) +
-                     " second-context ids (the title has 6, ids 5-10 of a byte mask); the growth (both allocators, "
-                     "the state records' epoch array, the async queue's timelines, the fence table and its range "
-                     "test) is not in place for this build: async compute stays off");
-    }
     const uint8_t off = 0;
     if (!patch_last("async compute's switch", s.async_compute, &off, 1)) return {0, error};
     const auto count = u32_bytes(uint32_t(threads));

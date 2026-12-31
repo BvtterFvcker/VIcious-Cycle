@@ -287,8 +287,10 @@ void Lower::ds(const ir::Inst& inst, size_t b, size_t i) {
     // on the console; the host's is undefined there. `in`: whether the place
     // lies inside, none where it always does; a place outside is the first one
     // with `first_instead`, for a read whose value the caller then drops.
+    // (Chant carved fatter than its bark says owns whole bigger cave: by_hash::Lowering::lds_dwords.)
     const uint32_t own_dwords = [&]() -> uint32_t {
-        if (const auto* cs = std::get_if<native::ComputeIo>(&x.native.io)) return group_dwords(*cs);
+        if (const auto* cs = std::get_if<native::ComputeIo>(&x.native.io))
+            return std::max(group_dwords(*cs), by_hash::current_lowering().lds_dwords.value_or(0));
         if (const auto* ms = std::get_if<native::MeshIo>(&x.native.io)) return group_dwords(*ms);
         return 0;
     }();

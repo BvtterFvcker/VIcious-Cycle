@@ -11,11 +11,9 @@
 // upload memory, 256 MB at most) with fewer empty heaps than its spares, one
 // making of a kind at a time.
 
-#include <cctype>
 #include <condition_variable>
 #include <initializer_list>
 #include <map>
-#include <thread>
 #include <tuple>
 
 #include "bridge/gpupresent.h"
@@ -27,22 +25,28 @@
 #include "core/steps.h"
 #include "core/tally.h"
 
+// (third_party\d3d12ma\shim.cpp's: hollow cave of hides held while fire spirit is fat goes home after so long.)
+extern "C" uint64_t vicious_d3d12ma_stock_old(uint64_t ms);
+
 namespace vicious::gpu::memory {
 
 namespace {
 
 constexpr std::string_view TARGET = "vicious_gpu::heaps";
+// (Marks of the caves told in every moon; the other mark sleeps in most.)
+constexpr std::string_view CAVES_TOLD = "vicious_gpu::cardroom";
 constexpr uint64_t HEAP = 128ull << 20;
 constexpr uint64_t MOST = 32ull << 20;
 constexpr uint64_t STEP = 64ull << 10;
 
-// The heap kinds: HeapKind's four, and two of the card's memory only
-// heaps_buffer and vicious_gpu_heaps_tiles route to (step 8.7s): ray
-// tracing's structure slabs and tiles in heaps of 4 MiB, streamed geometry's
-// tiles in heaps of their own, so that neither pins the heaps of the buffers
-// a frame makes and lets go.
-constexpr size_t KINDS = 6;
-constexpr size_t CARD_RT = size_t(HeapKind::CardRt), CARD_GEOMETRY = size_t(HeapKind::CardGeometry);
+// Meat pile clans: HeapKind's four, and two of fire spirit's cave just heaps_buffer and vicious_gpu_heaps_tiles route
+// to (step 8.7s): spear of light tracing's hut slabs and mosaic pieces in meat piles of 4 MiB, streamed shape
+// stones's mosaic pieces in meat piles of their own, so that neither pins meat piles of baskets sunrise knaps and
+// waves on trot.
+constexpr size_t KINDS = 7;
+constexpr size_t CARD_RT = size_t(HeapKind::CardRt), CARD_GEOMETRY = size_t(HeapKind::CardGeometry), PC_GEOMETRY = size_t(HeapKind::PcGeometry);
+// Clans whose next cave digger digs before anybody stands in rain.
+bool dug_ahead(size_t kind) { return kind != CARD_RT; }
 constexpr uint64_t RT_HEAP = 4ull << 20;
 constexpr uint64_t SMALL_CARD_HEAP = 32ull << 20;
 constexpr uint64_t SMALL_CARD = 10ull << 30;
@@ -85,6 +89,7 @@ uint64_t heap_bytes(size_t kind) {
     if (kind == size_t(HeapKind::Card)) return card_heap_bytes();
     if (kind == CARD_RT) return RT_HEAP;
     if (kind == CARD_GEOMETRY) return (card_heap_bytes() == SMALL_CARD_HEAP ? 16ull : 32ull) << 20;
+    if (kind == PC_GEOMETRY) return 16ull << 20;
     return pc_heap_bytes();
 }
 
@@ -93,6 +98,15 @@ bool own_heaps_on() {
                                                   "ray tracing and streamed geometry in heaps of their own");
     return on;
 }
+
+// Shape stones over river when fire spirit is full (VICIOUS_STEP_F8=0: never).
+bool far_geometry() {
+    static const bool on = vicious::core::step_on("F8");
+    return on;
+}
+// Shape stones carried over river since dawn, those that sit there now, those that walked home (each: stones, pebbles);
+// and how many stood at river while other bank had no dry ground.
+std::atomic<uint64_t> g_far_pieces[2], g_far_now[2], g_far_home[2], g_far_shut{0};
 
 struct Heap {
     ID3D12Heap* heap = nullptr;
@@ -123,7 +137,9 @@ std::atomic<uint64_t> g_count[4];  // placed, given back, untagged, released
 constexpr uint64_t AHEAD_LOW = 48ull << 20;
 constexpr uint64_t LEAD_MS = 1'000;
 constexpr uint64_t GREW_TWICE_MS = 60'000;
+#ifdef VICIOUS_DIAGNOSTICS
 constexpr uint64_t WARM_MS = 150'000;
+#endif
 constexpr size_t A_FRAME = 0, A_TITLE = 2, A_LAYER = 4, A_AHEAD = 6, A_REFUSED = 8, A_WANTED = 9, A_FOUGHT = 10,
                  A_HELD = 11, A_JOINED = 12, A_JOIN_GAVE_UP = 14, A_N = 15;
 constexpr uint64_t FIGHT_S = 10, HOLD_S = 30;
@@ -143,27 +159,20 @@ std::atomic<uint64_t> g_heap_retries{0};
 // Under g_pools_lock.
 bool stopped(const HeapPool& pool) { return pool.refused || (pool.cool_until != 0 && ms_now() < pool.cool_until); }
 
-// VICIOUS_CARD_HEAP_TRIM (on unless `0`): while the card's memory in use is
-// within one heap of where the card is full for us (Figures::full), no card
-// heap is made ahead and the ahead worker (every 100 ms) releases those empty
-// for EMPTY_KEPT_MS; past it every empty one goes at once. Past it Windows
-// moves memory of ours out to system memory, which the card then reads over
-// the bus. (One that a frame empties and the next one fills again stays while
-// there is room: making it costs 7 to 45 ms.)
+// As fire spirit's cave in swing within one meat pile of where fire spirit fat
+// for us (Figures::full), no fire spirit meat pile knapped up trail and up trail digger (each 100 blinks) letting gos
+// those hollow for EMPTY_KEPT_MS; past it each hollow one trots in one breath. Past it Holes drags cave of ours out
+// to sky law cave, that fire spirit next sun sniffs over bus. (One that sunrise empties and one behind one stuffs one
+// more sun stays as that rock room: knapping it price in meats 7 to 45 blinks.)
 constexpr uint64_t EMPTY_KEPT_MS = 3'000;
-bool trim_on() {
-    static const bool on = [] {
-        const bool v = env("VICIOUS_CARD_HEAP_TRIM") != "0";
-        logf(Level::Info, TARGET,
-             "card heaps of placed buffers near or over Windows' figure (VICIOUS_CARD_HEAP_TRIM): no empty heap kept "
-             "or made ahead, spares released by the ahead worker on={}",
-             v);
-        return v;
-    }();
+// (Past that mark too one hollow cave of each clan is held this long: sent home in same breath it was dug anew in next.)
+constexpr uint64_t EMPTY_KEPT_FAT_MS = 1'000;
+bool holds_one() {
+    static const bool on = core::step_on("C5");
     return on;
 }
-// Set by the ahead worker from the card's figures: in use + one heap past where
-// the card is full for us (Figures::full), and in use past it.
+// Lay by up trail digger from fire spirit's figures: in swing + one meat pile past where fire spirit fat for us
+// (Figures::full), and in swing past it.
 std::atomic<bool> g_card_near{false}, g_card_over{false};
 // Empty card heaps released by the trim, card heaps not made ahead for it,
 // the worker's looks that found the card near or over: since the last 5 s
@@ -175,7 +184,7 @@ void trim_add(size_t i) {
     g_trim[1][i].fetch_add(1, std::memory_order_relaxed);
 }
 bool card_trimmed(size_t kind) {
-    return kind == size_t(HeapKind::Card) && trim_on() && g_card_near.load(std::memory_order_relaxed);
+    return kind == size_t(HeapKind::Card) && g_card_near.load(std::memory_order_relaxed);
 }
 // Whether the PC is short of memory (vicious_gpu_ram_short), as the ahead
 // worker saw it last. Then heaps in the PC's memory that have been empty for
@@ -183,7 +192,9 @@ bool card_trimmed(size_t kind) {
 // while an empty one is there.
 std::atomic<bool> g_pc_short{false};
 void ahead_start();
+#ifdef VICIOUS_DIAGNOSTICS
 void ahead_line(bool exit);
+#endif
 
 // Upload heaps made ahead: at the start, and the most of the PC's memory they
 // take in all; half of both on a PC with under 20 GB.
@@ -219,6 +230,8 @@ bool g_woken = false;
 std::condition_variable g_wake;
 // What was left to the worker (ahead_leave), under g_wake_lock.
 std::vector<std::function<void()>> g_left;
+// (Hollow caves on way to hole digger, same knot: who is refused floor hands them over himself.)
+std::vector<std::pair<ID3D12Heap*, uint64_t>> g_going;
 std::atomic<uint64_t> g_prestock{0}, g_prestock_ns{0};
 
 uint64_t held_bytes(const HeapPool& pool) {
@@ -227,15 +240,19 @@ uint64_t held_bytes(const HeapPool& pool) {
         if (h) n += h->size;
     return n;
 }
+#ifdef VICIOUS_DIAGNOSTICS
 bool warm() { return ms_now() > WARM_MS; }
+#endif
 
-void note_held(const HeapPool& pool, size_t k) {
+void note_held([[maybe_unused]] const HeapPool& pool, [[maybe_unused]] size_t k) {
+#ifdef VICIOUS_DIAGNOSTICS
     if (ahead_mode() == 0) return;
     uint64_t n = 0;
     for (auto& h : pool.heaps) n += h.has_value();
     g_held[k].store(n, std::memory_order_relaxed);
-    fetch_max(g_held_max[k], n);
-    if (warm()) fetch_max(g_held_max_play[k], n);
+    raise_to(g_held_max[k], n);
+    if (warm()) raise_to(g_held_max_play[k], n);
+#endif
 }
 
 using Clock = std::chrono::steady_clock;
@@ -243,7 +260,8 @@ uint64_t ns_since(Clock::time_point began) {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - began).count());
 }
 
-void make_span(size_t k, uint64_t from) {
+void make_span([[maybe_unused]] size_t k, [[maybe_unused]] uint64_t from) {
+#ifdef VICIOUS_DIAGNOSTICS
     uint64_t now = frame_now();
     uint64_t frames = (now > from ? now - from : 0) + 1;
     for (auto& w : g_play) {
@@ -251,10 +269,14 @@ void make_span(size_t k, uint64_t from) {
         w[k][1].fetch_add(frames, std::memory_order_relaxed);
         if (frames >= 2) w[k][2].fetch_add(1, std::memory_order_relaxed);
     }
+#endif
 }
 
 uint64_t line_of(size_t k) {
     // (A frame of streaming takes more than 48 MB of upload memory.)
+    // (Shape stones: one cave of theirs; over river two, that is all that ever waits there.)
+    if (k == CARD_GEOMETRY) return heap_bytes(k);
+    if (k == PC_GEOMETRY) return 2 * heap_bytes(k);
     const uint64_t low = k == size_t(HeapKind::Upload) ? HEAP : AHEAD_LOW;
     return std::clamp<uint64_t>(g_rate[k].load(std::memory_order_relaxed) * LEAD_MS / 1000, low, 2 * HEAP);
 }
@@ -271,11 +293,10 @@ size_t spares(size_t k) {
     return twice || g_rate[k].load(std::memory_order_relaxed) * LEAD_MS / 1000 > HEAP ? 2 : 1;
 }
 
-// The empty heaps of a kind to have ahead, in bytes: as many as `spares`; of
-// the PC's small heaps what as many of 128 MiB hold for upload memory, of 64
-// MiB for the other two kinds, of which a second takes a few megabytes.
-uint64_t spare_size(size_t k) { return on_card(k) ? heap_bytes(k) : k == size_t(HeapKind::Upload) ? HEAP : HEAP / 2; }
-uint64_t spare_bytes(size_t k) { return spares(k) * spare_size(k); }
+// Hollow meat piles of clan to up trail, in pebbles: as many as `spares`; of Camp's pup meat piles what as many of
+// 128 MiB clutch for carry up cave, of 64 MiB for other two clans, of that two grabs few megabytes.
+uint64_t spare_size(size_t k) { return on_card(k) || k == PC_GEOMETRY ? heap_bytes(k) : k == size_t(HeapKind::Upload) ? HEAP : HEAP / 2; }
+uint64_t spare_bytes(size_t k) { return (k == PC_GEOMETRY ? 2 : k == CARD_GEOMETRY ? 1 : spares(k)) * spare_size(k); }
 
 void note_grown(size_t k) {
     std::lock_guard hold(g_grew_lock);
@@ -359,7 +380,7 @@ void ahead_made_on_demand(size_t k, uint64_t ns) {
     }
     ahead_add(k, at, 1);
     ahead_add(k, at + 1, ns);
-    for (auto& l : g_ahead_longest) fetch_max(l, ns);
+    for (auto& l : g_ahead_longest) raise_to(l, ns);
 }
 
 void ahead_want(size_t k) {
@@ -400,6 +421,11 @@ D3D12_HEAP_DESC heap_desc(size_t kind) {
     case HeapKind::Shared:
         desc.Properties.Type = D3D12_HEAP_TYPE_CUSTOM;
         desc.Properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+        desc.Properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+        break;
+    case HeapKind::PcGeometry:
+        desc.Properties.Type = D3D12_HEAP_TYPE_CUSTOM;
+        desc.Properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
         desc.Properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
         break;
     }
@@ -490,10 +516,11 @@ struct Took {
     uint64_t at;
 };
 
-std::optional<Took> take(ID3D12Device* device, size_t kind, uint64_t len) {
-    // (The heaps made ahead are of the first four kinds only.)
-    const bool ahead2 = kind < 4 && ahead_mode() == 2;
-    const bool ahead_any = kind < 4 && ahead_mode() != 0;
+// `dig`: new cave where none has room; else just what caves that stand hold.
+std::optional<Took> take(ID3D12Device* device, size_t kind, uint64_t len, bool dig = true) {
+    // (meat piles knapped up trail of head four clans just.)
+    const bool ahead2 = dug_ahead(kind) && ahead_mode() == 2;
+    const bool ahead_any = dug_ahead(kind) && ahead_mode() != 0;
     for (;;) {
         if (ahead2) ahead_start();
         {
@@ -530,7 +557,7 @@ std::optional<Took> take(ID3D12Device* device, size_t kind, uint64_t len) {
                 if (low) ahead_want(kind);
                 return got;
             }
-            if (stopped(pool)) return std::nullopt;
+            if (!dig || stopped(pool)) return std::nullopt;
         }
         // (The heaps of tiles too: several threads short of room at once share
         // the next one.)
@@ -585,6 +612,31 @@ std::optional<Took> take(ID3D12Device* device, size_t kind, uint64_t len) {
     }
 }
 
+bool let_go_later(ID3D12Heap* heap, uint64_t bytes);
+// (Pits let go one behind other: whoever digs one just then stands at same knot. So after each he leaves knot to others
+// for as long as he had it, two blinks at most.)
+void leave_gap(Clock::time_point began, bool more) {
+    static const bool on = core::step_on("F1");
+    const auto took = Clock::now() - began;
+    if (!on || !t_ahead_worker || !more || took < std::chrono::microseconds(100)) return;
+    precise_sleep(uint64_t(std::chrono::nanoseconds(std::min<Clock::duration>(took, std::chrono::milliseconds(2))).count()));
+}
+// Pebbles handed over.
+uint64_t let_go_now() {
+    std::vector<std::pair<ID3D12Heap*, uint64_t>> going;
+    {
+        std::lock_guard hold(g_wake_lock);
+        going.swap(g_going);
+    }
+    uint64_t sum = 0;
+    for (size_t i = 0; i < going.size(); i++) {
+        const auto began = Clock::now();
+        going[i].first->Release();
+        sum += going[i].second;
+        leave_gap(began, i + 1 < going.size());
+    }
+    return sum;
+}
 void put_back(size_t kind, size_t number, uint64_t at, uint64_t len) {
     ID3D12Heap* released = nullptr;
     uint64_t released_bytes = 0;
@@ -609,13 +661,13 @@ void put_back(size_t kind, size_t number, uint64_t at, uint64_t len) {
             h.free.erase(next);
         }
         h.free[at] = len;
-        // In bytes of the other empty heaps. (Of the PC's small heaps twice
-        // what is made ahead, so none is let go and made again in turn.)
-        uint64_t keep = ahead_mode() == 2 && kind < 4 ? spare_bytes(kind) : h.size;
+        // In pebbles of other hollow meat piles. (Of Camp's pup meat piles two times what knapped up trail, so empty
+        // paw wave on trot and knapped one more sun in turn.)
+        uint64_t keep = ahead_mode() == 2 && dug_ahead(kind) ? spare_bytes(kind) : h.size;
         if (!on_card(kind)) keep = std::max(keep, spare_size(kind)) * 2;
         if (ahead_mode() == 2 && kind == size_t(HeapKind::Upload) && held_bytes(pool) <= upload_most()) keep = UINT64_MAX;
-        const bool trimmed = on_card(kind) && trim_on() && g_card_over.load(std::memory_order_relaxed);
-        if (trimmed) keep = 0;
+        const bool trimmed = on_card(kind) && g_card_over.load(std::memory_order_relaxed);
+        if (trimmed) keep = holds_one() ? h.size : 0;
         if (h.empty()) {
             h.empty_ms = ms_now();
             uint64_t others = 0;
@@ -632,7 +684,8 @@ void put_back(size_t kind, size_t number, uint64_t at, uint64_t len) {
     if (released) {
         heap_of_pieces_gone(place_of_kind(kind), released_bytes);
         g_count[3].fetch_add(1, std::memory_order_relaxed);
-        released->Release();
+        // (Hole digger can hold who gives cave back for tens of blinks: other hunter hands it over.)
+        if (!holds_one() || !let_go_later(released, released_bytes)) released->Release();
     }
 }
 
@@ -652,16 +705,7 @@ struct Piece final : IUnknown {
     uint64_t at, len;
     Piece(Pool pool, size_t kind, size_t number, uint64_t at, uint64_t len)
         : pool(pool), kind(kind), number(number), at(at), len(len) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
-        if (!out) return E_POINTER;
-        if (iid == __uuidof(IUnknown)) {
-            AddRef();
-            *out = this;
-            return S_OK;
-        }
-        *out = nullptr;
-        return E_NOINTERFACE;
-    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override { return only_unknown(this, iid, out); }
     ULONG STDMETHODCALLTYPE AddRef() override { return refs.fetch_add(1, std::memory_order_relaxed) + 1; }
     ULONG STDMETHODCALLTYPE Release() override {
         uint32_t left = refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
@@ -727,6 +771,8 @@ void upload_prestock() {
 }
 
 bool ahead_make(size_t kind) {
+    // (Other bank under water: no cave dug there.)
+    if (kind == PC_GEOMETRY && vicious_gpu_ram_left(heap_bytes(kind)) == 0) return false;
     uint64_t now = ms_now();
     LastAhead last;
     {
@@ -766,7 +812,10 @@ bool ahead_make(size_t kind) {
         }
         if (!short_of_room(pool, kind)) return false;
     }
-    if (kind == size_t(HeapKind::Card) && !may_grow(heap_bytes(kind))) {
+    // (Cave for shape stones past target is dug all same, by hunter who then stands there: so digger digs it before him,
+    // up to brim. With trim awake hollow one would go home at once: there river's caves wait.)
+    const bool stones = far_geometry() && kind == CARD_GEOMETRY && !g_card_near.load(std::memory_order_relaxed);
+    if (on_card(kind) && !(stones ? may_keep_ready(heap_bytes(kind)) : may_grow(heap_bytes(kind)))) {
         ahead_add(kind, A_REFUSED, 1);
         return false;
     }
@@ -825,11 +874,14 @@ std::pair<uint64_t, uint64_t> release_empty(std::initializer_list<size_t> kinds,
         }
     }
     uint64_t sum = 0;
-    for (auto [heap, bytes, kind] : gone) {
+    for (size_t i = 0; i < gone.size(); i++) {
+        const auto [heap, bytes, kind] = gone[i];
         heap_of_pieces_gone(place_of_kind(kind), bytes);
         g_count[3].fetch_add(1, std::memory_order_relaxed);
+        const auto began = Clock::now();
         heap->Release();
         sum += bytes;
+        leave_gap(began, i + 1 < gone.size());
     }
     return {gone.size(), sum};
 }
@@ -851,10 +903,9 @@ void rank_again() {
     for (void* h : heaps) static_cast<ID3D12Heap*>(h)->Release();
 }
 
-// VICIOUS_CARD_HEAP_TRIM: where the card stands against its full mark, noted
-// for `put_back` and `ahead_make`, and the empty card heaps released.
+// Where fire spirit stands against fat mark, notched down for `put_back` and `ahead_make`,
+// and hollow fire spirit meat piles released.
 void trim_look() {
-    if (!trim_on()) return;
     const std::optional<Figures> f = figures();
     const bool near_it = f && f->used + card_heap_bytes() > f->full();
     const bool over = f && f->used > f->full();
@@ -868,8 +919,11 @@ void trim_look() {
         card_event(VICIOUS_GPU_CARD_ROOM_AGAIN);
     }
     if (!near_it) return;
+    // (Fire spirit almost full: caves over river dug now, before first piece asks.)
+    if (far_geometry() && ahead_mode() == 2) g_want[PC_GEOMETRY].store(true, std::memory_order_relaxed);
     trim_add(T_LOOKS);
-    const uint64_t now = ms_now(), kept = over ? 0 : EMPTY_KEPT_MS;
+    const uint64_t now = ms_now(), kept = !over ? EMPTY_KEPT_MS : holds_one() ? EMPTY_KEPT_FAT_MS : 0;
+    if (holds_one()) vicious_d3d12ma_stock_old(kept);
     const uint64_t n =
         release_empty({size_t(HeapKind::Card), CARD_RT, CARD_GEOMETRY}, now > kept ? now - kept : 0).first;
     for (auto& window : g_trim) window[T_RELEASED].fetch_add(n, std::memory_order_relaxed);
@@ -920,9 +974,12 @@ void ram_look() {
         looks = core::memory_status(&m) && m.ullAvailPageFile < ALMOST_OUT ? looks + 1 : 0;
         if (looks == 3) say_almost_out();
     }
-    for (const HeapKind kind : {HeapKind::Upload, HeapKind::ReadBack, HeapKind::Shared}) {
+    for (const HeapKind kind : {HeapKind::Upload, HeapKind::ReadBack, HeapKind::Shared, HeapKind::PcGeometry}) {
+        // (Shape stones keep no hollow cave over river while fire spirit has room for them.
+        // Fire spirit near full: two wait dug there, else trim asks for them anew at each squint.)
+        const size_t stay = kind != HeapKind::PcGeometry ? 1 : g_card_near.load(std::memory_order_relaxed) ? 2 : 0;
         const auto [n, bytes] =
-            release_empty({size_t(kind)}, now > EMPTY_KEPT_MS ? now - EMPTY_KEPT_MS : 0, 1, 1);
+            release_empty({size_t(kind)}, now > EMPTY_KEPT_MS ? now - EMPTY_KEPT_MS : 0, stay, 1);
         if (n == 0) continue;
         if (gave == 0)
             log(Level::Info, TARGET, "the PC has little memory left: empty heaps in it go back, all but one of a kind");
@@ -934,13 +991,65 @@ void ram_look() {
     }
 }
 
+// Hollow caves over river, dug for shape stones: filled in one by one when fire spirit has had room this long. And what
+// crossed river each way is told, no more than twice a minute, and only when somebody crossed.
+constexpr uint64_t RIVER_DRY_MS = 30'000, RIVER_TOLD_MS = 30'000;
+void river_look() {
+    const uint64_t now = ms_now();
+    static uint64_t roomy_since = 0, told = 0, seen[4] = {};
+    if (!far_geometry() || !may_keep_ready(heap_bytes(CARD_GEOMETRY))) {
+        roomy_since = 0;
+    } else if (roomy_since == 0) {
+        roomy_since = std::max<uint64_t>(now, 1);
+    } else if (now - roomy_since >= RIVER_DRY_MS) {
+        release_empty({PC_GEOMETRY}, now > EMPTY_KEPT_MS ? now - EMPTY_KEPT_MS : 0, 0, 1);
+    }
+    if (now < told + RIVER_TOLD_MS) return;
+    // Caves dug while hunter stood there: how many, how long.
+    const auto stood = [](size_t kind) {
+        uint64_t n = 0, ns = 0;
+        for (const size_t i : {A_FRAME, A_TITLE, A_LAYER}) {
+            n += g_ahead_counts[1][kind][i].load(std::memory_order_relaxed);
+            ns += g_ahead_counts[1][kind][i + 1].load(std::memory_order_relaxed);
+        }
+        return std::pair{n, double(ns) / 1e6};
+    };
+    const auto [here, here_ms] = stood(CARD_GEOMETRY);
+    const auto [over, over_ms] = stood(PC_GEOMETRY);
+    const uint64_t is[4] = {g_far_pieces[0].load(std::memory_order_relaxed), g_far_home[0].load(std::memory_order_relaxed),
+                            g_far_shut.load(std::memory_order_relaxed), here + over};
+    if (std::equal(is, is + 4, seen)) return;
+    std::copy(is, is + 4, seen);
+    told = now;
+    logf(Level::Info, CAVES_TOLD,
+         "streamed geometry on a full card: laid in the PC's memory since the start {} pieces "
+         "({} MB), brought back to the card {} ({} MB), there now {} ({} MB); left on the card as the PC was short of memory {}; heaps for it made while a thread waited: on "
+         "the card {} ({:.1f} ms), in the PC's memory {} ({:.1f} ms)",
+         is[0], g_far_pieces[1].load(std::memory_order_relaxed) >> 20, is[1],
+         g_far_home[1].load(std::memory_order_relaxed) >> 20, g_far_now[0].load(std::memory_order_relaxed),
+         g_far_now[1].load(std::memory_order_relaxed) >> 20, is[2], here, here_ms, over, over_ms);
+}
+
+// (How hollow caves stand, clan by clan: twice a hundred breaths.)
+void hollow_line() {
+    static uint64_t next = GetTickCount64() + 30'000;
+    if (GetTickCount64() < next) return;
+    next = GetTickCount64() + 30'000;
+    uint64_t k[7][3];
+    vicious_gpu_heaps_kinds(k);
+    const size_t card = size_t(HeapKind::Card);
+    logf(Level::Info, CAVES_TOLD, "card heaps, MB free of MB held: buffers {} of {} in {}, ray tracing {} of {} in {}, streamed geometry {} of {} in {}",
+         k[card][2] >> 20, k[card][1] >> 20, k[card][0], k[CARD_RT][2] >> 20, k[CARD_RT][1] >> 20, k[CARD_RT][0],
+         k[CARD_GEOMETRY][2] >> 20, k[CARD_GEOMETRY][1] >> 20, k[CARD_GEOMETRY][0]);
+}
+
 void ahead_worker() {
     t_ahead_worker = true;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     core::on_no_memory(&say_almost_out);
     upload_prestock();
     auto last = std::chrono::steady_clock::now();
-    uint64_t last_cut[4] = {};
+    uint64_t last_cut[KINDS] = {};
     for (;;) {
         std::vector<std::function<void()>> left;
         {
@@ -949,24 +1058,29 @@ void ahead_worker() {
             g_woken = false;
             left.swap(g_left);
         }
+        let_go_now();
         for (const auto& f : left) f();
         trim_look();
         ram_look();
+        river_look();
+        hollow_line();
         auto now = std::chrono::steady_clock::now();
         double dt = std::max(std::chrono::duration<double>(now - last).count(), 0.01);
         last = now;
-        for (size_t k = 0; k < 4; k++) {
+        for (size_t k = 0; k < KINDS; k++) {
             uint64_t cut = g_cut[k].load(std::memory_order_relaxed);
             uint64_t now_rate = uint64_t(double(cut > last_cut[k] ? cut - last_cut[k] : 0) / dt);
             last_cut[k] = cut;
             uint64_t r = g_rate[k].load(std::memory_order_relaxed);
             r = std::max(now_rate, r - r / 10);
             g_rate[k].store(r, std::memory_order_relaxed);
-            fetch_max(g_rate_peak[k], r);
+            raise_to(g_rate_peak[k], r);
         }
-        for (size_t kind = 0; kind < 4; kind++) {
+        for (size_t kind = 0; kind < KINDS; kind++) {
+            if (!dug_ahead(kind)) continue;
             bool asked = g_want[kind].exchange(false, std::memory_order_relaxed);
-            bool used = g_cut[kind].load(std::memory_order_relaxed) != 0;
+            // (Caves over river only when one asks for them: one stone that crossed is no reason to dig forever.)
+            bool used = kind != PC_GEOMETRY && g_cut[kind].load(std::memory_order_relaxed) != 0;
             if (asked || used)
                 for (int i = 0; i < 2; i++)
                     if (!ahead_make(kind)) break;
@@ -974,7 +1088,9 @@ void ahead_worker() {
     }
 }
 
+#ifdef VICIOUS_DIAGNOSTICS
 void ahead_exit() { ahead_line(true); }
+#endif
 
 uint8_t ahead_mode() {
     static const uint8_t m = [] {
@@ -991,7 +1107,9 @@ uint8_t ahead_mode() {
                     LEAD_MS, AHEAD_LOW >> 20);
             logf(Level::Info, TARGET, "VICIOUS_HEAP_AHEAD={}: makes of heaps of placed buffers counted by kind and thread{}",
                  mode == 1 ? "report" : "1", more);
+#ifdef VICIOUS_DIAGNOSTICS
             on_exit(ahead_exit);
+#endif
         }
         return mode;
     }();
@@ -1006,24 +1124,27 @@ void ahead_start() {
     });
 }
 
+// (Tally sticks of hole digger: counted build tells them, hunters' own build has no ear for them.)
+#ifdef VICIOUS_DIAGNOSTICS
 void ahead_line(bool exit) {
     size_t w = exit ? 1 : 0;
     auto get = [&](std::atomic<uint64_t>& a) {
         return exit ? a.load(std::memory_order_relaxed) : a.exchange(0, std::memory_order_relaxed);
     };
-    static const char* const NAMES[4] = {"card", "upload", "read-back", "shared"};
-    uint64_t idle_now[4] = {};
+    static const char* const NAMES[KINDS] = {"card", "upload", "read-back", "shared", "ray tracing", "streamed geometry",
+                                             "streamed geometry in the PC's memory"};
+    uint64_t idle_now[KINDS] = {};
     {
         std::lock_guard pools(g_pools_lock);
-        for (size_t k = 0; k < 4; k++)
+        for (size_t k = 0; k < KINDS; k++)
             for (auto& h : g_pools[k].heaps)
                 if (h) idle_now[k] += h->free_bytes;
     }
-    for (size_t k = 0; k < 4; k++) fetch_max(g_idle_max[k], idle_now[k]);
+    for (size_t k = 0; k < KINDS; k++) raise_to(g_idle_max[k], idle_now[k]);
     std::string parts;
     auto ms = [](uint64_t ns) { return double(ns) / 1e6; };
     auto mib = [](uint64_t b) { return double(b) / 1048576.0; };
-    for (size_t k = 0; k < 4; k++) {
+    for (size_t k = 0; k < KINDS; k++) {
         uint64_t c[A_N];
         bool any = false;
         for (size_t i = 0; i < A_N; i++) {
@@ -1051,14 +1172,28 @@ void ahead_line(bool exit) {
     uint64_t longest = get(g_ahead_longest[w]);
     logf(Level::Info, TARGET,
          "heap ahead (VICIOUS_HEAP_AHEAD={}) {}: {}; longest on demand {:.3f} ms; upload heaps stocked "
-         "at start {} ({:.1f} ms), kept while held is at most {} MB; card near or over Windows' figure "
-         "(VICIOUS_CARD_HEAP_TRIM={}): worker looks that found it {}, empty card heaps released {}, card heaps not made "
-         "ahead {}, now {}",
+         "at start {} ({:.1f} ms), kept while held is at most {} MB; card near or over Windows' figure: "
+         "worker looks that found it {}, empty card heaps released {}, card heaps not made "
+         "ahead {}, now {}; pieces of streamed geometry laid in the PC's memory since the start {} ({} MB)",
          ahead_mode() == 2 ? "1" : "report", exit ? "at exit, the whole run" : "the last 5 s",
          parts.empty() ? std::string("none made") : parts, double(longest) / 1e6, g_prestock.load(std::memory_order_relaxed),
-         double(g_prestock_ns.load(std::memory_order_relaxed)) / 1e6, upload_most() >> 20, trim_on() ? "1" : "0",
+         double(g_prestock_ns.load(std::memory_order_relaxed)) / 1e6, upload_most() >> 20,
          get(g_trim[w][T_LOOKS]), get(g_trim[w][T_RELEASED]), get(g_trim[w][T_REFUSED]),
-         g_card_near.load(std::memory_order_relaxed) ? "near or over" : "under");
+         g_card_near.load(std::memory_order_relaxed) ? "near or over" : "under",
+         g_far_pieces[0].load(std::memory_order_relaxed), g_far_pieces[1].load(std::memory_order_relaxed) >> 20);
+}
+#endif
+
+bool let_go_later(ID3D12Heap* heap, uint64_t bytes) {
+    if (ahead_mode() != 2) return false;
+    ahead_start();
+    {
+        std::lock_guard hold(g_wake_lock);
+        g_going.emplace_back(heap, bytes);
+        g_woken = true;
+    }
+    g_wake.notify_one();
+    return true;
 }
 
 }  // namespace
@@ -1076,14 +1211,14 @@ bool ahead_leave(std::function<void()> f) {
 }
 
 uint64_t heaps_give_back() {
-    return release_empty({size_t(HeapKind::Card), size_t(HeapKind::Upload), size_t(HeapKind::ReadBack),
-                          size_t(HeapKind::Shared), CARD_RT, CARD_GEOMETRY},
+    return let_go_now() + release_empty({size_t(HeapKind::Card), size_t(HeapKind::Upload), size_t(HeapKind::ReadBack),
+                          size_t(HeapKind::Shared), CARD_RT, CARD_GEOMETRY, PC_GEOMETRY},
                          UINT64_MAX)
         .second;
 }
 
 ID3D12Resource* heaps_buffer(ID3D12Device* device, HeapKind kind, Pool pool, uint64_t size, D3D12_RESOURCE_STATES state,
-                             D3D12_RESOURCE_FLAGS flags, const char*, size_t, uint32_t) {
+                             D3D12_RESOURCE_FLAGS flags) {
     uint64_t len = (std::max<uint64_t>(size, 1) + STEP - 1) / STEP * STEP;
     if (len > MOST) return nullptr;
     // Ray tracing's structure slabs (a long-lived occupant each) go to heaps
@@ -1153,14 +1288,34 @@ void* vicious_gpu_heaps_tiles(void* device, size_t pool, uint64_t len) {
         else if (Pool(pool) == Pool::Geometry && len <= heap_bytes(CARD_GEOMETRY) && heap_bytes(CARD_GEOMETRY) % len == 0)
             kind = CARD_GEOMETRY;
     }
-    auto took = take(static_cast<ID3D12Device*>(device), kind, len);
+    std::optional<Took> took;
+    // (Fire spirit full to teeth: room in caves that stand first, then over river, where caves wait dug. New cave on
+    // fire spirit now pushes other hide out, and hunter stands for that long.)
+    if (kind == CARD_GEOMETRY && far_geometry() && !may_keep_ready(heap_bytes(kind))) {
+        took = take(static_cast<ID3D12Device*>(device), kind, len, false);
+        if (!took) {
+            // (PC short of cave too: only room in caves that stand over there, no new one.)
+            const bool wet = vicious_gpu_ram_left(heap_bytes(PC_GEOMETRY)) == 0;
+            took = take(static_cast<ID3D12Device*>(device), PC_GEOMETRY, len, !wet);
+            if (took) {
+                kind = PC_GEOMETRY;
+                g_far_pieces[0].fetch_add(1, std::memory_order_relaxed);
+                g_far_pieces[1].fetch_add(len, std::memory_order_relaxed);
+                g_far_now[0].fetch_add(1, std::memory_order_relaxed);
+                g_far_now[1].fetch_add(len, std::memory_order_relaxed);
+            } else if (wet) {
+                g_far_shut.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+    if (!took) took = take(static_cast<ID3D12Device*>(device), kind, len);
     if (!took) return nullptr;
     piece(Pool(pool), place_of_kind(kind), len);
     return new Tiles{took->heap, took->number, took->at, len, kind, Pool(pool)};
 }
 
-void vicious_gpu_heaps_kinds(uint64_t out[6][3]) {
-    static_assert(KINDS == 6, "gpumem.h's kinds");
+void vicious_gpu_heaps_kinds(uint64_t out[7][3]) {
+    static_assert(KINDS == 7, "gpumem.h's kinds");
     std::lock_guard pools(g_pools_lock);
     for (size_t k = 0; k < KINDS; ++k) {
         out[k][0] = out[k][1] = out[k][2] = 0;
@@ -1171,6 +1326,36 @@ void vicious_gpu_heaps_kinds(uint64_t out[6][3]) {
 
 void* vicious_gpu_heaps_tiles_heap(const void* tiles) { return static_cast<const Tiles*>(tiles)->heap; }
 
+int32_t vicious_gpu_heaps_tiles_far(const void* tiles) { return static_cast<const Tiles*>(tiles)->kind == PC_GEOMETRY ? 1 : 0; }
+
+// Bed on fire spirit for shape stone that sleeps over river: only in caves that stand. No bed: digger is asked for one
+// more cave, when it fits under what fire spirit may eat, and this hunter walks on.
+void* vicious_gpu_heaps_tiles_home(void* device, uint64_t len) {
+    const uint64_t cave = heap_bytes(CARD_GEOMETRY);
+    if (len == 0 || len % STEP != 0 || len > cave || cave % len != 0) return nullptr;
+    const bool room = may_grow(cave);
+    // (No digger awake: this hunter digs.)
+    auto took = take(static_cast<ID3D12Device*>(device), CARD_GEOMETRY, len, room && ahead_mode() != 2);
+    if (!took) {
+        if (room) ahead_want(CARD_GEOMETRY);
+        return nullptr;
+    }
+    piece(Pool::Geometry, place_of_kind(CARD_GEOMETRY), len);
+    return new Tiles{took->heap, took->number, took->at, len, CARD_GEOMETRY, Pool::Geometry};
+}
+
+void vicious_gpu_heaps_far_home(uint64_t pieces, uint64_t bytes) {
+    g_far_home[0].fetch_add(pieces, std::memory_order_relaxed);
+    g_far_home[1].fetch_add(bytes, std::memory_order_relaxed);
+}
+
+uint64_t vicious_gpu_heaps_far_waiting(void) {
+    return !far_geometry() ? 0 : g_far_now[1].load(std::memory_order_relaxed);
+}
+
+// (No more than four caves of them at a time: hides kept for later make room for that much.)
+uint64_t vicious_gpu_heaps_far_asks(void) { return std::min<uint64_t>(vicious_gpu_heaps_far_waiting(), 64ull << 20); }
+
 void vicious_gpu_heaps_tiles_structures(void* device, const void* tiles) {
     const auto* t = static_cast<const Tiles*>(tiles);
     structures_resident(static_cast<ID3D12Device*>(device), t->kind, t->number, t->heap);
@@ -1180,6 +1365,10 @@ uint64_t vicious_gpu_heaps_tiles_at(const void* tiles) { return static_cast<cons
 void vicious_gpu_heaps_tiles_drop(void* tiles) {
     auto* t = static_cast<Tiles*>(tiles);
     piece_back(t->pool, place_of_kind(t->kind), t->len);
+    if (t->kind == PC_GEOMETRY) {
+        g_far_now[0].fetch_sub(1, std::memory_order_relaxed);
+        g_far_now[1].fetch_sub(t->len, std::memory_order_relaxed);
+    }
     put_back(t->kind, t->number, t->at, t->len);
     release(t->heap);
     delete t;
@@ -1200,7 +1389,9 @@ void vicious_gpu_heaps_counts(uint64_t out[5]) {
 }
 
 void vicious_gpu_heaps_ahead_report(void) {
+#ifdef VICIOUS_DIAGNOSTICS
     if (ahead_mode() != 0) ahead_line(false);
+#endif
 }
 
 }  // extern "C"

@@ -3,7 +3,6 @@
 #include <windows.h>
 #include <dxgi1_6.h>
 #include <powrprof.h>
-#include <winternl.h>
 
 #include <cstdio>
 #include <format>

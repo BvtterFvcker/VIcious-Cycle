@@ -140,4 +140,4 @@ struct Relief {
 
 bool Module::sink_inputs() { return !blocks_.empty() && Relief(*this).sink(); }
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

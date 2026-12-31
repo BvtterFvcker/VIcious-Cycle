@@ -20,6 +20,8 @@
 // (3,802 frame lines) threads waited 0.0 ms a frame for it in every line,
 // and the guards' lock 0.0-0.3 ms. Stripes would also let a thread see a
 // kernel reset another thread has made but not yet noted.
+#include "gpu/mirror/changed.h"
+#include "core/clock.h"
 #include "gpu/mirror/shared.h"
 #include "bridge/gputexevents.h"
 
@@ -52,21 +54,31 @@ constexpr auto RELAXED = std::memory_order_relaxed;
 size_t div_ceil(size_t a, size_t b) { return a / b + (a % b != 0); }
 size_t sat_add(size_t a, size_t b) { return a > SIZE_MAX - b ? SIZE_MAX : a + b; }
 
-uint64_t micros_since(std::chrono::steady_clock::time_point from) {
-    return uint64_t(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from).count());
-}
+using core::micros_since;
 
 void atomic_min(std::atomic<size_t>& a, size_t v) {
     size_t cur = a.load(RELAXED);
     while (v < cur && !a.compare_exchange_weak(cur, v, RELAXED)) {
     }
 }
-void atomic_max(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t cur = a.load(RELAXED);
-    while (v > cur && !a.compare_exchange_weak(cur, v, RELAXED)) {
-    }
-}
+using core::raise_to;
+
+// Pond of mammoth leafs (xmem's large_alloc). Kernel names whole mammoth leaf for one scratch in it, or no scratch at
+// all; so each leaf of ours in it that somebody grunts for is told apart by sum of its pebbles.
+constexpr size_t MAMMOTH = (size_t(2) << 20) / PAGE;
+struct Pond {
+    struct Leaf {
+        LastUpload::Sum sum{};
+        // Turn it was sniffed, 0 never; and if it differed that sun.
+        uint64_t seen = 0;
+        bool fresh = false;
+    };
+    size_t first, last;
+    // Turn kernel tail named each mammoth leaf.
+    std::vector<uint64_t> told;
+    std::vector<Leaf> leafs;
+    bool watched = true;
+};
 
 struct Journal {
     // Numbers the askings; 0 is "never".
@@ -87,6 +99,8 @@ struct Journal {
     // The ahead asking stands for a whole submission (watch_ask_once): no
     // other ahead asking is made, and ahead stays, until watch_ask_once_end.
     bool kept = false;
+    std::vector<Pond> ponds;
+    uint64_t turns = 0;
 };
 
 std::mutex journal_mutex_;
@@ -254,7 +268,7 @@ void slow(uint64_t us) {
         slow_[0].fetch_add(1, RELAXED);
         slow_[1].fetch_add(us, RELAXED);
     }
-    atomic_max(slow_[2], us);
+    raise_to(slow_[2], us);
 }
 
 // ---- every call of the kernel's write watch by the page range it asked ----
@@ -771,11 +785,48 @@ void collect(const Journal& j, size_t first, size_t last, std::vector<std::pair<
         out.emplace_back(it->first, it->second);
 }
 
+Pond* pond_of(Journal& j, size_t first, size_t last) {
+    for (Pond& p : j.ponds)
+        if (first >= p.first && last <= p.last) return &p;
+    return nullptr;
+}
+
+// Leafs [first, last) of pond that differ from when they were sniffed before, notched down scratched at `now`. Kernel is
+// asked (and its marks swept) before pebbles are sniffed: what is scratched betwixt shows next sun. Leaf that differed
+// is told one sun more: who twinned it may have grabbed pebbles younger than its sum, and big beast laid old ones back.
+void ask_pond(Journal& j, Pond& pond, size_t first, size_t last, uint64_t now) {
+    VICIOUS_GPU_ZONE_FINE("write watch: large pages, by content");
+    const uint64_t turn = ++j.turns;
+    const size_t from = first / MAMMOTH * MAMMOTH, to = div_ceil(last, MAMMOTH) * MAMMOTH;
+    ULONG_PTR count = (to - from) * PAGE / KERNEL_PAGE;
+    if (j.found.size() < count) j.found.resize(count);
+    if (pond.watched && ask_watch(j, from, to, count) == 0) {
+        for (size_t k = 0; k < count; k++) pond.told[(size_t(j.found[k]) / PAGE - pond.first) / MAMMOTH] = turn;
+    } else {
+        pond.watched = false;
+        std::fill(pond.told.begin() + (from - pond.first) / MAMMOTH, pond.told.begin() + (to - pond.first) / MAMMOTH, turn);
+    }
+    for (size_t leaf = first; leaf < last; leaf++) {
+        Pond::Leaf& l = pond.leafs[leaf - pond.first];
+        if (l.seen != 0 && pond.told[(leaf - pond.first) / MAMMOTH] <= l.seen) continue;
+        const LastUpload::Sum sum = LastUpload::supported()
+                                        ? LastUpload::sum_of(reinterpret_cast<const uint8_t*>(leaf * PAGE), PAGE)
+                                        : LastUpload::Sum{turn, 0};
+        const bool other = l.seen == 0 || sum != l.sum;
+        if (other || l.fresh) j.written[leaf] = now;
+        l = {sum, turn, other};
+    }
+}
+
 // Asks the kernel for the written pages of pages [first, last) and notes
 // them in the journal under the ahead asking; false (and nothing changed)
 // if the range is not write-watched memory of one reservation.
 bool ask_kernel(Journal& j, size_t first, size_t last) {
     VICIOUS_GPU_ZONE("write watch: GetWriteWatch over the asked run");
+    if (Pond* const pond = pond_of(j, first, last)) {
+        ask_pond(j, *pond, first, last, j.ahead_asked);
+        return true;
+    }
     ULONG_PTR count = (last - first) * PAGE / KERNEL_PAGE;
     if (j.found.size() < count) j.found.resize(count);
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1279,6 +1330,11 @@ std::optional<uint64_t> watch_writes(size_t start, size_t end, std::vector<std::
         collect(j, first, last, out);
         return j.ahead_asked;
     }
+    if (Pond* const pond = pond_of(j, first, last)) {
+        ask_pond(j, *pond, first, last, ++j.asked);
+        collect(j, first, last, out);
+        return j.asked;
+    }
     ULONG_PTR count = (last - first) * PAGE / KERNEL_PAGE;
     if (j.found.size() < count) j.found.resize(count);
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1321,6 +1377,20 @@ std::optional<uint64_t> watch_writes(size_t start, size_t end, std::vector<std::
     for (size_t page : guarded) j.written[page] = now;
     collect(j, first, last, out);
     return now;
+}
+
+// xmem dug pond of mammoth leafs for big beast at [at, at + len), both on footing of mammoth leaf; and lets it go.
+void watch_pond(size_t at, size_t len) {
+    Pond pond{.first = at / PAGE, .last = (at + len) / PAGE};
+    pond.told.resize((pond.last - pond.first) / MAMMOTH);
+    pond.leafs.resize(pond.last - pond.first);
+    Lock lock = journal();
+    journal_.ponds.push_back(std::move(pond));
+}
+
+void watch_pond_gone(size_t at) {
+    Lock lock = journal();
+    std::erase_if(journal_.ponds, [&](const Pond& p) { return p.first == at / PAGE; });
 }
 
 std::array<uint64_t, 3> watch_slow_asks() {
@@ -1515,7 +1585,7 @@ void watch_view_cut(size_t again) {
 WatchRemapping watch_remapping(size_t at, size_t len) {
     install_gap();
     atomic_min(changed_[0], at);
-    atomic_max(changed_[1], sat_add(at, len));
+    raise_to(changed_[1], sat_add(at, len));
     changing_++;
     auto started = std::chrono::steady_clock::now();
     uint64_t id;
@@ -1807,6 +1877,8 @@ namespace {
 extern "C" {
 
 void vicious_gpu_watch_wrote(size_t at, size_t len) { watch_wrote(at, len); }
+void vicious_gpu_watch_pond(size_t at, size_t len) { watch_pond(at, len); }
+void vicious_gpu_watch_pond_gone(size_t at) { watch_pond_gone(at); }
 void vicious_gpu_watch_kernel_write_begins(size_t at, size_t len) { watch_kernel_write_begins(at, len); }
 void vicious_gpu_watch_kernel_wrote(size_t at, size_t len) { watch_kernel_wrote(at, len); }
 void vicious_gpu_watch_remapping_begin(size_t at, size_t len, uint64_t* id, int64_t* since) {

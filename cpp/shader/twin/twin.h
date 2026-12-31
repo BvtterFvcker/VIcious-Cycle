@@ -48,8 +48,6 @@ namespace vicious::shader::twin {
 // What rewrite made of a program.
 struct Twinned {
     native::NativeProgram program;
-    uint16_t console_vgprs = 0;
-    uint32_t host_threads = 0;
 };
 
 // `native` (a console wave64 compute program) as a wave32 program of the same

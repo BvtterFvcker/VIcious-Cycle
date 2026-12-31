@@ -4,7 +4,6 @@
 #include "bridge/translator.h"
 
 #include <algorithm>
-#include <filesystem>
 #include <functional>
 #include <variant>
 #include <cstring>
@@ -15,6 +14,7 @@
 #include <vector>
 
 #include "shader/dxbc/dxbc.h"
+#include "shader/edge.h"
 #include "shader/emit/by_hash.h"
 #include "shader/emit/emit.h"
 #include "shader/emit/env.h"
@@ -25,6 +25,33 @@
 #include "shader/native/native.h"
 #include "shader/replace/replace.h"
 #include "shader/spill/spill.h"
+
+namespace vicious::shader {
+
+std::optional<std::vector<native::NativeProgram>> programs_of(std::span<const uint8_t> container) {
+    try {
+        const auto c = dxbc::Container::parse(container);
+        const dxbc::Part* part = c.part(dxbc::DXIL);
+        if (!part) return std::nullopt;
+        return native::native_programs(part->data);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+uint32_t root_code(resource::RootType r, uint32_t other) {
+    switch (r) {
+        case resource::RootType::Constants: return 0;
+        case resource::RootType::Descriptor: return 1;
+        case resource::RootType::Table: return 2;
+        case resource::RootType::ImmediateSampler: return 3;
+        case resource::RootType::ResourceHeap: return 4;
+        case resource::RootType::SamplerHeap: return 5;
+        default: return 6 + other;
+    }
+}
+
+}  // Namespace vicious::shader
 
 namespace sh = vicious::shader;
 using sh::native::HwStage;
@@ -44,39 +71,11 @@ ViciousBytes give(std::string_view s) { return give(std::span(reinterpret_cast<c
 
 std::span<const uint8_t> view(const uint8_t* p, size_t n) { return p ? std::span(p, n) : std::span<const uint8_t>(); }
 
-// Runs `f`, a translation step; false with `error` set when it threw.
-template <class F>
-bool guarded(F&& f, std::string& error) {
-    try {
-        f();
-        return true;
-    } catch (const sh::ir::Error& e) {
-        error = sh::emit::error_text(e);
-    } catch (const sh::ir::Panic& p) {
-        error = std::string("translator panic: ") + std::string(p.text);
-    } catch (const std::exception& e) {
-        error = std::string("translator panic: ") + e.what();
-    }
-    return false;
-}
-
 // ---- the shader cache's entry encoding (VSH1) ----
 
 constexpr uint8_t MAGIC[4] = {'V', 'S', 'H', '1'};
 constexpr HwStage STAGES[8] = {HwStage::Ls, HwStage::Hs, HwStage::Es, HwStage::Gs,
                                HwStage::Vs, HwStage::Ps, HwStage::Ms, HwStage::Cs};
-
-uint32_t root_code(RootType r, uint32_t other) {
-    switch (r) {
-        case RootType::Constants: return 0;
-        case RootType::Descriptor: return 1;
-        case RootType::Table: return 2;
-        case RootType::ImmediateSampler: return 3;
-        case RootType::ResourceHeap: return 4;
-        case RootType::SamplerHeap: return 5;
-        default: return 6 + other;
-    }
-}
 
 uint32_t float_bits(float f) {
     uint32_t u;
@@ -95,7 +94,7 @@ std::vector<uint8_t> encode(const sh::emit::HostShader& s) {
     out.insert(out.end(), s.dxil.begin(), s.dxil.end());
     word(uint32_t(s.user_data.size()));
     for (const auto& u : s.user_data) {
-        word(u.index), word(u.slot), word(root_code(u.root, u.other)), word(u.dword);
+        word(u.index), word(u.slot), word(sh::root_code(u.root, u.other)), word(u.dword);
     }
     word(uint32_t(s.samplers.size()));
     for (const auto& w : s.samplers)
@@ -132,7 +131,7 @@ std::vector<uint8_t> encode(const sh::emit::HostShader& s) {
 int32_t shader_out(const std::function<sh::emit::HostShader()>& f, ViciousBytes* out) {
     std::string error;
     sh::emit::HostShader shader;
-    if (!guarded([&] { shader = f(); }, error)) {
+    if (!sh::guarded([&] { shader = f(); }, error)) {
         *out = give(error);
         return 0;
     }
@@ -140,24 +139,10 @@ int32_t shader_out(const std::function<sh::emit::HostShader()>& f, ViciousBytes*
     return 1;
 }
 
-std::optional<std::vector<sh::native::NativeProgram>> programs_of(std::span<const uint8_t> container) {
-    try {
-        const auto c = sh::dxbc::Container::parse(container);
-        const sh::dxbc::Part* part = c.part(sh::dxbc::DXIL);
-        if (!part) return std::nullopt;
-        return sh::native::native_programs(part->data);
-    } catch (...) {
-        return std::nullopt;
-    }
-}
-
-// Whether a console program can store to buffer memory: a buffer,
-// typed-buffer, scalar-memory, flat or global store or atomic, or code that is
-// not all known (an instruction of those kinds outside the table, an indirect
-// jump, code that does not decode). Stores to textures and to the program's
-// own scratch memory do not count.
-// Whether it can store through a raw address: the same without the buffer
-// kinds. Whether it can store to a texture: an image store or atomic.
+// If so old cave chant can put away to basket cave: basket, typed-basket, lone number-cave, flat or global put away
+// or one breath, or code that no all smelled (grunt of those clans out of cave stone table, indirect jump, code that
+// no decode). Put aways to hide paintings and to chant's own sand drawing cave no tally. If so it can put away thru
+// raw footpath: same without basket clans. If so it can put away to hide painting: cave wall put away or one breath.
 struct Stores {
     bool buffers = true, by_address = true, images = true;
 };
@@ -230,7 +215,7 @@ int32_t vicious_translator_rect_list_gs(const uint8_t* vs, size_t vs_len, const 
     std::string error;
     std::vector<uint8_t> gs;
     const auto p = has_ps ? std::optional<sh::dxbc::Bytes>(view(ps, ps_len)) : std::nullopt;
-    if (!guarded([&] { gs = sh::emit::rect_list_gs(view(vs, vs_len), p); }, error)) {
+    if (!sh::guarded([&] { gs = sh::emit::rect_list_gs(view(vs, vs_len), p); }, error)) {
         *out = give(error);
         return 0;
     }
@@ -265,7 +250,7 @@ void vicious_translator_lane_reads(const uint8_t* container, size_t len, size_t 
 int32_t vicious_translator_facts(const uint8_t* container, size_t len, ViciousProgramFacts* facts, ViciousBytes* used) {
     std::string error;
     std::vector<sh::native::NativeProgram> programs;
-    if (!guarded(
+    if (!sh::guarded(
             [&] {
                 const auto c = sh::dxbc::Container::parse(view(container, len));
                 if (const sh::dxbc::Part* part = c.part(sh::dxbc::DXIL)) programs = sh::native::native_programs(part->data);
@@ -298,7 +283,7 @@ int32_t vicious_translator_facts(const uint8_t* container, size_t len, ViciousPr
     const auto p = std::find_if(programs.begin(), programs.end(), [](const auto& p) { return translated_stage(p.stage); });
     if (p != programs.end()) {
         for (const auto& u : p->used) {
-            word(kind_code(u.kind)), word(root_code(u.root, u.other)), word(u.table_offset_dwords);
+            word(kind_code(u.kind)), word(sh::root_code(u.root, u.other)), word(u.table_offset_dwords);
             word(u.lower_bound), word(u.stride), word(u.dwords), word(u.user_data), word(u.slot);
         }
     }
@@ -307,7 +292,7 @@ int32_t vicious_translator_facts(const uint8_t* container, size_t len, ViciousPr
 }
 
 int32_t vicious_translator_depth_first(const uint8_t* container, size_t len) {
-    const auto programs = programs_of(view(container, len));
+    const auto programs = sh::programs_of(view(container, len));
     if (!programs) return 0;
     for (const auto& p : *programs) {
         const auto* ps = std::get_if<sh::native::PsIo>(&p.io);
@@ -319,7 +304,7 @@ int32_t vicious_translator_depth_first(const uint8_t* container, size_t len) {
 }
 
 int32_t vicious_translator_spilled(const uint8_t* container, size_t len) {
-    const auto programs = programs_of(view(container, len));
+    const auto programs = sh::programs_of(view(container, len));
     if (!programs) return 0;
     return std::any_of(programs->begin(), programs->end(), [](const auto& p) { return sh::spill::is_spilled(p); });
 }
@@ -345,7 +330,7 @@ int32_t vicious_translator_sites_listed(uint64_t hash) { return sh::emit::sites:
 int32_t vicious_replace_open(ViciousBytes* error) {
     std::optional<std::string> e;
     std::string why;
-    if (!guarded([&] { e = sh::replace::open(); }, why)) e = why;
+    if (!sh::guarded([&] { e = sh::replace::open(); }, why)) e = why;
     if (!e) return 1;
     *error = give(*e);
     return 0;

@@ -453,6 +453,11 @@ std::optional<uint32_t> view_slot(uint32_t n) {
 
 bool is_rtas_slot(uint8_t slot) { return slot >= SLOT_RTAS && slot < SLOT_RTAS + RTAS_VIEWS; }
 
+bool reads_corners(uint64_t hash) {
+    const Entry* e = find_entry(hash);
+    return e && std::any_of(e->sites.begin(), e->sites.end(), [](const Site& s) { return s.needs_positions(); });
+}
+
 bool feed(uint64_t hash, by_hash::Feed& f) {
     const Entry* e = find_entry(hash);
     if (!e) return false;

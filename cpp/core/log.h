@@ -55,6 +55,9 @@ bool log_on(Area area, int32_t level, std::string_view target);
 void log_line(Area area, int32_t level, std::string_view target, std::string_view text);
 // Every line taken so far written out before this returns.
 void log_flush();
+// (Big body falls: each smoke sign scratched as it wanders in, squatting for no hunter's paw longer than a blink. `ends`
+// no: it stood up again.)
+void log_ending(bool ends);
 // The filter read and the writer started (the program's start; the first
 // line does it otherwise). Its exit function then runs after every later
 // one.

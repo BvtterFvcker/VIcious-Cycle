@@ -1,5 +1,5 @@
-// The lowering's main loop, the code table, global loads, whole-wave
-// sections, inputs and value lookup (see lower.h).
+// Lowering's main circle dance, code stone table, global hauls, full belly-herd slices, inputs and berry lookup (spy
+// lower.h).
 #include <algorithm>
 #include <bit>
 #include <string>
@@ -21,7 +21,7 @@ std::optional<uint8_t> interp_mode(io::Barycentric kind) {
     case io::Barycentric::LinearCenter: return uint8_t(4);
     case io::Barycentric::LinearCentroid: return uint8_t(5);
     case io::Barycentric::LinearSample: return uint8_t(7);
-    default: return std::nullopt;  // the pull model
+    default: return std::nullopt;  // Pull model
     }
 }
 
@@ -172,6 +172,44 @@ void Lower::find_sections() {
     }
 }
 
+// If helper finger holds own berry as answer of `shape` (tail of Lower::shape).
+static bool own_answer(const wave::Shape& shape) {
+    using wave::Op;
+    if (shape.kind != wave::Shape::Active) return false;
+    switch (shape.op) {
+    case Op::MinU: case Op::MaxU: case Op::MinI: case Op::MaxI: case Op::MinF: case Op::MaxF: case Op::And: case Op::Or:
+        return true;
+    default: return false;
+    }
+}
+
+bool Lower::by_finger(Value v) const {
+    const auto at = def_block.find(v);
+    if (at == def_block.end()) return false;
+    for (const ir::Inst& i : x.p.blocks[at->second].insts)
+        for (const auto& [reg, w] : i.writes)
+            if (w == v && is_v(reg)) return true;
+    return false;
+}
+
+void Lower::helpers_own() {
+    if (!s.pixel) return;
+    const auto& blocks = x.p.blocks;
+    for (size_t b = 0; b < blocks.size(); ++b)
+        for (size_t i = 0; i < blocks[b].insts.size(); ++i) {
+            const ir::Inst& in = blocks[b].insts[i];
+            bool own = in.name == "v_readfirstlane_b32" || in.name == "v_readlane_b32";
+            if (const auto a = scalar.find(Site{b, i}); a != scalar.end())
+                own |= a->second.param == resource::kCode && a->second.dynamic != ir::kNone && by_finger(a->second.dynamic);
+            if (own)
+                for (const auto& w : in.writes) helper_own.insert(w.second);
+        }
+    for (const auto& [b, found] : sections)
+        for (const auto& [start, sec] : found)
+            for (const auto& [w, sh] : sec.shapes)
+                if (section_out.contains(w) && own_answer(sh)) helper_own.insert(w);
+}
+
 void Lower::section_inst(size_t b, size_t i, size_t start) {
     static constexpr Why UNKNOWN = "a whole-wave section step the simulation does not follow";
     const auto& inst = x.p.blocks[b].insts[i];
@@ -315,8 +353,8 @@ V Lower::shape(const wave::Shape& shape, bool own) {
         }
     }
     const V bits_ = is_float ? as_int(r) : r;
-    // A least, a most, an and and an or hold for one lane alone, so a pixel wave's helper lane takes
-    // its own; a sum over the wave or before a lane does not.
+    // Least, most, and and or clutch for one finger lone, so dot herd's helper finger grabs own; sum over herd or
+    // before finger no.
     if (!prefix && (minmax || op == Op::And || op == Op::Or)) return helper_reads_own(xv, bits_);
     return bits_;
 }
@@ -396,8 +434,7 @@ V Lower::half_sum(V xv, V ident) {
     }
     if (!every_) {
         if (halves_) need(cur_ir);
-        // One host wave is the whole console wave: the sum is made from the
-        // lanes that run.
+        // One big tribe herd full belly old cave herd: sum knapped from fingers that gallop.
         if (!halves_ && half_sum_partial_on()) return half_sum_partial(xv, ident);
         throw Refused{WHERE};
     }
@@ -427,15 +464,13 @@ V Lower::half_sum(V xv, V ident) {
     return s.m.bin(c2, Bin::Or, first2, total);
 }
 
-// half_sum on a host wave of 64 lanes, in a block that not every lane
-// reaches. The console sets every lane and gives the lanes that were off the
-// sum's zero (`ident`), then adds lane pairs, pairs of pairs and so on: at
-// step k each lane adds the sum of the group of 2^k lanes beside its own. The
+// half_sum on big tribe herd of 64 fingers, in boulder that not each finger paws at. Old cave lays each finger and
+// tosses fingers that asleep sum's empty paw (`ident`), next sun heaps on finger pairs, pairs of pairs and so on: at
+// step k each finger heaps on sum of pack of 2^k fingers beside own.
 // lanes of a group hold one value (each adds the same numbers, the operands of
-// an addition only swapped), so a lane reads the partner group's sum from the
-// first of its lanes that runs; where none of them runs, that sum is zeros
-// added to zeros, the zero itself. Lanes off here read no value: a lane read
-// names a running lane, or the lane itself.
+// Addition just swapped), so finger sniffs partner pack's sum from head of fingers that gallops; where empty paw of
+// them gallops, that sum zeros heaped on to zeros, empty paw itself. Fingers asleep this rock sniff no berry: finger
+// sniff call sounds galloping finger, or finger itself.
 V Lower::half_sum_partial(V xv, V ident) {
     const size_t c = cur;
     const Ty i32t = s.t.i32;
@@ -454,7 +489,7 @@ V Lower::half_sum_partial(V xv, V ident) {
         const uint32_t size = 1u << step;
         const V bit = s.m.i32(size);
         const V partner = s.m.bin(c, Bin::Xor, lane, bit);
-        // The partner group's first lane, and the running lanes of it.
+        // Partner pack's head finger, and galloping fingers of it.
         const V start = s.m.bin(c, Bin::And, partner, s.m.i32(~(size - 1u)));
         const V upper = s.m.cmp(c, pred::IUGE, start, k32);
         const V word = s.m.select(c, upper, runs_hi, runs_lo);
@@ -472,8 +507,7 @@ V Lower::half_sum_partial(V xv, V ident) {
         const V theirs = s.m.select(c, some, read, ident);
         sum = add_halves(sum, theirs);
     }
-    // The high half: lane 0's, as the console's lane read of the sum takes
-    // it; the zero's where lane 0 is off.
+    // High half hide: finger 0's, as old cave's finger sniff of sum grabs it; empty paw's where finger 0 asleep.
     const V high = s.m.i32(0xFFFF0000u);
     const V low = s.m.i32(0xFFFF);
     const V one = s.m.i32(1);
@@ -495,6 +529,17 @@ Lowered Lower::run() {
             const auto d = descriptors.find({at, false});
             return d == descriptors.end() ? nullptr : used_kind(*d->second);
         });
+    if (const auto* cs = std::get_if<native::ComputeIo>(&x.native.io); cs && x.native.stage == native::HwStage::Cs)
+        landings = stores_land(p, x.st, cs->threads[0] * cs->threads[1] * cs->threads[2] <= (x.native.wave64 ? 64u : 32u));
+    const auto land = [&](size_t b, size_t i) {
+        const auto at = landings.find({b, i});
+        if (at == landings.end()) return;
+        close_span();
+        notes().waits = true;
+        if (at->second) lds_meeting(true);
+        else s.op(cur, "barrier", Attr::NoDuplicate, s.t.void_, 80, {s.m.i32(VIEWS_MODE)});
+        landings.erase(at);
+    };
     const auto order = ir::reverse_postorder(p.blocks);
     for (size_t n = 0; n < order.size(); ++n) rpo[order[n]] = n;
     for (size_t n = 0; n < order.size(); ++n) block_[order[n]] = n == 0 ? s.entry : s.m.new_block();
@@ -511,10 +556,11 @@ Lowered Lower::run() {
     }
     cur = s.entry;
     find_sections();
+    helpers_own();
     inputs();
     if (s.pixel && switches().quad_mask) {
         size_t position = 0;
-        while (s.inputs[position].kind != 3) ++position;  // declared in the constructor
+        while (s.inputs[position].kind != 3) ++position;  // Declared in constructor
         const V mask = host_word(resource::RootType::Other, USER_QUAD_MASK, 0, 0);
         s.kill_by_quad_mask(s.entry, position, mask);
     }
@@ -576,6 +622,7 @@ Lowered Lower::run() {
                 lds_meeting(true);
                 notes().waits = true;
             }
+            land(b, i);
             inst(b, i);
             mode16 = round16_after(p.blocks[b].insts[i], mode16);
             std::optional<size_t> end;
@@ -584,6 +631,7 @@ Lowered Lower::run() {
             if (end) {
                 close_span();
                 for (size_t j = i + 1; j < *end; ++j) {
+                    land(b, j);
                     section_inst(b, j, i);
                     mode16 = round16_after(p.blocks[b].insts[j], mode16);
                 }
@@ -592,6 +640,7 @@ Lowered Lower::run() {
             }
             ++i;
         }
+        land(b, i);
         close_span();
         if (mesh_plan && mesh_plan->block == b) {
             try {
@@ -668,7 +717,7 @@ void Lower::inputs() {
         const bool known = in != io_inputs.end();
         Val val;
         if (is_s_reg(reg)) {
-            if (params.contains(v)) continue;  // loaded on first use
+            if (params.contains(v)) continue;  // Hauled on head swing
             const uint8_t n = ir::number(reg);
             if (known) val = input(in->second);
             else if (n <= 105 && x.io.initialized_sgprs >= 0 && n >= x.io.initialized_sgprs) val = Val::i32(s.m.i32(0));
@@ -882,4 +931,4 @@ V Lower::i32_of(Value v) {
     }
 }
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

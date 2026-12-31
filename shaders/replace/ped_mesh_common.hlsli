@@ -4,7 +4,7 @@
 //                               per-decal UV channel selection via decal[+96], TEXCOORD18.zw = UV3)
 //
 // Interface (matches translated DXIL 1:1):
-// - b0, space0: UserData (16 dwords):
+// - b0, space0: UserData (user_rows.hlsli):
 //     ud[2].x = tab0, ud[2].y = tab1, ud[3].y = meshletParam (bit 28: indirect meshlet list)
 // - t252, space1: descriptor table slot lists
 // - t253, space1: per-slot raw buffer view byte shifts
@@ -16,16 +16,15 @@
 // - Emits triangle indices immediately and exits early for tid >= vertCount.
 // - Checks pre-skinned vertex kill sentinel (0xFFFFFFFF) BEFORE decoding t_vb attributes or matrices.
 // - Opens a single pre-skin buffer handle (eliminates 7 duplicate useBufB branches & handle lookups).
-// - Coalesces adjacent t_tables slots (tab1+0/32, tab1+192/224), pre-skin prevNT+prevPos (Load2/3/4),
-//   draw72+84 (Load4), ped0..12 (Load4), aligned float3 world matrices, and decal fields (Load3s).
+// - Coalesces t_tables slots that lie within four words (tab1+0/32, tab1+128/192/224, tab1+320/416, tab0+2624/2688),
+//   pre-skin prevNT+prevPos (Load2/3/4), draw72+84 (Load4), ped0..12 (Load4), aligned float3 world matrices, and
+//   decal fields (Load3s; 5bd95fde: decal 0's UV number with the head of decal 1).
 // - Uses SM 6.6 typed ByteAddressBuffer.Load<floatN>() and explicit mad() chains for matrix/cross math.
 // - Deduplicates the double decal-index fallback lookup and defers fbBuf/decalBuf/uv1 opens until needed.
 // - Replaces GCN software sin/cos range reduction with native sincos() and shares decode helpers.
 
-cbuffer UserData : register(b0, space0)
-{
-    uint4 ud[4];
-};
+#define USER_ZERO 17
+#include "user_rows.hlsli"
 
 ByteAddressBuffer t_tables : register(t252, space1);
 ByteAddressBuffer t_shifts : register(t253, space1);
@@ -47,10 +46,16 @@ uint2 table_word2(uint table_base, uint byte_off)
     return t_tables.Load2(((table_base + byte_off) >> 5u) << 2u);
 }
 
+// Four entries of a table, 32 bytes apart.
+uint4 table_word4(uint table_base, uint byte_off)
+{
+    return t_tables.Load4(((table_base + byte_off) >> 5u) << 2u);
+}
+
 ByteAddressBuffer open_raw_word(uint w, out uint base_off)
 {
     bool hi = (w >> 31u) != 0u;
-    base_off = hi ? (w << 4u) : t_shifts.Load(min(w, SHIFT_MAX_SLOT) << 2u);
+    base_off = select(hi, w << 4u, t_shifts.Load(min(w, SHIFT_MAX_SLOT) << 2u));
     uint slot = min(hi ? HEAP_VIEW_SLOT : w, NULL_VIEW_SLOT);
     return ResourceDescriptorHeap[slot];
 }
@@ -60,9 +65,8 @@ ByteAddressBuffer open_raw(uint table_base, uint byte_off, out uint base_off)
     return open_raw_word(table_word(table_base, byte_off), base_off);
 }
 
-ByteAddressBuffer open_cbv(uint table_base, uint byte_off, out uint base_off)
+ByteAddressBuffer open_cbv_word(uint w, out uint base_off)
 {
-    uint w = table_word(table_base, byte_off);
     bool hi = (w >> 31u) != 0u;
     base_off = hi ? (w << 4u) : 0u;
     uint slot = min(hi ? HEAP_VIEW_SLOT : w, NULL_VIEW_SLOT);
@@ -106,6 +110,12 @@ float2 load_uv(uint desc, uint vIdx, float uvScale)
     float fu = max(float(su) * (1.0f / 32767.0f), -1.0f);
     float fv = max(float(sv) * (1.0f / 32767.0f), -1.0f);
     return float2(fu, fv) * uvScale;
+}
+
+// The console's form: 0 times the infinite length of a zero vector is 0.
+float3 normalize_or_zero(float3 v)
+{
+    return select(v == 0.0f, 0.0f, v * rsqrt(dot(v, v)));
 }
 
 float3 oct_decode_norm(float ox, float oy)
@@ -238,13 +248,16 @@ void main(
     out vertices VertexOut verts[128],
     out indices uint3 tris[128])
 {
-    const uint tab0         = ud[2].x;
-    const uint tab1         = ud[2].y;
-    const uint meshletParam = ud[3].y;
+    const uint4 tables      = user_row(2u);
+    const uint tab0         = tables.x;
+    const uint tab1         = tables.y;
+    const uint meshletParam = user_row(3u).y;
     const uint gid          = groupId.x;
 
     uint meshletBase;
-    ByteAddressBuffer meshletBuf = open_raw(tab1, 128u, meshletBase);
+    // tab1+128 (meshletBuf), +192 (velBuf) and +224 (xformBuf) in one read.
+    const uint4 tab1_128 = table_word4(tab1, 128u);
+    ByteAddressBuffer meshletBuf = open_raw_word(tab1_128.x, meshletBase);
     uint2 meshHeader = meshletBuf.Load2(meshletBase);
 
     uint meshletIdx;
@@ -303,7 +316,8 @@ void main(
     bool useBufB  = (preSkinInfo & 0x03000000u) != 0u;
     uint skinOff0 = (preSkinInfo << 4u) & 0x0FFFFFF0u;
     uint skinBase;
-    ByteAddressBuffer skinBuf = open_raw(tab0, useBufB ? 2688u : 1056u, skinBase);
+    const uint3 tab0_2624 = t_tables.Load3(((tab0 + 2624u) >> 5u) << 2u);   // .x: the decal map's
+    ByteAddressBuffer skinBuf = open_raw_word(useBufB ? tab0_2624.z : table_word(tab0, 1056u), skinBase);
 
     bool fmtHi      = ((preSkinInfo >> 29u) & 1u) != 0u;
     bool fmtMid     = ((preSkinInfo >> 28u) & 1u) != 0u;
@@ -444,10 +458,8 @@ void main(
         mad(float((anisoWord >> 20u) & 1023u), 2.0f / 1023.0f, -1.0f),
         mad(float(anisoWord >> 30u),           2.0f / 3.0f,    -1.0f));
 
-    // Coalesce tab1+192 (velBuf) and tab1+224 (xformBuf) descriptor words into one Load2.
-    uint2 tab1_192_224 = table_word2(tab1, 192u);
     uint xformBase;
-    ByteAddressBuffer xformBuf = open_raw_word(tab1_192_224.y, xformBase);
+    ByteAddressBuffer xformBuf = open_raw_word(tab1_128.w, xformBase);
     float3 curM0  = xformBuf.Load<float3>(xformBase +   0u);
     float3 curM1  = xformBuf.Load<float3>(xformBase +  16u);
     float3 curM2  = xformBuf.Load<float3>(xformBase +  32u);
@@ -478,12 +490,13 @@ void main(
     float3 bindB  = cross_mad(bindT, bindN) * bindBSign;
     float  tDot   = dot(anisoDir.xyz, bindT);
     float  bDot   = dot(anisoDir.xyz, bindB);
-    float3 tAniso = normalize(mad(bDot, worldB, tDot * worldT));
+    float3 tAniso = normalize_or_zero(mad(bDot, worldB, tDot * worldT));
     float3 bAniso = cross_mad(tAniso, worldN) * anisoDir.w;
 
     // Camera view-projection and previous view-projection (tab1 + 320), velocity scale (tab1 + 192).
     uint camBase;
-    ByteAddressBuffer camBuf = open_cbv(tab1, 320u, camBase);
+    const uint4 tab1_320 = table_word4(tab1, 320u);   // .w: the constants with the fallback decal's slot
+    ByteAddressBuffer camBuf = open_cbv_word(tab1_320.x, camBase);
     float4 vp0  = camBuf.Load<float4>(camBase + 352u);
     float4 vp1  = camBuf.Load<float4>(camBase + 368u);
     float4 vp2  = camBuf.Load<float4>(camBase + 384u);
@@ -502,7 +515,7 @@ void main(
     float3 prevClipXYW = mad(pvp2.xyw, prevWorldPos.z, mad(pvp1.xyw, prevWorldPos.y, mad(pvp0.xyw, prevWorldPos.x, pvp3.xyw)));
 
     uint velBase;
-    ByteAddressBuffer velBuf = open_raw_word(tab1_192_224.x, velBase);
+    ByteAddressBuffer velBuf = open_raw_word(tab1_128.z, velBase);
     float2 velScale = velBuf.Load<float2>(velBase + 68u);
 
     // Instance metadata -> ped index and decal map row index.
@@ -572,14 +585,14 @@ void main(
 
     // Decal index lookup with single deduplicated fallback (tab0 + 2624, fallback tab1 + 416).
     uint decalMapBase;
-    ByteAddressBuffer decalMapBuf = open_raw(tab0, 2624u, decalMapBase);
+    ByteAddressBuffer decalMapBuf = open_raw_word(tab0_2624.x, decalMapBase);
     uint mapRowBase = decalBaseIdx << 8u;
     int  decalIdx   = asint(decalMapBuf.Load(raw_off(decalMapBase, mapRowBase + (decalSlotIdx << 2u))));
     [branch]
     if (decalIdx < 0)
     {
         uint fbBase;
-        ByteAddressBuffer fbBuf = open_cbv(tab1, 416u, fbBase);
+        ByteAddressBuffer fbBuf = open_cbv_word(tab1_320.w, fbBase);
         uint fbSlot = (fbBuf.Load(fbBase + 8u) >> 16u) & 255u;
         [branch]
         if (fbSlot != 255u)
@@ -600,12 +613,18 @@ void main(
         uint entry1 = entry0 + 100u;
 
         uint3 hdr0 = decalBuf.Load3(raw_off(decalBase, entry0));
+#ifdef PED_MESH_VARIANT_5BD9
+        // The word before an entry is the last one of the entry before it.
+        const uint4 end0_hdr1 = decalBuf.Load4(raw_off(decalBase, entry0 + 96u));
+        uint3 hdr1 = end0_hdr1.yzw;
+#else
         uint3 hdr1 = decalBuf.Load3(raw_off(decalBase, entry1));
+#endif
         bool act0  = (hdr0.x | hdr0.z) != 0u;
         bool act1  = (hdr1.x | hdr1.z) != 0u;
 
 #ifdef PED_MESH_VARIANT_5BD9
-        uint uvChan0 = act0 ? ((decalBuf.Load(raw_off(decalBase, entry0 + 96u)) >> 16u) & 255u) : 0u;
+        uint uvChan0 = act0 ? ((end0_hdr1.x >> 16u) & 255u) : 0u;
         uint uvChan1 = act1 ? ((decalBuf.Load(raw_off(decalBase, entry1 + 96u)) >> 16u) & 255u) : 0u;
 
         // Load UV1 at most once, only if an active decal selects it.

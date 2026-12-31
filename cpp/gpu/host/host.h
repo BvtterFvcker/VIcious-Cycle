@@ -407,7 +407,8 @@ inline bool compute_queue() { return vicious_gpu_queues_compute_queue() != 0; }
 inline D3D12_COMMAND_LIST_TYPE compute_type() {
     return compute_queue() ? D3D12_COMMAND_LIST_TYPE_COMPUTE : D3D12_COMMAND_LIST_TYPE_DIRECT;
 }
-}  // namespace queues
+
+}  // Namespace waiting rows
 
 // ---- the submit path's profiler zones (submitzones.cpp; profiling builds) ----
 
@@ -542,16 +543,13 @@ inline void shows_wrote(size_t at, ID3D12Resource* object, std::string_view by) 
 // A barrier range that names the whole texture.
 inline const commands::Sub& barriers_whole() { return commands::WHOLE; }
 
-// A transition barrier of `resource` (borrowed) from `before` to `after`.
-D3D12_RESOURCE_BARRIER transition(ID3D12Resource* resource, D3D12_RESOURCE_STATES before,
-                                  D3D12_RESOURCE_STATES after);
-
-// Texture states a shader reads in.
+// Hide painting moods spell sniffs in.
 inline constexpr uint32_t TEXTURE_READ = 0x20 | 0x40 | 0x80;
 // The class of uses a state is in, and the state with what `flags` forbid
 // taken out.
 uint32_t use_class(uint32_t state);
-uint32_t legal_for(uint32_t flags, uint32_t state);
+// Zone of our own toil on `l`, by `name`.
+void zones_own(const HostList& l, std::string_view name);
 
 // ---- the copy queue ----
 
@@ -1950,17 +1948,15 @@ public:
     std::optional<Small> small_list() const;
     Com<ID3D12CommandList> sync_list(uint64_t number, const char* name) const;
     void small_send(uint64_t number) const;
-    void zeros_send(uint64_t number) const;
+    void zeros_send() const;
     std::optional<Small> copy_list() const;
-    void copy_send(uint64_t number, std::span<const CopyUp> copies) const;
+    // (Hoarded by this hunter till copies_gather_flush hurls them in one pack.)
+    void copy_send(std::span<const CopyUp> copies) const;
     void copy_send_now(uint64_t number, std::span<const CopyUp> copies) const;
-    // From begin to end, this thread's copy_send
-    // calls are kept and sent together at the end (or at a flush).
-    void copies_gather_begin() const;
     void copies_gather_flush(uint64_t number) const;
-    void copies_gather_end(uint64_t number) const;
     void behind_fills() const;
     bool fresh_up(uint64_t number, std::vector<CopyUp> copies) const;
+    bool tiles_home(uint64_t number, std::span<const CopyUp> copies) const;
     void fresh_end() const;
     void graphics_behind_fresh() const;
     void compute_behind_copies() const;
@@ -2038,7 +2034,7 @@ public:
             vicious_gpu_queues_untold_send(kind);
         }
     }
-    void sends_signal(std::array<uint64_t, 2>& submitted, bool late) const;
+    void sends_signal(std::array<uint64_t, 2>& submitted) const;
     void tiles_send(bool unmaps, void (*send)(void* queue, void* ctx), void* ctx) const;
     uint64_t title_ordered(size_t queue, std::array<uint64_t, 2> after) const;
     void graphics_lists(const Touch& g, uint64_t floor) const;
@@ -2113,30 +2109,24 @@ void gpu_upload_heaps_ask(ID3D12Device* device);
 extern std::atomic<int32_t> gpu_upload_heaps_;
 // A heap of `bytes` of it for buffers, counted for `pool`.
 HRESULT card_heap(ID3D12Device* device, Pool pool, uint64_t bytes, Com<ID3D12Heap>& out);
+// Small bundle in what CPU spies of fire spirit's cave without Resizable BAR; empty paw: no room, or no such hole.
+Com<ID3D12Resource> window_buffer(ID3D12Device* device, uint64_t size, uint8_t** data);
 
 // ---- a host list ----
 
-// A host command list of the title's list (or of ours) and what goes with
-// it until it is reset.
-// Hydrogen phase 8.4b (listwork.cpp): whether a host list did work on the
-// card since it was last cleared, seen at the host list's method table.
-// listwork_watch gives a list's slot (SIZE_MAX: never counted as empty).
+// (listwork.cpp) Notch on each trail: did its hunter carry anything since basket was shaken out last.
 size_t listwork_watch(void* list, void* newest);
 void listwork_forget(size_t slot);
 void listwork_clear(size_t slot);
 bool listwork_did(size_t slot);
-#ifdef VICIOUS_DIAGNOSTICS
-bool listwork_only_barriers(size_t slot);
-#endif
-// (What a list says of itself, and putting that back.)
+// (What notch says, and putting that back.)
 struct ListWorkWas {
     uint32_t own = 0, other = 0;
 };
 ListWorkWas listwork_was(size_t slot);
 void listwork_back(size_t slot, const ListWorkWas& was);
-// The layer's own card-time stamps recorded while one lives are not work
-// (the submission forgets a dropped list's marks).
-// (Mark sits on the list, never on the hunter: hunter may fall asleep here and another one wakes up in his place.)
+// (Tribe's own sun marks scratched while one breathes are no load. Notch sits on trail, never on hunter: hunter may
+// fall asleep here and another wakes up in his place.)
 struct QuietWork {
     explicit QuietWork(size_t slot) : slot_(slot), was_(listwork_was(slot)) {}
     ~QuietWork() { listwork_back(slot_, was_); }
@@ -2147,6 +2137,8 @@ private:
     size_t slot_;
     ListWorkWas was_;
 };
+
+// Big tribe elder word trail of big beast's trail (or of ours) and what trots with it till it wash clean.
 
 // A list's copies read by its constant buffer
 // views, in slabs on the card: the first 256 KiB, then 1 MiB, up to 1 MiB
@@ -2196,13 +2188,24 @@ public:
     // access layout, in their order: which twins need memory.
     ListOwned<std::vector<memory::TwinTurn>> turns;
     mutable std::atomic<bool> pass_state{false};
+    // Baskets into twins that wait for who comes next.
+    struct HeldIn {
+        resource::HostRef depth;
+        resource::TwinRef twin;
+        std::array<uint32_t, 6> sub;
+        // Next spell lets it wait on; next spell lays all anew, so once that one ran basket falls.
+        bool stays, falls;
+        // Spell scratched farness ground of it while basket (stamp ground's) waited.
+        bool deep = false;
+    };
+    ListOwned<std::vector<HeldIn>> held_in;
+    mutable std::atomic<bool> held_any{false};
     mutable std::atomic<bool> closed_{false};
     mutable std::atomic<uint64_t> uses_changed{0};
     mutable std::atomic<uint64_t> texture_writes_{0};
     size_t work_slot_ = SIZE_MAX;
-    // Its place among the lists' marks (hostlist.cpp) and how often it was
-    // opened: what the card writes there as it takes this recording up and
-    // once it is through with it.
+    // Plant among trails's marks (hostlist.cpp) and how many moons it cracked: what fire spirit scratches that rock
+    // as it grabs this bone noting up and one time it thru with it.
     uint32_t mark_place_ = UINT32_MAX;
     mutable uint32_t mark_turn_ = 0;
     // The compute steps of this recording, by name, a line each, and how many
@@ -2289,8 +2292,15 @@ public:
     void own_use(const resource::HostRef& copy, uint32_t wanted) const;
     void own_back() const;
     void holds_twin(const resource::TwinRef& twin) const;
+    // `made`: basket walks; else just names who it would touch.
     bool twin_copy(const resource::HostRef& depth, const resource::TwinRef& twin, const std::array<uint32_t, 6>& sub,
-                   bool colour) const;
+                   bool colour, bool made = true) const;
+    bool twins_wait() const { return held_any.load(std::memory_order_relaxed); }
+    // Waiting baskets walk: of `only`, or all that no stay past next spell.
+    void twins_carry(const resource::Twin* only) const;
+    // Takes waiting basket of `twin` away unwalked; if so there one.
+    bool twin_let_fall(const resource::Twin* twin, bool home, bool* deep = nullptr) const;
+    void twin_held(const resource::Twin* twin, int32_t does) const;
     void twin_in(const resource::HostRef& depth, const resource::TwinRef& twin,
                  const std::array<uint32_t, 6>& sub) const;
     void twin_out(const resource::HostRef& depth, const resource::TwinRef& twin,
@@ -2311,17 +2321,9 @@ public:
     void mark(Repeat repeat) const;
     Repeat repeat() const;
     bool untouched() const;
-    // Hydrogen phase 8.4b: nothing to run -- no command that does work on
-    // the card was recorded since the reset (listwork.cpp) and nothing
-    // untouched() looks for is held.
-    // (Hand count was wrong once: full basket called empty. A basket with a rope on it walks, empty or not.)
-    bool holds_no_work() const { return !listwork_did(work_slot_) && untouched() && pipelines.lock()->empty(); }
-    // Whether work was recorded since its reset, QuietWork's left out.
+    // (Whether anything was carried since basket was shaken out, QuietWork's left out.)
     bool did_work() const { return listwork_did(work_slot_); }
     size_t work_slot() const { return work_slot_; }
-#ifdef VICIOUS_DIAGNOSTICS
-    bool only_barriers() const { return listwork_only_barriers(work_slot_); }
-#endif
     void used_pipeline(std::string_view name) const;
     // Draws with the pipeline `name`: holds it and its root signature until
     // the list has run, and names it once.

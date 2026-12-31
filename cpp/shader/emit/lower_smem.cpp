@@ -490,11 +490,7 @@ void Lower::code_smem(const ir::Inst& in, const resource::Address& a) {
     if (a.dynamic != ir::kNone) {
         const Value value = a.dynamic;
         V d = i32_of(value);
-        bool per_lane = false;
-        if (const auto db = def_block.find(value); db != def_block.end())
-            for (const auto& i : x.p.blocks[db->second].insts)
-                for (const auto& w : i.writes) per_lane |= w.second == value && is_v(w.first);
-        if (per_lane) {
+        if (by_finger(value)) {
             s.flags |= flags::WAVE_OPS;
             const Ty i32t = s.t.i32;
             d = helper_reads_own(d, s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, {d}));
@@ -709,10 +705,57 @@ const native::UsedResource* Lower::used_kind(const Source& src) const {
     return best;
 }
 
+// VICIOUS_STEP_I9=0: caves as clan's chosen finger names them.
+static bool helper_caves() {
+    static const bool on = switch_on("VICIOUS_STEP_I9");
+    return on;
+}
+
+bool Lower::lane_leaf(const Source& src) {
+    if (!helper_caves()) return false;
+    const auto all = leaves(src);
+    return std::any_of(all.begin(), all.end(), [&](const Source* l) { return l->kind == SK::Loaded && lane_load(l->load); });
+}
+
+bool Lower::lane_load(const Site& load) {
+    if (has_load(x.res.waterfall.loads, load)) return true;
+    if (!helper_caves() || !s.pixel || helper_own.empty()) return false;
+    const auto& blocks = x.p.blocks;
+    std::vector<Value> todo;
+    std::unordered_set<Value> seen;
+    for (const auto& [reg, v] : blocks[load.first].insts[load.second].reads)
+        if (!is_v(reg)) todo.push_back(v);
+    // Back along lone-number trail: each berry, what made it, and what that ate. Finger berries end trail, for only
+    // `helper_own` ones cross from fingers to lone numbers.
+    while (!todo.empty()) {
+        const Value v = todo.back();
+        todo.pop_back();
+        if (helper_own.contains(v)) return true;
+        if (!seen.insert(v).second) continue;
+        if (seen.size() > 4096) return true;
+        const auto at = def_block.find(v);
+        if (at == def_block.end()) continue;
+        const auto& block = blocks[at->second];
+        const auto phi = std::find_if(block.phis.begin(), block.phis.end(), [&](const ir::Phi& f) { return f.value == v; });
+        if (phi != block.phis.end()) {
+            todo.insert(todo.end(), phi->args.begin(), phi->args.end());
+            continue;
+        }
+        for (const ir::Inst& i : block.insts) {
+            if (std::none_of(i.writes.begin(), i.writes.end(), [&](const auto& w) { return w.second == v; })) continue;
+            if (ir::starts(i.name, "s_"))
+                for (const auto& [reg, r] : i.reads)
+                    if (!is_v(reg)) todo.push_back(r);
+            break;
+        }
+    }
+    return false;
+}
+
 // The handle a loaded view's size is asked through: for a buffer's, where AMD's
 // forms are on, one of its own (amd_forms, env.h).
 V Lower::size_handle(const Source& src, std::pair<uint32_t, uint32_t> props, bool buffer) {
-    if (!buffer || src.kind != SK::Loaded || !amd_forms() || has_load(x.res.waterfall.loads, src.load))
+    if (!buffer || src.kind != SK::Loaded || !amd_forms() || lane_load(src.load))
         return handle(src, false, props);
     V index = heap_index(src.load, src.first, false);
     index = listed(src, index, false, props);
@@ -726,7 +769,7 @@ V Lower::handle(const Source& src, bool sampler, std::pair<uint32_t, uint32_t> p
         if (const auto it = handles.find(key); it != handles.end()) return it->second;
         V index = heap_index(src.load, src.first, sampler);
         index = listed(src, index, sampler, props);
-        const bool per_lane = has_load(x.res.waterfall.loads, src.load);
+        const bool per_lane = lane_load(src.load);
         const V h = s.heap_handle(cur, index, sampler, per_lane, props);
         handles[key] = h;
         return h;
@@ -775,12 +818,12 @@ V Lower::handle(const Source& src, bool sampler, std::pair<uint32_t, uint32_t> p
     case SK::Phi: {
         V phi = descriptor_phi(src.block, src.args, sampler, 8);
         phi = listed(src, phi, sampler, props);
-        return s.heap_handle(cur, phi, sampler, false, props);
+        return s.heap_handle(cur, phi, sampler, lane_leaf(src), props);
     }
     case SK::Select: {
         V index = select_index(src.value, src.args, sampler);
         index = listed(src, index, sampler, props);
-        return s.heap_handle(cur, index, sampler, false, props);
+        return s.heap_handle(cur, index, sampler, lane_leaf(src), props);
     }
     default: {
         V index = lane_heap_index(src, sampler);
@@ -794,6 +837,11 @@ V Lower::listed(const Source& src, V index, bool sampler, std::pair<uint32_t, ui
     if (sampler) return index;
     if (props != std::pair<uint32_t, uint32_t>{11, 0}) {
         note_slot(src);
+        // (Shift is there for whoever reads nest raw; all others leave it lie, or they jump past the last nest.)
+        if (shifts_in_lists() && through_tables(src, false)) {
+            const V nest = s.m.i32(LISTED_NEST);
+            index = s.m.bin(cur, Bin::And, index, nest);
+        }
         return index;
     }
     if (through_tables(src, false)) return std::get<1>(in_heap(index));
@@ -853,7 +901,8 @@ std::tuple<V, V, V> Lower::in_heap(V entry) {
     const V flag = s.m.bin(c, Bin::LShr, entry, top);
     const V inh = s.m.cmp(c, pred::NE, flag, zero);
     const V heap_view = s.m.i32(heap_view_slot());
-    const V slot = s.m.select(c, inh, heap_view, entry);
+    const V nest = shifts_in_lists() ? s.m.bin(c, Bin::And, entry, s.m.i32(LISTED_NEST)) : entry;
+    const V slot = s.m.select(c, inh, heap_view, nest);
     const V four = s.m.i32(4);
     const V offset = s.m.bin(c, Bin::Shl, entry, four);
     return {inh, slot, offset};
@@ -893,11 +942,17 @@ std::optional<std::pair<V, V>> Lower::table_constants(const Source& src) {
         const auto key = std::tuple{cur, src.load, src.first};
         if (const auto it = constants.find(key); it != constants.end()) return it->second;
         entry = heap_index(src.load, src.first, false);
-        per_lane = has_load(x.res.waterfall.loads, src.load);
+        per_lane = lane_load(src.load);
         break;
     }
-    case SK::Phi: entry = descriptor_phi(src.block, src.args, false, 8); break;
-    case SK::Select: entry = select_index(src.value, src.args, false); break;
+    case SK::Phi:
+        entry = descriptor_phi(src.block, src.args, false, 8);
+        per_lane = lane_leaf(src);
+        break;
+    case SK::Select:
+        entry = select_index(src.value, src.args, false);
+        per_lane = lane_leaf(src);
+        break;
     case SK::Fetched:
     case SK::Lanes:
     case SK::LanePhi:
@@ -1214,8 +1269,15 @@ std::optional<V> Lower::view_shift(const Source& src) {
 V Lower::listed_shift(const Source& src, V index) {
     if (!through_tables(src, false)) return shift_at(index);
     const auto [inh, slot, offset] = in_heap(index);
-    (void)slot;
-    const V shift = shift_at(index);
+    V shift;
+    if (shifts_in_lists() && through_tables(src, true)) {
+        const V down = s.m.i32(LISTED_SHIFT_AT);
+        const V only = s.m.i32(LISTED_SHIFT);
+        shift = s.m.bin(cur, Bin::LShr, index, down);
+        shift = s.m.bin(cur, Bin::And, shift, only);
+    } else {
+        shift = shift_at(shifts_in_lists() ? slot : index);
+    }
     return s.m.select(cur, inh, offset, shift);
 }
 

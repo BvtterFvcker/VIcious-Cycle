@@ -2,3 +2,9 @@
 third_party/** linguist-vendored
 third_party/** linguist-detectable=false
 shaders/** linguist-detectable=false
+# The same bytes in every checkout: their checksums go into the program.
+*.views text eol=lf
+*.interface text eol=lf
+cpp/shader/** -text
+cpp/bridge/shader.h -text
+cpp/bridge/translator.h -text

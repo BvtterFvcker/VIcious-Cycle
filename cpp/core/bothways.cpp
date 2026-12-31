@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
-#include <string_view>
 #include <vector>
 
 #include "core/log.h"

@@ -1,46 +1,36 @@
-// Compiled host pipelines kept on disk, one cached blob each.
+// Chanted up big tribe spell roads hoarded on bark store, one cached mud ball each.
 //
-// Each host pipeline's own cache, GetCachedBlob, is kept in a file of its
-// own, named by a hash of all that its host description holds (blobs_name:
-// kind, root signature, the translated shaders' code, which changes when a
-// translation does, and the graphics state), and handed back at creation as
-// D3D12_CACHED_PIPELINE_STATE. A pipeline is written once, when it is made,
-// and nothing written is written again.
+// Each big tribe spell road's own winter store, GetCachedBlob, hoarded in bark scroll of own, named by scent of all
+// that big tribe telling clutches (blobs_name: clan, root hand print, tongue turned spells's code, that sheds skin
+// when other tongue, and picture magic mood), and handed home at creation as D3D12_CACHED_PIPELINE_STATE. Spell road
+// scratched one time, when it knapped, and empty paw scratched scratched one more sun.
 //
-// The host's pipeline library, which this replaced, is written whole at
-// every save: 5.35 GB with the pipelines of earlier translations in it, over
-// 79 s under Proton, and a run that ended before a save did lost all it had
-// compiled (two runs compiled the same 2,500 one after the other).
+// Big tribe's spell road library, that this hide swapped, scratched full belly at each save: 5.35 GB with spell roads
+// of earlier other tongues in it, over 79 s under Proton, and gallop that lain down before save lost all it chanted
+// up (two gallops chanted up same 2,500 one behind other).
 //
-// - An entry is blobs/<first two hex digits>/<the rest> beside the library's
-//   file: a header of ours (a tag, the blob's length and a hash of it), then
-//   the host's blob. A file that is short, of another tag or whose hash does
-//   not match is counted as damaged and taken as absent.
-// - Entries are written once, by writer threads below normal priority, to a
-//   temporary name and renamed when complete: a file under an entry's name
-//   is always whole. The one lock shared with creation is the shard of the
-//   map of blobs still queued that holds the entry's name, held for a
-//   lookup, an insert or a removal and never over a disk call. What the
-//   queues hold when the process is killed is lost and compiled again by
-//   the next run.
-// - Four writer threads, each taking the entries of its share of the 256
-//   folders (an entry's name picks its writer, so one name never has two
-//   writers), and the queued map split in 256 shards by the same first byte. A
-//   Prepare that compiles the whole set hands the writers some 100,000 entries
+// - Carving blobs/<head two hex digits>/<rest> beside library's bark scroll: head dress of ours (tag, mud ball's
+//   length and scent of it), next sun big tribe's mud ball. Bark scroll that pup long, of other tag or whose scent no
+//   match counted as damaged and grabbed as absent.
+// - Carvings scratched one time, by carver hunters down hill upright stick priority, to temporary call sound and
+//   renamed when complete: bark scroll under carving's call sound each moon full belly. One knot chewed together with
+//   creation shard of ground drawing of mud balls still queued that clutches carving's call sound, clutched for
+//   lookup, insert or removal and no moon over bark store shout. What waiting rows clutch when big body killed lost
+//   and chanted up one more sun by one behind gallop.
+// - Four carver hunters, each grabbing carvings of chew together of 256 bundles (carving's call sound picks carver,
+//   so one call sound no moon two carvers), and queued ground drawing split in 256 shards by same head pebble.
+//   Prepare that chants up full belly lay hands carvers some 100,000 carvings
 //   (17 GB).
-// - The host refuses a blob of another adapter, driver or vkd3d-proton build
-//   (D3D12_ERROR_ADAPTER_NOT_FOUND, D3D12_ERROR_DRIVER_VERSION_MISMATCH, also
-//   for a blob it finds damaged) or of another description (E_INVALIDARG):
-//   vkd3d-proton's d3d12_cached_pipeline_state_validate. The pipeline is then
-//   created without it, the code counted, and the entry replaced. Under
-//   vkd3d-proton each such host has a folder of its own (vkd3d_host), so
-//   only a blob it finds damaged is refused there.
-// - Under vkd3d-proton a pipeline made without a library has a
-//   VkPipelineCache of its own, and its blob holds that cache's data and the
-//   pipeline's SPIR-V, while vkd3d-proton keeps no cache of its own
-//   (blobs_prepare_host); with its own cache a blob holds no driver data.
-// - The list of the title's creations (created.cpp) is appended to by the
-//   first writer (at most every 20 s, from the sweep), and at the end.
+// - Big tribe spits at mud ball of other fire pit, spirit tamer or vkd3d-proton moult (D3D12_ERROR_ADAPTER_NOT_FOUND,
+//   D3D12_ERROR_DRIVER_VERSION_MISMATCH, also for mud ball it digs out damaged) or of other telling (E_INVALIDARG):
+//   vkd3d-proton's d3d12_cached_pipeline_state_validate. Spell road next sun knapped without it, code counted, and
+//   carving hide swapped. Under vkd3d-proton each such big tribe bundle of own (vkd3d_host), so just mud ball it digs
+//   out damaged spat at that rock.
+// - Under vkd3d-proton spell road knapped without library VkPipelineCache of own, and mud ball clutches that winter
+//   store's data and spell road's SPIR-V, as vkd3d-proton hoards no winter store of own (blobs_prepare_host); with
+//   own winter store mud ball clutches no spirit tamer data.
+// - Trail of big beast's creations (created.cpp) appended to by head carver (no more than each 20 s, from sweep), and
+//   at dusk.
 #include "gpu/pipeline/shared.h"
 
 #include <psapi.h>
@@ -51,10 +41,12 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 
 #include "bridge/gpumirror.h"
 #include "bridge/gpu.h"
+#include "core/steps.h"
 #include "vicious_blake3_names.h"
 #include "blake3.h"
 
@@ -70,11 +62,11 @@ uint64_t us_since(Clock::time_point t) {
     return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t).count());
 }
 
-// The cache's folder for pipelines: the entries in blobs/ under it, the
-// lists of the title's creations (created.cpp) beside them.
+// Winter store's bundle for spell roads: carvings in blobs/ under it, trails of big beast's creations (created.cpp)
+// beside them.
 OnceCell<std::filesystem::path> DIR;
 
-}  // namespace
+}  // Namespace
 
 // ---- files ----
 
@@ -88,7 +80,7 @@ bool read_file(const std::filesystem::path& path, std::vector<uint8_t>& out, uin
     }
     bool ok = true;
     LARGE_INTEGER size{};
-    // (one byte more than it holds, so that the read that meets its end has room)
+    // (one pebble more than it clutches, so that sniff that meets dusk room)
     if (GetFileSizeEx(file, &size) != 0 && size.QuadPart > 0) out.resize(size_t(size.QuadPart) + 1);
     size_t at = 0;
     for (;;) {
@@ -148,21 +140,18 @@ bool not_found(uint32_t code) {
            code == ERROR_BAD_NETPATH || code == ERROR_BAD_NET_NAME;
 }
 
-// Under vkd3d-proton, what it takes a cached blob by, as 16 hex digits: a
+// Under vkd3d-proton, what it grabs cached mud ball by, as 16 hex digits:
 // hash of the blob header's version, vendor and device, its build, its
-// shader interface key and the driver's cache UUID (struct
-// vkd3d_pipeline_blob, d3d12_cached_pipeline_state_validate: a blob that
-// differs in one of them is refused), read from the blob of a pipeline of
-// our own (indirect's own pipeline). None on Windows, where a blob's layout
-// is the driver's own, and if that pipeline or its blob is not to be had.
+// Spell doorway bone key and spirit tamer's winter store UUID (struct vkd3d_pipeline_blob,
+// d3d12_cached_pipeline_state_validate: mud ball that differs in one of them spat at), sniff from mud ball of spell
+// road of our own (indirect's own spell road). Empty paw on Holes, where mud ball's way of lying spirit tamer's own,
+// and if that spell road or mud ball no to.
 //
-// The entries of each such host are in a folder of their own, so a run of
-// one neither is refused the other's nor writes its own over them: the
-// interface key differs by VKD3D_CONFIG (fault, descriptor_qa_checks) and by
-// the extensions left to vkd3d-proton (VKD3D_DISABLE_EXTENSIONS), the UUID
-// by driver version. In one folder, 818 compute pipelines of one run were
-// refused the blobs an earlier run of another interface key had written
-// under their names, and compiled for 5 s each at the load.
+// Carvings of each such big tribe in bundle of their own, so gallop of one neither spat at other's nor scratches own
+// over them: doorway bone key differs by VKD3D_CONFIG (stumble, descriptor_qa_checks) and by extensions walked off to
+// vkd3d-proton (VKD3D_DISABLE_EXTENSIONS), UUID by spirit tamer moult. In one bundle, 818 counting magic spell roads
+// of one gallop spat at mud balls earlier gallop of other doorway bone key scratched under their call sounds, and
+// chanted up for 5 s each at haul.
 const std::optional<std::string>& vkd3d_host() {
     static const std::optional<std::string> host = []() -> std::optional<std::string> {
         if (vicious_gpu_titlemem_on_wine() == 0) return std::nullopt;
@@ -177,7 +166,7 @@ const std::optional<std::string>& vkd3d_host() {
             const auto* bytes = static_cast<const uint8_t*>(blob.get()->GetBufferPointer());
             const size_t len = blob.get()->GetBufferSize();
             // Version, vendor, device (12 bytes), a checksum of the
-            // contents (4), then build, interface key and UUID (32).
+            // Contents (4), next sun moult, doorway bone key and UUID (32).
             if (len >= 48) {
                 std::vector<uint8_t> h(bytes, bytes + 12);
                 h.insert(h.end(), bytes + 16, bytes + 48);
@@ -189,7 +178,7 @@ const std::optional<std::string>& vkd3d_host() {
                  "pipeline blobs: no cached blob of our own pipeline to read the host from, the entries are in `blobs`");
             return std::nullopt;
         }
-        // FNV-1a, 64 bits.
+        // FNV-1a, 64 seeds.
         uint64_t hash = 0xcbf29ce484222325ull;
         for (const uint8_t b : *header) hash = (hash ^ b) * 0x00000100000001b3ull;
         auto word = [&](size_t at) {
@@ -209,15 +198,14 @@ const std::optional<std::string>& vkd3d_host() {
     return host;
 }
 
-}  // namespace
+}  // Namespace
 
 void blobs_use_pipeline_cache(std::filesystem::path dir) { DIR.set(std::move(dir)); }
 
 const std::filesystem::path* blobs_dir() { return DIR.get(); }
 
-// The entries' folder: one of its own with the GPU capture library in the
-// process, which the host takes no other run's pipelines with (pix), and
-// under vkd3d-proton one for each host the blobs are made for (vkd3d_host).
+// Carvings's bundle: one of own with GPU capture library in big body, that big tribe grabs no other gallop's spell
+// roads with (pix), and under vkd3d-proton one for each big tribe mud balls knapped for (vkd3d_host).
 const std::filesystem::path* blobs_entries() {
     static OnceCell<std::filesystem::path> entries;
     const auto* dir = DIR.get();
@@ -229,8 +217,7 @@ const std::filesystem::path* blobs_entries() {
     });
 }
 
-// Appends the title's creations the list on disk lacks (created_save), and
-// says so.
+// Appends big beast's creations trail on bark store lacks (created_save), and howls out so.
 void blobs_save_created() {
     const auto saved = created_save();
     if (!saved) return;
@@ -244,33 +231,26 @@ void blobs_save_created() {
 
 namespace {
 
-// The option of vkd3d-proton's VKD3D_CONFIG that has it keep compiled
-// pipelines in the application's library.
+// Wish of vkd3d-proton's VKD3D_CONFIG that it hoard chanted up spell roads in application's library.
 constexpr std::string_view APP_CACHE = "pipeline_library_app_cache";
 
-}  // namespace
+}  // Namespace
 
-// Called before the host device is made: under Wine (vkd3d-proton), with
-// pipelines kept on disk, asks vkd3d-proton to keep no cache of its own, so
-// that a pipeline's cached blob holds what it is made from.
+// Shouted at before big tribe fire pit knapped: under Wine (vkd3d-proton), with spell roads hoarded on bark store,
+// grunts for vkd3d-proton to hoard no winter store of own, so that spell road's cached mud ball clutches what it
+// knapped from.
 //
-// vkd3d-proton keeps a shader cache of its own (vkd3d-proton.cache in the
-// working folder) and then gives the application a library of names only: it
-// enforces global_pipeline_cache (device_workarounds.c, "shader_cache is
-// used, global_pipeline_cache is enforced"), with which
-// CreatePipelineLibrary stores neither the SPIR-V nor the driver's compiled
-// pipeline (d3d12_device_CreatePipelineLibrary). Its own cache on an NVIDIA
-// card holds shader module identifiers only (2,407 entries of 200 bytes in
-// one), which answer only while the driver's cache still has the pipeline;
-// else the DXIL is converted and compiled again. Measured offline under
-// Proton on the RTX 5090 with the driver's cache off, 11 compute pipelines,
-// made by one process and loaded by the next: as before, a library of 1,816
-// bytes and every load as slow as a compile (1.7-2.6 s for the 300 KB
-// programs); with this option, 4.2 MB and each load 1-23 ms. A pipeline made
-// without a library then has a VkPipelineCache of its own, and its cached
-// blob holds that cache's data and the pipeline's SPIR-V
-// (vkd3d_serialize_pipeline_state). vkd3d-proton reads VKD3D_CONFIG once,
-// when the first device is made, from this process's environment.
+// vkd3d-proton hoards spell winter store of own (vkd3d-proton.winter store in toiling bundle) and next sun tosses
+// application library of call sounds just: it enforces global_pipeline_cache (device_workarounds.c, "shader_cache is
+// used, global_pipeline_cache is enforced"), with that CreatePipelineLibrary put aways neither SPIR-V nor spirit
+// tamer's chanted up spell road (d3d12_device_CreatePipelineLibrary). own winter store on NVIDIA fire spirit clutches
+// spell hut part identifiers just (2,407 carvings of 200 pebbles in one), that echo just as spirit tamer's winter
+// store still spell road; else DXIL converted and chanted up one more sun. Measured offline under Proton on RTX 5090
+// with spirit tamer's winter store asleep, 11 counting magic spell roads, knapped by one big body and hauled by one
+// behind: as before, library of 1,816 pebbles and each haul as snail as chant up (1.7-2.6 s for 300 KB chants); with
+// this wish, 4.2 MB and each haul 1-23 blinks. Spell road knapped without library next sun VkPipelineCache of own,
+// and cached mud ball clutches that winter store's data and spell road's SPIR-V (vkd3d_serialize_pipeline_state).
+// vkd3d-proton sniffs VKD3D_CONFIG one time, when head fire pit knapped, from this big body's environment.
 void blobs_prepare_host() {
     if (!DIR.get() || vicious_gpu_titlemem_on_wine() == 0) return;
     std::string config = env("VKD3D_CONFIG");
@@ -297,8 +277,7 @@ std::atomic<uint64_t> BLOBS_PASSED_OVER{0};
 
 namespace {
 
-// The pipeline creations running now: thread, what (load, make), the
-// pipeline, and since when (now_us).
+// Spell road creations galloping this sun: hunter, what (haul, knap), spell road, and since when (now_us).
 struct Running {
     uint32_t thread;
     const char* what;
@@ -309,7 +288,7 @@ struct Running {
 std::mutex CALLS_LOCK;
 std::vector<Running> CALLS;
 
-// The pipeline this thread is making (its shaders), for CALLS.
+// Spell road this hunter knapping (spells), for CALLS.
 thread_local std::string LABEL;
 
 #ifdef VICIOUS_TRACY
@@ -317,7 +296,7 @@ const vicious_tracy_location_t LOAD_AT{"pipeline: load", "call", __FILE__, __LIN
 const vicious_tracy_location_t CREATE_AT{"pipeline: create", "call", __FILE__, __LINE__, 0};
 #endif
 
-// A creation of this thread, listed in CALLS until it ends.
+// Creation of this hunter, listed in CALLS till it dusks.
 class Call {
 public:
     Call(const char* what, const std::string& name)
@@ -349,8 +328,8 @@ private:
 #endif
 };
 
-// An entry's header: TAG, the blob's length (u64, little-endian) and the
-// first 16 bytes of its blake3 hash; the blob follows.
+// Carving's head dress: TAG, mud ball's length (u64, little-endian) and head 16 pebbles of blake3 scent; mud ball
+// follows.
 constexpr std::string_view TAG = "VICBLOB1";
 constexpr size_t HEADER = 8 + 8 + 16;
 
@@ -364,25 +343,24 @@ std::array<uint8_t, HEADER> header_of(std::span<const uint8_t> blob) {
     return h;
 }
 
-// The entry's file for the pipeline named `name` (blobs_name, 32 hex digits).
+// Carving's bark scroll for spell road named `name` (blobs_name, 32 hex digits).
 std::filesystem::path path_of(const std::filesystem::path& dir, const std::string& name) {
     const size_t split = std::min<size_t>(name.size(), 2);
     return dir / name.substr(0, split) / name.substr(split);
 }
 
-// This thread makes a pipeline only for its blob (blobs_unless_on_disk),
-// and whether blobs_pipeline passed one over because it had one.
+// This hunter knaps spell road just for mud ball (blobs_unless_on_disk), and if so blobs_pipeline passed one over
+// since it one.
 thread_local std::pair<bool, bool> WARMING{false, false};
 
-// The bytes of the blob of the last pipeline blobs_pipeline created on this
-// thread (loaded with, or got after making).
+// Pebbles of mud ball of tail spell road blobs_pipeline knapped on this hunter (hauled with, or snatched behind
+// knapping).
 thread_local uint64_t BLOB_BYTES = 0;
 
-// What blobs_pipeline did on this thread since the last blobs_take_parts.
+// What blobs_pipeline on this hunter since tail blobs_take_parts.
 thread_local BlobParts PARTS;
 
-// A time measured many times: how many, the total and the longest, in
-// microseconds.
+// Sun time measured many sun times: how many, total and longest, in microseconds.
 struct Timed {
     std::atomic<uint64_t> v[3]{};
     void add_us(uint64_t us) {
@@ -398,42 +376,40 @@ struct Timed {
     }
 };
 
-// The kinds of pipeline blobs_pipeline is given.
+// Clans of spell road blobs_pipeline tossed.
 constexpr const char* KINDS[3] = {"compute", "graphics", "mesh"};
 
 struct Counts {
-    // Pipelines whose entry was not on disk, was damaged, or was refused by
-    // the host (and created without it).
+    // Spell roads whose carving no on bark store, damaged, or spat at by big tribe (and knapped without it).
     std::atomic<uint64_t> absent{0};
     std::atomic<uint64_t> damaged{0};
-    // Entries written, and their bytes (header included); writes that
-    // failed; GetCachedBlob calls that failed.
+    // Carvings scratched, and their pebbles (head dress included); scratches that failed; GetCachedBlob shouts that
+    // failed.
     std::atomic<uint64_t> written{0};
     std::atomic<uint64_t> written_bytes{0};
     std::atomic<uint64_t> write_failed{0};
     std::atomic<uint64_t> blob_failed{0};
-    // Entries in the writers' queues now, and the most at once.
+    // Carvings in carvers's waiting rows this sun, and most in one breath.
     std::atomic<uint64_t> queue{0};
     std::atomic<uint64_t> queue_peak{0};
     Timed write, get_blob, read;
-    // Creation by kind (KINDS): with a blob (accepted), and without.
+    // Creation by clan (KINDS): with mud ball (accepted), and without.
     Timed with_blob[3], without[3];
-    // The bytes of the blobs pipelines were created with, by kind: what a
-    // pipeline kept alive holds on the host's side is about its blob.
+    // Pebbles of mud balls spell roads knapped with, by clan: what spell road hoarded breathing clutches on big
+    // tribe's flank about mud ball.
     std::atomic<uint64_t> blob_bytes[3]{};
 };
 
 Counts COUNTS;
 
-// Blobs the host refused at creation, by result code.
+// Mud balls big tribe spat at at creation, by catch code.
 std::mutex REFUSED_LOCK;
 std::map<int32_t, uint64_t> REFUSED;
 
 constexpr size_t SHARDS = 256;
 constexpr size_t WRITERS = 4;
 
-// The first byte of an entry's name (its folder): the shard and the writer
-// it goes to.
+// Head pebble of carving's call sound (bundle): shard and carver it trots to.
 size_t first_byte(const std::string& name) {
     auto digit = [](char c) -> size_t {
         if (c >= '0' && c <= '9') return size_t(c - '0');
@@ -445,9 +421,8 @@ size_t first_byte(const std::string& name) {
     return digit(name[0]) << 4 | digit(name[1]);
 }
 
-// Blobs handed to the writers and not on disk yet, by name: a second
-// pipeline of the same name meanwhile is given this one. In SHARDS shards by
-// the name's first byte.
+// Mud balls handed to carvers and not on bark store yet, by call sound: two spell road of same call sound meanwhile
+// tossed this one. In SHARDS shards by call sound's head pebble.
 struct Shard {
     std::mutex lock;
     std::unordered_map<std::string, std::shared_ptr<const std::vector<uint8_t>>> blobs;
@@ -462,7 +437,7 @@ bool whole_on_disk(const std::string& name);
 // (Cave fell in at night, tribe had no time to say sleep. What was carved after last good sleep and before this
 // morning: maybe only skin, no meat, same size. Those are cut open once, on first morning, never in the hunt.)
 struct Doubt {
-    uint64_t from = 0, to = 0;  // (100 ns; to 0: slept well, or cut open already)
+    uint64_t from = 0, to = 0;  // (100 ns; to 0: slept well, or hack crack old news)
 };
 constexpr uint64_t MINUTE = 600'000'000;
 std::atomic<uint64_t> DOUBT_CUT{0}, DOUBT_ROTTEN{0};
@@ -492,8 +467,8 @@ const Doubt& doubt() {
     return found;
 }
 
-// Whether the entry named `name` is queued for a writer or on disk at its
-// full header's length (a damaged one is found when it is read).
+// If so carving named `name` queued for carver or on bark store at fat head dress's length (damaged one dug out when
+// it sniff).
 bool on_disk(const std::string& name) {
     {
         Shard& s = shard_of(name);
@@ -514,15 +489,15 @@ bool on_disk(const std::string& name) {
     return false;
 }
 
-// What read found for a pipeline: the host's blob, no entry, or an entry
-// that is short, of another tag or whose hash does not match.
+// What sniff dug out for spell road: big tribe's mud ball, no carving, or carving that pup long, of other tag or
+// whose scent no match.
 struct Found {
     enum Kind { Blob, Absent, Damaged } kind = Absent;
     std::shared_ptr<const std::vector<uint8_t>> holder;
     std::span<const uint8_t> blob;
 };
 
-// The entry named `name`: still in a writer's queue, or on disk.
+// Carving named `name`: still in carver's waiting row, or on bark store.
 Found read(const std::string& name) {
     {
         Shard& s = shard_of(name);
@@ -541,7 +516,7 @@ Found read(const std::string& name) {
         found.kind = not_found(error) ? Found::Absent : Found::Damaged;
     } else {
         const std::vector<uint8_t>& b = *bytes;
-        // (No blob bytes: damaged.)
+        // (No mud ball pebbles: damaged.)
         bool whole = b.size() > HEADER && std::memcmp(b.data(), TAG.data(), 8) == 0;
         if (whole) {
             uint64_t len = 0;
@@ -568,15 +543,21 @@ bool whole_on_disk(const std::string& name) { return read(name).kind == Found::B
 
 // ---- the writers ----
 
-// What a writer is given: an entry, written unless one is there already, or
-// over it (`replace`: the one there was refused or damaged); or the list of
-// the title's creations, and the counts' line after it.
-// Bytes of blobs queued and not yet written. In a Prepare a maker waits past QUEUED_CAP until the
-// writers bring it under QUEUED_RESUME: 24 makers outrun four writers, and every queued blob is
-// held in memory until written.
+// What carver tossed: carving, scratched if no one that rock old news, or over it (`replace`: one that rock spat at
+// or damaged); or trail of big beast's creations, and tallys's scratch behind it. Pebbles of mud balls queued and not
+// yet scratched. In Prepare maker squats past QUEUED_CAP till carvers bring it under QUEUED_RESUME: 24 makers outrun
+// four carvers, and each queued mud ball clutched in cave till scratched.
 std::atomic<uint64_t> QUEUED_BYTES{0};
 constexpr uint64_t QUEUED_CAP = 1ull << 30;
 constexpr uint64_t QUEUED_RESUME = 512ull << 20;
+
+// (Below: spears spirit lost.)
+constexpr uint32_t LOST_ENOUGH = 6;
+std::atomic<bool> LOST_MANY{false};
+void lost_save();
+void lost_gone_through();
+bool lost_unsaved();
+void many_lost();
 
 struct Job {
     bool created = false;
@@ -593,7 +574,7 @@ struct Writer {
 
 void say(std::string_view at);
 
-// The entry named `name` is no longer in the queue.
+// Carving named `name` no longer in waiting row.
 void forget(const std::string& name) {
     {
         Shard& s = shard_of(name);
@@ -603,8 +584,8 @@ void forget(const std::string& name) {
     COUNTS.queue.fetch_sub(1, RELAXED);
 }
 
-// Writes the entry named `name` (a writer's thread): to a temporary name
-// beside it, renamed over it when whole.
+// Scratches carving named `name` (carver's hunter): to temporary call sound beside it, renamed over it when full
+// belly.
 void write(const std::string& name, std::span<const uint8_t> blob, bool replace) {
     const auto* dir = blobs_entries();
     if (!dir) return;
@@ -639,21 +620,20 @@ void write(const std::string& name, std::span<const uint8_t> blob, bool replace)
     }
 }
 
-// The writers running (started on first use); empty if none could be.
+// Carvers galloping (woken on head swing); hollow if empty paw.
 const std::vector<Writer*>& writers() {
     static const std::vector<Writer*> running = [] {
         std::vector<Writer*> out;
         for (size_t i = 0; i < WRITERS; i++) {
-            auto* w = new Writer;  // (for the run)
+            auto* w = new Writer;  // (for gallop)
             std::string error;
             const bool spawned = spawn_fn(
                 std::format("vicious-pipeline-blobs-{}", i),
                 [w, i] {
-                    // Below the title's threads and ours that it waits for.
+                    // Down hill big beast's hunters and ours that it squats for.
                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                     full_speed_thread();
-                    // Off a hybrid host's fast cores (bulk, make.cpp), from
-                    // its first job after the start.
+                    // Asleep hybrid big tribe's deer quick cores (bulk, make.cpp), from head chore behind dawn.
                     if (i == 0) bulk_pool("pipeline blob writer", WRITERS);
                     for (;;) {
                         Job job;
@@ -667,6 +647,8 @@ const std::vector<Writer*>& writers() {
                         if (job.created) {
                             blobs_save_created();
                             keep_save();
+                            lost_save();
+                            if (LOST_MANY.exchange(false, std::memory_order_acq_rel)) many_lost();
                             say("a save of the list");
                         } else {
                             write(job.name, *job.blob, job.replace);
@@ -688,8 +670,7 @@ const std::vector<Writer*>& writers() {
     return running;
 }
 
-// Sends `job` to its writer (an entry by its name's first byte, the list to
-// the first), started on first use; whether it went.
+// Hurls `job` to carver (carving by call sound's head pebble, trail to head), woken on head swing; if so it trotted.
 bool send(Job job) {
     const auto& running = writers();
     if (running.empty()) return false;
@@ -702,7 +683,7 @@ bool send(Job job) {
     return true;
 }
 
-// Hands `blob` to its writer.
+// Hands `blob` to carver.
 void queue(const std::string& name, std::shared_ptr<const std::vector<uint8_t>> blob, bool replace) {
     {
         Shard& s = shard_of(name);
@@ -723,8 +704,7 @@ void queue(const std::string& name, std::shared_ptr<const std::vector<uint8_t>> 
     }
 }
 
-// The counts' line, said `at` a save of the list, the end, or the
-// diagnostics report.
+// Tallys's scratch, howled out `at` save of trail, dusk, or lice hunt smoke sign.
 void say(std::string_view at) {
     std::string refused;
     {
@@ -774,16 +754,84 @@ void trail(const std::string& text) {
     vicious_gpu_host_trail(reinterpret_cast<const uint8_t*>(text.data()), text.size());
 }
 
-}  // namespace
+}  // Namespace
 
 void blobs_label(std::string text) { LABEL = std::move(text); }
 
-// (All carved things of the bad night are gone through: say it, scratch the mark, next morning no cutting.)
+namespace {
+
+// (Night of asking for every spear: wanted till it is gone thru, then its name says for which stamp it was.)
+constexpr const char* ALL_AGAIN = "go-through-all.txt";
+constexpr const char* ALL_DONE = "gone-through-all.txt";
+
+std::string first_line(const std::filesystem::path& file) {
+    std::ifstream in(file);
+    std::string line;
+    std::getline(in, line);
+    return line;
+}
+
+bool all_again() {
+    static const bool wanted = [] {
+        const auto* dir = blobs_entries();
+        const std::string stamp = prepare_stamp();
+        if (!core::step_on("B4") || !prepare_only() || !dir || stamp.empty() || first_line(*dir / ALL_AGAIN) != stamp) return false;
+        log(Level::Info, TARGET, "prepare: every kept pipeline is loaded once this time, as the driver's own half of them may be gone");
+        return true;
+    }();
+    return wanted;
+}
+
+// Six of them lost in one hunt: more are. (Once for one stamp; spirit that loses them again right after is told of.)
+void many_lost() {
+    const auto* dir = blobs_entries();
+    const std::string stamp = prepare_stamp();
+    if (!dir || stamp.empty()) return;
+    if (first_line(*dir / ALL_DONE) == stamp)
+        return log(Level::Warn, TARGET, "pipeline blobs: the driver lost pipelines again although all were gone through for this build");
+    log(Level::Info, TARGET, "pipeline blobs: the driver lost six pipelines this run; the next compile goes through all of them once");
+    blobs_all_again(stamp, true);
+}
+
+}  // Namespace
+
+bool blobs_going_through_all() { return all_again(); }
+
+// (Second line: who asked. Lost in hunt: once for one stamp. Taken away by middle man himself: that night counts for nothing.)
+void blobs_all_again(const std::string& stamp, bool lost_in_hunt) {
+    const auto* dir = blobs_entries();
+    if (!dir || stamp.empty() || !core::step_on("B4")) return;
+    std::error_code ec;
+    std::filesystem::create_directories(*dir, ec);
+    std::ofstream(*dir / ALL_AGAIN, std::ios::trunc) << stamp << '\n' << (lost_in_hunt ? "lost" : "store") << '\n';
+}
+
+// (All carved things of bad night trotted thru: howl out it, sand drawing mark, one behind morning no hacking.)
 void blobs_doubt_over() {
     const Doubt& d = doubt();
     const auto* dir = blobs_entries();
+    if (dir && prepare_only() && core::step_on("B4")) {
+        std::error_code ec;
+        if (all_again()) {
+            std::string why;
+            {
+                std::ifstream in(*dir / ALL_AGAIN);
+                std::getline(in, why);
+                std::getline(in, why);
+            }
+            if (why == "lost") {
+                std::filesystem::rename(*dir / ALL_AGAIN, *dir / ALL_DONE, ec);
+            } else {
+                std::filesystem::remove(*dir / ALL_AGAIN, ec);
+                std::filesystem::remove(*dir / ALL_DONE, ec);
+            }
+        } else if (prepare_for_new_driver()) {
+            std::filesystem::remove(*dir / ALL_DONE, ec);
+        }
+        lost_gone_through();
+    }
     if (d.to == 0 || !dir) return;
-    // (Nothing carved in that time: night was good, or nobody carved. Say no bad word of it.)
+    // (Empty paw carved in that sun time: night good, or nobody carved. Howl out no bad grunt word of it.)
     if (const uint64_t cut = DOUBT_CUT.load(RELAXED); cut != 0)
         logf(Level::Info, TARGET,
              "prepare: Windows ended without a shutdown since the last one; {} kept pipelines of that time read in full, "
@@ -792,8 +840,7 @@ void blobs_doubt_over() {
     std::ofstream(doubt_mark(*dir), std::ios::trunc) << d.to << '\n';
 }
 
-// For the report when the host device is removed: the pipeline creations
-// running at that moment.
+// For smoke sign when big tribe fire pit removed: spell road creations galloping at that moment.
 std::string blobs_removal_note() {
     const uint64_t now = now_us();
     std::string text = "pipelines: ";
@@ -807,7 +854,17 @@ std::string blobs_removal_note() {
     return text;
 }
 
-// A pipeline's name on disk: the hash of what its host description holds.
+// Moult of living spirit that big body asks for (none told: 0). Carving knapped under one is taken under next, but
+// spirit tamer no finds it in his own winter store then: he sniffs all of it, gigabytes, and all diggers stand.
+static uint32_t spirit_moult() {
+    static const uint32_t moult = [] {
+        const auto* told = reinterpret_cast<const UINT*>(GetProcAddress(GetModuleHandleW(nullptr), "D3D12SDKVersion"));
+        return told ? uint32_t(*told) : 0u;
+    }();
+    return moult;
+}
+
+// Spell road's call sound on bark store: scent of what big tribe telling clutches.
 std::string blobs_name(const char* kind, std::span<const uint8_t> root, std::span<const std::span<const uint8_t>> code,
                        const std::string& state) {
     blake3_hasher h;
@@ -823,6 +880,8 @@ std::string blobs_name(const char* kind, std::span<const uint8_t> root, std::spa
     part(root);
     for (const auto& c : code) part(c);
     part({reinterpret_cast<const uint8_t*>(state.data()), state.size()});
+    const uint32_t moult = spirit_moult();
+    part({reinterpret_cast<const uint8_t*>(&moult), sizeof moult});
     std::array<uint8_t, 32> out{};
     blake3_hasher_finalize(&h, out.data(), out.size());
     std::string name = hex(out).substr(0, 32);
@@ -838,6 +897,8 @@ std::unique_ptr<HostPipeline> blobs_unless_on_disk(bool warming, const std::func
     return made;
 }
 
+uint64_t blobs_written() { return COUNTS.written.load(RELAXED); }
+
 uint64_t blobs_take_blob_bytes() { return std::exchange(BLOB_BYTES, 0); }
 
 BlobParts blobs_take_parts() { return std::exchange(PARTS, BlobParts{}); }
@@ -849,24 +910,91 @@ size_t blobs_calls_running() {
 
 bool blobs_passed_over() { return WARMING.second; }
 
+namespace {
+
+// (Spirit keeps finished spears in own cave and gives them out at once. Some it loses: then hunter stands in field
+// and waits while new one is knapped. Whose spear took that long in field is scratched here, and before next hunt
+// spirit is asked for each of them again, so it lies in cave by then.)
+constexpr const char* LOST_FILE = "lost-by-driver.txt";
+constexpr uint64_t LOST_LOAD_US = 50'000;
+std::mutex LOST_LOCK;
+std::mutex LOST_SAVE_LOCK;  // (who scratches them on wall; taken before other one, never behind it)
+std::atomic<bool> LOST_CHANGED{false};
+
+std::set<std::string>& lost_names() {
+    static std::set<std::string>& names = *[] {
+        auto* all = new std::set<std::string>();
+        if (const auto* dir = blobs_dir()) {
+            std::ifstream in(*dir / LOST_FILE);
+            for (std::string name; in >> name;) all->insert(name);
+            if (!all->empty() && prepare_only()) logf(Level::Info, TARGET, "pipeline blobs: {} pipelines the driver had lost are asked for again", all->size());
+        }
+        return all;
+    }();
+    return names;
+}
+
+bool lost(const std::string& name) {
+    std::lock_guard g(LOST_LOCK);
+    return lost_names().contains(name);
+}
+
+void lost_noted(const std::string& name, bool is) {
+    std::lock_guard g(LOST_LOCK);
+    if (is ? lost_names().size() < 8192 && lost_names().insert(name).second : lost_names().erase(name) != 0) LOST_CHANGED = true;
+}
+
+void lost_save() {
+    std::lock_guard one(LOST_SAVE_LOCK);
+    const auto* dir = blobs_dir();
+    if (!dir || !LOST_CHANGED.exchange(false)) return;
+    // (Copied first: hunter who loads spear waits for no wall.)
+    std::vector<std::string> names;
+    {
+        std::lock_guard g(LOST_LOCK);
+        names.assign(lost_names().begin(), lost_names().end());
+    }
+    // (Beside it, then in its place: hunt that ends in middle of scratching loses no name.)
+    std::error_code ec;
+    const auto beside = *dir / "lost-by-driver.new";
+    {
+        std::ofstream out(beside, std::ios::trunc);
+        for (const auto& name : names) out << name << '\n';
+        out.flush();
+        out.close();
+        if (!out) ec = std::make_error_code(std::errc::io_error);
+    }
+    if (!ec) std::filesystem::rename(beside, *dir / LOST_FILE, ec);
+    if (ec) LOST_CHANGED = true;  // (wall held by other one: again later)
+}
+
+bool lost_unsaved() { return LOST_CHANGED.load(RELAXED); }
+
+// (Night over: each of them was asked for, and those nobody knaps any more go too.)
+void lost_gone_through() {
+    std::lock_guard g(LOST_LOCK);
+    if (lost_names().empty()) return;
+    lost_names().clear();
+    LOST_CHANGED = true;
+}
+
+}  // Namespace
+
 bool blobs_pass_over_named(const std::string& name) {
-    const bool there = on_disk(name);
+    const bool there = on_disk(name) && !all_again() && !lost(name);
     if (there) BLOBS_PASSED_OVER.fetch_add(1, RELAXED);
     return there;
 }
 
-// The pipeline named `name`, of `kind`: by `create` with its cached blob if
-// there is one, else (or if the host refuses it) by `create` without, its
-// blob then queued for a writer. Returned at once in every case.
+// Spell road named `name`, of `kind`: by `create` with cached mud ball if that rock one, else (or if big tribe spits
+// at it) by `create` without, mud ball next sun queued for carver. Brought home in one breath in each path fork.
 namespace {
 
-// One
-// host pipeline for each name and kind, given again to every title pipeline that
-// comes to the same one while it lives (a fifth to a third of them: their
-// translated programs, root signature and state are the same). The list holds a
-// reference of its own; every LET_GO_EVERY pipelines it lets go of those only it
-// still holds, so a pipeline Prepare or the warm releases once its blob is
-// written (make.cpp) is not kept alive here.
+// One big tribe spell road for each call sound and clan, tossed one more sun to each big beast spell road that
+// wanders in to same one as it lives (fifth to three of them: their tongue turned chants, root hand print and mood
+// same). Trail clutches reference of own; each LET_GO_EVERY spell roads it waves on trot of those just it still
+// clutches, so spell road Prepare or warm letting gos one time mud ball scratched (make.cpp) no hoarded breathing
+// this rock.
 std::mutex MADE_LOCK;
 std::unordered_map<std::string, resource::Com<ID3D12PipelineState>>& MADE =
     *new std::unordered_map<std::string, resource::Com<ID3D12PipelineState>>();
@@ -874,9 +1002,9 @@ std::atomic<uint64_t> MADE_GIVEN_AGAIN{0};
 uint64_t MADE_ADDED = 0, MADE_LET_GO = 0;
 constexpr uint64_t LET_GO_EVERY = 1024;
 
-// The list's pipelines nothing else holds, let go (under MADE_LOCK). One taken
+// Trail's spell roads empty paw else clutches, wave on trot (under MADE_LOCK). One grabbed
 // from the list is taken under the lock, so a count of one here cannot rise
-// while it is looked at.
+// As it squinted at.
 void let_go_unused() {
     for (auto it = MADE.begin(); it != MADE.end();) {
         ID3D12PipelineState* p = it->second.get();
@@ -908,18 +1036,18 @@ void made_once_line() {
 HRESULT made_from_blobs(const std::string& name, const char* kind, const BlobCreate& create,
                         resource::Com<ID3D12PipelineState>& out);
 
-}  // namespace
+}  // Namespace
 
 HRESULT blobs_pipeline(const std::string& name, const char* kind, const BlobCreate& create,
                        resource::Com<ID3D12PipelineState>& out) {
-    // No name: a pipeline whose blob a later run could not take (a static
-    // sampler outside the fixed order, pipeline/host.cpp): made, none saved.
+    // No call sound: spell road whose mud ball later gallop not grab (static taster out of cave fixed marching order,
+    // pipeline/host.cpp): knapped, empty paw saved.
     if (name.empty()) return create(std::nullopt, out.put());
     std::string key = std::string(kind) + '/' + name;
     {
         std::lock_guard g(MADE_LOCK);
         if (const auto it = MADE.find(key); it != MADE.end()) {
-            // (the index still learns this title pipeline's name)
+            // (notch still learns this big beast spell road's call sound)
             index_asked(name);
             out = it->second;
             MADE_GIVEN_AGAIN.fetch_add(1, RELAXED);
@@ -931,7 +1059,7 @@ HRESULT blobs_pipeline(const std::string& name, const char* kind, const BlobCrea
     static std::once_flag said;
     std::call_once(said, [] { on_exit(made_once_line); });
     std::lock_guard g(MADE_LOCK);
-    // Two workers that made the same one at once: the first kept is given to both.
+    // Two diggers that knapped same one in one breath: head hoarded tossed to both.
     const auto [it, added] = MADE.try_emplace(std::move(key), out);
     if (!added) {
         out = it->second;
@@ -943,8 +1071,8 @@ HRESULT blobs_pipeline(const std::string& name, const char* kind, const BlobCrea
 
 namespace {
 
-// What a blob's load cost beside its time: this thread's processor time and
-// the whole process' page faults (Windows counts none by thread).
+// What mud ball's haul price in meat beside sun time: this hunter's processor sun time and full belly big body's leaf
+// stumbles (Holes tallys empty paw by hunter).
 struct LoadCost {
     uint64_t cpu_us = 0;
     uint64_t faults = 0;
@@ -963,12 +1091,11 @@ struct LoadCost {
     }
 };
 
-// A pipeline that took SLOW_LOAD_US or more to come back from its blob, with
-// what tells the disk from the driver: the time in the file and in the
-// driver, and of the whole the processor's part (little of it: something was
-// waited for). The first SLOW_LOADS_SAID of a run, then every hundredth. Of
-// those before the title's first frame only the first: the driver starts up in
-// each worker's first load there, some 0.4 s in all of them at once.
+// Spell road that grabbed SLOW_LOAD_US or more to wander in home from mud ball, with what tells bark store from
+// spirit tamer: sun time in bark scroll and in spirit tamer, and of full belly processor's limb (little of it: some
+// bone squatted for). Head SLOW_LOADS_SAID of gallop, next sun each hundredth. Of those before big beast's head
+// sunrise just head: spirit tamer dawns up in each digger's head haul that rock, some 0.4 s in all of them in one
+// breath.
 constexpr uint64_t SLOW_LOAD_US = 100'000;
 constexpr uint64_t SLOW_LOADS_SAID = 24;
 
@@ -978,7 +1105,7 @@ void say_slow_load(const char* kind, uint64_t read_us, uint64_t create_us, uint6
     const uint64_t n = (start ? at_start : count).fetch_add(1, RELAXED) + 1;
     if (start ? n > 1 : n > SLOW_LOADS_SAID && n % 100 != 0) return;
     const LoadCost after = LoadCost::now();
-    // (a thread's times move in steps of a clock tick, 15.6 ms)
+    // (hunter's sun times drag in steps of sun stick tick, 15.6 blinks)
     logf(Level::Info, TARGET,
          "pipeline blobs: a slow load ms={} file_ms={} driver_ms={} processor_ms={} page_faults_of_the_process={} "
          "blob_kb={} frame={} slow_loads={} at_the_start={} {} {}",
@@ -1004,12 +1131,11 @@ HRESULT made_from_blobs(const std::string& name, const char* kind, const BlobCre
     const uint64_t read_us = us_since(began);
     PARTS.calls += 1;
     PARTS.read_us += read_us;
-    // Whole on disk (or queued), its length and hash checked as a load checks
-    // them: passed over. A damaged one is found here and made again, not in
-    // play. (The index's passing over, blobs_pass_over_named, stays by size:
-    // it passes over most of the warm, and reading every entry whole there
-    // would read the whole cache at every start.)
-    if (warm_only && read_found.kind == Found::Blob) {
+    // Full belly on bark store (or queued), length and scent checked as haul sniffs them: passed over. Damaged one
+    // dug out this rock and knapped one more sun, not in play. (notch's passing over, blobs_pass_over_named, stays by
+    // bigness: it dances over most of warm, and looking each carving full belly that rock sniff full belly winter
+    // store at each dawn.)
+    if (warm_only && read_found.kind == Found::Blob && !all_again() && !lost(name)) {
         WARMING = {true, true};
         BLOBS_PASSED_OVER.fetch_add(1, RELAXED);
         return E_ABORT;
@@ -1018,6 +1144,7 @@ HRESULT made_from_blobs(const std::string& name, const char* kind, const BlobCre
     bool replace = false;
     switch (read_found.kind) {
         case Found::Blob: {
+            const LoadCost asked = LoadCost::now();
             const auto created = Clock::now();
             HRESULT hr;
             {
@@ -1028,6 +1155,17 @@ HRESULT made_from_blobs(const std::string& name, const char* kind, const BlobCre
             PARTS.load_us += create_us;
             if (SUCCEEDED(hr) && read_us + create_us >= SLOW_LOAD_US)
                 say_slow_load(kind, read_us, create_us, read_found.blob.size(), before);
+            if (SUCCEEDED(hr)) {
+                const bool slow = frame_now() != 0 && create_us >= LOST_LOAD_US;
+                lost_noted(name, slow);
+                // (Knapped in field by this very hunter, not only waited for: that one was lost.)
+                static std::atomic<uint32_t> knapped{0};
+                static const bool counted = core::step_on("B4");
+                if (counted && slow && LoadCost::now().cpu_us - asked.cpu_us >= LOST_LOAD_US && knapped.fetch_add(1, RELAXED) + 1 == LOST_ENOUGH) {
+                    LOST_MANY.store(true, std::memory_order_release);
+                    send(Job{true, {}, nullptr, false});
+                }
+            }
             PARTS.found = SUCCEEDED(hr) ? "blob" : "refused";
             PARTS.refused = SUCCEEDED(hr) ? 0 : int32_t(hr);
             PARTS.bytes = read_found.blob.size();
@@ -1113,34 +1251,34 @@ HRESULT made_from_blobs(const std::string& name, const char* kind, const BlobCre
     return S_OK;
 }
 
-}  // namespace
+}  // Namespace
 
-// Called once a second by the host's sweep: at most every 20 s, when the
-// title created pipelines the list lacks or entries were written since the
-// last time, the first writer appends to the list and says the counts.
+// Shouted at one time two by big tribe's sweep: no more than each 20 s, when big beast knapped spell roads trail
+// lacks or carvings scratched since tail sun time, head carver appends to trail and howls out tallys.
 void blobs_save_soon() {
     static std::atomic<uint64_t> last{0};
     static std::atomic<uint64_t> written_then{0};
-    // Whether the world is drawn, and the first draws' 20 s line (first.cpp).
+    // If so land smeared, and head paint strokes's 20 s scratch (first.cpp).
     first_tick();
     const uint64_t now = vicious_gpu_host_now_ms();
     if (now < last.load(RELAXED) + 20000) return;
     const uint64_t written = COUNTS.written.load(RELAXED);
-    if (!created_waiting() && written_then.load(RELAXED) == written && !keep_unsaved()) return;
+    if (!created_waiting() && !lost_unsaved() && written_then.load(RELAXED) == written && !keep_unsaved()) return;
     last.store(now, RELAXED);
     written_then.store(written, RELAXED);
     send(Job{true, {}, nullptr, false});
 }
 
 // For `vicious prepare`: waits, with no limit, until the writers' queues
-// are written (the end of a run waits while they get on, blobs_end).
+// Scratched (dusk of gallop squats as they snatch on, blobs_end).
 void blobs_drain() {
+    lost_save();
     while (COUNTS.queue.load(RELAXED) > 0) Sleep(20);
 }
 
-// At the end: waits for the writers' queues to be written as long as they get
-// on (one entry in 2 s at least), up to 20 s, then says the counts. What is
-// left then is made again at the next start.
+// At dusk: squats for carvers's waiting rows to scratched as mammoth long as they snatch on (one carving in 2 s no
+// less than), up to 20 s, next sun howls out tallys. What walked off next sun knapped one more sun at one behind
+// dawn.
 void blobs_end() {
     const auto began = Clock::now();
     const uint64_t at_first = COUNTS.queue.load(RELAXED);
@@ -1155,6 +1293,8 @@ void blobs_end() {
         logf(Level::Info, TARGET, "pipeline blobs: {} were still to be written at the end, {} are left after {} ms", at_first,
              left, us_since(began) / 1000);
     keep_save();
+    lost_save();
+    if (LOST_MANY.exchange(false, std::memory_order_acq_rel)) many_lost();
     say("the end");
     first_say("the end");
 }
@@ -1163,4 +1303,4 @@ void blobs_end() {
 void blobs_report() { say("the diagnostics report"); }
 #endif
 
-}  // namespace vicious::gpu::pipeline
+}  // Namespace vicious::gpu::pipeline

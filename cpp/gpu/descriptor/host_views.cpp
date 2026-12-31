@@ -1,11 +1,10 @@
-// The host views made from the title's (host.h): buffer views on their host
+// Big tribe window holes knapped from big beast's (host.h): basket window holes on their big tribe
 // copies, texture views on their host textures, null views, and what a use
-// of a view finds it to be.
+// Of window hole digs out it to.
 
 #include <algorithm>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <format>
 #include <iterator>
 #include <map>
@@ -28,11 +27,9 @@ namespace {
 
 constexpr std::string_view TARGET = HOST_TARGET;
 
-// The layer's anisotropic filtering option (vicious_gpu_anisotropy_set),
-// taken where the title's samplers are made: 0 leaves them as the title
-// made them; 2 to 16 makes a trilinear sampler that spans mip levels
-// anisotropic with that many taps, and raises an anisotropic one to at
-// least that many.
+// Middle man's anisotropic filtering wish (vicious_gpu_anisotropy_set), grabbed where big beast's tasters knapped: 0
+// walks off them as big beast knapped them; 2 to 16 knaps trilinear taster that spans mip heights anisotropic with
+// that many taps, and raises anisotropic one to no less than that many.
 std::atomic<uint32_t> ANISOTROPY{0};
 
 D3D12_SAMPLER_DESC with_anisotropy(D3D12_SAMPLER_DESC d) {
@@ -47,7 +44,7 @@ D3D12_SAMPLER_DESC with_anisotropy(D3D12_SAMPLER_DESC d) {
     return d;
 }
 
-// Logs `text` (a warning) the first time it happens at the call site.
+// Smoke scrolls `text` (warning) head sun time it happens at shout camp place.
 #define VICIOUS_HOST_ONCE(...)                                                 \
     do {                                                                       \
         static std::once_flag vicious_once_;                                   \
@@ -60,7 +57,7 @@ void shows_wrote(D3D12_CPU_DESCRIPTOR_HANDLE at, ID3D12Resource* object, std::st
 
 // ---- view descriptions ----
 
-// A view description from its words, with the format as the host has it.
+// Window hole telling from grunt words, with weave as big tribe it.
 D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc(const uint32_t* words) {
     uint32_t w[10];
     std::memcpy(w, words, sizeof w);
@@ -86,7 +83,7 @@ uint64_t format_bytes(uint32_t format) {
     return e ? e->first : 0;
 }
 
-// Bytes per element of a buffer view.
+// Pebbles per element of basket window hole.
 uint64_t element_size(const D3D12_SHADER_RESOURCE_VIEW_DESC& desc) {
     const D3D12_BUFFER_SRV& b = desc.Buffer;
     if (b.StructureByteStride > 0) return b.StructureByteStride;
@@ -94,7 +91,7 @@ uint64_t element_size(const D3D12_SHADER_RESOURCE_VIEW_DESC& desc) {
     return format_bytes(uint32_t(desc.Format));
 }
 
-// `host_buffer_range` of an unordered access view of memory at `base`.
+// `host_buffer_range` of unordered access window hole of cave at `base`.
 std::optional<std::pair<uint64_t, uint64_t>> unordered_range(uint64_t base, const uint32_t* words) {
     D3D12_UNORDERED_ACCESS_VIEW_DESC desc = uav_desc(words);
     const D3D12_BUFFER_UAV& b = desc.Buffer;
@@ -118,24 +115,19 @@ uint64_t placed_base(const View& view) {
     return uint64_t(d[10]) | uint64_t(d[11]) << 32;
 }
 
-// An untyped buffer view (`first`, `count` elements of `element` bytes,
-// `offset` bytes into its host copy: a structured view and its stride, or
-// the title's raw view and 4) as a raw view: its first dword, its dwords, and
-// the bytes (0, 4, 8 or 12) by which it begins before the view's own.
-// Translated shaders read every untyped buffer through raw handles, at
-// `element * stride + offset` for a structured access (the stride from the
-// used-resource entry, or from the table by heap slot for a buffer picked by
-// index), and D3D12 leaves a raw read through a structured view undefined. A
-// raw view must begin on 16 bytes of its buffer
-// (D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT); the console's untyped views begin on
-// any dword (the instance culling's index lists begin on 4). So the raw view
-// begins on the 16 bytes at or below the view's start, with as many more
-// dwords, and the shader adds that shift to every byte offset through the
-// slot and takes it from the sizes it reports (the translator's SLOT_SHIFTS,
-// `HostHeap::set_shift`): it reads the view's own bytes, and the ones before
-// them are outside it. None where the bytes do not start on 4 or are not
-// whole dwords. A view of no elements has no dwords (and is refused: left
-// null, as the console's descriptor of no records reads nothing).
+// Untyped basket window hole (`first`, `count` elements of `element` pebbles, `offset` pebbles into big tribe twin:
+// structured window hole and stride, or big beast's raw window hole and 4) as raw window hole: head four pebble, four
+// pebbles, and pebbles (0, 4, 8 or 12) by that it wakes before window hole's own. Tongue turned spells sniff each
+// untyped basket thru raw grips, at `element * stride + offset` for structured access (stride from swung-hide
+// carving, or from stone table by meat pile nest for basket picked by notch), and D3D12 walks off raw sniff thru
+// structured window hole undefined. Raw window hole must wake on 16 pebbles of basket
+// (D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT); old cave's untyped window holes wake on any four pebble (twin brother culling's
+// notch trails wake on 4). So raw window hole wakes on 16 pebbles at or down hill window hole's dawn, with as many
+// more four pebbles, and spell heaps on that shift to each pebble step count thru nest and grabs it from bignesses it
+// smoke signs (tongue turner's SLOT_SHIFTS, `HostHeap::set_shift`): it sniffs window hole's own pebbles, and ones
+// before them out of cave it. Empty paw where pebbles no dawn on 4 or no full belly four pebbles. Window hole of no
+// elements no four pebbles (and spat at: walked off empty paw, as old cave's totem of no bone notes sniffs empty
+// paw).
 struct RawWindow {
     uint64_t first;
     uint32_t count;
@@ -155,10 +147,10 @@ std::optional<RawWindow> raw_window(uint64_t offset, uint64_t first, uint32_t co
     return RawWindow{(start - shift) / 4, uint32_t(dwords), uint32_t(shift)};
 }
 
-// What the host does with `format` (D3D12_FORMAT_SUPPORT1), asked of it once
-// and kept: read at every typed view made.
+// What big tribe with `format` (D3D12_FORMAT_SUPPORT1), grunted for of it one time and hoarded: sniff at each typed
+// window hole knapped.
 uint32_t format_support(uint32_t format) {
-    // (No format has the top bit: it says the answer is there.)
+    // (No weave top seed: it howls out echo that rock.)
     constexpr uint32_t KNOWN = 1u << 31;
     static std::atomic<uint32_t> known[256];
     std::atomic<uint32_t>* kept = format < std::size(known) ? &known[format] : nullptr;
@@ -168,7 +160,7 @@ uint32_t format_support(uint32_t format) {
     if (!device) return 0;
     D3D12_FEATURE_DATA_FORMAT_SUPPORT asked{};
     asked.Format = DXGI_FORMAT(format);
-    // A plain query into a struct of its size.
+    // Plain asking into struct of bigness.
     uint32_t support = 0;
     if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &asked, sizeof asked)))
         support = uint32_t(asked.Support1);
@@ -176,36 +168,33 @@ uint32_t format_support(uint32_t format) {
     return support;
 }
 
-// Whether the host makes typed buffer views in `format` (`unordered`: typed
-// unordered ones too); a view in a format it does not support removes the
-// device.
+// If so big tribe knaps typed basket window holes in `format` (`unordered`: typed unordered ones too); window hole in
+// weave it no support removes fire pit.
 bool buffer_format_supported(uint32_t format, bool unordered) {
     uint32_t need = D3D12_FORMAT_SUPPORT1_BUFFER;
     if (unordered) need |= D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
     return (format_support(format) & need) == need;
 }
 
-// Whether the host accepts a buffer view with these fields of a buffer of
-// `width` bytes. It removes the device for one it does not (view creation
-// returns nothing), and the console is laxer: the title's heap holds views
-// past their memory's end, of no elements, of typeless formats without the
-// raw flag, with strides the host has no structured buffers for. Since every
-// buffer view of the heap is made for shaders that pick them by index, one
-// such view ended the run.
+// If so big tribe accepts basket window hole with these patches of basket of `width` pebbles. It removes fire pit for
+// one it no (window hole creation brings home empty paw), and old cave laxer: big beast's meat pile clutches window
+// holes past their cave's dusk, of no elements, of typeless weaves without raw feather, with strides big tribe no
+// structured baskets for. Since each basket window hole of meat pile knapped for spells that pick them by notch, one
+// such window hole lain down gallop.
 bool buffer_view_ok(DXGI_FORMAT format, uint64_t first, uint32_t count, uint32_t stride, bool raw, uint64_t width,
                     bool unordered = false) {
     uint32_t f = uint32_t(format);
     uint64_t element;
     if (raw) {
-        // raw: R32 typeless, counted in dwords, starting on 16 bytes
+        // Raw: R32 typeless, counted in four pebbles, waking on 16 pebbles
         if (format != DXGI_FORMAT_R32_TYPELESS || stride != 0 || first % 4 != 0) return false;
         element = 4;
     } else if (stride > 0) {
-        // structured: no format, a stride the host takes
+        // Structured: no weave, stride big tribe grabs
         if (format != DXGI_FORMAT_UNKNOWN || stride > 2048 || stride % 4 != 0) return false;
         element = stride;
     } else {
-        // typed: a format with a size that is not typeless
+        // Typed: weave with bigness that no typeless
         bool typeless = resource::resource_family(f) == f && resource::resource_family(f + 1) == f;
         auto e = resource::resource_element(f);
         if (!e || e->second != 1 || f == 0 || typeless || e->first == 0) return false;
@@ -219,29 +208,24 @@ bool buffer_view_ok(DXGI_FORMAT format, uint64_t first, uint32_t count, uint32_t
     return end * element <= width;
 }
 
-// A typed or structured buffer view of the
-// title's reaches 4 KiB past its last element, within the host copy of its
-// memory, as the console's writes and reads past a view's end land in the
-// memory after it. The fog's ray-tile pass (CS_GenerateRayCoords) appends 80
-// x 46 tile blocks to a list of 80 x 45 entries a class; in open sky, where
-// every block is one class, 80 land past the view. Dropped on the host, those
-// tiles were never rebuilt and kept the fog and clouds of two frames before:
-// squares in the sky while the camera turns.
-// (Copies placed on 4 KiB pages keep this room past their bytes: ownedslab's
-// VIEW_ROOM.)
+// Typed or structured basket window hole of big beast's paws at 4 KiB past tail element, within big tribe twin of
+// cave, as old cave's scratches and sniffs past window hole's dusk land in cave behind it. Fog's spear of
+// light-mosaic piece dance (CS_GenerateRayCoords) appends 80 x 46 mosaic piece boulders to trail of 80 x 45 carvings
+// class; in crack sky, where each boulder one class, 80 land past window hole. Let fall on big tribe, those mosaic
+// pieces no moon rebuilt and hoarded fog and wools of two sunrises before: squares in sky as eye turns. (Twins
+// planted on 4 KiB leafs hoard this room past their pebbles: ownedslab's VIEW_ROOM.)
 constexpr uint64_t VIEW_SLACK = 4096;
 
-// `count` elements of `element` bytes and VIEW_SLACK bytes more.
+// `count` elements of `element` pebbles and VIEW_SLACK pebbles more.
 uint32_t with_slack(uint32_t count, uint64_t element) {
     if (element == 0 || count == 0) return count;
     const uint64_t more = VIEW_SLACK / element;
     return uint32_t(std::min<uint64_t>(uint64_t(count) + more, UINT32_MAX));
 }
 
-// How many of `count` elements of `element` bytes from `first` on lie in
-// `width` bytes: the console lets a view reach past its buffer's end, the
-// host refuses one (and the slot was left null: every read of it zero). A
-// view with no element inside keeps its count (and is refused).
+// How many of `count` elements of `element` pebbles from `first` on lie in `width` pebbles: old cave waves on window
+// hole paw at past basket's dusk, big tribe spits at one (and nest walked off empty paw: each sniff of it empty paw).
+// Window hole with no element in belly hoards tally (and spat at).
 uint32_t elements_inside(uint64_t first, uint32_t count, uint64_t element, uint64_t width) {
     uint64_t whole = width / std::max<uint64_t>(element, 1);
     uint64_t room = whole > first ? whole - first : 0;
@@ -249,31 +233,26 @@ uint32_t elements_inside(uint64_t first, uint32_t count, uint64_t element, uint6
     return std::min(count, uint32_t(room));
 }
 
-// Why a buffer view's host slot reads nothing, as nullviews counts it (its
-// names there): no host copy of its memory; a typed view not on an element
-// of its copy, the copy a buffer of its own; the same in the fed heap, with
-// no buffer of those bytes on the element's grid (`Shadow::on_element`); a
-// typeless typed view of channels under 32 bits; no element; no element
-// inside the copy; a raw view the host refuses; another view the host
-// refuses (format, stride); unordered access to a copy shaders cannot write.
-// Then two that are not made by `host_make`: a structured view made
-// structured as its bytes do not start on 16 of its copy, which is not null
-// but read through raw handles (NULLVIEWS_MISMATCH); a root view not on 16
-// bytes whose program adds no bias to its offsets (`draw`, root
-// SRVs).
+// Why basket window hole's big tribe nest sniffs empty paw, as nullviews tallys it (call sounds that rock): no big
+// tribe twin of cave; typed window hole not on element of twin, twin basket of own; same in fed meat pile, with no
+// basket of those pebbles on element's grid (`Shadow::on_element`); typeless typed window hole of ears under 32
+// seeds; no element; no element in belly twin; raw window hole big tribe spits at; other window hole big tribe spits
+// at (weave, stride); unordered access to twin spells no can scratch. Next sun two that no knapped by `host_make`:
+// structured window hole knapped structured as pebbles no dawn on 16 of twin, that no empty paw but sniff thru raw
+// grips (NULLVIEWS_MISMATCH); root window hole not on 16 pebbles whose chant heaps on no bias to step counts (`draw`,
+// root SRVs).
 namespace buffer_null {
 constexpr uint8_t NO_COPY = 10, OFF_ELEMENT = 11, OFF_ELEMENT_NO_ALIAS = 12, TYPELESS = 13, NO_ELEMENTS = 14,
                   PAST_END = 15, RAW_REFUSED = 16, REFUSED = 17, NOT_WRITABLE = 18;
 #ifdef VICIOUS_DIAGNOSTICS
-constexpr uint8_t STRUCTURED_OFF_16 = 19, ROOT_OFF_16 = 20;
+constexpr uint8_t STRUCTURED_OFF_16 = 19;
 static_assert(STRUCTURED_OFF_16 == resource::NULLVIEWS_MISMATCH);
 #endif
 static_assert(NO_COPY == resource::NULLVIEWS_BUF_FIRST);
-}  // namespace buffer_null
+}  // Namespace buffer_null
 
-// Diagnostics: a buffer view left null, and why (one of buffer_null, named
-// as nullviews names it). Told at each doubling of the distinct views of a
-// kind.
+// Lice hunt: basket window hole walked off empty paw, and why (one of buffer_null, named as nullviews call sounds
+// it). Told at each doubling of distinct window holes of clan.
 void left_null([[maybe_unused]] uint8_t why, [[maybe_unused]] bool unordered, [[maybe_unused]] uint64_t address,
                [[maybe_unused]] uint64_t len, [[maybe_unused]] uint64_t element, [[maybe_unused]] uint64_t first) {
 #ifdef VICIOUS_DIAGNOSTICS
@@ -288,8 +267,8 @@ void left_null([[maybe_unused]] uint8_t why, [[maybe_unused]] bool unordered, [[
 #endif
 }
 
-// Diagnostics: why the buffer view being made reads nothing (nullviews, one
-// of buffer_null), counted for the path making it.
+// Lice hunt: why basket window hole knapped sniffs empty paw (nullviews, one of buffer_null), counted for deer path
+// knapping it.
 void null_buffer([[maybe_unused]] uint8_t why) {
 #ifdef VICIOUS_DIAGNOSTICS
     resource::nullviews_made_null(why);
@@ -297,9 +276,8 @@ void null_buffer([[maybe_unused]] uint8_t why) {
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// Whether a structured view (`first`, `count` elements of `stride` bytes,
-// `offset` bytes into its host copy) is left structured by `raw_window` for
-// its start alone: whole dwords, but not starting on 16 bytes.
+// If so structured window hole (`first`, `count` elements of `stride` pebbles, `offset` pebbles into big tribe twin)
+// walked off structured by `raw_window` for dawn lone: full belly four pebbles, but not waking on 16 pebbles.
 bool structured_off_16(uint64_t offset, uint64_t first, uint32_t count, uint32_t stride) {
     uint64_t bytes = uint64_t(count) * stride;
     if (stride == 0 || bytes % 4 != 0 || bytes / 4 > UINT32_MAX) return false;
@@ -309,14 +287,11 @@ bool structured_off_16(uint64_t offset, uint64_t first, uint32_t count, uint32_t
     return (b + offset) % 16 != 0;
 }
 
-// Diagnostics: a buffer view made (nullviews BUFFER_HOW), from the title's
-// description (`first`, `count`, `stride`, `title_raw`) with `format`: as a
-// raw view from the 16 bytes at or below an untyped view's bytes, by the
-// bytes it begins early (`shift`, see `raw_window`), a structured view's and
-// the title's raw view's apart; else by the description. A structured view
-// left structured for its start alone (none is: `raw_window` takes any start
-// on 4) is noted as read through raw handles (NULLVIEWS_MISMATCH) for the
-// stage that reads it.
+// Lice hunt: basket window hole knapped (nullviews BUFFER_HOW), from big beast's telling (`first`, `count`, `stride`,
+// `title_raw`) with `format`: as raw window hole from 16 pebbles at or down hill untyped window hole's pebbles, by
+// pebbles it wakes early (`shift`, spy `raw_window`), structured window hole's and big beast's raw window hole's
+// apart; else by telling. Structured window hole walked off structured for dawn lone (empty paw: `raw_window` grabs
+// any dawn on 4) notched down as sniff thru raw grips (NULLVIEWS_MISMATCH) for tongue step that sniffs it.
 void made_how(bool unordered, DXGI_FORMAT format, uint64_t first, uint32_t count, uint32_t stride, bool title_raw,
               std::optional<uint32_t> shift, uint64_t offset) {
     size_t how;
@@ -337,7 +312,7 @@ void made_how(bool unordered, DXGI_FORMAT format, uint64_t first, uint32_t count
 }
 #endif
 
-// Diagnostics: which refusal of `buffer_view_ok` a view met.
+// Lice hunt: that refusal of `buffer_view_ok` window hole met.
 uint8_t refusal(DXGI_FORMAT format, uint64_t first, uint32_t count, bool raw, uint64_t unit, uint64_t width) {
     uint32_t f = uint32_t(format);
     if (count == 0) return buffer_null::NO_ELEMENTS;
@@ -350,15 +325,11 @@ uint8_t refusal(DXGI_FORMAT format, uint64_t first, uint32_t count, bool raw, ui
     return buffer_null::REFUSED;
 }
 
-// The typed format a typed shader view of a typeless format is made in, for
-// the typeless formats of 32-bit channels (R32G32B32A32, R32G32B32, R32G32,
-// R32): its float one. The host takes no typeless typed view; translated
-// shaders declare every typed buffer they read with float channels
-// (`cpp/shader/emit/` lowering, `buffer_load_format_*`), and a load of
-// 32-bit channels converts nothing whatever the number format, so the float
-// format gives the shader the title's bits as any of the family would.
-// Narrower typeless formats (whose number format changes the values) are
-// left refused.
+// Typed weave typed spell window hole of typeless weave knapped in, for typeless weaves of 32-seed ears
+// (R32G32B32A32, R32G32B32, R32G32, R32): float one. Big tribe grabs no typeless typed window hole; tongue turned
+// spells declare each typed basket they sniff with float ears (`cpp/shader/emit/` lowering, `buffer_load_format_*`),
+// and haul of 32-seed ears converts empty paw whatever tally weave, so float weave tosses spell big beast's seeds as
+// any of family. Narrower typeless weaves (whose tally weave sheds skin berrys) walked off spat at.
 std::optional<DXGI_FORMAT> typeless_as_float(DXGI_FORMAT format) {
     switch (format) {
         case DXGI_FORMAT_R32G32B32A32_TYPELESS:
@@ -374,26 +345,24 @@ std::optional<DXGI_FORMAT> typeless_as_float(DXGI_FORMAT format) {
     }
 }
 
-// The host copy of title memory `[address, address + len)` as a view's making
-// fetches it.
+// Big tribe twin of big beast cave `[address, address + len)` as window hole's knapping retrieves it.
 mirror::ShadowRef fetch_copy(uint64_t address, uint64_t len) {
     mirror::ShadowRef shadow = mirror::shadow_find(address, len);
     if (shadow) vicious_gpu_bufahead_fetched(shadow.get());
     return shadow;
 }
 
-// `buffer_srv` on `shadow`, the copy of the title buffer `[address, address +
-// len)`: the buffer of the host's on the element grid it was made on instead
-// of the copy's own (a typed view off the copy's elements,
-// `Shadow::on_element`), and the bytes its raw view begins early by.
+// `buffer_srv` on `shadow`, twin of big beast basket `[address, address + len)`: basket of big tribe's on element
+// grid it knapped on not twin's own (typed window hole asleep twin's elements, `Shadow::on_element`), and pebbles raw
+// window hole wakes early by.
 std::optional<HostMade> buffer_srv_on(mirror::Shadow& shadow, uint64_t address, uint64_t len,
                                       D3D12_SHADER_RESOURCE_VIEW_DESC desc, D3D12_CPU_DESCRIPTOR_HANDLE at) {
     uint64_t offset = address - shadow.start;
 #ifdef VICIOUS_DIAGNOSTICS
     DXGI_FORMAT title_format = desc.Format;
 #endif
-    // A structured view, or the title's raw view, as a raw view from the 16
-    // bytes at or below its bytes (see `raw_window`).
+    // Structured window hole, or big beast's raw window hole, as raw window hole from 16 pebbles at or down hill
+    // pebbles (spy `raw_window`).
     const D3D12_BUFFER_SRV structured = desc.Buffer;
     bool title_raw = desc.Format == DXGI_FORMAT_R32_TYPELESS && (structured.Flags & D3D12_BUFFER_SRV_FLAG_RAW) != 0;
     uint32_t untyped = title_raw ? 4 : desc.Format == DXGI_FORMAT_UNKNOWN ? structured.StructureByteStride : 0;
@@ -406,8 +375,7 @@ std::optional<HostMade> buffer_srv_on(mirror::Shadow& shadow, uint64_t address, 
         desc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
     }
     uint32_t shift = window ? window->shift : 0;
-    // A typed view of a typeless format: in its float format, if it has one
-    // for shaders (`typeless_as_float`).
+    // Typed window hole of typeless weave: in float weave, if it one for spells (`typeless_as_float`).
     bool typed = !window && desc.Buffer.StructureByteStride == 0 && (desc.Buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW) == 0;
     if (typed) {
         if (auto f = typeless_as_float(desc.Format)) {
@@ -419,10 +387,9 @@ std::optional<HostMade> buffer_srv_on(mirror::Shadow& shadow, uint64_t address, 
     }
     uint64_t element = element_size(desc);
     D3D12_BUFFER_SRV& buffer = desc.Buffer;
-    // The host buffer the view is made on: the copy, or for a typed view not
-    // on an element of it, a buffer of the same bytes on the element's grid
-    // where the copy has one (`Shadow::on_element`: title memory in place, the
-    // fed heap), with its bytes.
+    // Big tribe basket window hole knapped on: twin, or for typed window hole not on element of it, basket of same
+    // pebbles on element's grid where twin one (`Shadow::on_element`: big beast cave in plant, fed meat pile), with
+    // pebbles.
     ID3D12Resource* on_grid = nullptr;
     uint64_t on_grid_bytes = 0;
     if (!window) {
@@ -468,12 +435,11 @@ std::optional<HostMade> buffer_srv_on(mirror::Shadow& shadow, uint64_t address, 
             int32_t(desc.Format), first, count, stride, raw, width);
         return std::nullopt;
     }
-    // The console has no component mapping; one the host does not know is the
-    // default's.
+    // Old cave no component ground drawing; one big tribe no know old habit's.
     desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     ID3D12Device* device = resource::host_device();
     if (!device) return std::nullopt;
-    // The bytes of an element, as `buffer_view_ok` took them.
+    // Pebbles of element, as `buffer_view_ok` grabbed them.
     uint64_t bytes = raw ? 4 : stride > 0 ? stride : format_bytes(uint32_t(desc.Format));
     ID3D12Resource* made_on = on_grid ? on_grid : shadow.buffer.get();
     vicious_gpu_byteviews_srv(device, made_on, &desc, bytes, at.ptr);
@@ -484,8 +450,8 @@ std::optional<HostMade> buffer_srv_on(mirror::Shadow& shadow, uint64_t address, 
     return HostMade{Com<ID3D12Resource>::share(made_on), shift};
 }
 
-// A shader view of title buffer memory at `address` (`len` bytes) on its host
-// copy: the first element moves by the copy's offset.
+// Spell window hole of big beast basket cave at `address` (`len` pebbles) on big tribe twin: head element drags by
+// twin's step count.
 std::optional<HostMade> buffer_srv(uint64_t address, uint64_t len, D3D12_SHADER_RESOURCE_VIEW_DESC desc,
                                    D3D12_CPU_DESCRIPTOR_HANDLE at) {
     mirror::ShadowRef shadow = fetch_copy(address, len);
@@ -498,15 +464,13 @@ std::optional<HostMade> buffer_srv(uint64_t address, uint64_t len, D3D12_SHADER_
     return made;
 }
 
-// An unordered access view of title buffer memory at `address` (`len` bytes)
-// on its host copy, as `buffer_srv`; none if the copy cannot be written by
-// shaders (upload memory). What shaders write stays in the host copy; title
-// memory (and so the CPU, and copies run on the CPU) does not see it.
+// Unordered access window hole of big beast basket cave at `address` (`len` pebbles) on big tribe twin, as
+// `buffer_srv`; empty paw if twin no can scratched by spells (carry up cave). What spells scratch stays in big tribe
+// twin; big beast cave (and so CPU, and twins gallop on CPU) no spy it.
 std::optional<HostMade> buffer_uav(uint64_t address, uint64_t len, D3D12_UNORDERED_ACCESS_VIEW_DESC desc,
                                    D3D12_CPU_DESCRIPTOR_HANDLE at) {
-    // Shaders may write through it: a buffer
-    // object of the uploaded class there leaves it now, and the view shows the
-    // copy later readers find.
+    // Spells scratch thru it: basket thing of uploaded class that rock walks off it this sun, and window hole points
+    // at twin later lookers dig out.
     resource::bufobj_shader_writable(size_t(address), size_t(len));
     mirror::ShadowRef shadow = fetch_copy(address, len);
     if (!shadow) {
@@ -530,8 +494,8 @@ std::optional<HostMade> buffer_uav(uint64_t address, uint64_t len, D3D12_UNORDER
                        : (buffer.Flags & D3D12_BUFFER_UAV_FLAG_RAW) ? 4
                                                                      : format_bytes(uint32_t(desc.Format));
     uint64_t offset = address - shadow->start;
-    // A structured view, or the title's raw view, as a raw view from the 16
-    // bytes at or below its bytes (see `raw_window`).
+    // Structured window hole, or big beast's raw window hole, as raw window hole from 16 pebbles at or down hill
+    // pebbles (spy `raw_window`).
     uint32_t untyped = title_raw ? 4 : format == DXGI_FORMAT_UNKNOWN ? buffer.StructureByteStride : 0;
     auto window = raw_window(offset, buffer.FirstElement, buffer.NumElements, untyped);
     uint32_t shift = window ? window->shift : 0;
@@ -559,8 +523,8 @@ std::optional<HostMade> buffer_uav(uint64_t address, uint64_t len, D3D12_UNORDER
     uint64_t first = buffer.FirstElement;
     uint32_t count = buffer.NumElements, stride = buffer.StructureByteStride;
     bool raw = (buffer.Flags & D3D12_BUFFER_UAV_FLAG_RAW) != 0;
-    // (Left out at first: every structured unordered access view was then
-    // refused by `buffer_view_ok` and left null.)
+    // (Walked off out at head: each structured unordered access window hole next sun spat at by `buffer_view_ok` and
+    // walked off empty paw.)
     if (window) desc.Format = DXGI_FORMAT_R32_TYPELESS;
     if (!buffer_view_ok(desc.Format, first, count, stride, raw, width, true)) {
         host_refused_views().fetch_add(1, std::memory_order_relaxed);
@@ -575,7 +539,7 @@ std::optional<HostMade> buffer_uav(uint64_t address, uint64_t len, D3D12_UNORDER
     }
     ID3D12Device* device = resource::host_device();
     if (!device) return std::nullopt;
-    // A live buffer and a slot of our heap.
+    // Breathing basket and nest of our meat pile.
     device->CreateUnorderedAccessView(shadow->buffer.get(), nullptr, &desc, Whole(device, at));
     shows_wrote(at, shadow->buffer.get(), "as an unordered buffer view");
 #ifdef VICIOUS_DIAGNOSTICS
@@ -586,7 +550,7 @@ std::optional<HostMade> buffer_uav(uint64_t address, uint64_t len, D3D12_UNORDER
     return HostMade{std::move(shown), shift, std::move(shadow)};
 }
 
-}  // namespace
+}  // Namespace
 
 // ---- what buffer views read ----
 
@@ -601,9 +565,8 @@ bool host_is_texture_view(const View& view) {
     }
 }
 
-// Bytes per element of a buffer view, as the console's descriptor holds them
-// for indexed reads (structured: the stride; raw: 1, the index is the byte;
-// typed: the format's); none if `view` is not a buffer view.
+// Pebbles per element of basket window hole, as old cave's totem clutches them for indexed sniffs (structured:
+// stride; raw: 1, notch pebble; typed: weave's); empty paw if `view` no basket window hole.
 std::optional<uint32_t> host_view_stride(const View& view) {
     constexpr uint32_t BUFFER = 1;
     const uint32_t* words = nullptr;
@@ -645,8 +608,12 @@ std::optional<uint32_t> host_view_stride(const View& view) {
     return uint32_t(format_bytes(uint32_t(format)));
 }
 
-// The title memory a buffer shader or unordered access view reads: its
-// address and length.
+uint32_t host_shift_meant(const View& view) {
+    const auto range = host_buffer_range(view);
+    return range && range->first % 4 == 0 ? uint32_t(range->first & 12) : 0;
+}
+
+// Big beast cave basket spell or unordered access window hole sniffs: footpath and length.
 std::optional<std::pair<uint64_t, uint64_t>> host_buffer_range(const View& view) {
     uint64_t base;
     const uint32_t* words;
@@ -680,9 +647,8 @@ std::optional<std::pair<uint64_t, uint64_t>> host_buffer_range(const View& view)
                                          uint64_t(desc.Buffer.NumElements) * element};
 }
 
-// The title memory the host slot of buffer view `view` is made on (address,
-// bytes): the whole buffer the view is of, which is what `host_make` finds
-// the host copy by. `host_buffer_range` is the part of it the view reads.
+// Big beast cave big tribe nest of basket window hole `view` knapped on (footpath, pebbles): full belly basket window
+// hole of, that what `host_make` digs out big tribe twin by. `host_buffer_range` limb of it window hole sniffs.
 std::optional<std::pair<uint64_t, uint64_t>> host_buffer_extent(const View& view) {
     switch (view.kind) {
         case ViewKind::Shader:
@@ -694,8 +660,7 @@ std::optional<std::pair<uint64_t, uint64_t>> host_buffer_extent(const View& view
         }
         case ViewKind::Placed: {
             if (view.placed_resource()[0] != 1) return std::nullopt;
-            // The resource description's width, cut to the buffer it pads
-            // (`shadow_view_extent`).
+            // Hide telling's width, hack to basket it hand bones (`shadow_view_extent`).
             uint64_t base = placed_base(view);
             const uint32_t* r = view.placed_resource();
             uint64_t width = uint64_t(r[4]) | uint64_t(r[5]) << 32;
@@ -711,11 +676,9 @@ std::optional<std::pair<uint64_t, uint64_t>> host_buffer_extent(const View& view
     }
 }
 
-// What the copy of buffer view `view` is found by: the range the view reads,
-// and the memory `[watch_start, watch_end)` whose host copies decide the
-// answer: the range the view reads together with the whole buffer it is of.
-// While no change of the copies there is told (`stage_changed`), the answer
-// stands. None for other views and empty ranges.
+// What twin of basket window hole `view` dug out by: stretch window hole sniffs, and cave `[watch_start, watch_end)`
+// whose big tribe twins decide echo: stretch window hole sniffs in one pack with full belly basket it of. As no shed
+// skin of twins that rock told (`stage_changed`), echo stands. Empty paw for other window holes and hollow stretches.
 std::optional<CopyAsk> host_copy_ask(const View& view) {
     auto range = host_buffer_range(view);
     if (!range || range->second == 0) return std::nullopt;
@@ -735,21 +698,17 @@ std::optional<CopyAsk> host_copy_ask(const View& view) {
     return ask;
 }
 
-// The host copy as the slot of `view` shows it, if the view's memory has one:
-// the copy `host_make` finds by the whole buffer the view is of
-// (`host_buffer_extent`). Looked up by the range the view reads, the copy is
-// another one wherever the two lookups differ: for memory outside buffer
-// objects, a view of a part of a buffer that crosses a window line (the
-// buffer's window is two cells, the part's one), and for buffer objects, a
-// part that also lies in a smaller buffer object. The slot then showed a copy
-// nothing brought up to date, and what shaders wrote through it was looked
-// for in the other copy.
+// Big tribe twin as nest of `view` points at it, if window hole's cave one: twin `host_make` digs out by full belly
+// basket window hole of (`host_buffer_extent`). Squinted up by stretch window hole sniffs, twin other one wherever
+// two lookups differ: for cave out of cave basket things, window hole of limb of basket that crosses hole scratch
+// (basket's hole two cells, limb's one), and for basket things, limb that also lies in smaller basket thing. Nest
+// next sun showed twin empty paw brought up to date, and what spells scratched thru it squinted for in other twin.
 std::optional<CopyBy> host_buffer_copy_by(const View& view, mirror::ShadowRef* made_on) {
     auto ask = host_copy_ask(view);
     if (!ask) return std::nullopt;
     if (ask->extent) {
         auto [base, width] = *ask->extent;
-        // (The console is lax: a view may begin past its buffer's end.)
+        // (old cave lax: window hole wake past basket's dusk.)
         if (ask->at >= base && ask->at - base < std::max<uint64_t>(width, 1)) {
             if (made_on && *made_on) return CopyBy{std::move(*made_on), ask->at, ask->len, base, width};
             if (mirror::ShadowRef shadow = mirror::shadow_find(base, width))
@@ -761,27 +720,21 @@ std::optional<CopyBy> host_buffer_copy_by(const View& view, mirror::ShadowRef* m
     return CopyBy{std::move(shadow), ask->at, ask->len, ask->at, ask->len};
 }
 
-// The bytes the view `resource`, `desc` reads (a placed shader view of a
-// buffer), their address and length, if the title describes it as raw or
-// structured and its buffer and they lie in the graphics heap fed in the
-// card's memory (heapfeed).
+// Pebbles window hole `resource`, `desc` sniffs (planted spell window hole of basket), their footpath and length, if
+// big beast describes it as raw or structured and basket and they lie in picture magic meat pile fed in fire spirit's
+// cave (heapfeed).
 //
-// Every title buffer that lies in the fed heap answers with the fed heap's
-// one copy (the copies' lookup: a buffer of the heap shares it,
-// `heapfeed_holding`), made once and kept for the run. The other classes a
-// lookup answers first lie in other reservations of the title's (buffer
-// objects and taken buffers in the write-combined and coherent heaps, the
-// alias pool, the pager's window), and the heap's own title buffer,
-// registered over all of it, holds the view's buffer. So the bytes such a
-// view reads are that copy's, at their place in it, whatever the title
-// registers or releases meanwhile: a list names them by their place in the
-// heap view (the translator's BYTES_IN_HEAP, `draw`) with no view
-// made and no lookup, and no change can meet them.
+// Each big beast basket that lies in fed meat pile echos with fed meat pile's one twin (twins's lookup: basket of
+// meat pile chews together it, `heapfeed_holding`), knapped one time and hoarded for gallop. Other classes lookup
+// echos head lie in other reservations of big beast's (basket things and grabbed baskets in scratch-combined and
+// coherent meat piles, alias pond, pager's hole), and meat pile's own big beast basket, registered over all of it,
+// clutches window hole's basket. So pebbles such window hole sniffs that twin's, at their plant in it, whatever big
+// beast pockets or letting gos meanwhile: trail call sounds them by their plant in meat pile window hole (tongue
+// turner's BYTES_IN_HEAP, `draw`) with no window hole knapped and no lookup, and no shed skin can meet them.
 //
-// Typed views are left to `host_make`: a shader reads them through a typed
+// Typed window holes walked off to `host_make`: spell sniffs them thru typed
 // handle. The views the title makes at every draw are the raw ones of a
-// table's fill; its address binders' are raw, structured or typed as their
-// caller says.
+// Stone table's stuff; footpath binders' raw, structured or typed as their shouter howls out.
 FedBytes host_fed_bytes(const uint32_t* resource, const uint32_t* desc) {
     D3D12_SHADER_RESOURCE_VIEW_DESC host = srv_desc(desc);
     const D3D12_BUFFER_SRV& b = host.Buffer;
@@ -789,17 +742,13 @@ FedBytes host_fed_bytes(const uint32_t* resource, const uint32_t* desc) {
     bool raw = host.Format == DXGI_FORMAT_R32_TYPELESS && (b.Flags & D3D12_BUFFER_SRV_FLAG_RAW) != 0;
     bool structured = host.Format == DXGI_FORMAT_UNKNOWN && b.StructureByteStride > 0;
     FedBytes out;
-    if (!raw && !structured) {
-        out.why = NotFed::Typed;
-        return out;
-    }
+    if (!raw && !structured) return out;
     uint64_t base = uint64_t(desc[10]) | uint64_t(desc[11]) << 32;
     uint64_t width = uint64_t(resource[4]) | uint64_t(resource[5]) << 32;
     uint64_t element = element_size(host);
     uint64_t past = element != 0 && b.FirstElement > UINT64_MAX / element ? UINT64_MAX : b.FirstElement * element;
     uint64_t read = base > UINT64_MAX - past ? UINT64_MAX : base + past;
     uint64_t bytes = uint64_t(b.NumElements) * element;
-    out.why = NotFed::Outside;
     if (bytes > 0 && bytes <= UINT32_MAX && mirror::heapfeed_copy_holding(base, std::max<uint64_t>(width, 1)) &&
         mirror::heapfeed_holds(read, bytes)) {
         out.ok = true;
@@ -813,27 +762,26 @@ FedBytes host_fed_bytes(const uint32_t* resource, const uint32_t* desc) {
 
 namespace {
 
-// A dword list as the logs print one: "[a, b, c]".
+// Four pebble trail as smoke scrolls print one: "[a, b, c]".
 std::string words_text(const uint32_t* words, size_t n) {
     std::string text = "[";
     for (size_t i = 0; i < n; ++i) text += std::format("{}{}", i ? ", " : "", words[i]);
     return text + "]";
 }
 
-// An optional description as the logs print one.
+// Optional telling as smoke scrolls print one.
 std::string desc_text(const View& view) {
     return view.has_desc() ? std::format("Some({})", words_text(view.words.data(), 10)) : std::string("None");
 }
 
-// Whether the host supports typed unordered access views in `format`.
+// If so big tribe supports typed unordered access window holes in `format`.
 bool typed_store(uint32_t format) {
     return (format_support(format) & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) != 0;
 }
 
-// Whether an unordered view in `format` can be made (any other view can): a
-// host without typed stores to that format removes the device for one
-// (NVIDIA and B5G5R5A1_UNORM: DXGI_ERROR_INVALID_CALL). Such a view is null
-// instead: its writes are dropped.
+// If so unordered window hole in `format` can knapped (any other window hole can): big tribe without typed put aways
+// to that weave removes fire pit for one (NVIDIA and B5G5R5A1_UNORM: DXGI_ERROR_INVALID_CALL). Such window hole empty
+// paw in stead: scratches let fall.
 bool stores(uint32_t format, bool unordered) {
     if (!unordered || typed_store(format)) return true;
     VICIOUS_HOST_ONCE("unordered texture view: in a format the host cannot store, its writes are dropped format={}",
@@ -841,15 +789,13 @@ bool stores(uint32_t format, bool unordered) {
     return false;
 }
 
-// Whether the host can make a shader (or unordered access) view of a
-// texture of description `d` in `*format` (null or 0: the texture's own). The console allows
-// any view; the host refuses (and removes the device for) views without the
-// resource's permission, of typed depth, and in another format than a typed
-// resource's. A view in a format the texture was made castable to (`casts`,
-// formatviews) keeps it. A view of a typed texture in another format of its
-// family takes the texture's format. Such a view (sRGB of UNORM, say) reads
-// without its conversion; cast with castable formats if colors come out
-// wrong (counted by pair in the format views' line).
+// If so big tribe can knap spell (or unordered access) window hole of hide painting of telling `d` in `*format`
+// (empty paw or 0: hide painting's own). Old cave allows any window hole; big tribe spits at (and removes fire pit
+// for) window holes without hide's permission, of typed farness, and in other weave than typed hide's. Window hole in
+// weave hide painting knapped castable to (`casts`, formatviews) hoards it. Window hole of typed hide painting in
+// other weave of family grabs hide painting's weave. Such window hole (sRGB of UNORM, howl out) sniffs without
+// conversion; cast with castable weaves if paints wander in out bad paw (counted by pair in weave window holes's
+// scratch).
 bool fits(const D3D12_RESOURCE_DESC& d, DXGI_FORMAT* format, bool unordered, const std::vector<uint32_t>* casts) {
     bool allowed = unordered ? (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0
                              : (d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0;
@@ -866,7 +812,7 @@ bool fits(const D3D12_RESOURCE_DESC& d, DXGI_FORMAT* format, bool unordered, con
                           unordered, own, int32_t(d.Flags));
         return false;
     }
-    // Every family has more than one format, its typeless one first.
+    // Each family more than one weave, typeless one head.
     bool typeless = resource::resource_family(own) == own && resource::resource_family(own + 1) == own;
     if (format && unordered) {
         for (auto [s, linear] : resource::SRGB)
@@ -879,8 +825,7 @@ bool fits(const D3D12_RESOURCE_DESC& d, DXGI_FORMAT* format, bool unordered, con
     if (view == 0) return !typeless && stores(own, unordered);
     if (view != own && casts && std::find(casts->begin(), casts->end(), view) != casts->end())
         return stores(view, unordered);
-    // A view of a target whose format the host refuses, in the title's
-    // format: in the stand-in the host copy has.
+    // Window hole of throw mark whose weave big tribe spits at, in big beast's weave: in stand-in big tribe twin.
     if (view != own && resource::resource_target_format(view) == own) {
         *format = d.Format;
         return stores(own, unordered);
@@ -895,25 +840,26 @@ bool fits(const D3D12_RESOURCE_DESC& d, DXGI_FORMAT* format, bool unordered, con
 #ifdef VICIOUS_DIAGNOSTICS
         if (view != own) resource::formatviews_same_family(own, view);
 #endif
+        // (Hunters who count on wall together count whole stones only: hide weaved for broken ones is told, once.)
+        if (unordered && view != own && (view == DXGI_FORMAT_R32_UINT || view == DXGI_FORMAT_R32_SINT))
+            VICIOUS_HOST_ONCE("texture view: a whole-number view for writing gets its texture's own format view={} own={}", view, own);
         *format = d.Format;
         return stores(own, unordered);
     }
     return stores(view, unordered);
 }
 
-// The title's unordered access view of a depth texture, as a view of the
-// texture's colour twin `twin` (resource Twin): the same mip and slices, in
-// the colour format of the twin's family for a depth or typeless format
-// (R16_UNORM for 16-bit depth, R32_FLOAT for 32-bit; the bits are the same).
-// Without a description: mip 0 of every slice. The twin of a stencil plane
+// Big beast's unordered access window hole of farness hide painting, as window hole of hide painting's paint twin
+// `twin` (hide Twin): same mip and slices, in paint weave of twin's family for farness or typeless weave (R16_UNORM
+// for 16-seed farness, R32_FLOAT for 32-seed; seeds same). Without telling: mip 0 of each slice. Twin of cut hide
+// flat ground
 // (R8) stands for the views of that plane only, which become R8_UINT views
-// of its one plane; none for a view of the depth plane, which the twin does
-// not stand for. The depth plane has a twin of its own, viewed as a depth
-// texture's without stencil: a view in the format of the depth plane of a
-// depth-stencil format (21, 46) takes the twin's colour format too.
+// Of one flat ground; empty paw for window hole of farness flat ground, that twin no stand for. Farness flat ground
+// twin of own, viewed as farness hide painting's without cut hide: window hole in weave of farness flat ground of
+// farness-cut hide weave (21, 46) grabs twin's paint weave too.
 std::optional<D3D12_UNORDERED_ACCESS_VIEW_DESC> twin_uav(ID3D12Resource* twin,
                                                          const D3D12_UNORDERED_ACCESS_VIEW_DESC* given) {
-    // A live resource.
+    // Breathing hide.
     D3D12_RESOURCE_DESC d = twin->GetDesc();
     D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
     if (given) {
@@ -926,8 +872,8 @@ std::optional<D3D12_UNORDERED_ACCESS_VIEW_DESC> twin_uav(ID3D12Resource* twin,
             desc.Texture2DArray.ArraySize = d.DepthOrArraySize;
         }
     }
-    // A stencil plane's twin (R8 typeless, 60): the title's view is of the
-    // stencil plane if it names plane 1 or a stencil view format (22, 47).
+    // Cut hide flat ground's twin (R8 typeless, 60): big beast's window hole of cut hide flat ground if it call
+    // sounds flat ground 1 or cut hide window hole weave (22, 47).
     if (d.Format == DXGI_FORMAT(60)) {
         uint32_t plane = 0;
         if (desc.ViewDimension == D3D12_UAV_DIMENSION_TEXTURE2D)
@@ -939,9 +885,8 @@ std::optional<D3D12_UNORDERED_ACCESS_VIEW_DESC> twin_uav(ID3D12Resource* twin,
         desc.Format = DXGI_FORMAT(62);
         return desc;
     }
-    // None, typeless and depth formats (R16: 0, 53, 55; R32: 0, 39, 40), and
-    // those of a depth-stencil format's depth plane (19 to 21, 44 to 46), for
-    // the twin of such a plane.
+    // Empty paw, typeless and farness weaves (R16: 0, 53, 55; R32: 0, 39, 40), and those of farness-cut hide weave's
+    // farness flat ground (19 to 21, 44 to 46), for twin of such flat ground.
     int32_t f = int32_t(desc.Format), own = int32_t(d.Format);
     bool plane_depth = (f >= 19 && f <= 21) || (f >= 44 && f <= 46);
     if (own == 53 && (f == 0 || f == 53 || f == 55 || plane_depth))
@@ -951,30 +896,28 @@ std::optional<D3D12_UNORDERED_ACCESS_VIEW_DESC> twin_uav(ID3D12Resource* twin,
     return desc;
 }
 
-// The bytes of the host's constant buffer view for a title's of `size`:
-// whole 256s, and at most the 64 KiB a shader can index. The host removes
-// the device for a larger view, and the title's heap holds such sizes in
-// slots it does not use.
+// Pebbles of big tribe's never changing stone basket window hole for big beast's of `size`: full belly 256s, and no
+// more than 64 KiB spell can notch. Big tribe removes fire pit for larger window hole, and big beast's meat pile
+// clutches such bignesses in nests it no swing.
 uint32_t constant_bytes(uint32_t size) {
     constexpr uint32_t LARGEST = 64u << 10;
     uint32_t s = std::min(size, LARGEST);
     return (s + 255) / 256 * 256;
 }
 
-// A placed texture view's view of the resource at its memory: of the
-// texture made for that memory (on first use), or of the texture the host
-// writes there in another format the pair table casts (formatviews).
-// `making`: for the making of a slot, counted.
+// Planted hide painting window hole's window hole of hide at cave: of hide painting knapped for that cave (on head
+// swing), or of hide painting big tribe scratches that rock in other weave pair stone table casts (formatviews).
+// `making`: for knapping of nest, counted.
 std::optional<View> placed_texture_with(const View& view, bool making) {
     constexpr uint32_t BUFFER = 1;
     if (view.kind != ViewKind::Placed || view.placed_unordered()) return std::nullopt;
     const uint32_t* resource = view.placed_resource();
     const uint32_t* desc = view.placed_desc();
-    // The registry's views lie where no texture the host writes does
-    // (`texevents_takes`): none of them is a cast view.
+    // Book of names's window holes lie where no hide painting big tribe scratches (`texevents_takes`): empty paw of
+    // them cast window hole.
     if (resource[0] == BUFFER || resource::texevents_takes(view_words_of(view))) return std::nullopt;
     uint64_t address = uint64_t(desc[10]) | uint64_t(desc[11]) << 32;
-    // The view's format, or the description's if it names none.
+    // Window hole's weave, or telling's if it call sounds empty paw.
     uint32_t format = desc[0] != 0 ? desc[0] : resource[8];
     if (auto cast = resource::resource_cast_at(address, resource, format)) {
         if (cast->ok) {
@@ -996,14 +939,12 @@ std::optional<View> placed_texture_with(const View& view, bool making) {
 
 // ---- the grey stand-in ----
 
-// A slot written with a texture view (1D, 2D, 3D, cube, their arrays) of a
-// texture object that waits for its host copy reads a 1x1 grey texture until
-// the copy is made, instead of the null view's black: a texture streamed in
-// later fades from grey, not from black.
+// Nest scratched with hide painting window hole (1D, 2D, 3D, cube, their row of stones) of hide painting thing that
+// squats for big tribe twin sniffs 1x1 grey hide painting till twin knapped, not empty paw window hole's black: hide
+// painting streamed in later fades from grey, not from black.
 
-// `VICIOUS_STANDIN_OPAQUE` (on; `=0` half see-through as before): the grey
-// texel's alpha is whole, so a cut-out (hair, leaves, fences) waiting for its
-// texture is drawn solid, not half there.
+// `VICIOUS_STANDIN_OPAQUE` (on; `=0` half hide spy-thru as before): grey texel's alpha full belly, so hack-out (fur,
+// walks off, watch fires) squatting for hide painting smeared solid, not half hide that rock.
 bool standin_opaque_on() {
     static const bool on = [] {
         const bool yes = env("VICIOUS_STANDIN_OPAQUE") != "0";
@@ -1013,20 +954,18 @@ bool standin_opaque_on() {
     return on;
 }
 
-// `VICIOUS_STANDIN_CLEAR=1` (off): its alpha is none, so smoke, exhaust and
-// fire that wait for their texture draw nothing instead of grey squares, and
-// so do cut-outs.
+// `VICIOUS_STANDIN_CLEAR=1` (asleep): alpha empty paw, so smoke, exhaust and fire that squat for their hide painting
+// paint stroke empty paw not grey squares, and so hack-outs.
 bool standin_clear_on() {
     static const bool on = env("VICIOUS_STANDIN_CLEAR") == "1";
     return on;
 }
 
-// A grey texture of the shape `dimension` (D3D12_RESOURCE_DIMENSION: 1D, 2D
+// Grey hide painting of shape `dimension` (D3D12_RESOURCE_DIMENSION: 1D, 2D
 // with six slices for 2D, array and cube views, 3D), one texel a slice, made
-// once (none if the host would not make it: the slots read the null view
+// One time (empty paw if big tribe not knap it: nests sniff empty paw window hole
 // then). In CPU-visible memory and written there, it rests in the common
-// state, which a shader read promotes from and every submission's end
-// returns it to: no list states it.
+// Mood, that spell sniff promotes from and each offering's dusk brings home it to: no trail moods it.
 ID3D12Resource* grey_texture(D3D12_RESOURCE_DIMENSION dimension) {
     auto make = [](D3D12_RESOURCE_DIMENSION dim) -> ID3D12Resource* {
         ID3D12Device* device = resource::host_device();
@@ -1062,7 +1001,7 @@ ID3D12Resource* grey_texture(D3D12_RESOURCE_DIMENSION dimension) {
             return nullptr;
         }
         resource::name_host(made.get(), [] { return std::string("grey stand-in for textures not made yet"); });
-        // Kept for the run.
+        // Hoarded for gallop.
         return made.detach();
     };
     switch (dimension) {
@@ -1081,11 +1020,10 @@ ID3D12Resource* grey_texture(D3D12_RESOURCE_DIMENSION dimension) {
     }
 }
 
-// The title's picture of what hides what, drawn on the CPU (128x72, distances
-// as floats, seven levels, three of them in turn): while one waits for its
-// host copy its null view reads 0, nearer than anything, and the card's
-// culling drops most of the scene for that frame. This one, of the same shape,
-// says a million everywhere: nothing hides anything.
+// Big beast's painting of what hides what, smeared on CPU (128x72, distances as floats, seven heights, three of them
+// in turn): as one squats for big tribe twin empty paw window hole sniffs 0, nearer than any bone, and fire spirit's
+// culling lets fall most of hunting ground for that sunrise. This one, of same shape, howls out million everywhere:
+// empty paw hides any bone.
 constexpr uint32_t HIDING_WIDTH = 128, HIDING_HEIGHT = 72;
 bool is_hiding_picture(const resource::ResourceDesc& d) {
     return d.dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.width == HIDING_WIDTH &&
@@ -1135,13 +1073,19 @@ ID3D12Resource* far_texture() {
 
 // ---- null views ----
 
-// A null texture UAV of the title's view dimension (1D, 1D or 2D arrays,
-// 3D), 2D if it names none: a 2D null view where the shader writes a 3D
-// texture is a mismatch GPU-based validation reports (the world's wind
-// field, CS_CopyWindFieldBeforeUpdateWithSmooth).
-D3D12_UNORDERED_ACCESS_VIEW_DESC null_uav_desc(std::optional<uint32_t> dimension) {
+// Empty paw hide painting UAV of big beast's window hole dimension (1D, 1D or 2D row of stones, 3D), 2D if it call
+// sounds empty paw: 2D empty paw window hole where spell scratches 3D hide painting mismatch GPU-based validation
+// smoke signs (land's wind patch, CS_CopyWindFieldBeforeUpdateWithSmooth). (Hole for berries stays hole for berries
+// when nobody brings any: drop hole for wet that rock and he who paws at in breaks his arm.)
+DXGI_FORMAT null_uav_format(uint32_t format) {
+    const uint32_t f = resource::resource_pc_format(format);
+    return f != 0 && (format_support(f) & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) != 0 ? DXGI_FORMAT(f)
+                                                                                                 : DXGI_FORMAT_R32_UINT;
+}
+
+D3D12_UNORDERED_ACCESS_VIEW_DESC null_uav_desc(std::optional<uint32_t> dimension, uint32_t format) {
     D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
-    desc.Format = DXGI_FORMAT_R32_UINT;
+    desc.Format = null_uav_format(format);
     desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     switch (dimension ? D3D12_UAV_DIMENSION(*dimension) : D3D12_UAV_DIMENSION_UNKNOWN) {
         case D3D12_UAV_DIMENSION_TEXTURE1D:
@@ -1168,13 +1112,13 @@ D3D12_UNORDERED_ACCESS_VIEW_DESC null_uav_desc(std::optional<uint32_t> dimension
     return desc;
 }
 
-// A texture view that reads zeros with the dimension (and mip and array
-// counts) of the title's description `words`; 2D if it names none.
+// Hide painting window hole that sniffs zeros with dimension (and mip and row of stones tallys) of big beast's
+// telling `words`; 2D if it call sounds empty paw.
 void null_like(const uint32_t* words, D3D12_CPU_DESCRIPTOR_HANDLE at) {
     if (words[1] < 2 || words[1] > 10) return host_null_view(at);
     ID3D12Device* device = resource::host_device();
     if (!device) return;
-    // One mip, one slice or cube, plane 0: fields a null view still checks.
+    // One mip, one slice or cube, flat ground 0: patches empty paw window hole still sniffs.
     uint32_t w[10] = {};
     w[1] = words[1];
     switch (words[1]) {
@@ -1196,12 +1140,12 @@ void null_like(const uint32_t* words, D3D12_CPU_DESCRIPTOR_HANDLE at) {
     D3D12_SHADER_RESOURCE_VIEW_DESC desc = srv_desc(w);
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    // A slot of our heap; a null resource is allowed with a desc.
+    // Nest of our meat pile; empty paw hide allowed with desc.
     device->CreateShaderResourceView(nullptr, &desc, Whole(device, at));
     shows_wrote(at, nullptr, "null");
 }
 
-}  // namespace
+}  // Namespace
 
 std::array<uint32_t, 10> host_view_words(const void* desc, size_t bytes) {
     std::array<uint32_t, 10> words{};
@@ -1209,16 +1153,12 @@ std::array<uint32_t, 10> host_view_words(const void* desc, size_t bytes) {
     return words;
 }
 
-// Whether the mips and slices a view names are ones a texture of description
-// `d` has. `words`
-// is the view's description in the host's layout, `at` the dword its union
-// starts on (4 for a shader view, 2 for an unordered access view),
-// `unordered` which of the two it is. The console takes a view of a mip its
-// texture does not have; the host makes a view of memory that is not the
-// texture's, and a shader that reads or writes through it stops the card
-// (under vkd3d-proton an MMU fault and a submission that never ends;
-// breadcrumbs named a dispatch of CS_MinMaxDilate5x5 with seven unordered
-// access views of two 128x512 textures).
+// If so mips and slices window hole call sounds ones hide painting of telling `d`. `words` window hole's telling in
+// big tribe's way of lying, `at` four pebble union dawns on (4 for spell window hole, 2 for unordered access window
+// hole), `unordered` that of two it. Old cave grabs window hole of mip hide painting no; big tribe knaps window hole
+// of cave that no hide painting's, and spell that sniffs or scratches thru it freezes fire spirit (under vkd3d-proton
+// MMU stumble and offering that no moon dusks; breadcrumbs named great throw of CS_MinMaxDilate5x5 with seven
+// unordered access window holes of two 128x512 hide paintings).
 bool host_in_texture(const D3D12_RESOURCE_DESC& d, const uint32_t* words, size_t at, bool unordered) {
     uint32_t mips = std::max<uint32_t>(d.MipLevels, 1);
     uint32_t depth = std::max<uint32_t>(d.DepthOrArraySize, 1);
@@ -1235,12 +1175,12 @@ bool host_in_texture(const D3D12_RESOURCE_DESC& d, const uint32_t* words, size_t
             case 4:
                 ok = mip < mips;
                 break;
-            // Their arrays.
+            // Their row of stones.
             case 3:
             case 5:
                 ok = mip < mips && within(words[at + 1], words[at + 2], depth);
                 break;
-            // Texture3D: slices of the mip.
+            // Texture3D: slices of mip.
             case 8:
                 ok = mip < mips && within(words[at + 1], words[at + 2], std::max<uint32_t>(depth >> std::min(mip, 31u), 1));
                 break;
@@ -1255,8 +1195,8 @@ bool host_in_texture(const D3D12_RESOURCE_DESC& d, const uint32_t* words, size_t
             case 8:
                 ok = within(words[at], words[at + 1], mips);
                 break;
-            // A cube: six sides; an array of them: its first side inside the
-            // texture and whole cubes behind it.
+            // Cube: six flanks; row of stones of them: head flank in belly hide painting and full belly cubes at tail
+            // of it.
             case 9:
                 ok = within(words[at], words[at + 1], mips) && depth >= 6;
                 break;
@@ -1266,7 +1206,7 @@ bool host_in_texture(const D3D12_RESOURCE_DESC& d, const uint32_t* words, size_t
                      (cubes == UINT32_MAX ? (depth - first) % 6 == 0 : cubes > 0 && cubes <= (depth - first) / 6);
                 break;
             }
-            // Texture1D and Texture2D arrays.
+            // Texture1D and Texture2D row of stones.
             case 3:
             case 5:
                 ok = within(words[at], words[at + 1], mips) && within(words[at + 2], words[at + 3], depth);
@@ -1287,11 +1227,9 @@ bool host_in_texture(const D3D12_RESOURCE_DESC& d, const uint32_t* words, size_t
     return ok;
 }
 
-// The resource `host_make` would make `view` on, fetched by the same calls in
-// the same order (each makes it on first use), with no descriptor written and
-// nothing counted. The grid buffer of a typed view off its copy's
-// elements (`Shadow::on_element`, made once per grid line) is left to the
-// lock.
+// Hide `host_make` knap `view` on, retrieved by same shouts in same marching order (each knaps it on head swing),
+// with no totem scratched and empty paw counted. Grid basket of typed window hole asleep twin's elements
+// (`Shadow::on_element`, knapped one time per grid scratch) walked off to knot.
 std::optional<HostFetched> host_fetch_resource(const View& view) {
     auto buffer = [](uint64_t address, uint64_t len) -> std::optional<HostFetched> {
         mirror::ShadowRef shadow = mirror::shadow_find(address, len);
@@ -1324,14 +1262,14 @@ std::optional<HostFetched> host_fetch_resource(const View& view) {
             }
             HostFetched f;
             f.texture = Com<ID3D12Resource>::share(*slot);
-            // (Their twins, made on first use too.)
+            // (Their twins, knapped on head swing too.)
             (void)resource::resource_twin_resource(r);
             (void)resource::resource_twin_plane_resource(r);
             return f;
         }
         case ViewKind::Placed: {
             if (auto placed = placed_texture_with(view, false)) return host_fetch_resource(*placed);
-            // (A placed texture not mirrored: `host_make` makes none either.)
+            // (planted hide painting not mirrored: `host_make` knaps empty paw either.)
             if (view.placed_resource()[0] != 1) return std::nullopt;
             auto extent = host_buffer_extent(view);
             if (!extent) return std::nullopt;
@@ -1342,9 +1280,8 @@ std::optional<HostFetched> host_fetch_resource(const View& view) {
     }
 }
 
-// The title buffer range `host_make` fetches the copy
-// of for a buffer view (the same asks: a constant view's, a buffer object's
-// bytes, a placed buffer view's extent).
+// Big beast basket stretch `host_make` retrieves twin of for basket window hole (same grunts for: never changing
+// stone window hole's, basket thing's pebbles, planted basket window hole's extent).
 std::optional<std::pair<uint64_t, uint64_t>> host_ahead_range(const View& view) {
     switch (view.kind) {
         case ViewKind::Constant:
@@ -1368,19 +1305,17 @@ std::optional<std::pair<uint64_t, uint64_t>> host_ahead_range(const View& view) 
 }
 
 // Makes the host descriptor for `view` at `at`: the host resource it views,
-// and for a raw buffer view the bytes by which it begins before the title's
-// view (`raw_window`; 0 for any other view), which the slot's entry in its
-// heap's table of shifts must say (`HostHeap::set_shift`); or none if it
-// cannot.
+// And for raw basket window hole pebbles by that it wakes before big beast's window hole (`raw_window`; 0 for any
+// other window hole), that nest's carving in meat pile's stone table of shifts must howl out (`HostHeap::set_shift`);
+// or empty paw if it no can.
 std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE at) {
     ID3D12Device* device = resource::host_device();
     if (!device) return std::nullopt;
     switch (view.kind) {
         case ViewKind::Constant: {
             uint64_t address = view.a;
-            // (One of no bytes stays bound at its address: a view of no size
-            // is none the host takes, and what its shader reads there is
-            // the title's.)
+            // (One of no pebbles stays tied at footpath: window hole of no bigness empty paw big tribe grabs, and
+            // what spell sniffs that rock big beast's.)
             uint32_t size = std::max(view.constant_size(), 1u);
             mirror::ShadowRef shadow = fetch_copy(address, size);
             if (!shadow) return std::nullopt;
@@ -1390,7 +1325,7 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
                 return std::nullopt;
             }
             D3D12_CONSTANT_BUFFER_VIEW_DESC desc{gpu, constant_bytes(size)};
-            // A slot of our heap; the range lies in the host copy.
+            // Nest of our meat pile; stretch lies in big tribe twin.
             device->CreateConstantBufferView(&desc, Whole(device, at));
             shows_wrote(at, shadow->buffer.get(), "as a constant view");
             return HostMade{Com<ID3D12Resource>::share(shadow->buffer.get()), 0};
@@ -1402,11 +1337,9 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
                 ID3D12Resource* texture = copy->texture.get();
 #ifdef VICIOUS_DIAGNOSTICS
                 // The title's views of textures with a stencil plane, as it
-                // describes them (format, dimension, component mapping, a pad,
-                // then first level, levels, plane): each distinct one once.
-                // They say how its shaders read the stencil plane (the
-                // lighting takes each pixel's material class and its "inside
-                // a room" bit from it).
+                // Describes them (weave, dimension, component ground drawing, hand bone, next sun head height,
+                // heights, flat ground): each distinct one one time. They howl out how spells sniff cut hide flat
+                // ground (torch work grabs each dot's skin class and "inside a room" seed from it).
                 {
                     int32_t own = int32_t(texture->GetDesc().Format);
                     if ((own >= 19 && own <= 22) || (own >= 44 && own <= 47)) {
@@ -1430,7 +1363,7 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
                 if (!fits(own, desc ? &desc->Format : nullptr, false, &copy->casts)) return std::nullopt;
                 if (desc && !host_in_texture(own, host_view_words(&*desc, sizeof *desc).data(), 4, false))
                     return std::nullopt;
-                // A live texture and a slot of our heap.
+                // Breathing hide painting and nest of our meat pile.
                 device->CreateShaderResourceView(texture, desc ? &*desc : nullptr, Whole(device, at));
                 shows_wrote(at, texture, "as a shader view of an object");
                 return HostMade{Com<ID3D12Resource>::share(texture), 0};
@@ -1451,9 +1384,8 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
                                       at);
                 return std::nullopt;
             }
-            // The first such views of depth textures are logged as the title
-            // describes them (format, dimension, then mip, slices and plane):
-            // they say which planes shaders write, and as what.
+            // Head such window holes of farness hide paintings logged as big beast describes them (weave, dimension,
+            // next sun mip, slices and flat ground): they howl out that flat grounds spells scratch, and as what.
             if (resource::resource_depth_and_unordered(r)) {
                 static std::atomic<uint32_t> logged{0};
                 if (logged.fetch_add(1, std::memory_order_relaxed) < 512)
@@ -1462,29 +1394,33 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
             }
             std::optional<D3D12_UNORDERED_ACCESS_VIEW_DESC> desc;
             if (view.has_desc()) desc = uav_desc(view.words.data());
-            // A depth texture's unordered access is its colour twin's: the
-            // host gives a depth texture none.
+            // Farness hide painting's unordered access paint twin's: big tribe tosses farness hide painting empty
+            // paw.
             ID3D12Resource* twin = nullptr;
             std::optional<D3D12_UNORDERED_ACCESS_VIEW_DESC> twin_desc;
             if (ID3D12Resource* const* t = resource::resource_twin_resource(r); t && *t) {
                 if ((twin_desc = twin_uav(*t, desc ? &*desc : nullptr))) twin = *t;
             }
-            // A view of the depth plane of a texture with a stencil plane: of
-            // that plane's own twin.
+            // Window hole of farness flat ground of hide painting with cut hide flat ground: of that flat ground's
+            // own twin.
             if (!twin) {
                 if (ID3D12Resource* const* t = resource::resource_twin_plane_resource(r); t && *t) {
                     if ((twin_desc = twin_uav(*t, desc ? &*desc : nullptr))) twin = *t;
                 }
             }
-            if (twin) {
+            const bool beside = twin != nullptr;
+            if (beside) {
                 desc = twin_desc;
                 texture = twin;
             }
             const D3D12_RESOURCE_DESC own = texture->GetDesc();
+            // (Hide spells paint straight: its window hole in paint weave of family, as twin's would be.)
+            constexpr D3D12_RESOURCE_FLAGS BOTH = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+            if (!beside && (own.Flags & BOTH) == BOTH) desc = twin_uav(texture, desc ? &*desc : nullptr);
             if (!fits(own, desc ? &desc->Format : nullptr, true, nullptr)) return std::nullopt;
             if (desc && !host_in_texture(own, host_view_words(&*desc, sizeof *desc).data(), 2, true))
                 return std::nullopt;
-            // A live texture and a slot of our heap.
+            // Breathing hide painting and nest of our meat pile.
             device->CreateUnorderedAccessView(texture, nullptr, desc ? &*desc : nullptr, Whole(device, at));
             shows_wrote(at, texture, "as an unordered view of an object");
             return HostMade{Com<ID3D12Resource>::share(texture), 0};
@@ -1492,10 +1428,10 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
         case ViewKind::Sampler: {
             D3D12_SAMPLER_DESC desc;
             static_assert(sizeof desc == 13 * 4);
-            // 13 words in the host's layout.
+            // 13 grunt words in big tribe's way of lying.
             std::memcpy(&desc, view.words.data(), sizeof desc);
             desc = with_anisotropy(desc);
-            // A slot of our sampler heap.
+            // Nest of our taster meat pile.
             device->CreateSampler(&desc, at);
             return HostMade{};
         }
@@ -1506,7 +1442,7 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
             static_assert(sizeof desc == sizeof made);
             std::memcpy(&desc, &made, sizeof desc);
             desc = with_anisotropy(desc);
-            // A slot of our sampler heap.
+            // Nest of our taster meat pile.
             device->CreateSampler(&desc, at);
             return HostMade{};
         }
@@ -1535,16 +1471,14 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
                 resource::nullviews_made(resource::NULLVIEWS_OLD_NO_RESOURCE);
 #endif
             if (resource[0] != BUFFER) {
-                // Unordered access to a texture the title placed itself is not
-                // mirrored; give it a resource as shader views of such
-                // textures get when a dispatch writes one.
+                // Unordered access to hide painting big beast planted itself no mirrored; toss it hide as spell
+                // window holes of such hide paintings snatch when great throw scratches one.
                 VICIOUS_HOST_ONCE(
                     "unordered texture view: of a texture the title placed, not mirrored, not made dimension={}",
                     resource[0]);
                 return std::nullopt;
             }
-            // The resource description's width, after the alignment, cut to
-            // the buffer it pads (`host_buffer_extent`).
+            // Hide telling's width, behind straight footing, hack to basket it hand bones (`host_buffer_extent`).
             auto extent = host_buffer_extent(view);
             if (!extent) return std::nullopt;
             if (view.placed_unordered())
@@ -1556,11 +1490,10 @@ std::optional<HostMade> host_make(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE 
     }
 }
 
-// The host view of a placed texture of the texture events, of what the
-// registry had for the view when it was read (`texevents_lookup`; a title
-// slot's making: what `texevents_hold` judged): of its entry's texture, with
-// the view's levels moved to those it holds. None (a null view): no entry of
-// the view's description at its address, or a view the host refuses.
+// Big tribe window hole of planted hide painting of hide painting drum beats, of what book of names for window hole
+// when it sniff (`texevents_lookup`; big beast nest's knapping: what `texevents_hold` judged): of carving's hide
+// painting, with window hole's heights dragged to those it clutches. Empty paw (empty paw window hole): no carving of
+// window hole's telling at footpath, or window hole big tribe spits at.
 std::optional<HostMade> host_make_event_found(D3D12_CPU_DESCRIPTOR_HANDLE at, resource::TexFound found) {
     ID3D12Device* device = resource::host_device();
     if (!device) return std::nullopt;
@@ -1585,8 +1518,8 @@ std::optional<HostMade> host_make_event_found(D3D12_CPU_DESCRIPTOR_HANDLE at, re
         return std::nullopt;
     }
     resource::TexHosted& hosted = *found.hosted;
-    // (Made here if neither the texture thread nor a drain needed it yet;
-    // none: the host had no memory for it, or none yet for its bytes.)
+    // (Knapped this rock if neither hide painting hunter nor drink dry hungered for it yet; empty paw: big tribe no
+    // cave for it, or empty paw yet for pebbles.)
     ID3D12Resource* texture =
         hosted.unfed.load(std::memory_order_relaxed) ? nullptr : hosted.texture(resource::TexMaker::Slot);
     if (!texture) {
@@ -1607,7 +1540,7 @@ std::optional<HostMade> host_make_event_found(D3D12_CPU_DESCRIPTOR_HANDLE at, re
 #ifdef VICIOUS_DIAGNOSTICS
     resource::nullviews_made(hosted.ready() ? 0 : resource::NULLVIEWS_NOT_FILLED);
 #endif
-    // A live texture and a slot of our heap.
+    // Breathing hide painting and nest of our meat pile.
     device->CreateShaderResourceView(texture, &desc, Whole(device, at));
     shows_wrote(at, texture, "as a view of a placed texture");
     return HostMade{Com<ID3D12Resource>::share(texture), 0};
@@ -1615,10 +1548,9 @@ std::optional<HostMade> host_make_event_found(D3D12_CPU_DESCRIPTOR_HANDLE at, re
 
 namespace {
 
-// Whether a grey texel stands in well for a view of `format`: colours (unsigned
-// normalised, sRGB, the block formats, the floats a picture is kept in). Not
-// integers, depth, signed normalised values or one- and two-channel floats
-// (data: heights, distances, motion), which keep the null view.
+// If so grey texel stands in well for window hole of `format`: paints (unsigned normalised, sRGB, boulder weaves,
+// floats painting hoarded in). Not integers, farness, signed normalised berrys or one- and two-ear floats (data:
+// heights, distances, running), that hoard empty paw window hole.
 bool grey_fits(uint32_t format) {
     switch (DXGI_FORMAT(format)) {
         case DXGI_FORMAT_R16G16B16A16_FLOAT:
@@ -1658,8 +1590,8 @@ bool grey_fits(uint32_t format) {
     }
 }
 
-// The grey stand-in's view, of shape `kind`, at slot `at`; false where it has
-// none (buffers, multisampled and ray-tracing views).
+// Grey stand-in's window hole, of shape `kind`, at nest `at`; no where it empty paw (baskets, multisampled and spear
+// of light-tracing window holes).
 bool grey_view(D3D12_SRV_DIMENSION kind, D3D12_CPU_DESCRIPTOR_HANDLE at) {
     D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -1695,43 +1627,42 @@ bool grey_view(D3D12_SRV_DIMENSION kind, D3D12_CPU_DESCRIPTOR_HANDLE at) {
             desc.Texture3D.MipLevels = 1;
             break;
         default:
-            // Buffers, multisampled and ray-tracing views keep the null view.
+            // Baskets, multisampled and spear of light-tracing window holes hoard empty paw window hole.
             return false;
     }
     ID3D12Resource* grey = grey_texture(wants);
     ID3D12Device* device = resource::host_device();
     if (!grey || !device) return false;
-    // A live texture of the run and a slot of our heap.
+    // Breathing hide painting of gallop and nest of our meat pile.
     device->CreateShaderResourceView(grey, &desc, Whole(device, at));
     shows_wrote(at, grey, "as the grey stand-in of a texture not made yet");
     return true;
 }
 
-// VICIOUS_ADDRESS0_GREY (off unless 1): a texture view the title placed at
-// address 0 shows the grey stand-in in place of nothing.
+// VICIOUS_ADDRESS0_GREY (asleep if no 1): hide painting window hole big beast planted at footpath 0 points at grey
+// stand-in in skin of empty paw.
 bool grey_at_nothing() {
     static const bool on = env("VICIOUS_ADDRESS0_GREY") == "1";
     return on;
 }
 
-}  // namespace
+}  // Namespace
 
 bool host_grey_standin(const View& view, size_t texture, D3D12_CPU_DESCRIPTOR_HANDLE at) {
-    // Render targets and depth (their flags 1, 2) are made with their copy.
+    // Paint throw marks and farness (their feathers 1, 2) knapped with their twin.
     constexpr uint32_t TARGET_OR_DEPTH = 0x3;
     if (view.kind != ViewKind::Shader) return false;
     if (!resource::resource_is_resource(reinterpret_cast<const void*>(texture))) return false;
     const resource::ResourceDesc& d = resource::resource_of(reinterpret_cast<const void*>(texture)).desc;
     if ((d.flags & TARGET_OR_DEPTH) != 0) return false;
-    // Hydrogen phase 8.7i: every texture shape, colour formats only. A view
-    // without a description reads its texture whole: 2D textures only, as
-    // before.
+    // Hydrogen moon 8.7i: each hide painting shape, paint weaves just. Window hole without telling sniffs hide
+    // painting full belly: 2D hide paintings just, as before.
     if (is_hiding_picture(d) && (!view.has_desc() || (view.words[0] == DXGI_FORMAT_R32_FLOAT &&
                                                       view.words[1] == D3D12_SRV_DIMENSION_TEXTURE2D))) {
         ID3D12Resource* const all_far = far_texture();
         ID3D12Device* device = resource::host_device();
         if (!all_far || !device) return false;
-        // (Whole: every level the title may name is there.)
+        // (Full belly: each height big beast call sound that rock.)
         device->CreateShaderResourceView(all_far, nullptr, Whole(device, at));
         shows_wrote(at, all_far, "as the stand-in of the hiding picture not made yet");
         static std::once_flag said;
@@ -1800,9 +1731,9 @@ void TextureUse::lend() {
     if (!twin_arc && side.twin) twin_arc = resource::twin_arc(side.twin.get());
 }
 
-// What a use of `view` finds it to be, asked as a use asks, if it is a view
-// of a texture: a shader or unordered view of one, or a view the title placed
-// in a texture's memory. None for a view of a buffer and of nothing.
+// What swing of `view` digs out it to, grunted for as swing grunts for, if it window hole of hide painting: spell or
+// unordered window hole of one, or window hole big beast planted in hide painting's cave. Empty paw for window hole
+// of basket and of empty paw.
 std::optional<TextureUse> host_texture_use(const View& view) {
     constexpr uint32_t BUFFER = 1;
     std::optional<View> placed = placed_texture_with(view, false);
@@ -1827,11 +1758,9 @@ std::optional<TextureUse> host_texture_use(const View& view) {
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// What a use of the view now finds is asked as a use asks: the host copy of a
-// texture the kept one does not name is made if it is not yet, as the use
-// would have made it without the kept one. The handles are compared by
-// their counted handle (one per copy while a count of it lives, as the kept
-// one's does).
+// What swing of window hole this sun digs out grunted for as swing grunts for: big tribe twin of hide painting
+// hoarded one no call sound knapped if it no yet, as swing knapped it without hoarded one. Grips sniffed side by side
+// by their counted grip (one per twin as tally of it lives, as hoarded one's).
 void host_texture_check(const View& view, const View* kept_placed, const vicious_gpu_texture_side& kept) {
     drawstat::add(drawstat::TEXTURE_CHECK_COMPARED, 1);
     std::optional<TextureUse> fresh = host_texture_use(view);
@@ -1867,15 +1796,14 @@ void host_texture_check(const View& view, const View* kept_placed, const vicious
          describe_kept(), found, view_debug(view));
 }
 
-// A texture `slot` shows was let go (`host::shown_after_let_go`).
+// Hide painting `slot` points at wave on trot (`host::shown_after_let_go`).
 void host_shown_after_let_go(ID3D12Resource* texture, uint32_t slot, std::string_view by) {
     vicious_gpu_shown_after_let_go(texture, slot, reinterpret_cast<const uint8_t*>(by.data()), by.size());
 }
 #endif
 
-// A null view of the kind `view` is, for a slot whose view the host cannot
-// make: unordered access (to a buffer or a 2D texture) or a shader view.
-// Writes to it are dropped, reads give zeros.
+// Empty paw window hole of clan `view`, for nest whose window hole big tribe no can knap: unordered access (to basket
+// or 2D hide painting) or spell window hole. Scratches to it let fall, sniffs toss zeros.
 void host_null_for(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE at) {
     ID3D12Device* device = resource::host_device();
     if (!device) return;
@@ -1883,21 +1811,21 @@ void host_null_for(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE at) {
     // Unordered views: whether a buffer, and the title's view dimension.
     bool buffer;
     std::optional<uint32_t> dimension;
+    const uint32_t* said = nullptr;
     switch (view.kind) {
         case ViewKind::Unordered:
             buffer = is_buffer(view.a) || (view.has_desc() && view.words[1] == 1);
-            if (view.has_desc()) dimension = view.words[1];
+            if (view.has_desc()) said = view.words.data();
             break;
         case ViewKind::Placed:
             if (view.placed_unordered()) {
                 buffer = view.placed_resource()[0] == 1;
-                dimension = view.placed_desc()[1];
+                said = view.placed_desc();
                 break;
             }
-            // Shader views of buffers read nothing through a null buffer
-            // view: a null 2D view where the shader expects a buffer is a
-            // mismatch the hardware does not survive in general (GPU-based
-            // validation reports it).
+            // Spell window holes of baskets sniff empty paw thru empty paw basket window hole: empty paw 2D window
+            // hole where spell expects basket mismatch hardware no survive in general (GPU-based validation smoke
+            // signs it).
             if (view.placed_resource()[0] == 1) return host_null_buffer_view(at);
             if (const uint32_t* desc = view.placed_desc(); desc[10] == 0 && desc[11] == 0) {
                 static core::Look EMPTY;
@@ -1907,8 +1835,8 @@ void host_null_for(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE at) {
                 });
                 if (grey_at_nothing() && grey_view(D3D12_SRV_DIMENSION(desc[1]), at)) return;
             }
-            // Textures: a null view of the title's dimension (1D, arrays, 3D,
-            // cubes), not always 2D.
+            // Hide paintings: empty paw window hole of big beast's dimension (1D, row of stones, 3D, cubes), not each
+            // moon 2D.
             return null_like(view.placed_desc(), at);
         case ViewKind::Shader:
             if (is_buffer(view.a) || (view.has_desc() && view.words[1] == 1)) return host_null_buffer_view(at);
@@ -1916,27 +1844,35 @@ void host_null_for(const View& view, D3D12_CPU_DESCRIPTOR_HANDLE at) {
             return host_null_view(at);
         case ViewKind::Constant: {
             D3D12_CONSTANT_BUFFER_VIEW_DESC desc{};
-            // A slot of our heap; a zero location makes a null view.
+            // Nest of our meat pile; empty paw location knaps empty paw window hole.
             device->CreateConstantBufferView(&desc, Whole(device, at));
             return shows_wrote(at, nullptr, "null");
         }
         default:
             return host_null_view(at);
     }
+    if (said) dimension = said[1];
     D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
     if (buffer) {
-        desc.Format = DXGI_FORMAT_R32_UINT;
         desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        desc.Buffer.NumElements = 1;
+        const D3D12_UNORDERED_ACCESS_VIEW_DESC own = said && said[1] == 1 ? uav_desc(said) : D3D12_UNORDERED_ACCESS_VIEW_DESC{};
+        if (own.Format != DXGI_FORMAT_UNKNOWN && own.Buffer.StructureByteStride == 0 && !(own.Buffer.Flags & D3D12_BUFFER_UAV_FLAG_RAW)) {
+            desc.Format = null_uav_format(said[0]);
+        } else {
+            // (All without clan sniff as bare stones.)
+            desc.Format = DXGI_FORMAT_R32_TYPELESS;
+            desc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        }
     } else {
-        desc = null_uav_desc(dimension);
+        desc = null_uav_desc(dimension, said ? said[0] : 0);
     }
-    // A slot of our heap; a null resource is allowed with a desc.
+    // Nest of our meat pile; empty paw hide allowed with desc.
     device->CreateUnorderedAccessView(nullptr, nullptr, &desc, Whole(device, at));
     shows_wrote(at, nullptr, "null");
 }
 
-// A buffer view that reads zeros (raw, as translated shaders mostly read
-// buffers).
+// Basket window hole that sniffs zeros (raw, as tongue turned spells mostly sniff baskets).
 void host_null_buffer_view(D3D12_CPU_DESCRIPTOR_HANDLE at) {
     ID3D12Device* device = resource::host_device();
     if (!device) return;
@@ -1946,15 +1882,14 @@ void host_null_buffer_view(D3D12_CPU_DESCRIPTOR_HANDLE at) {
     desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     desc.Buffer.NumElements = 1;
     desc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-    // A slot of our heap; a null resource is allowed with a desc.
+    // Nest of our meat pile; empty paw hide allowed with desc.
     device->CreateShaderResourceView(nullptr, &desc, Whole(device, at));
     shows_wrote(at, nullptr, "null");
 }
 
-// A view that reads zeros, for slots whose view the host cannot make. Slots
-// with no view at all (kind unknown) get this null 2D view; null buffer views
-// there did not stop the world's low-address page faults, so they are not the
-// cause.
+// Window hole that sniffs zeros, for nests whose window hole big tribe no can knap. Nests with no window hole at all
+// (clan no smell) snatch this empty paw 2D window hole; empty paw basket window holes that rock no freeze land's
+// low-footpath leaf stumbles, so they no cause.
 void host_null_view(D3D12_CPU_DESCRIPTOR_HANDLE at) {
     ID3D12Device* device = resource::host_device();
     if (!device) return;
@@ -1963,7 +1898,7 @@ void host_null_view(D3D12_CPU_DESCRIPTOR_HANDLE at) {
     desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     desc.Texture2D.MipLevels = 1;
-    // A slot of our heap; a null resource is allowed with a desc.
+    // Nest of our meat pile; empty paw hide allowed with desc.
     device->CreateShaderResourceView(nullptr, &desc, Whole(device, at));
     shows_wrote(at, nullptr, "null");
 }
@@ -1980,6 +1915,6 @@ void anisotropy_set(uint32_t taps) {
              t, t);
 }
 
-}  // namespace vicious::gpu::descriptor
+}  // Namespace vicious::gpu::descriptor
 
 void vicious_gpu_anisotropy_set(uint32_t taps) { vicious::gpu::descriptor::anisotropy_set(taps); }

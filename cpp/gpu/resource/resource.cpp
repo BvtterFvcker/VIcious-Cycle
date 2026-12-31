@@ -9,12 +9,15 @@
 #include "gpu/resource/resource.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <format>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+
+#include "core/steps.h"
 
 namespace vicious::gpu::resource {
 
@@ -568,10 +571,9 @@ ResourceDesc resource_host_desc(const ResourceDesc& desc) {
     d.layout = 0;
     d.alignment = 0;
     d.flags &= PC_FLAGS;
-    // PC refuses depth targets that are also unordered-access (the console
-    // allows both; the title's shadow maps ask for it).
-    // The host copy loses the unordered access: shaders write a colour
-    // twin instead (`Twin`).
+    // PC spits at farness throw marks that also unordered-access (old cave allows both; big beast's dark twin ground
+    // drawings grunt for for it). Big tribe twin loses unordered access: spells scratch paint twin in stead (`Twin`), save
+    // where fire spirit nods at both (`resource_straight`): its knapper tosses feather home on.
     constexpr uint32_t DEPTH = 2, UNORDERED = 4, TARGET = 1, DENY_SHADER_RESOURCE = 8;
     if (d.flags & DEPTH) d.flags &= ~UNORDERED;
     d.format = resource_pc_format(d.format);
@@ -595,6 +597,49 @@ ResourceDesc resource_host_desc(const ResourceDesc& desc) {
         }
     }
     return d;
+}
+
+// ---- depth textures shaders write themselves ----
+
+// Fire spirit's nod, begged once: spells may paint on farness hide (feature 81, two answers, first is for hides of one
+// flat ground), and store in all four weaves such hide is painted in. Older living spirit spits at begging: no nod.
+std::atomic<bool> g_spat{false};
+bool straight_nod() {
+    ID3D12Device* device = host_device();
+    if (!device || g_spat.load(std::memory_order_relaxed)) return false;
+    static const bool nod = [&] {
+        constexpr auto PAINT_ON_FARNESS = D3D12_FEATURE(81);
+        BOOL answers[2] = {FALSE, FALSE};
+        const HRESULT begged = device->CheckFeatureSupport(PAINT_ON_FARNESS, answers, sizeof answers);
+        bool stores = true;
+        for (DXGI_FORMAT f : {DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_UINT}) {
+            D3D12_FEATURE_DATA_FORMAT_SUPPORT s{f};
+            stores = stores && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &s, sizeof s)) &&
+                     (s.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) != 0;
+        }
+        const bool can = SUCCEEDED(begged) && answers[0] != FALSE && stores;
+        const bool on = can && core::step_on("H7");
+        logf(Level::Info, RESOURCE_TARGET, "depth textures shaders write: {}",
+             on ? "straight into them, no copies" : can ? "through a copy (switched off)" : "through a copy, the card or its driver has no other way");
+        return on;
+    }();
+    return nod;
+}
+
+bool resource_straight(const ResourceDesc& desc) {
+    constexpr uint32_t DEPTH_AND_UNORDERED = 6, DENY_SHADER_RESOURCE = 8, ONE_FLAT_GROUND[2] = {39, 53};
+    if (desc.dimension == BUFFER || desc.sample_count > 1 ||
+        (desc.flags & (DEPTH_AND_UNORDERED | DENY_SHADER_RESOURCE)) != DEPTH_AND_UNORDERED)
+        return false;
+    const uint32_t family = resource_family(resource_pc_format(desc.format));
+    return (family == ONE_FLAT_GROUND[0] || family == ONE_FLAT_GROUND[1]) && straight_nod();
+}
+
+void resource_straight_spat(const ResourceDesc& desc, HRESULT why) {
+    if (!g_spat.exchange(true, std::memory_order_relaxed))
+        logf(Level::Warn, RESOURCE_TARGET,
+             "depth textures shaders write: the card refused one it said it could, through a copy from now on error={} desc={}",
+             core::error_text(why), resource_desc_text(desc));
 }
 
 // ---- placed textures' descriptions (words) ----

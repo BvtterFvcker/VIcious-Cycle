@@ -11,7 +11,6 @@
 #include <windows.h>
 #include <unknwn.h>
 
-#include <atomic>
 #include <cstdint>
 #include <format>
 #include <string>

@@ -18,4 +18,11 @@ namespace vicious::core {
 // launcher's helper commands, whose output the launcher reads).
 bool step_on(std::string_view step, std::string_view piece, std::string_view what);
 
+// One lever for whole step ("A3": VICIOUS_STEP_A3): up unless 0 or asleep. Only one that is down is howled out, one time.
+// Who asks each sun keeps answer in static of own.
+bool step_on(std::string_view step);
+
+// Lever that sleeps ("K1": VICIOUS_STEP_K1): down unless 1 or on. Only one that is up is howled out, one time.
+bool step_asked(std::string_view step);
+
 }  // namespace vicious::core

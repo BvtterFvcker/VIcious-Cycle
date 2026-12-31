@@ -71,7 +71,6 @@
 #include "hle/xasync.h"
 #include "hle/zlib.h"
 #include "hle/input/input.h"
-#include "hle/input/padtrackmix.h"
 #include "hle/options/options.h"
 
 namespace vicious::hle {
@@ -87,7 +86,6 @@ namespace save_test {
 std::string file_name_of(std::string_view name);
 std::optional<std::string> decoded(const std::string& file);
 std::string dir_of(std::string_view name);
-bool settings_carried_of(const std::filesystem::path& story, const std::filesystem::path& cave);
 bool valid(std::string_view name);
 std::vector<uint8_t> manifest_of(const std::string& name, const std::string& display, const std::vector<std::string>& blobs);
 std::optional<std::vector<std::string>> parsed(const std::vector<uint8_t>& bytes);
@@ -100,6 +98,10 @@ struct Commit {
 };
 std::string round(const std::filesystem::path& dir, const std::vector<Commit>& commits);
 std::string handed_in(const std::filesystem::path& root, uint32_t count);
+std::string saved(const std::filesystem::path& root, const std::string& name, const std::string& blob, const std::vector<uint8_t>& bytes);
+std::string listed(const std::filesystem::path& root);
+std::string held_up(uint32_t ms);
+void crack(const std::filesystem::path& path);
 }  // namespace save_test
 namespace audio {
 void opus_settled(void* handle);
@@ -174,6 +176,7 @@ void vicious_gpu_dlss_fov_widened(float, float) {}
 void vicious_gpu_pipeline_end(uint32_t) {}
 void vicious_gpu_pipeline_save_pipeline_cache(void) {}
 uint64_t vicious_gpu_draw_drawn(void) { return 0; }
+int32_t vicious_gpu_hostdev_world_shown(void) { return 1; }
 int32_t vicious_gpu_passrec_on(void) { return 0; }
 int32_t vicious_gpu_split_on(void) { return 0; }
 void vicious_gpu_split_loader_query(uint8_t, uint64_t, uint64_t, uint64_t) {}
@@ -201,6 +204,8 @@ void vicious_gpu_vmcalls_count(uint32_t, uint64_t) {}
 void vicious_gpu_vmcalls_mapping_note(size_t, uint64_t) {}
 void vicious_gpu_vmcalls_mapping_change(int32_t, size_t, size_t, int32_t, uint64_t) {}
 void vicious_gpu_watch_kernel_write_begins(size_t, size_t) {}
+void vicious_gpu_watch_pond(size_t, size_t) {}
+void vicious_gpu_watch_pond_gone(size_t) {}
 void vicious_gpu_watch_kernel_wrote(size_t, size_t) {}
 uint64_t vicious_gpu_watch_reading_begin(size_t, size_t) { return 0; }
 void vicious_gpu_watch_reading_end(uint64_t) {}
@@ -221,34 +226,22 @@ int32_t vicious_gpu_wcdemand_on_demand(uint32_t, uint64_t, uint32_t) { return 0;
 void vicious_gpu_wcdemand_reserved(size_t, size_t, uint32_t) {}
 void vicious_gpu_memory_saver_set(int32_t) {}
 void vicious_gpu_cardmem_ask_texture_drop(uint32_t) {}
-const char* vicious_gpu_cardmem_texture_drop_status(void) { return ""; }
-uint32_t vicious_gpu_dlss_upscaler(void) { return 0; }
 void vicious_gpu_dlss_ask_upscaler(uint32_t) {}
 void vicious_gpu_dlss_ask_scale(double) {}
-void vicious_gpu_dlss_status(void (*)(void*, const uint8_t*, size_t), void*) {}
-uint32_t vicious_gpu_dlssfg_ask(uint32_t count) { return count; }
-void vicious_gpu_dlssfg_status(void (*)(void*, const uint8_t*, size_t), void*) {}
+void vicious_gpu_dlssfg_ask(uint32_t) {}
 void vicious_gpu_reflex_set(uint8_t) {}
-void vicious_gpu_reflex_status(void (*)(void*, const uint8_t*, size_t), void*) {}
 void vicious_gpu_mfg_unlock_set(int32_t) {}
-void vicious_gpu_mfg_unlock_status(void (*)(void*, const uint8_t*, size_t), void*) {}
 void vicious_gpu_mfg_unlocker_start(int32_t) {}
-void vicious_gpu_mfg_unlocker_status(void (*)(void*, const uint8_t*, size_t), void*) {}
 void vicious_gpu_sharpen_ask(double) {}
 void vicious_gpu_sharpen_mode_set(int32_t) {}
 void vicious_gpu_anisotropy_set(uint32_t) {}
-void vicious_gpu_sharpen_status(uint32_t, void (*)(void*, const uint8_t*, size_t), void*) {}
-// The graphics layer's present module (cpp\gpu\present), stood in for.
+// Picture magic middle man's show day hut part (cpp\gpu\present), stood in for.
 void vicious_gpu_perf_toggle(void) {}
 void vicious_gpu_menu_show(const vicious_gpu_menu_t*) {}
 void vicious_gpu_menu_hide(void) {}
 int32_t vicious_gpu_menu_shown(void) { return 0; }
 uint32_t vicious_gpu_menu_rows_fit(void) { return 0; }
 int32_t vicious_gpu_menu_hit(float, float, int32_t*) { return 0; }
-void vicious_gpu_perf_set(int32_t) {}
-int32_t vicious_gpu_perf_mode(void) { return 0; }
-void vicious_gpu_vsync_set(int32_t) {}
-int32_t vicious_gpu_vsync_wanted(void) { return 0; }
 uint64_t vicious_gpu_perf_frames(void) { return 0; }
 double vicious_gpu_perf_busy(void) { return 0.0; }
 uint64_t vicious_gpu_cardmem_own(void) { return 0; }
@@ -641,28 +634,6 @@ void run_saves(const char* path) {
             check(xs(st::round(dir, commits)) == w[2], line);
         }
     }
-    // Cave of its own (VICIOUS_SANDBOX): story's settings come along once, story's saves never, story stays whole.
-    {
-        namespace fs = std::filesystem;
-        const auto story = root / L"story" / L"u" / L"c", cave = root / L"sandbox" / L"u" / L"c";
-        fs::create_directories(story, ec);
-        fs::create_directories(cave, ec);
-        const std::string kOwn = "SettingsProfileSettings";
-        const auto den = [&](const fs::path& r, const std::string& n) { return r / fs::path(st::dir_of(n)).filename(); };
-        check(!st::settings_carried_of(story, cave) && fs::is_empty(cave, ec), "sandbox: nothing to take along yet");
-        for (const std::string& n : {kOwn, std::string("SARC0000")}) {
-            fs::create_directories(den(story, n), ec);
-            st::round(den(story, n), {{1, n, n, {{"a", {1}}}}});
-        }
-        check(st::settings_carried_of(story, cave), "sandbox: the settings come along");
-        std::string got = st::round(den(cave, kOwn), {});
-        check(got == "v1 " + kOwn + " " + kOwn + " 1 a=01" && !fs::exists(den(cave, "SARC0000"), ec), "sandbox: the settings alone, whole: " + got);
-        check(!fs::exists(cave.parent_path() / L"settings.part", ec), "sandbox: nothing half done is left");
-        st::round(den(cave, kOwn), {{2, kOwn, kOwn, {{"a", {2}}}}});
-        check(!st::settings_carried_of(story, cave), "sandbox: once only");
-        got = st::round(den(cave, kOwn), {}) + ", " + st::round(den(story, kOwn), {}) + ", " + st::round(den(story, "SARC0000"), {});
-        check(got == "v2 " + kOwn + " " + kOwn + " 1 a=02, v1 " + kOwn + " " + kOwn + " 1 a=01, v1 SARC0000 SARC0000 1 a=01", "sandbox: each keeps its own: " + got);
-    }
     // A torn version never costs the save: the newest complete one is read,
     // and only what is older goes.
     {
@@ -699,7 +670,115 @@ void run_saves(const char* path) {
         check(got == "v4 slot Four 1 a=04" && !there(L"v2") && !there(L"v3"), "saves: the next one ends them: " + got);
         std::filesystem::remove(dir / L"v4" / L"0", ec);
         got = st::round(dir, {});
+        check(got == "v4 slot Two 2 a=02 b=03" && there(L"v4"), "saves: with none complete, the save before is read: " + got);
+        std::filesystem::remove_all(dir / L"before", ec);
+        got = st::round(dir, {});
         check(got == "v4 slot Four 1 a=" && there(L"v4"), "saves: with none complete, what is left is read: " + got);
+    }
+    // One grey painting on home wall, whatever nail or paw is in way.
+    {
+        namespace fs = std::filesystem;
+        const auto den = root / L"older";
+        fs::create_directories(den, ec);
+        const auto dir = den / fs::path(st::dir_of("slot")).filename();
+        const auto there = [&](const wchar_t* what) { return fs::exists(dir / what, ec); };
+        // (Paw on bark scroll, nobody else may touch it.)
+        struct Held {
+            HANDLE h;
+            explicit Held(const fs::path& p) : h(CreateFileW(p.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr)) {}
+            ~Held() { CloseHandle(h); }
+        };
+        std::string got = st::saved(den, "slot", "a", {1});
+        check(got == "ok, before: none", "older save: the first one has none before it: " + got);
+        got = st::saved(den, "slot", "b", {2});
+        check(got == "ok, before: kept" && there(L"before") && there(L"v2") && !there(L"v1"), "older save: the one before is kept: " + got);
+        {
+            const Held held(dir / L"before" / L"manifest");
+            const uint64_t from = GetTickCount64();
+            got = st::saved(den, "slot", "a", {3});
+            check(got == "ok, before: left where it is" && there(L"v2") && there(L"v3") && GetTickCount64() - from < 2'000,
+                  "older save: with the old copy held by another program the one before stays as it is, without waiting: " + got);
+        }
+        got = st::round(dir, {});
+        check(got == "v3 slot  2 a=03 b=02" && there(L"before") && !there(L"v2"), "older save: the next look puts it in its place: " + got);
+        // (v5 torn, v3 on wall, in paw of other: nobody washes it.)
+        got = st::saved(den, "slot", "a", {4});
+        fs::copy(dir / L"before", dir / L"v3", fs::copy_options::recursive, ec);
+        {
+            const Held held(dir / L"v3" / L"manifest");
+            got = st::round(dir, {});
+            check(got == "v4 slot  2 a=04 b=02" && there(L"v3"), "older save: a held older version is not deleted: " + got);
+        }
+        got = st::round(dir, {});
+        fs::remove(dir / L"v4" / L"0", ec);
+        {
+            const Held held(dir / L"before" / L"manifest");
+            got = st::round(dir, {});
+            check(got == "current-error" && there(L"before") && there(L"v4"), "older save: held, with the newest torn, it is not taken for missing: " + got);
+        }
+        got = st::round(dir, {});
+        check(got == "v4 slot  2 a=03 b=02", "older save: read again once it is let go: " + got);
+        got = st::saved(den, "slot", "b", {5});
+        check(got == "ok, before: kept" && st::round(dir, {}) == "v5 slot  2 a=03 b=05" && there(L"before"), "older save: the next save goes on from it: " + got);
+        // Wet one, whole, never hung.
+        fs::copy(dir / L"v5", dir / L"v6.new", fs::copy_options::recursive, ec);
+        got = st::round(dir, {});
+        check(got == "v6 slot  2 a=03 b=05" && !there(L"v6.new"), "older save: one written whole but not in its place yet is put there: " + got);
+        fs::copy(dir / L"v6", dir / L"v7.new", fs::copy_options::recursive, ec);
+        fs::remove(dir / L"v7.new" / L"1", ec);
+        got = st::round(dir, {});
+        check(got == "v6 slot  2 a=03 b=05" && !there(L"v7.new"), "older save: a half written one is not: " + got);
+        // Smeared tally.
+        got = st::saved(den, "slot", "a", {6});
+        std::ofstream(dir / L"v7" / L"parts", std::ios::binary) << "2x";
+        got = st::round(dir, {});
+        check(got == "v7 slot  2 a=03 b=05" && there(L"v7"), "older save: a count that is no number is not whole: " + got);
+        // Nothing whole at all.
+        fs::remove_all(dir / L"before", ec);
+        for (const auto& e : fs::directory_iterator(dir, ec)) fs::remove(e.path() / L"manifest", ec);
+        check(st::listed(den) == "", "older save: a slot with nothing whole is not told to the title");
+        got = st::saved(den, "slot", "a", {7});
+        check(got == "ok, before: none" && fs::exists(fs::path(dir) += L".broken", ec) && st::listed(den) == "slot;" && st::round(dir, {}) == "v1 slot  1 a=07",
+              "older save: it is set aside, not listed, and the next save works: " + got + " " + st::listed(den));
+    }
+    // Older one stuck a while, and home wall already holds younger one.
+    {
+        namespace fs = std::filesystem;
+        const auto den = root / L"stuck";
+        fs::create_directories(den, ec);
+        const auto dir = den / fs::path(st::dir_of("slot")).filename();
+        const auto there = [&](const wchar_t* what) { return fs::exists(dir / what, ec); };
+        st::saved(den, "slot", "a", {1});
+        st::saved(den, "slot", "a", {2});
+        fs::copy(dir / L"before", dir / L"v1", fs::copy_options::recursive, ec);
+        std::string got;
+        {
+            const HANDLE paw = CreateFileW((dir / L"v1" / L"manifest").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            got = st::saved(den, "slot", "a", {3});
+            CloseHandle(paw);
+        }
+        check(got == "ok, before: kept" && there(L"v1") && there(L"before"), "older save: a stuck old one stays beside the one before: " + got);
+        got = st::round(dir, {});
+        check(got == "v3 slot  1 a=03" && !there(L"v1") && there(L"before"), "older save: the stuck one does not take the younger one's place: " + got);
+        fs::copy(dir / L"before", dir / L"v1", fs::copy_options::recursive, ec);
+        std::ofstream(dir / L"v1" / L"0", std::ios::binary) << "\x09";
+        fs::remove(dir / L"v3" / L"0", ec);
+        got = st::round(dir, {});
+        check(got == "v3 slot  1 a=02", "older save: with the newest torn the younger of two older ones is read: " + got);
+        // Stone cracked once: new painting on same rock is a whole one.
+        fs::remove_all(dir, ec);
+        st::crack(dir / L"v1");
+        st::crack(dir / L"before");
+        got = st::saved(den, "slot", "a", {4});
+        check(got == "ok, before: none" && st::round(dir, {}) == "v1 slot  1 a=04", "older save: a slot saves again where the disk had failed once: " + got);
+        got = st::saved(den, "slot", "a", {5});
+        fs::remove(dir / L"v2" / L"0", ec);
+        check(got == "ok, before: kept" && st::round(dir, {}) == "v2 slot  1 a=04", "older save: and so does the one before: " + got + " " + st::round(dir, {}));
+    }
+    // Mountain falls as painter holds brush.
+    {
+        const std::string got = st::held_up(200);
+        check(got == "runs out, runs out, runs out, then done, first in time, one time for both, own thread at once", "saves: waits before a failure ends the game: " + got);
     }
     // Updates handed in faster than the disk takes them: written in their
     // order, all of them there for the first read after them, and every call
@@ -2216,100 +2295,6 @@ void run_audio(const char* path) {
     // A read Windows refuses for lack of resources: smaller at once for 1450
     // down to 64 KiB, then waits of 5, 10, 15 ms, 20 in all; no other error.
     {
-        // The pad's track against a device that takes 10 ms at a time, the
-        // title's steps of 256 frames now and then 4 ms late: no silence
-        // between two parts of a sound, and no long silence before it.
-        using vicious::hle::input::track::Pace;
-        Pace pace(480);
-        uint32_t queued = 0, waiting = 0, first_out = 0, dry = 0, left_out = 0;
-        double step_at = 100.0;
-        uint32_t steps = 0;
-        for (uint32_t ms = 0; ms < 4000; ++ms) {
-            while (steps < 600 && double(ms) >= step_at + (steps % 7 == 3 ? 4.0 : 0.0)) waiting += 256, ++steps, step_at += 256.0 / 48.0;
-            if (ms % 10 == 0) {
-                if (queued < 480 && first_out != 0 && steps < 600) ++dry;
-                queued -= std::min(queued, 480u);
-            }
-            if (ms % 3 != 0) continue;
-            const Pace::Next now = pace.next(queued, waiting, false, ms);
-            left_out += now.skip;
-            waiting -= now.skip + now.track;
-            if (now.track != 0 && first_out == 0) first_out = ms;
-            queued += now.track + now.silence;
-        }
-        check(pace.sounds() == 1 && pace.holes() == 0 && dry == 0 && left_out == 0, "the pad's track: a sound without a hole");
-        check(first_out >= 100 && first_out <= 120, "the pad's track: a sound begins within 20 ms");
-        check(queued == 0 && waiting == 0, "the pad's track: nothing is written once the sound is over");
-        // The motors' hum alone: the device never runs dry, and stops with it.
-        Pace hum(480);
-        queued = dry = 0;
-        for (uint32_t ms = 0; ms < 1000; ++ms) {
-            if (ms % 10 == 0) {
-                if (ms > 20 && ms < 500 && queued < 480) ++dry;
-                queued -= std::min(queued, 480u);
-            }
-            if (ms % 3 == 0) {
-                const Pace::Next now = hum.next(queued, 0, ms < 500, ms);
-                queued += now.silence;
-            }
-        }
-        check(dry == 0 && queued == 0 && hum.holes() == 0, "the pad's track: the hum alone");
-        // Far too much waiting: once back to the beginning's.
-        Pace late(480);
-        const Pace::Next caught = late.next(600, 4000, false, 1);
-        check(caught.skip == 4600 - Pace::START && caught.track == Pace::START - 600, "the pad's track: too late is caught up once");
-        // The tones the pad cannot play: every 16th sample is what its
-        // actuators follow. 200 Hz goes through whole, 1.6 to 4.5 kHz leave
-        // under a hundredth, and no number is silence.
-        using vicious::hle::input::track::Low;
-        const auto left_of = [](double hz, float loud, float gain) {
-            Low low;
-            double sum = 0.0;
-            uint32_t n = 0;
-            for (uint32_t i = 0; i < 24000; ++i) {
-                const float v = vicious::hle::input::track::for_pad(low, loud * float(std::sin(6.283185307179586 * hz * i / 48000.0)), gain);
-                if (i >= 1000 && i % 16 == 0) sum += double(v) * v, ++n;
-            }
-            return std::sqrt(2.0 * sum / n);
-        };
-        check(std::fabs(left_of(200.0, 0.25f, 1.0f) - 0.25) < 0.002, "the pad's track: 200 Hz goes through");
-        for (double hz = 1600.0; hz <= 4500.0; hz += 100.0)
-            check(left_of(hz, 0.25f, 1.0f) < 0.0025, fmt("the pad's track: %g Hz is taken out", hz));
-        Low empty;
-        check(vicious::hle::input::track::for_pad(empty, std::numeric_limits<float>::quiet_NaN(), 2.0f) == 0.0f, "the pad's track: no number is silence");
-        // Without a cable: a report every 32/3 ms, two of the title's steps in
-        // each, no silence inside the sound and one silent report at its end.
-        using vicious::hle::input::track::Steps;
-        Steps reports;
-        waiting = left_out = steps = 0;
-        step_at = 100.0;
-        uint32_t sent = 0, last_ones = 0;
-        double due = 0.0;
-        for (uint32_t ms = 0; ms < 4000; ++ms) {
-            while (steps < 600 && double(ms) >= step_at + (steps % 7 == 3 ? 4.0 : 0.0)) waiting += 256, ++steps, step_at += 256.0 / 48.0;
-            if (reports.running() ? double(ms) < due : ms % 3 != 0) continue;
-            const bool resting = !reports.running();
-            const Steps::Next now = reports.next(waiting, false, ms);
-            if (!now.send) continue;
-            due = (resting ? double(ms) : due) + 32.0 / 3.0;
-            left_out += now.skip;
-            waiting -= now.skip + now.track;
-            ++sent, last_ones += now.over;
-        }
-        check(reports.sounds() == 1 && reports.holes() == 0 && left_out == 0 && waiting == 0, "the pad's reports: a sound without a hole");
-        check(last_ones == 1 && sent >= 300 && sent <= 306, "the pad's reports: they end with the sound");
-        // A report's bytes: its numbers, its samples, its checksum.
-        std::array<uint8_t, 64> samples{};
-        for (size_t i = 0; i < samples.size(); ++i) samples[i] = uint8_t(i + 1);
-        const auto one = vicious::hle::input::track::report(0x1F, 0x2E, samples, &vicious::hle::zlib::crc32);
-        std::array<uint8_t, 139> summed{0xA2};
-        std::copy(one.begin(), one.begin() + 138, summed.begin() + 1);
-        const uint32_t sum = vicious::hle::zlib::crc32(0, summed.data(), summed.size());
-        check(one[0] == 0x32 && one[1] == 0xF0 && one[10] == 0x2E && one[13] == 1 && one[76] == 64 && one[77] == 0 &&
-                  one[138] == uint8_t(sum) && one[141] == uint8_t(sum >> 24),
-              "the pad's reports: the bytes of one");
-    }
-    {
         static uint32_t waits = 0, waited = 0;
         const auto pause = [](uint32_t ms) { ++waits, waited += ms; };
         vicious::hle::ReadAgain read(pause);
@@ -2678,59 +2663,10 @@ void run_input(const char* path) {
         check(got == want, "input " + kind + " " + arg.substr(0, 60) + "\n  want " + want + "\n  got  " + got);
     }
     check(lines > 0, "input: fixture lines");
-    {
-        // A drive at 30 updates a second, the pushes asked for every 12 ms: the
-        // strongest of each over a stretch of it.
-        in::car::Feel feel;
-        in::car::Motion m;
-        int64_t now = 1'000'000;
-        const auto drive = [&](int updates, float gas, float brake, auto&& moves) {
-            in::car::Pushes most;
-            for (int i = 0; i < updates; ++i) {
-                moves(m);
-                m.at = now;
-                for (int t = 0; t < 3; ++t, now += 11'111) {
-                    const in::car::Pushes p = feel.next(&m, gas, brake, now);
-                    most.left = std::max(most.left, p.left), most.right = std::max(most.right, p.right);
-                    most.middle = std::max(most.middle, p.middle), most.shake = std::max(most.shake, p.shake);
-                }
-            }
-            return most;
-        };
-        in::car::Pushes p = drive(30, 0, 0, [](in::car::Motion&) {});
-        check(p.left == 0.0f && p.right == 0.0f && p.shake == 0.0f, "car feel: a car that stands is still");
-        const float standing = p.middle;
-        p = drive(60, 1.0f, 0, [](in::car::Motion& x) { x.forward += 0.2f; });
-        check(p.right > 0.2f && p.left == 0.0f && p.middle > standing, "car feel: a hard start pushes the gas alone");
-        p = drive(60, 0.4f, 0, [](in::car::Motion&) {});
-        p = drive(60, 0.4f, 0, [](in::car::Motion&) {});
-        check(p.left == 0.0f && p.right == 0.0f, "car feel: an even drive is still");
-        p = drive(20, 0, 0.3f, [](in::car::Motion& x) { x.forward -= 0.05f; });
-        check(p.left > 0.1f && p.left < 0.2f && p.right == 0.0f, "car feel: a light brake hums");
-        const float hum = p.left;
-        p = drive(25, 0, 1.0f, [](in::car::Motion& x) { x.forward = std::max(0.0f, x.forward - 0.33f); });
-        check(p.left > hum + 0.1f && p.right == 0.0f, "car feel: a hard stop pulses in the brake");
-        m.forward = 25.0f;
-        drive(60, 0, 0, [](in::car::Motion&) {});
-        p = drive(1, 0, 0, [](in::car::Motion& x) { x.forward = 10.0f; });
-        check(p.left > 0.3f && p.right > 0.3f, "car feel: a hit knocks in both");
-        drive(60, 0, 0, [](in::car::Motion&) {});
-        p = drive(20, 0, 0, [](in::car::Motion& x) { x.up -= 0.327f; });
-        check(p.left == 0.0f && p.right == 0.0f, "car feel: nothing in the air");
-        p = drive(1, 0, 0, [](in::car::Motion& x) { x.up = 0.0f; });
-        check(p.left > 0.2f && p.right > 0.2f, "car feel: a landing knocks in both");
-        p = feel.next(nullptr, 1.0f, 1.0f, now);
-        check(p.left == 0.0f && p.right == 0.0f && p.middle == 0.0f, "car feel: nobody drives, nothing moves");
-    }
-    for (const auto& [text, want] : {std::pair("", "off"), std::pair("0", "off"), std::pair("1", "turn=0 gas=1 brake=2 part=50 force=60"),
-                                     std::pair("swap", "turn=0 gas=2 brake=1 part=50 force=60"),
-                                     std::pair("gas=2 brake=3 part=0.3 force=1 flip", "turn=0 gas=2 brake=3 part=30 force=100 flip"),
-                                     std::pair("gas=40 part=x", "off")}) {
-        const std::string got = in::wheel::parsed_for_test(text);
-        check(got == want, std::string("wheel: words of ") + text + ": " + got);
-    }
     const std::string taps = in::test_taps();
     check(taps.empty(), "input: short taps: " + taps);
+    const std::string row = in::actions::test_row();
+    check(row.empty(), "input: the actions' short presses: " + row);
     const std::string active = in::test_active_pad();
     check(active.empty(), "input: the pad last moved: " + active);
     const std::string wheel = in::bindings::test_at_the_wheel();

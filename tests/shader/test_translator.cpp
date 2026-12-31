@@ -1,31 +1,24 @@
-// The translator's own checks: the f16 narrowing against IEEE, the tile list
-// allocation's rewrite, the rewrite of wave64 programs into two console lanes per host
-// lane, and the routing of compact color exports and the 16-bit typed loads.
+// Tongue turner's own sniffs: f16 narrowing against IEEE, mosaic piece trail dug hole's rewrite, rewrite of wave64
+// chants into two old cave fingers per big tribe finger, and routing of compact paint exports and 16-seed typed
+// hauls.
 //
-//   test_translator halves | sample | exact | kinds | dof | tiles | twins | waits | exports | reads | forms | hoist | steps | lowers |
+// test_translator halves | taste | exact | clans | dof | mosaic pieces | twins | squats | exports | sniffs | forms |
+// hoist | steps | lowers |
 //                   outputs | guards | logic | every
-//   test_translator record <created-shaders.bin> <record>
-//   test_translator write <created-shaders.bin> <record>
+// test_translator bone note <knapped-spells.bin> <bone note> test_translator scratch <knapped-spells.bin> <bone note>
 //
-// `every` (2^32 inputs, both roundings) is for a release build only.
-// `record`: every container of the pipeline list's shader file translated,
-// its DXIL's FNV-1a against the recorded one (a record
-// line "C <n> <container> <passes> <translation>"); exits 77 without them.
-// `write`: that record made from the translator as it is (cache\tests\shader\record.txt).
-//   test_translator whole <created-shaders.bin> <record> <nvidia|amd|amd32|amd-older>
-// `whole`: a record of everything the game takes from each translation (the
-// DXIL, what the host binds for it, its rules' digest) as that card has it,
-// to hold two translators against each other.
-//   test_translator profile <created-shaders.bin> <hash,hash,...>
-// `profile`: where the time of these programs' translations goes.
-//   test_translator trims <created-pipelines.bin> <created-shaders.bin> [<dxil.dll>]
-// `trims`: the mesh pipelines past the host's 32 KiB of mesh outputs.
-//   test_translator census <created-shaders.bin> <folder>
-// `census`: every container translated as the game does it, with the form each
-// took, what is refused, and what the lowering does not carry over exactly.
-//   test_translator factors <created-shaders.bin> <shaders/replace>
-// `factors`: the hand-written programs whose text may lack a doubling, a
-// times four or a halving of the console code, with the places to read.
+// `every` (2^32 inputs, both roundings) for letting go moult just. `record`: each container of spell road trail's
+// spell bark scroll tongue turned, DXIL's FNV-1a against bone noted one (bone note scratch "C <n> <container>
+// <passes> <translation>"); exits 77 without them. `write`: that bone note knapped from tongue turner as it
+// (cache\tests\shader\record.txt). test_translator full belly <knapped-spells.bin> <bone note>
+// <nvidia|amd|amd32|amd-older> `whole`: bone note of all bones big beast grabs from each other tongue (DXIL, what big
+// tribe ties for it, rules' digest) as that fire spirit it, to clutch two tongue turners against each other.
+// test_translator profile <knapped-spells.bin> <scent,scent,...> `profile`: where sun time of these chants's other
+// tongues trots. test_translator trims <knapped-spell roads.bin> <knapped-spells.bin> [<dxil.dll>] `trims`: net spell
+// roads past big tribe's 32 KiB of net throw outs. test_translator census <knapped-spells.bin> <bundle> `census`:
+// each container tongue turned as big beast it, with form each grabbed, what spat at, and what lowering no carry over
+// exactly. test_translator factors <knapped-spells.bin> <shaders/replace> `factors`: hand-scratched chants whose
+// scratches lack doubling, sun times four or halving of old cave code, with plants to sniff.
 #include <array>
 #include <cctype>
 #include <chrono>
@@ -57,6 +50,7 @@
 #include "bridge/translator.h"
 #include "shader/dxbc/dxbc.h"
 #include "shader/emit/by_hash.h"
+#include "shader/emit/corners.h"
 #include "shader/emit/emit.h"
 #include "shader/emit/env.h"
 #include "shader/emit/front.h"
@@ -71,6 +65,7 @@
 #include "shader/replace/replace.h"
 #include "shader/twin/bases.h"
 #include "shader/twin/twin.h"
+#include "meshrun.h"
 
 namespace {
 
@@ -99,7 +94,7 @@ uint32_t bits(float f) {
     return b;
 }
 
-// The short form the narrowing emits.
+// Pup long form narrowing emits.
 uint32_t short_form(uint32_t x, bool rtz, bool exact) {
     const uint32_t t = x >> 16, sign = t & 0x8000, a = x & 0x7FFFFFFF;
     const uint32_t rebased = a - 0x38000000u;
@@ -120,14 +115,14 @@ uint32_t short_form(uint32_t x, bool rtz, bool exact) {
     }
     float f = f32(a + 0x0C000000u);
     if (!exact) f = rtz ? std::trunc(f) : std::nearbyint(f);
-    // (to u32, saturating; the denormal range keeps f below 2^11)
+    // (to u32, saturating; denormal stretch hoards f down hill 2^11)
     const uint32_t den = f != f ? 0 : f <= 0 ? 0 : f >= 4294967296.0f ? UINT32_MAX : uint32_t(f);
     uint32_t r = a < 0x38800000 ? den : normal;
     if (a > 0x7F800000) r = ((a >> 13) & 0x3FF) | 0x7E00;
     return r | sign;
 }
 
-// The f32 of half `h`, exactly, built in f64.
+// f32 of half hide `h`, exactly, piled up in f64.
 uint32_t widen(uint32_t h) {
     const uint32_t sign = (h & 0x8000) << 16, e = (h >> 10) & 0x1F, m = h & 0x3FF;
     if (e == 0x1F) return sign | 0x7F800000 | m << 13;
@@ -137,7 +132,7 @@ uint32_t widen(uint32_t h) {
 
 double round_even(double q) { return std::nearbyint(q); }
 
-// The binary16 bits of a finite v >= 0, rounded once from v.
+// binary16 seeds of finite v >= 0, rounded one time from v.
 uint32_t ieee_magnitude(double v, bool rtz) {
     if (std::isinf(v)) return 0x7C00;
     const auto round = [&](double q) { return rtz ? std::trunc(q) : round_even(q); };
@@ -153,8 +148,8 @@ uint32_t ieee_magnitude(double v, bool rtz) {
     return uint32_t(e + 15) << 10 | (m - 1024);
 }
 
-// IEEE binary16 of the f32 x, as the console narrows (denormals read as zero,
-// NaNs keep the top of their payload, quieted).
+// IEEE binary16 of f32 x, as old cave narrows (denormals sniff as empty paw, NaNs hoard top of their payload,
+// quieted).
 uint32_t ieee(uint32_t x, bool rtz) {
     const uint32_t sign = (x >> 16) & 0x8000, a = x & 0x7FFFFFFF;
     if (a > 0x7F800000) return sign | 0x7E00 | ((a >> 13) & 0x3FF);
@@ -163,7 +158,7 @@ uint32_t ieee(uint32_t x, bool rtz) {
     return sign | ieee_magnitude(double(f32(a)), rtz);
 }
 
-// Every half, widened, narrows back to itself in both forms.
+// Each half hide, widened, narrows home to itself in both forms.
 void halves() {
     for (uint32_t h = 0; h <= 0xFFFF; ++h) {
         const uint32_t x = widen(h);
@@ -177,8 +172,7 @@ void halves() {
     }
 }
 
-// Every top 19 bits with the low 13 at the rounding edges and two
-// pseudo-random values: the narrowing is IEEE's.
+// Each top 19 seeds with low 13 at rounding cliffs and two pseudo-random berrys: narrowing IEEE's.
 void sample() {
     static const uint32_t LOW[12] = {0, 1, 0x7FF, 0x800, 0x801, 0xFFE, 0xFFF, 0x1000, 0x1001, 0x17FF, 0x1800, 0x1FFF};
     uint32_t seed = 0x9E3779B9u;
@@ -196,7 +190,7 @@ void sample() {
     }
 }
 
-// The exact form equals IEEE's on every NaN payload (sampled) and infinity.
+// Exact form equals IEEE's on each NaN payload (sampled) and infinity.
 void exact() {
     std::vector<uint32_t> ms;
     for (uint32_t m = 1; m < 0x800000; m += 7) ms.push_back(m);
@@ -211,9 +205,8 @@ void exact() {
         for (const bool rtz : {false, true}) CHECK(short_form(x, rtz, true) == ieee(x, rtz), "inf x=%08x", x);
 }
 
-// Per producing operation: f32 results made as the lowering makes them,
-// narrowed; the IEEE half operation for sums, differences and
-// products.
+// Per producing operation: f32 catches knapped as lowering knaps them, narrowed; IEEE half hide operation for sums,
+// differences and products.
 void kinds() {
     const auto f = [](uint32_t h) { return f32(widen(h)); };
     uint32_t seed = 0x12345678u;
@@ -244,7 +237,7 @@ void kinds() {
                 }
             }
         }
-        // (max/min: the other operand when one is a NaN)
+        // (max/min: other operand when one NaN)
         const auto mx = [](float p, float q) { return std::fmax(p, q); };
         const auto mn = [](float p, float q) { return std::fmin(p, q); };
         const std::pair<const char*, float> exact_kinds[7] = {
@@ -266,7 +259,7 @@ void kinds() {
     }
 }
 
-// Every f32 bit pattern, both roundings (a release build).
+// Each f32 seed pattern, both roundings (letting go moult).
 void every() {
     for (uint64_t x = 0; x <= UINT32_MAX; ++x)
         for (const bool rtz : {false, true})
@@ -280,8 +273,7 @@ uint64_t fnv(const uint8_t* p, size_t n) {
     return h;
 }
 
-// Translations as the game makes them on an NVIDIA card with 32-lane waves,
-// every switch as it is by default.
+// Other tongues as big beast knaps them on NVIDIA fire spirit with 32-finger herds, each lever as it by old habit.
 void game_settings() {
     sh::emit::sites::counting = false;
     sh::emit::set_host_vendor(0x10DE);
@@ -289,8 +281,7 @@ void game_settings() {
     sh::emit::set_host_halves(true);
 }
 
-// The containers of the pipeline list's shader file: after "VICPSHD1",
-// u32 length + bytes; the first of each.
+// Containers of spell road trail's spell bark scroll: behind "VICPSHD1", u32 length + pebbles; head of each.
 std::vector<std::pair<size_t, size_t>> containers(const std::vector<uint8_t>& bytes) {
     std::vector<std::pair<size_t, size_t>> all;
     std::vector<uint64_t> seen;
@@ -302,7 +293,7 @@ std::vector<std::pair<size_t, size_t>> containers(const std::vector<uint8_t>& by
             if (at + 4 + len > bytes.size()) break;
             const uint64_t h = fnv(&bytes[at + 4], len);
             bool dup = false;
-            for (const uint64_t s : seen) dup |= s == h;  // (once per file; fine)
+            for (const uint64_t s : seen) dup |= s == h;  // (one time per bark scroll; fine)
             if (!dup) {
                 seen.push_back(h);
                 all.emplace_back(at + 4, len);
@@ -313,8 +304,7 @@ std::vector<std::pair<size_t, size_t>> containers(const std::vector<uint8_t>& by
     return all;
 }
 
-// One container translated: the FNV-1a of its DXIL, or for a refusal the
-// FNV-1a of the error's text in the record's form.
+// One container tongue turned: FNV-1a of DXIL, or for refusal FNV-1a of bad omen's scratches in bone note's form.
 struct Outcome {
     bool ok = false;
     bool panicked = false;
@@ -358,14 +348,13 @@ std::optional<std::vector<uint8_t>> read_bytes(const char* path) {
     return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
-// The container each thread is translating, for the crash report.
+// Container each hunter tongue turning, for fall smoke sign.
 thread_local size_t g_at = SIZE_MAX;
 thread_local const uint8_t* g_at_bytes = nullptr;
 thread_local size_t g_at_len = 0;
 
 // A crash (an access violation and the like, which no catch takes) names
-// the container being translated and the stack, with file and line where the
-// symbols have them.
+// Container tongue turned and stone stack, with bark scroll and scratch where symbols them.
 LONG WINAPI crash_report(EXCEPTION_POINTERS* ep) {
     std::fprintf(stderr, "crash: exception 0x%08lx at %p while translating container %zu (%016llx)\n",
                  ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress, g_at,
@@ -402,8 +391,7 @@ LONG WINAPI crash_report(EXCEPTION_POINTERS* ep) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
-// Every container run through `each(n, container, length)` on all cores,
-// with a count every 100.
+// Each container gallop thru `each(n, container, length)` on all cores, with tally each 100.
 template <typename F>
 void over_all(const std::vector<uint8_t>& bytes, const std::vector<std::pair<size_t, size_t>>& all, F each) {
     std::atomic<size_t> next{0};
@@ -431,9 +419,8 @@ std::string key_of(const uint8_t* c, size_t len) {
     return key;
 }
 
-// Writes the record of the translator as it is: one line per container,
-// "C <n> <container> - <translation>", the translation being the DXIL's
-// FNV-1a, a refusal's text hash, "panic" or "refused".
+// Scratches bone note of tongue turner as it: one scratch per container, "C <n> <container> - <translation>", other
+// tongue DXIL's FNV-1a, refusal's scratches scent, "panic" or "refused".
 int write_record(const char* shaders, const char* out_path, size_t every) {
     game_settings();
     const auto bytes = read_bytes(shaders);
@@ -460,7 +447,7 @@ int write_record(const char* shaders, const char* out_path, size_t every) {
     return 0;
 }
 
-// Everything the game takes from a translation, as one number.
+// All bones big beast grabs from other tongue, as one tally.
 uint64_t whole_of(const sh::emit::HostShader& h) {
     std::vector<uint8_t> all(h.dxil);
     const auto put = [&](const auto& v) {
@@ -498,13 +485,13 @@ uint64_t whole_of(const sh::emit::HostShader& h) {
     return fnv(all.data(), all.size());
 }
 
-// See the top. One line a container: "<n> <container> <translation or its
-// refusal> <rules>", a pixel program's variant with the quad mask behind it.
+// Spy top. One scratch container: "<n> <container> <translation or its refusal> <rules>", dot chant's variant with
+// four pack paw print at tail of it.
 int whole(const char* shaders, const char* out_path, std::string_view card) {
     sh::emit::sites::counting = false;
     const bool amd = card.starts_with("amd");
     sh::emit::set_host_vendor(amd ? 0x1002 : 0x10DE);
-    // (amd-older: an RX 6800)
+    // (amd-older: RX 6800)
     sh::emit::set_host_card(card == "amd-older" ? 0x73BF : 0);
     sh::emit::set_host_min_wave(32);
     sh::emit::set_host_max_wave(card == "amd" || card == "amd-older" ? 64 : 32);
@@ -543,8 +530,7 @@ int whole(const char* shaders, const char* out_path, std::string_view card) {
     return out ? 0 : 1;
 }
 
-// The recorded translation of each container against ours, or of one in
-// `every`.
+// Bone noted other tongue of each container against ours, or of one in `every`.
 int record(const char* shaders, const char* before, size_t every) {
     game_settings();
     const auto bytes = read_bytes(shaders);
@@ -573,14 +559,14 @@ int record(const char* shaders, const char* before, size_t every) {
         Outcome o = outcome(c, len);
         const std::string theirs = want[n].substr(17);
         if ((o.ok && o.ours == theirs) || (!o.ok && o.error_hash == theirs)) {
-            ++same;  // the same translation, or the same refusal
+            ++same;  // same other tongue, or same refusal
         } else if (o.ok && theirs == "panic") {
-            ++gained;  // the record holds a debug check's stop (a register read unset); ours translates
+            ++gained;  // Bone note clutches lice hunt sniff's freeze (pocket sniff unset); ours tongue turns
             std::lock_guard g(say);
             std::fprintf(stderr, "C %zu %s: record panic (a debug check of a register read unset), ours %s\n", n,
                          key.c_str(), o.ours.c_str());
         } else if (!o.ok && theirs.size() == 16 && theirs != "panic") {
-            // (the record holds a translation, or an error whose text hashes differently)
+            // (bone note clutches other tongue, or bad omen whose scratches scents differently)
             ++failed;
             std::lock_guard g(say);
             if (failed <= 20) std::fprintf(stderr, "C %zu %s: record %s, ours %s\n", n, key.c_str(), theirs.c_str(), o.ours.c_str());
@@ -589,21 +575,21 @@ int record(const char* shaders, const char* before, size_t every) {
             std::lock_guard g(say);
             if (differ <= 20) std::fprintf(stderr, "C %zu %s: record %s, ours %s\n", n, key.c_str(), theirs.c_str(), o.ours.c_str());
         } else {
-            ++same;  // both refused (the record's "panic", "refused" or an error; ours an error)
+            ++same;  // Both spat at (bone note's "panic", "refused" or bad omen; ours bad omen)
         }
     });
     std::printf("record: %zu containers: %zu the same, %zu translated differently, %zu refused by ours only, "
                 "%zu translated where the record panicked, %zu not in the record\n",
                 (all.size() + every - 1) / every, size_t(same), size_t(differ), size_t(failed), size_t(gained), size_t(missing));
-    // The wave64 folding's tally over the programs translated here.
+    // wave64 folding's tally over chants tongue turned this rock.
     if (const auto folded = sh::emit::twin_summary()) std::printf("%s\n", folded->c_str());
     return differ || failed ? 1 : 0;
 }
 
-}  // namespace
+}  // Namespace
 
-// Depth of field off: the clamp of the circle of confusion becomes a move of
-// 0 where its low bound is an s_mov'd -23.0, and nothing else changes.
+// Farness of patch asleep: clamp of circle of confusion becomes drag of 0 where low tied s_mov'd -23.0, and empty paw
+// else sheds skin.
 void dof() {
     sh::native::NativeProgram p;
     p.stage = sh::native::HwStage::Ps;
@@ -621,9 +607,8 @@ void dof() {
     CHECK(sh::emit::by_hash::dof_words(p).empty(), "dof words on a vertex program");
 }
 
-// The tile list allocation's rewrite (native::allocate_tiles_per_lane) on a
-// program of two allocations as the console compiler makes them, and on four
-// near misses, which it leaves as they are.
+// Mosaic piece trail dug hole's rewrite (native::allocate_tiles_per_lane) on chant of two dug holes as old cave
+// compiler knaps them, and on four near misses, that it walks off as they.
 namespace tiles_program {
 
 void push(std::vector<uint8_t>& out, std::initializer_list<uint32_t> words) {
@@ -681,7 +666,7 @@ std::vector<uint8_t> program(uint32_t second_offset, const Regs& first, uint32_t
     return out;
 }
 
-}  // namespace tiles_program
+}  // Namespace tiles_program
 
 void tiles() {
     namespace tp = tiles_program;
@@ -724,7 +709,7 @@ void tiles() {
     CHECK(has_smov(11, 0) && has_smov(13, 0), "the bases are 0");
     CHECK(has_vmov(5, -1) && has_vmov(15, -1), "the low lane counts are 0");
     CHECK(has_vmov(6, 4) && has_vmov(16, 14), "each lane's place is its own atomic result");
-    // Near misses, left as they are.
+    // Near misses, walked off as they.
     const auto unchanged = [](std::vector<uint8_t> c, HwStage stage, bool wave64, const char* what) {
         const std::vector<uint8_t> before = c;
         CHECK(!sh::native::allocate_tiles_per_lane(stage, wave64, c) && c == before, "%s: left as it is", what);
@@ -738,12 +723,10 @@ void tiles() {
     unchanged(tp::program(32, clobbered), HwStage::Cs, true, "the result written before the lane's place is taken");
 }
 
-// The rewrite of a console wave64 compute program into two console lanes
-// per host lane (shader/twin) on a small program: every vector instruction
-// twice, the upper copy on the twin VGPRs (through the VGPR bases the code
-// ends with) under the upper half's EXEC; an implicit VCC's upper copy names
-// VCC's upper dword; the EXEC mask stays 64-bit, one dword per half; and a
-// refusal where the rewrite does not cover an instruction.
+// Rewrite of old cave wave64 counting magic chant into two old cave fingers per big tribe finger (shader/twin) on pup
+// chant: each arrow grunt two times, upper twin on twin VGPRs (thru VGPR bases code dusks with) under upper half
+// hide's EXEC; implicit VCC's upper twin call sounds VCC's upper four pebble; EXEC paw print stays 64-seed, one four
+// pebble per half hide; and refusal where rewrite no cover grunt.
 namespace twins_program {
 
 using sh::gfx10::Encoding;
@@ -754,14 +737,14 @@ uint32_t op(Encoding e, const char* name) {
     return o.value_or(0);
 }
 
-// v<vdst> = <src0> (a 9-bit operand)
+// V<vdst> = <src0> (9-seed operand)
 uint32_t vop1(const char* name, uint32_t vdst, uint32_t src0) {
     return 0x3Fu << 25 | vdst << 17 | op(Encoding::Vop1, name) << 9 | src0;
 }
 uint32_t vop2(const char* name, uint32_t vdst, uint32_t src0, uint32_t vsrc1) {
     return op(Encoding::Vop2, name) << 25 | vdst << 17 | vsrc1 << 9 | src0;
 }
-// a compare into VCC
+// Sniff side by side into VCC
 uint32_t vopc(const char* name, uint32_t src0, uint32_t vsrc1) {
     return 0x3Eu << 25 | op(Encoding::Vopc, name) << 17 | vsrc1 << 9 | src0;
 }
@@ -774,18 +757,18 @@ uint32_t sop2(const char* name, uint32_t sdst, uint32_t ssrc0, uint32_t ssrc1) {
 constexpr uint32_t S_ENDPGM = 0x17Fu << 23 | 0x001u << 16;
 constexpr uint32_t V0 = 256, ZERO = 128, ONE = 129, SIXTEEN = 144, VCC = 106, EXEC = 126;
 
-// The program, with `extra` (whole instructions) after its first.
+// Chant, with `extra` (full belly grunts) behind head.
 sh::native::NativeProgram program(std::initializer_list<uint32_t> extra = {}) {
     std::vector<uint32_t> words = {vop1("v_mov_b32", 1, V0)};
     words.insert(words.end(), extra.begin(), extra.end());
     for (const uint32_t w : {
-             vopc("v_cmp_gt_u32", SIXTEEN, 0),                     // vcc = v0 < 16
-             vop2("v_cndmask_b32", 2, ZERO, 1),                    // v2 = vcc ? v1 : 0
-             sop1("s_and_saveexec_b64", 0, VCC),                   // s[0:1] = exec; exec &= vcc
+             vopc("v_cmp_gt_u32", SIXTEEN, 0),                     // Vcc = v0 < 16
+             vop2("v_cndmask_b32", 2, ZERO, 1),                    // v2 = vcc ? v1: 0
+             sop1("s_and_saveexec_b64", 0, VCC),                   // S[0:1] = exec; exec &= vcc
              vop2("v_add_nc_u32", 3, ONE, 2),                      // v3 = v2 + 1
              0x36u << 26 | op(Encoding::Ds, "ds_write_b32") << 18,  // ds_write_b32 v1, v3
              3u << 8 | 1u,
-             sop2("s_or_b64", EXEC, EXEC, 0),  // exec |= s[0:1]
+             sop2("s_or_b64", EXEC, EXEC, 0),  // Exec |= s[0:1]
              S_ENDPGM,
          })
         words.push_back(w);
@@ -801,13 +784,13 @@ sh::native::NativeProgram program(std::initializer_list<uint32_t> extra = {}) {
     return p;
 }
 
-}  // namespace twins_program
+}  // Namespace twins_program
 
 void twins() {
     namespace tw = twins_program;
     namespace g = sh::gfx10;
     using g::Encoding;
-    // the opcodes the rewrite writes, by name and back
+    // Opcodes rewrite scratches, by call sound and home
     for (const char* name : {"v_add_nc_u32", "v_cmp_gt_u32", "v_cndmask_b32", "v_readlane_b32", "v_mov_b32"}) {
         const auto o = g::opcode_of(Encoding::Vop3, name);
         CHECK(o && g::opcode_name(Encoding::Vop3, *o) == name, "VOP3 opcode of %s", name);
@@ -825,12 +808,12 @@ void twins() {
     const sh::native::NativeProgram& p = t.program;
     const auto* io = std::get_if<sh::native::ComputeIo>(&p.io);
     CHECK(p.stage == sh::native::HwStage::Cs && !p.wave64, "a wave32 compute program");
-    CHECK(p.vgprs == 2 * 4 + 2 && t.console_vgprs == 4, "twice the VGPRs and two: %u", unsigned(p.vgprs));
-    CHECK(io && io->threads == (std::array<uint32_t, 3>{32, 1, 1}) && t.host_threads == 32,
+    CHECK(p.vgprs == 2 * 4 + 2, "twice the VGPRs and two: %u", unsigned(p.vgprs));
+    CHECK(io && io->threads == (std::array<uint32_t, 3>{32, 1, 1}),
           "half the threads in one dimension");
     CHECK(io && io->thread_id_vgprs() == 1, "one thread id VGPR");
 
-    // The code: decoded from the start, its instructions' VGPR bases from its end.
+    // Code: decoded from dawn, grunts's VGPR bases from dusk.
     std::vector<g::Instruction> insts;
     g::Refusal refusal;
     CHECK(g::decode(p.code.data(), p.code.size(), insts, refusal), "the rewritten code decodes");
@@ -867,7 +850,7 @@ void twins() {
     CHECK(adds == 2 && lower_add == 1 && upper_add == 1, "the add on v3 and on its twin v7: %d %d %d", adds,
           lower_add, upper_add);
     CHECK(lower_write == 1 && upper_write == 1, "the LDS write from both halves: %d %d", lower_write, upper_write);
-    // The upper copies of the implicit VCC: VOP3 forms naming vcc_hi.
+    // Upper twins of implicit VCC: VOP3 forms naming vcc_hi.
     bool compare_hi = false, select_hi = false, saveexec_left = false;
     std::vector<unsigned> exec_from;
     int and_lo = 0, and_hi = 0;
@@ -879,10 +862,10 @@ void twins() {
             scalar(f.list[2], 107))
             select_hi = true;
         saveexec_left |= n.ends_with("saveexec_b64");
-        // EXEC set from each dword of the console's EXEC
+        // EXEC lay from each four pebble of old cave's EXEC
         if (n == "s_mov_b32" && scalar(f.dst, 126) && f.list_len == 1 && f.list[0].kind == VICIOUS_GFX10_OP_SCALAR)
             exec_from.push_back(f.list[0].a);
-        // the saveexec's AND, one dword of VCC each
+        // Saveexec's AND, one four pebble of VCC each
         if (n == "s_and_b32" && f.list_len == 2) {
             and_lo += scalar(f.list[0], 106);
             and_hi += scalar(f.list[0], 107);
@@ -896,7 +879,7 @@ void twins() {
         for (const unsigned e1 : exec_from) both_halves |= e % 2 == 0 && e1 == e + 1;
     CHECK(both_halves, "EXEC from E.lo, then from E.hi");
 
-    // The IR takes the bases: the twins are registers of their own.
+    // IR grabs bases: twins pockets of their own.
     sh::ir::Program built;
     sh::ir::Error error;
     CHECK(sh::ir::build(p.code.data(), p.code.size(), false, p.vgprs, built, error), "the IR builds: %.*s",
@@ -910,7 +893,7 @@ void twins() {
             }
     CHECK(twin_written && ids_written, "v7 (the twin of v3) and v9 (the upper flat id) written");
 
-    // Refusals: an interpolation, and a wave32 program.
+    // Refusals: interpolation, and wave32 chant.
     const uint32_t interp = 0x32u << 26 | 1u << 18 | tw::op(Encoding::Vintrp, "v_interp_mov_f32") << 16;
     try {
         sh::twin::rewrite(tw::program({interp}));
@@ -930,8 +913,8 @@ void twins() {
     }
 }
 
-// Where the lanes of a one-wave group wait before they read group memory
-// another lane wrote (in_step_waits), and the group memory a program gets.
+// Where fingers of one-herd pack squat before they sniff pack cave other finger scratched (in_step_waits), and pack
+// cave chant snatches.
 void waits() {
     namespace tw = twins_program;
     using tw::Encoding;
@@ -942,7 +925,7 @@ void waits() {
         return 0x17Fu << 23 | tw::op(Encoding::Sopp, name) << 16 | imm;
     };
     const auto write = ds("ds_write_b32", 1, 0, 0), other = ds("ds_read_b32", 3, 0, 2), own = ds("ds_read_b32", 1, 0, 2);
-    // v1 = v0 + 1, v3 = v0 + 16; group memory [v1] = v0
+    // v1 = v0 + 1, v3 = v0 + 16; pack cave [v1] = v0
     const std::vector<uint32_t> head = {tw::vop2("v_add_nc_u32", 1, tw::ONE, 0), tw::vop2("v_add_nc_u32", 3, tw::SIXTEEN, 0),
                                         write[0], write[1]};
     const auto found = [&](std::vector<uint32_t> tail) {
@@ -977,10 +960,10 @@ void waits() {
                  sopp("s_cbranch_execz", 2), other[0], other[1]}) == N(0, 1),
           "a read some lanes skip is waited for before they part");
 
-    // A fence before each access that must not change places with one before it
-    // (lds_fences), whatever way the program came: the accesses' places.
+    // Watch fire before each access that must not shed skin plants with one before it (lds_fences), whatever way
+    // chant wandered in: accesses' plants.
     const auto fenced = [&](std::vector<uint32_t> words) {
-        words.insert(words.begin(), head.begin(), head.begin() + 2);  // (v1, v3: two addresses)
+        words.insert(words.begin(), head.begin(), head.begin() + 2);  // (v1, v3: two footpaths)
         words.push_back(tw::S_ENDPGM);
         std::vector<uint8_t> code;
         for (const uint32_t w : words)
@@ -1021,7 +1004,8 @@ void waits() {
     CHECK(fenced(join({add, add, r})) == Names{R}, "a read behind adds");
     CHECK(fenced(join({add, most})) == Names{"ds_max_u32"}, "two kinds of atomics do not");
     CHECK(fenced(join({w, barrier, r})).empty(), "none behind the program's own barrier");
-    // One constant of four equal bytes written again and again: v2 = 0, v2 = 1, v4 = v2 = 0.
+    // One never changing stone of four equal pebbles scratched one more sun and one more sun: v2 = 0, v2 = 1, v4 = v2
+    // = 0.
     const std::vector<uint32_t> zero = {tw::vop1("v_mov_b32", 2, 128)}, one = {tw::vop1("v_mov_b32", 2, tw::ONE)};
     const auto clear = two(ds("ds_write_b32", 1, 2, 0)), clear3 = two(ds("ds_write_b32", 3, 2, 0));
     CHECK(fenced(join({zero, clear, clear3, clear})).empty(), "clears change places freely");
@@ -1032,8 +1016,8 @@ void waits() {
     CHECK(fenced(join({part, zero, {tw::sop1("s_mov_b64", tw::EXEC, 0)}, clear, clear3})) == Names{W},
           "a value some of the writing lanes never got");
 
-    // The same for a console wave in two host waves (lds_left_out), whose waits stand before each
-    // access unless it is left out: the places left.
+    // same for old cave herd in two big tribe herds (lds_left_out), whose squats stand before each access if no it
+    // walked off out: plants walked off.
     const auto waited = [&](std::vector<uint32_t> words) {
         words.insert(words.begin(), head.begin(), head.begin() + 2);
         words.push_back(tw::S_ENDPGM);
@@ -1070,8 +1054,8 @@ void waits() {
     CHECK(waited(join({add, add, most})) == Names{"ds_max_u32"}, "the halves: two kinds of atomics");
     CHECK(fenced(join({w, r, w, r})) == Names({R, W, R}), "each turn from one to the other");
 
-    // A group that signs off from a count the groups share (sign_off_waits): how many atomics wait,
-    // and how many blocks at their end. Buffers are told apart by the scalar register they lie in.
+    // Pack that signs asleep from tally packs chew together (sign_off_waits): how many one breaths squat, and how
+    // many boulders at their dusk. Baskets told apart by lone number pocket they lie in.
     const auto signed_off = [&](std::vector<uint32_t> words) {
         words.insert(words.begin(), head.begin(), head.begin() + 2);
         words.push_back(tw::S_ENDPGM);
@@ -1097,7 +1081,7 @@ void waits() {
         }
         return n;
     };
-    // buffer_atomic_add v<data>, s[4 * buffer ..], what it was given back with glc
+    // buffer_atomic_add v<data>, s[4 * basket..], what it tossed home with glc
     const auto count = [](uint32_t buffer, bool glc, uint32_t data = 2) {
         return std::vector<uint32_t>{0x38u << 26 | tw::op(Encoding::Mubuf, "buffer_atomic_add") << 18 | uint32_t(glc) << 14,
                                      tw::ZERO << 24 | buffer << 16 | data << 8};
@@ -1112,10 +1096,10 @@ void waits() {
     CHECK(signed_off(join({part, skip, count(1, true), tell})) == N(0, 0), "nothing was written");
     CHECK(signed_off(join({count(1, false), part, {sopp("s_cbranch_execz", 2)}, count(1, true)})) == N(0, 0),
           "the others are told nothing");
-    // The write in a branch only some lanes take, the read behind it.
+    // Scratch in path fork just some fingers grab, sniff at tail of it.
     CHECK(fenced(join({part, {sopp("s_cbranch_execz", 2)}, w, r})) == Names{R}, "a write some lanes make");
-    // The read, then the write, in a loop: the write behind this round's read,
-    // the read behind the last round's write.
+    // Sniff, next sun scratch, in circle dance: scratch at tail of this round's sniff, sniff at tail of tail round's
+    // scratch.
     CHECK(fenced(join({r, w, part, {sopp("s_cbranch_execnz", uint32_t(uint16_t(-7)))}})) == Names({R, W}),
           "a loop's rounds");
 
@@ -1133,12 +1117,10 @@ void waits() {
     CHECK(sh::emit::group_dwords(ms) == 512, "a mesh program's too");
 }
 
-// A pixel program's color export slots routed to its outputs (color_outputs):
-// densely numbered exports over the targets CB_SHADER_MASK enables go to the
-// target each stands for; a program whose exports fit either numbering
-// keeps the direct one. And the 16-bit typed loads' names and formats as
-// the buffer lowering reads them (two channels a register, low half first,
-// an integer format's low 16 bits, any other's value as a half).
+// Dot chant's paint export nests routed to throw outs (color_outputs): densely numbered exports over throw marks
+// CB_SHADER_MASK enables trot to throw mark each stands for; chant whose exports fit either numbering hoards direct
+// one. And 16-seed typed hauls's call sounds and weaves as basket lowering sniffs them (two ears pocket, low half
+// hide head, integer weave's low 16 seeds, any other's berry as half hide).
 void exports() {
     namespace emit = sh::emit;
     using Routes = std::array<std::optional<size_t>, 8>;
@@ -1146,7 +1128,7 @@ void exports() {
         sh::native::PsIo ps;
         ps.cb_shader_mask = mask;
         const sh::native::StageIo io = ps;
-        // A non-color element first, so an element's number is never its row.
+        // Non-paint element head, so element's tally no moon row.
         const auto output = [](uint8_t kind, std::optional<uint32_t> row) {
             emit::SigElement e;
             e.index = row.value_or(0);
@@ -1171,8 +1153,7 @@ void exports() {
         return emit::color_outputs(io, outputs, exports);
     };
     for (uint32_t mask = 0; mask < 256; ++mask) {
-        // The signature's and the exports' order reversed: only the slot's
-        // number and the target's row decide.
+        // Hand print's and exports' marching order reversed: just nest's tally and throw mark's row decide.
         std::vector<uint32_t> rows;
         for (uint32_t r = 8; r-- > 0;)
             if (mask & (1u << r)) rows.push_back(r);
@@ -1190,54 +1171,53 @@ void exports() {
             CHECK(direct_routes[row] == std::optional<size_t>{count - n}, "direct mask %#x row %u", mask, row);
         }
     }
-    // Exports that fit either numbering keep the direct one.
+    // Exports that fit either numbering hoard direct one.
     const Routes rows_0_2_4 = {1, std::nullopt, 2, std::nullopt, 3, std::nullopt, std::nullopt, std::nullopt};
     const Routes part = routes({0, 2, 4}, 0xf0f0f, {0, 2});
     CHECK(part == rows_0_2_4, "a part of the enabled targets exported");
     const Routes unbacked = routes({0, 2, 4}, 0xf000f0f, {0, 1, 2});
     CHECK(unbacked == rows_0_2_4, "a target enabled without an output");
-    // A dual-source pixel program: two outputs for one blended target.
+    // Dual-spring dot chant: two throw outs for one blended throw mark.
     const Routes dual = routes({0, 1}, 0xf, {0, 1});
     CHECK(dual[0] == std::optional<size_t>{1} && dual[1] == std::optional<size_t>{2}, "dual source");
-    // Repeated exports, and declared rows the mask leaves out.
+    // Repeated exports, and declared rows paw print walks off out.
     const Routes repeated = routes({0, 1, 2, 3, 4}, 0xf0f0f, {2, 0, 1, 2});
     CHECK(repeated[0] == std::optional<size_t>{1} && repeated[1] == std::optional<size_t>{3} &&
               repeated[2] == std::optional<size_t>{5},
           "repeated exports");
-    // No pixel program: no compact numbering.
+    // No dot chant: no compact numbering.
     sh::native::StageIo vs = sh::native::VsIo{};
     std::vector<emit::SigElement> none;
     CHECK(emit::color_outputs(vs, none, {}) == Routes{}, "a vertex program");
 
-    // The 16-bit typed loads: four names in the typed buffer encoding, each
-    // the 32-bit name with _d16, taken as 16-bit by their prefix and infix.
+    // 16-seed typed hauls: four call sounds in typed basket encoding, each 32-seed call sound with _d16, grabbed as
+    // 16-seed by their prefix and infix.
     for (const char* name : {"tbuffer_load_format_d16_x", "tbuffer_load_format_d16_xy", "tbuffer_load_format_d16_xyz",
                              "tbuffer_load_format_d16_xyzw"}) {
         const std::string n = name;
         CHECK(sh::gfx10::opcode_of(sh::gfx10::Encoding::Mtbuf, n).has_value(), "no opcode %s", name);
         CHECK(n.starts_with("tbuffer_") && n.find("_format_d16_") != std::string::npos, "%s not 16-bit", name);
     }
-    // Their formats: 16-bit UINT (11) and SINT (12) keep the low 16 bits,
-    // 16-bit FLOAT (13) and UNORM (7) are written as halves.
+    // Their weaves: 16-seed UINT (11) and SINT (12) hoard low 16 seeds, 16-seed FLOAT (13) and UNORM (7) scratched as
+    // halves.
     const auto numeric = [](uint8_t f) { return emit::buffer_format(f).value_or(std::pair{std::vector<uint32_t>{}, emit::Numeric::Float}); };
     CHECK(numeric(11).second == emit::Numeric::Uint && numeric(11).first == std::vector<uint32_t>{16}, "format 11");
     CHECK(numeric(12).second == emit::Numeric::Sint, "format 12");
     CHECK(numeric(13).second == emit::Numeric::Float && numeric(7).second == emit::Numeric::Unorm, "formats 13, 7");
-    // The decoration blur's two programs read with bounds.
+    // Decoration blur's two chants sniff with bounds.
     const std::vector<uint64_t> bounded = {0xfd67'a8f1'ed9d'bd52ull, 0x99c7'7b68'6a2d'332cull};
     CHECK(sh::emit::by_hash::bounded_scalar_reads_table() == bounded, "the two blur programs");
-    // The water resolve's rewrites: the same program, each inside its code
-    // with room for its words (s_nop fills the rest).
+    // Wet resolve's rewrites: same chant, each in belly code with room for grunt words (s_nop stuffs rest).
     const auto& water = sh::emit::by_hash::water_resolve_table();
     CHECK(!water.empty(), "the water resolve's rewrites");
     for (const auto& c : water)
         CHECK(c.len == 78528 && c.fnv == 0x50dd'1599'dd20'8467ull && c.every_host && c.to > c.from &&
                   c.to <= c.len && c.words.size() * 4 <= c.to - c.from,
               "water resolve rewrite at %zx", size_t(c.from));
-    // The tile classifier's room for 48 lights: its rules for the one program,
-    // inside its code, each with room for its words; and the group memory.
-    // The lamp shadows' tiles: every program that reads or stores a word keeps the light above the
-    // kind, as the two that only store do; one left in the title's order draws dark boxes.
+    // Mosaic piece classifier's room for 48 glows: rules for one chant, in belly code, each with room for grunt
+    // words; and pack cave. Torch dark twins's mosaic pieces: each chant that sniffs or put aways grunt word hoards
+    // glow up hill clan, as two that just put away; one walked off in big beast's marching order paint strokes dark
+    // boxes.
     {
         size_t reads = 0, stores = 0, turned = 0;
         std::set<std::pair<size_t, uint64_t>> programs;
@@ -1249,7 +1229,7 @@ void exports() {
                 if ((w & 0xFFFF'0000u) == 0xD76F'0000u) ++stores;                               // v_lshl_or_b32
             }
             if (r.words.size() == 2 && (r.words[0] & 0xFFFF'0000u) == 0xD76F'0000u)
-                turned += ((r.words[1] >> 9) & 0x1FFu) == 0x82u;                                // by 2, not 6
+                turned += ((r.words[1] >> 9) & 0x1FFu) == 0x82u;                                // By 2, not 6
         }
         CHECK(programs.size() == 9 && reads == 35 && stores == 18 && turned == stores, "the lamp shadows' tiles");
     }
@@ -1259,11 +1239,10 @@ void exports() {
         CHECK(c.len == 12544 && c.fnv == 0xb65c'23c4'01d0'60aaull && c.every_host && c.to > c.from &&
                   c.to <= c.len && c.words.size() * 4 <= c.to - c.from,
               "tile classifier rewrite at %zx", size_t(c.from));
-    // The doubling's shift reads s96 in both lane coordinates.
+    // Doubling's shift sniffs s96 in both finger coordinates.
     const std::vector<uint32_t> shifts = {0x3402'1660, 0x3400'1460};
     CHECK(std::ranges::any_of(water, [&](const auto& c) { return c.from == 0x1d0 && c.words == shifts; }), "x and y");
-    // The reflections' two spatial filters: ten rewrites each, none over
-    // another, each with room for its words.
+    // Pond faces's two spatial filters: ten rewrites each, empty paw over other, each with room for grunt words.
     for (const auto& [len, fnv] : {std::pair{size_t(5504), 0x5760'82ff'a6c8'171cull}, {size_t(14336), 0x0af3'8db4'05c5'9ec3ull}}) {
         std::vector<bool> taken(len / 4);
         size_t count = 0;
@@ -1281,9 +1260,8 @@ void exports() {
     }
 }
 
-// The programs named in by_hash, translated as on a host of 32-lane waves:
-// how each came out, and the wave64 folding's tally (which of them took the
-// folded form, and the first it refused).
+// Chants named in by_hash, tongue turned as on big tribe of 32-finger herds: how each wandered in out, and wave64
+// folding's tally (that of them grabbed folded form, and head it spat at).
 int ruled(const char* shaders) {
     sh::emit::sites::counting = false;
     const auto bytes = read_bytes(shaders);
@@ -1315,17 +1293,17 @@ int ruled(const char* shaders) {
     return refused ? 1 : 0;
 }
 
-// Neighbouring raw reads joined (join_reads.cpp): a block of reads run over a
-// made-up view before and after, for bases about the view's two ends.
+// Neighbouring raw sniffs joined (join_reads.cpp): boulder of sniffs gallop over knapped-up window hole before and
+// behind, for bases about window hole's two dusks.
 namespace vicious::shader::emit {
 struct ModuleCheck {
     Module m;
     V base{};
     size_t block = 0;
 
-    // Reads of one to four dwords at `at` past the base, a write after the
-    // read `store_after` (none when 0; `group`: into group memory); `bias`:
-    // the view's place in its heap; `root`: through a table's root SRV, bounded by its view's word.
+    // Sniffs of one to four four pebbles at `at` past base, scratch behind sniff `store_after` (empty paw when 0;
+    // `group`: into pack cave); `bias`: window hole's plant in meat pile; `root`: thru stone table's root SRV,
+    // bounded by window hole's grunt word.
     ModuleCheck(const std::vector<std::pair<int32_t, uint32_t>>& at, uint32_t scale, size_t store_after, uint32_t bias,
                 bool group, bool root = false) {
         const Ty i32 = m.int_(32), f32 = m.float_();
@@ -1377,11 +1355,10 @@ struct ModuleCheck {
         m.terminate(block, Term::ret());
     }
 
-    // What the block keeps with `id` as its base: a view of 1024 bytes whose
-    // dwords are their own places, `bias` bytes into its heap. A read whose
-    // later dwords pass 2^32 reads zero there.
-    // Through a root SRV the view has `bytes`, its buffer `behind` dwords more (the
-    // word `word_of` them): a read past those is kept under FAULT.
+    // What boulder hoards with `id` as base: window hole of 1024 pebbles whose four pebbles their own plants, `bias`
+    // pebbles into meat pile. Sniff whose later four pebbles dance 2^32 sniffs empty paw that rock. Thru root SRV
+    // window hole `bytes`, basket `behind` four pebbles more (grunt word `word_of` them): sniff past those hoarded
+    // under FAULT.
     static constexpr uint32_t FAULT = 1000;
     static uint32_t word_of(uint32_t bytes, uint32_t behind) { return bytes - (bytes ? 3 - behind : 0); }
     std::map<uint32_t, uint64_t> run(uint32_t id, uint32_t bias, uint32_t bytes = 1024, uint32_t behind = 3,
@@ -1422,7 +1399,7 @@ struct ModuleCheck {
                         const bool there = at >= bias && at < bias + bytes + (ends ? 0 : 4 * behind);
                         const bool asked = (of(op.args[4]) >> d & 1) != 0;
                         out[d] = !asked ? ~0ull : there ? at + 1 : 0;
-                        // (the first 16 bytes can always be read: State::direct_buffers)
+                        // (head 16 pebbles can each moon sniff: State::direct_buffers)
                         if (asked && !ends && !there && at >= 16) kept[FAULT] += 1;
                     }
             }
@@ -1437,7 +1414,7 @@ struct ModuleCheck {
     }
 
     // The values a module's one block gives what it keeps, for the thread ids
-    // `x` and `y`: integers by their bits, floats by theirs.
+    // `x` and `y`: integers by their seeds, floats by theirs.
     static std::vector<uint32_t> eval(const Module& m, uint32_t x, uint32_t y) {
         std::map<uint32_t, uint64_t> value;
         std::vector<uint32_t> kept;
@@ -1478,7 +1455,7 @@ struct ModuleCheck {
                 out = of(op.a) ? of(op.b) : of(op.c);
             } else if (op.kind == Op::Cast) {
                 const uint32_t a = uint32_t(of(op.a));
-                // (the host's conversion ends at the largest integer)
+                // (big tribe's conversion dusks at largest integer)
                 if (Cast(op.code) == Cast::FpToUi)
                     out = !(f(a) > 0) ? 0 : f(a) >= 4294967296.0f ? UINT32_MAX : uint32_t(f(a));
                 else out = Cast(op.code) == Cast::UiToFp ? std::bit_cast<uint32_t>(float(a)) : a;
@@ -1503,13 +1480,13 @@ struct ModuleCheck {
     }
     static const std::string& callee(const Module& m, const Op& op) { return m.funcs_[op.n].name; }
 
-    // The slot of the root view behind a handle.
+    // Nest of root window hole at tail of grip.
     static std::optional<uint32_t> slot_of(const Module& m, V handle) {
         const auto view = m.root_view(handle);
         return view ? std::optional(view->second) : std::nullopt;
     }
 
-    // The instructions of every block for which `is` holds.
+    // Grunts of each boulder for that `is` clutches.
     static size_t all_ops(const Module& m, auto&& is) {
         size_t n = 0;
         for (const auto& block : m.blocks_)
@@ -1533,8 +1510,8 @@ struct ModuleCheck {
         return SIZE_MAX;
     }
 
-    // A module with a main and what reads the host's slot table: a handle to it
-    // made in a block, and a word read through one.
+    // Hut part with main and what sniffs big tribe's nest stone table: grip to it knapped in boulder, and grunt word
+    // sniff thru one.
     struct Table {
         Module& m;
         Ty i32;
@@ -1567,7 +1544,7 @@ struct ModuleCheck {
         V read(size_t block, V hd, V at) const {
             return m.call(block, load, {m.i32(140), hd, at, m.undef(i32), m.i8(1), m.i32(4)});
         }
-        // How many reads of the table `block` makes.
+        // How many sniffs of stone table `block` knaps.
         size_t reads(size_t block) const {
             return size_t(std::count_if(m.blocks_[block].body.begin(), m.blocks_[block].body.end(), [&](uint32_t i) {
                 return m.insts_[i].op.kind == Op::Call && V::func(m.insts_[i].op.n) == load;
@@ -1575,10 +1552,9 @@ struct ModuleCheck {
         }
     };
 
-    // hoist.cpp: a loop that reads a word of the host's slot table (through a
-    // handle made in the loop) on every pass, and another word on some passes
-    // only, and stores what it read. The module, then the entry, the header,
-    // the side block, the two reads and the handle.
+    // hoist.cpp: circle dance that sniffs grunt word of big tribe's nest stone table (thru grip knapped in circle
+    // dance) on each dance, and other grunt word on some dances just, and put aways what it sniff. Hut part, next sun
+    // carving, head dress, flank boulder, two sniffs and grip.
     struct TableLoop {
         Module m;
         size_t entry = 0, h = 0, side = 0;
@@ -1617,9 +1593,46 @@ struct ModuleCheck {
         return l;
     }
 
-    // hoist.cpp: a branch, then both sides together again. One word of the
-    // table read on the left and once more after, another on either side, each
-    // read through a handle made beside it. The entry, the sides and what follows.
+    // gates.cpp: four sniffs of stone table summed on each road, pick betwixt them, catch put away. `alike`: maybe of
+    // whole pack, else each finger's own; `scratch`: something put away betwixt sniffs and pick.
+    struct Choice {
+        Module m;
+        Table table{m};
+        size_t entry = 0;
+        V pick{};
+    };
+    static void choice(Choice& c, bool alike, bool scratch, bool both) {
+        Module& m = c.m;
+        const Ty i32 = c.table.i32;
+        c.entry = m.new_block();
+        const V p = m.undef(m.ptr(i32));
+        V asked;
+        if (alike) {
+            Op group{Op::Call};
+            group.n = m.dx_func("groupId.i32", Attr::ReadNone, i32, {i32});
+            group.args = {m.i32(94), m.i32(0)};
+            asked = m.push(c.entry, i32, std::move(group));
+        } else {
+            asked = m.load(c.entry, p);
+        }
+        const V maybe = m.cmp(c.entry, pred::EQ, asked, m.i32(3));
+        const V hd = c.table.handle(c.entry);
+        const auto sum = [&](uint32_t from) {
+            V all = m.i32(1);
+            for (uint32_t k = 0; k < 4; ++k)
+                all = m.bin(c.entry, Bin::Add, all, m.extract(c.entry, c.table.read(c.entry, hd, m.i32(from + 4 * k)), 0));
+            return m.bin(c.entry, Bin::Mul, all, all);
+        };
+        const V yes = sum(16), no = both ? sum(64) : m.i32(7);
+        if (scratch) m.store(c.entry, p, m.i32(1));
+        c.pick = m.select(c.entry, maybe, yes, no);
+        m.store(c.entry, p, c.pick);
+        m.terminate(c.entry, Term::ret());
+    }
+
+    // hoist.cpp: path fork, next sun both flanks in one pack one more sun. One grunt word of stone table sniff on
+    // walked off and one time more behind, other on either flank, each sniff thru grip knapped beside it. Carving,
+    // flanks and what follows.
     struct TableSides {
         Module m;
         Table table{m};
@@ -1645,10 +1658,9 @@ struct ModuleCheck {
         m.terminate(s.after, Term::ret());
     }
 
-    // hoist.cpp: `words` words of the table read on one side of the entry's
-    // branch (`early`) and read again further on, by the end of which one way
-    // has left (`gone`) and the other has a branch (`on`) whose one side
-    // (`side`) and what follows it (`last`) both read them.
+    // hoist.cpp: `words` grunt words of stone table sniff on one flank of carving's path fork (`early`) and sniff one
+    // more sun further on, by dusk of that one way walked off (`gone`) and other path fork (`on`) whose one flank
+    // (`side`) and what follows it (`last`) both sniff them.
     struct TableWays {
         Module m;
         Table table{m};
@@ -1664,7 +1676,7 @@ struct ModuleCheck {
         s.side = m.new_block();
         s.last = m.new_block();
         const auto all = [&](size_t block) {
-            // (far apart: words side by side are read together)
+            // (far apart: grunt words flank by flank sniff in one pack)
             for (int32_t k = 1; k <= words; ++k)
                 m.store(block, m.undef(m.ptr(s.table.i32)),
                         m.extract(block, s.table.read(block, s.table.handle(block), m.i32(64 * k)), 0));
@@ -1683,19 +1695,17 @@ struct ModuleCheck {
         m.terminate(s.last, Term::ret());
     }
 
-    // quad_steps.cpp: a layer read on one side of a branch (`side`), then both
-    // ways together (`after`). `each`: the branch hangs on the pixel's own
-    // input, or on a word of the host's table, alike for all of them. On the
-    // side, a picture read where the input says, scaled there (`layer`), one
-    // read where the first one says (`next`), and one of a list, shifted in
-    // level (`listed`), then one whose place comes from the two sides of a
-    // branch of its own (`turned`); after it, one more (`plain`), and
-    // one behind a branch on which way was taken (`late`).
+    // quad_steps.cpp: middle man sniff on one flank of path fork (`side`), next sun both ways in one pack (`after`).
+    // `each`: path fork hangs on dot's own input, or on grunt word of big tribe's stone table, alike for all of them.
+    // On flank, painting sniff where input howls out, scaled that rock (`layer`), one sniff where head one howls out
+    // (`next`), and one of trail, shifted in height (`listed`), next sun one whose plant wanders in from two flanks
+    // of path fork of own (`turned`); behind it, one more (`plain`), and one at tail of path fork on that way grabbed
+    // (`late`).
     struct Layer {
         Module m;
         Table table{m};
         size_t entry = 0, side = 0, after = 0;
-        V layer{}, next{}, listed{}, turned{}, plain{}, late{}, scaled{};
+        V layer{}, next{}, alone{}, listed{}, turned{}, plain{}, late{}, scaled{};
         std::string_view name(V v) const { return m.funcs_[m.insts_[v.i].op.n].name; }
         const std::vector<V>& args(V v) const { return m.insts_[v.i].op.args; }
         size_t many(size_t block, std::string_view of) const {
@@ -1747,6 +1757,8 @@ struct ModuleCheck {
         s.listed = m.call(s.side, shifted, {m.i32(61), list, smp, x, y, w, none, off, off, off, m.f32(0x3f800000), none});
         keep(s.side, s.layer);
         keep(s.side, s.next);
+        s.alone = m.call(s.side, read, {m.i32(60), one, smp, led, led, none, none, off, off, off, none});
+        keep(s.side, s.alone);
         keep(s.side, s.listed);
         const size_t left = m.new_block(), join = m.new_block();
         m.terminate(s.side, Term::cond_br(m.cmp(s.side, pred::OGT, y, x), left, join));
@@ -1769,29 +1781,31 @@ struct ModuleCheck {
         m.terminate(end, Term::ret());
     }
 };
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit
 
-// A texture read behind a branch the pixels of a square take differently gets
-// the steps its coordinates have before it (quad_steps.cpp); one whose
-// coordinates cannot be made there, one every pixel makes and one behind a
-// branch all pixels take alike stay as they are.
+// Hide painting sniff at tail of path fork dots of square grab differently snatches steps coordinates before it
+// (quad_steps.cpp); one whose coordinates no can knapped that rock, one each dot knaps and one at tail of path fork
+// all dots grab alike stay as they.
 void steps() {
     using namespace sh::emit;
     using MC = ModuleCheck;
     {
         MC::Layer s;
         MC::layer(s, true);
+        const bool told = switch_set("VICIOUS_STEP_J8");
         CHECK(s.m.quad_steps(), "steps: nothing changed");
         CHECK(s.name(s.layer) == "dx.op.sampleGrad.f32", "steps: the layer's read still picks its own level");
         CHECK(s.name(s.listed) == "dx.op.sampleGrad.f32", "steps: the list's read still picks its own level");
         CHECK(s.name(s.turned) == "dx.op.sampleGrad.f32", "steps: a place joined from two sides still picks its own level");
-        CHECK(s.name(s.next) == "dx.op.sample.f32", "steps: a read led by a read behind the branch changed");
+        CHECK(s.name(s.next) == (told ? "dx.op.sampleGrad.f32" : "dx.op.sample.f32"), "steps: a read half led by a read is not as asked");
+        CHECK(s.name(s.alone) == "dx.op.sample.f32", "steps: a read led only by a read behind the branch changed");
         CHECK(s.name(s.plain) == "dx.op.sample.f32", "steps: a read every pixel makes changed");
         CHECK(s.name(s.late) == "dx.op.sampleGrad.f32", "steps: a read behind the way each pixel took still picks its own level");
-        // (the scaled x, y, x, and the choice)
-        CHECK(s.many(s.entry, "dx.op.derivCoarseX.f32") == 4 && s.many(s.entry, "dx.op.derivCoarseY.f32") == 4,
+        // (stretched stone, its neighbour, stone itself, picked one, and neighbour once more for sniff half led)
+        const size_t ahead = told ? 5 : 4;
+        CHECK(s.many(s.entry, "dx.op.derivCoarseX.f32") == ahead && s.many(s.entry, "dx.op.derivCoarseY.f32") == ahead,
               "steps: the steps are not taken once each before the branch");
-        CHECK(s.many(s.side, "dx.op.derivCoarseX.f32") == 0, "steps: a step is taken behind the branch");
+        CHECK(s.many(s.side, "dx.op.derivCoarseX.f32") == (told ? 2 : 0), "steps: behind the branch only the read half led asks the card");
         const std::vector<V>& a = s.args(s.layer);
         const V none = s.m.undef(s.m.float_());
         CHECK(a.size() == 17, "steps: the read's parts are not sampleGrad's");
@@ -1821,9 +1835,40 @@ void steps() {
     }
 }
 
-// Reads of the host's tables every pass of a loop makes moved before the loop
-// (hoist.cpp), and only those; one a way through the program makes twice made
-// once before.
+// Sniffs of big tribe's stone tables each dance of circle dance knaps dragged before circle dance (hoist.cpp), and
+// just those; one way thru chant knaps two times knapped one time before.
+void gates() {
+    using namespace sh::emit;
+    using MC = ModuleCheck;
+    using Made = std::array<uint32_t, 2>;
+    const auto written = [](Module& m, const char* what) {
+        m.optimise(opt::DEAD);
+        const std::vector<uint8_t> bits = m.write();
+        CHECK(bits.size() > 4 && bits[0] == 'B' && bits[1] == 'C', what);
+    };
+    {
+        MC::Choice c;
+        MC::choice(c, false, false, false);
+        CHECK((c.m.work_gates() == Made{0, 1}), "gates: work of one side not behind a question to the wave");
+        CHECK(c.table.reads(c.entry) == 0, "gates: a read of the side stays ahead of the question");
+        CHECK(MC::block_of(c.m, c.pick) != c.entry, "gates: the pick is not made where the sides meet");
+        written(c.m, "gates: the module that asks is not written");
+    }
+    {
+        MC::Choice c;
+        MC::choice(c, true, false, true);
+        CHECK((c.m.work_gates() == Made{1, 0}), "gates: a condition alike in the group makes no branch");
+        CHECK(c.table.reads(c.entry) == 0, "gates: a read of one of two sides stays ahead of the branch");
+        written(c.m, "gates: the module with two sides is not written");
+    }
+    {
+        MC::Choice c;
+        MC::choice(c, false, true, false);
+        CHECK((c.m.work_gates() == Made{0, 0}), "gates: reads moved past a write");
+        CHECK(c.table.reads(c.entry) == 4, "gates: a read left its place");
+    }
+}
+
 void hoist() {
     using namespace sh::emit;
     using MC = ModuleCheck;
@@ -1839,7 +1884,7 @@ void hoist() {
         const std::vector<uint8_t> bits = l.m.write();
         CHECK(bits.size() > 4 && bits[0] == 'B' && bits[1] == 'C', "hoist: the module is not written");
     }
-    // A loop whose header the entry reaches by a branch (no block of one way in before it) keeps its reads.
+    // Circle dance whose head dress carving paws at by path fork (no boulder of one way in before it) hoards sniffs.
     {
         MC::TableLoop l = MC::table_loop();
         const size_t other = l.m.new_block();
@@ -1860,8 +1905,7 @@ void hoist() {
         const std::vector<uint8_t> bits = s.m.write();
         CHECK(bits.size() > 4 && bits[0] == 'B' && bits[1] == 'C', "gather: the module is not written");
     }
-    // Eight reads a way may go past are made before the branch; of nine, those
-    // no way goes past at the next one.
+    // Eight sniffs way trot past knapped before path fork; of nine, those no way trots past at one behind one.
     for (const int32_t words : {8, 9}) {
         MC::TableWays s;
         MC::table_ways(s, words);
@@ -1878,7 +1922,7 @@ void hoist() {
 }
 
 // A branch whose two sides do the same is none (Module::same_sides): the alpha test's two ends, chosen
-// by what is left of the quad. Sides that differ, or look at the other lanes, keep their branch.
+// By what walked off of four pack. Flanks that differ, or squint at other fingers, hoard their path fork.
 void sides() {
     using namespace sh::emit;
     enum Way { Same, Differs, Quad, Joined, Apart };
@@ -1928,8 +1972,8 @@ void sides() {
     }
 }
 
-// Threads of one group walked through a module of whole numbers, group memory and meetings, in any order the
-// meetings allow (`turns`): what each keeps; nothing where they do not end or do not meet at one place.
+// Hunters of one pack stalked thru hut part of full belly tallys, pack cave and meetings, in any marching order
+// meetings allow (`turns`): what each hoards; empty paw where they no dusk or no meet at one plant.
 struct GroupRun {
     const sh::emit::Module& m;
     std::vector<std::vector<uint32_t>> kept;
@@ -2028,7 +2072,7 @@ struct GroupRun {
                 if (name == "dx.op.threadId.i32") t.value[i] = who;
                 else if (name == "dx.op.loadInput.i32") t.value[i] = who * 5 + of(op.args[1]) * 3 + 1;
                 else if (name == "dx.op.barrier") t.met = i;
-                else if (name == "dx.op.tertiary.i32" && of(op.args[0]) == 49)  // (unsigned multiply and add)
+                else if (name == "dx.op.tertiary.i32" && of(op.args[0]) == 49)  // (unsigned multiply and heap on)
                     t.value[i] = of(op.args[1]) * of(op.args[2]) + of(op.args[3]);
                 else if (name == "dx.op.keep.i32") kept[who].push_back(of(op.args[1]));
                 else {
@@ -2044,8 +2088,9 @@ struct GroupRun {
     }
 };
 
-// Meeting places of ways inside loops copied for each way in (copyjoins.cpp): programs thrown with dice, loops in
-// loops, ways out of the middle; what every thread keeps is the same before, after, and after the clean-up.
+// Meeting plants of ways in belly circle dances copied for each way in (copyjoins.cpp): chants thrown with dice,
+// circle dances in circle dances, ways out of middle; what each hunter hoards same before, behind, and behind
+// clean-up.
 void joins_copied() {
     using namespace sh::emit;
     std::mt19937 dice(1915);
@@ -2081,7 +2126,7 @@ void joins_copied() {
             V phi;
             std::vector<std::pair<V, size_t>> ways;
         };
-        // (A stretch of the program from `at` on: `of` grows, `at` moves on.)
+        // (stretch of chant from `at` on: `of` grows, `at` drags on.)
         const auto stretch = [&](auto& self, Known& of, uint32_t deep, Loop* loop) -> void {
             for (uint32_t n = 1 + roll(4); n > 0; --n) {
                 const uint32_t kind = roll(10);
@@ -2098,7 +2143,7 @@ void joins_copied() {
                         Known own = of;
                         if (deep > 0 && roll(2)) self(self, own, deep - 1, loop);
                         else if (roll(3)) work(own);
-                        // (A way out of the loop, out of the middle of this side.)
+                        // (way out of circle dance, out of middle of this flank.)
                         if (loop && roll(4) == 0) {
                             const size_t on = m.new_block();
                             loop->ways.emplace_back(any(own), at);
@@ -2160,9 +2205,9 @@ void joins_copied() {
     std::printf("joins: %zu programs with joins copied, %zu without\n", copied, plain);
 }
 
-// The swaps between two halves with their second meetings thinned (swaps.cpp): every thread still reads what was
-// stored for it, in any order of the threads the meetings allow; and inputs read where they are used (relief.cpp):
-// what is kept stays the same to the bit.
+// Swaps betwixt two halves with their two meetings thinned (swaps.cpp): each hunter still sniffs what stored for it,
+// in any marching order of hunters meetings allow; and inputs sniff where they swung (relief.cpp): what hoarded stays
+// same to seed.
 void swaps_and_inputs() {
     using namespace sh::emit;
     std::mt19937 dice(1407);
@@ -2196,8 +2241,8 @@ void swaps_and_inputs() {
             swaps.push_back({own, first, met()});
             return m.bin(at, Bin::Xor, m.bin(at, Bin::Mul, lo, m.i32(31)), hi);
         };
-        // Numbers and conditions made so far on every way to here. In a group all threads go the same way: the
-        // branches ask what the halves have in common.
+        // Tallys and maybes knapped so far on each way to this rock. In pack all hunters trot same way: path forks
+        // grunt for what halves in common.
         struct Pool {
             std::vector<V> n, c;
         } pool;
@@ -2274,7 +2319,7 @@ void swaps_and_inputs() {
         m.terminate(at, Term::ret());
         const uint32_t threads = groups ? 4 : 1;
         Module before = m;
-        // (One thread at a time in each: the number stands for the values it starts with.)
+        // (One hunter at sun time in each: tally stands for berrys it dawns with.)
         const auto run = [&](const Module& of) {
             const GroupRun r(of, groups ? threads : 16, dice);
             CHECK(r.ended, "swaps and inputs, program %d: the threads do not end or meet", program);
@@ -2298,8 +2343,7 @@ void swaps_and_inputs() {
     std::printf("swaps and inputs: %zu of %zu second meetings gone, inputs moved in %zu programs\n", thinned, swapped, moved);
 }
 
-// The console's sequences made the host's operations (pc_forms.cpp): the same
-// bits for every input.
+// Old cave's sequences knapped big tribe's operations (pc_forms.cpp): same seeds for each input.
 void forms() {
     using namespace sh::emit;
     const auto with = [](auto&& build) {
@@ -2316,7 +2360,7 @@ void forms() {
                          {i32, i32, i32});
         const V low = fn("dx.op.binary.i32", Attr::ReadNone, i32, {i32, i32, i32});
         const size_t b = m.new_block();
-        // (a code of no thread id: the values may be any)
+        // (code of no hunter id: berrys any)
         const V x = m.call(b, id, {m.i32(0), m.i32(0)}), y = m.call(b, id, {m.i32(0), m.i32(1)});
         for (const V v : build(m, b, x, y, two, low)) m.call(b, keep, {m.i32(0), v});
         m.terminate(b, Term::ret());
@@ -2330,7 +2374,7 @@ void forms() {
                                     0x8000'0000, 0xffff'fffe, 0xffff'ffff};
     uint32_t r = 12345;
     for (int n = 0; n < 60; ++n) values.push_back((r = r * 1664525 + 1013904223) >> (n % 24));
-    // The bytes picked from two registers.
+    // Pebbles picked from two pockets.
     for (const uint32_t sel : {0x0c060500u, 0x040c0100u, 0x04020100u, 0x07020100u, 0x0c060503u, 0x06050400u, 0x03020100u,
                                0x07060504u, 0x00010203u, 0x0b0a0908u, 0x0d0c0807u, 0x09090909u, 0xff010406u, 0x0c0c0c0cu}) {
         const Module picks = with([&](Module& m, size_t b, V x, V y, V, V) { return std::vector<V>{m.bytes(b, x, y, sel)}; });
@@ -2346,7 +2390,7 @@ void forms() {
                 CHECK(ModuleCheck::eval(picks, x, y) == std::vector<uint32_t>{want}, "forms: the bytes %08x of %08x, %08x", sel, x, y);
             }
     }
-    // The divide, as the console writes it, with the multiply's zero test.
+    // Divide, as old cave scratches it, with multiply's empty paw trial.
     const auto divide = [](bool constant, int change) {
         return [=](Module& m, size_t b, V x, V y, V two, V) {
             if (constant) y = m.i32(60);
@@ -2384,8 +2428,7 @@ void forms() {
         Module other = with(divide(false, change));
         const Module before = other;
         other.pc_forms();
-        // (of the second sequence only the quotient is another: its remainder
-        // is still the divide's)
+        // (of two sequence just quotient other: remainder still divide's)
         const size_t quotients = ModuleCheck::ops(
             other, [](const Module&, const Op& op) { return op.kind == Op::Bin && Bin(op.code) == Bin::UDiv; });
         CHECK(quotients == 0 && divides(other) == size_t(change == 2 ? 1 : 0),
@@ -2394,8 +2437,7 @@ void forms() {
             for (const uint32_t y : values)
                 if (y) same(before, other, x, y, "no divide");
     }
-    // A field by two shifts, a field that fits, one that does not, and bounds
-    // within the value's range and below it.
+    // Patch by two shifts, patch that fits, one that no, and bounds within berry's stretch and down hill it.
     const Module before = with([](Module& m, size_t b, V x, V y, V, V low) {
         const V eight = m.i32(8);
         const V field = m.bin(b, Bin::LShr, m.bin(b, Bin::Shl, x, eight), eight);
@@ -2417,7 +2459,7 @@ void forms() {
     CHECK(bounds == 2, "forms: %zu bounds left, not 2", bounds);
     for (const uint32_t x : values)
         for (const uint32_t y : values) same(before, after, x, y, "fields and bounds");
-    // A thread's number stays below the program's own group, a lane's below its wave.
+    // Hunter's tally stays down hill chant's own pack, finger's down hill herd.
     for (const bool told : {false, true}) {
         Module m;
         if (told) {
@@ -2443,7 +2485,7 @@ void forms() {
         CHECK(now == want, "forms: a thread's numbers are not bounded by %s", told ? "its own group" : "the host's limits");
     }
     // Questions to the wave about a value its lanes hold alike, and those that stay; in the forms
-    // for AMD's compiler all stay.
+    // For AMD's compiler all stay.
     const uint32_t card = sh::emit::host_vendor();
     for (const bool amd : {false, true}) {
         sh::emit::set_host_vendor(amd ? 0x1002 : 0x10DE);
@@ -2467,15 +2509,15 @@ void forms() {
         const auto read = [&](size_t at, V v) { return m.call(at, first, {m.i32(118), v}); };
         const auto least = [&](V v, uint8_t kind) { return m.call(b, over, {m.i32(119), v, m.i8(kind), m.i8(1)}); };
         const auto yes = [&](V v) { return m.call(b, any, {m.i32(113), m.cmp(b, pred::IULT, v, m.i32(5))}); };
-        kept(b, read(b, alike));                                   // goes
-        const V lane = read(b, own);                               // stays
-        kept(b, read(b, m.bin(b, Bin::Mul, lane, m.i32(5))));      // goes
-        kept(b, least(alike, 2));                                  // goes
-        kept(b, least(alike, 0));                                  // stays: a sum
-        kept(b, least(own, 3));                                    // stays
-        kept(b, m.select(b, yes(alike), alike, m.i32(1)));         // goes
-        m.terminate(b, Term::cond_br(yes(own), then, end));        // stays
-        kept(then, read(then, m.bin(then, Bin::Add, lane, m.i32(9))));  // stays: read where other lanes ran
+        kept(b, read(b, alike));                                   // Trots
+        const V lane = read(b, own);                               // Stays
+        kept(b, read(b, m.bin(b, Bin::Mul, lane, m.i32(5))));      // Trots
+        kept(b, least(alike, 2));                                  // Trots
+        kept(b, least(alike, 0));                                  // Stays: sum
+        kept(b, least(own, 3));                                    // Stays
+        kept(b, m.select(b, yes(alike), alike, m.i32(1)));         // Trots
+        m.terminate(b, Term::cond_br(yes(own), then, end));        // Stays
+        kept(then, read(then, m.bin(then, Bin::Add, lane, m.i32(9))));  // Stays: sniff where other fingers galloped
         m.terminate(then, Term::br(end));
         m.terminate(end, Term::ret());
         const auto asks = [&] {
@@ -2489,7 +2531,7 @@ void forms() {
         CHECK(asked == 9 && asks() == stay, "forms: %zu of %zu questions to the wave left, not %zu of 9", asks(), asked, stay);
     }
     sh::emit::set_host_vendor(card);
-    // A choice inside a choice whose question the outer one answers.
+    // Choice in belly choice whose question outer one echos.
     const Module inside = with([](Module& m, size_t b, V x, V y, V, V) {
         const V yes = m.bool_(true);
         const V low = m.cmp(b, pred::IULT, x, m.i32(1000)), high = m.cmp(b, pred::IUGE, x, m.i32(1000));
@@ -2498,11 +2540,11 @@ void forms() {
         const auto pick = [&](V c, uint32_t p, uint32_t q) { return m.select(b, c, m.i32(p), m.i32(q)); };
         return std::vector<V>{
             m.select(b, both, m.bin(b, Bin::Add, pick(odd, 1, 2), x), y),
-            m.select(b, both, pick(odd, 1, 2), y),                          // odd: 1
-            m.select(b, both, pick(high, 3, 4), y),                         // not high: 4
-            m.select(b, either, y, pick(low, 5, 6)),                        // not low: 6
-            m.select(b, m.bin(b, Bin::Xor, both, yes), y, pick(low, 7, 8)),  // low: 7
-            m.select(b, either, pick(low, 9, 10), y),                       // open
+            m.select(b, both, pick(odd, 1, 2), y),                          // Odd: 1
+            m.select(b, both, pick(high, 3, 4), y),                         // Not high: 4
+            m.select(b, either, y, pick(low, 5, 6)),                        // Not low: 6
+            m.select(b, m.bin(b, Bin::Xor, both, yes), y, pick(low, 7, 8)),  // Low: 7
+            m.select(b, either, pick(low, 9, 10), y),                       // Crack
         };
     });
     Module chosen = inside;
@@ -2549,16 +2591,15 @@ void reads() {
             CHECK(check.reads() == c.left, "reads, %s (bias %u): %zu left of %zu, not %zu", c.what, bias, check.reads(),
                   c.at.size(), c.left);
             for (int32_t id = -40; id < 300; ++id) {
-                // (a base just below zero with reads at positive distances is
-                // taken not to happen: `crosses`)
+                // (base just down hill empty paw with sniffs at positive distances grabbed not to happen: `crosses`)
                 if (id < 0 && c.scale < 16) continue;
                 CHECK(check.run(uint32_t(id), bias) == before.run(uint32_t(id), bias), "reads, %s (bias %u): base %d",
                       c.what, bias, id);
             }
         }
-    // The same reads of a table's buffer at a root SRV, which has no end: joined and fenced
-    // (fence_reads), each dword is what the view's own end gives, and none past its buffer is read.
-    // Where the buffer ends with the view, a read across that end alone may be moved.
+    // same sniffs of stone table's basket at root SRV, that no dusk: joined and fenced (fence_reads), each four
+    // pebble what window hole's own dusk tosses, and empty paw past basket sniff. Where basket dusks with window
+    // hole, sniff across that dusk lone dragged.
     for (const Case& c : cases) {
         sh::emit::ModuleCheck check(c.at, c.scale, c.store_after, 0, c.group, true);
         const sh::emit::ModuleCheck before = check;
@@ -2582,7 +2623,7 @@ void reads() {
 }
 
 namespace vicious::shader::emit {
-// A small program and the lowering of it, as the lowering stands once it is set up.
+// Pup chant and lowering of it, as lowering stands one time it lay up.
 struct LowerCheck {
     native::NativeProgram native;
     ir::Program p;
@@ -2621,7 +2662,7 @@ struct LowerCheck {
     LowerCheck(const LowerCheck&) = delete;
 
     const Module& m() const { return l->s.m; }
-    // Whether a helper lane takes another value than the rest where `v` is made.
+    // If so helper finger grabs other berry than rest where `v` knapped.
     bool helpers_own(V v) const {
         if (v.kind != V::Inst) return false;
         const Op& select = ModuleCheck::op_of(m(), v);
@@ -2630,17 +2671,17 @@ struct LowerCheck {
         return helper.kind == Op::Call && ModuleCheck::callee(m(), helper) == "dx.op.isHelperLane.i1";
     }
 };
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit
 
-// What the lowering makes of an instruction.
+// What lowering knaps of grunt.
 void lowers() {
     namespace tw = twins_program;
     using namespace sh::emit;
     using HwStage = sh::native::HwStage;
     try {
-        // A wave's least, most, and, or in a pixel program: a helper lane, which the host's wave
+        // Herd's least, most, and, or in dot chant: helper finger, that big tribe's herd
         // operations leave out, takes its own; a sum has no value for one lane alone, and no other
-        // stage has helper lanes.
+        // Tongue step helper fingers.
         for (const bool pixel : {true, false}) {
             LowerCheck c(pixel ? HwStage::Ps : HwStage::Cs,
                          pixel ? sh::native::StageIo(sh::native::PsIo{})
@@ -2663,8 +2704,8 @@ void lowers() {
                       int(op), pixel ? "pixel" : "compute");
             }
         }
-        // A program that ends where no lane is left, before or behind its one group barrier: every wave
-        // comes to the barrier, and the way out behind it stays. With a second barrier nothing changes.
+        // Chant that dusks where no finger walked off, before or at tail of one pack thorn fence: each herd wanders
+        // in to thorn fence, and way out at tail of it stays. With two thorn fence empty paw sheds skin.
         constexpr uint32_t V_CMPX_EQ_1_V0 = 0x7DA40081, S_CBRANCH_EXECZ = 0xBF880000, S_BARRIER = 0xBF8A0000;
         const auto ways_out = [](const std::vector<uint32_t>& words) {
             const LowerCheck c(HwStage::Cs, sh::native::ComputeIo{0, {64, 1, 1}}, false, words);
@@ -2677,10 +2718,10 @@ void lowers() {
               "a way out behind the barrier");
         CHECK(ways_out({V_CMPX_EQ_1_V0, S_CBRANCH_EXECZ | 2, S_BARRIER, S_BARRIER, tw::S_ENDPGM}) == 1,
               "a way out before two barriers");
-        // The accesses to written views around a group barrier: a load through a read-only view does
-        // not count, nor two loads; one of a written view before a store behind it does.
+        // Accesses to scratched window holes around pack thorn fence: haul thru sniff-just window hole no tally, nor
+        // two hauls; one of scratched window hole before put away at tail of it.
         const auto ordered = [&](std::vector<uint32_t> before, std::vector<uint32_t> behind) {
-            sh::resource::RootParam table;  // a table's address in s4, its high half zero in s5
+            sh::resource::RootParam table;  // Stone table's footpath in s4, high half hide empty paw in s5
             table.root = sh::resource::RootType::Table;
             table.sgprs = 1;
             table.user_data = 4;
@@ -2709,7 +2750,7 @@ void lowers() {
             return false;
         };
         // The constant views read from root CBVs: all three, or as many as there is room for, the one
-        // read most first.
+        // Sniff most head.
         {
             sh::resource::RootParam table;
             table.root = sh::resource::RootType::Table;
@@ -2741,8 +2782,8 @@ void lowers() {
             CHECK(c.l->direct.size() == 2 && !c.l->direct.contains({table.slot, 0}),
                   "%zu constant views where two have room", c.l->direct.size());
         }
-        // The raw buffers read from root SRVs beside them: the one read in a loop first, a constant
-        // view read as often as a buffer before it.
+        // Raw baskets sniff from root SRVs beside them: one sniff in circle dance head, never changing stone window
+        // hole sniff as many moons as basket before it.
         {
             sh::resource::RootParam table;
             table.root = sh::resource::RootType::Table;
@@ -2766,7 +2807,7 @@ void lowers() {
             }
             smem("s_buffer_load_dword", 20, 8, 0);
             smem("s_buffer_load_dword", 20, 12, 0);
-            smem("s_buffer_load_dword", 20, 16, 0);  // the loop: again while the dword is not zero
+            smem("s_buffer_load_dword", 20, 16, 0);  // Circle dance: one more sun as four pebble no empty paw
             words.push_back(0x17Eu << 23 | tw::op(tw::Encoding::Sopc, "s_cmp_lg_u32") << 16 | 128u << 8 | 20u);
             words.push_back(0x17Fu << 23 | tw::op(tw::Encoding::Sopp, "s_cbranch_scc1") << 16 | uint16_t(-4));
             words.push_back(tw::S_ENDPGM);
@@ -2788,7 +2829,7 @@ void lowers() {
             CHECK(c.l->direct.size() == 2 && buffer(16) && !buffer(8) && c.l->direct.contains({table.slot, 0}),
                   "the loop's buffer and the constants where two have room");
         }
-        // buffer_... v1, v0, <view>, 0 idxen
+        // buffer_... v1, v0, <window hole>, 0 idxen
         const auto buffer = [](const char* name, uint32_t view) {
             return std::vector<uint32_t>{0x38u << 26 | tw::op(tw::Encoding::Mubuf, name) << 18 | 1u << 13,
                                          128u << 24 | (view / 4) << 16 | 1u << 8};
@@ -2801,13 +2842,13 @@ void lowers() {
         CHECK(!ordered(load, load), "loads alone");
         CHECK(!ordered({}, store), "nothing before the barrier");
 
-        // A loop that reads one lane's buffer a turn is one read of every lane's own, behind a kill too:
-        // the quads that go on there are whole, as they are before it.
+        // Circle dance that sniffs one finger's basket turn one sniff of each finger's own, at tail of kill too: four
+        // packs that trot on that rock full belly, as they before it.
         for (const bool killed : {false, true}) {
             using tw::Encoding, tw::EXEC, tw::sop1, tw::sop2;
             constexpr uint32_t VOPC = 0x3Eu << 25, SOPP = 0x17Fu << 23;
             const uint32_t cmpx = VOPC | tw::op(Encoding::Vopc, "v_cmpx_eq_u32") << 17;
-            sh::resource::RootParam table;  // a table's address in s4, its high half zero in s5
+            sh::resource::RootParam table;  // Stone table's footpath in s4, high half hide empty paw in s5
             table.root = sh::resource::RootType::Table;
             table.sgprs = 1;
             table.user_data = 4;
@@ -2818,7 +2859,7 @@ void lowers() {
                                            SOPP | tw::op(Encoding::Sopp, "s_cbranch_scc0") << 16 | 11,
                                            sop1("s_wqm_b64", 12, 8), sop2("s_and_b64", EXEC, 10, 12), sop1("s_mov_b64", 10, EXEC)});
             words.insert(words.end(),
-                         {tw::vop1("v_readfirstlane_b32", 3, tw::V0), cmpx | 3,                                 // s3, its lanes
+                         {tw::vop1("v_readfirstlane_b32", 3, tw::V0), cmpx | 3,                                 // s3, fingers
                           0x3Du << 26 | tw::op(Encoding::Smem, "s_load_dwordx4") << 18 | 16 << 6 | 2, 3u << 25,  // s[16:19] at s3
                           0x38u << 26 | tw::op(Encoding::Mubuf, "buffer_load_dword") << 18 | 1 << 13, 128u << 24 | 4 << 16 | 1 << 8,
                           sop1("s_andn2_wrexec_b64", 10, 10),
@@ -2828,13 +2869,13 @@ void lowers() {
                   killed ? " behind a kill" : "", c.res.waterfall.loads.size());
         }
 
-        // A loop round a sampler each lane has the same copy of is one pass; not where the read works out
-        // its level from its neighbours, or where something behind the loop reads what a pass made.
+        // Circle dance round taster each finger same twin of one dance; not where sniff toils out height from
+        // neighbours, or where some bone at tail of circle dance sniffs what dance knapped.
         for (const int kind : {0, 1, 2}) {
             using tw::Encoding, tw::EXEC, tw::sop1;
             constexpr uint32_t SOPP = 0x17Fu << 23;
             const uint32_t cmpx = 0x3Eu << 25 | tw::op(Encoding::Vopc, "v_cmpx_eq_u32") << 17;
-            sh::resource::RootParam table;  // a table's address in s4, its high half zero in s5
+            sh::resource::RootParam table;  // Stone table's footpath in s4, high half hide empty paw in s5
             table.root = sh::resource::RootType::Table;
             table.sgprs = 1;
             table.user_data = 4;
@@ -2846,7 +2887,7 @@ void lowers() {
             for (uint32_t k = 0; k < 4; ++k) words.push_back(tw::vop1("v_mov_b32", 1 + k, 24 + k));
             for (uint32_t k = 0; k < 4; ++k) words.push_back(tw::vop1("v_readfirstlane_b32", 12 + k, tw::V0 + 1 + k));
             for (uint32_t k = 0; k < 4; ++k) words.push_back(cmpx | (1 + k) << 9 | (12 + k));
-            // image_sample_lz v5, [v0, v1], s[32:39], s[12:15], one channel of a 2D view
+            // image_sample_lz v5, [v0, v1], s[32:39], s[12:15], one ear of 2D window hole
             const uint32_t sample = tw::op(Encoding::Mimg, kind == 1 ? "image_sample" : "image_sample_lz");
             words.insert(words.end(), {smem("s_load_dwordx8", 32), 125u << 25,
                                        0x3Cu << 26 | (sample & 0x7F) << 18 | sample >> 7 | 1 << 8 | 1 << 3,
@@ -2861,17 +2902,17 @@ void lowers() {
                   kind, w.compares.size(), want);
         }
 
-        // A loop that takes the lowest bit off a number read from the first lane until one is left:
-        // where the two halves of a console wave do not meet, one with no lane in EXEC would read a
-        // number nothing wrote and never leave, so the lowering asks for the whole wave there. A loop
-        // that counts on the scalar itself is taken as it is.
+        // Circle dance that grabs lowest seed asleep tally sniff from head finger till one walked off: where two
+        // halves of old cave herd no meet, one with no finger in EXEC sniff tally empty paw scratched and no moon
+        // walk off, so lowering grunts for for full belly herd that rock. Circle dance that tallys on lone number
+        // itself grabbed as it.
         for (const bool from_lane : {true, false}) {
             using tw::sop1, tw::vop1, tw::Encoding;
             constexpr uint32_t SOPP = 0x17Fu << 23;
             const auto sop2 = [](const char* name, uint32_t sdst, uint32_t a, uint32_t b) {
                 return 2u << 30 | tw::op(Encoding::Sop2, name) << 23 | sdst << 16 | b << 8 | a;
             };
-            // v1 = s4 in the lanes that hold one; s0 = its first lane's, or s4; the lowest bit off s4
+            // v1 = s4 in fingers that clutch one; s0 = head finger's, or s4; lowest seed asleep s4
             const std::vector<uint32_t> words = {
                 V_CMPX_EQ_1_V0, vop1("v_mov_b32", 1, 4),
                 from_lane ? vop1("v_readfirstlane_b32", 0, tw::V0 + 1) : sop1("s_mov_b32", 0, 4),
@@ -2892,8 +2933,8 @@ void lowers() {
         }
 
         // A loop that serves the lanes that hold one value a round, left by each lane on its own: the two
-        // halves of a console wave go round it a different number of times, so they may meet before and
-        // behind it, never in it.
+        // Halves of old cave herd trot round it other tally of sun times, so they meet before and at tail of it, no
+        // moon in it.
         {
             using tw::sop1, tw::vop1, tw::sop2, tw::Encoding, tw::EXEC;
             constexpr uint32_t VOPC = 0x3Eu << 25, SOPP = 0x17Fu << 23;
@@ -2902,7 +2943,7 @@ void lowers() {
                 sop1("s_mov_b64", 10, EXEC), vop1("v_readfirstlane_b32", 3, tw::V0),
                 VOPC | tw::op(Encoding::Vopc, "v_cmpx_eq_u32") << 17 | 3, sop1("s_andn2_wrexec_b64", 10, 10),
                 SOPP | tw::op(Encoding::Sopp, "s_cbranch_execnz") << 16 | uint16_t(-4),
-                // v1 = the lane's number, by the count of the lanes before it
+                // v1 = finger's tally, by tally of fingers before it
                 0x35u << 26 | tw::op(Encoding::Vop3, "v_mbcnt_lo_u32_b32") << 16 | 1u, 128u << 9 | 193u, tw::S_ENDPGM};
             LowerCheck c = LowerCheck::compute({64, 1, 1}, 512, true, words);
             CHECK(c.l->exchange && !std::get<1>(*c.l->exchange), "the halves of a console wave of 64 meet");
@@ -2920,8 +2961,8 @@ void lowers() {
             sh::emit::set_host_max_wave(0);
         }
 
-        // A swizzle where EXEC leaves lanes out gives 0 for such a lane; with every lane in, it reads
-        // the register as it is.
+        // Swizzle where EXEC walks off fingers out tosses 0 for such finger; with each finger in, it sniffs pocket as
+        // it.
         for (const bool some : {true, false}) {
             // ds_swizzle_b32 v1, v0; ds_write_b32 [v0], v1
             const uint32_t ds = 0x36u << 26 | tw::op(tw::Encoding::Ds, "ds_swizzle_b32") << 18 | 8223,
@@ -2941,8 +2982,8 @@ void lowers() {
                   some ? "some" : "all", reads, kept);
         }
 
-        // Memory read by address: the page's place in the directory is asked once for one address, though
-        // the note of a missing page stands between the reads; an address 4 further may lie on another page.
+        // Cave sniff by footpath: leaf's plant in bundle grunted for one time for one footpath, though notch down of
+        // missing leaf stands betwixt sniffs; footpath 4 further lie on other leaf.
         for (const uint32_t further : {0u, 4u}) {
             const uint32_t by_address = 0x37u << 26 | tw::op(tw::Encoding::Global, "global_load_dword") << 18 | 2u << 14;
             LowerCheck c = LowerCheck::compute({64, 1, 1}, 0, false,
@@ -2960,8 +3001,8 @@ void lowers() {
             CHECK(asked() == (further ? 2 : 1), "%zu page reads of two addresses %u apart", asked(), further);
         }
 
-        // A maximum of two values that may both be zeros: its own step for them only in a program named
-        // for it, and there also in a clamp from zero; never beside another constant.
+        // Maximum of two berrys that both zeros: own step for them just in chant named for it, and that rock also in
+        // clamp from empty paw; no moon beside other never changing stone.
         for (const bool own : {false, true}) {
             by_hash::Lowering how;
             how.own_zeros = own;
@@ -2986,7 +3027,21 @@ void lowers() {
         }
         CHECK(by_hash::own_zeros_table() == std::vector<uint64_t>{0xdf3a'ef23'e6df'0b24}, "the clouds' program");
 
-        // Group memory cleared by the group: every dword by one thread, then the group waits.
+        // Cave fence stands at tail of whole cave, also where chant was carved fatter than its bark says.
+        for (const uint32_t fat : {0u, 1025u}) {
+            const uint32_t write = 0x36u << 26 | tw::op(tw::Encoding::Ds, "ds_write_b32") << 18;
+            by_hash::Lowering own;
+            if (fat) own.lds_dwords = fat;
+            const auto held = by_hash::enter_lowering(own);
+            LowerCheck c = LowerCheck::compute({64, 1, 1}, 2048, false, {write | 0xffc, 1u << 8, tw::S_ENDPGM});
+            c.l->run();
+            const uint32_t cave = fat ? fat : 512;
+            const size_t fences = ModuleCheck::all_ops(c.m(), [&](const Module& m, const Op& op) {
+                return op.kind == Op::Cmp && op.code == pred::IULT && m.int_value(op.b) == int64_t(cave);
+            });
+            CHECK(c.l->s.lds_dwords == cave && fences == 1, "a cave of %u: %u held, %zu fences at its end", cave, c.l->s.lds_dwords, fences);
+        }
+        // Pack cave swept by pack: each four pebble by one hunter, next sun pack squats.
         LowerCheck clears = LowerCheck::compute({16, 4, 1}, 3584, true, {tw::S_ENDPGM});
         clears.l->clear_group_memory();
         CHECK(ModuleCheck::all_ops(clears.m(), [](const Module&, const Op& op) { return op.kind == Op::Store; }) == 896 / 64,
@@ -3002,7 +3057,7 @@ void lowers() {
     }
 }
 
-// A hand-written program is taken only where its inputs and outputs are at the translation's places.
+// Hand-scratched chant grabbed just where inputs and throw outs at other tongue's plants.
 void fits() {
     using namespace sh::emit;
     const auto element = [](const char* name, uint32_t index, uint8_t kind, uint8_t comp, uint32_t row, uint8_t col, uint8_t cols) {
@@ -3032,9 +3087,8 @@ void fits() {
     CHECK(taken("vertex", {element("TEXCOORD", 0, 0, 9, 5, 0, 2)}, {target}), "fits: a vertex input in another register refused");
 }
 
-// Every container translated as on a host of 32-lane waves: how many
-// translate, and the wave64 folding's tally (the programs folded, the first
-// refused).
+// Each container tongue turned as on big tribe of 32-finger herds: how many tongue turn, and wave64 folding's tally
+// (chants folded, head spat at).
 int folds(const char* shaders) {
     sh::emit::sites::counting = false;
     const auto bytes = read_bytes(shaders);
@@ -3046,7 +3100,7 @@ int folds(const char* shaders) {
     const auto all = containers(*bytes);
     std::atomic<size_t> ok{0}, refused{0}, rejected{0};
     std::mutex say;
-    // FOLDS_VALIDATE: the dxil.dll each translation is validated by too.
+    // FOLDS_VALIDATE: dxil.dll each other tongue validated by too.
     char dll_path[1024];
     const DWORD dll_len = GetEnvironmentVariableA("FOLDS_VALIDATE", dll_path, sizeof dll_path);
     const char* dll = dll_len > 0 && dll_len < sizeof dll_path ? dll_path : nullptr;
@@ -3082,7 +3136,7 @@ int folds(const char* shaders) {
     return 0;
 }
 
-// The first identifier of a container that starts with a stage prefix.
+// Head identifier of container that dawns with tongue step prefix.
 std::string program_name(const uint8_t* c, size_t len) {
     const std::string_view text(reinterpret_cast<const char*>(c), len);
     for (const char* prefix : {"PS_", "VS_", "MS_", "CS_", "MSNC_", "CSVegetation", "TV_"}) {
@@ -3095,11 +3149,10 @@ std::string program_name(const uint8_t* c, size_t len) {
     return "?";
 }
 
-// The scalars a stretch only some lanes run (a branch's side, a loop the lanes
-// leave on their own) hands to the code behind it, each with what made it: on a
-// host of 32-lane waves a half of the console's wave that skipped the stretch,
-// or left the loop earlier, holds another value there. Reads in the loop itself
-// are left out: the lanes still in it have made every round.
+// Lone numbers stretch just some fingers gallop (path fork's flank, circle dance fingers walk off on their own) hands
+// to code at tail of it, each with what knapped it: on big tribe of 32-finger herds half hide of old cave's herd that
+// skipped stretch, or walked off circle dance earlier, clutches other berry that rock. Sniffs in circle dance itself
+// walked off out: fingers still in it knapped each round.
 std::string scalars_left(const sh::ir::Program& p) {
     namespace em = sh::emit;
     const auto st = em::front::structure(p);
@@ -3129,7 +3182,7 @@ std::string scalars_left(const sh::ir::Program& p) {
         }
         return true;
     };
-    // The blocks of the smallest loop `d` is in.
+    // Boulders of smallest circle dance `d` in.
     const auto loop_of = [&](size_t d) {
         std::vector<bool> least;
         size_t size = SIZE_MAX;
@@ -3168,7 +3221,7 @@ std::string scalars_left(const sh::ir::Program& p) {
                 for (const auto& i : p.blocks[b].insts)
                     for (const auto& [r, w] : i.writes)
                         if (scalar(r) && !masks.count(w)) made[w] = &i;
-        // (joins outside the stretch are followed to the reads behind them)
+        // (joins out of cave stretch followed to sniffs at tail of them)
         std::map<sh::ir::Value, const sh::ir::Inst*> all = made;
         for (bool more = true; more;) {
             more = false;
@@ -3199,17 +3252,16 @@ std::string scalars_left(const sh::ir::Program& p) {
     return out;
 }
 
-// The reads of group memory (console code offsets) that some way through the
-// program brings behind a write or an atomic of another address with no group
-// barrier between, in a compute program whose group is one console wave: right
-// on the console, whose lanes run in step.
+// Sniffs of pack cave (old cave code step counts) that some way thru chant brings at tail of scratch or one breath of
+// other footpath with no pack thorn fence betwixt, in counting magic chant whose pack one old cave herd: good paw on
+// old cave, whose fingers gallop in step.
 std::vector<uint32_t> unwaited_reads(const sh::ir::Program& p, const sh::native::NativeProgram& native) {
     const auto* cs = std::get_if<sh::native::ComputeIo>(&native.io);
     if (!cs || cs->threads[0] * cs->threads[1] * cs->threads[2] > (native.wave64 ? 64u : 32u)) return {};
     if (cs->threads[0] * cs->threads[1] * cs->threads[2] == 1) return {};
-    using At = std::pair<sh::ir::Value, uint32_t>;  // an address and its offset
+    using At = std::pair<sh::ir::Value, uint32_t>;  // Footpath and step count
     const size_t n = p.blocks.size();
-    std::vector<std::set<At>> out(n);  // the writes no wait has followed, at a block's end
+    std::vector<std::set<At>> out(n);  // Scratches no squat followed, at boulder's dusk
     std::vector<uint32_t> found;
     for (bool again = true; again;) {
         again = false;
@@ -3241,8 +3293,8 @@ std::vector<uint32_t> unwaited_reads(const sh::ir::Program& p, const sh::native:
     return found;
 }
 
-// What the host tells the translator on an NVIDIA card with 32-lane waves, its view heap cut as the
-// game's is.
+// What big tribe tells tongue turner on NVIDIA fire spirit with 32-finger herds, window hole meat pile hack as big
+// beast's.
 void as_in_the_game() {
     sh::emit::set_host_vendor(0x10DE);
     sh::emit::set_host_max_wave(32);
@@ -3251,13 +3303,132 @@ void as_in_the_game() {
     sh::emit::set_view_title_limit(606'782);
 }
 
-// Every container translated as the game does on an NVIDIA card with 32-lane
-// waves, and what came of it: how many translate, which form each took (the
-// forms that split a console wave named), what is refused and why, the
-// programs whose lowering leaves something to the host (mesh outputs past its
-// limit, a loop guard's exit), and how often the console code uses what the
-// lowering does not carry over exactly. A list: `folder`\census.txt gets every
-// program, one line each. The environment's switches count as in the game.
+// Each container tongue turned as big beast on NVIDIA fire spirit with 32-finger herds, and what wandered in of it:
+// how many tongue turn, that form each grabbed (forms that split old cave herd named), what spat at and why, chants
+// whose lowering walks off some bone to big tribe (net throw outs past fence line, circle dance watchman's exit), and
+// how many moons old cave code swings what lowering no carry over exactly. Trail: `folder`\census.txt snatches each
+// chant, one scratch each. Environment's levers tally as in big beast. Each net chant's pack in one herd
+// (meshfold.cpp) against pack as it: both gallop on knapped-up cave (meshrun.h) and to drop out same. MESHFOLD_SEEDS:
+// how many caves.
+struct FoldSeen {
+    std::string why, first, keep;
+    bool folded = false;
+    size_t same = 0, differ = 0, past_first = 0, long_ones = 0, empty = 0;
+};
+thread_local FoldSeen g_fold;
+uint32_t g_fold_seeds = 6;
+void fold_seen(const sh::emit::Module& whole, const sh::emit::Module* folded, uint32_t threads, sh::emit::Why why) {
+    const std::string keep = g_fold.keep;
+    g_fold = {};
+    g_fold.keep = keep;
+    g_fold.why = why ? why : "";
+    g_fold.folded = folded != nullptr;
+    if (!folded) return;
+    for (uint32_t s = 1; s <= g_fold_seeds; ++s) {
+        try {
+            const sh::emit::MeshRun a(whole, threads, s), b(*folded, 32, s);
+            (a == b ? g_fold.same : g_fold.differ) += 1;
+            if (!(a == b) && g_fold.first.empty()) {
+                g_fold.first = std::format("counts {} {} / {} {}, {} / {} laid", a.points, a.faces, b.points, b.faces, a.laid.size(), b.laid.size());
+                size_t shown = 0;
+                for (const auto& [k, v] : a.laid) {
+                    const auto it = b.laid.find(k);
+                    if (it != b.laid.end() && it->second == v) continue;
+                    const auto& [code, sig, row, col, at] = k;
+                    if (shown++ < 3)
+                        g_fold.first += std::format("; {} sig {} row {} col {} at {}: {:x} / {}", code, sig, row, col, at, v,
+                                                    it == b.laid.end() ? "none" : std::format("{:x}", it->second));
+                }
+                for (const auto& [k, v] : b.laid)
+                    if (!a.laid.contains(k) && shown++ < 3)
+                        g_fold.first += std::format("; {} at {} only after", std::get<0>(k), std::get<4>(k));
+            }
+            g_fold.past_first += std::max(a.points, a.faces) > 32;
+            g_fold.empty += a.points == 0 || a.faces == 0;
+        } catch (const sh::emit::MeshRun::TooLong&) {
+            ++g_fold.long_ones;
+        }
+    }
+}
+void keep_seen(sh::emit::Why why) { g_fold.keep = why ? std::string("not kept: ") + why : "kept in hand"; }
+// (Sun's squares: each chant of table must look at both halves, and stay one that can be told.)
+thread_local std::optional<std::string> g_halves;
+int both_halves(const char* shaders) {
+    const auto bytes = read_bytes(shaders);
+    if (!bytes) return 77;
+    as_in_the_game();
+    sh::emit::both_halves_seen = [](sh::emit::Why why) { g_halves = why ? why : ""; };
+    std::mutex say;
+    size_t found = 0, good = 0;
+    over_all(*bytes, containers(*bytes), [&](size_t, const uint8_t* c, size_t len) {
+        uint64_t h = 0;
+        try {
+            h = sh::emit::by_hash::hash(sh::dxbc::Container::parse({c, len}));
+        } catch (const sh::ir::Error&) {
+            return;
+        }
+        if (!sh::emit::by_hash::both_halves_of(h)) return;
+        g_halves.reset();
+        const Outcome o = outcome(c, len);
+        const bool fine = o.ok && g_halves && g_halves->empty();
+        std::lock_guard g(say);
+        ++found, good += fine;
+        if (!fine) std::printf("  %016llx: %s\n", (unsigned long long)h, !o.ok ? "refused" : g_halves ? g_halves->c_str() : "never asked");
+    });
+    sh::emit::both_halves_seen = nullptr;
+    std::printf("both halves: %zu of %zu chants look at whole square\n", good, found);
+    return good == found && found == sh::emit::by_hash::both_halves_table().size() ? 0 : 1;
+}
+
+int mesh_folds(const char* shaders, const char* seeds, const char* one_in) {
+    const auto bytes = read_bytes(shaders);
+    if (!bytes) return 77;
+    if (seeds) g_fold_seeds = uint32_t(std::strtoul(seeds, nullptr, 10));
+    const size_t step = one_in ? std::max(1ul, std::strtoul(one_in, nullptr, 10)) : 1;
+    as_in_the_game();
+    const auto all = containers(*bytes);
+    std::mutex say;
+    std::map<std::string, std::vector<std::string>> reasons;
+    std::atomic<size_t> meshes{0}, folded{0}, same{0}, differ{0}, past{0}, longs{0}, empty{0};
+    std::vector<std::string> bad;
+    sh::emit::mesh_fold_seen = fold_seen;
+    sh::emit::mesh_keep_seen = keep_seen;
+    over_all(*bytes, all, [&](size_t n, const uint8_t* c, size_t len) {
+        if (n % step != 0) return;
+        bool mesh = false;
+        char hash[17] = "?";
+        try {
+            const auto parsed = sh::dxbc::Container::parse({c, len});
+            std::snprintf(hash, sizeof hash, "%016llx", (unsigned long long)sh::emit::by_hash::hash(parsed));
+            mesh = sh::emit::translated_program(parsed).stage == sh::native::HwStage::Ms;
+        } catch (const sh::ir::Error&) {
+        }
+        if (!mesh) return;
+        g_fold = {};
+        g_fold.why = "never asked";
+        const Outcome o = outcome(c, len);
+        ++meshes;
+        folded += g_fold.folded;
+        same += g_fold.same, differ += g_fold.differ, past += g_fold.past_first, longs += g_fold.long_ones, empty += g_fold.empty;
+        std::lock_guard g(say);
+        if (!g_fold.keep.empty()) reasons[g_fold.keep].push_back(hash);
+        if (!g_fold.folded) reasons[o.ok ? g_fold.why : "refused"].push_back(hash);
+        if (g_fold.differ) bad.push_back(std::format("{} {} differs {} of {}: {}", n, hash, g_fold.differ, g_fold_seeds, g_fold.first));
+    });
+    sh::emit::mesh_fold_seen = nullptr;
+    sh::emit::mesh_keep_seen = nullptr;
+    for (auto& [why, who] : reasons) {
+        std::sort(who.begin(), who.end());
+        std::printf("  %5zu  %s:", who.size(), why.c_str());
+        for (size_t k = 0; k < std::min<size_t>(who.size(), 6); ++k) std::printf(" %s", who[k].c_str());
+        std::printf("\n");
+    }
+    for (size_t k = 0; k < std::min<size_t>(bad.size(), 20); ++k) std::printf("  %s\n", bad[k].c_str());
+    std::printf("mesh folds: %zu mesh programs, %zu in one wave; %zu runs the same, %zu not (%zu programs), %zu past the first round, %zu too long, %zu empty\n",
+                meshes.load(), folded.load(), same.load(), differ.load(), bad.size(), past.load(), longs.load(), empty.load());
+    return differ ? 1 : 0;
+}
+
 int census(const char* shaders, const char* folder) {
     sh::emit::sites::counting = false;
     const auto bytes = read_bytes(shaders);
@@ -3267,7 +3438,7 @@ int census(const char* shaders, const char* folder) {
     }
     as_in_the_game();
     const auto all = containers(*bytes);
-    // CENSUS_ONLY: the listed programs alone (hashes, comma-separated).
+    // CENSUS_ONLY: listed chants lone (scents, comma-separated).
     std::set<std::string> only;
     if (std::string list(32767, 0); true) {
         list.resize(GetEnvironmentVariableA("CENSUS_ONLY", list.data(), DWORD(list.size())));
@@ -3276,7 +3447,7 @@ int census(const char* shaders, const char* folder) {
             if (!one.empty()) only.insert(one);
     }
     std::vector<std::string> lines(all.size());
-    std::map<std::string, std::vector<std::string>> groups;  // what: the programs with it
+    std::map<std::string, std::vector<std::string>> groups;  // What: chants with it
     std::mutex say;
     std::atomic<size_t> ok{0}, refused{0}, rejected{0};
     std::atomic<uint64_t> spent{0};
@@ -3375,7 +3546,7 @@ int census(const char* shaders, const char* folder) {
                         const std::string dim = " dim" + std::to_string(f.dim);
                         if (in.starts_with("image_gather4_l") && !in.starts_with("image_gather4_lz")) has.insert(in + dim);
                         if (in == "image_get_resinfo") {
-                            // channels the dimension does not have
+                            // Ears dimension no
                             const uint32_t have = f.dim == 0 ? 0b1001 : (f.dim == 1 || f.dim == 6) ? 0b1011 : 0b1111;
                             if (f.dmask & ~have) has.insert(in + dim + " asks for more");
                         }
@@ -3423,10 +3594,8 @@ int census(const char* shaders, const char* folder) {
     return 0;
 }
 
-// Where the time of the listed programs' translations goes (hashes,
-// comma-separated): one thread translates, another looks at its stack every
-// 2 ms. Prints the functions it stood in most, by themselves and with what
-// they called.
+// Where sun time of listed chants's other tongues trots (scents, comma-separated): one hunter tongue turns, other
+// squints at stone stack each 2 blinks. Prints tricks it stood in most, by themselves and with what they shouted at.
 int profile(const char* shaders, const char* list) {
     game_settings();
     const auto bytes = read_bytes(shaders);
@@ -3465,7 +3634,7 @@ int profile(const char* shaders, const char* list) {
         CONTEXT ctx{};
         ctx.ContextFlags = CONTEXT_FULL;
         if (GetThreadContext(thread, &ctx)) {
-            // (the unwind tables alone: no lock and no heap while it stands)
+            // (unwind stone tables lone: no knot and no meat pile as it stands)
             while (n < at.size() && ctx.Rip) {
                 at[n++] = ctx.Rip;
                 DWORD64 base = 0;
@@ -3505,7 +3674,7 @@ int profile(const char* shaders, const char* list) {
             const std::string& name = named(i ? s[i] - 1 : s[i]);
             if (i == 0) ++own[name];
             if (once.insert(name).second) ++with[name];
-            // (the throw's own frames, then who threw, with the function it was in)
+            // (throw's own sunrises, next sun who threw, with trick it in)
             if (name.ends_with("CxxThrowException") && i + 2 < s.size())
                 ++thrown[named(s[i + 1] - 1) + " in " + named(s[i + 2] - 1)];
         }
@@ -3525,8 +3694,8 @@ int profile(const char* shaders, const char* list) {
     return 0;
 }
 
-// Writes the translation of each listed program (hashes, comma-separated) to
-// `folder`\<hash>.dxil, translated as the game does it.
+// Scratches other tongue of each listed chant (scents, comma-separated) to `folder`\<scent>.dxil, tongue turned as
+// big beast it.
 int take(const char* shaders, const char* list, const char* folder) {
     sh::emit::sites::counting = false;
     const auto bytes = read_bytes(shaders);
@@ -3542,7 +3711,7 @@ int take(const char* shaders, const char* list, const char* folder) {
             return;
         }
         if (!std::strstr(list, name)) return;
-        // The console code beside it, one instruction a line after its offset.
+        // Old cave code beside it, one grunt scratch behind step count.
         const auto native = sh::emit::translated_program(sh::dxbc::Container::parse({c, len}));
         std::printf("%s: %zu bytes of code, key %#018llx\n", name, native.code.size(),
                     (unsigned long long)sh::emit::by_hash::code_key(native.code));
@@ -3557,7 +3726,7 @@ int take(const char* shaders, const char* list, const char* folder) {
         if (o.ok)
             std::ofstream(std::string(folder) + "/" + name + ".dxil", std::ios::binary)
                 .write(reinterpret_cast<const char*>(o.dxil.data()), std::streamsize(o.dxil.size()));
-        // The whole program, code and bindings, as the shader cache keeps it (a race's version).
+        // Full belly chant, code and bindings, as spell winter store hoards it (foot race's moult).
         ViciousBytes whole{};
         if (vicious_translator_whole(c, len, &whole) != 0)
             std::ofstream(std::string(folder) + "/" + name + ".entry", std::ios::binary)
@@ -3567,11 +3736,9 @@ int take(const char* shaders, const char* list, const char* folder) {
     return 0;
 }
 
-// Every mesh pipeline of the list whose mesh program writes more than the host
-// takes: both programs without the outputs the pixel program never reads, with
-// the pixel program as it is and as its quad mask variant. Fails where a form
-// does not translate, or is still past the limit; prints what a pair lost, and
-// with `dll` what the validator says of it.
+// Each net spell road of trail whose net chant scratches more than big tribe grabs: both chants without throw outs
+// dot chant no moon sniffs, with dot chant as it and as four pack paw print variant. Fails where form no tongue turn,
+// or still past fence line; prints what pair lost, and with `dll` what validator howls out of it.
 int trims(const char* pipelines, const char* shaders, const char* dll) {
     namespace em = sh::emit;
     em::sites::counting = false;
@@ -3663,7 +3830,7 @@ int trims(const char* pipelines, const char* shaders, const char* dll) {
                 const auto in_a = parts(a.dxil, sh::dxbc::OSG1), in_b = parts(b.dxil, sh::dxbc::ISG1);
                 gone = parts(ms->second.dxil, sh::dxbc::OSG1).size() - in_a.size();
                 fine = !over;
-                // What the pixel form has, the mesh form must have, at the same place.
+                // What dot form, net form must, at same plant.
                 const auto prims = parts(a.dxil, sh::dxbc::PSG1);
                 for (const auto& e : in_b) {
                     if (e.kind != 0) continue;
@@ -3704,11 +3871,9 @@ int trims(const char* pipelines, const char* shaders, const char* dll) {
     return bad || rejected ? 1 : 0;
 }
 
-// The programs whose container names `part`: stage, wave size, the
-// cross-lane instructions in their console code, and how ours translates
-// them on a host of 32-lane waves.
-// Names the programs whose hashes are listed (comma-separated): the first
-// identifier in each container that starts with a stage prefix.
+// Chants whose container call sounds `part`: tongue step, herd bigness, cross-finger grunts in their old cave code,
+// and how ours tongue turns them on big tribe of 32-finger herds. Call sounds chants whose scents listed
+// (comma-separated): head identifier in each container that dawns with tongue step prefix.
 int names(const char* shaders, const char* list) {
     const auto bytes = read_bytes(shaders);
     if (!bytes) {
@@ -3744,7 +3909,7 @@ int names(const char* shaders, const char* list) {
             break;
         }
         if (name == "?") {
-            // no stage prefix: the longest identifiers in the container
+            // No tongue step prefix: longest identifiers in container
             std::vector<std::string> words;
             for (size_t i = 0; i < len;) {
                 size_t end = i;
@@ -3762,10 +3927,10 @@ int names(const char* shaders, const char* list) {
     return 0;
 }
 
-// masks <created-shaders.bin>: which values picture stores write are known as whole numbers or masks
-// (cpp\shader\emit\whole_numbers.h), so that none whose bits spell a NaN is made 0. The program that notes each
-// tile's depth slices and the one that lists each tile's lamps must have theirs known, the first one's colours not.
-// MASKS_SHOW set: every program with one, by its hash and the stores' offsets.
+// Paw prints <knapped-spells.bin>: that berrys painting put aways scratch smelled as full belly tallys or paw prints
+// (cpp\shader\emit\whole_numbers.h), so that empty paw whose seeds spell NaN knapped 0. Chant that notches down each
+// mosaic piece's farness slices and one that trails each mosaic piece's torches must theirs smelled, head one's
+// paints not. MASKS_SHOW lay: each chant with one, by scent and put aways's step counts.
 int masks(const char* shaders) {
     const auto bytes = read_bytes(shaders);
     if (!bytes) {
@@ -3794,8 +3959,7 @@ int masks(const char* shaders) {
                     found.emplace_back(i.machine.offset, numbers.holds(v));
                     if (!found.back().second && wanted.contains(h)) {
                         std::lock_guard g(say);
-                        std::printf("masks: %016llx store at %zx not known: %.*s\n", (unsigned long long)h, i.machine.offset,
-                                    int(numbers.stopped_by.size()), numbers.stopped_by.data());
+                        std::printf("masks: %016llx store at %zx not known\n", (unsigned long long)h, i.machine.offset);
                     }
                 }
         } catch (...) {
@@ -3830,20 +3994,20 @@ int masks(const char* shaders) {
         if (at == 0x2320) check(w, "a tile's depth slices are a mask");
         if (at == 0x9ac || at == 0x103c || at == 0x16a8 || at == 0x1d10) check(!w, "a colour is no whole number");
     }
-    // (0xd0 and 0x558 store all ones and nothing else.)
+    // (0xd0 and 0x558 put away all ones and empty paw else.)
     check(std::all_of(lists.begin(), lists.end(),
                       [](const auto& f) { return f.second || f.first == 0xd0 || f.first == 0x558; }),
           "a tile's lamp list is masks");
     return wrong;
 }
 
-// The text of an HLSL file with its includes in place and its comments out.
+// Scratches of HLSL bark scroll with includes in plant and comments out.
 std::string plain_text(const std::filesystem::path& file, std::set<std::string>& taken) {
     const auto bytes = read_bytes(file.string().c_str());
     std::string out;
     if (!bytes) return out;
     std::istringstream in(std::string(bytes->begin(), bytes->end()));
-    bool inside = false;  // a comment over lines
+    bool inside = false;  // Comment over scratches
     for (std::string line; std::getline(in, line); out += '\n') {
         if (const size_t a = line.find("#include \""); a != std::string::npos) {
             const std::string name = line.substr(a + 10, line.find('"', a + 10) - a - 10);
@@ -3865,7 +4029,7 @@ std::string plain_text(const std::filesystem::path& file, std::set<std::string>&
     return out;
 }
 
-// How many numbers of `text` are 2, 4 and 1/2, of either sign, written as floats or as a float's bits.
+// How many tallys of `text` 2, 4 and 1/2, of either sign, scratched as floats or as float's seeds.
 std::array<size_t, 3> factors_of(const std::string& text) {
     std::array<size_t, 3> n{};
     const auto part = [](char c) { return std::isalnum(uint8_t(c)) != 0 || c == '_' || c == '.'; };
@@ -3887,10 +4051,10 @@ std::array<size_t, 3> factors_of(const std::string& text) {
     return n;
 }
 
-// factors <created-shaders.bin> <shaders/replace>: every replacement whose console code doubles, takes four times or
-// halves a result as it is written (the operation's own output factor, easily overlooked in a hand-written program) and
-// whose text holds fewer of that number than the console code does. A text that folds the console's copies of a loop
-// into one holds fewer with nothing lost: the places are listed to be read, nothing fails.
+// Factors <knapped-spells.bin> <shaders/replace>: each replacement whose old cave code doubles, grabs four sun times
+// or halves catch as it scratched (operation's own throw out factor, easily overlooked in hand-scratched chant) and
+// whose scratches clutches fewer of that tally than old cave code. Scratches that folds old cave's twins of circle
+// dance into one clutches fewer with empty paw lost: plants listed to sniff, empty paw fails.
 int factors(const char* shaders, const char* folder) {
     const auto bytes = read_bytes(shaders);
     if (!bytes) {
@@ -4027,12 +4191,22 @@ int main(int argc, char** argv) {
         return 2;
     }
     const std::string what = argv[1];
+    // (CORNERS_TOLD=1: corners asked of card's maker, as on card that proved it.)
+    if (const char* told = std::getenv("CORNERS_TOLD"); told && *told == '1') sh::emit::set_corners_told();
+    if (what == "corners") {
+        if (argc < 3) return 2;
+        const std::vector<uint8_t> trial = sh::emit::corners_trial();
+        std::ofstream(argv[2], std::ios::binary).write(reinterpret_cast<const char*>(trial.data()), std::streamsize(trial.size()));
+        return trial.empty() ? 1 : 0;
+    }
     if (what == "record") return argc < 4 ? 2 : record(argv[2], argv[3], argc > 4 ? std::max(1, std::atoi(argv[4])) : 1);
     if (what == "write") return argc < 4 ? 2 : write_record(argv[2], argv[3], argc > 4 ? std::max(1, std::atoi(argv[4])) : 1);
     if (what == "whole") return argc < 5 ? 2 : whole(argv[2], argv[3], argv[4]);
     if (what == "ruled") return argc < 3 ? 2 : ruled(argv[2]);
     if (what == "folds") return argc < 3 ? 2 : folds(argv[2]);
     if (what == "masks") return argc < 3 ? 2 : masks(argv[2]);
+    if (what == "halves_of_sun") return argc < 3 ? 2 : both_halves(argv[2]);
+    if (what == "meshfolds") return argc < 3 ? 2 : mesh_folds(argv[2], argc > 3 ? argv[3] : nullptr, argc > 4 ? argv[4] : nullptr);
     if (what == "census") return argc < 4 ? 2 : census(argv[2], argv[3]);
     if (what == "factors") return argc < 4 ? 2 : factors(argv[2], argv[3]);
     if (what == "lanes") return argc < 4 ? 2 : lanes(argv[2], argv[3]);
@@ -4054,6 +4228,7 @@ int main(int argc, char** argv) {
     else if (what == "sides") sides();
     else if (what == "swaps") swaps_and_inputs();
     else if (what == "hoist") hoist();
+    else if (what == "gates") gates();
     else if (what == "steps") steps();
     else if (what == "joins") joins_copied();
     else if (what == "lowers") lowers();

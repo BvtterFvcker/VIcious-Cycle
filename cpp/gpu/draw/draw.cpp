@@ -655,11 +655,7 @@ void State::clear() {
         for (auto& s : slots) s.forget();
     for (auto& tables : bound)
         for (auto& b : tables) b.forget();
-    for (auto& [k, b] : persistent) {
-        b->reuse();
-        if (built_pool.size() < BUILT_POOL_MOST) built_pool.push_back(std::move(b));
-    }
-    persistent.clear();
+    persistent_away();
     if (lent) lent->reuse();
     singles.first = 0;
     singles.second.clear();
@@ -714,7 +710,7 @@ size_t State::kept_bytes() const {
          of(scratch.words) + of(scratch.starts) + of(scratch.selected);
     n += bits(seen.named) + bits(seen.read) + bits(seen.write) + bits(seen.texture) + bits(seen.owned_read) +
          bits(seen.owned_write) + bits(seen.object_read);
-    n += buckets(root_uav_slots) + buckets(persistent) + buckets(list_views) + buckets(constant_slots) +
+    n += buckets(root_uav_slots) + of(persistent) + buckets(list_views) + buckets(constant_slots) +
          buckets(own_tables);
     for (const auto& had : sent.had) {
         n += of(had);
@@ -727,6 +723,7 @@ size_t State::kept_bytes() const {
     for (const auto& tables : bound)
         for (const BoundTable& b : tables) n += b.bytes();
     for (const auto& b : built_pool) n += built(b);
+    for (const auto& b : persistent) n += built(b);
     n += built(lent);
     if (entry_cache.slots) n += sizeof(*entry_cache.slots);
     return n;
@@ -1552,7 +1549,7 @@ void State::check_targets(const HostList& list, uint32_t target_state, uint32_t 
         resource::HostRef copy = resource::resource_host_copy_made(obj(t));
         if (!copy) continue;
         dst::add(dst::TARGETS_COMPARED, 1);
-        const uint32_t want = host_use_class(host_legal_for(copy->flags, state));
+        const uint32_t want = host_use_class(legal_for(copy->flags, state));
         const std::optional<uint32_t> found = list_last_use(list, copy.get());
         if (found == want) continue;
         dst::add(dst::TARGETS_DIFFERENT, 1);

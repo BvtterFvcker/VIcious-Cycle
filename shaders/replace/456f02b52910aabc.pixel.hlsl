@@ -3,7 +3,7 @@
 // into R16G16B16A16_FLOAT with SRC_ALPHA / INV_SRC_ALPHA RGB blend (write mask 0x7), no depth.
 //
 // Interface (matches translation 1:1):
-// - b0, space0: UserData (12 dwords): ud[2].x = slot 0 table (A), ud[2].y = slot 1 table (B)
+// - b0, space0: UserData (user_rows.hlsli): ud[2].x = slot 0 table (A), ud[2].y = slot 1 table (B)
 // - t252, space1: descriptor table slot lists
 // - t253, space1: per-slot raw buffer view byte shifts
 // - s0 (linear clamp), s1 (point clamp), s2 (trilinear clamp), space0
@@ -19,10 +19,9 @@
 // - Checks uniform jitterScale == 0 before computing maxCoc / loading jitterUVScale / blue-noise.
 // - Vectorizes dofParams (Load3) and cb1 pairs (Load4 at +168 and +220), and cancels 1/6 in B-spline offsets.
 
-cbuffer UserData : register(b0, space0)
-{
-    uint4 ud[3];
-};
+#define USER_ZERO 10
+#include "finite.hlsli"
+#include "user_rows.hlsli"
 
 ByteAddressBuffer t_tables : register(t252, space1);
 ByteAddressBuffer t_shifts : register(t253, space1);
@@ -55,7 +54,7 @@ ByteAddressBuffer open_raw(uint table_base, uint byte_off, out uint base_off)
 {
     uint w = table_word(table_base, byte_off);
     bool hi = (w >> 31u) != 0u;
-    base_off = hi ? (w << 4u) : t_shifts.Load(min(w, SHIFT_MAX_SLOT) << 2u);
+    base_off = select(hi, w << 4u, t_shifts.Load(min(w, SHIFT_MAX_SLOT) << 2u));
     uint slot = min(hi ? HEAP_VIEW_SLOT : w, NULL_VIEW_SLOT);
     ByteAddressBuffer buf = ResourceDescriptorHeap[slot];
     return buf;
@@ -75,8 +74,9 @@ struct PSInput
 
 float4 main(PSInput input) : SV_Target0
 {
-    const uint tabA = ud[2].x;
-    const uint tabB = ud[2].y;
+    const uint4 tables = user_row(2u);
+    const uint tabA = tables.x;
+    const uint tabB = tables.y;
     const float2 uv = input.uv;
 
     // Sample pre-pass CoC texture (table B + 0x60, s0 linear clamp).
@@ -305,5 +305,5 @@ float4 main(PSInput input) : SV_Target0
     float3 row1 = mad(c11, s1.x, c01 * s0.x);
     float3 rgb  = mad(row1, s1.y, row0 * s0.y);
 
-    return float4(rgb, alpha);
+    return stored(float4(rgb, alpha));
 }

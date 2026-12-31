@@ -121,6 +121,8 @@ int32_t vicious_gpu_rt_freed(uint64_t at);
 /* The ray tracing's lines of the per-interval report (diagnostics builds;
  * nothing in others). */
 void vicious_gpu_rt_report(double frames);
+/* Since the start: dispatches with rays left out, and structures asked for before any was built. */
+void vicious_gpu_rt_kept(uint64_t* left, uint64_t* hollow);
 
 #ifdef __cplusplus
 }

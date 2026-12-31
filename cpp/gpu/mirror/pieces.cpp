@@ -1,107 +1,75 @@
-// Buffers of streamed memory on the card: pieces of the layer's own buffers,
-// named by addresses of the layer's.
+// Baskets of streamed cave on fire spirit: shards of middle man's own baskets, named by footpaths of middle man's.
 //
-// What the title does. A buffer object (rage_gpu_buffer) holds its CPU memory
-// at +0x18 and the address the GPU reads at +0x38 (for bind & 4 a
-// constant-view record made from it). The title's gbuf_create_resource is the
-// one writer of both for the buffers it creates and those placed in a
-// streamed resource; on the console the two are the same bytes. The
-// streaming allocator's arena (pager) holds the system copy of every streamed
-// buffer: the bytes the loader read, final from the place to the release
+// What big beast. Basket thing (rage_gpu_buffer) clutches CPU cave at +0x18 and footpath GPU sniffs at +0x38 (for tie
+// & 4 never changing stone-window hole bone note knapped from it). Big beast's gbuf_create_resource one carver of
+// both for baskets it knaps and those planted in streamed hide; on old cave two same pebbles. Streaming hole digger's
+// arena (pager) clutches sky law twin of each streamed basket: pebbles loader sniff, final from plant to letting go
 // (streamed), and a vertex copy's bytes, written at each of its fills.
 //
-// What is done with it. The front end replaces gbuf_create_resource
-// (cpp\app\pieces.cpp): a buffer whose memory lies in the arena gets a
-// piece here (pieces_make), its +0x18 stays the system copy and its +0x38 is
-// the piece's address, and the title's readers of +0x38 as a GPU address (the
-// root view setters, the ray-tracing geometry, its views and resource
-// objects, made from it by the title's own callers) name the piece. Its
-// readers of +0x18 as one are rewritten to read +0x38.
+// What done with it. Front dusk swaps hide gbuf_create_resource (cpp\app\pieces.cpp): basket whose cave lies in arena
+// snatches shard this rock (pieces_make), +0x18 stays sky law twin and +0x38 shard's footpath, and big beast's
+// lookers of +0x38 as GPU footpath (root window hole setters, spear of light-tracing shape stones, window holes and
+// hide things, knapped from it by big-beast own shouters) call sound shard. Lookers of +0x18 as one rewritten to
+// sniff +0x38.
 //
-// - The address. A range the front end reserves beside the arena at start-up,
+// - Footpath. Stretch front dusk marks with spit beside arena at dawn-up,
 //   by the same call, and never backs with memory (pieces_open): a piece's
-//   address is a number under the title's 40 bits, held wherever the title
+// Footpath tally under big beast's 40 seeds, clutched wherever big beast
 //   and the layer hold a title address (views, records, the raw-view
 //   directory), told apart by a range test (pieces_holds), and a CPU access
-//   through one faults at once. Each LARGE bytes of the range is a slot: a
-//   large buffer's, or one of an own buffer's.
-// - The buffers. Large buffers: buffers on the card of LARGE bytes (one
-//   raw-view section, memory), which shaders may write (the compute graph's
-//   constants are written by programs), made as they are needed; pieces take
-//   their first LARGE - TAIL bytes, so a read rounded up past a piece at the
-//   end (a constant view's size to 256, the packed indices' estimate) stays
-//   inside the buffer. A piece over half of one gets a committed buffer of
-//   its own, of its size and the tail.
-// - A large buffer's memory is where its pieces lie. The buffer is a reserved
-//   one (sparse, class Geometry), its memory mapped in chunks (chunk()): a
-//   piece holds the chunks it lies on from its making until its space is free
-//   again, and a chunk no piece holds is unmapped after the reserved buffers'
-//   idle time. So the card holds the pieces' bytes on chunks, not LARGE bytes
-//   a buffer: a drive as a Series S had 611 MB of pieces in four large
-//   buffers, 1,024 MB. Pieces are placed first fit, which keeps them low and
-//   the chunks few. Where the host cannot do it (sparse has from which tier
-//   and why) the buffer is committed whole.
-// - A piece is a range of one: on 256 bytes (a constant view's alignment),
-//   its length the buffer's count times stride rounded up to 256. Free space
-//   per large buffer: a first-fit list in 256-byte units.
-// - Bytes up. At the making the system copy's bytes are read into upload
-//   memory on the making thread (a placed buffer's are final then); a vertex
-//   copy's go up again at each fill (pieces_filled). The copies go to the
-//   copy queue ahead of the next host submission, which runs behind them
-//   (Host::pieces_send, pieces_take). Upload bytes waiting are bounded
-//   (MOST): a making past the bound waits for a submission to take them, at
-//   most a second.
-// - The table's lock protects the table only. Under it a piece's place is
-//   taken (units of a large buffer, or slots); the buffer, the memory of the
-//   chunks and upload memory are driver calls and made with it let go, and
-//   put in the table under it afterwards (room, new_buffer, upload). What
-//   settles is let go after it (Gone), a buffer on the host's own thread.
-// - A piece lives as long as its buffer object. It is made where the title
-//   makes the object's resource (gbuf_create_resource) and released where the
-//   title ends it: gbuf_release, which every buffer class's destructor
-//   reaches while the object has memory or a resource, and which the title
-//   also calls on an object it will make again (pieces_ended, told by the
-//   front end's detour). Some placed objects the title never ends: their
-//   headers are file data in a chunk, gone when the chunk is used again.
-//   Those are released with the system copy: every piece whose system range
-//   meets memory the streaming allocator takes back, a block or a small
-//   page's slots (pager, pieces_released), whatever the memory was handed out
-//   for. A released piece's space, and an own buffer's slots, are free again
-//   once every list recorded by then has run (LastUse): the title releases
-//   memory and waits for no GPU work, and nothing of its ties a release to the
-//   lists that name the buffer.
-// - Several buffer objects over the same bytes. The title makes more than one
-//   buffer object over one range, or over a part of another's (a geometry's
+// Thru one stumbles in one breath. Each LARGE pebbles of stretch nest: mammoth basket's, or one of own basket's.
+// - Baskets. Mammoth baskets: baskets on fire spirit of LARGE pebbles (one raw-window hole slice, cave), that spells
+//   scratch (counting magic graph's never changing stones scratched by chants), knapped as they hungered for; shards
+//   grab their head LARGE - TAIL pebbles, so sniff rounded up past shard at dusk (never changing stone window hole's
+//   bigness to 256, packed indices' estimate) stays in belly basket. Shard over half hide of one snatches stamped in
+//   basket of own, of bigness and tail.
+// - Mammoth basket's cave where shards lie. Basket spit marked one (sparse, class Shape stones), cave ground drawn in
+//   lumps (chunk()): shard clutches lumps it lies on from knapping till space loose one more sun, and lump no shard
+//   clutches unmapped behind spit marked baskets's idle sun time. So fire spirit clutches shards's pebbles on lumps,
+//   not LARGE pebbles basket: drive as Series S 611 MB of shards in four mammoth baskets, 1,024 MB. Shards planted
+//   head fit, that hoards them low and lumps few. Where big tribe no can it (sparse from that tier and why) basket
+//   stamped in full belly.
+// - Shard stretch of one: on 256 pebbles (never changing stone window hole's straight footing), length basket's tally
+//   sun times stride rounded up to 256. Loose space per mammoth basket: head-fit trail in 256-pebble units.
+// - Pebbles up. At knapping sky law twin's pebbles sniff into carry up cave on knapping hunter (planted basket's
+//   final next sun); corner stone twin's trot up one more sun at each stuff (pieces_filled). Twins trot to twin
+//   waiting row up trail of one behind big tribe offering, that gallops at tail of them (Host::pieces_send,
+//   pieces_take). Carry up pebbles squatting bounded (MOST): knapping past tied squats for offering to grab them, no
+//   more than two.
+// - Stone table's knot protects stone table just. Under it shard's plant grabbed (units of mammoth basket, or nests);
+//   basket, cave of lumps and carry up cave spirit tamer shouts and knapped with it wave on trot, and drop in stone
+//   table under it afterwards (room, new_buffer, carry up). What settles wave on trot behind it (Trotted), basket on
+//   big tribe's own hunter.
+// - Shard lives as mammoth long as basket thing. It knapped where big beast knaps thing's hide (gbuf_create_resource)
+//   and released where big beast dusks it: gbuf_release, that each basket class's destructor paws at as thing cave or
+//   hide, and that big beast also shouts on thing it will knap one more sun (pieces_ended, told by front dusk's
+//   detour). Some planted things big beast no moon dusks: their head dresses bark scroll data in lump, trotted when
+//   lump swung one more sun. Those released with sky law twin: each shard whose sky law stretch meets cave streaming
+//   hole digger grabs home, boulder or pup leaf's nests (pager, pieces_released), whatever cave handed out for.
+//   Released shard's space, and own basket's nests, loose one more sun one time each trail bone noted by next sun
+//   gallop (LastUse): big beast letting gos cave and squats for no GPU toil, and empty paw of ties letting go to
+//   trails that call sound basket.
+// - Several basket things over same pebbles. Big beast knaps more than one basket thing over one stretch, or over
+//   limb of other's (shape stones's
 //   vertex buffer and its meshlet descriptors' buffers; the instance lists of
-//   map data, each a part of the data another object holds). Each object has
-//   a piece of its own, with the bytes as they are at its making: nothing is
-//   concluded from two objects' addresses meeting, as nothing tells whether
-//   the earlier one is still the title's. The title's CPU code writes no
-//   placed buffer's bytes after the load, so the copies are equal; a
-//   program's write through one object is not seen through another (the
-//   compute graph's constants, the one place the title does that, name their
-//   source's piece: pieces_alias_source). The makings over bytes a live piece
-//   has are counted, with those bytes.
-// - Found by address (a bind; the layer's reads, pieces_system), by system
-//   range (the release, the fills) and by buffer object (the compute graph's
-//   constants, pieces_alias_source).
+// Ground drawing data, each limb of data other thing clutches). Each thing shard of own, with pebbles as they at
+// knapping: empty paw concluded from two things's footpaths meeting, as empty paw tells if so earlier one still big
+// beast's. Big beast's CPU code scratches no planted basket's pebbles behind haul, so twins equal; chant's scratch
+// thru one thing no spied thru other (counting magic graph's never changing stones, one plant big beast that, call
+// sound their spring's shard: pieces_alias_source). Makings over pebbles breathing shard counted, with those pebbles.
+// - Dug out by footpath (tie; middle man's sniffs, pieces_system), by sky law stretch (letting go, stuffs) and by
+//   basket thing (counting magic graph's never changing stones, pieces_alias_source).
 //
-// A bind. Each large or own buffer has one host copy object (Shadow::pieces),
-// owned (the card's memory is the only holder) and never refreshed; shadow's
-// found answers an address in the range with it (pieces_answer) before
-// anything else, so every path that reaches the card through a title address
-// serves pieces with no change. Shader writes declared into one mark the
-// piece (pieces_gpu_written): it is the GPU's from then on, and nothing is
-// copied back.
+// Tie. Each mammoth or own basket one big tribe twin thing (Shadow::pieces), owned (fire spirit's cave just holder)
+// and no moon refreshed; dark twin's dug out echos footpath in stretch with it (pieces_answer) before any bone else,
+// so each deer path that paws at fire spirit thru big beast footpath serves shards with no shed skin. Spell scratches
+// declared into one mark shard (pieces_gpu_written): it Fire spirit's from next sun on, and empty paw copied home.
 //
-// Where the layer itself reads or writes memory at an address it was given, a
-// piece's address is not memory. A read goes to the piece's system copy
-// (pieces_readable), counted when a program was declared to write the piece;
-// a write is refused and counted (pieces_refused); none is expected. A copy
-// to or from a piece is made on the card (list copy_owned).
+// Where middle man itself sniffs or scratches cave at footpath it tossed, shard's footpath no cave. Sniff trots to
+// shard's sky law twin (pieces_readable), counted when chant declared to scratch shard; scratch spat at and counted
+// (pieces_refused); empty paw expected. Twin to or from shard knapped on fire spirit (trail copy_owned).
 //
-// Diagnostics builds count it in the frame lines (pieces_report), with the
-// title's premises the design rests on.
+// Lice hunt moults tally it in sunrise scratches (pieces_report), with big beast's premises design rests on.
 #include "gpu/mirror/shadow.h"
 
 #include <algorithm>
@@ -109,11 +77,13 @@
 #include <condition_variable>
 #include <deque>
 #include <map>
+#include <memory>
 #include <shared_mutex>
 #include <unordered_map>
 #include <variant>
 
 #include "core/readerslock.h"
+#include "core/steps.h"
 
 namespace vicious::gpu::mirror {
 
@@ -122,70 +92,61 @@ namespace {
 constexpr const char* TARGET = "vicious_gpu::pieces";
 constexpr auto RELAXED = std::memory_order_relaxed;
 
-// A large buffer's bytes, and a slot of the address range: PIECES_LARGE.
+// Mammoth basket's pebbles, and nest of footpath stretch: PIECES_LARGE.
 constexpr uint64_t LARGE = PIECES_LARGE;
-// The bytes at the end of every buffer no piece takes.
+// Pebbles at dusk of each basket no shard grabs.
 constexpr uint64_t TAIL = 1 << 20;
-// A piece's alignment and unit.
+// Shard's straight footing and unit.
 constexpr uint64_t UNIT = 256;
-// The units of a large buffer pieces may take.
+// Units of mammoth basket shards grab.
 constexpr uint32_t UNITS = uint32_t((LARGE - TAIL) / UNIT);
-// A piece over this many bytes gets a buffer of its own.
+// Shard over this many pebbles snatches basket of own.
 constexpr uint64_t OWN = LARGE / 2;
-// The bytes of a large buffer that get their memory together: large enough
-// that the pieces made and released each frame map and unmap few of them (a
-// mapping is an operation on the graphics queue), small against what a buffer
-// holds.
-constexpr uint64_t CHUNK = 4 << 20;
-
-// The chunk a large buffer's memory is mapped in: 256 KiB where Windows gives this program under
-// 10 GiB of the card and 1 MiB on larger ones. A chunk is held while any piece
-// lies on it, so smaller chunks hold less memory beyond the pieces alive (one
-// drive's pieces lay on 968 MB in chunks of 4 MiB, 866 MB of 1 MiB, 776 MB of
-// 256 KiB), at the cost of more tile mappings. CHUNK is the largest. Said once.
+// Lump mammoth basket's cave ground drawn in: 256 KiB where Holes tosses this chant under 10 GiB of fire spirit and 1
+// MiB on larger ones. Lump clutched as any shard lies on it, so smaller lumps clutch less cave beyond shards
+// breathing (one drive's shards lay on 968 MB in lumps of 4 MiB, 866 MB of 1 MiB, 776 MB of 256 KiB), at price in
+// meat of more mosaic piece mappings. Howled out one time.
 uint64_t chunk() {
     static const uint64_t chosen = [] {
         constexpr uint64_t SMALL_CARD = 10ull << 30;
         vicious_gpu_figures f{};
         const bool known = vicious_gpu_cardmem_figures(&f) != 0 && f.budget != 0;
         const uint64_t kb = known && f.budget < SMALL_CARD ? 256 : 1024;
-        const uint64_t c = std::min<uint64_t>(kb << 10, CHUNK);
+        const uint64_t c = kb << 10;
         logf(Level::Info, TARGET,
              "pieces: large geometry buffers get their card memory in chunks of {} KB", c >> 10);
         return c;
     }();
     return chosen;
 }
-// Upload memory is cut from buffers of this size; a request over OWN_UPLOAD
-// gets a buffer of its own.
+// Carry up cave hack from baskets of this bigness; begging over OWN_UPLOAD snatches basket of own.
 constexpr uint64_t UPLOAD = 32 << 20;
 constexpr uint64_t OWN_UPLOAD = 8 << 20;
-// The most full upload buffers kept to be cut from
-// again.
+// Most fat carry up baskets hoarded to hack from one more sun.
 constexpr size_t KEPT_UPLOADS = 2;
-// The most upload bytes that wait for a submission before a making waits.
+// Most carry up pebbles that squat for offering before knapping squats.
 constexpr uint64_t MOST = 256 << 20;
-// The arena's bytes one entry of the index by system copy stands for.
+// Arena's pebbles one carving of notch by sky law twin stands for.
 constexpr size_t REACH = 1 << 16;
 
-// hostmem's pools (memory/shared.h Pool), and sparse's class of geometry.
+// Hostmem's ponds (memory/shared.h Pond), and sparse's class of shape stones.
 constexpr size_t POOL_GEOMETRY = 4, POOL_UPLOAD = 9;
 constexpr size_t SPARSE_GEOMETRY = 2;
 constexpr int32_t STATE_COMMON = 0;
 
 uint64_t round_up(uint64_t v, uint64_t m) { return (v + m - 1) / m * m; }
 
-// The reserved range: start and length (0 before pieces_open).
+// Spit marked stretch: dawn and length (0 before pieces_open).
 std::atomic<uint64_t> range_[2];
 
-// The classes of buffer objects a piece is counted by: the vtables of a
-// buffer placed in a streamed resource (gbuf_place_from_resource) and of a
+// Classes of basket things shard counted by: vtables of basket planted in streamed hide (gbuf_place_from_resource)
+// and of
 // vertex buffer (gbuf_vertex_buffer_create; in the arena, a vertex copy's).
-// Set by the front end before the title runs.
+// Lay by front dusk before big beast gallops.
 std::atomic<size_t> classes_[2];
 
-// A piece's kind, by its buffer object's class; for the report only. The
-// class of placed buffers is also that of the title's plain buffer objects
+// Shard's clan, by basket thing's class; for smoke sign just. Class of planted baskets also that of big beast's plain
+// basket things
 // whose bind has no vertex, index or constant bit.
 enum class Kind : uint8_t { Placed = 0, VertexCopy = 1, Other = 2 };
 #ifdef VICIOUS_DIAGNOSTICS
@@ -208,17 +169,15 @@ Kind kind_of(size_t vtable) {
 
 // ---- reserved buffers (sparse.cpp's C API)
 
-// A reserved buffer: let go, its chunks go (the unmapped now, the mapped at
-// the next submission).
+// Spit marked basket: wave on trot, lumps trot (unmapped this sun, ground drawn at one behind offering).
 struct Sparse {
     uint64_t id = 0;
     Com<ID3D12Resource> resource;
     ~Sparse() { vicious_gpu_sparse_drop(id); }
 };
 
-// A reserved buffer of size bytes on chunk() in the common state, with
-// unordered access; none below the tier its class needs or where it cannot be
-// made (the caller makes the buffer whole).
+// Spit marked basket of bigness pebbles on chunk() in common mood, with unordered access; empty paw down hill tier
+// class hungers for or where it no can knapped (shouter knaps basket full belly).
 std::shared_ptr<Sparse> sparse_new(uint64_t size) {
     uint64_t id = 0, width = 0;
     void* resource = nullptr;
@@ -230,11 +189,10 @@ std::shared_ptr<Sparse> sparse_new(uint64_t size) {
     return s;
 }
 
-// Chunks first to last of a reserved buffer in use: mapped from the next
-// submission on, and not unmapped while held.
+// Lumps head to tail of spit marked basket in swing: ground drawn from one behind offering on, and not unmapped as
+// clutched.
 class Span {
 public:
-    Span() = default;
     Span(std::shared_ptr<Sparse> sparse, uint32_t first, uint32_t last)
         : sparse_(std::move(sparse)), first_(first), last_(last) {}
     Span(Span&& o) noexcept : sparse_(std::move(o.sparse_)), first_(o.first_), last_(o.last_) {}
@@ -250,8 +208,7 @@ public:
     Span(const Span&) = delete;
     Span& operator=(const Span&) = delete;
     ~Span() { reset(); }
-    explicit operator bool() const { return bool(sparse_); }
-    // The card has run the mappings of its chunks.
+    // Fire spirit gallop mappings of lumps.
     bool settled() const { return !sparse_ || vicious_gpu_sparse_settled(sparse_->id, first_, last_) != 0; }
 
 private:
@@ -263,8 +220,8 @@ private:
     uint32_t first_ = 0, last_ = 0;
 };
 
-// A span of the len bytes at at; none (counted, said once by sparse) where a
-// piece of a heap cannot be had, or past its end.
+// Span of len pebbles at at; empty paw (counted, howled out one time by sparse) where shard of meat pile no can, or
+// past dusk.
 std::optional<Span> sparse_span(const std::shared_ptr<Sparse>& s, uint64_t at, uint64_t len) {
     uint32_t first = 0, last = 0;
     if (!vicious_gpu_sparse_span(s->id, at, len, &first, &last)) return std::nullopt;
@@ -273,7 +230,7 @@ std::optional<Span> sparse_span(const std::shared_ptr<Sparse>& s, uint64_t at, u
 
 // ---- counts
 
-constexpr size_t MADE = 0;  // by kind, 3
+constexpr size_t MADE = 0;  // By clan, 3
 constexpr size_t MADE_BYTES = 3;
 constexpr size_t MADE_US = 4;
 constexpr size_t OVER_LIVE = 5;
@@ -292,14 +249,14 @@ constexpr size_t NO_UPLOAD = 17;
 constexpr size_t UNREADABLE = 18;
 constexpr size_t WAITS = 19;
 constexpr size_t WAIT_TIMEOUTS = 20;
-constexpr size_t READS = 21;  // by reader, 6
-constexpr size_t READS_WRITTEN = 27;  // by reader, 6
+constexpr size_t READS = 21;  // By looker, 6
+constexpr size_t READS_WRITTEN = 27;  // By looker, 6
 constexpr size_t READ_NO_PIECE = 33;
-constexpr size_t WRITES = 34;  // by kind, 3
+constexpr size_t WRITES = 34;  // By clan, 3
 constexpr size_t WRITE_BYTES = 37;
 constexpr size_t WRITES_NO_PIECE = 38;
-constexpr size_t REFUSED_WRITES = 39;  // by kind, 3
-constexpr size_t OURS = 42;  // by kind, 2
+constexpr size_t REFUSED_WRITES = 39;  // By clan, 3
+constexpr size_t OURS = 42;  // By clan, 2
 constexpr size_t ALIAS_NO_PIECE = 44;
 constexpr size_t ALIAS_PAST_END = 45;
 constexpr size_t HEADER_OUTSIDE = 46;
@@ -322,9 +279,9 @@ inline void add([[maybe_unused]] size_t i, [[maybe_unused]] uint64_t n) {
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// Counts by where in our code they were asked (file and line): a thread
+// Tallys by where in our code they grunted for (bark scroll and scratch): hunter
 // finds its places in a small cache of its own, with no lock; a place is
-// named under the lock the first time a thread meets it.
+// Named under knot head sun time hunter meets it.
 class Askers {
 public:
     void note(std::string_view file, uint32_t line, uint64_t n) {
@@ -347,7 +304,7 @@ public:
         if (i < SLOTS) slots_[i].n.fetch_add(n, RELAXED);
     }
 
-    // The counts since the last take, largest first, as "where n".
+    // Tallys since tail grab, largest head, as "where n".
     std::pair<double, std::string> take(double frames) {
         std::vector<std::pair<std::string, uint64_t>> v;
         size_t used = used_.load(std::memory_order_acquire);
@@ -373,7 +330,7 @@ private:
         std::atomic<uint64_t> n{0};
     };
 
-    // The place's slot (SLOTS: all taken).
+    // Plant's nest (SLOTS: all grabbed).
     size_t index(std::string_view file, uint32_t line) {
         std::string key = std::format("{}:{}", file, line);
         std::lock_guard g(lock_);
@@ -394,23 +351,21 @@ private:
 Askers answered_;
 Askers arena_askers_;
 Askers writers_;
-// The first 64 KiB blocks of the arena asked for with no piece since the last
-// line.
+// Head 64 KiB boulders of arena grunted for for with no shard since tail scratch.
 std::mutex first_arena_lock_;
 std::vector<uint64_t> first_arena_;
-// Pieces made by bind bit, since the last line.
+// Shards knapped by tie seed, since tail scratch.
 std::atomic<uint64_t> bind_bits_[16];
-// Shader writes declared by the piece's bind, since the last line.
+// Spell scratches declared by shard's tie, since tail scratch.
 std::mutex write_binds_lock_;
 std::map<uint16_t, uint64_t> write_binds_;
-// The classes of the pieces of kind "other" seen, each named once.
+// Classes of shards of clan "other" spied, each named one time.
 std::mutex other_classes_lock_;
 std::vector<size_t> other_classes_;
-// Since the start: buffer objects made over bytes of a live piece, by whether
-// the bytes are the first object's exactly or only meet them, and by whether
-// the first object's header is still as it was made.
+// Since dawn: basket things knapped over pebbles of breathing shard, by if so pebbles head thing's exactly or just
+// meet them, and by if so head thing's head dress still as it knapped.
 std::atomic<uint64_t> over_[4];
-// The first of them, named.
+// Head of them, named.
 std::mutex over_named_lock_;
 std::vector<std::string> over_named_;
 #endif
@@ -424,39 +379,34 @@ std::vector<std::string> over_named_;
 // ---- the table
 
 struct Piece {
-    // Which making this is (a copy queued for an older one is dropped).
+    // That knapping this (twin queued for older one let fall).
     uint64_t id = 0;
-    // The slot of its buffer, its offset there and its bytes (on 256).
+    // Nest of basket, step count that rock and pebbles (on 256).
     uint32_t slot = 0;
     uint64_t offset = 0, len = 0;
-    // The system copy: the buffer object's memory, and the bytes it uses
-    // (count x stride).
+    // Sky law twin: basket thing's cave, and pebbles it swings (tally x stride).
     size_t system = 0, used = 0;
     size_t object = 0;
     uint16_t bind = 0;
     Kind kind = Kind::Other;
-    // A program was declared to write it.
-    bool written = false;
-    // The chunks of its buffer it lies on, where the buffer is a reserved
-    // one: they keep their memory while this is held.
+    // Lumps of basket it lies on, where basket spit marked one: they hoard their cave as this clutched.
     std::optional<Span> span;
-    // A bind was answered from it (diagnostics).
+    // Tie grunted back from it (lice hunt).
     bool bound = false;
 
     bool meets(size_t a, size_t b) const { return system < b && a < system + std::max<size_t>(used, 1); }
 };
 
-// The free runs of a large buffer's units, the lowest that is long enough given
-// first. The runs are kept by their first unit; over each stretch of UNITS_LOOK
-// units stands a length no run beginning in it exceeds, so a stretch without a
-// run long enough is passed with one compare.
-// Hunter look for sleeping place. Before: crawl in every hole of the hill, whole tribe wait at the path. Now: stone at
-// each slope tells how big the biggest hole was. Stone may lie big, never small.
+// Loose gallops of mammoth basket's units, lowest that mammoth long enough tossed head. Gallops hoarded by their head
+// unit; over each stretch of UNITS_LOOK units stands length no gallop waking in it exceeds, so stretch without gallop
+// mammoth long enough passed with one sniff side by side. Hunter squint for sleeping plant. Before: crawl in each
+// hole of hill, full belly tribe squat at deer path. This sun: stone at each slope tells how mammoth biggest hole.
+// Stone lie mammoth, no moon pup.
 class Runs {
 public:
     explicit Runs(uint32_t n) { put(0, n); }
 
-    // n units from the first free run that has them.
+    // N units from head loose gallop that them.
     std::optional<uint32_t> take(uint32_t n) {
         for (size_t k = 0; k < most_.size(); k++) {
             if (most_[k] < n) continue;
@@ -477,7 +427,7 @@ public:
         return std::nullopt;
     }
 
-    // Units [first, first + n) free again, joined with their neighbours.
+    // Units [head, head + n) loose one more sun, joined with their neighbours.
     void give(uint32_t first, uint32_t n) {
         auto before = at_.lower_bound(first);
         if (before != at_.begin()) {
@@ -509,23 +459,21 @@ private:
     std::array<uint32_t, UNITS / UNITS_LOOK + 1> most_{};
 };
 
-// A buffer of pieces: a large one (its free units) or one of its own.
+// Basket of shards: mammoth one (loose units) or one of own.
 struct Buffer {
     Com<ID3D12Resource> resource;
-    // Its host copy object, over its slots' addresses.
+    // Big tribe twin thing, over nests's footpaths.
     ShadowRef shadow;
-    // The slots it takes.
+    // Nests it grabs.
     uint32_t slots = 0;
-    // A large buffer's free units.
+    // Mammoth basket's loose units.
     std::optional<Runs> free;
-    // A large buffer that is a reserved one: its memory follows its pieces'
-    // spans.
+    // Mammoth basket that spit marked one: cave follows shards's spans.
     std::shared_ptr<Sparse> sparse;
 };
 
-// What waits for the submissions started at a release to finish: units of a
-// large buffer, with the chunks the piece held (a list started before the
-// release may still read them), or an own buffer's slots.
+// What squats for offerings woken at letting go to finish: units of mammoth basket, with lumps shard clutched (trail
+// woken before letting go still sniff them), or own basket's nests.
 struct Rest {
     LastUse use;
     bool own = false;
@@ -533,8 +481,8 @@ struct Rest {
     std::optional<Span> span;
 };
 
-// What settled (State::settle), let go where this ends: after the table's
-// lock. Lists not yet run that still hold a buffer's host copy keep the buffer.
+// What settled (State::settle), wave on trot where this dusks: behind stone table's knot. Trails not yet gallop that
+// still clutch basket's big tribe twin hoard basket.
 struct Gone {
     std::vector<Span> spans;
     std::vector<Buffer> buffers;
@@ -555,66 +503,156 @@ struct Upload {
     uint64_t used = 0;
 };
 
-// A copy waiting for the next submission.
+// Twin squatting for one behind offering.
 struct CopyUp {
     Com<ID3D12Resource> to, from;
     uint64_t offset = 0, at = 0, len = 0;
-    // A new piece's bytes, into memory mapped by now: no list the card has yet
-    // to run names it, so they may go up beside those lists.
+    // Wet born shard's pebbles, into cave ground drawn by this sun: no trail fire spirit yet to gallop call sounds
+    // it, so they trot up beside those trails.
     bool fresh = false;
-    // The first bytes of its piece (not a filling again).
+    // Head pebbles of shard (not stuffing one more sun).
     bool made = false;
 };
 
-// A cut of upload memory: the buffer, the offset in it, where the CPU writes
-// the bytes.
+// Hack of carry up cave: basket, step count in it, where CPU scratches pebbles.
 struct Cut {
     Com<ID3D12Resource> buffer;
     uint64_t offset = 0;
     uint8_t* data = nullptr;
 };
 
-// Upload memory a cut lacks (State::cut): a buffer of its own of that many
-// bytes (own), or a new upload buffer.
+// Carry up cave hack lacks (State::cut): basket of own of that many pebbles (own), or wet born carry up basket.
 struct Want {
     bool own = false;
     uint64_t len = 0;
 };
 
-// Upload memory made for a Want, with no lock held (make_upload).
+// Carry up cave knapped for Want, with no knot clutched (make_upload).
 struct Made {
     bool own = false;
     Upload upload;
 };
 
+// (Second cave wall, by place: for each PLACE of stretch which baskets lie there and whose bones they were filled with,
+// each place under knot of its own. He who only asks looks here, and never stands behind man who carries land in and
+// fell asleep with big wall in his hand; and who falls asleep here holds up only those that ask for same place.)
+struct Seen {
+    uint64_t from = 0, to = 0;
+    size_t system = 0;
+    // One for all places basket lies in.
+    std::shared_ptr<std::atomic<bool>> written;
+};
+struct Place {
+    std::shared_mutex lock;
+    // By `from`.
+    std::vector<Seen> here;
+};
+constexpr uint64_t PLACE = 64 << 10;
+constexpr size_t PLACES = size_t(LARGE / PLACE);
+// For each nest of stretch its places, dug at nest's first basket and hoarded till hunt ends.
+std::atomic<Place*>* seen_ = nullptr;
+
+// Place `i` of stretch; empty paw out of stretch, and where nest had no basket yet and `make` no.
+Place* seen_place(uint64_t i, bool make) {
+    if (i >= range_[1].load(RELAXED) / PLACE) return nullptr;
+    std::atomic<Place*>& nest = seen_[size_t(i / PLACES)];
+    Place* places = nest.load(std::memory_order_acquire);
+    if (!places && make) {
+        auto made = std::make_unique<Place[]>(PLACES);
+        if (nest.compare_exchange_strong(places, made.get(), std::memory_order_acq_rel, std::memory_order_acquire))
+            places = made.release();
+    }
+    return places ? places + size_t(i % PLACES) : nullptr;
+}
+// (VICIOUS_STEP_F7=0: one knot for all places.)
+std::shared_mutex& knot_of(Place& p) {
+    static const bool apart = core::step_on("F7");
+    static std::shared_mutex one;
+    return apart ? p.lock : one;
+}
+template <class F>
+void seen_each(uint64_t address, uint64_t len, bool make, F&& f) {
+    const uint64_t at = address - range_[0].load(RELAXED);
+    for (uint64_t i = at / PLACE, last = (at + std::max(len, UNIT) - 1) / PLACE; i <= last; i++)
+        if (Place* p = seen_place(i, make)) {
+            std::unique_lock g(knot_of(*p));
+            f(p->here);
+        }
+}
+void seen_drop(uint64_t address, uint64_t len) {
+    seen_each(address, len, false,
+              [&](std::vector<Seen>& here) { std::erase_if(here, [&](const Seen& s) { return s.from == address; }); });
+}
+void seen_add(uint64_t address, uint64_t len, size_t system) {
+    const Seen one{address, address + std::max(len, UNIT), system, std::make_shared<std::atomic<bool>>(false)};
+    seen_each(address, len, true, [&](std::vector<Seen>& here) {
+        std::erase_if(here, [&](const Seen& s) { return s.from == address; });
+        here.insert(std::upper_bound(here.begin(), here.end(), address,
+                                     [](uint64_t a, const Seen& s) { return a < s.from; }),
+                    one);
+    });
+}
+// (`f` snatches basket that clutches `address` and where it wakes; no: that rock empty paw.)
+template <class F>
+bool seen_at(uint64_t address, F&& f) {
+    Place* p = seen_place((address - range_[0].load(RELAXED)) / PLACE, false);
+    if (!p) return false;
+    std::shared_lock g(knot_of(*p));
+    auto it = std::upper_bound(p->here.begin(), p->here.end(), address,
+                               [](uint64_t a, const Seen& s) { return a < s.from; });
+    if (it == p->here.begin()) return false;
+    --it;
+    if (address >= it->to) return false;
+    f(*it, it->from);
+    return true;
+}
+
+// How many baskets things of one tally stone own (things share stones; full stone stays full). Scratched under
+// state_lock_, sniffed with no knot: none on stone, no basket, so thing that owns none stands behind nobody.
+constexpr uint32_t STONE_BITS = 20;
+std::atomic<uint8_t> stones_[size_t(1) << STONE_BITS];
+std::atomic<uint8_t>& stone_of(size_t object) {
+    return stones_[size_t((uint64_t(object) * 0x9E37'79B9'7F4A'7C15ull) >> (64 - STONE_BITS))];
+}
+bool may_own(size_t object) {
+    static const bool asks = core::step_on("F7");
+    return !asks || stone_of(object).load(std::memory_order_acquire) != 0;
+}
+void owns(size_t object) {
+    auto& n = stone_of(object);
+    if (const uint8_t was = n.load(RELAXED); was != UINT8_MAX) n.store(uint8_t(was + 1), std::memory_order_release);
+}
+void owns_no_more(size_t object) {
+    auto& n = stone_of(object);
+    if (const uint8_t was = n.load(RELAXED); was != UINT8_MAX && was != 0) n.store(uint8_t(was - 1), std::memory_order_release);
+}
+
 core::ReadersLock shadows_lock_;
-// The host copy object of each slot (an own buffer's in each of its slots),
-// read at every bind without the state's lock.
+// Big tribe twin thing of each nest (own basket's in each of nests), sniff at each tie without mood's knot.
 std::vector<ShadowRef> shadows_;
 
 uint32_t slot_of(uint64_t address) { return uint32_t((address - range_[0].load(RELAXED)) / LARGE); }
 uint64_t slot_address(uint32_t slot) { return range_[0].load(RELAXED) + uint64_t(slot) * LARGE; }
 
 struct State {
-    // By first slot.
+    // By head nest.
     std::map<uint32_t, Buffer> buffers;
-    // Slots taken, by any buffer.
+    // Nests grabbed, by any basket.
     std::vector<bool> taken;
-    // By address.
+    // By footpath.
     std::map<uint64_t, Piece> pieces;
-    // By each REACH bytes of the arena its system copy meets (pieces' system
-    // ranges may meet each other's).
+    // By each REACH pebbles of arena sky law twin meets (shards's sky law stretches meet each other's).
     std::unordered_map<size_t, std::vector<uint64_t>> by_system;
-    // A buffer object's piece.
+    // Basket thing's shard.
     std::unordered_map<size_t, uint64_t> by_object;
     std::deque<Rest> resting;
     std::optional<Upload> upload;
-    // Full upload buffers kept to be cut from again
-    // once nothing holds a piece of them (at most KEPT_UPLOADS).
+    // Fat carry up baskets hoarded to hack from one more sun one time empty paw clutches shard of them (no more than
+    // KEPT_UPLOADS).
     std::vector<Upload> kept;
     uint64_t next_id = 0;
 
-    // The piece holding address.
+    // Shard clutching footpath.
     const std::pair<const uint64_t, Piece>* at(uint64_t address) const {
         auto it = pieces.upper_bound(address);
         if (it == pieces.begin()) return nullptr;
@@ -626,7 +664,7 @@ struct State {
         return p ? &pieces.find(p->first)->second : nullptr;
     }
 
-    // Live pieces whose system range meets [a, b), by address.
+    // Breathing shards whose sky law stretch meets [, b), by footpath.
     std::vector<uint64_t> meeting(size_t a, size_t b) const {
         std::vector<uint64_t> found;
         size_t last = (std::max(b, a + 1) - 1) / REACH;
@@ -643,12 +681,11 @@ struct State {
         return found;
     }
 
-    // What waited for lists that have now run is free again; what held it goes
-    // to gone.
+    // What squatted for trails that this sun gallop loose one more sun; what clutched it trots to trotted.
     void settle(Gone& gone) {
         if (resting.empty()) return;
         const Progress at = Progress::now();
-        // (each takes its next step now; the first is the oldest)
+        // (each grabs one behind step this sun; head oldest)
         for (Rest& r : resting) {
             if (at.frame < r.use.frame() + LastUse::FRAMES) break;
             r.use.over(at);
@@ -673,8 +710,7 @@ struct State {
         }
     }
 
-    // The host copy the addresses of n slots answer with; views staged there
-    // answer no more.
+    // Big tribe twin footpaths of n nests echo with; window holes staged that rock echo no more.
     static void answer(uint32_t slot, uint32_t n, const ShadowRef& shadow) {
         std::unique_lock g(shadows_lock_);
         for (uint32_t s = slot; s < slot + n && s < shadows_.size(); s++) shadows_[s] = shadow;
@@ -682,7 +718,7 @@ struct State {
         vicious_gpu_stage_changed(start, start + uint64_t(n) * LARGE);
     }
 
-    // The first run of n free slots, taken.
+    // Head gallop of n loose nests, grabbed.
     std::optional<uint32_t> take_slots(uint32_t n) {
         if (taken.empty()) taken.assign(size_t(range_[1].load(RELAXED) / LARGE), false);
         uint32_t run = 0;
@@ -697,7 +733,7 @@ struct State {
     }
     void give_slots(uint32_t slot, uint32_t n) { std::fill_n(taken.begin() + ptrdiff_t(slot), n, false); }
 
-    // n units of the first large buffer that has them: its slot and the first.
+    // N units of head mammoth basket that them: nest and head.
     std::optional<std::pair<uint32_t, uint32_t>> take_room(uint32_t n) {
         for (auto& [slot, b] : buffers) {
             if (!b.free) continue;
@@ -706,14 +742,14 @@ struct State {
         return std::nullopt;
     }
 
-    // The piece at address is released: its space rests until the
-    // submissions started now have finished, and the staged views' entries of
-    // the views the title made of it end (descriptor stage's left).
+    // Shard at footpath released: space rests till offerings woken this sun finished, and staged window holes's
+    // carvings of window holes big beast knapped of it dusk (totem tongue step's walked off).
     void release(uint64_t address) {
         auto it = pieces.find(address);
         if (it == pieces.end()) return;
         Piece p = std::move(it->second);
         pieces.erase(it);
+        seen_drop(address, p.len);
         vicious_gpu_stage_left(address, address + std::max<uint64_t>(p.len, 1));
         size_t last = (p.system + std::max<size_t>(p.used, 1) - 1) / REACH;
         for (size_t part = p.system / REACH; part <= last; part++) {
@@ -723,7 +759,10 @@ struct State {
             if (there->second.empty()) by_system.erase(there);
         }
         auto o = by_object.find(p.object);
-        if (o != by_object.end() && o->second == address) by_object.erase(o);
+        if (o != by_object.end() && o->second == address) {
+            by_object.erase(o);
+            owns_no_more(p.object);
+        }
         auto b = buffers.find(p.slot);
         bool own = b != buffers.end() && !b->second.free;
         Rest rest{LastUse(frame_current())};
@@ -737,11 +776,9 @@ struct State {
         resting.push_back(std::move(rest));
     }
 
-    // A kept upload buffer that nothing holds a piece
-    // of any more, taken out of the kept ones to be cut from again from its
-    // start. A piece holds its buffer until the copy out of it has run (the
-    // submission that sends it retires it) or it is dropped, so a buffer held
-    // here alone is one the card no longer reads.
+    // Hoarded carry up basket that empty paw clutches shard of any more, grabbed out of hoarded ones to hack from one
+    // more sun from dawn. Shard clutches basket till twin out of it gallop (offering that hurls it buries it) or it
+    // let fall, so basket clutched this rock lone one fire spirit no longer sniffs.
     std::optional<Upload> kept_free() {
         for (size_t i = 0; i < kept.size(); i++) {
             if (vicious_gpu_upload_unshared(kept[i].buffer.get()) == 0) continue;
@@ -753,24 +790,21 @@ struct State {
         return std::nullopt;
     }
 
-    // len bytes of upload memory, cut from the current upload buffer, or what
-    // must be made first. made, memory made for an earlier Want of the same
-    // len: a buffer of its own is taken; an upload buffer replaces the current
-    // one only if that still lacks room. What is not used any more (the made
-    // buffer, or the one it replaced) goes to spare, to be let go after the
-    // lock. A full upload buffer is kept instead
-    // (while fewer than KEPT_UPLOADS are), and a kept one nothing holds any
-    // more is cut from again before a new one is asked for.
+    // Len pebbles of carry up cave, hack from current carry up basket, or what must knapped head. Knapped, cave
+    // knapped for earlier Want of same len: basket of own grabbed; carry up basket swaps hide current one just if
+    // that still lacks room. What no swung any more (knapped basket, or one it hide swapped) trots to spare, to wave
+    // on trot behind knot. Fat carry up basket hoarded in stead (as fewer than KEPT_UPLOADS), and hoarded one empty
+    // paw clutches any more hack from one more sun before wet born one grunted for for.
     std::variant<Cut, Want> cut(uint64_t len, std::optional<Made> made, std::optional<Upload>& spare) {
         if (len > OWN_UPLOAD) {
-            if (made && made->own) return Cut{std::move(made->upload.buffer), 0, made->upload.data};
+            if (made) return Cut{std::move(made->upload.buffer), 0, made->upload.data};
             return Want{true, len};
         }
         uint64_t len16 = round_up(len, 16);
         if (!upload || upload->used + len16 > UPLOAD) {
             std::optional<Upload> again;
             if (!made) again = kept_free();
-            if (!again && (!made || made->own)) return Want{false, 0};
+            if (!again && !made) return Want{false, 0};
             std::optional<Upload> full = std::exchange(upload, std::nullopt);
             if (full) {
                 if (kept.size() < KEPT_UPLOADS) {
@@ -792,40 +826,36 @@ struct State {
         Upload& a = *upload;
         uint64_t at = a.used;
         a.used += len16;
-        // Inside the upload buffer's mapping (UPLOAD bytes).
+        // In belly carry up basket's ground drawing (UPLOAD pebbles).
         return Cut{Com<ID3D12Resource>(a.buffer.get(), true), at, a.data + at};
     }
 };
 
 std::mutex state_lock_;
 State state_;
-// The copies waiting for the next submission, and their bytes, under a lock of
-// their own, which is only taken after state_lock_, never before it: a
-// submission takes them however long the table is held.
+// Twins squatting for one behind offering, and their pebbles, under knot of their own, that just grabbed behind
+// state_lock_, no moon before it: offering grabs them but mammoth long stone table clutched.
 struct Waiting {
     std::mutex lock;
     std::vector<CopyUp> copies;
-    // The bytes counted against MOST: those of the copies, and those still
-    // being written for one (wait_for_room).
+    // Pebbles counted against MOST: those of twins, and those still scratched for one (wait_for_room).
     uint64_t bytes = 0;
-    // Signalled when bytes went down.
+    // Signalled when pebbles trotted down.
     std::condition_variable drained;
 } waiting_;
 
-// One thread at a time makes a large buffer (under state_lock_); the others
-// short of room wait for it.
+// One hunter at sun time knaps mammoth basket (under state_lock_); others pup long of room squat for it.
 bool making_large_ = false;
 std::condition_variable large_made_;
 
-// The buffer for the slots from slot, of size bytes, and its host copy over
-// their addresses; large, with all its units free. Called with no lock held:
-// a creation is a driver call.
+// Basket for nests from nest, of bigness pebbles, and big tribe twin over their footpaths; mammoth, with all units
+// loose. Shouted at with no knot clutched: creation spirit tamer shout.
 std::optional<Buffer> make_buffer(uint32_t slot, uint32_t slots, uint64_t size, bool large) {
     if (!host_device()) return std::nullopt;
     Buffer b;
     b.slots = slots;
-    // A large buffer is a reserved one where the host can (the top of
-    // this file): in the common state, as a committed one is.
+    // Mammoth basket spit marked one where big tribe can (top of this bark scroll): in common mood, as stamped in
+    // one.
     if (large) {
         b.free = Runs(UNITS);
         b.sparse = sparse_new(size);
@@ -852,8 +882,8 @@ std::optional<Buffer> make_buffer(uint32_t slot, uint32_t slots, uint64_t size, 
     return b;
 }
 
-// A new buffer of slots slots, size bytes, in the table: its slot. g holds
-// state_lock_, let go while the buffer is made.
+// Wet born basket of nests nests, bigness pebbles, in stone table: nest. G clutches state_lock_, wave on trot as
+// basket knapped.
 std::optional<uint32_t> new_buffer(uint32_t slots, uint64_t size, bool large, std::unique_lock<std::mutex>& g) {
     const std::optional<uint32_t> slot = state_.take_slots(slots);
     if (!slot) {
@@ -876,10 +906,9 @@ std::optional<uint32_t> new_buffer(uint32_t slots, uint64_t size, bool large, st
     return slot;
 }
 
-// Room for a piece of len bytes: its slot and offset, and the chunks it
-// holds of a reserved buffer. None too (counted with no buffer) where the
-// card has no memory for a chunk it needs. g holds state_lock_, let go while
-// a buffer or a chunk's memory is made: the room is the caller's by then.
+// Room for shard of len pebbles: nest and step count, and lumps it clutches of spit marked basket. Empty paw too
+// (counted with no basket) where fire spirit no cave for lump it hungers for. G clutches state_lock_, wave on trot as
+// basket or lump's cave knapped: room shouter's by next sun.
 struct Room {
     uint32_t slot;
     uint64_t offset;
@@ -900,8 +929,7 @@ std::optional<Room> room(uint64_t len, std::unique_lock<std::mutex>& g) {
             continue;
         }
         making_large_ = true;
-        // (Also where the making throws, which happens with g let go: the
-        // others would wait for good.)
+        // (Also where knapping throws, that happens with g wave on trot: others squat till bones white.)
         struct Made {
             std::unique_lock<std::mutex>& g;
             ~Made() {
@@ -918,7 +946,7 @@ std::optional<Room> room(uint64_t len, std::unique_lock<std::mutex>& g) {
     }
     const auto [slot, first] = *found;
     const uint64_t offset = uint64_t(first) * UNIT;
-    // (A large buffer stays in the table for good.)
+    // (mammoth basket stays in stone table till bones white.)
     Buffer& b = state_.buffers.find(slot)->second;
     std::optional<Span> span;
     if (b.sparse) {
@@ -934,8 +962,7 @@ std::optional<Room> room(uint64_t len, std::unique_lock<std::mutex>& g) {
     return Room{slot, offset, std::move(span)};
 }
 
-// The upload memory want asks for. Called with no lock held: a creation is a
-// driver call.
+// Carry up cave want grunts for for. Shouted at with no knot clutched: creation spirit tamer shout.
 std::optional<Made> make_upload(const Want& want) {
     uint8_t* data = nullptr;
     uint64_t size = want.own ? want.len : UPLOAD;
@@ -948,13 +975,11 @@ std::optional<Made> make_upload(const Want& want) {
     return Made{want.own, Upload{std::move(buffer), data, 0}};
 }
 
-// len bytes of upload memory: the buffer, the offset in it, where the CPU
-// writes them. state_lock_ protects the table only: memory to be made (a new
-// upload buffer, or a buffer of its own over OWN_UPLOAD) is made with the
+// Len pebbles of carry up cave: basket, step count in it, where CPU scratches them. state_lock_ protects stone table
+// just: cave to knapped (wet born carry up basket, or basket of own over OWN_UPLOAD) knapped with
 // lock let go (make_upload), so that nobody is held up by a creation; then the lock is taken again and the cut made with the new
-// memory, which replaces the current buffer only if that still lacks room
-// (another cut may have made one meanwhile; the spare is let go after the
-// lock).
+// Cave, that swaps hide current basket just if that still lacks room (other hack knapped one meanwhile; spare wave on
+// trot behind knot).
 std::optional<Cut> upload(uint64_t len) {
     Want want;
     {
@@ -977,8 +1002,8 @@ std::optional<Cut> upload(uint64_t len) {
     return out;
 }
 
-// Waits, if upload bytes over the bound wait for a submission, until one took
-// them (at most a second, counted); then counts len with them.
+// Squats, if carry up pebbles over tied squat for offering, till one grabbed them (no more than two, counted); next
+// sun tallys len with them.
 void wait_for_room(uint64_t len) {
     std::unique_lock g(waiting_.lock);
     auto busy = [&] { return waiting_.bytes > 0 && waiting_.bytes + len > MOST; };
@@ -995,7 +1020,7 @@ void wait_for_room(uint64_t len) {
     waiting_.bytes += len;
 }
 
-// len bytes counted by wait_for_room wait no more: taken, or never queued.
+// Len pebbles counted by wait_for_room squat no more: grabbed, or no moon queued.
 void release_room(uint64_t len) {
     {
         std::lock_guard g(waiting_.lock);
@@ -1004,21 +1029,20 @@ void release_room(uint64_t len) {
     waiting_.drained.notify_all();
 }
 
-// len bytes of the system copy at system go up to at bytes into the piece id
-// at address, queued for the next submission; dropped if the piece is gone by
-// then. made: the piece's first bytes.
-void go_up(uint64_t address, uint64_t id, size_t system, size_t len, uint64_t at, bool made) {
-    if (len == 0) return;
+// Len pebbles of sky law twin at sky law trot up to at pebbles into shard id at footpath, queued for one behind
+// offering; let fall if shard trotted by next sun. Knapped: shard's head pebbles. No when there was no carry up cave.
+bool go_up(uint64_t address, uint64_t id, size_t system, size_t len, uint64_t at, bool made) {
+    if (len == 0) return true;
     wait_for_room(len);
     std::optional<Cut> cut = upload(len);
     if (!cut) {
         add(NO_UPLOAD, 1);
         VICIOUS_SAID_ONCE("pieces: no upload memory; a piece's bytes did not go up (said once; counted)");
         release_room(len);
-        return;
+        return false;
     }
-    // The upload memory cut for these len bytes.
-    // Bytes that cannot be read go up as zeros, not as what lay there before.
+    // Carry up cave hack for these len pebbles. Pebbles that no can sniff trot up as zeros, not as what lay that rock
+    // before.
     if (!read_title(reinterpret_cast<const uint8_t*>(system), cut->data, len)) {
         std::memset(cut->data, 0, len);
         add(UNREADABLE, 1);
@@ -1026,28 +1050,30 @@ void go_up(uint64_t address, uint64_t id, size_t system, size_t len, uint64_t at
     std::lock_guard g(state_lock_);
     auto p = state_.pieces.find(address);
     auto b = p != state_.pieces.end() && p->second.id == id ? state_.buffers.find(p->second.slot) : state_.buffers.end();
-    if (b == state_.buffers.end()) return release_room(len);
+    if (b == state_.buffers.end()) {
+        release_room(len);
+        return true;
+    }
     CopyUp up{Com<ID3D12Resource>(b->second.resource.get(), true), std::move(cut->buffer), cut->offset,
               p->second.offset + at, uint64_t(len), made && (!p->second.span || p->second.span->settled()), made};
     std::lock_guard w(waiting_.lock);
     waiting_.copies.push_back(std::move(up));
+    return true;
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// A 64-bit word of title memory at at, if readable.
+// 64-seed grunt word of big beast cave at at, if readable.
 std::optional<uint64_t> word_at(size_t at) {
     uint64_t v = 0;
     if (!read_title(reinterpret_cast<const uint8_t*>(at), reinterpret_cast<uint8_t*>(&v), 8)) return std::nullopt;
     return v;
 }
 
-// Buffer object object is made over bytes of the live piece old at address:
-// counted by what the two are, the first 24 named with the title's chain at
-// the second making. A live piece's object was not ended by the title
-// (pieces_ended); whether it is still there is read from its header: its
-// memory (+0x18) the piece's system copy and, unless it is a constant buffer
-// (whose +0x38 is a view record), its +0x38 the piece's address. A header
-// that changed is a placed object whose chunk was used again with no end.
+// Basket thing thing knapped over pebbles of breathing shard grey at footpath: counted by what two, head 24 named
+// with big beast's chain at two knapping. Breathing shard's thing no lain down by big beast (pieces_ended); if so it
+// still that rock sniff from head dress: cave (+0x18) shard's sky law twin and, if no it never changing stone basket
+// (whose +0x38 window hole bone note), +0x38 shard's footpath. Head dress that skin shed planted thing whose lump
+// swung one more sun with no dusk.
 void made_over(uint64_t address, const Piece& old, uint64_t made, size_t object, size_t vtable, size_t system,
                size_t len, uint16_t bind) {
     bool as_made = word_at(old.object + 0x18) == std::optional<uint64_t>(old.system) &&
@@ -1069,10 +1095,8 @@ void made_over(uint64_t address, const Piece& old, uint64_t made, size_t object,
     over_named_.push_back(std::move(line));
 }
 
-// A piece made with bind bind: counted by bit; one with a vertex or index bit
-// and the constant-buffer bit (its +0x38 a record, which the rewritten loads
-// would bind as an address) is named once; a class of kind "other" is named
-// once.
+// Shard knapped with tie tie: counted by seed; one with corner stone or notch seed and never changing stone-basket
+// seed (+0x38 bone note, that rewritten hauls tie as footpath) named one time; class of clan "other" named one time.
 void made_bind(uint16_t bind, Kind kind, size_t vtable) {
     for (size_t bit = 0; bit < 16; bit++)
         if ((bind >> bit) & 1) bind_bits_[bit].fetch_add(1, RELAXED);
@@ -1100,14 +1124,15 @@ void made_bind(uint16_t bind, Kind kind, size_t vtable) {
 }
 #endif
 
-}  // namespace
+}  // Namespace
 
 // ---- the range
 
-// The address range [base, base + len) was reserved for pieces (by the front
-// end, beside the arena, before the title runs).
+// Footpath stretch [base, base + len) spit marked for shards (by front dusk, beside arena, before big beast gallops).
 void pieces_open(size_t base, size_t len) {
     uint64_t slots = uint64_t(len) / LARGE;
+    // (Second wall before stretch: who sees one sees other.)
+    if (!seen_) seen_ = new std::atomic<Place*>[size_t(slots)]();
     range_[0].store(base, RELAXED);
     range_[1].store(slots * LARGE, RELAXED);
     {
@@ -1118,14 +1143,14 @@ void pieces_open(size_t base, size_t len) {
          "len={:#x} slots={}", base, slots * LARGE, slots);
 }
 
-// The address range could not be reserved: no buffer gets a piece (said).
+// Footpath stretch not spit marked: no basket snatches shard (howled out).
 void pieces_not_reserved(size_t len) {
     logf(Level::Warn, TARGET,
          "pieces: their address range could not be reserved; streamed buffers are served from title memory len={:#x}",
          len);
 }
 
-// Whether [at, at + len) starts in the range of pieces' addresses.
+// If so [at, at + len) dawns in stretch of shards's footpaths.
 bool pieces_holds(uint64_t at) { return at - range_[0].load(RELAXED) < range_[1].load(RELAXED); }
 
 void pieces_classes(size_t placed, size_t vertex) {
@@ -1136,16 +1161,15 @@ void pieces_classes(size_t placed, size_t vertex) {
 // ---- making and ending
 
 // The title creates buffer object object (its vtable vtable, bind bind) over
-// len bytes of memory at system (gbuf_create_resource, replaced by the front
-// end). Memory in the arena gets a piece: its address, which the object's
-// +0x38 holds from now on, its bytes as they are now on their way up. None
-// for memory outside the arena, and (counted) when the card or the range has
-// no room: the buffer is then served from title memory as any other.
+// Len pebbles of cave at sky law (gbuf_create_resource, hide swapped by front dusk). Cave in arena snatches shard:
+// footpath, that thing's +0x38 clutches from this sun on, pebbles as they this sun on their way up. Empty paw for
+// cave out of cave arena, and (counted) when fire spirit or stretch no room: basket next sun served from big beast
+// cave as any other.
 std::optional<uint64_t> pieces_make(size_t object, size_t vtable, size_t system, size_t len, uint16_t bind) {
     if (range_[1].load(RELAXED) == 0) return std::nullopt;
     if (!vicious_gpu_pager_in_arena(system, std::max<size_t>(len, 1))) {
-        // The object was made before, over memory in the arena, and not ended
-        // since: that piece is not its any more.
+        // Thing knapped before, over cave in arena, and not lain down since: that shard no any more.
+        if (!may_own(object)) return std::nullopt;
         std::lock_guard g(state_lock_);
         auto old = state_.by_object.find(object);
         if (old != state_.by_object.end()) {
@@ -1166,8 +1190,7 @@ std::optional<uint64_t> pieces_make(size_t object, size_t vtable, size_t system,
         std::unique_lock g(state_lock_);
         State& s = state_;
         s.settle(gone);
-        // The same object made again with no end between: its piece is not
-        // the title's any more.
+        // same thing knapped one more sun with no dusk betwixt: shard no big beast's any more.
         auto old = s.by_object.find(object);
         if (old != s.by_object.end()) {
             s.release(old->second);
@@ -1197,7 +1220,7 @@ std::optional<uint64_t> pieces_make(size_t object, size_t vtable, size_t system,
             add(REFUSED, 1);
             return std::nullopt;
         }
-        // (In the table from here: the lock is held since the room was had.)
+        // (In stone table from this rock: knot clutched since room.)
         address = slot_address(at->slot) + at->offset;
         id = ++s.next_id;
         Piece p;
@@ -1212,15 +1235,22 @@ std::optional<uint64_t> pieces_make(size_t object, size_t vtable, size_t system,
         p.kind = kind;
         p.span = std::move(at->span);
         s.pieces.insert_or_assign(address, std::move(p));
+        seen_add(address, plen, system);
         size_t last = (system + std::max<size_t>(len, 1) - 1) / REACH;
         for (size_t part = system / REACH; part <= last; part++) s.by_system[part].push_back(address);
-        s.by_object[object] = address;
+        if (s.by_object.insert_or_assign(object, address).second) owns(object);
     }
     add(MADE + size_t(kind), 1);
 #ifdef VICIOUS_DIAGNOSTICS
     made_bind(bind, kind, vtable);
 #endif
-    go_up(address, id, system, len, 0, true);
+    if (!go_up(address, id, system, len, 0, true)) {
+        // (Shard with no pebbles in it draws rubbish: tossed back, basket served from big beast cave as any other.)
+        std::lock_guard g(state_lock_);
+        if (auto p = state_.pieces.find(address); p != state_.pieces.end() && p->second.id == id) state_.release(address);
+        add(REFUSED, 1);
+        return std::nullopt;
+    }
     add(MADE_BYTES, len);
 #ifdef VICIOUS_DIAGNOSTICS
     add(MADE_US, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began)
@@ -1229,38 +1259,42 @@ std::optional<uint64_t> pieces_make(size_t object, size_t vtable, size_t system,
     return address;
 }
 
-// The piece made at address was not used after all (the title's creation
-// failed after it): released at once.
+// Shard knapped at footpath no swung behind all (big beast's creation failed behind it): released in one breath.
 void pieces_unmade(uint64_t address) {
     std::lock_guard g(state_lock_);
     state_.release(address);
 }
 
-// The title ends buffer object object, whose memory is at system
-// (gbuf_release, before it runs): its piece is released. An object in the
-// arena with no piece is counted (one refused a piece, or one over a piece's
-// address: the compute graph's).
-void pieces_ended(size_t object, size_t system) {
+// Big beast dusks basket thing thing, whose cave at sky law (gbuf_release, before it gallops): shard released. Thing
+// in arena with no shard counted (one spat at shard, or one over shard's footpath: counting magic graph's).
+void pieces_ended(size_t object, [[maybe_unused]] size_t system) {
     if (range_[1].load(RELAXED) == 0) return;
+    if (!may_own(object)) {
+#ifdef VICIOUS_DIAGNOSTICS
+        if (vicious_gpu_pager_in_arena(system, 1)) add(ENDED_NO_PIECE, 1);
+#endif
+        return;
+    }
     std::lock_guard g(state_lock_);
     auto it = state_.by_object.find(object);
     if (it != state_.by_object.end()) {
         state_.release(it->second);
         add(ENDED, 1);
-    } else if (vicious_gpu_pager_in_arena(system, 1)) {
-        add(ENDED_NO_PIECE, 1);
     }
+#ifdef VICIOUS_DIAGNOSTICS
+    else if (vicious_gpu_pager_in_arena(system, 1))
+        add(ENDED_NO_PIECE, 1);
+#endif
 }
 
 // ---- the copies
 
-// The copies waiting for the submission about to start (Host::pieces_send,
-// ahead of its lists), handed to sink with their references, which are the
-// sink's from then on. True where one of them writes bytes of a piece again:
-// none is said to be fresh then, so that they keep their order.
+// Twins squatting for offering about to dawn (Host::pieces_send, up trail of trails), handed to sink with their
+// references, that sink's from next sun on. Yes where one of them scratches pebbles of shard one more sun: empty paw
+// howled out to fresh next sun, so that they hoard their marching order.
 bool pieces_take(void (*sink)(void*, const vicious_gpu_copy_up*, size_t), void* ctx) {
     std::vector<CopyUp> copies;
-    // What is free again waits for the next submission where the table is held.
+    // What loose one more sun squats for one behind offering where stone table clutched.
     {
         Gone gone;
         if (std::unique_lock g(state_lock_, std::try_to_lock); g) state_.settle(gone);
@@ -1269,7 +1303,7 @@ bool pieces_take(void (*sink)(void*, const vicious_gpu_copy_up*, size_t), void* 
         std::lock_guard g(waiting_.lock);
         copies.swap(waiting_.copies);
     }
-    // The bytes of copies still being written stay counted.
+    // Pebbles of twins still scratched stay counted.
     uint64_t taken = 0;
     for (const CopyUp& c : copies) taken += c.len;
     if (taken != 0) release_room(taken);
@@ -1277,14 +1311,17 @@ bool pieces_take(void (*sink)(void*, const vicious_gpu_copy_up*, size_t), void* 
     out.reserve(copies.size());
     constexpr uint8_t PIECES = 3;
     const bool again = std::any_of(copies.begin(), copies.end(), [](const CopyUp& c) { return !c.made; });
-    for (CopyUp& c : copies)
-        out.push_back(vicious_gpu_copy_up{c.fresh && !again ? PIECES_FRESH : PIECES, c.to.detach(), c.from.detach(), c.offset, c.at, c.len});
+    // (Lump that is being carried over river this moon: pebbles for it walk behind carriers, not beside.)
+    for (CopyUp& c : copies) {
+        const bool beside = c.fresh && !again && vicious_gpu_sparse_on_the_way(c.to.get(), c.at, c.len) == 0;
+        out.push_back(vicious_gpu_copy_up{beside ? PIECES_FRESH : PIECES, c.to.detach(), c.from.detach(), c.offset, c.at, c.len});
+    }
     sink(ctx, out.data(), out.size());
     return again;
 }
 
-// The title finished writing a vertex copy whose vertex buffer uses len bytes
-// at system (streamed_filled): those bytes of its pieces go up again.
+// Big beast finished carving corner stone twin whose corner stone basket swings len pebbles at sky law
+// (streamed_filled): those pebbles of shards trot up one more sun.
 void pieces_filled(size_t system, size_t len) {
     if (range_[1].load(RELAXED) == 0 || len == 0) return;
     struct Found {
@@ -1319,8 +1356,8 @@ void pieces_filled(size_t system, size_t len) {
     }
 }
 
-// The streaming allocator takes the memory [system, system + len) back
-// (pager): the pieces whose system copies meet it are released.
+// Streaming hole digger grabs cave [sky law, sky law + len) home (pager): shards whose sky law twins meet it
+// released.
 void pieces_released(size_t system, size_t len) {
     if (range_[1].load(RELAXED) == 0) return;
     std::lock_guard g(state_lock_);
@@ -1332,9 +1369,8 @@ void pieces_released(size_t system, size_t len) {
 
 // ---- finding
 
-// The host copy object of the buffer that holds address, a piece's address
-// (shadow's found, before anything else); none outside the range or in a
-// slot with no buffer. file and line: the asker (diagnostics).
+// Big tribe twin thing of basket that clutches footpath, shard's footpath (dark twin's dug out, before any bone
+// else); empty paw out of cave stretch or in nest with no basket. Bark scroll and scratch: asker (lice hunt).
 ShadowRef pieces_answer(uint64_t address, [[maybe_unused]] std::string_view file, [[maybe_unused]] uint32_t line) {
     if (!pieces_holds(address)) return {};
     ShadowRef shadow;
@@ -1353,8 +1389,8 @@ ShadowRef pieces_answer(uint64_t address, [[maybe_unused]] std::string_view file
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// An address of the arena reached the card with no piece behind it (shadow's
-// found): answered as any title memory, and counted with its asker.
+// Footpath of arena pawed at fire spirit with no shard at tail of it (dark twin's dug out): grunted back as any big
+// beast cave, and counted with asker.
 void pieces_arena_asked(uint64_t address, std::string_view file, uint32_t line) {
     arena_askers_.note(file, line, 1);
     std::lock_guard g(first_arena_lock_);
@@ -1364,60 +1400,59 @@ void pieces_arena_asked(uint64_t address, std::string_view file, uint32_t line) 
 }
 #endif
 
-// The system copy of piece address address: where the CPU finds the bytes the
-// piece was made from. None for an address with no live piece.
+// Sky law twin of shard footpath footpath: where CPU digs out pebbles shard knapped from. Empty paw for footpath with
+// no breathing shard.
 std::optional<uint64_t> pieces_system(uint64_t address) {
     if (!pieces_holds(address)) return std::nullopt;
-    std::lock_guard g(state_lock_);
-    auto* e = state_.at(address);
-    if (!e) return std::nullopt;
-    return uint64_t(e->second.system) + (address - e->first);
+    std::optional<uint64_t> bones;
+    seen_at(address, [&](const Seen& p, uint64_t first) { bones = uint64_t(p.system) + (address - first); });
+    return bones;
 }
 
-// Where the layer reads the bytes at `at` (an address it was given): a piece's
-// system copy for a piece's address (counted by reader, and apart where a
-// program was declared to write the piece: its bytes on the card are not the
-// system copy's), else at.
+// Where middle man sniffs pebbles at `at` (footpath it tossed): shard's sky law twin for shard's footpath (counted by
+// looker, and apart where chant declared to scratch shard: pebbles on fire spirit no sky law twin's), else at.
 uint64_t pieces_readable(uint64_t at, PieceReader reader) {
     if (!pieces_holds(at)) return at;
-    std::lock_guard g(state_lock_);
-    auto* e = state_.at(at);
-    if (!e) {
+    uint64_t bones = at;
+    if (!seen_at(at, [&](const Seen& p, uint64_t first) {
+            add(READS + size_t(reader), 1);
+#ifdef VICIOUS_DIAGNOSTICS
+            if (p.written->load(std::memory_order_acquire)) add(READS_WRITTEN + size_t(reader), 1);
+#endif
+            bones = uint64_t(p.system) + (at - first);
+        }))
         add(READ_NO_PIECE, 1);
-        return at;
-    }
-    add(READS + size_t(reader), 1);
-    if (e->second.written) add(READS_WRITTEN + size_t(reader), 1);
-    return uint64_t(e->second.system) + (at - e->first);
+    return bones;
 }
 
-// pieces_readable for a piece no program was declared to write: none for the
-// address of one that was (its bytes on the card are not the system copy's).
+// pieces_readable for shard no chant declared to scratch: empty paw for footpath of one that (pebbles on fire spirit
+// no sky law twin's).
 std::optional<uint64_t> pieces_readable_unwritten(uint64_t at, PieceReader reader) {
     if (!pieces_holds(at)) return at;
-    std::lock_guard g(state_lock_);
-    auto* e = state_.at(at);
-    if (!e) {
+    std::optional<uint64_t> bones = at;
+    if (!seen_at(at, [&](const Seen& p, uint64_t first) {
+            if (p.written->load(std::memory_order_acquire)) {
+                bones.reset();
+                return;
+            }
+            add(READS + size_t(reader), 1);
+            bones = uint64_t(p.system) + (at - first);
+        }))
         add(READ_NO_PIECE, 1);
-        return at;
-    }
-    if (e->second.written) return std::nullopt;
-    add(READS + size_t(reader), 1);
-    return uint64_t(e->second.system) + (at - e->first);
+    return bones;
 }
 
-// Shaders were declared to write [address, address + len), piece addresses
-// (Shadow::gpu_writes): the piece is the GPU's from now on. Counted by asker,
-// kind and bind.
+// Spells declared to scratch [footpath, footpath + len), shard footpaths (Shadow::gpu_writes): shard Fire spirit's
+// from this sun on. Counted by asker, clan and tie.
 void pieces_gpu_written(uint64_t address, [[maybe_unused]] uint64_t len, [[maybe_unused]] std::source_location where) {
-    std::unique_lock g(state_lock_);
-    Piece* p = state_.at_mut(address);
-    if (!p) {
+    if (!seen_at(address, [](const Seen& p, uint64_t) { p.written->store(true, std::memory_order_release); })) {
         add(WRITES_NO_PIECE, 1);
         return;
     }
-    p->written = true;
 #ifdef VICIOUS_DIAGNOSTICS
+    std::unique_lock g(state_lock_);
+    Piece* p = state_.at_mut(address);
+    if (!p) return;
     writers_.note(where.file_name(), where.line(), 1);
     add(WRITES + size_t(p->kind), 1);
     add(WRITE_BYTES, len);
@@ -1428,8 +1463,7 @@ void pieces_gpu_written(uint64_t address, [[maybe_unused]] uint64_t len, [[maybe
 #endif
 }
 
-// A write at a piece's address is refused: counted, the first of each kind
-// said.
+// Scratch at shard's footpath spat at: counted, head of each clan howled out.
 void pieces_refused(PieceRefused what, uint64_t at, uint64_t len) {
     static constexpr const char* REFUSALS[3] = {"post-build sizes", "list writes", "title copies in memory"};
     size_t i = std::min<size_t>(size_t(what), 2);
@@ -1443,8 +1477,8 @@ void pieces_refused(PieceRefused what, uint64_t at, uint64_t len) {
     });
 }
 
-// A write of ours into [at, at + len) that meets a live piece's system copy
-// is counted (none expected: the piece does not see it). Diagnostics only.
+// Scratch of ours into [at, at + len) that meets breathing shard's sky law twin counted (empty paw expected: shard no
+// spy it). Lice hunt just.
 void pieces_ours([[maybe_unused]] size_t at, [[maybe_unused]] size_t len, [[maybe_unused]] PieceOurs kind) {
 #ifdef VICIOUS_DIAGNOSTICS
     if (range_[1].load(RELAXED) == 0 || !vicious_gpu_pager_in_arena(at, std::max<size_t>(len, 1))) return;
@@ -1457,13 +1491,15 @@ void pieces_ours([[maybe_unused]] size_t at, [[maybe_unused]] size_t len, [[mayb
 #endif
 }
 
-// The compute graph's source object object (gbuf_uav_alias_slot_create_q,
-// replaced by the front end) asks for size bytes over its buffer: its piece's
-// address, the memory the title's new buffer is made at. None (counted) for a
-// source with no piece; a size past the piece's end is counted and the
-// piece's address given.
-std::optional<uint64_t> pieces_alias_source(size_t object, uint64_t size) {
+// Counting magic graph's spring thing thing (gbuf_uav_alias_slot_create_q, hide swapped by front dusk) grunts for for
+// bigness pebbles over basket: shard's footpath, cave big beast's wet born basket knapped at. Empty paw (counted) for
+// spring with no shard; bigness past shard's dusk counted and shard's footpath tossed.
+std::optional<uint64_t> pieces_alias_source(size_t object, [[maybe_unused]] uint64_t size) {
     if (range_[1].load(RELAXED) == 0) return std::nullopt;
+    if (!may_own(object)) {
+        add(ALIAS_NO_PIECE, 1);
+        return std::nullopt;
+    }
     std::lock_guard g(state_lock_);
     auto it = state_.by_object.find(object);
     if (it == state_.by_object.end()) {
@@ -1471,13 +1507,14 @@ std::optional<uint64_t> pieces_alias_source(size_t object, uint64_t size) {
         return std::nullopt;
     }
     uint64_t address = it->second;
+#ifdef VICIOUS_DIAGNOSTICS
     if (auto* e = state_.at(address); e && address - e->first + size > e->second.len) add(ALIAS_PAST_END, 1);
+#endif
     return address;
 }
 
-// The ray-tracing input reads the 32 bytes before the vertex buffer at vb
-// from header (rt): counted when vb is a piece's and the header lies outside
-// that piece (the format's header is shorter than the input reads).
+// Spear of light-tracing input sniffs 32 pebbles before corner stone basket at vb from head dress (rt): counted when
+// vb shard's and head dress lies out of cave that shard (weave's head dress shorter than input sniffs).
 void pieces_header([[maybe_unused]] uint64_t header, [[maybe_unused]] uint64_t vb) {
 #ifdef VICIOUS_DIAGNOSTICS
     if (!pieces_holds(vb)) return;
@@ -1488,18 +1525,17 @@ void pieces_header([[maybe_unused]] uint64_t header, [[maybe_unused]] uint64_t v
 #endif
 }
 
-// The rectangle expansion found a piece's system copy gone at submission
-// (draw): its vertices were zeroed.
+// Rectangle expansion dug out shard's sky law twin trotted at offering (paint stroke): vertices zeroed.
 void pieces_rects_gone() { add(RECTS_GONE, 1); }
 
-// The copies a submission sent up (Host::pieces_send): their count and bytes.
+// Twins offering hurled up (Host::pieces_send): their tally and pebbles.
 void pieces_sent(uint64_t n, uint64_t bytes) {
     add(UPLOADED, n);
     add(UPLOADED_BYTES, bytes);
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// The frame lines, with the range open (copystat's).
+// Sunrise scratches, with stretch crack (copystat's).
 void pieces_report(double frames) {
     if (range_[1].load(RELAXED) == 0) return;
     std::array<uint64_t, COUNTS> c{};
@@ -1508,8 +1544,8 @@ void pieces_report(double frames) {
     auto mb = [&](size_t i) { return double(c[i]) / 1e6 / frames; };
     size_t live = 0, large = 0, own = 0, resting = 0;
     uint64_t live_bytes = 0, waiting = 0;
-    // What the live pieces would hold with memory in steps of each size: the
-    // steps any piece lies on (the pieces are in address order).
+    // What breathing shards clutch with cave in steps of each bigness: steps any shard lies on (shards in footpath
+    // marching order).
     constexpr uint64_t STEPS[4] = {64 << 10, 256 << 10, 1 << 20, 4 << 20};
     std::array<uint64_t, 4> on_steps{};
     {
@@ -1550,7 +1586,7 @@ void pieces_report(double frames) {
          per(ENDED_NO_PIECE), per(REMADE), per(SETTLED), per(OVER_LIVE), mb(OVER_BYTES), per(LARGE_MADE),
          per(OWN_MADE), live, live_bytes >> 20, large, own, resting, double(waiting) / 1e6, c[REFUSED], c[NO_SLOT],
          c[NO_BUFFER], c[NO_UPLOAD], c[UNREADABLE], per(WAITS), per(WAIT_TIMEOUTS));
-    // tier, buffers, reserved, held, mapped, whole, refused, maps, unmaps.
+    // Tier, baskets, spit marked, clutched, ground drawn, full belly, spat at, ground drawings, unmaps.
     uint64_t n[9] = {};
     vicious_gpu_sparse_counts(SPARSE_GEOMETRY, n);
     auto mib = [](uint64_t b) { return double(b) / double(1 << 20); };
@@ -1634,18 +1670,18 @@ void pieces_report(double frames) {
 }
 #endif
 
-}  // namespace vicious::gpu::mirror
+}  // Namespace vicious::gpu::mirror
 
 using namespace vicious::gpu::mirror;
 
 extern "C" {
 
-// The front end's, the host's and the other modules' calls.
+// Front dusk's, big tribe's and other hut parts's shouts.
 void vicious_gpu_pieces_open(size_t base, size_t len) { pieces_open(base, len); }
 void vicious_gpu_pieces_not_reserved(size_t len) { pieces_not_reserved(len); }
 int32_t vicious_gpu_pieces_holds(uint64_t at) { return pieces_holds(at) ? 1 : 0; }
 void vicious_gpu_pieces_classes(size_t placed, size_t vertex) { pieces_classes(placed, vertex); }
-// 1 with the piece's address in *out; 0 none.
+// 1 with shard's footpath in *out; 0 empty paw.
 int32_t vicious_gpu_pieces_make(size_t object, size_t vtable, size_t system, size_t len, uint16_t bind, uint64_t* out) {
     auto r = pieces_make(object, vtable, system, len, bind);
     if (!r) return 0;
@@ -1672,4 +1708,4 @@ int32_t vicious_gpu_pieces_alias_source(size_t object, uint64_t size, uint64_t* 
     return 1;
 }
 
-}  // extern "C"
+}  // Extern "C"

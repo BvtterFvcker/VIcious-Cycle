@@ -1,24 +1,21 @@
-// The host's passes and memory of its own: the pass that draws a depth plane's twin into the plane and
-// the twins' copies, the switches that name host objects, the lists'
-// scratch chunks, the root signatures and shaders of the compare of copies
-// in the card's memory, and a list's deferred work.
+// Big tribe's dances and cave of own: dance that paint strokes farness flat ground's twin into flat ground and twins'
+// twins, levers that call sound big tribe things, trails's sand drawing lumps, root hand prints and spells of sniff
+// side by side of twins in fire spirit's cave, and trail's deferred toil.
 #include "gpu/host/host.h"
+#include "gpu/pipeline/firstset.h"
 
 #include <d3dcompiler.h>
 
 #include <algorithm>
 #include <atomic>
 #include <bit>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <thread>
 
-#include "bridge/core.h"
 #include "core/paths.h"
 #include "core/steps.h"
-#include "core/text.h"
 
 namespace vicious::gpu::host {
 
@@ -26,16 +23,15 @@ namespace vicious::gpu::host {
 
 namespace {
 
-// The pass's root signature and pipeline for one kind of twin and one depth
-// format.
+// Dance's root hand print and spell road for one clan of twin and one farness weave.
 struct PlanePipeline {
     Com<ID3D12RootSignature> root;
     Com<ID3D12PipelineState> pipeline;
 };
 
 // What the pass draws with: the heap of its views of twins, and per kind of
-// twin (16-bit steps or floats) and depth format the root signature and
-// pipeline, made when first needed (none: the host refused).
+// Twin (16-seed steps or floats) and farness weave root hand print and spell road, knapped when head hungered for
+// (empty paw: big tribe spat at).
 struct PlanePass {
     Com<ID3D12DescriptorHeap> views;
     size_t cpu = 0;
@@ -118,7 +114,7 @@ std::variant<PlanePipeline, HostError> PlanePass::make(bool steps, DXGI_FORMAT f
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     desc.RasterizerState.DepthClipEnable = TRUE;
-    // Every texel is written; stencil stays off.
+    // Each texel scratched; cut hide stays asleep.
     desc.DepthStencilState.DepthEnable = TRUE;
     desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
     desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
@@ -130,7 +126,7 @@ std::variant<PlanePipeline, HostError> PlanePass::make(bool steps, DXGI_FORMAT f
     return out;
 }
 
-}  // namespace
+}  // Namespace
 
 std::variant<std::vector<uint8_t>, HostError> compile(std::string_view source, const char* entry, const char* target) {
     Com<ID3DBlob> code;
@@ -155,9 +151,8 @@ void record_plane_pass(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, I
     if (!h || !pass) return;
     const D3D12_RESOURCE_DESC of = depth->GetDesc();
     const D3D12_RESOURCE_DESC twin = plane->GetDesc();
-    // An R16 typeless twin (53) holds steps, read as R16_UINT (57); an R32
-    // typeless one floats, read as R32_FLOAT (41). The depth view names the
-    // depth-stencil format of the texture's family (44: 45, 19: 20).
+    // R16 typeless twin (53) clutches steps, sniff as R16_UINT (57); R32 typeless one floats, sniff as R32_FLOAT
+    // (41). Farness window hole call sounds farness-cut hide weave of hide painting's family (44: 45, 19: 20).
     const bool steps = int32_t(twin.Format) == 53;
     DXGI_FORMAT format = of.Format;
     if (int32_t(of.Format) == 44) format = DXGI_FORMAT(45);
@@ -167,12 +162,11 @@ void record_plane_pass(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, I
     const uint32_t slices = of.DepthOrArraySize;
     const uint32_t mips = of.MipLevels;
     if (slices == 0 || mips == 0) return;
-    // The invariant heap, root signature, pipeline and topology are bound
-    // once before the (slice, mip) loop.
+    // Invariant meat pile, root hand print, spell road and topology tied one time before (slice, mip) circle dance.
     ID3D12DescriptorHeap* heaps[] = {pass->views.get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetGraphicsRootSignature(made->root.get());
-    list->SetPipelineState(made->pipeline.get());
+    pipeline::set_ours(list, made->pipeline.get());
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY(4));
     for (uint32_t slice = 0; slice < slices; slice++) {
         for (uint32_t mip = 0; mip < mips; mip++) {
@@ -219,11 +213,10 @@ void record_twin_copy(ID3D12GraphicsCommandList* list, const resource::HostTextu
     ID3D12Resource* from = colour ? depth : twin.colour->texture.get();
     ID3D12Resource* to = colour ? twin.colour->texture.get() : depth;
     resource::TWINS[2 + (colour ? 1 : 0)].fetch_add(1, std::memory_order_relaxed);
-    // The depth plane's twin is not given the plane (that is a pass the
-    // other way: the plane read by a shader, the twin as its target). The
-    // twin then lacks what draws and clears wrote to the plane since shaders
-    // last wrote the twin; in the title nothing writes that plane but the
-    // twin's pass, so the twin lacks nothing. Counted.
+    // Farness flat ground's twin no tossed flat ground (that dance other way: flat ground sniff by spell, twin as
+    // throw mark). Twin next sun lacks what paint strokes and sweeps scratched to flat ground since spells tail
+    // scratched twin; in big beast empty paw scratches that flat ground but twin's dance, so twin lacks empty paw.
+    // Counted.
     if (colour && twin.plane) resource::PLANE_DRAWS[1].fetch_add(1, std::memory_order_relaxed);
     auto subresource = [](ID3D12Resource* texture, uint32_t index) {
         D3D12_TEXTURE_COPY_LOCATION at{};
@@ -260,11 +253,9 @@ void record_twin_copy(ID3D12GraphicsCommandList* list, const resource::HostTextu
         }
         return;
     }
-    // A stencil plane and its twin: each mip and slice of the plane goes into
-    // the buffer, laid out as the host lays the plane out for copies, and
-    // from the buffer into the other texture, whole subresources both times.
-    // In the depth texture the stencil plane's subresources follow the depth
-    // plane's; the twin has the one plane.
+    // Cut hide flat ground and twin: each mip and slice of flat ground trots into basket, laid out as big tribe lays
+    // flat ground out for twins, and from basket into other hide painting, full belly subresources both sun times. In
+    // farness hide painting cut hide flat ground's subresources follow farness flat ground's; twin one flat ground.
     ID3D12Resource* through = twin.through.get();
     const auto& rows = twin.through_rows;
     const uint32_t planes = uint32_t(rows.size());
@@ -280,8 +271,7 @@ void record_twin_copy(ID3D12GraphicsCommandList* list, const resource::HostTextu
     };
     const auto common = D3D12_RESOURCE_STATE_COMMON, source = D3D12_RESOURCE_STATE_COPY_SOURCE,
                dest = D3D12_RESOURCE_STATE_COPY_DEST;
-    // The buffer was made as big as these footprints, and rests in the
-    // common state between copies.
+    // Basket knapped as mammoth as these footprints, and rests in common mood betwixt twins.
     D3D12_RESOURCE_BARRIER barrier = transition(through, common, dest);
     list->ResourceBarrier(1, &barrier);
     for (uint32_t i = 0; i < planes; i++) {
@@ -304,13 +294,12 @@ void record_twin_copy(ID3D12GraphicsCommandList* list, const resource::HostTextu
 
 namespace {
 
-// The mark a lost card leaves in the data folder: the next session runs with
-// device-removed data (DRED) on, once.
+// Mark lost fire spirit walks off in data bundle: one behind session gallops with fire pit-removed data (DRED) on,
+// one time.
 constexpr wchar_t DRED_NEXT[] = L"dred-next-session.txt";
 
-// VICIOUS_DRED_AFTER_LOSS: a lost card turns DRED on for the next session,
-// which runs slower with it. The diagnostics build: on unless 0; the release
-// build: only when set to something other than 0.
+// VICIOUS_DRED_AFTER_LOSS: lost fire spirit turns DRED on for one behind session, that gallops slower with it. Lice
+// hunt moult: on if no 0; letting go moult: just when lay to some bone other than 0.
 bool after_loss_on() {
 #ifdef VICIOUS_DIAGNOSTICS
     static const bool on = !says_zero(env("VICIOUS_DRED_AFTER_LOSS"));
@@ -320,11 +309,10 @@ bool after_loss_on() {
     return on;
 }
 
-}  // namespace
+}  // Namespace
 
-// Device-removed data (breadcrumbs and the faulting address in the report of
-// a lost card): VICIOUS_D3D12_DRED set turns it on (0: off); unset, it is on
-// only in the session after one that lost the card (its mark, taken once).
+// Fire pit-removed data (breadcrumbs and faulting footpath in smoke sign of lost fire spirit): VICIOUS_D3D12_DRED lay
+// turns it on (0: asleep); unset, it on just in session behind one that lost fire spirit (mark, grabbed one time).
 bool dred_on() {
     static const bool on = [] {
         if (env_set("VICIOUS_D3D12_DRED")) return !says_zero(env("VICIOUS_D3D12_DRED"));
@@ -393,7 +381,7 @@ std::string heap_kind(ID3D12Resource* resource) {
 
 namespace {
 
-// NVIDIA's Aftermath wants names (a build with the aftermath feature).
+// NVIDIA's Aftermath wants call sounds (moult with aftermath feature).
 bool aftermath_wanted() {
 #ifdef VICIOUS_AFTERMATH
     return vicious_gpu_aftermath_wanted() != 0;
@@ -402,7 +390,7 @@ bool aftermath_wanted() {
 #endif
 }
 
-}  // namespace
+}  // Namespace
 
 bool names_on() {
     static const bool on = dred_on() || aftermath_wanted() || env_wanted("VICIOUS_NAME_OBJECTS");
@@ -445,12 +433,12 @@ std::atomic<uint64_t> SCRATCH_ON_CARD[2] = {};
 
 namespace {
 
-// Scratch chunks no list holds.
+// Sand drawing lumps no trail clutches.
 Locked<Spare<Chunk>> SPARE;
-// Those of them that are a list's first (SCRATCH_FIRST).
+// Those of them that trail's head (SCRATCH_FIRST).
 std::atomic<int64_t> SPARE_FIRSTS{0};
 
-}  // namespace
+}  // Namespace
 
 std::optional<std::pair<Com<ID3D12Resource>, uint8_t*>> scratch_buffer(const Host& h, uint64_t size,
                                                                         std::source_location at) {
@@ -468,16 +456,14 @@ std::atomic<uint64_t> BIND_TRIMMED[6] = {};
 namespace {
 std::atomic<int8_t> TIGHT{-1};
 std::atomic<uint64_t> SCRATCH_TRIM_MS{0};
-}  // namespace
+}  // Namespace
 
-// The newest version's 8 GB work: bind memory kept spare is card memory
-// doing nothing, and a card Windows gives under 10 GiB has none to spare.
-// There at most 32 MiB of list constants are kept spare (elsewhere every
-// slab), and as much of their indirect arguments, and those no list took for
-// two of the 5-second lines are let go (hostlist.cpp). List scratch is kept up to the same most as on any
-// card (SPARE_MOST) and longer (SCRATCH_COLD_MS): its lists come back a
-// frame's worth at a time, and a busy street right after a quiet one takes
-// what the quiet one left.
+// Newest moult's 8 GB toil: tie cave hoarded spare fire spirit cave doing empty paw, and fire spirit Holes tosses
+// under 10 GiB empty paw to spare. That rock no more than 32 MiB of trail never changing stones hoarded spare
+// (elsewhere each slab), and as much of their indirect gifts, and those no trail grabbed for two of 5-two scratches
+// wave on trot (hostlist.cpp). Trail sand drawing hoarded up to same most as on any fire spirit (SPARE_MOST) and
+// longer (SCRATCH_COLD_MS): trails wander in home sunrise's worth at sun time, and busy street good paw behind quiet
+// one grabs what quiet one walked off.
 bool bind_tight() {
     const int8_t known = TIGHT.load(std::memory_order_relaxed);
     if (known >= 0) return known == 1;
@@ -486,7 +472,7 @@ bool bind_tight() {
         return false;
     }
     const std::optional<memory::Figures> f = memory::figures();
-    if (!f || f->budget == 0) return false;  // not known yet: asked again
+    if (!f || f->budget == 0) return false;  // Not smelled yet: grunted for one more sun
     const bool tight = f->budget < (10ull << 30);
     if (TIGHT.exchange(tight ? 1 : 0, std::memory_order_relaxed) < 0)
         logf(Level::Info, TARGET,
@@ -500,71 +486,64 @@ uint64_t bind_spare_most(uint64_t usual) { return bind_tight() ? std::min<uint64
 
 namespace {
 
-// 32 MiB of full-size scratch chunks kept made ahead by a thread of its own, so
-// a list that needs one takes a kept one instead of making a card-mapped
-// buffer on its recording thread (one can take long to make). On a card Windows
-// gives under 10 GiB the full-size spares up to that figure are not let go as
-// unused (the thread would only make them again).
+// 32 MiB of fat-bigness sand drawing lumps hoarded knapped up trail by hunter of own, so trail that hungers for one
+// grabs hoarded one not knapping fire spirit-ground drawn basket on bone noting hunter (one can grab mammoth long to
+// knap). On fire spirit Holes tosses under 10 GiB fat-bigness spares up to that figure no wave on trot as unused
+// (hunter just knap them one more sun).
 constexpr uint64_t SCRATCH_AHEAD = 32ull << 20;
 
-// The most scratch kept while no list holds it is SPARE_MOST. A frame's lists
-// give their chunks back together and the next frame's take as many: with less
-// kept than that (32 MiB: some 150 chunks a second in a busy scene) the rest is
-// let go and made again by the recording threads while they record, 2 to 25 ms
-// each in the driver. What no list takes for SCRATCH_COLD_MS goes on a card
-// Windows gives under 10 GiB.
+// Most sand drawing hoarded as no trail clutches it SPARE_MOST. Sunrise's trails toss their lumps home in one pack
+// and one behind sunrise's grab as many: with less hoarded than that (32 MiB: some 150 lumps two in busy hunting
+// ground) rest wave on trot and knapped one more sun by bone noting hunters as they bone note, 2 to 25 blinks each in
+// spirit tamer. What no trail grabs for SCRATCH_COLD_MS trots on fire spirit Holes tosses under 10 GiB.
 
-// Chunks since the last 5-second line: made while lists recorded, the time
-// that took, let go past the most; and the most alive at once.
+// Lumps since tail 5-two scratch: knapped as trails bone noted, sun time that grabbed, wave on trot past most; and
+// most breathing in one breath.
 std::atomic<uint64_t> SCRATCH_MADE{0};
 std::atomic<uint64_t> SCRATCH_MADE_US{0};
 std::atomic<uint64_t> SCRATCH_LET_GO{0};
 std::atomic<uint64_t> SCRATCH_PEAK{0};
 
-// How long a spare chunk no list takes is kept: for good with room on the
-// card, SCRATCH_COLD_MS where Windows gives under 10 GiB of it, and
-// BIND_COLD_MS while the card is over what it holds for us, as Windows then
-// moves something the frame reads out to the PC's memory for it.
+// How mammoth long spare lump no trail grabs hoarded: till bones white with room on fire spirit, SCRATCH_COLD_MS
+// where Holes tosses under 10 GiB of it, and BIND_COLD_MS as fire spirit over what it clutches for us, as Holes next
+// sun drags some bone sunrise sniffs out to Camp's cave for it.
 uint64_t scratch_cold_ms() {
     const std::optional<memory::Figures> f = memory::figures();
     if (f && f->budget != 0 && f->used > f->full()) return BIND_COLD_MS;
     return bind_tight() ? SCRATCH_COLD_MS : UINT64_MAX;
 }
 
-// Bytes of full-size chunks kept.
+// Pebbles of fat-bigness lumps hoarded.
 uint64_t full_kept(const Spare<Chunk>& spare) {
     uint64_t n = 0;
     for (const auto& k : spare.kept) n += k.second == SCRATCH_CHUNK ? k.second : 0;
     return n;
 }
 
-// Made ahead since the start (the thread's lines).
+// Knapped up trail since dawn (hunter's scratches).
 std::atomic<uint64_t> SCRATCH_MADE_AHEAD{0};
 
 std::optional<Chunk> make_chunk(const Host& h, uint64_t size, std::source_location at);
 
-// Making a buffer in the card's memory goes to the system each time, one at a
-// time for the whole process: some 10 ms in a full scene, once 200, and every
-// list takes a first chunk of its own. So:
-// - first chunks are made sixteen at a time, buffers placed in one heap (a
-//   buffer each: a list may move its own to the copy state);
-// - a thread of its own keeps FIRSTS_LOW of them spare;
-// - where none is spare, a list takes one of a reserve in the PC's memory
-//   (RESERVE_FIRSTS first ones, RESERVE_FULLS full ones, one heap made at the
-//   start), so no recording thread makes one while there is one.
+// Knapping basket in fire spirit's cave trots to sky law each sun time, one at sun time for full belly big body: some
+// 10 blinks in fat hunting ground, one time 200, and each trail grabs head lump of own. So:
+// - Head lumps knapped sixteen at sun time, baskets planted in one meat pile (basket each: trail drag own to twin
+//   mood);
+// - Hunter of own hoards FIRSTS_LOW of them spare;
+// - Where empty paw spare, trail grabs one of mark with spit in Camp's cave (RESERVE_FIRSTS head ones, RESERVE_FULLS
+//   fat ones, one meat pile knapped at dawn), so no bone noting hunter knaps one as that rock one.
 constexpr uint64_t FIRSTS_A_HEAP = SCRATCH_CHUNK / SCRATCH_FIRST;
 constexpr int64_t FIRSTS_LOW = 32;
 constexpr size_t RESERVE_FIRSTS = 32;
 constexpr size_t RESERVE_FULLS = 6;
 Locked<Spare<Chunk>> RESERVE;
-// Chunks taken from the reserve since the last 5-second line.
+// Lumps grabbed from mark with spit since tail 5-two scratch.
 std::atomic<uint64_t> SCRATCH_RESERVED{0};
-// The stock thread's wake (an event, set when a first chunk was wanted and
-// few or none were spare).
+// Stock hunter's wake (drum beat, lay when head lump wanted and few or empty paw spare).
 HANDLE STOCK_WAKE = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
-// Chunks of the sizes named, placed one after the other in one new heap, in
-// the card's memory or the PC's; none if there is no such heap.
+// Lumps of bignesses named, planted one behind other in one wet born meat pile, in fire spirit's cave or Camp's;
+// empty paw if that rock no such meat pile.
 std::vector<Chunk> placed_chunks(const Host& h, std::span<const uint64_t> sizes, bool card) {
     std::vector<Chunk> out;
     uint64_t bytes = 0;
@@ -573,8 +552,8 @@ std::vector<Chunk> placed_chunks(const Host& h, std::span<const uint64_t> sizes,
     if (card) {
         if (FAILED(card_heap(h.device.get(), Pool::Bind, bytes, heap))) return out;
     } else {
-        // (Not an upload heap, whose buffers no copy may write: a list's
-        // fills behind the flights go into its chunks, HostList::prelude.)
+        // (Not carry up meat pile, whose baskets no twin scratch: trail's stuffs at tail of flights trot into lumps,
+        // HostList::prelude.)
         D3D12_HEAP_DESC desc{};
         desc.SizeInBytes = bytes;
         desc.Properties.Type = D3D12_HEAP_TYPE_CUSTOM;
@@ -613,7 +592,7 @@ std::vector<Chunk> placed_chunks(const Host& h, std::span<const uint64_t> sizes,
     return out;
 }
 
-// A spare chunk of `size` bytes, if there is one.
+// Spare lump of `size` pebbles, if that rock one.
 std::optional<Chunk> take_spare(uint64_t size) {
     auto chunk = SPARE.lock()->take(size);
     if (!chunk) return std::nullopt;
@@ -625,7 +604,7 @@ std::optional<Chunk> take_spare(uint64_t size) {
     return chunk;
 }
 
-// A heap of first chunks more among the spare ones; false if none was made.
+// Meat pile of head lumps more among spare ones; no if empty paw knapped.
 bool stock_firsts(const Host& h) {
     const std::vector<uint64_t> sizes(FIRSTS_A_HEAP, SCRATCH_FIRST);
     std::vector<Chunk> made = placed_chunks(h, sizes, true);
@@ -633,7 +612,7 @@ bool stock_firsts(const Host& h) {
     const uint64_t now = memory::ms_since_start();
     auto spare = SPARE.lock();
     for (Chunk& c : made) {
-        // (Asked for, so kept whatever the most is.)
+        // (Grunted for for, so hoarded whatever most.)
         spare->give(std::move(c), SCRATCH_FIRST, UINT64_MAX, now);
         SPARE_FIRSTS.fetch_add(1, std::memory_order_relaxed);
         for (const size_t i : {size_t(1), size_t(3)}) {
@@ -644,8 +623,8 @@ bool stock_firsts(const Host& h) {
     return true;
 }
 
-// The stock's thread, started at the first chunk not found spare: the
-// reserve, then the spare first chunks and SCRATCH_AHEAD's.
+// Stock's hunter, woken at head lump not dug out spare: mark with spit, next sun spare head lumps and
+// SCRATCH_AHEAD's.
 void scratch_ahead_start() {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -661,7 +640,7 @@ void scratch_ahead_start() {
                     std::vector<uint64_t> sizes(RESERVE_FIRSTS, SCRATCH_FIRST);
                     sizes.insert(sizes.end(), RESERVE_FULLS, SCRATCH_CHUNK);
                     std::vector<Chunk> made = placed_chunks(*h, sizes, false);
-                    logf(Level::Info, TARGET,
+                    logf(Level::Debug, TARGET,
                          "list scratch: a reserve of {} chunks in the PC's memory for lists that find none spare, {} "
                          "first chunks kept spare in the card's",
                          made.size(), FIRSTS_LOW);
@@ -677,7 +656,7 @@ void scratch_ahead_start() {
                     auto back = SPARE.lock()->give(std::move(*chunk), SCRATCH_CHUNK, SPARE_MOST,
                                                    memory::ms_since_start());
                     if (back) {
-                        // Lists gave back enough meanwhile: let it go.
+                        // Trails tossed home enough meanwhile: wave on it trot.
                         ALIVE[1].fetch_sub(1, std::memory_order_relaxed);
                         ALIVE[2].fetch_sub(SCRATCH_CHUNK, std::memory_order_relaxed);
                         break;
@@ -686,7 +665,7 @@ void scratch_ahead_start() {
                     ALIVE[4].fetch_add(SCRATCH_CHUNK, std::memory_order_relaxed);
                     const uint64_t made = SCRATCH_MADE_AHEAD.fetch_add(1, std::memory_order_relaxed) + 1;
                     if (made == 1 || made % 50 == 0)
-                        logf(Level::Info, TARGET, "list scratch: {} chunks made ahead so far",
+                        logf(Level::Debug, TARGET, "list scratch: {} chunks made ahead so far",
                              made);
                 }
             }
@@ -694,7 +673,7 @@ void scratch_ahead_start() {
     });
 }
 
-}  // namespace
+}  // Namespace
 
 std::optional<Chunk> take_chunk(const Host& h, uint64_t size, std::source_location at) {
     if (auto chunk = take_spare(size)) return chunk;
@@ -707,7 +686,7 @@ std::optional<Chunk> take_chunk(const Host& h, uint64_t size, std::source_locati
     const auto began = std::chrono::steady_clock::now();
     std::optional<Chunk> chunk;
     if (size == SCRATCH_FIRST) {
-        // One thread makes a heap of them, those behind it take theirs of it.
+        // One hunter knaps meat pile of them, those at tail of it grab theirs of it.
         static std::mutex one;
         std::lock_guard held(one);
         chunk = take_spare(size);
@@ -724,7 +703,7 @@ std::optional<Chunk> take_chunk(const Host& h, uint64_t size, std::source_locati
 void scratch_line() {
     const auto mb = [](uint64_t b) { return double(b) / 1048576.0; };
     atomic_raise(SCRATCH_PEAK, ALIVE[2].load(std::memory_order_relaxed));
-    logf(Level::Info, TARGET,
+    logf(Level::Debug, TARGET,
          "list scratch since the last line: {} chunks made while lists recorded ({:.1f} ms in "
          "all), {} taken from the reserve in the PC's memory, {} let go past the most kept; {:.1f} MiB alive, {:.1f} MiB "
          "of it spare ({} first chunks), {:.1f} MiB at the most so far",
@@ -738,7 +717,7 @@ void scratch_line() {
 
 namespace {
 
-// A new scratch chunk of `size` bytes, counted alive.
+// Wet born sand drawing lump of `size` pebbles, counted breathing.
 std::optional<Chunk> make_chunk(const Host& h, uint64_t size, std::source_location at) {
     auto made = scratch_buffer(h, size, at);
     if (!made) return std::nullopt;
@@ -755,7 +734,7 @@ std::optional<Chunk> make_chunk(const Host& h, uint64_t size, std::source_locati
     return chunk;
 }
 
-}  // namespace
+}  // Namespace
 
 void give_chunks(std::vector<std::pair<Chunk, uint64_t>> chunks) {
     if (chunks.empty()) return;
@@ -763,7 +742,7 @@ void give_chunks(std::vector<std::pair<Chunk, uint64_t>> chunks) {
     {
         const uint64_t now = memory::ms_since_start();
         const uint64_t most = SPARE_MOST;
-        // Spares no list took for a while, looked for once a second.
+        // Spares no trail grabbed for as, squinted for one time two.
         uint64_t last = SCRATCH_TRIM_MS.load(std::memory_order_relaxed);
         const bool look =
             now >= last + 1'000 && SCRATCH_TRIM_MS.compare_exchange_strong(last, now, std::memory_order_relaxed);
@@ -773,7 +752,7 @@ void give_chunks(std::vector<std::pair<Chunk, uint64_t>> chunks) {
             for (auto& [chunk, size] : spare->cold(now - cold)) {
                 const bool first = size == SCRATCH_FIRST;
                 if (first) SPARE_FIRSTS.fetch_sub(1, std::memory_order_relaxed);
-                // What the stock's thread would only make again stays.
+                // What stock's hunter just knap one more sun stays.
                 if (first ? SPARE_FIRSTS.load(std::memory_order_relaxed) < FIRSTS_LOW + int64_t(FIRSTS_A_HEAP)
                           : size == SCRATCH_CHUNK && full_kept(*spare) < SCRATCH_AHEAD) {
                     if (first) SPARE_FIRSTS.fetch_add(1, std::memory_order_relaxed);
@@ -807,8 +786,8 @@ void give_chunks(std::vector<std::pair<Chunk, uint64_t>> chunks) {
             }
         }
     }
-    // Let go on the host's own thread: a buffer's end in the driver may take
-    // long, and this is a thread that records or lands.
+    // Wave on trot on big tribe's own hunter: basket's dusk in spirit tamer grab mammoth long, and this hunter that
+    // bone notes or lands.
     if (!freed.empty()) retire(std::move(freed));
 }
 
@@ -935,4 +914,4 @@ Deferred::~Deferred() {
     ALIVE[7].fetch_sub(upload_bytes, std::memory_order_relaxed);
 }
 
-}  // namespace vicious::gpu::host
+}  // Namespace vicious::gpu::host

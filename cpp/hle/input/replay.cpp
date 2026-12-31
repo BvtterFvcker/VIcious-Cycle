@@ -27,7 +27,6 @@
 #include <limits>
 #include <vector>
 
-#include "bridge/hle.h"
 #include "hle/common.h"
 #include "hle/input/input.h"
 #include "hle/gpuside.h"

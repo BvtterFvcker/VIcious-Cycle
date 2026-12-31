@@ -28,6 +28,7 @@ texture_detail = full
 anisotropic_filtering = auto
 crowd_density = 1
 traffic_density = 1
+traffic_distance = 1
 field_of_view = 1
 field_of_view_driving = same
 camera_shake = 1

@@ -111,7 +111,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <deque>
 #include <format>
 #include <iterator>
@@ -128,6 +127,7 @@
 #include "bridge/gpupresent.h"
 #include "bridge/gpustall.h"
 #include "core/calltimes.h"
+#include "core/clock.h"
 #include "core/text.h"
 #include "gpu/common.h"
 #include "gpu/host/sidecar.h"
@@ -523,6 +523,8 @@ void look_after_mode() {
 // The calls while the mode is on. A change of what is asked for is given to
 // the driver first.
 std::optional<Backend> api() {
+    // (Before first picture nobody waits for it.)
+    if (!vicious_gpu_streamline_home()) return std::nullopt;
     const uint8_t wanted = WANTED.load(std::memory_order_relaxed);
     const uint8_t giving = to_give(wanted);
     if (GIVEN.load(std::memory_order_relaxed) != giving) give(giving, wanted);
@@ -596,11 +598,7 @@ std::atomic<uint64_t> REFUSED{0};
 std::atomic<uint64_t> SLEPT_OVER[4] = {};
 constexpr uint64_t OVER_MS[4] = {1, 4, 8, 12};
 
-void fetch_max(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t seen = a.load(std::memory_order_relaxed);
-    while (seen < v && !a.compare_exchange_weak(seen, v, std::memory_order_relaxed)) {
-    }
-}
+using core::raise_to;
 
 // VICIOUS_REFLEX_SLEEP=report: the line at INFO and the frame stages.
 bool sleep_report() {
@@ -918,21 +916,6 @@ using vicious::gpu::Level;
 
 extern "C" void vicious_gpu_reflex_set(uint8_t mode) { WANTED.store(mode, std::memory_order_relaxed); }
 
-extern "C" void vicious_gpu_reflex_status(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx) {
-    const uint8_t wanted = WANTED.load(std::memory_order_relaxed);
-    const uint8_t giving = to_give(wanted);
-    if (GIVEN.load(std::memory_order_relaxed) != giving) return say(sink, ctx, "Given to the driver at the title's next frame.");
-    if ((giving & MODE_BITS) != wanted)
-        return say(sink, ctx, "On: DLSS frame generation needs it (kept on while frame generation is on).");
-    if (API_STATE.load(std::memory_order_acquire) == 2 && wanted != MODE_OFF)
-        return say(sink, ctx, std::format("Not there: {}.", API_WHY));
-    if (wanted != MODE_OFF && !ACTIVE.load(std::memory_order_relaxed))
-        return say(sink, ctx, "The driver refused the mode.");
-    if (wanted != MODE_OFF && DRIVER_SAYS.load(std::memory_order_relaxed) == Word::Off)
-        return say(sink, ctx, "The driver took it, yet says that it is off (its own panel may hold it off).");
-    say(sink, ctx, "");
-}
-
 extern "C" uint64_t vicious_gpu_reflex_presenting_frame(void) { return PRESENTING.load(std::memory_order_relaxed); }
 
 extern "C" void* vicious_gpu_reflex_interface(void (*sink)(void* ctx, const uint8_t* text, size_t len), void* ctx) {
@@ -994,7 +977,7 @@ extern "C" void vicious_gpu_reflex_tick_begin(void) {
             uint64_t(std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::microseconds>(after - before).count()));
         SLEEPS.fetch_add(1, std::memory_order_relaxed);
         SLEPT_US.fetch_add(slept, std::memory_order_relaxed);
-        fetch_max(LONGEST_US, slept);
+        raise_to(LONGEST_US, slept);
         if (sleep_report())
             for (size_t i = 0; i < 4; i++)
                 if (slept > OVER_MS[i] * 1000) SLEPT_OVER[i].fetch_add(1, std::memory_order_relaxed);

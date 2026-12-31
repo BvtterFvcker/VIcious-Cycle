@@ -66,4 +66,27 @@ bool step_on(std::string_view step, std::string_view piece, std::string_view wha
     return on;
 }
 
+bool step_on(std::string_view step) {
+    static std::mutex lock;
+    static std::unordered_map<std::string, bool> known;
+    std::string key(step);
+    std::lock_guard g(lock);
+    if (const auto it = known.find(key); it != known.end()) return it->second;
+    const std::string lever = step_switch(step);
+    const bool on = switch_on(lever);
+    known.emplace(std::move(key), on);
+    if (!on) log_line(Area::Full, 3, TARGET, "step " + std::string(step) + " is off for this run (" + lever + ")");
+    return on;
+}
+
+bool step_asked(std::string_view step) {
+    const std::string lever = step_switch(step);
+    char value[16] = {};
+    const DWORD got = GetEnvironmentVariableA(lever.c_str(), value, DWORD(sizeof value));
+    const std::string v = got == 0 || got >= sizeof value ? std::string() : trimmed_lower({value, got});
+    const bool on = v == "1" || v == "on";
+    if (on) log_line(Area::Full, 3, TARGET, "step " + std::string(step) + " is on for this run (" + lever + ")");
+    return on;
+}
+
 }  // namespace vicious::core

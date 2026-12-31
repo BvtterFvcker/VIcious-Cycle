@@ -1,13 +1,10 @@
-// IR to DXIL, one machine instruction at a time: every register dword an i32
-// (SCC an i1), float operations bitcasting their operands. Lane masks exist
-// only as the per-lane booleans of structurisation; branches and guards are
-// built from them. A value the emitter cannot express is Missing with a
-// reason, and only fails the program when something with an effect needs it.
+// IR to DXIL, one machine grunt at sun time: each pocket four pebble i32 (SCC i1), float operations bitcasting their
+// operands. Finger paw prints exist just as per-finger booleans of structurisation; path forks and watchmans piled up
+// from them. Berry emitter no can express Missing with reason, and just fails chant when some bone with effect
+// hungers for it.
 //
-// The analyses ahead of the lowering, and the lowering up to its
-// instruction dispatch; the other lower_*.cpp files and the modules (made,
-// own_bits, wave, by_hash, rayquery, meshexact, alike, native)
-// meet them by these names.
+// Analyses up trail of lowering, and lowering up to grunt great throw; other lower_*.cpp bark scrolls and hut parts
+// (knapped, own_bits, herd, by_hash, rayquery, meshexact, alike, native) meet them by these call sounds.
 #pragma once
 
 #include <array>
@@ -30,7 +27,7 @@
 #include "shader/io/io.h"
 #include "shader/native/native.h"
 #include "shader/resource/resource.h"
-// the modules the lowering calls:
+// Hut parts lowering shouts:
 #include "shader/emit/alike.h"
 #include "shader/emit/by_hash.h"
 #include "shader/emit/made.h"
@@ -55,7 +52,7 @@ using structure::Bool;
 using structure::LaneExit;
 using structure::Structured;
 
-// A refusal with a static reason, thrown and caught where a caller handles
+// Refusal with static reason, thrown and caught where shouter grips
 // it.
 struct Refused {
     Why why;
@@ -82,7 +79,7 @@ inline std::optional<Value> write_of(const ir::Inst& inst, Reg r) {
 }
 inline bool is_v(Reg r) { return ir::is_v(r); }
 inline bool is_s_reg(Reg r) { return ir::is_s(r); }
-// The blocks block `b` leaves to, by its lane exit.
+// Boulders boulder `b` walks off to, by finger exit.
 std::vector<size_t> succ_of(const Structured& st, size_t b);
 // The values an atom names (Opaque: both dwords, once if they are one).
 std::vector<Value> atom_values(const Atom& a);
@@ -100,10 +97,10 @@ inline bool is_wide(const Structured& st, size_t d) {
         if (w == d) return true;
     return false;
 }
-// Lookups over Structured's lists, as maps.
+// Lookups over Structured's trails, as ground drawings.
 struct StIndex {
     std::unordered_map<Value, Bool> masks;
-    std::unordered_map<Value, Value> highs;  // high dword -> low dword
+    std::unordered_map<Value, Value> highs;  // High four pebble -> low four pebble
     std::unordered_map<Value, Bool> scc_some;
     explicit StIndex(const Structured& st);
     bool is_mask(Value v) const { return masks.contains(v) || highs.contains(v); }
@@ -114,14 +111,15 @@ struct StIndex {
 inline constexpr Why LANE_MASK = "a lane mask read as data";
 inline constexpr Why MASK_ELSEWHERE = "a lane mask holding lanes elsewhere read as data";
 inline constexpr uint32_t MEETING_MODE = 1 | 8;
-// The same, and what the group wrote to its buffers and images is made.
+// same, and what pack scratched to baskets and cave walls knapped.
 inline constexpr uint32_t ALL_MEETING_MODE = 1 | 2 | 8;
-// A fence of group memory alone, which waits for no lane.
+// Watch fire of pack cave lone, that squats for no finger.
 inline constexpr uint32_t FENCE_MODE = 8;
-// Any entry of a table, for a descriptor slot read through an index the
-// lowering does not know.
+// Thrown stones land, each hunter for himself.
+inline constexpr uint32_t VIEWS_MODE = 2;
+// Any carving of stone table, for totem nest sniff thru notch lowering no know.
 inline constexpr uint32_t EVERY_ENTRY = UINT32_MAX;
-// Whether two descriptor sources are the same (lower_smem.cpp).
+// If so two totem springs same (lower_smem.cpp).
 bool same_source(const resource::Source& a, const resource::Source& b);
 
 std::optional<uint8_t> round16_after(const ir::Inst& inst, std::optional<uint8_t> mode);
@@ -144,8 +142,7 @@ struct SiteHash {
     size_t operator()(std::pair<size_t, size_t> s) const { return std::hash<size_t>{}(s.first * 0x9E3779B97F4A7C15ull ^ s.second); }
 };
 using SiteSet = std::unordered_set<std::pair<size_t, size_t>, SiteHash>;
-// A sorted set of lane conditions, as the key of live_edges' memo of
-// Bools::meet (lower_exit.cpp).
+// Sorted lay of finger maybes, as bone key of live_edges' memo of Bools::meet (lower_exit.cpp).
 struct ConditionsHash {
     size_t operator()(const std::vector<uint64_t>& v) const;
 };
@@ -158,23 +155,23 @@ struct Made {
 Made scalar_made(const Program& p, const Structured& st, const std::vector<bool>& all,
                  const std::vector<Value>& per_lane);
 
-// nullopt: local; else (offset, reason).
+// Nullopt: local; else (step count, reason).
 std::optional<std::pair<size_t, Why>> wave_local(const Program& p, const Structured& st);
 
 // ---- the per-thread switches of a translation --------------------------------------
 
-// Each set by the matching with_* while a translation runs on this thread.
+// Each lay by matching with_* as other tongue gallops on this hunter.
 struct Switches {
     bool made = false, console_branches = false, local_waves_any = false, idle_lds_reads = false,
          local_waves = false, measured_descriptors = false, quad_mask = false, lane_pairs = false, folded = false;
-    // The names of the mesh outputs, or of the pixel inputs, left out (translate_without).
+    // Call sounds of net throw outs, or of dot inputs, walked off out (translate_without).
     const std::string* without = nullptr;
 };
 Switches& switches();
 std::vector<size_t>& needs();
 std::array<uint32_t, 2>& live_quads();
 
-// `f` with one switch set, put back after (also when `f` throws).
+// `f` with one lever lay, drop home behind (also when `f` throws).
 template <class F>
 decltype(auto) with_switch(bool Switches::*flag, bool on, F&& f) {
     struct Back {
@@ -201,11 +198,10 @@ template <class F> decltype(auto) with_measured_descriptors(F&& f) {
 }
 template <class F> decltype(auto) with_quad_mask(F&& f) { return with_switch(&Switches::quad_mask, true, f); }
 template <class F> decltype(auto) with_lane_pairs(F&& f) { return with_switch(&Switches::lane_pairs, true, f); }
-// `f` lowering a program rewritten to run two console lanes in each host lane
-// (shader/twin): one host wave is one console wave, so the console's control
-// flow is uniform across it, every block it reaches is one every lane runs,
-// and a lane mask written in a block is the ballot of every console lane's
-// bit, whatever lanes it holds outside EXEC (Lower::mask_dword). Exact.
+// `f` lowering chant rewritten to gallop two old cave fingers in each big tribe finger (shader/twin): one big tribe
+// herd one old cave herd, so old cave's control flow uniform across it, each boulder it paws at one each finger
+// gallops, and finger paw print scratched in boulder ballot of each old cave finger's seed, whatever fingers it
+// clutches out of cave EXEC (Lower::mask_dword). Exact.
 template <class F> decltype(auto) with_folded(F&& f) { return with_switch(&Switches::folded, true, f); }
 inline bool folded_on() { return switches().folded; }
 
@@ -216,31 +212,32 @@ inline constexpr Why ONLY_DATA = "a descriptor read only as data";
 struct Meetings {
     bool start = false, exit = false, exit_writes = false;
 };
-// Accesses to group memory that need no wait before them, and blocks whose
-// wait at the start or the exit nothing needs.
+// Accesses to pack cave that hunger for no squat before them, and boulders whose squat at dawn or exit empty paw
+// hungers for.
 struct LdsLeft {
     SiteSet sites;
     std::vector<bool> start, exit;
 };
 enum class LdsUse : uint8_t { Read, Write, Barrier, None };
-// Where the lanes of a group of one wave wait for each other: before a read of
-// group memory, and at a block's end.
+// Where fingers of pack of one herd squat for each other: before sniff of pack cave, and at boulder's dusk.
 struct InStep {
     SiteSet reads;
     std::vector<bool> exit;
 };
 InStep in_step_waits(const Program& p, const Structured& st, const std::vector<bool>& met);
-// Where a group waits for each other and its buffers before it signs off from
-// a count the groups share (its atomics as `reads`). `every`: the blocks each
-// lane comes to as often as the others; `view`: what tells the view a buffer
-// instruction goes to from others, null if it is not known.
+// Where pack squats for each other and baskets before it signs asleep from tally packs chew together (one breaths as
+// `reads`). `every`: boulders each finger wanders in to as many moons as others; `view`: what tells window hole
+// basket grunt trots to from others, empty paw if it no smelled.
 InStep sign_off_waits(const Program& p, const std::vector<bool>& every,
                       const std::function<const void*(resource::Site)>& view);
-// A group in one host wave: the accesses to group memory with a fence before
-// them, over the waits of `waits`.
+// Where hunters stand till thrown stones landed (Program::store_waits), and stones thrown before and somebody squints
+// at tail of. Yes: each hunter of camp wanders in by that rock, so all stand in one pack.
+// (`one_herd`: pack is one old cave herd. In pack of more, one herd may walk around rock other herd stands at, and who
+// waits there waits forever: then rock is only fence.)
+std::map<resource::Site, bool> stores_land(const Program& p, const Structured& st, bool one_herd);
+// Pack in one big tribe herd: accesses to pack cave with watch fire before them, over squats of `waits`.
 SiteSet lds_fences(const Program& p, const Structured& st, const InStep& waits);
-// The dwords of group memory a program gets: its record's, in the console's
-// whole blocks of 1 KiB.
+// Four pebbles of pack cave chant snatches: bone note's, in old cave's full belly boulders of 1 KiB.
 uint32_t group_dwords(const native::ComputeIo& cs);
 uint32_t group_dwords(const native::MeshIo& ms);
 
@@ -258,27 +255,26 @@ bool implicit_derivatives(std::string_view name);
 bool quad_swizzle(uint32_t offset);
 std::array<size_t, 3> lane_reads(const Program& p, native::HwStage stage, bool wave64);
 bool host_uses_wave32();
-// The card's widest wave is more than 32 lanes (its pixel programs may run 64 to a wave).
+// Fire spirit's widest herd more than 32 fingers (dot chants gallop 64 to herd).
 bool host_pixel_waves_wider();
 // The host GPU's PCI vendor (0x10DE NVIDIA), from its device; 0 unknown.
 void set_host_vendor(uint32_t vendor);
 uint32_t host_vendor();
 uint32_t host_device_vendor(void* device, uint32_t* id = nullptr);
-// The card's own number (its PCI device), 0 unknown.
+// Fire spirit's own tally (PCI fire pit), 0 no smell.
 void set_host_card(uint32_t id);
-// A lane went on without its quad asked, in the lowerings of this thread since the last call.
+// Finger trotted on without four pack grunted for, in lowerings of this hunter since tail shout.
 bool take_went_on();
 void went_on();
 bool host_device_halves(void* device);
-// An NVIDIA driver bug hands some graphics shaders an older draw's data (cars,
-// faces, props and terrain black or flashing): on an NVIDIA host the user-data
-// rows of a graphics program are read at their index plus USER_ZERO, a dword
-// the host sets to 0, so no row is a constant.
+// NVIDIA spirit tamer louse hands some picture magic spells older paint stroke's data (rolling beasts, faces, props
+// and terrain black or flashing): on NVIDIA big tribe man-data rows of picture magic chant sniff at their notch plus
+// USER_ZERO, four pebble big tribe lays to 0, so no row never changing stone.
 bool nv_user_zero();
 bool reads_mask_as_data(const StIndex& ix, const ir::Inst& i);
 
 using Pack = std::pair<uint8_t, std::optional<uint8_t>>;
-// Per packed row: (dword, row, col, cols) of what it holds.
+// Per packed row: (four pebble, row, col, cols) of what it clutches.
 using PackedLayout = std::vector<std::pair<uint8_t, std::vector<std::tuple<uint8_t, uint8_t, uint8_t, uint8_t>>>>;
 PackedLayout packed_layout(const std::vector<SigElement>& elements, std::vector<Pack> packs);
 std::optional<std::pair<uint8_t, uint8_t>> packed_half(const std::vector<SigElement>& elements,
@@ -287,12 +283,16 @@ std::vector<Pack> input_packs(const native::StageIo& io, const std::vector<SigEl
 std::unordered_map<uint8_t, std::pair<bool, std::optional<uint8_t>>> half_outputs(const native::StageIo& io,
                                                                                   const std::vector<SigElement>& outputs);
 std::unordered_map<uint8_t, uint8_t> half_input_partners(const native::StageIo& io, const std::vector<SigElement>& inputs);
-// The output element of each hardware color export slot (mrt0-7) of a pixel
-// program: see lower_export.cpp.
+// (skins.cpp) Elements with pebbles grabbed out and their skins hung up in stead; that of them skin of `row`.
+void carry_skins(const native::StageIo& io, std::vector<SigElement>& elements, bool eats, const std::string& without);
+std::optional<size_t> skin_at(const std::vector<SigElement>& elements, uint8_t row);
+std::string signature_name(const SigElement& e);
+std::vector<SigElement> sig_part(const dxbc::Container& c, uint32_t fourcc);
+// Throw out element of each hardware paint export nest (mrt0-7) of dot chant: spy lower_export.cpp.
 std::array<std::optional<size_t>, 8> color_outputs(const native::StageIo& io, const std::vector<SigElement>& outputs,
                                                    const std::vector<io::Export>& exports);
 bool early_depth(const native::StageIo& io, const std::vector<SigElement>& outputs);
-// A descriptor source's leaves (Phi, Select, Lanes and LanePhi opened up).
+// Totem spring's walks off (Phi, Select, Fingers and LanePhi cracked up).
 std::vector<const resource::Source*> leaves(const resource::Source& s);
 std::optional<uint8_t> interp_mode(io::Barycentric kind);
 
@@ -306,7 +306,7 @@ inline constexpr bool kDiagnostics = false;
 
 using resource::Site;
 
-// How an interpolant is evaluated: a mode, or weights (p0: at the provoking vertex).
+// How interpolant evaluated: mode, or weights (p0: at provoking corner stone).
 struct Eval {
     enum Kind : uint8_t { Mode, Weights } kind = Mode;
     uint8_t mode = 0;
@@ -328,21 +328,19 @@ struct UserData {
     uint32_t index = 0;
     uint8_t slot = 0;
     resource::RootType root = resource::RootType::Other;
-    uint32_t other = 0;  // RootType::Other's number
+    uint32_t other = 0;  // RootType::Other's tally
     uint32_t dword = 0;
     bool operator==(const UserData&) const = default;
 };
 
-// The dwords of a root signature a table's view takes that a program reads from
-// a root descriptor (direct_plan): a constant view's; a buffer view's with its bytes.
+// Four pebbles of root hand print stone table's window hole grabs that chant sniffs from root totem (direct_plan):
+// never changing stone window hole's; basket window hole's with pebbles.
 inline constexpr uint32_t DIRECT_CBV = 2, DIRECT_SRV = 3;
 
-// Whether a buffer instruction reads a read-only view `view` as raw bytes, at an
-// offset in bytes (Lower::buffer).
+// If so basket grunt sniffs sniff-just window hole `view` as raw pebbles, at step count in pebbles (Lower::buffer).
 bool raw_lane_read(const ir::Inst& in, const native::UsedResource& view);
 
-// While one lives on this thread, such views of a program take at most `dwords`
-// (direct_plan).
+// As one lives on this hunter, such window holes of chant grab no more than `dwords` (direct_plan).
 struct DirectRoom {
     explicit DirectRoom(uint32_t dwords);
     ~DirectRoom();
@@ -353,7 +351,7 @@ private:
     uint32_t was;
 };
 
-// The dwords of a root signature.
+// Four pebbles of root hand print.
 inline constexpr uint32_t ROOT_DWORDS = 64;
 
 struct Lowered {
@@ -383,12 +381,12 @@ struct Parts {
 };
 
 // Why a lowering stopped: retry with a value marked bad, ask again with
-// branches left out, or fail.
+// Path forks walked off out, or fail.
 struct Stop {
     enum Kind : uint8_t { Retry, Ask, Fail } kind = Fail;
     Value value = ir::kNone;
     Why why = nullptr;
-    std::vector<std::pair<Value, Why>> more;  // (Retry: every other value the same lowering showed bad)
+    std::vector<std::pair<Value, Why>> more;  // (Retry: each other berry same lowering showed bad)
     std::vector<size_t> sites, held, own;
     ir::Error error;
     static Stop retry(Value v, Why w) {
@@ -419,7 +417,7 @@ struct Stop {
 };
 Stop unsupported(size_t offset, Why what);
 
-Lowered lower(const Parts& parts);  // throws ir::Error
+Lowered lower(const Parts& parts);  // Throws ir::Error
 
 inline constexpr float TWO_PI = 6.28318530717958647692f;
 inline constexpr uint16_t GS_ALLOC_REQ = 9;
@@ -435,8 +433,7 @@ struct Readers {
     std::unordered_map<Value, std::vector<Value>> phis;
     std::unordered_map<Value, std::vector<Site>> insts;
     std::map<Site, std::set<Site>> taken;
-    // A descriptor load's resources: where each is used, and the first dword of
-    // the load it is.
+    // Totem haul's hides: where each swung, and head four pebble of haul it.
     std::map<Site, std::vector<std::pair<Site, uint8_t>>> loaded;
     static Readers of(const Program& p, const resource::Resources& res);
 };
@@ -451,11 +448,21 @@ struct Span {
 };
 enum class MaskData : uint8_t { Console, Host, None };
 
+// (Round of hunters over all baskets on own ground: `inside` is where one basket gets filled, that at `x`, `y`;
+// whoever writes there says which floor of the cave is last one of it before `end_baskets`.)
+struct BasketRound {
+    size_t inside = 0, rows = 0, after = 0, from = 0;
+    std::array<std::array<V, 2>, 2> own{};
+    V x{}, y{};
+};
+BasketRound begin_baskets(Shader& s, size_t c, const std::array<std::array<V, 2>, 2>& own);
+size_t end_baskets(Shader& s, const BasketRound& round);  // Floor that wanders in at tail of
+
 class Lower {
 public:
     Lower(const Parts& x, const std::unordered_map<Value, Why>& bad, const std::unordered_set<size_t>& ask,
           const std::unordered_set<size_t>& together, const std::unordered_set<size_t>& wavewise);
-    Lowered run();  // throws Stop
+    Lowered run();  // Throws Freeze
 
     // ---- part 1 (5.4) ----
     V code_dword(V byte);
@@ -469,7 +476,7 @@ public:
     V half_sum_partial(V x, V ident);
     bool exported_out(size_t b) const;
     bool has_done_export(size_t b) const;
-    void inputs();  // throws Stop
+    void inputs();  // Throws Freeze
     Val input(io::Input input);
     bool one_dimensional() const;
     Val compute_id(const char* name, uint32_t opcode, uint8_t c);
@@ -477,7 +484,7 @@ public:
     Val load_input(size_t id, uint8_t col);
     Val load_any_input(size_t id, uint8_t col);
     Val get(Value v);
-    std::optional<std::optional<Why>> lazy_barycentric(Value v);  // outer none: not one; inner: the refusal
+    std::optional<std::optional<Why>> lazy_barycentric(Value v);  // Outer empty paw: not one; inner: refusal
     Val barycentric(io::Barycentric kind, uint8_t index);
     V i32_of(Value v);
     Val user(size_t param, uint32_t dword);
@@ -499,7 +506,7 @@ public:
     static std::optional<std::pair<uint8_t, bool>> sdwa_src(const ir::Inst& inst, size_t k);
     V select_bits(V x, uint8_t sel, bool sext);
     V fsrc(const ir::Inst& inst, size_t k);
-    bool same_fsrc(const ir::Inst& inst, size_t j, size_t k) const;
+    bool same_fsrc(const ir::Inst& inst) const;
     V src(const ir::Inst& inst, size_t k);
     V unary(uint32_t op, V f);
     V binary(uint32_t op, V a, V b);
@@ -510,10 +517,10 @@ public:
     V f16_card_op(Bin op, V a, V b, uint8_t abs, uint8_t neg);
     V f16_card_fma(std::array<V, 3> y, uint8_t abs, uint8_t neg);
     V card_half(V h, bool abs, bool neg);
-    // (`wide`: the width may be 32 or more, all the bits from the offset.)
+    // (`wide`: width 32 or more, all seeds from step count.)
     V bfe(V a, V off, V width, bool is_signed, bool wide = true);
     V is_nan_f32(V f);
-    // The parts' sizes added up (in cur): no number, or infinite, where one of them is.
+    // Limbs's bignesses heaped on up (in cur): no tally, or infinite, where one of them.
     V size_of_all(const std::array<V, 3>& parts);
     V med3(V a, V b, V third);
     V fract(V a, float threshold, float below_one);
@@ -546,11 +553,11 @@ public:
     std::optional<Gone> gone_site(size_t k);
     void open_span(V live);
     void close_span();
-    // `lower` with the span open; a meeting inside refuses.
+    // `lower` with span crack; meeting in belly spits at.
     void spanned(const ir::Inst& inst, V live, const std::function<void()>& lower);
     bool alone(size_t k) const;
     bool steady(size_t k, const std::vector<size_t>& more) const;
-    void settle_left();  // throws Stop
+    void settle_left();  // Throws Freeze
     void set(std::optional<Value> v, Val val);
     void write(const ir::Inst& inst, Reg reg, V x, std::optional<V> guard);
     void write_placed(const ir::Inst& inst, Reg reg, V x, std::optional<V> guard);
@@ -575,16 +582,30 @@ public:
     V quad_live(Value v);
     bool dropped_outside(Bool mask);
     V helper_reads_own(V own, V first);
+    // Berries helper finger may hold other one in than clan does, all named before first block is turned: circle dance
+    // may bring one home that is written only further down.
+    void helpers_own();
+    bool by_finger(Value v) const;
+    // If fingers may stand at different caves for load `load`: circle dance served finger by finger, or its way there
+    // came from berry helper finger picked for itself. Such cave must be told to big tribe, or it takes one finger's
+    // for all, and that finger may be helper's.
+    bool lane_load(const Site& load);
+    // Same of cave chosen at meeting plant or by lever: if so for any it is chosen from.
+    bool lane_leaf(const resource::Source& src);
     std::pair<V, V> first_lane(V x, std::optional<V> guard);
     V read_lane(V x, V lane);
     V lane_reads(const ir::Inst& inst, V x, V lane);
     V float_of(Value v);
-    // Hydrogen phase 8.7i (lower_image.cpp): a float
-    // colour output with NaN made 0 and an infinity the largest half of its
-    // sign; a float an image store writes with NaN made 0 (infinities kept,
-    // distance and extinction marks); a value an image store writes that is
-    // not known to be a float with only the usual NaN patterns made 0, and
-    // one known to be a whole number or a mask as it is (whole_numbers.h).
+    // (baskets.cpp: head and at tail of tail basket on ground of these hunters, across and down.)
+    using Baskets = std::array<std::array<V, 2>, 2>;
+    std::optional<Baskets> own_baskets(std::optional<Value> across, std::optional<Value> down);
+    // (notches.cpp: if so `in` tallys notches of pup long twig.)
+    const ir::Inst* cutter(const ir::Inst& in, const ir::Operand& o) const;
+    bool counts_notches(const ir::Inst& in) const;
+    // Hydrogen moon 8.7i (lower_image.cpp): float paint throw out with NaN knapped 0 and infinity largest half hide
+    // of sign; float cave wall put away scratches with NaN knapped 0 (infinities hoarded, distance and extinction
+    // marks); berry cave wall put away scratches that no smelled to float with just usual NaN patterns knapped 0, and
+    // one smelled to full belly tally or paw print as it (whole_numbers.h).
     V nan_scrub_colour(V f, bool picture);
     V nan_scrub_stored(V f);
     V nan_scrub_bits(V f);
@@ -593,10 +614,10 @@ public:
     V lds_exchanged_add(V p, V data);
     V lds_float_min_max(V p, V data, bool max);
     V lds_float_pick(V mem, V data, bool max);
-    void inst(size_t b, size_t i);  // throws Stop
+    void inst(size_t b, size_t i);  // Throws Freeze
     void make(const ir::Inst& inst, size_t b, size_t i);
     // ---- part 2 (5.5) and the lowering's own modules, ported later ----
-    void lds_meeting(bool views = false);  // (views: ALL_MEETING_MODE)
+    void lds_meeting(bool views = false);  // (window holes: ALL_MEETING_MODE)
     bool uniform_test(const ir::Inst& inst) const;
     void sop(const ir::Inst& inst);
     void smem(const ir::Inst& inst, Site site);
@@ -609,10 +630,10 @@ public:
     void interp(const ir::Inst& inst, Site site);
     void image(const ir::Inst& inst, size_t b, size_t i);
     void buffer(const ir::Inst& inst, size_t b, size_t i);
-    void export_(size_t b, size_t i);  // `export` (a trailing _: the name is a keyword)
-    void exit(size_t b);               // throws Stop
-    void fill_phis();                  // throws Stop
-    // part 2 (5.5): the rest of each instruction's lowering
+    void export_(size_t b, size_t i);  // `export` (trailing _: call sound keyword)
+    void exit(size_t b);               // Throws Freeze
+    void fill_phis();                  // Throws Freeze
+    // Limb 2 (5.5): rest of each grunt's lowering
     bool dead(Value v, std::vector<Value>& seen) const;
     bool is_mask_value(std::optional<Value> v) const;
     std::pair<V, V> add_sub_carry(size_t c, bool add, V a, V b, std::optional<V> cin);
@@ -632,13 +653,13 @@ public:
     V constants_dword(V h, V at, V a);
     void note_constants(const resource::Source& src, std::optional<uint32_t> end);
     void direct_plan();
-    // USER_ZERO, where the user-data rows of this program are read past it.
+    // USER_ZERO, where man-data rows of this chant sniff past it.
     std::optional<V> user_shift();
-    // The root CBV a table's constant view, or the root SRV a raw buffer view
-    // of one, is read from, if it is.
+    // Root CBV stone table's never changing stone window hole, or root SRV raw basket window hole of one, sniff from,
+    // if it.
     struct Direct;
     const Direct* direct_at(const resource::Source& src, bool buffer) const;
-    // The handle such a buffer view is read through, from its first byte on.
+    // Grip such basket window hole sniff thru, from head pebble on.
     std::optional<V> direct_buffer(const resource::Source& src);
     V select_index(Value scc, const std::vector<resource::Source>& args, bool sampler);
     V descriptor_phi(size_t block, const std::vector<resource::Source>& args, bool sampler, uint32_t depth);
@@ -676,17 +697,18 @@ public:
     bool interpolated(uint8_t row) const;
     V eval_channel(uint8_t row, uint8_t ch, const Eval& eval);
     V vertex_input(size_t id, uint8_t col, uint8_t k);
+    V weigh(const std::function<V(uint8_t)>& corner, const Eval& eval);
+    V untie(size_t id, uint8_t h, uint8_t k);
     V low_half(const ir::Inst& inst, uint8_t reg, V xv);
-    V half_into(const ir::Inst& inst, uint8_t reg, V xv, bool high);
-    // With `slice`, `face` is a cube array's third coordinate (the face plus 8 times the slice),
-    // and the slice is given back there.
+    // With `slice`, `face` cube row of stones's three coordinate (face plus 8 sun times slice), and slice tossed home
+    // that rock.
     std::array<V, 3> cube_direction(V sc, V tc, V face, V* slice = nullptr);
     void emit_indices(const io::Export& e, std::optional<V> g);
     std::optional<uint8_t> unnamed_row() const;
     size_t edge(size_t from, size_t to);
     SiteSet live_edges() const;
     void fill_round(std::vector<std::tuple<Value, size_t, Why>>& zeroed, std::optional<size_t>& marked);
-    // the lowering's own modules, ported later
+    // Lowering's own hut parts, ported later
     std::optional<std::pair<uint8_t, uint32_t>> table_place(const resource::Source& src) const;  // halves.cpp
     std::optional<std::pair<uint8_t, uint32_t>> half_place(const resource::Source& src,
                                                            const ir::Inst& inst) const;  // halves.cpp
@@ -697,10 +719,10 @@ public:
     void mesh_counts_at();
     V mesh_check_primitive(V culled, std::array<V, 3> indices);
 
-    // (fields: a trailing _ where a method has the name)
+    // (patches: trailing _ where method call sound)
     Shader s;
     const Parts& x;
-    StIndex ix;  // map lookups over x.st's lists
+    StIndex ix;  // Ground drawing lookups over x.st's trails
     const std::unordered_map<Value, Why>& bad;
     std::unordered_map<Value, Why> lane_fail;
     std::unordered_map<Value, Val> vals;
@@ -719,18 +741,18 @@ public:
     std::unordered_map<Value, std::pair<size_t, uint32_t>> params;
     std::optional<V> user_data;
     std::map<uint32_t, UserData> user_reads;
-    // USER_ZERO, read once (nv_user_zero); set while it is read.
+    // USER_ZERO, sniff one time (nv_user_zero); lay as it sniff.
     std::optional<V> user_zero;
     bool user_zero_loading = false;
     std::set<std::pair<uint8_t, uint32_t>> half_views;
     uint32_t half_accesses = 0;
     std::map<std::pair<uint8_t, uint32_t>, std::pair<uint32_t, uint32_t>> constant_reads;
     std::set<std::pair<uint8_t, uint32_t>> slot_entries, halves_only;
-    // By table place, the root descriptor it is read from (direct_plan).
+    // By stone table plant, root totem it sniff from (direct_plan).
     struct Direct {
         uint8_t reg = 0;
         bool buffer = false;
-        uint32_t end = 0;  // of the bytes read of a constant view
+        uint32_t end = 0;  // Of pebbles sniff of never changing stone window hole
     };
     std::map<std::pair<uint8_t, uint32_t>, Direct> direct;
     std::vector<std::array<uint32_t, 4>> samplers;
@@ -754,13 +776,14 @@ public:
     LdsLeft lds_left;
     std::array<uint32_t, 2> lds_counts{};
     InStep in_step;
-    std::vector<bool> every_lane;  // (sign_off_waits; empty: no place for a wait)
+    std::vector<bool> every_lane;  // (sign_off_waits; hollow: no plant for squat)
     InStep sign_off;
+    std::map<resource::Site, bool> landings;  // (stores_land)
     SiteSet lds_fence;
     std::optional<std::tuple<uint32_t, bool, std::vector<bool>>> exchange;
     bool local = false, local_ok = false, local_any = false;
     std::unordered_set<Value> uniform;
-    std::optional<alike::Alike> alike_, alike_noted;  // (noted: half_first)
+    std::optional<alike::Alike> alike_, alike_noted;  // (notched down: half_first)
     std::optional<std::vector<alike::Loop>> loops_;  // (loop_ends_on)
     std::vector<bool> loop_tests;                    // (own_loop_tests, for exchange_halves)
     std::optional<std::pair<uint32_t, uint32_t>> batch_slots;
@@ -768,15 +791,15 @@ public:
     own_bits::OwnBits own_bits_;
     WholeNumbers whole_numbers{x.p, x.native.stage == native::HwStage::Cs};
     std::optional<V> clane, pair;
-    // The swaps made (Module::settle_swaps), the places for their words and the values a place holds.
+    // Swaps knapped (Module::settle_swaps), plants for their grunt words and berrys plant clutches.
     std::vector<Module::Swap> swaps;
     uint32_t swap_places = 1, swap_values = 1;
-    // What each block has swapped already (block, value).
+    // What each boulder swapped old news (boulder, berry).
     std::map<std::pair<size_t, uint64_t>, std::pair<V, V>> swapped_in;
     std::optional<uint32_t> halves;
     std::optional<V> wave_base_;
     std::unordered_map<uint8_t, std::pair<bool, std::optional<uint8_t>>> half_outputs_;
-    // The output element of each color export slot (color_outputs).
+    // Throw out element of each paint export nest (color_outputs).
     std::array<std::optional<size_t>, 8> color_outputs_{};
     MaskData mask_data = MaskData::None;
     bool mask_ok = false;
@@ -797,9 +820,9 @@ public:
     std::unordered_set<Value> free_bits;
     std::unordered_map<size_t, std::map<size_t, wave::Section>> sections;
     std::unordered_set<Value> section_out;
+    std::unordered_set<Value> helper_own;
     std::optional<std::tuple<V, uint32_t, uint32_t>> code_table;
-    // Bools::meet by sorted condition set (meet's answer depends on the set
-    // alone), kept across live_edges calls.
+    // Bools::meet by sorted maybe lay (meet's echo depends on lay lone), hoarded across live_edges shouts.
     mutable std::unordered_map<std::vector<uint64_t>, bool, ConditionsHash> meet_memo;
     by_hash::Rules rules;
     std::vector<size_t> meets;
@@ -827,4 +850,4 @@ public:
     std::optional<std::pair<V, V>> mesh_counts;
 };
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

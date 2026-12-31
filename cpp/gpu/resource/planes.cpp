@@ -1,38 +1,30 @@
-// The display planes of a present, drawn into the window's back buffer.
+// Big wall flat grounds of show day, smeared into hole's home basket.
 //
-// The title hands the display one or two planes with each present
-// (`frame_end`): its back buffer, and, where its video settings ask for a
-// user interface of its own size (its Series S preset does), a second
-// back buffer that its HUD phase draws the whole interface into: start
-// screen, menus, map, HUD (`pass_rphase_hud_postfx_q`; with one plane it
-// draws the interface into a target of its own and lays that over its
-// back buffer itself). Each plane covers the whole screen (the placement
-// it passes is the constant 0, 0, 1, 1) whatever its size, and the
-// console's display lays them over each other.
+// Big beast hands big wall one or two flat grounds with each show day (`frame_end`): home basket, and, where video
+// wishes grunt for for man doorway of own bigness (Series S preset), two home basket that HUD moon paint strokes full
+// belly doorway into: dawn big wall, choice walls, ground drawing, HUD (`pass_rphase_hud_postfx_q`; with one flat
+// ground it paint strokes doorway into throw mark of own and lays that over home basket itself). Each flat ground
+// covers full belly big wall (placement it dances never changing stone 0, 0, 1, 1) whatever bigness, and old cave's
+// big wall lays them over each other.
 //
-// Here the window's back buffer is the screen: every plane is drawn over
-// the picture's place in it (all of it, or, in a window of another shape
-// than the picture's, the largest rectangle of the picture's shape),
-// stretched if it is of another size, in the order the title gives them,
-// the first as it is and each later one blended over what is there by its
-// alpha. The blend takes the plane's colours as already weighted by its
-// alpha (one, one minus alpha): that is what blending interface elements
-// into a cleared target leaves in it.
+// This rock hole's home basket big wall: each flat ground smeared over painting's plant in it (all of it, or, in hole
+// of other shape than painting's, largest rectangle of painting's shape), stretched if it of other bigness, in
+// marching order big beast tosses them, head as it and each later one blended over what that rock by alpha. Blend
+// grabs flat ground's paints as old news weighted by alpha (one, one minus alpha): that what blending doorway
+// elements into swept throw mark walks off in it.
 //
-// Not read in the title: the blend its own one-plane path uses for the
-// same picture. Under an HDR output mode `frame_end` gives the interface
-// first: the present puts the picture first (hostshow.cpp), and an 8-bit
-// plane drawn over an HDR10 picture is turned from SDR into PQ (`pq_of`).
+// Not sniff in big beast: blend own one-flat ground deer path swings for same painting. Under HDR throw out mode
+// `frame_end` tosses doorway head: show day drops painting head (hostshow.cpp), and 8-seed flat ground smeared over
+// HDR10 painting turned from SDR into PQ (`pq_of`).
 //
-// The colour look (the colour_look setting, off by default): with a look on
-// and an SDR picture, the present draws the first plane here instead of
-// copying it, and that draw lays the look over its colours (`graded`, one
-// pass that was a copy; colour and contrast only, nothing moved, the alpha
-// kept). Later planes (the interface of its own size, where the title gives
-// one) are drawn over it without the look. On an HDR10 picture no look is
-// laid (said once): its PQ values are not the SDR values the looks are made
-// for.
+// Paint squint (colour_look wish, asleep by old habit): with squint on and SDR painting, show day paint strokes head
+// flat ground this rock not copying it, and that paint stroke lays squint over paints (`graded`, one dance that twin;
+// paint and contrast just, empty paw dragged, alpha hoarded). Later flat grounds (doorway of own bigness, where big
+// beast tosses one) smeared over it without squint. On HDR10 painting no squint laid (howled out one time): PQ berrys
+// no SDR berrys squints knapped for.
 #include "bridge/gpupresent.h"
+#include "gpu/mirror/shared.h"
+#include "gpu/pipeline/firstset.h"
 #include "gpu/resource/resource.h"
 
 #include <cfloat>
@@ -44,8 +36,7 @@ namespace {
 
 constexpr std::string_view PLANES_TARGET = "vicious_gpu::planes";
 
-// Whether the swap chain presents HDR10 (hdr.cpp sets it as it tells the
-// swap chain).
+// If so swap chain show days HDR10 (hdr.cpp lays it as it tells swap chain).
 std::atomic<bool> HDR10{false};
 
 constexpr std::string_view SOURCE = R"hlsl(
@@ -148,17 +139,15 @@ float4 area_look(Corner c) : SV_Target {
 }
 )hlsl";
 
-/// Views of planes, in a heap of ours used as a ring: a view lasts until
-/// its list has run, and a present records one for each plane it draws.
+// / Window holes of flat grounds, in meat pile of ours swung as ring: window hole lasts till / trail gallop, and show
+// day bone notes one for each flat ground it paint strokes.
 constexpr uint32_t PLANE_VIEWS = 4096;
 
-/// What [`planes_record`] says a view it wrote is, to the descriptor
-/// watch (`shows`).
+// / What [`planes_record`] howls out window hole it scratched, to totem / watch (`shows`).
 constexpr std::string_view PLANE_VIEW_BY = "as a pass's view of a plane";
 
-/// One of the planes' pipelines: by target format, blending, area filter
-/// (else the stretch), SDR turned into PQ and the colour look (0 none);
-/// null: the host refused.
+// / One of flat grounds's spell roads: by throw mark weave, blending, area filter / (else stretch), SDR turned into
+// PQ and paint squint (0 empty paw); / empty paw: big tribe spat at.
 struct PlanePipeline {
     DXGI_FORMAT format;
     bool blend;
@@ -168,15 +157,14 @@ struct PlanePipeline {
     ID3D12PipelineState* pipeline;
 };
 
-/// The colour look asked for (0 none), and whether one was refused on an
-/// HDR10 picture already (said once).
+// / paint squint grunted for for (0 empty paw), and if so one spat at on / HDR10 painting old news (howled out one
+// time).
 std::atomic<int32_t> LOOK{0};
 std::atomic<bool> LOOK_HDR_SAID{false};
 constexpr int32_t LOOKS = 5;
 
-/// What the planes are drawn with: the heap of their views, the root
-/// signature, and a pipeline for each back buffer format, blending or not.
-/// Made once and kept for the program.
+// / What the planes are drawn with: the heap of their views, the root
+// / hand print, and spell road for each home basket weave, blending or not. / Knapped one time and hoarded for chant.
 struct PlanePass {
     ID3D12DescriptorHeap* views = nullptr;
     size_t cpu = 0;
@@ -193,11 +181,10 @@ struct PlanePass {
               ID3D12PipelineState** out, HRESULT& error) const;
 };
 
-/// White on an HDR10 target, in nits.
+// / White on HDR10 throw mark, in nits.
 std::atomic<double> WHITE_NITS{203.0};
 
-/// One of our shaders of `SOURCE` compiled (`host::compile`, which
-/// says a refusal): its code, or the error's code.
+// / One of our spells of `SOURCE` chanted up (`host::compile`, that / howls out refusal): code, or bad omen's code.
 bool compile_plane_shader(const char* entry, const char* target, std::vector<uint8_t>& code, HRESULT& error,
                           int32_t look = 0) {
     int32_t e = 0;
@@ -213,13 +200,7 @@ bool compile_plane_shader(const char* entry, const char* target, std::vector<uin
     return false;
 }
 
-/// The host's d3d12.dll export `name`, as `cpp\gpu\root.cpp` finds it.
-FARPROC plane_host_export(const char* name) {
-    HMODULE module = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    return module ? GetProcAddress(module, name) : nullptr;
-}
-
-/// Makes the pass on `device`, or the error's code.
+// / Knaps dance on `device`, or bad omen's code.
 HRESULT make_plane_pass(ID3D12Device* device, PlanePass*& out) {
     const D3D12_DESCRIPTOR_HEAP_TYPE kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     D3D12_DESCRIPTOR_RANGE range{};
@@ -252,12 +233,12 @@ HRESULT make_plane_pass(ID3D12Device* device, PlanePass*& out) {
 
     using Serialize = HRESULT(WINAPI*)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**,
                                        ID3DBlob**);
-    static const FARPROC serialize = plane_host_export("D3D12SerializeRootSignature");
+    static const FARPROC serialize = host_export("D3D12SerializeRootSignature");
     if (!serialize) return HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
     ID3DBlob* blob = nullptr;
     HRESULT hr = reinterpret_cast<Serialize>(serialize)(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr);
     if (FAILED(hr)) return hr;
-    if (!blob) return S_OK;  // the error with no code (a blob that never came)
+    if (!blob) return S_OK;  // Bad omen with no code (mud ball that no moon wandered in)
     ID3D12RootSignature* root = nullptr;
     hr = device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root));
     blob->Release();
@@ -283,7 +264,7 @@ HRESULT make_plane_pass(ID3D12Device* device, PlanePass*& out) {
     return S_OK;
 }
 
-/// The pass, made at the first draw (said once if it cannot be).
+// / dance, knapped at head paint stroke (howled out one time if it no can).
 PlanePass* plane_pass(ID3D12Device* device) {
     static PlanePass* const made = [device]() -> PlanePass* {
         PlanePass* p = nullptr;
@@ -298,9 +279,8 @@ PlanePass* plane_pass(ID3D12Device* device) {
     return made;
 }
 
-/// The pipeline that draws into a target of `format`, blending over it
-/// (`blend`) or not, with the area filter (`area`, for a plane larger
-/// than the target) or the stretch.
+// / spell road that paint strokes into throw mark of `format`, blending over it / (`blend`) or not, with area filter
+// (`area`, for flat ground larger / than throw mark) or stretch.
 ID3D12PipelineState* PlanePass::pipeline(ID3D12Device* device, DXGI_FORMAT format, bool blend, bool area, bool pq,
                                          int32_t look) {
     std::lock_guard g(lock);
@@ -351,11 +331,14 @@ bool PlanePass::make(ID3D12Device* device, DXGI_FORMAT format, bool blend, bool 
     for (DXGI_FORMAT& f : desc.RTVFormats) f = DXGI_FORMAT_UNKNOWN;
     desc.RTVFormats[0] = format;
     desc.SampleDesc = DXGI_SAMPLE_DESC{1, 0};
+    // (Spirit tamer may sit on this one till he sniffed all his winter store: notched down, so big beast's watchdog is
+    // fed as long.)
+    const mirror::StallNote noted(mirror::Doing::PipelineMake, 0);
     error = device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(out));
     return SUCCEEDED(error) && *out;
 }
 
-}  // namespace
+}  // Namespace
 
 bool planes_area(uint64_t plane_width, uint32_t plane_height, uint32_t width, uint32_t height) {
     return plane_width > uint64_t(width) || plane_height > height;
@@ -363,26 +346,22 @@ bool planes_area(uint64_t plane_width, uint32_t plane_height, uint32_t width, ui
 
 namespace {
 
-/// `planes_record`, over the `width` x `height` pixels of `back` from
-/// (`left`, `top`) on.
+// / `planes_record`, over `width` x `height` dots of `back` from / (`left`, `top`) on.
 bool plane_draw(const void* host, ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* back,
                 uint32_t left, uint32_t top, uint32_t width, uint32_t height, DXGI_FORMAT format, ID3D12Resource* plane,
                 DXGI_FORMAT viewed, bool blend) {
     PlanePass* p = plane_pass(device);
     if (!p) return false;
-    // A plane larger than its place either way is scaled down with the area
-    // filter; any other with the stretch.
+    // Flat ground larger than plant either way scaled down with area filter; any other with stretch.
     D3D12_RESOURCE_DESC of = plane->GetDesc();
     bool area = planes_area(of.Width, of.Height, width, height);
-    // An 8-bit plane over an HDR10 picture: its SDR colours in PQ, read as
-    // the gamma-encoded values they hold.
+    // 8-seed flat ground over HDR10 painting: SDR paints in PQ, sniff as gamma-encoded berrys they clutch.
     const bool eight = viewed == DXGI_FORMAT_R8G8B8A8_UNORM || viewed == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
                        viewed == DXGI_FORMAT_B8G8R8A8_UNORM || viewed == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
     const bool pq = blend && eight && format == DXGI_FORMAT_R10G10B10A2_UNORM && HDR10.load(std::memory_order_relaxed);
     if (pq && viewed == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) viewed = DXGI_FORMAT_R8G8B8A8_UNORM;
     if (pq && viewed == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) viewed = DXGI_FORMAT_B8G8R8A8_UNORM;
-    // The colour look on the picture (the first plane, drawn without
-    // blending), only on an SDR picture.
+    // Paint squint on painting (head flat ground, smeared without blending), just on SDR painting.
     int32_t look = 0;
     if (!blend) {
         look = LOOK.load(std::memory_order_relaxed);
@@ -410,7 +389,7 @@ bool plane_draw(const void* host, ID3D12Device* device, ID3D12GraphicsCommandLis
     ID3D12DescriptorHeap* heaps[1] = {p->views};
     list->SetDescriptorHeaps(1, heaps);
     list->SetGraphicsRootSignature(p->root);
-    list->SetPipelineState(pipeline);
+    pipeline::set_ours(list, pipeline);
     list->SetGraphicsRootDescriptorTable(0, gpu);
     list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     D3D12_VIEWPORT viewport{float(left), float(top), float(width), float(height), 0.0f, 1.0f};
@@ -422,7 +401,7 @@ bool plane_draw(const void* host, ID3D12Device* device, ID3D12GraphicsCommandLis
     return true;
 }
 
-}  // namespace
+}  // Namespace
 
 bool planes_record(const void* host, ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* back,
                    uint32_t width, uint32_t height, DXGI_FORMAT format, ID3D12Resource* plane, DXGI_FORMAT viewed,
@@ -430,7 +409,7 @@ bool planes_record(const void* host, ID3D12Device* device, ID3D12GraphicsCommand
     return plane_draw(host, device, list, back, 0, 0, width, height, format, plane, viewed, blend);
 }
 
-}  // namespace vicious::gpu::resource
+}  // Namespace vicious::gpu::resource
 
 using namespace vicious::gpu::resource;
 
@@ -477,4 +456,4 @@ void vicious_gpu_planes_black(const void* host, void* list, void* back) {
         D3D12_CPU_DESCRIPTOR_HANDLE{vicious_gpu_planes_target(host, back)}, BLACK, 0, nullptr);
 }
 
-}  // extern "C"
+}  // Extern "C"

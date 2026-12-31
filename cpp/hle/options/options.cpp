@@ -583,6 +583,7 @@ void ours(int32_t target, std::optional<double> value) {
     // Crowd and traffic density: a share of the title's own (none: all of it).
     case VICIOUS_GAME_SETTINGS_TARGET_CROWD_DENSITY: guards::density_set(guards::Density::People, value ? *value : 1.0); break;
     case VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DENSITY: guards::density_set(guards::Density::Vehicles, value ? *value : 1.0); break;
+    case VICIOUS_GAME_SETTINGS_TARGET_TRAFFIC_DISTANCE: guards::traffic_distance_set(value.value_or(1.0)); break;
     // The field of view: a factor on the game camera's own (none: its own).
     case VICIOUS_GAME_SETTINGS_TARGET_FIELD_OF_VIEW: guards::field_of_view_set(value ? *value : 1.0); break;
     // ... while driving (none, 0: the row above's).

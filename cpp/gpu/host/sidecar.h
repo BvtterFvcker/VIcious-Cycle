@@ -17,6 +17,16 @@
 
 namespace vicious::gpu::host {
 
+// D3D12 hide telling as smoke scroll patch points at it.
+inline std::string desc_text(const D3D12_RESOURCE_DESC& d) {
+    return std::format(
+        "D3D12_RESOURCE_DESC {{ Dimension: D3D12_RESOURCE_DIMENSION({}), Alignment: {}, Width: {}, Height: {}, "
+        "DepthOrArraySize: {}, MipLevels: {}, Format: DXGI_FORMAT({}), SampleDesc: DXGI_SAMPLE_DESC {{ Count: {}, "
+        "Quality: {} }}, Layout: D3D12_TEXTURE_LAYOUT({}), Flags: D3D12_RESOURCE_FLAGS({}) }}",
+        int32_t(d.Dimension), d.Alignment, d.Width, d.Height, d.DepthOrArraySize, d.MipLevels, int32_t(d.Format),
+        d.SampleDesc.Count, d.SampleDesc.Quality, int32_t(d.Layout), int32_t(d.Flags));
+}
+
 // A text quoted and escaped, as the lines' fields show one.
 inline std::string debug_str(std::string_view text) {
     std::string out = "\"";

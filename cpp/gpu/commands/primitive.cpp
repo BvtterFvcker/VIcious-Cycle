@@ -7,7 +7,6 @@
 #include <cstring>
 #include <optional>
 
-#include "bridge/gpucommands.h"
 
 namespace vicious::gpu::commands {
 

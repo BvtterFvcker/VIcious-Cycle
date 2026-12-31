@@ -1,16 +1,12 @@
-// Which of the ops queued for the mip handles' textures go with this drain,
-// and which wait for a later one (handles.cpp, `take`): the rule alone, on
-// the textures' addresses.
+// That of ops queued for mip grips's hide paintings trot with this drink dry, and that squat for later one
+// (handles.cpp, `take`): rule lone, on hide paintings's footpaths.
 //
-// An op waits while its texture has no memory on the card, and past the
-// copies one submission takes. The handle shows its older texture meanwhile,
-// so what waits is sharpness, never a draw. What touches a texture an op
-// that waits writes waits behind it, so each texture's ops keep their order.
-// (A texture is written only before the first copy from it is queued.)
-// Two go in any case: the showing of a texture with nothing older to show, and
-// one that has waited long enough; and with each, every op before it that
-// writes a texture it writes or copies from. An op behind it may still wait:
-// what that one copies from may not be there yet.
+// Op squats as hide painting no cave on fire spirit, and past twins one offering grabs. Grip points at older hide
+// painting meanwhile, so what squats sharpness, no moon paint stroke. What touches hide painting op that squats
+// scratches squats at tail of it, so each hide painting's ops hoard their marching order. (hide painting scratched
+// just before head twin from it queued.) Two trot in any path fork: pointing at of hide painting with empty paw older
+// to point at, and one that squatted mammoth long enough; and with each, each op before it that scratches hide
+// painting it scratches or twins from. Op at tail of it still squat: what that one twins from not that rock yet.
 #pragma once
 
 #include <cstddef>
@@ -21,24 +17,27 @@
 namespace vicious::gpu::mips {
 
 struct Turn {
-    // The texture it writes or shows, and the one it copies from (or null).
+    // Hide painting it scratches or points at, and one it twins from (or empty paw).
     const void* into = nullptr;
     const void* from = nullptr;
-    // The subresources it copies.
+    // Subresources it twins.
     size_t copies = 0;
-    // The exchange of a handle's texture; `older`: the handle shows an older
-    // one until it is sent.
+    // Exchange of grip's hide painting; `older`: grip points at older one till it hurled.
     bool shows = false;
     bool older = false;
-    // It has waited long enough.
+    // It squatted mammoth long enough.
     bool late = false;
+    // Coarser hide: tribe wants its meat back, so no share holds it.
+    bool back = false;
+    // It squatted three suns, and this is head drink dry of new one: one such hide each sun goes past eaten share.
+    bool old = false;
 };
 
-// What `ops` say of their textures.
+// What `ops` howl out of their hide paintings.
 struct Turns {
     static constexpr uint8_t NOW = 1, WAITS = 2;
     std::unordered_map<const void*, uint8_t> of;
-    // The ops that go in any case.
+    // Ops that trot in any path fork.
     std::vector<bool> goes;
 
     explicit Turns(const std::vector<Turn>& ops) : goes(ops.size()) {
@@ -53,22 +52,27 @@ struct Turns {
         }
     }
 
-    // Whether an op that goes in any case writes, shows or copies from it.
+    // If so op that trots in any path fork scratches, points at or twins from it.
     bool now(const void* texture) const {
         const auto it = of.find(texture);
         return it != of.end() && (it->second & NOW) != 0;
     }
 
-    // Whether each op waits; `there`: whether a texture has its memory (or never will);
-    // `most`: the copies one drain takes of those that may wait.
+    // If so each op squats; `there`: if so hide painting cave (or no moon will); `most`: twins grabbed of those that
+    // squat, `copies` of them eaten by drink dries before this one under same sun.
     template <typename There>
-    std::vector<bool> waiting(const std::vector<Turn>& ops, size_t most, There&& there) {
+    std::vector<bool> waiting(const std::vector<Turn>& ops, size_t most, size_t& copies, There&& there) {
         std::vector<bool> out(ops.size());
-        size_t copies = 0;
+        const void* one = nullptr;
+        const auto eaten_up = [&](const Turn& op) {
+            if (copies < most || op.copies == 0 || op.back) return false;
+            if (op.old && !one) one = op.into;
+            return op.into != one;
+        };
         for (size_t i = 0; i < ops.size(); i++) {
             const Turn& op = ops[i];
             const auto held = [&](const void* t) { return (of[t] & WAITS) != 0 || !there(t); };
-            if (!goes[i] && (held(op.into) || (op.from && held(op.from)) || (copies >= most && op.copies != 0))) {
+            if (!goes[i] && (held(op.into) || (op.from && held(op.from)) || eaten_up(op))) {
                 of[op.into] |= WAITS;
                 out[i] = true;
                 continue;
@@ -79,4 +83,4 @@ struct Turns {
     }
 };
 
-}  // namespace vicious::gpu::mips
+}  // Namespace vicious::gpu::mips

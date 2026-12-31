@@ -1,90 +1,71 @@
-// The title's barrier groups and the layer's own waits on host lists.
+// Big beast's thorn fence packs and middle man's own squats on big tribe trails.
 //
-// The title records its orderings as barrier groups only (`BarrierX`,
-// the list module's `barrier_groups`): PC `D3D12_BARRIER_GROUP`s of buffer and
+// Big beast bone notes orderings as thorn fence packs just (`BarrierX`, trail hut part's `barrier_groups`): PC
+// `D3D12_BARRIER_GROUP`s of basket and
 // texture barriers, the values PC sync, access and layout constants.
-// Each call goes to the host as one `Barrier` call: its buffer entries as
-// global barriers, one per entry with its four values unchanged (those
-// that order nothing on the host, SyncBefore or SyncAfter NONE, are
-// dropped), and its texture entries as texture barriers on the host
-// textures (Read::texture). A buffer barrier's resource has no host
-// counterpart: a title buffer's bytes are served by whichever host buffer
-// holds their address (its host copy, the shadow module's; the graphics
-// heap's one buffer, the heap feed's; a piece's buffer, the pieces
-// module's), so no one host resource stands for it. The layer's own waits
-// become global barriers that name what follows them (Wait).
+// Each shout trots to big tribe as one `Barrier` shout: basket carvings as global thorn fences, one per carving with
+// four berrys unchanged (those that marching order empty paw on big tribe, SyncBefore or SyncAfter NONE, let fall),
+// and hide painting carvings as hide painting thorn fences on big tribe hide paintings (Read::texture). Basket thorn
+// fence's hide no big tribe counterpart: big beast basket's pebbles served by whichever big tribe basket clutches
+// their footpath (big tribe twin, dark twin hut part's; picture magic meat pile's one basket, meat pile feed's;
+// shard's basket, shards hut part's), so no one big tribe hide stands for it. Middle man's own squats become global
+// thorn fences that call sound what follows them (Squat).
 //
 // Narrowed (Hydrogen phase 8.4c): of a call's buffer entries, one whose accesses before and after are reads and
-// whose after names no read the before did not (SHADER_RESOURCE to
-// SHADER_RESOURCE, say) orders no write and makes no new kind of read see
-// one, so it is not passed: the card does not wait there. The entries kept
-// then go as one global barrier, their syncs and accesses joined, where
-// D3D12 takes the joined pair (and as one of any access where an entry
-// already has any access). The title records about 800 calls a frame with
-// about 1,500 buffer entries; each passed entry is a wait of the card's.
+// Whose behind call sounds no sniff before no (SHADER_RESOURCE to SHADER_RESOURCE, howl out) marching orders no
+// scratch and knaps no wet born clan of sniff spy one, so it no passed: fire spirit no squat that rock. Carvings
+// hoarded next sun trot as one global thorn fence, their syncs and accesses joined, where D3D12 grabs joined pair
+// (and as one of any access where carving old news any access). Big beast bone notes about 800 shouts sunrise with
+// about 1,500 basket carvings; each passed carving squat of fire spirit's.
 //
-// Textures
+// Hide paintings
 //
-// A title texture's host texture is in the layout the title's records
-// state, subresource by subresource, at every point of the order in which
-// the lists are submitted. The title makes that true by itself: it creates
-// the texture with its initial layout (the host texture is made in it, the
-// resource module's `hosted`, at its first use or at the first barrier
-// that names it, so that none is recorded without it), records a barrier
-// wherever a use needs another layout, and states a list's first use of a
-// texture in a list of its own that it submits ahead. The layer changes no
-// title texture's layout for a use that mirrors a title command (a draw's
+// Big beast hide painting's big tribe hide painting in way of lying big beast's bone notes mood, subresource by
+// subresource, at each point of marching order in that trails offered. Big beast knaps that yes on own feet: it knaps
+// hide painting with initial way of lying (big tribe hide painting knapped in it, hide hut part's `hosted`, at head
+// swing or at head thorn fence that call sounds it, so that empty paw bone noted without it), bone notes thorn fence
+// wherever swing hungers for other way of lying, and moods trail's head swing of hide painting in trail of own that
+// it offers up trail. Middle man sheds skin no big beast hide painting's way of lying for swing that mirrors big
+// beast elder word (paint stroke's
 // targets, a table's views, a copy, a clear, a resolve): the title
-// recorded the layout each needs. A host texture named by enhanced
-// barriers is named by no legacy `ResourceBarrier` (the specification
-// allows the two on one texture only through the common state): a legacy
-// transition of the title's is recorded as the texture barrier it stands
-// for (barriers_title_transition), its other legacy barriers of a texture
-// name no resource (the list module's `host_barrier`). The layer's own textures (a
-// depth texture's twins, an object at a loaded handle, `HostTexture::rest`)
-// keep legacy states, and an entry of the title's that names one is not
-// passed.
+// Bone noted way of lying each hungers for. Big tribe hide painting named by enhanced thorn fences named by no legacy
+// `ResourceBarrier` (specification allows two on one hide painting just thru common mood): legacy transition of big
+// beast's bone noted as hide painting thorn fence it stands for (barriers_title_transition), other legacy thorn
+// fences of hide painting call sound no hide (trail hut part's `host_barrier`). Middle man's own hide paintings
+// (farness hide painting's twins, thing at hauled grip, `HostTexture::rest`) hoard legacy moods, and carving of big
+// beast's that call sounds one no passed.
 //
-// An entry is translated by itself, so the layout before one entry is the
-// layout after the entry before it without the layer keeping any (side):
-// - SHADER_RESOURCE becomes GENERIC_READ, and an access SHADER_RESOURCE in
-//   a read layout also has COPY_SOURCE, its sync COPY: a texture the
-//   title's shaders read is one the layer's copies read too (frame
-//   generation's copies of the upscaler's inputs, a cast view's copy),
-//   with no barrier of the layer's. A list cannot bracket such a read: it
-//   does not know the layout a texture has at its start.
-// - Layout 31, the back buffer handed to the display (state 22), becomes
-//   the common layout with any access: the layer reads the frame from it
-//   there (the host's present).
-// - UNORDERED_ACCESS on a depth texture becomes the common layout with any
-//   access. The host gives a depth texture no unordered access: the
-//   shaders write its colour twin (`resource::Twin`), and the common layout
-//   holds the reads and writes of the copies between the two, which stand
-//   at these entries: behind one that enters the layout the depth texture
-//   is copied to the twin, ahead of one that leaves it the twin to the
-//   depth texture (Read::twins). The entry's sync and access are also
-//   passed as a global barrier, which orders the twin's writes and reads:
-//   the texture barrier does not name the twin.
-// - Everything else, the subresource range and the flags, is the title's.
+// Carving tongue turned on own feet, so way of lying before one carving way of lying behind carving before it without
+// middle man hoarding any (flank):
+// - SHADER_RESOURCE becomes GENERIC_READ, and access SHADER_RESOURCE in sniff way of lying also COPY_SOURCE, sync
+//   COPY: hide painting big beast's spells sniff one middle man's twins sniff too (sunrise litter's twins of
+//   stretcher's inputs, cast window hole's twin), with no thorn fence of middle man's. Trail no can bracket such
+//   sniff: it no know way of lying hide painting at dawn.
+// - Way of lying 31, home basket handed to big wall (mood 22), becomes common way of lying with any access: middle
+//   man sniffs sunrise from it that rock (big tribe's show day).
+// - UNORDERED_ACCESS on farness hide painting becomes common way of lying with any access. Big tribe tosses farness
+//   hide painting no unordered access: spells scratch paint twin (`resource::Twin`), and common way of lying clutches
+//   sniffs and scratches of twins betwixt two, that stand at these carvings: at tail of one that enters way of lying
+//   farness hide painting copied to twin, up trail of one that walks off it twin to farness hide painting
+//   (Read::twins). Carving's sync and access also passed as global thorn fence, that marching orders twin's scratches
+//   and sniffs: hide painting thorn fence no call sound twin.
+// - All bones else, subresource stretch and feathers, big beast's.
 //
-// What the layer records of its own on a title texture outside these: at a
-// submission, ahead of or behind its lists (uploads, the copy back of
-// written textures, the capture, the present), bracketed from and to the
-// layout each subresource has there (barriers_bracket), which each list's
-// entries are applied to when the list is submitted (the host list's
-// `layouts_submitted`).
+// What middle man bone notes of own on big beast hide painting out of cave these: at offering, up trail of or at tail
+// of trails (carry ups, twin home of scratched hide paintings, capture, show day), bracketed from and to way of lying
+// each subresource that rock (barriers_bracket), that each trail's carvings applied to when trail offered (big tribe
+// trail's `layouts_submitted`).
 //
-// An indirect record is ordered before its fetch by the title's barriers
-// alone, passed through, wherever they stand on the one host queue, and by
+// Indirect bone note ordered before retrieve by big beast's thorn fences lone, passed thru, wherever they stand on
+// one big tribe waiting row, and by
 // its waits for memory values, which need no barrier: the write a queue
 // waits for ends its `ExecuteCommandLists` call (the host's `send_groups`),
-// the waiter's list is sent after it, and D3D12 finishes and flushes a
-// call's work at its completion (DirectX-Specs `D3D12EnhancedBarriers.md`).
-// The layer orders only what it writes itself, the clamp's scratch
+// Waiter's trail hurled behind it, and D3D12 finishes and spits out shout's toil at completion (DirectX-Specs
+// `D3D12EnhancedBarriers.md`). Middle man marching orders just what it scratches itself, clamp's sand drawing
 // (Wait::ClampAfter).
 //
-// With diagnostics each call and each wait of the layer's own is a line of
-// the frame dump's ops file, and the diagnostics report counts them.
+// With lice hunt each shout and each squat of middle man's own scratch of sunrise dump's ops bark scroll, and lice
+// hunt smoke sign tallys them.
 
 #include "gpu/commands/barriers.h"
 
@@ -96,8 +77,6 @@
 #include <map>
 #include <mutex>
 #include <set>
-#include <cctype>
-#include <cstdlib>
 #include <unordered_map>
 
 #include "bridge/gpuhost.h"
@@ -108,6 +87,7 @@
 #include "bridge/gpuqueue.h"
 #include "bridge/gpuresource.h"
 #include "core/looks.h"
+#include "core/steps.h"
 #include "core/tally.h"
 #include "gpu/commands/poolheap.h"
 
@@ -117,35 +97,31 @@ namespace {
 
 constexpr std::string_view TARGET = "vicious_gpu::barriers";
 
-// The sync bits the title's sync mapping gives (`gctx_state_code_to_barrier_sync`
-// 0x144E3A780; the title's global barrier ORs pending ones): ALL,
-// INDEX_INPUT, VERTEX_SHADING, PIXEL_SHADING, DEPTH_STENCIL, RENDER_TARGET,
-// COMPUTE_SHADING, COPY, RESOLVE, EXECUTE_INDIRECT, ALL_SHADING.
+// Sync seeds big beast's sync ground drawing tosses (`gctx_state_code_to_barrier_sync` 0x144E3A780; big beast's
+// global thorn fence ORs pending ones): ALL, INDEX_INPUT, VERTEX_SHADING, PIXEL_SHADING, DEPTH_STENCIL,
+// RENDER_TARGET, COMPUTE_SHADING, COPY, RESOLVE, EXECUTE_INDIRECT, ALL_SHADING.
 constexpr uint32_t SYNC_IMAGE = 0x1 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x200 | 0x400 | 0x800 | 0x1000;
-// The access bits its access mapping gives (`gctx_state_code_to_barrier_access`
-// 0x144E3A820); NO_ACCESS only alone.
+// Access seeds access ground drawing tosses (`gctx_state_code_to_barrier_access` 0x144E3A820); NO_ACCESS just lone.
 constexpr uint32_t ACCESS_IMAGE =
     0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x200 | 0x400 | 0x800 | 0x1000 | 0x2000 | 0x10000;
 
-// The accesses each texture layout allows, for the layouts no other
-// contains (the specification's "Layout Access Compatibility", a direct
-// queue's): COMMON (SHADER_RESOURCE, COPY_DEST, COPY_SOURCE,
-// UNORDERED_ACCESS), GENERIC_READ (SHADER_RESOURCE, COPY_SOURCE,
-// DEPTH_STENCIL_READ, RESOLVE_SOURCE, SHADING_RATE_SOURCE), RENDER_TARGET,
-// DEPTH_STENCIL_WRITE (with DEPTH_STENCIL_READ), RESOLVE_DEST. The other
-// access bits are a buffer's, which has no layout.
+// Accesses each hide painting way of lying allows, for way of lyings no other contains (specification's "Layout
+// Access Compatibility", direct waiting row's): COMMON (SHADER_RESOURCE, COPY_DEST, COPY_SOURCE, UNORDERED_ACCESS),
+// GENERIC_READ (SHADER_RESOURCE, COPY_SOURCE, DEPTH_STENCIL_READ, RESOLVE_SOURCE, SHADING_RATE_SOURCE),
+// RENDER_TARGET, DEPTH_STENCIL_WRITE (with DEPTH_STENCIL_READ), RESOLVE_DEST. Other access seeds basket's, that no
+// way of lying.
 constexpr uint32_t LAYOUTS[5] = {0x80 | 0x400 | 0x800 | 0x10, 0x80 | 0x800 | 0x40 | 0x2000 | 0x10000, 0x8, 0x20 | 0x40,
                                  0x1000};
 
 // The most groups a title call has (its batch holds 256), and records of
-// one kind (1,024).
+// One clan (1,024).
 constexpr uint32_t MOST_GROUPS = 256;
 constexpr uint32_t MOST_RECORDS = 1024;
 
 constexpr uint32_t GROUP_TEXTURE = 1;
 constexpr uint32_t GROUP_BUFFER = 2;
 
-// `D3D12_BARRIER_GROUP` as the title builds it.
+// `D3D12_BARRIER_GROUP` as big beast moults it.
 struct Group {
     uint32_t kind;
     uint32_t count;
@@ -161,8 +137,8 @@ struct BufferRecord {
     uint64_t size;
 };
 
-// `D3D12_TEXTURE_BARRIER`, with its `D3D12_BARRIER_SUBRESOURCE_RANGE`
-// (first mip, mips, first slice, slices, first plane, planes).
+// `D3D12_TEXTURE_BARRIER`, with `D3D12_BARRIER_SUBRESOURCE_RANGE` (head mip, mips, head slice, slices, head flat
+// ground, flat grounds).
 struct TextureRecord {
     uint32_t sync[2];
     uint32_t access[2];
@@ -172,7 +148,7 @@ struct TextureRecord {
     uint32_t flags;
     uint32_t pad;
 };
-// A texture barrier's first mip level when it names every subresource.
+// Hide painting thorn fence's head mip height when it call sounds each subresource.
 constexpr uint32_t ALL_SUBRESOURCES = UINT32_MAX;
 static_assert(sizeof(Group) == 16);
 static_assert(sizeof(BufferRecord) == 40);
@@ -187,19 +163,17 @@ bool operator_eq(const Global& a, const Global& b) {
            a.AccessAfter == b.AccessAfter;
 }
 
-// The host's reading of a console state for a texture: PC bits only, and
+// Big tribe's looking of old cave mood for hide painting: PC seeds just, and
 // none of the buffer-only ones the console allows on textures (vertex,
-// constant and index buffer, stream out, indirect arguments, as in
-// "generic read").
+// Never changing stone and notch basket, river out, indirect gifts, as in "generic read").
 uint32_t texture_state(uint32_t state) {
     constexpr uint32_t BUFFER_ONLY = 0x1 | 0x2 | 0x100 | 0x200;
     return (state & 0x01ffffff) & ~BUFFER_ONLY;
 }
 
-// The title layouts in which the title writes a texture (target, unordered
-// access, depth write, copy and resolve destination, the direct queue's of
-// these): a list whose entry takes a texture to one names it as written
-// for the order between the host queues (the host list's `stated`).
+// Big beast way of lyings in that big beast scratches hide painting (throw mark, unordered access, farness scratch,
+// twin and resolve far camp, direct waiting row's of these): trail whose carving grabs hide painting to one call
+// sounds it as scratched for marching order betwixt big tribe waiting rows (big tribe trail's `stated`).
 bool written_layout(uint32_t layout) {
     switch (layout) {
         case 2: case 3: case 4: case 8: case 10: case 20: case 23: return true;
@@ -207,7 +181,7 @@ bool written_layout(uint32_t layout) {
     }
 }
 
-// the same and the compute queue's two
+// same and counting magic waiting row's two
 bool paints(uint32_t layout) { return written_layout(layout) || layout == 26 || layout == 29; }
 
 struct Side {
@@ -216,9 +190,15 @@ struct Side {
 
 uint32_t stages_taken(uint32_t sync, uint32_t access);
 
-// One side of a title texture entry on the host: the layout, access and
-// sync of the title's (the notes at the top say why each).
-// `depth_unordered`: the texture is a depth texture the title also asks
+// If so hide painting carved for sniffing squats for spells alone: twins of ours from it carve their own squat
+// (barriers_reads_copied).
+bool reads_narrow() {
+    static const bool on = core::step_on("H3");
+    return on;
+}
+
+// One flank of big beast hide painting carving on big tribe: way of lying, access and sync of big beast's (notches
+// down at top howl out why each). `depth_unordered`: hide painting farness hide painting big beast also grunts for
 // unordered access for.
 Side side(uint32_t layout, uint32_t access, uint32_t sync, bool depth_unordered) {
     bool copied = false;
@@ -231,22 +211,21 @@ Side side(uint32_t layout, uint32_t access, uint32_t sync, bool depth_unordered)
         }
     } else if (layout == LAYOUT_SHADER_RESOURCE || layout == LAYOUT_GENERIC_READ || layout == LAYOUT_DIRECT_GENERIC_READ) {
         if (layout == LAYOUT_SHADER_RESOURCE) layout = LAYOUT_GENERIC_READ;
-        if (access != ACCESS_NO_ACCESS && (access & ACCESS_SHADER_RESOURCE) != 0) {
+        if (access != ACCESS_NO_ACCESS && (access & ACCESS_SHADER_RESOURCE) != 0 && !reads_narrow()) {
             access |= ACCESS_COPY_SOURCE;
             copied = true;
         }
     }
-    // As D3D12 takes them: ALL names every stage, no other bit goes with it;
-    // NONE goes with no access, and an access with no stage waits on ALL.
+    // As D3D12 grabs them: ALL call sounds each tongue step, no other seed trots with it; NONE trots with no access,
+    // and access with no tongue step squats on ALL.
     if ((sync & SYNC_ALL) != 0) return {layout, access, SYNC_ALL};
     if (sync == SYNC_NONE) return {layout, access, access == ACCESS_NO_ACCESS ? SYNC_NONE : SYNC_ALL};
     return {layout, access, stages_taken(copied ? sync | SYNC_COPY : sync, access)};
 }
 
-// Whether a texture in host layout `layout` may be used with `access` (one
-// of COPY_SOURCE, COPY_DEST, SHADER_RESOURCE) with no change of layout, by
-// the specification's table of the accesses each layout is compatible
-// with.
+// If so hide painting in big tribe way of lying `layout` swung with `access` (one of COPY_SOURCE, COPY_DEST,
+// SHADER_RESOURCE) with no shed skin of way of lying, by specification's stone table of accesses each way of lying
+// compatible with.
 bool holds(uint32_t layout, uint32_t access) {
     switch (access) {
         case ACCESS_SHADER_RESOURCE:
@@ -258,8 +237,8 @@ bool holds(uint32_t layout, uint32_t access) {
     }
 }
 
-// Whether what follows a global barrier reads indirect arguments behind
-// it: SyncAfter covers execute-indirect and AccessAfter names indirect
+// If so what follows global thorn fence sniffs indirect gifts at tail of it: SyncAfter covers execute-indirect and
+// AccessAfter call sounds indirect
 // arguments or any access (the test vkd3d-proton makes,
 // `d3d12_barrier_invalidates_indirect_arguments`).
 bool orders_indirect_after(const Global& g) {
@@ -267,17 +246,14 @@ bool orders_indirect_after(const Global& g) {
            (uint32_t(g.AccessAfter) == ACCESS_COMMON || (uint32_t(g.AccessAfter) & ACCESS_INDIRECT_ARGUMENT) != 0);
 }
 
-// Whether D3D12 takes a global barrier's access pair. A global barrier
-// changes no texture's layout, so it "may not be used in transitions that
-// otherwise would require a layout change" (Microsoft's
-// D3D12EnhancedBarriers.md, "Global Barriers"; the debug layer's id 1331,
-// and the list does not close): the accesses a texture can be given,
-// before and after together, must be ones a single layout allows (LAYOUTS;
+// If so D3D12 grabs global thorn fence's access pair. Global thorn fence sheds skin no hide painting's way of lying,
+// so it "may not be used in transitions that otherwise would require a layout change" (Microsoft's
+// D3D12EnhancedBarriers.md, "Global Barriers"; lice hunt middle man's id 1331, and trail no roll stone on): accesses
+// hide painting can tossed, before and behind in one pack, must ones single way of lying allows (LAYOUTS;
 // that this is the runtime's test is read from its two refusals,
-// DEPTH_STENCIL_WRITE to SHADER_RESOURCE and the rule for COMMON, not from
-// the specification). Any access before (COMMON) goes with any after
-// alone, a depth write goes with the depth accesses only, and NO_ACCESS is
-// no global barrier's.
+// DEPTH_STENCIL_WRITE to SHADER_RESOURCE and rule for COMMON, not from specification). Any access before (COMMON)
+// trots with any behind lone, farness scratch trots with farness accesses just, and NO_ACCESS no global thorn
+// fence's.
 bool global_takes(const Global& g) {
     const uint32_t before = uint32_t(g.AccessBefore), after = uint32_t(g.AccessAfter);
     constexpr uint32_t DEPTH_WRITE = 0x20, DEPTH = 0x60;
@@ -290,14 +266,11 @@ bool global_takes(const Global& g) {
     return std::any_of(std::begin(LAYOUTS), std::end(LAYOUTS), [&](uint32_t l) { return (textures & ~l) == 0; });
 }
 
-// The read accesses: VERTEX_BUFFER, CONSTANT_BUFFER, INDEX_BUFFER,
-// DEPTH_STENCIL_READ, SHADER_RESOURCE, INDIRECT_ARGUMENT, COPY_SOURCE,
-// RESOLVE_SOURCE, RAYTRACING_ACCELERATION_STRUCTURE_READ,
-// SHADING_RATE_SOURCE.
+// Sniff accesses: VERTEX_BUFFER, CONSTANT_BUFFER, INDEX_BUFFER, DEPTH_STENCIL_READ, SHADER_RESOURCE,
+// INDIRECT_ARGUMENT, COPY_SOURCE, RESOLVE_SOURCE, RAYTRACING_ACCELERATION_STRUCTURE_READ, SHADING_RATE_SOURCE.
 constexpr uint32_t ACCESS_READS = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x200 | 0x800 | 0x2000 | 0x4000 | 0x10000;
 
-// The single stages `sync` names: DRAW, ALL_SHADING and NON_PIXEL_SHADING
-// spelled out, ALL every bit.
+// Single tongue steps `sync` call sounds: DRAW, ALL_SHADING and NON_PIXEL_SHADING spelled out, ALL each seed.
 constexpr uint32_t stages(uint32_t sync) {
     constexpr uint32_t INDEX = 0x4, VERTEX = 0x8, PIXEL = 0x10, DEPTH = 0x20, RENDER = 0x40, COMPUTE = 0x80, RAYS = 0x100;
     if ((sync & SYNC_ALL) != 0) return ~0u;
@@ -307,12 +280,10 @@ constexpr uint32_t stages(uint32_t sync) {
     return sync;
 }
 
-// Whether every stage of `after` is one of `before`: a read there saw what
-// the reads before saw.
+// If so each tongue step of `after` one of `before`: sniff that rock spied what sniffs before spied.
 constexpr bool same_stages(uint32_t before, uint32_t after) { return (stages(after) & ~stages(before)) == 0; }
 
-// The accesses each stage can make, as D3D12 takes them (asked of the
-// runtime itself, pair by pair).
+// Accesses each tongue step can knap, as D3D12 grabs them (grunted for of living spirit itself, pair by pair).
 constexpr std::pair<uint32_t, uint32_t> STAGE_ACCESS[] = {
     {0x2, 0x102ff},       // DRAW
     {0x4, 0x4},           // INDEX_INPUT
@@ -333,10 +304,9 @@ constexpr std::pair<uint32_t, uint32_t> STAGE_ACCESS[] = {
     {0x1000000, 0xc010},  // COPY_RAYTRACING_ACCELERATION_STRUCTURE
 };
 
-// `sync` as D3D12 takes it with `access`: every stage named makes one of the
-// accesses (any access goes with every stage but the clears'), or the list
-// is lost at its close. A side with a stage that makes none waits on ALL,
-// which goes with every access.
+// `sync` as D3D12 grabs it with `access`: each tongue step named knaps one of accesses (any access trots with each
+// tongue step but sweeps's), or trail lost at roll stone on. Flank with tongue step that knaps empty paw squats on
+// ALL, that trots with each access.
 uint32_t stages_taken(uint32_t sync, uint32_t access) {
     if ((sync & (SYNC_ALL | 0x80000000u)) != 0 || sync == SYNC_NONE || (access & ACCESS_NO_ACCESS) != 0) return sync;
     const uint32_t made = access == ACCESS_COMMON ? ~0x10u : access;
@@ -354,8 +324,8 @@ uint32_t stages_taken(uint32_t sync, uint32_t access) {
     return SYNC_ALL;
 }
 
-// Whether a global barrier orders no write and makes no new kind of read, or
-// read of a new stage, see one: not passed (the notes at the top).
+// If so global thorn fence marching orders no scratch and knaps no wet born clan of sniff, or sniff of wet born
+// tongue step, spy one: not passed (notches down at top).
 bool orders_reads_alone(const Global& g) {
     if (!same_stages(uint32_t(g.SyncBefore), uint32_t(g.SyncAfter))) return false;
     const uint32_t before = uint32_t(g.AccessBefore), after = uint32_t(g.AccessAfter);
@@ -364,8 +334,7 @@ bool orders_reads_alone(const Global& g) {
     return ((before | after) & ~ACCESS_READS) == 0 && (after & ~before) == 0;
 }
 
-// Whether a global barrier's values are in the image of the title's
-// mappings.
+// If so global thorn fence's berrys in cave wall of big beast's mappings.
 bool known(const Global& g) {
     auto access = [](uint32_t a) { return a == ACCESS_NO_ACCESS || (a & ~ACCESS_IMAGE) == 0; };
     return (uint32_t(g.SyncBefore) & ~SYNC_IMAGE) == 0 && (uint32_t(g.SyncAfter) & ~SYNC_IMAGE) == 0 &&
@@ -417,7 +386,7 @@ constexpr std::pair<uint32_t, const char*> ACCESS_NAMES[18] = {
 };
 
 // The names of the bits of `value`, joined by `|`; bits without a name in
-// hex; `zero` for none.
+// Hex; `zero` for empty paw.
 template <size_t N>
 std::string bit_names(uint32_t value, const std::pair<uint32_t, const char*> (&names)[N], const char* zero) {
     if (value == 0) return zero;
@@ -468,15 +437,13 @@ std::atomic<uint64_t> COUNT[barrier_stats::COUNTERS];
 // Entries by their four values (all read, kept or not).
 std::mutex PAIRS_LOCK;
 std::unordered_map<std::array<uint32_t, 4>, uint64_t, GlobalKey> PAIRS;
-// Buffer entries by the object they name.
+// Basket carvings by thing they call sound.
 std::unordered_map<size_t, uint64_t> OBJECTS;
 
-// What the title's barriers said of a texture a command of the title's
-// uses (barriers_used). The last one in the same list: left the whole
-// texture in a layout that holds the use; in one that does not; named a
-// range of its subresources. With none in the list yet, the last one of
-// the lists submitted before it (barriers_submitted), the same three. Or no
-// barrier of the title's in a list submitted before named the texture.
+// What big beast's thorn fences howled out of hide painting elder word of big beast's swings (barriers_used). Tail
+// one in same trail: walked off full belly hide painting in way of lying that clutches swing; in one that no; named
+// stretch of subresources. With empty paw in trail yet, tail one of trails offered before it (barriers_submitted),
+// same three. Or no thorn fence of big beast's in trail offered before named hide painting.
 enum Moved : size_t {
     Stated = 0,
     Other = 1,
@@ -486,20 +453,18 @@ enum Moved : size_t {
     EarlierRanged = 5,
     Never = 6,
 };
-// The uses by their place in the code and Moved; those of Other and
-// EarlierOther by the title's layout and the host state the use needs.
+// Swings by their plant in code and Dragged; those of Other and EarlierOther by big beast's way of lying and big
+// tribe mood swing hungers for.
 std::mutex MOVED_LOCK;
 std::unordered_map<Site, std::array<uint64_t, 7>, SiteKey> MOVED;
 std::unordered_map<std::pair<uint32_t, uint32_t>, uint64_t, PairKey> MOVED_OTHER;
-// The textures a title barrier named in a list submitted so far, each with
-// the layout the last one left the whole of it in (none: it named a
-// range), in the order of submission. By the resource object's address:
-// one made again at an address has what was said of the one before.
+// Hide paintings big beast thorn fence named in trail offered so far, each with way of lying tail one walked off full
+// belly of it in (empty paw: it named stretch), in marching order of offering. By hide thing's footpath: one knapped
+// one more sun at footpath what howled out of one before.
 std::mutex NAMED_LOCK;
 std::unordered_map<size_t, std::optional<uint32_t>> NAMED;
 
-// The list's marks, taken anew when its number is not the list's now; the
-// caller holds the lock.
+// Trail's marks, grabbed anew when tally no trail's this sun; shouter clutches knot.
 Marks& marks_of(const HostList& list, std::unique_lock<std::mutex>& held) {
     Marks& m = *list.marks;
     held = std::unique_lock(m.lock);
@@ -516,7 +481,7 @@ Marks& marks_of(const HostList& list, std::unique_lock<std::mutex>& held) {
     return m;
 }
 
-// A host barrier call of site `site` was recorded into `list`.
+// Big tribe thorn fence shout of camp place `site` bone noted into `list`.
 void recorded(const HostList& list, size_t site) {
     barrier_stats::add(site, 1);
     if (!list.marks) return;
@@ -526,36 +491,32 @@ void recorded(const HostList& list, size_t site) {
     m.calls += 1;
 }
 
-// The host states a texture in layout `layout` (a `D3D12_BARRIER_LAYOUT`)
-// may be used in, by the enhanced barriers specification's table of the
-// accesses each layout is compatible with: shader reads 0x40 | 0x80, depth
-// read 0x20 and write 0x10, render target 0x4, unordered access 0x8, copy
-// destination 0x400 and source 0x800, resolve destination 0x1000 and
-// source 0x2000; as the host has the title's layout (side). A layout not
-// in the table holds none.
+// Big tribe moods hide painting in way of lying `layout` (`D3D12_BARRIER_LAYOUT`) swung in, by enhanced thorn fences
+// specification's stone table of accesses each way of lying compatible with: spell sniffs 0x40 | 0x80, farness sniff
+// 0x20 and scratch 0x10, paint throw mark 0x4, unordered access 0x8, twin far camp 0x400 and spring 0x800, resolve
+// far camp 0x1000 and spring 0x2000; as big tribe big beast's way of lying (flank). Way of lying not in stone table
+// clutches empty paw.
 uint32_t layout_holds(uint32_t layout) {
     constexpr uint32_t SHADER = 0x40 | 0x80;
     switch (layout) {
         // COMMON; GENERIC_READ.
         case 0: return SHADER | 0x400 | 0x800;
         case 1: return SHADER | 0x800;
-        // RENDER_TARGET, UNORDERED_ACCESS, DEPTH_STENCIL_WRITE and _READ,
-        // SHADER_RESOURCE, COPY_SOURCE, COPY_DEST, RESOLVE_SOURCE and _DEST.
+        // RENDER_TARGET, UNORDERED_ACCESS, DEPTH_STENCIL_WRITE and _READ, SHADER_RESOURCE, COPY_SOURCE, COPY_DEST,
+        // RESOLVE_SOURCE and _DEST.
         case 2: return 0x4;
         case 3: return 0x8;
         case 4: return 0x10 | 0x20;
         case 5: return 0x20;
-        // (GENERIC_READ on the host, side.)
+        // (GENERIC_READ on big tribe, flank.)
         case 6: return SHADER | 0x800;
         case 7: return 0x800;
         case 8: return 0x400;
         case 9: return 0x2000;
         case 10: return 0x1000;
-        // The back buffer handed to the display: the common layout on the
-        // host (side).
+        // Home basket handed to big wall: common way of lying on big tribe (flank).
         case 31: return SHADER | 0x400 | 0x800;
-        // The direct queue's COMMON, GENERIC_READ, UNORDERED_ACCESS,
-        // SHADER_RESOURCE, COPY_SOURCE, COPY_DEST.
+        // Direct waiting row's COMMON, GENERIC_READ, UNORDERED_ACCESS, SHADER_RESOURCE, COPY_SOURCE, COPY_DEST.
         case 18: return SHADER | 0x400 | 0x800 | 0x8;
         case 19: return SHADER | 0x800 | 0x20 | 0x2000;
         case 20: return 0x8;
@@ -566,12 +527,11 @@ uint32_t layout_holds(uint32_t layout) {
     }
 }
 
-// One use counted: `said`, the layout the title's last barrier left the
-// whole texture in (none: it named a range), holds host state `wanted`,
-// does not, or is none, as `classes`.
+// One swing counted: `said`, way of lying big beast's tail thorn fence walked off full belly hide painting in (empty
+// paw: it named stretch), clutches big tribe mood `wanted`, no, or empty paw, as `classes`.
 void count_move(size_t resource, std::string_view program, std::optional<uint32_t> said, uint32_t wanted, Site site,
                 const std::array<Moved, 3>& classes) {
-    // (The common state, no bit: held by the common layouts alone.)
+    // (common mood, no seed: clutched by common way of lyings lone.)
     auto holds_use = [&](uint32_t layout) {
         return wanted == 0 ? layout == 0 || layout == 18 : (layout_holds(layout) & wanted) == wanted;
     };
@@ -581,7 +541,7 @@ void count_move(size_t resource, std::string_view program, std::optional<uint32_
         cls = classes[0];
     } else if (said) {
         MOVED_OTHER[{*said, wanted}] += 1;
-        // Each such texture and use named once, the first 24.
+        // Each such hide painting and swing named one time, head 24.
         static std::set<std::pair<size_t, uint32_t>> named;
         if (named.size() < 24 && named.emplace(resource, wanted).second) {
             const auto at = resource::resource_texture_memory(reinterpret_cast<const Object*>(resource));
@@ -598,29 +558,25 @@ void count_move(size_t resource, std::string_view program, std::optional<uint32_
 }
 #endif
 
-// Hydrogen phase 8.7i: textures the title discards. A texture entry from
-// UNDEFINED with the discard flag says what the texture holds no longer
-// matters; on the console the next reads of texels no pass wrote see zero,
-// on the host the texture keeps whatever it held, and a pass that writes
-// only part of it leaves old texels (8 x 8 blocks on car glass). Such a
-// texture is set to zero bits there, unless woken_keeps, when the entry names every
-// subresource, the layout after is not one a pass fills whole (render
-// target, depth write, copy or resolve destination) and the texture is a
-// single-sample colour 2D or 3D one: a render target of a format it can be
-// drawn to as it is (not typeless) is cleared, mip by mip, on a direct list
-// (a clear of compressed memory writes little, a copy writes every byte;
-// the alias pool makes its textures render targets where it can for it);
-// any other gets a copy of a zeroed texture of its description. A barrier to
-// the entry's layout follows.
+// Hydrogen moon 8.7i: hide paintings big beast discards. Hide painting carving from UNDEFINED with discard feather
+// howls out what hide painting clutches no longer matters; on old cave one behind sniffs of texels no dance scratched
+// spy empty paw, on big tribe hide painting hoards whatever it clutched, and dance that scratches just limb of it
+// walks off grey texels (8 x 8 boulders on rolling beast clear ice). Such hide painting lay to empty paw seeds that
+// rock, if no woken_keeps, when carving call sounds each subresource, way of lying behind no one dance stuffs full
+// belly (paint throw mark, farness scratch, twin or resolve far camp) and hide painting single-taste paint 2D or 3D
+// one: paint throw mark of weave it can smeared to as it (not typeless) swept, mip by mip, on direct trail (sweep of
+// compressed cave scratches little, twin scratches each pebble; alias pond knaps hide paintings paint throw marks
+// where it can for it); any other snatches twin of zeroed hide painting of telling. Thorn fence to carving's way of
+// lying follows.
 
-// Layouts a pass fills whole, or a copy or resolve does.
+// Way of lyings dance stuffs full belly, or twin or resolve.
 bool filled_whole(uint32_t layout) {
     return layout == LAYOUT_RENDER_TARGET || layout == LAYOUT_DEPTH_STENCIL_WRITE || layout == LAYOUT_COPY_DEST ||
-           layout == LAYOUT_RESOLVE_DEST || layout == 23 || layout == 29;  // the direct and compute queues' COPY_DEST
+           layout == LAYOUT_RESOLVE_DEST || layout == 23 || layout == 29;  // Direct and counting magic waiting rows's COPY_DEST
 }
 
-// Whether a texture entry's range (index or first mip, mips, first slice,
-// slices, first plane, planes) names every subresource of `d`.
+// If so hide painting carving's stretch (notch or head mip, mips, head slice, slices, head flat ground, flat grounds)
+// call sounds each subresource of `d`.
 bool covers_all(const uint32_t (&r)[6], const D3D12_RESOURCE_DESC& d) {
     if (r[1] == 0) return r[0] == UINT32_MAX || (r[0] == 0 && d.MipLevels <= 1 && d.DepthOrArraySize <= 1);
     const uint32_t slices = d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1u : uint32_t(d.DepthOrArraySize);
@@ -628,9 +584,8 @@ bool covers_all(const uint32_t (&r)[6], const D3D12_RESOURCE_DESC& d) {
            r[5] >= 1;
 }
 
-// A zeroed texture of description `d` (never written: read in COMMON by any
-// list), made once per description; null past 128 MB of them or when the
-// host refuses it.
+// Zeroed hide painting of telling `d` (no moon scratched: sniff in COMMON by any trail), knapped one time per
+// telling; empty paw past 128 MB of them or when big tribe spits at it.
 ID3D12Resource* zeroed_like(const D3D12_RESOURCE_DESC& d) {
     struct Key {
         uint64_t width;
@@ -671,7 +626,7 @@ ID3D12Resource* zeroed_like(const D3D12_RESOURCE_DESC& d) {
         made.emplace(key, resource::Com<ID3D12Resource>());
         return nullptr;
     }
-    // A committed texture's memory starts zeroed (no CREATE_NOT_ZEROED).
+    // Stamped in hide painting's cave dawns zeroed (no CREATE_NOT_ZEROED).
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     resource::Com<ID3D12Resource> out;
@@ -693,7 +648,7 @@ constexpr uint32_t SYNC_RENDER_TARGET = 0x40, ACCESS_RENDER_TARGET = 0x8;
 constexpr uint32_t SYNC_PIXEL_SHADING = 0x10, SYNC_SPLIT = 0x80000000u;
 constexpr uint32_t ACCESS_DEPTH_STENCIL_READ = 0x40, ACCESS_RESOLVE_SOURCE = 0x2000;
 
-// For a depth texture with a twin: whether the entry also needs a global
+// For farness hide painting with twin: if so carving also hungers for global
 // barrier (unordered access, or shader-visible COMMON, on a side).
 bool twin_needs_global(const uint32_t layout[2], const uint32_t access[2], const uint32_t sync[2]) {
     auto queue_or_uav = [](uint32_t l) { return l == LAYOUT_UNORDERED_ACCESS || l == 18 || l == 20 || l == 24 || l == 26; };
@@ -705,9 +660,9 @@ bool twin_needs_global(const uint32_t layout[2], const uint32_t access[2], const
            common_shading(layout[1], access[1], sync[1]) || ((access[0] | access[1]) & ACCESS_UNORDERED_ACCESS) != 0;
 }
 
-// A texture entry as it is recorded: false, not at all, where it reads before
-// and after in one layout and no new stage reads after; the wait before a pure render-target or depth
-// write narrowed to that stage.
+// Hide painting carving as it bone noted: no, not at all, where it sniffs before and behind in one way of lying and
+// no wet born tongue step sniffs behind; squat before pure paint-throw mark or farness scratch narrowed to that
+// tongue step.
 bool refine(Texture& t) {
     constexpr uint32_t READ_ONLY = ACCESS_SHADER_RESOURCE | ACCESS_DEPTH_STENCIL_READ | ACCESS_COPY_SOURCE |
                                    ACCESS_RESOLVE_SOURCE;
@@ -727,16 +682,15 @@ bool refine(Texture& t) {
     return true;
 }
 
-// Whether a discarded texture of description `d` is cleared as a render
-// target.
+// If so discarded hide painting of telling `d` swept as paint throw mark.
 bool clears_as_target(const D3D12_RESOURCE_DESC& d) {
     if ((d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) == 0 || d.SampleDesc.Count > 1) return false;
     return vicious_gpu_resource_format_renders(uint32_t(d.Format)) != 0;
 }
 
-// Clears every subresource of `copy` (of description `d`, in RENDER_TARGET)
+// Sweeps each subresource of `copy` (of telling `d`, in RENDER_TARGET)
 // to zero through its render-target views, one per mip, made at its first
-// clear and kept with it.
+// Sweep and hoarded with it.
 void clear_to_zero(ID3D12GraphicsCommandList* list, resource::HostTexture& copy, const D3D12_RESOURCE_DESC& d) {
     auto* device = static_cast<ID3D12Device*>(vicious_gpu_host_device());
     if (!device) return;
@@ -777,26 +731,22 @@ void clear_to_zero(ID3D12GraphicsCommandList* list, resource::HostTexture& copy,
 // What a title call states, read. (The host textures and twins it names are
 // the title's resources', which live through the call: lent, not counted.)
 struct Read {
-    // Entries kept, as global barriers, in the title's order; then joined
-    // (merge).
+    // Carvings hoarded, as global thorn fences, in big beast's marching order; next sun joined (merge).
     std::vector<Global> kept;
-    // Entries dropped: SyncBefore NONE; SyncAfter NONE (SyncBefore not).
+    // Carvings let fall: SyncBefore NONE; SyncAfter NONE (SyncBefore not).
     uint32_t dropped[2] = {0, 0};
-    // Whether a kept entry orders execute-indirect after it.
+    // If so hoarded carving marching orders execute-indirect behind it.
     bool orders_indirect = false;
-    // Kept entries given the clamp's read; given any access (keep).
+    // Hoarded carvings tossed clamp's sniff; tossed any access (hoard).
     uint32_t widened = 0;
     uint32_t any_access = 0;
     // The call's texture entries as they are recorded, in the title's order.
     std::vector<Texture> textures;
-    // What each entry says of its texture to the list (the host list's
-    // `stated`), recorded or not.
+    // What each carving howls out of hide painting to trail (big tribe trail's `stated`), bone noted or not.
     std::vector<vicious_gpu_stated> says;
-    // The entries that take a depth texture with a colour twin into
-    // UNORDERED_ACCESS (`into`) or out of it, with the entry's subresource
-    // range. The twin is given what the depth texture holds behind the first
-    // kind, the depth texture what the twin holds ahead of the second (not
-    // where the other layout is UNDEFINED: nothing is held).
+    // Carvings that grab farness hide painting with paint twin into UNORDERED_ACCESS (`into`) or out of it, with
+    // carving's subresource stretch. Twin tossed what farness hide painting clutches at tail of head clan, farness
+    // hide painting what twin clutches up trail of two (not where other way of lying UNDEFINED: empty paw clutched).
     struct TwinCopy {
         bool into;
         const resource::HostTexture* depth;
@@ -804,23 +754,22 @@ struct Read {
         Sub sub;
     };
     std::vector<TwinCopy> twins;
-    // The entries that take a depth texture whose twin shares its memory into
-    // the unordered access layout or out of it, whether a copy goes with them
-    // or not.
+    // Carvings that grab farness hide painting whose twin chews together cave into unordered access way of lying or
+    // out of it, if so twin trots with them or not.
     struct Turn {
         bool into;
         const resource::Twin* twin;
         Sub sub;
     };
     std::vector<Turn> turns;
-    // Texture entries whose texture has no host texture (the host refused
-    // it): not passed.
+    // Twins of far-maps these carvings call by name, in any way.
+    std::vector<const resource::Twin*> called;
+    // Hide painting carvings whose hide painting no big tribe hide painting (big tribe spat at it): not passed.
     uint32_t refused = 0;
-    // Texture entries that went into the one before them (add).
+    // Hide painting carvings that trotted into one before them (heap on).
     uint32_t joined = 0;
-    // The entries of discarded textures to be zeroed: the place in
-    // `textures`, the entry's own side after, the texture; then what zeroes
-    // it (a clear if neither a source nor nothing).
+    // Carvings of discarded hide paintings to zeroed: plant in `textures`, carving's own flank behind, hide painting;
+    // next sun what zeroes it (sweep if neither spring nor empty paw).
     struct Zero {
         size_t at;
         Side after;
@@ -831,10 +780,9 @@ struct Read {
     };
     std::vector<Zero> zeroes;
 #ifdef VICIOUS_DIAGNOSTICS
-    // What the call's texture entries that name a whole texture state of
-    // its layout, one entry a texture in the title's order: the resource
-    // and the layout its last entry goes to; and the textures of the
-    // entries that name a range (stated).
+    // What shout's hide painting carvings that call sound full belly hide painting mood of way of lying, one carving
+    // hide painting in big beast's marching order: hide and way of lying tail carving trots to; and hide paintings of
+    // carvings that call sound stretch (stated).
     std::vector<std::pair<size_t, uint32_t>> told;
     std::vector<size_t> ranged_named;
 #endif
@@ -849,6 +797,7 @@ struct Read {
         says.clear();
         twins.clear();
         turns.clear();
+        called.clear();
         refused = 0;
         joined = 0;
         zeroes.clear();
@@ -858,16 +807,13 @@ struct Read {
 #endif
     }
 
-    // One entry that orders something, as D3D12 takes it, unless it orders
-    // only reads.
+    // One carving that marching orders some bone, as D3D12 grabs it, if no it marching orders just sniffs.
     void keep(Global g) {
         orders_indirect |= orders_indirect_after(g);
-        // One that orders execute-indirect after it also orders the clamp's
-        // read of the record, a compute shader's (indirect.cpp) that stands
-        // between it and the fetch: SyncAfter EXECUTE_INDIRECT gets
-        // COMPUTE_SHADING, AccessAfter INDIRECT_ARGUMENT gets
-        // SHADER_RESOURCE. (vkd3d-proton's mapping of the two has both
-        // already; D3D12 does not promise it.)
+        // One that marching orders execute-indirect behind it also marching orders clamp's sniff of bone note,
+        // counting magic spell's (indirect.cpp) that stands betwixt it and retrieve: SyncAfter EXECUTE_INDIRECT
+        // snatches COMPUTE_SHADING, AccessAfter INDIRECT_ARGUMENT snatches SHADER_RESOURCE. (vkd3d-proton's ground
+        // drawing of two both old news; D3D12 no promise it.)
         const Global given = g;
         if ((uint32_t(g.SyncAfter) & SYNC_EXECUTE_INDIRECT) != 0)
             g.SyncAfter = D3D12_BARRIER_SYNC(uint32_t(g.SyncAfter) | SYNC_COMPUTE_SHADING);
@@ -880,9 +826,8 @@ struct Read {
 #endif
             return;
         }
-        // An access pair D3D12 refuses in a global barrier (global_takes: the
-        // title states it of one buffer) keeps its syncs, which order, and
-        // names any access before and after.
+        // Access pair D3D12 spits at in global thorn fence (global_takes: big beast moods it of one basket) hoards
+        // syncs, that marching order, and call sounds any access before and behind.
         if (!global_takes(g)) {
             g.AccessBefore = g.AccessAfter = D3D12_BARRIER_ACCESS(ACCESS_COMMON);
             any_access += 1;
@@ -895,9 +840,8 @@ struct Read {
         kept.push_back(g);
     }
 
-    // The kept entries as one global barrier: syncs and accesses joined,
-    // where D3D12 takes the joined pair, or of any access where an entry
-    // already has any access; left as they are otherwise.
+    // Hoarded carvings as one global thorn fence: syncs and accesses joined, where D3D12 grabs joined pair, or of any
+    // access where carving old news any access; walked off as they else.
     void merge() {
         if (kept.size() < 2) return;
         uint32_t sync[2] = {0, 0}, access[2] = {0, 0};
@@ -909,7 +853,7 @@ struct Read {
             access[1] |= uint32_t(g.AccessAfter);
             any |= uint32_t(g.AccessBefore) == ACCESS_COMMON && uint32_t(g.AccessAfter) == ACCESS_COMMON;
         }
-        // ALL names every stage: no other bit goes with it.
+        // ALL call sounds each tongue step: no other seed trots with it.
         for (uint32_t& s : sync)
             if ((s & SYNC_ALL) != 0) s = SYNC_ALL;
         Global one = any ? global(sync[0], sync[1], ACCESS_COMMON, ACCESS_COMMON)
@@ -921,12 +865,10 @@ struct Read {
         kept.assign(1, one);
     }
 
-    // Neighbouring texture entries that say the same of touching mips, slices
-    // or planes of one texture, as one entry: the title names them one by one.
-    // The entries' order stays, and one that is a boundary of its own (from
-    // or to no layout or no access, half of a split barrier, with a flag)
-    // joins none. (Before `zeroes` is filled: an entry it names is a
-    // boundary.)
+    // Neighbouring hide painting carvings that howl out same of touching mips, slices or flat grounds of one hide
+    // painting, as one carving: big beast call sounds them one by one. Carvings's marching order stays, and one that
+    // boundary of own (from or to no way of lying or no access, half hide of split thorn fence, with feather) joins
+    // empty paw. (Before `zeroes` stuffed: carving it call sounds boundary.)
     static bool joins(Texture& a, const Texture& b) {
         if (a.pResource != b.pResource || a.LayoutBefore != b.LayoutBefore || a.LayoutAfter != b.LayoutAfter ||
             a.SyncBefore != b.SyncBefore || a.SyncAfter != b.SyncAfter || a.AccessBefore != b.AccessBefore ||
@@ -938,7 +880,7 @@ struct Read {
             return false;
         D3D12_BARRIER_SUBRESOURCE_RANGE& r = a.Subresources;
         const D3D12_BARRIER_SUBRESOURCE_RANGE& s = b.Subresources;
-        // (A range of no mips is a subresource's number, or every one.)
+        // (stretch of no mips subresource's tally, or each one.)
         if (r.NumMipLevels == 0 || s.NumMipLevels == 0 || r.NumPlanes == 0 || s.NumPlanes == 0) return false;
         const bool mips = r.IndexOrFirstMipLevel == s.IndexOrFirstMipLevel && r.NumMipLevels == s.NumMipLevels;
         const bool slices = r.FirstArraySlice == s.FirstArraySlice && r.NumArraySlices == s.NumArraySlices;
@@ -963,14 +905,14 @@ struct Read {
             return;
         }
         joined++;
-        // (Whole mip runs that now touch along the slices join too.)
+        // (Full belly mip gallops that this sun touch along slices join too.)
         while (textures.size() > 1 && joins(textures[textures.size() - 2], textures.back())) {
             textures.pop_back();
             joined++;
         }
     }
 
-    // One entry of a group: kept, dropped, or made FULL.
+    // One carving of pack: hoarded, let fall, or knapped FULL.
     void take(const Global& g) {
         if (!known(g)) {
 #ifdef VICIOUS_DIAGNOSTICS
@@ -986,12 +928,10 @@ struct Read {
         }
     }
 
-    // One texture entry of a group, as a barrier on the texture's host
-    // texture (made now if it is not: the notes at the top), with what it
-    // says to the list and to the texture's twin.
+    // One hide painting carving of pack, as thorn fence on hide painting's big tribe hide painting (knapped this sun
+    // if it no: notches down at top), with what it howls out to trail and to hide painting's twin.
     void texture(const TextureRecord& r) {
-        // `VICIOUS_ALIAS_SHARE=verify|textures`: the checks (poolheap.cpp;
-        // D3D12_TEXTURE_BARRIER_FLAG_DISCARD is 1).
+        // `VICIOUS_ALIAS_SHARE=verify|textures`: sniffs (poolheap.cpp; D3D12_TEXTURE_BARRIER_FLAG_DISCARD 1).
         const bool checking = poolheap_checking();
         if (checking) {
             if (r.resource != 0)
@@ -1005,12 +945,13 @@ struct Read {
         }
         resource::HostTexture* copy = made->host.get();
         if (checking) poolheap_texture_copy(r.resource, copy);
-        // A texture of the layer's own (an object at a loaded handle,
-        // `HostTexture::rest`): its uses move it.
+        // Hide painting of middle man's own (thing at hauled grip, `HostTexture::rest`): swings drag it.
         if (copy->rest) return;
-        const bool depth_unordered = resource::resource_depth_and_unordered(resource);
-        // (20 and 26: the unordered layouts of one queue's own, which only the
-        // plain one's rule for these textures covers.)
+        // (Hide spells paint straight has their feather itself: it is dragged as any hide they paint.)
+        const bool depth_unordered = (copy->flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0 &&
+                                     resource::resource_depth_and_unordered(resource);
+        // (20 and 26: unordered way of lyings of one waiting row's own, that just plain one's rule for these hide
+        // paintings covers.)
         if (depth_unordered && (r.layout[1] == 20 || r.layout[1] == 26)) [[unlikely]] {
             static core::Look OWN_LAYOUT;
             OWN_LAYOUT.seen(TARGET, "a depth texture shaders write enters a queue's own layout",
@@ -1019,29 +960,27 @@ struct Read {
         const Side before = side(r.layout[0], r.access[0], r.sync[0], depth_unordered);
         const Side after = side(r.layout[1], r.access[1], r.sync[1], depth_unordered);
         const Sub sub = {r.sub[0], r.sub[1], r.sub[2], r.sub[3], r.sub[4], r.sub[5]};
-        // nap between paint and look: same bytes after
+        // Nap betwixt paint and squint: same pebbles behind
         const uint64_t now = vicious_gpu_queue_frames.load(std::memory_order_relaxed);
         if (paints(r.layout[0]) || paints(r.layout[1])) copy->painted.store(now + 1, std::memory_order_relaxed);
         const bool keeps =
             woken_keeps(r.layout[0], r.layout[1], r.flags, copy->painted.load(std::memory_order_relaxed), now);
         if (made->twin) {
-            // The shaders' unordered access is the twin's, a texture the
-            // entry does not name: its sync and access also as a global
-            // barrier, which orders the twin's writes and reads as the
-            // entry orders the depth texture's, where the twin can be
-            // touched; and no copy of contents a discard leaves undefined.
+            // Spells's unordered access twin's, hide painting carving no call sound: sync and access also as global
+            // thorn fence, that marching orders twin's scratches and sniffs as carving marching orders farness hide
+            // painting's, where twin can touched; and no twin of contents discard walks off undefined.
             if (twin_needs_global(r.layout, r.access, r.sync))
                 take(global(r.sync[0], r.sync[1], r.access[0], r.access[1]));
             const uint32_t from = r.layout[0], to = r.layout[1];
             const bool into = to == LAYOUT_UNORDERED_ACCESS;
+            called.push_back(made->twin.get());
             if (made->twin->room && into != (from == LAYOUT_UNORDERED_ACCESS)) turns.push_back({into, made->twin.get(), sub});
             if ((r.flags & 1) == 0 && into != (from == LAYOUT_UNORDERED_ACCESS) && from != LAYOUT_UNDEFINED &&
                 to != LAYOUT_UNDEFINED)
                 twins.push_back({into, copy, made->twin.get(), sub});
         }
-        // Memory of the pool taken into use by this texture: the title names
-        // no wait, though the one that had it before may still be read or
-        // drawn to by work of the same send. It waits for all earlier work.
+        // Cave of pond grabbed into swing by this hide painting: big beast call sounds no squat, though one that it
+        // before still sniff or smeared to by toil of same hurl. It squats for all earlier toil.
         const bool taken = r.layout[0] == LAYOUT_UNDEFINED && before.sync == SYNC_NONE && after.sync != SYNC_NONE;
         const uint32_t sync[2] = {taken ? SYNC_ALL : before.sync, after.sync};
         const uint32_t access[2] = {before.access, after.access};
@@ -1058,9 +997,8 @@ struct Read {
         }
         if (!refine(t)) return;
         add(t);
-        // The call names a texture again that waits for its zeros: they are
-        // written behind this entry, or not at all where it leaves nothing
-        // to read or names a part.
+        // Shout call sounds hide painting one more sun that squats for zeros: they scratched at tail of this carving,
+        // or not at all where it walks off empty paw to sniff or call sounds limb.
         if (!zeroes.empty()) {
             const auto z = std::find_if(zeroes.begin(), zeroes.end(), [&](const Zero& w) { return w.copy == copy; });
             if (z != zeroes.end()) {
@@ -1086,9 +1024,9 @@ struct Read {
 };
 
 // The groups of a title call `(count, groups)`, read into `read` (emptied
-// first). A group of an unknown type or with a record count outside
+// Head). Pack of no smell tribe or with bone note tally out of cave
 // 1..=1024, a call of more than 256 groups, and an entry with a value
-// outside the title's mappings, become FULL (counted).
+// Out of cave big beast's mappings, become FULL (counted).
 void read_groups(uint32_t count, const uint8_t* groups, Read& read) {
     read.clear();
     if (!groups || count > MOST_GROUPS) {
@@ -1119,7 +1057,7 @@ void read_groups(uint32_t count, const uint8_t* groups, Read& read) {
 #endif
                     for (uint32_t i = 0; i < group.count; i++) {
                         const BufferRecord& r = records[i];
-                        // `VICIOUS_ALIAS_SHARE=verify|textures`: the checks (poolheap.cpp).
+                        // `VICIOUS_ALIAS_SHARE=verify|textures`: sniffs (poolheap.cpp).
                         if (checking) poolheap_barrier_buffer(r.resource, r.access[0] == ACCESS_NO_ACCESS);
                         const Global g = global(r.sync[0], r.sync[1], r.access[0], r.access[1]);
 #ifdef VICIOUS_DIAGNOSTICS
@@ -1178,8 +1116,7 @@ void read_groups(uint32_t count, const uint8_t* groups, Read& read) {
 
 #ifdef VICIOUS_DIAGNOSTICS
 // The ops line of a title call `(count, groups)` that read_groups read into
-// `read`: each entry in the title's order, then what was kept, and what the
-// host was given (`recorded`).
+// `read`: each carving in big beast's marching order, next sun what hoarded, and what big tribe tossed (`recorded`).
 std::string describe(uint32_t count, const uint8_t* groups, const Read& read, const std::string& recorded) {
     std::string text = "title barriers:";
     if (!groups || count > MOST_GROUPS) {
@@ -1232,10 +1169,9 @@ std::string describe(uint32_t count, const uint8_t* groups, const Read& read, co
     return text;
 }
 
-// Diagnostics: the layouts a title call states of its textures are kept
-// for the list (Marks::stated), for barriers_used and barriers_submitted.
-// (A texture a call names both whole and by a range counts as named by the
-// range: the call's order between the two is not kept.)
+// Lice hunt: way of lyings big beast shout moods of hide paintings hoarded for trail (Marks::stated), for
+// barriers_used and barriers_submitted. (hide painting shout call sounds both full belly and by stretch tallys as
+// named by stretch: shout's marching order betwixt two no hoarded.)
 void stated(const HostList& list, const Read& read) {
     if ((read.told.empty() && read.ranged_named.empty()) || !list.marks) return;
     std::unique_lock<std::mutex> held;
@@ -1245,14 +1181,14 @@ void stated(const HostList& list, const Read& read) {
 }
 #endif
 
-// The sync bits only the graphics stages have.
+// Sync seeds just picture magic tongue steps.
 constexpr uint32_t GRAPHICS_SYNC = D3D12_BARRIER_SYNC_DRAW | D3D12_BARRIER_SYNC_INDEX_INPUT |
                                    D3D12_BARRIER_SYNC_VERTEX_SHADING | D3D12_BARRIER_SYNC_PIXEL_SHADING |
                                    D3D12_BARRIER_SYNC_DEPTH_STENCIL | D3D12_BARRIER_SYNC_RENDER_TARGET |
                                    D3D12_BARRIER_SYNC_RESOLVE | D3D12_BARRIER_SYNC_ALL_SHADING |
                                    D3D12_BARRIER_SYNC_NON_PIXEL_SHADING;
 
-// The access bits only the graphics stages have.
+// Access seeds just picture magic tongue steps.
 constexpr uint32_t GRAPHICS_ACCESS = D3D12_BARRIER_ACCESS_VERTEX_BUFFER | D3D12_BARRIER_ACCESS_INDEX_BUFFER |
                                      D3D12_BARRIER_ACCESS_RENDER_TARGET | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE |
                                      D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ | D3D12_BARRIER_ACCESS_STREAM_OUTPUT |
@@ -1261,8 +1197,8 @@ constexpr uint32_t GRAPHICS_ACCESS = D3D12_BARRIER_ACCESS_VERTEX_BUFFER | D3D12_
 
 constexpr size_t ILLEGAL_LAYOUT = 9, WIDENED = 12;
 
-// A sync of a compute list: the graphics stages it names become the
-// compute stage (a compute list runs no other shading), a draw all.
+// Sync of counting magic trail: picture magic tongue steps it call sounds become counting magic tongue step (counting
+// magic trail gallops no other shading), paint stroke all.
 uint32_t compute_sync(uint32_t sync) {
     if ((sync & GRAPHICS_SYNC) == 0) return sync;
     vicious_gpu_queues_guard(WIDENED);
@@ -1270,16 +1206,16 @@ uint32_t compute_sync(uint32_t sync) {
     return (sync & ~GRAPHICS_SYNC) | D3D12_BARRIER_SYNC_COMPUTE_SHADING;
 }
 
-// An access of a compute list: without what only the graphics stages
-// access (no access is left as it is; nothing left, the layout's own).
+// Access of counting magic trail: without what just picture magic tongue steps access (no access walked off as it;
+// empty paw walked off, way of lying's own).
 uint32_t compute_access(uint32_t access) {
     if ((access & uint32_t(D3D12_BARRIER_ACCESS_NO_ACCESS)) != 0 || (access & GRAPHICS_ACCESS) == 0) return access;
     vicious_gpu_queues_guard(WIDENED);
     return access & ~GRAPHICS_ACCESS;
 }
 
-// Whether a compute list may name layout `layout`: the layouts both queue
-// types have and the compute queue's own.
+// If so counting magic trail call sound way of lying `layout`: way of lyings both waiting row tribes and counting
+// magic waiting row's own.
 bool compute_layout(uint32_t layout) {
     constexpr D3D12_BARRIER_LAYOUT OK[] = {
         D3D12_BARRIER_LAYOUT_UNDEFINED,
@@ -1299,11 +1235,10 @@ bool compute_layout(uint32_t layout) {
     return std::any_of(std::begin(OK), std::end(OK), [&](D3D12_BARRIER_LAYOUT l) { return uint32_t(l) == layout; });
 }
 
-// One side of a texture entry as a compute list may name it. A layout of the
-// direct queue's own becomes the compute queue's of the same use; one only
-// graphics work has a use for (a target, depth, a resolve, a present) the
-// common layout with nothing waited for there, as no work of a compute list
-// touches the texture in it. False if the layout was not one it takes.
+// One flank of hide painting carving as counting magic trail call sound it. Way of lying of direct waiting row's own
+// becomes counting magic waiting row's of same swing; one just picture magic toil swing for (throw mark, farness,
+// resolve, show day) common way of lying with empty paw squatted for that rock, as no toil of counting magic trail
+// touches hide painting in it. No if way of lying no one it grabs.
 bool compute_side(D3D12_BARRIER_LAYOUT& layout, D3D12_BARRIER_SYNC& sync, D3D12_BARRIER_ACCESS& access) {
     const bool ok = compute_layout(uint32_t(layout));
     if (!ok) {
@@ -1336,7 +1271,7 @@ bool compute_side(D3D12_BARRIER_LAYOUT& layout, D3D12_BARRIER_SYNC& sync, D3D12_
     return ok;
 }
 
-// `record` as it is given.
+// `record` as it tossed.
 void record_plain(ID3D12GraphicsCommandList7* list7, const Global* globals, size_t globals_n, const Texture* textures,
                   size_t textures_n) {
     D3D12_BARRIER_GROUP groups[2]{};
@@ -1354,17 +1289,17 @@ void record_plain(ID3D12GraphicsCommandList7* list7, const Global* globals, size
         count++;
     }
     // The barriers outlive the call, and the textures they borrow are held
-    // by the caller.
+    // By shouter.
     list7->Barrier(count, groups);
     barriers_recorded++;
 }
 
-// One `Barrier` call of the global barriers `globals` and the texture
-// barriers `textures` (not both empty), a group of each kind there is.
+// One `Barrier` shout of global thorn fences `globals` and hide painting thorn fences `textures` (not both hollow),
+// pack of each clan that rock.
 void record(ID3D12GraphicsCommandList7* list7, const Global* globals, size_t globals_n, const Texture* textures,
             size_t textures_n) {
-    // `VICIOUS_COMPUTE_QUEUE=compute`: a compute list takes the compute
-    // stage's syncs and accesses and the layouts both queue types have.
+    // `VICIOUS_COMPUTE_QUEUE=compute`: counting magic trail grabs counting magic tongue step's syncs and accesses and
+    // way of lyings both waiting row tribes.
     if (vicious_gpu_queues_compute_queue() != 0 && list7->GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE) {
         std::vector<Global> g(globals, globals + globals_n);
         for (Global& b : g) {
@@ -1394,8 +1329,8 @@ void record(ID3D12GraphicsCommandList7* list7, const Global* globals, size_t glo
     record_plain(list7, globals, globals_n, textures, textures_n);
 }
 
-// A host list of the layer's as ID3D12GraphicsCommandList7 (the host
-// device's lists have the interface, the host's `enhanced_barriers`).
+// Big tribe trail of middle man's as ID3D12GraphicsCommandList7 (big tribe fire pit's trails doorway, big tribe's
+// `enhanced_barriers`).
 resource::Com<ID3D12GraphicsCommandList7> list7_of(ID3D12GraphicsCommandList* list) {
     resource::Com<ID3D12GraphicsCommandList7> list7;
     const HRESULT hr = list->QueryInterface(IID_PPV_ARGS(list7.put()));
@@ -1406,27 +1341,24 @@ resource::Com<ID3D12GraphicsCommandList7> list7_of(ID3D12GraphicsCommandList* li
     return list7;
 }
 
-// The global barrier a wait of the layer's own is: from the accesses that
-// may have written what follows reads, to the access that follows.
-// - After the clamp: its compute writes before; the fetch after.
-// - Before a copy (buffers alone): what may have written there before,
-//   shaders and copies (no list of ours clears a buffer, and targets and
-//   resolves write textures), and what may still read what the copy writes,
-//   as indices or an indirect record too; the copy after.
-// - Between the two copies through a list buffer: the first copy's read of
-//   a range the second writes.
-// - After a copy: its writes before; anything after.
-// - Before the dump's copies: anything before; the copies after.
+// Global thorn fence squat of middle man's own: from accesses that scratched what follows sniffs, to access that
+// follows.
+// - Behind clamp: counting magic scratches before; retrieve behind.
+// - Before twin (baskets lone): what scratched that rock before, spells and twins (no trail of ours sweeps basket,
+//   and throw marks and resolves scratch hide paintings), and what still sniff what twin scratches, as indices or
+//   indirect bone note too; twin behind.
+// - Betwixt two twins thru trail basket: head twin's sniff of stretch two scratches.
+// - Behind twin: scratches before; any bone behind.
+// - Before dump's twins: any bone before; twins behind.
 //
-// A global barrier whose access before is any (COMMON) has any after:
-// D3D12 refuses another (the list does not close; vkd3d-proton takes it),
-// so such a wait names what follows by its sync.
+// Global thorn fence whose access before any (COMMON) any behind: D3D12 spits at other (trail no roll stone on;
+// vkd3d-proton grabs it), so such squat call sounds what follows by sync.
 //
-// Each names its accesses: one of any access costs the card about 0.7 us
-// more than one that says which.
+// Each call sounds accesses: one of any access price in meats fire spirit about 0.7 us more than one that howls out
+// that.
 constexpr uint32_t SYNC_INDEX_INPUT = 0x4;
 constexpr uint32_t ACCESS_VERTEX_BUFFER = 0x1, ACCESS_CONSTANT_BUFFER = 0x2, ACCESS_INDEX_BUFFER = 0x4;
-// Every access a buffer can be given on a list.
+// Each access basket can tossed on trail.
 constexpr uint32_t ACCESS_BUFFERS = ACCESS_VERTEX_BUFFER | ACCESS_CONSTANT_BUFFER | ACCESS_INDEX_BUFFER |
                                     ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE | ACCESS_INDIRECT_ARGUMENT |
                                     ACCESS_COPY_DEST | ACCESS_COPY_SOURCE;
@@ -1441,18 +1373,17 @@ Global wait_global(Wait w) {
         case Wait::CopyBetween: return global(SYNC_COPY, SYNC_COPY, ACCESS_COPY_SOURCE, ACCESS_COPY_DEST);
         case Wait::CopyAfter: return global(SYNC_COPY, SYNC_ALL, ACCESS_COPY_DEST, ACCESS_BUFFERS);
         case Wait::Dump: return global(SYNC_ALL, SYNC_COPY, ACCESS_COMMON, ACCESS_COMMON);
-        // Around the copy of constants out of a card copy into the list's
-        // own buffer: shaders' writes before; after it the constants are
-        // read, and shaders may write the copy again.
+        // Around twin of never changing stones out of fire spirit twin into trail's own basket: spells's scratches
+        // before; behind it never changing stones sniff, and spells scratch twin one more sun.
         case Wait::ConstantsBefore:
             return global(SYNC_ALL_SHADING, SYNC_COPY, ACCESS_UNORDERED_ACCESS, ACCESS_COPY_SOURCE);
         case Wait::ConstantsAfter:
             return global(SYNC_COPY, SYNC_ALL_SHADING, ACCESS_COPY_DEST | ACCESS_COPY_SOURCE,
                           ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE | ACCESS_UNORDERED_ACCESS);
-        // After the window cull: its compute writes before; any access after
-        // (its list and counts are read by shaders and as indirect arguments).
+        // Behind hole cull: counting magic scratches before; any access behind (trail and tallys sniff by spells and
+        // as indirect gifts).
         case Wait::WindowCull: return global(SYNC_COMPUTE_SHADING, SYNC_ALL, ACCESS_UNORDERED_ACCESS, ACCESS_BUFFERS);
-        // After the brightness counts are cleared: the counting adds to them.
+        // Behind brightness tallys swept: counting heaps on to them.
         case Wait::CountsCleared:
             return global(SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS);
     }
@@ -1484,7 +1415,7 @@ size_t wait_site(Wait w) {
         case Wait::ConstantsBefore: return barrier_stats::SITE_COPY_BEFORE;
         case Wait::ConstantsAfter: return barrier_stats::SITE_COPY_AFTER;
         case Wait::Dump: return barrier_stats::SITE_DUMP;
-        // (counted with the clamp's waits, the other wait after a dispatch)
+        // (counted with clamp's squats, other squat behind great throw)
         case Wait::WindowCull:
         case Wait::CountsCleared: return barrier_stats::SITE_CLAMP_AFTER;
     }
@@ -1492,15 +1423,14 @@ size_t wait_site(Wait w) {
 }
 #endif
 
-}  // namespace
+}  // Namespace
 
 // ---- the layouts ----
 
 uint32_t barriers_made_in(uint32_t layout, bool depth_unordered) {
     const uint32_t l = side(layout, ACCESS_COMMON, SYNC_ALL, depth_unordered).layout;
-    // (A texture the title creates in no layout, a member of its alias
-    // pool, in the common one: the first barrier that names it leaves
-    // UNDEFINED, which any layout may be left as.)
+    // (hide painting big beast knaps in no way of lying, member of alias pond, in common one: head thorn fence that
+    // call sounds it walks off UNDEFINED, that any way of lying walked off as.)
     return l == LAYOUT_UNDEFINED ? LAYOUT_COMMON : l;
 }
 
@@ -1519,18 +1449,17 @@ uint32_t barriers_state_layout(uint32_t state) {
         case 0x2000: return LAYOUT_RESOLVE_SOURCE;
         case 0x1000000: return LAYOUT_SHADING_RATE_SOURCE;
         default:
-            // Several read states together: with the depth read, the
-            // direct queue's (every host queue is one), which holds it.
+            // Several sniff moods in one pack: with farness sniff, direct waiting row's (each big tribe waiting row
+            // one), that clutches it.
             return (s & 0x20) != 0 ? LAYOUT_DIRECT_GENERIC_READ : LAYOUT_GENERIC_READ;
     }
 }
 
 // ---- the layer's own barriers on host textures ----
 
-// At a submission (ahead of or behind its lists: the layouts the texture
-// has are those of the lists submitted, `HostTexture::layouts`). One in no
-// layout (the title's last barrier left it UNDEFINED) is taken from and
-// back to UNDEFINED with no access, as the specification asks.
+// At offering (up trail of or at tail of trails: way of lyings hide painting those of trails offered,
+// `HostTexture::layouts`). One in no way of lying (big beast's tail thorn fence walked off it UNDEFINED) grabbed from
+// and home to UNDEFINED with no access, as specification grunts for.
 std::pair<std::vector<Texture>, std::vector<Texture>> barriers_bracket(const resource::HostTexture& texture,
                                                                        uint32_t access) {
     std::vector<Texture> there, back;
@@ -1554,7 +1483,7 @@ std::array<Texture, 2> barriers_around(ID3D12Resource* texture, const Sub& sub, 
         to = LAYOUT_SHADER_RESOURCE;
         used = SYNC_ALL_SHADING;
     }
-    // (UNDEFINED holds no access, and is left and entered with no sync.)
+    // (UNDEFINED clutches no access, and walked off and entered with no sync.)
     const uint32_t sync = layout == LAYOUT_UNDEFINED ? SYNC_NONE : SYNC_ALL;
     const uint32_t held = layout == LAYOUT_UNDEFINED ? ACCESS_NO_ACCESS : ACCESS_COMMON;
     return {texture_barrier({sync, used}, {held, access}, {layout, to}, texture, sub, 0),
@@ -1587,18 +1516,56 @@ bool barriers_sync_on(ID3D12GraphicsCommandList* list) {
     return true;
 }
 
-void barriers_all_written(ID3D12GraphicsCommandList* list) {
-    if (barriers_sync_on(list)) return;
-    D3D12_RESOURCE_BARRIER uav{};
-    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    list->ResourceBarrier(1, &uav);
+namespace {
+
+// Who scratches big tribe baskets, and how. (Hut builders and cleaners sand drawing on stones as well.)
+constexpr uint32_t WRITERS = SYNC_ALL_SHADING | SYNC_COPY | uint32_t(D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW) |
+                             uint32_t(D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE) |
+                             uint32_t(D3D12_BARRIER_SYNC_EMIT_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO);
+constexpr uint32_t WRITES = ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST;
+
+}  // Namespace
+
+void barriers_before_copies(ID3D12GraphicsCommandList* list, bool into) {
+    const Global wait = into ? global(WRITERS | SYNC_INDEX_INPUT | SYNC_EXECUTE_INDIRECT, SYNC_COPY,
+                                      WRITES | ACCESS_INDEX_BUFFER | ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE |
+                                          ACCESS_CONSTANT_BUFFER | ACCESS_VERTEX_BUFFER,
+                                      ACCESS_COPY_DEST)
+                             : global(WRITERS, SYNC_COPY, WRITES, ACCESS_COPY_SOURCE);
+    barriers_record_layer(list, &wait, 1, nullptr, 0);
+}
+
+void barriers_behind_copies(ID3D12GraphicsCommandList* list) {
+    const Global wait = wait_global(Wait::CopyAfter);
+    barriers_record_layer(list, &wait, 1, nullptr, 0);
+}
+
+void barriers_before_compare(ID3D12GraphicsCommandList* list) {
+    const Global wait =
+        global(WRITERS, SYNC_COMPUTE_SHADING, WRITES, ACCESS_SHADER_RESOURCE | ACCESS_UNORDERED_ACCESS);
+    barriers_record_layer(list, &wait, 1, nullptr, 0);
+}
+
+void barriers_behind_compare(ID3D12GraphicsCommandList* list) {
+    const Global wait = global(SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS,
+                               ACCESS_SHADER_RESOURCE | ACCESS_UNORDERED_ACCESS);
+    barriers_record_layer(list, &wait, 1, nullptr, 0);
+}
+
+void barriers_reads_copied(ID3D12GraphicsCommandList* list, bool back) {
+    if (!reads_narrow()) return;
+    // (Paint spells at any tongue step: farness paint carved for one tongue step alone sits among them.)
+    constexpr uint32_t READERS = uint32_t(D3D12_BARRIER_SYNC_DRAW) | SYNC_ALL_SHADING | SYNC_COPY;
+    constexpr uint32_t READS = ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE;
+    const Global wait = back ? global(SYNC_COPY, READERS, ACCESS_COPY_SOURCE, READS)
+                             : global(READERS, SYNC_COPY, READS, ACCESS_COPY_SOURCE);
+    barriers_record_layer(list, &wait, 1, nullptr, 0);
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
-// (Not told apart: a depth view that writes the stencil plane alone, which
-// has the depth plane in a read layout; a depth view that writes no plane
-// and is not sampled, whose layout, DEPTH_STENCIL_READ, does not hold the
-// copy's read.)
+// (Not told apart: farness window hole that scratches cut hide flat ground lone, that farness flat ground in sniff
+// way of lying; farness window hole that scratches no flat ground and no sampled, whose way of lying,
+// DEPTH_STENCIL_READ, no clutch twin's sniff.)
 std::optional<std::array<Texture, 2>> barriers_read_first(ID3D12Resource* texture, uint32_t last, bool depth) {
     uint32_t layout = 0;
     if (last == 0x4)
@@ -1619,7 +1586,7 @@ void barriers_wait(const HostList& list, Wait wait) {
 #ifdef VICIOUS_DIAGNOSTICS
     {
         auto line = [&] { return std::format("wait (ours, {}): global {}", wait_name(wait), global_text(wait_global(wait))); };
-        // (Not the dump's draw's number for what follows.)
+        // (Not dump's paint stroke's tally for what follows.)
         list.note_op(line, wait == Wait::Dump);
         recorded(list, wait_site(wait));
     }
@@ -1631,9 +1598,9 @@ void barriers_wait(const HostList& list, Wait wait) {
 
 #ifdef VICIOUS_DIAGNOSTICS
 namespace {
-// (Water carried from big pot to small pot and back. Did anybody drink or spit in between? Count.)
-// By list: how many compute programs it has run so far (each may store), and
-// that number when each depth texture's range was last given to its twin.
+// (Wet carried from mammoth pot to pup pot and home. Anybody drink or spit in betwixt? Tally.) By trail: how many
+// counting magic chants it gallop so far (each put away), and that tally when each farness hide painting's stretch
+// tail tossed to twin.
 struct TwinsGiven {
     uint64_t stores = 0;
     std::map<std::pair<const void*, std::array<uint32_t, 6>>, uint64_t> at;
@@ -1645,7 +1612,7 @@ TwinsGiven& twins_given(uint64_t list) {
     if (TWINS_GIVEN.size() > 4096) TWINS_GIVEN.clear();
     return TWINS_GIVEN[list];
 }
-// A depth texture's range goes to its twin (`into`) or comes back from it.
+// Farness hide painting's stretch trots to twin (`into`) or wanders in home from it.
 void count_twin(uint64_t list, const void* depth, const std::array<uint32_t, 6>& sub, bool into) {
     static core::Tally given, back;
     const auto from = std::chrono::steady_clock::now();
@@ -1663,7 +1630,7 @@ void count_twin(uint64_t list, const void* depth, const std::array<uint32_t, 6>&
                    : "a depth texture taken back from its twin, of them with no compute program since it was given",
               from, needless ? 1 : 0);
 }
-}  // namespace
+}  // Namespace
 #endif
 
 void barriers_after_dispatch(const HostList& list, std::string_view hash) {
@@ -1702,7 +1669,7 @@ bool barriers_title_groups(const HostList& list, uint32_t count, const uint8_t* 
     });
     stated(list, read);
 #endif
-    // The list holds each texture it is told of (its own count).
+    // Trail clutches each hide painting it told of (own tally).
     if (!read.says.empty()) vicious_gpu_hostlist_stated(list.host, read.says.data(), read.says.size());
     for (const Read::Turn& t : read.turns)
         vicious_gpu_hostlist_twin_turn(list.host, t.twin, t.sub.data(), t.into ? 1 : 0);
@@ -1715,9 +1682,16 @@ bool barriers_title_groups(const HostList& list, uint32_t count, const uint8_t* 
             vicious_gpu_hostlist_twin(list.host, t.depth, t.twin, t.sub.data(), into ? 1 : 0);
         }
     };
+    // Baskets into twins that wait still: called far-map gets its basket before its carving, but one that goes home
+    // whole (twin_out settles that one).
+    if (vicious_gpu_hostlist_twins_held(list.host))
+        for (const resource::Twin* const called : read.called)
+            if (std::none_of(read.twins.begin(), read.twins.end(),
+                             [&](const Read::TwinCopy& t) { return !t.into && t.twin == called && t.sub == WHOLE; }))
+                vicious_gpu_hostlist_twin_held(list.host, called, 0);
     twin_copy(false);
-    // Discarded textures to zero: their entries go to the layout of a clear
-    // or a copy (the list was told the entry's own layout above).
+    // Discarded hide paintings to empty paw: their carvings trot to way of lying of sweep or twin (trail told
+    // carving's own way of lying up hill).
     if (!read.zeroes.empty()) {
         const bool direct = list.list7->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT;
         for (Read::Zero& z : read.zeroes) {
@@ -1741,7 +1715,7 @@ bool barriers_title_groups(const HostList& list, uint32_t count, const uint8_t* 
     }
     if (!read.zeroes.empty()) {
         // (The call is recorded: its entries' room takes the ones back, each
-        // to the entry's own side.)
+        // To carving's own flank.)
         std::vector<Texture>& back = read.textures;
         size_t n = 0;
         for (const Read::Zero& z : read.zeroes) {
@@ -1757,7 +1731,7 @@ bool barriers_title_groups(const HostList& list, uint32_t count, const uint8_t* 
             b.AccessAfter = D3D12_BARRIER_ACCESS(z.after.access);
             b.LayoutAfter = D3D12_BARRIER_LAYOUT(z.after.layout);
             b.Flags = D3D12_TEXTURE_BARRIER_FLAG_NONE;
-            // (In order, and never past the one read.)
+            // (In marching order, and no moon past one sniff.)
             back[n++] = b;
         }
         record(list.list7, nullptr, 0, back.data(), n);
@@ -1771,12 +1745,10 @@ bool barriers_title_groups(const HostList& list, uint32_t count, const uint8_t* 
     return read.orders_indirect;
 }
 
-// A legacy transition of the title's (`ResourceBarrier`) of title texture
-// `resource` from state `before` to `after`, of one subresource or all
-// (UINT32_MAX): the texture barrier between the layouts the specification
-// gives the two states, with every access either holds, recorded as a
-// title entry is (barriers_title_groups). A title texture is driven by
-// enhanced barriers alone.
+// Legacy transition of big beast's (`ResourceBarrier`) of big beast hide painting `resource` from mood `before` to
+// `after`, of one subresource or all (UINT32_MAX): hide painting thorn fence betwixt way of lyings specification
+// tosses two moods, with each access either clutches, bone noted as big beast carving (barriers_title_groups). Big
+// beast hide painting driven by enhanced thorn fences lone.
 void barriers_title_transition(const HostList& list, size_t resource, uint32_t subresource, uint32_t before,
                                uint32_t after) {
     TextureRecord record{};
@@ -1790,8 +1762,8 @@ void barriers_title_transition(const HostList& list, size_t resource, uint32_t s
     barriers_title_groups(list, 1, reinterpret_cast<const uint8_t*>(&group));
 }
 
-// The title's wait for earlier work (pipeline sync 0x420) on `list`: a
-// global barrier ALL / COMMON to ALL / COMMON.
+// Big beast's squat for earlier toil (spell road sync 0x420) on `list`: global thorn fence ALL / COMMON to ALL /
+// COMMON.
 void barriers_sync_wait(const HostList& list) {
 #ifdef VICIOUS_DIAGNOSTICS
     vicious_gpu_passes_by(barrier_stats::SITE_SYNC);
@@ -1810,17 +1782,14 @@ void barrier_stats::add(size_t c, uint64_t n) { COUNT[c].fetch_add(n, std::memor
 Marks* barriers_marks_new() { return new Marks(); }
 void barriers_marks_drop(Marks* m) { delete m; }
 
-// A command of the title's in `list` uses title texture `resource` in a way
-// that needs host state `wanted` (the legacy state of the use: a target, a
-// depth target read or written, a shader's read or unordered access, a
-// copy's or resolve's side), at `at` in the code. Counted by what the
-// title's own barriers said of the texture (Moved): the layer records no
-// layout change for the use, so the layout the title states must hold it.
-// With a barrier of the texture in the list already, by that; else when
-// the list is submitted (barriers_submitted), by the barriers of the lists
-// submitted before it: the title states a list's first use of a texture in
-// a list of its own, recorded when the lists are submitted and submitted
-// ahead of them (`gctx_barrier_record_transition`'s first uses).
+// Elder word of big beast's in `list` swings big beast hide painting `resource` in way that hungers for big tribe
+// mood `wanted` (legacy mood of swing: throw mark, farness throw mark sniff or scratched, spell's sniff or unordered
+// access, twin's or resolve's flank), at `at` in code. Counted by what big-beast own thorn fences howled out of hide
+// painting (Dragged): middle man bone notes no way of lying shed skin for swing, so way of lying big beast moods must
+// clutch it. With thorn fence of hide painting in trail old news, by that; else when trail offered
+// (barriers_submitted), by thorn fences of trails offered before it: big beast moods trail's head swing of hide
+// painting in trail of own, bone noted when trails offered and offered up trail of them
+// (`gctx_barrier_record_transition`'s head swings).
 void barriers_used(const HostList& list, size_t resource, uint32_t wanted, Site at) {
     if (!list.marks) return;
     const std::string program = (barriers_program ? *barriers_program : std::string()) +
@@ -1839,10 +1808,9 @@ void barriers_used(const HostList& list, size_t resource, uint32_t wanted, Site 
     count_move(resource, program, said, wanted, at, {Stated, Other, Ranged});
 }
 
-// `list` is submitted, in the title's order. Its uses of textures no
-// barrier of its own had named (barriers_used) are counted by what the
-// lists submitted before it said, and what its own barriers say is kept for
-// the lists after it (NAMED).
+// `list` offered, in big beast's marching order. Swings of hide paintings no thorn fence of own named (barriers_used)
+// counted by what trails offered before it howled out, and what own thorn fences howl out hoarded for trails behind
+// it (NAMED).
 void barriers_submitted(const HostList& list) {
     if (!list.marks) return;
     std::vector<std::tuple<size_t, uint32_t, Site, std::string>> pending;
@@ -1872,8 +1840,8 @@ void barriers_submitted(const HostList& list) {
     }
 }
 
-// A barrier call of no site above was recorded into `list` (the title's
-// legacy barriers): for barriers_epochs only.
+// Thorn fence shout of no camp place up hill bone noted into `list` (big beast's legacy thorn fences): for
+// barriers_epochs just.
 void barriers_other_barrier(const HostList& list) {
     if (!list.marks) return;
     std::unique_lock<std::mutex> held;
@@ -1881,16 +1849,15 @@ void barriers_other_barrier(const HostList& list) {
 }
 
 // A title barrier call with an entry ordering execute-indirect after it, or
-// a sync 0x420, was recorded into `list`: for barriers_epochs.
+// Sync 0x420, bone noted into `list`: for barriers_epochs.
 void barriers_title_ordered_indirect(const HostList& list) {
     if (!list.marks) return;
     std::unique_lock<std::mutex> held;
     marks_of(list, held).ordering += 1;
 }
 
-// The barrier calls of any kind recorded into `list` so far, and the
-// title's calls ordering execute-indirect (Marks): what the draw state's
-// count of unordered views compares.
+// Thorn fence shouts of any clan bone noted into `list` so far, and big beast's shouts ordering execute-indirect
+// (Marks): what paint stroke mood's tally of unordered window holes sniffs side by side.
 std::pair<uint64_t, uint64_t> barriers_epochs(const HostList& list) {
     if (!list.marks) return {0, 0};
     std::unique_lock<std::mutex> held;
@@ -1898,10 +1865,9 @@ std::pair<uint64_t, uint64_t> barriers_epochs(const HostList& list) {
     return {m.calls, m.ordering};
 }
 
-// A draw into the target set `targets` (a key of its handles) is recorded
-// into `list`: the barrier calls recorded since the list's last draw into
-// the same set are counted (each may end a render pass that the draws
-// could have shared).
+// Paint stroke into throw mark lay `targets` (bone key of grips) bone noted into `list`: thorn fence shouts bone
+// noted since trail's tail paint stroke into same lay counted (each dusk paint dance that paint strokes chewed
+// together).
 void barriers_drawn(const HostList& list, uint64_t targets) {
     if (!list.marks) return;
     std::unique_lock<std::mutex> held;
@@ -1911,7 +1877,7 @@ void barriers_drawn(const HostList& list, uint64_t targets) {
     m.since_draw = 0;
 }
 
-// An indirect execution of the title's record, `first` of its host list.
+// Indirect execution of big beast's bone note, `first` of big tribe trail.
 void barriers_execution(Execution e, bool first) {
     size_t c = barrier_stats::INDIRECT_CLAMPED;
     switch (e) {
@@ -1924,15 +1890,14 @@ void barriers_execution(Execution e, bool first) {
     if (first) barrier_stats::add(barrier_stats::INDIRECT_FIRST, 1);
 }
 
-// A command binding an unordered access view that a command which may
-// store bound earlier in its host list, with no barrier call between
-// (`indirect`: an indirect execution), counted.
+// Elder word tying unordered access window hole that elder word that put away tied earlier in big tribe trail, with
+// no thorn fence shout betwixt (`indirect`: indirect execution), counted.
 void barriers_unordered(bool indirect) {
     barrier_stats::add(indirect ? barrier_stats::UNORDERED_INDIRECT : barrier_stats::UNORDERED_OTHER, 1);
 }
 
-// A pipeline sync of the title's: vt+0x418 (`cache`, a cache write-back or
-// invalidate) or vt+0x420 (a wait for earlier work), counted and noted.
+// Spell road sync of big beast's: vt+0x418 (`cache`, winter store scratch-home or invalidate) or vt+0x420 (squat for
+// earlier toil), counted and notched down.
 void barriers_sync_seen(const HostList& list, bool cache, uint32_t flags, uint32_t control, std::string_view did) {
     barrier_stats::add(cache ? barrier_stats::SYNC_418 : barrier_stats::SYNC_420, 1);
     list.note_op([&] {
@@ -1942,7 +1907,7 @@ void barriers_sync_seen(const HostList& list, bool cache, uint32_t flags, uint32
 }
 #endif
 
-// The barrier lines of the diagnostics report, per frame.
+// Thorn fence scratches of lice hunt smoke sign, per sunrise.
 void barriers_report(double frames) {
 #ifdef VICIOUS_DIAGNOSTICS
     using namespace barrier_stats;
@@ -2079,14 +2044,13 @@ void barriers_report(double frames) {
 #endif
 }
 
-}  // namespace vicious::gpu::commands
+}  // Namespace vicious::gpu::commands
 
 using namespace vicious::gpu::commands;
 
 namespace {
 
-// The barriers there and back of the textures a copy reads, boxed for the
-// caller (copyback.cpp).
+// Thorn fences that rock and home of hide paintings twin sniffs, boxed for shouter (copyback.cpp).
 struct Brackets {
     std::vector<Texture> to, from;
 };
@@ -2095,7 +2059,7 @@ vicious::gpu::resource::HostTexture* host_of(const void* arc) {
     return static_cast<vicious::gpu::resource::HostTexture*>(const_cast<void*>(arc));
 }
 
-}  // namespace
+}  // Namespace
 
 extern "C" {
 
@@ -2108,9 +2072,8 @@ uint32_t vicious_gpu_resource_made_in(uint32_t layout, int32_t depth_unordered) 
 
 uint32_t vicious_gpu_resource_state_layout(uint32_t state) { return barriers_state_layout(state); }
 
-// The barriers that take each texture (a host texture's handle) to
-// where a copy reads it and back (`taken[i]`: 1 where texture i moves),
-// boxed; null when none moves.
+// Thorn fences that grab each hide painting (big tribe hide painting's grip) to where twin sniffs it and home
+// (`taken[i]`: 1 where hide painting i drags), boxed; empty paw when empty paw drags.
 void* vicious_gpu_barriers_bracket_copy_source(const void* const* textures, size_t n, uint8_t* taken) {
     if (!textures || n == 0) return nullptr;
     auto out = std::make_unique<Brackets>();
@@ -2129,7 +2092,7 @@ void* vicious_gpu_barriers_bracket_copy_source(const void* const* textures, size
     return out.release();
 }
 
-// Records the barriers there (`which` 0) or back (1).
+// Bone notes thorn fences that rock (`which` 0) or home (1).
 void vicious_gpu_barriers_brackets_record(void* brackets, void* list, uint32_t which) {
     if (!brackets || !list) return;
     const Brackets& b = *static_cast<Brackets*>(brackets);
@@ -2138,10 +2101,13 @@ void vicious_gpu_barriers_brackets_record(void* brackets, void* list, uint32_t w
 
 void vicious_gpu_barriers_brackets_drop(void* brackets) { delete static_cast<Brackets*>(brackets); }
 
+void vicious_gpu_barriers_reads_copied(void* list, int32_t back) {
+    barriers_reads_copied(static_cast<ID3D12GraphicsCommandList*>(list), back != 0);
+}
+
 // ---- the C exports (`barriers`) ----
 
-// `bracket` of a host texture (the C++ object, borrowed): each pair there
-// and back given to `each`.
+// `bracket` of big tribe hide painting (C++ thing, borrowed): each pair that rock and home tossed to `each`.
 void vicious_gpu_barriers_bracket(const void* texture, uint32_t access,
                                   void (*each)(void* ctx, const void* there, const void* back), void* ctx) {
     const auto* t = static_cast<const vicious::gpu::resource::HostTexture*>(texture);
@@ -2168,4 +2134,4 @@ void vicious_gpu_barriers_report(double frames) { barriers_report(frames); }
 
 #endif
 
-}  // extern "C"
+}  // Extern "C"

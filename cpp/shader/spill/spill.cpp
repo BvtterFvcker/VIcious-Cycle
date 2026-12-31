@@ -54,16 +54,16 @@ ir::Program build(const NativeProgram& native) {
 
 bool is_spilled(const NativeProgram& native) { return spilled(native).has_value(); }
 
-size_t user_data(ir::Program& p, const NativeProgram& native) {
+void user_data(ir::Program& p, const NativeProgram& native) {
     const auto table = spilled(native);
-    if (!table) return 0;
+    if (!table) return;
     const auto entry = [&](ir::Reg reg) {
         for (const auto& i : p.inputs)
             if (i.first == reg) return i.second;
         return ir::kNone;
     };
     const Value low = entry(ir::S(0)), high = entry(ir::S(1));
-    if (low == ir::kNone || high == ir::kNone) return 0;
+    if (low == ir::kNone || high == ir::kNone) return;
 
     // The pointer's halves: s0 and its copies, s1 & 0xff and its copies.
     std::vector<Value> lows{low};
@@ -114,7 +114,7 @@ size_t user_data(ir::Program& p, const NativeProgram& native) {
         }
         if (!changed) break;
     }
-    if (highs.empty()) return 0;
+    if (highs.empty()) return;
 
     // Values some instruction or phi reads.
     std::unordered_set<Value> read_somewhere;
@@ -198,7 +198,7 @@ size_t user_data(ir::Program& p, const NativeProgram& native) {
             gone.push_back({b, i});
         }
     }
-    if (gone.empty()) return 0;
+    if (gone.empty()) return;
     p.inputs = inputs;
     const auto renamed = [&](Value& v) {
         if (const auto it = replaced.find(v); it != replaced.end()) v = it->second;
@@ -249,7 +249,6 @@ size_t user_data(ir::Program& p, const NativeProgram& native) {
     std::erase_if(p.inputs, [&](const ir::RegValue& e) {
         return (e.first == ir::S(0) || e.first == ir::S(1)) && !read.contains(e.second);
     });
-    return gone.size();
 }
 
 }  // namespace vicious::shader::spill

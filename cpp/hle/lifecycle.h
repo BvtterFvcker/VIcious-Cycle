@@ -24,11 +24,5 @@ void close_if_frozen();
 void title_exits(bool well);
 // Starts vicious again with `args`; the new process waits for this one.
 void relaunch(const std::vector<std::wstring>& args);
-// Whether the game can be restarted from the menu: the launch script set
-// VICIOUS_RESTART_CODE, the exit code it starts the game again on.
-bool restart_offered();
-// Ends the title (suspended first) with that exit code; the launch script
-// starts the game again with the picks as they are then. Returns at once.
-void restart_game();
 
 }  // namespace vicious::hle

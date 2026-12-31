@@ -44,7 +44,6 @@
 #include <thread>
 #include <vector>
 
-#include "bridge/gpumem.h"
 #include "bridge/gpumirror.h"
 #include "bridge/gpupresent.h"
 #include "bridge/gpustall.h"

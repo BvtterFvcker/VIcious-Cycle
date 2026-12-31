@@ -123,6 +123,8 @@ void windows_store_renew(const std::string& stamp) {
         for (fs::directory_iterator f(it->path(), e), last; !e && f != last && !ours; f.increment(e))
             if (f->path().extension() == L".dxcache") ours = sqlite.names_only(f->path(), program, folder);
         if (!ours) continue;
+        // (Spirit's half of every kept spear goes away here; those whose own half stays same would be passed over.)
+        if (folders == 0) blobs_all_again(stamp, false);
         folders += 1;
         bytes += delete_folder(it->path());
     }

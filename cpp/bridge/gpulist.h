@@ -98,8 +98,9 @@ void vicious_gpu_poolheap_bytes_landed(uint64_t list);
 
 /* ---- indirect.cpp (`indirect`) ---- */
 /* The parts a dispatch over the host's 65,535 groups is executed in, by the
-   title's output size. */
-uint32_t vicious_gpu_indirect_parts(void);
+   title's output size; for a program whose count does not follow that size
+   (place: vicious_gpu_indirect_place) enough for every record. */
+uint32_t vicious_gpu_indirect_parts(uint32_t place);
 int32_t vicious_gpu_indirect_bound_split(const vicious_gpu_host_list* list, void* src, uint64_t offset, uint32_t parts,
                                          void** dst, uint64_t* at);
 /* 0: not made; 1: made here, by a compute pipeline of the layer's (the
@@ -111,6 +112,12 @@ int32_t vicious_gpu_indirect_six_rects(const vicious_gpu_host_list* list, void* 
 uint32_t vicious_gpu_indirect_place(const char* hash, size_t len);
 /* Whether the program at that place is executed in parts now (1). */
 int32_t vicious_gpu_indirect_in_parts(uint32_t place);
+/* The title's renderer is made anew: for a while every record that may be too wide is bounded again. */
+void vicious_gpu_indirect_reset(void);
+/* A dispatch was not run: what it would have written, group counts too, may be old. `doubted`: whether that was in the
+   last frames, when every record of a program that can run in parts is bounded. */
+void vicious_gpu_indirect_left_out(void);
+int32_t vicious_gpu_indirect_doubted(void);
 /* Diagnostics: why a program's record cannot ask for more, 0 Cpu, 1 Writer, 2 Screen, 3 Unread. */
 int32_t vicious_gpu_indirect_bounded(const char* hash, size_t len);
 int32_t vicious_gpu_indirect_record_check(const vicious_gpu_host_list* list, void* src, uint64_t offset, uint32_t tag);

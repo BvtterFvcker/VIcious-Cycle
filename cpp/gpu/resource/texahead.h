@@ -25,6 +25,9 @@ Key key_of(const D3D12_RESOURCE_DESC1& d, uint32_t state, const std::array<uint3
            const std::vector<uint32_t>& casts);
 // One made ahead for `key`, if one is there.
 std::optional<Made> take(const Key& key);
+// Pup hide painting nobody scratches with fire spirit, all snow: cut out of a snow field that lies there already
+// (empty paw: none that rock, knapped as ever).
+std::optional<Made> piece(const D3D12_RESOURCE_DESC1& d, uint32_t state);
 // How long making one that was not made ahead took on the title's thread.
 void missed_took(uint64_t us, const D3D12_RESOURCE_DESC1& d);
 // A host copy of this description was needed (`was_ahead`: take gave it):

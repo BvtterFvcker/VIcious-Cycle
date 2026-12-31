@@ -26,12 +26,12 @@
 // which the title records nothing and submits nothing.
 #include "gpu/common.h"
 #include "bridge/gpumem.h"
+#include "core/clock.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <mutex>
-#include <tuple>
 #include <vector>
 
 namespace {
@@ -79,11 +79,7 @@ std::atomic<uint64_t> g_slept[2];
 // that another one makes (the extended form of one) counts once.
 thread_local bool t_inside = false;
 
-void fetch_max(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t seen = a.load(std::memory_order_relaxed);
-    while (seen < v && !a.compare_exchange_weak(seen, v, std::memory_order_relaxed)) {
-    }
-}
+using vicious::core::raise_to;
 
 // The title's signals of fences that have not reached their value, and per
 // fence (its address) since the last report: signals that reached theirs,
@@ -212,7 +208,7 @@ void vicious_gpu_framewaits_done(uint64_t token) {
     auto& sum = g_in[what];
     sum[0].fetch_add(1, std::memory_order_relaxed);
     sum[1].fetch_add(us, std::memory_order_relaxed);
-    fetch_max(sum[2], us);
+    raise_to(sum[2], us);
 }
 
 // A wait for a frame event slept `us` microseconds.
@@ -276,7 +272,7 @@ void vicious_gpu_framewaits_sleep_end(uint64_t token, uint32_t ms) {
     uint64_t returned = now();
     sums[0].fetch_add(1, std::memory_order_relaxed);
     sums[1].fetch_add(returned > t_sleep_began ? returned - t_sleep_began : 0, std::memory_order_relaxed);
-    fetch_max(sums[3], ms);
+    raise_to(sums[3], ms);
     t_last_key = t_sleep_key;
     t_last_returned = returned;
 }

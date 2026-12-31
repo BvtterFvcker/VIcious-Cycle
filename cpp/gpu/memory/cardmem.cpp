@@ -7,7 +7,6 @@
 
 #include <dxgi1_4.h>
 
-#include <thread>
 #include <utility>
 
 #include "core/pc.h"
@@ -15,7 +14,6 @@
 #include "core/text.h"
 #include "gpu/memory/shared.h"
 #include "bridge/gpumirror.h"
-#include "bridge/gpupresent.h"
 
 // Where frame generation's library is not linked (test_gpu links this
 // library alone): no frames generated. Where it is (the game), the linker
@@ -65,7 +63,6 @@ Class class_of(Pool pool) {
 
 std::atomic<uint64_t> g_asked{0};
 std::atomic<uint64_t> g_texture_drop{0};
-std::atomic<bool> g_texture_drop_placed{false};
 std::atomic<uint64_t> g_placed_since{0};
 
 // Whether the card has less than SMALL_CARD of its own memory, asked of the
@@ -541,11 +538,11 @@ void vicious_gpu_cardmem_ask_texture_drop(uint32_t levels) {
 // memory of ours was moved off it). The title gives textures back over
 // seconds, so the card's use alone raises it again only after SETTLE_FRAMES:
 // what the last level gives back is seen first. It goes down one after a
-// calm of LOWER_FRAMES frames without refusals while the level is over what
+// calm of LOWER_BEATS sixtieths of a second without refusals while the level is over what
 // the card's figures ask for (`floor`: none under the target). A full pool
 // does not hold the level: a pool that takes what it is asked has room for
 // one step, and one that then refuses raises it again. The calm asked for
-// doubles when a lowering is undone inside its window (BOUNCE_FRAMES, twice
+// doubles when a lowering is undone inside its window (BOUNCE_BEATS, twice
 // that from level 3 or 4), once for a lowering and up to MOST_BOUNCES
 // doublings, and halves for every whole window a lowering holds, at any level.
 // The card's use alone, past its target or past Windows' budget, raises it to
@@ -562,11 +559,26 @@ constexpr uint32_t CARD_OVER_MOST = 2;
 constexpr uint32_t RAISE_FRAMES = 8, RAISE_FRAMES_FULL = 2;
 constexpr uint32_t SETTLE_FRAMES = 60;
 constexpr uint32_t SPILL_LEAST = 3;
-constexpr uint32_t LOWER_FRAMES = 450;
+// The calm and the windows go by the clock, in sixtieths of a second: a game at
+// 30 frames gets its detail back as soon as one at 60.
+constexpr uint32_t LOWER_BEATS = 450;
 // With ROOMY free under the target and the title's pool under 90 %.
-constexpr uint32_t LOWER_FRAMES_ROOMY = 150;
+constexpr uint32_t LOWER_BEATS_ROOMY = 150;
 constexpr uint64_t ROOMY = 256ull << 20;
-constexpr uint32_t BOUNCE_FRAMES = 300;
+// (By sun stick ten breaths, as many as who counts sunrises had at 30 of them. Before: half of it below height 3.)
+uint32_t bounce_beats() {
+    static const uint32_t beats = vicious::core::step_on("C2") ? 600 : 300;
+    return beats;
+}
+uint32_t bounce_beats_high() { return vicious::core::step_on("C2") ? bounce_beats() : 2 * bounce_beats(); }
+// (Height goes up one at a time, a breath apart: big beast needs that long to toss home what height before let go. Before:
+// each eight sunrises, and three at once when Holes took cave of ours. Fire spirit truly fat still goes quick.)
+bool one_by_one() {
+    static const bool on = vicious::core::step_on("C1");
+    return on;
+}
+// One sunrise's most (tenth of two): stall no calm.
+constexpr uint32_t BEATS_MOST = 6;
 constexpr uint32_t MOST_BOUNCES = 3;
 constexpr uint64_t PRESSURE_SUMMARY_FRAMES = 900;
 
@@ -582,17 +594,22 @@ struct PressureSample {
 };
 
 struct Pressure {
-    // `since_lower`: frames since the last lowering (UINT32_MAX: none, or it is
-    // counted as undone); `window`: how long that one counts as undone by a raise.
-    uint32_t level = 0, hot = 0, calm = 0, bounces = 0, since_lower = UINT32_MAX, window = BOUNCE_FRAMES;
-    // Frames since the last raise, up to SETTLE_FRAMES.
+    // `since_lower`: sixtieths since tail lowering (UINT32_MAX: empty paw, or it counted as undone); `window`: how
+    // mammoth long that one tallys as undone by raise.
+    uint32_t level = 0, hot = 0, calm = 0, bounces = 0, since_lower = UINT32_MAX, window = 600;
+    // Sixtieths since tail raise, up to SETTLE_FRAMES.
     uint32_t since_raise = SETTLE_FRAMES;
 
-    std::optional<uint32_t> step(const PressureSample& s) {
-        if (since_lower != UINT32_MAX && ++since_lower % window == 0 && bounces > 0) bounces--;
-        since_raise = std::min(since_raise + 1, SETTLE_FRAMES);
-        const bool at_once = s.refused > 0 || s.spilled;
-        const uint32_t card_cap = s.full || s.spilled ? MOST_PRESSURE : CARD_OVER_MOST;
+    // `beats`: the sixtieths of a second since the step before, 1 at least.
+    std::optional<uint32_t> step(const PressureSample& s, uint32_t beats) {
+        if (since_lower != UINT32_MAX) {
+            const uint32_t windows = since_lower / window;
+            since_lower += beats;
+            if (since_lower / window != windows && bounces > 0) bounces--;
+        }
+        since_raise = std::min(since_raise + (one_by_one() ? beats : 1), SETTLE_FRAMES);
+        const bool at_once = one_by_one() ? s.full : s.refused > 0 || s.spilled;
+        const uint32_t card_cap = s.full || (s.spilled && !one_by_one()) ? MOST_PRESSURE : CARD_OVER_MOST;
         const bool card_pressed = (s.card_over || s.card_over_budget) && level < card_cap;
         if (s.refused > 0 || card_pressed) {
             calm = 0;
@@ -602,7 +619,7 @@ struct Pressure {
                 hot = since_raise = 0;
                 if (since_lower <= window) bounces = std::min(bounces + 1, MOST_BOUNCES);
                 since_lower = UINT32_MAX;
-                level = s.spilled ? std::max(level + 1, SPILL_LEAST) : level + 1;
+                level = s.spilled && !one_by_one() ? std::max(level + 1, SPILL_LEAST) : level + 1;
                 return level;
             }
             return std::nullopt;
@@ -616,10 +633,10 @@ struct Pressure {
             calm = 0;
             return std::nullopt;
         }
-        calm++;
-        if (calm >= ((s.roomy ? LOWER_FRAMES_ROOMY : LOWER_FRAMES) << bounces)) {
+        calm += beats;
+        if (calm >= ((s.roomy ? LOWER_BEATS_ROOMY : LOWER_BEATS) << bounces)) {
             calm = 0;
-            window = level >= 3 ? 2 * BOUNCE_FRAMES : BOUNCE_FRAMES;
+            window = level >= 3 ? bounce_beats_high() : bounce_beats();
             level--;
             since_lower = 0;
             return level;
@@ -628,9 +645,33 @@ struct Pressure {
     }
 };
 
+// clock on wall counts, not flipbook. slow flip, same wait. every page one at
+// least; page too early borrows from the next (two at most), or sixty runs fast
+// (Now by sun stick alone: leaf in same sixtieth is none, at 120 leafs too.)
+uint32_t beats_to(uint64_t now, uint64_t& then) {
+    static const bool stick = vicious::core::step_on("C2");
+    if (stick) {
+        if (then == 0) then = now;
+        return now <= then ? 0 : uint32_t(std::min<uint64_t>(now - std::exchange(then, now), BEATS_MOST));
+    }
+    if (then == 0 || now <= then) {
+        then = then == 0 ? now : std::min(then + 1, now + 2);
+        return 1;
+    }
+    return uint32_t(std::min<uint64_t>(now - std::exchange(then, now), BEATS_MOST));
+}
+
 std::atomic<uint32_t> g_pressure_level{0};
 std::mutex g_pressure_lock;
 Pressure g_pressure;
+uint64_t g_pressure_beat = 0;
+
+// (under g_pressure_lock)
+uint32_t pressure_beats() {
+    const auto since = std::chrono::steady_clock::now().time_since_epoch();
+    const uint64_t us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(since).count());
+    return beats_to(us * 60 / 1'000'000, g_pressure_beat);
+}
 uint64_t g_pressure_seen = 0, g_pressure_frames = 0, g_pressure_refusing = 0;
 
 // ---- the step-down ladder ----
@@ -666,6 +707,7 @@ struct LadderState {
     uint64_t calm_since_ms = 0;
     bool calm = false;
     uint64_t changes = 0;
+    uint64_t looked_ms = 0;
 };
 LadderState g_ladder_state;
 std::mutex g_ladder_lock;
@@ -688,6 +730,12 @@ void ladder_tick() {
     const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
                                       std::chrono::steady_clock::now().time_since_epoch())
                                       .count());
+    // (Tribe that stood still is not calm: that long is taken off. And on top step, that thins most, between two scratches
+    // is good enough after twice wait, else it stands there for good.)
+    static const bool by_stick = vicious::core::step_on("C2");
+    constexpr uint64_t LOOK_APART_MS = 100;
+    if (const uint64_t before = std::exchange(l.looked_ms, now); by_stick && before != 0 && now - before > LOOK_APART_MS)
+        l.calm_since_ms += now - before - LOOK_APART_MS;
     const uint64_t ceiling = ladder_ceiling(*card);
     const uint64_t leave = ladder_leave(*card);
     const uint32_t level = g_ladder.load(std::memory_order_relaxed);
@@ -701,12 +749,12 @@ void ladder_tick() {
             to = level + 1;
             l.climbed_ms = now;
         }
-    } else if (stand < leave) {
+    } else if (stand < leave || (by_stick && level == LADDER_TOP)) {
         if (!l.calm) {
             l.calm = true;
             l.calm_since_ms = now;
         }
-        if (level > 0 && now - l.calm_since_ms >= LADDER_CALM_MS) {
+        if (level > 0 && now - l.calm_since_ms >= (stand < leave ? LADDER_CALM_MS : 2 * LADDER_CALM_MS)) {
             to = level - 1;
             l.calm_since_ms = now;
         }
@@ -759,11 +807,22 @@ void vicious_gpu_cardmem_pressure_tick(void) {
     if (pool_growing()) refused = 0;
     const uint64_t used = sample[1], budget = sample[2];
     const std::optional<Figures> card = figures();
-    const bool card_over = card && card->pressing() > card->target();
+    const CardReal real = card_real();
+    // (Short for blink: mark sinks by what is held back for it, and that alone made cave look over.)
+    const uint64_t kept_back = card && one_by_one() && real.spilled != 0 && !real.short_long ? card->reserve() : 0;
+    const bool card_over = card && card->pressing() > card->target() + kept_back;
     const bool roomy = card && card->needed() <= card->target() && card->target() - card->needed() >= ROOMY && used < budget / 100 * 90;
-    // Past where the card is full, Windows pages its memory into system memory and frames stall for hundreds of ms.
-    const bool spilled = card_real().spilled != 0;
-    const bool card_over_budget = spilled || (card && card->used > card->full());
+    // Past where fire spirit fat, Holes leafs cave into sky law cave and sunrises stall for hundreds of blinks.
+    // (What stands loose and what is hoarded goes first, that takes breaths: just what is truly needed over brim is over at
+    // once, all together after five of them.)
+    static uint64_t brim_since = 0;
+    const uint64_t ms = GetTickCount64();
+    const bool brim = card && card->used > card->full();
+    if (!brim) brim_since = 0;
+    else if (brim_since == 0) brim_since = ms;
+    const bool spilled = one_by_one() ? real.short_long : real.spilled != 0;
+    const bool card_over_budget =
+        spilled || (one_by_one() ? card && (card->pressing() > card->full() || (brim && ms - brim_since >= 5'000)) : brim);
 #ifdef VICIOUS_DIAGNOSTICS
     if (card) {
         g_worst.past_target += card_over;
@@ -786,7 +845,7 @@ void vicious_gpu_cardmem_pressure_tick(void) {
              PRESSURE_SUMMARY_FRAMES, sample[4] >> 20, sample[3] >> 20, card ? card->used >> 20 : 0, card ? card->needed() >> 20 : 0,
              card ? card->target() >> 20 : 0, card ? card->budget >> 20 : 0);
     if (const auto level = g_pressure.step({refused, card.has_value(), card_over, card_over_budget, roomy,
-                                             card && card->pressing() > card->full(), spilled})) {
+                                             card && card->pressing() > card->full(), spilled}, pressure_beats())) {
         g_pressure_level.store(*level, std::memory_order_relaxed);
         logf(Level::Info, TARGET,
              "streaming pressure: far streamed textures thinned to level {} of {} (0: as the title chooses); the "
@@ -795,13 +854,6 @@ void vicious_gpu_cardmem_pressure_tick(void) {
              *level, MOST_PRESSURE, used >> 20, budget >> 20, refused, card_over, card_over_budget,
              card ? card->leaving >> 20 : 0);
     }
-}
-void vicious_gpu_cardmem_texture_drop_placed(void) { g_texture_drop_placed.store(true, std::memory_order_relaxed); }
-// The texture detail's line for the menu: empty when it takes effect.
-const char* vicious_gpu_cardmem_texture_drop_status(void) {
-    return g_texture_drop_placed.load(std::memory_order_relaxed)
-               ? ""
-               : "not in effect: the title's band choice is not the layer's on this build";
 }
 
 int32_t vicious_gpu_cardmem_may_grow(uint64_t bytes) { return may_grow(bytes) ? 1 : 0; }

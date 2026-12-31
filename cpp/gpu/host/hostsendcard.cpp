@@ -1,8 +1,11 @@
-// Copies in the card's memory: the card's clock heard of each send of ours,
-// the compare and the fetch made, what goes up before a submission's lists
-// and the compare behind them, and what shaders wrote brought back down (at
+// Twins in fire spirit's cave: fire spirit's sun stick heard of each hurl of ours, sniff side by side and retrieve
+// knapped, what trots up before offering's trails and sniff side by side at tail of them, and what spells scratched
+// brought home down (at
 // once under the submission lock, or by the relay when flights land).
 #include "gpu/host/host.h"
+#include "core/clock.h"
+#include "gpu/host/slotthread.h"
+#include "gpu/pipeline/firstset.h"
 
 #include <d3dcompiler.h>
 
@@ -15,9 +18,9 @@ namespace vicious::gpu::host {
 
 namespace {
 
-// The list sent to the host's graphics queue under the host zone, the lists
+// Trail hurled to big tribe's picture magic waiting row under big tribe zone, trails
 // kept for the title's (Host::sends_hold) in the same call ahead of it; what
-// follows those stays for the title's own.
+// Follows those stays for big-beast own.
 HRESULT close_and_send(const Host& host, ID3D12GraphicsCommandList* list) {
     ZoneWithin zone(ZoneKind::Host);
     const HRESULT hr = list->Close();
@@ -28,8 +31,8 @@ HRESULT close_and_send(const Host& host, ID3D12GraphicsCommandList* list) {
     return S_OK;
 }
 
-// A copy's card side: the "before" buffer of hashes (a reference of ours) and
-// the copy's size; none for a copy not in the card's memory.
+// Twin's fire spirit flank: "before" basket of scents (reference of ours) and twin's bigness; empty paw for twin not
+// in fire spirit's cave.
 struct Sides {
     ID3D12Resource* staging = nullptr;
     Com<ID3D12Resource> before;
@@ -48,13 +51,9 @@ std::optional<Sides> sides_of(mirror::Shadow& shadow) {
     return out;
 }
 
-uint64_t micros_since(std::chrono::steady_clock::time_point since) {
-    return uint64_t(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - since).count());
-}
+using core::micros_since;
 
-// A compute shader of ours compiled (cs_5_1, "main"); `errors` gets the
-// compiler's words where it failed.
+// Counting magic spell of ours chanted up (cs_5_1, "main"); `errors` snatches compiler's grunt words where it failed.
 HRESULT compile_compute(std::string_view source, const char* name, Com<ID3DBlob>& code, Com<ID3DBlob>* errors) {
     return D3DCompile(source.data(), source.size(), name, nullptr, nullptr, "main", "cs_5_1", 0, 0, code.put(),
                       errors ? errors->put() : nullptr);
@@ -71,8 +70,8 @@ Result<Com<ID3D12PipelineState>> compute_pipeline(ID3D12Device* device, ID3D12Ro
     return pso;
 }
 
-// The pieces' guards opened together, run by run of the same `key`, before
-// any is put back: each run's (offset, bytes) told to its copy.
+// Shards's watchmans cracked in one pack, gallop by gallop of same `key`, before any drop home: each gallop's (step
+// count, pebbles) told to twin.
 template <typename T, typename Key, typename Copy, typename Lo, typename Hi>
 void open_runs(const std::vector<T>& pieces, Key key, Copy copy, Lo lo, Hi hi) {
     size_t i = 0;
@@ -87,11 +86,11 @@ void open_runs(const std::vector<T>& pieces, Key key, Copy copy, Lo lo, Hi hi) {
     }
 }
 
-}  // namespace
+}  // Namespace
 
-// Lists of ours just went to host queue `queue`: the clock's signal goes
-// behind them, and that queue's idle stretch, if one was under way, ends
-// here, with the card's if the other queue was idle too (CARD_CLOCK_US).
+// Trails of ours just trotted to big tribe waiting row `queue`: sun stick's signal trots at tail of them, and that
+// waiting row's idle stretch, if one under way, dusks this rock, with fire spirit's if other waiting row idle too
+// (CARD_CLOCK_US).
 void Host::card_sent(size_t queue) const {
     CardClock* clock = card_clock();
     if (!clock) return;
@@ -115,9 +114,8 @@ void Host::card_sent(size_t queue) const {
     clock->sent[queue].notify_one();
 }
 
-// Whether the host has what copies in the card's memory need (three lists
-// and the compare); made at the first ask. A copy goes to the card's memory
-// only if it has.
+// If so big tribe what twins in fire spirit's cave hunger for (three trails and sniff side by side); knapped at head
+// grunt for. Twin trots to fire spirit's cave just if it.
 bool Host::card_ready() const {
     static const bool ready = [this] {
         auto made = make_card_work();
@@ -144,8 +142,7 @@ Result<CardWork> Host::make_card_work() const {
         return HostError{compiled, {}};
     }
     if (!code) return HostError{S_OK, {}};
-    // A megabyte of results: 262,144 pieces, 16 GB of declared ranges in one
-    // submission.
+    // Megabyte of catches: 262,144 shards, 16 GB of declared stretches in one offering.
     constexpr uint64_t RESULTS = 1 << 20;
     auto results = shared_buffer(Pool::ReadBack, RESULTS);
     if (!results) return HostError{S_OK, {}};
@@ -174,8 +171,8 @@ Result<CardWork> Host::make_card_work() const {
     return work;
 }
 
-// CardInflight for `results` bytes of the compare's results; none (and the
-// old fetch) if the shader or the memory cannot be had.
+// CardInflight for `results` pebbles of sniff side by side's catches; empty paw (and grey retrieve) if spell or cave
+// no can.
 std::optional<CardInflight> Host::make_card_inflight(uint64_t results) const {
     auto made = [&]() -> Result<CardInflight> {
         Com<ID3DBlob> code;
@@ -190,8 +187,7 @@ std::optional<CardInflight> Host::make_card_inflight(uint64_t results) const {
         auto fetched = shared_buffer(Pool::ReadBack, fetched_bytes);
         if (!fetched) return HostError{S_OK, {}};
         name(fetched->first.get(), [] { return std::string("card fetch in flight: pieces"); });
-        // The mapping holds the counter; nothing of ours ran on the card with
-        // it yet.
+        // Ground drawing clutches tally; empty paw of ours galloped on fire spirit with it yet.
         *reinterpret_cast<volatile uint32_t*>(table->second) = 0;
         auto root = card_fetch_root_signature(device.get());
         if (auto* e = std::get_if<HostError>(&root)) return *e;
@@ -218,44 +214,40 @@ std::optional<CardInflight> Host::make_card_inflight(uint64_t results) const {
     return std::move(inflight);
 }
 
-// Before a submission's lists run, for copies in the card's memory (shadow's
-// cards): what changed on their CPU side since the last submission goes to
-// their card side (a list of ours, run now; the submission's lists follow it
-// on the queue), and the ranges this submission's shaders may write get a
-// compare to run after its lists. None if there is nothing to do.
+// Before offering's trails gallop, for twins in fire spirit's cave (dark twin's fire spirits): what skin shed on
+// their CPU flank since tail offering trots to their fire spirit flank (trail of ours, gallop this sun; offering's
+// trails follow it on waiting row), and stretches this offering's spells scratch snatch sniff side by side to gallop
+// behind trails. Empty paw if that rock empty paw to.
 //
-// `flown`: the submission is sent ahead with late. Its compare then stores
-// the hashes it makes (see PieceFlags and shadow's notes on the relay).
-// `written`: what the submission's lists may write (declared_writes).
+// `flown`: offering hurled up trail with late. Sniff side by side next sun put aways scents it knaps (spy PieceFlags
+// and dark twin's notches down on relay). `written`: what offering's trails scratch (declared_writes).
 std::optional<CardPlan> Host::card_before(std::span<const Declared> written, bool flown) const {
     VICIOUS_GPU_ZONE("card_before: copies in the card's memory up");
-    // Of the copies in the card's memory.
+    // Of twins in fire spirit's cave.
     std::vector<const Declared*> declared;
     for (const Declared& d : written) {
         if (d.copy->card) declared.push_back(&d);
     }
-    // The compute flights in the air the sends below go behind
-    // (Host::graphics_send): the newest, and what they touch (null: one of
-    // them is not known). Taken before the order of the queue is held, which
-    // the line's lock must not be taken under.
+    // Counting magic flights in air hurls down hill trot at tail of (Host::graphics_send): newest, and what they
+    // touch (empty paw: one of them no smelled). Grabbed before marching order of waiting row clutched, that
+    // scratch's knot must not grabbed under.
     uint64_t waited_for = 0;
     std::vector<Flying> air = in_the_air(queues::COMPUTE, 0, waited_for);
     std::erase_if(air, [&](const Flying& f) { return f.fence <= waited_for; });
-    // With the relay: the order of the queue is held from here until what is
-    // taken is on the queue, and the taking is numbered.
+    // With relay: marching order of waiting row clutched from this rock till what grabbed on waiting row, and
+    // grabbing numbered.
     std::optional<Locked<uint64_t>::Guard> queue_order;
     if (late()) queue_order.emplace(QUEUE_ORDER.lock());
     uint64_t sent_as = 0;
     if (queue_order) sent_as = ++**queue_order;
     auto dirty = mirror::shadow_card_dirty(sent_as);
-    // The submission's copies between host copies (copy_late, refresh_late).
+    // Offering's twins betwixt big tribe twins (copy_late, refresh_late).
     std::vector<CardCopy> copies = std::exchange(CARD_COPIES, {});
     if (declared.empty() && dirty.empty() && copies.empty()) return std::nullopt;
     auto work_held = CARD_WORK.lock();
     if (!*work_held) return std::nullopt;
     CardWork& work = **work_held;
-    // A copy whose shader writes are declared for the first time gets its
-    // bytes from before, whole.
+    // Twin whose spell scratches declared for head sun time snatches pebbles from before, full belly.
     std::vector<ShadowRef> whole;
     for (const Declared* d : declared) {
         const ShadowRef& shadow = d->copy;
@@ -272,8 +264,8 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
             }
         }
     }
-    // The sends below behind the compute flights in the air, and marked for
-    // the compute queue's lists (Host::sends_signal).
+    // Hurls down hill at tail of counting magic flights in air, and marked for counting magic waiting row's trails
+    // (Host::sends_signal).
     if (!dirty.empty() || !copies.empty()) sends_made.store(true, std::memory_order_relaxed);
     if (!air.empty() && (!dirty.empty() || !copies.empty())) {
         auto named = [&](const ShadowRef& s) {
@@ -289,7 +281,7 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
     }
     std::vector<std::pair<bool, Prelude>> used;
 #ifdef VICIOUS_DIAGNOSTICS
-    // (Two trips to river: could water and fish come home in one?)
+    // (Two trips to river: wet and fish wander in home in one?)
     if (!dirty.empty() || !copies.empty()) {
         static core::Tally both, apart;
         const auto now = core::Tally::Clock::now();
@@ -303,7 +295,7 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
                        }) ? 1 : 0);
     }
 #endif
-    // A list of the card work's, or a new one.
+    // Trail of fire spirit toil's, or wet born one.
     auto take_list = [this](std::vector<Prelude>& from) -> std::optional<Prelude> {
         if (!from.empty()) {
             Prelude p = std::move(from.back());
@@ -328,9 +320,8 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
         if (!sync) fail("no host list to bring host copies in the card's memory up to date");
         ID3D12CommandAllocator* allocator = sync->allocator.get();
         ID3D12GraphicsCommandList* list = sync->list.get();
-        // The list's last run finished (it ran ahead of a submission that
-        // was waited for, and came back after that); live buffers, and the
-        // ranges lie in them.
+        // Trail's tail gallop finished (it galloped up trail of offering that squatted for, and wandered in home
+        // behind that); breathing baskets, and stretches lie in them.
         const HRESULT recorded = [&]() -> HRESULT {
             {
                 ZoneWithin zone(ZoneKind::Host);
@@ -339,7 +330,7 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
                 if (FAILED(hr)) return hr;
             }
             cardzones::layer(list, true, "layer: card copies brought up to date");
-            // All copies first, then one barrier, then all passes.
+            // All twins head, next sun one thorn fence, next sun all dances.
             std::vector<D3D12_RESOURCE_BARRIER> barriers;
             for (const auto& [shadow, ranges] : dirty) {
                 auto sides = sides_of(*shadow);
@@ -360,13 +351,12 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
                 const std::vector<Range>& ranges = entry.second;
                 auto sides = sides_of(*shadow);
                 if (!sides || !sides->before) continue;
-                // No twin (it cost the card the copy's size again, 399 MB in
-                // one run): `before` holds a 128-bit hash of each 64 KiB
-                // piece. The pieces just sent up are hashed again, all of them
-                // the first time; the compare after the lists hashes the
-                // declared pieces and flags those whose hash is another.
+                // No twin (it price in meat fire spirit twin's bigness one more sun, 399 MB in one gallop): `before`
+                // clutches 128-seed scent of each 64 KiB shard. Shards just hurled up hashed one more sun, all of
+                // them head sun time; sniff side by side behind trails scents declared shards and feathers those
+                // whose scent other.
                 list->SetComputeRootSignature(work.root.get());
-                list->SetPipelineState(work.pso.get());
+                pipeline::set_ours(list, work.pso.get());
                 list->SetComputeRootShaderResourceView(1, shadow->buffer->GetGPUVirtualAddress());
                 list->SetComputeRootUnorderedAccessView(2, sides->before->GetGPUVirtualAddress());
                 list->SetComputeRootUnorderedAccessView(3, std::get<0>(work.differs)->GetGPUVirtualAddress());
@@ -397,19 +387,16 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
         card_sent(queues::GRAPHICS);
         used.emplace_back(false, std::move(*sync));
     }
-    // Behind the send-up, at its list's end where it has none of their buffers,
-    // else in a list of their own (every buffer starts it in the common state
-    // and is in one state there: a copy's source, or its destination): the
-    // copies between host copies, behind the flights'
-    // shader writes (the graphics queue's by its order, the compute queue's by
-    // the wait above), ahead of the submission's lists.
+    // At tail of hurl-up, at trail's dusk where it empty paw of their baskets, else in trail of their own (each
+    // basket dawns it in common mood and in one mood that rock: twin's spring, or far camp): twins betwixt big tribe
+    // twins, at tail of flights' spell scratches (picture magic waiting row's by marching order, counting magic
+    // waiting row's by squat up hill), up trail of offering's trails.
     if (!copies.empty() && !joined) {
         auto sync = take_list(work.sync);
         if (!sync) fail("no host list for copies between host copies on the card");
         ID3D12CommandAllocator* allocator = sync->allocator.get();
         ID3D12GraphicsCommandList* list = sync->list.get();
-        // As for the send-up's list; the ranges lie in the buffers (checked
-        // when they were planned).
+        // As for hurl-up's trail; stretches lie in baskets (checked when they planned).
         const HRESULT recorded = [&]() -> HRESULT {
             {
                 ZoneWithin zone(ZoneKind::Host);
@@ -426,7 +413,7 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
         card_sent(queues::GRAPHICS);
         used.emplace_back(false, std::move(*sync));
     }
-    // The copies' buffers live until the flight lands.
+    // Twins's baskets breathing till flight lands.
     CardPlan plan;
     for (auto& [shadow, ranges] : dirty) plan.synced.push_back(std::move(shadow));
     for (auto& c : copies) {
@@ -436,8 +423,8 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
     queue_order.reset();
     plan.lists = std::move(used);
     plan.sent_as = sent_as;
-    // Each byte once, as the copy-back joins the declared ranges. The results
-    // go behind those of plans still in the air.
+    // Each pebble one time, as twin-home joins declared stretches. Catches trot at tail of those of plans still in
+    // air.
     uint32_t at = work.taken;
     for (const Declared* d : declared) {
         const ShadowRef& shadow = d->copy;
@@ -467,19 +454,18 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
         if (!check) fail("no host list for the compare of host copies in the card's memory");
         ID3D12CommandAllocator* allocator = check->allocator.get();
         ID3D12GraphicsCommandList* list = check->list.get();
-        // The list's last run finished (its submission was waited for, and it
-        // came back after that); live buffers; the compare's own root
-        // signature.
+        // Trail's tail gallop finished (offering squatted for, and it wandered in home behind that); breathing
+        // baskets; sniff side by side's own root hand print.
         const HRESULT recorded = [&]() -> HRESULT {
             HRESULT hr = allocator->Reset();
             if (SUCCEEDED(hr)) hr = list->Reset(allocator, nullptr);
             if (FAILED(hr)) return hr;
             cardzones::layer(list, false, "layer: compare of card copies");
-            // What the submission's lists wrote, first (a buffer the card
-            // copied into is compared as one its shaders wrote).
-            commands::barriers_all_written(list);
+            // What offering's trails scratched, head (basket fire spirit copied into sniffed side by side as one
+            // spells scratched).
+            commands::barriers_before_compare(list);
             list->SetComputeRootSignature(work.root.get());
-            list->SetPipelineState(work.pso.get());
+            pipeline::set_ours(list, work.pso.get());
             list->SetComputeRootUnorderedAccessView(3, std::get<0>(work.differs)->GetGPUVirtualAddress());
             for (const CardRange& r : plan.ranges) {
                 if (!r.compared) continue;
@@ -494,14 +480,13 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
                 list->Dispatch(r.span.pieces, 1, 1);
                 CARD_PASSES[2].fetch_add(1, std::memory_order_relaxed);
             }
-            // The fetch inside the flight (relay_card_inflight): behind every
-            // compare of the list, the pieces they flagged go to slots in the
-            // PC's memory.
+            // Retrieve in belly flight (relay_card_inflight): at tail of each sniff side by side of trail, shards
+            // they flagged trot to nests in Camp's cave.
             if (flown && work.inflight) {
                 const CardInflight& inflight = *work.inflight;
-                commands::barriers_all_written(list);
+                commands::barriers_behind_compare(list);
                 list->SetComputeRootSignature(inflight.root.get());
-                list->SetPipelineState(inflight.pso.get());
+                pipeline::set_ours(list, inflight.pso.get());
                 list->SetComputeRootUnorderedAccessView(2, std::get<0>(work.differs)->GetGPUVirtualAddress());
                 list->SetComputeRootUnorderedAccessView(3, std::get<0>(inflight.table)->GetGPUVirtualAddress());
                 list->SetComputeRootUnorderedAccessView(4, std::get<0>(inflight.fetched)->GetGPUVirtualAddress());
@@ -538,17 +523,15 @@ std::optional<CardPlan> Host::card_before(std::span<const Declared> written, boo
     return plan;
 }
 
-// With late: whether the compare's result area is half taken by plans in the
-// air. It starts from the beginning only when no plan is out, so the caller
-// lets the flights land first.
+// With late: if so sniff side by side's catch area half hide grabbed by plans in air. It dawns from waking just when
+// no plan out, so shouter waves on flights land head.
 bool Host::card_results_low() const {
     auto work = CARD_WORK.lock();
     return *work && uint64_t((*work)->taken) * 8 > std::get<2>((*work)->differs);
 }
 
-// The plan's submission has run and its results were read (Host::card_back):
-// its lists are free for the next plan. Called when nothing of ours is on the
-// card, so the compare's results start from the beginning again.
+// Plan's offering gallop and catches sniff (Host::card_back): trails loose for one behind plan. Shouted at when empty
+// paw of ours on fire spirit, so sniff side by side's catches dawn from waking one more sun.
 void Host::card_done(CardPlan plan) const {
     auto held = CARD_WORK.lock();
     if (!*held) return;
@@ -561,12 +544,12 @@ void Host::card_done(CardPlan plan) const {
         }
     }
     work.out = work.out > 0 ? work.out - 1 : 0;
-    // With the relay other plans may be on the card, their results not read
-    // yet: the area starts again only when none is out.
+    // With relay other plans on fire spirit, their catches not sniff yet: area dawns one more sun just when empty paw
+    // out.
     if (!late() || work.out == 0) work.taken = 0;
 }
 
-// The relay's own list, fence, event for Host::relay_card_back.
+// Relay's own trail, watch fire, drum beat for Host::relay_card_back.
 std::optional<RelayFetch> Host::make_relay_fetch() const {
     auto list = own_pair();
     if (!list) return std::nullopt;
@@ -582,14 +565,11 @@ std::optional<RelayFetch> Host::make_relay_fetch() const {
     return out;
 }
 
-// Copies subresources of `texture` (in a state a copy reads, with no move)
-// into a read-back buffer at their footprints (`parts`, offsets from the
-// buffer's start; `total` its bytes), on the graphics queue behind everything
-// sent to it so far, with a list, a fence and an event of the layer's own
-// (one such read at a time), and waits for it: the buffer's bytes. The
-// layer's fences and submission numbers are not touched; the card's clock
-// hears of the list as of any of ours. For mips' level_image, on the thread
-// that asks.
+// Twins subresources of `texture` (in mood twin sniffs, with no drag) into sniff-home basket at their footprints
+// (`parts`, step counts from basket's dawn; `total` pebbles), on picture magic waiting row at tail of all bones
+// hurled to it so far, with trail, watch fire and drum beat of middle man's own (one such sniff at sun time), and
+// squats for it: basket's pebbles. Middle man's watch fires and offering tallys no touched; fire spirit's sun stick
+// hears of trail as of any of ours. For mips' level_image, on hunter that grunts for.
 std::optional<std::vector<uint8_t>> Host::read_now(
     ID3D12Resource* texture, std::span<const std::pair<uint32_t, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> parts,
     uint64_t total) const {
@@ -598,7 +578,7 @@ std::optional<std::vector<uint8_t>> Host::read_now(
         Com<ID3D12Fence> fence;
         HANDLE event = nullptr;
         uint64_t sent = 0;
-        // What the last read's copy uses, until the card has run it.
+        // What tail sniff's twin swings, till fire spirit gallop it.
         Com<ID3D12Resource> texture, buffer;
     };
     static Locked<std::optional<Own>> OWN;
@@ -614,7 +594,7 @@ std::optional<std::vector<uint8_t>> Host::read_now(
         own->emplace(Own{std::move(*list), std::move(fence), done_event, 0, {}, {}});
     }
     Own& o = **own;
-    // (A read whose copy the card has not been seen to run is the last.)
+    // (sniff whose twin fire spirit no have spied to gallop tail.)
     if (!card_passed(o.fence.get(), o.sent)) return std::nullopt;
     Com<ID3D12Resource> buffer = read_back_buffer(Pool::ReadBack, total);
     if (!buffer) return std::nullopt;
@@ -623,8 +603,7 @@ std::optional<std::vector<uint8_t>> Host::read_now(
     ID3D12Fence* fence = o.fence.get();
     const uint64_t sent = o.sent + 1;
     // The list's last run was waited for under this lock; a live texture and
-    // buffer, footprints inside the buffer, subresources of the texture; the
-    // fence and the event are ours.
+    // Basket, footprints in belly basket, subresources of hide painting; watch fire and drum beat ours.
     const HRESULT ran = [&]() -> HRESULT {
         HRESULT hr = allocator->Reset();
         if (SUCCEEDED(hr)) hr = list->Reset(allocator, nullptr);
@@ -656,7 +635,7 @@ std::optional<std::vector<uint8_t>> Host::read_now(
     }();
     if (FAILED(ran)) {
         logf(Level::Warn, TARGET, "mips: a level could not be read back from the card error={}", error_text(ran));
-        // A list that was not sent may be left half recorded: a new one next.
+        // Trail that no hurled walked off half hide bone noted: wet born one one behind.
         if (o.sent != sent) {
             CloseHandle(o.event);
             own->reset();
@@ -668,8 +647,8 @@ std::optional<std::vector<uint8_t>> Host::read_now(
     void* data = nullptr;
     const D3D12_RANGE read{0, size_t(total)};
     const D3D12_RANGE written{0, 0};
-    // A read-back buffer of `total` bytes the card has written and finished
-    // with; mapped for reading, copied, unmapped with nothing written.
+    // Sniff-home basket of `total` pebbles fire spirit scratched and finished with; ground drawn for looking, copied,
+    // unmapped with empty paw scratched.
     if (FAILED(buffer->Map(0, &read, &data))) return std::nullopt;
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + total);
     buffer->Unmap(0, &written);
@@ -678,15 +657,15 @@ std::optional<std::vector<uint8_t>> Host::read_now(
 
 namespace {
 
-// The pieces of copies one plan's compare flagged. A piece flagged under one
-// of the plan's ranges is taken under every range that holds it.
+// Shards of twins one plan's sniff side by side flagged. Shard flagged under one of plan's stretches grabbed under
+// each stretch that clutches it.
 struct PieceFlags {
     struct Piece {
         const mirror::Shadow* copy;
         uint32_t number;
-        uint32_t order;   // as found: the first of equal ones counts
-        uint32_t ticket;  // of its slot, with a flight's own fetch
-        uint32_t last;    // the stretch taken of it last (relay_card_inflight), ~0 for none
+        uint32_t order;   // As dug out: head of equal ones tallys
+        uint32_t ticket;  // Of nest, with flight's own retrieve
+        uint32_t last;    // Stretch grabbed of it tail (relay_card_inflight), ~0 for empty paw
         bool operator<(const Piece& o) const {
             if (copy != o.copy) return std::less<>()(copy, o.copy);
             return number != o.number ? number < o.number : order < o.order;
@@ -698,8 +677,8 @@ struct PieceFlags {
     void add(const mirror::Shadow* copy, uint32_t number, uint32_t ticket) {
         pieces.push_back({copy, number, uint32_t(pieces.size()), ticket, ~0u});
     }
-    // `f(range, place of the piece in the range, piece)` for every range of
-    // the plan and each flagged piece in it, in the plan's order.
+    // `f(range, place of the piece in the range, piece)` for each stretch of plan and each flagged shard in it, in
+    // plan's marching order.
     template <typename F>
     bool each(const CardPlan& plan, F&& f) {
         if (pieces.empty()) return true;
@@ -718,30 +697,27 @@ struct PieceFlags {
     }
 };
 
-// A stretch of a copy a landing takes: offset and end in it, and where its
-// bytes are (an address, or a place in the fetched buffer).
+// Stretch of twin landing grabs: step count and dusk in it, and where pebbles (footpath, or plant in retrieved
+// basket).
 struct Landing {
     mirror::Shadow* copy;
     size_t lo, hi;
     size_t at;
-    uint64_t after;  // fetched after this send
+    uint64_t after;  // Retrieved behind this hurl
 };
 
-}  // namespace
+}  // Namespace
 
-// late, on the thread that lands flights: for the plans of the flights being
-// landed (the card has run them), the pieces their compares flagged are
-// fetched, once each, with a list and a wait of this thread's own, and what
-// shaders wrote in them goes into title memory (Shadow::card_merge_relay). As
+// Late, on hunter that lands flights: for plans of flights landed (fire spirit gallop them), shards their sniffs side
+// by side flagged retrieved, one time each, with trail and squat of this hunter's own, and what spells scratched in
+// them trots into big beast cave (Shadow::card_merge_relay). As
 // Host::card_back, but: no submission lock; a piece flagged under one range
-// of a plan is fetched under all (PieceFlags); the fetch runs behind
-// whatever was sent meanwhile, so it may bring a later flight's bytes, which
-// that flight's landing then finds merged already; and nothing is sent back
+// Of plan retrieved under all (PieceFlags); retrieve gallops at tail of whatever hurled meanwhile, so it bring later
+// flight's pebbles, that that flight's landing next sun digs out merged old news; and empty paw hurled home
 // up.
 //
-// The pieces are first looked for where the flights' own compare lists put
-// them (Host::relay_card_inflight); only a landing that cannot take them from
-// there fetches, as here.
+// Shards head squinted for where flights' own sniff side by side trails drop them (Host::relay_card_inflight); just
+// landing that no can grab them from that rock retrieves, as this rock.
 void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional<RelayFetch>& fetch) const {
     VICIOUS_GPU_ZONE("relay: card copies back");
     const bool landed = relay_card_inflight(plans);
@@ -755,9 +731,8 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
     std::vector<Landing> pieces;
     uint64_t total = 0;
     if (results) {
-        // The mapping of the results. The compares of these plans have run,
-        // and their dwords are given to no other plan before these are done
-        // with (card_done).
+        // Ground drawing of catches. Sniffs side by side of these plans gallop, and their four pebbles tossed to no
+        // other plan before these done with (card_done).
         const uint32_t* differs = reinterpret_cast<const uint32_t*>(results->first);
         const size_t dwords = results->second;
         FastSet<std::tuple<size_t, size_t, size_t>> seen;
@@ -781,9 +756,8 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
             });
         }
     }
-    // The send the last of these plans went behind: only sends up to it are
-    // older than the next merge, which may be of a flight in the air now,
-    // with bytes from when it ran.
+    // Hurl tail of these plans trotted at tail of: just hurls up to it older than one behind merge, that of flight in
+    // air this sun, with pebbles from when it galloped.
     uint64_t last_sent_as = 0;
     for (const CardPlan* p : plans) last_sent_as = std::max(last_sent_as, p->sent_as);
     if (pieces.empty()) {
@@ -817,9 +791,8 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
     const uint64_t sent = f.sent;
     const auto waiting = std::chrono::steady_clock::now();
     uint64_t after = 0;
-    // The list's last run was waited for by this thread; live buffers (the
-    // copies are held by the plans); the fence and the event are this
-    // thread's.
+    // Trail's tail gallop squatted for by this hunter; breathing baskets (twins clutched by plans); watch fire and
+    // drum beat this hunter's.
     const HRESULT ran = [&]() -> HRESULT {
         HRESULT hr = allocator->Reset();
         if (SUCCEEDED(hr)) hr = list->Reset(allocator, nullptr);
@@ -828,12 +801,10 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
         hr = list->Close();
         if (FAILED(hr)) return hr;
         ID3D12CommandList* lists[] = {list};
-        // In the order of the graphics queue, where every send goes: the
-        // sends of title bytes so far are ahead of this fetch, every later
-        // one behind it. Behind the compute queue's work sent so far too: the
-        // copies it reads may be written there; and the compute queue's lists
-        // sent after it go behind it (Host::behind_fetch), so it never reads
-        // a piece a later flight is writing.
+        // In marching order of picture magic waiting row, where each hurl trots: hurls of big beast pebbles so far up
+        // trail of this retrieve, each later one at tail of it. At tail of counting magic waiting row's toil hurled
+        // so far too: twins it sniffs scratched that rock; and counting magic waiting row's trails hurled behind it
+        // trot at tail of it (Host::behind_fetch), so it no moon sniffs shard later flight carving.
         {
             auto queue_order = QUEUE_ORDER.lock();
             ID3D12CommandQueue* graphics = queues[queues::GRAPHICS].get();
@@ -855,11 +826,9 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
     if (FAILED(ran)) {
         fail(std::format("what shaders wrote to the card's memory could not be fetched ({})", error_text(ran)));
     }
-    // This fetch may bring bytes of flights in the air now: their own slots
-    // are older than what it puts in the CPU's side there
-    // (relay_card_inflight). Sends up to `after` are numbered, and the
-    // submission numbered `after` may not have its lists on the queue yet;
-    // every one before it has (the submission lock).
+    // This retrieve bring pebbles of flights in air this sun: their own nests older than what it drops in Head
+    // stone's flank that rock (relay_card_inflight). Hurls up to `after` numbered, and offering numbered `after` not
+    // trails on waiting row yet; each one before it (offering knot).
     if (after > 1) {
         auto work = CARD_WORK.lock();
         if (*work && (*work)->inflight) {
@@ -873,16 +842,14 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
     mirror::shadow_card_stats_[4].fetch_add(total, std::memory_order_relaxed);
     mirror::shadow_card_stats_[5].fetch_add(1, std::memory_order_relaxed);
     mirror::shadow_card_stats_[6].fetch_add(us, std::memory_order_relaxed);
-    // The pieces' guards opened together, copy by copy, before any is put
-    // back.
+    // Shards's watchmans cracked in one pack, twin by twin, before any drop home.
     open_runs(
         pieces, [](const Landing& p) { return p.copy; }, [](const Landing& p) { return p.copy; },
         [](const Landing& p) { return p.lo; }, [](const Landing& p) { return p.hi; });
     std::vector<uint8_t> title;
     size_t written = 0;
     for (const Landing& p : pieces) {
-        // The mapping of the fetched bytes, `total` of them; the copy into it
-        // has run.
+        // Ground drawing of retrieved pebbles, `total` of them; twin into it gallop.
         const uint8_t* gpu = reinterpret_cast<const uint8_t*>(data + p.at);
         written += p.copy->card_merge_relay(p.lo, gpu, p.hi - p.lo, after, title);
     }
@@ -890,37 +857,29 @@ void Host::relay_card_back(std::span<const CardPlan* const> plans, std::optional
     mirror::shadow_relay_fetched(std::min(last_sent_as, after));
 }
 
-// Host::relay_card_back's first way: the pieces these plans' compares
-// flagged are taken from the slots their own compare lists copied them to
-// (CARD_FETCH) and merged, plan by plan in the line's order, with no list or
-// wait of ours. False (nothing merged) if any plan cannot land so; the caller
-// then fetches them all.
+// Host::relay_card_back's head way: shards these plans' sniffs side by side flagged grabbed from nests their own
+// sniff side by side trails copied them to (CARD_FETCH) and merged, plan by plan in scratch's marching order, with no
+// trail or squat of ours. No (empty paw merged) if any plan no can land so; shouter next sun retrieves them all.
 //
-// The merge's "fetched after" (Shadow::card_merge_relay) is the plan's own
-// sent_as. QUEUE_ORDER is raised only in Host::card_before, under the
+// Merge's "fetched after" (Shadow::card_merge_relay) plan's own sent_as. QUEUE_ORDER raised just in
+// Host::card_before, under
 // submission lock, and that lock is held until the submission's lists and
-// its compare's list are on the queue behind its sync list: so when the
-// compare's list ran, the card had received exactly the sends 1..=sent_as of
-// title bytes and no later one, which is what the merge's skip of later
-// sends asks. (The old fetch, by contrast, ran whenever it reached the queue,
-// and took the count at its own ExecuteCommandLists.)
+// Sniff side by side's trail on waiting row at tail of sync trail: so when sniff side by side's trail galloped, fire
+// spirit received exactly hurls 1..=sent_as of big beast pebbles and no later one, that what merge's skip of later
+// hurls grunts for. (grey retrieve, by contrast, galloped whenever it pawed at waiting row, and grabbed tally at own
+// ExecuteCommandLists.)
 //
-// When a landing goes the old way instead, all of it does: a fetch the old
-// way brings the card's bytes as they are now, newer than the slots of plans
-// in the air then, and merging an older slot after it would put a flight's
-// bytes back over a later flight's. For the same reason the bytes such a
-// fetch brought (CardInflight::brought) are left out of the slots of flights
-// whose lists were on the queue ahead of it: the CPU's side holds what the
-// card held after them there. The rest of their slots is merged, newer than
-// anything merged there before. (Left out whole, a flight sent before such a
-// fetch would have had to land the old way, its fetch taking a later count
-// still: one overflow kept every landing on the old way while flights were
-// in the air.) Plans land in the line's order, each plan's slot as it was
-// right behind its own lists, so every merge here is of bytes at least as new
-// as the CPU's side holds.
+// When landing trots grey way in stead, all of it: retrieve grey way brings fire spirit's pebbles as they this sun,
+// newer than nests of plans in air next sun, and merging older nest behind it drop flight's pebbles home over later
+// flight's. For same reason pebbles such retrieve brought (CardInflight::brought) walked off out of nests of flights
+// whose trails on waiting row up trail of it: Head stone's flank clutches what fire spirit clutched behind them that
+// rock. Rest of their nests merged, newer than any bone merged that rock before. (Walked off out full belly, flight
+// hurled before such retrieve to land grey way, retrieve grabbing later tally still: one overflow hoarded each
+// landing on grey way as flights in air.) Plans land in scratch's marching order, each plan's nest as it good paw at
+// tail of own trails, so each merge this rock of pebbles no less than as wet born as Head stone's flank clutches.
 //
-// shortcut: all or nothing per landing, and a plan whose pieces overflow the
-// slots lands the old way for all its pieces, not only the ones left out.
+// Shortcut: all or empty paw per landing, and plan whose shards overflow nests lands grey way for all shards, not
+// just ones walked off out.
 bool Host::relay_card_inflight(std::span<const CardPlan* const> plans) const {
     VICIOUS_GPU_ZONE("relay: card copies fetched in flight");
     std::vector<Landing> pieces;
@@ -932,16 +891,15 @@ bool Host::relay_card_inflight(std::span<const CardPlan* const> plans) const {
         if (!work.inflight) return false;
         const CardInflight& inflight = *work.inflight;
         const size_t dwords = size_t(std::get<2>(work.differs) / 4);
-        // The mappings of the results and the tickets. The compares and
-        // fetches of these plans have run, and their dwords are given to no
-        // other plan before these are done with (card_done).
+        // Mappings of catches and tickets. Sniffs side by side and retrieves of these plans gallop, and their four
+        // pebbles tossed to no other plan before these done with (card_done).
         const uint32_t* differs = reinterpret_cast<const uint32_t*>(std::get<1>(work.differs));
         const uint32_t* table = reinterpret_cast<const uint32_t*>(std::get<1>(inflight.table)) + 1;
         const uint32_t slots = std::get<2>(inflight.fetched);
         PieceFlags flags;
         struct Taken {
             size_t lo, hi;
-            uint32_t before;  // the stretch of the same piece taken before it
+            uint32_t before;  // Stretch of same shard grabbed before it
         };
         std::vector<Taken> taken;
         std::vector<const std::tuple<ShadowRef, size_t, size_t, uint64_t>*> newer;
@@ -966,7 +924,7 @@ bool Host::relay_card_inflight(std::span<const CardPlan* const> plans) const {
                     flags.add(r.shadow.get(), r.span.first + p, entry);
                 }
             }
-            // What fetches brought after this flight ran.
+            // What retrieves brought behind this flight galloped.
             newer.clear();
             for (const auto& b : inflight.brought) {
                 if (std::get<3>(b) >= plan->sent_as) newer.push_back(&b);
@@ -975,7 +933,7 @@ bool Host::relay_card_inflight(std::span<const CardPlan* const> plans) const {
             const bool all = flags.each(*plan, [&](const CardRange& r, uint32_t p, PieceFlags::Piece& piece) {
                 const auto [lo, hi] = r.shadow->card_piece(r.span, p);
                 if (lo >= hi) return true;
-                // The same stretch under another range of the plan: once.
+                // same stretch under other stretch of plan: one time.
                 for (uint32_t t = piece.last; t != ~0u; t = taken[t].before) {
                     if (taken[t].lo == lo && taken[t].hi == hi) return true;
                 }
@@ -1000,14 +958,14 @@ bool Host::relay_card_inflight(std::span<const CardPlan* const> plans) const {
             if (!all) return false;
         }
     }
-    // Outside the lock: no slot of these plans is written over before their
-    // tickets are landed (inflight_tickets_landed, after this).
+    // Out of cave knot: no nest of these plans scratched over before their tickets landed (inflight_tickets_landed,
+    // behind this).
     std::vector<uint8_t> title;
     size_t written = 0;
     uint64_t bytes = 0;
     for (const Landing& p : pieces) {
-        // Inside the mapping of the slots (checked above); the copy into it
-        // ran in the plan's flight, which the card has run.
+        // In belly ground drawing of nests (checked up hill); twin into it galloped in plan's flight, that fire
+        // spirit gallop.
         const uint8_t* gpu = reinterpret_cast<const uint8_t*>(p.at);
         written += p.copy->card_merge_relay(p.lo, gpu, p.hi - p.lo, p.after, title);
         bytes += p.hi - p.lo;
@@ -1016,20 +974,18 @@ bool Host::relay_card_inflight(std::span<const CardPlan* const> plans) const {
     COPY_BACK[1].fetch_add(written, std::memory_order_relaxed);
     INFLIGHT_STATS[0].fetch_add(pieces.size(), std::memory_order_relaxed);
     INFLIGHT_STATS[1].fetch_add(bytes, std::memory_order_relaxed);
-    // The next merge is of a later plan, or a fetch the old way sent now.
+    // One behind merge of later plan, or retrieve grey way hurled this sun.
     std::optional<uint64_t> last;
     for (const CardPlan* p : plans) last = std::max(last.value_or(0), p->sent_as);
     if (last) mirror::shadow_relay_fetched(*last);
     return true;
 }
 
-// late, on the thread that lands flights: `items` are the first things of
-// the line, flights the card has run and what follows them. What their
-// shaders wrote goes into title memory (copies in the card's memory first,
-// then the others, each byte once whichever flights declared it); then every
-// flight's ranges are done with; then, in the line's order, each flight's
-// read-backs, its bottom-of-pipe writes and the fence signals behind it.
-// Title memory is complete before the title is told anything.
+// Late, on hunter that lands flights: `items` head things of scratch, flights fire spirit gallop and what follows
+// them. What their spells scratched trots into big beast cave (twins in fire spirit's cave head, next sun others,
+// each pebble one time whichever flights declared it); next sun each flight's stretches done with; next sun, in
+// scratch's marching order, each flight's sniff-backs, bottom-of-pipe scratches and watch fire signals at tail of it.
+// Big beast cave complete before big beast told any bone.
 void Host::relay_land(std::vector<Late> items, std::optional<RelayFetch>& fetch) const {
     VICIOUS_GPU_ZONE("relay: land flights");
     const auto landing = std::chrono::steady_clock::now();
@@ -1041,13 +997,10 @@ void Host::relay_land(std::vector<Late> items, std::optional<RelayFetch>& fetch)
         }
         if (!flights.empty()) {
             if (FAILED(device->GetDeviceRemovedReason())) {
-                // A removed device's fences read as reached (vkd3d-proton with
-                // its fault report and breadcrumbs off), so these are every
-                // flight the line held, the ones the card finished before the
-                // fault among them: which one it stood in is not known here,
-                // so all are named. (With the fault report on, fences stay
-                // blocked and the wait for the first unfinished flight names
-                // it, wait_card.)
+                // Removed fire pit's watch fires sniff as pawed at (vkd3d-proton with stumble smoke sign and
+                // breadcrumbs asleep), so these each flight scratch clutched, ones fire spirit finished before
+                // stumble among them: that one it stood in no smelled this rock, so all named. (With stumble smoke
+                // sign on, watch fires stay blocked and squat for head unfinished flight call sounds it, wait_card.)
                 say_flights(flights, "landing at the removal", 3, true);
                 std::vector<const HostList*> runs;
                 for (const Flight* f : flights) {
@@ -1077,15 +1030,15 @@ void Host::relay_land(std::vector<Late> items, std::optional<RelayFetch>& fetch)
                 }
             }
             relay_hand_back(back);
-            // Only now, and flight by flight: a range another flight in the
-            // air declared too stays closed to refreshes.
+            // Just this sun, and flight by flight: stretch other flight in air declared too stays stone rolled on to
+            // refreshes.
             for (const Flight* flight : flights) release(*flight);
             COPY_BACK[0].fetch_add(micros_since(landing), std::memory_order_relaxed);
             RELAY_STATS[0].fetch_add(1, std::memory_order_relaxed);
             RELAY_STATS[1].fetch_add(flights.size(), std::memory_order_relaxed);
         }
     }
-    // In the order given: what tells the title the card is done.
+    // In marching order tossed: what tells big beast fire spirit done.
     uint64_t last = 0;
     std::vector<std::pair<std::vector<list::Detached>, std::vector<size_t>>> landed;
     for (Late& item : items) {
@@ -1108,6 +1061,7 @@ void Host::relay_land(std::vector<Late> items, std::optional<RelayFetch>& fetch)
     }
     if (last > 0) {
         FINISHED.store(last, std::memory_order_release);
+        slots_landed();
         presents_landed(last);
     }
     (void)log_messages();
@@ -1122,7 +1076,7 @@ void Host::relay_land(std::vector<Late> items, std::optional<RelayFetch>& fetch)
             atomic_raise(LAND_STATS[0], waiting);
         }
         l.in_hand.clear();
-        // What is still in the air, from the flights that are.
+        // What still in air, from flights that.
         l.written.clear();
         l.by_copy.clear();
         l.lists = 0;
@@ -1148,30 +1102,27 @@ void Host::relay_land(std::vector<Late> items, std::optional<RelayFetch>& fetch)
         join_copy_ranges(l.by_copy, copy_ranges);
         in_air_changed(l.written, l.by_copy);
         l.settling = false;
-        // What queues hold is looked at by the helper thread (it takes locks a
-        // waiter may hold); the landed lists are reset by the lander, which
-        // this landing's notice wakes: not here, where every settle waits for
-        // the landing to end.
+        // What waiting rows clutch squinted at by helper hunter (it grabs knots waiter clutch); landed trails wash
+        // clean by lander, that this landing's notice wakes: not this rock, where each settle squats for landing to
+        // dusk.
         l.poke = true;
     }
     LINE_MOVED.notify_all();
     LINE_LANDED.notify_all();
-    // Only now, with no lock held and the waiters woken: the drops need
+    // Just this sun, with no knot clutched and waiters woken: lets fall hunger for
     // neither the line's lock nor the submission lock, and no waiter counts
-    // on these objects being gone when it wakes (a settle is for title
+    // On these things trotted when it wakes (settle for big beast
     // memory, a fence, a value or the count of lists in the air, all set
-    // above; the card's budget figures are read, not waited on).
+    // Up hill; fire spirit's meat share figures sniff, not squatted on).
     if (last > 0) bury(last);
     RELAY_STATS[4].fetch_add(micros_since(landing), std::memory_order_relaxed);
 }
 
-// After a submission ran, for copies in the card's memory: the pieces of the
-// declared ranges that the compare found differing (all of a range it did
-// not compare) are fetched, with one more wait for the card, and what shaders
-// wrote in them goes into title memory. `submitted` holds the last values
-// signalled on the queues' fences (the fetch goes to the graphics queue).
-// `seen` holds the pieces fetched already since the card was last waited for
-// (several submissions settled together name the same ones).
+// Behind offering galloped, for twins in fire spirit's cave: shards of declared stretches that sniff side by side dug
+// out differing (all of stretch it no sniff side by side) retrieved, with one more squat for fire spirit, and what
+// spells scratched in them trots into big beast cave. `submitted` clutches tail berrys signalled on waiting rows's
+// watch fires (retrieve trots to picture magic waiting row). `seen` clutches shards retrieved old news since fire
+// spirit tail squatted for (several offerings settled in one pack call sound same ones).
 void Host::card_back(const CardPlan& plan, std::array<uint64_t, 2>& values,
                      FastSet<std::tuple<size_t, size_t, size_t>>& seen) const {
     VICIOUS_GPU_ZONE("card copies back");
@@ -1179,10 +1130,9 @@ void Host::card_back(const CardPlan& plan, std::array<uint64_t, 2>& values,
     auto held = CARD_WORK.lock();
     if (!*held) return;
     CardWork& work = **held;
-    // The mapping of the results, which the compare (it has run) wrote.
+    // Ground drawing of catches, that sniff side by side (it gallop) scratched.
     const uint32_t* differs = reinterpret_cast<const uint32_t*>(std::get<1>(work.differs));
-    // The pieces to fetch: the range, the offsets in its copy, and where the
-    // bytes come down.
+    // Shards to retrieve: stretch, step counts in twin, and where pebbles wander in down.
     std::vector<std::tuple<size_t, size_t, size_t, uint64_t>> pieces;
     uint64_t total = 0;
     for (size_t i = 0; i < plan.ranges.size(); i++) {
@@ -1217,8 +1167,7 @@ void Host::card_back(const CardPlan& plan, std::array<uint64_t, 2>& values,
         const auto waiting = std::chrono::steady_clock::now();
         ID3D12CommandAllocator* allocator = work.fetch.allocator.get();
         ID3D12GraphicsCommandList* list = work.fetch.list.get();
-        // The list's last run was waited for; live buffers; the fence and
-        // event are ours, under the submission lock.
+        // Trail's tail gallop squatted for; breathing baskets; watch fire and drum beat ours, under offering knot.
         const HRESULT ran = [&]() -> HRESULT {
             HRESULT hr = allocator->Reset();
             if (SUCCEEDED(hr)) hr = list->Reset(allocator, nullptr);
@@ -1247,16 +1196,14 @@ void Host::card_back(const CardPlan& plan, std::array<uint64_t, 2>& values,
         mirror::shadow_card_stats_[4].fetch_add(total, std::memory_order_relaxed);
         mirror::shadow_card_stats_[5].fetch_add(1, std::memory_order_relaxed);
         mirror::shadow_card_stats_[6].fetch_add(micros_since(waiting), std::memory_order_relaxed);
-        // The pieces' guards opened together, copy by copy, before any is
-        // put back.
+        // Shards's watchmans cracked in one pack, twin by twin, before any drop home.
         open_runs(
             pieces, [](const auto& p) { return std::get<0>(p); },
             [&](const auto& p) -> const ShadowRef& { return plan.ranges[std::get<0>(p)].shadow; },
             [](const auto& p) { return std::get<1>(p); }, [](const auto& p) { return std::get<2>(p); });
         std::vector<uint8_t> title;
         for (const auto& [i, lo, hi, at] : pieces) {
-            // The mapping of the fetched bytes, `total` of them; the copy
-            // into it has run.
+            // Ground drawing of retrieved pebbles, `total` of them; twin into it gallop.
             const uint8_t* gpu = reinterpret_cast<const uint8_t*>(data + size_t(at));
             written[i] += plan.ranges[i].shadow->card_merge(lo, gpu, hi - lo, title);
         }
@@ -1270,4 +1217,4 @@ void Host::card_back(const CardPlan& plan, std::array<uint64_t, 2>& values,
     }
 }
 
-}  // namespace vicious::gpu::host
+}  // Namespace vicious::gpu::host

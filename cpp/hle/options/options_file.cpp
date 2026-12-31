@@ -2,18 +2,13 @@
 // headers, with `;` or `#` comments, kept as its lines.
 #include <charconv>
 
+#include "core/text.h"
 #include "hle/options/options.h"
 
 namespace vicious::hle::options {
 namespace {
 
-bool space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
-
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && space(s.front())) s.remove_prefix(1);
-    while (!s.empty() && space(s.back())) s.remove_suffix(1);
-    return s;
-}
+using core::trim;
 
 // A line's key and value, if it is a `key = value` line.
 std::optional<std::pair<std::string_view, std::string_view>> entry(std::string_view line) {

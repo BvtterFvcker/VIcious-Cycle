@@ -19,4 +19,7 @@ ID3D12CommandQueue* gather_real(ID3D12CommandQueue* queue);
 // Sends what is held now.
 void gather_flush();
 
+// If throw made this sun would go at once: nothing clutched, and fire spirit has at most two calls left to burn.
+bool gather_short();
+
 }  // namespace vicious::gpu::host

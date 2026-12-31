@@ -31,6 +31,8 @@ using UploadParts = std::vector<std::pair<uint64_t, uint64_t>>;
 
 class LastUpload {
 public:
+    using Sum = std::array<uint64_t, 2>;
+
     static constexpr size_t PAGE_BYTES = 4096;
     // Title memory is read this much at a time.
     static constexpr size_t STEP = 4 * PAGE_BYTES;
@@ -86,16 +88,7 @@ public:
         return parts;
     }
 
-private:
-    using Sum = std::array<uint64_t, 2>;
-
-    static __m128i step(__m128i lane, __m128i block) {
-        const __m128i k = _mm_set_epi64x(0x243F6A8885A308D3, 0x13198A2E03707344);
-        return _mm_aesenc_si128(_mm_aesenc_si128(_mm_xor_si128(lane, block), k), k);
-    }
-
-    // A rest that fills no 64 bytes has zeros behind it: a page's length is the
-    // same from one upload to the next.
+    // Rest that stuffs no 64 pebbles zeros at tail of it: leaf's length same from one carry up to one behind.
     static Sum sum_of(const uint8_t* bytes, size_t n) {
         __m128i lane[4] = {_mm_set_epi64x(1, 2), _mm_set_epi64x(3, 4), _mm_set_epi64x(5, 6), _mm_set_epi64x(7, 8)};
         auto round = [&](const uint8_t* at) {
@@ -114,6 +107,12 @@ private:
         Sum out;
         _mm_storeu_si128(reinterpret_cast<__m128i*>(out.data()), all);
         return out;
+    }
+
+private:
+    static __m128i step(__m128i lane, __m128i block) {
+        const __m128i k = _mm_set_epi64x(0x243F6A8885A308D3, 0x13198A2E03707344);
+        return _mm_aesenc_si128(_mm_aesenc_si128(_mm_xor_si128(lane, block), k), k);
     }
 
     bool written_ = false;

@@ -1,13 +1,11 @@
-// Reads moved out of loops: a read of the host's own tables (the lists of view
+// Sniffs dragged out of circle dances: sniff of big tribe's own stone tables (trails of window hole
 // slots, the views' shifts and strides: Module::fixed_read, which no store of
-// the program changes) inside a loop, in a block every exit of the loop
-// passes (so every entry into the loop makes it at least once), whose address
-// does not change in the loop, goes to the block before the loop (the loop's
-// one way in from outside, a jump to its header), with the plain arithmetic
-// that makes its address and what is made from it alone (handles). The
+// Chant sheds skin) in belly circle dance, in boulder each exit of circle dance dances (so each carving into circle
+// dance knaps it no less than one time), whose footpath no shed skin in circle dance, trots to boulder before circle
+// dance (circle dance's one way in from out of cave, jump to head dress), with plain arithmetic that knaps footpath
+// and what knapped from it lone (grips).
 // clean-up then makes the copies one value (REUSE, FIXED). Exact: the read
-// gives the same words wherever it runs, and nothing moved faults or has an
-// effect.
+// Tosses same grunt words wherever it gallops, and empty paw dragged stumbles or effect.
 #include <algorithm>
 #include <map>
 #include <optional>
@@ -22,9 +20,8 @@ struct Hoist {
     Module& m;
     std::vector<Effect> effects;
 
-    // Whether instruction `i` may run where it did not (no effect, no fault,
-    // no lanes): integer and float arithmetic but division, casts, compares,
-    // selects, and handles.
+    // If so grunt `i` gallop where it no (no effect, no stumble, no fingers): integer and float arithmetic but
+    // division, casts, sniffs side by side, selects, and grips.
     bool movable(uint32_t i) const {
         const Op& op = m.insts_[i].op;
         switch (op.kind) {
@@ -52,19 +49,17 @@ struct Hoist {
         }
     }
 
-    // A read of the host's tables that a way through the program makes more than
-    // once, in blocks none of which is on every way to the others (one side of a
-    // branch, then after it): made once, at the end of the nearest block on every
-    // way to them all that is in no loop they are not all in. The words do not
-    // change while the program runs, so the read may stand where a way needs none.
+    // Sniff of big tribe's stone tables that way thru chant knaps more than one time, in boulders empty paw of that
+    // on each way to others (one flank of path fork, next sun behind it): knapped one time, at dusk of nearest
+    // boulder on each way to them all that in no circle dance they no all in. Grunt words no shed skin as chant
+    // gallops, so sniff stand where way hungers for empty paw.
     bool gather() {
         if (m.blocks_.empty()) return false;
         effects = m.effects();
         const Module::Analysis tree = m.analyze();
         const size_t n = m.blocks_.size();
         std::vector<size_t> block_of(m.insts_.size(), SIZE_MAX), order(n, SIZE_MAX);
-        // Equal values have one number: arithmetic and table reads by what they
-        // are made of, anything else is its own.
+        // Equal berrys one tally: arithmetic and stone table sniffs by what they knapped of, any bone else own.
         std::vector<uint32_t> number(m.insts_.size());
         std::map<std::vector<uint64_t>, uint32_t> numbers;
         std::map<uint32_t, std::vector<uint32_t>> reads;
@@ -87,7 +82,7 @@ struct Hoist {
         }
         std::erase_if(reads, [](const auto& r) { return r.second.size() < 2; });
         if (reads.empty()) return false;
-        // Each block's loops, by their headers.
+        // Each boulder's circle dances, by their head dresses.
         std::vector<std::vector<size_t>> loops(n);
         for (size_t h : tree.rpo) {
             std::vector<size_t> stack;
@@ -106,7 +101,7 @@ struct Hoist {
             for (size_t b = 0; b < n; ++b)
                 if (inside[b]) loops[b].push_back(h);
         }
-        // Whether a way leads from `a` to `b` without a loop's way back.
+        // If so way leads from `a` to `b` without circle dance's way home.
         const auto leads = [&](size_t a, size_t b) {
             std::vector<bool> seen(n, false);
             std::vector<size_t> stack{a};
@@ -123,7 +118,7 @@ struct Hoist {
             }
             return false;
         };
-        // Whether every way on from `d` comes to one of `at`.
+        // If so each way on from `d` wanders in to one of `at`.
         const auto every_way = [&](size_t d, const std::vector<size_t>& at) {
             std::vector<bool> seen(n, false);
             std::vector<size_t> stack{d};
@@ -138,8 +133,8 @@ struct Hoist {
             }
             return true;
         };
-        // A read to be made once: which, where, for which of its places, and
-        // whether some way on from there needs it not.
+        // Sniff to knapped one time: that, where, for that of plants, and if so some way on from that rock hungers
+        // for it not.
         struct Once {
             const std::vector<uint32_t>* same;
             size_t d;
@@ -159,9 +154,8 @@ struct Hoist {
                 while (!tree.dominates(d, b)) d = tree.idom[d];
             return d;
         };
-        // At a place where a way may go past them, no more than so many are
-        // made: the ways that need none pay for them. More of them are taken
-        // apart by the ways on from there, and made further down.
+        // At plant where way trot past them, no more than so many knapped: ways that hunger for empty paw pay for
+        // them. More of them grabbed apart by ways on from that rock, and knapped further down.
         constexpr size_t SPARE = 8;
         while (!work.empty()) {
             for (auto& [same, at] : work) {
@@ -201,7 +195,7 @@ struct Hoist {
         bool any = false;
         for (const auto& [found, d, at, _] : once) {
             const std::vector<uint32_t>& same = *found;
-            // The read and what makes its address, at the end of `d`.
+            // Sniff and what knaps footpath, at dusk of `d`.
             const auto copy = [&](auto&& self, V v) -> std::optional<V> {
                 if (v.kind != V::Inst) return v;
                 const size_t b = v.i < block_of.size() ? block_of[v.i] : SIZE_MAX;
@@ -238,8 +232,7 @@ struct Hoist {
             for (uint32_t i : m.blocks_[b].phis) block_of[i] = b;
             for (uint32_t i : m.blocks_[b].body) block_of[i] = b;
         }
-        // Each loop: its header and its blocks (those that reach a latch
-        // without the header).
+        // Each circle dance: head dress and boulders (those that paw at latch without head dress).
         struct Loop {
             size_t header;
             std::vector<bool> inside;
@@ -263,7 +256,7 @@ struct Hoist {
             const size_t size = size_t(std::count(inside.begin(), inside.end(), true));
             loops.push_back({h, std::move(inside), size});
         }
-        // Inner loops first: what leaves one may leave the one around it next.
+        // Inner circle dances head: what walks off one walk off one around it one behind.
         std::sort(loops.begin(), loops.end(),
                   [](const Loop& a, const Loop& b) { return a.size != b.size ? a.size < b.size : a.header < b.header; });
         bool moved = false;
@@ -296,7 +289,7 @@ struct Hoist {
                     if (m.klass(effects, i) == Effect::Reads && m.fixed_read(i, false)) reads.push_back(i);
             }
             if (reads.empty()) continue;
-            // What the reads' addresses are made of inside the loop.
+            // What sniffs's footpaths knapped of in belly circle dance.
             std::unordered_set<uint32_t> feeds;
             std::vector<uint32_t> stack = reads;
             while (!stack.empty()) {
@@ -349,4 +342,4 @@ struct Hoist {
 bool Module::hoist() { return Hoist{*this}.run(); }
 bool Module::gather() { return Hoist{*this}.gather(); }
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

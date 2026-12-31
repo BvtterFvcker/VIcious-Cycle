@@ -2,7 +2,7 @@
 // Runs in 20/33 Prologue windows (0.124 ms avg / 0.394 ms max).
 //
 // Interface (matches translation 1:1):
-// - b0, space0: UserData (16 dwords): ud[2].x = tab0, ud[2].z = flagBits, ud[3].y = hairInstIdx
+// - b0, space0: UserData (user_rows.hlsli): ud[2].x = tab0, ud[2].z = flagBits, ud[3].y = hairInstIdx
 // - t252, space1: descriptor table slot lists
 // - t253, space1: per-slot raw buffer view byte shifts
 // - Inputs: SV_Position (xyz), nointerpolation uint TEXCOORD0, float TEXCOORD6, SV_Barycentrics
@@ -13,10 +13,8 @@
 // - Eliminates all 64-bit integer (i64) bit-packing shifts and dead SV_Barycentrics.z packing
 //   (pure 32-bit bit-packing; removes 64-bit integer shader requirement completely).
 
-cbuffer UserData : register(b0, space0)
-{
-    uint4 ud[4];
-};
+#define USER_ZERO 15
+#include "user_rows.hlsli"
 
 ByteAddressBuffer t_tables : register(t252, space1);
 ByteAddressBuffer t_shifts : register(t253, space1);
@@ -35,7 +33,7 @@ ByteAddressBuffer open_raw(uint table_base, uint byte_off, out uint base_off)
 {
     uint w = table_word(table_base, byte_off);
     bool hi = (w >> 31u) != 0u;
-    base_off = hi ? (w << 4u) : t_shifts.Load(min(w, SHIFT_MAX_SLOT) << 2u);
+    base_off = select(hi, w << 4u, t_shifts.Load(min(w, SHIFT_MAX_SLOT) << 2u));
     uint slot = min(hi ? HEAP_VIEW_SLOT : w, NULL_VIEW_SLOT);
     return ResourceDescriptorHeap[slot];
 }
@@ -56,9 +54,10 @@ struct PSIn
 
 uint2 main(PSIn inp) : SV_Target0
 {
-    const uint tab0        = ud[2].x;
-    const uint flagBits    = ud[2].z;
-    const uint hairInstIdx = ud[3].y;
+    const uint4 row2       = user_row(2u);
+    const uint tab0        = row2.x;
+    const uint flagBits    = row2.z;
+    const uint hairInstIdx = user_row(3u).y;
 
     uint px = uint(inp.pos.x);
     uint py = uint(inp.pos.y);

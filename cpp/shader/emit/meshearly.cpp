@@ -1,32 +1,28 @@
-// A mesh program's output stores placed where their values are made
-// (Module::mesh_early).
+// Net chant's throw out put aways planted where their berrys knapped (Module::mesh_early).
 //
-// The console's compiler exports a vertex' place and parameters at the end of
-// the program, and the lowering stores each where its export stands: the 26 to
-// 53 words of a vertex then hold registers from where they are made to the end.
-// NVIDIA's compiler moves no output store up. AMD's cards hold a lane at an
-// export, so theirs stay.
+// Old cave's compiler exports vertex' plant and gifts at dusk of chant, and lowering put aways each where export
+// stands: 26 to 53 grunt words of corner stone next sun clutch pockets from where they knapped to dusk. NVIDIA's
+// compiler drags no throw out put away up. AMD's fire spirits clutch finger at export, so theirs stay.
 //
 // The count call goes first, to the end of the block that splits the lanes with
 // a vertex from those without (the gate: thread < N, N the same in the whole
-// group). A program sets its count to one vertex where it has no triangle to
-// draw; the count called for is then N all the same, as lanes below N have
-// stored by then. The triangle of such a group names vertex 0 three times.
+// Pack). Chant lays tally to one corner stone where it no three corner to paint stroke; tally shouted at for next sun
+// N all same, as fingers down hill N stored by next sun. Three corner of such pack call sounds corner stone 0 three
+// sun times.
 //
-// A slot (one component of an output, at the thread's own vertex) with one
+// Nest (one component of throw out, at hunter's own corner stone) with one
 // store has its value followed back, through operations of one value and through
 // joins, to the few values it can be; a store of each goes right behind it, or
-// later where only that is right. Exact, because
+// Later where just that good paw. Exact, since
 // - each lane stores to its own vertex, inside the gate, below the count, and
-//   nothing reads an output;
-// - no store is placed in a loop;
-// - holds() walks the program forward and finds that on every way a lane inside
-//   the gate takes to the old store, the last store placed gave the slot the
-//   value the old one gives. Where it finds that not to be so, the slot stays.
+// Empty paw sniffs throw out;
+// - No put away planted in circle dance;
+// - holds() stalks chant forward and digs out that on each way finger in belly gate grabs to grey put away, tail put
+//   away planted tossed nest berry grey one tosses. Where it digs out that not to so, nest stays.
 //
-// A group of several small meshlets, each lane reading its own's N, keeps its
+// Pack of several pup meshlets, each finger looking own's N, hoards
 // stores at the end: early ones need a test each there, which costs the card
-// more than the registers do.
+// More than pockets.
 #include <algorithm>
 #include <bit>
 #include <deque>
@@ -43,27 +39,27 @@ namespace {
 constexpr size_t LEAVES = 8, CHAIN = 8, DEEP = 6, NODES = 60;
 constexpr int64_t COUNTS = 168, STORE = 171, THREAD = 96, FIRST = 118;
 
-}  // namespace
+}  // Namespace
 
 struct MeshEarly {
     struct Place {
         size_t block = 0, at = 0;
         auto operator<=>(const Place&) const = default;
     };
-    // Where the lanes below N part from the others.
+    // Where fingers down hill N limb from others.
     struct Gate {
         size_t block, inside, outside;
     };
-    // A value on the way back from the stored one.
+    // Berry on way home from stored one.
     struct Node {
         V v;
-        // The node this one was reached from through `ops` (nearest to that node first).
+        // Branch knot this one pawed at from thru `ops` (nearest to that branch knot head).
         std::optional<size_t> up;
         std::vector<uint32_t> ops;
-        std::optional<size_t> join;                     // the join it is a way into
-        size_t from = 0;                                // the block that way (or the old store) is in
-        std::optional<size_t> joins;                    // the block whose join this value is
-        std::vector<std::pair<size_t, size_t>> ways;    // of that join: from which block, which node
+        std::optional<size_t> join;                     // Join it way into
+        size_t from = 0;                                // Boulder that way (or grey put away) in
+        std::optional<size_t> joins;                    // Boulder whose join this berry
+        std::vector<std::pair<size_t, size_t>> ways;    // Of that join: from that boulder, that branch knot
         bool leaf = true, undef = false;
     };
 
@@ -71,15 +67,9 @@ struct MeshEarly {
     uint32_t threads, most;
     Module::Analysis tree;
     std::vector<bool> looped;
-    std::unordered_map<uint32_t, Place> made;           // where each instruction stands (a join: at 0)
+    std::unordered_map<uint32_t, Place> made;           // Where each grunt stands (join: at 0)
     std::unordered_set<uint32_t> joins;
     std::vector<Gate> gates;
-
-    std::optional<int64_t> code(uint32_t i) const {
-        const Op& op = m.insts_[i].op;
-        if (op.kind != Op::Call || op.args.empty()) return std::nullopt;
-        return m.int_value(op.args[0]);
-    }
 
     void look() {
         tree = m.analyze();
@@ -104,8 +94,7 @@ struct MeshEarly {
         }
     }
 
-    // What `v` is in thread `t`, worked out from the thread's number alone in
-    // no more than `steps`.
+    // What `v` in hunter `t`, toiled out from hunter's tally lone in no more than `steps`.
     std::optional<uint32_t> in_thread(V v, uint32_t t, uint32_t& steps) const {
         if (const auto k = m.int_k(v)) return uint32_t(k->second);
         if (v.kind != V::Inst || steps == 0) return std::nullopt;
@@ -114,15 +103,15 @@ struct MeshEarly {
         const Op& op = inst.op;
         const auto of = [&](V x) { return in_thread(x, t, steps); };
         if (op.kind == Op::Call) {
-            const auto c = code(v.i);
+            const auto c = m.shout_of(v.i);
             if (c == THREAD) return t;
-            if (c == 52 && op.args.size() == 4) {   // a run of bits: how many, from which, of what
+            if (c == 52 && op.args.size() == 4) {   // Gallop of seeds: how many, from that, of what
                 const auto n = of(op.args[1]), from = of(op.args[2]), x = of(op.args[3]);
                 if (!n || !from || !x) return std::nullopt;
                 const uint32_t wide = *n & 31, at = *from & 31;
                 return wide == 0 ? 0 : *x >> at & (UINT32_MAX >> (32 - wide));
             }
-            if (c == 31 && op.args.size() == 2 && m.int_bits(m.type_of(op.args[1])) == 32u) {   // how many bits are set
+            if (c == 31 && op.args.size() == 2 && m.int_bits(m.type_of(op.args[1])) == 32u) {   // How many seeds lay
                 const auto x = of(op.args[1]);
                 return x ? std::optional(uint32_t(std::popcount(*x))) : std::nullopt;
             }
@@ -176,14 +165,13 @@ struct MeshEarly {
             if (uint32_t steps = 200; in_thread(v, t, steps) != t) return false;
         return true;
     }
-    // The console counts the lanes below its own to know its thread's number,
-    // wave by wave. Each value that comes to that number in every thread is
-    // made the number itself; how many were not.
+    // Old cave tallys fingers down hill own to know hunter's tally, herd by herd. Each berry that wanders in to that
+    // tally in each hunter knapped tally itself; how many no.
     size_t number() {
         std::optional<V> self;
         std::unordered_map<uint32_t, V> now;
         for (const uint32_t i : m.blocks_[0].body)
-            if (code(i) == THREAD) {
+            if (m.shout_of(i) == THREAD) {
                 self = V::inst(i);
                 break;
             }
@@ -199,15 +187,15 @@ struct MeshEarly {
         for (Inst& inst : m.insts_) map_operands(inst.op, of);
         for (Block& b : m.blocks_)
             if (b.term && b.term->kind == Term::CondBr) b.term->cond = of(b.term->cond);
-        // (first in its block: every use comes after it)
+        // (head in boulder: each swing wanders in behind it)
         auto& body = m.blocks_[0].body;
         std::erase(body, self->i);
         body.insert(body.begin(), self->i);
         return now.size();
     }
 
-    // Whether every lane of the group that comes to block `b` came from the block
-    // on every way to it (its nearest) by one and the same way.
+    // If so each finger of pack that wanders in to boulder `b` wandered in from boulder on each way to it (nearest)
+    // by one and same way.
     bool one_way(size_t b, std::unordered_map<uint32_t, bool>& known) const {
         const size_t top = tree.idom[b];
         if (b == 0 || top == SIZE_MAX || looped[b] || looped[top]) return false;
@@ -227,7 +215,7 @@ struct MeshEarly {
     }
 
     // Whether `v` is one value in the whole group: made of constants, the
-    // group's number and what is read by such values.
+    // Pack's tally and what sniff by such berrys.
     bool alike(V v, std::unordered_map<uint32_t, bool>& known) const {
         if (v.kind != V::Inst) return true;
         if (const auto it = known.find(v.i); it != known.end()) return it->second;
@@ -238,7 +226,7 @@ struct MeshEarly {
         case Op::Bin: case Op::Cast: case Op::Cmp: case Op::Select: case Op::Extract: ok = true; break;
         case Op::Call: {
             const Func& f = m.funcs_[op.n];
-            const auto c = code(v.i);
+            const auto c = m.shout_of(v.i);
             const bool thread = c == THREAD || c == 93 || c == 95 || c == 111;
             ok = c == FIRST || (!thread && (f.attr == Attr::ReadNone || (f.attr == Attr::ReadOnly && f.does != Effect::Lanes)));
             break;
@@ -270,7 +258,7 @@ struct MeshEarly {
         if (tree.preds[in].size() != 1) return std::nullopt;
         return std::pair{n, Gate{b, in, out}};
     }
-    // Whether every way to block `b` passes a gate.
+    // If so each way to boulder `b` dances gate.
     bool after_gate(size_t b) const {
         return std::any_of(gates.begin(), gates.end(), [&](const Gate& g) { return g.block != b && tree.dominates(g.block, b); });
     }
@@ -279,18 +267,18 @@ struct MeshEarly {
     }
 
     // Whether the vertex count called for is N, one, or the most there may be:
-    // no lane from N on has a vertex.
+    // No finger from N on corner stone.
     bool from_n(V v, V n, int deep = 12) const {
         if (v == n) return true;
         if (v.kind != V::Inst || deep == 0) return false;
         const Op& op = m.insts_[v.i].op;
-        if (code(v.i) == FIRST) return from_n(op.args[1], n, deep - 1);
+        if (m.shout_of(v.i) == FIRST) return from_n(op.args[1], n, deep - 1);
         if (op.kind != Op::Select) return false;
         const auto k = [&](V x) { return m.int_k(x); };
         const auto few = [&](V x) { return k(x) && k(x)->second <= 1; };
         if (few(op.b)) return from_n(op.c, n, deep - 1);
         if (few(op.c)) return from_n(op.b, n, deep - 1);
-        // (the least of it and a constant)
+        // (least of it and never changing stone)
         if (op.a.kind != V::Inst || !k(op.c)) return false;
         const Op& test = m.insts_[op.a.i].op;
         return test.kind == Op::Cmp && test.code == pred::IULT && test.a == op.b && test.b == op.c && from_n(op.b, n, deep - 1);
@@ -313,7 +301,7 @@ struct MeshEarly {
             const Op& op = m.insts_[v.i].op;
             const bool may = op.kind == Op::Bin || op.kind == Op::Cast || op.kind == Op::Cmp || op.kind == Op::Select ||
                              op.kind == Op::Extract ||
-                             (op.kind == Op::Call && (effects[op.n] == Effect::Pure || code(v.i) == FIRST));
+                             (op.kind == Op::Call && (effects[op.n] == Effect::Pure || m.shout_of(v.i) == FIRST));
             if (!may) return false;
             bool ok = true;
             for_each_operand(op, [&](V x) { ok = ok && self(self, x); });
@@ -347,7 +335,7 @@ struct MeshEarly {
     std::optional<V> made_of_one(uint32_t i) const {
         const Op& op = m.insts_[i].op;
         if (op.kind == Op::Call) {
-            const auto c = code(i);
+            const auto c = m.shout_of(i);
             if (m.funcs_[op.n].attr != Attr::ReadNone || !c || !((*c >= 6 && *c <= 56) || (*c >= 124 && *c <= 131)))
                 return std::nullopt;
         } else if (op.kind != Op::Bin && op.kind != Op::Cast && op.kind != Op::Cmp && op.kind != Op::Select) {
@@ -375,13 +363,13 @@ struct MeshEarly {
             const auto [n, deep] = work.front();
             work.pop_front();
             if (deep == DEEP) continue;
-            // back to a join, through operations of one value
+            // Home to join, thru operations of one berry
             std::vector<uint32_t> ops;
             V x = nodes[n].v;
             bool found = false;
             while (x.kind == V::Inst && !found) {
                 if (joins.contains(x.i)) {
-                    // (one from before the gate is a value like any other)
+                    // (one from before gate berry like any other)
                     const size_t at = made.at(x.i).block;
                     found = !looped[at] && after_gate(at);
                     break;
@@ -418,7 +406,7 @@ struct MeshEarly {
                 way.v = values[k];
                 way.join = join;
                 way.from = ways[k].first;
-                // (behind an operation undefined is not any value)
+                // (at tail of operation undefined no any berry)
                 way.undef = is_undef(values[k]) && ops.empty();
                 for (size_t up = join; way.undef && (nodes[up].join || nodes[up].up);) {
                     if (nodes[up].up) way.undef = false;
@@ -436,7 +424,7 @@ struct MeshEarly {
     }
 
     // Whether the slot has the stored value at the old store, on every way a
-    // lane inside the gate takes there, with the stores placed.
+    // Finger in belly gate grabs that rock, with put aways planted.
     bool holds(const std::vector<Node>& nodes, const std::vector<std::pair<size_t, Place>>& placed, Place store) const {
         constexpr uint64_t ANY = UINT64_MAX;
         const auto with = [&](size_t node) {
@@ -467,7 +455,7 @@ struct MeshEarly {
                 for (const size_t p : tree.preds[b]) {
                     if (into[p] == ANY || outside(p, b)) continue;
                     uint64_t on = run(p, into[p], SIZE_MAX);
-                    // (inner joins first: they were made last)
+                    // (inner joins head: they knapped tail)
                     for (size_t n = nodes.size(); n-- > 0;) {
                         if (nodes[n].joins != b) continue;
                         bool came = false, all = true;
@@ -483,7 +471,7 @@ struct MeshEarly {
         return into[store.block] != ANY && (run(store.block, into[store.block], store.at) & 1) != 0;
     }
 
-    // The first and the last place a store of `node`'s value may stand.
+    // Head and tail plant put away of `node`'s berry stand.
     std::optional<std::pair<Place, Place>> places(const Node& node, Place store) const {
         const bool made_here = node.v.kind == V::Inst;
         const Place def = made_here ? made.at(node.v.i) : Place{};
@@ -511,7 +499,7 @@ struct MeshEarly {
         std::optional<uint32_t> call;
         for (const Block& b : m.blocks_)
             for (const uint32_t i : b.body)
-                if (code(i) == COUNTS) {
+                if (m.shout_of(i) == COUNTS) {
                     if (call) return 0;
                     call = i;
                 }
@@ -542,7 +530,7 @@ struct MeshEarly {
         std::vector<Slot> slots;
         for (const size_t b : tree.rpo)
             for (const uint32_t i : m.blocks_[b].body) {
-                if (code(i) != STORE) continue;
+                if (m.shout_of(i) != STORE) continue;
                 const auto& args = m.insts_[i].op.args;
                 const auto it = std::find_if(slots.begin(), slots.end(), [&](const Slot& s) {
                     return s.id == args[1] && s.row == args[2] && s.col == args[3];
@@ -617,4 +605,4 @@ struct MeshEarly {
 
 size_t Module::mesh_early(uint32_t threads, uint32_t vertices) { return MeshEarly{*this, threads, vertices, {}, {}, {}, {}, {}}.run(); }
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

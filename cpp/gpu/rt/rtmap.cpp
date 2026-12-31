@@ -876,6 +876,13 @@ extern "C" int32_t vicious_gpu_rt_size_copied(const void* list, size_t to, size_
     // until the card's answer lands the size is the whole structure's, never
     // that of the slot's last user, which may be too small.
     std::atomic_ref(*reinterpret_cast<uint64_t*>(to)).store(found->most, std::memory_order_release);
+    if (!found->post) {
+        // number known by heart, no paper to read
+        l.defer_write(reinterpret_cast<uint8_t*>(to),
+                      vicious::gpu::commands::written(vicious::gpu::commands::WrittenKind::Value, found->most), 8);
+        rt::add(rt::C_POST_GIVEN);
+        return 1;
+    }
     l.defer_write(reinterpret_cast<uint8_t*>(to),
                   vicious::gpu::commands::written(vicious::gpu::commands::WrittenKind::Mapped, found->from), 8);
     l.hold(vicious::gpu::host::Retired::of(std::move(found->post)));

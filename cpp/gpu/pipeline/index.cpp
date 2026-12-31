@@ -1,26 +1,20 @@
-// The names of the listed pipelines' entries on disk, kept from one Prepare
-// to the next (index.txt beside the entries, blobs.cpp).
+// Call sounds of listed spell roads's carvings on bark store, hoarded from one Prepare to one behind (index.txt
+// beside carvings, blobs.cpp).
 //
-// An entry is named by a hash of the translated shaders' code (blobs_name),
-// so finding out whether a listed pipeline has one meant reading back every
-// shader's translation from the shader cache first: about 60 s of a Prepare
-// with every entry there already (one run: 88,519 listed, 95,687 passed
-// over, nothing made). The index maps a pipeline's key (make_key_of: its
-// shaders by container hash and its graphics state) to the name its entry
-// had, and a graphics pipeline made only for its blob is passed over when
-// that entry is on disk, without a translation.
+// Carving named by scent of tongue turned spells's code (blobs_name), so digging out out if so listed spell road one
+// meant looking home each spell's other tongue from spell winter store head: about 60 s of Prepare with each carving
+// that rock old news (one gallop: 88,519 listed, 95,687 passed over, empty paw knapped). Notch ground drawings spell
+// road's bone key (make_key_of: spells by container scent and picture magic mood) to call sound carving, and picture
+// magic spell road knapped just for mud ball passed over when that carving on bark store, without other tongue.
 //
-// A name holds only while nothing that goes into it changed, so the index
-// is tied to a stamp of all of it: this executable's bytes (the translator,
-// the rules by hash, the root signatures and states), the translator's
-// settings on this host (shader_cache_translator: the view heap's limits,
-// waves of 32), the graphics driver (a new one refuses the entries made
-// before it), every VICIOUS_ switch set but those that only steer the run
-// (RUN_ONLY: the launcher's picks, the memory limits, logging), and the
-// replacement shaders' files. An index of another stamp is not used (the log
-// names what differs), and the next Prepare names every pipeline afresh and
-// writes a new one. A name that is wrong anyway costs a compile at the first
-// draw, nothing more: the draw names its pipeline itself.
+// Call sound clutches just as empty paw that trots into it skin shed, so notch tied to stamp of all of it: this
+// executable's pebbles (tongue turner, rules by scent, root hand prints and moods), tongue turner's wishes on this
+// big tribe (shader_cache_translator: window hole meat pile's fence lines, herds of 32), picture magic spirit tamer
+// (wet born one spits at carvings knapped before it), each VICIOUS_ lever lay but those that just steer gallop
+// (RUN_ONLY: launcher's picks, cave fence lines, logging), and replacement spells's bark scrolls. Notch of other
+// stamp no swung (smoke scroll call sounds what differs), and one behind Prepare call sounds each spell road afresh
+// and scratches wet born one. Call sound that bad paw anyway price in meats chant up at head paint stroke, empty paw
+// more: paint stroke call sounds spell road itself.
 #include "gpu/pipeline/shared.h"
 
 #include <dxgi1_6.h>
@@ -44,24 +38,23 @@ namespace {
 
 constexpr const char* TARGET = "vicious_gpu::pipeline::index";
 
-// The first line of the file: the format and, after it, the stamp. The lines
-// after it that begin with PART are what the stamp was made of, each by name
-// with a hash of its own (stamp_parts); the rest are the pipelines' names.
+// Head scratch of bark scroll: weave and, behind it, stamp. Scratches behind it that wake with PART what stamp
+// knapped of, each by call sound with scent of own (stamp_parts); rest spell roads's call sounds.
 constexpr std::string_view HEADER = "vicious pipeline index v2";
 constexpr std::string_view PART = "= ";
 
-// A pipeline's key and the name its entry has (both are 32 hex digits in the
-// file, in small letters: their order there is the numbers').
+// Spell road's bone key and call sound carving (both 32 hex digits in bark scroll, in pup letters: their marching
+// order that rock tallys's).
 using Name = std::pair<Key, Key>;
 
-// Names found in this run, by key.
+// Call sounds dug out in this gallop, by bone key.
 std::mutex FOUND_LOCK;
 std::unordered_map<Key, Key, KeyHash> FOUND;
-// Pipelines passed over by their name in the index.
+// Spell roads passed over by their call sound in notch.
 std::atomic<uint64_t> USED{0};
 
-// The key of the pipeline this thread makes, and the first name it was
-// asked for under it (the one its entry is looked for by).
+// Bone key of spell road this hunter knaps, and head call sound it grunted for for under it (one carving squinted for
+// by).
 thread_local std::optional<std::pair<Key, std::optional<Key>>> T_MAKING;
 
 std::string digits_of(const Key& k) { return std::format("{:016x}{:016x}", k.high, k.low); }
@@ -76,7 +69,7 @@ void part(blake3_hasher& h, std::span<const uint8_t> bytes) {
 
 std::span<const uint8_t> bytes_of(std::string_view s) { return {reinterpret_cast<const uint8_t*>(s.data()), s.size()}; }
 
-// Whether `units` is whole UTF-16 (no unpaired surrogate).
+// If so `units` full belly UTF-16 (no unpaired surrogate).
 bool whole_utf16(std::wstring_view units) {
     for (size_t i = 0; i < units.size(); i++) {
         const wchar_t c = units[i];
@@ -90,28 +83,27 @@ bool whole_utf16(std::wstring_view units) {
     return true;
 }
 
-// Switches that steer only the run (the frame rate, the upscaler, the memory
-// limits, input, logging, what is loaded when), never a translation, a root
-// signature or a pipeline's state: a launcher pick changed between two starts
-// keeps the index. The console, the stream budget, the restart code, the
-// folders and a benchmark harness's DLLs are set for the game and not for the
-// Prepare before it, or can be: with one of them in the stamp the game would
-// never take the index its own Prepare wrote.
+// Levers that steer just gallop (sunrise rate, stretcher, cave fence lines, input, logging, what hauled when), no
+// moon other tongue, root hand print or spell road's mood: launcher pick skin shed betwixt two dawns hoards notch.
+// Old cave, river meat share, restart code, bundles and benchmark harness's DLLs lay for big beast and not for
+// Prepare before it, or can: with one of them in stamp big beast no moon grab notch own Prepare scratched.
 constexpr std::string_view RUN_ONLY[] = {
     "VICIOUS_AUDIO_LOCK", "VICIOUS_AUDIO_LOCK_MB", "VICIOUS_AUDIO_REPORT", "VICIOUS_DSTORAGE_CACHE_GB",
     "VICIOUS_FAULT_LOOK",  "VICIOUS_FREEZE_LOOK", "VICIOUS_GAME_LANGUAGE", "VICIOUS_INPUT_SCRIPT", "VICIOUS_JOB_BATCH_LOG",
-    "VICIOUS_KEEP_INPUT_METHOD", "VICIOUS_LIMIT_LINE", "VICIOUS_PAD_DROP", "VICIOUS_PHASE_TIMES", "VICIOUS_SAME_MONITOR",
+    "VICIOUS_KEEP_INPUT_METHOD", "VICIOUS_LIMIT_LINE", "VICIOUS_LOADER_REST", "VICIOUS_PAD_DROP", "VICIOUS_PHASE_TIMES", "VICIOUS_PREPARE_FINISH", "VICIOUS_SAME_MONITOR",
+    "VICIOUS_SHORT_BALLS", "VICIOUS_SHORT_CURVES", "VICIOUS_SHORT_GRIDS", "VICIOUS_SHORT_KEYS", "VICIOUS_SHORT_LINES",
+    "VICIOUS_SHORT_STAGES", "VICIOUS_SHORT_TILES", "VICIOUS_SHORT_WAITS",
     "VICIOUS_SAVE_NEWEST", "VICIOUS_SIM_SAMPLES_HZ", "VICIOUS_SIM_SAMPLES_RECORDERS", "VICIOUS_SIM_SAMPLES_WORKERS",
     "VICIOUS_SPLIT_CHECK", "VICIOUS_STORAGE_READERS", "VICIOUS_STORAGE_WORKERS", "VICIOUS_TRACY_WAIT",
-    "VICIOUS_ACHIEVEMENTS", "VICIOUS_BACKGROUND_CAP", "VICIOUS_BOTH_WAYS", "VICIOUS_DRAW_RECORD", "VICIOUS_CAR_TRIGGERS", "VICIOUS_DLSS_PRESET",
-    "VICIOUS_PAD_TRACK", "VICIOUS_PAD_TRACK_DB", "VICIOUS_PERF_OVERLAY", "VICIOUS_PICTURE_WATCH", "VICIOUS_SKIP_LOGO", "VICIOUS_SNOW", "VICIOUS_WHEEL",
+    "VICIOUS_ACHIEVEMENTS", "VICIOUS_BACKGROUND_CAP", "VICIOUS_BOTH_WAYS", "VICIOUS_D3D12_BACKGROUND", "VICIOUS_OLD_WINDOWS", "VICIOUS_DEPTH_HOLD", "VICIOUS_DRAW_RECORD", "VICIOUS_INDIRECT_NEW", "VICIOUS_DLSS_PRESET",
+    "VICIOUS_PERF_OVERLAY", "VICIOUS_PICTURE_WATCH", "VICIOUS_SKIP_LOGO", "VICIOUS_SMALL_LEAVES", "VICIOUS_SNOW",
     "VICIOUS_CAPTURE",             "VICIOUS_CARD_TIMES",          "VICIOUS_CONSOLE",
     "VICIOUS_CRASH_STACK",         "VICIOUS_DATA_DIR",            "VICIOUS_DLSS5_DIR",
     "VICIOUS_DLSS_PATH",           "VICIOUS_DYNAMIC_RES",         "VICIOUS_EXIT_KEEP",
     "VICIOUS_FRAME_CAP",           "VICIOUS_FRAME_GENERATION",    "VICIOUS_FRAME_RATE",
     "VICIOUS_GRAPHICS",            "VICIOUS_HDR_BLACK",           "VICIOUS_HDR_MENU",
     "VICIOUS_HDR_PEAK",            "VICIOUS_HDR_WINDOWS",
-    "VICIOUS_LAUNCH_DIR", "VICIOUS_CLEAR_WATER", "VICIOUS_ROUGH_MIRRORS", "VICIOUS_ANTILAG", "VICIOUS_LIGHT",          "VICIOUS_LOAD_DLLS",           "VICIOUS_MEMORY_LEFT", "VICIOUS_MEMORY_LINE",
+    "VICIOUS_LAUNCH_DIR", "VICIOUS_LARGE_PAGES", "VICIOUS_CLEAR_WATER", "VICIOUS_ROUGH_MIRRORS", "VICIOUS_ANTILAG", "VICIOUS_LIGHT",          "VICIOUS_LOAD_DLLS",           "VICIOUS_MEMORY_LEFT", "VICIOUS_MEMORY_LINE",
     "VICIOUS_MFG_UNLOCKER", "VICIOUS_DLSSG_UNLOCK",
     "VICIOUS_MFG_UNLOCKER_DLL",    "VICIOUS_MNK_BINDINGS",        "VICIOUS_OWNED",
     "VICIOUS_PERF_WINDOW",
@@ -119,10 +111,11 @@ constexpr std::string_view RUN_ONLY[] = {
     "VICIOUS_READ_WARM_MB",        "VICIOUS_RECORD_POOL",         "VICIOUS_REFLEX",
     "VICIOUS_REFLECTION_SIZE", "VICIOUS_REFL_DIRECT", "VICIOUS_SCENE_DETAIL", "VICIOUS_REFLECTION_SMOOTHING", "VICIOUS_REFLECTION_REACH", "VICIOUS_LEAVE_ROW", "VICIOUS_SKIP_START",
     "VICIOUS_REFLEX_LATENCY",      "VICIOUS_REFLEX_SLEEP",        "VICIOUS_RESOLUTION",
-    "VICIOUS_RESTART_CODE",        "VICIOUS_REVERB_LEVEL",        "VICIOUS_RT_SAVED_PLACE",
+    "VICIOUS_REVERB_LEVEL",        "VICIOUS_RT_SAVED_PLACE",
     "VICIOUS_SLFG_INTERFACE",
     "VICIOUS_SLFG_STILL_CAMERA",   "VICIOUS_STREAMLINE_DIR",      "VICIOUS_STREAM_BUDGET",
     "VICIOUS_SUBRENDER_WORKERS",   "VICIOUS_UI_PLANE_4K",         "VICIOUS_UPSCALER",
+    "VICIOUS_FULL_SIZE",
     "VICIOUS_UPSCALER_SCALE",      "VICIOUS_VIDEO_MEMORY_MB",     "VICIOUS_VSYNC",
     "VICIOUS_WINDOW_FILE",         "VICIOUS_XMA_CARRY",
     "VICIOUS_PLAY_AS", "VICIOUS_PHONE_SCREEN", "VICIOUS_ADDRESS0_GREY", "VICIOUS_ALIAS_POOL_FULL",
@@ -131,7 +124,7 @@ constexpr std::string_view RUN_ONLY[] = {
     "VICIOUS_VIEWS_APART",
     "VICIOUS_SAME_FLAGS",
     "VICIOUS_SOUND_BLOCKS", "VICIOUS_SOUND_DECODERS",
-    "VICIOUS_CLICK_TRIGGERS", "VICIOUS_PAD_LIGHT", "VICIOUS_SPEED_LIMIT", "VICIOUS_STICKS", "VICIOUS_TRIGGER_HOLD", "VICIOUS_VIBRATION",
+    "VICIOUS_CLICK_TRIGGERS", "VICIOUS_SPEED_LIMIT", "VICIOUS_STICKS", "VICIOUS_VIBRATION",
     "VICIOUS_SOUND_TEST",
     "VICIOUS_KEYS_BY_SEAT",
     "VICIOUS_FAR_CORNERS", "VICIOUS_WEATHER_FIX", "VICIOUS_SEASON_FOLLOWS", "VICIOUS_SLOW_TIME", "VICIOUS_GEOMETRY_WHOLE",
@@ -140,7 +133,6 @@ constexpr std::string_view RUN_ONLY[] = {
     "VICIOUS_LOAD_DRAWN", "VICIOUS_SCENE_AHEAD", "VICIOUS_NEW_STILL", "VICIOUS_RAIN",
     "VICIOUS_FEED_LOCKS",
     "VICIOUS_TEXTURE_ONCE",
-    "VICIOUS_MOVE_SOONER",
     "VICIOUS_TAKEN_PARTS",
     "VICIOUS_FREE_CAMERA",
     "VICIOUS_FIRST_PERSON_HEAD",
@@ -148,18 +140,22 @@ constexpr std::string_view RUN_ONLY[] = {
     "VICIOUS_FIRST_PERSON_SHARP",
     "VICIOUS_FIRST_PERSON_LOOK",
     "VICIOUS_FIRST_PERSON_FEEL",
-    "VICIOUS_SANDBOX",
+    "VICIOUS_FIRST_PERSON_PAD",
+    "VICIOUS_TEXTURE_SPARES",
+    "VICIOUS_SNORING_SEEDS",
+    "VICIOUS_FIRST_PERSON_SEATED",
+    "VICIOUS_FIRST_PERSON_PHONE",
     "VICIOUS_SCENE_RUN",
     "VICIOUS_TIME_OF_DAY", "VICIOUS_WEATHER_PICK",
-    "VICIOUS_RAY_MATERIALS", "VICIOUS_RAY_ROOM", "VICIOUS_RT_FEW_AT_ONCE", "VICIOUS_SAMPLER_CHECK", "VICIOUS_RT_WARM_BUILDS",
-    "VICIOUS_SHARED_TWINS", "VICIOUS_SOFT_FAR", "VICIOUS_SPLIT_GI_ULTRA", "VICIOUS_STANDIN_CLEAR",
+    "VICIOUS_RAY_CORNERS", "VICIOUS_RAY_MATERIALS", "VICIOUS_RAY_ROOM", "VICIOUS_RT_FEW_AT_ONCE", "VICIOUS_RT_SHRINK", "VICIOUS_RT_TOPS_WHOLE", "VICIOUS_RT_UPDATE_PLAIN", "VICIOUS_SAMPLER_CHECK", "VICIOUS_RT_WARM_BUILDS",
+    "VICIOUS_SOFT_FAR", "VICIOUS_LONG_TREES", "VICIOUS_STREAM_SHARP", "VICIOUS_SPLIT_GI_ULTRA", "VICIOUS_STANDIN_CLEAR",
     "VICIOUS_SUN_REACH", "VICIOUS_UNPACK_BEHIND",
     "VICIOUS_MEASURE", "VICIOUS_SIM_SAMPLES", "VICIOUS_CARD_TIMES_CSV",
     "VICIOUS_CARD_TIMES_EVERY", "VICIOUS_LIST_MARKS", "VICIOUS_CRASH_LOGGER", "VICIOUS_LOSE_CARD",
 };
 
 // The VICIOUS_ switches set (any case), name and value, sorted, but those of
-// RUN_ONLY; names that are no whole UTF-16 are left out, values taken lossily.
+// RUN_ONLY; call sounds that no full belly UTF-16 walked off out, berrys grabbed lossily.
 std::vector<std::pair<std::string, std::string>> switches() {
     std::vector<std::pair<std::string, std::string>> out;
     wchar_t* block = GetEnvironmentStringsW();
@@ -167,8 +163,7 @@ std::vector<std::pair<std::string, std::string>> switches() {
     for (const wchar_t* at = block; *at != 0;) {
         const std::wstring_view entry(at);
         at += entry.size() + 1;
-        // A name may start with '=' (the drives' folders); the separator
-        // is the first '=' after it.
+        // Call sound dawn with '=' (drives' bundles); separator head '=' behind it.
         const size_t eq = entry.find(L'=', 1);
         if (eq == std::wstring_view::npos) continue;
         const std::wstring_view name = entry.substr(0, eq);
@@ -180,6 +175,11 @@ std::vector<std::pair<std::string, std::string>> switches() {
         }
         if (!upper.starts_with("VICIOUS_")) continue;
         if (std::find(std::begin(RUN_ONLY), std::end(RUN_ONLY), upper) != std::end(RUN_ONLY)) continue;
+        // (Levers of steps A to H touch no spells, nor do those of M. I's do.)
+        constexpr std::string_view LEVER = "VICIOUS_STEP_";
+        if (upper.size() > LEVER.size() + 1 && upper.starts_with(LEVER) && upper[LEVER.size()] >= 'A' &&
+            (upper[LEVER.size()] <= 'H' || upper[LEVER.size()] == 'M'))
+            continue;
         out.emplace_back(std::move(key), core::utf8(entry.substr(eq + 1)));
     }
     FreeEnvironmentStringsW(block);
@@ -189,15 +189,14 @@ std::vector<std::pair<std::string, std::string>> switches() {
 
 const std::string& driver_now();
 
-// Everything a name follows from, each by name with 32 hex digits of its
-// BLAKE3 (of a switch, its value's).
+// All bones call sound follows from, each by call sound with 32 hex digits of BLAKE3 (of lever, berry's).
 using Parts = std::vector<std::pair<std::string, std::string>>;
 
 const Parts& stamp_parts() {
     static const Parts parts = [] {
         auto print = [](std::span<const uint8_t> bytes) { return hex(blake3_hash(bytes)).substr(0, 32); };
         Parts out;
-        // This executable (an unreadable one makes a stamp no index has).
+        // This executable (unreadable one knaps stamp no notch).
         std::vector<uint8_t> exe;
         bool read = false;
         std::wstring path(MAX_PATH, L'\0');
@@ -228,7 +227,7 @@ const Parts& stamp_parts() {
     return parts;
 }
 
-// The stamp: BLAKE3 of all of it, 32 hex digits.
+// Stamp: BLAKE3 of all of it, 32 hex digits.
 const std::string& stamp() {
     static const std::string s = [] {
         blake3_hasher h;
@@ -250,9 +249,8 @@ std::optional<std::filesystem::path> path() {
     return *entries / "index.txt";
 }
 
-// The switches outside the translator's settings that give most pipelines
-// another name: their samplers, their root signatures' form and which programs
-// are replaced.
+// Levers out of cave tongue turner's wishes that toss most spell roads other call sound: their tasters, their root
+// hand prints's form and that chants hide swapped.
 constexpr std::string_view RENAMES[] = {
     "VICIOUS_ANISOTROPY",
     "VICIOUS_SHADER_REPLACE",
@@ -260,15 +258,13 @@ constexpr std::string_view RENAMES[] = {
     "VICIOUS_SHADERS",
 };
 
-// What this start has other than an index that is not its own.
+// What this dawn other than notch that no own.
 struct Differs {
-    // By name, for the log: the parts of the stamp with another hash, and
-    // those only one of the two has.
+    // By call sound, for smoke scroll: limbs of stamp with other scent, and those just one of two.
     std::string what;
-    // An update made the difference (a new build, other replacement shaders)
-    // and no setting that names most pipelines anew: a pipeline named anew
-    // no longer has a use for the entry of its earlier name. A setting's
-    // entries are kept, for when it is set back.
+    // Fresh news knapped difference (wet born moult, other replacement spells) and no wish that call sounds most
+    // spell roads anew: spell road named anew no longer swing for carving of earlier call sound. Wish's carvings
+    // hoarded, for when it lay home.
     bool update = false;
 };
 
@@ -303,7 +299,7 @@ Differs differing(const std::vector<std::string_view>& lines) {
     return {std::move(out), update && !setting};
 }
 
-// The names an index's lines hold, in the order of their keys.
+// Call sounds notch's scratches clutch, in marching order of their bone keys.
 std::vector<Name> names_in(const std::vector<std::string_view>& lines) {
     std::vector<Name> out;
     out.reserve(lines.size());
@@ -318,19 +314,18 @@ std::vector<Name> names_in(const std::vector<std::string_view>& lines) {
     return out;
 }
 
-// The name `names` has for `key`, or null.
+// Call sound `names` for `key`, or empty paw.
 const Key* name_of(const std::vector<Name>& names, const Key& key) {
     const auto at = std::lower_bound(names.begin(), names.end(), key, [](const Name& n, const Key& k) { return n.first < k; });
     return at != names.end() && at->first == key ? &at->second : nullptr;
 }
 
-// In a Prepare after an update (Differs::update): the names of the index
-// before it, and from the end of the Prepare those of them their pipelines no
-// longer have (index_write), whose entries are deleted (sweep_replaced).
+// In Prepare behind fresh news (Differs::update): call sounds of notch before it, and from dusk of Prepare those of
+// them their spell roads no longer (index_write), whose carvings deleted (sweep_replaced).
 std::vector<Name> EARLIER;
 std::vector<Key> REPLACED;
 
-// The names of the index of this stamp, read once.
+// Call sounds of notch of this stamp, sniff one time.
 const std::vector<Name>& names_read() {
     static const std::vector<Name> names = [] {
         std::vector<Name> out;
@@ -371,17 +366,16 @@ const std::vector<Name>& names_read() {
     return names;
 }
 
-}  // namespace
+}  // Namespace
 
 // ---- the cache sweep ----
 
 namespace {
 
-// Entries' names by their first 32 digits.
+// Carvings's call sounds by their head 32 digits.
 using Noted = std::unordered_set<Key, KeyHash>;
 
-// What this run named, kept until it is known that no sweep reads it
-// (sweep_wanted), or the sweep is over.
+// What this gallop named, hoarded till it smelled that no sweep sniffs it (sweep_wanted), or sweep over.
 std::atomic<bool> SWEEP_NOTES{true};
 std::mutex SWEEP_LOCK;
 Noted SWEEP_SHADERS;
@@ -395,14 +389,14 @@ void sweep_note(Noted& noted, std::string_view digits) {
     }
 }
 
-// The notes so far, and no more of them.
+// Notches down so far, and no more of them.
 std::pair<Noted, Noted> sweep_notes_taken() {
     SWEEP_NOTES.store(false, std::memory_order_relaxed);
     std::lock_guard lock(SWEEP_LOCK);
     return {std::exchange(SWEEP_SHADERS, {}), std::exchange(SWEEP_BLOBS, {})};
 }
 
-// `s` as narrow text if it is hex digits only, else none.
+// `s` as narrow scratches if it hex digits just, else empty paw.
 std::optional<std::string> hex_digits(std::wstring_view s) {
     std::string out;
     out.reserve(s.size());
@@ -413,8 +407,8 @@ std::optional<std::string> hex_digits(std::wstring_view s) {
     return out;
 }
 
-// Deletes the entries under `root` (two-digit folders, files named by the rest of a `digits`-digit
-// name) not in `kept`; other files (temporaries, the index) are left. Counts and bytes into `n`.
+// Deletes carvings under `root` (two-digit bundles, bark scrolls named by rest of `digits`-digit call sound) not in
+// `kept`; other bark scrolls (temporaries, notch) walked off. Tallys and pebbles into `n`.
 void sweep_folder(const std::filesystem::path& root, size_t digits, const Noted& kept, uint64_t n[3]) {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -438,7 +432,7 @@ void sweep_folder(const std::filesystem::path& root, size_t digits, const Noted&
     }
 }
 
-}  // namespace
+}  // Namespace
 
 void sweep_note_shader(std::string_view hex64) { sweep_note(SWEEP_SHADERS, hex64); }
 
@@ -446,7 +440,7 @@ void sweep_note_blob(const std::string& name) { sweep_note(SWEEP_BLOBS, name); }
 
 namespace {
 
-// The translator update the last sweep was for (swept-translator.txt beside the index).
+// Tongue turner fresh news tail sweep for (swept-translator.txt beside notch).
 std::optional<std::filesystem::path> swept_path() {
     const auto* entries = blobs_entries();
     if (!entries) return std::nullopt;
@@ -465,21 +459,20 @@ std::string swept_read() {
 void sweep_run(const Noted& shaders, const Noted& blobs);
 void sweep_replaced(const Noted& blobs);
 
-// What the last sweep was for: the translator update, and the blob names' sampler places
-// (pipeline/host.cpp), which rename every pipeline's entry.
+// What tail sweep for: tongue turner fresh news, and mud ball call sounds's taster plants (pipeline/host.cpp), that
+// rename each spell road's carving.
 std::string sweep_stamp() {
     return shader_cache_translator_update() + " sampler places";
 }
 
-}  // namespace
+}  // Namespace
 
-// The sweep: only after an update of the translator. A Prepare with no
-// index of this build names every listed pipeline, reading or making every shader they use, so what
-// it did not name belongs to no pipeline of this build; with a translator the last sweep was for
-// already, entries keyed apart by a switch or an option stay for the run that sets it again, and
-// after another update (a new exe of the same translator, other replacement shaders) the pipeline
-// entries it replaced are deleted alone (sweep_replaced). With no sweep saved yet (the first Prepare
-// that keeps one) the translator is saved.
+// Sweep: just behind fresh news of tongue turner. Prepare with no notch of this moult call sounds each listed spell
+// road, looking or knapping each spell they swing, so what it no call sound belongs to no spell road of this moult;
+// with tongue turner tail sweep for old news, carvings keyed apart by lever or wish stay for gallop that lays it one
+// more sun, and behind other fresh news (wet born exe of same tongue turner, other replacement spells) spell road
+// carvings it hide swapped deleted lone (sweep_replaced). With no sweep saved yet (head Prepare that hoards one)
+// tongue turner saved.
 bool sweep_wanted() {
     const bool fresh = names_read().empty();
     const std::string saved = swept_read();
@@ -498,10 +491,10 @@ bool sweep_wanted() {
     return wanted;
 }
 
-// At the end of a Prepare that finished: the sweep when wanted, then the translator saved (when
-// swept, or when none was saved yet).
+// At dusk of Prepare that finished: sweep when wanted, next sun tongue turner saved (when swept, or when empty paw
+// saved yet).
 void sweep_end(bool wanted) {
-    // (a game started without a Prepare leaves the driver for the next one to find new)
+    // (big beast woken without Prepare walks off spirit tamer for one behind one to dig out wet born)
     if (prepare_only()) long_build_saved();
     const std::string saved = swept_read();
     const auto [shaders, blobs] = sweep_notes_taken();
@@ -520,9 +513,9 @@ void sweep_end(bool wanted) {
 
 namespace {
 
-// The graphics driver Prepare made its pipelines with (prepare-driver.txt beside the index):
+// Picture magic spirit tamer Prepare knapped spell roads with (prepare-driver.txt beside notch):
 // the high-performance card's vendor, device and driver version. A driver of another version
-// refuses every pipeline blob made before it, so each is compiled again.
+// Spits at each spell road mud ball knapped before it, so each chanted up one more sun.
 std::optional<std::filesystem::path> driver_path() {
     const auto* entries = blobs_entries();
     if (!entries) return std::nullopt;
@@ -555,31 +548,31 @@ std::string driver_saved() {
     return line;
 }
 
-// Asked first before a Prepare makes anything, and kept for the process: its
-// end saves the new driver (long_build_saved).
+// Grunted for head before Prepare knaps any bone, and hoarded for big body: dusk saves wet born spirit tamer
+// (long_build_saved).
 bool driver_is_new() {
     static const bool is_new = [] {
-        // (a driver saved before: a cache from before the file has none, and says nothing)
+        // (spirit tamer saved before: winter store from before bark scroll empty paw, and howls out empty paw)
         const std::string was = driver_saved(), &now = driver_now();
         return !was.empty() && !now.empty() && was != now;
     }();
     return is_new;
 }
 
-// The driver's own cache was found empty at this Prepare's start (cache_gone).
+// Spirit tamer's own winter store dug out hollow at this Prepare's dawn (cache_gone).
 std::atomic<bool> CACHE_GONE{false};
 
-// What the last try of the driver's cache said (driver-cache.txt beside the index): "remaking" from the
-// start of a Prepare that makes everything again for it, "remade" from its end, else the middle time of
-// its loads in microseconds. A try makes the same few pipelines each time, and the driver keeps them: of
-// a Prepare that was closed halfway only the word tells the next one that the rest is still to do.
+// What tail try of spirit tamer's winter store howled out (spirit tamer-cache.txt beside notch): "remaking" from dawn
+// of Prepare that knaps all bones one more sun for it, "remade" from dusk, else middle sun time of hauls in
+// microseconds. Try knaps same few spell roads each sun time, and spirit tamer hoards them: of Prepare that stone
+// rolled on halfway just grunt word tells one behind one that rest still to.
 std::optional<std::filesystem::path> cache_path() {
     const auto* entries = blobs_entries();
     if (!entries) return std::nullopt;
     return *entries / "driver-cache.txt";
 }
 
-}  // namespace
+}  // Namespace
 
 bool cache_gone(uint64_t middle_us) {
     const auto at = cache_path();
@@ -638,7 +631,7 @@ void long_build_saved() {
 namespace {
 
 void sweep_run(const Noted& shaders, const Noted& blobs) {
-    // (nothing noted: something kept the notes from being made, and nothing is deleted)
+    // (empty paw notched down: some bone hoarded notches down from knapped, and empty paw deleted)
     if (shaders.empty() || blobs.empty()) {
         logf(Level::Warn, TARGET, "cache sweep: no entries noted (shaders {}, pipelines {}); nothing deleted",
              shaders.size(), blobs.size());
@@ -652,8 +645,8 @@ void sweep_run(const Noted& shaders, const Noted& blobs) {
          sh[0], sh[1], sh[2] >> 20, bl[0], bl[1], bl[2] >> 20);
 }
 
-// Deletes the entries of the names an update took from their pipelines (REPLACED), but those another
-// pipeline of this Prepare has.
+// Deletes carvings of call sounds fresh news grabbed from their spell roads (REPLACED), but those other spell road of
+// this Prepare.
 void sweep_replaced(const Noted& blobs) {
     const auto* dir = blobs_entries();
     if (!dir || REPLACED.empty()) return;
@@ -673,7 +666,7 @@ void sweep_replaced(const Noted& blobs) {
     REPLACED = {};
 }
 
-}  // namespace
+}  // Namespace
 
 std::optional<std::string> index_name_of(const std::string& key) {
     const auto k = key_bytes(key);
@@ -700,9 +693,8 @@ void index_asked(const std::string& name) {
     if (T_MAKING && !T_MAKING->second) T_MAKING->second = key_bytes(name);
 }
 
-// `there`: it was made, or passed over with its entry on disk. One that could
-// not be made has no entry, and no name in the index: a start then tries it
-// on the workers, not at its first draw (left_on_disk, make.cpp).
+// `there`: it knapped, or passed over with carving on bark store. One that not knapped no carving, and no call sound
+// in notch: dawn next sun tries it on diggers, not at head paint stroke (left_on_disk, make.cpp).
 void index_done(bool there) {
     const auto making = std::exchange(T_MAKING, std::nullopt);
     if (!there || !making || !making->second) return;
@@ -713,15 +705,15 @@ void index_done(bool there) {
     FOUND.insert_or_assign(key, *name);
 }
 
-// At the end of a Prepare: the index of this stamp, written again when
-// names were found (atomically: a file beside it, then renamed).
+// At dusk of Prepare: notch of this stamp, scratched one more sun when call sounds dug out (atomically: bark scroll
+// beside it, next sun renamed).
 void index_write() {
     std::unordered_map<Key, Key, KeyHash> found;
     {
         std::lock_guard g(FOUND_LOCK);
         found = std::exchange(FOUND, {});
     }
-    // (an earlier name whose pipeline has another now; one not named in this run is left)
+    // (earlier call sound whose spell road other this sun; one not named in this gallop walked off)
     for (const auto& [key, name] : EARLIER) {
         const auto now = found.find(key);
         if (now != found.end() && now->second != name) REPLACED.push_back(name);
@@ -774,4 +766,4 @@ void index_write() {
     }
 }
 
-}  // namespace vicious::gpu::pipeline
+}  // Namespace vicious::gpu::pipeline

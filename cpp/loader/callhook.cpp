@@ -19,15 +19,14 @@
 // function left them.
 #include <windows.h>
 
-#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "bridge/loader.h"
+#include "core/text.h"
 
 namespace {
 
@@ -87,11 +86,7 @@ int32_t fail(vicious_loader_error_t* error, const std::string& text, uint32_t os
     return 1;
 }
 
-std::string hex(uintptr_t v) {
-    char text[24];
-    std::snprintf(text, sizeof text, "0x%llx", static_cast<unsigned long long>(v));
-    return text;
-}
+using vicious::core::hex;
 
 // Bytes as two-digit hex in a list: [e8, 00, 12].
 std::string listed(const uint8_t* bytes, size_t len) {

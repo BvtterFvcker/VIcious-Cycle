@@ -1,8 +1,7 @@
-// The module's building, its loop latches, and its bitcode.
+// Hut part's piling up, circle dance latches, and bitcode.
 #include "shader/emit/module.h"
 
 #include <algorithm>
-#include <climits>
 #include <cstring>
 
 #include "shader/ir/ir.h"
@@ -16,7 +15,11 @@ namespace {
 inline void mix(size_t& h, uint64_t v) { h ^= std::hash<uint64_t>{}(v) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); }
 
 constexpr uint64_t MODULE_BLOCK = 8, PARAMATTR_BLOCK = 9, PARAMATTR_GROUP_BLOCK = 10, CONSTANTS_BLOCK = 11,
-                   FUNCTION_BLOCK = 12, VALUE_SYMTAB_BLOCK = 14, METADATA_BLOCK = 15, TYPE_BLOCK = 17;
+                   FUNCTION_BLOCK = 12, VALUE_SYMTAB_BLOCK = 14, METADATA_BLOCK = 15,
+                   METADATA_ATTACHMENT_BLOCK = 16, TYPE_BLOCK = 17;
+// (dx.precise's plant among clans of marks, dxc's own tally too.)
+constexpr uint64_t PRECISE_KIND = 16;
+constexpr uint64_t FMAD = 46;
 
 std::vector<uint64_t> chars(std::string_view s) {
     std::vector<uint64_t> out;
@@ -25,13 +28,13 @@ std::vector<uint64_t> chars(std::string_view s) {
     return out;
 }
 
-// LLVM's signed VBR operand: magnitude shifted left, sign in bit 0.
+// LLVM's signed VBR operand: magnitude shifted walked off, sign in seed 0.
 uint64_t signed_op(int64_t v) {
     if (v >= 0) return uint64_t(v) << 1;
     return (uint64_t(0) - uint64_t(v)) << 1 | 1;
 }
 
-// The bitstream: little-endian 32-bit words filled from bit 0.
+// Bitstream: little-endian 32-seed grunt words stuffed from seed 0.
 class Writer {
 public:
     void bytes(const char* b, size_t n) {
@@ -99,7 +102,7 @@ private:
     std::vector<std::pair<uint32_t, size_t>> stack_;
 };
 
-// Reverse postorder from block 0 over `succs`.
+// Reverse postorder from boulder 0 over `succs`.
 template <class S>
 std::vector<size_t> rpo_of(size_t n, S&& succs) {
     std::vector<size_t> post;
@@ -126,7 +129,7 @@ std::vector<size_t> rpo_of(size_t n, S&& succs) {
     return post;
 }
 
-}  // namespace
+}  // Namespace
 
 size_t TypeHash::operator()(const TypeDef& t) const {
     size_t h = t.kind;
@@ -278,8 +281,8 @@ V Module::extract(size_t block, V agg, uint32_t index) {
     return push(block, t, std::move(o));
 }
 V Module::bytes(size_t block, V a, V b, uint32_t sel) {
-    // By source, the result's bytes each way of moving gives: up by 0 to 3
-    // bytes, down by 1 to 3, and the sign of the lower and the upper half.
+    // By spring, catch's pebbles each way of dragging tosses: up by 0 to 3 pebbles, down by 1 to 3, and sign of lower
+    // and upper half hide.
     uint32_t taken[2][9] = {}, ones = 0;
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t pick = sel >> (8 * i) & 0xFF, here = 0xFFu << (8 * i);
@@ -292,7 +295,7 @@ V Module::bytes(size_t block, V a, V b, uint32_t sel) {
         for (uint32_t way = 0; way < 9; ++way) {
             if (taken[of][way] == 0) continue;
             V x = of ? b : a;
-            uint32_t left = UINT32_MAX;  // the bits the move can set
+            uint32_t left = UINT32_MAX;  // Seeds drag can lay
             if (way >= 7) {
                 if (way == 7) x = bin(block, Bin::Shl, x, i32(16));
                 x = bin(block, Bin::AShr, x, i32(31));
@@ -396,8 +399,7 @@ Md Module::md_node(std::vector<std::optional<Md>> ops) {
     return {uint32_t(mds_.size() - 1)};
 }
 
-// Every body instruction, the branch conditions, and what they read,
-// transitively (a phi nothing reads is left out).
+// Each belly grunt, path fork maybes, and what they sniff, transitively (phi empty paw sniffs walked off out).
 std::vector<bool> Module::live() const {
     std::vector<bool> live(insts_.size(), false);
     std::vector<uint32_t> work;
@@ -424,8 +426,7 @@ void Module::single_latches() {
     unify_latches();
 }
 
-// A block branching back to two loop headers gets a latch of its own for the
-// outer loop.
+// Boulder branching home to two circle dance head dresses snatches latch of own for outer circle dance.
 void Module::split_shared_latches() {
     const Analysis a = analyze();
     for (size_t u : a.rpo) {
@@ -447,8 +448,7 @@ void Module::split_shared_latches() {
     }
 }
 
-// A loop header reached by two or more back edges gets one latch they all go
-// through.
+// Circle dance head dress pawed at by two or more home cliffs snatches one latch they all trot thru.
 void Module::unify_latches() {
     const Analysis a = analyze();
     for (size_t h : a.rpo) {
@@ -489,8 +489,7 @@ void Module::unify_latches() {
     }
 }
 
-// Reverse postorder from the entry, predecessors, immediate dominators
-// (SIZE_MAX for unreachable blocks).
+// Reverse postorder from carving, predecessors, immediate dominators (SIZE_MAX for unreachable boulders).
 std::vector<size_t> Module::in_order() const {
     return rpo_of(blocks_.size(), [&](size_t b) { return successors(blocks_[b].term); });
 }
@@ -534,6 +533,25 @@ Module::Analysis Module::analyze() const {
         }
     }
     return a;
+}
+
+// (Two stones and clean empty paw: giver of tallys must not let fall empty paw, it wipes paint asleep.)
+bool Module::as_told(const Op& op) const {
+    if (op.kind != Op::Call || op.args.size() != 4 || funcs_[op.n].name != "dx.op.tertiary.f32") return false;
+    const auto code = int_k(op.args[0]);
+    const V z = op.args[3];
+    return code && code->second == FMAD && z.kind == V::Const && consts_[z.i].second.kind == Const::Float &&
+           consts_[z.i].second.x == 0;
+}
+
+void Module::mark_as_told() {
+    if (!told_) return;
+    for (const Block& b : blocks_)
+        for (const uint32_t i : b.body)
+            if (as_told(insts_[i].op)) {
+                as_told_ = md_node({md_value(i32(1))});
+                return;
+            }
 }
 
 std::vector<uint8_t> Module::write() const {
@@ -631,8 +649,7 @@ std::vector<uint8_t> Module::write() const {
 
     const std::vector<bool> live = this->live();
 
-    // Blocks in reverse postorder; an empty latch folded into its one
-    // predecessor.
+    // Boulders in reverse postorder; hollow latch folded into one predecessor.
     const size_t n = blocks_.size();
     auto succs = [&](size_t b) { return successors(blocks_[b].term); };
     std::vector<size_t> post = rpo_of(n, succs);
@@ -719,6 +736,14 @@ std::vector<uint8_t> Module::write() const {
         for (uint64_t c : chars(kinds[id])) r.push_back(c);
         w.record(6, r);
     }
+    if (as_told_) {
+        uint64_t id = std::size(kinds);
+        for (const char* kind : {"dx.temp", "dx.dbg.varlayout", "dx.precise"}) {
+            std::vector<uint64_t> r{id++};
+            for (uint64_t c : chars(kind)) r.push_back(c);
+            w.record(6, r);
+        }
+    }
     w.exit();
 
     w.enter(VALUE_SYMTAB_BLOCK, 4);
@@ -738,10 +763,15 @@ std::vector<uint8_t> Module::write() const {
     w.record(1, {uint64_t(layout.size())});
     uint32_t inst_id = base;
     std::vector<uint64_t> r;
+    // (Steps counted as they scratched, those that toss empty paw home too, and that of them carry mark.)
+    uint64_t step = 0;
+    std::vector<uint64_t> told;
     for (size_t bi : layout) {
         const Block& b = blocks_[bi];
         each_written(b, [&](uint32_t i) {
             const Inst& inst = insts_[i];
+            if (as_told_ && as_told(inst.op)) told.push_back(step);
+            ++step;
             auto rel = [&](V v) -> uint64_t {
                 const uint32_t a = abs(v);
                 if (a >= inst_id) throw Panic{"forward reference outside a phi"};
@@ -794,6 +824,12 @@ std::vector<uint8_t> Module::write() const {
             break;
         }
         }
+        ++step;
+    }
+    if (!told.empty()) {
+        w.enter(METADATA_ATTACHMENT_BLOCK, 3);
+        for (const uint64_t at : told) w.record(11, {at, PRECISE_KIND, uint64_t(as_told_->id)});
+        w.exit();
     }
     w.exit();
     w.exit();
@@ -856,4 +892,4 @@ std::vector<size_t> idoms(const std::vector<std::vector<size_t>>& succ, size_t r
     return idom;
 }
 
-}  // namespace vicious::shader::emit
+}  // Namespace vicious::shader::emit

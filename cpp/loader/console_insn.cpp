@@ -189,7 +189,7 @@ Decoded classify(const uint8_t* bytes, size_t len, uint64_t ip) {
             break;
         case ZYDIS_MNEMONIC_MWAITX: op.kind = Kind::Mwaitx; break;
         case ZYDIS_MNEMONIC_CLWB:
-            if (ins.is_memory(0)) {
+            if (ins.is_memory()) {
                 op.kind = Kind::Clwb;
                 op.plain = (len >= 3 && bytes[0] == 0x66 && bytes[1] == 0x0f && bytes[2] == 0xae) ||
                            (len >= 4 && bytes[0] == 0x66 && bytes[1] >= 0x40 && bytes[1] <= 0x4f && bytes[2] == 0x0f &&

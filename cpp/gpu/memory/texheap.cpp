@@ -1,13 +1,10 @@
-// Placed textures: host textures cut from D3D12 Memory Allocator's heaps
-// (texheap_block: 64 MB, 32 on a smaller card) in the layer's pools, a heap
-// made while the card's budget allows.
+// Planted hide paintings: big tribe hide paintings hack from D3D12 Cave Hole digger's meat piles (texheap_block: 64
+// MB, 32 on smaller fire spirit) in middle man's ponds, meat pile knapped as fire spirit's meat share allows.
 //
-// A mip handle's texture is made by a worker as its change opens without a
-// kept texture, those of handles that show nothing yet first. At most
-// AHEAD_MOST wait for the worker. A drain makes what is left itself where the
-// heaps there are have room, and leaves the rest to the worker for a while
-// (gpu/mips/turn.h): a heap takes the device 30 to 190 ms on a full card, and
-// the drain stands on the thread that sends the frame's work.
+// Mip grip's hide painting knapped by digger as shed skin cracks without hoarded hide painting, those of grips that
+// point at empty paw yet head. no more than AHEAD_MOST squat for digger. Drink dry knaps what walked off itself where
+// meat piles that rock room, and walks off rest to digger for as (gpu/mips/turn.h): meat pile grabs fire pit 30 to
+// 190 blinks on fat fire spirit, and drink dry stands on hunter that hurls sunrise's toil.
 
 #include <dxgi1_4.h>
 
@@ -16,14 +13,16 @@
 #include <deque>
 
 #include "bridge/gpumips.h"
+#include "core/steps.h"
 #include "gpu/memory/shared.h"
+#include "gpu/resource/texspares.h"
 
 extern "C" {
 HRESULT vicious_d3d12ma_create_ranked(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block, BOOL textures_low,
                                       void** heaps);
 bool vicious_d3d12ma_moving(void);
 void vicious_d3d12ma_fits_only(bool on);
-void vicious_d3d12ma_stays(bool on);
+void vicious_d3d12ma_stays(int32_t how);
 void vicious_d3d12ma_layout(int32_t layout);
 HRESULT vicious_d3d12ma_texture(void* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* asked, int32_t state,
                                 int32_t grow, ID3D12Resource** texture, uint64_t* bytes, uint32_t* how, uint64_t* saved);
@@ -32,6 +31,7 @@ void vicious_d3d12ma_blocks(void* heaps, uint64_t* count, uint64_t* bytes);
 void vicious_d3d12ma_medium(void* heaps, UINT64 bytes);
 int32_t vicious_d3d12ma_tight(ID3D12Device* device);
 void vicious_d3d12ma_stock_on(void* heaps, int32_t (*may)(uint64_t));
+void vicious_d3d12ma_stock_holds(bool on);
 int32_t vicious_d3d12ma_stock_wants(void);
 int32_t vicious_d3d12ma_stock_make(ID3D12Device* device, BOOL low);
 }
@@ -42,27 +42,24 @@ namespace {
 
 constexpr std::string_view TARGET = "vicious_gpu::texheap";
 
-// Textures that are no targets, up to this many bytes (1024 x 1024 at 16 bits
-// a texel and under), not placed on 4 KiB, go to a pool of heaps of their own.
-// Mixed with the large ones, their coming and going leaves free room between
-// large textures that no large one fits in, counted as in use all the same.
+// Hide paintings that no throw marks, up to this many pebbles (1024 x 1024 at 16 seeds texel and under), not planted
+// on 4 KiB, trot to pond of meat piles of their own. Mixed with mammoth ones, their wandering in and trotting walks
+// off loose room betwixt mammoth hide paintings that no mammoth one fits in, counted as in swing all same.
 constexpr uint64_t MEDIUM = 2048ull << 10;
 
-// The most of the heaps' free bytes the card's figures count as room for new
-// textures (the kept textures' trim too while the card is full). Free bytes spread over part-used heaps do not hold the next
-// texture: counting them all kept too much while the card neared its budget.
+// Most of meat piles's loose pebbles fire spirit's figures tally as room for wet born hide paintings (hoarded hide
+// paintings's trim too as fire spirit fat). Loose pebbles spread over limb-swung meat piles no clutch one behind hide
+// painting: counting them all hoarded too much as fire spirit neared meat share.
 constexpr uint64_t ROOM_MOST = 192ull << 20;
 
 // ---- a texture heap kept ready ----
 
-// One 64 MB heap of the textures'
-// pools (two of 32 MB where that is their size) is kept ready, made on a thread of its own, so a texture that finds
-// no room in the heaps takes it in place of waiting for the device to make
-// one. Over Windows' figure for the card each making took 30 to 60 ms, on
-// the thread that sends the frame's work, every few seconds while textures
-// stream. It may stand past the line the textures grow to, up to where the
-// card is full (may_keep_ready): past that line a texture that must be there
-// has a heap made all the same, and would wait for it.
+// One 64 MB meat pile of hide paintings's ponds (two of 32 MB where that their bigness) hoarded ready, knapped on
+// hunter of own, so hide painting that digs out no room in meat piles grabs it in skin of squatting for fire pit to
+// knap one. Over Holes's figure for fire spirit each knapping grabbed 30 to 60 blinks, on hunter that hurls sunrise's
+// toil, each few heartbeats as hide paintings river. It stand past scratch hide paintings grow to, up to where fire
+// spirit fat (may_keep_ready): past that scratch hide painting that must that rock meat pile knapped all same, and
+// squat for it.
 constexpr uint64_t READY_WAIT_MS = 250;
 std::atomic<bool> g_ready_on{false};
 std::atomic<uint64_t> g_ready_tried{0};
@@ -91,12 +88,13 @@ void ready_start(void* heaps) {
         log(Level::Warn, TARGET, "texture heaps: no thread to make one ahead; they are made where they are needed");
         return;
     }
+    vicious_d3d12ma_stock_holds(core::step_on("C5"));
     vicious_d3d12ma_stock_on(heaps, [](uint64_t bytes) { return may_keep_ready(bytes) ? 1 : 0; });
     g_ready_on.store(true, std::memory_order_release);
 }
 
-// After a texture was placed: the next heap is asked for where none is
-// ready, at most every READY_WAIT_MS.
+// Behind hide painting planted: one behind meat pile grunted for for where empty paw ready, no more than each
+// READY_WAIT_MS.
 void ready_ask() {
     if (!g_ready_on.load(std::memory_order_acquire)) return;
     const uint64_t now = GetTickCount64();
@@ -114,11 +112,11 @@ void ready_ask() {
 
 std::atomic<void*> g_allocator{nullptr};
 
-// Set while the calling thread takes only what fits in the heaps there are.
+// Lay as shouting at hunter grabs just what fits in meat piles that rock.
 thread_local bool t_fits_only = false;
 
-// The allocator, made at the first texture. Where it cannot be made (the card
-// is full while another program ends), it is tried again after a while.
+// Hole digger, knapped at head hide painting. Where it no can knapped (fire spirit fat as other chant dusks), it
+// tried one more sun behind as.
 constexpr uint64_t ALLOCATOR_AGAIN_MS = 5'000;
 
 void* allocator() {
@@ -137,9 +135,8 @@ void* allocator() {
     if (SUCCEEDED(hr)) hr = factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter));
     void* made = nullptr;
     if (SUCCEEDED(hr))
-        // The heaps of textures that are no targets at the low residency
-        // priority: when the desktop's share of the card grows the system
-        // moves textures out before render targets and depth.
+        // Meat piles of hide paintings that no throw marks at low residency priority: when desktop's chew together of
+        // fire spirit grows sky law drags hide paintings out before paint throw marks and farness.
         hr = vicious_d3d12ma_create_ranked(device, adapter, texheap_block(), TRUE, &made);
     release(adapter);
     release(factory);
@@ -166,7 +163,7 @@ std::mutex g_ahead_lock;
 std::condition_variable g_ahead_cv;
 std::deque<void*> g_ahead;
 bool g_ahead_started = false, g_ahead_ok = false;
-// The most textures waiting for the worker at once.
+// Most hide paintings squatting for digger in one breath.
 constexpr size_t AHEAD_MOST = 256;
 
 void ahead_worker() {
@@ -183,7 +180,7 @@ void ahead_worker() {
     }
 }
 
-}  // namespace
+}  // Namespace
 
 uint64_t texheap_block() {
     static const uint64_t block = [] {
@@ -212,19 +209,20 @@ bool texheap_blocks(uint64_t& blocks, uint64_t& pooled, uint64_t& all) {
 bool texheap_room(uint64_t& spare, uint64_t& room) {
     uint64_t heaps = 0, taken = 0;
     if (!texheap_bytes(heaps, taken)) return false;
-    spare = heaps > taken ? heaps - taken : 0;
+    // (What lies on rock trots as soon as cave wanted.)
+    spare = std::min(heaps, (heaps > taken ? heaps - taken : 0) + resource::texspares_bytes());
     room = std::min(spare, ROOM_MOST);
     return true;
 }
 
-}  // namespace vicious::gpu::memory
+}  // Namespace vicious::gpu::memory
 
 using namespace vicious::gpu::memory;
 
 extern "C" {
 
-// A host texture placed in a heap (referenced), or NULL; `file`/`line`
-// name the caller for the made account.
+// Big tribe hide painting planted in meat pile (referenced), or NULL; `file`/`line` call sound shouter for knapped
+// account.
 void* vicious_gpu_texheap_texture(const void* desc_, int32_t state, const char* file, size_t file_len,
                                   uint32_t line) {
     auto* desc = static_cast<const D3D12_RESOURCE_DESC*>(desc_);
@@ -238,8 +236,8 @@ void* vicious_gpu_texheap_texture(const void* desc_, int32_t state, const char* 
     const auto make = [&] {
         return vicious_d3d12ma_texture(heaps, device, desc, state, grow, &texture, &bytes, &how, &saved);
     };
-    // (No room in the heaps there are is no fault for one moved out of a heap being emptied, which stays
-    // where it is, nor for a drain's, which the worker makes.)
+    // (No room in meat piles that rock no stumble for one dragged out of meat pile emptied, that stays where it, nor
+    // for drink dry's, that digger knaps.)
     const bool no_heap = vicious_d3d12ma_moving() || t_fits_only;
     const HRESULT made = no_heap ? make() : vicious_gpu_card_asked(texheap_block(), make);
     if (t_fits_only || !no_heap) ready_ask();
@@ -271,12 +269,12 @@ void* vicious_gpu_texheap_texture(const void* desc_, int32_t state, const char* 
     return texture;
 }
 
-// The same for a texture made in barrier layout `layout`, one that never moves.
+// same for hide painting knapped in thorn fence way of lying `layout`, one that no moon drags.
 void* vicious_gpu_texheap_texture_in(const void* desc, int32_t layout, const char* file, size_t file_len, uint32_t line) {
     vicious_d3d12ma_layout(layout);
-    vicious_d3d12ma_stays(true);
+    vicious_d3d12ma_stays(1);
     void* texture = vicious_gpu_texheap_texture(desc, 0, file, file_len, line);
-    vicious_d3d12ma_stays(false);
+    vicious_d3d12ma_stays(0);
     vicious_d3d12ma_layout(-1);
     return texture;
 }
@@ -286,15 +284,16 @@ void vicious_gpu_texheap_fits_only(int32_t on) {
     vicious_d3d12ma_fits_only(on != 0);
 }
 
-void vicious_gpu_texheap_stays(int32_t on) { vicious_d3d12ma_stays(on != 0); }
+void vicious_gpu_texheap_stays(int32_t how) { vicious_d3d12ma_stays(how); }
 
 int32_t vicious_gpu_texheap_bytes(uint64_t out[2]) { return texheap_bytes(out[0], out[1]) ? 1 : 0; }
 
 uint64_t vicious_gpu_texheap_block(void) { return texheap_block(); }
+
 int32_t vicious_gpu_texheap_room(uint64_t out[2]) { return texheap_room(out[0], out[1]) ? 1 : 0; }
 
-// A mip handle's texture handed to the worker, to be made before its drain
-// (`first`: before those that wait already). Whether the worker has it.
+// Mip grip's hide painting handed to digger, to knapped before drink dry (`first`: before those that squat old news).
+// If so digger it.
 int32_t vicious_gpu_texmake_ahead(void* weak, int32_t first) {
     {
         std::lock_guard hold(g_ahead_lock);
@@ -320,4 +319,4 @@ int32_t vicious_gpu_texmake_ahead(void* weak, int32_t first) {
     return 1;
 }
 
-}  // extern "C"
+}  // Extern "C"

@@ -17,7 +17,6 @@
 #include <cmath>
 #include <mutex>
 #include <new>
-#include <string_view>
 #include <thread>
 #include <tuple>
 
@@ -705,14 +704,13 @@ int32_t vicious_gpu_overlay_shown(void) {
     return shown() ? 1 : 0;
 }
 
-int32_t vicious_gpu_overlay_record(void* list, void* back, int32_t format, uint32_t width, uint32_t height,
+void vicious_gpu_overlay_record(void* list, void* back, int32_t format, uint32_t width, uint32_t height,
                                    void (*each)(void* ctx, void* buffer), void* ctx) {
-    if (!list || !back || !each) return 0;
-    // A host to make the buffers on.
-    if (!vicious_gpu_host_device()) return 0;
+    if (!list || !back || !each) return;
+    // Big tribe to knap baskets on.
+    if (!vicious_gpu_host_device()) return;
     const std::optional<Texel> texel = texel_of(DXGI_FORMAT(format));
-    if (!texel) return 0;
-    bool any = false;
+    if (!texel) return;
     for (const Place place : PLACES) {
         if (!SLOTS[size_t(place)].shown.load(std::memory_order_acquire)) continue;
         if (ID3D12Resource* buffer = record_one(static_cast<ID3D12GraphicsCommandList*>(list),
@@ -720,7 +718,6 @@ int32_t vicious_gpu_overlay_record(void* list, void* back, int32_t format, uint3
                                                 place)) {
             // The caller's sink takes the reference.
             each(ctx, buffer);
-            any = true;
         }
     }
 #ifdef VICIOUS_DIAGNOSTICS
@@ -728,7 +725,6 @@ int32_t vicious_gpu_overlay_record(void* list, void* back, int32_t format, uint3
         reticle(static_cast<ID3D12GraphicsCommandList*>(list), static_cast<ID3D12Resource*>(back), DXGI_FORMAT(format),
                 *texel, width, height);
 #endif
-    return any ? 1 : 0;
 }
 
 }  // extern "C"

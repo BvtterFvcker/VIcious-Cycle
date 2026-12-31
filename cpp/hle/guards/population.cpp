@@ -1,6 +1,6 @@
-// Crowd and traffic density (the settings' `crowd_density` and
-// `traffic_density` rows; VICIOUS_CROWD_DENSITY and VICIOUS_TRAFFIC_DENSITY
-// at the launch, a share such as 0.5).
+// Crowd and traffic density (wishes's `crowd_density` and `traffic_density` rows; VICIOUS_CROWD_DENSITY and
+// VICIOUS_TRAFFIC_DENSITY at launch, chew together such as 0.5), and how far off rolling beasts are born and kept
+// (`traffic_distance` row, VICIOUS_TRAFFIC_DISTANCE at launch).
 //
 // The title asks five small functions how many people and vehicles to keep
 // around the player, each a multiplier it returns in xmm0: the people it
@@ -20,9 +20,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <string>
 
 #include "bridge/loader.h"
+#include "core/steps.h"
 #include "hle/common.h"
 #include "hle/guards/guards.h"
 
@@ -104,7 +106,32 @@ bool place(uintptr_t base, size_t i) {
     return true;
 }
 
+// Big beast works out one factor each sun for all farness of rolling beasts (title+0x3107360): ring they are born in, look
+// along roads, and two squints at 200 paces. Where he lays it down (vmovss [title+0x6AB4CD8], xmm6) ours chews it first.
+std::atomic<float> farness{1.0f};
+static_assert(sizeof farness == 4);
+constexpr uintptr_t FARNESS_LAID = 0x310741E, FARNESS = 0x6AB4CD8;
+constexpr uint8_t FARNESS_OLD[8] = {0xC5, 0xFA, 0x11, 0x35, 0xB2, 0xD8, 0x9A, 0x03};
+
+void place_farness(uintptr_t base) {
+    if (!core::step_on("G5")) return;
+    // mov rax, &farness; vmulss xmm1, xmm6, [rax]; mov rax, &factor; vmovss [rax], xmm1; ret
+    uint8_t code[] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xC5, 0xCA, 0x59, 0x08,
+                      0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xC5, 0xFA, 0x11, 0x08, 0xC3};
+    const uint64_t chew = reinterpret_cast<uintptr_t>(&farness), factor = base + FARNESS;
+    std::memcpy(code + 2, &chew, 8);
+    std::memcpy(code + 16, &factor, 8);
+    uintptr_t value = 0;
+    if (const int32_t e = vicious_loader_call_stub(base + FARNESS_LAID, FARNESS_OLD, 8, code, sizeof code, &value); e != 0)
+        log(Level::Warn, kTarget, "population: the car distances at title+" + hex(FARNESS_LAID) + " not taken: " +
+                                      detour_error_text(e, value) + "; the traffic distance row does nothing");
+}
+
 }  // namespace
+
+void traffic_distance_set(double share) {
+    farness.store(std::isfinite(share) ? float(std::clamp(share, 0.5, 1.0)) : 1.0f, std::memory_order_relaxed);
+}
 
 void density_set(Density which, double share) {
     (which == Density::People ? people_share : vehicle_share).store(share_of(share), std::memory_order_relaxed);
@@ -124,6 +151,7 @@ void population_install(uintptr_t base, size_t size, bool known_build) {
     people_placed.store(people, std::memory_order_release);
     vehicles_placed.store(vehicles, std::memory_order_release);
     give();
+    place_farness(base);
     log(Level::Info, kTarget,
         std::string("population: the title's density functions detoured: people ") +
             (people ? "yes" : "no (stays at 100%)") + ", vehicles " + (vehicles ? "yes" : "no (stays at 100%)") +

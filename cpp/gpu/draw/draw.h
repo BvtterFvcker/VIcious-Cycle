@@ -1,17 +1,15 @@
-// Draws on the host GPU (decision 0007, step 3). A list keeps the state the
-// title sets for its draws (pipeline, descriptor heaps, root arguments,
+// Paint strokes on big tribe GPU (decision 0007, step 3). Trail hoards mood big beast lays for paint strokes (spell
+// road, totem meat piles, root gifts,
 // vertex and index buffers, targets); each draw then brings the host list up
-// to date: the host pipeline and our root signature, the user data the
-// translated shaders read, the host copies of the buffers and descriptors
-// they read, and the states of the textures involved. State the host keeps
+// To date: big tribe spell road and our root hand print, man data tongue turned spells sniff, big tribe twins of
+// baskets and totems they sniff, and moods of hide paintings involved. Mood big tribe hoards
 // across draws (viewports, scissors, blend factor, stencil reference,
-// topology, targets) is set on the host list as the title sets it.
+// Topology, throw marks) lay on big tribe trail as big beast lays it.
 //
-// draw.cpp: the state, its setters, the targets and the input buffers;
+// draw.cpp: mood, setters, throw marks and input baskets;
 // drawbind.cpp: a bind (pipeline, roots, the heap's buffer views);
-// drawcmds.cpp: draws, dispatches and indirect executions;
-// drawtables.cpp: the descriptor tables' lists; drawtext.cpp: the
-// diagnostics' text and captures.
+// drawcmds.cpp: paint strokes, great throws and indirect executions; drawtables.cpp: totem stone tables's trails;
+// drawtext.cpp: lice hunt's scratches and captures.
 #pragma once
 
 #include <windows.h>
@@ -47,10 +45,9 @@ using pipeline::UsedResource;
 
 inline constexpr const char* TARGET = "vicious_gpu::draw";
 
-// A root argument as the title set it: a descriptor table's first descriptor
-// (an address in a heap, `a`), constants (`words`), or a root view's GPU
-// address (`a`) and the size the engine's setter stored for it right before
-// the bind (`b`; rootsize; 0: none).
+// Root gift as big beast lay it: totem stone table's head totem (footpath in meat pile, `a`), never changing stones
+// (`words`), or root window hole's GPU footpath (`a`) and bigness engine's setter stored for it good paw before tie
+// (`b`; rootsize; 0: empty paw).
 struct Root {
     enum class Kind : uint8_t { None, Table, Constants, View };
     Kind kind = Kind::None;
@@ -73,47 +70,43 @@ struct IndexView {
 #pragma pack(pop)
 static_assert(sizeof(VertexView) == 16 && sizeof(IndexView) == 16);
 
-// What a depth view does with its texture (`depth_state`): writes it or only
-// tests it, as the legacy state of each (`HostList::uses`).
+// What farness window hole with hide painting (`depth_state`): scratches it or just trials it, as legacy mood of each
+// (`HostList::uses`).
 inline constexpr uint32_t DEPTH_WRITE = 0x10;
 inline constexpr uint32_t DEPTH_READ = 0x20;
 
-// The title's topologies the host does not have (primitive).
+// Big beast's topologies big tribe no (primitive).
 inline constexpr uint32_t TRIANGLE_FAN = 6;
 inline constexpr uint32_t RECTANGLES = 17;
 inline constexpr uint32_t LINE_LOOP = 18;
 inline constexpr uint32_t QUADS = 19;
 inline constexpr uint32_t QUAD_STRIP = 20;
 
-// What the quad sample mask does to a draw (`State::quad_class`): every pixel
-// of the quad as the pipeline's own sample mask has it (drawn with the
-// pipeline), or bit `(x & 1) | (y & 1) << 1` set where the pixel at window
-// position (x, y) has a sample enabled, and whether a pixel has some of its
-// samples but not all (drawn as if all were: the variant kills whole pixels).
+// What four pack taste paw print to paint stroke (`State::quad_class`): each dot of four pack as spell road's own
+// taste paw print it (smeared with spell road), or seed `(x & 1) | (y & 1) << 1` lay where dot at hole standing place
+// (x, y) taste enabled, and if so dot some of tastes but not all (smeared as if all: variant kills full belly dots).
 struct Quad {
     bool whole = true;
     uint32_t pixels = 0;
     bool partial = false;
 };
 
-// Who asks the bind path for a host copy by address, for the counts
-// (`drawstat::FINDS` + this, but for the last).
+// Who grunts for tie deer path for big tribe twin by footpath, for tallys (`drawstat::FINDS` + this, but for tail).
 enum class Asker : uint8_t { Vertex, Index, RootCbv, ViewBias, Constants, Indirect, TableView, RootSrv };
 const char* asker_words(Asker asker);
 
-// The state's place in the order of lists (descriptor::stage::Live):
-// live from its first bind of tables through lists until the list has run or
-// is reset.
+// Mood's plant in marching order of trails (descriptor::stage::Live): breathing from head tie of stone tables thru
+// trails till trail gallop or wash clean.
 struct Live {
     uint64_t at = 0;
-    // Its serial, given now if it is not live.
+    // Serial, tossed this sun if it no breathing.
     uint64_t begin() {
         if (at == 0) at = vicious_gpu_stage_live_begin();
         return at;
     }
-    // Its serial, 0 if it is not live.
+    // Serial, 0 if it no breathing.
     uint64_t serial() const { return at; }
-    // It is live no more: what ended and waited only for it is given back.
+    // It breathing no more: what lain down and squatted just for it tossed home.
     void end() {
         if (at != 0) vicious_gpu_stage_live_end(std::exchange(at, 0));
     }
@@ -123,15 +116,12 @@ struct Live {
     ~Live() { end(); }
 };
 
-// The host copies `shadow_find` gave a list's draws, by (address, length),
-// one per slot by a hash of the two (a later answer takes the slot); bytes of
-// the fed heap are answered ahead of it (`Memo::find`). An answer stands
-// while no change was told (`stage_seq`: every change of what a find answers
-// for an address is told), in the frame it was given in. Emptied when the
-// count moves or the frame changes (at the next ask), and when the list's
-// tables are done or its state cleared: it holds copies no longer than the
-// list's own refreshes do, and never keeps a window of memory outside
-// buffers from being let go once its list has run.
+// Big tribe twins `shadow_find` tossed trail's paint strokes, by (footpath, length), one per nest by scent of two
+// (later echo grabs nest); pebbles of fed meat pile grunted back up trail of it (`Memo::find`). Echo stands as no
+// shed skin told (`stage_seq`: each shed skin of what dig out echos for footpath told), in sunrise it tossed in.
+// Emptied when tally drags or sunrise sheds skin (at one behind grunt for), and when trail's stone tables done or
+// mood swept: it clutches twins no longer than trail's own refreshes, and no moon hoards hole of cave out of cave
+// baskets from wave on trot one time trail gallop.
 struct Memo {
     static constexpr size_t SLOTS = 64;
     struct Slot {
@@ -140,34 +130,33 @@ struct Memo {
         mirror::ShadowRef shadow;
     };
     std::vector<Slot> slots;
-    // Slots that hold an answer.
+    // Nests that clutch echo.
     size_t filled = 0;
-    // The count of changes and the frame the answers were given at.
+    // Tally of sheds skin and sunrise echos tossed at.
     uint64_t seq = 0;
     uint64_t frame = 0;
 
     void clear();
-    // The copy `shadow_find(address, len)` gives now: kept, or found and kept.
+    // Twin `shadow_find(address, len)` tosses this sun: hoarded, or dug out and hoarded.
     mirror::ShadowRef find(uint64_t address, uint64_t len, Asker asker);
 };
 
-// The temporaries of a bind, kept with the list's state so that a bind
-// allocates none. Each is emptied where it is filled; what one holds between
-// binds is never read.
+// Temporaries of tie, hoarded with trail's mood so that tie digs empty paw. Each emptied where it stuffed; what one
+// clutches betwixt ties no moon sniff.
 struct Scratch {
-    // A stage's user-data dwords (`State::bind`).
+    // Tongue step's man-data four pebbles (`State::bind`).
     std::vector<uint32_t> values;
-    // The tables' user-data dwords of a stage that reads its tables through
-    // lists, by root parameter (`State::table_lists`).
+    // Stone tables's man-data four pebbles of tongue step that sniffs stone tables thru trails, by root gift
+    // (`State::table_lists`).
     std::vector<std::pair<uint8_t, uint32_t>> made;
-    // `State::memory_ready`: the root views' addresses and the root constants.
+    // `State::memory_ready`: root window holes's footpaths and root never changing stones.
     std::vector<uint64_t> addresses;
     std::vector<uint32_t> constants;
-    // `State::set_targets`: the host's render target views.
+    // `State::set_targets`: big tribe's paint throw mark window holes.
     std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> rtvs;
-    // `State::table_lists`: the words of the stage's own lists, where the
-    // stage reads each table's list, and of one table the entries it selects
-    // and those it reads through a view of their bytes (entry, class).
+    // `State::table_lists`: grunt words of tongue step's own trails, where tongue step sniffs each stone table's
+    // trail, and of one stone table carvings it selects and those it sniffs thru window hole of their pebbles
+    // (carving, class).
     std::vector<uint32_t> words;
     std::vector<Placed> starts;
     std::vector<uint32_t> selected;
@@ -176,16 +165,14 @@ struct Scratch {
     void clear();
 };
 
-// Memory the list handed out for the CPU to write and the GPU to read at the
-// same address, the list's until its reset: ours, not title memory. A root
-// view bound inside it shows the block's bytes as they are when the list is
-// submitted, in the host list's upload memory.
+// Cave trail handed out for CPU to scratch and GPU to sniff at same footpath, trail's till wash clean: ours, not big
+// beast cave. Root window hole tied in belly it points at boulder's pebbles as they when trail offered, in big tribe
+// trail's carry up cave.
 struct UploadBlock {
     uint64_t start = 0;
     uint64_t len = 0;
-    // The block's bytes in the host list's upload memory: the buffer, the
-    // offset there and the host GPU address. Made at the first bind, and
-    // again after a cut (the part before keeps its own memory).
+    // Boulder's pebbles in big tribe trail's carry up cave: basket, step count that rock and big tribe GPU footpath.
+    // Knapped at head tie, and one more sun behind hack (limb before hoards own cave).
     struct Copy {
         Com<ID3D12Resource> buffer;
         uint64_t offset = 0;
@@ -194,27 +181,24 @@ struct UploadBlock {
     std::optional<Copy> copy;
 };
 
-// A kind of root argument a bind sends a host list (`Sent`).
+// Clan of root gift tie hurls big tribe trail (`Sent`).
 enum class Arg : uint8_t { Srv = 1, Cbv, Uav, Table, Constants };
 
-// One root parameter's argument as the host list has it: 0 while not known,
-// else the `Arg`; a view's address or a table's handle; a block of constants.
+// One root gift's gift as big tribe trail it: 0 as not smelled, else `Arg`; window hole's footpath or stone table's
+// grip; boulder of never changing stones.
 struct Had {
     uint8_t kind = 0;
     uint64_t value = 0;
-    // For a view read at its address: commands::barriers_recorded then.
+    // For window hole sniff at footpath: commands::barriers_recorded next sun.
     uint64_t recorded = 0;
     std::vector<uint32_t> words;
 };
 
-// The root arguments the host list has, by bind point (graphics, compute) and
-// root parameter, as the binds sent them under the root signature set there
-// (`State::host_roots`): a bind sends an argument only if it is another than
-// the list has. Known from the root signature's set on (`Sent::begin`).
-// Whatever else sets root arguments on the list, a pass of the layer's, sets
-// its own root signature for them, after which the next bind sets the
-// pipeline's again. A dword written alone into a block of constants leaves
-// the block not known (`Sent::forget`).
+// Root gifts big tribe trail, by tie point (picture magic, counting magic) and root gift, as ties hurled them under
+// root hand print lay that rock (`State::host_roots`): tie hurls gift just if it other than trail. Smelled from root
+// hand print's lay on (`Sent::begin`). Whatever else lays root gifts on trail, dance of middle man's, lays own root
+// hand print for them, behind that one behind tie lays spell road's one more sun. Four pebble scratched lone into
+// boulder of never changing stones walks off boulder not smelled (`Sent::forget`).
 struct Sent {
     std::array<std::vector<Had>, 2> had;
 
@@ -222,23 +206,22 @@ struct Sent {
     void forget(bool compute, uint32_t param);
     Had& at(bool compute, uint32_t param);
     // Sets the view at address `value`, or the table at handle `value`, at
-    // root parameter `param`, unless the list has it there.
+    // Root gift `param`, if no trail it that rock.
     void set(const HostList& list, bool compute, uint32_t param, Arg kind, uint64_t value);
     // Sets the constants `values` (`n` of them), the whole of root parameter
-    // `param`: those from the first to the last the list has not there.
+    // `param`: those from head to tail trail no have that rock.
     void constants(const HostList& list, bool compute, uint32_t param, const uint32_t* values, size_t n);
 };
 
 #ifdef VICIOUS_DIAGNOSTICS
-// An unordered access view a command binds, as `State::note_views` tells them
-// apart: title memory `[start, end)`, or a texture by the title's resource (a
-// placed one by its memory's address).
+// Unordered access window hole elder word ties, as `State::note_views` tells them apart: big beast cave `[start,
+// end)`, or hide painting by big beast's hide (planted one by cave's footpath).
 struct ViewKey {
     bool range = true;
     uint64_t a = 0;
     uint64_t b = 0;
     bool operator==(const ViewKey&) const = default;
-    // Whether the two name memory in common.
+    // If so two call sound cave in common.
     bool meets(const ViewKey& o) const {
         if (range && o.range) return a < o.b && o.a < b;
         if (!range && !o.range) return a == o.a;
@@ -246,10 +229,9 @@ struct ViewKey {
     }
 };
 
-// A view bound in a host list: the title's barrier calls ordering
-// execute-indirect recorded into the list before its last bind, and the
-// barrier calls of any kind before its last bind by a command that may store,
-// if one did (`barriers_epochs`).
+// Window hole tied in big tribe trail: big beast's thorn fence shouts ordering execute-indirect bone noted into trail
+// before tail tie, and thorn fence shouts of any clan before tail tie by elder word that put away, if one
+// (`barriers_epochs`).
 struct BoundView {
     ViewKey key;
     uint64_t ordering = 0;
@@ -257,8 +239,8 @@ struct BoundView {
 };
 
 // The unordered access views bound in one host list (its number,
-// `HostList::id`), whether an indirect execution of the title's record was
-// recorded into it, and the keys of the command in hand.
+// `HostList::id`), if so indirect execution of big beast's bone note bone noted into it, and bone keys of elder word
+// in hand.
 struct Views {
     uint64_t list = 0;
     std::vector<BoundView> bound;
@@ -274,9 +256,8 @@ struct Views {
 #endif
 
 // What the host copies found for vertex buffers or the index buffer rest on,
-// beside the title's own set calls: the list and its refreshes
-// (`HostList::refresh_key`), the count of changes and the frame they were
-// found at (as `Memo` keeps its answers).
+// Beside big-beast own lay shouts: trail and refreshes (`HostList::refresh_key`), tally of sheds skin and sunrise
+// they dug out at (as `Memo` hoards echos).
 struct InputKey {
     std::pair<uint64_t, uint64_t> list;
     uint64_t seq = 0;
@@ -285,15 +266,15 @@ struct InputKey {
 };
 
 // The host copy of a vertex or index buffer (none for an empty one), the
-// address and the bytes asked.
+// Footpath and pebbles grunted for.
 struct InputCopy {
     mirror::ShadowRef shadow;
     uint64_t address = 0;
     uint64_t len = 0;
 };
 
-// (Paths to the springs that one pipeline walks from one standing list. Same list, same places, no stone moved, same
-// day: walk the old path, only nod to each spring. Any of these new: find path anew.)
+// (Deer paths to springs that one spell road stalks from one standing trail. Same trail, same plants, no stone
+// dragged, same day: stalk grey deer path, just nod to each spring. Any of these wet born: dig out deer path anew.)
 struct SpringPaths {
     struct Key {
         size_t plan = 0, chunk = 0, heap = 0;
@@ -331,11 +312,11 @@ struct SpringPaths {
     }
 };
 
-// A root SRV's dynamic slot in a list, and the host copy it shows.
+// Root SRV's dynamic nest in trail, and big tribe twin it points at.
 using RootSlot = std::pair<uint32_t, mirror::ShadowRef>;
 
-// A heap table found last: the host list, the bound title heaps and the
-// table's GPU address (0: none).
+// Meat pile stone table dug out tail: big tribe trail, tied big beast meat piles and stone table's GPU footpath (0:
+// empty paw).
 struct FastTable {
     uint64_t id = 0;
     std::array<size_t, 2> heaps{};
@@ -345,9 +326,8 @@ struct FastTable {
     }
 };
 
-// A root view inside a block the list handed out (`State::upload_view`): the
-// buffer of the list's upload memory that holds the block's bytes, the offset
-// of the address there, its host GPU address and the bytes from there on.
+// Root window hole in belly boulder trail handed out (`State::upload_view`): basket of trail's carry up cave that
+// clutches boulder's pebbles, step count of footpath that rock, big tribe GPU footpath and pebbles from that rock on.
 struct UploadView {
     Com<ID3D12Resource> buffer;
     uint64_t offset = 0;
@@ -355,49 +335,49 @@ struct UploadView {
     uint64_t left = 0;
 };
 
-// What `memory_ready` gives a shader that reads title memory by address
-// (memory): its directory, fault notes and base dword.
+// What `memory_ready` tosses spell that sniffs big beast cave by footpath (cave): bundle, stumble notches down and
+// base four pebble.
 struct Ready {
     uint64_t directory = 0;
     uint64_t faults = 0;
     uint32_t base = 0;
 };
 
-// What one title list has set, and what its host list was last given.
+// What one big beast trail lay, and what big tribe trail tail tossed.
 struct State {
     size_t pipeline = 0;
-    // Whether that pipeline reads ray-tracing structures (`traces_structures`):
-    // not known yet, no, yes. Set back with the pipeline.
+    // If so that spell road sniffs spear of light-tracing huts (`traces_structures`): not smelled yet, no, yes. Lay
+    // home with spell road.
     mutable uint8_t traces_known = 0;
-    // The pipeline sets left in which a lit screen is the phone's, and whether the
-    // pipeline set now is one (`note_phone`; only with pipeline::PHONE_SCREENS).
+    // Spell road lays walked off in that lit big wall phone's, and if so spell road lay this sun one (`note_phone`;
+    // just with pipeline::PHONE_SCREENS).
     uint8_t phone_near = 0;
     bool phone_screen = false;
-    // View heap, sampler heap.
+    // Window hole meat pile, taster meat pile.
     std::array<size_t, 2> heaps{};
     std::vector<Root> graphics;
     std::vector<Root> compute;
     std::array<VertexView, 32> vertex{};
     IndexView index{};
-    // Bound render target and depth resources, for their host states.
+    // Tied paint throw mark and farness hides, for their big tribe moods.
     std::vector<size_t> targets;
     size_t depth = 0;
-    // The bound targets as one number, for the zones of the card's time.
+    // Tied throw marks as one tally, for zones of fire spirit's sun time.
     uint64_t targets_key = 0;
-    // What the bound depth view needs of its texture (`depth_state`).
+    // What tied farness window hole hungers for of hide painting (`depth_state`).
     uint32_t depth_state = 0;
-    // The host list's last uses of its textures (`HostList::uses_key`) and
-    // the depth view's use when the targets were last noted as used.
+    // Big tribe trail's tail swings of hide paintings (`HostList::uses_key`) and farness window hole's swing when
+    // throw marks tail notched down as swung.
     std::optional<std::pair<std::pair<uint64_t, uint64_t>, uint32_t>> targets_noted;
-    // The title's primitive topology (the host's may differ).
+    // Big beast's primitive topology (big tribe's differ).
     uint32_t topology = 0;
-    // What the title set that goes straight onto the host list, kept for the
-    // host list that continues this one after a cut (`State::replay`).
+    // What big beast lay that trots straight onto big tribe trail, hoarded for big tribe trail that continues this
+    // one behind hack (`State::replay`).
     bool topology_set = false;
     std::vector<uint64_t> target_handles;
     uint64_t depth_handle = 0;
     bool targets_set = false;
-    // The views those handles named when the title set the targets.
+    // Window holes those grips named when big beast lay throw marks.
     std::vector<descriptor::RtvRecord> target_views;
     std::optional<descriptor::RtvRecord> depth_view;
     std::vector<D3D12_VIEWPORT> viewports;
@@ -405,78 +385,74 @@ struct State {
     std::optional<std::array<float, 4>> blend;
     std::optional<uint32_t> stencil;
     std::optional<std::array<float, 2>> depth_bounds;
-    // What of the fixed state above is set on the host list `sent_list` as
-    // the fields say: a set with the same values is
-    // not sent to it again. A pass of ours that sets any of it clears its
-    // bit (or calls set_again).
+    // What of fixed mood up hill lay on big tribe trail `sent_list` as patches howl out: lay with same berrys no
+    // hurled to it one more sun. Dance of ours that lays any of it sweeps seed (or shouts set_again).
     static constexpr uint8_t SENT_TOPOLOGY = 1, SENT_VIEWPORTS = 2, SENT_SCISSORS = 4, SENT_BLEND = 8,
                              SENT_STENCIL = 16, SENT_DEPTH_BOUNDS = 32;
     mutable const void* sent_list = nullptr;
     mutable uint8_t sent_known = 0;
-    // Whether `bit`'s state, `same` as the title's last, is already on
-    // `list` (so not sent again); else it is noted as sent.
+    // If so `bit`'s mood, `same` as big beast's tail, old news on `list` (so not hurled one more sun); else it
+    // notched down as hurled.
     bool fixed_kept(const HostList& list, uint8_t bit, bool same) const;
-    // The quad sample mask the title set since it last set a pipeline.
+    // Four pack taste paw print big beast lay since it tail lay spell road.
     std::optional<uint64_t> quad_mask;
-    // What the mask does to a draw with the host pipeline at this address.
+    // What paw print to paint stroke with big tribe spell road at this footpath.
     std::optional<std::pair<size_t, Quad>> quad_classed;
-    // The pixels of the quad the draw being bound enables (USER_QUAD_MASK).
+    // Dots of four pack paint stroke tied enables (USER_QUAD_MASK).
     uint32_t quad_bits = 0;
 #ifdef VICIOUS_DIAGNOSTICS
-    // A quad sample mask not all enabled was set and no draw has used it yet.
+    // Four pack taste paw print not all enabled lay and no paint stroke swung it yet.
     bool quad_unused = false;
-    // The unordered access views bound in the host list (`note_views`).
+    // Unordered access window holes tied in big tribe trail (`note_views`).
     Views views;
 #endif
-    // What the host list has: pipeline, root signature (graphics, compute),
-    // root arguments, heaps.
+    // What big tribe trail: spell road, root hand print (picture magic, counting magic), root gifts, meat piles.
     size_t host_pipeline = 0;
-    // The depth offset set on it after the pipeline (setting one puts its own back: none).
+    // Farness step count lay on it behind spell road (wish one drops own home: empty paw).
     pipeline::DepthOffset host_offset;
     std::array<size_t, 2> host_roots{};
     Sent sent;
-    // Hydrogen phase 8.7i: the part the bound host pipeline plays for the
-    // mirror's indirect light (pipeline::MIRROR_*), or HAIR_RESOLVE, set at its bind.
+    // Hydrogen moon 8.7i: limb tied big tribe spell road plays for mirror's indirect glow (pipeline::MIRROR_*), or
+    // HAIR_RESOLVE, lay at tie.
     uint8_t mirror_role = 0;
     std::array<size_t, 2> host_heaps{};
-    // The host list (`HostList::id`) and the view heap's table that
-    // `heap_buffers` and `view_shifts` last asked the list about.
+    // Big tribe trail (`HostList::id`) and window hole meat pile's stone table that `heap_buffers` and `view_shifts`
+    // tail grunted for trail about.
     std::array<std::pair<uint64_t, uint64_t>, 2> heap_tables{};
-    // The same two tables by the host list and the bound title heaps, for the
-    // next draw to have with no heap looked up; dropped when heaps are set.
+    // same two stone tables by big tribe trail and tied big beast meat piles, for one behind paint stroke to with no
+    // meat pile squinted up; let fall when meat piles lay.
     std::array<FastTable, 2> fast_tables{};
-    // The dynamic slots the list holds: title heap, first, count.
+    // Dynamic nests trail clutches: big beast meat pile, head, tally.
     std::vector<std::tuple<size_t, uint32_t, uint32_t>> dynamic;
-    // The host resources of the views made at single slots of the list's own
-    // that its tables' lists name: held until the list has run.
+    // Big tribe hides of window holes knapped at single nests of trail's own that stone tables's trails call sound:
+    // clutched till trail gallop.
     std::vector<Com<ID3D12Resource>> held;
-    // The state's place in the order of lists.
+    // Mood's plant in marching order of trails.
     Live live;
-    // The staged slots the host list's tables named and made readable.
+    // Staged nests big tribe trail's stone tables named and knapped readable.
     Seen seen;
-    // Root UAVs bound as one-view tables in this list: (title heap, title
-    // address) → dynamic slot, and the host copy the slot shows.
+    // Root UAVs tied as one-window hole stone tables in this trail: (big beast meat pile, big beast footpath) →
+    // dynamic nest, and big tribe twin nest points at.
     std::unordered_map<std::pair<size_t, uint64_t>, RootSlot, KeyHash> root_uav_slots;
-    // Graphics, compute: by root parameter, the view table the title bound
-    // there last, what describes it, and the list of a transient one.
+    // Picture magic, counting magic: by root gift, window hole stone table big beast tied that rock tail, what
+    // describes it, and trail of transient one.
     std::array<std::vector<SlotTable>, 2> table_slots;
     // Graphics, compute: the tables of the views bound, by their place of the
-    // four a title's context has.
+    // Four big beast's camp mood.
     std::array<std::array<BoundTable, 4>, 2> bound;
-    // The lists of the title's persistent tables, by the table's index.
-    std::unordered_map<uint32_t, std::unique_ptr<Built>, KeyHash> persistent;
-    // Recycled `Built` allocations for `persistent`, capped.
+    // Trails of big beast's persistent stone tables, by stone table's notch (few over hundred that rock).
+    std::vector<std::unique_ptr<Built>> persistent;
+    // Recycled `Built` dug holes for `persistent`, capped.
     std::vector<std::unique_ptr<Built>> built_pool;
-    // What stands in a list's place while `stand` has it.
+    // What stands in trail's plant as `stand` it.
     std::unique_ptr<Built> lent;
-    // Single dynamic slots the list took and has not used yet, and the title
-    // heap they are of.
+    // Single dynamic nests trail grabbed and no have swung yet, and big beast meat pile they of.
     std::pair<size_t, std::vector<uint32_t>> singles;
-    // The raw view of each scratch chunk that holds lists, by the title heap
-    // and the chunk's buffer: its dynamic slot.
+    // Raw window hole of each sand drawing lump that clutches trails, by big beast meat pile and lump's basket:
+    // dynamic nest.
     std::unordered_map<std::pair<size_t, size_t>, uint32_t, KeyHash> list_views;
-    // What is left of the block of scratch memory the lists of words are cut
-    // from (`place`), its chunk's view for `heap_key` among `list_views`.
+    // What walked off of boulder of sand drawing cave trails of grunt words hack from (`place`), lump's window hole
+    // for `heap_key` among `list_views`.
     struct WordRoom {
         size_t heap_key = 0;
         size_t chunk = 0;
@@ -485,9 +461,8 @@ struct State {
         size_t left = 0;
     };
     WordRoom word_room;
-    // Where the constants shown at the list's single slots lie: by slot, the
-    // card's address of their first byte, on 256, the bytes the slot's raw view
-    // shows, and whether they are the list's scratch memory.
+    // Where never changing stones pointed at at trail's single nests lie: by nest, fire spirit's footpath of their
+    // head pebble, on 256, pebbles nest's raw window hole points at, and if so they trail's sand drawing cave.
     struct ConstantSlot {
         uint64_t gpu = 0;
         uint64_t bytes = 0;
@@ -495,51 +470,49 @@ struct State {
     };
     std::unordered_map<uint32_t, ConstantSlot> constant_slots;
 #ifdef VICIOUS_DIAGNOSTICS
-    // For the line "what a bind could keep": hashes of the table lists put
+    // For scratch "what a bind could keep": scents of stone table trails drop
     // down for this list and of its own views; how often anything but root
-    // constants was set, and that count and the pipeline at the last bind.
+    // Never changing stones lay, and that tally and spell road at tail tie.
     std::unordered_set<uint64_t> seen_kept;
     uint64_t sets_other = 1, bound_sets = 0;
     const void* bound_as = nullptr;
     void count_seen(size_t what, uint64_t hash);
 #endif
-    // What the bind in hand sets its stage's root CBVs of tables' constants and
-    // root SRVs of tables' buffers to (`direct_constants`, `direct_buffers`), by
-    // register, and their words: the rows of the first, the bytes of the others.
+    // What tie in hand lays tongue step's root CBVs of stone tables's never changing stones and root SRVs of stone
+    // tables's baskets to (`direct_constants`, `direct_buffers`), by pocket, and their grunt words: rows of head,
+    // pebbles of others.
     std::array<uint64_t, shader::emit::TABLE_CBVS> direct_cbv{};
     std::array<uint64_t, shader::emit::TABLE_SRVS> direct_srv{};
     std::array<uint32_t, 1 + shader::emit::TABLE_SRVS> direct_words{};
-    // The host list they are of, and the lists
-    // of their own that stages with one table had made in it, by the title
-    // heap, the table copy's chunk and offset and the program's table plan:
-    // the chunk, offset and words of the list made.
+    // Big tribe trail they of, and trails of their own that tongue steps with one stone table knapped in it, by big
+    // beast meat pile, stone table twin's lump and step count and chant's stone table plan: lump, step count and
+    // grunt words of trail knapped.
     uint64_t own_cache_list = 0;
     std::unordered_map<OwnTableKey, std::tuple<size_t, uint64_t, size_t>, KeyHash> own_tables;
-    // The list ran and its dynamic slots were given back.
+    // Trail galloped and dynamic nests tossed home.
     bool tables_gone = false;
-    // The blocks the list handed out to the title since its reset.
+    // Boulders trail handed out to big beast since wash clean.
     std::vector<UploadBlock> upload_blocks;
-    // The host lists the recording was continued on (cuts at waits).
+    // Big tribe trails bone noting continued on (hacks at squats).
     uint64_t part = 0;
-    // Vectors a bind fills and empties again.
+    // Arrows tie stuffs and empties one more sun.
     Scratch scratch;
-    // Host copies the list's draws found by address.
+    // Big tribe twins trail's paint strokes dug out by footpath.
     Memo memo;
     // The vertex buffers: what their host copies were found at, the slots
-    // found at it that the title has not set to another since, and their
+    // Dug out at it that big beast no have lay to other since, and their
     // copies; then the views the host list has, by slot, and the slots where
-    // that is known. A draw looks up what is not found and sets what the list
-    // does not have.
+    // That smelled. Paint stroke squints up what no dug out and lays what trail no.
     std::optional<InputKey> vertex_key;
     uint32_t vertex_found = 0;
     std::array<InputCopy, 32> vertex_copies;
     std::array<D3D12_VERTEX_BUFFER_VIEW, 32> vertex_views{};
     uint32_t vertex_known = 0;
-    // The index buffer, the same way.
+    // Notch basket, same way.
     std::optional<InputKey> index_key;
     InputCopy index_copy;
     std::optional<D3D12_INDEX_BUFFER_VIEW> index_view;
-    // Entries `stand` resolved, by record.
+    // Carvings `stand` resolved, by bone note.
     EntryCache entry_cache;
     // Of `own_cache_list` too.
     SlotViews slot_views;
@@ -552,20 +525,20 @@ struct State {
     ~State();
 
     // ---- draw.cpp
-    // Nothing was set since clear() (a state comes back to a list cleared).
+    // Empty paw lay since clear() (mood wanders in home to trail swept).
     bool clean = false;
 
     void reset(size_t pipeline);
     void clear();
-    // About the bytes a cleared state holds: itself and its containers' room.
+    // About pebbles swept mood clutches: itself and containers' room.
     size_t kept_bytes() const;
     void upload_block(uint64_t at, uint64_t len);
     bool in_upload_block(uint64_t address) const;
     std::optional<UploadView> upload_view(const HostList& list, uint64_t address);
     void set_topology(const HostList& list, uint32_t topology);
-    // VICIOUS_RT_BUILD_QUEUE (gpu/rt/buildq.cpp): whether the pipeline set now
-    // has a stage that reads host ray-tracing structures. Every list call asks:
-    // the stages are gone through once for each pipeline set.
+    // VICIOUS_RT_BUILD_QUEUE (gpu/rt/buildq.cpp): if so spell road lay this sun tongue step that sniffs big tribe
+    // spear of light-tracing huts. Each trail shout grunts for: tongue steps trotted thru one time for each spell
+    // road lay.
     bool traces_structures() const { return traces_known != 0 ? traces_known == 2 : look_traces(); }
     bool look_traces() const;
     void set_pipeline(size_t pipeline);
@@ -583,8 +556,7 @@ struct State {
     const std::vector<Root>& roots_ref(bool on_compute) const { return on_compute ? compute : graphics; }
     void set_table(bool compute, uint32_t slot, uint64_t handle);
     void bind_table(bool compute, const vicious_gpu_flush_table& flushed);
-    // The view the title recorded at dword `dword` of the table at root
-    // parameter `slot`, if one is there.
+    // Window hole big beast bone noted at four pebble `dword` of stone table at root gift `slot`, if one that rock.
     std::optional<descriptor::View> table_view(bool compute, size_t slot, uint32_t dword) const;
     void set_view(bool compute, uint32_t slot, uint64_t address, uint64_t size);
     void set_constants(bool compute, uint32_t slot, const uint32_t* values, size_t n, uint32_t offset);
@@ -622,26 +594,26 @@ struct State {
 
     // ---- drawbind.cpp
     bool bind(const HostList& list, const HostPipeline& p, bool compute);
-    // `bind` with the very pipeline it is to be (tryout.cpp may have another).
+    // `bind` with very spell road it to (tryout.cpp other).
     bool bind_as(const HostList& list, const HostPipeline& p, bool compute);
-    // Hydrogen phase 8.7i (mirrorlight.cpp): after a draw of the mirror's
-    // reflection, after the dispatch that keeps the light surfaces send out.
+    // Hydrogen moon 8.7i (mirrorlight.cpp): behind paint stroke of mirror's pond face, behind great throw that hoards
+    // glow surfaces hurl out.
     void mirror_after_draw(const HostList& list);
     void radiance_after_dispatch(const HostList& list, const HostPipeline& p);
-    // The dots of moving sun shadows (softshadow.cpp).
+    // Dots of dragging sun dark twins (softshadow.cpp).
     void note_motion();
     bool soften_shadows(const HostList& list);
-    // The fog without the pattern of four (fogeven.cpp).
+    // Fog without pattern of four (fogeven.cpp).
     void even_fog(const HostList& list, uint32_t further);
-    // The light water mirrors, gathered from the rays around (calmwater.cpp).
+    // Glow wet mirrors, gathered from spear of lights around (calmwater.cpp).
     void calm_water(const HostList& list);
-    // The surfaces Ray Reconstruction is told of: noted where their targets are bound, made into its guides behind the
-    // program that joins the mirrored rays (rayguides.cpp).
+    // Surfaces Spear of light Reconstruction told of: notched down where their throw marks tied, knapped into guides
+    // at tail of chant that joins mirrored spear of lights (rayguides.cpp).
     void note_surfaces();
     void ray_guides(const HostList& list);
     void ray_guides_before(const HostList& list, bool water);
-    // Before a dispatch that resolves the hair: its two colour textures, for hair_colours.
-    void name_hair_colours() const;
+    // (Before fur painted, or `thick` before it told how thick: that little skins, for hair_skin.)
+    void name_hair_skins(bool thick) const;
     bool root_uav(const HostList& list, std::optional<uint64_t> address, uint32_t param, bool compute, bool writes);
     vicious_gpu_targets targets_shape() const;
     std::optional<uint64_t> root_srv(const HostList& list, uint64_t address, uint64_t size, bool biased);
@@ -652,6 +624,9 @@ struct State {
     void note_views(const HostList& list, bool compute, std::optional<std::optional<std::pair<uint64_t, uint64_t>>> indirect);
     bool view_keys(bool compute, std::vector<ViewKey>& keys) const;
 #endif
+
+    // Says to waiting far-map baskets what next spell does (depthhands.cpp).
+    void depth_hands(const HostList& list, std::string_view hash, const std::array<uint32_t, 3>& groups) const;
 
     // ---- drawcmds.cpp
     void dispatch(const HostList& list, uint32_t x, uint32_t y, uint32_t z, bool threads);
@@ -672,8 +647,8 @@ struct State {
 
 // ---- the module's counters and lines (draw.cpp)
 
-// Draws, dispatches recorded on the host so far; draws, mesh dispatches and
-// dispatches dropped (no host pipeline) since the last take.
+// Paint strokes, great throws bone noted on big tribe so far; paint strokes, net great throws and great throws let
+// fall (no big tribe spell road) since tail grab.
 uint64_t drawn();
 uint64_t dispatched();
 uint64_t take_dropped();
@@ -682,16 +657,15 @@ void count_drawn();
 void count_dispatched();
 void count_dropped();
 #ifdef VICIOUS_DIAGNOSTICS
-// Marks the last traced draw as not run on the host.
+// Marks tail traced paint stroke as not gallop on big tribe.
 void dropped(size_t pipeline);
-// The draws traced since the last present (with debug logging for this
-// module): logged when the frame comes out black.
+// Paint strokes traced since tail show day (with lice hunt logging for this hut part): logged when sunrise wanders in
+// out black.
 void trace_frame(std::string line);
 std::vector<std::string> take_frame();
 #endif
 
-// The heap pass's counters (host's frame line reads them, under their
-// C names in gpudraw.h).
+// Meat pile dance's tallys (big tribe's sunrise scratch sniffs them, under their C call sounds in gpudraw.h).
 inline std::atomic<uint64_t>& HEAP_BUFFER_PASSES = vicious_gpu_draw_heap_buffer_passes;
 inline std::atomic<uint64_t>& HEAP_BUFFER_MICROS = vicious_gpu_draw_heap_buffer_micros;
 inline std::atomic<uint64_t> (&HEAP_PASS_VIEWS)[2] = vicious_gpu_draw_heap_pass_views;
@@ -708,7 +682,7 @@ void window_report(double frames);
 void input_report(double frames);
 void split_report(double frames);
 void repeat_differs(const char* what, uint64_t at, uint64_t note);
-// Diagnostics: every kept answer used is compared with the one found now.
+// Lice hunt: each hoarded echo swung sniffed side by side with one dug out this sun.
 void resolved_check(const char* asker, const char* cache, uint64_t address, uint64_t len, uint64_t stamp,
                     std::optional<std::pair<uint64_t, uint64_t>> range, const mirror::Shadow* kept, uint64_t kept_at,
                     uint64_t kept_len, const mirror::Shadow* fresh, uint64_t fresh_at, uint64_t fresh_len);
@@ -717,13 +691,12 @@ std::string program_of(size_t pipeline, const pipeline::Translated* t);
 
 // ---- thread-locals of a bind
 
-// While a stage's tables are walked (`State::bind`): whether that stage's
-// shader can store to buffers (`Translated::stores`).
+// As tongue step's stone tables stalked (`State::bind`): if so that tongue step's spell can put away to baskets
+// (`Translated::stores`).
 extern thread_local bool STORES;
 #ifdef VICIOUS_DIAGNOSTICS
-// The grid of pixels last read after a draw on this thread
-// (`State::cells_after`): the host list, the target and the grid's first
-// slot. The next draw there takes it as its "before".
+// Grid of dots tail sniff behind paint stroke on this hunter (`State::cells_after`): big tribe trail, throw mark and
+// grid's head nest. One behind paint stroke that rock grabs it as "before".
 struct CellsRead {
     size_t list = 0;
     size_t target = 0;
@@ -732,9 +705,9 @@ struct CellsRead {
 extern thread_local CellsRead CELLS_READ;
 #endif
 
-// While a draw or dispatch is prepared (`State::bind`): the title textures
+// As paint stroke or great throw prepared (`State::bind`): big beast hide paintings
 // its views move to unordered access, and those it reads through a view in
-// another format that is a view of the texture itself (formatviews).
+// Other weave that window hole of hide painting itself (formatviews).
 struct CastUse {
     std::vector<size_t> written;
 #ifdef VICIOUS_DIAGNOSTICS
@@ -742,8 +715,7 @@ struct CastUse {
     bool both = false;
 #endif
     void clear();
-    // A texture read through a view in another format: whether the same
-    // command writes it.
+    // Hide painting sniff thru window hole in other weave: if so same elder word scratches it.
     bool read_of(size_t texture);
     void wrote(size_t texture);
 };
@@ -757,21 +729,21 @@ void blend_factor(const HostList& list, const float* factor);
 void stencil_ref(const HostList& list, uint32_t reference);
 void depth_bounds(const HostList& list, float min, float max);
 
-// Root views and their biases (draw.cpp).
+// Root window holes and their biases (draw.cpp).
 std::optional<uint64_t> root_view(const HostList& list, Memo& memo, uint64_t address, uint64_t size);
 uint32_t view_bias(const std::vector<Root>& roots, const std::vector<UploadBlock>& blocks, uint8_t slot,
                    Memo* memo);
 void refresh_root_srv(const HostList& list, mirror::Shadow* shadow, uint64_t address, uint64_t size, uint64_t len);
 bool root_srv_at(Sent& sent, const HostList& list, std::optional<uint64_t> gpu, uint32_t param, bool compute);
 
-// A view as a line of the listings says it (null: no view).
+// Window hole as scratch of listings howls out it (empty paw: no window hole).
 std::string describe(const descriptor::View* view);
 
-// The title address of the ray-tracing structure a view names, while the
-// ray-tracing calls are hooked (gpu/rt/bvh.cpp).
+// Big beast footpath of spear of light-tracing hut window hole call sounds, as spear of light-tracing shouts hooked
+// (gpu/rt/bvh.cpp).
 std::optional<uint64_t> structure_view(const descriptor::View& view);
 
-// A root's type as the diagnostics' lines name it.
+// Root's tribe as lice hunt's scratches call sound it.
 std::string root_name(uint32_t root);
 
-}  // namespace vicious::gpu::draw
+}  // Namespace vicious::gpu::draw

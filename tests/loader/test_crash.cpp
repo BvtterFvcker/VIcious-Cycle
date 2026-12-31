@@ -5,10 +5,8 @@
 // test_crash                 every case
 // test_crash <case> <log>    one of them, which crashes
 #include <windows.h>
-#include <winternl.h>
 
 #include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +19,7 @@
 
 #include "bridge/loader.h"
 #include "core/log.h"
+#include "loader/waysout.h"
 
 namespace {
 
@@ -98,7 +97,7 @@ int crash(const std::string& which, const wchar_t* log) {
             line(report, kModule, strlen(kModule));
         });
     }
-    vicious::core::log_line(vicious::core::Area::Loader, 3, "test", kLast);
+    vicious::core::log_line(vicious::core::Area::Loader, 2, "test", kLast);
     if (which == "heap") {
         hold([] { HeapLock(GetProcessHeap()); });
     } else if (which == "streams") {
@@ -239,10 +238,122 @@ int all() {
     return failures ? 1 : 0;
 }
 
+// Teller of straw: seat, book, basket and heap laid by our own hand, and his way out of each stumble squinted at.
+namespace ways = vicious::loader::waysout;
+struct Straw {
+    static constexpr uint64_t CAVE = 0x3DF'0000, WORDS = 0x3DE'7AD9, DOOR = 0x3DE'7D62;
+    std::vector<uint64_t> seat = std::vector<uint64_t>(0x700 / 8), who = std::vector<uint64_t>(0x200 / 8),
+                          pages = std::vector<uint64_t>(8 * 7), before = std::vector<uint64_t>(32), hands = std::vector<uint64_t>(32, 7);
+    uint8_t* cave = static_cast<uint8_t*>(VirtualAlloc(nullptr, CAVE, MEM_RESERVE, PAGE_READWRITE));
+    CONTEXT c{};
+    static uint64_t of(const std::vector<uint64_t>& v, size_t i = 0) { return reinterpret_cast<uint64_t>(v.data() + i); }
+    uint64_t base() const { return reinterpret_cast<uint64_t>(cave); }
+    Straw() {
+        VirtualAlloc(cave + 0x3DE'7000, 0x1000, MEM_COMMIT, PAGE_READWRITE);
+        const uint8_t words[] = {0x49, 0x89, 0x45, 0x00, 0x48, 0x8B, 0x42, 0x20, 0x48, 0x89, 0x45, 0x70}, door[] = {0xC6, 0x45, 0x10, 0x02, 0xC5, 0xF8, 0x77};
+        std::memcpy(cave + WORDS, words, sizeof words);
+        std::memcpy(cave + DOOR, door, sizeof door);
+        const auto put = [](std::vector<uint64_t>& v, size_t at, uint64_t value) { v[at / 8] = value; };
+        put(seat, 0x58, of(who)), put(seat, 0x70, of(who) + 0x90);
+        put(seat, 0x518, base() + 0x3DE'2054), put(seat, 0x588, base() + 0x5'188F);
+        put(seat, 0x5B0, 0x1'0000), put(seat, 0x5B8, 2);
+        put(who, 0x10, 1);
+        put(who, 0x40, of(pages)), put(who, 0x48, of(pages, 21)), put(who, 0x50, of(pages, 7)), put(who, 0x58, of(pages, 56));
+        put(who, 0x68, of(before)), put(who, 0x78, of(before, 32));
+        put(who, 0x80, of(hands)), put(who, 0x88, of(hands, 32)), put(who, 0x90, of(hands, 6));
+        pages[7 + 2] = of(hands, 4), pages[7 + 4] = of(before, 4);
+        c.Rsp = of(seat);
+    }
+    ~Straw() { VirtualFree(cave, 0, MEM_RELEASE); }
+};
+int teller() {
+    int failures = 0;
+    const auto holds = [&](bool yes, const char* what) {
+        if (!yes) std::printf("FAIL teller: %s\n", what), failures++;
+    };
+    {
+        Straw s;
+        holds(ways::story_cut(s.c, s.base()), "a story somebody asked for ends");
+        holds(s.c.Rip == s.base() + Straw::WORDS && s.c.Rax == Straw::of(s.hands, 6) && s.c.Rdx == Straw::of(s.pages, 7) &&
+                  s.c.Rbp == Straw::of(s.who) && s.c.R13 == Straw::of(s.who) + 0x90,
+              "it ends behind its two answers");
+        holds(s.hands[3] == 7 && s.hands[4] == 0 && s.hands[5] == 0 && s.hands[6] == 7 && s.who[2] == 1, "both answers are empty, nothing else is touched");
+    }
+    {
+        Straw s;
+        s.who[0x48 / 8] += 8;
+        holds(ways::story_cut(s.c, s.base()) && s.c.Rip == s.base() + Straw::DOOR + 4 && uint8_t(s.who[2]) == 2 && s.hands[4] == 7,
+              "a book with a crooked page: only the door");
+    }
+    {
+        Straw s;
+        s.seat[0x588 / 8]++;
+        holds(!ways::story_cut(s.c, s.base()) && s.who[2] == 1, "his own story is not cut");
+    }
+    {
+        Straw s;
+        s.hands[6] = 0, s.c.Rbx = 64;
+        s.seat[0x30 / 8] = 0x0C10;
+        holds(!ways::heap_of_air(s.c, 0x3DE'6491, 0x18), "another carrier's word");
+        holds(!ways::heap_of_air(s.c, 0x3DE'4E50, 0x24), "a stumble behind the heap");
+        holds(ways::heap_of_air(s.c, 0x3DE'4E50, 0x18) && s.hands[6] == 0 && uint32_t(s.hands[7]) == 0 && s.hands[8] == 7, "a heap of twelve");
+        s.hands[6] = Straw::of(s.before);
+        holds(!ways::heap_of_air(s.c, 0x3DE'4E50, 0x18), "a man who is there");
+        s.hands[5] = 0x20, s.c.Rbx = 243, s.seat[0x30 / 8] = 0x10;
+        holds(ways::heap_of_air(s.c, 0x3DE'5BF0, 0x2F) && s.hands[5] == 0 && s.hands[6] == 0 && s.c.Rdi == 0x10, "a heap over its own path");
+        s.who[0x90 / 8] = Straw::of(s.hands, 31), s.hands[30] = 0;
+        holds(!ways::heap_of_air(s.c, 0x3DE'5BF0, 0x8) || s.hands[31] == 0, "a heap that still fits");
+        s.seat[0x30 / 8] = 0x18, s.hands[30] = 0;
+        holds(!ways::heap_of_air(s.c, 0x3DE'5BF0, 0x8), "a heap with no room");
+    }
+    {
+        CONTEXT c{};
+        uint64_t kind = 0, address = UINT64_MAX;
+        c.Rdx = 0x14;
+        holds(ways::crooked_scoop(0x3DE'2DFA, c, kind, address) && kind == 0 && address == 0x1C, "a crooked scoop out");
+        c.Rcx = 0x24;
+        holds(ways::crooked_scoop(0x3DE'3548, c, kind, address) && kind == 1 && address == 0x3C, "a crooked scoop in");
+        c.Rcx = 0x28;
+        holds(!ways::crooked_scoop(0x3DE'3548, c, kind, address) && !ways::crooked_scoop(0x3DE'3549, c, kind, address), "flat ground, another place");
+    }
+    {
+        Straw s;
+        s.hands[4] = 0, s.hands[5] = 9;
+        s.c.R13 = Straw::of(s.who) + 0x90, s.c.Rax = Straw::of(s.hands, 6), s.c.Rcx = 9, s.c.R8 = 5;
+        holds(ways::script_place_missing(s.c) && s.c.R8 == 0, "nowhere in no list");
+        s.hands[4] = 1;
+        holds(!ways::script_place_missing(s.c), "a list that is there");
+    }
+    {
+        ways::Lungs l;
+        bool good = true;
+        for (uint64_t picture = 1; picture < 5'000; picture++)
+            for (uint64_t i = 0; i < 40; i++) good = good && l.stumble(1, picture, picture * 8'333 + i * 20) == ways::Wind::GOOD;
+        holds(good, "forty stumbles in each picture");
+        ways::Lungs m;
+        uint64_t n = 0;
+        while (n < 200'000 && m.stumble(1, 0, 1 + n * 10) == ways::Wind::GOOD) n++;
+        holds(n == 4'096, "round a tree");
+        while (n < 200'000 && m.stumble(1, 0, 1 + n * 10) == ways::Wind::ROUND) n++;
+        holds(n > 90'000 && n < 101'000, "no wind left");
+        holds(m.stumble(2, 0, 90'000'000) == ways::Wind::GOOD && m.stumble(1, 0, 90'000'001) == ways::Wind::GOOD, "a minute of rest");
+        ways::Lungs w;
+        n = 0;
+        while (n < 100 && w.stumble(1, 5, 1 + n * 110'000) == ways::Wind::GOOD) n++;
+        holds(n == 10, "the same wall for a second");
+        ways::Lungs x;
+        n = 0;
+        while (n < 10'000 && x.cut(1 + n * 1'000)) n++;
+        holds(n == 2'000, "one story cut after another");
+    }
+    std::printf("teller: %d failures\n", failures);
+    return failures ? 1 : 0;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 3) return all();
+    if (argc < 3) return all() + teller();
     std::string name;
     for (const wchar_t* c = argv[1]; *c; ++c) name += char(*c);
     return crash(name, argv[2]);

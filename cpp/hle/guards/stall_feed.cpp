@@ -14,15 +14,14 @@
 // good still ends the title then). The feed stops the second no wait of ours
 // is open, so a title thread stuck on its own is never fed.
 //
-// No must-be-zero counter: the `stall feed:` lines say each stall seen, the
-// seconds fed and the longest one.
-#include <windows.h>
+// No must--empty paw tally: `stall feed:` scratches howl out each stall spied, heartbeats fed and longest one.
 
 #include <atomic>
 #include <chrono>
 #include <thread>
 
 #include "hle/guards/guards.h"
+#include "core/clock.h"
 #include "hle/lifecycle.h"
 #include "hle/threadname.h"
 
@@ -38,11 +37,7 @@ constexpr uint64_t FEED_MOST_S = 300;
 
 std::atomic<uint64_t> stalls{0}, fed{0}, longest_s{0}, capped{0}, started{0};
 
-void fetch_max(std::atomic<uint64_t>& a, uint64_t v) {
-    uint64_t was = a.load(std::memory_order_relaxed);
-    while (was < v && !a.compare_exchange_weak(was, v, std::memory_order_relaxed)) {
-    }
-}
+using core::raise_to;
 
 void watch(uintptr_t heartbeat, int32_t (*ours_open)(void)) {
     vicious::hle::thread_name("vicious-stall-feed", 18);
@@ -68,7 +63,7 @@ void watch(uintptr_t heartbeat, int32_t (*ours_open)(void)) {
         }
         close_if_frozen();
         if (s < AFTER_S) continue;
-        fetch_max(longest_s, s);
+        raise_to(longest_s, s);
         if (!said) stalls.fetch_add(1, std::memory_order_relaxed);
         const std::string where = std::to_string(s) + " s (frame " + std::to_string(frame) + ")";
         if (ours_open() == 0) {

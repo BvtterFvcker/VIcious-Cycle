@@ -42,10 +42,10 @@ struct TwinTurn {
     bool into = false;
 };
 
-// Big cave: tribe share. Small cave: hunter keep own, moving cost more than it saves.
-// VICIOUS_SHARED_TWINS: 0 nobody share, 1 all share. Card with no tiles: nobody.
-bool twinroom_for(const D3D12_RESOURCE_DESC& desc);
-// Any sharer alive?
+// Twins of farness hide paintings chew cave together: of some three hundred few are scratched in one sunrise.
+// VICIOUS_STEP_F9=0: nobody chews together. Fire spirit with no mosaic pieces: nobody too.
+bool twinroom_on();
+// Any sharer breathing?
 bool twinroom_any();
 // A twin of `desc` with no memory yet, its texture in `texture`; `open`: the
 // title made its depth texture in the unordered access layout. Null where the

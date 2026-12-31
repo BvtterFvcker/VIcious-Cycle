@@ -8,7 +8,6 @@
 #include <chrono>
 #include <format>
 
-#include "core/looks.h"
 #include "core/tally.h"
 #include "gpu/resource/texahead.h"
 
@@ -340,7 +339,7 @@ TwinRef resource_twin_texture(const ResourceDesc& desc, ID3D12Resource* depth, b
     // One plane's twin takes its memory from what all of them share, while its
     // shaders may write it.
     std::shared_ptr<memory::TwinRoom> room;
-    if (const auto& like = *reinterpret_cast<const D3D12_RESOURCE_DESC*>(&d); !stencil && memory::twinroom_for(like))
+    if (const auto& like = *reinterpret_cast<const D3D12_RESOURCE_DESC*>(&d); !stencil && memory::twinroom_on())
         room = memory::twinroom_make(device, like, unordered, texture.put());
     HRESULT made = room ? S_OK : twin_committed(device, d, texture);
     if (FAILED(made)) {
@@ -426,7 +425,7 @@ std::optional<texahead::Made> resource_make_unpooled(const D3D12_RESOURCE_DESC1&
         const D3D12_RESOURCE_DESC plain{desc1.Dimension,        desc1.Alignment, desc1.Width,  desc1.Height,
                                         desc1.DepthOrArraySize, desc1.MipLevels, desc1.Format, desc1.SampleDesc,
                                         desc1.Layout,           desc1.Flags};
-        if (memory::twinroom_for(plain)) return std::nullopt;
+        if (memory::twinroom_on()) return std::nullopt;
         Com<ID3D12Resource> twin;
         const HRESULT hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &plain, D3D12_RESOURCE_STATES(0x8),
                                                            nullptr, IID_PPV_ARGS(twin.put()));
@@ -481,12 +480,13 @@ std::optional<texahead::Made> resource_make_unpooled(const D3D12_RESOURCE_DESC1&
 // empty: what a piece held before must not show.)
 std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_host_texture(
     const ResourceDesc& desc, uint32_t state, const void* clear, const std::vector<uint32_t>* title, size_t at,
-    HRESULT* why, bool filled_at_once) {
-    // (The description it is made with: `resource_host_desc`.)
+    HRESULT* why, bool filled_at_once, bool straight) {
+    // (telling it knapped with: `resource_host_desc`.)
     if (desc.dimension == BUFFER) return std::nullopt;
     if (!host_device()) return std::nullopt;
-    const ResourceDesc d = resource_host_desc(desc);
     constexpr uint32_t TARGET = 1, DEPTH = 2, UNORDERED = 4;
+    ResourceDesc d = resource_host_desc(desc);
+    if (straight) d.flags |= UNORDERED;
     if ((desc.flags & DEPTH) && (desc.flags & UNORDERED)) DEPTH_UNORDERED[0].fetch_add(1, std::memory_order_relaxed);
     // The clear value names the format too: format, then color or depth and
     // stencil (5 words).
@@ -551,7 +551,6 @@ std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_ho
     desc1.SampleDesc = plain.SampleDesc;
     desc1.Layout = plain.Layout;
     desc1.Flags = plain.Flags;
-    desc1.SamplerFeedbackMipRegion = D3D12_MIP_REGION{};
     bool pooled = false;
     Com<ID3D12Heap> pool_heap;
     uint64_t pool_offset = 0;
@@ -571,8 +570,7 @@ std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_ho
             desc1.Flags = asked.Flags;
         }
     }
-    static const bool pieces = env("VICIOUS_TEXTURE_PIECES") != "0";
-    if (pieces && filled_at_once && !in_pool && plain.Flags == D3D12_RESOURCE_FLAG_NONE && plain.SampleDesc.Count == 1 &&
+    if (filled_at_once && !in_pool && plain.Flags == D3D12_RESOURCE_FLAG_NONE && plain.SampleDesc.Count == 1 &&
         !clear_value && casts.empty()) {
         VICIOUS_GPU_ZONE("host texture: a piece of a heap");
         static constexpr std::string_view HERE = __FILE__;
@@ -670,14 +668,17 @@ std::optional<std::pair<Com<ID3D12Resource>, std::vector<uint32_t>>> resource_ho
     std::optional<texahead::Made> from_ahead = ahead ? texahead::take(*ahead) : std::nullopt;
     const bool was_ahead = from_ahead.has_value();
     const auto ahead_from = std::chrono::steady_clock::now();
-    Making made = was_ahead ? Making{S_OK, std::move(from_ahead->texture)} : make(casts);
-    if (was_ahead && from_ahead->own_heap) own_heap = std::move(from_ahead->own_heap);
+    // (No own knapping needed for a pup cut from snow, so none is hoarded for it.)
+    const bool cut = !was_ahead && ahead && casts.empty() && !clear_value &&
+                     (from_ahead = texahead::piece(desc1, state)).has_value();
+    Making made = from_ahead ? Making{S_OK, std::move(from_ahead->texture)} : make(casts);
+    if (from_ahead && from_ahead->own_heap) own_heap = std::move(from_ahead->own_heap);
     if (ahead && !was_ahead)
         texahead::missed_took(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                                            std::chrono::steady_clock::now() - ahead_from)
                                            .count()),
                               desc1);
-    if (ahead && made.ok()) texahead::asked(*ahead, desc1, state, clear_value, casts, was_ahead);
+    if (ahead && made.ok() && !cut) texahead::asked(*ahead, desc1, state, clear_value, casts, was_ahead);
     if (!casts.empty() && !made.ok()) {
         formatviews_add(FormatCount::Failed, 1);
         static std::once_flag said;

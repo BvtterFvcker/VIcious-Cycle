@@ -1,51 +1,38 @@
-// Sharpening of the upscaled picture (sharpen.cpp, retranslated): one
-// strength, asked for by the layer's settings (vicious_gpu_sharpen_ask), for
-// DLSS's picture. DLSS has no sharpening of its own, so an NVIDIA Image
-// Scaling pass of ours in its sharpen-only mode runs on DLSS's output, in the
-// title's list where the dispatch stands. With the title's own upscaler
-// nothing is sharpened.
+// Sharpening of upscaled painting (sharpen.cpp, retranslated): one strength, grunted for for by middle man's wishes
+// (vicious_gpu_sharpen_ask), for DLSS's painting. DLSS no sharpening of own, so NVIDIA Cave wall Scaling dance of
+// ours in sharpen-just mode gallops on DLSS's throw out, in big beast's trail where great throw stands. With
+// big-beast own stretcher empty paw sharpened.
 //
-// The title does not sharpen: its FidelityFX dispatch asks for no sharpening
-// (its FSR object's sharpness, 0 from its constructor), and its own
-// sharpening pass runs only below upscaler mode 2, so never with TAA2 (6) or
-// FidelityFX (7). Off by default, as on the console.
+// Big beast no sharpen: FidelityFX great throw grunts for for no sharpening (FSR thing's sharpness, 0 from
+// constructor), and own sharpening dance gallops just down hill stretcher mode 2, so no moon with TAA2 (6) or
+// FidelityFX (7). Asleep by old habit, as on old cave.
 //
-// The pass (vicious_gpu_sharpen_record)
+// Dance (vicious_gpu_sharpen_record)
 //
-// NVIDIA's sources (Image Scaling SDK 1.0.3, MIT: nis.h), unchanged,
-// NVSharpen with the options NVIDIA's NISOptimizer gives sharpening alone on
-// its own cards (DLSS runs on no other), compiled by D3DCompile at the first
-// pass (the host's compile, cs_5_1; NIS's HLSL 5 path takes both compilers it
-// may be, Microsoft's and Wine's vkd3d-shader). NIS reads one texture and
-// writes another: DLSS writes a texture of ours (made for the output's size
-// and format, again when they change; vicious_gpu_sharpen_take) and NIS
-// writes from that into the title's output. Where DLSS wrote the output
-// itself (its picture is not the whole of it, or neural rendering ran behind
-// it), the output's first subresource is copied into our texture and NIS
-// writes from that back into it. The output stands in the unordered access
-// layout the title hands it in (dlss.cpp `output`): NIS writes it there; for
-// the copy it is taken to the copy's layout and back. Our texture rests in
-// the common layout, which holds the shader's read, and is taken to the
-// layout of what writes it and back around that; those barriers order the
-// write after the previous pass's read and before this one's. Root
+// NVIDIA's springs (Cave wall Scaling SDK 1.0.3, MIT: nis.h), unchanged, NVSharpen with wishes NVIDIA's NISOptimizer
+// tosses sharpening lone on own fire spirits (DLSS gallops on no other), chanted up by D3DCompile at head dance (big
+// tribe's chant up, cs_5_1; NIS's HLSL 5 deer path grabs both compilers it, Microsoft's and Wine's vkd3d-spell). NIS
+// sniffs one hide painting and scratches other: DLSS scratches hide painting of ours (knapped for throw out's bigness
+// and weave, one more sun when they shed skin; vicious_gpu_sharpen_take) and NIS scratches from that into big beast's
+// throw out. Where DLSS scratched throw out itself (painting no full belly of it, or neural rendering galloped at
+// tail of it), throw out's head subresource copied into our hide painting and NIS scratches from that home into it.
+// Throw out stands in unordered access way of lying big beast hands it in (dlss.cpp `output`): NIS scratches it that
+// rock; for twin it grabbed to twin's way of lying and home. Our hide painting rests in common way of lying, that
+// clutches spell's sniff, and grabbed to way of lying of what scratches it and home around that; those thorn fences
+// marching order scratch behind previous dance's sniff and before this one's. Root
 // signature, pipeline and the shader-visible heap of the two views are ours;
-// the title's next draw or dispatch sets its own again (the caller's draw
-// state, as after NGX).
+// Big beast's one behind paint stroke or great throw lays own one more sun (shouter's paint stroke mood, as behind
+// NGX).
 //
-// The mode follows the context's FFX_HDR. With it the upscaler's output is
-// linear and scene-referred (the title's tone mapping comes after it): NIS's
-// linear HDR mode, which sharpens the square root of the luminance and scales
-// the colour by the change, never below 0, and with no clamp (its clamp, at
-// 12.5, would cut the highlights the tone mapping has yet to compress).
-// Without it the input is in [0, 1]: the SDR mode, which adds the change to
-// each channel, clamped to [0, 1]. Not known: where the title's unexposed
-// values lie against the scale NIS's linear mode is tuned for (1.0 is 80
-// nits, 12.5 is 1000); its edge threshold and its luminance ramp are
-// absolute, its correction relative.
+// Mode follows camp mood's FFX_HDR. With it stretcher's throw out linear and hunting ground-referred (big beast's
+// tone ground drawing wanders in behind it): NIS's linear HDR mode, that sharpens square root of luminance and scales
+// paint by shed skin, no moon down hill 0, and with no clamp (clamp, at 12.5, hack highlights tone ground drawing yet
+// to compress). Without it input in [0, 1]: SDR mode, that heaps on shed skin to each ear, clamped to [0, 1]. Not
+// smelled: where big beast's unexposed berrys lie against scale NIS's linear mode tuned for (1.0 80 nits, 12.5 1000);
+// cliff threshold and luminance ramp absolute, correction relative.
 //
-// A failure (the compiler, the host's objects, a format the host cannot
-// sample or store) is said once and gives the pass up for the run: the
-// picture stays as DLSS made it.
+// Failure (compiler, big tribe's things, weave big tribe no can taste or put away) howled out one time and tosses
+// dance up for gallop: painting stays as DLSS knapped it.
 #include <windows.h>
 
 #include <d3d12.h>
@@ -75,6 +62,7 @@
 #include "bridge/gpuresource.h"
 #include "gpu/common.h"
 #include "gpu/host/sidecar.h"
+#include "gpu/pipeline/firstset.h"
 #include "gpu/present/nis.h"
 
 namespace vicious::gpu::present {
@@ -84,30 +72,29 @@ using Microsoft::WRL::ComPtr;
 
 constexpr std::string_view TARGET = "vicious_gpu::sharpen";
 
-// The host memory account's pool of the pass's texture (hostmem's Sharpen).
+// Big tribe cave account's pond of dance's hide painting (hostmem's Sharpen).
 constexpr size_t POOL_SHARPEN = 8;
 
-// The enhanced barriers' layouts and accesses the pass's barriers take.
+// Enhanced thorn fences's way of lyings and accesses dance's thorn fences grab.
 constexpr uint32_t LAYOUT_COMMON = 0, LAYOUT_UNORDERED_ACCESS = 3;
 constexpr uint32_t ACCESS_COPY_DEST = 0x400, ACCESS_COPY_SOURCE = 0x800;
 
-// The strength asked for, 0 (off) to 1, as a float's bits.
+// Strength grunted for for, 0 (asleep) to 1, as float's seeds.
 std::atomic<uint32_t> ASKED{0};
 
 float strength() { return std::bit_cast<float>(ASKED.load(std::memory_order_relaxed)); }
 
-// The sharpener asked for (vicious_gpu_sharpen_mode_set): 0 NVIDIA Image
-// Scaling, 1 contrast adaptive sharpening (AMD FidelityFX CAS's way, our
-// own shader below).
+// Sharpener grunted for for (vicious_gpu_sharpen_mode_set): 0 NVIDIA Cave wall Scaling, 1 contrast adaptive
+// sharpening (AMD FidelityFX CAS's way, our own spell down hill).
 std::atomic<uint32_t> SHARPENER{0};
 
 bool cas() { return SHARPENER.load(std::memory_order_relaxed) == 1; }
 
-// CAS: 8 x 8 pixels to a group.
+// CAS: 8 x 8 dots to pack.
 constexpr uint32_t CAS_BLOCK = 8;
 
-// The CAS pass's constants (its first root constants): the peak weight
-// -1 / lerp(8, 5, strength) and the picture's size.
+// CAS dance's never changing stones (head root never changing stones): peak weight -1 / lerp(8, 5, strength) and
+// painting's bigness.
 struct CasConstants {
     float peak;
     uint32_t width;
@@ -120,12 +107,10 @@ CasConstants cas_constants(float sharpness, uint32_t width, uint32_t height) {
     return CasConstants{-1.0f / (8.0f + (5.0f - 8.0f) * s), width, height, 0};
 }
 
-// Contrast adaptive sharpening at the picture's own size: each pixel's
-// cross of four neighbours, weighted by how much room the 3 x 3 square's
-// darkest and brightest leave below 0 and above 1 (less where it is near
-// either), so edges sharpen without ringing. Linear HDR values are taken
-// into 0..1 by x / (1 + x) and back after (one that is endless or no number
-// held first: it would spoil all its neighbours).
+// Contrast adaptive sharpening at painting's own bigness: each dot's cross of four neighbours, weighted by how much
+// room 3 x 3 square's darkest and brightest walk off down hill 0 and up hill 1 (less where it near either), so cliffs
+// sharpen without ringing. Linear HDR berrys grabbed into 0..1 by x / (1 + x) and home behind (one that endless or no
+// tally clutched head: it spoil all neighbours).
 std::string cas_source(bool hdr) {
     return std::format(R"(#define CAS_HDR {}
 cbuffer Cas : register(b0) {{ float peak; uint width; uint height; uint unused; }};
@@ -166,37 +151,34 @@ void main(uint3 id : SV_DispatchThreadID) {{
                        hdr ? 1 : 0, CAS_BLOCK, CAS_BLOCK);
 }
 
-// NISOptimizer (NIS_Config.h) for sharpening alone on NVIDIA's cards: 32 by
-// 32 pixels to a group of 128 threads.
+// NISOptimizer (NIS_Config.h) for sharpening lone on NVIDIA's fire spirits: 32 by 32 dots to pack of 128 hunters.
 constexpr uint32_t BLOCK = 32;
 constexpr uint32_t THREADS = 128;
 
-// Views in our heap, used as a ring: a pass writes two (our texture's shader
-// view, the output's unordered access view), which last until its list has
-// run.
+// Window holes in our meat pile, swung as ring: dance scratches two (our hide painting's spell window hole, throw
+// out's unordered access window hole), that tail till trail gallop.
 constexpr uint32_t VIEWS = 64;
 
-// The first subresource, as a barrier's range.
+// Head subresource, as thorn fence's stretch.
 constexpr std::array<uint32_t, 6> FIRST{};
 
-// Why the pass was given up for the run.
+// Why dance tossed up for gallop.
 std::mutex GIVEN_UP_LOCK;
 std::optional<std::string> GIVEN_UP_WHY;
 std::atomic<bool> GIVEN_UP{false};
-// The frame of the last DLSS evaluation (0: none yet) and whether it was
-// HDR.
+// Sunrise of tail DLSS evaluation (0: empty paw yet).
 std::atomic<uint64_t> LAST_DLSS{0};
-std::atomic<bool> HDR{false};
-// Passes recorded since the last report; copies of the output made since
-// the start.
+// Dances bone noted since tail smoke sign; twins of throw out knapped since dawn.
 std::atomic<uint64_t> PASSES{0};
 std::atomic<uint64_t> MADE{0};
 
+#ifdef VICIOUS_DIAGNOSTICS
 std::optional<std::string> given_up_why() {
     if (!GIVEN_UP.load(std::memory_order_acquire)) return std::nullopt;
     std::lock_guard held(GIVEN_UP_LOCK);
     return GIVEN_UP_WHY;
 }
+#endif
 
 void give_up(std::string why) {
     {
@@ -209,16 +191,15 @@ void give_up(std::string why) {
          why);
 }
 
-// A float as a log field shows it (the f64 it widens to, shortest, with a
-// point).
+// Float as smoke scroll patch points at it (f64 it widens to, shortest, with point).
 std::string float_text(double v) {
     std::string s = std::format("{}", v);
     if (s.find_first_of(".eEna") == std::string::npos) s += ".0";
     return s;
 }
 
-// NISConfig (NIS_Config.h), the shader's constants in their order (read by
-// the shader alone, from the bytes).
+// NISConfig (NIS_Config.h), spell's never changing stones in their marching order (sniff by spell lone, from
+// pebbles).
 struct Config {
     float detect_ratio;
     float detect_thres;
@@ -240,16 +221,15 @@ struct Config {
     float reserved[2];
 };
 
-// The constants' 32-bit values.
+// Never changing stones's 32-seed berrys.
 constexpr uint32_t CONSTANTS = uint32_t(sizeof(Config) / 4);
 static_assert(CONSTANTS == 28);
 
-// NVSharpenUpdateConfig (NIS_Config.h) for the whole of a `width` x
-// `height` texture, sharpness `sharpness`, linear HDR (`hdr`) or SDR.
+// NVSharpenUpdateConfig (NIS_Config.h) for full belly of `width` x `height` hide painting, sharpness `sharpness`,
+// linear HDR (`hdr`) or SDR.
 Config config(float sharpness, uint32_t width, uint32_t height, bool hdr) {
     const float slider = std::clamp(sharpness, 0.0f, 1.0f) - 0.5f;
-    // Different scales below and above the middle: 0 sharpens nothing, 1
-    // not too much.
+    // Other scales down hill and up hill middle: 0 sharpens empty paw, 1 not too much.
     const float max_scale = slider >= 0.0f ? 1.25f : 1.75f;
     const float min_scale = slider >= 0.0f ? 1.25f : 1.0f;
     const float limit_scale = slider >= 0.0f ? 1.25f : 1.0f;
@@ -292,8 +272,7 @@ Config config(float sharpness, uint32_t width, uint32_t height, bool hdr) {
     return c;
 }
 
-// The shader's source: NIS's options ahead of its main file, its header in
-// the place the main file includes it.
+// Spell's spring: NIS's wishes up trail of main bark scroll, head dress in plant main bark scroll includes it.
 std::string source(bool hdr) {
     std::string out = std::format(
         "#define NIS_SCALER 0\n#define NIS_HDR_MODE {}\n#define NIS_CLAMP_OUTPUT {}\n#define NIS_BLOCK_WIDTH {}\n"
@@ -305,22 +284,11 @@ std::string source(bool hdr) {
     return out + main;
 }
 
-// D3D12_RESOURCE_DESC as the log shows it.
-std::string desc_text(const D3D12_RESOURCE_DESC& d) {
-    return std::format(
-        "D3D12_RESOURCE_DESC {{ Dimension: D3D12_RESOURCE_DIMENSION({}), Alignment: {}, Width: {}, Height: {}, "
-        "DepthOrArraySize: {}, MipLevels: {}, Format: DXGI_FORMAT({}), SampleDesc: DXGI_SAMPLE_DESC {{ Count: {}, "
-        "Quality: {} }}, Layout: D3D12_TEXTURE_LAYOUT({}), Flags: D3D12_RESOURCE_FLAGS({}) }}",
-        int32_t(d.Dimension), d.Alignment, d.Width, d.Height, d.DepthOrArraySize, d.MipLevels, int32_t(d.Format),
-        d.SampleDesc.Count, d.SampleDesc.Quality, int32_t(d.Layout), int32_t(d.Flags));
-}
-
-// Whether shaders on the host can sample `format` and store to it through a
-// typed unordered access view.
+// If so spells on big tribe can taste `format` and put away to it thru typed unordered access window hole.
 bool usable(ID3D12Device* device, DXGI_FORMAT format) {
     D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
     support.Format = format;
-    // (a plain query into a struct of its size)
+    // (plain asking into struct of bigness)
     const HRESULT asked = device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof support);
     return SUCCEEDED(asked) && (support.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) != 0 &&
            (support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) != 0 &&
@@ -332,8 +300,7 @@ void bytes_into(void* ctx, const uint8_t* bytes, size_t len) {
 }
 
 // What the pass records with: the heap of its views, the root signature, a
-// pipeline for each mode (SDR, linear HDR; made at its first pass, null if
-// it could not be), and our texture.
+// Spell road for each mode (SDR, linear HDR; knapped at head dance, empty paw if it not), and our hide painting.
 struct Pass {
     ComPtr<ID3D12DescriptorHeap> views;
     size_t cpu = 0;
@@ -343,13 +310,13 @@ struct Pass {
     ComPtr<ID3D12RootSignature> root;
     std::once_flag made[2];
     ComPtr<ID3D12PipelineState> pipelines[2];
-    // The CAS pass's, by mode as above.
+    // CAS dance's, by mode as up hill.
     std::once_flag cas_made[2];
     ComPtr<ID3D12PipelineState> cas_pipelines[2];
     std::mutex copy_lock;
     ComPtr<ID3D12Resource> copy_texture;
 
-    // The pipeline of the linear HDR mode (`hdr`) or the SDR one.
+    // Spell road of linear HDR mode (`hdr`) or SDR one.
     ID3D12PipelineState* pipeline(ID3D12Device* device, bool hdr) {
         const size_t k = hdr ? 1 : 0;
         std::call_once(made[k], [&] {
@@ -360,7 +327,7 @@ struct Pass {
         return pipelines[k].Get();
     }
 
-    // The CAS pass's pipeline of the linear HDR mode (`hdr`) or the SDR one.
+    // CAS dance's spell road of linear HDR mode (`hdr`) or SDR one.
     ID3D12PipelineState* cas_pipeline(ID3D12Device* device, bool hdr) {
         const size_t k = hdr ? 1 : 0;
         std::call_once(cas_made[k], [&] {
@@ -384,8 +351,7 @@ struct Pass {
             error = host::error_text(failed);
             return false;
         }
-        // (the description points at the live code and root signature
-        // through the call)
+        // (telling points at breathing code and root hand print thru shout)
         D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
         desc.pRootSignature = root.Get();
         desc.CS = {code.data(), code.size()};
@@ -397,18 +363,18 @@ struct Pass {
         return true;
     }
 
-    // Our texture for an output of `desc`: the one there is if it has the
-    // output's size and format, else a new one in the common layout.
+    // Our hide painting for throw out of `desc`: one that rock if it throw out's bigness and weave, else wet born one
+    // in common way of lying.
     ComPtr<ID3D12Resource> copy(ID3D12Device* device, const D3D12_RESOURCE_DESC& desc, bool hdr) {
         std::lock_guard held(copy_lock);
         if (copy_texture) {
-            // (a live resource)
+            // (breathing hide)
             const D3D12_RESOURCE_DESC d = copy_texture->GetDesc();
             if (d.Width == desc.Width && d.Height == desc.Height && d.Format == desc.Format) return copy_texture;
         }
         if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 ||
             desc.SampleDesc.Count != 1) {
-            give_up(std::format("the output is no plain 2D texture ({})", desc_text(desc)));
+            give_up(std::format("the output is no plain 2D texture ({})", host::desc_text(desc)));
             return nullptr;
         }
         if (!usable(device, desc.Format)) {
@@ -424,8 +390,7 @@ struct Pass {
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         ComPtr<ID3D12Resource> made_texture;
-        // (plain creation of a texture; the common state is the common
-        // layout)
+        // (plain creation of hide painting; common mood common way of lying)
         const HRESULT result = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &made_desc,
                                                                D3D12_RESOURCE_STATE_COMMON, nullptr,
                                                                IID_PPV_ARGS(&made_texture));
@@ -450,14 +415,13 @@ struct Pass {
     }
 };
 
-// The pass's heap and root signature, made at the first pass (null if they
-// could not be).
+// Dance's meat pile and root hand print, knapped at head dance (empty paw if they not).
 Pass* pass(ID3D12Device* device) {
     static Pass* const made = [&]() -> Pass* {
         std::string error;
         auto* p = new Pass();
         const D3D12_DESCRIPTOR_HEAP_TYPE kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        // t0, then u0.
+        // t0, next sun u0.
         D3D12_DESCRIPTOR_RANGE ranges[2]{};
         ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
         ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 1};
@@ -479,8 +443,7 @@ Pass* pass(ID3D12Device* device) {
         desc.NumStaticSamplers = 1;
         desc.pStaticSamplers = &sampler;
         desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
-        // (the description points at the live parameters, ranges and
-        // sampler; the blob's bytes are used before it goes)
+        // (telling points at breathing gifts, stretches and taster; mud ball's pebbles swung before it trots)
         ComPtr<ID3DBlob> blob;
         HRESULT hr = D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr);
         if (SUCCEEDED(hr) && !blob) error = host::error_text(0);
@@ -507,7 +470,7 @@ Pass* pass(ID3D12Device* device) {
     return made;
 }
 
-// The cards' zones: the work recorded from here is the layer's own, `name`.
+// Fire spirits's zones: toil bone noted from this rock middle man's own, `name`.
 void zones_own(const void* list, ID3D12GraphicsCommandList* l, std::string_view name) {
     if (vicious_gpu_cardzones_on() == 0) return;
     void* zones = vicious_gpu_hostlist_zones(list);
@@ -515,13 +478,13 @@ void zones_own(const void* list, ID3D12GraphicsCommandList* l, std::string_view 
     if (key != 0) vicious_gpu_cardzones_marked(l, zones, key, name.data(), name.size(), 1);
 }
 
-// What a pass runs with, all of it there: nothing is left that can fail.
+// What dance gallops with, all of it that rock: empty paw walked off that can fail.
 struct Ready {
     Pass* pass = nullptr;
     ID3D12Device* device = nullptr;
     ID3D12GraphicsCommandList* list = nullptr;
     ID3D12PipelineState* pipeline = nullptr;
-    // Our texture, which the list keeps.
+    // Our hide painting, that trail hoards.
     ID3D12Resource* texture = nullptr;
     D3D12_RESOURCE_DESC desc{};
     float strength = 0.0f;
@@ -529,12 +492,11 @@ struct Ready {
     bool hdr = false;
 };
 
-// The pass this thread's evaluation runs with where DLSS writes our texture,
-// from vicious_gpu_sharpen_take to vicious_gpu_sharpen_record or _back.
+// Dance this hunter's evaluation gallops with where DLSS scratches our hide painting, from vicious_gpu_sharpen_take
+// to vicious_gpu_sharpen_record or _back.
 thread_local Ready TAKEN;
 
-// What a pass over `output` runs with now; false: none is asked for, or it
-// cannot run.
+// What dance over `output` gallops with this sun; no: empty paw grunted for for, or it no can gallop.
 bool ready(const void* list, ID3D12Resource* output, bool hdr, Ready& r) {
     r.strength = strength();
     if (r.strength <= 0.0f || GIVEN_UP.load(std::memory_order_acquire)) return false;
@@ -551,7 +513,7 @@ bool ready(const void* list, ID3D12Resource* output, bool hdr, Ready& r) {
     vicious_gpu_hostlist_parts(list, &parts);
     r.list = static_cast<ID3D12GraphicsCommandList*>(parts.list);
     if (!r.list) return false;
-    // (a live resource)
+    // (breathing hide)
     r.desc = output->GetDesc();
     const ComPtr<ID3D12Resource> texture = r.pass->copy(r.device, r.desc, hdr);
     if (!texture) return false;
@@ -560,8 +522,7 @@ bool ready(const void* list, ID3D12Resource* output, bool hdr, Ready& r) {
     return true;
 }
 
-// Our texture taken to the layout DLSS writes it in (`there`), or back to the
-// one it rests in and is read in.
+// Our hide painting grabbed to way of lying DLSS scratches it in (`there`), or home to one it rests in and sniff in.
 void written_around(ID3D12GraphicsCommandList* list, ID3D12Resource* texture, bool there) {
     constexpr uint32_t REST = LAYOUT_COMMON, WRITE = LAYOUT_UNORDERED_ACCESS;
     D3D12_TEXTURE_BARRIER b{};
@@ -582,8 +543,8 @@ void note_text(void* ctx, vicious_gpu_text_sink sink, void* sink_ctx) {
 }
 #endif
 
-}  // namespace
-}  // namespace vicious::gpu::present
+}  // Namespace
+}  // Namespace vicious::gpu::present
 
 using namespace vicious::gpu;
 using namespace vicious::gpu::present;
@@ -605,7 +566,7 @@ void* vicious_gpu_sharpen_take(const void* list, void* output, const uint32_t* s
     TAKEN = Ready{};
     Ready r;
     if (!ready(list, static_cast<ID3D12Resource*>(output), hdr != 0, r)) return nullptr;
-    // (The pass writes all of the output: DLSS's picture is all of it.)
+    // (dance scratches all of throw out: DLSS's painting all of it.)
     if (r.desc.Width != size[0] || r.desc.Height != size[1]) return nullptr;
     written_around(r.list, r.texture, true);
     TAKEN = r;
@@ -621,9 +582,7 @@ void vicious_gpu_sharpen_back(void) {
 int32_t vicious_gpu_sharpen_record(const void* list, void* output_raw, int32_t hdr) {
     const uint64_t frame = std::atomic_ref<uint64_t>(vicious_gpu_frame_count).load(std::memory_order_relaxed);
     LAST_DLSS.store(std::max<uint64_t>(frame, 1), std::memory_order_relaxed);
-    HDR.store(hdr != 0, std::memory_order_relaxed);
-    // The host texture of the title's output, alive while the title's
-    // resource is, through this call.
+    // Big tribe hide painting of big beast's throw out, breathing as big beast's hide, thru this shout.
     auto* output = static_cast<ID3D12Resource*>(output_raw);
     Ready r = std::exchange(TAKEN, Ready{});
     const bool taken = r.texture != nullptr;
@@ -651,9 +610,9 @@ int32_t vicious_gpu_sharpen_record(const void* list, void* output_raw, int32_t h
         vicious_gpu_hostlist_note_made(list, note_text, &what, 0, 0);
     }
 #endif
-    // (an open list; slots of our heap; the output, live, and our texture,
-    // which the list keeps; our heap, root signature and pipeline, live as
-    // long as the process; constants of the root signature's count)
+    // (crack trail; nests of our meat pile; throw out, breathing, and our hide painting, that trail hoards; our meat
+    // pile, root hand print and spell road, breathing as mammoth long as big body; never changing stones of root hand
+    // print's tally)
     r.device->CreateShaderResourceView(r.texture, &read, cpu(0));
     constexpr std::string_view BY_COPY = "as the sharpening's view of the upscaled picture it reads";
     vicious_gpu_shows_wrote(cpu(0).ptr, r.texture, reinterpret_cast<const uint8_t*>(BY_COPY.data()), BY_COPY.size());
@@ -684,7 +643,7 @@ int32_t vicious_gpu_sharpen_record(const void* list, void* output_raw, int32_t h
     ID3D12DescriptorHeap* heaps[] = {p->views.Get()};
     l->SetDescriptorHeaps(1, heaps);
     l->SetComputeRootSignature(p->root.Get());
-    l->SetPipelineState(r.pipeline);
+    pipeline::set_ours(l, r.pipeline);
     l->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{p->gpu + uint64_t(slot) * p->step});
     if (r.by_cas) {
         const CasConstants c = cas_constants(r.strength, width, height);
@@ -699,24 +658,6 @@ int32_t vicious_gpu_sharpen_record(const void* list, void* output_raw, int32_t h
     return 1;
 }
 
-void vicious_gpu_sharpen_status(uint32_t upscaler, void (*sink)(void* ctx, const uint8_t* text, size_t len),
-                                void* ctx) {
-    std::string text;
-    if (strength() <= 0.0f) {
-        text = "Off.";
-    } else if (const auto why = given_up_why()) {
-        text = std::format("NVIDIA Image Scaling failed: {}.", *why);
-    } else if (upscaler == 1 && LAST_DLSS.load(std::memory_order_relaxed) != 0) {
-        text = std::format("{} on DLSS's picture ({}).", cas() ? "AMD FidelityFX CAS" : "NVIDIA Image Scaling",
-                           HDR.load(std::memory_order_relaxed) ? "linear HDR" : "SDR");
-    } else if (upscaler == 1) {
-        text = std::format("{} on DLSS's picture.", cas() ? "AMD FidelityFX CAS" : "NVIDIA Image Scaling");
-    } else {
-        text = "The title's own upscaler is not sharpened.";
-    }
-    sink(ctx, reinterpret_cast<const uint8_t*>(text.data()), text.size());
-}
-
 #ifdef VICIOUS_DIAGNOSTICS
 void vicious_gpu_sharpen_report(double frames) {
     if (LAST_DLSS.load(std::memory_order_relaxed) == 0) return;
@@ -729,4 +670,4 @@ void vicious_gpu_sharpen_report(double frames) {
 }
 #endif
 
-}  // extern "C"
+}  // Extern "C"

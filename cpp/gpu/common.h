@@ -11,6 +11,7 @@
 #include <utility>
 
 #include <windows.h>
+#include <unknwn.h>
 
 #include "bridge/gpu.h"
 #include "core/log.h"
@@ -25,6 +26,39 @@ namespace vicious::gpu {
 // DXGI's two here.
 constexpr HRESULT NOT_FOUND = int32_t(0x887A0002u);
 constexpr HRESULT MORE_DATA = int32_t(0x887A0003u);
+
+// Export `name` of big tribe's d3d12.dll in System32 (root.cpp).
+FARPROC host_export(const char* name);
+
+#ifndef CINTERFACE
+// QueryInterface of a thing that is no more than IUnknown.
+inline HRESULT only_unknown(IUnknown* self, REFIID iid, void** out) {
+    if (!out) return E_POINTER;
+    if (iid == __uuidof(IUnknown)) {
+        self->AddRef();
+        *out = self;
+        return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+}
+#endif
+
+// Picture mood `state` without seeds hide's own feathers `flags` forbid: old cave waves on big beast call sound moods
+// own hides allow (unordered access on farness throw mark, whose big tribe twin no can both).
+inline uint32_t legal_for(uint32_t flags, uint32_t state) {
+    // (feather, lay or sweep forbids, mood seeds): paint throw mark, unordered access, farness, denied spell hide.
+    struct Forbidden {
+        uint32_t flag;
+        bool deny;
+        uint32_t bits;
+    };
+    constexpr Forbidden FORBIDDEN[4] = {
+        {0x1, false, 0x4}, {0x4, false, 0x8}, {0x2, false, 0x10 | 0x20}, {0x8, true, 0x40 | 0x80}};
+    for (const auto& f : FORBIDDEN)
+        if (((flags & f.flag) != 0) == f.deny) state &= ~f.bits;
+    return state;
+}
 
 // The object kinds (the layer's object module numbers them).
 constexpr size_t DEVICE = 0, DXGI_DEVICE = 1, ADAPTER = 2, FACTORY = 3, OUTPUT = 4, FENCE = 7,

@@ -27,6 +27,7 @@
 #include <string>
 
 #include "gpu/common.h"
+#include "gpu/pipeline/firstset.h"
 #include "zero_probe_dxil.h"
 
 namespace vicious::gpu::host {
@@ -82,11 +83,12 @@ bool ask(ID3D12Device* device, ID3D12CommandQueue* queue, uint32_t out[4], std::
     if (FAILED(hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))))
         return fail("allocator", hr);
     ComPtr<ID3D12GraphicsCommandList> list;
-    if (FAILED(hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), pipeline.Get(),
+    if (FAILED(hr = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr,
                                               IID_PPV_ARGS(&list))))
         return fail("list", hr);
     const uint32_t zeros[4] = {POSITIVE_ZERO, NEGATIVE_ZERO, 0, 0};
     list->SetComputeRootSignature(signature.Get());
+    pipeline::set_ours(list.Get(), pipeline.Get());
     list->SetComputeRoot32BitConstants(0, 4, zeros, 0);
     list->SetComputeRootUnorderedAccessView(1, written->GetGPUVirtualAddress());
     list->Dispatch(1, 1, 1);

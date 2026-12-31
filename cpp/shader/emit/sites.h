@@ -507,6 +507,8 @@ bool is_rtas_slot(uint8_t slot);
 // site, which places its counters and samples in the translation. Whether the
 // program is listed.
 bool feed(uint64_t hash, by_hash::Feed& f);
+// If spell `hash` reads corners of struck triangle at any camp place.
+bool reads_corners(uint64_t hash);
 
 // What a synthetic instruction does.
 enum class Kind : uint8_t {

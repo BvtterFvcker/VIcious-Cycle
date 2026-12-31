@@ -20,7 +20,6 @@ void vicious_gpu_name(void* object, const char* text, size_t len);
 void vicious_gpu_fail(const char* text, size_t len);
 /* The number of the last host submission finished. */
 uint64_t vicious_gpu_finished(void);
-/* The frames presented so far. */
 /* Runs `f` with the end-of-run summaries. */
 void vicious_gpu_on_exit(void (*f)(void));
 /* A host stall measure (`VICIOUS_HOST_STALL`) of kind `kind`, or NULL when off. */
@@ -127,10 +126,6 @@ void vicious_gpu_allocators_skipped(void);
 void vicious_gpu_spare_states_now(size_t count, uint64_t bytes, uint64_t let_go);
 /* What is kept spare, a line. */
 void vicious_gpu_spares_line(void);
-// Hydrogen phase 8.4b: a host list not sent as it did no work.
-void vicious_gpu_allocators_dropped(void);
-// Host lists with no work not sent since the last call (the fps line's count).
-uint64_t vicious_gpu_allocators_dropped_take(void);
 void vicious_gpu_allocators_sent_untouched(void);
 void vicious_gpu_allocators_log(double frames);
 
@@ -138,8 +133,17 @@ void vicious_gpu_allocators_log(double frames);
 void* vicious_gpu_heaps_tiles(void* device, size_t pool, uint64_t len);
 /* The heaps of placed buffers by kind (memory::HeapKind): how many, their
    bytes, and those free. */
-void vicious_gpu_heaps_kinds(uint64_t out[6][3]);
+void vicious_gpu_heaps_kinds(uint64_t out[7][3]);
 void* vicious_gpu_heaps_tiles_heap(const void* tiles);
+/* 1 where these tiles lie in the PC's memory (streamed geometry on a full card). */
+int32_t vicious_gpu_heaps_tiles_far(const void* tiles);
+/* Tiles on the card for a piece of streamed geometry that lies in the PC's memory; NULL while the card has no room. */
+void* vicious_gpu_heaps_tiles_home(void* device, uint64_t len);
+void vicious_gpu_heaps_far_home(uint64_t pieces, uint64_t bytes);
+/* Bytes of streamed geometry in the PC's memory that go back to the card when it has room; what of them kept textures
+   make room for. */
+uint64_t vicious_gpu_heaps_far_waiting(void);
+uint64_t vicious_gpu_heaps_far_asks(void);
 // Dynamic resolution (cpp\gpu\memory\dynres.cpp): the scale the render is
 // held to (1: no limit); whether a step can be taken and the scale the
 // settings ask for (the DLSS side, every frame of the title's render thread).
@@ -179,9 +183,6 @@ uint32_t vicious_gpu_cardmem_band_level(uint32_t* drop);
 uint32_t vicious_gpu_cardmem_ladder_level(void);
 /* The pressure's step, once a presented frame. */
 void vicious_gpu_cardmem_pressure_tick(void);
-void vicious_gpu_cardmem_texture_drop_placed(void);
-/* The texture detail's menu line (static): empty when it takes effect. */
-const char* vicious_gpu_cardmem_texture_drop_status(void);
 int32_t vicious_gpu_cardmem_may_grow(uint64_t bytes);
 int32_t vicious_gpu_cardmem_may_place(uint64_t bytes);
 /* A title buffer's copy was refused by it and lies in the PC's memory: the textures make room for a while. */
@@ -247,6 +248,9 @@ uint64_t vicious_gpu_framecap_slot(void);
 void vicious_gpu_framecap_screen(uint64_t slot_ns);
 /* Each swap chain Present call: its time. */
 void vicious_gpu_framecap_presented(uint64_t us);
+/* 1 where the player wants no frame rate limit at all (VICIOUS_FRAME_RATE=1000,
+   the launcher's pick; VICIOUS_STEP_G9=0: never). */
+int32_t vicious_gpu_framecap_free(void);
 
 /* ---- cardzones.cpp ---- */
 
@@ -297,8 +301,8 @@ const char* vicious_gpu_cardzones_pipeline_at(const char* programs, size_t progr
                                               int32_t traces, const vicious_gpu_targets* t);
 
 /* ---- 6.3: sparse buffers and the memory saver (cpp\gpu\memory\sparse.cpp) ---- */
-/* The rule for `kib` of installed RAM (1 on); `warn`: the low-RAM warning's. */
-int32_t vicious_gpu_memory_saver_policy(uint64_t kib, int32_t warn);
+/* The rule for `kib` of installed RAM (1 on). */
+int32_t vicious_gpu_memory_saver_policy(uint64_t kib);
 /* -1 automatic, 0 off, 1 on. */
 void vicious_gpu_memory_saver_set(int32_t choice);
 int32_t vicious_gpu_memory_saver_enabled(void);
@@ -313,6 +317,10 @@ int32_t vicious_gpu_sparse_span(uint64_t id, uint64_t at, uint64_t len, uint32_t
 int32_t vicious_gpu_sparse_settled(uint64_t id, uint32_t first, uint32_t last);
 void vicious_gpu_sparse_release(uint64_t id, uint32_t first, uint32_t last);
 void vicious_gpu_sparse_send(void);
+/* Streamed geometry that lies in the PC's memory goes back to the card as it has room, ahead of submission `number`; and
+   whether bytes of a reserved buffer are on that way (their mapping not changed on the card yet). */
+void vicious_gpu_sparse_home(uint64_t number);
+int32_t vicious_gpu_sparse_on_the_way(const void* resource, uint64_t at, uint64_t len);
 /* tier, buffers, reserved, held, mapped, whole, refused, maps, unmaps. */
 void vicious_gpu_sparse_counts(size_t cls, uint64_t out[9]);
 /* Runs `f(ctx)` once the submissions sent so far have finished. */
@@ -347,6 +355,8 @@ void vicious_gpu_ramacct_promised(uint64_t out[2]);
 /* 1 while the PC is short of memory: under 1 GiB of RAM free or 2 GiB left to
    promise, until there are twice both. */
 int32_t vicious_gpu_ram_short(void);
+/* 1 when `bytes` more fit into the PC's memory and 512 MB stay free behind them. */
+int32_t vicious_gpu_ram_left(uint64_t bytes);
 
 /* ---- 6.3: the streamed textures' heaps and makes (cpp\gpu\memory\texheap.cpp);
    `desc` is a D3D12_RESOURCE_DESC. ---- */
@@ -367,7 +377,7 @@ uint64_t vicious_gpu_texheap_block(void);
 void vicious_gpu_texheap_fits_only(int32_t on);
 /* Whether the textures the calling thread has placed from here on never move
    (mips/move.cpp): they get heaps of their own. */
-void vicious_gpu_texheap_stays(int32_t on);
+void vicious_gpu_texheap_stays(int32_t how);
 /* A mip handle's texture handed to the worker that makes them ahead (the
    job is taken over; vicious_gpu_mips_ahead_run), `first` before those that
    wait there. 0: the worker has too many, or there is none. */
@@ -395,6 +405,14 @@ void vicious_gpu_pager_save_asked(uint64_t bytes);
 /* A thread of the title's stands waiting for a load to end: told at each of
    its looks, a millisecond apart. */
 void vicious_gpu_pager_load_waits(void);
+/* The title's loader asks for the chunks of one load, one after another: before the first (`map` as in
+   `vicious_gpu_pager_alloc_map`, all chunks in it; the resource; its number in the queue) and after the last. */
+void vicious_gpu_pager_load_begins(const uint8_t* map, uint32_t resource, uint64_t queued);
+void vicious_gpu_pager_load_ends(uint8_t* map, int32_t got);
+/* A turn of that loader begins. */
+void vicious_gpu_pager_turn_begins(void);
+/* Whether the pool may lend past its budget now: a load is waited for, the streaming pause, the title holds the world. */
+int32_t vicious_gpu_pager_lends(void);
 /* A clock that stands still while the player is in the pause menu or the map,
    in milliseconds. */
 uint64_t vicious_gpu_pager_played_ms(void);

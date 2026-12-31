@@ -5,6 +5,8 @@
 #include <cfloat>
 #include <chrono>
 #include <format>
+#include <immintrin.h>
+#include <cstring>
 
 #include "bridge/gpudescriptor.h"
 #include "bridge/gpumem.h"
@@ -18,6 +20,8 @@
 #include "gpu/mirror/shared.h"
 #include "gpu/resource/texevents.h"
 #include "gpu/resource/views.h"
+#include "shader/emit/env.h"
+#include "shader/emit/shader.h"
 
 extern "C" {
 alignas(8) uint64_t vicious_gpu_host_refused_views = 0;
@@ -76,8 +80,38 @@ std::atomic<uint64_t> g_shifts_set[2];
 }  // namespace
 #endif
 
-Shifts::Shifts(Com<ID3D12Resource> b, uint32_t* c)
-    : buffer(std::move(b)), card(c), held(std::make_unique<std::atomic<uint8_t>[]>(SLOT_STRIDES_COUNT)) {}
+Shifts::~Shifts() { vicious_gpu_kept_up_drop(marks); }
+Shifts::Shifts(Com<ID3D12Resource> b, uint32_t* c, void* m)
+    : buffer(std::move(b)), card(c), marks(m), held(std::make_unique<std::atomic<uint8_t>[]>(SLOT_STRIDES_COUNT)),
+      packed(std::make_unique<std::atomic<uint32_t>[]>((shader::emit::LISTED_NEST + 1) / 16)) {}
+
+void host_lay_words(const Shifts* shifts, uint32_t* to, const uint32_t* from, size_t n) {
+    if (!shifts || !shader::emit::shifts_in_lists()) {
+        std::memcpy(to, from, n * 4);
+        return;
+    }
+    // (Eight fetched in one swing. Word whose top seed burns names no nest and keeps all its seeds.)
+    const auto* packed = reinterpret_cast<const int*>(shifts->packed.get());
+    const __m256i nests = _mm256_set1_epi32(int(shader::emit::LISTED_NEST));
+    const __m256i two = _mm256_set1_epi32(3), low = _mm256_set1_epi32(15);
+    const auto eight = [&](__m256i words) {
+        const __m256i placed = _mm256_srai_epi32(words, 31);
+        const __m256i nest = _mm256_and_si256(_mm256_andnot_si256(placed, words), nests);
+        const __m256i seen = _mm256_i32gather_epi32(packed, _mm256_srli_epi32(nest, 4), 4);
+        const __m256i at = _mm256_slli_epi32(_mm256_and_si256(nest, low), 1);
+        const __m256i shift = _mm256_andnot_si256(placed, _mm256_and_si256(_mm256_srlv_epi32(seen, at), two));
+        return _mm256_or_si256(words, _mm256_slli_epi32(shift, int(shader::emit::LISTED_SHIFT_AT) + 2));
+    };
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8)
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(to + i),
+                            eight(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(from + i))));
+    if (i == n) return;
+    alignas(32) uint32_t rest[8] = {};
+    std::memcpy(rest, from + i, (n - i) * 4);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(rest), eight(_mm256_load_si256(reinterpret_cast<const __m256i*>(rest))));
+    std::memcpy(to + i, rest, (n - i) * 4);
+}
 
 void host_write_shift(Shifts* shifts, uint32_t index, uint32_t shift) {
     if (!shifts || index >= SLOT_STRIDES_COUNT) return;
@@ -89,9 +123,19 @@ void host_write_shift(Shifts* shifts, uint32_t index, uint32_t shift) {
 #endif
     if (same) return;
     held.store(uint8_t(shift), std::memory_order_relaxed);
+    if (index <= shader::emit::LISTED_NEST) {
+        // (Two swings: nest is knapped by one hunter before any list names it, neighbours keep their seeds. Mark of
+        // structure is no shift.)
+        static_assert(shader::emit::LISTED_SHIFT == 12);
+        std::atomic<uint32_t>& word = shifts->packed[index >> 4];
+        const uint32_t at = (index & 15) * 2, two = (shift & shader::emit::LISTED_SHIFT) >> 2;
+        word.fetch_and(~(3u << at), std::memory_order_relaxed);
+        if (two != 0) word.fetch_or(two << at, std::memory_order_relaxed);
+    }
     // Inside the mapping; shaders read it while we write (a dword, written
     // with the slot's descriptor, which they read at the same time likewise).
     *static_cast<volatile uint32_t*>(shifts->card + index) = shift;
+    if (shifts->marks) vicious_gpu_kept_up_wrote(shifts->marks, uint64_t(index) * 4, 4);
 }
 
 #ifdef VICIOUS_DIAGNOSTICS
@@ -277,14 +321,14 @@ HostHeap* HostHeap::make(bool samplers, uint32_t title_count) {
         std::lock_guard g(g_gpu_ranges_lock);
         g_gpu_ranges.push_back(GpuRange{h->gpu, uint64_t(size) * h->step, h->step, samplers});
     }
-    // Read by shaders, only written by the CPU: in the card's memory, as the
-    // lists' scratch memory.
-    auto table = [&](const char* what, uint32_t*& data) -> Com<ID3D12Resource> {
+    // Sniff by spells, just scratched by CPU: in fire spirit's cave, as trails's sand drawing cave.
+    auto table = [&](const char* what, uint32_t*& data, void*& marks) -> Com<ID3D12Resource> {
         if (samplers) return {};
         uint64_t bytes = uint64_t(SLOT_STRIDES_COUNT) * 4;
         uint8_t* mapped = nullptr;
         Com<ID3D12Resource> buffer(
-            static_cast<ID3D12Resource*>(vicious_gpu_host_card_mapped_buffer(POOL_BIND, bytes, 0, &mapped)));
+            static_cast<ID3D12Resource*>(vicious_gpu_host_table_buffer(POOL_BIND, bytes, &mapped)));
+        if (!buffer) buffer = Com<ID3D12Resource>(static_cast<ID3D12Resource*>(vicious_gpu_kept_up(POOL_BIND, bytes, &mapped, &marks)));
         if (!buffer) {
             void* made = nullptr;
             if (vicious_gpu_upload_buffer(POOL_BIND, bytes, &made, &mapped) == 0 || !made) return {};
@@ -297,10 +341,11 @@ HostHeap* HostHeap::make(bool samplers, uint32_t title_count) {
         return buffer;
     };
     uint32_t* strides_data = nullptr;
-    Com<ID3D12Resource> strides = table("element strides by view heap slot", strides_data);
+    void *strides_marks = nullptr, *shifts_marks = nullptr;
+    Com<ID3D12Resource> strides = table("element strides by view heap slot", strides_data, strides_marks);
     uint32_t* shifts_data = nullptr;
-    Com<ID3D12Resource> shifts = table("raw view shifts by view heap slot", shifts_data);
-    // A view heap: [0, count) the title's, `title_null` null, the single
+    Com<ID3D12Resource> shifts = table("raw view shifts by view heap slot", shifts_data, shifts_marks);
+    // Window hole meat pile: [0, tally) big beast's, `title_null` empty paw, single
     // slots, the staged views, null to the end.
     uint32_t dynamic = 0, dynamic_base = count;
     if (!samplers) {
@@ -329,11 +374,12 @@ HostHeap* HostHeap::make(bool samplers, uint32_t title_count) {
         h->strides_gpu = strides->GetGPUVirtualAddress();
         h->strides_buffer_ = std::move(strides);
         h->strides_data_ = strides_data;
+        h->strides_marks_ = strides_marks;
         h->strides_held_ = std::make_unique<uint32_t[]>(SLOT_STRIDES_COUNT);
     }
     if (shifts) {
         h->shifts_gpu = shifts->GetGPUVirtualAddress();
-        h->shifts_ = std::make_shared<Shifts>(std::move(shifts), shifts_data);
+        h->shifts_ = std::make_shared<Shifts>(std::move(shifts), shifts_data, shifts_marks);
     }
 #ifdef VICIOUS_DIAGNOSTICS
     h->null_whys_ = samplers ? 0 : slots_end;
@@ -780,6 +826,7 @@ void HostHeap::note_buffer(uint32_t index, const View* view, By by) {
             // Inside the mapping; shaders read it while we write (a dword,
             // either value is one the slot had).
             *static_cast<volatile uint32_t*>(strides_data_ + index) = value;
+            if (strides_marks_) vicious_gpu_kept_up_wrote(strides_marks_, uint64_t(index) * 4, 4);
         }
     }
     if (stride) {
@@ -879,7 +926,7 @@ Com<ID3D12Resource> HostHeap::make_held(uint32_t index, const View& view) {
 #endif
     auto made = sampler_in_views(view, sampler) ? std::nullopt : host_make(view, cpu_at(index));
     if (!made) host_null_for(view, cpu_at(index));
-    set_shift(index, made ? made->shift : 0);
+    set_shift(index, made ? made->shift : host_shift_meant(view));
 #ifdef VICIOUS_DIAGNOSTICS
     set_null_why(index, resource::nullviews_last());
     if (made && made->resource) host_shown_after_let_go(made->resource.get(), index, "held by a list");
@@ -890,7 +937,7 @@ Com<ID3D12Resource> HostHeap::make_held(uint32_t index, const View& view) {
 
 void HostHeap::make_null_for(uint32_t index, const View& view) {
     host_null_for(view, cpu_at(index));
-    set_shift(index, 0);
+    set_shift(index, host_shift_meant(view));
 }
 
 // Slot `index` now views `resource` (or nothing of the host's).
