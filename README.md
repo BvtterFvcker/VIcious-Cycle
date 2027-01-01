@@ -98,6 +98,41 @@ I include no add-on content. If you own an add-on, turn it on like this:
 
 It stays off until you do this. Only list add-ons you have bought.
 
+## What changed
+
+The longer list for each version is on its [release page](https://github.com/BvtterFvcker/VIcious-Cycle/releases).
+
+### 4.0
+
+- Car windows, wet ground and shiny surfaces get their full reflection in every frame. A bounds check cut the reflection shaders off at 512 of their 1,025 dwords of group memory, so the pixels around each one counted as nothing and only older frames filled the glass in.
+- Shaders: 6,633 mesh shaders run their group as one wave, the zero test is gone from multiplications wherever it is proven not to matter, and lookups that are the same for four neighbouring pixels are done once. Same picture, less work.
+- Graphics card: shaders write straight into depth textures, depth copies nobody reads are not made, and big submissions go out in two halves so the card starts sooner.
+- Processor: waiting jobs are counted eight at a time, texture streaming has its own thread, and only data that changed is sent to the card.
+- Memory: when the card is full, city geometry moves to the PC's memory and comes back, and small buffers share their space.
+- Stability: missing models, full lists, broken links and scripts that reach for things that are not there no longer close the game. A save in the making is finished first, and the one before it is kept.
+
+### 3.0
+
+- Textures on roads, signs and buildings no longer change in front of you while you drive fast.
+- The game stays inside the card's memory and gives back what nothing shows.
+- A broken piece of the map, or a drive that goes away for a moment, no longer ends the game.
+- The ground on the Series X profile's Medium preset is right. It came out far too bright and smeared.
+- New: first person, free camera, gas and brake on the mouse wheel, copies of your saves before a start, and a search for settings.
+
+### 2.0
+
+- When the card runs out of memory, what stands unused is given back and the request is tried again.
+- PCs without Resizable BAR no longer crawl.
+- Lamp shadows are whole, and the dark squares on lit walls and the bright bars on shaded water are gone.
+- Textures that stayed blurry sharpen again, and the picture keeps its shape on every screen.
+- The frame rate limit holds its number exactly, and generated frames are paced better.
+- New: achievements, and keys you can change for walking, driving, menus and the phone.
+
+### 1.0
+
+- The first full release.
+- An update fixed the keys for jump, run, crouch and punch, so they do what the launcher says.
+
 ## Legal
 
 - VIcious Cycle is not affiliated with, endorsed by or sponsored by any company.
