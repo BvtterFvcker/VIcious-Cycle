@@ -2,7 +2,11 @@
 
 My unofficial, free and open-source fan project for Windows PCs. I make it together with Claude.
 
-I started it in Rust, as a megafork: the best of every build, merged into one, and beside that a lot of code that came from no other build, written from research alone. The merges held my code together, but they were bloat too, so I rewrote it all in pure Rust. Then I tried to merge larp, and that is why I translated everything to C++, piece by piece, which is what I build on now. The whole story, and my thanks, are in `CREDITS.md`.
+I started it in Rust, rewrote it from the ground up, and then moved all of it to C++, piece by piece, while it kept running. After that I went through the whole code again, line by line, and rewrote what was not good enough.
+
+It runs natively on Direct3D 12, with a loader, a translator that turns over 19,000 console shaders into ones your graphics card runs itself, full ray tracing, texture streaming that fits an 8 GB card, sound, controls for pad, keyboard and mouse, and a launcher for all of it.
+
+Everything I fixed and made faster is under [What changed](#what-changed), version by version. My thanks and the outside code are in `CREDITS.md`.
 
 I include nothing to run with it. You bring your own legally obtained files.
 
