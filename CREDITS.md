@@ -50,4 +50,5 @@ Each under its own license; the notices are in the source.
 - Opus (Xiph.Org, BSD-3-Clause)
 - Tracy (BSD-3-Clause)
 - SDL3 (zlib license)
+- MFG Unlocker (dashdogy, MIT): in the package since 3.0, under `mfg`, with its license and notice
 - NVIDIA DLSS and Streamline, Microsoft DirectStorage: under their own licenses, shipped as their makers provide them
